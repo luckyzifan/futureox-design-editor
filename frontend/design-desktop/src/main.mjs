@@ -126,7 +126,7 @@ import {
   selectLinuxNoHardwareGpuFallback,
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
-import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay } from './display-policy.mjs'
+import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'
 import { probeHostDisplay } from './display-probe.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
@@ -194,10 +194,6 @@ function clearEditorMenuState() {
   shortcutRecording = false
   refreshEditorMenu(false)
 }
-// Assigned by createWindow; the display-metrics listener in whenReady calls it
-// so a same-display refresh-rate change also re-reports the window's budget.
-let pushEditorDisplayFrequency = () => {}
-
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
 const terminalDiagnostics=createRenderDiagnostics({enabled:renderDiagnosticsEnabled,source:'host',session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
 const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
@@ -374,8 +370,8 @@ const recentDocuments = new RecentDocumentsStore({
 })
 const here = path.dirname(fileURLToPath(import.meta.url))
 const assets = app.isPackaged ? app.getAppPath() : path.resolve(here, '../dist')
-// Host-owned Windows display capability probe (issue #2237). Electron exposes
-// only `screen.getPrimaryDisplay()`'s color space and depth; HDR state, the SDR
+// Host-owned Windows display capability probe (issue #2237). Electron's
+// per-display `Display` reports only color space and depth; HDR state, the SDR
 // white point, and the ICC profile in use come from the trusted Rust probe. One
 // short, bounded run per host process; macOS/Linux skip it entirely and every
 // failure stays "unsupported", so display launch adds at most one 1.5s-bounded
@@ -1336,6 +1332,7 @@ register('diagnostics-write', async value => {
   diagnosticWritePending = true
   try { await diagnosticFiles.write(value); return {ok:true} } finally { diagnosticWritePending = false }
 }, false)
+let windowRefresh
 register('renderer-ready', (locale) => {
   if (locale !== undefined && locale !== 'en' && locale !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   rendererReady = true
@@ -1344,7 +1341,7 @@ register('renderer-ready', (locale) => {
   else refreshEditorMenu()
   const flushed = pendingCommands.splice(0)
   for (const command of flushed) sendCommand(command)
-  pushEditorDisplayFrequency()
+  windowRefresh?.publish()
   if (pendingFiles.length > 0 && !flushed.includes('openPending')) {
     let headFormat
     try { headFormat = pendingFileFormatForNativePath(pendingFiles[0]) } catch { headFormat = undefined }
@@ -2814,6 +2811,7 @@ async function buildWindow() {
   const placement = fitWindowState(saved, screen.getAllDisplays(), screen.getPrimaryDisplay(), {
     layout, preferredWidth: windowLayoutWidths[layout],
   })
+  const windowDisplay = selectWindowDisplay(screen, placement.bounds, screen.getPrimaryDisplay())
   if (process.platform === 'win32' || process.platform === 'linux') {
     const display = screen.getDisplayMatching?.(placement.bounds) ?? screen.getPrimaryDisplay()
     latestGpuBudgetDisplay = { viewport: placement.bounds, scaleFactor: display.scaleFactor }
@@ -2883,8 +2881,8 @@ async function buildWindow() {
         ...(gpuPreference === undefined || cpuOnly ? [] : [`--core-gpu-adapter-preference=${gpuPreference}`]),
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
         ...(displayDither ? ['--desktop-display-dither'] : []),
-        ...displayCapabilityArguments(screen.getPrimaryDisplay()),
-        ...displayFrequencyArgument(screen.getPrimaryDisplay()),
+        ...displayCapabilityArguments(windowDisplay),
+        ...displayFrequencyArgument(windowDisplay),
         ...(tileFrameBudgetMs === undefined ? [] : [`--core-tile-frame-budget-ms=${tileFrameBudgetMs}`]),
         ...displayProbeArguments(displayProbe),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
@@ -2916,26 +2914,7 @@ async function buildWindow() {
   ownedWindow.on('move', () => constrainEditorWindow(ownedWindow, { fitBounds: false }))
   for (const event of ['unmaximize', 'leave-full-screen'])
     ownedWindow.on(event, () => constrainEditorWindow(ownedWindow))
-  // Refresh-rate-aware tile budgets re-derive when the window's display
-  // changes: report the owning display's Hz on layout changes and once after
-  // each load (correcting a launch on a non-primary display). Only preload-
-  // validated decimals reach the renderer; nothing is sent while unchanged.
-  let sentDisplayFrequency
-  const pushDisplayFrequency = () => {
-    if (ownedWindow.isDestroyed()) return
-    const hz = selectDisplayFrequencyHz(screen.getDisplayMatching(ownedWindow.getBounds()))
-    if (hz === sentDisplayFrequency) return
-    sentDisplayFrequency = hz
-    ownedWindow.webContents.send('design-desktop:display-frequency', hz)
-  }
-  for (const event of ['move', 'resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'])
-    ownedWindow.on(event, pushDisplayFrequency)
-  ownedWindow.webContents.on('did-finish-load', () => {
-    // Each renderer starts from its launch arguments, even on the same display.
-    sentDisplayFrequency = null
-    pushDisplayFrequency()
-  })
-  pushEditorDisplayFrequency = pushDisplayFrequency
+  const refresh = windowRefresh = watchWindowDisplayFrequency(ownedWindow, screen, powerMonitor, windowDisplay)
   petHost?.attachEditor(ownedWindow)
   detachMemoryWindow()
   detachMemoryWindow = memoryCleaner.attachWindow(ownedWindow)
@@ -2968,6 +2947,43 @@ async function buildWindow() {
       platform: process.platform, interfaceMode, figmaKeyboardLayout, recordingShortcut: shortcutRecording, sendCommand,
       setIgnoreMenuShortcuts: (ignore) => ownedWindow.webContents.setIgnoreMenuShortcuts(ignore),
     })
+  })
+  window.webContents.on('context-menu', (_event, params) => {
+    if (!params?.isEditable || ownedWindow.isDestroyed()) return
+    const en = interfaceLocale === 'en'
+    const editFlags = params.editFlags ?? {}
+    const template = []
+    if (typeof params.misspelledWord === 'string' && params.misspelledWord.length > 0) {
+      const suggestions = Array.isArray(params.dictionarySuggestions) ? params.dictionarySuggestions.slice(0, 6) : []
+      for (const suggestion of suggestions) {
+        if (typeof suggestion !== 'string' || !suggestion.length) continue
+        template.push({
+          label: suggestion,
+          click: () => {
+            if (!ownedWindow.isDestroyed()) ownedWindow.webContents.replaceMisspelling?.(suggestion)
+          },
+        })
+      }
+      template.push({
+        label: en ? 'Add to Dictionary' : '添加到词典',
+        click: () => {
+          if (!ownedWindow.isDestroyed()) ownedWindow.webContents.session?.addWordToSpellCheckerDictionary?.(params.misspelledWord)
+        },
+      })
+      template.push({ type: 'separator' })
+    }
+    template.push(
+      { role: 'undo', label: en ? 'Undo' : '撤销', enabled: editFlags.canUndo ?? true },
+      { role: 'redo', label: en ? 'Redo' : '重做', enabled: editFlags.canRedo ?? true },
+      { type: 'separator' },
+      { role: 'cut', label: en ? 'Cut' : '剪切', enabled: editFlags.canCut ?? true },
+      { role: 'copy', label: en ? 'Copy' : '复制', enabled: editFlags.canCopy ?? true },
+      { role: 'paste', label: en ? 'Paste' : '粘贴', enabled: editFlags.canPaste ?? true },
+      { role: 'delete', label: en ? 'Delete' : '删除', enabled: editFlags.canDelete ?? true },
+      { type: 'separator' },
+      { role: 'selectAll', label: en ? 'Select All' : '全选', enabled: editFlags.canSelectAll ?? true },
+    )
+    Menu.buildFromTemplate(template).popup({ window: ownedWindow })
   })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault())
@@ -3056,6 +3072,8 @@ async function buildWindow() {
     })
   }
   window.on('closed', () => {
+    refresh.detach()
+    if (windowRefresh === refresh) windowRefresh = undefined
     memoryGovernor.stop()
     prototypeWindow.close()
     assistantWindow.close()
@@ -3281,9 +3299,6 @@ else {
         if (window && !window.isDestroyed()) window.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
       })
       refreshWindowsJumpList()
-      screen.on('display-added', () => pushEditorDisplayFrequency())
-      screen.on('display-removed', () => pushEditorDisplayFrequency())
-      screen.on('display-metrics-changed', () => pushEditorDisplayFrequency())
       await createWindow()
       if (pendingFiles.length) sendCommand('openPending')
       let pluginLoadPromise

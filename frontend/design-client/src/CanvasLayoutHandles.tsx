@@ -1,5 +1,6 @@
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import type {Editor} from './engine'
 import { LAYOUT_GAP_LIMIT, type AutoLayout, type Matrix, type Point } from './model'
 import { layoutGapMinimum } from './interface-layout'
@@ -13,8 +14,17 @@ import {useProfessionalDialogText} from './professional-dialog-messages'
 
 function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTargetCell=null}:{editor:Editor;view:CanvasCamera;size:CanvasSize;visible:boolean;uiMode?:UiMode;dropTargetCell?:{columnStart:number;rowStart:number}|null}){
   const {tr}=useProfessionalDialogText()
-  const readPanel = editor.panelSnapshot ?? (() => editor.state)
-  const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
+  const panel = useEditorPanelSlice(
+    editor,
+    state => ({
+      doc: state.doc,
+      page: state.page,
+      selection: state.selection,
+      tool: state.tool,
+      rulers: !!state.rulers,
+      session: editor.sessionGeneration,
+    }),
+  )
   const host=useRef<HTMLDivElement>(null),inputPopover=useRef<HTMLDivElement>(null),[input,setInput]=useState<{handle:LayoutHandle;alt:boolean;shift:boolean}|null>(null),[feedback,setFeedback]=useState<string|null>(null),[hoverKey,setHoverKey]=useState<string|null>(null),[hoverDividerKey,setHoverDividerKey]=useState<string|null>(null),[gridReadout,setGridReadout]=useState<{text:string;point:Point}|null>(null),[hoverEmptyCell,setHoverEmptyCell]=useState<{col:number;row:number}|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;id:string;handle:LayoutHandle;layout:AutoLayout;inverse:Matrix;view:CanvasCamera;start:Point;moved:boolean}|null>(null)
   const activeGridDrag=useRef<{pointer:number;session:number;page:string;id:string;divider:GridTrackDivider;layout:AutoLayout;sizes:number[];inverse:Matrix;view:CanvasCamera;start:Point}|null>(null)
@@ -38,16 +48,16 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   },[input])
   const layoutGeometry = useMemo(() => {
     if (!id || !n?.layout || n.layout.mode === 'none' || n.instanceOrigin || n.instance) return null
-    return { matrix: worldMatrix(panel.doc, id), handles: layoutHandles(panel.doc, id), grid: gridLayoutOverlay(panel.doc, id) }
-  }, [panel.doc, id, n])
+    return { matrix: worldMatrix(panel.doc, id, parentMap), handles: layoutHandles(panel.doc, id), grid: gridLayoutOverlay(panel.doc, id) }
+  }, [panel.doc, id, n, parentMap])
   const childGridGeometry = useMemo(() => {
     if (!selectedGridChild || !id || !parentId || !gridParent) return null
     return {
-      childMatrix: worldMatrix(panel.doc, id),
-      parentMatrix: worldMatrix(panel.doc, parentId),
+      childMatrix: worldMatrix(panel.doc, id, parentMap),
+      parentMatrix: worldMatrix(panel.doc, parentId, parentMap),
       parentOverlay: gridLayoutOverlay(panel.doc, parentId, { excludeChildId: id }),
     }
-  }, [panel.doc, id, parentId, gridParent, selectedGridChild])
+  }, [panel.doc, id, parentId, gridParent, selectedGridChild, parentMap])
   if (panel.tool !== 'select') return null
   if (!id || !n) return null
   if (n.locked) return null

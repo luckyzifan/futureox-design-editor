@@ -8,6 +8,7 @@ description = "Pure 2D vector paths, rational curves, boolean geometry, snapping
 
 [dependencies]
 futureox-design-foundation = { path = "../design-foundation" }
+futureox-design-native-accel = { path = "../design-native-accel" }
 serde.workspace = true
 serde_json.workspace = true
 

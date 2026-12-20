@@ -1,3 +1,4 @@
+import { displayTiming } from '../display-timing'
 import { KERNEL_ERROR_CODES } from '../error-codes'
 import { wide_image_gaussian_pixels, wide_image_gaussian_source_window } from '../../generated/design-kernel/design_kernel'
 import { hostedDenseByteFrame } from './source-bitmap-grid'
@@ -93,17 +94,12 @@ import { quantized_tent_kernel_rgba, rational_tent_kernel_rgba, rational_large_t
  * uploads, filter kernels and decoded images all share it. An allocation that
  * does not fit first evicts resources whose GPU commands provably completed
  * (oldest first), and only then fails explicitly. */
-// Initial admission before the first scene. renderAttempt selects the actual
-// physical working-set budget. This renderer runs in a Worker on both hosts:
-// window/desktop globals and system RAM are not available-VRAM measurements.
+// Initial admission only. renderAttempt selects the physical working-set budget.
 const SURFACE_BUDGET_BYTES = DEFAULT_GPU_WORKING_BUDGET_BYTES
 /** Frame-scratch reclamation starts once the ledger passes this share and
  * destroys at most one bounded batch per completed checkpoint cycle. */
 const RECLAIM_BATCH_BYTES = 48 * 1024 * 1024
 const RECLAIM_BATCH_RESOURCES = 64
-/** Past this share a completed checkpoint also drops least-recently-used
- * images; they reload through the same deterministic decoder when sampled
- * again, so no pixel value can change. */
 import { CONSTANT_RGBA_F32, CONSTANT_RGBA_U32, MATERIAL_FIELD_KINDS, containsRect, gaussianRadii, isLevelKey, isSamplingFieldOverGuardError, materialFieldKey, mipLevelsFor, noGeometryWords, numKey, rgb, rotatedLocalCaptureRect, sameSurface, samplingFieldOverGuard, sketchBackdropReach, sketchFrostAperture, sketchGradientRanksPacked, spreadPathKey, type AtlasPage, type ManagedImageLoader, type Surface, type GpuRendererHost,
 } from './renderer-surface-math'
 export {
@@ -122,14 +118,9 @@ import { viewportRuns } from './viewport-runs'
 export class GpuRenderer {
   private canvasBlurEnabled = import.meta.env.VITE_DESIGN_CANVAS_BLUR_FLOAT !== '0'
   private encodeYield = new EncodeYield()
-  private displayFrequencyHz?: number
+  private timing = displayTiming()
   setDisplayFrequencyHz(hz?: number) {
-    this.displayFrequencyHz = typeof hz === 'number' && Number.isFinite(hz) && hz >= 1 && hz <= 1000 ? hz : undefined
-  }
-  private interactiveEncodeSliceMs() {
-    const hz = this.displayFrequencyHz
-    if (hz === undefined || hz <= 60) return 4
-    return Math.min(4, Math.max(1.5, Math.floor((1000 / hz) * 0.45 * 2) / 2))
+    if (this.timing.hz !== hz) this.timing = displayTiming(hz)
   }
   private frameCurrent?: () => boolean
   private displayBackpressure = false
@@ -171,7 +162,7 @@ export class GpuRenderer {
           finally { this.checkpointMs += performance.now() - started }
           this.checkFrameCurrent()
           const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-            this.scene?.queuedClippedMotion === true ? 1.5 : this.interactiveEncodeSliceMs()
+            this.scene?.queuedClippedMotion === true ? 1.5 : this.timing.encodeSliceMs
           this.encodeYield.begin(encodeSliceMs)
         } else this.driver.submitPending?.()
         const draws=this.driver.drawCalls,now=performance.now()

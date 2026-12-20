@@ -49,7 +49,15 @@ import { interfacePreference, type UiMode } from './interface-preference'
 import { sketchSourceDisabledFields, sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { CameraState, savedCamera } from './camera-state'
 import { zoomAt } from './canvas-camera'
-import { hasGradientBlur,hasLocalTools,hasRulerGuides,hasSchema12FrameProperties,hasImageAdjusts,hasPatternTiles } from './model'
+import {
+  type AutoLayout, type ComponentProperty, type DesignDocument, type DesignNode, type Kind, type Matrix, type Network, type Point,
+  blank, container, copyName, defaultLayout, defaultSizing, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
+  hasImageAdjusts, hasLayerExports, hasLocalTools, hasLocalVariableModes, hasPatternTiles, hasRulerGuides, hasSchema12FrameProperties,
+  hasSchema17Features, hasSchema18Features, hasSchema19Features, hasSchema20Features, hasSchema21Features, hasSchema22Features,
+  hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node, paint,
+  PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validateDocument,
+  validateMovedStructure, validateStructure,
+} from './model'
 import { canDeletePage, userPages } from './fig-document'
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
@@ -68,7 +76,6 @@ import { pruneAnimations, promoteLayoutSpacingSchema } from './animation'
 import { hasInvalidMotionPathTrim } from './motion-tracks'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
-import { hasExtendedPrototypeTriggers, PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA } from './model'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { editableNetwork } from './editable-network'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, SKETCH_PENCIL_COLOR, type PencilSettings } from './freehand'
@@ -79,43 +86,6 @@ import { breakOpenPageMaskChain, creationToolStaysArmed } from './shape-creation
 import { isEmptyLeafAlphaMask } from './mask-coverage'
 import { deeperSelectionHit, interactivePath, navigateSelection, shallowSelectionHit, sketchDeleteSuccessor } from './selection-hierarchy'
 import * as Components from './components'
-import type { ComponentProperty } from './model'
-import {
-  type DesignDocument,
-  type DesignNode,
-  type Kind,
-  type Point,
-  type Matrix,
-  type Network,
-  uid,
-  node,
-  copyName,
-  duplicateName,
-  paint,
-  blank,
-  demo,
-  container,
-  maskChild,
-  validateDocument,
-  hasSchema17Features,
-  hasSchema18Features,
-  hasSchema19Features,
-  hasSchema20Features,
-  hasSchema21Features,
-  hasSchema27Features,
-  hasSchema22Features,
-  hasSchema33Features,
-  hasSchema37Features,
-  hasLocalVariableModes,
-  hasStrokeMarkers,
-  hasLayerExports,
-  validateStructure,
-  validateMovedStructure,
-  identity,
-  defaultLayout,
-  defaultSizing,
-  type AutoLayout,
-} from './model'
 import {
   allParents,
   worldMatrix,
@@ -579,15 +549,106 @@ export class Editor {
   } | null = null
   // Internal reentrancy guard, not a capability exposed to UI callbacks.
   private propertyPreviewWrite = 0
-  /** Persistence must use authored state, never an uncommitted property preview. */
+  private transientPreview: {
+    base: DesignDocument
+    preview: DesignDocument
+    session: number
+    version: number
+    page: string
+    overPropertyPreview: boolean
+  } | null = null
+  private transientPreviewWrite = 0
+  /** Persistence must use authored state, never an uncommitted property or hover preview. */
   get authoredDocument() {
     const owner = this.propertyPreview
     // A replaced document is never masked by a stale lease. A newer selection
     // alone does not promote our own uncommitted preview to authored content.
-    return owner && this.transaction === owner.history && this.state.doc === owner.document &&
-      this.sessionGeneration === owner.session && this.state.version === owner.revision ? owner.history.doc : this.state.doc
+    if (owner && this.transaction === owner.history &&
+      this.sessionGeneration === owner.session && this.state.version === owner.revision &&
+      (this.state.doc === owner.document || (this.transientPreview?.overPropertyPreview &&
+        this.transientPreview.base === owner.document && this.state.doc === this.transientPreview.preview))) {
+      return owner.history.doc
+    }
+    const transient = this.transientPreview
+    if (transient && this.sessionGeneration === transient.session &&
+      this.state.version === transient.version && this.state.doc === transient.preview) {
+      return transient.base
+    }
+    return this.state.doc
   }
   get propertyPreviewActive() { return this.propertyPreview !== null }
+  get transientPreviewActive() { return this.transientPreview !== null }
+  /** Render a live non-destructive canvas preview (e.g. while hovering inspector
+   * dropdowns/swatches) without pushing undo history or dirtying save state. */
+  setTransientPreview(patcher: (draft: DesignDocument) => void): boolean {
+    if (this.disposed || this.state.busy) return false
+    if (this.transaction && !this.propertyPreview) return false
+    const current = this.transientPreview
+    const base = current && current.session === this.sessionGeneration &&
+      current.version === this.state.version && this.state.doc === current.preview
+      ? current.base
+      : (this.transientPreview = null, this.state.doc)
+    const overPropertyPreview = this.propertyPreview !== null
+    try {
+      const authored = produceDocumentDraft(base, draft => { patcher(draft as DesignDocument) })
+      if (authored === base) {
+        if (this.transientPreview) this.clearTransientPreview()
+        return true
+      }
+      if (authored.fonts !== base.fonts) activateDocumentFonts(authored)
+      const paused = this.pausesSmartLayout
+      const resolvedLayout = kernelLayout(authored, base, true, paused, this.state.page)
+      const laid = paused ? rebasePausedSmartLayouts(base, resolvedLayout) : resolvedLayout
+      const preview = shareDocument(base, laid)
+      const changed = documentTransitionNodeIds(base, preview)
+      if (changed) {
+        for (const id of changed) {
+          const n = preview.nodes[id]
+          if (n && n !== base.nodes[id]) invalidateGeometry(n)
+        }
+      }
+      this.transientPreview = {
+        base,
+        preview,
+        session: this.sessionGeneration,
+        version: this.state.version,
+        page: this.state.page,
+        overPropertyPreview,
+      }
+      this.transientPreviewWrite++
+      try {
+        this.setState({ doc: preview })
+      } finally {
+        this.transientPreviewWrite--
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+  /** Restore the pre-hover document if a transient preview is currently active. */
+  clearTransientPreview() {
+    const active = this.transientPreview
+    if (!active) return
+    this.transientPreview = null
+    if (this.disposed) return
+    if (this.sessionGeneration === active.session && this.state.version === active.version && this.state.doc === active.preview) {
+      if (active.preview.fonts !== active.base.fonts) activateDocumentFonts(active.base)
+      const changed = documentTransitionNodeIds(active.base, active.preview)
+      if (changed) {
+        for (const id of changed) {
+          const n = active.base.nodes[id]
+          if (n) invalidateGeometry(n)
+        }
+      }
+      this.transientPreviewWrite++
+      try {
+        this.setState({ doc: active.base })
+      } finally {
+        this.transientPreviewWrite--
+      }
+    }
+  }
   private repeatedDuplicate: (DuplicationRepeat & { document: DesignDocument; session: number; revision: number; pageId: string }) | null = null
   private clipboard: {
     nodes: Record<string, DesignNode>
@@ -854,6 +915,13 @@ export class Editor {
     // tree until release, undo, or a selection/page/tool change. Property
     // preview still publishes because the inspector owns that draft.
     // Angle, blur endpoints, and zoom focus use their live readouts, not this snapshot.
+    // Keep panel controls on the authored document while a transient hover preview
+    // is active so inspector pickers never flicker or reset on pointer move.
+    if (this.transientPreview && this.panelState &&
+      state.page === this.panelState.page &&
+      state.selection === this.panelState.selection && state.tool === this.panelState.tool &&
+      state.renamingLayer === this.panelState.renamingLayer &&
+      state.doc.id === this.panelState.doc.id) return this.panelState
     if (this.transaction && !this.propertyPreview && this.panelState &&
       state.page === this.panelState.page &&
       state.selection === this.panelState.selection && state.tool === this.panelState.tool &&
@@ -861,6 +929,7 @@ export class Editor {
       state.doc.id === this.panelState.doc.id) return this.panelState
     if (!this.panelState || !this.samePanelStateExceptView(this.panelState)) {
       const { view: _view, ...next } = state
+      if (this.transientPreview) next.doc = this.authoredDocument
       this.panelState = next
     }
     this.panelStateSource = state
@@ -922,7 +991,17 @@ export class Editor {
     cameraWrite?: 'command' | 'coalesced',
   ) {
     let propertyNavigationCurrent: (() => boolean) | undefined
-    if (this.propertyPreview && !this.propertyPreviewWrite) {
+    if (this.transientPreview && !this.transientPreviewWrite) {
+      if (patch.doc && patch.doc !== this.state.doc) {
+        // Real document writes supersede transient hover previews.
+        this.transientPreview = null
+      } else if ((patch.page !== undefined && patch.page !== this.state.page) ||
+        (patch.selection !== undefined && JSON.stringify(patch.selection) !== JSON.stringify(this.state.selection)) ||
+        (patch.tool !== undefined && patch.tool !== this.state.tool)) {
+        this.clearTransientPreview()
+      }
+    }
+    if (this.propertyPreview && !this.propertyPreviewWrite && !this.transientPreviewWrite) {
       if (patch.doc && patch.doc !== this.state.doc) {
         // An externally adopted snapshot supersedes the lease. Never restore its
         // base over the newer document or selection, including a same-id load.
@@ -1243,11 +1322,11 @@ export class Editor {
     renewComponentResolution(result.document)
     if (result.revision === revision) return
     if (amend) this.undoStack.pop()
-    this.undoStack.push({ page: previous ? previous.page : h.page,
-      selection: previous ? [...previous.selection] : h.undoSelection ?? h.selection,
+    if (!amend || result.undoDepth > this.undoStack.length) this.undoStack.push({
+      page: previous ? previous.page : h.page, selection: previous ? [...previous.selection] : h.undoSelection ?? h.selection,
       label: previous ? previous.label : h.label, pointEdit: previous ? previous.pointEdit : h.pointEdit,
       afterPage: this.state.page, afterSelection: [...this.state.selection] })
-    this.undoStack = this.undoStack.slice(-result.undoDepth)
+    this.undoStack = result.undoDepth ? this.undoStack.slice(-result.undoDepth) : []
     this.redoStack = []
     const repeat = this.repeatedDuplicate
     this.repeatedDuplicate = repeat && repeat.document === h.doc && repeat.session === this.sessionGeneration &&
@@ -1279,6 +1358,7 @@ export class Editor {
     pointEdit?: PointEditHistory,
   ) {
     if(this.restricted(label)){this.lastChangeOutcome='rejected';this.notify(this.mutationRestriction||'');return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction||''}}
+    if (!this.transientPreviewWrite) this.clearTransientPreview()
     if (!this.propertyPreviewWrite && !this.settleOwnedPropertyPreview('edit')) {
       this.lastChangeOutcome = 'rejected'
       return { status: 'rejected' as const, revision: this.state.version, message: '请先完成颜色输入' }
@@ -1629,6 +1709,7 @@ export class Editor {
   }
   /** Acquire only after earlier input drafts settle; never borrow a pointer tx. */
   acquirePropertyPreview(targets: readonly PaintColorTarget[]): PropertyPreviewLease | null {
+    this.clearTransientPreview()
     if (this.disposed || this.state.busy || this.transaction || !commitPendingEdits(this)) return null
     if (this.transaction || !targets.length || targets.length > 1000) return null
     const seen = new Set<string>(), parents = allParents(this.state.doc)
@@ -1680,11 +1761,13 @@ export class Editor {
   }
   isPropertyPreviewCurrent(lease: PropertyPreviewLease): boolean {
     const owner = this.propertyPreview
+    const docMatches = !!owner && (this.state.doc === owner.document ||
+      (!!this.transientPreview?.overPropertyPreview && this.transientPreview.base === owner.document && this.state.doc === this.transientPreview.preview))
     return !!owner && owner.lease === lease && !this.disposed && this.transaction === owner.history &&
       this.sessionGeneration === owner.session && this.state.version === owner.revision &&
-      this.state.doc === owner.document && this.state.page === owner.history.page &&
+      docMatches && this.state.page === owner.history.page &&
       JSON.stringify(this.state.selection) === JSON.stringify(owner.history.selection) &&
-      owner.targets.every(target => this.propertyTargetCurrent(this.state.doc, target))
+      owner.targets.every(target => this.propertyTargetCurrent(owner.document, target))
   }
   setPropertyPreviewValidity(lease: PropertyPreviewLease, valid: boolean): boolean {
     if (!this.isPropertyPreviewCurrent(lease)) return false
@@ -1692,6 +1775,7 @@ export class Editor {
     return true
   }
   previewProperty(lease: PropertyPreviewLease, patch: SolidFillDraft): PropertyPreviewResult {
+    this.clearTransientPreview()
     if (!this.isPropertyPreviewCurrent(lease)) return 'stale'
     const owner = this.propertyPreview!
     if (Object.keys(patch).some(key => key !== 'color' && key !== 'opacity') ||
@@ -1747,6 +1831,7 @@ export class Editor {
     return false
   }
   commitProperty(lease: PropertyPreviewLease): PropertyPreviewResult {
+    this.clearTransientPreview()
     if (!this.isPropertyPreviewCurrent(lease)) return 'stale'
     const owner = this.propertyPreview!
     if (!owner.valid) return 'blocked'
@@ -1800,6 +1885,7 @@ export class Editor {
     return !verified ? 'rejected' : changed ? 'committed' : 'unchanged'
   }
   cancelProperty(lease: PropertyPreviewLease): PropertyPreviewResult {
+    this.clearTransientPreview()
     const owner = this.propertyPreview
     if (!owner || owner.lease !== lease) return 'stale'
     // A stale capability must not roll back another transaction or a newer doc.
@@ -1899,6 +1985,7 @@ export class Editor {
     return true
   }
   begin(label: string, undoSelection?: readonly string[]) {
+    this.clearTransientPreview()
     if (!this.settleOwnedPropertyPreview('edit')) return
     if (!this.transaction) {
       const history = this.history(label)
@@ -2134,6 +2221,7 @@ export class Editor {
       ? tool : 'select'
   }
   undo(source: EditorEditEvent['source'] = 'user') {
+    this.clearTransientPreview()
     if(this.restricted(this.undoStack.at(-1)?.label)){this.notify(this.mutationRestriction||'');return}
     this.repeatedDuplicate = null
     // First Undo only cancels the owned draft or active drag transaction, not the preceding authored edit.
@@ -2176,7 +2264,28 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
+  /** Roll back only the exact latest uncommitted turn entry issued by `receipt`. */
+  rollbackCommittedEdit(receipt: CommittedEditReceipt): boolean {
+    const latest = this.undoStack.at(-1)
+    if (!latest || !this.historyCore || this.amendableHistoryEntries.get(receipt) !== latest ||
+      receipt.document !== this.state.doc || receipt.session !== this.sessionGeneration ||
+      receipt.revision !== this.state.version) return false
+    const rolled = this.historyCore.rollbackLast(this.historyCore.revision)
+    if (!rolled) return false
+    this.undoStack.pop(); this.redoStack = []; this.repeatedDuplicate = null
+    activateDocumentFonts(rolled.document); retirePoseDocument(rolled.document); renewComponentResolution(rolled.document)
+    const editIdentity = { documentId: rolled.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
+    const notificationFailure = this.publishCommittedState({
+      page: latest.page, selection: [...latest.selection], doc: rolled.document, tool: this.state.tool,
+      commentSelection: undefined, commentDraft: undefined, editingVertex: null, editingVertices: [],
+      version: editIdentity.revision, message: '',
+    })
+    this.publishEdit('undo', latest.label, 'user', editIdentity)
+    if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
+    return true
+  }
   redo(source: EditorEditEvent['source'] = 'user') {
+    this.clearTransientPreview()
     if(this.restricted(this.redoStack.at(-1)?.label)){this.notify(this.mutationRestriction||'');return}
     this.repeatedDuplicate = null
     if (!this.settleOwnedPropertyPreview('edit')) return
@@ -2241,6 +2350,7 @@ export class Editor {
   }
   load(value: unknown, preserveView=false, restoreTabView=false, restoreHistory=false) {
     if (this.disposed) return false
+    this.clearTransientPreview()
     this.clearDeferredPanelCommit()
     if (!this.settleOwnedPropertyPreview('navigation') || !commitPendingEdits(this)) return false
     this.pasteRootContainer = undefined
@@ -5284,6 +5394,7 @@ export class Editor {
     this.saveCamera()
     this.releaseCameraLifecycle?.()
     this.releaseCameraLifecycle = undefined
+    this.clearTransientPreview()
     if (this.propertyPreview) this.cancelProperty(this.propertyPreview.lease)
     this.disposed = true
     this.historyCore?.free()

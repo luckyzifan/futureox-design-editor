@@ -125,19 +125,7 @@ type ImageTableRetirement = {
  * adapter/device/pipeline rebuild. Idle entries are reaped so the memory
  * returns when no recovery follows (freeGPUMemoryForWorker semantics). */
 const PARKED_REAP_MS = 30_000
-function boundedDisplayRadius(radius: number, limit: number, channels = 15) {
-  return Number.isFinite(limit) && limit > 0 && limit <= 32 && Number.isFinite(radius) &&
-    radius > 0 && radius <= limit && channels === 15 && Math.ceil(Math.fround(radius)) === Math.ceil(radius)
-}
-function displayFilterPass(enabled: boolean, limit: number | undefined, prepared: boolean,
-  u: Float32Array, channels: number, filter?: {kind: 'tent'; radius: number}) {
-  if (!enabled || u[16] !== 22 || u[39] === 2 || u[39] === 4) return false
-  if (limit === undefined) return true // Existing unbounded web display contract.
-  // The rational and display coefficient textures have different layouts.
-  // Keep the original radius, not just its rounded uniform, in the decision.
-  return prepared && filter?.kind === 'tent' && Math.fround(filter.radius) === u[36] &&
-    boundedDisplayRadius(filter.radius, limit, channels)
-}
+import { boundedDisplayRadius, displayFilterPass } from './display-filter-pass'
 type ParkedDriver = {
   driver: WebGpuDriver
   key: string
@@ -145,33 +133,8 @@ type ParkedDriver = {
   reaper: ReturnType<typeof setTimeout>
 }
 
-/** Format a bounded, sanitized WebGPU adapter label from `GPUAdapterInfo` so
- * users on dual-GPU Windows hosts can see whether Chromium selected an iGPU
- * or dGPU even when `info.description` is masked to an empty string (#2218). */
-export function formatWebGpuAdapterLabel(info?: {
-  vendor?: string
-  architecture?: string
-  device?: string
-  description?: string
-} | null): string {
-  const clean = (raw?: string) =>
-    typeof raw === 'string'
-      ? raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/[\\/]/g, ' ').replace(/\s+/g, ' ').trim()
-      : ''
-  const description = clean(info?.description)
-  const vendor = clean(info?.vendor)
-  const architecture = clean(info?.architecture)
-  const device = clean(info?.device)
-  let label = description
-  if (label && vendor && !label.toLowerCase().includes(vendor.toLowerCase())) {
-    label = `${vendor} ${label}`
-  }
-  if (!label) {
-    label = [vendor, architecture, device].filter(Boolean).join(' ')
-  }
-  return (label || 'WebGPU').slice(0, 96)
-}
-
+import { formatWebGpuAdapterLabel } from './adapter-label'
+export { formatWebGpuAdapterLabel }
 export class WebGpuDriver implements Driver {
   private gaussianAutoEnabled=import.meta.env.VITE_DESIGN_GAUSSIAN_AUTO!=='0'
   private gaussianPrefixRequested=false
@@ -508,7 +471,7 @@ export class WebGpuDriver implements Driver {
   private releasePose = false
   private clippedViewport = false
   private releaseFence?: { device: GPUDevice; epoch: number; completion: Promise<void> }
-  private periodicFence?: { device: GPUDevice; epoch: number; completion: Promise<void> }
+  private periodicFence?: { device: GPUDevice; epoch: number; completion: Promise<undefined | { error: unknown }> }
   waitForRasterTurn() {
     const fence = this.releaseFence
     if (!fence) return
@@ -4616,12 +4579,15 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const prior = this.periodicFence
       this.periodicFence = undefined
       if (prior && prior.device === this.device) {
-        await prior.completion
+        const failure = await prior.completion
+        if (failure) { releasePendingStaging(); throw failure.error }
         if (!this.lost) this.completedResourceEpoch = Math.max(this.completedResourceEpoch, prior.epoch)
         if (this.lost) { releasePendingStaging(); throw new Error('GPU 设备已丢失') }
       }
-      const nextCompletion = this.waitForQueue('periodic', undefined, true)
-      void nextCompletion.catch(() => {})
+      // Observe rejection immediately and propagate the same failure when
+      // the next periodic submission consumes this fence.
+      const nextCompletion = this.waitForQueue('periodic', undefined, true).then(
+        () => undefined, (error: unknown) => ({ error }))
       this.periodicFence = { device: this.device, epoch: this.resourceEpoch, completion: nextCompletion }
       this.presentationSubmissions = 0
     } else if (waitReason) {
