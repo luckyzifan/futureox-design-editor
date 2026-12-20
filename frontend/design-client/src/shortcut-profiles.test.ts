@@ -213,6 +213,20 @@ describe('bounded keyboard presets', () => {
     expect(drawEntries.find(item => item.id === 'set-tool-brush')?.shortcut).toBe('B')
     expect(drawEntries.find(item => item.id === 'set-tool-code-block')?.shortcut).toBeUndefined()
   })
+  test('#4491 Figma vector edit maps B to the paint bucket', async () => {
+    const design: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma' }
+    const vector: ShortcutContext = { ...design, vectorEdit: true }
+    expect(resolveShortcut(key('b'), vector)?.command).toBe('set-tool-paint-bucket')
+    expect(resolveShortcut(key('b'), design)?.command).toBe('set-tool-code-block')
+    expect(shortcutLabel('set-tool-paint-bucket', vector)).toBe('B')
+    expect(shortcutLabel('set-tool-code-block', vector)).toBeUndefined()
+    const { editor } = fixture(), before = editor.state.doc
+    editor.set({ tool: 'vector' })
+    expect(await dispatchEditorShortcut(editor, key('b'), design)).toBe(true)
+    expect(editor.state.tool).toBe('paint-bucket')
+    expect(editor.state.doc).toBe(before)
+    expect(editor.canUndo).toBe(false)
+  })
   test.each(contexts)('menu hints match the actual dispatcher: $profile $platform desktop=$desktop', context => {
     const { editor, a, b } = fixture(); editor.select([a.id, b.id]);
     for (const item of canvasMenuItems(editor, context)) expect(item.shortcut).toBe(shortcutLabel(item.command, context))

@@ -187,11 +187,30 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
                 else { continue };
                 let Some(point) = point else { continue };
                 let mirrored = Point::new(at.x * 2. - point.x, at.y * 2. - point.y);
-                let Some(other) = r.network.edges.iter().position(|candidate| {
-                    candidate.id != edited.id && (candidate.from == vertex || candidate.to == vertex)
-                }) else { continue };
+                // A branch hub (degree 3+) has no unique sister handle.
+                // Mirroring the first sibling would silently bend an unrelated
+                // branch, so constrain mirroring to ordinary degree-2 anchors.
+                let mut degree = 0usize;
+                let mut other = None;
+                for (index, candidate) in r.network.edges.iter().enumerate() {
+                    if candidate.from == vertex {
+                        degree += 1;
+                        if candidate.id != edited.id {
+                            other = Some((index, "c1"));
+                        }
+                    }
+                    if candidate.to == vertex {
+                        degree += 1;
+                        if candidate.id != edited.id {
+                            other = Some((index, "c2"));
+                        }
+                    }
+                }
+                if degree > 2 {
+                    continue;
+                }
+                let Some((other, other_control)) = other else { continue };
                 let other_edge = &r.network.edges[other];
-                let other_control = if other_edge.from == vertex { "c1" } else { "c2" };
                 let existing = if other_control == "c1" { other_edge.c1 } else { other_edge.c2 };
                 let value = if asymmetric {
                     let length = existing.map_or(0., |handle| (handle - at).length());
@@ -711,6 +730,93 @@ mod tests {
         // delta; handles move at most ~3.7x the pointer instead of 33x.
         assert!((at(c, 0.1) - Point::new(10., 30.)).length() < 1e-9);
         assert!((c[1].y - c[0].y) <= 30. * 4.);
+    }
+    #[test]
+    fn bend_does_not_mirror_an_unrelated_branch_at_a_hub() {
+        let mut r = request("bend");
+        r.edge = Some("e1".into());
+        r.network = Network {
+            vertices: vec![
+                Vertex { id: "h".into(), x: 0., y: 0. },
+                Vertex { id: "a".into(), x: 100., y: 0. },
+                Vertex { id: "b".into(), x: -50., y: 80. },
+                Vertex { id: "c".into(), x: -50., y: -80. },
+            ],
+            edges: vec![
+                Edge {
+                    id: "e1".into(),
+                    from: "h".into(),
+                    to: "a".into(),
+                    c1: Some(Point::new(30., 0.)),
+                    c2: Some(Point::new(70., 40.)),
+                },
+                Edge {
+                    id: "e2".into(),
+                    from: "b".into(),
+                    to: "h".into(),
+                    c1: None,
+                    c2: Some(Point::new(-20., 30.)),
+                },
+                Edge {
+                    id: "e3".into(),
+                    from: "c".into(),
+                    to: "h".into(),
+                    c1: None,
+                    c2: Some(Point::new(-20., -30.)),
+                },
+            ],
+            filled_faces: None,
+            curve_modes: Some(Box::new(std::collections::BTreeMap::from([(
+                "h".into(),
+                crate::scene::CurveMode::Mirrored,
+            )]))),
+            fill_rule: "evenodd".into(),
+        };
+        let out = apply(r).unwrap();
+        let edge = |id: &str| out.network.edges.iter().find(|e| e.id == id).unwrap();
+        assert_ne!(edge("e1").c1, Some(Point::new(30., 0.)));
+        assert_eq!(edge("e2").c2, Some(Point::new(-20., 30.)));
+        assert_eq!(edge("e3").c2, Some(Point::new(-20., -30.)));
+    }
+    #[test]
+    fn bend_mirrors_the_unique_sister_handle_at_a_degree_two_anchor() {
+        let mut r = request("bend");
+        r.network = Network {
+            vertices: vec![
+                Vertex { id: "z".into(), x: -100., y: 0. },
+                Vertex { id: "a".into(), x: 0., y: 0. },
+                Vertex { id: "b".into(), x: 100., y: 0. },
+            ],
+            edges: vec![
+                Edge {
+                    id: "e0".into(),
+                    from: "z".into(),
+                    to: "a".into(),
+                    c1: None,
+                    c2: Some(Point::new(-30., 0.)),
+                },
+                Edge {
+                    id: "e".into(),
+                    from: "a".into(),
+                    to: "b".into(),
+                    c1: Some(Point::new(30., 0.)),
+                    c2: None,
+                },
+            ],
+            filled_faces: None,
+            curve_modes: Some(Box::new(std::collections::BTreeMap::from([(
+                "a".into(),
+                crate::scene::CurveMode::Mirrored,
+            )]))),
+            fill_rule: "evenodd".into(),
+        };
+        r.edge = Some("e".into());
+        r.delta = Point::new(0., 30.);
+        let out = apply(r).unwrap();
+        let edited = out.network.edges.iter().find(|e| e.id == "e").unwrap();
+        let sister = out.network.edges.iter().find(|e| e.id == "e0").unwrap();
+        let c1 = edited.c1.unwrap();
+        assert_eq!(sister.c2, Some(Point::new(-c1.x, -c1.y)));
     }
     #[test]
     fn cut_cubic_retains_the_curve_exactly() {

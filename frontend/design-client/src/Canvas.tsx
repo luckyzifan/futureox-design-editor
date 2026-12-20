@@ -39,7 +39,6 @@ import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-
 
 import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, measurementHoverTarget, readoutAtPoint, spacingInteraction, SPACING_RED, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
 import { localMeasurementSpace } from './canvas-measurement-space'
-import { nearestGeometrySnap } from './snap-to-geometry'
 import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
 
@@ -151,7 +150,8 @@ import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-fr
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientSupportsCrossAxis, maxCornerRadius as maxRectCornerRadius, readGradientCrossRadius, rectangleCornerTarget, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
-import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseHandleHit, shapeParameterCaption } from './shape-control-handles'
+import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseArcInnerRadius, ellipseHandleHit, shapeParameterCaption } from './shape-control-handles'
+import { previewVectorVertexDrag, vectorEdgeBendParameter, vectorEdgeBendPatch } from './vector-edit-gestures'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
@@ -159,7 +159,7 @@ import { isAlignmentCommand } from './alignment-availability'
 import { editablePointNetwork } from './editable-network'
 import { selectAllVectorAnchors } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
-import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, dragBezierHandle, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
+import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
 
 import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
@@ -971,7 +971,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // tools accumulate samples and must continue receiving every input event.
     // Rotate is applied in this event. A frame queue left the right-hand angle
     // on an older sample, then pointer-up snapped it to the pointer.
-    const latestOnly = active && (['move','pan','resize','scale','parameter','handle','width','crop','marquee','zoom'].includes(active.kind) ||
+    const latestOnly = active && (['move','pan','resize','scale','parameter','handle','bend','width','crop','marquee','zoom'].includes(active.kind) ||
       active.kind === 'vertex' && !!active.node)
     if (!hover && !latestOnly) { moveCallback.current(event); return }
     if (active && event.pointerId !== active.pointerId) return
@@ -2971,7 +2971,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         setPen(null)
         penRef.current = null
         pendingEditsChanged(editor)
-        editor.set({ tool: 'select', editingVertex: null })
+        editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
         if (!cancelOnly && !(shortcutContext.uiMode === 'sketch' &&
             !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && editor.selectParent())) editor.clearSelection()
         editor.hoverLayer(null, 'canvas')
@@ -2988,12 +2988,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         if (e.shiftKey) {
           if (penRef.current) finishPen()
-          editor.set({ tool: 'select', editingVertex: null })
+          editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
           editor.selectParent()
           return
         }
         if (editor.state.tool === 'vector') {
-          editor.set({ tool: 'select', editingVertex: null })
+          editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
           return
         }
         if (penRef.current) {
@@ -4136,7 +4136,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // A later move past the threshold replaces it with the drag span.
       updateCreation(drag.current, { shift: e.shiftKey, alt: e.altKey })
     }
-    if (['move', 'resize', 'scale', 'rotate', 'vertex', 'handle'].includes(dragKind))
+    if (['move', 'resize', 'scale', 'rotate', 'vertex', 'handle', 'bend'].includes(dragKind))
       editor.begin(
         {
           move: '移动图层',
@@ -4145,6 +4145,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           rotate: '旋转图层',
           vertex: '移动矢量节点',
           handle: '调整贝塞尔曲线',
+          bend: '弯折路径线段',
         }[dragKind as 'move'],
         dragKind === 'move' ? drag.current.originSelection : undefined,
       )
@@ -4814,9 +4815,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const origin = apply(inverse(d.matrices[d.node.id]), d.start)
         const base = { startAngle: 0, sweepAngle: Math.PI * 2, innerRadius: 0, ...d.node.arc }
         if (d.parameter === 'arcInner') {
-          const unit = (point: Point) => ({ x: (point.x - d.node!.width / 2) / (d.node!.width / 2), y: (point.y - d.node!.height / 2) / (d.node!.height / 2) })
-          const at = unit(local), from = unit(origin)
-          base.innerRadius = Math.max(0, Math.min(1, base.innerRadius + Math.hypot(at.x, at.y) - Math.hypot(from.x, from.y)))
+          base.innerRadius = ellipseArcInnerRadius(d.node.width, d.node.height, base, local)
           editor.preview({ [d.node.id]: { arc: base } })
           return
         }
@@ -5082,76 +5081,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       return
     }
-    if (d.kind === 'vertex' || d.kind === 'handle') {
-      if (!d.node?.network) return
-      const screen = pointerScreen
-      if (screen.x === d.screen.x && screen.y === d.screen.y) {
-        const originalNetwork = d.sizes?.[d.node.id]?.network
-        const live = editor.state.doc.nodes[d.node.id]
-        if (live.network !== originalNetwork || d.sampledMovement && d.node.vectorGeometry?.cornerSource)
-          editor.preview({ [d.node.id]: { ...d.node, network: originalNetwork } })
-        return
-      }
-      const n = d.node,
-        network = structuredClone(n.network)!
-      const geometrySnap = d.kind === 'vertex' && editor.state.snap && !e.metaKey && !e.ctrlKey && d.vertex
-        ? nearestGeometrySnap({
-            doc: editor.state.doc, pageId: editor.state.page, parents: editor.parentMap(),
-            excludeId: n.id, point: p, radius: 6 / Math.max(1e-6, editor.state.view.zoom),
-          })
-        : null
-      const pointer = geometrySnap?.point ?? (d.kind === 'vertex' && vectorPointSnaps(editor.state.snapPixels, e.ctrlKey, editor.state.view.zoom) ? kernelSnapPoint(p) : p)
-      const matrix = worldMatrix(editor.state.doc, n.id, editor.parentMap())
-      const localFromWorld = inverse(matrix)
-      const local = apply(localFromWorld, pointer)
-      if (d.kind === 'vertex') {
-        const start = apply(localFromWorld, d.start)
-        const delta = { x: local.x - start.x, y: local.y - start.y }
-        if (geometrySnap && d.vertex) {
-          const anchor = network.vertices.find(v => v.id === d.vertex)
-          if (!anchor) return
-          const target = local
-          delta.x = target.x - anchor.x
-          delta.y = target.y - anchor.y
-        } else if (uiMode === 'sketch' && d.vertex) {
-          const anchor = network.vertices.find(v => v.id === d.vertex)
-          if (!anchor) return
-          const origin = apply(matrix, anchor)
-          let dx = p.x - d.start.x, dy = p.y - d.start.y
-          if (e.shiftKey) {
-            if (Math.abs(dx) > Math.abs(dy)) dy = 0
-            else dx = 0
-          }
-          const step = editor.state.sketchPointSnap ?? (editor.state.snapPixels ? 1 : 0)
-          const snap = (n:number) => !step || e.ctrlKey || e.shiftKey ? n : Math.round(n / step) * step
-          const target = apply(localFromWorld, { x:snap(origin.x+dx), y:snap(origin.y+dy) })
-          delta.x = target.x-anchor.x
-          delta.y = target.y-anchor.y
-        }
-        if (delta.x === 0 && delta.y === 0) return
-        Object.assign(network,translateVertices(network,d.vertices||[d.vertex!],delta))
-      } else {
-        const sourceEdge = n.network!.edges.find(edge => edge.id === d.edge)
-        const anchorId = d.control === 'c1' ? sourceEdge?.from : sourceEdge?.to
-        const anchor = n.network!.vertices.find(vertex => vertex.id === anchorId)
-        let handle = local
-        if (e.shiftKey && anchor) handle = apply(localFromWorld, constrainToAngles(apply(matrix, anchor), p))
-        const independent = uiMode === 'sketch' ? e.metaKey : e.altKey
-        const edited = dragBezierHandle(n.network!, d.edge!, d.control!, handle, independent)
-        const previous = n.network!.edges.find(edge => edge.id === d.edge)?.[d.control!]
-        const current = edited.edges.find(edge => edge.id === d.edge)?.[d.control!]
-        if (previous && current && previous.x === current.x && previous.y === current.y && !independent && !e.shiftKey) return
-        Object.assign(network, edited)
-      }
-      // The draft has one geometry authority. A rounded straight contour
-      // rebuilds its curves from the moved anchors and retained radii.
-      try {
-        editor.preview({ [n.id]: pointNetworkPatch(n, network) })
-      } catch {
-        editor.notify('此位置无法保留矢量圆角')
-      }
+    if (d.kind === 'bend' && d.node && d.edge) {
+      const transform = inverse(d.matrices[d.node.id])
+      const startLocal = apply(transform, d.start), local = apply(transform, p)
+      d.bendParameter ??= vectorEdgeBendParameter(d.node, d.edge, startLocal, uiMode === 'sketch') ?? undefined
+      if (d.bendParameter === undefined) return
+      const patch = vectorEdgeBendPatch(d.node, d.edge, d.bendParameter, startLocal, local, uiMode === 'sketch')
+      if (patch) editor.preview({ [d.node.id]: patch })
       return
     }
+    if (previewVectorVertexDrag(editor, d, p, pointerScreen, e, uiMode)) return
     const duplicateMove = d.kind === 'move' && !d.moveFromAnywhere && e.altKey
     let transform: Matrix = translate(p.x - d.start.x, p.y - d.start.y)
     let moveGuides: MoveGuides = {}
@@ -5654,7 +5593,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
     } else if(d.kind==='pivot') {
       // The origin is an editing handle, not document geometry or undo state.
-    } else if ((d.kind === 'vertex' || d.kind === 'handle') &&
+    } else if ((d.kind === 'vertex' || d.kind === 'handle' || d.kind === 'bend') &&
         release.x === d.screen.x && release.y === d.screen.y) {
       // Restoring a derived network can leave optional own-properties with
       // undefined values. The unchanged pointer gesture owns no authored edit;
@@ -5964,7 +5903,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   )
   function replayDragModifiers(event: KeyboardEvent) {
     const active = drag.current
-    if (!active || !['move', 'resize', 'scale', 'rotate', 'parameter', 'width', 'handle', 'vertex', 'zoom'].includes(active.kind)) return false
+    if (!active || !['move', 'resize', 'scale', 'rotate', 'parameter', 'width', 'handle', 'vertex', 'bend', 'zoom'].includes(active.kind)) return false
     // A key can arrive before the first animation frame. Consume that latest
     // owner sample now, so an older queued modifier state cannot overwrite it.
     const input = queuedMove.current?.event || active.lastInput
@@ -7172,6 +7111,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           onStartHandleOrVertex={(e, kind, nodeId, vertex, edge, control) =>
             start(e, kind, undefined, nodeId, vertex, edge, control)
           }
+          onStartEdgeBend={(e, nodeId, edgeId) => start(e, 'bend', undefined, nodeId, undefined, edgeId)}
           activeCropNode={activeCropNode}
           cropFill={cropFill}
           cropImageTransform={cropImageTransform}

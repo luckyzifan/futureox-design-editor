@@ -80,6 +80,9 @@ function pointer(type: string, x: number, y: number, options: MouseEventInit = {
   Object.defineProperties(event, { pointerId: { value: pointerId }, isPrimary: { value: true }, pointerType: { value: 'mouse' } })
   target.dispatchEvent(event); return event
 }
+async function runFrames() {
+  await act(async () => { for (const [id, fn] of [...frames]) { frames.delete(id); fn(performance.now()) } })
+}
 function key(value: string, options: KeyboardEventInit = {}, type = 'keydown', target: EventTarget = host()) {
   const event = new KeyboardEvent(type, { key: value, code: value.length === 1 ? `Key${value.toUpperCase()}` : value, bubbles: true, cancelable: true, ...options })
   target.dispatchEvent(event); return event
@@ -313,4 +316,55 @@ test('set-tool-vector-lasso: selected path uses vertex selection instead of root
   const n = diagonal(); await render([n]); await act(async () => editor.select([n.id])); const before = editor.state.doc, network = editableNetwork(before.nodes[n.id])
   await activate('set-tool-vector-lasso'); await lasso()
   expect(editor.state.tool).toBe('vector'); expect(editor.state.selection).toEqual([n.id]); expect(editor.state.editingVertices).toEqual([network.vertices[0].id]); unchanged(before)
+})
+test('#4491 Figma Shift-drag locks a vector anchor to an axis and Enter/Escape clear editingVertices', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' }); shortcutPreference.set('figma-like')
+  const n = diagonal(); const before = await render([n])
+  const first = editableNetwork(before.nodes[n.id]).vertices[0]
+  await act(async () => { editor.select([n.id]); editor.set({ tool: 'vector', editingVertex: first.id, editingVertices: [first.id] }) })
+  const anchor = mount.querySelector(`[data-testid="vector-anchor"][data-vertex-id="${first.id}"]`)!
+  expect(anchor).not.toBeNull()
+  await act(async () => pointer('pointerdown', 100, 100, { shiftKey: true }, anchor))
+  await act(async () => pointer('pointermove', 150, 120, { shiftKey: true }))
+  await runFrames()
+  await act(async () => pointer('pointerup', 150, 120, { shiftKey: true }))
+  const moved = editor.state.doc.nodes[n.id].network!.vertices.find(vertex => vertex.id === first.id)!
+  expect(moved.x).toBeCloseTo(50, 6)
+  expect(moved.y).toBeCloseTo(0, 6)
+  expect(editor.state.tool).toBe('vector')
+  await act(async () => key('Enter'))
+  expect(editor.state.tool).toBe('select')
+  expect(editor.state.editingVertex).toBeNull()
+  expect(editor.state.editingVertices).toEqual([])
+  await act(async () => { editor.set({ tool: 'vector', editingVertex: moved.id, editingVertices: [moved.id] }); key('Escape') })
+  expect(editor.state.tool).toBe('select')
+  expect(editor.state.editingVertex).toBeNull()
+  expect(editor.state.editingVertices).toEqual([])
+})
+test('#4491 Figma Cmd-drag on a vector edge quick-bends that segment in one undoable edit', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' }); shortcutPreference.set('figma-like')
+  const n = diagonal(); const before = await render([n])
+  await act(async () => { editor.select([n.id]); editor.set({ tool: 'vector' }) })
+  const edge = mount.querySelector('[data-testid="vector-edge-hit"]')!
+  expect(edge).not.toBeNull()
+  await act(async () => pointer('pointerdown', 150, 150, { metaKey: true }, edge))
+  await act(async () => pointer('pointermove', 170, 130, { metaKey: true }))
+  await runFrames()
+  await act(async () => pointer('pointerup', 170, 130, { metaKey: true }))
+  const result = editor.state.doc.nodes[n.id]
+  expect(result.network?.edges[0].c1).toBeDefined()
+  expect(result.network?.edges[0].c2).toBeDefined()
+  const points = result.network!.vertices.map(vertex => apply(worldMatrix(editor.state.doc, n.id), vertex))
+  expect(points).toEqual([{ x: 100, y: 100 }, { x: 200, y: 200 }])
+  expect(editor.state.tool).toBe('vector')
+  await history(before)
+})
+test('#4491 pressing B in Figma vector edit switches to the paint bucket without document history', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' }); shortcutPreference.set('figma-like')
+  const n = diagonal(); const before = await render([n])
+  await act(async () => { editor.select([n.id]); editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] }) })
+  await act(async () => { key('b'); for (let i = 0; i < 8; i++) await Promise.resolve() })
+  expect(editor.state.tool).toBe('paint-bucket')
+  expect(editor.state.doc).toBe(before)
+  expect(editor.canUndo).toBe(false)
 })
