@@ -1,3 +1,4 @@
+import { isPluginParameterValue, type PluginParameterValue } from './parameter-values'
 import { newQuickJSWASMModuleFromVariant, shouldInterruptAfterDeadline, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten-core'
 import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
 import { AutomationError } from '../../automation/types'
@@ -12,6 +13,7 @@ import {
 } from './session'
 import type { PluginDocumentChanges } from './document-changes'
 import type { PluginEditorEvent } from './ui-document'
+import type { SketchProcessRunner } from './sketch-process'
 
 const CLOSED_PREFIX = '__futureox_plugin_closed__:'
 let quickJsModule: Promise<QuickJSWASMModule> | null = null
@@ -51,7 +53,7 @@ export type PluginHooks = {
   /** Manifest menu command. Omitted when the plugin has no menu. */
   command?: string
   /** Quick-action values supplied by the host. Without a prompt the run event omits parameters. */
-  parameters?: Readonly<Record<string, string | boolean>>
+  parameters?: Readonly<Record<string, PluginParameterValue>>
   /** Launch context the editor asks for. The manifest and capabilities choose the final one. */
   mode?: PluginLaunchMode
   isModeCurrent?: () => boolean
@@ -68,6 +70,8 @@ export type PluginHooks = {
   systemFonts?: PluginSystemFonts
   /** use_figma file key. The Plugins panel does not set it, so figma.fileKey stays null there. */
   fileKey?: string | null
+  /** Host locale used by Sketch NSLocale compatibility. */
+  locale?: string
   /** Host operations this launch rejects before they touch the document. */
   rejectOps?: ReadonlySet<string>
   /** Host-owned canvas viewport dimensions used for figma.viewport.center / zoom / scrollAndZoomIntoView. */
@@ -76,9 +80,21 @@ export type PluginHooks = {
   limits?: PluginHostLimitOverrides
   /** Optional host-owned interactive prompt handler (used by Sketch UI.getInputFromUser). */
   onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
+  /** Optional host-owned process bridge; only executes admitted Sketch package resources. */
+  runSketchCommand?: SketchProcessRunner
+  /** Optional serializable Sketch action context for an action-launched command. */
+  sketchActionContext?: Record<string, unknown>
 }
 
 const BINARY_HOST_OPS = new Set(['imageCreate', 'base64Encode', 'base64Decode'])
+// Parameter input executes before the user elects to run the plugin. Only
+// these observation and local-listener operations are available in this phase.
+const PARAMETER_DISCOVERY_OPS = new Set([
+  'meta', 'listen', 'log', 'logClear', 'readDocument', 'readNode', 'children',
+  'viewportRead', 'styleList', 'styleRead', 'collectionList', 'collectionRead',
+  'variableList', 'variableRead',
+])
+
 
 export class PluginController {
   readonly notifications: readonly string[]
@@ -113,7 +129,7 @@ export class PluginController {
     this.signal?.addEventListener('abort', this.stopOnAbort, { once: true })
   }
 
-  static async open(bundle: PluginBundle, editor: Parameters<typeof createPluginSession>[0], hooks?: PluginHooks) {
+  static async open(bundle: PluginBundle, editor: Parameters<typeof createPluginSession>[0], hooks?: PluginHooks, parameterDiscovery = false) {
     assertPluginBundle(bundle)
     const launch = pluginLaunchContext(bundle.manifest, hooks?.mode ?? 'default')
     hooks?.signal?.throwIfAborted()
@@ -137,6 +153,7 @@ export class PluginController {
         name: bundle.manifest.name,
         pluginId: bundle.manifest.id,
         sketchCompatibility: bundle.sketchAdapter === true,
+        sketchResources: bundle.sketchAdapter === true ? bundle.sketchResources : undefined,
         storageScope: effectiveStorageScope,
         command: hooks?.command,
         mode: launch.mode,
@@ -154,6 +171,8 @@ export class PluginController {
         viewport: hooks?.viewport,
         limits: hooks?.limits,
         onPromptInput: hooks?.onPromptInput,
+        runSketchCommand: hooks?.runSketchCommand,
+        sketchActionContext: hooks?.sketchActionContext,
         hooks,
       })
       const controller = new PluginController(session, runtime, context, hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput)
@@ -162,6 +181,8 @@ export class PluginController {
       const host = context.newFunction('__host', (opHandle, payloadHandle) => {
         try {
           const op = context.getString(opHandle)
+          if (parameterDiscovery && !PARAMETER_DISCOVERY_OPS.has(op))
+            throw new PluginApiError('unsupported_api', 'Parameter suggestions can only read document context')
           if (hooks?.rejectOps?.has(op)) throw new PluginApiError('unsupported_api', `${op} is not supported by use_figma`)
           const payloadText = context.getString(payloadHandle)
           const limit = op === 'postMessage' ? postMessagePayloadCap : BINARY_HOST_OPS.has(op) ? PLUGIN_LIMITS.binaryPayloadBytes : PLUGIN_LIMITS.payloadBytes
@@ -194,9 +215,11 @@ export class PluginController {
       const pending = controller.evaluate(PLUGIN_PRELUDE + '\n;\n' + bundle.main)
       if (pending) await pending
       hooks?.signal?.throwIfAborted()
-      await controller.deliverRun()
-      hooks?.signal?.throwIfAborted()
-      controller.finishTurn()
+      if (!parameterDiscovery) {
+        await controller.deliverRun()
+        hooks?.signal?.throwIfAborted()
+        controller.finishTurn()
+      }
       return controller
     } catch (error) {
       // A failed turn drops only the unflushed queue. commitUndo, closePlugin,
@@ -232,10 +255,23 @@ export class PluginController {
     return true
   }
 
-  watches(type: PluginEditorEvent) { return this.session.watches(type) }
+  watches(type: PluginEditorEvent | 'drop') { return this.session.watches(type) }
 
   emit(type: PluginEditorEvent, change?: PluginDocumentChanges) {
     return this.dispatch(`globalThis.__deliverPluginEvent(${JSON.stringify(type)}, ${JSON.stringify(change ?? null)})`)
+  }
+
+  /** Only called by the local canvas adapter, not plugin UI or remote tools. */
+  async dispatchPngDrop(name: string, bytes: Uint8Array, x: number, y: number, isCurrent: () => boolean): Promise<boolean> {
+    if (!bytes.byteLength || bytes.byteLength > PLUGIN_LIMITS.imageBytes ||
+      name.length > 255 || !Number.isFinite(x) || !Number.isFinite(y)) return false
+    let handled = false
+    await this.dispatch(() => {
+      if (!isCurrent() || !this.watches('drop')) return
+      const args = [name, bytesToBase64(bytes), x, y].map(value => JSON.stringify(value)).join(',')
+      return `globalThis.__deliverPluginPngDrop(${args})`
+    }, (context, result) => { handled = context.eq(result, context.true) })
+    return handled
   }
 
   /** Figma fires `run` once when the plugin starts, after the main script registered
@@ -251,11 +287,11 @@ export class PluginController {
   suggestParameters(
     key: string,
     query: string,
-    parameters: Readonly<Record<string, string | boolean>> = {},
+    parameters: Readonly<Record<string, PluginParameterValue>> = {},
   ): { suggestions: Array<{ name: string; data: unknown }>; error: string | null; loadingMessage: string | null } {
     if (!this.context || this.session.closed) return { suggestions: [], error: null, loadingMessage: null }
     const handle = this.evalGuest(
-      `globalThis.__deliverPluginParameterInput(${JSON.stringify(key)}, ${JSON.stringify(query)}, ${JSON.stringify(parameters)})`,
+      `globalThis.__deliverPluginParameterInput(${JSON.stringify(key)}, ${JSON.stringify(query)}, JSON.parse(${JSON.stringify(JSON.stringify(parameters))}))`,
       'plugin-parameters.js',
     )
     if (!handle) return { suggestions: [], error: null, loadingMessage: null }
@@ -281,13 +317,13 @@ export class PluginController {
     this.release()
   }
 
-  private dispatch(code: string | (() => string | undefined)): Promise<void> | void {
+  private dispatch(code: string | (() => string | undefined), capture?: (context: QuickJSContext, result: QuickJSHandle) => void): Promise<void> | void {
     const run = () => {
       if (!this.context || this.session.closed) return
       const fail = (error: unknown) => { this.close(); throw error }
       try {
         const source = typeof code === 'function' ? code() : code
-        const pending = source === undefined ? undefined : this.evaluate(source)
+        const pending = source === undefined ? undefined : this.evaluate(source, capture)
         if (pending) return pending.then(() => this.finishTurn()).catch(fail)
         this.finishTurn()
       } catch (error) { fail(error) }
@@ -345,13 +381,14 @@ export class PluginController {
     })
   }
 
-  private evaluate(code: string): Promise<void> | void {
+  private evaluate(code: string, capture?: (context: QuickJSContext, result: QuickJSHandle) => void): Promise<void> | void {
     if (!this.context || !this.runtime) throw new PluginApiError('plugin_closed', 'The plugin has finished')
     const deadline = performance.now() + PLUGIN_LIMITS.runtimeMs
     this.runtime.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + PLUGIN_LIMITS.runtimeMs))
     const result = this.evalGuest(code)
     if (!result) return
     try {
+      capture?.(this.context, result)
       this.drain()
       this.observeIntervalResults()
       const waiting = this.completionPending(result)
@@ -734,4 +771,25 @@ async function platformFetchBounded(
 
 export async function openPlugin(editor: Parameters<typeof createPluginSession>[0], bundle: PluginBundle, hooks?: PluginHooks) {
   return PluginController.open(bundle, editor, hooks)
+}
+
+/** Load parameter handlers without starting the command or granting guest
+ * writes, network, UI, storage, or file operations. Callers own the lifetime. */
+export async function openPluginParameterDiscovery(
+  editor: Parameters<typeof createPluginSession>[0],
+  bundle: PluginBundle,
+  hooks?: Pick<PluginHooks, 'command' | 'mode' | 'signal' | 'isModeCurrent'>,
+) {
+  const controller = await PluginController.open(bundle, editor, hooks, true)
+  return {
+    suggest: (key: string, query: string, values?: Readonly<Record<string, PluginParameterValue>>) => {
+      const bounded = Object.fromEntries(Object.entries(values ?? {}).slice(0, 16)
+        .filter(([name, value]) => name.length <= 80 && isPluginParameterValue(value)))
+      const result = controller.suggestParameters(key.slice(0, 80), query.slice(0, 512), bounded)
+      const suggestions = result.suggestions.filter((item): item is { name: string; data: PluginParameterValue } =>
+        item.name.length <= 512 && isPluginParameterValue(item.data))
+      return { ...result, suggestions }
+    },
+    close: () => controller.close(),
+  }
 }

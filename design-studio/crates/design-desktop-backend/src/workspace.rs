@@ -1,10 +1,7 @@
 //! The desktop's durable document store. Editing remains in Rust/WASM; one
 //! SQLite transaction publishes a validated snapshot, revision and retry receipt.
 use crate::workspace_snapshot::Kind as AssetKind;
-use crate::{
-    BackendError, MAX_PATH_BYTES, Result, document_digest, document_digest_and_bytes,
-    document_hash, hash,
-};
+use crate::{BackendError, MAX_PATH_BYTES, Result, document_digest, document_hash, hash};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{
@@ -23,7 +20,11 @@ use tokio::sync::Mutex as AsyncMutex;
 #[path = "workspace_reserve.rs"]
 mod reserve;
 
-pub const SCHEMA_VERSION: i64 = 8;
+pub(crate) mod blocks;
+mod incremental;
+mod node_ranges;
+pub const SCHEMA_VERSION: i64 = 9;
+pub const COMPATIBLE_SCHEMA_VERSION: i64 = 8;
 pub const MAX_DOCUMENTS: i64 = 10_000;
 /// Host-owned default retention cap for automatic (non-milestone) revisions per document.
 pub const MAX_AUTO_REVISIONS: i64 = 50;
@@ -186,94 +187,8 @@ impl WorkspaceDelta {
     }
 }
 
-struct StagedRevision {
-    id: String,
-    name: String,
-    digest: String,
-    snapshot: crate::workspace_snapshot::Encoded,
-}
-impl StagedRevision {
-    fn new(document: &Value, digest: String) -> Result<Self> {
-        #[cfg(test)]
-        lifetime_tests::before_encode(document);
-        Ok(Self {
-            id: document["id"]
-                .as_str()
-                .ok_or_else(|| invalid("Missing document ID"))?
-                .into(),
-            name: document["name"]
-                .as_str()
-                .ok_or_else(|| invalid("Missing document name"))?
-                .into(),
-            digest,
-            snapshot: crate::workspace_snapshot::encode(document)?,
-        })
-    }
-    fn from_owned(document: Value, digest: String) -> Result<Self> {
-        #[cfg(test)]
-        lifetime_tests::before_encode(&document);
-        let id = document["id"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing document ID"))?
-            .into();
-        let name = document["name"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing document name"))?
-            .into();
-        Ok(Self {
-            id,
-            name,
-            digest,
-            snapshot: crate::workspace_snapshot::encode_owned_with_known(
-                document,
-                &BTreeMap::new(),
-                |_| false,
-            )?,
-        })
-    }
-    // Delta commits pass their one resource-path scan; other callers scan once in the wrapper.
-    fn from_in_place_with_known(
-        document: &mut Value,
-        digest: String,
-        paths: Option<BTreeMap<String, AssetKind>>,
-        known_pointers: &BTreeMap<String, (String, AssetKind)>,
-        verified_assets: &BTreeSet<(String, AssetKind)>,
-        can_reuse_pointer: impl Fn(&str) -> bool,
-    ) -> Result<(Self, BTreeMap<String, (String, AssetKind)>)> {
-        let id = document["id"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing document ID"))?
-            .into();
-        let name = document["name"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing document name"))?
-            .into();
-        let (snapshot, next_pointers) = match paths {
-            Some(paths) => crate::workspace_snapshot::encode_in_place_with_known_paths(
-                document,
-                paths,
-                known_pointers,
-                verified_assets,
-                can_reuse_pointer,
-            )?,
-            None => crate::workspace_snapshot::encode_in_place_with_known(
-                document,
-                known_pointers,
-                verified_assets,
-                can_reuse_pointer,
-            )?,
-        };
-        Ok((
-            Self {
-                id,
-                name,
-                digest,
-                snapshot,
-            },
-            next_pointers,
-        ))
-    }
-}
+mod staged;
+use staged::StagedRevision;
 
 fn sqlite_result_code(error: &sqlx::Error) -> Option<i32> {
     error
@@ -514,14 +429,7 @@ async fn opened_with_assets(
     row: &sqlx::sqlite::SqliteRow,
 ) -> Result<(Opened, BTreeSet<(String, AssetKind)>)> {
     let entry = entry(row)?;
-    let bytes: Option<Vec<u8>> = row.try_get("snapshot").map_err(db)?;
-    let bytes = bytes.ok_or_else(|| {
-        BackendError::new(
-            futureox_design_foundation::error_codes::DOCUMENT_RESOURCE_LIMIT,
-            "Snapshot exceeds this session's working-memory allowance; stored bytes retained",
-        )
-    })?;
-    let encoding: i64 = row.try_get("encoding").map_err(db)?;
+    let (bytes, encoding) = blocks::snapshot_row(row)?;
     let (document, verified_assets) = crate::workspace_snapshot::decode_with_verified_assets(
         connection,
         &bytes,
@@ -540,18 +448,7 @@ async fn opened_with_assets(
     .map_err(|_| corrupt("Document snapshot failed validation; stored bytes retained"))?;
     let restored_hash = restored_hash
         .map_err(|_| corrupt("Document snapshot failed validation; stored bytes retained"))?;
-    if restored_hash != entry.hash {
-        return Err(corrupt(
-            "Document snapshot hash/size mismatch; stored bytes retained",
-        ));
-    }
-    if document["id"].as_str() != Some(entry.id.as_str())
-        || document["name"].as_str() != Some(entry.name.as_str())
-    {
-        return Err(corrupt(
-            "Document snapshot metadata mismatch; stored bytes retained",
-        ));
-    }
+    blocks::verify_snapshot(&entry, &document, &restored_hash)?;
     Ok((Opened { entry, document }, verified_assets))
 }
 
@@ -564,14 +461,7 @@ async fn opened_for_delta(
     BTreeMap<String, (String, AssetKind)>,
 )> {
     let entry = entry(row)?;
-    let bytes: Option<Vec<u8>> = row.try_get("snapshot").map_err(db)?;
-    let bytes = bytes.ok_or_else(|| {
-        BackendError::new(
-            futureox_design_foundation::error_codes::DOCUMENT_RESOURCE_LIMIT,
-            "Snapshot exceeds this session's working-memory allowance; stored bytes retained",
-        )
-    })?;
-    let encoding: i64 = row.try_get("encoding").map_err(db)?;
+    let (bytes, encoding) = blocks::snapshot_row(row)?;
     let (document, verified_assets, pointer_assets) =
         crate::workspace_snapshot::decode_with_pointer_assets(
             connection,
@@ -590,18 +480,7 @@ async fn opened_for_delta(
     .map_err(|_| corrupt("Document snapshot failed validation; stored bytes retained"))?;
     let (_, restored_hash) = restored_hash
         .map_err(|_| corrupt("Document snapshot failed validation; stored bytes retained"))?;
-    if restored_hash != entry.hash {
-        return Err(corrupt(
-            "Document snapshot hash/size mismatch; stored bytes retained",
-        ));
-    }
-    if document["id"].as_str() != Some(entry.id.as_str())
-        || document["name"].as_str() != Some(entry.name.as_str())
-    {
-        return Err(corrupt(
-            "Document snapshot metadata mismatch; stored bytes retained",
-        ));
-    }
+    blocks::verify_snapshot(&entry, &document, &restored_hash)?;
     Ok((Opened { entry, document }, verified_assets, pointer_assets))
 }
 
@@ -750,6 +629,9 @@ enum StartupMode {
 }
 
 struct CachedDeltaHead {
+    encoded_size: usize,
+    encoding: Option<incremental::Cache>,
+    directory: Option<blocks::Directory>,
     opened: Opened,
     verified_assets: BTreeSet<(String, AssetKind)>,
     pointer_assets: BTreeMap<String, (String, AssetKind)>,
@@ -798,6 +680,25 @@ impl DeltaHeadCache {
         if bytes > limit {
             return;
         }
+        if head
+            .encoding
+            .as_ref()
+            .is_some_and(incremental::Cache::parked)
+        {
+            // Bound temporary file ownership independently of metadata bytes.
+            if let Some(i) = self.entries.iter().position(|slot| {
+                slot.head
+                    .encoding
+                    .as_ref()
+                    .is_some_and(incremental::Cache::parked)
+            }) {
+                self.bytes -= self.entries.remove(i).bytes;
+                #[cfg(test)]
+                {
+                    self.evictions += 1;
+                }
+            }
+        }
         self.entries.push(DeltaHeadSlot { id, bytes, head });
         self.bytes += bytes;
         while self.bytes > limit {
@@ -828,6 +729,7 @@ pub struct WorkspaceStore {
     /// A checkpointed database opened without a reopen reserve. Reads return
     /// the last committed revision. Writes fail instead of extending a WAL
     /// that the next crash could not replay.
+    pub(crate) schema_version: i64,
     read_only: bool,
     reserve: Mutex<Option<fs::File>>,
     retention: Mutex<RetentionPolicy>,
@@ -882,6 +784,9 @@ impl WorkspaceStore {
     /// The app chooses this path; it is never accepted from authored documents.
     /// Opening a corrupt, unrelated or future-version DB does not repair/reset it.
     pub async fn open(path: &Path) -> Result<Self> {
+        Self::open_storage(path, false).await
+    }
+    pub(crate) async fn open_storage(path: &Path, upgrade_blocks: bool) -> Result<Self> {
         // Filesystem metadata, creation and fsync must not block a Tokio worker,
         // including callers other than the desktop executable.
         let owned_path = path.to_path_buf();
@@ -910,7 +815,7 @@ impl WorkspaceStore {
             )),
             Some(reserve::ReserveRelease::Absent) => Self::open_exhausted(path).await,
             Some(reserve::ReserveRelease::Released) | None => {
-                match Self::open_prepared(path, StartupMode::Writable).await {
+                match Self::open_prepared(path, StartupMode::Writable, upgrade_blocks).await {
                     Ok(store) => store.finish_writable().await,
                     Err(error)
                         if released.is_some()
@@ -964,9 +869,9 @@ impl WorkspaceStore {
         // The main file already contains every committed frame. Immutable mode
         // does not create a WAL or shared-memory file, so this still works
         // when the volume has no free bytes.
-        match Self::open_prepared(path, StartupMode::Immutable).await {
+        match Self::open_prepared(path, StartupMode::Immutable, false).await {
             Ok(store) => Ok(store),
-            Err(_) => match Self::open_prepared(path, StartupMode::ReadOnly).await {
+            Err(_) => match Self::open_prepared(path, StartupMode::ReadOnly, false).await {
                 Ok(store) => Ok(store),
                 Err(_) => Err(BackendError::new(
                     "WORKSPACE_STORAGE_FULL",
@@ -976,7 +881,7 @@ impl WorkspaceStore {
         }
     }
 
-    async fn open_prepared(path: &Path, mode: StartupMode) -> Result<Self> {
+    async fn open_prepared(path: &Path, mode: StartupMode, upgrade_blocks: bool) -> Result<Self> {
         // SQLite needs the extended path on Windows. Keep the input spelling
         // for the reserve marker so workspaces from earlier builds still reopen.
         let options = SqliteConnectOptions::new()
@@ -1058,7 +963,7 @@ impl WorkspaceStore {
             .await
             .map_err(db)?;
         let setup = async {
-            Self::migrate(&pool).await?;
+            let schema = Self::migrate(&pool, upgrade_blocks).await?;
             let journal: String = sqlx::query_scalar("PRAGMA journal_mode=WAL")
                 .fetch_one(&pool)
                 .await
@@ -1066,18 +971,22 @@ impl WorkspaceStore {
             if !journal.eq_ignore_ascii_case("wal") {
                 return Err(journal_unavailable());
             }
-            Ok(())
+            Ok(schema)
         }
         .await;
-        if let Err(error) = setup {
-            pool.close().await;
-            return Err(error);
-        }
+        let schema_version = match setup {
+            Ok(schema) => schema,
+            Err(error) => {
+                pool.close().await;
+                return Err(error);
+            }
+        };
         Ok(Self {
             pool: AsyncMutex::new(pool),
             database: path.to_path_buf(),
             heads_cache: Mutex::new(HeadsCache::default()),
             delta_head: AsyncMutex::new(DeltaHeadCache::default()),
+            schema_version,
             read_only: false,
             reserve: Mutex::new(None),
             retention: Mutex::new(RetentionPolicy::default()),
@@ -1124,7 +1033,7 @@ impl WorkspaceStore {
         }
     }
     async fn readonly_store(path: &Path, pool: SqlitePool, version: i64) -> Result<Self> {
-        if version != SCHEMA_VERSION {
+        if !(8..=SCHEMA_VERSION).contains(&version) {
             pool.close().await;
             return Err(BackendError::new(
                 "WORKSPACE_STORAGE_FULL",
@@ -1136,6 +1045,7 @@ impl WorkspaceStore {
             database: path.to_path_buf(),
             heads_cache: Mutex::new(HeadsCache::default()),
             delta_head: AsyncMutex::new(DeltaHeadCache::default()),
+            schema_version: version,
             read_only: true,
             reserve: Mutex::new(None),
             retention: Mutex::new(RetentionPolicy::default()),
@@ -1199,6 +1109,9 @@ impl WorkspaceStore {
             if broken != 0 {
                 return Err(corrupt("Workspace head references a missing revision"));
             }
+            if version >= 9 {
+                blocks::inspect(pool).await?;
+            }
             if version >= 8 {
                 sqlx::query("SELECT mutation_id,request_hash,document_id,revision,purged_at FROM purge_receipts LIMIT 1")
                     .fetch_optional(pool)
@@ -1216,9 +1129,14 @@ impl WorkspaceStore {
         }
         Ok(version)
     }
-    async fn migrate(pool: &SqlitePool) -> Result<()> {
-        if Self::inspect(pool).await? == SCHEMA_VERSION {
-            return Ok(());
+    async fn migrate(pool: &SqlitePool, upgrade_blocks: bool) -> Result<i64> {
+        let current = Self::inspect(pool).await?;
+        if current == SCHEMA_VERSION {
+            node_ranges::ensure(&mut *pool.acquire().await.map_err(db)?).await?;
+            return Ok(current);
+        }
+        if current == COMPATIBLE_SCHEMA_VERSION && !upgrade_blocks {
+            return Ok(current);
         }
         let mut tx = pool
             .begin_with("BEGIN IMMEDIATE")
@@ -1327,6 +1245,20 @@ impl WorkspaceStore {
                 .await
                 .map_err(migration_step)?;
         }
+        // Do not make a previously readable workspace incompatible with the
+        // last desktop release merely by opening it. An empty store has no
+        // previous readers. The only upgrade switch belongs to the host.
+        let target = if version == 0 || version == SCHEMA_VERSION || upgrade_blocks {
+            SCHEMA_VERSION
+        } else {
+            COMPATIBLE_SCHEMA_VERSION
+        };
+        if version < target && target == SCHEMA_VERSION {
+            blocks::migrate(&mut tx).await?;
+        }
+        if target == SCHEMA_VERSION {
+            node_ranges::ensure(&mut tx).await?;
+        }
         if sqlx::query("PRAGMA foreign_key_check")
             .fetch_optional(&mut *tx)
             .await
@@ -1338,7 +1270,8 @@ impl WorkspaceStore {
                 "Workspace upgrade did not finish; foreign-key integrity failed and the previous schema and documents are unchanged.",
             ));
         }
-        tx.commit().await.map_err(migration_step)
+        tx.commit().await.map_err(migration_step)?;
+        Ok(target)
     }
     pub(crate) async fn automation_pool(&self) -> SqlitePool {
         self.sqlite().await
@@ -1559,10 +1492,12 @@ impl WorkspaceStore {
         if let Some(revision) = revision {
             validate_revision(revision)?;
         }
-        let mut connection = self.sqlite().await.acquire().await.map_err(db)?;
+        let mut connection = self.sqlite().await.begin().await.map_err(db)?;
         let row = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,r.encoding,CASE WHEN length(r.snapshot)<=? THEN r.snapshot ELSE NULL END AS snapshot FROM revisions r JOIN documents d ON d.id=r.document_id WHERE r.document_id=? AND r.revision=COALESCE(?,d.head_revision)")
             .bind(crate::workspace_snapshot::snapshot_byte_limit() as i64).bind(id).bind(revision).fetch_optional(&mut *connection).await.map_err(db)?.ok_or_else(not_found)?;
-        opened(&mut connection, &row).await
+        let document = opened(&mut connection, &row).await?;
+        connection.commit().await.map_err(db)?;
+        Ok(document)
     }
 
     pub async fn head_metadata(&self, id: &str) -> Result<Option<Entry>> {
@@ -1843,7 +1778,8 @@ impl WorkspaceStore {
             }
         }
         sqlx::query("INSERT INTO revisions(document_id,revision,name,hash,snapshot,updated_at,deleted,encoding) VALUES(?,?,?,?,?,?,?,2)")
-            .bind(id).bind(revision).bind(name).bind(&entry.hash).bind(&encoded.bytes).bind(entry.updated_at).bind(deleted).execute(&mut **tx).await.map_err(db)?;
+            .bind(id).bind(revision).bind(name).bind(&entry.hash).bind(encoded.inline()).bind(entry.updated_at).bind(deleted).execute(&mut **tx).await.map_err(db)?;
+        encoded.publish(tx, id, revision, &entry.hash).await?;
         for asset in encoded.assets.values() {
             sqlx::query(
                 "INSERT INTO revision_assets(document_id,revision,asset_hash) VALUES(?,?,?)",
@@ -1948,18 +1884,20 @@ impl WorkspaceStore {
         // The production path encodes on the blocking pool; the scoped unit
         // ownership probe keeps encoding on its own thread so it can observe the
         // exact old-head release ordering.
+        let schema = self.schema_version;
         #[cfg(not(test))]
-        let staged =
-            tokio::task::spawn_blocking(move || StagedRevision::from_owned(document, digest))
-                .await
-                .map_err(|e| {
-                    BackendError::new(
-                        "WORKSPACE_ERROR",
-                        format!("Snapshot encode task failed: {e}"),
-                    )
-                })??;
+        let staged = tokio::task::spawn_blocking(move || {
+            StagedRevision::from_owned(schema, document, digest)
+        })
+        .await
+        .map_err(|e| {
+            BackendError::new(
+                "WORKSPACE_ERROR",
+                format!("Snapshot encode task failed: {e}"),
+            )
+        })??;
         #[cfg(test)]
-        let staged = StagedRevision::from_owned(document, digest)?;
+        let staged = StagedRevision::from_owned(schema, document, digest)?;
         self.publish_staged(
             staged,
             head,
@@ -2003,12 +1941,18 @@ impl WorkspaceStore {
             .as_ref()
             .map(entry)
             .transpose()?;
+        let mut previous = None;
+        let mut encoding = None;
+        let mut previous_bytes = None;
         let (base, verified_assets, pointer_assets) = match (cached_head, head_meta) {
             (Some(cached), Some(current))
                 if cached.opened.entry == current
                     && current.revision == expected
                     && !current.deleted =>
             {
+                previous = cached.directory;
+                encoding = cached.encoding;
+                previous_bytes = Some(cached.encoded_size);
                 (cached.opened, cached.verified_assets, cached.pointer_assets)
             }
             _ => Self::head_for_delta(&mut tx, id, expected).await?,
@@ -2023,79 +1967,56 @@ impl WorkspaceStore {
         // Delta application, canonical hashing and in-place snapshot encoding
         // are CPU-heavy; run them on the blocking pool, off the SQLite driver
         // thread. The owned base document moves in and back out for the cache.
-        let (staged, base_entry, base_document, doc_bytes, next_pointers, verified_assets) =
-            tokio::task::spawn_blocking(move || {
-                let mut base = base;
-                let mut touched_node_segments = std::collections::HashSet::new();
-                for node_id in delta.nodes.keys() {
-                    touched_node_segments
-                        .insert(crate::workspace_snapshot::segment(node_id).into_owned());
-                }
-                if let Some(upserted) = &delta.upserted_nodes {
-                    for node_id in upserted.keys() {
-                        touched_node_segments
-                            .insert(crate::workspace_snapshot::segment(node_id).into_owned());
-                    }
-                }
-                if let Some(deleted) = &delta.deleted_nodes {
-                    for node_id in deleted {
-                        touched_node_segments
-                            .insert(crate::workspace_snapshot::segment(node_id).into_owned());
-                    }
-                }
-                delta.apply(&mut base.document)?;
-                let paths = crate::workspace_snapshot::resource_paths(&base.document);
-                let (staged, doc_bytes, next_pointers) = if paths.is_empty() {
-                    let (snapshot, digest, doc_bytes) =
-                        crate::workspace_snapshot::encode_plain_with_digest(&base.document)?;
-                    let id = base.document["id"]
-                        .as_str()
-                        .ok_or_else(|| invalid("Missing document ID"))?
-                        .into();
-                    let name = base.document["name"]
-                        .as_str()
-                        .ok_or_else(|| invalid("Missing document name"))?
-                        .into();
-                    (
-                        StagedRevision {
-                            id,
-                            name,
-                            digest,
-                            snapshot,
-                        },
-                        doc_bytes,
-                        BTreeMap::new(),
-                    )
-                } else {
-                    let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
-                    let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
-                        &mut base.document,
-                        digest,
-                        Some(paths),
-                        &pointer_assets,
-                        &verified_assets,
-                        |pointer| {
-                            !pointer
-                                .strip_prefix("/nodes/")
-                                .and_then(|rest| rest.split('/').next())
-                                .is_some_and(|seg| touched_node_segments.contains(seg))
-                        },
-                    )?;
-                    (staged, doc_bytes, next_pointers)
-                };
-                Ok::<_, BackendError>((
-                    staged,
-                    base.entry,
-                    base.document,
-                    doc_bytes,
-                    next_pointers,
-                    verified_assets,
-                ))
-            })
-            .await
-            .map_err(|e| {
-                BackendError::new("WORKSPACE_ERROR", format!("Delta encode task failed: {e}"))
-            })??;
+        let schema = self.schema_version;
+        let (
+            mut staged,
+            base_entry,
+            base_document,
+            doc_bytes,
+            next_pointers,
+            verified_assets,
+            encoding,
+        ) = tokio::task::spawn_blocking(move || {
+            let mut base = base;
+            if let Some(cache) = &mut encoding {
+                cache.resume(&mut base.document)?;
+            }
+            delta.apply(&mut base.document)?;
+            let (staged, doc_bytes, next_pointers) = if let Some(cache) = encoding
+                .as_mut()
+                .filter(|cache| cache.handles(&base.entry, &delta))
+            {
+                let (staged, size) =
+                    cache.apply(schema, &base.document, &delta, &pointer_assets)?;
+                (staged, size, pointer_assets)
+            } else {
+                let (staged, doc_bytes, next_pointers, public) = incremental::cold(
+                    schema,
+                    &mut base.document,
+                    &delta,
+                    &pointer_assets,
+                    &verified_assets,
+                    previous_bytes,
+                )?;
+                encoding = incremental::Cache::seed(&staged, public, doc_bytes);
+                (staged, doc_bytes, next_pointers)
+            };
+            Ok::<_, BackendError>((
+                staged,
+                base.entry,
+                base.document,
+                doc_bytes,
+                next_pointers,
+                verified_assets,
+                encoding,
+            ))
+        })
+        .await
+        .map_err(|e| {
+            BackendError::new("WORKSPACE_ERROR", format!("Delta encode task failed: {e}"))
+        })??;
+        staged.snapshot.previous = previous;
+        let directory = staged.snapshot.directory();
         let committed = self
             .publish_staged(
                 staged,
@@ -2111,19 +2032,25 @@ impl WorkspaceStore {
         for (asset_hash, kind) in next_pointers.values() {
             verified_assets.insert((asset_hash.clone(), *kind));
         }
-        self.delta_head.lock().await.insert(
-            committed.id.clone(),
-            doc_bytes,
-            CachedDeltaHead {
-                opened: Opened {
-                    entry: committed.clone(),
-                    document: base_document,
-                },
-                verified_assets,
-                pointer_assets: next_pointers,
+        let head = CachedDeltaHead {
+            encoded_size: doc_bytes,
+            encoding,
+            directory,
+            opened: Opened {
+                entry: committed.clone(),
+                document: base_document,
             },
-            MAX_DELTA_HEAD_CACHE_BYTES,
-        );
+            verified_assets,
+            pointer_assets: next_pointers,
+        };
+        if let Some((bytes, head)) = head.fit(MAX_DELTA_HEAD_CACHE_BYTES).await {
+            self.delta_head.lock().await.insert(
+                committed.id.clone(),
+                bytes,
+                head,
+                MAX_DELTA_HEAD_CACHE_BYTES,
+            );
+        }
         Ok(committed)
     }
 
@@ -2300,7 +2227,7 @@ impl WorkspaceStore {
         let head = old.as_ref().map(|opened| opened.entry.clone());
         drop(old);
         tx.commit().await.map_err(db)?;
-        let staged = StagedRevision::new(document, digest)?;
+        let staged = StagedRevision::new(self.schema_version, document, digest)?;
         let policy = self.retention_policy();
         let mut tx = self.begin_immediate().await?;
         if let Some(replayed) =
@@ -2409,6 +2336,7 @@ impl WorkspaceStore {
         #[cfg(test)]
         lifetime_tests::before_encode(&source.document);
         let (staged, _) = StagedRevision::from_in_place_with_known(
+            self.schema_version,
             &mut source.document,
             digest,
             None,
@@ -2458,8 +2386,9 @@ impl WorkspaceStore {
         let old = old.ok_or_else(not_found)?;
         // Snapshot re-encoding for the trash/undelete revision runs on the
         // blocking pool, off the SQLite driver thread.
+        let schema = self.schema_version;
         let staged = tokio::task::spawn_blocking(move || {
-            StagedRevision::from_owned(old.document, old.entry.hash)
+            StagedRevision::from_owned(schema, old.document, old.entry.hash)
         })
         .await
         .map_err(|e| {
@@ -2671,12 +2600,14 @@ impl WorkspaceStore {
         verified_assets.extend(source_assets);
         // Re-encode the restored revision in place on the blocking pool; the owned
         // source document moves in and back out for the reply without a tree clone.
+        let schema = self.schema_version;
         let (staged, source_document, verified_assets) = tokio::task::spawn_blocking(move || {
             let mut source = source;
             #[cfg(test)]
             lifetime_tests::before_encode(&source.document);
             let digest = source.entry.hash.clone();
             let (staged, _) = StagedRevision::from_in_place_with_known(
+                schema,
                 &mut source.document,
                 digest,
                 None,

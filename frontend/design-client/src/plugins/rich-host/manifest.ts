@@ -44,6 +44,8 @@ export type PluginManifest = {
 export type PluginBundle = {
   /** Set only by the host Sketch bundle builder. */
   sketchAdapter?: true
+  /** Bytes admitted by the selected Sketch plugin package loader. */
+  sketchResources?: ReadonlyMap<string, Uint8Array>
   manifest: PluginManifest
   main: string
   ui: string | null

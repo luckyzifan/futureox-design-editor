@@ -123,28 +123,41 @@ function sortedNodeIds(before: DesignDocument['nodes'], after: DesignDocument['n
   return [...new Set([...left, ...right])].sort()
 }
 /** Stable IDs, not names or object insertion order, identify nodes across snapshots. */
+function compare(changes: DocumentChange[], id: string, name: string, a: Record<string, unknown>, b: Record<string, unknown>, excluded: string[] = []) {
+  for (const field of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
+    if (excluded.includes(field) || equal(a[field], b[field])) continue
+    for (const change of changedFields(a[field], b[field], field))
+      changes.push({ id, name, kind: field === 'text' ? 'text' : moveFields.has(field) || field === 'parent' || field === 'children' ? 'move' : styleFields.has(field) ? 'style' : 'property', field: change.path.replace(field, labels[field] || field), before: change.before, after: change.after })
+  }
+}
+
+/** Compare only the authored properties of a complete node selection.
+ * Parent locations require the full scene and remain in diffDocuments. */
+export function diffSelectedNodes(before: Readonly<DesignDocument['nodes']>, after: Readonly<DesignDocument['nodes']>) {
+  const changes: DocumentChange[] = []
+  for (const id of sortedNodeIds(before, after)) {
+    const a = before[id], b = after[id]
+    if (!a || !b) throw Error('Incomplete history selection')
+    compare(changes, id, b.name, { ...a }, { ...b }, ['id'])
+  }
+  return changes
+}
+
 export function diffDocuments(before: DesignDocument, after: DesignDocument): DocumentChange[] {
   const changes: DocumentChange[] = [], oldParents = parents(before), newParents = parents(after)
-  function compare(id: string, name: string, a: Record<string, unknown>, b: Record<string, unknown>, excluded: string[] = []) {
-    for (const field of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
-      if (excluded.includes(field) || equal(a[field], b[field])) continue
-      for (const change of changedFields(a[field], b[field], field))
-        changes.push({ id, name, kind: field === 'text' ? 'text' : moveFields.has(field) || field === 'parent' || field === 'children' ? 'move' : styleFields.has(field) ? 'style' : 'property', field: change.path.replace(field, labels[field] || field), before: change.before, after: change.after })
-    }
-  }
   for (const id of sortedNodeIds(before.nodes, after.nodes)) {
     const a = before.nodes[id], b = after.nodes[id]
     if (!a || !b) { changes.push({ id, name: (b || a).name, kind: b ? 'add' : 'delete', field: '图层' }); continue }
     if (sameNode(a as unknown as Record<string, unknown>, b as unknown as Record<string, unknown>, oldParents, newParents, id)) continue
-    compare(id, b.name, { ...a, parent: parentLabel(oldParents, id) }, { ...b, parent: parentLabel(newParents, id) }, ['id', 'children'])
+    compare(changes, id, b.name, { ...a, parent: parentLabel(oldParents, id) }, { ...b, parent: parentLabel(newParents, id) }, ['id', 'children'])
   }
   const oldPages = new Map(before.pages.map(p => [p.id, p])), newPages = new Map(after.pages.map(p => [p.id, p]))
   for (const id of new Set([...oldPages.keys(), ...newPages.keys()])) {
     const a = oldPages.get(id), b = newPages.get(id)
     if (!a || !b) changes.push({ id, name: (b || a)!.name, kind: b ? 'add' : 'delete', field: '页面' })
-    else compare(id, b.name, a, b, ['id', 'children'])
+    else compare(changes, id, b.name, a, b, ['id', 'children'])
   }
-  compare(after.id, '文档', before as unknown as Record<string, unknown>, after as unknown as Record<string, unknown>, ['id', 'nodes', 'pages', 'fonts'])
+  compare(changes, after.id, '文档', before as unknown as Record<string, unknown>, after as unknown as Record<string, unknown>, ['id', 'nodes', 'pages', 'fonts'])
   if (!equal(before.pages.map(p => p.id), after.pages.map(p => p.id))) changes.push({ id: after.id, name: '文档', kind: 'move', field: '页面顺序' })
   if (!equal(before.fonts, after.fonts)) changes.push({ id: after.id, name: '文档', kind: 'style', field: '字体资源', before: `${Object.keys(before.fonts || {}).length} 项`, after: `${Object.keys(after.fonts || {}).length} 项` })
   return changes

@@ -159,7 +159,7 @@ test.each([-1, 1])('canonical-valid nested transforms retain a finite far-away l
   expect(new Editor(admitted).hit({ x: 0, y: 0 })).toBe(null)
 })
 
-test('repeated pointer queries reuse generation marks without retaining stale or duplicate hits', () => {
+test('repeated pointer queries reuse rank bits without retaining stale or duplicate hits', () => {
   const entries = Array.from({ length: 512 }, (_, i) =>
     entry(`mark-${i}`, box((i % 32) * 64, Math.floor(i / 32) * 64, 48, 48)))
   let index = new SpatialIndex(entries)
@@ -177,11 +177,14 @@ test('repeated pointer queries reuse generation marks without retaining stale or
     linear(current, box(0, 0, 256, 256)).map((e) => e.id))
 })
 
-test('query stamps wrap in the same 32-bit domain as the per-entry marks', () => {
-  const entries = [entry('wide', box(0, 0, 900, 500)), entry('inner', box(200, 100, 20, 10))]
+test('successive queries clear signed high bits at every 32-rank word boundary', () => {
+  const entries = [entry('wide', box(0, 0, 900, 500)), entry('inner', box(200, 100, 20, 10)),
+    ...Array.from({ length: 65 }, (_, i) => entry('overlap-' + i, box(256, 256, 300, 10)))]
   const index = new SpatialIndex(entries)
   const query = box(0, 0, 1024, 512)
   expect(index.query(query)).toEqual(entries)
-  Reflect.set(index, 'queryGeneration', 0xffff_fffe)
-  for (let i = 0; i < 4; i++) expect(index.query(query)).toEqual(entries)
+  for (let i = 0; i < 4; i++) {
+    expect(index.query(box(1200, 0, 600, 600))).toEqual([])
+    expect(index.query(query)).toEqual(entries)
+  }
 })

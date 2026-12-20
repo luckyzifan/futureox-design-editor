@@ -31,13 +31,16 @@ export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, availa
     const base = total >= 16 * GiB && usable >= 4 * GiB ? 2048 : undefined
     return applyBatteryWorkingBudgetCap(base, powerSnapshot)
   }
-  if (platform === 'win32' && (arch === 'x64' || arch === 'arm64')) {
+  // Linux shares the launch-only surface calculation, bounded by the
+  // previous 1 GiB default. The preliminary check runs before placement.
+  const linux = platform === 'linux' && viewport !== undefined
+  if ((platform === 'win32' || linux) && (arch === 'x64' || arch === 'arm64')) {
     // Use only the host's launch geometry. A document or an oversized
     // export must never authorize a larger budget. Keep at least 3/4 of the
     // available memory outside this ceiling, rounded down to 256 MiB steps.
     const step = MIN_GPU_WORKING_BUDGET_MIB
-    if (total < 16 * GiB || usable < 4 * GiB) return step
-    const ceiling = Math.min(2048, Math.floor(Math.min(total / 16, usable / 4) / (step * 1024 ** 2)) * step)
+    if (total < 16 * GiB || usable < 4 * GiB || !Number.isSafeInteger(usable)) return step
+    const ceiling = Math.min(linux ? 1024 : 2048, Math.floor(Math.min(total / 16, usable / 4) / (step * 1024 ** 2)) * step)
     const { width, height } = viewport ?? {}
     if (![width, height].every(n => Number.isSafeInteger(n) && n > 0) ||
         !Number.isFinite(scaleFactor) || scaleFactor <= 0) {

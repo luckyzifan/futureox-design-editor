@@ -143,10 +143,41 @@ export function mapEffects(value: unknown): Effect[] {
     throw new PluginApiError('unsupported_api', `Effect ${String(effectValue.type)} is not available`)
   })
 }
-export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: Map<string, string>) {
+function authoredImageMode(item: Paint) {
+  return item.tile && item.tile.mode !== 'none' ? 'TILE' : item.transform ? 'CROP'
+    : item.fit === 'contain' ? 'FIT' : item.fit === 'stretch' ? 'CROP' : 'FILL'
+}
+function hasLocalImageSettings(item: Paint) {
+  return item.kind === 'image' && (item.transform || item.adjust || item.tile)
+}
+
+export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, id: string | undefined, previous: Paint[]): Paint[] {
+  const next = mapFills(value, images)
+  if (!id) return next
+  const source = value as Array<Record<string, unknown>>
+  const used = new Set<string>()
+  return next.map((mapped, i) => {
+    const raw = source[i]
+    if (mapped.kind !== 'image' || typeof raw.__futureoxPaintOrigin !== 'string') return mapped
+    if (!raw.__futureoxPaintOrigin.startsWith(id + ':')) return mapped
+    const origin = previous.find(p => hasLocalImageSettings(p) && id + ':' + p.id === raw.__futureoxPaintOrigin)
+    if (!origin) throw new PluginApiError('image_paint_changed', 'The source image fill changed. Read fills again before writing.')
+    if (raw.scaleMode !== authoredImageMode(origin) || ['imageTransform', 'filters', 'scalingFactor', 'rotation'].some(k => Object.hasOwn(raw, k)))
+      throw new PluginApiError('unsupported_api', 'Editing crop, tiling, or image filters on a local image fill is not supported. The fill was left unchanged.')
+    const copyId = used.has(origin.id) ? mapped.id : origin.id
+    used.add(origin.id)
+    return { ...origin, id: copyId, image: mapped.image, opacity: mapped.opacity, visible: mapped.visible,
+      blend: (raw.blendMode ?? 'NORMAL') === figmaPaintBlend(origin.blend) ? origin.blend : mapped.blend }
+  })
+}
+
+function figmaPaintBlend(blend: Paint['blend']) {
+  return blend === 'plus-lighter' ? 'LINEAR_DODGE' : blend === 'plus-darker' ? 'LINEAR_BURN' : BLEND_TO_FIGMA[blend]
+}
+
+export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: Map<string, string>, nodeId?: string) {
   return fills.map(item => {
-    const blendMode = item.blend === 'plus-lighter' ? 'LINEAR_DODGE'
-      : item.blend === 'plus-darker' ? 'LINEAR_BURN' : BLEND_TO_FIGMA[item.blend]
+    const blendMode = figmaPaintBlend(item.blend)
     if (item.kind === 'image' && item.image) {
       let hash = urls?.get(item.image) ?? null
       if (!hash) {
@@ -160,7 +191,8 @@ export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, 
         }
       }
       const scale = item.fit === 'contain' ? 'FIT' : item.fit === 'stretch' ? 'CROP' : 'FILL'
-      return { type: 'IMAGE', imageHash: hash, scaleMode: scale, opacity: item.opacity, visible: item.visible, blendMode }
+      const keep = nodeId && hasLocalImageSettings(item) ? { __futureoxPaintOrigin: nodeId + ':' + item.id } : {}
+      return { type: 'IMAGE', imageHash: hash, scaleMode: keep.__futureoxPaintOrigin ? authoredImageMode(item) : scale, opacity: item.opacity, visible: item.visible, blendMode, ...keep }
     }
     if (item.kind === 'solid') {
       const c = hexToFigmaColor(item.color)

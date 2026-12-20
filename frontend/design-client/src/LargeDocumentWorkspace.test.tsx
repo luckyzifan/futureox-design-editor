@@ -938,3 +938,72 @@ test('segmented pager recomputes nextOffset after saving structural additions an
  expect(binding.editor!.authoredDocument.pages[0].children).toEqual([r3,r4])
  expect(document.querySelector('[role=alert]')).toBeNull()
 })
+
+test('JSON working set sends one fenced property delta and keeps the edited revision after a rejected save',async()=>{
+  const doc=blank('JSON workset'), board=node('frame',0,0,420,200), child=node('rectangle',2,3,70,30)
+  board.children=[child.id]
+  doc.nodes[board.id]=board
+  doc.nodes[child.id]=child
+  doc.pages[0].children=[board.id]
+  const status={owner:{documentId:'source',sessionEpoch:1},revision:0,name:'large.json',format:'json',expandedBytes:1048576,
+    maxExpandedBytes:4294967296,indexedObjects:85000,dirty:false,undoCount:0,redoCount:0}
+  const row={key:'0:3',id:board.id,name:'Board',kind:'frame',bytes:1200,part:'document.json',hasChildren:false}
+  const scene=vi.fn(async()=>({status:'ok',key:row.key,json:JSON.stringify(doc),warnings:[],nodes:2,bytes:3200}))
+  const commitCanvas=vi.fn(async({expectedRevision}:{json:string;key:string;expectedRevision:number})=>
+    ({status:'ok',...status,revision:expectedRevision+1,key:'0:5'}))
+  const bridge={open:async()=>({status:'ok',...status}),children:async()=>({status:'ok',items:[row],total:1,hasMore:false}),
+    scene,commitCanvas} as unknown as LargeDocumentBridge
+  await act(async()=>root.render(<LargeDocumentWorkspace renderWorkbench={workbench} bridge={bridge} parentEditor={parent}
+    onExit={()=>{}} onWindowClose={async()=>{}}/>))
+  const editor=binding.editor
+  if (!editor) throw Error('Missing JSON workset')
+  await act(async()=>editor.updateProperties([child.id],n=>{n.width=160}))
+  await act(async()=>button('保存修改').click())
+  const first=commitCanvas.mock.calls[0][0]
+  expect(first).toMatchObject({key:'0:3',expectedRevision:0})
+  expect(JSON.parse(first.json)).toEqual(['futureox.large-properties.v1',{workingDocumentId:doc.id,nodeId:child.id,set:{width:160}}])
+  expect(first.json).not.toContain(board.id)
+  await act(async()=>editor.updateProperties([child.id],n=>{n.name='恢复后继续编辑'}))
+  commitCanvas.mockRejectedValueOnce(Error('Stale projection'))
+  await act(async()=>button('保存修改').click())
+  expect(editor.authoredDocument.nodes[child.id].name).toBe('恢复后继续编辑')
+  await act(async()=>button('保存修改').click())
+  const second=commitCanvas.mock.calls[1][0]
+  expect(second).toMatchObject({key:'0:5',expectedRevision:1})
+  expect(JSON.parse(second.json)[1].set).toEqual({name:'恢复后继续编辑'})
+  expect(commitCanvas.mock.calls[2][0]).toEqual(second)
+  expect(scene).toHaveBeenCalledOnce()
+})
+
+test('JSON workset rollback retains editor identity but writes against the newly restored native projection', async () => {
+  const doc=blank('A'), layer=node('rectangle',2,3,30,20), restoredId=blank('Rebound').id
+  doc.nodes[layer.id]=layer
+  doc.pages[0].children=[layer.id]
+  const status={owner:{documentId:'source',sessionEpoch:1},revision:0,name:'large.json',format:'json',expandedBytes:4096,
+    maxExpandedBytes:4294967296,indexedObjects:4,dirty:false,undoCount:0,redoCount:0}
+  const row=(key:string,name:string)=>({key,id:key,name,kind:'rectangle',bytes:1200,part:'document.json',hasChildren:false})
+  let loaded=false
+  const scene=vi.fn(async({key}:{key:string})=>{
+    if(key==='0:6')return {status:'ok',key,json:'{}',warnings:[],nodes:1,bytes:2}
+    const workingDocumentId=loaded?restoredId:doc.id
+    loaded=true
+    return {status:'ok',key,json:JSON.stringify({...doc,id:workingDocumentId}),workingDocumentId,warnings:[],nodes:1,bytes:1200}
+  })
+  const commitCanvas=vi.fn(async(_request:{json:string})=>({status:'ok',...status,revision:1,key:'0:3'}))
+  const bridge={open:async()=>({status:'ok',...status}),children:async()=>({status:'ok',items:[row('0:3','A'),row('0:6','Broken')],total:2,hasMore:false}),
+    scene,commitCanvas} as unknown as LargeDocumentBridge
+  await act(async()=>root.render(<LargeDocumentWorkspace renderWorkbench={workbench} bridge={bridge} parentEditor={parent}
+    onExit={()=>{}} onWindowClose={async()=>{}}/>))
+  await act(async()=>button('页面 / 画板').click())
+  await act(async()=>button('载入 Broken').click())
+  expect(scene.mock.calls.map(([r])=>r.key)).toEqual(['0:3','0:6','0:3'])
+  const editor=binding.editor
+  if (!editor) throw Error('Missing retained workset')
+  expect(editor.authoredDocument.id).toBe(doc.id)
+  await act(async()=>editor.updateProperties([layer.id],n=>{n.width=50}))
+  await act(async()=>button('保存修改').click())
+  expect(JSON.parse(commitCanvas.mock.calls[0][0].json)[1]).toEqual({
+    workingDocumentId:restoredId,nodeId:layer.id,set:{width:50},
+  })
+  expect(editor.authoredDocument.id).toBe(doc.id)
+})

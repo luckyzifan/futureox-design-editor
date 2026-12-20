@@ -10,6 +10,17 @@ fn main() {
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if env::var_os("CARGO_FEATURE_CUDA_PREVIEW").is_some()
+        && target_arch == "x86_64"
+        && matches!(target_os.as_str(), "linux" | "windows")
+    {
+        println!("cargo::rerun-if-changed=csrc/preview_q12.cu");
+        cc::Build::new()
+            .cuda(true)
+            .cudart("static")
+            .file("csrc/preview_q12.cu")
+            .compile("futureox_cuda_preview");
+    }
     let aarch64_asm = target_arch == "aarch64"
         && target_env != "msvc"
         && matches!(target_os.as_str(), "macos" | "ios" | "linux" | "android");
@@ -32,7 +43,11 @@ fn main() {
         "csrc/gpu_buffer_simd.cpp",
         "csrc/spatial_simd.hpp",
         "csrc/spatial_simd.cpp",
+        "csrc/vector_color_simd.hpp",
+        "csrc/vector_color_simd.cpp",
+        "csrc/blur_transpose_simd.cpp",
         "csrc/aarch64_kernels.S",
+        "csrc/aarch64_vector_color_kernels.S",
     ] {
         println!("cargo::rerun-if-changed={file}");
     }
@@ -99,6 +114,7 @@ fn main() {
         asm_build
             .include("csrc")
             .file("csrc/aarch64_kernels.S")
+            .file("csrc/aarch64_vector_color_kernels.S")
             .opt_level(3);
         asm_build.compile("futureox_native_accel_asm");
     }
@@ -111,6 +127,8 @@ fn main() {
         .file("csrc/pixel_simd.cpp")
         .file("csrc/gpu_buffer_simd.cpp")
         .file("csrc/spatial_simd.cpp")
+        .file("csrc/vector_color_simd.cpp")
+        .file("csrc/blur_transpose_simd.cpp")
         .opt_level(3);
     if aarch64_asm {
         cpp_build.define("FUTUREOX_HAVE_AARCH64_ASM", None);

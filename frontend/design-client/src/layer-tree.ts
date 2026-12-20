@@ -18,6 +18,7 @@ export type LayerExpansion = ReadonlySet<string> | {
   rootFramesOpen: boolean
   overrides: ReadonlyMap<string, boolean>
 }
+export type LayerTreeRow = { id: string; depth: number; context: boolean }
 
 export function layerExpanded(node: DesignNode, depth: number, expansion: LayerExpansion) {
   if ('overrides' in expansion) {
@@ -56,7 +57,7 @@ export function layerTreeRows(doc: DesignDocument, pageId: string, expansion: La
     return include
   }
   if (query) roots.forEach(scan)
-  const rows: { id: string; depth: number; context: boolean }[] = []
+  const rows: LayerTreeRow[] = []
   const visit = (id: string, depth: number) => {
     const n = doc.nodes[id]; if (!n || (query && !included.has(id))) return
     rows.push({ id, depth, context: !!query && !matches.has(id) })
@@ -73,6 +74,51 @@ export function layerTreeRows(doc: DesignDocument, pageId: string, expansion: La
   return rows
 }
 
+/** Keep rows related to the selected frame/section scopes: their ancestors,
+ * the scopes themselves and their descendants, in the original row order.
+ * Depth-ordered rows resolve containment in one pass with a depth stack instead
+ * of walking each row's parent chain; flat filtered rows keep that parent walk
+ * because their depths are all zero. */
+export function relatedLayerRows(
+  doc: DesignDocument,
+  rows: LayerTreeRow[],
+  selection: readonly string[],
+  parents: ReadonlyMap<string, string>,
+  flatRows = false,
+): LayerTreeRow[] {
+  if (!selection.length) return rows
+  const scopes = new Set<string>()
+  for (const selected of selection) {
+    let scope: string | undefined
+    for (let id = parents.get(selected); id && doc.nodes[id]; id = parents.get(id)) {
+      const node = doc.nodes[id]
+      if (node.kind === 'section' && scope) break
+      if (node.kind === 'frame' || node.kind === 'section') scope = id
+    }
+    if (!scope) return rows
+    scopes.add(scope)
+  }
+  const ancestors = new Set<string>()
+  for (const scope of scopes)
+    for (let id = parents.get(scope); id && doc.nodes[id]; id = parents.get(id)) ancestors.add(id)
+  if (!flatRows) {
+    const result: LayerTreeRow[] = [], scopeDepths: number[] = [], hasAncestors = ancestors.size > 0
+    for (const row of rows) {
+      while (scopeDepths.length && scopeDepths[scopeDepths.length - 1] >= row.depth) scopeDepths.pop()
+      const inherited = scopeDepths.length > 0, scope = !inherited && scopes.has(row.id)
+      if ((hasAncestors && ancestors.has(row.id)) || (doc.nodes[row.id] && (inherited || scope))) result.push(row)
+      if (scope) scopeDepths.push(row.depth)
+    }
+    return result
+  }
+  // Flat (type-filtered) rows have no usable depth; keep their parent walk.
+  return rows.filter(row => {
+    if (ancestors.has(row.id)) return true
+    for (let id: string | undefined = row.id; id && doc.nodes[id]; id = parents.get(id))
+      if (scopes.has(id)) return true
+    return false
+  })
+}
 
 /** One panel's current ordering only. Metadata is read from the current document
  * by Layers, never cached in these rows. Structural edits intentionally rebuild:

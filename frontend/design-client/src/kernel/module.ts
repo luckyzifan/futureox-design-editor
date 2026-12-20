@@ -1,5 +1,5 @@
 import { documentCapacity, pinDocumentCapacity } from '../document-capacity'
-import initKernel, { validate_document_json, configure_document_capacity } from '../generated/design-kernel/design_kernel'
+import initKernel, { viewport_rectangle_programs, validate_document_json, configure_document_capacity } from '../generated/design-kernel/design_kernel'
 import { InitializationGate, compileKernelAssetStreaming, readKernelAsset } from './initialization'
 import { admissibleSharedKernelModule, type SharedKernelModule } from './module-sharing'
 
@@ -141,4 +141,10 @@ export function initializeKernelModule(wasm?: Uint8Array | WebAssembly.Module, m
 export function validateKernelDocument(json: string): void {
   if (!ready) throw new Error('文档校验内核尚未就绪；请等待初始化后重试')
   validate_document_json(json)
+}
+export function compileViewportRectangles(world: Float64Array, view: Float64Array, extent: Int32Array) {
+  if (!ready) return
+  const values = viewport_rectangle_programs(world, view, extent)
+  if (values && values.buffer instanceof ArrayBuffer)
+    return new Float32Array(values.buffer, values.byteOffset, values.length)
 }

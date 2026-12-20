@@ -46,6 +46,7 @@ test.each([false,true])('same-parent placement reuses its resolved base and matc
    delete (b as any).transaction.movePreview
    expect(b.preview(patch,move)).toBe(true)
    expect(a.state.doc).toEqual(b.state.doc)
+   expect(a.state.doc.nodes[id].fills).toEqual(original.nodes[id].fills)
    if(settled&&dy>20&&dx!==1)expect(converted.retainsParents).toBe(true)
    afterFirst=calls.mock.calls.length;settled=dy>20
   }

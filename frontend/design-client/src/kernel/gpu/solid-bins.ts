@@ -1,5 +1,5 @@
 import { exactBlendLattice } from './effect-region'
-import { solidBinningWgsl, solidBinShadeWgsl } from './solid-bins.wgsl'
+import { solidBinningSource, solidBinShadeWgsl, solidBinVertices } from './solid-bins.wgsl'
 import { intersect, type GpuNode, type GpuScene } from './types'
 
 const RECORD_WORDS = 12
@@ -9,6 +9,8 @@ const MIN_RUN_LENGTH = 4
 export const SOLID_BIN_SIDE = 16
 export const SOLID_BIN_MAX_SIDE = 1024
 const INDEX_BYTES = (SOLID_BIN_MAX_SIDE / SOLID_BIN_SIDE) ** 2 * 8
+const VISIBLE_BYTES = INDEX_BYTES / 2
+const ARG_BYTES = 16
 export const SOLID_BIN_STORAGE_BYTES = MAX_RECORDS * RECORD_WORDS * 4 + INDEX_BYTES
 
 type Run = Readonly<{ start: number; count: number; end: number }>
@@ -71,34 +73,38 @@ export class SolidBinPipeline {
   private records?: GPUBuffer
   private bins?: GPUBuffer
   private uploaded?: SolidBinScene
+  private commands?: { visible: GPUBuffer; args: GPUBuffer }
   private constructor(private readonly device: GPUDevice, private readonly bin: GPUComputePipeline,
-    private readonly shade: GPURenderPipeline) {}
+    private readonly shade: GPURenderPipeline, private readonly indirect: boolean) {}
 
   static async create(device: GPUDevice) {
-    const bin = device.createShaderModule({ code: solidBinningWgsl, label: 'Solid-vector tile bins' })
-    const shade = device.createShaderModule({ code: solidBinShadeWgsl, label: 'Exact binned solid-vector paint' })
+    const indirect = import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS === '1'
+    const bin = device.createShaderModule({ code: solidBinningSource(indirect), label: 'Solid-vector tile bins' })
+    const shade = device.createShaderModule({ code: solidBinShadeWgsl + (indirect ? solidBinVertices : ''), label: 'Exact binned solid-vector paint' })
     const shadeLayout = device.createBindGroupLayout({ entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 1024 } },
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT | (indirect ? GPUShaderStage.VERTEX : 0), buffer: { type: 'uniform', minBindingSize: 1024 } },
       ...[1, 2, 3].map(binding => ({ binding, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' as const } })),
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+      ...(indirect ? [{ binding: 5, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' as const } }] : []),
     ] })
     const [binPipeline, shadePipeline] = await Promise.allSettled([
       device.createComputePipelineAsync({ layout: 'auto', compute: { module: bin, entryPoint: 'bin' } }),
       device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [shadeLayout] }),
-        vertex: { module: shade, entryPoint: 'quad' },
+        vertex: { module: shade, entryPoint: indirect ? 'tileQuad' : 'quad' },
         fragment: { module: shade, entryPoint: 'fragment', targets: [{ format: 'rgba32float' }] } }),
     ])
     if (binPipeline.status === 'rejected') throw binPipeline.reason
     if (shadePipeline.status === 'rejected') throw shadePipeline.reason
-    return new SolidBinPipeline(device, binPipeline.value, shadePipeline.value)
+    return new SolidBinPipeline(device, binPipeline.value, shadePipeline.value, indirect)
   }
 
-  get bytes() { return (this.records?.size || 0) + (this.bins?.size || 0) }
+  get bytes() { return (this.records?.size || 0) + (this.bins?.size || 0) + (this.commands ? VISIBLE_BYTES + ARG_BYTES : 0) }
   begin() { this.uploaded = undefined }
 
   upload(scene: SolidBinScene, offsets: ReadonlyMap<number, number> | undefined, available: number) {
     if (this.uploaded === scene) return true
-    if (!this.records && available < SOLID_BIN_STORAGE_BYTES) return false
+    const required = SOLID_BIN_STORAGE_BYTES + (this.indirect ? VISIBLE_BYTES + ARG_BYTES : 0)
+    if (!this.records && (!Number.isFinite(available) || available < required)) return false
     const records = scene.records.slice()
     if (offsets) for (let i = RECORD_WORDS - 1; i < records.length; i += RECORD_WORDS) {
       const offset = offsets.get(records[i])
@@ -108,10 +114,20 @@ export class SolidBinPipeline {
     if (!this.records || !this.bins) {
       const buffer = this.device.createBuffer({ size: MAX_RECORDS * RECORD_WORDS * 4,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      let visible: GPUBuffer | undefined
       try {
         this.bins = this.device.createBuffer({ size: INDEX_BYTES, usage: GPUBufferUsage.STORAGE })
+        if (this.indirect) {
+          visible = this.device.createBuffer({ size: VISIBLE_BYTES, usage: GPUBufferUsage.STORAGE })
+          const args = this.device.createBuffer({ size: ARG_BYTES,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.INDIRECT })
+          this.commands = { visible, args }
+        }
         this.records = buffer
       } catch (error) {
+        visible?.destroy()
+        this.bins?.destroy()
+        this.bins = undefined
         buffer.destroy()
         throw error
       }
@@ -128,9 +144,13 @@ export class SolidBinPipeline {
       { binding: 1, resource: { buffer: this.records! } },
       { binding: 2, resource: { buffer: this.bins! } },
     ]
+    const commands = this.commands
+    if (commands) encoder.clearBuffer(commands.args)
     const bin = encoder.beginComputePass()
     bin.setPipeline(this.bin)
-    bin.setBindGroup(0, this.device.createBindGroup({ layout: this.bin.getBindGroupLayout(0), entries: common }))
+    bin.setBindGroup(0, this.device.createBindGroup({ layout: this.bin.getBindGroupLayout(0), entries: commands ? [
+      ...common, { binding: 3, resource: { buffer: commands.visible } }, { binding: 4, resource: { buffer: commands.args } },
+    ] : common }))
     bin.dispatchWorkgroups(Math.ceil(columns / 8), Math.ceil(rows / 8))
     bin.end()
     const shade = encoder.beginRenderPass({ colorAttachments: [{
@@ -139,12 +159,17 @@ export class SolidBinPipeline {
     shade.setPipeline(this.shade)
     shade.setBindGroup(0, this.device.createBindGroup({ layout: this.shade.getBindGroupLayout(0), entries: [
       ...common, { binding: 3, resource: { buffer: curves } }, { binding: 4, resource: base },
+      ...(commands ? [{ binding: 5, resource: { buffer: commands.visible } }] : []),
     ] }))
-    shade.draw(3)
+    if (commands) shade.drawIndirect(commands.args, 0)
+    else shade.draw(3)
     shade.end()
   }
 
   destroy() {
+    this.commands?.args.destroy()
+    this.commands?.visible.destroy()
+    this.commands = undefined
     this.records?.destroy()
     this.bins?.destroy()
     this.records = undefined

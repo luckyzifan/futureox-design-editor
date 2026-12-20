@@ -5,7 +5,7 @@ import { confirmRestoreBody, diffHeading, formatLocalTimestamp, historyStorageIn
 import type { DesignDocument } from './model'
 import type { DesktopSession } from './desktop-session'
 import { createDocumentHistory, type HistoryEntry } from './document-history'
-import { diffDocuments, changeLabels, type DocumentChange } from './document-diff'
+import { diffDocuments, diffSelectedNodes, changeLabels, type DocumentChange } from './document-diff'
 import { scene } from './geometry'
 import { userPages } from './fig-document'
 import { KernelSurface } from './kernel/Surface'
@@ -14,10 +14,8 @@ import { useInterfacePreferences } from './interface-preference'
 type DiffState = {
   from: number
   to: number
-  fromDoc: DesignDocument
-  toDoc: DesignDocument
   changes: DocumentChange[]
-}
+} & ({ selected: true } | { selected: false; fromDoc: DesignDocument; toDoc: DesignDocument })
 
 /**
  * The local revision history panel. The list, named milestones, arbitrary
@@ -30,6 +28,7 @@ export function DocumentHistoryDialog({
   documentId,
   documentName,
   currentDocument,
+  selection = [],
   unsaved,
   onLocalAdopt,
   onOpenCopy,
@@ -40,6 +39,7 @@ export function DocumentHistoryDialog({
   documentId: string
   documentName: string
   currentDocument?: DesignDocument
+  selection?: readonly string[]
   unsaved: boolean
   beforeLocalRestore?: () => (() => boolean)
   onLocalAdopt: (record: { document: DesignDocument; revision: number }) => Promise<boolean> | boolean
@@ -159,6 +159,17 @@ export function DocumentHistoryDialog({
     }
   }, [documentId, history])
 
+  async function compareSelection() {
+    if (!history.loadNodes || !compareFrom || !compareTo || compareFrom === compareTo) return
+    const ids = [...selection]
+    // Sequence reads so a low-memory host only needs one reply reservation.
+    const before = await history.loadNodes(documentId, compareFrom, ids)
+    const after = before && await history.loadNodes(documentId, compareTo, ids)
+    if (!before || !after) throw Error(tx('所选图层未同时出现在两个版本中，请使用完整版本对比。', 'Some selected layers are missing from one revision. Compare both revisions in full.'))
+    setDiffView('list')
+    setDiff({ selected: true, from: compareFrom, to: compareTo, changes: diffSelectedNodes(before, after) })
+  }
+
   async function compareRevisions(fromRev: number, toRev: number) {
     if (fromRev === toRev) throw new Error(tx('请选择两个不同的版本进行比较', 'Choose two different revisions to compare'))
     const [before, after] = await Promise.all([
@@ -167,6 +178,7 @@ export function DocumentHistoryDialog({
     ])
     if (!before || !after) throw new Error('版本已不存在，请刷新列表')
     setDiff({
+      selected: false,
       from: before.revision,
       to: after.revision,
       fromDoc: before.document,
@@ -348,6 +360,13 @@ export function DocumentHistoryDialog({
                 >
                   {tx('对比所选版本', 'Compare A vs B')}
                 </button>
+                {history.loadNodes && selection.length > 0 && selection.length <= 128 && (
+                  <button type="button" className="dialog-btn"
+                    disabled={busy || !compareFrom || !compareTo || compareFrom === compareTo}
+                    onClick={() => void guarded(compareSelection)}>
+                    {tx('只对比所选图层属性', 'Compare selected layer properties')}
+                  </button>
+                )}
                 <label style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
                   <input
                     type="checkbox"
@@ -554,6 +573,7 @@ export function DocumentHistoryDialog({
             <section className="dialog-card" aria-label={tr('版本差异')}>
               <div className="dialog-row" style={{ gap: 6, flexWrap: 'wrap' }}>
                 <strong className="dialog-card-title">{diffHeading(diff.from, diff.to, diff.changes.length, locale)}</strong>
+                {diff.selected ? <span>{tx('仅所选图层属性', 'Selected layer properties only')}</span> :
                 <div role="group" aria-label={tx('差异视图模式', 'Diff view mode')} style={{ display: 'inline-flex', gap: 4 }}>
                   <button
                     type="button"
@@ -579,7 +599,7 @@ export function DocumentHistoryDialog({
                   >
                     {tx('叠层对比', 'Overlay')}
                   </button>
-                </div>
+                </div>}
                 <button type="button" className="dialog-btn" onClick={() => setDiff(null)}>{tr('关闭差异')}</button>
               </div>
               {diffView === 'list' && (
@@ -596,7 +616,7 @@ export function DocumentHistoryDialog({
                   <p className="dialog-status-note">{tr('按稳定图层 ID 比较已保存快照；资源内容不展开。恢复与撤销编辑独立，会建立新的保存版本。')}</p>
                 </>
               )}
-              {diffView !== 'list' && (
+              {!diff.selected && diffView !== 'list' && (
                 <VisualRevisionCompare
                   from={diff.from}
                   to={diff.to}

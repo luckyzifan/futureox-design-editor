@@ -51,3 +51,20 @@ test('non-power-of-two zoom ULP rounding on X edge is accepted while real X gaps
   ]
   expect(tilesCoverBounds(cols(2e-7), { x: 0, y: 0, width: 10, height: 10 })).toBe(false)
 })
+
+test('small and large sweeps retain shared edges, exact phases and one-cell holes across reuse', () => {
+  // Alternate across both the insertion-sort limit and the scratch growth size.
+  for (const columns of [8, 9, 7, 24, 8]) {
+    const tiles: RasterTile[] = Array.from({ length: columns * 4 }, (_, i) => ({
+      key: String(i), x: (i % columns) * 128 - 1, y: Math.floor(i / columns) * 128 - 1,
+      phaseX: .375, phaseY: .125, width: 130, height: 130, zoom: 1.625,
+    }))
+    const bounds = { x: -.375 / 1.625, y: -.125 / 1.625, width: columns * 128 / 1.625, height: 512 / 1.625 }
+    for (const grid of [tiles, [...tiles].reverse()]) {
+      expect(tilesCoverBounds(grid, bounds, 1.625)).toBe(true)
+      const hole = grid.map((tile, i) => i === columns + 1 ? { ...tile, width: 129 } : tile)
+      expect(tilesCoverBounds(hole, bounds, 1.625)).toBe(false)
+      expect(tilesCoverBounds(grid, bounds, 1.626)).toBe(false)
+    }
+  }
+})

@@ -75,6 +75,212 @@ export function captureImmutable<T>(value: T): T | undefined {
 // order across this immutable lineage, without retaining any previous records.
 const poseTableKeys = new WeakMap<DesignDocument['nodes'], readonly string[]>()
 
+// A directory contains 64 pages of 128 rows. No predecessor document or
+// overlay chain is retained. One writer copies only touched pages and
+// directory branches. Export, structuredClone and generic property readers
+// still get an ordinary enumerable, frozen node object in original key order.
+type Row = DesignDocument['nodes'][string]
+type Rows = DesignDocument['nodes']
+type Roster = { keys: readonly string[]; ranks: ReadonlyMap<string, number> }
+type Table = { roster: Roster; chunks: Row[][][]; key: object; plain?: Rows }
+const tables = new WeakMap<DesignDocument, Table>()
+const indexed = new WeakMap<Rows, Table>()
+const recentTable = new WeakMap<DesignDocument, { ids: string[]; value: WeakRef<Table> }>()
+const pageBits = 7, branchBits = 6
+const pageSize = 1 << pageBits, branchSize = 1 << branchBits
+
+function initialTable(doc: DesignDocument) {
+  const known = tables.get(doc)
+  if (known) return known
+  const nodes = doc.nodes
+  const existing = indexed.get(nodes)
+  if (existing) { tables.set(doc,existing); return existing }
+  const keys = poseTableKeys.get(nodes) ?? Object.keys(nodes)
+  poseTableKeys.set(nodes, keys)
+  if (keys.length < 512) return
+  const chunks: Row[][][] = [], ranks = new Map<string, number>()
+  for (let rank=0; rank<keys.length; rank++) {
+    const id = keys[rank]
+    if (!(rank % (pageSize*branchSize))) chunks.push([])
+    const branch = chunks[chunks.length-1]
+    if (!(rank % pageSize)) branch.push([])
+    branch[branch.length-1].push(nodes[id])
+    ranks.set(id,rank)
+  }
+  Object.freeze(keys)
+  const table: Table = { roster:{ keys,ranks },chunks,key:nodes,plain:nodes }
+  indexed.set(nodes,table)
+  tables.set(doc,table)
+  return table
+}
+
+function atRank(table: Table, rank: number) {
+  return table.chunks[rank >>> (pageBits+branchBits)][(rank >>> pageBits)&(branchSize-1)][rank&(pageSize-1)]
+}
+
+/** Fast keyed reads never force a complete transport object. */
+const missingRows: Rows = Object.freeze(Object.create(null))
+export function projectedNode(doc: DesignDocument, id: string): Row {
+  const table = tables.get(doc)
+  if (!table) return doc.nodes[id]
+  const rank = table.roster.ranks.get(id)
+  return rank === undefined ? missingRows[id] : atRank(table,rank)
+}
+export function hasProjectedNode(doc: DesignDocument, id: string) {
+  return tables.get(doc)?.roster.ranks.has(id) ?? Object.hasOwn(doc.nodes,id)
+}
+export function tableIdentity(doc: DesignDocument): object {
+  const table = tables.get(doc)
+  return table ? table.key : doc.nodes
+}
+export function hasSharedRoster(a:DesignDocument,b:DesignDocument) {
+  const left=tables.get(a)
+  return !!left && left.roster === tables.get(b)?.roster
+}
+
+const pageTokens = new WeakMap<Row[],object>()
+
+/** Private pages are never exposed as mutable arrays. A token denotes the
+ * same rows and authored keys, even when a different branch was copied. */
+export function projectionPages(value: unknown) {
+  if (!value || typeof value !== 'object') return
+  const doc = value as DesignDocument
+  const table = tables.get(doc)
+  if (!table) return
+  return {
+    doc,
+    *pages() {
+      let rank = 0
+      for (const branch of table.chunks) for (const page of branch) {
+        let token = pageTokens.get(page)
+        if (!token) { token = {}; pageTokens.set(page,token) }
+        const offset = rank
+        yield { token, rows: () => {
+          const result: Rows = Object.create(null)
+          for (let i=0;i<page.length;i++) result[table.roster.keys[offset+i]]=page[i]
+          return result
+        } }
+        rank += page.length
+      }
+    },
+  }
+}
+
+export function projectedIds(doc: DesignDocument): readonly string[] {
+  return tables.get(doc)?.roster.keys ?? Object.keys(doc.nodes)
+}
+
+/** Compare shared directories directly when the bounded edit witness has
+ * expired. No ancestor chain, object enumeration or transport copy needed. */
+export function projectedChanges(a: DesignDocument, b: DesignDocument) {
+  const left = tables.get(a), right = tables.get(b)
+  if (!left || !right || left.roster !== right.roster) return
+  const ids: string[] = []
+  for (let i = 0; i < left.chunks.length; i++) {
+    const chunk = left.chunks[i], next = right.chunks[i]
+    if (chunk === next) continue
+    for (let j = 0; j < chunk.length; j++) {
+      if (chunk[j] === next[j]) continue
+      const first = (i * branchSize + j) * pageSize
+      for (let k = 0; k < chunk[j].length; k++)
+        if (chunk[j][k] !== next[j][k]) ids.push(left.roster.keys[first+k])
+    }
+  }
+  return ids
+}
+
+/** Maintain the wire order of known pose IDs without walking untouched rows. */
+export function projectedOrder(doc: DesignDocument, ids: string[]) {
+  if (ids.length < 2) return ids
+  const ranks = tables.get(doc)?.roster.ranks
+  if (ranks) return ids.filter(id => ranks.has(id)).sort((a,b) => (ranks.get(a) ?? 0) - (ranks.get(b) ?? 0))
+  const selected = new Set(ids)
+  return Object.keys(doc.nodes).filter(id => selected.has(id))
+}
+
+type ProjectionRoot = Omit<DesignDocument, 'nodes'> & { nodes: undefined }
+export function projectionRoot(doc: DesignDocument): ProjectionRoot {
+  const root = Object.create(null)
+  for (const key of Object.keys(doc) as (keyof DesignDocument)[])
+    root[key] = key === 'nodes' ? undefined : doc[key]
+  return root
+}
+
+function replaceRows(source: Table, rows: readonly (readonly [string,Row])[]): Table {
+  const chunks=source.chunks.slice()
+  for (const [id,node] of rows) {
+    const rank=source.roster.ranks.get(id)
+    if (rank===undefined) throw Error('Missing projected row')
+    const branch=rank >>> (pageBits+branchBits), page=(rank >>> pageBits)&(branchSize-1)
+    if (chunks[branch] === source.chunks[branch]) chunks[branch]=chunks[branch].slice()
+    if (chunks[branch][page] === source.chunks[branch][page]) chunks[branch][page]=chunks[branch][page].slice()
+    chunks[branch][page][rank&(pageSize-1)]=node
+  }
+  return { roster:source.roster,chunks,key:{} }
+}
+
+function plainRows(table: Table): Rows {
+  if (table.plain) return table.plain
+  const rows:Rows = Object.create(null)
+  const keys=table.roster.keys
+  for(let rank=0;rank<keys.length;rank++) rows[keys[rank]]=atRank(table,rank)
+  Object.setPrototypeOf(rows,Object.prototype)
+  immutable.add(Object.freeze(rows))
+  poseTableKeys.set(rows,keys)
+  indexed.set(rows,table)
+  table.plain=rows
+  return rows
+}
+
+function publishTable(base: DesignDocument | ProjectionRoot,table:Table) {
+  // Read only the already certified data properties. Object spread of the
+  // entire root here would eagerly flatten the preceding version.
+  const root = Object.create(null)
+  for (const key of Object.keys(base) as (keyof DesignDocument)[]) {
+    if (key==='nodes') Object.defineProperty(root,key,{enumerable:true,get:()=>plainRows(table)})
+    else root[key]=base[key]
+  }
+  Object.setPrototypeOf(root,Object.prototype)
+  tables.set(root,table)
+  immutable.add(Object.freeze(root))
+  return root as DesignDocument
+}
+
+/** Aggregate shape only, for allocation regression tests and benchmarks. */
+export function projectionShape(doc:DesignDocument, base:DesignDocument) {
+  const a=tables.get(doc), b=tables.get(base)
+  if(!a || !b || a.roster!==b.roster) return
+  let copiedPages=0
+  a.chunks.forEach((chunk,i)=>{
+    if(chunk!==b.chunks[i]) chunk.forEach((page,j)=>{if(page!==b.chunks[i][j]) copiedPages++})
+  })
+  return {copiedPages,materialized:!!a.plain}
+}
+
+function pagedTransforms(before:DesignDocument, source:Table, transforms:readonly [string,Matrix][]) {
+  const previous=recentTable.get(before), shared=previous?.value.deref()
+  let reuse=!!shared && previous?.ids.length===transforms.length
+  const changed:[string,Row][]=[]
+  for(const [id,input] of transforms) {
+    if(!hasProjectedNode(before,id)) return
+    const transform=captureImmutable(input)
+    if(!transform)return
+    if(reuse && previous && shared) {
+      const rank=shared.roster.ranks.get(id)
+      const old=rank===undefined?undefined:atRank(shared,rank).transform
+      reuse=previous.ids[changed.length]===id && Array.isArray(old) && Array.isArray(transform) &&
+        old.length===6 && transform.length===6 && Object.keys(old).length===6 && Object.keys(transform).length===6 &&
+        transform.every((v,i)=>Object.is(v,old[i]))
+    }
+    const row = Object.freeze({...projectedNode(before,id), transform})
+    immutable.add(row)
+    changed.push([id,row])
+  }
+  const table = reuse && shared ? shared : replaceRows(source,changed)
+  if(changed.length<=4096) recentTable.set(before,{ids:changed.map(pair=>pair[0]),value:new WeakRef(table)})
+  return publishTable(before,table)
+}
+
 function copyPoseTable(source: DesignDocument['nodes']) {
   let keys = poseTableKeys.get(source)
   if (!keys) {
@@ -91,23 +297,48 @@ function copyPoseTable(source: DesignDocument['nodes']) {
   return copy
 }
 
-/** The base already owns every unchanged value. Build and freeze just the
- * new node records, the copied node table and its document wrapper. */
+// A worker handoff and the editor can ask for the same pose independently.
+// Share only an exact, immutable node table. Each caller still publishes
+// its own document and transition proof. No matrix or snapshot is pinned.
+const latestPose = new WeakMap<DesignDocument, {
+  ids: string[]
+  nodes: WeakRef<DesignDocument['nodes']>
+}>()
+
 export function captureImmutableTransforms(before: DesignDocument,
   transforms: readonly [string, Matrix][]): DesignDocument | undefined {
   if (!immutableDocument(before)) return
-  const nodes = copyPoseTable(before.nodes)
+  const paged = initialTable(before)
+  if (paged) return pagedTransforms(before, paged, transforms)
+  const prior = latestPose.get(before), shared = prior?.nodes.deref()
+  let reuse = !!shared && prior?.ids.length === transforms.length
+  const prepared: [string, Matrix][] = []
   for (const [id, input] of transforms) {
     if (!Object.hasOwn(before.nodes, id)) return
     const transform = captureImmutable(input)
     if (!transform) return
-    const node = Object.freeze({ ...before.nodes[id], transform })
-    immutable.add(node)
-    Object.defineProperty(nodes, id, { value: node, enumerable: true, writable: true, configurable: true })
+    if (reuse && shared && prior) {
+      const previous = shared[id]?.transform
+      reuse = prior.ids[prepared.length] === id && Array.isArray(previous) && Array.isArray(transform) &&
+        previous.length === 6 && transform.length === 6 && Object.keys(transform).length === 6 &&
+        Object.keys(previous).length === 6 && transform.every((v, i) => Object.is(v, previous[i]))
+    }
+    prepared.push([id, transform])
   }
-  Object.freeze(nodes)
-  immutable.add(nodes)
-  rememberDocumentNodeCount(nodes, documentNodeCount(before.nodes))
+  let nodes = reuse ? shared : undefined
+  if (!nodes) {
+    nodes = copyPoseTable(before.nodes)
+    for (const [id, transform] of prepared) {
+      const node = Object.freeze({ ...before.nodes[id], transform })
+      immutable.add(node)
+      Object.defineProperty(nodes, id, { value: node, enumerable: true, writable: true, configurable: true })
+    }
+    Object.freeze(nodes)
+    immutable.add(nodes)
+    rememberDocumentNodeCount(nodes, documentNodeCount(before.nodes))
+    if (prepared.length > 0 && prepared.length <= 4096)
+      latestPose.set(before, { ids: prepared.map(pair => pair[0]), nodes: new WeakRef(nodes) })
+  }
   const after = Object.freeze({ ...before, nodes })
   immutable.add(after)
   return after
@@ -145,6 +376,21 @@ export function captureImmutableTransition(
       writable: true,
       configurable: true,
     })
+  }
+  const source = initialTable(before)
+  if (source && changedIds.every(id => source.roster.ranks.has(id) && Object.hasOwn(after.nodes,id))) {
+    if (source.roster.keys.length !== Object.keys(after.nodes).length) return
+    const updates: [string, Row][] = []
+    for (const id of changedIds) {
+      const desc = Object.getOwnPropertyDescriptor(after.nodes,id)
+      if (!desc?.enumerable || !('value' in desc)) return
+      if (desc.value === projectedNode(before,id)) continue
+      const row = captureImmutable<Row>(desc.value)
+      if (!row) return
+      updates.push([id,row])
+    }
+    rootCopy.nodes = undefined
+    return publishTable(rootCopy as ProjectionRoot, updates.length ? replaceRows(source,updates) : source)
   }
   let nodes: DesignDocument['nodes']
   if (after.nodes === before.nodes || changedIds.length === 0) {
@@ -324,4 +570,43 @@ export async function freezeTrustedJsonDocumentInTasks(value: object, current: (
   try {
     return await runFreezeTasks(prepareTrustedJsonFreeze(value, SLICE_BUDGET_MS), current)
   } catch (error) { if (error === unsupported) return false; throw error }
+}
+
+/** Only immutable tables may carry this key-order proof. A pose already
+ * shares its key list. A newly published scalar edit must prove the order
+ * once before the history can rebuild a table from the next projection. */
+export function sameHistoryTableOrder(a: DesignDocument['nodes'], b: DesignDocument['nodes']) {
+  if (a === b) return true
+  if (!immutable.has(a) || !immutable.has(b)) return false
+  const keys = poseTableKeys.get(a) ?? Object.keys(a)
+  if (keys === poseTableKeys.get(b)) return true
+  let index = 0
+  for (const key in b) if (Object.hasOwn(b, key) && keys[index++] !== key) return false
+  if (index !== keys.length) return false
+  poseTableKeys.set(a, keys)
+  poseTableKeys.set(b, keys)
+  return true
+}
+
+/** Restore exact authored rows, including optional nulls and unknown fields.
+ * The caller owns a complete inverse for an unchanged table layout. */
+export function restoreHistoryRows(base: DesignDocument, rows: ReadonlyMap<string, Row>, root: ProjectionRoot) {
+  if (!immutable.has(base)) throw Error('Invalid history projection base')
+  const source = initialTable(base)
+  if (source) {
+    const captured = captureImmutable(root)
+    if (!captured || !Object.hasOwn(captured,'nodes')) throw Error('Invalid history projection')
+    for (const [id,row] of rows)
+      if (!source.roster.ranks.has(id) || !immutable.has(row) || row.id !== id) throw Error('Invalid history projection row')
+    return publishTable(captured, replaceRows(source,[...rows]))
+  }
+  const nodes = copyPoseTable(base.nodes)
+  for (const [id, row] of rows) {
+    if (!Object.hasOwn(nodes, id) || !immutable.has(row) || row.id !== id) throw Error('Invalid history projection row')
+    nodes[id] = row
+  }
+  immutable.add(Object.freeze(nodes))
+  const restored = { ...root, nodes }
+  if (!freezeOwnedDocument(restored)) throw Error('Invalid history projection')
+  return restored
 }

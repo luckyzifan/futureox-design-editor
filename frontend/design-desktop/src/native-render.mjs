@@ -66,7 +66,7 @@ export function nativeRenderPaths(resourcesRoot) {
 }
 
 export class NativeRenderProcess {
-  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, maxTimeoutMs, spawnProcess = spawn, protocol = 'frb1', platform = process.platform, killTree = killProcessTree, frameTransport = process.env.CORE_FRAME_TRANSPORT, gpuPreference, gpuWorkingBudgetMiB, pipelineCacheDir, admission = 'reject', loadChunkBytes = NATIVE_RENDER_LOAD_CHUNK_BYTES, maxDocumentBytes = Math.min(DOCUMENT_BYTE_LIMIT, NATIVE_RENDER_MAX_DOCUMENT_BYTES) } = {}) {
+  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, maxTimeoutMs, spawnProcess = spawn, protocol = 'frb1', platform = process.platform, killTree = killProcessTree, frameTransport = process.env.CORE_FRAME_TRANSPORT, gpuPreference, gpuWorkingBudgetMiB, transferBudget, pipelineCacheDir, admission = 'reject', loadChunkBytes = NATIVE_RENDER_LOAD_CHUNK_BYTES, maxDocumentBytes = Math.min(DOCUMENT_BYTE_LIMIT, NATIVE_RENDER_MAX_DOCUMENT_BYTES) } = {}) {
     if (protocol !== 'json' && protocol !== 'frb1') throw new Error('Unknown native render protocol')
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid native render request timeout')
     if (maxTimeoutMs !== undefined && (!Number.isSafeInteger(maxTimeoutMs) || maxTimeoutMs < timeoutMs))
@@ -97,6 +97,7 @@ export class NativeRenderProcess {
     this.killTree = killTree
     this.gpuPreference = gpuPreference
     this.gpuWorkingBudgetMiB = gpuWorkingBudgetMiB
+    this.transferBudget = transferBudget
     this.pipelineCacheDir = pipelineCacheDir
     this.sessionId = randomUUID()
     this.nextId = 1
@@ -436,6 +437,14 @@ export class NativeRenderProcess {
       error.code = 'NATIVE_RENDER_TOO_LARGE'
       throw error
     }
+    // A queued upload retains the entire source before the first chunk
+    // reaches the native worker. Reserve across the gate and every reply.
+    const release = this.transferBudget?.reserve(totalBytes)
+    try { return await this.#uploadDocument(documentJson, totalBytes) }
+    finally { release?.() }
+  }
+
+  async #uploadDocument(documentJson, totalBytes) {
     if (!this.available) {
       // Do not replace an exited child until its stdout/close boundary settles.
       if (this.proc) throw new Error('Native render process is exiting')
@@ -626,6 +635,7 @@ export function registerNativeRender(ipcMain, options) {
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(gpuPreference === undefined ? {} : { gpuPreference }),
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
+      transferBudget: options.transferBudget,
       ...(pipelineCacheDir === undefined ? {} : { pipelineCacheDir }),
     })
     return bridge

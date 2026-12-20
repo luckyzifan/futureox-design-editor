@@ -766,3 +766,91 @@ it('Figma motion does not turn a failed detail read after an earlier match into 
   expect(wire.structuredContent.error.code).toBe('fixture_read_failed')
   expect(wire.structuredContent.result).toBeUndefined()
 })
+
+describe('fenced editable file delivery', () => {
+  it('hands off one edited revision as FD, Sketch and FIG, with real independent reopen and no model-facing bytes', async () => {
+    const f = await fixture()
+    const tool = f.tools.find(item => item.name === 'design_document_exportFiles')
+    expect(tool).toMatchObject({ annotations: { readOnlyHint: true }, inputSchema: { required: ['documentId', 'session', 'expectedRevision', 'params'] } })
+    const edited = await f.mutate('batch.apply', { operations: [
+      { method: 'node.create', params: { id: ids.frame, kind: 'rectangle', x: 12, y: 8, width: 96, height: 40 } },
+      { method: 'node.update', params: { ids: [ids.frame], patch: { name: '编辑 ✨', fills: [paint('#335577')] } } },
+    ] })
+    expect(edited.isError).toBe(false)
+    const { documentId, session, revision } = edited.structuredContent
+    const located = await f.read('node.find', { regions: [
+      { x: 12, y: 8, width: 0, height: 0 }, { x: 25, y: 25, width: 40, height: 10 },
+    ], exactName: true, name: '编辑 ✨' })
+    expect(located.result).toMatchObject({ total: 1, nodes: [{ id: ids.frame, worldBounds: { x: 12, y: 8, width: 96, height: 40 } }] })
+    const current = f.editor.state.doc, formats = ['fd', 'sketch', 'fig']
+    const wire = await f.call('document.exportFiles', { formats }, { documentId, session, expectedRevision: revision })
+    expect(wire.isError, JSON.stringify(wire.structuredContent?.error)).toBe(false)
+    const receipt = wire.structuredContent.result
+    expect(receipt).toMatchObject({ sourceDocumentId: documentId, session, revision, resourceOnly: true })
+    expect(receipt.files.map((file: Json) => file.format)).toEqual(formats)
+    expect(receipt.files.map((file: Json) => file.lossless)).toEqual([true, false, false])
+    expect(receipt.files[1].warnings[0].code).toBe('SKETCH_COMPATIBILITY')
+    expect(receipt.files[2].warnings[0].code).toBe('FIG_COMPATIBILITY')
+    expect(wire.content.filter((item: Json) => item.type === 'resource_link').map((item: Json) => item.name))
+      .toEqual(['design.fd', 'design.sketch', 'design.fig'])
+    expect(f.editor.state.doc).toBe(current)
+    expect(f.editor.state.version).toBe(revision)
+    const { decodeDocumentBinary } = await import('../kernel/binfmt')
+    const { import_sketch_json } = await import('../generated/design-kernel/design_kernel')
+    const { parseDocumentJson } = await import('../document-compact-json')
+    const { importFig } = await import('../import-fig')
+    f.editor.change('Later edit', draft => { draft.nodes[ids.frame].name = 'Later edit' })
+    for (const file of receipt.files) {
+      expect(file).not.toHaveProperty('base64')
+      const ref = receipt.resources.find((item: Json) => item.field === file.field)
+      const archived = await f.rpc('resources/read', { uri: ref.uri })
+      const blob = archived.result.contents[0].blob
+      expect(JSON.stringify(wire)).not.toContain(blob)
+      const bytes = new Uint8Array(Buffer.from(blob, 'base64'))
+      expect(bytes.byteLength).toBe(file.bytes)
+      const doc = (file.format === 'fd' ? decodeDocumentBinary(bytes)
+        : file.format === 'sketch' ? parseDocumentJson(import_sketch_json(bytes)).document
+        : importFig(bytes).document) as typeof current
+      const rect = Object.values(doc.nodes).find(n => n.name === '编辑 ✨')
+      expect(rect).toMatchObject({ kind: 'rectangle', width: 96, height: 40 })
+      expect(rect?.transform.slice(4)).toEqual([12, 8])
+    }
+  })
+  it('refuses stale revisions, duplicate formats, caller paths and unsupported mappings without publishing partial siblings', async () => {
+    const doc = blank(), shape = node('rectangle')
+    shape.transform = [1, 0, 0.25, 1, 10, 20]
+    doc.nodes[shape.id] = shape
+    doc.pages[0].children.push(shape.id)
+    const f = await fixture(doc, 'read')
+    const current = f.editor.state.doc
+    const { documentId, session, revision } = await f.read('document.get')
+    const guard = { documentId, session, expectedRevision: revision }
+    const one = { formats: ['fd'] }
+    expect((await f.call('document.exportFiles', one)).isError).toBe(true)
+    for (const bad of [{ formats: [] }, { formats: ['fd', 'fd'] }, { formats: ['pdf'] }, { ...one, path: '/tmp/output.fd' }, { ...one, relaxed: true }]) {
+      expect((await f.call('document.exportFiles', bad, guard)).isError).toBe(true)
+    }
+    expect((await f.call('document.exportFiles', one, { ...guard, expectedRevision: revision + 1 })).structuredContent.error.code).toBe('stale_revision')
+    const failed = await f.call('document.exportFiles', { formats: ['fd', 'sketch'] }, guard)
+    expect(failed.structuredContent).toMatchObject({ ok: false, error: { code: 'unsupported_fidelity' } })
+    expect(failed.content.some((item: Json) => item.type === 'resource_link')).toBe(false)
+    expect((await f.rpc('resources/list')).result.resources.some((ref: Json) => ref.name === 'design.fd')).toBe(false)
+    expect((await f.call('document.exportFiles', one, guard)).isError).toBe(false)
+    expect(f.editor.state.doc).toBe(current)
+    expect(f.editor.canUndo).toBe(false)
+  })
+})
+
+it('old native and Sketch export grants cannot authorize a new editable-file set or its worker ticket', () => {
+  const editor = new Editor(blank())
+  const documentId = editor.state.doc.id, session = editor.sessionGeneration
+  const api = createEditorDesignAutomation(editor, { grants: [{ resource: { documentId, session },
+    operations: ['document.export', 'sketch.export'], access: 'read' }] })
+  try {
+    const request = { method: 'document.exportFiles', documentId, session, expectedRevision: editor.state.version, params: { formats: ['fd'] } }
+    expect(api.methods().map(method => method.name)).not.toContain(request.method)
+    expect(api.execute(request)).toMatchObject({ ok: false, error: { code: 'permission_denied' } })
+    expect(api.prepareDesignFiles(request)).toMatchObject({ response: { ok: false, error: { code: 'permission_denied' } }, job: undefined })
+    expect(api.prepareDesignFiles({ ...request, method: 'node.create' }).response).toMatchObject({ ok: false })
+  } finally { api.dispose(); editor.dispose() }
+})
