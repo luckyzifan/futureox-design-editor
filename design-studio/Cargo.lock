@@ -708,6 +708,7 @@ dependencies = [
 name = "futureox-design-geometry"
 version = "0.1.0"
 dependencies = [
+ "foldhash",
  "futureox-design-foundation",
  "futureox-design-native-accel",
  "serde",
@@ -802,11 +803,16 @@ dependencies = [
 name = "futureox-design-model"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "foldhash",
+ "futureox-design-color",
  "futureox-design-foundation",
  "futureox-design-geometry",
  "futureox-design-native-accel",
  "futureox-design-text",
  "image",
+ "moxcms",
+ "png",
  "serde",
  "serde_json",
  "unicode-segmentation",
@@ -861,6 +867,9 @@ version = "0.1.0"
 dependencies = [
  "harfrust",
  "skrifa",
+ "ttf-parser",
+ "unicode-linebreak",
+ "unicode-segmentation",
 ]
 
 [[package]]
