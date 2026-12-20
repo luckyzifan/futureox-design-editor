@@ -4,7 +4,7 @@ import { sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { ChevronDown, ImagePlus, Orbit, RotateCcw } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
-import { useId, useMemo, useRef, useState } from 'react'
+import { memo, useId, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
 import { container, defaultPatternTile } from './model'
@@ -453,6 +453,28 @@ function SketchSymbolOverridesSection({
     </div>
   )
 }
+
+const SlotCandidateOptions = memo(function SlotCandidateOptions({
+  candidates,
+  assigned,
+  placeholder,
+}: {
+  candidates: readonly DesignNode[]
+  assigned: readonly string[] | undefined
+  placeholder: string
+}) {
+  const assignedSet = useMemo(() => (assigned?.length ? new Set(assigned) : null), [assigned])
+  return (
+    <>
+      <option value="">{placeholder}</option>
+      {candidates.map(candidate =>
+        assignedSet?.has(candidate.id) ? null : (
+          <option key={candidate.id} value={candidate.id}>{candidate.name}</option>
+        ),
+      )}
+    </>
+  )
+})
 
 export function ComponentPanel({
   editor,
@@ -957,17 +979,16 @@ export function ComponentPanel({
       {target?.instance && (
         <>
           {Object.entries(source?.component?.slots || {}).map(([id, slot]) => {
-            const assignedSlotSet = new Set(target.instance?.slotContents?.[id] || [])
+            const assigned = target.instance?.slotContents?.[id]
             return (
             <div className="component-property" key={id}>
-              <span>{locale === 'en' ? `${slot.name} · ${target.instance?.slotContents?.[id]?.length ?? 'default'} ${target.instance?.slotContents?.[id]?.length === 1 ? 'content root' : 'content roots'}` : `${slot.name} · ${target.instance?.slotContents?.[id]?.length ?? '默认'} 个内容根`}</span>
+              <span>{locale === 'en' ? `${slot.name} · ${assigned?.length ?? 'default'} ${assigned?.length === 1 ? 'content root' : 'content roots'}` : `${slot.name} · ${assigned?.length ?? '默认'} 个内容根`}</span>
               <select aria-label={locale === 'en' ? `Add content to slot ${slot.name}` : `向插槽 ${slot.name} 添加内容`} value="" onChange={event => {
                 if (event.target.value) editor.assignComponentSlot(target.id, id, [...(target.instance?.slotContents?.[id] || []), event.target.value])
               }}>
-                <option value="">{tr('选择现有内容子树…')}</option>
-                {slotCandidates.filter(candidate => !assignedSlotSet.has(candidate.id)).map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+                <SlotCandidateOptions candidates={slotCandidates} assigned={assigned} placeholder={tr('选择现有内容子树…')} />
               </select>
-              {!!target.instance?.slotContents?.[id]?.length && <button onClick={() => editor.select(target.instance!.slotContents![id])}>{tr('选择插槽内容')}</button>}
+              {!!assigned?.length && <button onClick={() => editor.select(assigned)}>{tr('选择插槽内容')}</button>}
               <button onClick={() => editor.assignComponentSlot(target.id, id, [])}>{tr('清空')}</button>
               <button onClick={() => editor.assignComponentSlot(target.id, id, null)}>{tr('恢复默认')}</button>
             </div>

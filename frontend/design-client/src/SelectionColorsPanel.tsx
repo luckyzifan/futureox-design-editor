@@ -4,6 +4,7 @@ import { GamutBadge } from './ColorPickerPopover'
 import { displayColorHex } from './color'
 import { opaqueHexColor, swatchPaint } from './color-field'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { ChevronDown, ChevronRight, ListFilter, Settings } from 'lucide-react'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
@@ -32,7 +33,10 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
     sketchSelectionColorsExpanded,
     sketchSelectionColorsCombineOpacity,
   } = useInterfacePreferences()
-  const { doc, selection } = editor.state
+  const { doc, selection } = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, selection: panel.selection }),
+  )
   const sketch = uiMode === 'sketch', en = locale === 'en'
   const combineOpacity = sketch && sketchSelectionColorsCombineOpacity
   const [showAllFor, setShowAllFor] = useState<readonly string[] | null>(null)

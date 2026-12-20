@@ -3,13 +3,14 @@ import { act, Profiler, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, node } from './model'
+import { blank, node, paint } from './model'
 import { shallowEqual, useEditorPanelSlice } from './editor-selectors'
 import { ViewControls } from './ViewControls'
 import { PageList } from './PageList'
 import { CanvasGuides } from './CanvasGuides'
 import { CanvasLayoutHandles } from './CanvasLayoutHandles'
 import { CanvasSmartSelection } from './CanvasSmartSelection'
+import { SelectionColorsPanel } from './SelectionColorsPanel'
 import { interfacePreference } from './interface-preference'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -222,5 +223,35 @@ describe('editor-selectors', () => {
       editor.addPage()
     })
     expect(host.querySelectorAll('.page-row').length).toBe(2)
+  })
+
+  test('SelectionColorsPanel updates when selection or colors change while skipping hover/toast re-renders', () => {
+    const { editor, a, b } = sampleEditor()
+    editor.update([a.id], { fills: [paint('#ff0000')] }, 'fill a')
+    editor.update([b.id], { fills: [paint('#00ff00')] }, 'fill b')
+    editor.select([a.id, b.id])
+    let commits = 0
+    const { host } = mount(
+      <Profiler id="selection-colors" onRender={() => { commits++ }}>
+        <SelectionColorsPanel editor={editor} />
+      </Profiler>,
+    )
+    expect(host.querySelectorAll('.selection-color-row').length).toBe(2)
+    const afterMount = commits
+
+    // Hover and toast notifications must not re-render SelectionColorsPanel.
+    act(() => {
+      editor.set({ hover: a.id, hoverSource: 'canvas' })
+      editor.set({ hover: b.id, hoverSource: 'canvas' })
+      editor.notify('通知')
+    })
+    expect(commits).toBe(afterMount)
+
+    // Selection and document color edits still update immediately even under React.memo.
+    act(() => {
+      editor.select([a.id])
+    })
+    expect(host.querySelectorAll('.selection-color-row').length).toBe(1)
+    expect(host.querySelector('[data-selection-color="#ff0000"]')).not.toBeNull()
   })
 })
