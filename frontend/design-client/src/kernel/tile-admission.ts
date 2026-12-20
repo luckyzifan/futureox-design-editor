@@ -105,7 +105,7 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
   private maxOrder = -1
   // Keep only the admitted map and held owners until a second delivery
   // actually reuses them. A pan often touches LRU order between deliveries.
-  private untracked?: Pick<TileAdmissionPlan<T>, 'map' | 'held'>
+  private untracked?: { map: ReadonlyMap<string, T>; held: TileAdmissionPlan<T>['held'] }
   private untrackedDirty = false
 
   get bytes() {
