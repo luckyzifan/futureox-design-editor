@@ -1,4 +1,4 @@
-import { PluginApiError } from './errors'
+import { PluginApiError, textReviewUnavailable } from './errors'
 import { PLUGIN_LIMITS } from './limits'
 
 export type PluginCommand = { name: string; command: string; parameters?: PluginParameter[] }
@@ -289,10 +289,13 @@ export type PluginLaunchContext = { editorType: PluginEditorType; mode: PluginLa
 /**
  * Pick the Figma context for a launch. The editor's current context wins when the
  * manifest declares it; a design launch falls back to a Dev-only plugin's
- * inspection or codegen context. FigJam, Slides, and Buzz have no editor here,
- * so those manifests load but report a documented launch error.
+ * inspection or codegen context. FigJam, Slides, and Buzz have no editor here;
+ * Text Review has no local mode, so those manifests load but report a
+ * documented launch error.
  */
-export function pluginLaunchContext(manifest: PluginManifest, preferred: PluginLaunchMode): PluginLaunchContext {
+export function pluginLaunchContext(manifest: PluginManifest, preferred: PluginLaunchMode, command?: string): PluginLaunchContext {
+  if (command === 'textreview' || (preferred as string) === 'textreview' || manifest.capabilities.includes('textreview'))
+    throw textReviewUnavailable()
   if (preferred === 'codegen' && !manifest.capabilities.includes('codegen'))
     throw new PluginApiError('unsupported_codegen', 'This plugin does not declare the codegen capability')
   const wanted = pluginEditorType(preferred)

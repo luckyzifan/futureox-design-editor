@@ -655,7 +655,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const token = generation.current
     setError('')
     setWarnings(notes)
-    try { pluginLaunchContext(bundle.manifest, launch) }
+    try { pluginLaunchContext(bundle.manifest, launch, command) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); return }
     // A manifest menu is a choice. Loading the file must not run commands[0].
     // Dev Mode codegen launches the plugin's codegen handler directly rather than

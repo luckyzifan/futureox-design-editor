@@ -1,3 +1,4 @@
+import { TEXT_REVIEW_UNAVAILABLE } from './errors'
 import { GUEST_NUMERIC_COLLATION } from './guest-numeric-collation'
 
 /** Guest-side Figma-shaped API. It can only reach the host through __host. */
@@ -17,6 +18,9 @@ const proxies = new Map()
 const pageProxies = new Map()
 function unsupported(api) {
   throw new Error('unsupported_api: ' + api + ' is not available in Futureox Design')
+}
+function textReviewUnavailable() {
+  throw new Error(${JSON.stringify('unsupported_api: ' + TEXT_REVIEW_UNAVAILABLE)})
 }
 function host(op, payload) {
   const reading = {
@@ -943,11 +947,13 @@ const figma = {
     })
   },
   on: function (type, callback) {
+    if (type === 'textreview') textReviewUnavailable()
     if (!Object.prototype.hasOwnProperty.call(listeners, type) || typeof callback !== 'function') unsupported('figma.on(' + type + ')')
     listeners[type].push(callback)
     if (type !== 'close' && listeners[type].length === 1) host('listen', { type: type, active: true })
   },
   off: function (type, callback) {
+    if (type === 'textreview') textReviewUnavailable()
     if (!Object.prototype.hasOwnProperty.call(listeners, type)) unsupported('figma.off(' + type + ')')
     const list = listeners[type]
     const index = list.indexOf(callback)
