@@ -38,6 +38,7 @@ import {
 } from './figma-paints'
 import { PluginApiError, PluginClosed } from './errors'
 import { createSketchHostSupport } from './sketch-host'
+import { handleSketchSessionVariable } from './sketch-session-variables'
 import type { SketchProcessRunner } from './sketch-process'
 import { unpackHostBinaryMessage } from './plugin-binary-message'
 import { WEIGHT_NAMES, formatFontStyle, matchSystemFont, parseFontStyle, styleName } from './system-font-style'
@@ -1961,6 +1962,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
       const sketch = sketchHost.handle(op, body)
       if (sketch.handled) return sketch.value
+      if (op === 'sketchSessionVariableGet' || op === 'sketchSessionVariableSet' || op === 'sketchSessionVariableDelete')
+        return handleSketchSessionVariable(editor, storageScope, op, body, options.sketchCompatibility === true)
       if (op === 'readReactions') {
         const id = shortText(body.id, 'id', 80)
         const doc = stagedView().document

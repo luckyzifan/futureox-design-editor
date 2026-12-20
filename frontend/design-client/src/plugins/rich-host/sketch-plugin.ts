@@ -836,23 +836,32 @@ function __createSketchRuntime(figma) {
   const SETTING_PREFIX = 'sketchSetting:'
   let pendingPrompts = 0
   let onDrain = null
+  let onDrainReject = null
+  let drainError = null
 
   function hasPendingWork() {
     return keepAliveCount > 0 || pendingPrompts > 0
   }
 
-  function flushAndMaybeClose() {
+  function isPluginClosedError(error) {
+    return String(error && error.message || error).indexOf('__futureox_plugin_closed__') >= 0
+  }
+
+  function flushAndMaybeClose(error) {
+    if (error !== undefined && drainError === null) drainError = error
     if (hasPendingWork()) return
     const writes = pendingSettingWrites.splice(0)
-    if (!writes.length) {
-      if (onDrain) { const cb = onDrain; onDrain = null; cb() }
-      return
+    const settle = function () {
+      if (hasPendingWork()) return
+      const cb = onDrain, fail = onDrainReject, failure = drainError
+      onDrain = null
+      onDrainReject = null
+      drainError = null
+      if (failure !== null) { if (fail) fail(failure) }
+      else if (cb) cb()
     }
-    Promise.all(writes).then(function () {
-      if (!hasPendingWork() && onDrain) { const cb = onDrain; onDrain = null; cb() }
-    }, function () {
-      if (!hasPendingWork() && onDrain) { const cb = onDrain; onDrain = null; cb() }
-    })
+    if (!writes.length) { settle(); return }
+    Promise.all(writes).then(settle, settle)
   }
 
   async function hydrateSettings() {
@@ -1166,11 +1175,34 @@ function __createSketchRuntime(figma) {
     }
   }
 
+  function makeLiveSketchFills(node) {
+    const list = figmaFillsToSketch(node.fills)
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i]
+      Object.defineProperty(item, 'enabled', {
+        enumerable: true,
+        configurable: true,
+        get: function () {
+          const paint = (Array.isArray(node.fills) ? node.fills : [])[i]
+          return paint ? paint.visible !== false : false
+        },
+        set: function (value) {
+          const paints = Array.isArray(node.fills) ? node.fills : []
+          if (!paints[i]) return
+          node.fills = paints.map(function (paint, index) {
+            return index === i ? Object.assign({}, paint, { visible: Boolean(value) }) : paint
+          })
+        },
+      })
+    }
+    return list
+  }
+
   function makeStyleProxy(node) {
     return new Proxy({}, {
       get: function (_t, prop) {
         if (prop === 'opacity') return node.opacity
-        if (prop === 'fills') return figmaFillsToSketch(node.fills)
+        if (prop === 'fills') return makeLiveSketchFills(node)
         if (prop === 'borders') {
           const w = typeof node.strokeWeight === 'number' ? node.strokeWeight : 1
           return figmaFillsToSketch(node.strokes).map(function (b) { return Object.assign({}, b, { thickness: w }) })
@@ -1345,6 +1377,37 @@ function __createSketchRuntime(figma) {
     return 'ShapePath'
   }
 
+  function makeLayerList(owner, children) {
+    const list = children.slice()
+    Object.defineProperties(list, {
+      push: {
+        configurable: true,
+        value: function () {
+          for (let i = 0; i < arguments.length; i++) {
+            const layer = arguments[i]
+            const raw = layer && layer._figmaNode ? layer._figmaNode : layer
+            if (!raw || !raw.id || raw.type === 'PAGE' || raw.type === 'DOCUMENT') {
+              throw new Error('invalid_value: Sketch layer list requires live layers')
+            }
+            host('move', { id: raw.id, parentId: owner.id })
+            Array.prototype.push.call(list, layer)
+          }
+          return list.length
+        },
+      },
+    })
+    return list
+  }
+
+  function makeLayerSketchObject(node) {
+    return {
+      get hasClippingMask() { return host('readSketchMask', { id: node.id }).masksSiblings },
+      set hasClippingMask(value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
+      setHasClippingMask: function (value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
+      isClippingMask: function () { return host('readSketchMask', { id: node.id }).masksSiblings },
+    }
+  }
+
   function wrapPage(pageNode) {
     return {
       _figmaNode: pageNode,
@@ -1352,7 +1415,7 @@ function __createSketchRuntime(figma) {
       get type() { return 'Page' },
       get name() { return pageNode.name },
       set name(v) { pageNode.name = String(v) },
-      get layers() { return (pageNode.children || []).map(wrapLayer) },
+      get layers() { return makeLayerList(pageNode, (pageNode.children || []).map(wrapLayer)) },
       get canvasLevelFrames() {
         // Reuse the Artboard classification without including nested Artboards in this Page query.
         return (pageNode.children || []).filter(node => sketchTypeOf(node) === 'Artboard').map(wrapLayer)
@@ -1403,6 +1466,7 @@ function __createSketchRuntime(figma) {
       set frame(v) { applyFrame(node, v) },
       get style() { return makeStyleProxy(node) },
       set style(v) { applyStyleObject(node, v) },
+      get sketchObject() { return makeLayerSketchObject(node) },
       get parent() { return node.parent ? wrapLayer(node.parent) : null },
       set parent(p) {
         const target = unwrapParent(p)
@@ -1414,7 +1478,7 @@ function __createSketchRuntime(figma) {
       moveToBack: function () { host('moveSketchLayer', { id: node.id, direction: 'back' }); return this },
       moveForward: function () { host('moveSketchLayer', { id: node.id, direction: 'forward' }); return this },
       moveBackward: function () { host('moveSketchLayer', { id: node.id, direction: 'backward' }); return this },
-      get layers() { return Array.isArray(node.children) ? node.children.map(wrapLayer) : [] },
+      get layers() { return makeLayerList(node, Array.isArray(node.children) ? node.children.map(wrapLayer) : []) },
       get fragments() {
         if (node.type !== 'TEXT') return undefined
         return host('readSketchTextFragments', { id: node.id }).map(function (fragment) {
@@ -1444,6 +1508,7 @@ function __createSketchRuntime(figma) {
         }
       },
       get symbolId() { return node.type === 'COMPONENT' ? node.id : node.mainComponent ? node.mainComponent.id : undefined },
+      getLibrary: function () { return undefined },
       createNewInstance: function () {
         if (node.type !== 'COMPONENT') throw new Error('createNewInstance requires a SymbolMaster')
         return wrapLayer(node.createInstance())
@@ -1961,6 +2026,7 @@ function __createSketchRuntime(figma) {
       currentPage: function () { return legacyLayer(figma.currentPage) },
       get sketchObject() {
         return {
+          reloadInspector: function () {},
           actionsController: function () {
             return {
               actionForID: function (actionId) {
@@ -2001,6 +2067,7 @@ function __createSketchRuntime(figma) {
       },
       documentData: function () {
         return {
+          objectID: function () { return figma.root.id || 'local-document' },
           layerWithID: function (id) {
             const found = figma.getNodeById(String(id))
             return found ? wrapLayer(found) : undefined
@@ -2026,6 +2093,8 @@ function __createSketchRuntime(figma) {
         }
         return out
       },
+      get sharedLayerStyles() { return [] },
+      get sharedTextStyles() { return [] },
     }
   }
 
@@ -2283,13 +2352,25 @@ function __createSketchRuntime(figma) {
       pendingPrompts += 1
       return globalThis.__sketchPromptInput(String(msg ?? ''), options).then(function (value) {
         pendingPrompts = Math.max(0, pendingPrompts - 1)
-        if (typeof callback === 'function') callback(null, value)
+        if (typeof callback === 'function') {
+          try { callback(null, value) }
+          catch (error) {
+            if (isPluginClosedError(error)) { flushAndMaybeClose(); return value }
+            flushAndMaybeClose(error)
+            throw error
+          }
+        }
         flushAndMaybeClose()
         return value
       }, function (err) {
         pendingPrompts = Math.max(0, pendingPrompts - 1)
         if (typeof callback === 'function') {
-          callback(err, undefined)
+          try { callback(err, undefined) }
+          catch (error) {
+            if (isPluginClosedError(error)) { flushAndMaybeClose(); return undefined }
+            flushAndMaybeClose(error)
+            throw error
+          }
           flushAndMaybeClose()
           return undefined
         }
@@ -2337,6 +2418,22 @@ function __createSketchRuntime(figma) {
     },
     settingForKey: function (key) {
       return appSettings[String(key)]
+    },
+    setSessionVariable: function (key, value) {
+      const k = String(key)
+      if (value === undefined) {
+        host('sketchSessionVariableDelete', { key: k })
+      } else {
+        host('sketchSessionVariableSet', { key: k, value: value })
+      }
+    },
+    sessionVariable: function (key) {
+      const stored = host('sketchSessionVariableGet', { key: String(key) })
+      return stored && stored.found ? stored.value : undefined
+    },
+    getSessionVariable: function (key) {
+      const stored = host('sketchSessionVariableGet', { key: String(key) })
+      return stored && stored.found ? stored.value : undefined
     },
   }
 
@@ -2483,6 +2580,7 @@ function __createSketchRuntime(figma) {
     DataSupplier: DataSupplier,
     find: findLayers,
     export: exportLayers,
+    getLibraries: function () { return [] },
     getStringFromUser: function () {
       throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable; use UI.getInputFromUser')
     },
@@ -2502,9 +2600,16 @@ function __createSketchRuntime(figma) {
     legacySelection: legacySelection,
     hydrateSettings: hydrateSettings,
     waitUntilDone: function () {
-      return new Promise(function (resolve) {
+      return new Promise(function (resolve, reject) {
+        if (drainError !== null) {
+          const error = drainError
+          drainError = null
+          reject(error)
+          return
+        }
         if (!hasPendingWork() && !pendingSettingWrites.length) { resolve(); return }
         onDrain = resolve
+        onDrainReject = reject
         flushAndMaybeClose()
       })
     },
