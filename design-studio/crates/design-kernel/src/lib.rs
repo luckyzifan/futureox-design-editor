@@ -132,7 +132,7 @@ pub(crate) use futureox_design_model::text_case;
 mod world_support;
 pub(crate) use futureox_design_color::image_color;
 pub use futureox_design_geometry::handles;
-pub mod image_rows;
+pub use futureox_design_model::image_rows;
 pub use futureox_design_model::raster_import;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod source_bitmap_pixels;
