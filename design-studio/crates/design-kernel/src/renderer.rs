@@ -122,8 +122,8 @@ fn display_surface_pixel_cap() -> u64 {
 }
 
 mod pan_pixels;
-use pan_pixels::{fill_rgba8, copy_packed_rect};
-pub use pan_pixels::{shift_viewport_bytes, shift_viewport_bytes_in_place, pan_repaint_rects};
+use pan_pixels::{copy_packed_rect, fill_rgba8};
+pub use pan_pixels::{pan_repaint_rects, shift_viewport_bytes, shift_viewport_bytes_in_place};
 
 /// Integer device translation from a retained camera of the same frame.
 /// `None` when the pictures cannot be the same samples shifted by whole pixels.
@@ -3420,7 +3420,8 @@ impl Engine {
             let next = next.as_ref().unwrap();
             if old.transform != next.transform {
                 bytes = bytes
-                    - crate::scene::wire_defaults::transform_bytes(&old.transform).map_err(|e| e.to_string())?
+                    - crate::scene::wire_defaults::transform_bytes(&old.transform)
+                        .map_err(|e| e.to_string())?
                     + crate::scene::wire_defaults::transform_bytes(&next.transform)
                         .map_err(|e| e.to_string())?;
             }
@@ -7324,10 +7325,16 @@ impl std::ops::Deref for AccountedSamples {
     }
 }
 impl Coverage for AccountedMask {
-    fn rect(&self) -> Rect { self.mask.rect }
-    fn at(&self, x: i32, y: i32) -> f32 { self.mask.at(x, y) }
+    fn rect(&self) -> Rect {
+        self.mask.rect
+    }
+    fn at(&self, x: i32, y: i32) -> f32 {
+        self.mask.at(x, y)
+    }
     #[inline]
-    fn row_slice(&self, y: i32, origin_x: i32, len: usize) -> Option<&[f32]> { self.mask.row_slice(y, origin_x, len) }
+    fn row_slice(&self, y: i32, origin_x: i32, len: usize) -> Option<&[f32]> {
+        self.mask.row_slice(y, origin_x, len)
+    }
 }
 
 /// Axis-aligned bounds of mask samples that can change a composited pixel.
