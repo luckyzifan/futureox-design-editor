@@ -7,7 +7,7 @@ pub const MAX_PIXELS: u64 = 16_777_216;
 pub const CODING_BLOCK: u32 = 32;
 
 /// Pure-Rust decoder for lossless HEVC I_PCM 4:4:4 HEIC stills (matching
-/// `heic_export::encode`). Fails closed on compressed/inter-predicted HEVC
+/// `heic::encode`). Fails closed on compressed/inter-predicted HEVC
 /// payloads rather than silently misinterpreting pixels.
 pub fn decode_ipcm(bytes: &[u8]) -> Result<DecodedHeic, String> {
     let top = parse_iso_boxes(bytes)?;

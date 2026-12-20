@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 
 impl Fonts {
     /// Caret geometry at one UTF-16 offset. Offsets normally sit on grapheme

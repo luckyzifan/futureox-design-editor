@@ -7,13 +7,14 @@ use crate::{
     scene::Node,
 };
 use base64::Engine as _;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, RwLock},
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -25,8 +26,13 @@ pub use crate::text_model::{
 };
 use crate::text_model::{TextMetrics, TextSize, sketch_source_names_by_node, valid_font_id};
 pub use futureox_design_text::sfnt;
-#[cfg(not(target_arch = "wasm32"))]
-use futureox_design_text::sfnt::checked_face_name;
+pub(crate) use futureox_design_text::sfnt::compact_font_name;
+use futureox_design_text::sfnt::face_name_key_set;
+
+fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
+    let bytes = data.get(offset..offset + 2)?;
+    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
 pub use futureox_design_text::sfnt::face_name_value;
 use futureox_design_text::wrap::{balanced_wrap_width, greedy_wrap_ranges};
 
@@ -302,38 +308,6 @@ fn parse_hex_digest(value: &str) -> Option<[u8; 32]> {
     futureox_design_foundation::hex::decode_exact::<32>(value)
 }
 
-/// Normalize family and style names for portable font matching.
-pub(crate) fn compact_font_name(value: &str) -> String {
-    value
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '_' | '-' | '\u{00a0}'))
-        .flat_map(|c| c.to_lowercase())
-        .collect()
-}
-
-fn face_name_key_set(
-    family: Option<String>,
-    style: Option<String>,
-    postscript: Option<String>,
-) -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
-    for name in family.iter().chain(postscript.iter()) {
-        let key = compact_font_name(name);
-        if !key.is_empty() {
-            keys.insert(key);
-        }
-    }
-    if let (Some(family), Some(style)) = (&family, &style) {
-        for separator in [" ", ""] {
-            let key = compact_font_name(&format!("{family}{separator}{style}"));
-            if !key.is_empty() {
-                keys.insert(key);
-            }
-        }
-    }
-    keys
-}
-
 fn face_name_keys(face: &ttf_parser::Face<'_>) -> BTreeSet<String> {
     face_name_key_set(
         face_name_value(
@@ -351,157 +325,6 @@ fn face_name_keys(face: &ttf_parser::Face<'_>) -> BTreeSet<String> {
             ],
         ),
         face_name_value(face, &[ttf_parser::name_id::POST_SCRIPT_NAME]),
-    )
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct NameTableRecord {
-    language: u16,
-    name_id: u16,
-    unicode: Option<String>,
-    mac_roman: Option<String>,
-}
-
-fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
-    let bytes = data.get(offset..offset + 2)?;
-    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
-}
-
-/// Unicode names use the same platforms as ttf-parser 0.25 `Name::to_string`:
-/// Unicode, plus Windows symbol and BMP. An unpaired surrogate drops the
-/// whole record. An odd trailing byte is ignored.
-#[cfg(not(target_arch = "wasm32"))]
-fn unicode_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
-    let unicode = platform == 0 || (platform == 3 && (encoding == 0 || encoding == 1));
-    if !unicode {
-        return None;
-    }
-    let mut units = Vec::with_capacity(raw.len() / 2);
-    let mut index = 0;
-    while index + 1 < raw.len() {
-        units.push(u16::from_be_bytes([raw[index], raw[index + 1]]));
-        index += 2;
-    }
-    String::from_utf16(&units).ok()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn mac_roman_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
-    if platform != 1 || encoding != 0 || !raw.iter().all(|byte| matches!(*byte, b' '..=b'~')) {
-        return None;
-    }
-    checked_face_name(std::str::from_utf8(raw).ok()?).map(str::to_owned)
-}
-
-/// Records ttf-parser would yield. The first record it cannot parse ends the
-/// list, matching `NamesIter`.
-#[cfg(not(target_arch = "wasm32"))]
-fn name_table_records(table: &[u8]) -> Option<Vec<NameTableRecord>> {
-    let version = read_be_u16(table, 0)?;
-    let count = usize::from(read_be_u16(table, 2)?);
-    let storage_offset = usize::from(read_be_u16(table, 4)?);
-    let mut cursor = 6usize;
-    if version == 1 {
-        let languages = usize::from(read_be_u16(table, cursor)?);
-        cursor = cursor
-            .checked_add(2)?
-            .checked_add(languages.checked_mul(4)?)?;
-        if cursor > table.len() {
-            return None;
-        }
-    } else if version != 0 {
-        return None;
-    }
-    let records_end = cursor.checked_add(count.checked_mul(12)?)?;
-    if records_end > table.len() {
-        return None;
-    }
-    let storage_at = records_end.max(storage_offset);
-    if storage_at > table.len() {
-        return None;
-    }
-    let storage = &table[storage_at..];
-    let mut records = Vec::with_capacity(count);
-    for index in 0..count {
-        let at = cursor + index * 12;
-        let platform = read_be_u16(table, at)?;
-        if platform > 4 {
-            break;
-        }
-        let encoding = read_be_u16(table, at + 2)?;
-        let language = read_be_u16(table, at + 4)?;
-        let name_id = read_be_u16(table, at + 6)?;
-        let length = usize::from(read_be_u16(table, at + 8)?);
-        let offset = usize::from(read_be_u16(table, at + 10)?);
-        let Some(end) = offset.checked_add(length) else {
-            break;
-        };
-        let Some(raw) = storage.get(offset..end) else {
-            break;
-        };
-        records.push(NameTableRecord {
-            language,
-            name_id,
-            unicode: unicode_name_string(platform, encoding, raw),
-            mac_roman: mac_roman_name_string(platform, encoding, raw),
-        });
-    }
-    Some(records)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn pick_name_table_value(
-    records: &[NameTableRecord],
-    ids: &[u16],
-    mac_roman: bool,
-) -> Option<String> {
-    for id in ids {
-        let mut fallback = None;
-        for record in records.iter().filter(|record| record.name_id == *id) {
-            let text = if mac_roman {
-                record.mac_roman.as_deref()
-            } else {
-                record.unicode.as_deref().and_then(checked_face_name)
-            };
-            let Some(text) = text else { continue };
-            if (!mac_roman && record.language == 0x0409) || (mac_roman && record.language == 0) {
-                return Some(text.to_owned());
-            }
-            if fallback.is_none() {
-                fallback = Some(text.to_owned());
-            }
-        }
-        if let Some(fallback) = fallback {
-            return Some(fallback);
-        }
-    }
-    None
-}
-
-/// Family, style and PostScript keys from a raw `name` table. Used when the
-/// file name does not contain the Sketch source name. Must agree with
-/// `face_name_keys` for every face ttf-parser can open.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn name_keys_from_name_table(table: &[u8]) -> BTreeSet<String> {
-    let Some(records) = name_table_records(table) else {
-        return BTreeSet::new();
-    };
-    let family_ids = [
-        ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
-        ttf_parser::name_id::FAMILY,
-    ];
-    let style_ids = [
-        ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY,
-        ttf_parser::name_id::SUBFAMILY,
-    ];
-    let postscript_ids = [ttf_parser::name_id::POST_SCRIPT_NAME];
-    face_name_key_set(
-        pick_name_table_value(&records, &family_ids, false)
-            .or_else(|| pick_name_table_value(&records, &family_ids, true)),
-        pick_name_table_value(&records, &style_ids, false)
-            .or_else(|| pick_name_table_value(&records, &style_ids, true)),
-        pick_name_table_value(&records, &postscript_ids, false)
-            .or_else(|| pick_name_table_value(&records, &postscript_ids, true)),
     )
 }
 
@@ -601,9 +424,9 @@ struct PlatformFallbackSpec {
 // Internal shaping IDs cannot be stored as document font resources. The
 // locally installed typeface never joins the document's transferable fonts.
 #[cfg(not(target_arch = "wasm32"))]
-mod local_sources;
+pub(crate) use futureox_design_text::local_sources;
 #[cfg(not(target_arch = "wasm32"))]
-pub use local_sources::{
+pub use futureox_design_text::local_sources::{
     expand_windows_font_env, is_rooted_font_path, standard_system_font_roots,
     windows_font_directory, windows_user_font_directory,
 };
@@ -2806,8 +2629,8 @@ impl Fonts {
         // Avoid repeated cache lookups within a run, while keeping only bounded
         // owning references. Persistent entries are keyed by bytes/index/axes,
         // so resource replacement and cloned snapshots cannot reuse stale faces.
-        let mut coverage_faces = HashMap::new();
-        let mut fallback_seen: HashSet<&str> = HashSet::new();
+        let mut coverage_faces = FxHashMap::default();
+        let mut fallback_seen: FxHashSet<&str> = FxHashSet::default();
         for range in visual {
             let rtl = levels[range.start].is_rtl();
             let mut pieces: Vec<(usize, usize, &str, f64, f32, Option<usize>)> = Vec::new();
@@ -4367,8 +4190,8 @@ impl Fonts {
                         (vis_left, vis_right)
                     };
                     let hang_start = matches!(style.align.as_str(), "start" | "justify");
-                    let hang_end = style.align == "end"
-                        || (style.align == "justify" && wrapped_line);
+                    let hang_end =
+                        style.align == "end" || (style.align == "justify" && wrapped_line);
                     let open = if hang_start
                         && let Some(edge) = start_glyph
                         && char_of(edge).is_some_and(is_opening_hanging_punctuation)

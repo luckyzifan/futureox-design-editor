@@ -135,7 +135,9 @@ pub use futureox_design_geometry::handles;
 pub use futureox_design_model::image_rows;
 pub use futureox_design_model::raster_import;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod source_bitmap_pixels;
+pub use futureox_design_model::source_bitmap_pixels;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod source_bitmap_pixels_tests;
 pub use futureox_design_color::image_mipmap;
 pub use futureox_design_geometry::image_adjust;
 pub mod inferred_layout;

@@ -1,6 +1,7 @@
 //! Read pixels only from the immutable bitmap directory granted by the
 //! desktop host for this render. Layer data can name an asset, never a path.
-use crate::{blend::Pixel, color::ColorSettings};
+use futureox_design_color::{blend::Pixel, color::ColorSettings};
+use futureox_design_foundation::memory::{Allocation, Budget};
 use serde::Deserialize;
 use std::{
     cell::{Cell, RefCell},
@@ -32,9 +33,8 @@ struct SampleTotals {
     peak_in_flight: AtomicUsize,
     span_loads: AtomicU64,
 }
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SampleAccounting {
+pub struct SampleAccounting {
     pub row_reads: u64,
     pub bytes_read: u64,
     pub live_resident: usize,
@@ -44,7 +44,7 @@ pub(crate) struct SampleAccounting {
     pub span_loads: u64,
 }
 #[derive(Clone)]
-pub(crate) struct Access {
+pub struct Access {
     directory: Arc<Directory>,
     cpu_frame: bool,
     failed: Arc<AtomicBool>,
@@ -68,15 +68,14 @@ impl Access {
         }
     }
     // Bound to the native operation, never read from a bitmap or document.
-    pub(crate) fn for_cpu_frame(mut self) -> Self {
+    pub fn for_cpu_frame(mut self) -> Self {
         self.cpu_frame = true;
         self
     }
-    pub(crate) fn is_cpu_frame(&self) -> bool {
+    pub fn is_cpu_frame(&self) -> bool {
         self.cpu_frame
     }
-    #[cfg(test)]
-    pub(crate) fn sample_accounting(&self) -> SampleAccounting {
+    pub fn sample_accounting(&self) -> SampleAccounting {
         let totals = &self.totals;
         SampleAccounting {
             row_reads: totals.row_reads.load(Ordering::Relaxed),
@@ -155,10 +154,10 @@ pub fn archive_key<'a>(uri: &'a str, owner: &str) -> Result<Option<(&'a str, [u3
     Ok(Some((key, extent)))
 }
 
-pub(crate) fn is_source(uri: &str) -> bool {
+pub fn is_source(uri: &str) -> bool {
     uri.starts_with(PREFIX)
 }
-pub(crate) struct Asset {
+pub struct Asset {
     base: PathBuf,
     width: u32,
     height: u32,
@@ -167,7 +166,7 @@ pub(crate) struct Asset {
     totals: Arc<SampleTotals>,
 }
 impl Asset {
-    pub(crate) fn size(&self) -> [u32; 2] {
+    pub fn size(&self) -> [u32; 2] {
         [self.width, self.height]
     }
 
@@ -244,14 +243,14 @@ struct Span {
     y0: u32,
     rows: u32,
     bytes: Vec<u8>,
-    _allocation: Option<crate::memory::Allocation>,
+    _allocation: Option<Allocation>,
 }
 struct Cache {
     file: File,
     lines: [(Option<u32>, Vec<u8>); 2],
     span: Option<Span>,
 }
-pub(crate) struct Rows {
+pub struct Rows {
     pub width: u32,
     pub height: u32,
     settings: Option<ColorSettings>,
@@ -317,20 +316,10 @@ impl Rows {
     /// Read `[y0, y1)` once into this sampler. The previous window is released
     /// before the new allocation, so the peak is one window plus the two
     /// scanlines. `y0 == y1` releases the window.
-    pub(crate) fn cover_rows_with_budget(
-        &self,
-        y0: u32,
-        y1: u32,
-        budget: &crate::memory::Budget,
-    ) -> Result<(), String> {
+    pub fn cover_rows_with_budget(&self, y0: u32, y1: u32, budget: &Budget) -> Result<(), String> {
         self.cover_rows(y0, y1, Some(budget))
     }
-    fn cover_rows(
-        &self,
-        y0: u32,
-        y1: u32,
-        budget: Option<&crate::memory::Budget>,
-    ) -> Result<(), String> {
+    pub fn cover_rows(&self, y0: u32, y1: u32, budget: Option<&Budget>) -> Result<(), String> {
         if y1 < y0 || y1 > self.height {
             return Err("Source row window is outside the image".into());
         }
@@ -465,4 +454,127 @@ impl Drop for Rows {
 }
 
 #[cfg(test)]
-pub(crate) mod pose_cost;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_and_archive_key_reject_foreign_owners_and_invalid_names() {
+        let dir = std::env::temp_dir().join(format!(
+            "futureox-source-bitmap-resolve-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let directory: Directory = serde_json::from_value(serde_json::json!({
+            "owner": "owner",
+            "directory": dir,
+        }))
+        .unwrap();
+        let access = Access::new(directory);
+        let key = "ab".repeat(32);
+        assert!(
+            access
+                .resolve(&format!(
+                    "design-app://app/source-image/other/{key}-2x2.png"
+                ))
+                .is_err()
+        );
+        assert!(
+            access
+                .resolve(&format!(
+                    "design-app://app/source-image/owner/{key}-bad.png"
+                ))
+                .is_err()
+        );
+        assert!(
+            access
+                .resolve(&format!(
+                    "design-app://app/source-image/owner/{key}-0x2.png"
+                ))
+                .is_err()
+        );
+        assert!(access.resolve("https://example.com/a.png").is_err());
+        assert_eq!(
+            access
+                .resolve(&format!(
+                    "design-app://app/source-image/owner/{key}-2x2.png"
+                ))
+                .unwrap()
+                .size(),
+            [2, 2]
+        );
+        assert_eq!(
+            archive_key(
+                &format!("design-app://app/source-image/owner/{key}-2x2.png"),
+                "owner"
+            )
+            .unwrap()
+            .map(|(name, size)| (name.to_owned(), size)),
+            Some((key.clone(), [2, 2]))
+        );
+        assert!(
+            archive_key(
+                &format!("design-app://app/source-image/owner/{key}-2x2.png"),
+                "other"
+            )
+            .is_err()
+        );
+        assert_eq!(
+            archive_key("data:image/png;base64,AA==", "owner").unwrap(),
+            None
+        );
+        assert!(!is_source("data:image/png;base64,AA=="));
+        assert!(is_source(&format!(
+            "design-app://app/source-image/owner/{key}-2x2.png"
+        )));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn raw_rows_charge_peak_and_release_live_storage() {
+        let dir = std::env::temp_dir().join(format!(
+            "futureox-source-bitmap-rows-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = "cd".repeat(32);
+        let width = 4u32;
+        let height = 3u32;
+        let pixels: Vec<u8> = (0..width * height * 4)
+            .map(|i| (i * 17 % 255) as u8)
+            .collect();
+        std::fs::write(dir.join(format!("{key}-{width}x{height}.rgba")), &pixels).unwrap();
+        let directory: Directory = serde_json::from_value(serde_json::json!({
+            "owner": "owner",
+            "directory": dir,
+        }))
+        .unwrap();
+        let access = Access::new(directory);
+        let rows = access
+            .resolve(&format!(
+                "design-app://app/source-image/owner/{key}-{width}x{height}.png?samples=1"
+            ))
+            .unwrap()
+            .raw(None)
+            .unwrap();
+        assert!(rows.is_some());
+        let rows = rows.unwrap();
+        rows.cover_rows_with_budget(0, height, &Budget::new(4096))
+            .unwrap();
+        let expected = pixel_from(None, &pixels[(2 * width as usize + 1) * 4..][..4]);
+        assert_eq!(
+            rows.at(1, 2).0.map(f32::to_bits),
+            expected.0.map(f32::to_bits)
+        );
+        assert_eq!(
+            access.sample_accounting().live_resident,
+            rows.line_bytes() + (width * height * 4) as usize
+        );
+        drop(rows);
+        assert_eq!(access.sample_accounting().live_resident, 0);
+        assert_eq!(access.sample_accounting().live_in_flight, 0);
+        assert!(access.sample_accounting().peak_resident > 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

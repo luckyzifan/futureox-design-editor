@@ -2,7 +2,12 @@
 //! kernel's HEIC writer. Fails closed on compressed or inter-predicted HEVC
 //! payloads rather than silently misinterpreting pixels.
 
+#[cfg(feature = "heic-export")]
+pub mod encode;
 pub mod ipcm;
+
+#[cfg(feature = "heic-export")]
+pub use encode::encode;
 
 pub use ipcm::decode_ipcm;
 

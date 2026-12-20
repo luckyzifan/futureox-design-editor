@@ -875,11 +875,13 @@ dependencies = [
 name = "futureox-design-text"
 version = "0.1.0"
 dependencies = [
+ "futureox-design-native-accel",
  "harfrust",
  "skrifa",
  "ttf-parser",
  "unicode-linebreak",
  "unicode-segmentation",
+ "winreg",
 ]
 
 [[package]]
