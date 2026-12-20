@@ -222,12 +222,14 @@ fn animation_preserves_arc_parameters_at_endpoints_and_interpolates_without_fram
         name: "Arc".into(),
         page_id: "p".into(),
         motion: None,
+        motion_blur: None,
         duration_ms: 1000.,
         delay_ms: 0.,
         repeat: Repeat::Once,
         tracks: vec![Track {
             node_id: "n".into(),
             rotation_turns: 0,
+            motion_path: None,
             keyframes: vec![
                 Keyframe {
                     time_ms: 0.,

@@ -742,9 +742,11 @@ async fn translucent_batches_and_absolute_animation_frames() {
         duration_ms: 1000.,
         delay_ms: 0.,
         repeat: Repeat::Once,
+        motion_blur: None,
         tracks: vec![Track {
             node_id: "a".into(),
             rotation_turns: 0,
+            motion_path: None,
             keyframes: vec![
                 Keyframe {
                     time_ms: 0.,
