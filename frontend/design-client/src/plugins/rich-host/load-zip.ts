@@ -1,5 +1,5 @@
 import { Inflate, strFromU8 } from 'fflate'
-import { PluginApiError } from './errors'
+import { invalidPluginManifestJson, PluginApiError } from './errors'
 import { imageContentId } from './images'
 import { PLUGIN_LIMITS } from './limits'
 import {
@@ -239,7 +239,7 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
     rawManifest = JSON.parse(textFile(manifestBytes, 'manifest.json'))
   } catch (error) {
     if (error instanceof PluginApiError) throw error
-    throw new PluginApiError('invalid_manifest', 'manifest.json is not valid JSON')
+    throw invalidPluginManifestJson(manifestPath)
   }
   if (isSketchPluginManifest(rawManifest, manifestPath)) {
     const sketchFiles = new Map<string, string>()
@@ -256,7 +256,7 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
       if (!/\.(?:m?js|cocoascript|json)$/i.test(rel)) continue
       sketchFiles.set(rel, textFile(data, rel))
     }
-    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles)
+    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources)
     return { ...sketchBundle, sketchResources, storageScope: `zip:${archiveFingerprint}:${sketchBundle.manifest.id}` }
   }
   const read = (relative: string, limit: number) => {

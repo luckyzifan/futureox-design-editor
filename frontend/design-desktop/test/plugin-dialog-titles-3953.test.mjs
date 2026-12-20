@@ -85,7 +85,7 @@ test('#3953: plugin folder and archive dialogs use distinct localized titles, la
         assert.deepEqual(calls[1].properties, ['openFile'])
         assert.deepEqual(calls[1].filters, [{
           name: expected.filter,
-          extensions: ['zip', 'figma', 'sketchplugin'],
+          extensions: ['zip', 'figma', 'sketchplugin', 'nativeplugin'],
         }])
       }
     }
