@@ -851,6 +851,14 @@ const figma = {
       get id() { return id },
       get name() { return readDocument().name },
       get children() { return readDocument().pages.map(function (page) { return pageProxy(page.id) }) },
+      insertChild: function (index, child) {
+        if (!child || child.type !== 'PAGE' || pageProxies.get(child.id) !== child) throw new Error('Expected a page from this document')
+        host('placeRootPage', { id: child.id, index: index })
+      },
+      appendChild: function (child) {
+        if (!child || child.type !== 'PAGE' || pageProxies.get(child.id) !== child) throw new Error('Expected a page from this document')
+        host('placeRootPage', { id: child.id })
+      },
       findChildren: function (callback) {
         const pages = readDocument().pages
         const limit = currentFindLimit()

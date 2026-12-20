@@ -93,6 +93,7 @@ type Command =
   | { type: 'setPage'; id: string }
   | { type: 'createPage'; id: string; name?: string; makeCurrent: boolean }
   | { type: 'renamePage'; id: string; name: string }
+  | { type: 'placeRootPage'; id: string; index?: number }
   | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect' | 'grid'; name: string; value: unknown; strokes?: Stroke[] }
   | { type: 'styleUpdate'; id: string; name?: string; value?: unknown; strokes?: Stroke[] }
   | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'; styleId: string | null }
@@ -1163,6 +1164,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const synthetic = new Map<string, Working>()
     const parentById = allParents(editor.authoredDocument)
     const groupRemaining = new Map<string, Set<string>>()
+    const pageOrder = editor.authoredDocument.pages.map(item => item.id)
     const kindOf = (nodeId: string): Kind | undefined => synthetic.get(nodeId)?.kind ?? editor.authoredDocument.nodes[nodeId]?.kind
     const parentLayoutModeOf = (nodeId: string): AutoLayout['mode'] | null => {
       const parentId = parentById.get(nodeId)
@@ -1271,7 +1273,18 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       else if (command.type === 'createPage') {
         ops.push({ method: 'page.create', params: { id: command.id, ...(command.name ? { name: command.name } : {}), makeCurrent: command.makeCurrent } })
+        pageOrder.push(command.id)
         if (command.makeCurrent) page = command.id
+      } else if (command.type === 'placeRootPage') {
+        const current = pageOrder.indexOf(command.id)
+        const slot = command.index ?? pageOrder.length
+        if (current < 0 || slot > pageOrder.length) throw new PluginApiError('invalid_value', 'Page or insertion index is invalid')
+        const final = slot > current ? slot - 1 : slot
+        if (current !== final) {
+          pageOrder.splice(current, 1)
+          pageOrder.splice(final, 0, command.id)
+          ops.push({ method: 'page.reorder', params: { id: command.id, index: final } })
+        }
       } else if (command.type === 'renamePage') ops.push({ method: 'page.update', params: { id: command.id, patch: { name: command.name } } })
       else if (command.type === 'styleCreate') ops.push({ method: 'style.create', params: { id: command.id, name: command.name, kind: command.kind, value: command.value, ...(command.strokes ? { strokes: command.strokes } : {}) } })
       else if (command.type === 'styleUpdate') {
@@ -2981,6 +2994,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         commands.push({ type: 'createPage', id, name: body.name === undefined ? undefined : shortText(body.name, 'name', 200), makeCurrent: body.makeCurrent === true })
         markCommandsDirty()
         return { id }
+      }
+      if (op === 'placeRootPage') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        const index = body.index
+        if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || index < 0))
+          throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
+        ensureRoom()
+        commands.push({ type: 'placeRootPage', id, ...(index === undefined ? {} : { index }) })
+        markCommandsDirty()
+        return null
       }
       if (op === 'renamePage') { ensureRoom(); commands.push({ type: 'renamePage', id: shortText(body.id, 'id', 80), name: shortText(body.name, 'name', 200) }); markCommandsDirty(); return null }
       if (op === 'clone' || op === 'group' || op === 'ungroup' || op === 'component' || op === 'componentFromNode' || op === 'combineVariants' || op === 'instance' || op === 'detach' || op === 'boolean') {
