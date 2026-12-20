@@ -53,8 +53,12 @@ export class CoverageRetention {
 
   has(key: string) { return this.frame?.keys.has(key) === true }
   nativeKeys(revision: number, view: CanvasCamera, width: number, height: number, dpr: number) {
-    return [...this.recentNative, this.frame].find(frame => frame?.revision === revision &&
-      sameViewport(frame.native, view, width, height, dpr))?.keys
+    // A later repair may split this camera into a different tile partition.
+    // Prefer its already-pinned original pixels over the unpinned LRU copies.
+    if (this.frame?.revision === revision && sameViewport(this.frame.native, view, width, height, dpr))
+      return this.frame.keys
+    for (const frame of this.recentNative)
+      if (frame.revision === revision && sameViewport(frame.native, view, width, height, dpr)) return frame.keys
   }
   clear() { this.frame = undefined; this.recentNative = [] }
 }

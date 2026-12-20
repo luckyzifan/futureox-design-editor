@@ -9,7 +9,7 @@ it('discovers the supported subset of geometry/appearance properties without rep
   const doc = blank('Geometry mixins')
   const slice = node('slice')
   slice.fills = []
-  doc.schemaVersion = Math.max(doc.schemaVersion, 10)
+  if (doc.schemaVersion < 10) doc.schemaVersion = 10
   const scene = [node('rectangle'), node('ellipse'), node('group'), slice, node('text')]
   for (const layer of scene) doc.nodes[layer.id] = layer
   doc.pages[0].children = scene.map(layer => layer.id)

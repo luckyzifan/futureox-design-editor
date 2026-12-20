@@ -533,6 +533,12 @@ export class NavigationBacking {
 
   show(backing: ResidentAcknowledgement, target: CameraWindow) {
     if (!this.frame || !this.clip || !this.surface) return
+    // Most native pan samples stay inside an oversized backing. Do not allocate
+    // margin strips or visit the history atlas until the camera leaves it.
+    if ((!backing.preview || backing.previewGaps?.length === 0) && coversViewport(backing, target)) {
+      this.hide()
+      return
+    }
     // A far atlas is blurry, not a reason to leave the hole blank. Camera
     // reprojection hides this layer once a closer covering image exists.
     // A preview crop often has no gap list. `missing` then refuses to certify

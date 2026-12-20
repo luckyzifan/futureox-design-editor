@@ -1,4 +1,5 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { Crop, Frame, PenTool, Play, Plus, Gem, Shapes, PencilRuler, Paintbrush, TextCursor, Type, RotateCw, Scissors, Sparkles, ZoomIn, Database } from 'lucide-react'
 import { getAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
 import { SketchIcon } from './SketchIcon'
@@ -53,11 +54,21 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   onStartAgentSession?: () => void
 }) {
   const { locale } = useInterfacePreferences(), text = canvasText[locale]
-  const agentDockOpen = useSyncExternalStore(subscribeAgentDock, getAgentDock).open
+  const agentDockOpen = useSyncExternalStore(subscribeAgentDock, () => getAgentDock().open, () => getAgentDock().open)
   const [open, setOpen] = useState<Menu | null>(null)
   const imageInput = useRef<HTMLInputElement>(null)
   const pickingImages = useRef(false)
-  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const s = useEditorPanelSlice(
+    editor,
+    panel => ({
+      doc: panel.doc,
+      page: panel.page,
+      selection: panel.selection,
+      tool: panel.tool,
+      busy: panel.busy,
+      frameCrop: panel.frameCrop,
+    }),
+  )
   rememberDocumentEditor(editor)
   // Sketch 插入 > 图片… (#3412): use the host's localized picker on Linux
   // instead of Chromium's native Open Files dialog; the hidden input remains
@@ -83,7 +94,13 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const selected = editor.topSelection(), node = selected.length === 1 ? s.doc.nodes[selected[0]] : undefined
   const componentAction = sketchComponentAction(s.doc, selected, editor.parentMap(s.doc))
   const componentLabel = sketchComponentActionLabel(componentAction, locale)
-  const commands = canvasMenuItems(editor)
+  const commands = useMemo(() => {
+    const enabled = new Set<EditorCommand>()
+    for (const command of canvasMenuItems(editor)) {
+      if (!command.disabled) enabled.add(command.command)
+    }
+    return enabled
+  }, [editor, s.doc, s.page, s.selection, s.tool, s.busy, s.frameCrop])
   const { canBringForward, canSendBackward, canGroup, canUngroup, canCombine } = sketchSelectionCommands(editor)
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
   // canvasMenuItems only lists zoom-fit without a selection and never lists
@@ -98,8 +115,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     'bring-forward': canBringForward, 'send-backward': canSendBackward,
     group: canGroup, 'frame-selection': canGroup, 'graphic-selection': canGroup, ungroup: canUngroup,
   }
-  const allowed = (id: EditorCommand) => available[id] ?? zoomAvailability[id] ??
-    commands.some(command => command.command === id && !command.disabled)
+  const allowed = (id: EditorCommand) => available[id] ?? zoomAvailability[id] ?? commands.has(id)
   const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
   const invoke = (id: EditorCommand) => { setOpen(null); focusCanvas(); void dispatchEditorCommand(editor, id) }
   const tool = (id: Tool) => { setOpen(null); void activateTool(editor, id); focusCanvas() }
