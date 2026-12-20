@@ -8,6 +8,7 @@ import { resolveListedFace } from './font-catalog'
 import { installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
 import { ImportOwner } from './import-ownership'
 import { MultiStylePanel } from './MultiStylePanel'
+import { MultiSelectionExportPanel } from './MultiSelectionExportPanel'
 import { AppSelect } from './AppSelect'
 import {smartSelection,smartSpacing} from './smart-selection'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
@@ -35,22 +36,6 @@ import { canAutoPinChild } from './layout-constraints'
 import { commitPendingEdits } from './pending-edits'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
-import {
-  applySketchExportPreset,
-  clearSketchExportFormats,
-  defaultLayerExportSetting,
-  nextLayerExportSetting,
-  readSketchExportSize,
-  setSketchExportSize,
-  type SketchExportPresetId,
-} from './export-metadata'
-import { applyExportPresetToNode, useExportPresets } from './export-presets'
-import {
-  FIGMA_EXPORT_SCALE_PRESETS,
-  exportScalePresetId,
-  isFigmaVectorExportFormat,
-  nextFigmaExportSuffix,
-} from './layer-export-choices'
 import { isEffectivelyLocked } from './layer-lock'
 import { dispatchEditorCommand } from './editor-commands'
 import { Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCw, Unlink2, UnlockKeyhole } from 'lucide-react'
@@ -122,7 +107,6 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const sketch = uiMode === 'sketch'
   const removeStacks = useSketchStyleOptions(sketch)
   const en = locale === 'en'
-  const exportPresets = useExportPresets()
   const [booleanMenu, setBooleanMenu] = useState<{ left: number; top: number; maxHeight: number } | null>(null)
   const [componentMenu, setComponentMenu] = useState<{ x: number; y: number; trigger: HTMLButtonElement } | null>(null)
   const booleanOpen = !!booleanMenu
@@ -604,74 +588,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         {nodes.every((node) => node.component) && <button type="button" disabled={structureDisabled} onClick={() => editor.combineVariants()}>{tr("组合为变体")}</button>}
       </div></section>
       {sketch && nodes.every(node => node.component) && <SketchSourceOverrideSettings editor={editor} sources={nodes} />}
-      <section aria-label={tr('图层导出设置')} data-property-section="export">
-        <h3>{tr('导出')}</h3>
-        <div className="selection-actions">
-          {sketch && <AppSelect
-            ariaLabel={en ? 'Export presets for selection' : '所选图层导出预设'}
-            value=""
-            minMenuWidth={200}
-            triggerTestId="multi-export-presets"
-            menuTestId="multi-export-presets-menu"
-            options={[
-              { value: '', label: en ? 'Presets…' : '预设…' },
-              ...exportPresets.map(preset => ({ value: preset.id, label: preset.name })),
-            ]}
-            onChange={next => {
-              const presetId = next
-              if (!presetId || !commitPendingEdits(editor)) return
-              const chosen = exportPresets.find(item => item.id === presetId)
-              if (chosen) {
-                editor.updateProperties(ids, (node, doc) => applyExportPresetToNode(doc, node, chosen), '应用导出预设')
-              } else {
-                editor.updateProperties(ids, (node, doc) => applySketchExportPreset(doc, node, presetId as SketchExportPresetId), '应用导出预设')
-              }
-            }}
-          />}
-          <AppSelect
-            ariaLabel={en ? 'Export scale for selection' : '所选图层导出倍率'}
-            value=""
-            minMenuWidth={120}
-            triggerTestId="multi-export-scale"
-            menuTestId="multi-export-scale-menu"
-            options={[
-              { value: '', label: en ? 'Scale…' : '倍率…' },
-              ...FIGMA_EXPORT_SCALE_PRESETS.map(preset => {
-                const id = exportScalePresetId(preset)
-                return { value: id, label: id }
-              }),
-            ]}
-            onChange={next => {
-              const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === next)
-              if (!preset || !commitPendingEdits(editor)) return
-              editor.updateProperties(ids, (node, doc) => {
-                node.exportSettings ??= []
-                if (!node.exportSettings.length) node.exportSettings.push(defaultLayerExportSetting())
-                const item = node.exportSettings[0]
-                if (!sketch && item && isFigmaVectorExportFormat(item.format)) return
-                const previous = readSketchExportSize(doc, node, 0)
-                setSketchExportSize(doc, node, 0, preset)
-                if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
-              }, '修改图层导出设置')
-            }}
-          />
-          <button
-            type="button"
-            aria-label={removeStacks ? (en ? 'Remove all export settings from selection' : '移除所选图层的全部导出设置')
-              : (en ? 'Add export setting to selection' : '为所选图层添加导出设置')}
-            disabled={removeStacks ? !nodes.some(node => node.exportSettings?.length)
-              : !nodes.some(node => (node.exportSettings?.length ?? 0) < 16)}
-            onClick={() => {
-              if (!commitPendingEdits(editor)) return
-              editor.updateProperties(ids, (node, document) => {
-                if (removeStacks) { clearSketchExportFormats(document, node); return }
-                node.exportSettings ??= []
-                if (node.exportSettings.length < 16) node.exportSettings.push(nextLayerExportSetting(document, node))
-              }, removeStacks ? '移除全部导出设置' : '添加图层导出设置')
-            }}
-          >{removeStacks ? '−' : '＋'}</button>
-        </div>
-      </section>
+      <MultiSelectionExportPanel editor={editor} nodes={nodes} sketch={sketch} removeStacks={removeStacks} />
       </fieldset>
     </div>
   </aside>

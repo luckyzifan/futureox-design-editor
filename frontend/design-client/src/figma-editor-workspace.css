@@ -1777,6 +1777,68 @@
   width: 52px;
   margin-inline-start: auto;
 }
+/* #4393: a short solid-fill readout (6/8-digit hex) stays on one compact
+   Figma-style line: [swatch] hex 100% [visibility] [remove]. Long wide-gamut
+   sRGB triples keep the wrapping row above so the complete value is visible. */
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item:has(> .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout]) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 2px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 3px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 3px;
+  overflow: hidden;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item:has(> .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout]) > .figma-paint-row-actions {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  align-self: center;
+  order: 0;
+  height: 28px;
+  margin-top: 0;
+  gap: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] .color-input {
+  flex: none;
+  gap: 2px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] .paint-inline-color {
+  order: 0;
+  flex: 1 1 40px;
+  width: auto;
+  min-width: 40px;
+  padding-inline: 4px;
+  box-sizing: border-box;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] .paint-inline-alpha {
+  order: 0;
+  flex: 0 0 44px;
+  width: 44px;
+  margin-inline-start: 0;
+  padding-inline-start: 2px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] .paint-inline-alpha input {
+  width: 24px;
+  min-width: 24px;
+  flex: 1 1 24px;
+  padding-inline: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item:has(> .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout]) > .figma-paint-row-actions .mini-actions {
+  gap: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item:has(> .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout]) > .figma-paint-row-actions button {
+  width: 20px;
+  min-width: 20px;
+  height: 24px;
+}
 .figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions,
 .figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions .mini-actions {
   gap: 1px;

@@ -1498,7 +1498,6 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 aria-description={sketchSet ? (locale==='en'?'Variant Set':'变体集') : uiMode==='sketch' && n.sketchTemplate
                   ? (n.graphic ? (locale==='en'?'Graphic Template':'图形模板') : (locale==='en'?'Frame Template':'画框模板')) : undefined}
                 data-layer-id={id}
-                draggable={uiMode === 'sketch' && !devMode && !renaming && (optionActive || !!n.exportSettings?.length)}
                 onPointerDown={event => {
                   if (devMode || event.button !== 0 || (event.target as Element).closest('button,input,textarea,select,[data-layer-drag-export]') || renaming || !commitPendingEdits(editor) || editor.interactionActive) return
                   if (uiMode === 'sketch' && event.altKey) return
