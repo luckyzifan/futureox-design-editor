@@ -159,7 +159,8 @@ function findAllDocument(callback) {
   for (let i = 0; i < pages.length; i++) {
     const page = pageProxy(pages[i].id)
     state.count += 1
-    if (state.count > FIND_LIMIT) throw new Error('findAll visited more than ' + FIND_LIMIT + ' nodes')
+    const limit = currentFindLimit()
+    if (state.count > limit) throw new Error('findAll visited more than ' + limit + ' nodes')
     if (!callback || callback(page)) found.push(page)
     visit(pages[i].id, callback, found, state, false, false)
   }
@@ -173,7 +174,8 @@ function findOneDocument(callback) {
     for (let i = 0; i < pages.length; i++) {
       const page = pageProxy(pages[i].id)
       state.count += 1
-      if (state.count > FIND_LIMIT) throw new Error('findAll visited more than ' + FIND_LIMIT + ' nodes')
+      const limit = currentFindLimit()
+      if (state.count > limit) throw new Error('findAll visited more than ' + limit + ' nodes')
       if (callback(page)) return page
       visit(pages[i].id, function (node) { if (callback(node)) { found.push(node); throw found } return false }, [], state, false, false)
     }
@@ -268,6 +270,7 @@ function wrap(id) {
       if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
         return Boolean(CONTAINER_TYPES[read(id).type])
       }
+      if (key === 'mainComponent' || key === 'masterComponent') return read(id).type === 'INSTANCE'
       return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || key === 'getCSSAsync' || Reflect.has(target, key)
     },
     get: function (target, prop) {
@@ -285,7 +288,12 @@ function wrap(id) {
         return snap.parentIsPage ? pageProxy(snap.parentId) : wrap(snap.parentId)
       }
       if (prop === 'children') return read(nodeId).childIds.map(wrap)
-      if (prop === 'mainComponent') { const main = read(nodeId).mainComponentId; return main ? wrap(main) : null }
+      if (prop === 'mainComponent' || prop === 'masterComponent') {
+        const snap = read(nodeId)
+        if (snap.type !== 'INSTANCE') return null
+        const main = snap.mainComponentId
+        return main ? wrap(main) : null
+      }
       if (prop === 'cornerRadius') { const radius = read(nodeId).cornerRadius; return radius === null ? figma.mixed : radius }
       if (prop === 'resize') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: true }) }
       if (prop === 'resizeWithoutConstraints') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: false }) }
@@ -372,7 +380,9 @@ function wrap(id) {
           prop === 'getRangeTextCase' ||
           prop === 'getRangeLetterSpacing' ||
           prop === 'getRangeLineHeight' ||
-          prop === 'getRangeHyperlink') &&
+          prop === 'getRangeHyperlink' ||
+          prop === 'getRangeFillStyleId' ||
+          prop === 'getRangeTextStyleId') &&
         read(nodeId).type === 'TEXT'
       ) {
         const rangeField = {
@@ -384,6 +394,8 @@ function wrap(id) {
           getRangeLetterSpacing: 'letterSpacing',
           getRangeLineHeight: 'lineHeight',
           getRangeHyperlink: 'hyperlink',
+          getRangeFillStyleId: 'fillStyleId',
+          getRangeTextStyleId: 'textStyleId',
         }[prop]
         return function (start, end) {
           const res = host('textRangeRead', { id: nodeId, field: rangeField, start: start, end: end })
@@ -398,7 +410,9 @@ function wrap(id) {
           prop === 'setRangeTextCase' ||
           prop === 'setRangeLetterSpacing' ||
           prop === 'setRangeLineHeight' ||
-          prop === 'setRangeHyperlink') &&
+          prop === 'setRangeHyperlink' ||
+          prop === 'setRangeFillStyleId' ||
+          prop === 'setRangeTextStyleId') &&
         read(nodeId).type === 'TEXT'
       ) {
         const rangeField = {
@@ -410,10 +424,20 @@ function wrap(id) {
           setRangeLetterSpacing: 'letterSpacing',
           setRangeLineHeight: 'lineHeight',
           setRangeHyperlink: 'hyperlink',
+          setRangeFillStyleId: 'fillStyleId',
+          setRangeTextStyleId: 'textStyleId',
         }[prop]
         return function (start, end, value) {
           if (value === figma.mixed) unsupported('figma.mixed')
           host('textRangeWrite', { id: nodeId, field: rangeField, start: start, end: end, value: value })
+        }
+      }
+      if ((prop === 'setRangeFillStyleIdAsync' || prop === 'setRangeTextStyleIdAsync') && read(nodeId).type === 'TEXT') {
+        const asyncField = prop === 'setRangeFillStyleIdAsync' ? 'fillStyleId' : 'textStyleId'
+        return function (start, end, styleId) {
+          return Promise.resolve().then(function () {
+            host('textRangeWrite', { id: nodeId, field: asyncField, start: start, end: end, value: styleId })
+          })
         }
       }
       if (prop === 'setVectorNetworkAsync') {
@@ -424,6 +448,7 @@ function wrap(id) {
       if (prop === 'getRelaunchData' || prop === 'setRelaunchData')
         return relaunchMethods('node', nodeId)[prop]
       const snap = read(nodeId)
+      if (snap.type === 'TEXT' && Array.isArray(snap.mixedTextProperties) && snap.mixedTextProperties.indexOf(prop) >= 0) return figma.mixed
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
       if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
@@ -801,7 +826,7 @@ function teamLibraryDenied() {
 const payments = Object.freeze({ status: Object.freeze({ type: 'NOT_SUPPORTED' }) })
 const figma = {
   get payments() { return payments },
-  mixed: Object.freeze({ kind: 'mixed' }),
+  mixed: Symbol('figma.mixed'),
   createRectangle: function () { return create('rectangle') },
   createEllipse: function () { return create('ellipse') },
   createFrame: function () { return create('frame') },
@@ -814,9 +839,11 @@ const figma = {
   createText: function () { return create('text') },
   createComponent: function () { return wrap(host('component', null).id) },
   createComponentFromNode: function (node) { return wrap(host('componentFromNode', { id: node.id }).id) },
-  combineAsVariants: function (nodes, parent) {
+  combineAsVariants: function (nodes, parent, index) {
     if (!nodes || typeof nodes.length !== 'number') throw new Error('invalid_value: combineAsVariants expects an array')
-    return wrap(host('combineVariants', { ids: nodes.map(function (node) { return node.id }), parentId: parent && parent.id }).id)
+    const payload = { ids: nodes.map(function (node) { return node.id }), parentId: parent && parent.id }
+    if (index !== undefined) payload.index = index
+    return wrap(host('combineVariants', payload).id)
   },
   createComponentSet: function () { return wrap(host('component', null).id) },
   createPage: function (options) { return pageProxy(host('createPage', { name: options && options.name, makeCurrent: !!(options && options.makeCurrent) }).id) },

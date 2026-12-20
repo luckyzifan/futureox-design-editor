@@ -51,7 +51,7 @@ export function numberFigmaSiblingCopies(doc: DesignDocument, sources: readonly 
 /** Copy inside one native document. Existing resource/variable references stay
  * local, copied component/interaction targets are remapped together. */
 export function duplicateGraph(target: DesignDocument, content: GraphCopy,
-  options: { page?: string; sourcePageId?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; numberFigmaCopies?: boolean; omitInteractions?: boolean } = {}): Duplication {
+  options: { page?: string; sourcePageId?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; numberFigmaCopies?: boolean; omitInteractions?: boolean; preserveComponents?: boolean } = {}): Duplication {
   const source = content.document, parents = allParents(source)
   const siblingOffset = options.behindSource ? 0 : 1
   const master = content.roots.length === 1 ? source.nodes[content.roots[0]] : undefined
@@ -64,9 +64,10 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       clip.motion?.pathTrims?.some(track => content.nodes[track.nodeId]) ||
       clip.motion?.textAnimations?.some(track => content.nodes[track.nodeId]),
     )
-  // Duplicating an ordinary master creates a linked instance. A page copy or a
-  // master carrying authored motion/behavior keeps its complete definition.
-  if (!options.page && master?.component && !behavior) {
+  // Duplicating an ordinary master creates a linked instance. A page copy, a
+  // master carrying authored motion/behavior, or an explicit node clone keeps
+  // its complete independent definition.
+  if (!options.page && !options.preserveComponents && master?.component && !behavior) {
     const parent = parents.get(master.id)!, page = source.pages.find(page => page.children.includes(parent) || page.id === parent)
     const created = insertInstance(target, master.id, page?.id || source.pages[0].id,
       { x: 0, y: 0 }, target.nodes[parent] ? parent : undefined)
