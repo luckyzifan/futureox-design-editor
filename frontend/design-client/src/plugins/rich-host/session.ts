@@ -1505,6 +1505,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       characters: node.kind === 'text' ? node.text : '',
       fontSize: node.fontSize,
       fontName: node.kind === 'text' ? { family, style: formatFontStyle(node.textStyle?.weight ?? 400, wholeItalic) } : null,
+      hasRangeFonts: node.kind === 'text' && !options.sketchCompatibility && !!node.textRuns?.some(run =>
+        run.fontId !== undefined || run.weight !== undefined || run.italic !== undefined),
       textAlignHorizontal: node.kind === 'text' ? ({ start: 'LEFT', center: 'CENTER', end: 'RIGHT', justify: 'JUSTIFIED' } as Record<string, string>)[node.textStyle?.align || 'start'] || 'LEFT' : null,
       textAlignVertical: node.kind === 'text' ? ({ top: 'TOP', center: 'CENTER', bottom: 'BOTTOM' } as Record<string, string>)[node.textStyle?.verticalAlign || 'top'] || 'TOP' : null,
       lineHeight: node.kind === 'text' ? figmaLineHeight(node.textStyle) : null,

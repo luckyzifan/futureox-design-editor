@@ -426,6 +426,10 @@ function wrap(id) {
       if (prop === 'getRelaunchData' || prop === 'setRelaunchData')
         return relaunchMethods('node', nodeId)[prop]
       const snap = read(nodeId)
+      if (prop === 'fontName' && snap.hasRangeFonts && snap.characters.length) {
+        const result = host('textRangeRead', { id: nodeId, field: 'fontName', start: 0, end: snap.characters.length })
+        return result.mixed ? figma.mixed : result.value
+      }
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
       if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)

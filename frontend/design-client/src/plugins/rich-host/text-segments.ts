@@ -58,9 +58,10 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
     fontName: (run?: TextRun) => {
       const fontId = run?.fontId ?? style?.fontId ?? 'default'
       const weight = run?.weight ?? style?.weight ?? 400
+      const name = styleNameOf(weight)
       return {
         family: familyOf(fontId),
-        style: run?.italic ? `${styleNameOf(weight)} Italic` : styleNameOf(weight),
+        style: run?.italic ? (name === 'Regular' ? 'Italic' : `${name} Italic`) : name,
       }
     },
     fills: (run?: TextRun) => (run?.color ? [solidTextPaint(run.color, 1)] : baseFills()),
