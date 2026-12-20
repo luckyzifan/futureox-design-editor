@@ -31,12 +31,12 @@ function scene(overrides: Record<string, unknown> = {}): GpuScene {
     roots: [], nodes: {}, vertices: [], ...overrides,
   } as GpuScene
 }
-function nonemptyScene(): GpuScene {
+function nonemptyScene(effects: unknown[] = []): GpuScene {
   const rect = { x: 0, y: 0, w: 8, h: 8 }
   return scene({ roots: ['node'], nodes: { node: {
     id: 'node', rect, matrix: [1, 0, 0, 1, 0, 0], inverse: [1, 0, 0, 1, 0, 0],
     size: [8, 8], fill: { first: 0, count: 0, rect, rule: 'nonzero' },
-    fills: [], strokes: [], children: [], effects: [], opacity: 1, blend: 'normal',
+    fills: [], strokes: [], children: [], effects, opacity: 1, blend: 'normal',
   } } })
 }
 const nextTurn = () => new Promise<void>(resolve => setTimeout(resolve, 0))
@@ -221,5 +221,62 @@ describe('programs a displayed frame may run ahead of', () => {
     driver.begin(new Float32Array(0))
     expect(driver.exactShadowOver).toBe(true)
     expect(driver.analyticSolidsReady).toBe(true)
+  })
+})
+
+describe('Windows cold-start coverage program demand', () => {
+  const hasTarget = (descriptor: Descriptor, format: string) =>
+    descriptor.fragment.targets.some(target => target.format === format)
+  const modeOf = (descriptor: Descriptor) =>
+    descriptor.fragment.constants?.COMPOSITOR_MODE ??
+    Number(descriptor.fragment.entryPoint.match(/COMPOSITOR_MODE(\d+)/)?.[1])
+  const binaryPrograms = (starts: Descriptor[]) => starts.filter(descriptor =>
+    hasTarget(descriptor, 'rgba8unorm') && /^(?:fragment|maskExtrema)/.test(descriptor.fragment.entryPoint))
+  const scalarPrograms = (starts: Descriptor[]) => starts.filter(descriptor =>
+    hasTarget(descriptor, 'r32float') && entryOf(descriptor) !== 'exactAlphaResolve')
+
+  test('a plain scene prepares neither coverage group; only the binary paint program follows the first presented frame', async () => {
+    const { driver, starts } = await startDriver()
+    await driver.prepareScene(nonemptyScene(), true)
+    expect(binaryPrograms(starts)).toEqual([])
+    expect(scalarPrograms(starts)).toEqual([])
+    driver.presentFrame({} as never)
+    await nextTurn()
+    expect(binaryPrograms(starts).map(modeOf)).toEqual([12])
+    expect(scalarPrograms(starts)).toEqual([])
+  })
+
+  test('spread inner shadow demand prepares only scalar mask extrema, never the r32float coverage modes', async () => {
+    const { driver, starts } = await startDriver()
+    await driver.prepareScene(nonemptyScene([
+      { id: 'e', kind: 'inner-shadow', visible: true, radius: 8, spread: 4, x: 0, y: 0, color: '#000000', opacity: 1 },
+    ]), true)
+    const scalar = scalarPrograms(starts)
+    expect(scalar.map(entryOf)).toEqual(['maskExtrema'])
+    expect(binaryPrograms(starts)).toEqual([])
+  })
+
+  test('analytic path demand keeps both binary coverage modes before the frame', async () => {
+    const s = nonemptyScene()
+    s.nodes.node!.fill = { ...s.nodes.node!.fill, analytic: { first: 0, count: 1 } }
+    const { driver, starts } = await startDriver()
+    await driver.prepareScene(s, true)
+    expect(binaryPrograms(starts).map(modeOf).sort((a, b) => a - b)).toEqual([12, 20])
+    driver.presentFrame({} as never)
+    await nextTurn()
+    expect(binaryPrograms(starts)).toHaveLength(2)
+  })
+
+  test('source display warmup leaves path, layer, filter and optional mode groups to prepareScene', async () => {
+    const { driver, starts } = await startDriver()
+    await driver.prepareSourceDisplay()
+    const names = starts.map(entryOf)
+    expect(starts.map(d => d.vertex.entryPoint)).not.toContain('solidQuad')
+    expect(starts.map(d => d.vertex.entryPoint)).not.toContain('areaQuad')
+    expect(names).not.toContain('maskExtrema')
+    expect(starts.some(d => ['dense-paint', 'source-layer', 'source-image-layer'].includes(d.vertex.module.label))).toBe(false)
+    expect(binaryPrograms(starts)).toEqual([])
+    expect(scalarPrograms(starts)).toEqual([])
+    expect(starts.map(modeOf).filter(mode => [5, 6, 60, 74, 75].includes(mode))).toEqual([])
   })
 })

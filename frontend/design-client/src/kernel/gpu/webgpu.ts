@@ -1,3 +1,5 @@
+import { registerCoveragePrograms } from './coverage-pipelines'
+import { formatWebGpuAdapterLabel } from './adapter-label'
 import { canScanByteBox, createByteBoxScan } from './byte-box-scan'
 import { displayTextureBudget } from './display-budget'
 import {DENSE_PAINT_MODE,densePaintWgsl} from './dense-paint-shader'
@@ -133,8 +135,8 @@ type ParkedDriver = {
   reaper: ReturnType<typeof setTimeout>
 }
 
-import { formatWebGpuAdapterLabel } from './adapter-label'
-export { formatWebGpuAdapterLabel }
+export { formatWebGpuAdapterLabel } from './adapter-label'
+
 export class WebGpuDriver implements Driver {
   private gaussianAutoEnabled=import.meta.env.VITE_DESIGN_GAUSSIAN_AUTO!=='0'
   private gaussianPrefixRequested=false
@@ -377,7 +379,12 @@ export class WebGpuDriver implements Driver {
    * registry keeps a failed build, and so does the device: a frame that
    * follows it rejects with that error instead of drawing without it. */
   private requestDisplayUpgrades() {
-    return this.displayUpgrades ??= this.pipelines.prepare(['shadow-over', 'analytic-solid']).then(
+    const keys = ['shadow-over', 'analytic-solid']
+    // Opaque coverage uses the binary paint program. Until it exists, the
+    // renderer falls back to the exact mask raster; ask for the single program
+    // after the first presented frame instead of competing with that frame.
+    if (this.coldStartPrograms && !this.binaryPipelines.has(12)) keys.push('binary:12')
+    return this.displayUpgrades ??= this.pipelines.prepare(keys).then(
       () => {}, error => { this.displayUpgradeFailure = { error }; throw error })
   }
   releasePresented(ids: number[]) { this.presenter?.release(ids) }
@@ -744,6 +751,7 @@ private queuedNativeInteractionPresentation = false
   private scalarAreaPipeline?: GPURenderPipeline
   private scalarPipelines = new Map<number, GPURenderPipeline>()
   get scalarMaskExtrema() { return this.scalarPipelines.has(5) }
+  get binaryCoveragePipelineReady() { return !this.coldStartPrograms || this.binaryPipelines.has(12) }
   private binaryPipelines = new Map<number, GPURenderPipeline>()
   private overPipeline!: GPURenderPipeline
   private solidPipeline!: GPURenderPipeline
@@ -1272,37 +1280,18 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
         this.scalarAreaPipeline = scalarPipe
       }
     })
-    if (this.managed) register('binary', () => {
+    if (this.managed) {
       const device = this.device
-      const jobs = [12, 20].map(async (mode) => {
-      this.assertPipelinePublicationOwner(device)
-      const pipeline = await device.createRenderPipelineAsync({ layout,
-        vertex: { module, entryPoint: 'quad' },
-        fragment: { ...this.compositorStage(module, 'fragment', { COMPOSITOR_MODE: mode }), targets: [{ format: 'rgba8unorm' }] },
-        primitive: { topology: 'triangle-list' },
+      registerCoveragePrograms({
+        registry: this.pipelines, device, module, layout, cold: this.coldStartPrograms,
+        binary: this.binaryPipelines, scalar: this.scalarPipelines,
+        scalarExtrema: import.meta.env.VITE_DESIGN_SCALAR_MASK_EXTREMA !== '0' && !this.hdr && !this.displayMath,
+        checkOwner: () => this.assertPipelinePublicationOwner(device),
+        fragment: mode => mode === 5
+          ? this.compositorStage(module, 'maskExtrema', this.compositorEntries ? undefined : {})
+          : this.compositorStage(module, 'fragment', { COMPOSITOR_MODE: mode }),
       })
-      this.assertPipelinePublicationOwner(device)
-      this.binaryPipelines.set(mode, pipeline)
-      })
-      return Promise.all(jobs).then(() => {})
-    })
-    if(this.managed)register('scalar', () => {
-      const device = this.device
-      const modes = import.meta.env.VITE_DESIGN_SCALAR_MASK_EXTREMA !== '0' && !this.hdr && !this.displayMath
-        ? [5, 12, 17, 20] : [12, 17, 20]
-      const jobs = modes.map(async mode=>{
-      this.assertPipelinePublicationOwner(device)
-      // Mode 5 draws the mask extrema entry, which binds no mode constant;
-      // the other modes keep their specialized compositor entry.
-      const pipeline = await device.createRenderPipelineAsync({layout,
-        vertex:{module,entryPoint:'quad'},
-        fragment:{...this.compositorStage(module, mode===5?'maskExtrema':'fragment', mode===5?(this.compositorEntries?undefined:{}):{COMPOSITOR_MODE:mode}),targets:[{format:'r32float'}]},
-        primitive:{topology:'triangle-list'}})
-      this.assertPipelinePublicationOwner(device)
-      this.scalarPipelines.set(mode, pipeline)
-      })
-      return Promise.all(jobs).then(() => {})
-    })
+    }
     register('present', async () => {
     this.presentPipeline = await this.device.createRenderPipelineAsync({
       layout,
@@ -1720,10 +1709,22 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (paths.length) required.add('solid')
     if (this.opaqueSolidRequested) required.add('opaque-solid')
     if (paths.some(p => p.area && p.count)) required.add('area')
-    if (this.managed && paths.length) { required.add('binary'); required.add('scalar') }
+    const deferDisplayUpgrades = this.managed && this.coldStartPrograms
+    if (this.managed && paths.length) {
+      if (!deferDisplayUpgrades) { required.add('binary'); required.add('scalar') }
+      else {
+        // The draw path selects binary pipelines only for analytic winding
+        // coverage, and the scalar group only exposes mask extrema, whose
+        // bounded inner-shadow path needs a visible spread effect. Every other
+        // coverage raster goes through the area group above.
+        if (paths.some(p => !p.area && !!p.analytic)) required.add('binary')
+        if (!this.hdr && !this.displayMath && import.meta.env.VITE_DESIGN_SCALAR_MASK_EXTREMA !== '0' &&
+            Object.values(scene.nodes).some(n => n.effects.some(e => e.visible && e.kind === 'inner-shadow' && !!e.spread)))
+          required.add('scalar')
+      }
+    }
     if (!this.managed) for (const path of paths)
       if (path.count && !path.area && !path.analytic) required.add(`mask:${path.rule}`)
-    const deferDisplayUpgrades = this.managed && this.coldStartPrograms
     if (displayOnly && deferDisplayUpgrades && scene.roots?.length) this.displayUpgradesWanted = true
     // Every remaining demand input is a pure synchronous scene/flag read, so
     // the compositor mode set is finalized before any compilation starts.
@@ -1859,6 +1860,16 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   }
   async prepareSourceDisplay(){
     if(!this.managed||this.hdr||this.displayMath)return
+    if (this.coldStartPrograms) {
+      // Under Windows cold-start, warm only the programs every non-empty
+      // displayed scene requires; prepareScene admits the scene's paths,
+      // layers, filters and dense programs on demand before its first frame.
+      await Promise.all([
+        this.pipelines.prepare(['compose']),
+        this.prepareModes(new Set(baseCompositorModes)),
+      ])
+      return
+    }
     await Promise.all([
       this.pipelines.prepare(['compose','solid','area','binary','scalar']),
       this.prepareModes(new Set([...baseCompositorModes,5,6,60,74,75])),
