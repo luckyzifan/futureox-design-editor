@@ -1,4 +1,4 @@
-import { committedViewport } from './committed-viewport'
+import { committedViewport, retiresNavigationPreview } from './committed-viewport'
 import { useLazyRef } from '../use-lazy-ref'
 import { isHardwareAdapterDescription } from './hardware-adapter-description'
 import { planAdaptivePanTiles } from './adaptive-pan-tiles'
@@ -771,8 +771,8 @@ export function ProgressiveSurfaceImpl(
           progressiveNativeRepair && filteredContent && !cameraDependent && !props.animation)
           ? { view: plan.view, width: plan.width, height: plan.height, dpr: plan.dpr } : undefined,
       }, budget)
-      if (import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS==='1' && residentDisplay && actual &&
-          [...residents.values()].some(tile=>tile.committedViewport))
+      if (import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && residentDisplay && actual &&
+          retiresNavigationPreview(residents.values()))
         dropTiles((key,tile)=>tile.document===doc && tile.revision===plan.revision && !!tile.viewportPreview &&
           !tile.committedViewport && !tile.overview && !tile.nativeCapture && key.startsWith('navigation-preview:') &&
           !plan.ids.has(key) && !protectedKeys.current.has(key) && !!tile.gpuTile && !actual.ids.has(tile.gpuTile))

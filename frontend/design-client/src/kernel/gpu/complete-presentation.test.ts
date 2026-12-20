@@ -212,6 +212,22 @@ test.each(['release','replace','redraw','idle'] as const)('an aliased exact view
   } finally { f.presenter.dispose(); vi.unstubAllEnvs() }
 })
 
+test('viewport solids borrow exact textures only on explicit opt-in', () => {
+  for (const flag of [undefined, '0', '1'] as const) {
+    if (flag !== undefined) vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS', flag)
+    else vi.unstubAllEnvs()
+    const f=descriptorPresenter(()=>{}), owner={}, view={x:0,y:0,zoom:1}
+    try {
+      const tile=f.presenter.capture(16,16,undefined,{owner,contract:'r',raster:{view,rect:{x:0,y:0,w:16,h:16}}})
+      const resource=Object.assign(tile.texture,{format:'rgba8unorm'}) as unknown as {destroyCalls:number}
+      f.presenter.tagExactTile(tile.id,owner,'r',0)
+      f.presenter.draw(frame([item(tile.id,16)]))
+      f.presenter.release([tile.id])
+      expect(resource.destroyCalls).toBe(flag === '1' ? 0 : 1)
+    } finally { f.presenter.dispose(); vi.unstubAllEnvs() }
+  }
+})
+
 test('a submitted GPU motion frame does not certify exact detail',()=>{
   const f=descriptorPresenter(()=>{})
   try {
