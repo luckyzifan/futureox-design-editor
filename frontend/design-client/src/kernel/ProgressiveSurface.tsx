@@ -2180,12 +2180,12 @@ export function ProgressiveSurfaceImpl(
     const canReuseCommittedViewport = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
       wholeViewportExactEffects && wholeViewportCropAligned &&
       residentDisplay && backend === 'webgpu' && !hdrCompositing &&
-      !cameraMoving && !zooming && !props.panGestureActive &&
-      !nativeVisibleTiles && !sharpNavigation && !cameraDependent &&
+      (!cameraMoving || (!navigationZoom.active && !props.interaction?.active && !retainedEditViewport)) &&
+      !zooming && !props.panGestureActive && !nativeVisibleTiles && !sharpNavigation && !cameraDependent &&
       !props.grid && !props.checkerboard && !props.pixelPreview && !props.animation &&
       phaseExact && renderScale === detailLevel && stableDensity === detailLevel &&
       physW >= 1 && physH >= 1 && physW <= 4096 && physH <= 4096 && physW * physH <= 4_194_304
-    const canWholeViewportRefineBase = canReuseCommittedViewport &&
+    const canWholeViewportRefineBase = canReuseCommittedViewport && !cameraMoving &&
       !reuseOverviewTiles && !navigationZoom.active && !props.interaction?.active && (!retainedEditViewport || batchEdit)
     const matchingCommittedViewport = () => {
       if (!canReuseCommittedViewport || syncedDoc.current !== doc) return undefined
@@ -3607,7 +3607,8 @@ export function ProgressiveSurfaceImpl(
           : { rim, cacheLimitSkipped: planned.cacheLimitSkipped }
         // Publish the same admitted viewport as request() before the first
         // commit can expose a different tile partition at this camera.
-        const restoredViewport = canWholeViewportRefineBase && !adaptivePan && !bands && !matchedPreflight &&
+        const restoredViewport = canReuseCommittedViewport && !navigationZoom.active && !props.interaction?.active &&
+          !adaptivePan && !bands && !matchedPreflight && !retainedEditViewport &&
           !props.zoomFocusCapture && !props.progressiveBlurWarm ? matchingCommittedViewport() : undefined
         desired.current = (restoredViewport ?? plan).map(t => t.key)
         if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !adaptivePan && !bands && plan.length > 0 && plan.length <= 64) {
