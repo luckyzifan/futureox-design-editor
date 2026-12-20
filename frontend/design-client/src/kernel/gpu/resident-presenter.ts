@@ -13,7 +13,7 @@ import { DISPLAY_TEXTURE_BUDGET, isDisplayBudgetError } from './display-budget'
 import { CanvasOverlayRenderer, translateOverlay, transformOverlay, type CanvasOverlay } from './canvas-overlay'
 import { ResidentUniforms } from './resident-uniforms'
 import { physicalCoverage, physicalPixelCoverage, physicalCoverageGaps } from './physical-coverage'
-import { backgroundPaintRects, emptyBackgroundTile, pageBackgroundProof, type PageBackgroundProof, type PixelContentProof } from './page-background'
+import { backgroundPaintRects, emptyBackgroundTile, pageBackgroundProof, previewBackgroundPaintRects, type PageBackgroundProof, type PixelContentProof } from './page-background'
 import { opaqueByteClear } from './resident-frame'
 import { presentedFragmentQuality } from './presented-fragment-quality'
 import { PresenterAlphaTrace } from './presenter-alpha-trace'
@@ -1217,7 +1217,7 @@ export class ResidentPresenter {
     // for an affine draw that went missing or was clipped out.
     const incompleteAffine = frame.affinePreview && (missing.length > 0 || !rows.some(row => row.item.affine))
     if (frame.affinePreview && !incompleteAffine) complete = true
-    let backgroundDecline=complete?0:1
+    let backgroundDecline=complete?0:1,previewBackground=false
     if(!complete&&frame.allowBackground&&!frame.linearBlend){
       // Draw order starts with overview/history. Those certificates describe
       // their own sampling density, so choose a density-matched native source
@@ -1253,6 +1253,24 @@ export class ResidentPresenter {
           complete=true;backgroundAdded=true;backgroundDecline=0
         }
       }
+      // Non-exact zoom-out/preview frames exposing empty pasteboard outside all
+      // certified page paint rects can still fill that pasteboard with the
+      // sampled background texel without ever certifying settled exact output.
+      if(!complete&&!frame.interaction&&!frame.terminalQuality&&(frame.zoomSample||frame.zoomUnderlay||frame.cameraPreview)){
+        const previewSource=rows.find(row=>row.entry.background?.pixel&&
+          previewBackgroundPaintRects(row.entry.background,backgroundView,dpr,w,h)!==undefined)
+        const previewProof=previewSource?.entry.background,previewPixel=previewProof?.pixel
+        if(previewSource&&previewProof&&previewPixel&&rows.every(row=>row.entry.content?.owner===previewProof.owner&&row.entry.content.contract===previewProof.contract)){
+          const paint=previewBackgroundPaintRects(previewProof,backgroundView,dpr,w,h)
+          const gaps=paint&&physicalCoverageGaps(rows.map(row=>({...row.raster,blend:row.item.blend})),w,h)
+          if(paint&&gaps?.every(gap=>!paint.some(b=>gap.x<b.x+b.width&&gap.x+gap.width>b.x&&gap.y<b.y+b.height&&gap.y+gap.height>b.y))){
+            const [u,v]=previewPixel
+            rows.unshift({item:{...previewSource.item,blend:false},entry:previewSource.entry,constant:true,
+              raster:{x:0,y:0,width:w,height:h,box:[0,0,width,height],uv:[u,v,0,0]}})
+            complete=true;backgroundAdded=true;backgroundDecline=0;previewBackground=true
+          }
+        }
+      }
     }
     if (captureOnly) {
       if (!complete || missing.length || frame.affinePreview || rows.some(row => row.item.blend || row.entry.linear || row.item.affine)) return
@@ -1273,7 +1291,7 @@ export class ResidentPresenter {
     const previous = this.drawn
     const source = this.backbuffer
     const basisCamera = basis?.camera ?? previous
-    const basisContent = basis?.content ?? (!this.drawnPreview ? this.drawnContent : undefined)
+    const basisContent = basis?.content ?? (!this.drawnPreview || (this.drawn?.zoomSample && !this.drawnUnderlay) ? this.drawnContent : undefined)
     const basisDensity = basisCamera ? basisCamera.view.zoom * basisCamera.dpr : 0
     const deepZoomResample = !!basisCamera && view.zoom > basisCamera.view.zoom * 16
     const underlayContent = content ?? (deepZoomResample && !!basisContent && (!rows.length || rows.every(row => !row.entry.content || sameContent(row.entry.content, basisContent))) ? basisContent : undefined)
@@ -1368,7 +1386,7 @@ export class ResidentPresenter {
       this.payload.retire(retiring.payload)
       retiring.texture.destroy()
     }
-    this.drawnContent = complete && !preview && !frame.zoomSample && !frame.interaction && !frame.linearBlend ? (usedZoomUnderlay ? underlayContent : content) : undefined
+    this.drawnContent = complete && !preview && !frame.affinePreview && !frame.interaction && !frame.linearBlend ? (usedZoomUnderlay ? underlayContent : content) : undefined
     this.drawnUnderlay = usedZoomUnderlay
     const speculative = !!this.bitmapPending
     const pending: typeof this.bitmapPending = bitmapPayload
@@ -1383,7 +1401,7 @@ export class ResidentPresenter {
     const changedCamera = !this.drawn || this.drawn.view.zoom!==view.zoom ||
       this.drawn.view.x!==view.x || this.drawn.view.y!==view.y
     this.drawn = frame
-    this.drawnPreview = !!preview || usedZoomUnderlay || !!frame.affinePreview || !!frame.zoomSample
+    this.drawnPreview = !!preview || usedZoomUnderlay || !!frame.affinePreview || !!frame.zoomSample || previewBackground
     this.drawnIds = available.filter(item => item.active).map(item => item.tile.gpuTile)
     this.translatedProof=undefined
     const translation=frame.backgroundTranslation,sourceProof=rows.find(row=>row.entry.background?.pixel)?.entry.background

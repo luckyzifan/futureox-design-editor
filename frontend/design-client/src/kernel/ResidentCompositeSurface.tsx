@@ -139,6 +139,16 @@ export function ResidentCompositeSurface(props: {
   const currentHistoryScope = useRef(historyScope)
   currentHistoryScope.current = historyScope
 const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
+  // A gesture samples the same page repeatedly. Recheck the identity, not
+  // just the index, so page moves and replacements cannot reuse a stale fill.
+  const gapPageIndex = useRef(0)
+  const pageGapColor = (p: typeof props) => {
+    const pages = p.sourceDocument.pages
+    if (!pages?.length) return undefined
+    if (pages[gapPageIndex.current]?.id !== p.pageId)
+      gapPageIndex.current = pages.findIndex(page => page.id === p.pageId)
+    return pages[gapPageIndex.current]?.background
+  }
   const projectLivePan=(live: CanvasCamera)=>{
     const p = latest.current, committed = p.view, backing = acceptedCamera.current, projection = cameraProjection.current
     const sameZoom = coalescedSameZoomPan(live, committed)
@@ -151,7 +161,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     // DOM only. A GPU submit still belongs to the committed frame, so the
     // present queue is not filled with samples the browser will coalesce.
     const commandJump = !!panOwner?.isCommandView?.(live) && !p.panGestureActive
-    const projected = projection.update(backing.actual, live, p.width, p.height, true, p.overview, false, commandJump)
+    const projected = projection.update(backing.actual, live, p.width, p.height, true, p.overview, false, commandJump, pageGapColor(p))
     const nativePanCovers = !p.overlay?.commands.measurements?.length &&
       backing.source.gpuOverlayIdentity === p.overlay?.uiIdentity &&
       nativePanBackingCovers(backing.actual, live, p.width, p.height, p.dpr)
@@ -212,7 +222,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     if (p.overviewPresentation) p.overviewPresentation.current = undefined
     if(!allowed&&!newBacking)return
     const commandJump = !!p.commandCamera && !p.panGestureActive
-    const projected = projection?.update(backing?.actual,view,p.width,p.height,allowed,p.overview,false,commandJump)
+    const gapColor = pageGapColor(p)
+    const projected = projection?.update(backing?.actual,view,p.width,p.height,allowed,p.overview,false,commandJump,gapColor)
     const shown = projected?.view ?? view
     if (p.overviewPresentation && allowed && projected?.active && p.overview && allowsReducedSampling(shown.zoom) &&
         projection?.history.canProject(backing!.actual, p, p.overview)) {
@@ -228,7 +239,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
             followed.zoom !== p.view.zoom && followed.zoom < backing.actual.view.zoom && !!p.overview &&
             projection.history.canProject(backing.actual, { view: followed, width: p.width, height: p.height }, p.overview)))) {
       const followedCommandJump = (!!panOwner?.isCommandView?.(followed) || !!p.commandCamera) && !p.panGestureActive
-      projection.update(backing.actual, followed, p.width, p.height, true, p.overview, false, followedCommandJump)
+      projection.update(backing.actual, followed, p.width, p.height, true, p.overview, false, followedCommandJump, gapColor)
     }
     return { ...projected, allowed, view: shown }
   }
@@ -566,8 +577,10 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       }
     }
     // Publish the requested camera before any optional GPU-to-browser copy.
+    // Hold overview copy only across a document switch; allow warming during
+    // active zoom previews so zooming out has browser-side continuity backing.
     const holdOverviewWarm = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-      (!!p.presentation?.preview || p.presentation?.document !== p.sourceDocument)
+      p.presentation?.document !== p.sourceDocument
     if (overviewHistory && p.overviewTiles && !holdOverviewWarm)
       overviewHistory.warm(p.overview, p.overviewTiles, (id,consume)=>p.client.copyNavigationTile(id,consume), () => repaint.current())
     for (const [serial, tile] of published.current)
@@ -758,7 +771,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           }
           const latestView = latest.current
           const holdAckOverviewWarm = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-            (!!latestView.presentation?.preview || latestView.presentation?.document !== latestView.sourceDocument)
+            latestView.presentation?.document !== latestView.sourceDocument
           if(!holdAckOverviewWarm && captureHistory && captureHistory === cameraProjection.current?.history &&
               captureScope === currentHistoryScope.current && !latestView.interaction?.active &&
               latestView.overviewTiles?.length && typeof latestView.client.copyNavigationTile === 'function')

@@ -764,3 +764,11 @@ test('a slower verified wheel burst does not start exact work after one display-
   expect(nav.frame(251,undefined,120).active).toBe(true)
   expect(nav.frame(275,undefined,120).active).toBe(false)
 })
+
+test('adaptive zoom-out samples after 48ms once zoom shrinks by 20% instead of waiting 160ms', () => {
+  const nav = new NavigationZoom(camera(4), { adaptiveQuiet: true })
+  expect(nav.update(camera(3.6), 0).view).toEqual(camera(3.6))
+  nav.update(camera(2.8), 40) // 2.8 / 3.6 = 0.778 <= 0.8 (still inside 2x)
+  expect(nav.frame(47).view).toEqual(camera(3.6))
+  expect(nav.frame(NAVIGATION_ZOOM_DENSE_QUIET_MS).view).toEqual(camera(2.8))
+})

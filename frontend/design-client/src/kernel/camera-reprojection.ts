@@ -1,3 +1,4 @@
+import { validColor } from '../color'
 import type { CanvasCamera } from '../canvas-camera'
 import { frameTransform, rasterCanvasCssSize } from './presentation'
 import type { ResidentAcknowledgement } from './resident-presentation'
@@ -67,7 +68,7 @@ export class CameraReprojection {
   private pose?: {
     active: boolean; tx?: number; ty?: number; scale?: number
     width: number; height: number; backingWidth?: number; backingHeight?: number
-    x: number; y: number; zoom: number; hasUnderlay: boolean; scaleOk: boolean
+    x: number; y: number; zoom: number; hasUnderlay: boolean; scaleOk: boolean; gapColor: string
   }
   private displayedBacking?: ResidentAcknowledgement
   private displayedView?: CanvasCamera
@@ -88,7 +89,7 @@ export class CameraReprojection {
   readonly history: NavigationBacking
   constructor(private canvas: HTMLCanvasElement, private host: HTMLElement,private zoomSettled?:()=>void) { this.history = new NavigationBacking(host) }
 
-  update(backing: ResidentAcknowledgement | undefined, view: CanvasCamera, width: number, height: number, allowed: boolean, bounds?: ScreenRect, hasUnderlay=false, commandCamera=false) {
+  update(backing: ResidentAcknowledgement | undefined, view: CanvasCamera, width: number, height: number, allowed: boolean, bounds?: ScreenRect, hasUnderlay=false, commandCamera=false, gapBackground?: string) {
     const sameSize = width === this.width && height === this.height
     if(!allowed||!backing||!sameSize){this.cancelZoomJumpTask?.();this.cancelZoomJumpTask=undefined;clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.zoom=undefined}
     this.width = width
@@ -191,12 +192,13 @@ export class CameraReprojection {
     if (this.canvas.style.height !== wantHeight) this.canvas.style.height = wantHeight
     // The same pose may arrive from input, React and a worker receipt.
     // Keep primitive snapshots: callers can reuse a mutable camera object.
+    const gapColor = gapBackground && validColor(gapBackground, true) ? gapBackground : '#f5f5f5'
     const prior = this.pose
     const changed = !prior || prior.active !== active || prior.tx !== transform?.x || prior.ty !== transform?.y ||
       prior.scale !== transform?.scale || prior.width !== width || prior.height !== height ||
       prior.backingWidth !== backing?.width || prior.backingHeight !== backing?.height ||
       prior.x !== shown.x || prior.y !== shown.y || prior.zoom !== shown.zoom ||
-      prior.hasUnderlay !== hasUnderlay || prior.scaleOk !== scaleOk
+      prior.hasUnderlay !== hasUnderlay || prior.scaleOk !== scaleOk || prior.gapColor !== gapColor
     if (changed) {
       if (!prior) this.canvas.style.transformOrigin = '0 0'
       this.canvas.style.transform = placed && transform ? `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` : ''
@@ -232,9 +234,10 @@ export class CameraReprojection {
         if (!gap) {
           gap = this.gaps[i] = this.host.insertBefore(document.createElement('div'), this.canvas)
           gap.setAttribute('aria-hidden', 'true')
-          Object.assign(gap.style, { position: 'absolute', pointerEvents: 'none', background: '#f5f5f5' })
+          Object.assign(gap.style, { position: 'absolute', pointerEvents: 'none' })
         }
         const last = this.gapBoxes[i]
+        if (!last || prior?.gapColor !== gapColor) gap.style.backgroundColor = gapColor
         if (!last) gap.style.display = 'block'
         if (last?.[0] !== x) gap.style.left = `${x}px`
         if (last?.[1] !== y) gap.style.top = `${y}px`
@@ -244,7 +247,7 @@ export class CameraReprojection {
       }
       this.pose = { active, tx: transform?.x, ty: transform?.y, scale: transform?.scale,
         width, height, backingWidth: backing?.width, backingHeight: backing?.height,
-        x: shown.x, y: shown.y, zoom: shown.zoom, hasUnderlay, scaleOk }
+        x: shown.x, y: shown.y, zoom: shown.zoom, hasUnderlay, scaleOk, gapColor }
     }
     this.syncStageTransform(placed ? shown : undefined)
     this.displayedView = allowed && backing ? {...view} : undefined

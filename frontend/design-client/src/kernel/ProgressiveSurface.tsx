@@ -3112,9 +3112,8 @@ export function ProgressiveSurfaceImpl(
           }
           // Never block settled zoom/pan/open behind a monolithic whole-page overview.
           // Warm page coverage in background maintenance after visible exact pixels settle.
-          if (!navigationZoom.active) coldOverview = seed
-          else try { await seed() }
-          catch (error) { if (String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) return }
+          if (!navigationZoom.active || navigationZoom.zoomingOut && !hasContinuityBacking()) coldOverview = seed
+          else try { await seed() } catch (error) { if (String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) return }
           if (!current()) return
         }
         const nativeDevice = previewDevice.current.client === c ? previewDevice.current.key : undefined
@@ -3153,7 +3152,7 @@ export function ProgressiveSurfaceImpl(
           // The 160 ms sample can still describe the pre-pan camera, or an
           // earlier zoom step. Rasterize the live camera once that picture
           // has left the viewport. A pure zoom-out keeps the sample.
-          const captureView = liveNavigationCapture(sample.view, requestedView, width, height)
+          const captureView = liveNavigationCapture(sample.view, requestedView, width, height, 0.5, navigationZoom.zoomingOut && !hasContinuityBacking())
           const ratio = navigationPreviewDensity(dpr, width, height, nativeNavigation, captureView.zoom), scale = captureView.zoom * ratio
           const w = Math.max(1, Math.ceil(width * ratio)), h = Math.max(1, Math.ceil(height * ratio))
           const camera = { x: captureView.x * ratio, y: captureView.y * ratio, zoom: scale }
@@ -3751,15 +3750,13 @@ export function ProgressiveSurfaceImpl(
             }
             const committed = [...committedKeys].map(key => tileRef.current.get(key)).filter((tile): tile is PaintedTile =>
               !!tile && tile.document === doc && tile.revision === contract.revision && tile.zoom >= detailLevel * .999)
-            if (committed.length === committedKeys.size && committed.length && tilesCoverBounds(committed, viewport) &&
-                activePlan.current?.key === frameKey) {
-              desired.current = committed.map(tile => tile.key)
-              activePlan.current.ids = new Set(desired.current)
-              protectedKeys.current = new Set(desired.current)
+            if (committed.length === committedKeys.size && committed.length && tilesCoverBounds(committed, viewport) && activePlan.current?.key === frameKey) {
+              desired.current = committed.map(tile => tile.key); activePlan.current.ids = new Set(desired.current); protectedKeys.current = new Set(desired.current)
               if (incomingSyncTiles.length) publishTileDeliveries()
-              setStats(s => ({ ...s, ms: synchronized.milliseconds, compileMs: synchronized.compileMs || 0,
-                graphMs: synchronized.graphMs || 0, finishMs: synchronized.finishMs || 0, completeKey: frameKey, complete: true }))
+              setStats(s => ({ ...s, ms: synchronized.milliseconds, compileMs: synchronized.compileMs || 0, graphMs: synchronized.graphMs || 0, finishMs: synchronized.finishMs || 0, completeKey: frameKey, complete: true }))
               commitRef.current()
+              if (!adaptivePan && !primedFit && !sharpNavigation && !nativeVisibleTiles && !pageFitsView && !cameraMoving && !props.progressiveBlurRepair && !props.interaction?.selection.length && baseOverview && baseOverview.tiles.some(tile => !ready.current.has(tile.key)))
+                cancelOverviewHold.current = scheduleRasterMaintenance([baseOverview], coldOverview ?? (() => fillOverview()), () => current() && desired.current.every(key => ready.current.has(key)), () => { if (import.meta.env.DEV) console.debug('[overview] optional maintenance dropped') })
               return
             }
             if (incomingSyncTiles.length) publishTileDeliveries()
@@ -3881,7 +3878,7 @@ export function ProgressiveSurfaceImpl(
           !!displayed && !displayed.preview && displayed.document === doc && displayed.revision === contract.revision &&
           displayed.epoch === (props.presentationEpoch || 0) && displayed.pageId === pageId &&
           displayed.width === width && displayed.height === height && displayed.dpr === dpr &&
-          renderScale === detailLevel && stableDensity === detailLevel && phaseExact && plan.length > 0
+          renderScale === detailLevel && stableDensity === detailLevel && phaseExact && plan.length > 0 && hasContinuityBacking()
         const continuityAllowed = !adaptivePan && !coldDesktopExactStartup && !settledNativeTilesImmediate && !canWholeViewportRefine && !retainedEditViewport && !nativePanRepair && !sharpNavigation && !gestureHeadroom && !nativeNavigation && !nativeVisibleTiles && singleCanvas &&
           !hdrCompositing && !props.grid && !props.checkerboard && !props.pixelPreview && !props.interaction?.active
         const previewDensity = residentDisplay && renderExecutionPolicy.desktopDisplay && backend === 'webgpu'
@@ -3956,7 +3953,7 @@ export function ProgressiveSurfaceImpl(
           if (baseOverview && baseOverview.tiles.some(tile=>!ready.current.has(tile.key))) {
             cancelOverviewHold.current = scheduleRasterMaintenance([baseOverview],coldOverview ?? (()=>fillOverview()),
               () => current() && plan.every(tile => ready.current.has(tile.key)),
-              error => console.debug('[overview] optional maintenance dropped',error))
+              () => { if (import.meta.env.DEV) console.debug('[overview] optional maintenance dropped') })
           }
         }
         // Visible pixels always start before whole-page maintenance. Retained
@@ -4041,7 +4038,7 @@ export function ProgressiveSurfaceImpl(
         // A selected object is about to move (or is warming its live scene).
         // A monolithic overview tile cannot be preempted inside WASM, so do
         // not put it behind selection warm-up and ahead of the first pose.
-        if (!adaptivePan && !canWholeViewportRefine && !primedFit && !sharpNavigation && !nativeVisibleTiles && !pageFitsView && !cameraMoving && !props.progressiveBlurRepair &&
+        if (!adaptivePan && !primedFit && !sharpNavigation && !nativeVisibleTiles && !pageFitsView && !cameraMoving && !props.progressiveBlurRepair &&
             !props.interaction?.selection.length && current()) warmOverview()
         if (current()) {
           const nextComplete = desired.current.every((key) => ready.current.has(key))
@@ -4243,10 +4240,10 @@ export function ProgressiveSurfaceImpl(
   // sample must not become the only image and then hand the old frame back
   // on the next wheel tick. Import-ready is not displayed, and geometric
   // coverage is not quality.
+  const backingUncovered = !!displayed && !navigationHasCoverage(displayed.residents.values(), requestedView, width, height)
   const previewCandidate = (tile: PaintedTile, exact: boolean) => {
     const capture = tile.previewSource, device = previewDevice.current
-    if (!(residentDisplay && !hdrCompositing && !fullPlanReady && !keepEditBase &&
-      (!displayed || !reusableFrame || navigationZoom.active) && props.visible !== false && !props.paused && !navigationZoom.suspended)) return false
+    if (!(residentDisplay && !hdrCompositing && !fullPlanReady && !keepEditBase && (!displayed || !reusableFrame || navigationZoom.active || !exact && backingUncovered) && props.visible !== false && !props.paused && !navigationZoom.suspended)) return false
     if (!(tile.viewportPreview && tile.backend === 'webgpu' && tileRef.current.get(tile.key) === tile &&
       tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key) &&
       Number.isSafeInteger(tile.gpuTile) && tile.gpuTile! > 0 && capture?.contract === contract &&
@@ -4384,7 +4381,7 @@ export function ProgressiveSurfaceImpl(
       const sharper = selectSharperCoverage(sharperCandidates, requestedView, size, shown)
       return { tiles: sharper, sharper }
     }
-    const under = selectCoverageUnderlay(candidates, requestedView, size, shown, 24, zoomingOut)
+    const under = selectCoverageUnderlay(candidates, requestedView, { width, height, dpr }, shown, 24, zoomingOut || (navigationZoom.active && shown.length > 0))
     if (zoomingOut && !zoomingIn) return { tiles: under, sharper: [] as PaintedTile[] }
     const sharper = selectSharperCoverage(sharperCandidates, requestedView, size, [...shown, ...under], 24 - under.length)
     return { tiles: [...under, ...sharper], sharper }
