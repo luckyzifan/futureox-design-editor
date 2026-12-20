@@ -1536,6 +1536,17 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     marqueeHeld.current = false; setMarqueeKeyHeld(false)
   }, [editor, editor.sessionGeneration, state.page])
   const [panning, setPanning] = useState(false)
+  const [wheelPanning, setWheelPanning] = useState(false)
+  const wheelPanTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const clearWheelPan = () => {
+    if (wheelPanTimer.current !== undefined) {
+      clearTimeout(wheelPanTimer.current)
+      wheelPanTimer.current = undefined
+    }
+    setWheelPanning(false)
+  }
+  useEffect(() => () => { if (wheelPanTimer.current !== undefined) clearTimeout(wheelPanTimer.current) }, [])
+  useLayoutEffect(() => { clearWheelPan() }, [editor, editor.sessionGeneration, state.page])
   useEffect(() => { if (panning) desktopPet.navigate(true); return () => { if (panning) desktopPet.releaseNavigation() } }, [panning])
   useEffect(() => () => desktopPet.stopNavigation(), [])
   const sceneSnapshots = useRef<CanvasSceneSnapshots | null>(null)
@@ -3417,7 +3428,20 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         d.view = { ...next, x: d.view.x + (next.x - v.x), y: d.view.y + (next.y - v.y) }
       }
       if(next.zoom!==v.zoom){
+        clearWheelPan()
         overviewAnchor.current={x:(anchor.x-v.x)/v.zoom,y:(anchor.y-v.y)/v.zoom}
+      } else if (next.x !== v.x || next.y !== v.y) {
+        // Trackpad/wheel pan activates the same surface pan fast paths
+        // (wide nativePanBacking, rAF-coalesced ACKs, double-buffered present,
+        // GPU layer promotion) without altering pointer-drag cursor chrome.
+        setWheelPanning(true)
+        if (wheelPanTimer.current !== undefined) clearTimeout(wheelPanTimer.current)
+        const hz = currentTileSchedulePolicy().displayFrequencyHz
+        const quietMs = hz !== undefined && hz > 60 ? Math.max(48, Math.min(120, Math.round(9600 / hz))) : 120
+        wheelPanTimer.current = setTimeout(() => {
+          wheelPanTimer.current = undefined
+          setWheelPanning(false)
+        }, quietMs)
       }
       if (nativeSource && next.zoom !== v.zoom) sourceWheel.current = {token:nativeSource.token, view:next}
       recordNavigationInput(editor, e, wheelSize, next, pinch)
@@ -3579,6 +3603,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const anchor = pairCentroid(pair)
       overviewAnchor.current = { x: (anchor.x - next.x) / next.zoom, y: (anchor.y - next.y) / next.zoom }
     }
+    recordNavigationInput(editor, { deltaX: -(next.x - gesture.base.x), deltaY: -(next.y - gesture.base.y), deltaMode: 0 }, size, next, true)
     scheduleView(next)
     return true
   }
@@ -5016,7 +5041,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if(d.sourceTap && distance(now,d.screen)>3)d.sourceTap=false
       // Subtract screen positions first. Adding an absolute pointer coordinate
       // to a fractional camera can discard the sampling phase of a whole-pixel pan.
-      scheduleView({ ...d.view, x: d.view.x + (now.x - d.screen.x), y: d.view.y + (now.y - d.screen.y) })
+      const dx = now.x - d.screen.x, dy = now.y - d.screen.y
+      const next = { ...d.view, x: d.view.x + dx, y: d.view.y + dy }
+      recordNavigationInput(editor, { deltaX: -dx, deltaY: -dy, deltaMode: 0 }, size, next, false)
+      scheduleView(next)
       return
     }
     if (d.kind === 'crop' && d.node) {
@@ -6712,7 +6740,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       {openingSource&&<SourceOpeningSurface coverage={thumbnailCoverage} onImageReady={onOpeningStatus ? openingThumbnailReady : undefined} nativeRegions={visibleSourceNativeRegions(sourceNativeCoverage,nativeSource,view,!!hideNative&&!renderExecutionPolicy.cpuOnly)} pageId={openingPage} focused={focusedMaterial} onDetail={onSourceDetail} onViewport={(box,density)=>onSourceViewport?.(box,overviewAnchor.current,density)} source={openingSource} view={view} width={size.width} height={size.height}/>}
       {openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys&&sourcePageBoxes&&
         <SourceOverviewImage source={nativeSource} materials={sourcePageBoxes} view={view} width={size.width} height={size.height}/>}
-      {nativeSource||openingSource||prepareSourceDisplay?<NativeSourceSurface suppressStatusBadge={suppressLoadingPlaceholder} hover={pickSourceMaterial?sourceHover:undefined} overviewBoxes={openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys?sourcePageBoxes:undefined} contentFrames={openingSource?.items?.map(item=>item.placed)} panGestureActive={panning} parked={parkNative} underlay={openingSource&&nativeSource?.revision===0&&openingSource.owner.documentId===nativeSource.owner.documentId&&openingSource.owner.sessionEpoch===nativeSource.owner.sessionEpoch?thumbnailCoverage:undefined} wheelView={sourceWheel.current?.token===nativeSource?.token?sourceWheel.current?.view:undefined} warm={!!openingSource||prepareSourceDisplay} hidden={hideNative&&!renderExecutionPolicy.cpuOnly} clipPath={sourcePageClip(sourcePageBoxes,view,size.width,size.height)} source={nativeSource} view={view} width={size.width} height={size.height} onStatus={onNativeSourceStatus} onPresented={(frame,complete,regions)=>{
+      {nativeSource||openingSource||prepareSourceDisplay?<NativeSourceSurface navigationInputOwner={editor} suppressStatusBadge={suppressLoadingPlaceholder} hover={pickSourceMaterial?sourceHover:undefined} overviewBoxes={openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys?sourcePageBoxes:undefined} contentFrames={openingSource?.items?.map(item=>item.placed)} panGestureActive={panning || wheelPanning} parked={parkNative} underlay={openingSource&&nativeSource?.revision===0&&openingSource.owner.documentId===nativeSource.owner.documentId&&openingSource.owner.sessionEpoch===nativeSource.owner.sessionEpoch?thumbnailCoverage:undefined} wheelView={sourceWheel.current?.token===nativeSource?.token?sourceWheel.current?.view:undefined} warm={!!openingSource||prepareSourceDisplay} hidden={hideNative&&!renderExecutionPolicy.cpuOnly} clipPath={sourcePageClip(sourcePageBoxes,view,size.width,size.height)} source={nativeSource} view={view} width={size.width} height={size.height} onStatus={onNativeSourceStatus} onPresented={(frame,complete,regions)=>{
         if(nativeSource&&(complete||regions?.length)){
           const accepted=acceptedSourceNativeRegions(nativeSource,regions,openingSource?.items??[],openingPage,sourcePageBoxes)
           setSourceNativeCoverage({source:nativeSource,frame,regions:accepted.map(b=>({x:b.x-MATERIAL_MARGIN,y:b.y-MATERIAL_MARGIN,width:b.width+2*MATERIAL_MARGIN,height:b.height+2*MATERIAL_MARGIN}))})
@@ -6734,7 +6762,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         prepareStroke={prepareStroke}
         subscribeDocumentCommits={import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' ? subscribeDocumentCommits : undefined}
         commandCamera={editor.isCommandView(camera)}
-        panGestureActive={panning}
+        panGestureActive={panning || wheelPanning}
         livePanCamera={import.meta.env.VITE_DESIGN_LIVE_RESIDENT_PAN === '1' ? editor : undefined}
         overlay={overlay}
         // Nudges present the edited document through the canvas tile path.
