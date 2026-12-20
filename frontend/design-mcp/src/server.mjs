@@ -138,7 +138,13 @@ export class DesignMcpServer {
         resolve()
         return
       }
-      this.output.write(line, () => { release(); resolve() })
+      this.output.write(line, error => {
+        release()
+        // Node signals a failed write to its callback before emitting the
+        // stream error. Do not detach the listener in the intervening microtask.
+        if (error) setImmediate(resolve)
+        else resolve()
+      })
       // A synchronous consumer can receive the complete frame and issue its next
       // request before Node schedules this write's callback. Charge only bytes
       // still queued, not an already-drained frame awaiting callback bookkeeping.
@@ -412,7 +418,10 @@ export class DesignMcpServer {
     this.input.off('end', this.onEnd)
     this.input.off('error', this.onInputError)
     this.input.pause?.()
-    this.output.off?.('error', this.onOutputError)
+    // A pending write can still emit 'error' after close starts. Keep its
+    // listener through the last write, independently of the shutdown timer.
+    const detachOutput = () => this.output.off?.('error', this.onOutputError)
+    void this.queue.then(detachOutput, detachOutput)
     for (const state of this.activeWork) { state.cancelled = true; clearTimeout(state.timer); state.controller.abort(new Error('MCP session closed')) }
     this.requests.clear()
     this.activeWork.clear()
