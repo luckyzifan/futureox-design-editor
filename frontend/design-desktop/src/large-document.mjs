@@ -32,6 +32,27 @@ function isDefinitivelyAbsentLarge(error) {
 
 /** Native dialogs grant paths. Renderer content receives only a session owner
  * and bounded JSON fragments; no arbitrary path or RPC method is forwarded. */
+const CANONICAL_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
+function base64CharValue(code) {
+  if (code >= 65 && code <= 90) return code - 65
+  if (code >= 97 && code <= 122) return code - 71
+  if (code >= 48 && code <= 57) return code + 4
+  if (code === 43) return 62
+  if (code === 47) return 63
+  return -1
+}
+/** Verify strict canonical RFC 4648 Base64 without allocating a full
+ * re-encoded string copy (`data.toString('base64')`) on multi-MiB chunks. */
+export function isCanonicalBase64(text, decodedLength) {
+  const len = text.length
+  if (!len || (len & 3) !== 0 || !CANONICAL_BASE64_RE.test(text)) return false
+  const pad = text.charCodeAt(len - 1) === 61 ? (text.charCodeAt(len - 2) === 61 ? 2 : 1) : 0
+  if ((len >>> 2) * 3 - pad !== decodedLength) return false
+  if (pad === 1) return (base64CharValue(text.charCodeAt(len - 2)) & 0x3) === 0
+  if (pad === 2) return (base64CharValue(text.charCodeAt(len - 3)) & 0xf) === 0
+  return true
+}
+
 export class LargeDocumentHost {
   #active; #epoch = 0; #busy = false; #backendEpoch
   // Same-revision material scenes are immutable. Remember a few so a direction
@@ -39,7 +60,7 @@ export class LargeDocumentHost {
   // another scene. A new revision or document drops the map. Only the active
   // snapshot remains resolvable; remembered entries are not extra capabilities.
   #rememberedScenes = new Map()
-  constructor(request, dialog, window, cancel, getLocale = () => 'zh-CN', backendEpoch = undefined, onSource = () => {}) {
+  constructor(request, dialog, window, cancel, getLocale = () => 'zh-CN', backendEpoch = undefined, onSource = () => {}, transferBudget) {
     this.request = request
     this.dialog = dialog
     this.window = window
@@ -47,6 +68,7 @@ export class LargeDocumentHost {
     this.getLocale = getLocale
     this.#backendEpoch = typeof backendEpoch === 'function' ? backendEpoch : undefined
     this.onSource = onSource
+    this.transferBudget = transferBudget
   }
   #clearIfSidecarRestarted() {
     if (!this.#active || !this.#backendEpoch) return false
@@ -350,15 +372,28 @@ export class LargeDocumentHost {
     return {status:'ok',...active.status}
   }) }
   async project(value) {
-    this.#check(value,['owner','expectedRevision','key']);this.#key(value.key)
-    const result=await this.request('large.project',{...value,workingDocumentId:randomUUID()})
+    const active = this.#check(value,['owner','expectedRevision','key']);this.#key(value.key)
+    const workingDocumentId = randomUUID()
+    const result=await this.request('large.project',{...value,workingDocumentId})
     this.#check(value,['owner','expectedRevision','key'])
-    if(!object(result)||typeof result.json!=='string'||Buffer.byteLength(result.json)>2*1024**2||!Array.isArray(result.warnings)||result.warnings.some(v=>typeof v!=='string'))throw Error('Invalid canvas working set')
-    return {status:'ok',...result}
+    if(!object(result)||result.owner?.documentId!==value.owner.documentId||result.owner.sessionEpoch!==value.owner.sessionEpoch||
+        result.revision!==value.expectedRevision||result.key!==value.key||!integer(result.nodes)||
+        !Array.isArray(result.warnings)||result.warnings.some(v=>typeof v!=='string'))throw Error('Invalid canvas working set')
+    if (result.json === undefined && active.status.format === 'json') {
+      if (result.workingDocumentId !== workingDocumentId || !integer(result.bytes) ||
+          result.bytes <= 2*1024**2 || result.bytes > DOCUMENT_BYTE_LIMIT ||
+          typeof result.hash !== 'string' || !/^[0-9a-f]{64}$/.test(result.hash)) throw Error('Invalid canvas working set')
+      return this.#readScene(value, result, workingDocumentId)
+    }
+    if (typeof result.json !== 'string' || result.hash !== undefined || result.bytes !== undefined) throw Error('Invalid canvas working set')
+    const bytes = Buffer.byteLength(result.json)
+    if(!bytes || bytes > Math.min(DOCUMENT_BYTE_LIMIT, 2*1024**2))throw Error('Invalid canvas working set')
+    return {status:'ok',...result,bytes,workingDocumentId}
   }
   async commitCanvas(value) { return this.#exclusive(async()=>{
     const active=this.#check(value,['owner','expectedRevision','key','json']);this.#key(value.key)
-    if(typeof value.json!=='string'||Buffer.byteLength(value.json)>2*1024**2)throw Error('Canvas working set exceeds 2 MiB')
+    const limit = active.status.format === 'json' ? DOCUMENT_BYTE_LIMIT : 2*1024**2
+    if(typeof value.json!=='string'||Buffer.byteLength(value.json)>limit)throw Error('Canvas working set exceeds the session allowance')
     active.status=admitLargeStatus(await this.request('large.commitCanvas',{...value,requestId:randomUUID()}),active.status.owner)
     return {status:'ok',...active.status}
   }) }
@@ -369,8 +404,9 @@ export class LargeDocumentHost {
     if(active.status.format==='json') {
       if(value.offset||value.limit!==undefined)throw Error('JSON objects do not have page working sets')
       const {offset,...projectRequest}=value
-      const result=await this.project(projectRequest)
-      return {...result,bytes:Buffer.byteLength(result.json),nodes:Object.keys(JSON.parse(result.json).nodes).length}
+      // Rust already counted the admitted nodes when it built this projection.
+      // Keep the JSON opaque here. The editor performs its own admission.
+      return this.project(projectRequest)
     }
     const result=await this.request('large.scene',value)
     this.#check(value,['owner','expectedRevision','key','offset','limit'])
@@ -378,18 +414,36 @@ export class LargeDocumentHost {
     const range=result.pageRange
     if((value.offset||value.limit!==undefined)&&range==null)throw Error('Missing source page range')
     if(range!=null&&(!object(range)||!integer(range.offset)||!integer(range.end)||!integer(range.totalRoots)||range.offset!==(value.offset??0)||range.end<range.offset||range.end===range.offset&&range.totalRoots!==0||range.end>range.totalRoots||value.limit!==undefined&&range.end-range.offset>value.limit||range.nextOffset!==(range.end<range.totalRoots?range.end:null)))throw Error('Invalid source page range')
-    const bytes=Buffer.alloc(result.bytes)
-    for(let offset=0;offset<bytes.length;){
-      const chunk=await this.request('large.sceneRead',{...value,offset})
-      this.#check(value,['owner','expectedRevision','key','offset','limit'])
-      if(chunk?.offset!==offset||chunk.bytes!==result.bytes||chunk.hash!==result.hash||typeof chunk.data!=='string'||chunk.data.length>700000)throw Error('Invalid source scene chunk')
-      const data=Buffer.from(chunk.data,'base64')
-      if(!data.length||data.length>512*1024||offset+data.length>bytes.length||data.toString('base64')!==chunk.data)throw Error('Invalid source scene chunk size')
-      data.copy(bytes,offset);offset+=data.length
-    }
-    if(createHash('sha256').update(bytes).digest('hex')!==result.hash)throw Error('Source scene transfer hash mismatch')
-    return {status:'ok',...result,json:new TextDecoder('utf-8',{fatal:true}).decode(bytes)}
+    return this.#readScene(value, result)
   }) }
+  async #readScene(value, result, workingDocumentId) {
+    const identity = workingDocumentId ? { workingDocumentId, expectedHash: result.hash } : {}
+    // Reserve the worst-case UTF-16 result. Stream hash and decode through
+    // one bounded chunk so the host never also materializes a full raw copy.
+    const release = this.transferBudget?.reserve(result.bytes * 2)
+    try {
+      const hash = createHash('sha256'), decoder = new TextDecoder('utf-8', { fatal: true })
+      let json = ''
+      for (let offset = 0; offset < result.bytes;) {
+        const chunk = await this.request('large.sceneRead', { ...value, ...identity, offset })
+        this.#check(value,['owner','expectedRevision','key','offset','limit'])
+        if (workingDocumentId && (chunk?.workingDocumentId !== workingDocumentId ||
+            chunk.owner?.documentId !== value.owner.documentId || chunk.owner.sessionEpoch !== value.owner.sessionEpoch ||
+            chunk.key !== value.key || chunk.revision !== value.expectedRevision)) throw Error('Stale canvas transfer')
+        if (chunk?.offset !== offset || chunk.bytes !== result.bytes || chunk.hash !== result.hash ||
+            typeof chunk.data !== 'string' || chunk.data.length > 700000) throw Error('Invalid source scene chunk')
+        const data = Buffer.from(chunk.data, 'base64')
+        if (!data.length || data.length > 512 * 1024 || offset + data.length > result.bytes ||
+            !isCanonicalBase64(chunk.data, data.length)) throw Error('Invalid source scene chunk size')
+        hash.update(data)
+        json += decoder.decode(data, { stream: true })
+        offset += data.length
+      }
+      if (hash.digest('hex') !== result.hash) throw Error('Source scene transfer hash mismatch')
+      json += decoder.decode()
+      return { status: 'ok', ...result, json }
+    } finally { release?.() }
+  }
   async sceneCommit(value) { return this.#exclusive(async()=>{
     const active=this.#check(value,['owner','expectedRevision','key','json']);this.#key(value.key)
     if(typeof value.json!=='string'||Buffer.byteLength(value.json)>2*1024**2)throw Error('Source edit transaction exceeds 2 MiB')

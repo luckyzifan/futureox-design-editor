@@ -15,7 +15,6 @@ futureox-design-foundation = { path = "../design-foundation" }
 futureox-design-native-accel = { path = "../design-native-accel" }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 base64.workspace = true

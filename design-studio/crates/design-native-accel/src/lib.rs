@@ -16,8 +16,10 @@ pub mod gpu_buffer_simd;
 pub mod gpu_frame_slots;
 pub mod pixel_simd;
 pub mod platform_shm;
+pub mod preview_q12;
 pub mod sha256_hw;
 pub mod spatial_simd;
+pub mod vector_color_simd;
 
 pub use android_font::android_match_system_font_file;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -40,9 +42,10 @@ pub use pixel_simd::{
     composite_over_normal_masked_f32x4, composite_over_normal_opacity_f32x4,
     composite_pixels_over_mode, composite_pixels_over_mode_masked, composite_pixels_over_normal,
     composite_pixels_over_normal_masked, composite_pixels_over_normal_opacity,
-    extend_pixels_le_bytes, pixel_le_bytes, pixels_as_f32, pixels_into_f32_vec,
-    pixels_to_straight_rgba8, premul_f32_to_rgba8, quantize_pixels_rgba8, quantize_rgba8_f32x4,
-    rgba8_to_premul_f32, scale_f32x4, scale_pixels, straight_rgba8_to_pixels,
+    extend_pixels_le_bytes, gradient_blur_composite_f32x4, gradient_blur_composite_pixels,
+    gradient_endpoint_mix_f32x4, gradient_endpoint_mix_pixels, pixel_le_bytes, pixels_as_f32,
+    pixels_into_f32_vec, pixels_to_straight_rgba8, premul_f32_to_rgba8, quantize_pixels_rgba8,
+    quantize_rgba8_f32x4, rgba8_to_premul_f32, scale_f32x4, scale_pixels, straight_rgba8_to_pixels,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform_shm::MappedFrameBuffer;
@@ -55,6 +58,21 @@ pub use sha256_hw::{legacy_sha256_digest, legacy_sha256_hex};
 pub use spatial_simd::{
     morton_encode_2d_batch, scalar_aabb_intersect_soa, scalar_morton_encode_2d_batch,
     scalar_morton_encode_2d_u32, simd_aabb_intersect_soa,
+};
+pub use vector_color_simd::{
+    Phase2SimdTier, affine_bounds, affine_bounds_f64, affine_transform_points,
+    affine_transform_points_f64, affine_transform_points_in_place,
+    affine_transform_points_in_place_f64, eval_cubic_batch_f64, phase2_simd_tier,
+    premultiplied_srgb8_batch, premultiplied_srgb8_pixels, scalar_affine_bounds_f64,
+    scalar_affine_transform_points_f64, scalar_eval_cubic_batch_f64,
+    scalar_premultiplied_srgb8_batch, scalar_sdr_storage_encode_f32x4,
+    scalar_transpose_gather_alpha, scalar_transpose_gather_rgba, scalar_transpose_scatter_alpha,
+    scalar_transpose_scatter_rgba, sdr_storage_encode_f32x4, sdr_storage_encode_in_place_f32x4,
+    sdr_storage_encode_pixels, transpose_gather_alpha, transpose_gather_pixels_alpha,
+    transpose_gather_pixels_rgba, transpose_gather_rgba, transpose_gather_row_slices_alpha,
+    transpose_gather_row_slices_rgba, transpose_scatter_alpha, transpose_scatter_pixels_alpha,
+    transpose_scatter_pixels_rgba, transpose_scatter_rgba, transpose_scatter_row_slices_alpha,
+    transpose_scatter_row_slices_rgba,
 };
 
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

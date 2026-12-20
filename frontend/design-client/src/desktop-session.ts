@@ -591,6 +591,17 @@ export class DesktopSession {
       return { document: this.editor.state.doc, revision: result.revision }
     })
   }
+  get supportsWorkspaceNodes() { return !!this.bridge.workspace?.nodes }
+  /** Never install a node selection as a whole document. Revisions are
+   * immutable and belong to the host-selected workspace. */
+  async readWorkspaceNodes(id: string, revision: number, nodeIds: readonly string[]) {
+    const workspace = this.bridge.workspace
+    if (!workspace?.nodes) throw new Error('当前桌面版本暂不支持按图层读取历史记录')
+    const result = await workspace.nodes({ id, revision, nodeIds })
+    if (result.status === 'ok' && result.id === id && result.revision === revision) return result.nodes
+    if (result.status === 'cancelled' || (result.status !== 'ok' && result.code === 'WORKSPACE_NOT_FOUND')) return null
+    throw new Error(result.status === 'ok' ? '图层版本不匹配' : result.message)
+  }
   /** Reads one workspace revision for read-only preview; never adopts it into the editor. */
   async readWorkspaceRevision(id: string, revision: number): Promise<{ document: DesignDocument; updatedAt: number } | null> {
     if (!this.bridge.workspace) throw new Error('本机文档库不可用')

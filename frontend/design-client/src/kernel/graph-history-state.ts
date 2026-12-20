@@ -2,6 +2,7 @@ import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
 import { currentPreparedDocumentJson } from '../prepared-document'
 import { augmentedDocumentJson, compileEditOps, PAGES_ROOT_ID } from './op-sync'
 import { documentPatch, equalValue, shareDocument, type DocumentPatch, type EditResult } from '../document-patch'
+import { historyProjection, materializeHistory, type HistoryProjection } from './history-projection'
 import type { EditScope, Op } from './graph'
 import type { DesignDocument } from '../model'
 
@@ -17,6 +18,7 @@ export interface EditingGraph {
   free(): void
   replaceDocument(json: string, scope?: EditScope): number
   appendPageLeaf?(pageId: string, index: number, nodeJson: string, scope: EditScope): void
+  historyTransforms?(ids: readonly string[], redo: boolean): Float64Array
   undo(): boolean
   redo(): boolean
   undoDepth(): number
@@ -55,11 +57,9 @@ export function createGraphHistoryState(
   options?: { syncFrames?: SyncFrameConsumer | null },
 ) {
   let current: DesignDocument = document
-  // The Editor and this timeline share immutable authored records. These are
-  // bounded references, not cloned or JSON-normalized second documents. Rust
-  // owns a disposable projection and the atomic, bounded op timeline.
-  const undoSnaps: DesignDocument[] = []
-  const redoSnaps: DesignDocument[] = []
+  // Only pin rows that the kernel cannot reproduce shape-faithfully.
+  const undoSnaps: HistoryProjection[] = []
+  const redoSnaps: HistoryProjection[] = []
   let revision = 0
   let mode: 'op-batch' | 'document' = 'document'
   let frameBytes = 0
@@ -169,9 +169,17 @@ export function createGraphHistoryState(
       const after = shareDocument(current, candidate)
       if (after === current) return result()
       const changed = documentPatch(current, after)
+      // A silent edit changes the base under the preceding inverse patch.
+      // Preserve its original target before submitting the new Rust batch.
+      const prior = undoSnaps.at(-1)
+      const inverse: HistoryProjection | undefined = scope.ignoreUndoRedo
+        ? prior && { full: materializeHistory(prior, current, graph) }
+        : historyProjection(current, after, changed, !!graph.historyTransforms)
       commitOps(after, scope, changed)
-      if (!scope.ignoreUndoRedo) {
-        undoSnaps.push(current)
+      if (scope.ignoreUndoRedo) {
+        if (inverse) undoSnaps[undoSnaps.length - 1] = inverse
+      } else if (inverse) {
+        undoSnaps.push(inverse)
         if (undoSnaps.length > graph.undoDepth()) undoSnaps.splice(0, undoSnaps.length - graph.undoDepth())
       }
       redoSnaps.length = 0
@@ -183,35 +191,38 @@ export function createGraphHistoryState(
       assertLive()
       if (expectedRevision !== revision) throw Error('编辑历史版本冲突')
       if (candidate.id !== current.id) throw Error('编辑操作不能改变文件标识')
-      const previous = undoSnaps.at(-1)
+      const entry = undoSnaps.at(-1)
+      const previous = entry && materializeHistory(entry, current, graph)
       if (!previous) return this.apply(expectedRevision, candidate, scope)
-      const after = shareDocument(previous, candidate), changed = documentPatch(previous, after)
+      const after = shareDocument(previous, candidate)
+      const cancelledPatch = after === previous ? documentPatch(current, after) : undefined
       if (!graph.undo()) throw Error('内核未完成撤销')
       undoSnaps.pop()
       redoSnaps.length = 0
       current = previous
       revision++
-      if (after === previous) {
+      if (cancelledPatch) {
+        // The trusted amendment reversed its own entry. Clear only the
+        // discarded redo created by graph.undo(), without adding a new undo.
         const json = measureCpuStage(CpuStage.serialize, () => augmentedDocumentJson(after, currentPreparedDocumentJson(after)))
-        measureCpuStage(CpuStage.historyApply, () => graph.replaceDocument(json, scope))
+        measureCpuStage(CpuStage.historyApply, () => graph.replaceDocument(json, { ...scope, ignoreUndoRedo: true }))
         mode = 'document'; frameBytes = 0
-        undoSnaps.push(current)
-        if (undoSnaps.length > graph.undoDepth()) undoSnaps.splice(0, undoSnaps.length - graph.undoDepth())
-        current = after
         revision++
-        return result(changed)
+        return result(cancelledPatch)
       }
       return this.apply(revision, after, scope)
     },
     undo(): EditResult {
       assertLive()
       if (graph.undoDepth() !== undoSnaps.length) throw Error('编辑历史与内核撤销记录不一致')
-      const previous = undoSnaps.at(-1)
+      const entry = undoSnaps.at(-1)
+      const previous = entry && materializeHistory(entry, current, graph)
       if (!previous) return result()
       const patch = documentPatch(current, previous)
+      const inverse = historyProjection(current, previous, patch, !!graph.historyTransforms)
       if (!graph.undo()) throw Error('内核未完成撤销')
       undoSnaps.pop()
-      redoSnaps.push(current)
+      redoSnaps.push(inverse)
       current = previous
       revision++
       return result(patch)
@@ -219,12 +230,14 @@ export function createGraphHistoryState(
     redo(): EditResult {
       assertLive()
       if (graph.redoDepth() !== redoSnaps.length) throw Error('编辑历史与内核重做记录不一致')
-      const next = redoSnaps.at(-1)
+      const entry = redoSnaps.at(-1)
+      const next = entry && materializeHistory(entry, current, graph, true)
       if (!next) return result()
       const patch = documentPatch(current, next)
+      const inverse = historyProjection(current, next, patch, !!graph.historyTransforms)
       if (!graph.redo()) throw Error('内核未完成重做')
       redoSnaps.pop()
-      undoSnaps.push(current)
+      undoSnaps.push(inverse)
       current = next
       revision++
       return result(patch)

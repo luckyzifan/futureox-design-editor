@@ -120,6 +120,15 @@ async fn image_resources_in_strokes_instance_overrides_styles_and_animation_pose
         doc["extensionData"]["text"]
     );
     conn.close().await.unwrap();
+    let ids = vec![instance.to_owned(), rectangle.to_owned()];
+    let inline = store.read_nodes(ID, 1, ids.clone()).await.unwrap();
+    doc["extensionData"]["padding"] = json!("x".repeat(1024 * 1024));
+    store.commit(&doc, Some(1), "indexed-images").await.unwrap();
+    let indexed = store.read_nodes(ID, 2, ids.clone()).await.unwrap();
+    assert_eq!(inline["nodes"], indexed["nodes"]);
+    for key in ids {
+        assert_eq!(indexed["nodes"][&key], doc["nodes"][&key]);
+    }
     store.close().await;
 }
 
@@ -337,7 +346,7 @@ async fn version_one_upgrade_retains_original_blob_and_all_history_is_readable()
             .fetch_one(&mut conn)
             .await
             .unwrap(),
-        futureox_design_desktop_backend::workspace::SCHEMA_VERSION
+        futureox_design_desktop_backend::workspace::COMPATIBLE_SCHEMA_VERSION
     );
     conn.close().await.unwrap();
     store.close().await;
@@ -538,7 +547,7 @@ async fn version_five_resource_migration_preserves_receipts_and_admits_resources
             .fetch_one(&mut conn)
             .await
             .unwrap(),
-        futureox_design_desktop_backend::workspace::SCHEMA_VERSION
+        futureox_design_desktop_backend::workspace::COMPATIBLE_SCHEMA_VERSION
     );
     assert!(
         sqlx::query("PRAGMA foreign_key_check")

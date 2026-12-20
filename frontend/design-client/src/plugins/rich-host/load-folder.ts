@@ -1,4 +1,4 @@
-import { PluginApiError } from './errors'
+import { invalidPluginManifestJson, PluginApiError } from './errors'
 import { imageContentId } from './images'
 import { PLUGIN_LIMITS } from './limits'
 import {
@@ -6,12 +6,14 @@ import {
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
 import { buildSketchPluginBundle, isSketchPluginManifest } from './sketch-plugin'
+import { admitSketchBundleResource, sketchBundleResourceName } from './sketch-resources'
 
 export type PluginFile = {
   name: string
   webkitRelativePath?: string
   size: number
   text(): Promise<string>
+  arrayBuffer?(): Promise<ArrayBuffer>
 }
 
 function relativePath(file: PluginFile): string {
@@ -44,14 +46,24 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
     rawManifest = JSON.parse((await manifestFile.text()).replace(/^\uFEFF/, ''))
   } catch (error) {
     if (error instanceof PluginApiError) throw error
-    throw new PluginApiError('invalid_manifest', 'manifest.json is not valid JSON')
+    throw invalidPluginManifestJson(manifestRelPath)
   }
   const root = manifestRelPath.slice(0, -'manifest.json'.length)
   if (isSketchPluginManifest(rawManifest, manifestRelPath)) {
     const sketchFiles = new Map<string, string>()
+    const sketchResources = new Map<string, Uint8Array>()
     let remaining = PLUGIN_LIMITS.mainBytes
     for (const file of list) {
       const full = relativePath(file)
+      const resource = sketchBundleResourceName(manifestRelPath, full)
+      if (resource) {
+        if (!file.arrayBuffer) throw new PluginApiError('invalid_plugin', 'Sketch plugin resource cannot be read')
+        admitSketchBundleResource(sketchResources, resource, file.size)
+        const data = new Uint8Array(await file.arrayBuffer())
+        if (data.byteLength !== file.size) throw new PluginApiError('invalid_plugin', 'Sketch resource size changed during admission')
+        sketchResources.set(resource, data)
+        continue
+      }
       if (!full.startsWith(root) || full === manifestRelPath) continue
       const rel = full.slice(root.length)
       if (!/\.(?:m?js|cocoascript|json)$/i.test(rel)) continue
@@ -59,11 +71,14 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
       remaining -= file.size
       sketchFiles.set(rel, await file.text())
     }
-    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles)
+    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources)
     const fp = imageContentId(new TextEncoder().encode(
-      [manifestRelPath, ...[...sketchFiles.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([k, v]) => [k, v])].join('\0'),
+      [manifestRelPath,
+        ...[...sketchFiles.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([k, v]) => [k, v]),
+        ...[...sketchResources.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([k, v]) => [k, imageContentId(v)]),
+      ].join('\0'),
     ))
-    return { ...sketchBundle, storageScope: `folder:${fp}:${sketchBundle.manifest.id}` }
+    return { ...sketchBundle, sketchResources, storageScope: `folder:${fp}:${sketchBundle.manifest.id}` }
   }
   const manifest = parsePluginManifest(rawManifest)
   const read = async (path: string, limit: number) => {

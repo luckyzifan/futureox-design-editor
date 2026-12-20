@@ -46,3 +46,5 @@ frontend/design-client/src/kernel/render-failure-telemetry.ts text eol=lf
 
 # Packaged third-party notices are verified by their original SHA-256.
 frontend/design-client/public/licenses/** -text
+frontend/design-desktop/third-party-notices/** -text
+/LICENSE -text

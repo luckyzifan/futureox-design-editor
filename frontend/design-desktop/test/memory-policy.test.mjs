@@ -142,3 +142,53 @@ test('start and stop are idempotent and wiring is validated', () => {
   assert.throws(() => createMemoryGovernor({ policy: { rendererBudgetBytes: 512 * MiB, sampleIntervalMs: 15000, signalCooldownMs: 30000 }, processId: () => 7, notify: () => {} }), TypeError)
   assert.throws(() => createMemoryGovernor({ policy: { rendererBudgetBytes: 512 * MiB, sampleIntervalMs: 15000, signalCooldownMs: 30000 }, metrics: () => [], processId: () => 7 }), TypeError)
 })
+
+test('startup limits only narrow the opt-in CPU tile pool and bound aggregate headroom', () => {
+  const ample = selectMemoryGovernorPolicy({ documentMemoryBytes: 4 * GiB, available: 16 * GiB, total: 32 * GiB })
+  assert.equal(ample.cpuTileWorkers, 8)
+  assert.equal(ample.groupBudgetBytes, 8 * GiB)
+  const constrained = selectMemoryGovernorPolicy({ documentMemoryBytes: 2 * GiB, total: 32 * GiB,
+    available: 16 * GiB, constrained: 3 * GiB })
+  assert.equal(constrained.cpuTileWorkers, 2)
+  assert.equal(constrained.groupBudgetBytes, 2.25 * GiB)
+  const pinned = selectMemoryGovernorPolicy({ documentMemoryBytes: 4 * GiB, configured: '512' })
+  assert.equal(pinned.cpuTileWorkers, 1)
+  assert.equal(pinned.groupBudgetBytes, 768 * MiB)
+})
+
+test('aggregate pressure deduplicates owned processes, preserves renderer-only protection and never exposes metrics', async t => {
+  const { startDesktopMemoryGovernor } = await import('../src/memory-policy.mjs')
+  const levels = [], signals = []
+  let trims = 0
+  const metric = (pid, type, mb, name) => ({ pid, type, name, memory: { workingSetSize: mb * 1024 } })
+  const editor = process.pid + 1
+  const base = [
+    metric(editor, 'Tab', 200), metric(process.pid, 'Browser', 100),
+    metric(editor + 1, 'GPU', 100), metric(editor + 1, 'GPU', 100),
+    metric(editor + 2, 'Utility', 200, 'design-prepare'),
+    metric(editor + 3, 'Utility', 1000, 'unrelated'), metric(editor + 4, 'Tab', 1000),
+    metric(editor + 5, 'Browser', 1000),
+  ]
+  let snapshot = base
+  const app = { getAppMetrics: () => snapshot }
+  const window = { isDestroyed: () => false,
+    webContents: { getOSProcessId: () => editor, send: (...args) => signals.push(args) } }
+  const governor = startDesktopMemoryGovernor(app, window, selectMemoryGovernorPolicy({ documentMemoryBytes: 256 * MiB }),
+    { pressure: level => levels.push(level) }, { clearRememberedScenes: () => trims++ })
+  t.after(() => governor.stop())
+  assert.equal(governor.sample(), undefined)
+  snapshot = [...base, metric(editor + 6, 'Utility', 100, 'design-prepare')]
+  assert.equal(governor.sample(), 'elevated')
+  snapshot = [...base, metric(editor + 6, 'Utility', 200, 'design-prepare')]
+  assert.equal(governor.sample(), 'over')
+  assert.equal(governor.sample(), undefined)
+  snapshot = []
+  assert.equal(governor.sample(), undefined)
+  snapshot = base
+  assert.equal(governor.sample(), undefined)
+  snapshot = [metric(editor, 'Tab', 512)]
+  assert.equal(governor.sample(), 'over')
+  assert.deepEqual(levels, ['none', 'elevated', 'over', 'over', 'none', 'over'])
+  assert.deepEqual(signals, ['elevated', 'over', 'over'].map(level => ['design-desktop:memory-pressure', { level }]))
+  assert.equal(trims, 3)
+})

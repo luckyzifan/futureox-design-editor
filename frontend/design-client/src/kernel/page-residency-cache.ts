@@ -25,18 +25,26 @@ export class PageResidencyCache<T> {
   private entries = new Map<string, { values: T[]; bytes: number }>()
   private document: object | undefined
   private scope = ''
+  private readonly estimated: boolean
+  private cachedValues: readonly T[] | undefined
+  private cachedBytes: number | undefined
+  private revision = 0
   hits = 0
   misses = 0
   evictions = 0
   constructor(public limit = 32 * 1024 * 1024, public maxPages = 3,
     private readonly retire: (value: T) => void = () => {},
-    private readonly measure?: (values: Iterable<T>) => number) { this.validate(limit, maxPages) }
+    private readonly measure?: (values: Iterable<T>) => number) {
+    this.estimated = this.measure === (estimatedTileResidencyBytes as unknown)
+    this.validate(limit, maxPages)
+  }
   private validate(limit: number, maxPages: number) {
     if (!Number.isSafeInteger(limit) || limit < 0 || !Number.isSafeInteger(maxPages) || maxPages < 0)
       throw new Error('Invalid page residency budget')
   }
   configure(limit: number, maxPages: number) {
     this.validate(limit, maxPages); this.limit = limit; this.maxPages = maxPages
+    this.invalidate()
     return this.trim(limit)
   }
   synchronize(document: object, scope: string, affectedPage?: string) {
@@ -63,7 +71,7 @@ export class PageResidencyCache<T> {
       const measured = this.measure(unique)
       if (measured <= this.limit) {
         keptBytes = measured
-      } else if (this.measure === (estimatedTileResidencyBytes as unknown)) {
+      } else if (this.estimated) {
         const ledger = new TileResidencyLedger([])
         kept = []
         for (const value of unique) {
@@ -102,6 +110,7 @@ export class PageResidencyCache<T> {
     // Publish kept residents before retiring trimmed/replaced entries so
     // this.values() protects any shared bitmap or handle still owned by kept.
     this.entries.set(page, { values: kept, bytes: keptBytes })
+    this.invalidate()
     const liveAcrossCache = new Set(this.values())
     for (const value of pendingRetire)
       if (!liveAcrossCache.has(value)) this.retire(value)
@@ -112,6 +121,7 @@ export class PageResidencyCache<T> {
     const entry = this.entries.get(page)
     if (!entry) { if (countHit) this.misses++; return }
     this.entries.delete(page)
+    this.invalidate()
     if (countHit) this.hits++
     return entry.values
   }
@@ -122,17 +132,67 @@ export class PageResidencyCache<T> {
     const before = this.entries.size
     // Invalid pressure signals fail closed, never silently disable eviction.
     const budget = Number.isFinite(available) ? Math.max(0, Math.min(this.limit, available)) : 0
-    while (this.entries.size && (this.bytes > budget || this.entries.size > this.maxPages || overBudget?.(this.values()))) {
-      this.remove(this.entries.keys().next().value!); this.evictions++
+    if (!this.estimated) {
+      while (this.entries.size && (this.bytes > budget || this.entries.size > this.maxPages || overBudget?.(this.values()))) {
+        this.remove(this.entries.keys().next().value!); this.evictions++
+      }
+      return before !== this.entries.size
+    }
+    // Most inserts are already within both limits. Measure the live union
+    // once on that path. Allocation tickets only pay off during eviction.
+    if (!overBudget && this.measure && this.entries.size <= this.maxPages) {
+      const bytes = this.measure(this.values())
+      this.cachedBytes = bytes
+      if (bytes <= budget) return false
+    }
+    // The built-in estimator is incremental: build the transaction ledger once,
+    // then charge each victim's allocations back at O(allocations) per tile.
+    let revision = this.revision, ledger = this.buildLedger()
+    while (this.entries.size) {
+      // Retirement and pressure predicates can re-enter the cache. Rebuild if
+      // any mutation other than this loop's victim removal happened.
+      if (this.revision !== revision) { ledger = this.buildLedger(); revision = this.revision }
+      if (!(ledger.bytes > budget || this.entries.size > this.maxPages || overBudget?.(this.values()))) break
+      if (this.revision !== revision) continue
+      const victim = this.entries.keys().next().value
+      if (victim === undefined) break
+      const victimValues = [...(this.entries.get(victim)?.values ?? [])]
+      this.remove(victim); this.evictions++
+      const removed = this.revision
+      for (const value of victimValues) ledger.remove(value as unknown as ResidentTile)
+      if (removed !== revision + 1) ledger = this.buildLedger()
+      revision = this.revision
     }
     return before !== this.entries.size
   }
-  values(): T[] { return [...new Set([...this.entries.values()].flatMap(entry => entry.values))] }
+  values(): readonly T[] {
+    if (!this.estimated) return [...new Set([...this.entries.values()].flatMap(entry => entry.values))]
+    return this.cachedValues ??= [...new Set([...this.entries.values()].flatMap(entry => entry.values))]
+  }
   private remove(page: string, preserve = new Set<T>()) {
     for (const value of this.take(page, false) || []) if (!preserve.has(value)) this.retire(value)
   }
   clear() { for (const page of this.entries.keys()) this.remove(page) }
-  get bytes() { return this.measure ? this.measure(this.values()) : [...this.entries.values()].reduce((sum, entry) => sum + entry.bytes, 0) }
+  private invalidate() {
+    this.cachedValues = undefined
+    this.cachedBytes = undefined
+    this.revision++
+  }
+  private buildLedger() {
+    const ledger = new TileResidencyLedger([])
+    // Keep every page occurrence as its own ticket so duplicate residents keep
+    // shared allocations charged until their last owner leaves, in union order.
+    for (const entry of this.entries.values())
+      for (const value of entry.values) ledger.add(value as unknown as ResidentTile)
+    return ledger
+  }
+  get bytes() {
+    const measure = this.measure
+    if (!measure) return [...this.entries.values()].reduce((sum, entry) => sum + entry.bytes, 0)
+    if (!this.estimated) return measure(this.values())
+    if (this.cachedBytes === undefined) this.cachedBytes = measure(this.values())
+    return this.cachedBytes
+  }
   get size() { return this.entries.size }
 }
 

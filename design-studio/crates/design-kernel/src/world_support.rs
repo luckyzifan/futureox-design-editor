@@ -296,6 +296,7 @@ pub(crate) struct WorldSupport {
     entries: WorldEntries,
     bytes: usize,
     root_index: Option<RootIndex>,
+    child_indices: std::collections::HashMap<String, RootIndex>,
     root_index_retired: std::sync::atomic::AtomicBool,
 }
 impl WorldSupport {
@@ -345,7 +346,7 @@ impl WorldSupport {
     }
     /// Remember a declined optional allocation for this exact revision/page.
     /// A new camera must not rebuild the same over-budget index on every tile.
-    pub(crate) fn disabled()->Self{Self{entries:WorldEntries::default(),bytes:0,root_index:None,root_index_retired:std::sync::atomic::AtomicBool::new(false)}}
+    pub(crate) fn disabled()->Self{Self{entries:WorldEntries::default(),bytes:0,root_index:None,child_indices:std::collections::HashMap::new(),root_index_retired:std::sync::atomic::AtomicBool::new(false)}}
     pub(crate) fn has_certificates(&self) -> bool { !self.entries.is_empty() }
     pub(crate) fn build(doc:&Document,roots:&[String],fonts:&Fonts,budget:usize)->Result<Option<Self>,String>{
         Self::build_mode(doc,roots,fonts,budget,false)
@@ -466,6 +467,7 @@ impl WorldSupport {
             entries,
             bytes,
             root_index: None,
+            child_indices: std::collections::HashMap::new(),
             root_index_retired: std::sync::atomic::AtomicBool::new(false),
         }))
     }
@@ -487,6 +489,7 @@ impl WorldSupport {
     pub(crate) fn retain_roots(&mut self,roots:&[String]) {
         self.retire_root_index();
         self.root_index = None;
+        self.child_indices.clear();
         let mut kept = WorldEntries::with_capacity(roots.len());
         for id in roots {
             if let Some(entry) = self.entries.get(id) {
@@ -505,6 +508,7 @@ impl WorldSupport {
         let frame_bytes=std::mem::size_of::<(&str,Transform,Transform,u32,bool)>();
         if roots.len().saturating_mul(frame_bytes)>limit/2{return Ok(None)}
         let mut stack=roots.iter().rev().map(|id|(id.as_str(),parent,absolute,depth,false)).collect::<Vec<_>>();
+        let mut large_containers: Vec<&str> = Vec::new();
         while let Some((id,parent,absolute,depth,finish))=stack.pop(){
             crate::render_cancellation::checkpoint()?;
             if cancel.is_some_and(|c|c.load(std::sync::atomic::Ordering::Acquire)) {return Err("Scene support publication cancelled".into());}
@@ -524,6 +528,9 @@ impl WorldSupport {
                     entry.magnitude[0]=add(entry.magnitude[0],h);entry.magnitude[1]=add(entry.magnitude[1],h);
                 }
                 if !entries.replace(id, entry) { return Err("Scene support lost a pending row".into()); }
+                if !output_only && n.render_children().len() > 16 {
+                    large_containers.push(id);
+                }
                 continue;
             }
             let matrix=parent.concat(n.transform);let absolute=absolute_concat(absolute,n.transform);
@@ -543,17 +550,19 @@ impl WorldSupport {
             entries,
             bytes,
             root_index: None,
+            child_indices: std::collections::HashMap::new(),
             root_index_retired: std::sync::atomic::AtomicBool::new(false),
         };
+        let check = || {
+            crate::render_cancellation::checkpoint()?;
+            if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+                Err("Scene support publication cancelled".into())
+            } else {
+                Ok(())
+            }
+        };
         if !output_only && roots.len() > 8 {
-            if let Some(index) = RootIndex::build(&support, roots, limit, || {
-                crate::render_cancellation::checkpoint()?;
-                if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
-                    Err("Scene support publication cancelled".into())
-                } else {
-                    Ok(())
-                }
-            })? {
+            if let Some(index) = RootIndex::build(&support, roots, limit, check)? {
                 let total = support.bytes.saturating_add(index.bytes());
                 if total <= limit {
                     support.bytes = total;
@@ -561,16 +570,35 @@ impl WorldSupport {
                 }
             }
         }
+        // Index large artboards/frames (>16 direct children) within the same
+        // memory budget so files with 1-8 top-level boards and tens of
+        // thousands of nested layers still get O(log M) broad-phase culling.
+        if !output_only && !large_containers.is_empty() {
+            for container_id in large_containers {
+                if support.bytes >= limit {
+                    break;
+                }
+                let children = doc.nodes[container_id].render_children();
+                if let Some(index) = RootIndex::build(&support, children, limit, check)? {
+                    let overhead = index
+                        .bytes()
+                        .saturating_add(container_id.len())
+                        .saturating_add(64);
+                    let total = support.bytes.saturating_add(overhead);
+                    if total <= limit {
+                        support.bytes = total;
+                        support.child_indices.insert(container_id.to_owned(), index);
+                    }
+                }
+            }
+        }
         Ok(Some(support))
     }
 
-    /// Broad-phase painter-ordered root indices intersecting `guard` via `RootIndex` BVH
-    /// (active on both native and `wasm32` targets). Returns `Ok(None)` when fewer than
-    /// 9 roots exist, the BVH was retired by an in-place transform/reorder edit, or
-    /// the camera is non-uniform/rotated.
-    pub(crate) fn visible_root_indices(
+    fn query_index(
         &self,
-        roots: &[String],
+        index: &RootIndex,
+        items: &[String],
         camera: Transform,
         guard: Rect,
     ) -> Result<Option<Vec<usize>>, String> {
@@ -580,10 +608,7 @@ impl WorldSupport {
         {
             return Ok(None);
         }
-        let Some(index) = &self.root_index else {
-            return Ok(None);
-        };
-        if index.root_count() != roots.len() {
+        if index.root_count() != items.len() {
             return Ok(None);
         }
         let m = camera.0;
@@ -599,12 +624,43 @@ impl WorldSupport {
         index
             .visible(
                 self,
-                |rank| &roots[rank],
+                |rank| &items[rank],
                 camera,
                 guard,
                 crate::render_cancellation::checkpoint,
             )
             .map(Some)
+    }
+
+    /// Broad-phase painter-ordered root indices intersecting `guard` via `RootIndex` BVH
+    /// (active on both native and `wasm32` targets). Returns `Ok(None)` when fewer than
+    /// 9 roots exist, the BVH was retired by an in-place transform/reorder edit, or
+    /// the camera is non-uniform/rotated.
+    pub(crate) fn visible_root_indices(
+        &self,
+        roots: &[String],
+        camera: Transform,
+        guard: Rect,
+    ) -> Result<Option<Vec<usize>>, String> {
+        let Some(index) = &self.root_index else {
+            return Ok(None);
+        };
+        self.query_index(index, roots, camera, guard)
+    }
+
+    /// Broad-phase painter-ordered child indices for a large container (>16 children)
+    /// intersecting `guard` via its per-container `RootIndex` BVH.
+    pub(crate) fn visible_child_indices(
+        &self,
+        parent_id: &str,
+        children: &[String],
+        camera: Transform,
+        guard: Rect,
+    ) -> Result<Option<Vec<usize>>, String> {
+        let Some(index) = self.child_indices.get(parent_id) else {
+            return Ok(None);
+        };
+        self.query_index(index, children, camera, guard)
     }
     #[cfg(test)]
     pub(crate) fn known_output(&self,id:&str)->bool{self.entries.get(id).is_some_and(|e|!matches!(e.bounds,Bounds::Unknown))}
@@ -1148,6 +1204,108 @@ mod tests {
                 .unwrap()
                 .is_none(),
             "retired RootIndex must fall back cleanly after subtree invalidation"
+        );
+    }
+
+    #[test]
+    fn large_container_child_bvh_matches_linear_cull_and_tile_packets_match_reference() {
+        let mut nodes = serde_json::Map::new();
+        let mut children = Vec::new();
+        for i in 0..48 {
+            let id = format!("c-{i}");
+            children.push(id.clone());
+            nodes.insert(
+                id.clone(),
+                json!({
+                    "id": id,
+                    "kind": "rectangle",
+                    "width": 30,
+                    "height": 20,
+                    "transform": [1.0, 0.0, 0.0, 1.0, (i as f64) * 180.0, (i % 4) as f64 * 40.0],
+                    "fills": [{"kind": "solid", "color": "#2a7de1"}]
+                }),
+            );
+        }
+        nodes.insert(
+            "board".into(),
+            json!({
+                "id": "board",
+                "kind": "frame",
+                "width": 9000,
+                "height": 400,
+                "clip": false,
+                "children": children,
+                "fills": [{"kind": "solid", "color": "#ffffff"}]
+            }),
+        );
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 20,
+            "id": "child-bvh-test",
+            "name": "child-bvh-test",
+            "pages": [{"id": "p", "name": "p", "background": "#f0f0f0", "children": ["board"]}],
+            "nodes": nodes
+        }))
+        .unwrap();
+        let fonts = Fonts::new();
+        let mut support = WorldSupport::build(&doc, &doc.pages[0].children, &fonts, LIMIT)
+            .unwrap()
+            .unwrap();
+        let board_children = doc.nodes["board"].render_children();
+        let camera = Transform([1.0, 0.0, 0.0, 1.0, -720.0, 0.0]);
+        let guard = Rect::new(0, 0, 256, 256);
+        let visible = support
+            .visible_child_indices("board", board_children, camera, guard)
+            .unwrap()
+            .expect("per-container child BVH must be active for >16 children");
+        let linear: Vec<usize> = board_children
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, cid)| (!support.culls(cid, camera, guard)).then_some(idx))
+            .collect();
+        assert_eq!(visible, linear);
+        assert!(visible.len() < board_children.len());
+
+        // Tile-local compilation with SKIP_CULLED + child BVH must be packet-identical to unculled reference.
+        let serialized = serde_json::to_string(&doc).unwrap();
+        let mut actual = crate::Engine::new();
+        actual.load_document(&serialized).unwrap();
+        let mut reference = crate::Engine::new();
+        reference.load_document(&serialized).unwrap();
+        reference.resolve_layout().unwrap();
+        reference.world_support = Some(Cache {
+            revision: reference.geo_revision,
+            page: "p".into(),
+            quantized: false,
+            index: std::sync::Arc::new(WorldSupport::disabled()),
+            margin: None,
+            properties: crate::gpu::PageProperties::build(&doc, &doc.pages[0].children),
+        });
+        for x in [0, 256, 512] {
+            let req = json!({
+                "pageId": "p",
+                "width": 1024,
+                "height": 256,
+                "view": {"x": -720.0, "y": 0.0, "zoom": 1.0},
+                "rasterProfile": "figmaSubpixel",
+                "gpuViewport": {"x": x, "y": 0, "w": 256, "h": 256}
+            })
+            .to_string();
+            let a = actual.compile_gpu_request(&req).unwrap();
+            let b = reference.compile_gpu_request(&req).unwrap();
+            assert_eq!(
+                serde_json::to_value(a).unwrap(),
+                serde_json::to_value(b).unwrap(),
+                "tile x={x} mismatch"
+            );
+        }
+
+        // Retiring invalidates child BVH cleanly.
+        support.invalidate_subtrees(&doc, std::iter::once("c-3"));
+        assert!(
+            support
+                .visible_child_indices("board", board_children, camera, guard)
+                .unwrap()
+                .is_none()
         );
     }
 

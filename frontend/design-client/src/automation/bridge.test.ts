@@ -8,7 +8,7 @@ import type { AutomationResponse } from './types'
 import type { captureDesignPreview } from './export'
 const cleanups: Array<() => void> = []
 afterEach(() => { cleanups.splice(0).reverse().forEach(fn => fn()); vi.restoreAllMocks() })
-function fixture(capturePreview?: typeof captureDesignPreview, host?: BridgeDependencies['host'], captureRaster?: BridgeDependencies['captureRaster'], captureSvgArtifact?: BridgeDependencies['captureSvgArtifact']) {
+function fixture(capturePreview?: typeof captureDesignPreview, host?: BridgeDependencies['host'], captureRaster?: BridgeDependencies['captureRaster'], captureSvgArtifact?: BridgeDependencies['captureSvgArtifact'], exportFiles?: BridgeDependencies['exportFiles']) {
   const document = blank('Live automation'), rectangle = node('rectangle', 10, 20, 100, 60)
   document.nodes[rectangle.id] = rectangle; document.pages[0].children.push(rectangle.id)
   const editor = new Editor(document); cleanups.push(() => editor.dispose())
@@ -21,7 +21,7 @@ function fixture(capturePreview?: typeof captureDesignPreview, host?: BridgeDepe
     onRequest: (callback: typeof receive) => { receive = callback; return () => { receive = undefined } },
     onCancel: (callback: typeof cancel) => { cancel = callback; return () => { cancel = undefined } },
   } as unknown as DesktopAutomationTransport
-  const dispose = attachDesktopAutomation(editor, transport, { capturePreview, host, captureRaster, captureSvgArtifact }); cleanups.push(dispose)
+  const dispose = attachDesktopAutomation(editor, transport, { capturePreview, host, captureRaster, captureSvgArtifact, exportFiles }); cleanups.push(dispose)
   const envelope = (scope: 'read' | 'write' = 'read'): DesktopAutomationRequest => ({ requestId: `request-${++serial}`, kind: 'execute', sessionId: 'authorized-local-session', scope, documentId: editor.state.doc.id, session: editor.sessionGeneration, deadline: Date.now() + 15_000 })
   const send = (payload: DesktopAutomationRequest) => { const promise = new Promise<unknown>(resolve => waiters.set(payload.requestId, resolve)); receive!(payload); return promise }
   const call = (method: string, params: Record<string, unknown> = {}, scope: 'read' | 'write' = 'read', overrides: Partial<DesktopAutomationRequest> = {}) => {
@@ -365,4 +365,31 @@ describe('owned SVG artifact import',()=>{
    gate.resolve(new TextEncoder().encode(source).buffer);await new Promise(resolve=>setTimeout(resolve,0));expect(JSON.stringify(f.editor.state.doc)).toBe(before)
   } finally {vi.unstubAllGlobals();dom.window.close()}
  })
+})
+
+it('runs only admitted editable exports and discards stale or cancelled worker responses', async () => {
+  const { exportDesignFiles } = await import('./design-files')
+  const ready = deferred<void>()
+  const encode = vi.fn<NonNullable<BridgeDependencies['exportFiles']>>(async job => {
+    await ready.promise
+    return exportDesignFiles(job.document, job.params, job.context)
+  })
+  const f = fixture(undefined, undefined, undefined, undefined, encode)
+  const request = () => ({ method: 'document.exportFiles', documentId: f.editor.state.doc.id,
+    session: f.editor.sessionGeneration, expectedRevision: f.editor.state.version, params: { formats: ['fig'] } })
+  expect(await f.call('document.exportFiles', { formats: ['fig'] })).toMatchObject({ ok: false, error: { code: 'missing_revision' } })
+  expect(encode).not.toHaveBeenCalled()
+  const first = f.send({ ...f.envelope(), request: request() })
+  expect(encode).toHaveBeenCalledTimes(1)
+  expect(await f.send({ ...f.envelope(), request: request() })).toMatchObject({ ok: false, error: { code: 'EXPORT_BUSY' } })
+  f.editor.change('Intervening change', doc => { doc.name = 'another revision' })
+  ready.resolve()
+  expect(await first).toMatchObject({ ok: false, error: { code: 'STALE_REVISION' } })
+  const base = f.envelope(), cancelled = f.send({ ...base, request: request() })
+  f.cancel(base.requestId)
+  expect(await cancelled).toMatchObject({ ok: false, error: { code: 'CANCELLED' } })
+  expect(encode.mock.calls.at(-1)?.[1].aborted).toBe(true)
+  expect(await f.send({ ...f.envelope(), request: request() })).toMatchObject({ ok: true, result: {
+    format: 'futureox.design-files.v1', files: [{ format: 'fig', filename: 'design.fig' }],
+  } })
 })

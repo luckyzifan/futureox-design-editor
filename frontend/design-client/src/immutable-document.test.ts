@@ -188,3 +188,19 @@ describe('immutable-document security and ownership contracts', () => {
     expect(await freezeTrustedJsonDocumentInTasks({ bad: new Custom() }, () => true)).toBe(false)
   })
 })
+
+test('editor and worker handoffs share only identical immutable rows and keep distinct document proofs', () => {
+  const doc = blank(), a = node('rectangle'), b = node('rectangle')
+  doc.nodes = { [a.id]:a, [b.id]:b }
+  freezeOwnedDocument(doc)
+  const first = captureImmutableTransforms(doc, [[a.id,[1,0,0,1,0,11]]])
+  const second = captureImmutableTransforms(doc, [[a.id,[1,0,0,1,0,11]]])
+  if (!first || !second) throw Error('Missing immutable pose')
+  expect(first).not.toBe(second)
+  expect(first.nodes).toBe(second.nodes)
+  const signed = captureImmutableTransforms(doc, [[a.id,[1,0,0,1,-0,11]]])
+  expect(signed?.nodes).not.toBe(first.nodes)
+  expect(Object.is(signed?.nodes[a.id].transform[4],-0)).toBe(true)
+  expect(captureImmutableTransforms(doc, [[b.id,[1,0,0,1,-0,11]]])?.nodes).not.toBe(signed?.nodes)
+  expect(structuredClone(second.nodes)).toEqual(first.nodes)
+})

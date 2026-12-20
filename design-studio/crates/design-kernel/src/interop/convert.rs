@@ -2884,47 +2884,14 @@ impl<'a> Importer<'a> {
                                 .iter()
                                 .all(|r| r.font_id.as_deref().is_none_or(owned))
                         {
-                            let mut restored_runs = saved_runs;
-                            let faces = &user_ns["preservedSourceFaces"];
-                            for (index, run) in restored_runs.iter_mut().enumerate() {
-                                if run.font_id.as_deref().unwrap_or("default") != "default" {
-                                    continue;
-                                }
-                                let parsed = node
-                                    .text_runs
-                                    .binary_search_by_key(&run.start, |parsed| parsed.start)
-                                    .ok()
-                                    .and_then(|position| node.text_runs.get(position))
-                                    .filter(|parsed| parsed.end == run.end)
-                                    .and_then(|parsed| parsed.font_id.as_ref());
-                                if let Some(name) = parsed.filter(|name| {
-                                    faces["runs"][index.to_string()] == name.as_str()
-                                        || crate::abeezee_font::absent_abeezee_diagnosis(name)
-                                            .is_some()
-                                }) {
-                                    run.font_id = Some(name.clone());
-                                }
-                            }
-                            node.text_style = saved_style.map(Box::new);
-                            node.text_runs = restored_runs.into();
-                            // The receipt can store the editable fallback while the
-                            // native descriptor still names the original source face.
-                            if let Some(style) = node.text_style.as_mut()
-                                && style.font_id == "default"
-                                && let Some(name) = parsed_style_font.filter(|name| {
-                                    crate::abeezee_font::absent_abeezee_diagnosis(name).is_some()
-                                })
-                            {
-                                style.font_id = name;
-                            }
-                            if let Some(style) = node.text_style.as_mut()
-                                && style.font_id == "default"
-                                && let Some(name) = faces["style"]
-                                    .as_str()
-                                    .filter(|name| !name.is_empty() && name.len() <= 128)
-                            {
-                                style.font_id = name.to_owned();
-                            }
+                            text_features::restore_editable_text(
+                                &mut node,
+                                receipt,
+                                saved_style,
+                                saved_runs,
+                                &user_ns["preservedSourceFaces"],
+                                parsed_style_font,
+                            );
                             // Native descriptors include gap and fixed Bold
                             // values. Rebind only the original explicit axis
                             // positions to the restored editable ranges.

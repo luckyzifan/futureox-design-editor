@@ -12,10 +12,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 
 # Binaryen 108 rewrote the wasm-bindgen externref table so the optimized
@@ -55,6 +57,10 @@ KERNEL_INPUT_FILES = (
     # Inputs outside Cargo's source tree read by build.rs and fig/export.rs.
     'frontend/design-desktop/src/preparation-methods-v1.ts',
     'frontend/design-desktop/assets/branding/futureox-desgin-32.png',
+    # Fonts embedded with include_bytes! by abeezee_font.rs and pdf_import.rs.
+    'frontend/design-client/public/fonts/abeezee/ABeeZee-Italic.ttf',
+    'frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf',
+    'frontend/design-client/public/fonts/inter/Inter-Regular.ttf',
     'design-studio/scripts/build-web.py',
     'rust-toolchain.toml',
     '.cargo/config.toml',
@@ -81,6 +87,59 @@ KERNEL_INPUT_DIRS = (
     'vendor/moxcms/src',
     'vendor/flo_curves/src',
     'vendor/ttf-parser/src',
+)
+# Rust files under KERNEL_INPUT_DIRS that only compile on the other side of a
+# target cfg (or a descendant of such a module). They are absent from the
+# wasm32 `cargo check` dep-info, so their edits cannot change the WASM kernel.
+# Keep the files that declare these modules fingerprinted; list leaf files
+# only. Build scripts stay fingerprinted; test-only modules and binaries are
+# filtered separately by `_is_test_or_binary_source`.
+KERNEL_INPUT_EXCLUDES = (
+    # design-color/src/blend.rs gates this with any(test,
+    # all(feature = "fast-rgba8", target_os = "macos", target_arch = "aarch64")).
+    'design-studio/crates/design-color/src/rgba8_rows.rs',
+    # design-kernel/src/font.rs uses not(target_arch = "wasm32").
+    'design-studio/crates/design-kernel/src/font/local_sources.rs',
+    # design-kernel/src/font.rs uses target_os = "macos".
+    'design-studio/crates/design-kernel/src/font/macos_outlines.rs',
+    # design-kernel/src/lib.rs uses not(target_arch = "wasm32").
+    'design-studio/crates/design-kernel/src/font_splash.rs',
+    # design-kernel/src/interop/convert.rs uses not(target_arch = "wasm32").
+    'design-studio/crates/design-kernel/src/interop/source_size.rs',
+    # design-kernel/src/paint.rs uses not(target_arch = "wasm32").
+    'design-studio/crates/design-kernel/src/paint/rotated_window.rs',
+    # design-kernel/src/preparation.rs uses not(target_arch = "wasm32").
+    'design-studio/crates/design-kernel/src/preparation/source_hit.rs',
+    'design-studio/crates/design-kernel/src/preparation/source_snapshot.rs',
+    # design-kernel/src/lib.rs uses not(target_arch = "wasm32").
+    'design-studio/crates/design-kernel/src/prepare_bin/mod.rs',
+    # design-kernel/src/renderer.rs uses not(target_arch = "wasm32").
+    'design-studio/crates/design-kernel/src/renderer/source_bands.rs',
+    # design-kernel/src/lib.rs uses not(target_arch = "wasm32").
+    'design-studio/crates/design-kernel/src/scene_demand.rs',
+    'design-studio/crates/design-kernel/src/scene_store.rs',
+    # scene_store.rs (itself not(target_arch = "wasm32")) declares these.
+    'design-studio/crates/design-kernel/src/scene_store/archive.rs',
+    'design-studio/crates/design-kernel/src/scene_store/archive_envelope.rs',
+    'design-studio/crates/design-kernel/src/scene_store/dense.rs',
+    'design-studio/crates/design-kernel/src/scene_store/node_json.rs',
+    'design-studio/crates/design-kernel/src/scene_store/record_node.rs',
+    'design-studio/crates/design-kernel/src/scene_store/render_metadata.rs',
+    'design-studio/crates/design-kernel/src/source_bitmap_pixels.rs',
+    'design-studio/crates/design-kernel/src/source_compile.rs',
+    # source_compile.rs (itself not(target_arch = "wasm32")) declares this
+    # for feature = "mapped-source-snapshot".
+    'design-studio/crates/design-kernel/src/source_compile/lazy.rs',
+    'design-studio/crates/design-kernel/src/text_drag_profile.rs',
+    # design-native-accel/src/lib.rs uses not(target_arch = "wasm32").
+    'design-studio/crates/design-native-accel/src/cpu_features.rs',
+    # design-noise/src/lib.rs uses not(target_arch = "wasm32").
+    'design-studio/crates/design-noise/src/lut_resource.rs',
+    # design-runtime/src/lib.rs uses not(target_arch = "wasm32"); ffmpeg_encode
+    # adds feature = "video-export".
+    'design-studio/crates/design-runtime/src/document_transport.rs',
+    'design-studio/crates/design-runtime/src/ffmpeg_encode.rs',
+    'design-studio/crates/design-runtime/src/worker_pool.rs',
 )
 
 
@@ -206,10 +265,30 @@ def _sha256_file(path):
     return digest.hexdigest()
 
 
+def _is_test_or_binary_source(relative):
+    """True for workspace Rust files that `cargo rustc --lib` on wasm32 never
+    compiles: test-only modules and `src/bin` targets. Vendor sources stay
+    fingerprinted because their helper modules are production code."""
+    prefix = 'design-studio/crates/'
+    if not relative.startswith(prefix):
+        return False
+    parts = relative[len(prefix):].split('/')
+    if len(parts) < 3 or parts[1] != 'src':
+        return False
+    source = parts[2:]
+    if source[0] == 'bin':
+        return True
+    name = source[-1]
+    if name == 'tests.rs' or name.endswith('_tests.rs'):
+        return True
+    return any(part in ('tests', 'renderer_tests') for part in source[:-1])
+
+
 def _kernel_input_paths(root):
     """Collect input files with scandir; symlinked files stay inputs, symlinked
     directories are not traversed (matching Path.rglob defaults)."""
     paths = []
+    excluded = set(KERNEL_INPUT_EXCLUDES)
     for rel in KERNEL_INPUT_FILES:
         file_path = root / rel
         if file_path.is_file():
@@ -228,6 +307,8 @@ def _kernel_input_paths(root):
                     elif entry.is_file():
                         file_path = Path(entry.path)
                         relative = file_path.relative_to(root).as_posix()
+                        if relative in excluded or _is_test_or_binary_source(relative):
+                            continue
                         # Only the native wgpu device includes this source. All
                         # shared and future shaders remain hashed by default.
                         if relative == 'design-studio/crates/design-gpu-packet/shaders/slide-blur.wgsl':
@@ -237,9 +318,61 @@ def _kernel_input_paths(root):
     return paths
 
 
+def _fastscan_binary():
+    """Older auto-discovered scanners lack the WASM protocol. Require opt-in."""
+    if os.environ.get('FUTUREOX_FASTSCAN') != '1':
+        return None
+    override = os.environ.get('FUTUREOX_FASTSCAN_BIN')
+    if override:
+        return override if os.path.isfile(override) and os.access(override, os.X_OK) else None
+    exe = 'fastscan.exe' if os.name == 'nt' else 'fastscan'
+    local = ROOT / 'tools/fastscan' / exe
+    if local.is_file() and os.access(local, os.X_OK):
+        return str(local)
+    cache_root = os.environ.get('FUTUREOX_BUILD_CACHE_DIR')
+    if cache_root == '0':
+        return None
+    base = Path(cache_root).expanduser() if cache_root else Path.home() / '.cache' / 'futureox-build'
+    host = sys.platform
+    arch = {'aarch64': 'arm64', 'arm64': 'arm64', 'x86_64': 'x64', 'amd64': 'x64'}.get(
+        platform.machine().lower(), platform.machine().lower())
+    cached = base / 'tools' / f'{host}-{arch}-{exe}'
+    if cached.is_file() and os.access(cached, os.X_OK):
+        return str(cached)
+    return None
+
+
+def _fastscan_fingerprint(root, options_text, files):
+    binary = _fastscan_binary()
+    if binary is None:
+        return None
+    request = json.dumps({'root': str(Path(root).resolve()), 'options': options_text, 'files': files}).encode('utf-8')
+    try:
+        completed = subprocess.run(
+            [binary, '--wasm-fingerprint'],
+            input=request,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=120,
+        )
+    except OSError as error:
+        raise RuntimeError(f'fastscan wasm-fingerprint failed to start: {error}') from error
+    if completed.returncode != 0:
+        detail = completed.stderr.decode('utf-8', 'replace').strip()
+        raise RuntimeError(f'fastscan wasm-fingerprint exited {completed.returncode}'
+                           + (f': {detail}' if detail else ''))
+    try:
+        digest = completed.stdout.decode('ascii', 'strict').strip()
+    except UnicodeDecodeError as error:
+        raise RuntimeError('fastscan wasm-fingerprint returned non-ASCII output') from error
+    if len(digest) != 64 or any(char not in '0123456789abcdef' for char in digest):
+        raise RuntimeError('fastscan wasm-fingerprint returned an invalid digest')
+    return digest
+
+
 def kernel_input_fingerprint(args, root=ROOT):
     """Hash all Rust/vendor/config inputs and build options affecting the WASM kernel."""
-    digest = hashlib.sha256()
     options = {
         'profile': args.profile,
         'simd': bool(args.simd),
@@ -247,9 +380,15 @@ def kernel_input_fingerprint(args, root=ROOT):
         'keepNames': bool(args.keep_names),
         'minimalCore': bool(getattr(args, 'minimal_core', False)),
     }
-    digest.update(json.dumps(options, sort_keys=True).encode('utf-8'))
+    options_text = json.dumps(options, sort_keys=True)
+    paths = _kernel_input_paths(root)
+    fast = _fastscan_fingerprint(root, options_text, [rel for rel, _ in paths])
+    if fast is not None:
+        return fast
+    digest = hashlib.sha256()
+    digest.update(options_text.encode('utf-8'))
     digest.update(b'\0')
-    for rel, file_path in _kernel_input_paths(root):
+    for rel, file_path in paths:
         digest.update(rel.encode('utf-8'))
         digest.update(b'\0')
         digest.update(_sha256_file(file_path).encode('ascii'))

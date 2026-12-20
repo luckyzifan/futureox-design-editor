@@ -1,3 +1,4 @@
+import { projectedNode } from './immutable-document'
 import { pathNetwork } from './path-network'
 import { multiply, apply, boxPoints, bounds, unionBounds } from './commands/affine'
 import { maximumStrokeWidth } from './stroke-profile'
@@ -496,7 +497,7 @@ function transformedBoxBounds(m: Matrix, width: number, height: number): Bounds 
 
 function sceneVisitor(d: DesignDocument, result: SceneEntry[], includeHidden: boolean) {
   const visit = (id: string, parent: string, m: Matrix, lineage: SceneLineage | undefined, locked: boolean, ancestorHidden = false) => {
-    const n = d.nodes[id]
+    const n = projectedNode(d,id)
     if (!n || !n.visible && !includeHidden) return
     const hidden = includeHidden && (ancestorHidden || !n.visible)
     const wm = multiply(m, n.transform)
@@ -582,7 +583,7 @@ export function scenePoseChanges(before: DesignDocument, after: DesignDocument, 
     if (start === changes.length) return
     bounds.set(id, changes[start].bounds)
     while (parent && !groups.has(parent)) {
-      const node = after.nodes[parent.id]
+      const node = projectedNode(after,parent.id)
       if (node.kind !== 'group' || hasSketchSmartLayout(after, node)) break
       groups.add(parent)
       parent = parent.depth ? previous(parent.parent) : undefined
@@ -590,7 +591,7 @@ export function scenePoseChanges(before: DesignDocument, after: DesignDocument, 
   }
   for (const group of [...groups].sort((a, b) => b.depth - a.depth)) {
     const children: Bounds[] = []
-    for (const id of after.nodes[group.id].children) {
+    for (const id of projectedNode(after,group.id).children) {
       const child = bounds.get(id) ?? previous(id)?.bounds
       if (child) children.push(child)
     }
@@ -640,27 +641,27 @@ export function allParents(d: DesignDocument): Map<string, string> {
 }
 export function lockedInHierarchy(doc: DesignDocument, id: string, parents: ParentMap): boolean {
   const visited = new Set<string>()
-  for (let current: string | undefined = id; current && doc.nodes[current]; current = parents.get(current)) {
-    if (doc.nodes[current].locked || visited.has(current)) return true
+  for (let current: string | undefined = id; current && projectedNode(doc,current); current = parents.get(current)) {
+    if (projectedNode(doc,current).locked || visited.has(current)) return true
     visited.add(current)
   }
   return false
 }
 export function corners(d: DesignDocument, id: string, parents?: ParentMap): Point[] {
-  const n = d.nodes[id]
+  const n = projectedNode(d,id)
   if (!n) return []
   const m = worldMatrix(d, id, parents)
   return boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(p => apply(m, p))
 }
 function worldMatrixFrom(d: DesignDocument, id: string, parents: ParentMap, depth: number): Matrix {
-  const node = d.nodes[id]
+  const node = projectedNode(d,id)
   const parent = parents.get(id)
-  if (!parent || !d.nodes[parent]) return node.transform
+  if (!parent || !projectedNode(d,parent)) return node.transform
   if (depth === 64) throw new Error('Node hierarchy exceeds maximum depth')
   return multiply(worldMatrixFrom(d, parent, parents, depth + 1), node.transform)
 }
 export function worldMatrix(d: DesignDocument, id: string, parents: ParentMap = allParents(d)): Matrix {
-  if (!d.nodes[id]) return identity()
+  if (!projectedNode(d,id)) return identity()
   return worldMatrixFrom(d, id, parents, 0)
 }
 export function preciseHit(n: DesignNode, p: Point, tolerance: number): boolean {
@@ -680,239 +681,4 @@ export function preciseHit(n: DesignNode, p: Point, tolerance: number): boolean 
     ),
   )
 }
-/** Exact cell range of `b`, or null when it must not be enumerated. The
- * predicate checks run directly on the four numbers: this is called once per
- * scene entry on every index rebuild and once per query, so the previous
- * array-plus-`every` form allocated two arrays and two closures per call. */
-function boundedCellRange(b: Bounds, limit: number) {
-  const left = b.x, top = b.y, w = b.width, h = b.height
-  if (
-    !Number.isFinite(left) ||
-    !Number.isFinite(top) ||
-    !Number.isFinite(w) ||
-    !Number.isFinite(h) ||
-    w < 0 ||
-    h < 0
-  )
-    return null
-  const x = Math.floor(left / 256),
-    right = Math.floor((left + w) / 256),
-    y = Math.floor(top / 256),
-    bottom = Math.floor((top + h) / 256)
-  // Finite composed transforms can exceed integer precision even when a tiny
-  // shape rounds to a single cell. Iterating that world cell with x++ can stall.
-  if (
-    !Number.isSafeInteger(x) ||
-    !Number.isSafeInteger(right) ||
-    !Number.isSafeInteger(y) ||
-    !Number.isSafeInteger(bottom)
-  )
-    return null
-  const width = right - x + 1,
-    height = bottom - y + 1
-  if (
-    width < 1 ||
-    height < 1 ||
-    width > limit ||
-    height > limit ||
-    width * height > limit
-  )
-    return null
-  return { x, y, width, height }
-}
-const CELL_KEY_BIAS = 33554432
-const CELL_KEY_STRIDE = 67108864
-const MAX_OVERLAY_DEPTH = 16
-
-/** Pack integer grid cell coordinates into an exact IEEE-754 integer key
- * (avoids per-cell template string allocation on every drag & hit-test query). */
-function spatialCellKey(cx: number, cy: number): number | string {
-  const bx = cx + CELL_KEY_BIAS
-  const by = cy + CELL_KEY_BIAS
-  if (bx >= 0 && bx < CELL_KEY_STRIDE && by >= 0 && by < CELL_KEY_STRIDE) {
-    return bx * CELL_KEY_STRIDE + by
-  }
-  return `${cx},${cy}`
-}
-
-type SpatialGrid<T> = {
-  cells: Map<number | string, T[]>
-  depth: number
-  parent?: SpatialGrid<T>
-}
-
-export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> = SceneEntry> {
-  private grid: SpatialGrid<T> = { cells: new Map(), depth: 0 }
-  private large: T[] = []
-  private ranks = new Map<string, number>()
-  /** Generation stamps avoid allocating a result Map for every pointer query. */
-  private queryMarks = new Uint32Array(0)
-  private queryGeneration = 0
-
-  private lookupCell(key: number | string): T[] | undefined {
-    let cur: SpatialGrid<T> | undefined = this.grid
-    while (cur) {
-      const hit = cur.cells.get(key)
-      if (hit !== undefined) return hit.length ? hit : undefined
-      cur = cur.parent
-    }
-    return undefined
-  }
-
-  private materializeCells(): Map<number | string, T[]> {
-    if (!this.grid.parent) return new Map(this.grid.cells)
-    const chain: SpatialGrid<T>[] = []
-    let cur: SpatialGrid<T> | undefined = this.grid
-    while (cur) {
-      chain.push(cur)
-      cur = cur.parent
-    }
-    const flat = new Map<number | string, T[]>()
-    for (let i = chain.length - 1; i >= 0; i--) {
-      for (const [key, list] of chain[i].cells) {
-        if (list.length) flat.set(key, list)
-        else flat.delete(key)
-      }
-    }
-    return flat
-  }
-
-  constructor(public entries: T[], previous?: SpatialIndex<T>, unchangedOrder?: { removed: readonly T[]; added: readonly T[] }) {
-    if (previous) {
-      const compact = !unchangedOrder || previous.grid.depth >= MAX_OVERLAY_DEPTH
-      if (compact) {
-        this.grid.cells = previous.materializeCells()
-      } else {
-        this.grid.parent = previous.grid
-        this.grid.depth = previous.grid.depth + 1
-      }
-      const touched = new Map<number | string, { removed: Set<T>; added: T[] }>()
-      const large = { removed: new Set<T>(), added: [] as T[] }
-      const update = (entry: T, add: boolean) => {
-        const range = boundedCellRange(entry.hitBounds || entry.bounds, 256)
-        if (!range) {
-          if (add) large.added.push(entry)
-          else large.removed.add(entry)
-          return
-        }
-        for (let x = 0; x < range.width; x++) {
-          const cx = range.x + x
-          for (let y = 0; y < range.height; y++) {
-            const key = spatialCellKey(cx, range.y + y)
-            let change = touched.get(key)
-            if (!change) {
-              change = { removed: new Set(), added: [] }
-              touched.set(key, change)
-            }
-            if (add) change.added.push(entry)
-            else change.removed.add(entry)
-          }
-        }
-      }
-      if (unchangedOrder) {
-        this.ranks = previous.ranks
-        for (const entry of unchangedOrder.removed) update(entry, false)
-        for (const entry of unchangedOrder.added) update(entry, true)
-      } else {
-        const next = new Map<string, T>()
-        for (let i = 0; i < entries.length; i++) {
-          const entry = entries[i]
-          this.ranks.set(entry.id, i)
-          next.set(entry.id, entry)
-        }
-        for (const entry of previous.entries) if (next.get(entry.id) !== entry) update(entry, false)
-        for (const entry of entries) if (previous.entries[previous.ranks.get(entry.id) ?? -1] !== entry) update(entry, true)
-      }
-      for (const [key, { removed, added }] of touched) {
-        const base = compact ? this.grid.cells.get(key) : previous.lookupCell(key)
-        const cell = (base || []).filter(entry => !removed.has(entry)).concat(added)
-        if (cell.length) this.grid.cells.set(key, cell)
-        else if (compact) this.grid.cells.delete(key)
-        else this.grid.cells.set(key, []) // tombstone shadows parent cell in O(1)
-      }
-      this.large = large.removed.size || large.added.length
-        ? previous.large.filter(entry => !large.removed.has(entry)).concat(large.added)
-        : previous.large
-      return
-    }
-    for (let i = 0; i < entries.length; i++) {
-      const e = entries[i]
-      this.ranks.set(e.id, i)
-      const range = boundedCellRange(e.hitBounds || e.bounds, 256)
-      if (!range) {
-        this.large.push(e)
-        continue
-      }
-      for (let x = 0; x < range.width; x++) {
-        const cx = range.x + x
-        for (let y = 0; y < range.height; y++) {
-          const key = spatialCellKey(cx, range.y + y)
-          let cell = this.grid.cells.get(key)
-          if (!cell) {
-            cell = []
-            this.grid.cells.set(key, cell)
-          }
-          cell.push(e)
-        }
-      }
-    }
-  }
-  query(b: Bounds): T[] {
-    const range = boundedCellRange(b, 4096)
-    if (!range)
-      return this.entries.filter((e) => intersects(e.hitBounds || e.bounds, b))
-    // Each cell contains an entry at most once. A single-cell query without
-    // oversized entries needs neither generation marks nor rank lookups for misses.
-    if (range.width === 1 && range.height === 1 && !this.large.length) {
-      const cell = this.lookupCell(spatialCellKey(range.x, range.y))
-      if (!cell) return []
-      const hits: T[] = []
-      for (let i = 0; i < cell.length; i++) {
-        const entry = cell[i]
-        if (intersects(entry.hitBounds || entry.bounds, b)) hits.push(entry)
-      }
-      return hits.length <= 1 ? hits : hits.sort((a, b) => (this.ranks.get(a.id) ?? -1) - (this.ranks.get(b.id) ?? -1))
-    }
-    if (this.queryMarks.length < this.entries.length) {
-      this.queryMarks = new Uint32Array(this.entries.length)
-      this.queryGeneration = 0
-    }
-    // Match Uint32Array storage even across long-running sessions.
-    this.queryGeneration = (this.queryGeneration + 1) >>> 0
-    if (this.queryGeneration === 0) {
-      this.queryMarks.fill(0)
-      this.queryGeneration = 1
-    }
-    const generation = this.queryGeneration
-    const marks = this.queryMarks
-    const found: T[] = []
-    let lastRank = -1, ordered = true
-    for (let x = 0; x < range.width; x++) {
-      const cx = range.x + x
-      for (let y = 0; y < range.height; y++) {
-        const cell = this.lookupCell(spatialCellKey(cx, range.y + y))
-        if (!cell) continue
-        for (const e of cell) {
-          const rank = this.ranks.get(e.id)
-          if (rank === undefined || marks[rank] === generation) continue
-          marks[rank] = generation
-          if (!intersects(e.hitBounds || e.bounds, b)) continue
-          if (rank < lastRank) ordered = false
-          lastRank = rank
-          found.push(e)
-        }
-      }
-    }
-    for (const e of this.large) {
-      const rank = this.ranks.get(e.id)
-      if (rank === undefined || marks[rank] === generation) continue
-      marks[rank] = generation
-      if (!intersects(e.hitBounds || e.bounds, b)) continue
-      if (rank < lastRank) ordered = false
-      lastRank = rank
-      found.push(e)
-    }
-    if (ordered) return found
-    return found.sort((a, b) => (this.ranks.get(a.id) ?? -1) - (this.ranks.get(b.id) ?? -1))
-  }
-}
+export { SpatialIndex } from './spatial-index'

@@ -77,6 +77,8 @@ function caseFor(width: number, height: number) {
     linear.set(premul(rgba[0], rgba[1], rgba[2], rgba[3]), (y * width + x) * 4)
   }
   const packed = straightImageUploadRows(pixels, width, height)
+  if (packed.bytes !== pixels || packed.bytesPerRow !== width * 4)
+    throw Error('Straight sRGB upload must use the compact caller view')
   const field = new Float32Array(outW * outH * 4)
   const expectExact: Array<[number, number, number, number] | null> = Array(outW).fill(null)
   for (const sample of samplesFor(width, height)) {

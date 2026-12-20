@@ -1,5 +1,7 @@
+import { viewportCamera, captureRegions } from './gpu/viewport-camera'
 import { serializeDocumentJson } from '../document-compact-json'
 import { transferableTileBuffer } from './tile-readback-transfer'
+import { rgba8ImageData } from './rgba8-image-data'
 import { desktopClippedViewportReuse, sameBoardViewport } from './clipped-board-drag'
 import { includesKernelErrorCode, isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
 import { settledPoseDamage, type PoseDamage } from './interaction-pose-damage'
@@ -66,6 +68,9 @@ import { localPoseDemand, guardedPixelWindow } from './gpu/effect-region'
 import { profilePassTimings } from './gpu/pass-timings'
 import type { KernelOptions } from './client'
 import { TILE_SIDE, type RasterTile } from './tile-cache'
+import { validDisplayFrequencyHz } from './tile-scheduler'
+import { capturedDocumentFallback, documentFallbacks } from './captured-document-fallback'
+import { displayTiming } from './display-timing'
 import { imageCacheKey, readCachedImage, writeCachedImage } from './image-mip-cache'
 import { DecodedImageCache, createDecodedImageOwner, decodedImageScope } from './decoded-image-cache'
 import { managedSceneImageLoader, SceneImageHydration, type ImageContext } from './scene-image-hydration'
@@ -77,11 +82,13 @@ import { recoverPreviewBudget, isRecoverablePreviewBudget } from './preview-budg
 import { MAX_PREVIEW_TILE_SIDE, PreviewAdmission, isCompilerSpatialBudget, isSamplingFieldBudget, prepareWindowRetriable } from './preview-tiles'
 import { isDisplayBudgetError, isFloatImageBudgetError } from './gpu/display-budget'
 import { equalValue, applyDocumentPatch, documentPatch, type DocumentPatch } from '../document-patch'
+import { documentNodeCount } from '../document-node-count'
+import { sceneNodeCount } from './gpu/scene-node-count'
 import type { DesignDocument, Matrix } from '../model'
 import { preparePreviewSelection, previewTranslationDelta, translatePreviewScene } from './gpu/translated-scene'
 import { FrozenResidentOverlayPoses, resolveResidentOverlayFrame, stickyPresentedAffines, residentContentAffines, type RenderedRootPose } from './gpu/resident-affine-pose'
 import { ClippedPhaseReplay } from './gpu/clipped-phase-replay'
-import { expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapPoseLayer, isBitmapTranslationPatch, isInnerShadowFill, isInnerShadowPosePatch, isProgressiveBlurEditPatch } from './interaction-patch-transforms'
+import { expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapPoseLayer, isBitmapTranslationPatch, isInnerShadowFill, isInnerShadowPosePatch, isProgressiveBlurEditPatch, parseCompactTransformWire } from './interaction-patch-transforms'
 import { capturePoseOrigins, captureTranslationBasis, residentPoseShift } from './gpu/resident-pose-origin'
 import { affineContentRoot, affineContentRoots, MotionAffineQuietWindow, motionAffineEligible, motionTranslationEligible } from './motion-affine-preview'
 import { tilePrepareViewport, localDisplayPrepareScope, tileLocalPrepareViewport } from './tile-prepare-viewport'
@@ -94,6 +101,7 @@ import {residentFrameSignature} from './gpu/resident-frame'
 import { canCommitResidentFrame, matchesResidentFrame } from './gpu/retained-commit'
 import { pageTranslationCommit } from './gpu/page-translation-commit'
 import { bindContentOwner, pixelSourceContract } from './gpu/page-background'
+import { CameraSeqlockMailbox, deferWorkerPan, sameDisplayViewport, workerOffscreenPresentEnabled } from './gpu/worker-offscreen-presenter'
 import { PreparationChannel } from './preparation-channel'
 import { RenderKernel, type ScenePacketTransport } from './render-kernel'
 import { sourceRenderSnapshot } from './source-render-snapshot'
@@ -136,23 +144,13 @@ let preparation: PreparationChannel | undefined
 // a JSON string after edits. Revisions and deferred poses cannot mint it.
 type SynchronizedAuthoredProof = { document: DesignDocument; receipt: PreparationStateReceiptV1 }
 const synchronizedAuthored = new Map<RenderLaneName, SynchronizedAuthoredProof>()
-// A fallback is a continuation of the accepted ordered synchronization, not a
-// replay. Bound its lifetime and keep it independent of preview cancellation.
-const documentFallbacks = new Map<number, { resolve: (fallback: { document: string; localFonts?: string }) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
-function capturedDocumentFallback(id: number): Promise<{ document: string; localFonts?: string }> {
-  if (documentFallbacks.size >= 8) return Promise.reject(Error('DERIVATION_FALLBACK_BUDGET'))
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { documentFallbacks.delete(id); reject(Error('DERIVATION_FALLBACK_TIMEOUT')) }, 15000)
-    documentFallbacks.set(id, { resolve, reject, timer })
-    self.postMessage({ id, documentFallback: true })
-  })
-}
 const gridMeasurements = new GridMeasurements((event,fields)=>terminalDiagnostics.record(event,fields))
 let colorKey = ''
 let floatingKey: string | undefined
 let referenceGpu = false
 let solidBatchGpu = true
 let gpu: GpuRenderer | undefined
+let hostTiming = displayTiming()
 let previousDeviceDiagnostic: DeviceDiagnosticFields = {}
 function noteRetiredDevice(renderer: GpuRenderer | undefined) {
   const identity = deviceDiagnosticFields(renderer?.driver)
@@ -160,6 +158,7 @@ function noteRetiredDevice(renderer: GpuRenderer | undefined) {
 }
 let displayCanvas: OffscreenCanvas | undefined
 let atomicDisplay = false
+let workerCamera: CameraSeqlockMailbox | undefined
 let displayFrame: import('./gpu/resident-presenter').ResidentFrame | undefined
 // Private version for coverage-relevant frame replacement. Overlay-only
 // updates do not change the gap proof used by an already prepared tile.
@@ -226,12 +225,10 @@ function journalCompile<T>(work: () => Promise<T>): Promise<T> {
       let packet: Record<string, number> | undefined
       try {
         const result = await original()
-        if (result instanceof CompiledScenePacket) {
-          const scene=result.scene
-          packet={...result.transport,width:scene.extent.w,height:scene.extent.h,count:Object.keys(scene.nodes).length}
-        } else if (result instanceof Uint8Array && result.byteLength >= 8) {
-          const scene=decodeScenePacket(result)
-          packet={...scenePacketTransport(result),width:scene.extent.w,height:scene.extent.h,count:Object.keys(scene.nodes).length}
+        if (result instanceof CompiledScenePacket || (result instanceof Uint8Array && result.byteLength >= 8)) {
+          const scene = result instanceof CompiledScenePacket ? result.scene : decodeScenePacket(result)
+          const transport = result instanceof CompiledScenePacket ? result.transport : scenePacketTransport(result)
+          packet = { ...transport, width: scene.extent.w, height: scene.extent.h, count: sceneNodeCount(scene.nodes) }
         }
         return result
       } finally { terminalDiagnostics.record('compile',{requestId,durationMs:performance.now()-started,...packet}) }
@@ -515,7 +512,6 @@ function invalidateTileCache() {
   fullDensityGaussianWindow = ''
   cacheGeneration++
 }
-
 function invalidateOwnerTileCache() {
   terminalDiagnostics.record('cache-invalidate',{requestId:diagnosticRequestId,generation:cacheGeneration,reasonCode:1,tileCacheBytes:tileCaches.bytes})
   tileCache.clear()
@@ -848,10 +844,6 @@ function releaseHeldCanvasViewport(present = false) {
   }
 }
 
-function sameDisplayViewport(a: NonNullable<typeof displayFrame>, b: NonNullable<typeof displayFrame>) {
-  return a.width === b.width && a.height === b.height && a.dpr === b.dpr &&
-    a.view.x === b.view.x && a.view.y === b.view.y && a.view.zoom === b.view.zoom
-}
 function resumeBitmapViewport() {
   const previous = heldBitmapViewport
   heldBitmapViewport = undefined
@@ -981,7 +973,7 @@ function presentSampledPose(session:PoseSession,pose:ResidentPose,bounds:{x:numb
       if (entry.commitId === undefined) {
         entry.timer = setTimeout(() => {
           if (heldCanvasViewport === entry) releaseHeldCanvasViewport(true)
-        }, 12)
+        }, hostTiming.releaseMs)
       }
       heldCanvasViewport = entry
     } else {
@@ -1162,7 +1154,7 @@ function waitForPreparedPoseDisplay(pose: ResidentPose, signal: AbortSignal) {
     }
     // The presenter acknowledges a transferred bitmap outside the render
     // queue. Give it one display interval before abandoning CPU work.
-    const limit = setTimeout(() => finish(false), 17)
+    const limit = setTimeout(() => finish(false), hostTiming.poseWaitMs)
     checkPreparedPoseDisplay = check
     signal.addEventListener('abort', check, { once: true })
     check()
@@ -1939,6 +1931,12 @@ self.onmessage = (e) => {
     if (queue.idle && !preparation) prepareStretchOutline(request.geometry)
     return
   }
+  if (request.command === 'display-frequency') {
+    if (request.hz !== undefined && !validDisplayFrequencyHz(request.hz)) return
+    hostTiming = displayTiming(request.hz)
+    gpu?.setDisplayFrequencyHz?.(hostTiming.hz)
+    return
+  }
   if (request.coldStartPrograms === true) enableColdStartPrograms()
   if (request.documentMemoryBytes !== undefined) {
     try { pinDocumentCapacity(request.documentMemoryBytes, 'trusted-worker-bootstrap') }
@@ -2017,6 +2015,9 @@ self.onmessage = (e) => {
       }
       executionPolicy=pinRenderPolicy(executionPolicy,request.executionPolicy)
       if(!allowsResidentSdr(executionPolicy))throw Error('Resident SDR display is not allowed by this host policy')
+      workerCamera = !request.atomic && workerOffscreenPresentEnabled(import.meta.env ?? {}) &&
+        typeof SharedArrayBuffer !== 'undefined' && request.cameraBuffer instanceof SharedArrayBuffer
+        ? new CameraSeqlockMailbox(request.cameraBuffer) : undefined
       displayCanvas=request.canvas;atomicDisplay=request.atomic===true;reportedResidentAttachment='';prepareDisplay()
       if(!gpu)reportDisplay({residentAttached:false,residentAttachmentReason:'pending-gpu'})
     }catch(error){reportDisplay({residentAttached:false,residentAttachmentReason:String(error),error:String(error)})}
@@ -2088,10 +2089,8 @@ self.onmessage = (e) => {
       }
       resumeBitmapViewport()
     }
-    // The pose worker may already have submitted this immutable frame before
-    // the main thread reflected its sample. Keep later poses from waiting
-    // behind another transfer of the same texture, clip, and chrome.
-if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask || poseSession.renderedRoot) && !poseSession.stopped &&
+    // Do not resubmit an immutable pose already shown before the UI reflected it.
+    if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask || poseSession.renderedRoot) && !poseSession.stopped &&
         previous?.interaction && previous.input?.sequence && displayFrame?.interaction &&
         previous.input.sequence === displayFrame.input?.sequence &&
         displayFrame.items.some(item => item.active && item.tile.gpuTile === poseSession?.slot) &&
@@ -2101,7 +2100,8 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         equalValue(previous.overlayPose,displayFrame.overlayPose)) return
     displayCoverageVersion = {}
     if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-        displayFrame && !displayFrame.interaction && !displayFramePending && !displayBurstActive) {
+        displayFrame && !displayFrame.interaction && !displayFramePending && !displayBurstActive &&
+        !deferWorkerPan(workerCamera, displayFrame)) {
       const attachment = displayAttachment
       if (attachment && attachment.canvas === displayCanvas && !obsoleteBitmapFrame(displayFrame) &&
           !(heldBitmapViewport?.frame === displayFrame && heldBitmapViewport.driver === attachment.driver)) {
@@ -2386,9 +2386,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
           policy?.desktopFullMath === true && reqBackend === 'webgpu' && !policy.hdrCompositing && !request.referenceGpu
         pendingCanvasCommit = {
           id: request.id, source: proof,
-          wire: request.transformOnly === true
-            ? JSON.stringify(expandTransformOnlyPatch(proof.document, JSON.parse(request.documentPatch)))
-            : request.documentPatch,
+          wire: request.documentPatch,
           baseRevision: request.baseDocumentRevision,
           analyticZoom: analytic ? zoom : undefined,
         }
@@ -2808,7 +2806,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         const replacedDocumentId = laneState.loadedDocumentId !== '' && laneState.loadedDocumentId !== laneState.interactionDocument.id
           ? laneState.loadedDocumentId : undefined
         laneState.loadedDocumentId = laneState.interactionDocument.id
-        laneState.loadedNodeCount = Object.keys(laneState.interactionDocument.nodes).length
+        laneState.loadedNodeCount = documentNodeCount(laneState.interactionDocument.nodes)
         laneState.synchronizedInteractionDocument=laneState.interactionDocument
 
         if (derived || request.document !== laneState.loadedDocument || request.documentRevision !== laneState.loadedRevision) {
@@ -2875,7 +2873,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
             actualBefore !== preparedSource?.document)) throw Error('STALE_AUTHORED_PATCH_BASE')
         const patch = (bitmapRotation ? bitmapCommit?.patch : undefined) ?? failureAttempt(4, () => {
           if (bitmapRotation) return expandBitmapRotationPatch(laneState.interactionDocument, JSON.parse(request.documentPatch))
-          if (transformOnly) return expandTransformOnlyPatch(laneState.interactionDocument, JSON.parse(request.documentPatch))
+          if (transformOnly) return expandTransformOnlyPatch(laneState.interactionDocument, parseCompactTransformWire(request.documentPatch))
           return readAuthoredPatch(request.documentPatch)
         })
         if (laneState.interactionDocument) {
@@ -2885,7 +2883,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
             if (moved) translated = { options: laneState.compiledScene.options, scene: moved }
           }
           laneState.interactionDocument = next
-          laneState.loadedNodeCount = Object.keys(next.nodes).length
+          laneState.loadedNodeCount = documentNodeCount(next.nodes)
         }
         // Translation already passed geometry/clipping/resource validation and
         // uses the identical compile options. Avoid re-running Rust document
@@ -2939,7 +2937,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         const applyPatch = async () => {
           if (prepared?.damage.status === 'rejected') throw prepared.damage.reason
           return prepared?.damage.value ?? kernel.apply_document_patch_with_damage(
-            transformOnly ? JSON.stringify(patch) : request.documentPatch,
+            request.documentPatch,
             canGuard ? request.patchBaseReceipt : undefined, bitmapRotation ? patch : undefined,
             requestAnalyticDamage ? renderOptions.view.zoom : undefined)
         }
@@ -3531,22 +3529,18 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   (!wholeViewportCapture && view.zoom === physical.zoom && Math.abs(crop.x - x) <= 1e-7 && Math.abs(crop.y - y) <= 1e-7 &&
                   Number.isSafeInteger(crop.x) && Number.isSafeInteger(crop.y) &&
                   width === Math.ceil(frame!.width * frame!.dpr) && height === Math.ceil(frame!.height * frame!.dpr))) {
-                const regions = [crop]
-                if (focusCapture && width * height > 524288) {
-                  const rows = Math.ceil(width * height / 1_750_000)
-                  const cellHeight = Math.ceil(height / rows)
-                  regions.length = 0
-                  for (let dy = 0; dy < height; dy += cellHeight) {
-                    regions.push({ x: crop.x, y: crop.y + dy, width, height: Math.min(cellHeight, height - dy) })
-                  }
-                }
                 const rendered: { region: typeof crop; result: TileRender; driver?: Driver }[] = []
-                const owner = kernel.contentIdentity
-                const current = () => previewCurrent() && owner === kernel.contentIdentity
-                const ahead = new PrepareAhead<{ packet: ScenePacket; compileMs: number }>()
+                const owner = kernel.contentIdentity, current = () => previewCurrent() && owner === kernel.contentIdentity
+                const camera = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && wholeViewportCapture &&
+                  !request.referenceGpu && !executionPolicy.hdrCompositing && !color && !laneState.deferredInteractionDocument
+                  ? viewportCamera(owner, laneState.interactionDocument, renderOptions) : undefined
+                const regions = captureRegions(crop,!!focusCapture,camera?.strokeBands())
+                const ahead = new PrepareAhead<({ packet:ScenePacket; scene?:never } | { scene:GpuScene; packet?:never }) & {compileMs:number}>()
                 const prepare = async (region: typeof crop) => {
                   if (!current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                   const at = performance.now()
+                  const scene = camera?.at(region)
+                  if (scene) return { scene, compileMs:performance.now()-at }
                   const packet = await compilePacket(kernel, JSON.stringify({
                     ...renderOptions,
                     captureViewport: { x: region.x, y: region.y, w: region.width, h: region.height },
@@ -3565,13 +3559,14 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     reportWorkProgress(1)
                     const next = regions[index + 1]
                     if (next && kernel.canPrepareConcurrently) ahead.start(index + 1, () => prepare(next))
-                    const scene = decodeScenePacket(prepared.packet)
+                    const scene = prepared.scene ?? decodeScenePacket(prepared.packet)
+                    if (!prepared.scene && regions.length===1) camera?.observe(scene)
                     if (focusCapture) scene.zoomFocusNode = zoomFocusCapture
                     const result = await renderTiledPreview(kernel, renderOptions, backend, color, settingsJson,
                       Math.max(region.width, region.height), region, scene, false, undefined, true, false, false,
                       reportRasterProgress, previewCurrent, hydrateImages, undefined, false, undefined, false, false, undefined, displayBackpressure,
                       false, false, packetWait?.controller.signal, { singlePassResidentOnly: wholeViewportCapture })
-                    rendered.push({ region, result, driver: gpu?.driver })
+                    camera?.completed(scene); rendered.push({ region, result, driver: gpu?.driver })
                     if (!current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                     if (!result.gpuTile || rendered[0].driver !== gpu?.driver) throw Error('Exact commit capture unavailable')
                     graphMs += result.graphMs ?? 0
@@ -3585,7 +3580,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     self.postMessage({ id: request.id, tile: { key: `commit-capture:${request.id}:${result.gpuTile}`,
                       x: wholeViewportCapture ? region.x - view.x : region.x - physical.x,
                       y: wholeViewportCapture ? region.y - view.y : region.y - physical.y,
-                      width: region.width, height: region.height,
+                      width: region.width, height: region.height, ...(regions.length===1 && camera?.learned() && drawCalls <= 64 && graphMs <= 64 ? { viewportReplay:true } : {}),
+                      ...(wholeViewportCapture && regions.length>1 ? {viewportBand:{group:String(request.id),count:regions.length,offset:region.y-crop.y,top:crop.y-view.y}} : {}),
                       zoom: physical.zoom, gutter: 0, committedViewport: true, viewportPreview: true, gpuTile: result.gpuTile, backend,
                       description: focusCapture ? 'exact zoom focus viewport' : wholeViewportCapture ? 'exact whole viewport' : 'native commit viewport', cached: false } })
                   }
@@ -4605,6 +4601,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             (scene!.nativeInteraction && renderOptions.rasterProfile==='analytic' && !!renderOptions.captureViewport))
             ? (await lanes.get('canvas').enginePromise)?.contentIdentity : undefined
           if (retainInteraction && !previewCurrent()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
+          gpu?.setDisplayFrequencyHz?.(hostTiming.hz)
           const t = performance.now(),
             result = await failureAttempt(12, () => gpu!.render(scene!, previewReadback, true, (livePreview || tileViewport) ? previewCurrent : undefined,
               (livePreview||tileViewport)?draws=>reportWorkProgress(2,draws):undefined,displayBackpressure))
@@ -4714,7 +4711,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               materialFieldBuildMs: result.materialFieldBuildMs,
               materialFieldUploadBytes: result.materialFieldUploadBytes,
                 backdropReads: result.backdropReads,
-                nodes: Object.keys(scene!.nodes).length,
+                nodes: sceneNodeCount(scene!.nodes),
                 culled: 0,
                 pathSegments: result.triangles,
                 shadedPixels: 0,
@@ -4874,11 +4871,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               !!request.sourceSnapshot && renderIntent==='preview' && !exportFormat && !renderOptions.exportRegion &&
                 !renderOptions.pixelPreview && !executionPolicy.hdrCompositing)
             let bitmap: ImageBitmap | undefined
-            if (divisor && typeof createImageBitmap === 'function') {
-              try {
-                bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(bytes), width, height))
-              } catch { bitmap = undefined }
-            }
+            if (divisor && typeof createImageBitmap === 'function') try {
+              bitmap = await createImageBitmap(rgba8ImageData(bytes, width, height))
+            } catch { bitmap = undefined }
             if (admitAction(liveChoice(false)) === 'cancel') {
               bitmap?.close()
               throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)

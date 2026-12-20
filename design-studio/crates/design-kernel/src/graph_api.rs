@@ -4,6 +4,7 @@
 //! handles instead of shuttling JSON per query. Node edits stage transport
 //! operations against a persistent store. Undo and redo restore snapshots
 //! from the same journal that records whole-document replacements.
+mod transform_delta;
 use crate::facet::{self, Facet, FacetKind};
 use crate::handles::{Arena, Handle, INVALID};
 use crate::ops::{EditScope, EditSource, Op, OpError};
@@ -333,7 +334,8 @@ impl GraphApi {
     }
 
     pub fn document_json(&self) -> String {
-        crate::scene::wire_defaults::graph_json(&self.store.to_document(&self.base)).expect("document serializes")
+        crate::scene::wire_defaults::graph_json(&self.store.to_document(&self.base))
+            .expect("document serializes")
     }
 
     // -- handle plumbing ----------------------------------------------------
@@ -588,8 +590,12 @@ impl GraphApi {
         // The state being left re-enters the redo stack tagged with the same
         // edit's source, so provenance survives undo/redo round trips.
         self.redo.push(self.snapshot(previous.edit_source));
+        let same_handles =
+            Arc::ptr_eq(&self.base, &previous.base) && self.store.shares_node_ids(&previous.store);
         self.install(previous);
-        self.retire_missing_handles();
+        if !same_handles {
+            self.retire_missing_handles();
+        }
         Ok(true)
     }
 
@@ -603,8 +609,12 @@ impl GraphApi {
             return Ok(false);
         };
         self.undo.push(self.snapshot(next.edit_source));
+        let same_handles =
+            Arc::ptr_eq(&self.base, &next.base) && self.store.shares_node_ids(&next.store);
         self.install(next);
-        self.retire_missing_handles();
+        if !same_handles {
+            self.retire_missing_handles();
+        }
         Ok(true)
     }
 

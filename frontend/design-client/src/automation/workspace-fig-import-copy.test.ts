@@ -1,3 +1,4 @@
+import { hydrateDocumentValue, serializeDocumentJson } from '../document-compact-json'
 // Source-only candidate tests. Not executed; Worker and default storage are doubles.
 import { afterEach, expect, it, vi } from 'vitest'
 import { PassThrough } from 'node:stream'
@@ -130,7 +131,8 @@ it('FIG NDJSON copy replaces format identity before admission and preserves grap
   expect(FigWorker.instances).toHaveLength(1); expect(f.commits).toHaveLength(1)
   const saved = f.commits[0].document
   expect(saved.id).toMatch(/^[0-9a-f-]{36}$/); expect(saved.id).not.toBe(original.id)
-  expect(saved).toEqual({ ...original, id: saved.id }); expect(f.source).toEqual(original)
+  expect(saved).toStrictEqual(JSON.parse(serializeDocumentJson({ ...original, id: saved.id })))
+  expect(hydrateDocumentValue(structuredClone(saved))).toEqual({ ...original, id: saved.id }); expect(f.source).toEqual(original)
   expect(snapshot(f)).toEqual(before); expect(pickingGeometryEpoch()).toBe(epoch)
   expect(activate).not.toHaveBeenCalled(); expect(layout).not.toHaveBeenCalled(); expect(f.adapterExecute).not.toHaveBeenCalled()
   expect(worker.terminate).toHaveBeenCalledTimes(1)
@@ -243,7 +245,8 @@ it.skipIf(!process.env.FUTUREOX_REAL_FIG_TEST_FILE || !process.env.FUTUREOX_BACK
       if (typeof value === 'number' && !Number.isFinite(value)) throw Error('Non-finite FIG document number')
       return value
     })
-    expect(saved).toStrictEqual(JSON.parse(wire))
+    expect(saved).toStrictEqual(JSON.parse(serializeDocumentJson(JSON.parse(wire))))
+    expect(hydrateDocumentValue(structuredClone(saved))).toEqual(JSON.parse(wire))
     expect(saved.id).not.toBe(decoded!.document.id)
     const opened = await f.sidecar.request('workspace.open', { id: saved.id, revision: 1 })
     expect(opened.document).toEqual(saved)

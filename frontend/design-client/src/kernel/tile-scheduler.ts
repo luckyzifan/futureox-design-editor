@@ -119,6 +119,10 @@ export class TileFrameBudget {
   readonly timeBudgetMs: number
   readonly tileRenderBudget: number
   private readonly now: () => number
+  private readonly adaptive = import.meta.env?.VITE_DESIGN_ADAPTIVE_TILE_BUDGET !== '0'
+  private predictedMs = 0
+  private batchStartMs = 0
+  private batchCount = 0
   private frameStartMs = 0
   private tileRendersRemaining = 0
 
@@ -138,11 +142,28 @@ export class TileFrameBudget {
   }
 
   permitsMoreWork() {
-    return this.tileRendersRemaining > 0 && this.now() - this.frameStartMs < this.timeBudgetMs
+    // An estimate can only *narrow* the host window. Always allow the
+    // first eligible job in a fresh frame, even after one expensive tile.
+    if (this.tileRendersRemaining <= 0) return false
+    const reserve = this.tileRendersRemaining === this.tileRenderBudget ? 0 : this.predictedMs
+    return this.now() - this.frameStartMs + reserve < this.timeBudgetMs
   }
 
   recordBatch(tiles: readonly RasterTile[]) {
     this.tileRendersRemaining -= tiles.length
+    if (this.adaptive) {
+      this.batchStartMs = this.now()
+      this.batchCount = tiles.length
+    }
+  }
+
+  finishBatch() {
+    if (!this.adaptive || !this.batchCount) return
+    const cost = (this.now() - this.batchStartMs) / this.batchCount
+    this.batchCount = 0
+    if (!Number.isFinite(cost) || cost < 0) return
+    // Include queue stalls, react immediately to overload, recover gradually.
+    this.predictedMs = Math.min(this.timeBudgetMs, Math.max(cost, this.predictedMs * 0.75 + cost * 0.25))
   }
 
   pastTimeBudgetMs() {
@@ -227,6 +248,11 @@ export class TileFillScheduler {
     const prioritized = prioritizeTileFill(tiles, this.config.viewport)
     this.onScreen = prioritized.onScreen
     this.offScreen = prioritized.offScreen
+    if (import.meta.env?.VITE_DESIGN_ADAPTIVE_TILE_BUDGET !== '0') {
+      // Stable partition: required work before speculative rim tiles,
+      // preserving viewport distance and deterministic ties in each group.
+      this.offScreen.sort((a, b) => Number(!!a.prefetch) - Number(!!b.prefetch))
+    }
     this.offScreenIndex = 0
     return new Promise<void>((resolve, reject) => {
       this.settle = resolve
@@ -279,6 +305,7 @@ export class TileFillScheduler {
         this.budget.recordBatch(chunk)
         this.counters.onScreenSubmitted += chunk.length
         await this.config.submit(chunk)
+        this.budget.finishBatch()
         if (this.cancelled) {
           this.settle?.()
           return
@@ -291,6 +318,7 @@ export class TileFillScheduler {
         this.budget.recordBatch(chunk)
         this.counters.offScreenSubmitted++
         await this.config.submit(chunk)
+        this.budget.finishBatch()
       }
       if (this.cancelled) {
         this.settle?.()

@@ -1,3 +1,4 @@
+import { catalogueIndex, publishCatalogue } from './source-viewport-index'
 import {MATERIAL_MARGIN} from './kernel/source-overview-window'
 import {sourceErrorKind} from './source-error-text'
 import {thumbnailScale} from './source-material-scope'
@@ -48,7 +49,7 @@ export function useSourceOpening(bridge:LargeDocumentBridge, generation:number|u
           owner=reply.owner; if(reply.pages)pages=reply.pages
           if(reply.offset!==items.length || reply.cursor!==cursor+reply.images.length)throw Error('Invalid material preview batch')
           items.push(...reply.items);cursor=reply.cursor
-          if(reply.items.length)catalogueItems=items.slice()
+          if(reply.items.length)catalogueItems=items.length===reply.total ? publishCatalogue(items.slice()) : items.slice()
           for(const {index,png} of reply.images){
             const src='data:image/png;base64,'+png
             baseImages.set(index,src)
@@ -133,6 +134,8 @@ const FALLBACK_OVERSIZED_PAGE_ROOTS = 16
  * when a sharper intermediate detail thumbnail arrives. */
 export function catalogueBaseSide(items: readonly SourceCanvasItem[]) {
   if (!items.length) return MAX_BASE_THUMB_SIDE
+  const indexed = catalogueIndex(items)
+  if (indexed?.baseSide !== undefined) return indexed.baseSide
   let low = 1, high = MAX_BASE_THUMB_SIDE
   while (low < high) {
     const side = Math.ceil((low + high) / 2)
@@ -145,6 +148,7 @@ export function catalogueBaseSide(items: readonly SourceCanvasItem[]) {
     if (pixels <= 2_097_152) low = side
     else high = side - 1
   }
+  if (indexed) indexed.baseSide = low
   return low
 }
 
@@ -153,7 +157,9 @@ export function catalogueBaseSide(items: readonly SourceCanvasItem[]) {
 export function visibleMaterialDetail(source: OpeningView, view: CanvasCamera, width:number, height:number, dpr:number,
   pageId?:string, focused?:number) {
   const visible:{index:number;area:number;screenSide:number}[]=[]
-  for (let i=0;i<source.items.length;i++){
+  const ranks = view.zoom > 0 ? catalogueIndex(source.items)?.candidates(view,width,height) : undefined
+  for (let pos=0; pos<(ranks?.length ?? source.items.length); pos++) {
+    const i = ranks ? ranks[pos] : pos
     const item=source.items[i];if(pageId&&item.pageId!==pageId)continue
     const b=item.placed,x=b.x*view.zoom+view.x,y=b.y*view.zoom+view.y,w=b.width*view.zoom,h=b.height*view.zoom
     const dx=Math.min(width,x+w)-Math.max(0,x),dy=Math.min(height,y+h)-Math.max(0,y)
@@ -206,7 +212,9 @@ export function viewportMaterialsMeetScreenDensity(
   if (!(width > 0) || !(height > 0) || !(view.zoom > 0) || !(dpr > 0)) return false
   const screenScale = view.zoom * dpr
   let anyVisible = false
-  for (let i = 0; i < source.items.length; i++) {
+  const ranks = view.zoom > 0 ? catalogueIndex(source.items)?.candidates(view,width,height) : undefined
+  for (let pos=0; pos<(ranks?.length ?? source.items.length); pos++) {
+    const i = ranks ? ranks[pos] : pos
     const item = source.items[i]
     if (pageId && item.pageId !== pageId) continue
     const b = item.placed
@@ -232,15 +240,22 @@ export function SourceOpeningSurface({source,view,width,height,pageId,focused,on
   source:OpeningView;view:CanvasCamera;width:number;height:number;pageId?:string;focused?:number
   onDetail?:(roots:number[])=>void;onViewport?:(box:SourceCanvasBox,density:number)=>void;coverage?:SourceThumbnailCoverage;onImageReady?:()=>void;nativeRegions?:readonly SourceCanvasBox[]
 }) {
-  const rows=useMemo(()=>source.items.map((item,index)=>({item,index})).filter(r=>!pageId||r.item.pageId===pageId),[source.items,pageId])
+  const index = catalogueIndex(source.items)
+  const count = useMemo(() => index?.count(pageId) ?? (pageId ? source.items.filter(it=>it.pageId===pageId).length : source.items.length), [source.items,pageId,index])
   const loaded=useMemo(()=>new Map<number,string>(),[source.owner.documentId,source.owner.sessionEpoch])
   // Ordinary source pages keep their thumbnails mounted. On very large pages
   // move an overscanned window in whole viewport steps, outside pointer events.
-  const scale=rows.length>512||rows.length>32&&view.zoom>=1?2**Math.floor(Math.log2(view.zoom)):0
+  const scale=count>512||count>32&&view.zoom>=1?2**Math.floor(Math.log2(view.zoom)):0
   const sx=scale?width/scale:0,sy=scale?height/scale:0
   const cx=sx?Math.floor((width/2-view.x)/view.zoom/sx):0,cy=sy?Math.floor((height/2-view.y)/view.zoom/sy):0
-  const windowRows=useMemo(()=>sx&&sy?rows.filter(({item:{placed:b}})=>
-    b.x+b.width>(cx-1)*sx && b.y+b.height>(cy-1)*sy && b.x<(cx+2)*sx && b.y<(cy+2)*sy):rows,[rows,sx,sy,cx,cy])
+  const windowRows=useMemo(()=>{
+    if (index && sx && sy) return index.window((cx-1)*sx,(cy-1)*sy,(cx+2)*sx,(cy+2)*sy,pageId)
+    return source.items.map((item,index)=>({item,index})).filter(({item})=>{
+      if(pageId && item.pageId!==pageId) return false
+      const b=item.placed
+      return !(sx&&sy) || (b.x+b.width>(cx-1)*sx && b.y+b.height>(cy-1)*sy && b.x<(cx+2)*sx && b.y<(cy+2)*sy)
+    })
+  },[index,source.items,pageId,sx,sy,cx,cy])
   const images=useMemo(()=>windowRows.map(({item,index})=>{
     const src=source.images.get(index)
     return src?<Thumbnail key={index} item={item} index={index} src={src} loaded={loaded} onImageReady={onImageReady}/>:null
@@ -264,10 +279,10 @@ export function SourceOpeningSurface({source,view,width,height,pageId,focused,on
           }
         }
       }
-      return requirement==='all'&&rows.length>0
+      return requirement==='all'&&count>0
     }
     return ()=>{coverage.current=undefined}
-  },[coverage,rows.length,windowRows,loaded,source.images,sx,sy,cx,cy])
+  },[coverage,count,windowRows,loaded,source.images,sx,sy,cx,cy])
   const priorityPose=useRef<{x:number;y:number;zoom:number;width:number;height:number}|undefined>(undefined)
   useEffect(()=>{
     if(!onViewport||!width||!height)return
@@ -297,7 +312,10 @@ export function SourceOpeningSurface({source,view,width,height,pageId,focused,on
   const panned=panRef.current.zoom===view.zoom&&(panRef.current.x!==view.x||panRef.current.y!==view.y)
   panRef.current=view
   let cover=0
-  for(const {item} of rows){
+  const candidates = view.zoom > 0 ? index?.candidates(view,width,height) : undefined
+  for(let pos=0;pos<(candidates?.length ?? source.items.length);pos++){
+    const item=source.items[candidates ? candidates[pos] : pos]
+    if(pageId && item.pageId!==pageId)continue
     const b=item.placed,x=b.x*view.zoom+view.x,y=b.y*view.zoom+view.y,w=b.width*view.zoom,h=b.height*view.zoom
     const l=Math.max(0,x),t=Math.max(0,y),r=Math.min(width,x+w),bo=Math.min(height,y+h)
     if(r>l&&bo>t)cover+=(r-l)*(bo-t)

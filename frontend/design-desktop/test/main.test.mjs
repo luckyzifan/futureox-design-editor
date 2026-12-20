@@ -296,6 +296,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     async request(method, params = {}) {
       state.requests.push({ method, params })
       if (method === 'workspace.open') return { id: params.id }
+      if (method === 'workspace.nodes') return { id: params.id, revision: params.revision,
+        nodes: Object.fromEntries(params.nodeIds.map(id => [id, { id }])) }
       if (method === 'workspace.list') { if (state.workspaceFailure) throw Object.assign(new Error('Invalid workspace'), { code: state.workspaceFailure }); return { documents: [] } }
       if (method === 'catalog.list') return { projects: [], directories: [], files: [] }
       if (method === 'health') return { protocolVersion: 1, maxDocumentBytes: DOCUMENT_BYTE_LIMIT, documentTransferVersion: 1, documentCapacity: { memoryBytes: DOCUMENT_MEMORY_BYTES } }
@@ -606,10 +608,34 @@ test('the window display frequency is re-reported on cross-display moves and met
   } finally { await state.dispose() }
 })
 
+test('Linux window launch pins the GPU and CPU tile limits from trusted startup policy', async () => {
+  const GiB = 1024 ** 3
+  const state = await host({ platform: 'linux', gpuWorkingBudget: 'auto',
+    gpuStartupMemory: { total: 32 * GiB, available: 12 * GiB, constrained: 2 * GiB } })
+  try {
+    const args = state.window.options.webPreferences.additionalArguments
+    assert.deepEqual(args.filter(arg => arg.startsWith('--core-gpu-working-budget-mib=')), ['--core-gpu-working-budget-mib=256'])
+    assert.equal(args.filter(arg => /^--core-cpu-tile-workers=[1-8]$/.test(arg)).length, 1)
+  } finally { await state.dispose() }
+})
+
 test('host forwards the automatic ceiling for a Mac with sufficient unified memory', async () => {
   const state = await host({ gpuWorkingBudget: 'auto', gpuStartupMemory: { total: 16 * 1024 ** 3, available: 4 * 1024 ** 3 } })
   try {
     assert.ok(state.window.options.webPreferences.additionalArguments.includes('--core-gpu-working-budget-mib=2048'))
+  } finally { await state.dispose() }
+})
+
+test('host derives the Linux automatic ceiling from startup memory and the window display geometry', async () => {
+  const state = await host({
+    platform: 'linux',
+    gpuWorkingBudget: 'auto',
+    gpuStartupMemory: { total: 32 * 1024 ** 3, available: 12 * 1024 ** 3, constrained: 0 },
+    savedWindow: { version: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, maximized: false, fullscreen: false },
+    displays: [{ id: 1, scaleFactor: 2, workArea: { x: 0, y: 0, width: 2560, height: 1440 } }],
+  })
+  try {
+    assert.ok(state.window.options.webPreferences.additionalArguments.includes('--core-gpu-working-budget-mib=768'))
   } finally { await state.dispose() }
 })
 
@@ -1391,6 +1417,10 @@ test('workspace bridge rejects paths, invalid revisions and untrusted senders be
   try {
     for (const [method, request] of [
       ['workspace-open',{id:'doc',path:'/private'}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:[]}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:[randomUUID()],path:'/file'}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['*']}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:Array(129).fill(randomUUID())}],
       ['workspace-open',{id:'x'.repeat(40)}],
       ['workspace-commit',{documentJson:'{}',expectedRevision:0,mutationId:'m'}],
       ['workspace-commit',{documentJson:'{}',expectedRevision:null,mutationId:''}],
@@ -1407,6 +1437,10 @@ test('workspace bridge rejects paths, invalid revisions and untrusted senders be
       assert.equal(state.requests.length,before)
     }
     const validId = randomUUID()
+    const nodeIds = [randomUUID(), randomUUID()]
+    const projected = await state.invoke('workspace-nodes', { id:validId, revision:2, nodeIds })
+    assert.equal(projected.status, 'ok')
+    assert.deepEqual(Object.keys(projected.nodes), nodeIds)
     assert.equal((await state.invoke('workspace-open',{id:validId})).status,'ok')
     assert.equal(state.requests.findLast(request => request.method === 'workspace.open').params.id, validId)
     await assert.rejects(state.invoke('workspace-list', undefined, {sender:state.window.webContents,senderFrame:{url:'design-app://app/index.html'}}),/Untrusted/)
@@ -2889,6 +2923,7 @@ test('the real host gates Windows shader cache opt-in and cold-start launch flag
     delete process.env.CORE_GPU_COLD_START_REFERENCE
     delete process.env.CORE_GPU_COLD_START_PROGRAMS
     for (const [platform, value, expectedCache, expectedColdStart] of [
+      ['win32', 'auto', undefined, true],
       ['win32', undefined, undefined, true],
       ['win32', 'on', 'AggressiveShaderCacheLimits', true],
       ['win32', 'off', undefined, true],

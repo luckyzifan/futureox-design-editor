@@ -38,6 +38,7 @@ import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, pageEditSco
 import { translationOnlyChanges } from './translation-preview'
 import { immutableDocument } from '../immutable-document'
 import { hydrateNodePatches, parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
+import { serializeLayoutDocument } from '../../../design-desktop/src/document-compact-json.mjs'
 import { poseOrigin } from './interaction-document-source'
 import { repeatExpandedOrigin } from '../repeat-transforms'
 
@@ -519,7 +520,7 @@ export function kernelTextLayout(n: DesignNode) {
     bounds: Bounds | null
     width: number
     height: number
-    lines: { start: number; end: number; width: number; y: number; height: number }[]
+    lines: { start: number; end: number; width: number; y: number; height: number; inlineStart?: number; baselineOffset?: number }[]
     glyphs: { pathTransform?:Matrix; size:number; cluster: number; clusterEnd: number; x: number; y: number; advance: number; rtl?: boolean }[]
   }
 }
@@ -1482,10 +1483,10 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
   }
   if (!ready || !layoutEngine) throw new Error('布局内核尚未就绪')
   if (components) {
-    let admittedJson: string | undefined
+    // Component resolution returns full authored nodes, unlike layout-only
+    // geometry patches. Never certify its expanded paint wire for disk.
     const full=()=>{
-      const json=measureCpuStage(CpuStage.serialize,()=>serializeDocumentJson(document))
-      admittedJson = json
+      const json=measureCpuStage(CpuStage.serialize,()=>serializeLayoutDocument(document))
       return measureCpuStage(CpuStage.resolveComponents, () => paused
         ? layoutEngine!.resolve_with_smart_layout_paused(json)
         : pageScope ? layoutEngine!.resolve_components_page(json, pageScope)
@@ -1500,7 +1501,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       // a pose-only preview. Diff the complete known resident model, not merely
       // the latest UI snapshot; the native receipt still fences that exact base.
       // No document ID or caller node list is accepted as an equality proof.
-      const patch=measureCpuStage(CpuStage.serialize,()=>serializeDocumentJson(documentPatch(base.document,document)))
+      const patch=measureCpuStage(CpuStage.serialize,()=>serializeLayoutDocument(documentPatch(base.document,document)))
       try{encoded=measureCpuStage(CpuStage.resolveComponents,()=>layoutEngine!.resolve_components_patch(patch,base.receipt))}
       catch(error){if(!isKernelErrorCode(error, KERNEL_ERROR_CODES.DERIVED_STATE_STALE))throw error;componentBase=undefined;encoded=full()}
     }else encoded=full()
@@ -1513,7 +1514,6 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       return result
     }
     if (!Object.keys(changes.nodes).length && !changes.removed.length) {
-      if (admittedJson) layoutWire.set(document, admittedJson)
       return bind(document)
     }
     const nodes = { ...document.nodes, ...changes.nodes }

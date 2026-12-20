@@ -1,8 +1,10 @@
 import { MAX_STRETCH_HINT_UNITS } from './render-work-queue'
+import { rgba8ImageData } from './rgba8-image-data'
 import { documentCapacity } from '../document-capacity'
 import { isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
 import { markRenderFailure, renderFailureFields } from './render-failure-telemetry'
 import { HandledTileDeliveryError } from './tile-admission'
+import { newWorkerCamera, publishWorkerPan } from './gpu/worker-offscreen-presenter'
 import { FrameMeasurements } from './frame-measurements'
 import { publishFrameHudWindow } from './frame-hud'
 import { bindCanvasGrid, GridMeasurements } from './grid-measurements'
@@ -23,7 +25,7 @@ import { serializeDocumentJson } from '../document-compact-json'
 import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
-import { currentTileSchedulePolicy } from './tile-schedule-source'
+import { currentTileSchedulePolicy, subscribeTileSchedulePolicy } from './tile-schedule-source'
 export { currentTileSchedulePolicy } from './tile-schedule-source'
 import { hdrCompositingSetting as hostHdrCompositingSetting } from './host-display-policy'
 import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartPrograms as launchGpuColdStartPrograms, gpuColdStartReference as launchGpuColdStartReference, previewSilenceMs } from './gpu-cold-start'
@@ -638,6 +640,7 @@ export class KernelClient {
     const target = this.preparationWorker ?? this.worker
     try { target.postMessage({ command: 'prepare-stretch', geometry }) } catch { /* worker retiring */ }
   }
+  private workerCamera?: ReturnType<typeof newWorkerCamera>
   private presentationAttached = false
   attachPresentation(canvas: OffscreenCanvas, atomic=false) {
     if (this.disposed) return
@@ -647,7 +650,9 @@ export class KernelClient {
       return
     }
     this.presentationAttached = true
-    this.worker.postMessage({ command: 'display-attach', canvas, atomic, executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
+    this.workerCamera = newWorkerCamera(atomic)
+    this.worker.postMessage({ command: 'display-attach', canvas, atomic,
+      ...(this.workerCamera ? { cameraBuffer: this.workerCamera.buffer } : {}), executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
   }
   acceptPresentation(token:number|undefined,accepted=true){if(Number.isSafeInteger(token)&&token!>0)this.worker?.postMessage({command:'display-accept',token,accepted})}
   presentationDiagnosticsEnabled() { return this.terminalDiagnostics.detail }
@@ -659,6 +664,7 @@ export class KernelClient {
     this.terminalDiagnostics.record('camera-request',{...input,sequence,x:frame.view.x,y:frame.view.y,zoom:frame.view.zoom,width:frame.width,height:frame.height})
     if (this.navigationJournal.recording) this.navigationJournal.record(2, { ...input, sequence, x: frame.view.x, y: frame.view.y, zoom: frame.view.zoom })
     if(this.terminalDiagnostics.enabled)this.frameMeasurements.request(sequence,frame.view,input)
+    publishWorkerPan(this.workerCamera, frame)
     this.worker?.postMessage({ command: 'display-frame', sequence, frame:residentFrameMessage({...frame, diagnosticSequence:this.terminalDiagnostics.enabled?sequence:undefined}) })
   }
   async pickSource(token:string,query:import('../source-hover-detail').SourceHitQuery){
@@ -691,7 +697,7 @@ export class KernelClient {
   stopResidentInteraction(slot:number) {this.worker?.postMessage({command:'interaction-pose-stop',slot})}
   async importPresentation(tile: {bitmap?:ImageBitmap;bytes:Uint8Array;width:number;height:number}):Promise<number> {
     const ownedBitmap = !tile.bitmap
-    const bitmap = tile.bitmap || await createImageBitmap(new ImageData(new Uint8ClampedArray(tile.bytes), tile.width, tile.height))
+    const bitmap = tile.bitmap || await createImageBitmap(rgba8ImageData(tile.bytes, tile.width, tile.height))
     let transferred = false
     try {
       const request = this.request({ command: 'display-import', bitmap }, undefined, [bitmap])
@@ -769,6 +775,7 @@ export class KernelClient {
   >()
   private readonly hostFonts = wasmHostFontSource()
   private readonly stopMemoryPressure?: () => void
+  private readonly stopTileSchedule?: () => void
   constructor(options?: {
     maxConsecutiveResets?: number
     resetWindowMs?: number
@@ -781,6 +788,9 @@ export class KernelClient {
     this.resetBackoffMaxMs = Math.max(this.resetBackoffBaseMs, Math.trunc(options?.resetBackoffMaxMs ?? 2_000))
     activeClients.add(this)
     this.startWorker()
+    this.stopTileSchedule = subscribeTileSchedulePolicy(policy => {
+      if (!this.disposed) this.worker?.postMessage({ command: 'display-frequency', hz: policy.displayFrequencyHz })
+    })
     this.stopMemoryPressure = subscribeDesktopMemoryPressure(desktopHost?.memory, () => {
       this.releaseRetainedDocument()
       clearVerifiedBundledFontCache()
@@ -813,6 +823,8 @@ export class KernelClient {
     this.worker = worker
     this.workerBuildsPrograms = false
     if (this.terminalDiagnostics.enabled) worker.postMessage({command:'terminal-diagnostics',session:this.diagnosticSession,detail:this.terminalDiagnostics.detail})
+    const initialHz = currentTileSchedulePolicy().displayFrequencyHz
+    if (initialHz !== undefined) worker.postMessage({ command: 'display-frequency', hz: initialHz })
     const certifiedSha = certifiedKernelModuleSha256()
     shareCompiledKernelWithWorker(worker)
     if (desktopHost?.preparation) {
@@ -1674,6 +1686,7 @@ export class KernelClient {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    this.stopTileSchedule?.()
     this.stopMemoryPressure?.()
     this.cpuTilePool?.dispose()
     this.cpuTilePool = undefined

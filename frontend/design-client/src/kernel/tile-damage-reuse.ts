@@ -2,7 +2,8 @@ import { documentTransition, documentTransitionNodeIds, equalValue, peekChangedN
 import { apply, bounds, intersects, unionBounds, type SceneEntry } from '../geometry'
 import { immutableDocument } from '../immutable-document'
 import { identity, supportsIndividualStrokes, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from '../model'
-import { hasSketchSmartLayout } from '../page-edit-scope'
+import { hasSketchSmartLayout, sceneDependencies, componentEffectIndex, hasMaskSemantic,
+  hasVisibleBackdropEffect, visualTopologyMatches } from '../scene-dependencies'
 import { maximumStrokeWidth } from '../stroke-profile'
 import { pageBackdropPadding } from './interaction-layers'
 import { kernelBounds, kernelTextInkBounds } from './picking'
@@ -79,16 +80,8 @@ export function displacedChildPermutationIds(a: readonly string[], b: readonly s
   return displaced
 }
 
-function hasMaskSemantic(node: DesignNode): boolean {
-  return node.mask || node.maskChain != null || node.sketchFade != null
-}
-
 function hasVisibleBackdropKind(node: DesignNode, kind: 'background-blur' | 'glass'): boolean {
   return node.effects.some(effect => effect.visible && effect.kind === kind)
-}
-
-function hasVisibleBackdropEffect(node: DesignNode): boolean {
-  return node.effects.some(effect => effect.visible && (effect.kind === 'background-blur' || effect.kind === 'glass'))
 }
 
 function hasUnboundedOrDynamicEffect(node: DesignNode): boolean {
@@ -223,7 +216,7 @@ function memoForegroundEffectBases(memo: NodeDamageMemo, node: DesignNode): read
 type PageGraphTopology = {
   parentById: Map<string, string>
   backdropReaderIds: Set<string>
-  connectorTargets: Set<string>
+  connectorTargets: ReadonlySet<string>
   /** Position of each page root in `page.children`, for ordered traversal roots. */
   rootOrder: ReadonlyMap<string, number>
 }
@@ -245,30 +238,17 @@ type PageGraphScan = PageGraphTopology & {
   subtreeRoots: Set<string>
   traverseIds: Set<string>
   traverseRoots: readonly string[]
+  directChildren: ReadonlyMap<string, readonly string[]>
   affectedSubtreeIds: Set<string>
 }
 
+// Weak keys are immutable, ordered child arrays. A reorder gets a fresh key.
+const childRanks = new WeakMap<readonly string[], Map<string, number>>()
 const MAX_TOPOLOGY_HOPS = 32
 
 /** Immutable snapshots share one page scan while parent links, page membership
  * and connector wiring stay unchanged. Drafts are never cached. */
 const pageTopologyCache = new WeakMap<DesignDocument, Map<string, PageTopologyEntry>>()
-
-/** Per-other-page connector endpoints, validated against the immutable node
- * records reachable from that page's children array. Weak references keep the
- * cache from retaining obsolete node records. */
-const otherPageConnectorCache = new WeakMap<readonly string[], {
-  ids: readonly string[]
-  /** `null` marks a missing node record; defined records are weakly held. */
-  nodes: readonly (WeakRef<DesignNode> | null)[]
-  targets: ReadonlySet<string>
-}>()
-
-function countNodes(nodes: DesignDocument['nodes']): number {
-  let count = 0
-  for (const _key in nodes) count++
-  return count
-}
 
 function pagesStructurallyMatch(doc: DesignDocument, entry: PageTopologyEntry): boolean {
   if (doc.pages.length !== entry.pageIds.length) return false
@@ -279,65 +259,12 @@ function pagesStructurallyMatch(doc: DesignDocument, entry: PageTopologyEntry): 
   return true
 }
 
-/** True when every changed node keeps the two predicates the page scan reads:
- * mask semantics (root masks) and visible backdrop effects (`backdropReaderIds`
- * and component-master checks). Structural/reference invariants are guaranteed
- * by the transition witness flags. */
-function topologyTransparent(before: DesignDocument, after: DesignDocument, ids: ReadonlySet<string>): boolean {
-  for (const id of ids) {
-    const prev = before.nodes[id]
-    const next = after.nodes[id]
-    if (!prev || !next) return false
-    if (hasMaskSemantic(prev) !== hasMaskSemantic(next)) return false
-    if ((prev.effects.length > 0 && hasVisibleBackdropEffect(prev)) !==
-        (next.effects.length > 0 && hasVisibleBackdropEffect(next))) return false
-  }
-  return true
-}
-
-function collectOtherPageConnectorTargets(
-  doc: DesignDocument,
-  otherPage: DesignDocument['pages'][number],
-): ReadonlySet<string> {
-  const cacheable = immutableDocument(doc)
-  const cached = cacheable ? otherPageConnectorCache.get(otherPage.children) : undefined
-  if (cached) {
-    let same = true
-    for (let i = 0; i < cached.ids.length; i++) {
-      const current = doc.nodes[cached.ids[i]]
-      const ref = cached.nodes[i]
-      if (ref === null ? current !== undefined : ref.deref() !== current) { same = false; break }
-    }
-    if (same) return cached.targets
-  }
-  const ids: string[] = []
-  const nodes: (WeakRef<DesignNode> | null)[] = []
-  const targets = new Set<string>()
-  const otherStack = [...otherPage.children]
-  const otherSeen = new Set<string>()
-  while (otherStack.length) {
-    const id = otherStack.pop()!
-    if (otherSeen.has(id)) continue
-    otherSeen.add(id)
-    const n = doc.nodes[id]
-    ids.push(id)
-    nodes.push(n ? new WeakRef(n) : null)
-    if (!n) continue
-    if (n.connector) {
-      if (n.connector.from.nodeId) targets.add(n.connector.from.nodeId)
-      if (n.connector.to.nodeId) targets.add(n.connector.to.nodeId)
-    }
-    for (const child of n.children) otherStack.push(child)
-  }
-  if (cacheable) otherPageConnectorCache.set(otherPage.children, { ids, nodes, targets })
-  return targets
-}
-
 function scanPageStructure(
   doc: DesignDocument,
   pageId: string,
   page: DesignDocument['pages'][number],
   nodeLimit: number,
+  connectorTargets: ReadonlySet<string>,
 ): PageStructureScan | null {
   for (const rootId of page.children) {
     const root = doc.nodes[rootId]
@@ -346,7 +273,6 @@ function scanPageStructure(
 
   const parentById = new Map<string, string>()
   const backdropReaderIds = new Set<string>()
-  const connectorTargets = new Set<string>()
   const connectorNodeIds = new Set<string>()
   const rootOrder = new Map<string, number>()
   for (let i = 0; i < page.children.length; i++) {
@@ -358,7 +284,7 @@ function scanPageStructure(
     stack.push(page.children[i], page.id)
   }
 
-  const componentBackdropMemo = new Map<string, boolean>()
+  const componentBackdropMemo = componentEffectIndex(doc)
   const componentHasBackdropOrSpecial = (componentId: string, active = new Set<string>()): boolean => {
     const cached = componentBackdropMemo.get(componentId)
     if (cached !== undefined) return cached
@@ -399,8 +325,6 @@ function scanPageStructure(
     if (node.instance && componentHasBackdropOrSpecial(node.instance.componentId)) return null
     if (node.connector) {
       connectorNodeIds.add(id)
-      if (node.connector.from.nodeId) connectorTargets.add(node.connector.from.nodeId)
-      if (node.connector.to.nodeId) connectorTargets.add(node.connector.to.nodeId)
     }
     // Unchanged stationary masks outside changedIds/ancestors/descendants only
     // multiply pixels pointwise (`out(x,y) = child(x,y) * mask(x,y)`) and never
@@ -414,12 +338,6 @@ function scanPageStructure(
     }
   }
 
-  // Also check connectors on other pages that might reference edited nodes.
-  for (const otherPage of doc.pages) {
-    if (otherPage.id === pageId) continue
-    for (const target of collectOtherPageConnectorTargets(doc, otherPage)) connectorTargets.add(target)
-  }
-
   return { topology: { parentById, backdropReaderIds, connectorTargets, rootOrder }, connectorNodeIds }
 }
 
@@ -428,12 +346,12 @@ function freshPageEntry(
   pageId: string,
   page: DesignDocument['pages'][number],
 ): PageTopologyEntry {
-  const nodeLimit = countNodes(doc.nodes) + 1
+  const { endpoints, nodeCount } = sceneDependencies(doc)
   return {
     pageId,
     pageIds: doc.pages.map(p => p.id),
     pageChildren: doc.pages.map(p => p.children),
-    scan: scanPageStructure(doc, pageId, page, nodeLimit),
+    scan: scanPageStructure(doc, pageId, page, nodeCount + 1, endpoints),
   }
 }
 
@@ -455,7 +373,7 @@ function pageTopologyEntry(
     const previous = link.before
     if (!immutableDocument(previous)) break
     const ids = documentTransitionNodeIds(previous, cursor)
-    if (!ids || !topologyTransparent(previous, cursor, ids)) break
+    if (!ids || !visualTopologyMatches(previous, cursor, ids)) break
     const inherited = pageTopologyCache.get(previous)?.get(pageId)
     if (inherited && pagesStructurallyMatch(doc, inherited)) { entry = inherited; break }
     cursor = previous
@@ -638,15 +556,43 @@ function validatePageGraph(
   }
   // `traverseIds` is upward-closed, so the only page roots the scene walk can
   // reach are those whose parent is the page itself. Emit them in page order.
-  const traverseRootSet = new Set<string>()
+  const roots: string[] = []
+  // A pure ancestor contributes only its transform. Group the already
+  // certified edges by parent so a one-leaf edit never walks a 50k-sibling
+  // array on every pointer sample. Preserve the parent's paint order for
+  // multiple paths. Full affected and backdrop subtrees still visit every child.
+  const directChildren = new Map<string, string[]>()
   for (const id of traverseIds) {
-    if (parentById.get(id) === pageId) traverseRootSet.add(id)
+    const parent = parentById.get(id)
+    if (parent === pageId) roots.push(id)
+    else if (parent && doc.nodes[parent].children.length >= 64) {
+      const list = directChildren.get(parent)
+      if (list) list.push(id)
+      else directChildren.set(parent, [id])
+    }
   }
-  const traverseRoots = [...traverseRootSet].sort(
+  for (const [parent, relevant] of directChildren) {
+    if (relevant.length < 2) continue
+    const children = doc.nodes[parent].children
+    // Dense walks are cheaper in their original order and use no sort.
+    if (relevant.length * 4 >= children.length || !immutableDocument(doc) || children.length > 65536) {
+      directChildren.delete(parent)
+      continue
+    }
+    let order = childRanks.get(children)
+    if (!order) {
+      order = new Map()
+      for (let i = 0; i < children.length; i++) order.set(children[i], i)
+      childRanks.set(children, order)
+    }
+    const ranks = order
+    relevant.sort((a, b) => (ranks.get(a) ?? -1) - (ranks.get(b) ?? -1))
+  }
+  const traverseRoots = roots.sort(
     (a, b) => (topology.rootOrder.get(a) ?? -1) - (topology.rootOrder.get(b) ?? -1),
   )
 
-  return { ...topology, subtreeRoots, traverseIds, traverseRoots, affectedSubtreeIds }
+  return { ...topology, subtreeRoots, traverseIds, traverseRoots, directChildren, affectedSubtreeIds }
 }
 
 type CollectedEntries = {
@@ -768,7 +714,7 @@ function collectRelevantSceneEntries(
 
     if (!isAffectedNow && !isBackdropNow) {
       // Pure ancestor of a target subtree: propagate world transform without computing sibling bounds.
-      for (const childId of n.children) {
+      for (const childId of scan.directChildren.get(id) ?? n.children) {
         visit(childId, wm, nodeLocked, false, false, hidden, childHalo, childValid)
         if (aborted) return null
       }

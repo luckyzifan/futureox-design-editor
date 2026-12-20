@@ -60,82 +60,10 @@ pub fn tent_weight(radius: f64, distance: u32) -> f64 {
     (cube(radius + 1. - x) - 2. * cube(radius - x)) / (6. * radius * radius)
 }
 
-/// Gradient-modulated blur compositing (the decoded two-tier shader
-/// semantics, CPU side): `blurred` and `sharp` are the same layer's two
-/// renders; each pixel blends by the gradient-projected strength using the
-/// tier weight curves.  `inverse` maps device pixels back to node space.
-pub fn gradient_blur_composite(
-    target: &mut Surface,
-    blurred: &Surface,
-    inverse: &crate::math::Transform,
-    params: &crate::scene::GradientBlurParameters,
-) {
-    gradient_blur_composite_at(
-        target,
-        blurred,
-        inverse,
-        params,
-        crate::math::Point::default(),
-    );
-}
-
-/// Captured backdrop pixels can have a fractional world-space origin.
-pub fn gradient_blur_composite_at(
-    target: &mut Surface,
-    blurred: &Surface,
-    inverse: &crate::math::Transform,
-    params: &crate::scene::GradientBlurParameters,
-    origin: crate::math::Point,
-) {
-    let field = crate::gradient_blur::CompositeField::new(inverse, params);
-    for y in target.rect.y..target.rect.bottom() {
-        for x in target.rect.x..target.rect.right() {
-            let (ti, bi) = match (target.rect.index(x, y), blurred.rect.index(x, y)) {
-                (Some(a), Some(b)) => (a, b),
-                _ => continue,
-            };
-            target.pixels[ti].0 = field.composite(
-                target.pixels[ti].0,
-                blurred.pixels[bi].0,
-                (x as f32 + 0.5) + origin.x as f32,
-                (y as f32 + 0.5) + origin.y as f32,
-            );
-        }
-    }
-}
-
-/// Background-blur progressive mode: `start` and `end` are the backdrop
-/// filtered at the two authored radii (`radius * count`). `t` is the same
-/// clamped segment projection as the layer-blur composite. The layer-blur
-/// weight curve is not used here; it saturates both ends onto the larger
-/// radius.
-pub fn gradient_endpoint_mix_at(
-    start: &mut Surface,
-    end: &Surface,
-    inverse: &crate::math::Transform,
-    params: &crate::scene::GradientBlurParameters,
-    origin: crate::math::Point,
-) {
-    let field = crate::gradient_blur::CompositeField::new(inverse, params);
-    for y in start.rect.y..start.rect.bottom() {
-        for x in start.rect.x..start.rect.right() {
-            let (si, ei) = match (start.rect.index(x, y), end.rect.index(x, y)) {
-                (Some(a), Some(b)) => (a, b),
-                _ => continue,
-            };
-            let px = (x as f32 + 0.5) + origin.x as f32;
-            let py = (y as f32 + 0.5) + origin.y as f32;
-            let t = field
-                .a
-                .mul_add(px, field.b.mul_add(py, field.c))
-                .clamp(0., 1.);
-            let left = start.pixels[si].0;
-            let right = end.pixels[ei].0;
-            start.pixels[si].0 =
-                std::array::from_fn(|channel| left[channel] + (right[channel] - left[channel]) * t);
-        }
-    }
-}
+mod gradient_composite;
+pub use gradient_composite::{
+    gradient_blur_composite, gradient_blur_composite_at, gradient_endpoint_mix_at,
+};
 
 /// One separable tent whose radius follows the two authored endpoints.
 /// The pass along the segment runs first, so a row or column of one radius
@@ -1545,7 +1473,7 @@ fn scratch_admitted(input: &Surface, bytes: usize) -> bool {
 }
 
 mod box_alpha;
-use box_alpha::{box_pass_unit_alpha};
+use box_alpha::box_pass_unit_alpha;
 
 fn scanline_core_skip(
     rect: Rect,
@@ -1575,9 +1503,9 @@ fn scanline_core_skip(
 }
 
 mod box_line;
-use box_line::{filter_owned_line, repeat_column, same_row};
 #[cfg(test)]
 use box_line::{exact_line_by_exponents, filter_certified_line};
+use box_line::{filter_owned_line, repeat_column, same_row};
 
 fn store_filtered_line<const CHANNELS: usize>(
     pixels: &mut [crate::blend::Pixel],
@@ -1599,21 +1527,9 @@ fn load_filtered_line<const CHANNELS: usize>(
     }
 }
 
-fn scatter_filtered_columns<const CHANNELS: usize>(
-    pixels: &mut [crate::blend::Pixel],
-    width: usize,
-    base: usize,
-    columns: usize,
-    height: usize,
-    values: &[[f32; CHANNELS]],
-) {
-    for row in 0..height {
-        let start = row * width + base;
-        for c in 0..columns {
-            pixels[start + c].0[4 - CHANNELS..].copy_from_slice(&values[c * height + row]);
-        }
-    }
-}
+use self::box_alpha::{gather_filtered_columns, scatter_filtered_columns};
+#[cfg(not(target_arch = "wasm32"))]
+use self::box_alpha::{gather_vertical_band_columns, scatter_vertical_band_columns};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn horizontal_band<const CHANNELS: usize>(
@@ -1728,21 +1644,6 @@ fn parallel_box_lines<const CHANNELS: usize>(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn scatter_vertical_band_columns<const CHANNELS: usize>(
-    rows: &mut [&mut [crate::blend::Pixel]],
-    base: usize,
-    columns: usize,
-    length: usize,
-    values: &[[f32; CHANNELS]],
-) {
-    for (at, row) in rows.iter_mut().enumerate() {
-        for c in 0..columns {
-            row[base + c].0[4 - CHANNELS..].copy_from_slice(&values[c * length + at]);
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn vertical_band<const CHANNELS: usize>(
     rows: &mut [&mut [crate::blend::Pixel]],
     start: usize,
@@ -1777,13 +1678,7 @@ fn vertical_band<const CHANNELS: usize>(
     while base < columns {
         let count = column_block.min(columns - base);
         check_cancel(caller)?;
-        for (at, row) in rows.iter().enumerate() {
-            let pixels = &row[base..base + count];
-            for (c, pixel) in pixels.iter().enumerate() {
-                source_lines[c * length + at] =
-                    std::array::from_fn(|channel| pixel.0[4 - CHANNELS + channel]);
-            }
-        }
+        gather_vertical_band_columns(rows, base, count, length, &mut source_lines);
         for c in 0..count {
             if c > 0
                 && let Err(error) = check_cancel(caller)
@@ -1917,8 +1812,14 @@ fn box_pass_in_place_domain_core<const CHANNELS: usize>(
                 load_filtered_line::<CHANNELS>(pixels, &mut source_lines);
                 let skip = scanline_core_skip(rect, solid_core, true, line, len);
                 filter_owned_line::<CHANNELS>(
-                    &source_lines, &mut dest_lines, r, &kernel, &mut taps,
-                    clamp_edges, bounded, skip,
+                    &source_lines,
+                    &mut dest_lines,
+                    r,
+                    &kernel,
+                    &mut taps,
+                    clamp_edges,
+                    bounded,
+                    skip,
                 )?;
             }
             store_filtered_line::<CHANNELS>(pixels, &dest_lines);
@@ -1931,14 +1832,7 @@ fn box_pass_in_place_domain_core<const CHANNELS: usize>(
     while base < columns {
         let count = vertical_block.min(columns - base);
         crate::render_cancellation::checkpoint()?;
-        for at in 0..height {
-            let row = at * width + base;
-            let pixels = &input.pixels[row..row + count];
-            for (c, pixel) in pixels.iter().enumerate() {
-                source_lines[c * height + at] =
-                    std::array::from_fn(|channel| pixel.0[4 - CHANNELS + channel]);
-            }
-        }
+        gather_filtered_columns(&input.pixels, width, base, count, height, &mut source_lines);
         for c in 0..count {
             if c > 0
                 && let Err(error) = crate::render_cancellation::checkpoint()

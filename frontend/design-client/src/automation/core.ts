@@ -1,3 +1,4 @@
+import type { DesignFilesJob } from './design-files'
 import { prepareBooleanCreate, applyBooleanCreate, type BooleanCreateOptions } from '../commands/boolean-command'
 import { applyDuplication, prepareDuplication, duplicationCanvas, duplicationIntent } from '../commands/duplication-command'
 import { interfacePreference } from '../interface-preference'
@@ -27,7 +28,9 @@ import {
   validateStructure, LAYOUT_GAP_LIMIT,
   type DesignDocument, type DesignNode, type Kind, type Matrix, type Page,
 } from '../model'
-import { allParents, worldMatrix, bounds, boxPoints, apply } from '../geometry'
+import { allParents, worldMatrix } from '../geometry'
+import { authoredWorldBounds, regionCandidates } from './region-query'
+import type { Bounds } from '../model'
 import { duplicateGraph, type GraphCopy } from '../duplicate-graph'
 import { canDeletePage, userPages } from '../fig-document'
 import { equalValue } from '../document-patch'
@@ -241,17 +244,21 @@ function copyGraph(doc: DesignDocument, selected: string[]): GraphCopy {
   return { document: source, roots: top, nodes: Object.fromEntries(subtree(source, top, parents).map(id => [id, source.nodes[id]])) }
 }
 function summary(doc: DesignDocument, id: string, parents = allParents(doc)) {
-  const n = getNode(doc, id), matrix = worldMatrix(doc, id, parents)
+  const n = getNode(doc, id)
   let pageId = id
   while (parents.has(pageId)) pageId = parents.get(pageId)!
   return { id, name: n.name, kind: n.kind, parentId: parents.get(id), pageId, visible: n.visible, locked: n.locked,
     childCount: n.children.length, width: n.width, height: n.height, transform: n.transform,
     ...(n.devStatus ? { devStatus: n.devStatus } : {}),
-    worldBounds: bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(p => apply(matrix, p))) }
+    worldBounds: authoredWorldBounds(doc, id, parents) }
 }
 function operation(name: string, description: string, inputSchema: Record<string, unknown>, mutates: boolean,
   execute: AutomationExtension['execute']): AutomationExtension { return { name, description, inputSchema, mutates, execute } }
 const querySchema = schema({ pageId: stringSchema, rootId: stringSchema, name: { type: 'string', maxLength: 200 },
+  regions: { type: 'array', minItems: 1, maxItems: 32,
+    description: 'Union of closed world-space boxes intersecting node.get worldBounds. Zero size selects a point. This does not sample paint, masks or effects.',
+    items: schema({ x: numberSchema, y: numberSchema, width: { type: 'number', minimum: 0, maximum: 1e7 },
+      height: { type: 'number', minimum: 0, maximum: 1e7 } }, ['x', 'y', 'width', 'height']) },
   exactName: { type: 'boolean' }, kind: { type: 'string', enum: KINDS }, text: { type: 'string', maxLength: 10000 },
   visible: { type: 'boolean' }, locked: { type: 'boolean' }, allPages: { type: 'boolean' },
   devStatus: { type: 'string', enum: ['ready', 'completed'], description: 'Match an authored frame or section delivery status.' },
@@ -269,11 +276,16 @@ const coreExtensions: AutomationExtension[] = [
   operation('page.get', 'Read one page and its ordered root node identifiers.', schema({ id: stringSchema }, ['id']), false, (doc, p) => getPage(doc, p.id)),
   operation('node.get', 'Read a full authored node, parent, page and world bounds. Optionally include read-only effective Inspector properties; authored fields remain local units.', schema({ id: stringSchema, includeDisplayProperties: { type: 'boolean' } }, ['id']), false,
     (doc, p) => ({ node: getNode(doc, p.id), ...summary(doc, text(p.id, 'id')), ...(p.includeDisplayProperties === true ? { displayProperties: displayProperties(doc, text(p.id, 'id')) } : {}) })),
-  operation('node.find', 'Find nodes with bounded, revision-bound pagination. Matches are sorted by identifier.', querySchema, false, (doc, p, ctx) => {
+  operation('node.find', 'Find nodes by optional world-space regions and properties with revision-bound pagination. Matches are sorted by identifier.', querySchema, false, (doc, p, ctx) => {
     let eligible: Set<string> | undefined
-    if (p.rootId !== undefined) eligible = new Set(subtree(doc, [text(p.rootId, 'rootId')]))
+    let spatial: ReturnType<typeof regionCandidates> | undefined
+    if (p.regions !== undefined) {
+      const ancestor = p.rootId !== undefined ? getNode(doc, p.rootId).id
+        : !p.allPages || p.pageId !== undefined ? getPage(doc, p.pageId ?? ctx.pageId).id : undefined
+      spatial = regionCandidates(doc, p.regions as Bounds[], ancestor)
+    } else if (p.rootId !== undefined) eligible = new Set(subtree(doc, [text(p.rootId, 'rootId')]))
     else if (!p.allPages || p.pageId !== undefined) eligible = new Set(subtree(doc, getPage(doc, p.pageId ?? ctx.pageId).children))
-    const matches = Object.values(doc.nodes).filter(n => (!eligible || eligible.has(n.id)) &&
+    const matches = (spatial?.nodes ?? Object.values(doc.nodes)).filter(n => (!eligible || eligible.has(n.id)) &&
       (p.name === undefined || (p.exactName ? n.name === p.name : n.name.toLocaleLowerCase().includes((p.name as string).toLocaleLowerCase()))) &&
       (p.kind === undefined || n.kind === p.kind) && (p.text === undefined || n.text.includes(p.text as string)) &&
       (p.visible === undefined || n.visible === p.visible) && (p.locked === undefined || n.locked === p.locked) &&
@@ -289,7 +301,7 @@ const coreExtensions: AutomationExtension[] = [
     }
     const limit = p.limit === undefined ? 100 : p.limit as number
     const slice = matches.slice(offset, offset + limit)
-    const parents = slice.length ? allParents(doc) : undefined
+    const parents = slice.length ? spatial?.parents ?? allParents(doc) : undefined
     return { nodes: slice.map(n => summary(doc, n.id, parents)), total: matches.length,
       nextCursor: offset + limit < matches.length ? `${ctx.revision ?? 0}:${offset + limit}` : null }
   }),
@@ -342,7 +354,7 @@ const coreExtensions: AutomationExtension[] = [
     (doc, p) => ({ removedIds: removeNodes(doc, ids(p.ids)) })),
   operation('node.move', 'Reparent nodes in one atomic operation. index is the final insertion position after removal; world transforms are preserved by default.', schema({ ids: idsSchema, parentId: stringSchema, index: indexSchema, preserveWorld: { type: 'boolean' } }, ['ids', 'parentId']), true,
     (doc, p) => ({ ids: moveNodes(doc, ids(p.ids), text(p.parentId, 'parentId'), p.index, p.preserveWorld !== false) })),
-  operation('node.duplicate', 'Duplicate with the active layout default. Figma places a page-level or free-section frame or section to the right by the selection world-bounds width plus 40, and leaves other selections in place above the source. Sketch keeps a nested ordinary layer in place with its backup suffix; other Sketch selections step +10,+10. Trusted single-step translation or rotation repeats that placement. Explicit offsetX or offsetY selects world-offset placement; an omitted other axis remains 24. Selects the new roots. Main components retain native linked-instance behavior.', schema({ ids: idsSchema, parentId: stringSchema, index: indexSchema, offsetX: numberSchema, offsetY: numberSchema }, ['ids']), true, (doc, p, ctx) => {
+  operation('node.duplicate', 'Duplicate with the active layout default. Figma places a page-level or free-section frame or section to the right by the selection world-bounds width plus 40, and leaves other selections in place above the source. Sketch keeps a nested ordinary layer in place with its backup suffix; other Sketch selections step +10,+10. Trusted single-step translation or rotation repeats that placement. Explicit offsetX or offsetY selects world-offset placement; an omitted other axis remains 24. Selects the new roots unless selectCopies is false. Main components retain native linked-instance behavior.', schema({ ids: idsSchema, parentId: stringSchema, index: indexSchema, offsetX: numberSchema, offsetY: numberSchema, selectCopies: { type: 'boolean' } }, ['ids']), true, (doc, p, ctx) => {
     if (p.index !== undefined && p.parentId === undefined) fail('invalid_params', 'index requires parentId')
     if (p.parentId !== undefined) childList(doc, text(p.parentId, 'parentId'))
     const intent = duplicationIntent(p.offsetX as number | undefined, p.offsetY as number | undefined)
@@ -359,8 +371,10 @@ const coreExtensions: AutomationExtension[] = [
         doc.nodes[id].constraints = { ...doc.nodes[id].constraints!, referenceWidth: null, referenceHeight: null }
     }
     for (const id of Object.keys(doc.nodes)) if (!before.has(id)) ctx.createdIds.push(id)
-    ctx.pageId = (() => { const parents = allParents(doc); let at = result.roots[0]; while (parents.has(at)) at = parents.get(at)!; return at })()
-    ctx.selection = [...result.roots]
+    if (p.selectCopies !== false) {
+      ctx.pageId = (() => { const parents = allParents(doc); let at = result.roots[0]; while (parents.has(at)) at = parents.get(at)!; return at })()
+      ctx.selection = [...result.roots]
+    }
     if (ctx.duplicationSingleStep) ctx.duplicationResult = result
     return { ids: result.roots, idMap: Object.fromEntries(result.ids) }
   }),
@@ -619,7 +633,7 @@ export class DesignAutomationApi {
   }
   private requireFence(request: AutomationRequest, mutation: boolean): void {
     if (mutation && (request.expectedRevision === undefined || request.documentId === undefined || request.session === undefined))
-      fail('missing_revision', 'Mutations require expectedRevision, documentId and session from a fresh read response')
+      fail('missing_revision', 'This operation requires expectedRevision, documentId and session from a fresh read response')
     if (request.documentId !== undefined && request.documentId !== this.editor.state.doc.id) fail('document_mismatch', 'The active document changed; read it again before editing')
     if (request.session !== undefined && request.session !== this.editor.sessionGeneration) fail('session_mismatch', 'The editor session changed; read it again before editing')
     if (request.expectedRevision !== undefined && request.expectedRevision !== this.editor.state.version) fail('stale_revision', 'The document changed; read it again before editing', { expected: request.expectedRevision, actual: this.editor.state.version })
@@ -826,7 +840,15 @@ export class DesignAutomationApi {
       pageId: publication.pageId, selection: publication.selection, canUndo: owner.canUndo, canRedo: owner.canRedo,
       ...(completion ? { completion } : {}) } }
   }
-  execute(input: unknown): AutomationResponse {
+  execute(input: unknown): AutomationResponse { return this.dispatch(input) }
+  /** Only the trusted desktop bridge can take a job. The ordinary dispatch
+   * still owns method grants, parameter validation and the revision fence. */
+  prepareDesignFiles(input: unknown) {
+    const ticket: { job?: DesignFilesJob } = {}
+    const response = this.dispatch(input, ticket)
+    return { response, job: ticket.job }
+  }
+  private dispatch(input: unknown, ticket?: { job?: DesignFilesJob }): AutomationResponse {
     let request: AutomationRequest | undefined, resultIdentity: MutationIdentity | undefined, committedReceipt: CommittedEditReceipt | undefined
     let reservation: ReceiptReservation | undefined
     let fingerprint: string | undefined, mutationId: string | undefined
@@ -863,6 +885,7 @@ export class DesignAutomationApi {
       if (typeof raw.id === 'string' && raw.id.length > 200) fail('invalid_request', 'id must not exceed 200 characters')
       for (const key of ['expectedRevision', 'session']) if (raw[key] !== undefined && (!Number.isSafeInteger(raw[key]) || (raw[key] as number) < 0)) fail('invalid_request', `${key} must be a nonnegative safe integer`)
       request = { ...raw, method: text(raw.method, 'method') } as unknown as AutomationRequest
+      if (ticket && request.method !== 'document.exportFiles') fail('invalid_request', 'File export only')
       if (raw.documentId !== undefined) text(raw.documentId, 'documentId')
       const params = raw.params === undefined ? {} : record(raw.params, 'params')
       const largeImport = (method: unknown) => method === 'font.import' || method === 'document.import' || method === 'sketch.import' || method === 'clipboard.paste' || method === 'clipboard.pasteProperties'
@@ -914,7 +937,7 @@ export class DesignAutomationApi {
         if (this.receipts.size + this.reservedReceiptCount >= RECEIPT_LIMIT || this.receiptBytes + this.reservedReceiptBytes + new TextEncoder().encode(fingerprint).byteLength > RECEIPT_BYTES)
           fail('receipt_limit', 'The document-session receipt budget is full; read state and start a new document session before submitting another receipted mutation')
       }
-      this.requireFence(request, descriptor.mutates || request.method === 'clipboard.export')
+      this.requireFence(request, descriptor.mutates || request.method === 'clipboard.export' || request.method === 'document.exportFiles')
       let result: unknown
       if (request.method === 'api.capabilities') result = this.capabilities()
       else if (request.method === 'history.undo' || request.method === 'history.redo') {
@@ -951,7 +974,11 @@ export class DesignAutomationApi {
         const snapshot = immutableDocument(this.editor.authoredDocument)
           ? this.editor.authoredDocument
           : structuredClone(this.editor.authoredDocument)
-        result = this.entry(request.method).execute(snapshot, params, this.context())
+        if (ticket) {
+          ticket.job = { document: snapshot, params: structuredClone(params), context: {
+            revision: this.editor.state.version, session: this.editor.sessionGeneration,
+          } }
+        } else result = this.entry(request.method).execute(snapshot, params, this.context())
         if (result && typeof result === 'object' && 'then' in result) fail('unsupported_async', 'This operation requires an explicitly scoped asynchronous host flow')
       }
       if (mutationId && fingerprint) {

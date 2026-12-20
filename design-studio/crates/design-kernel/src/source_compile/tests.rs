@@ -30,29 +30,54 @@ fn descriptor(doc: &Document) -> Descriptor {
         footer_hash: [0; 32],
     }
 }
-fn assert_projection_equivalent(a:&[u8],b:&[u8]) {
-        // Camera-independent output support may be more conservative than
-        // the old device traversal. It is acceleration metadata, not drawable
-        // geometry: compare every other field and geometry word unchanged.
-        let mut actual_scene=wire::scene(a);let mut expected_scene=wire::scene(b);
-        let support=actual_scene.as_object_mut().unwrap().remove("pagePaintRects");
-        expected_scene.as_object_mut().unwrap().remove("pagePaintRects");
-        wire::assert_fields(&actual_scene,&expected_scene);
-        assert_eq!(wire::geometry_words(a),wire::geometry_words(b));
-        if let Some(Value::Array(bounds))=support {
-            let viewport=&actual_scene["output"];
-            let x=viewport["x"].as_f64().unwrap();let y=viewport["y"].as_f64().unwrap();
-            let right=x+viewport["w"].as_f64().unwrap();let bottom=y+viewport["h"].as_f64().unwrap();
-            for node in actual_scene["nodes"].as_object().unwrap().values() {
-                if ["fills","strokes","effects"].iter().all(|field|node[*field].as_array().is_none_or(|a|a.is_empty())){continue}
-                let r=&node["rect"];let x0=r["x"].as_f64().unwrap().max(x);let y0=r["y"].as_f64().unwrap().max(y);
-                let x1=(r["x"].as_f64().unwrap()+r["w"].as_f64().unwrap()).min(right);
-                let y1=(r["y"].as_f64().unwrap()+r["h"].as_f64().unwrap()).min(bottom);
-                if x0>=x1||y0>=y1{continue}
-                assert!(bounds.iter().any(|b|b[0].as_f64().unwrap()<=x0&&b[1].as_f64().unwrap()<=y0&&b[2].as_f64().unwrap()>=x1&&b[3].as_f64().unwrap()>=y1),"complete support missed drawn output: {}",node["id"]);
+fn assert_projection_equivalent(a: &[u8], b: &[u8]) {
+    // Camera-independent output support may be more conservative than
+    // the old device traversal. It is acceleration metadata, not drawable
+    // geometry: compare every other field and geometry word unchanged.
+    let mut actual_scene = wire::scene(a);
+    let mut expected_scene = wire::scene(b);
+    let support = actual_scene
+        .as_object_mut()
+        .unwrap()
+        .remove("pagePaintRects");
+    expected_scene
+        .as_object_mut()
+        .unwrap()
+        .remove("pagePaintRects");
+    wire::assert_fields(&actual_scene, &expected_scene);
+    assert_eq!(wire::geometry_words(a), wire::geometry_words(b));
+    if let Some(Value::Array(bounds)) = support {
+        let viewport = &actual_scene["output"];
+        let x = viewport["x"].as_f64().unwrap();
+        let y = viewport["y"].as_f64().unwrap();
+        let right = x + viewport["w"].as_f64().unwrap();
+        let bottom = y + viewport["h"].as_f64().unwrap();
+        for node in actual_scene["nodes"].as_object().unwrap().values() {
+            if ["fills", "strokes", "effects"]
+                .iter()
+                .all(|field| node[*field].as_array().is_none_or(|a| a.is_empty()))
+            {
+                continue;
             }
+            let r = &node["rect"];
+            let x0 = r["x"].as_f64().unwrap().max(x);
+            let y0 = r["y"].as_f64().unwrap().max(y);
+            let x1 = (r["x"].as_f64().unwrap() + r["w"].as_f64().unwrap()).min(right);
+            let y1 = (r["y"].as_f64().unwrap() + r["h"].as_f64().unwrap()).min(bottom);
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            assert!(
+                bounds.iter().any(|b| b[0].as_f64().unwrap() <= x0
+                    && b[1].as_f64().unwrap() <= y0
+                    && b[2].as_f64().unwrap() >= x1
+                    && b[3].as_f64().unwrap() >= y1),
+                "complete support missed drawn output: {}",
+                node["id"]
+            );
         }
- }
+    }
+}
 fn compare(
     runtime: &mut Runtime,
     actual: &mut Engine,
@@ -65,7 +90,7 @@ fn compare(
             .compile(actual, desc, "stage", "page", &r.to_string())
             .unwrap();
         let b = expected.compile_gpu_packet_request(&r.to_string()).unwrap();
-        assert_projection_equivalent(&a,&b);
+        assert_projection_equivalent(&a, &b);
         a
     })
 }
@@ -90,7 +115,10 @@ fn default_source_compiler_uses_subset_and_reuses_it_across_cameras() {
     let source = actual.doc.as_ref().unwrap();
     let projected = runtime.compiler.as_ref().unwrap().doc.as_ref().unwrap();
     assert!(std::ptr::eq(&source.nodes["a"], &projected.nodes["a"]));
-    assert!(!std::ptr::eq(&source.nodes["stage"], &projected.nodes["stage"]));
+    assert!(!std::ptr::eq(
+        &source.nodes["stage"],
+        &projected.nodes["stage"]
+    ));
     assert_eq!(projected.nodes["stage"].children, ["a"]);
     let repeat = compare(
         &mut runtime,
@@ -192,7 +220,8 @@ fn analytic_source_projection_preserves_sketch_bitmap_sampling() {
     })).unwrap();
     d.design_system = serde_json::from_value(json!({
         "sketchContainers": {"nodeMetadata": {"a": {"bindings": {"sketchSourceBitmap": "true"}}}}
-    })).unwrap();
+    }))
+    .unwrap();
     let desc = descriptor(&d);
     let mut expected = owner(d.clone(), "bitmap-complete");
     let mut actual = owner(d, "bitmap-demand");
@@ -201,7 +230,10 @@ fn analytic_source_projection_preserves_sketch_bitmap_sampling() {
     r["rasterProfile"] = json!("analytic");
     let packet = compare(&mut runtime, &mut actual, &mut expected, &desc, &r);
     assert_eq!(runtime.stats["mode"], "demand");
-    assert_eq!(wire::scene(&packet)["nodes"]["a"]["fills"][0]["sketchBitmapSampling"], true);
+    assert_eq!(
+        wire::scene(&packet)["nodes"]["a"]["fills"][0]["sketchBitmapSampling"],
+        true
+    );
 }
 
 #[test]
@@ -238,31 +270,42 @@ fn analytic_source_projection_preserves_sketch_cover_fill_footprint() {
     let r = r.to_string();
     let (projected, complete) = crate::capacity::with_source_storage_scope(true, || {
         (
-            runtime.compile(&mut actual, &desc, "stage", "page", &r).unwrap(),
+            runtime
+                .compile(&mut actual, &desc, "stage", "page", &r)
+                .unwrap(),
             expected.compile_gpu_packet_request(&r).unwrap(),
         )
     });
     assert_eq!(runtime.stats["mode"], "demand");
     for packet in [&complete, &projected] {
-        assert_eq!(wire::scene(packet)["nodes"]["a"]["fills"][0]["sketchCoverFillFootprint"], true,
-            "an imported Sketch cover fill must carry its sampling mode in both compiler paths");
+        assert_eq!(
+            wire::scene(packet)["nodes"]["a"]["fills"][0]["sketchCoverFillFootprint"],
+            true,
+            "an imported Sketch cover fill must carry its sampling mode in both compiler paths"
+        );
     }
     assert_projection_equivalent(&projected, &complete);
 }
 
 #[test]
 fn maximum_ui_zoom_compiles_at_native_dpr_without_relaxing_pixel_budgets() {
-    let d=document();let desc=descriptor(&d);
-    let mut actual=owner(d.clone(),"high-zoom");let mut expected=owner(d,"high-zoom-reference");
-    let mut runtime=Runtime::default();
-    for zoom in [128.,256.,512.,768.,1024.] {
-        let r=request(-500.*zoom+8.25,-500.*zoom+16.375,zoom);
-        compare(&mut runtime,&mut actual,&mut expected,&desc,&r);
-        assert_eq!(runtime.stats["mode"],"demand");
+    let d = document();
+    let desc = descriptor(&d);
+    let mut actual = owner(d.clone(), "high-zoom");
+    let mut expected = owner(d, "high-zoom-reference");
+    let mut runtime = Runtime::default();
+    for zoom in [128., 256., 512., 768., 1024.] {
+        let r = request(-500. * zoom + 8.25, -500. * zoom + 16.375, zoom);
+        compare(&mut runtime, &mut actual, &mut expected, &desc, &r);
+        assert_eq!(runtime.stats["mode"], "demand");
     }
-    let mut oversized=request(-500.*512.,-500.*512.,512.);
-    oversized["gpuViewport"]["w"]=json!(515);
-    assert!(runtime.compile(&mut actual,&desc,"stage","page",&oversized.to_string()).is_err());
+    let mut oversized = request(-500. * 512., -500. * 512., 512.);
+    oversized["gpuViewport"]["w"] = json!(515);
+    assert!(
+        runtime
+            .compile(&mut actual, &desc, "stage", "page", &oversized.to_string())
+            .is_err()
+    );
 }
 #[test]
 fn global_backdrop_flags_margin_and_pointwise_controls_match_complete_packets() {
@@ -520,7 +563,10 @@ fn complete_topology_native_entry_compiles_demand_against_full_source_oracle() {
     {
         let bytes = fs::read(path).unwrap();
         assert_eq!(
-            (Sha256::digest(&bytes)).iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            (Sha256::digest(&bytes))
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
             "d41ef73ea643d31c5a83a017755c1ac1024bbfcadca02d66a3bbd8680fc68c36"
         );
         let descriptor: Value = serde_json::from_slice(&bytes).unwrap();
@@ -560,7 +606,10 @@ fn complete_topology_native_entry_compiles_demand_against_full_source_oracle() {
         };
         let document: Document = serde_json::from_reader(BufReader::new(&mut input)).unwrap();
         assert_eq!(
-            (input.hash.finalize()).iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            (input.hash.finalize())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
             "e1678121c271d815b218cd21c233f9c584dcce3d2246d13870ae4801bee6548e"
         );
         let path = std::env::temp_dir().join(format!(
@@ -583,7 +632,10 @@ fn complete_topology_native_entry_compiles_demand_against_full_source_oracle() {
     let stage = document.pages[0].children[0].clone();
     assert_eq!(document.nodes[&stage].children.len(), 306);
     let font = bundled_font();
-    let font_hash = (Sha256::digest(&font)).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let font_hash = (Sha256::digest(&font))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     let mut native = crate::preparation::Preparation::new(&font).unwrap();
     eprintln!("topology: source verified and indexed; loading both compiler owners");
     native
@@ -735,7 +787,17 @@ fn offscreen_stage_bounds_do_not_request_an_unobserved_backdrop_prefix() {
     assert_eq!(runtime.stats["mode"], "demand");
     // The edge backdrop misses this tile, so it is not part of the closure.
     assert_eq!(runtime.stats["residentAuthoredNodes"], 2);
-    assert!(!runtime.compiler.as_ref().unwrap().doc.as_ref().unwrap().nodes.contains_key("c"));
+    assert!(
+        !runtime
+            .compiler
+            .as_ref()
+            .unwrap()
+            .doc
+            .as_ref()
+            .unwrap()
+            .nodes
+            .contains_key("c")
+    );
 }
 #[test]
 fn actual_compile_extent_adds_offscreen_records_before_wire_publication() {
@@ -831,50 +893,78 @@ fn unknown_capture_policy_keeps_the_complete_compiler() {
 
 #[test]
 fn exact_source_revisit_skips_projection_and_geometry_but_reissues_resources_and_sequence() {
-    let d=document();let desc=descriptor(&d);
-    let mut actual=owner(d.clone(),"revisit");let mut expected=owner(d.clone(),"oracle");
-    let mut runtime=Runtime::default();
-    let a=request(-480.25,-480.375,1.);let b=request(-1480.25,-480.375,1.);
-    let first=compare(&mut runtime,&mut actual,&mut expected,&desc,&a);
-    compare(&mut runtime,&mut actual,&mut expected,&desc,&b);
-    let builds=runtime.rebuilds;
-    let returned=compare(&mut runtime,&mut actual,&mut expected,&desc,&a);
-    assert_eq!(runtime.rebuilds,builds,"revisit must not reconstruct a projection");
-    assert_eq!(runtime.stats["mode"],"demand-replay");
-    assert_projection_equivalent(&returned,&first);
-    assert_ne!(first,returned,"revisit publishes a new frame sequence");
-    assert_eq!(compare(&mut runtime,&mut actual,&mut expected,&desc,&a),returned);
-    assert!(actual.frame_scene.bytes()<=CACHE);
-    let mut ack=a.clone();ack["frameResources"]=json!({"scope":"revisit","ranges":[[1,u32::MAX]]});
-    let packet=runtime.compile(&mut actual,&desc,"stage","page",&ack.to_string()).unwrap();
-    assert_eq!(u32::from_le_bytes(packet[20..24].try_into().unwrap()),0);
-    ack["frameResources"]=json!({"scope":"revisit","ranges":[[2,1]]});
-    assert!(runtime.compile(&mut actual,&desc,"stage","page",&ack.to_string()).is_err());
-    let cancelled=crate::render_cancellation::with_probe(||true,||runtime.compile(&mut actual,&desc,"stage","page",&a.to_string()));
+    let d = document();
+    let desc = descriptor(&d);
+    let mut actual = owner(d.clone(), "revisit");
+    let mut expected = owner(d.clone(), "oracle");
+    let mut runtime = Runtime::default();
+    let a = request(-480.25, -480.375, 1.);
+    let b = request(-1480.25, -480.375, 1.);
+    let first = compare(&mut runtime, &mut actual, &mut expected, &desc, &a);
+    compare(&mut runtime, &mut actual, &mut expected, &desc, &b);
+    let builds = runtime.rebuilds;
+    let returned = compare(&mut runtime, &mut actual, &mut expected, &desc, &a);
+    assert_eq!(
+        runtime.rebuilds, builds,
+        "revisit must not reconstruct a projection"
+    );
+    assert_eq!(runtime.stats["mode"], "demand-replay");
+    assert_projection_equivalent(&returned, &first);
+    assert_ne!(first, returned, "revisit publishes a new frame sequence");
+    assert_eq!(
+        compare(&mut runtime, &mut actual, &mut expected, &desc, &a),
+        returned
+    );
+    assert!(actual.frame_scene.bytes() <= CACHE);
+    let mut ack = a.clone();
+    ack["frameResources"] = json!({"scope":"revisit","ranges":[[1,u32::MAX]]});
+    let packet = runtime
+        .compile(&mut actual, &desc, "stage", "page", &ack.to_string())
+        .unwrap();
+    assert_eq!(u32::from_le_bytes(packet[20..24].try_into().unwrap()), 0);
+    ack["frameResources"] = json!({"scope":"revisit","ranges":[[2,1]]});
+    assert!(
+        runtime
+            .compile(&mut actual, &desc, "stage", "page", &ack.to_string())
+            .is_err()
+    );
+    let cancelled = crate::render_cancellation::with_probe(
+        || true,
+        || runtime.compile(&mut actual, &desc, "stage", "page", &a.to_string()),
+    );
     assert!(cancelled.is_err());
     actual.bind_frame_scene_scope("replacement").unwrap();
-    let packet=compare(&mut runtime,&mut actual,&mut expected,&desc,&a);
-    assert_eq!(wire::scope(&packet),"replacement");
-    assert_ne!(runtime.stats["mode"],"demand-replay");
+    let packet = compare(&mut runtime, &mut actual, &mut expected, &desc, &a);
+    assert_eq!(wire::scope(&packet), "replacement");
+    assert_ne!(runtime.stats["mode"], "demand-replay");
     actual.frame_scene.limit_retention(Some(0));
-    assert_eq!(actual.frame_scene.bytes(),0);
-    compare(&mut runtime,&mut actual,&mut expected,&desc,&a);
-    assert_ne!(runtime.stats["mode"],"demand-replay");
+    assert_eq!(actual.frame_scene.bytes(), 0);
+    compare(&mut runtime, &mut actual, &mut expected, &desc, &a);
+    assert_ne!(runtime.stats["mode"], "demand-replay");
 }
 
 #[test]
 fn source_replay_cannot_cross_revision_or_source_descriptor() {
-    let d=document();let mut desc=descriptor(&d);let mut actual=owner(d.clone(),"live");
-    let mut expected=owner(d.clone(),"reference");let mut runtime=Runtime::default();let a=request(-480.25,-480.375,1.);
-    compare(&mut runtime,&mut actual,&mut expected,&desc,&a);
-    desc.footer_hash[0]=1;
-    compare(&mut runtime,&mut actual,&mut expected,&desc,&a);
-    assert_ne!(runtime.stats["mode"],"demand-replay");
-    let mut changed=d;changed.nodes.get_mut("a").unwrap().opacity=0.25;
-    crate::capacity::with_source_storage_scope(true,||actual.load_source_document(changed.clone())).unwrap();
-    crate::capacity::with_source_storage_scope(true,||expected.load_source_document(changed)).unwrap();
-    compare(&mut runtime,&mut actual,&mut expected,&desc,&a);
-    assert_ne!(runtime.stats["mode"],"demand-replay");
+    let d = document();
+    let mut desc = descriptor(&d);
+    let mut actual = owner(d.clone(), "live");
+    let mut expected = owner(d.clone(), "reference");
+    let mut runtime = Runtime::default();
+    let a = request(-480.25, -480.375, 1.);
+    compare(&mut runtime, &mut actual, &mut expected, &desc, &a);
+    desc.footer_hash[0] = 1;
+    compare(&mut runtime, &mut actual, &mut expected, &desc, &a);
+    assert_ne!(runtime.stats["mode"], "demand-replay");
+    let mut changed = d;
+    changed.nodes.get_mut("a").unwrap().opacity = 0.25;
+    crate::capacity::with_source_storage_scope(true, || {
+        actual.load_source_document(changed.clone())
+    })
+    .unwrap();
+    crate::capacity::with_source_storage_scope(true, || expected.load_source_document(changed))
+        .unwrap();
+    compare(&mut runtime, &mut actual, &mut expected, &desc, &a);
+    assert_ne!(runtime.stats["mode"], "demand-replay");
 }
 
 #[test]
@@ -885,21 +975,56 @@ fn a_known_miss_outside_the_stage_stays_out_of_the_tile_and_a_reaching_shadow_st
     let mut expected = owner(far.clone(), "oracle-far");
     let mut actual = owner(far, "live-far");
     let mut runtime = Runtime::default();
-    compare(&mut runtime, &mut actual, &mut expected, &desc, &request(-480.25, -480.375, 1.));
+    compare(
+        &mut runtime,
+        &mut actual,
+        &mut expected,
+        &desc,
+        &request(-480.25, -480.375, 1.),
+    );
     assert_eq!(runtime.stats["mode"], "demand");
     assert!(runtime.stats["resolvedCompileNodes"].as_u64().unwrap() < desc.nodes);
-    assert!(!runtime.compiler.as_ref().unwrap().doc.as_ref().unwrap().nodes.contains_key("c"));
+    assert!(
+        !runtime
+            .compiler
+            .as_ref()
+            .unwrap()
+            .doc
+            .as_ref()
+            .unwrap()
+            .nodes
+            .contains_key("c")
+    );
 
     let mut reaching = document();
     let c = reaching.nodes.get_mut("c").unwrap();
     c.transform = Transform([1., 0., 0., 1., 20_000., 500.]);
-    c.effects = serde_json::from_value(json!([{"kind":"shadow","radius":8,"x":-20000,"color":"#000000","opacity":0.8}])).unwrap();
+    c.effects = serde_json::from_value(
+        json!([{"kind":"shadow","radius":8,"x":-20000,"color":"#000000","opacity":0.8}]),
+    )
+    .unwrap();
     let desc = descriptor(&reaching);
     let mut expected = owner(reaching.clone(), "oracle-shadow");
     let mut actual = owner(reaching, "live-shadow");
     let mut runtime = Runtime::default();
-    compare(&mut runtime, &mut actual, &mut expected, &desc, &request(-480.25, -480.375, 1.));
-    assert!(runtime.compiler.as_ref().unwrap().doc.as_ref().unwrap().nodes.contains_key("c"));
+    compare(
+        &mut runtime,
+        &mut actual,
+        &mut expected,
+        &desc,
+        &request(-480.25, -480.375, 1.),
+    );
+    assert!(
+        runtime
+            .compiler
+            .as_ref()
+            .unwrap()
+            .doc
+            .as_ref()
+            .unwrap()
+            .nodes
+            .contains_key("c")
+    );
 }
 
 fn env_usize(name: &str, default: usize) -> usize {
@@ -914,7 +1039,11 @@ fn env_usize(name: &str, default: usize) -> usize {
 /// covers every root except the last row and column; each compile is still
 /// one 514px tile. A reaching shadow and a component master sit outside the
 /// first tile box and must remain in that tile's closure.
-fn spread_document(cols: usize, rows: usize, children: usize) -> (Document, String, String, String) {
+fn spread_document(
+    cols: usize,
+    rows: usize,
+    children: usize,
+) -> (Document, String, String, String) {
     let mut doc = document();
     for id in ["a", "b", "c"] {
         doc.nodes.remove(id);
@@ -938,7 +1067,14 @@ fn spread_document(cols: usize, rows: usize, children: usize) -> (Document, Stri
             for index in 0..children {
                 let child = format!("{id}_{index}");
                 rect.id = child.clone();
-                rect.transform = Transform([1., 0., 0., 1., 4. + (index % 8) as f64 * 22., 4. + (index / 8) as f64 * 16.]);
+                rect.transform = Transform([
+                    1.,
+                    0.,
+                    0.,
+                    1.,
+                    4. + (index % 8) as f64 * 22.,
+                    4. + (index / 8) as f64 * 16.,
+                ]);
                 doc.nodes.insert(child.clone(), rect.clone());
                 kids.push(child);
             }
@@ -950,8 +1086,10 @@ fn spread_document(cols: usize, rows: usize, children: usize) -> (Document, Stri
                 host.width = 48.;
                 host.height = 32.;
                 host.transform = Transform([1., 0., 0., 1., 8., 8.]);
-                host.instance =
-                    Some(serde_json::from_value(json!({"componentId": "master", "overrides": {}})).unwrap());
+                host.instance = Some(
+                    serde_json::from_value(json!({"componentId": "master", "overrides": {}}))
+                        .unwrap(),
+                );
                 doc.nodes.insert(use_master.clone(), host);
                 kids.push(use_master);
             }
@@ -1012,7 +1150,10 @@ fn shared_prepare_window_does_not_repeat_distant_roots_on_every_tile() {
     let tile_edge = (tiles as i32 - 1) * step + tile;
     let last_x = (cols as i32 - 1) * pitch;
     let last_y = (rows as i32 - 1) * pitch;
-    assert!(last_x > tile_edge && last_y > tile_edge, "the outer roots must sit outside the tile grid");
+    assert!(
+        last_x > tile_edge && last_y > tile_edge,
+        "the outer roots must sit outside the tile grid"
+    );
     let prepare_right = tile_edge.max(last_x - 64);
     let prepare_bottom = tile_edge.max(last_y - 64);
     assert!(prepare_right < last_x && prepare_bottom < last_y);
@@ -1064,7 +1205,10 @@ fn shared_prepare_window_does_not_repeat_distant_roots_on_every_tile() {
                 "cache": stats["cache"],
             });
             if first_tile.is_none() {
-                let compiled = runtime.compiler.as_ref().and_then(|engine| engine.doc.as_ref());
+                let compiled = runtime
+                    .compiler
+                    .as_ref()
+                    .and_then(|engine| engine.doc.as_ref());
                 first_tile = Some(json!({
                     "containsReach": compiled.is_some_and(|doc| doc.nodes.contains_key(&reach)),
                     "omitsFarRoot": compiled.is_some_and(|doc| !doc.nodes.contains_key(&far)),
@@ -1105,18 +1249,36 @@ fn shared_prepare_window_does_not_repeat_distant_roots_on_every_tile() {
     } else {
         eprintln!(
             "TILE_CONTEXT_SUMMARY nodes={} sumResolved={} maxResolved={} minResolved={} demandMs={:.1} oracleMs={:.1} rebuilds={} reuses={} first={}",
-            summary["nodes"], summary["sumResolvedCompileNodes"], summary["maxResolvedCompileNodes"],
-            summary["minResolvedCompileNodes"], summary["demandWallMs"].as_f64().unwrap_or(0.),
-            summary["oracleWallMs"].as_f64().unwrap_or(0.), summary["projectionRebuilds"],
-            summary["projectionReuses"], summary["firstTile"]
+            summary["nodes"],
+            summary["sumResolvedCompileNodes"],
+            summary["maxResolvedCompileNodes"],
+            summary["minResolvedCompileNodes"],
+            summary["demandWallMs"].as_f64().unwrap_or(0.),
+            summary["oracleWallMs"].as_f64().unwrap_or(0.),
+            summary["projectionRebuilds"],
+            summary["projectionReuses"],
+            summary["firstTile"]
         );
     }
     let _ = std::io::Write::flush(&mut std::io::stderr());
     let first = first_tile.unwrap();
-    assert_eq!(runtime.stats["mode"], "demand", "partial viewport must stay on the demand compiler: {}", runtime.stats);
-    assert_eq!(first["containsReach"], true, "a shadow that reaches the tile stays in the closure");
-    assert_eq!(first["containsMaster"], true, "an instance master stays in the closure");
-    assert_eq!(first["omitsFarRoot"], true, "a root outside this tile and the published extent stays out");
+    assert_eq!(
+        runtime.stats["mode"], "demand",
+        "partial viewport must stay on the demand compiler: {}",
+        runtime.stats
+    );
+    assert_eq!(
+        first["containsReach"], true,
+        "a shadow that reaches the tile stays in the closure"
+    );
+    assert_eq!(
+        first["containsMaster"], true,
+        "an instance master stays in the closure"
+    );
+    assert_eq!(
+        first["omitsFarRoot"], true,
+        "a root outside this tile and the published extent stays out"
+    );
     assert!(
         sum * 2 < desc.nodes * records.len() as u64,
         "tile compiles repeated the shared prepare context: sum {sum} max {max} source {}",
@@ -1148,7 +1310,8 @@ fn analytic_source_projection_retains_only_the_original_sketch_gradient() {
                 {"offset":1,"color":"color(srgb 0.15 0.95 0.1 / 0.4)"}
             ]
         }]
-    })).unwrap();
+    }))
+    .unwrap();
     source.nodes.insert("a".into(), node);
     let paint = &source.nodes["a"].fills[0];
     let binding = json!({"0":{"paint":paint}}).to_string();
@@ -1158,12 +1321,19 @@ fn analytic_source_projection_retains_only_the_original_sketch_gradient() {
             "unrelated":"discarded",
             "nodeMetadata": {"a":{"bindings":{"sketchSourceGradients":binding,"other":"discarded"}}}
         }
-    })).unwrap();
+    }))
+    .unwrap();
     let mut snapshot = source.clone();
     crate::sketch_gradient::retain_render_metadata(&mut snapshot).unwrap();
     let metadata = &snapshot.design_system.as_ref().unwrap().sketch_containers;
     assert_eq!(metadata.len(), 2);
-    assert_eq!(metadata["nodeMetadata"]["a"]["bindings"].as_object().unwrap().len(), 1);
+    assert_eq!(
+        metadata["nodeMetadata"]["a"]["bindings"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
 
     let desc = descriptor(&snapshot);
     let mut actual = owner(snapshot.clone(), "sketch-gradient-demand");
@@ -1187,11 +1357,21 @@ fn analytic_source_projection_retains_only_the_original_sketch_gradient() {
             _ => doc.design_system = None,
         }
         let mut engine = owner(doc, "sketch-gradient-negative");
-        let bytes = engine.compile_gpu_packet_request(&options.to_string()).unwrap();
+        let bytes = engine
+            .compile_gpu_packet_request(&options.to_string())
+            .unwrap();
         let plain = wire::scene(&bytes);
-        assert!(plain["nodes"]["a"]["fills"][0].get("sketchGradient").is_none());
+        assert!(
+            plain["nodes"]["a"]["fills"][0]
+                .get("sketchGradient")
+                .is_none()
+        );
         assert_eq!(plain["nodes"]["a"]["blend"], "normal");
-        assert!(plain["nodes"]["a"]["fills"][0].get("fixedGradient").is_some());
+        assert!(
+            plain["nodes"]["a"]["fills"][0]
+                .get("fixedGradient")
+                .is_some()
+        );
     }
 }
 
@@ -1265,19 +1445,22 @@ fn render_only_sketch_snapshot_retains_source_fonts_and_discards_cold_provenance
     }])
     .to_string();
 
-    let mut actual = Engine::new();
-    actual.load_font(&default_font).unwrap();
-    actual.install_local_fonts(&host_payload).unwrap();
-    crate::capacity::with_source_storage_scope(true, || actual.load_source_document(snapshot.clone()))
-        .unwrap();
-    actual.bind_frame_scene_scope("sketch-font-demand").unwrap();
-
-    let mut expected = Engine::new();
-    expected.load_font(&default_font).unwrap();
-    expected.install_local_fonts(&host_payload).unwrap();
-    crate::capacity::with_source_storage_scope(true, || expected.load_source_document(source))
-        .unwrap();
-    expected.bind_frame_scene_scope("sketch-font-complete").unwrap();
+    // A native source change retires the previous document's runtime
+    // faces. Install the bundled face after adoption, so this comparison
+    // cannot accidentally use a font from the developer's OS.
+    let load = |document, scope: &str| {
+        let mut engine = Engine::new();
+        engine.load_font(&default_font).unwrap();
+        crate::capacity::with_source_storage_scope(true, || engine.load_source_document(document))
+            .unwrap();
+        assert_eq!(engine.install_local_fonts(&host_payload).unwrap(), 1);
+        let retained: Value = serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
+        assert_eq!(retained[0]["postscript"], "Poppins-Bold");
+        engine.bind_frame_scene_scope(scope).unwrap();
+        engine
+    };
+    let mut actual = load(snapshot.clone(), "sketch-font-demand");
+    let mut expected = load(source, "sketch-font-complete");
 
     let mut control = Engine::new();
     control.load_font(&default_font).unwrap();
@@ -1285,7 +1468,9 @@ fn render_only_sketch_snapshot_retains_source_fonts_and_discards_cold_provenance
     stripped.design_system = None;
     crate::capacity::with_source_storage_scope(true, || control.load_source_document(stripped))
         .unwrap();
-    control.bind_frame_scene_scope("sketch-font-fallback").unwrap();
+    control
+        .bind_frame_scene_scope("sketch-font-fallback")
+        .unwrap();
 
     let desc = descriptor(&snapshot);
     let mut runtime = Runtime::default();
@@ -1322,8 +1507,14 @@ fn navigation_image_render_fit_supports_384px_opening_thumbnails() {
     assert_eq!((rendered.width, rendered.height), (384, 216));
     assert!(!rendered.png.is_empty());
     assert!(
-        crate::navigation_image::render_fit(&mut engine, doc, "page".into(), [0.0, 0.0, 1920.0, 1080.0], 385)
-            .is_err()
+        crate::navigation_image::render_fit(
+            &mut engine,
+            doc,
+            "page".into(),
+            [0.0, 0.0, 1920.0, 1080.0],
+            385
+        )
+        .is_err()
     );
 }
 
@@ -1389,8 +1580,7 @@ fn mapped_lazy_source_snapshot_retains_sketch_source_fonts_in_render_metadata() 
     let legacy_store =
         crate::scene_store::write(&legacy_path, "sketch-font-lazy:0", &snapshot, &[], &cancel)
             .unwrap();
-    let store =
-        crate::scene_store::migrate(&legacy_path, &legacy_store, &path, &cancel).unwrap();
+    let store = crate::scene_store::migrate(&legacy_path, &legacy_store, &path, &cancel).unwrap();
 
     let default_font = bundled_font();
     let poppins_bold = std::fs::read(
@@ -1437,4 +1627,38 @@ fn mapped_lazy_source_snapshot_retains_sketch_source_fonts_in_render_metadata() 
     let expected = oracle.compile_gpu_packet_request(&req_str).unwrap();
     assert_eq!(lazy.stats["mode"], "mapped-demand");
     assert_projection_equivalent(&projected, &expected);
+}
+
+#[test]
+fn bounded_superset_projection_reuses_compiler_across_narrower_adjacent_tiles() {
+    let mut source = document();
+    source.nodes.get_mut("b").unwrap().transform.0[4] = 630.;
+    let desc = descriptor(&source);
+    let mut actual = owner(source.clone(), "superset-actual");
+    let mut expected = owner(source, "superset-oracle");
+    let mut runtime = Runtime::default();
+
+    // First tile intersects both `a` and `b`.
+    compare(
+        &mut runtime,
+        &mut actual,
+        &mut expected,
+        &desc,
+        &request(-580.25, -480.375, 1.),
+    );
+    assert_eq!(runtime.stats["projectionRebuilds"], 1);
+    assert_eq!(runtime.stats["projectionReuses"], 0);
+
+    // Adjacent narrower tile intersecting only `a` (subset of `[a, b]`) must
+    // reuse the compiled superset without rebuilding the compiler.
+    compare(
+        &mut runtime,
+        &mut actual,
+        &mut expected,
+        &desc,
+        &request(-480.25, -480.375, 1.),
+    );
+    assert_eq!(runtime.stats["projectionRebuilds"], 1);
+    assert_eq!(runtime.stats["projectionReuses"], 1);
+    assert_eq!(runtime.stats["projectionDecision"], "reuse");
 }

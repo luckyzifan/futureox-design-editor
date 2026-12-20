@@ -5,12 +5,12 @@ export type AppMenuLocale = 'zh-CN' | 'en'
 type Label = { readonly 'zh-CN': string; readonly en: string }
 export type AppMenuItem =
   | { readonly type: 'separator' }
-  | { readonly type: 'command'; readonly id: string; readonly label: Label; readonly command: DesktopCommand; readonly shortcut?: string; readonly group?: string; readonly disabled?: boolean; readonly checked?: boolean }
+  | { readonly type: 'command'; readonly id: string; readonly label: Label; readonly command: DesktopCommand; readonly shortcut?: string; readonly group?: Label; readonly disabled?: boolean; readonly checked?: boolean }
 export type AppMenu = { readonly id: string; readonly label: Label; readonly items: readonly AppMenuItem[] }
 
 const sep: AppMenuItem = { type: 'separator' }
-const cmd = (id: string, zh: string, en: string, command: DesktopCommand): AppMenuItem =>
-  ({ type: 'command', id, label: { 'zh-CN': zh, en }, command })
+const cmd = (id: string, zh: string, en: string, command: DesktopCommand, group?: Label): AppMenuItem =>
+  ({ type: 'command', id, label: { 'zh-CN': zh, en }, command, group })
 
 export function appMenuLabel(label: Label, locale: AppMenuLocale): string {
   return locale === 'en' ? label.en : label['zh-CN']
@@ -217,6 +217,11 @@ const viewMenu = (sketch: boolean): AppMenu => ({
   ],
 })
 
+const kernGroup = { en: 'Kern', 'zh-CN': '字距' }
+const ligatureGroup = { en: 'Ligature', 'zh-CN': '连字' }
+const transformGroup = { en: 'Transformation', 'zh-CN': '大小写转换' }
+const listTypeGroup = { en: 'List Type', 'zh-CN': '列表类型' }
+
 const sketchMenus: AppMenu[] = [
   {
     id: 'insert',
@@ -289,7 +294,7 @@ const sketchMenus: AppMenu[] = [
       cmd('sketch-style-detach', '取消样式链接', 'Detach from Style', 'sketch-style-detach'),
       cmd('sketch-style-update', '更新样式', 'Update Style', 'sketch-style-update'),
       cmd('sketch-style-reset', '重设覆盖', 'Reset Overrides', 'sketch-style-reset'),
-      cmd('sketch-style-unlink', '取消链接', 'Unlink from Library', 'sketch-style-unlink'),
+      cmd('sketch-style-unlink', '与组件库取消关联', 'Unlink from Library', 'sketch-style-unlink'),
       cmd('sketch-style-unlink-update', '取消链接并更新样式', 'Unlink and Update Style', 'sketch-style-unlink-update'),
       cmd('sketch-style-select-layers', '选择使用此样式的图层', 'Select Layers Using Style', 'sketch-style-select-layers'),
       cmd('sketch-style-open-assets', '在资源视图中打开', 'Open in Assets View', 'sketch-style-open-assets'),
@@ -342,11 +347,9 @@ const sketchMenus: AppMenu[] = [
       cmd('flatten-to-bitmap', '拼合选中图像', 'Flatten Selection to Bitmap', 'flatten-to-bitmap'),
       cmd('resize-to-original-size', '原始尺寸', 'Resize to Original Size', 'resize-to-original-size'),
       cmd('edit-bitmap', '编辑位图', 'Edit Bitmap', 'edit-bitmap'),
-      cmd('outline-stroke', '轮廓化描边', 'Outline Stroke', 'outline-stroke'),
+      cmd('outline-stroke', '轮廓化', 'Convert to Outlines', 'outline-stroke'),
       cmd('convert-vector', '转换为矢量', 'Convert to Vector', 'convert-vector'),
       sep,
-      cmd('group', '编组', 'Group', 'group'),
-      cmd('ungroup', '取消编组', 'Ungroup', 'ungroup'),
       cmd('select-containing-symbol', '选择包含的组件', 'Select Containing Component', 'select-containing-symbol'),
     ],
   },
@@ -364,23 +367,23 @@ const sketchMenus: AppMenu[] = [
       cmd('decrease-font-size', '减小字号', 'Smaller', 'decrease-font-size'),
       cmd('sketch-text-on-path', '路径文本', 'Text on Path', 'sketch-text-on-path'),
       sep,
-      cmd('text-kern-default', '使用默认字距', 'Use Default Kerning', 'text-kern-default'),
-      cmd('text-kern-none', '不使用字距', 'Use No Kerning', 'text-kern-none'),
-      cmd('decrease-letter-spacing', '收紧字距', 'Tighten', 'decrease-letter-spacing'),
-      cmd('increase-letter-spacing', '放宽字距', 'Loosen', 'increase-letter-spacing'),
+      cmd('text-kern-default', '使用默认', 'Use Default', 'text-kern-default', kernGroup),
+      cmd('text-kern-none', '不使用', 'Use None', 'text-kern-none', kernGroup),
+      cmd('decrease-letter-spacing', '收紧字距', 'Tighten', 'decrease-letter-spacing', kernGroup),
+      cmd('increase-letter-spacing', '放宽字距', 'Loosen', 'increase-letter-spacing', kernGroup),
       sep,
-      cmd('text-ligature-default', '使用默认连字', 'Use Default Ligatures', 'text-ligature-default'),
-      cmd('text-ligature-none', '不使用连字', 'Use No Ligatures', 'text-ligature-none'),
-      cmd('text-ligature-all', '使用全部连字', 'Use All Ligatures', 'text-ligature-all'),
+      cmd('text-ligature-default', '使用默认', 'Use Default', 'text-ligature-default', ligatureGroup),
+      cmd('text-ligature-none', '不使用', 'Use None', 'text-ligature-none', ligatureGroup),
+      cmd('text-ligature-all', '使用全部', 'Use All', 'text-ligature-all', ligatureGroup),
       sep,
-      cmd('text-case-none', '无大小写转换', 'No Case Change', 'text-case-none'),
-      cmd('text-case-upper', '全部大写', 'Uppercase', 'text-case-upper'),
-      cmd('text-case-lower', '全部小写', 'Lowercase', 'text-case-lower'),
+      cmd('text-case-none', '无', 'None', 'text-case-none', transformGroup),
+      cmd('text-case-upper', '全部大写', 'Uppercase', 'text-case-upper', transformGroup),
+      cmd('text-case-lower', '全部小写', 'Lowercase', 'text-case-lower', transformGroup),
       sep,
-      cmd('text-list-none', '无列表', 'No List', 'text-list-none'),
-      cmd('text-numbered-list', '编号列表', 'Numbered List', 'text-numbered-list'),
-      cmd('text-bullet-list', '符号列表', 'Bullet List', 'text-bullet-list'),
-      cmd('text-list-options', '列表选项…', 'List Options…', 'text-list-options'),
+      cmd('text-list-none', '无', 'None', 'text-list-none', listTypeGroup),
+      cmd('text-numbered-list', '编号列表', 'Numbered', 'text-numbered-list', listTypeGroup),
+      cmd('text-bullet-list', '符号列表', 'Bullet', 'text-bullet-list', listTypeGroup),
+      cmd('text-list-options', '列表选项…', 'List Options…', 'text-list-options', listTypeGroup),
       sep,
       cmd('text-align-left', '左对齐', 'Align Left', 'text-align-left'),
       cmd('text-align-center', '居中对齐', 'Align Center', 'text-align-center'),
@@ -436,7 +439,7 @@ const sketchMenus: AppMenu[] = [
       cmd('sketch-smart-v-center', '居中', 'Middle', 'sketch-smart-v-center'),
       cmd('sketch-smart-btt', '从下往上', 'Bottom to Top', 'sketch-smart-btt'),
       cmd('sketch-smart-ltr', '从左往右', 'Left to Right', 'sketch-smart-ltr'),
-      cmd('sketch-smart-h-center', '水平居中', 'Center', 'sketch-smart-h-center'),
+      cmd('sketch-smart-h-center', '居中对齐', 'Center', 'sketch-smart-h-center'),
       cmd('sketch-smart-rtl', '从右往左', 'Right to Left', 'sketch-smart-rtl'),
       cmd('sketch-choose-smart-layout', '选择智能布局…', 'Choose Smart Layout…', 'sketch-choose-smart-layout'),
       cmd('sketch-toggle-smart-layout-pause', '暂停智能布局', 'Pause Smart Layout', 'sketch-toggle-smart-layout-pause'),
@@ -474,7 +477,7 @@ const figmaMenus: AppMenu[] = [
     id: 'object',
     label: { 'zh-CN': '对象', en: 'Object' },
     items: [
-      cmd('frame-selection', '编组画框', 'Frame Selection', 'frame-selection'),
+      cmd('frame-selection', '编组为画框', 'Frame Selection', 'frame-selection'),
       cmd('group', '编组', 'Group', 'group'),
       cmd('ungroup', '取消编组', 'Ungroup', 'ungroup'),
       sep,

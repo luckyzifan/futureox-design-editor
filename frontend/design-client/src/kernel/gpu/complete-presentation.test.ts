@@ -188,3 +188,37 @@ test.each(['unseen-paint','zoom','disabled','mixed-owner'])(
     expect((f.presenter as any).drawn).toBe(original)
     expect(f.reports.at(-1)?.coverageDeferred).toBe(1)
   })
+
+test.each(['release','replace','redraw','idle'] as const)('an aliased exact viewport retires once on %s', action => {
+  vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS','1')
+  const f=descriptorPresenter(()=>{}), owner={}, view={x:0,y:0,zoom:1}
+  try {
+    const tile=f.presenter.capture(16,16,undefined,{owner,contract:'r',raster:{view,rect:{x:0,y:0,w:16,h:16}}})
+    const resource=Object.assign(tile.texture,{format:'rgba8unorm'}) as unknown as {destroyCalls:number}
+    f.presenter.tagExactTile(tile.id,owner,'r',0)
+    f.presenter.draw(frame([item(tile.id,16)]))
+    expect(f.presenter.residentBytes).toBe(16*16*4)
+    expect(resource.destroyCalls).toBe(0)
+    if (action==='release') f.presenter.release([tile.id])
+    if (action==='replace') f.presenter.replace(tile.id,f.presenter.capture(16,16).id)
+    if (action==='idle') f.presenter.reclaimIdle()
+    if (action==='redraw') {
+      f.presenter.draw({...frame([item(tile.id,16)]),view:{x:0,y:0,zoom:1.25}})
+      expect(f.presenter.residentBytes).toBe(16*16*8)
+    }
+    expect(resource.destroyCalls).toBe(0)
+    f.presenter.dispose()
+    expect(resource.destroyCalls).toBe(1)
+  } finally { f.presenter.dispose(); vi.unstubAllEnvs() }
+})
+
+test('a submitted GPU motion frame does not certify exact detail',()=>{
+  const f=descriptorPresenter(()=>{})
+  try {
+    const tile=f.presenter.capture(16,16)
+    f.presenter.draw({...frame([item(tile.id,16)]),zoomSample:true})
+    expect(f.reports.at(-1)).toMatchObject({presented:{preview:true,previewGaps:[]},qualityTerminal:false,nativeCoverageComplete:false})
+    f.presenter.draw(frame([item(tile.id,16)]))
+    expect(f.reports.at(-1)).toMatchObject({presented:{preview:false}})
+  } finally { f.presenter.dispose() }
+})

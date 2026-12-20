@@ -288,8 +288,9 @@ test('a guarded 100-leaf move only sends matrices and a mixed edit keeps the ful
     const commit = f.render(moved, options), second = await f.next(2)
     expect(second.patchBaseReceipt).toEqual(receipt())
     expect(second.transformOnly).toBe(true)
-    const { expandTransformOnlyPatch } = await import('./interaction-patch-transforms')
-    expect(expandTransformOnlyPatch(f.document, JSON.parse(second.documentPatch)).nodes).toEqual(moved.nodes)
+    const { expandTransformOnlyPatch, parseCompactTransformWire } = await import('./interaction-patch-transforms')
+    expect(second.documentPatch.startsWith('{"transforms":')).toBe(true)
+    expect(expandTransformOnlyPatch(f.document, parseCompactTransformWire(second.documentPatch)).nodes).toEqual(moved.nodes)
     f.ack(second, receipt('2')); f.finish(second); await commit
 
     const id = shapes[0].id
@@ -319,7 +320,8 @@ test('translating a large inline-image background layer sends compact transformO
     expect(two.patchBaseReceipt).toEqual(receipt('base-1'))
     expect(two.document).toBeUndefined()
     expect(two.documentPatch.length).toBeLessThan(256)
-    expect(JSON.parse(two.documentPatch)).toEqual({ [bg.id]: [1, 0, 0, 1, 48, -16] })
+    expect(two.documentPatch.startsWith('{"transforms":')).toBe(true)
+    expect(JSON.parse(two.documentPatch)).toEqual({ transforms: { [bg.id]: [1, 0, 0, 1, 48, -16] } })
     // Must not bounce a 200 KiB patch through native serializer
     expect(f.native.request).toHaveBeenCalledTimes(nativeCallsBefore)
 

@@ -1,13 +1,6 @@
-/** Opt-in 120Hz/240Hz Worker-owned OffscreenCanvas swapchain & lock-free seqlock
- * camera reprojection channel (`VITE_DESIGN_WORKER_OFFSCREEN_PRESENT === '1'`).
- *
- * Eliminates the ~68Hz main-thread `onSubmittedWorkDone` -> `transferToImageBitmap`
- * fence roundtrip by transferring the WebGPU `OffscreenCanvas` swapchain directly
- * to the render Worker (`ResidentPresenter` `atomic = false`) and synchronizing
- * pointer/wheel camera updates via a 64-byte cache-line-aligned seqlock mailbox.
- *
- * Strictly opt-in (`AGENTS.md` Rule 1 & Rule 2): when disabled (the default),
- * `ResidentPresenter` keeps its unchanged `ImageBitmap` atomic handoff. */
+/** Optional direct worker presentation for the resident SDR canvas.
+ * Never transform a live swapchain via main-thread bitmap reprojection.
+ * The shared camera is a coalescing hint, never an authority for pixels. */
 import { evaluateRenderGeneration, isOptInFlagEnabled } from '../render-flag-policy'
 
 export type CameraSnapshot = Readonly<{
@@ -56,8 +49,8 @@ function assertValidCameraInput(input: {
   dpr: number
 }): void {
   const { generation, view, width, height, dpr } = input
-  if (!Number.isSafeInteger(generation) || generation < 0) {
-    throw new RangeError('Camera mailbox generation must be a non-negative safe integer')
+  if (!Number.isSafeInteger(generation) || generation < 0 || generation > 0x7fff_ffff) {
+    throw new RangeError('Camera mailbox generation must be a non-negative int32')
   }
   if (
     !Number.isFinite(view.x) ||
@@ -128,7 +121,7 @@ export class CameraSeqlockMailbox {
       this.f64[F64_WIDTH] = input.width
       this.f64[F64_HEIGHT] = input.height
       this.f64[F64_DPR] = input.dpr
-      const even = (odd + 1) & 0x7fff_fffe
+      const even = ((odd + 1) & 0x7fff_fffe) || 2
       Atomics.store(this.i32, SEQ_INDEX, even)
       Atomics.notify(this.i32, SEQ_INDEX, 1)
       return even >>> 1
@@ -230,4 +223,46 @@ export function computeCameraReprojectionQuad(
     box: Object.freeze([dstX, dstY, dstW, dstH] as const),
     uv: Object.freeze([0, 0, 1, 1] as const),
   })
+}
+
+
+type DisplayCamera = Pick<CameraSnapshot, 'view' | 'width' | 'height' | 'dpr'> & {
+  panGesture?: boolean; interaction?: boolean; terminalQuality?: unknown
+}
+
+export function sameDisplayViewport(a: DisplayCamera, b: DisplayCamera) {
+  return a.width === b.width && a.height === b.height && a.dpr === b.dpr &&
+    a.view.x === b.view.x && a.view.y === b.view.y && a.view.zoom === b.view.zoom
+}
+
+export function directWorkerCanvas(canvas: HTMLCanvasElement) {
+  return workerOffscreenPresentEnabled(import.meta.env ?? {}) &&
+    typeof OffscreenCanvas !== 'undefined' && typeof canvas.transferControlToOffscreen === 'function'
+}
+
+/** One shared clock per canvas attachment. On non-isolated hosts normal
+ * ordered frame messages still carry the complete camera and tile list. */
+export function newWorkerCamera(atomic: boolean) {
+  if (!atomic && workerOffscreenPresentEnabled(import.meta.env ?? {}) &&
+      globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined')
+    return new CameraSeqlockMailbox()
+}
+
+export function publishWorkerPan(mailbox: CameraSeqlockMailbox | undefined, frame: DisplayCamera) {
+  if (!mailbox || !frame.panGesture || frame.interaction || frame.terminalQuality) return
+  try { mailbox.publish({ ...frame, generation: 1 }) }
+  catch (error) {
+    // The full display command retains its own validation and error path.
+    if (!(error instanceof RangeError)) throw error
+  }
+}
+
+/** When the sender has already moved, give the existing coalescer a turn.
+ * Never mix a newer transform with old overlay positions or acknowledge an
+ * unseen request. If no further command arrives the queued frame still runs. */
+export function deferWorkerPan(mailbox: CameraSeqlockMailbox | undefined, frame: DisplayCamera) {
+  if (!mailbox || !frame.panGesture || frame.interaction || frame.terminalQuality) return false
+  const latest = mailbox.read(1)
+  return !!latest && latest.width === frame.width && latest.height === frame.height &&
+    latest.dpr === frame.dpr && latest.view.zoom === frame.view.zoom && !sameDisplayViewport(latest, frame)
 }

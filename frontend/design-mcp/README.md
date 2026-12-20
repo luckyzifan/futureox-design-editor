@@ -91,6 +91,45 @@ The client model runs the workflow; the server only executes supported operation
 4. Apply only the justified fine edit, refresh state and inspect again. Stop on satisfaction, budget exhaustion, repeated failures, unavailable capabilities or a user decision.
 5. Export and report real warnings. HTML/CSS is approximate; native JSON / binary `.fd` preserves the design model.
 
+### Deliver editable files from one revision
+
+For spatial targeting, call `design_node_find` with up to 32 world-space regions in one request. Each layer is returned once, in identifier order, even if multiple boxes match. A zero-size box is a point query. Bounds match `node.get`, including rotated ancestors. Use visibility and lock filters as needed. Bounds do not describe occlusion or effect pixels.
+
+```json
+{
+  "name": "design_node_find",
+  "arguments": {
+    "params": {
+      "regions": [
+        { "x": 0, "y": 0, "width": 480, "height": 320 },
+        { "x": 600, "y": 40, "width": 200, "height": 160 }
+      ],
+      "visible": true,
+      "locked": false,
+      "limit": 50
+    }
+  }
+}
+```
+
+After the last edit, call `design_document_get` again. Use the returned document ID, session and revision in the following `tools/call` example. The full Design catalog advertises `design_document_exportFiles` under its own read permission. Narrow the unique format list to the files the user requested.
+
+```json
+{
+  "name": "design_document_exportFiles",
+  "arguments": {
+    "documentId": "replace-with-current-document-id",
+    "session": 3,
+    "expectedRevision": 14,
+    "params": { "formats": ["fd", "sketch", "fig"] }
+  }
+}
+```
+
+The desktop file worker encodes one authored snapshot with the shared kernel codecs. Match each `files[].field` to `resources[].field` and save the corresponding `resources/read` blob with the supplied filename. The adapter returns expiring resource links, accepts no output paths and publishes all requested siblings together. If metadata is externalized, read the `$metadata` resource first. The 32 MiB frame budget covers the whole base64 payload and reserves 64 KiB for framing.
+
+The native FXDK v2 FD file preserves the model. Sketch and strict FIG are editable compatibility exports. Report each file’s warnings, including storage and formatting limitations. No automatic baking or relaxed FIG retry is allowed. A rejected format, stale snapshot or resource-budget failure publishes no new files. Refresh stale state and ask only for approved formats when changing the requested set.
+
 The `create_design_system_rules` prompt guides a client to draft Markdown from the available local token, style, component and context tools and the project's confirmed conventions. Retrieve it with `prompts/get` without arguments. The client returns the draft for review and saves it when the user requests a project file change.
 
 The adapter does not enforce or execute model iterations. No prompt authorizes unrelated edits, external asset fetching, publishing, shell/eval or an autonomous background AI loop.
@@ -134,11 +173,11 @@ leaf-level component inheritance or pixel equivalence.
 
 Small read/query results retain the actual shared operation envelope. Each default `tools/call` response is capped at **256 KiB**, including text and structured output; large queries return `result_too_large` and must be narrowed or paginated. This limit is distinct from the 32 MiB explicit file-transfer frame limit.
 
-Export tools are **resource-first**: `structuredContent.result` contains metadata, `resourceOnly: true`, and `resources: [{field, encoding, uri, mimeType, bytes}]`. HTML, CSS, SVG/native JSON content, native FD/Sketch base64 and nonempty code asset manifests are omitted from inline tool output. Large export metadata has its own `$metadata` JSON resource. The direct shared operation API is unchanged.
+Export tools are **resource-first**: `structuredContent.result` contains metadata, `resourceOnly: true`, and `resources: [{field, encoding, uri, mimeType, bytes}]`. HTML, CSS, SVG/native JSON content, native FD/Sketch/FIG base64 and nonempty code asset manifests are omitted from inline tool output. Large export metadata has its own `$metadata` JSON resource. The direct shared operation API is unchanged.
 
 `resources/read` is an explicit client file-saving action and returns the exact original text or binary blob. A saving client reconstructs `text` fields from `contents[0].text`, `base64` fields from `.blob`, `json` fields by parsing `.text`, and `data-url` fields from the MIME type plus blob; `$metadata` JSON merges the remaining export metadata. Save each export before requesting another large export, which can evict it. For AI inspection use bounded `context.get` / node queries rather than reading font/base64 files into model context.
 
-`futureox-design://automation/capabilities` exposes real schemas, transport limits, and the explicit local-first `collaboration` scope (`branching: false`, `conflictMerge: false`, `authorityFromLocalProfile: false`). Unsupported branching/merge tool calls fail closed with structured `unsupported_feature` (`document_branching_merge`) instead of guessing conflict winners. Resources are actual generated HTML, CSS, SVG, native JSON, native `.fd` or `.sketch` files, plus asset/metadata manifests. Files remain inert; the adapter does not execute HTML/SVG. Small actual PNG/JPEG/WebP previews may be MCP images; larger previews use exact blob resources. There is no re-rendering, resizing or placeholder screenshot.
+`futureox-design://automation/capabilities` exposes real schemas, transport limits, and the explicit local-first `collaboration` scope (`branching: false`, `conflictMerge: false`, `authorityFromLocalProfile: false`). Unsupported branching/merge tool calls fail closed with structured `unsupported_feature` (`document_branching_merge`) instead of guessing conflict winners. Resources are actual generated HTML, CSS, SVG, native JSON, native `.fd`, `.sketch` or `.fig` files, plus asset/metadata manifests. Files remain inert; the adapter does not execute HTML/SVG. Small actual PNG/JPEG/WebP previews may be MCP images; larger previews use exact blob resources. There is no re-rendering, resizing or placeholder screenshot.
 
 The session-only export cache holds 20 artifacts / 32 MiB stored text or base64. Each resource must fit the cache and 32 MiB response frame with envelope reserve. All files for one export are admitted atomically. If they cannot fit, the tool returns `artifact_unavailable` with a narrow/split instruction; it never silently drops bytes or falls back to inline file payloads. Oldest entries are evicted, and MCP disconnect clears everything. For a backend with a host-owned terminal signal, terminal disconnect or grant revocation also synchronously clears its associated server cache; `resources/list` and `resources/read` then return `-32000` (authorization session ended), not an empty success. An unknown or evicted URI in a live session returns `-32002`. A new authorized backend/server never restores an old cache. This cache is an export snapshot, never a design source of truth.
 

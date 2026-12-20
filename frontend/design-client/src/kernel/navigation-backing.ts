@@ -36,14 +36,25 @@ function screen(target: CameraWindow): ScreenRect {
   return { x: 0, y: 0, width: target.width, height: target.height }
 }
 
-/** Uncovered parts of the target, including physical scissors the GPU actually
- * filled with the navigation background. Authored white is never inferred.
- * Screen rectangles of `frame` that do not cover `target`. A preview
- * without a gap list still has these margins: hiding them is the gray ring
- * around a 3200% crop. Internal preview holes stay unknown. */
-function frameMargins(frame: CameraWindow, target: CameraWindow): ScreenRect[] {
-  const viewport = screen(target), rect = project(frame, target), inside = intersect(viewport, rect)
-  if (!inside) return [viewport]
+/** A yes/no coverage check needs no strip array. Keep the strict edge
+ * comparison and the same minimum intersection as intersect(). Preview
+ * holes still need the original scissor-by-scissor coverage check. */
+function coversViewport(frame: CameraWindow, target: CameraWindow) {
+  const scale = target.view.zoom / frame.view.zoom
+  const x = target.view.x - frame.view.x * scale
+  const y = target.view.y - frame.view.y * scale
+  return target.width > 1e-6 && target.height > 1e-6 && x <= 0 && y <= 0 &&
+    x + frame.width * scale >= target.width && y + frame.height * scale >= target.height
+}
+
+function hasFullPixels(frame: ResidentAcknowledgement, target: CameraWindow) {
+  return frame.preview && frame.previewGaps?.length !== 0
+    ? missing(frame, target)?.length === 0
+    : coversViewport(frame, target)
+}
+
+function outsideStrips(inside: ScreenRect, target: CameraWindow): ScreenRect[] {
+  if (inside.x === 0 && inside.y === 0 && inside.width === target.width && inside.height === target.height) return []
   const right = inside.x + inside.width, bottom = inside.y + inside.height
   return [
     { x: 0, y: 0, width: inside.x, height: target.height },
@@ -53,14 +64,14 @@ function frameMargins(frame: CameraWindow, target: CameraWindow): ScreenRect[] {
   ].filter(gap => gap.width > 0 && gap.height > 0)
 }
 
-function missing(frame: ResidentAcknowledgement, target: CameraWindow): ScreenRect[] | undefined {
+function missing(frame: ResidentAcknowledgement, target: CameraWindow, marginsOnlyIfUnknown = false): ScreenRect[] | undefined {
   const viewport = screen(target), rect = project(frame, target), inside = intersect(viewport, rect)
   // A preview that misses the viewport still owes the whole screen. Unknown
   // internal holes must not hide that fact.
   if (!inside) return [viewport]
-  const gaps = frameMargins(frame, target)
+  const gaps = outsideStrips(inside, target)
   if (frame.preview) {
-    if (!frame.previewGaps || frame.previewGaps.length > MAX_NAVIGATION_GAPS) return
+    if (!frame.previewGaps || frame.previewGaps.length > MAX_NAVIGATION_GAPS) return marginsOnlyIfUnknown ? gaps : undefined
     const scale = target.view.zoom / (frame.view.zoom * frame.dpr)
     for (const gap of frame.previewGaps) {
       const area = intersect(inside, { x: rect.x + gap.x * scale, y: rect.y + gap.y * scale,
@@ -107,7 +118,7 @@ export function canProjectCoalescedZoom(
       live.zoom === committed.zoom ||
       !previewCameraScaleWithinLimit(backing.view.zoom, live.zoom)) return false
   const target: CameraWindow = { view: live, width, height }
-  if (live.zoom >= backing.view.zoom) return missing(backing, target)?.length === 0
+  if (live.zoom >= backing.view.zoom) return hasFullPixels(backing, target)
   return canProjectOutward && (!backing.preview ||
     (backing.previewGaps !== undefined && backing.previewGaps.length <= MAX_NAVIGATION_GAPS))
 }
@@ -124,11 +135,11 @@ export function redundantActiveZoomComposite(
       backing.dpr !== target.dpr ||
       (backing.view.x === target.view.x && backing.view.y === target.view.y && backing.view.zoom === target.view.zoom) ||
       !previewCameraScaleWithinLimit(backing.view.zoom, target.view.zoom) ||
-      missing(backing, target)?.length !== 0) return false
-  const accepted = new Set(backing.ids)
+      !hasFullPixels(backing, target)) return false
+  const accepted = backing.ids.length > 8 && activeGpuTiles.length > 1 ? new Set(backing.ids) : undefined
   const backingDensity = backing.view.zoom * backing.dpr
   return activeGpuTiles.every(tile =>
-    accepted.has(tile.gpuTile) && tile.zoom <= backingDensity + 1e-6)
+    (accepted?.has(tile.gpuTile) ?? backing.ids.includes(tile.gpuTile)) && tile.zoom <= backingDensity + 1e-6)
 }
 
 /** Decide whether an active wheel-zoom camera sample can stay on main-thread CSS
@@ -140,6 +151,7 @@ export function canDeferActiveZoomComposite(
   target: CameraWindow & { dpr: number },
   activeGpuTiles: readonly { gpuTile: number; zoom: number }[],
   hasOutwardHistory: boolean | (() => boolean),
+  completeReversal?: () => boolean,
 ) {
   if (!backing || backing.interaction || !activeGpuTiles.length ||
       backing.dpr !== target.dpr ||
@@ -148,31 +160,36 @@ export function canDeferActiveZoomComposite(
   }
   const gapFreeBacking = !backing.preview || ((backing.zoomUnderlay === true || backing.previewGaps !== undefined) && !(backing.previewGaps?.length))
   if (!gapFreeBacking) return false
-  const accepted = new Set(backing.ids)
+  const accepted = backing.ids.length > 8 && activeGpuTiles.length > 1 ? new Set(backing.ids) : undefined
   const backingDensity = backing.view.zoom * backing.dpr
   if (target.view.zoom >= backing.view.zoom) {
     // Zooming in: if any active tile brings a new GPU handle that is sharper
     // than the current backing density, let ResidentPresenter promote it now!
     const hasNewSharperTile = activeGpuTiles.some(tile =>
-      !accepted.has(tile.gpuTile) && tile.zoom > backingDensity * (1 + 1e-6))
+      !(accepted?.has(tile.gpuTile) ?? backing.ids.includes(tile.gpuTile)) && tile.zoom > backingDensity * (1 + 1e-6))
     if (hasNewSharperTile) return false
     // Past 2× the current projection still owns the best available pixels.
     return !previewCameraScaleWithinLimit(backing.view.zoom, target.view.zoom) ||
-      frameMargins(backing, target).length === 0
+      coversViewport(backing, target)
   }
   // Reverse / zoom-out during active wheel input:
   // Only defer when either `backing` itself covers `target` without gaps, OR
   // warm `NavigationBacking` history covers the exposed outward margins (#60)
   // AND no new near-target GPU tile has arrived yet.
-  const holes = frameMargins(backing, target)
-  if (holes.length === 0) {
-    return activeGpuTiles.every(tile => accepted.has(tile.gpuTile))
+  if (coversViewport(backing, target)) {
+    return activeGpuTiles.every(tile => (accepted?.has(tile.gpuTile) ?? backing.ids.includes(tile.gpuTile)))
   }
   // History coverage can walk many saved regions. It is relevant only for
   // zoom-out margins that the accepted frame cannot cover by itself.
   if (!(typeof hasOutwardHistory === 'function' ? hasOutwardHistory() : hasOutwardHistory)) return false
+  // A verified, replayable viewport may already have every newly exposed
+  // pixel in the acknowledged history. Keep the CSS camera live instead of
+  // repeatedly replacing its backing with an intermediate motion preview.
+  // Sharper tiles, incomplete history, and every settled camera still submit.
+  if (completeReversal && !backing.preview && previewCameraScaleWithinLimit(backing.view.zoom,target.view.zoom) &&
+      activeGpuTiles.every(tile => tile.zoom <= backingDensity + 1e-6) && completeReversal()) return true
   const minNearDensity = target.view.zoom * target.dpr * 0.5
-  const hasNewNearTile = activeGpuTiles.some(tile => !accepted.has(tile.gpuTile) && tile.zoom >= minNearDensity - 1e-6)
+  const hasNewNearTile = activeGpuTiles.some(tile => !(accepted?.has(tile.gpuTile) ?? backing.ids.includes(tile.gpuTile)) && tile.zoom >= minNearDensity - 1e-6)
   return !hasNewNearTile
 }
 
@@ -473,6 +490,11 @@ export class NavigationBacking {
    * atlases can cover every on-page pixel lost on wheel reversal before every
    * distant overview tile finishes copying. */
   reversibleBasis(backing: ResidentAcknowledgement, next: ResidentAcknowledgement, bounds?: ScreenRect): CameraWindow | undefined {
+    // A complete page atlas may exclude the pasteboard surrounding a
+    // fitted page. Check the actual painted intersection first. Requiring
+    // the atlas to cover empty margins stalls every inward GPU zoom frame.
+    if (import.meta.env?.VITE_DESIGN_GPU_ZOOM !== '0' && bounds && this.coversPage(next,backing,bounds))
+      return {view:{...backing.view},width:backing.width,height:backing.height}
     if (this.completeFrame) return this.completeFrame
     if (bounds && this.coversPage(next, backing, bounds))
       return { view: { ...backing.view }, width: backing.width, height: backing.height }
@@ -511,15 +533,20 @@ export class NavigationBacking {
 
   show(backing: ResidentAcknowledgement, target: CameraWindow) {
     if (!this.frame || !this.clip || !this.surface) return
-    const rect = project(this.frame, target)
     // A far atlas is blurry, not a reason to leave the hole blank. Camera
     // reprojection hides this layer once a closer covering image exists.
     // A preview crop often has no gap list. `missing` then refuses to certify
     // the interior, which also used to hide the wide page in the margin.
-    const holes = missing(backing, target) ?? frameMargins(backing, target)
-    const covered = this.coverage(target)
-    const repairs = holes?.flatMap(hole => covered.flatMap(region => intersect(region,hole) ?? []))
-    if (!repairs?.length) { this.hide(); return }
+    const holes = missing(backing, target, true)
+    if (!holes?.length) { this.hide(); return }
+    const rect = project(this.frame, target)
+    const covered = this.atlas && !this.atlas.complete ? this.coverage(target) : [rect]
+    const repairs: ScreenRect[] = []
+    for (const hole of holes) for (const region of covered) {
+      const area = intersect(region, hole)
+      if (area) repairs.push(area)
+    }
+    if (!repairs.length) { this.hide(); return }
     const path = repairs.map(({x,y,width,height}) => `M${x} ${y}h${width}v${height}h${-width}Z`).join(' ')
     const key = [rect.x,rect.y,rect.width,rect.height,path].join('/')
     if (key === this.lastClip) return
@@ -532,7 +559,7 @@ export class NavigationBacking {
   }
 
   hide() {
-    if (this.clip) this.clip.style.display = 'none'
+    if (this.clip && this.clip.style.display !== 'none') this.clip.style.display = 'none'
     this.lastClip = ''
   }
   dispose() {

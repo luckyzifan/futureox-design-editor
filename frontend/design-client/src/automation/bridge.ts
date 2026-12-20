@@ -1,3 +1,5 @@
+import { exportDesignFilesInWorker } from '../import-file-worker'
+import type { DesignAutomationApi } from './core'
 import { SVG_ARTIFACT_LIMITS } from '../svg-artifact'
 import { KERNEL_ERROR_CODES } from '../kernel/error-codes'
 import { captureSvgArtifact, vectorArtifactMethods, vectorArtifactParams } from './vector-artifact'
@@ -64,12 +66,14 @@ export interface DesktopAutomationTransport {
   onCancel(callback: (value: { requestId: string }) => void): () => void
 }
 interface AutomationApi {
+  prepareDesignFiles?: DesignAutomationApi['prepareDesignFiles']
   execute(request: unknown): AutomationResponse
   capabilities(): AutomationCapabilities
   methods(): AutomationMethod[]
 }
 export interface BridgeDependencies {
   api?: AutomationApi
+  exportFiles?: typeof exportDesignFilesInWorker
   capturePreview?: typeof captureDesignPreview
   captureRaster?: typeof captureRaster
   captureSvgArtifact?: typeof captureSvgArtifact
@@ -98,7 +102,7 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
   const raster = dependencies.captureRaster ?? captureRaster
   const vector = dependencies.captureSvgArtifact ?? captureSvgArtifact
   const artifacts = new Map<string, { blob: Blob; owner: string; expires: number; revision: number; kind: 'vector'|'raster'; format?:'svg'|'svgz' }>()
-  let rasterBusy = false
+  let rasterBusy = false, filesBusy = false
   const pruneArtifacts = () => { for (const [id, a] of artifacts) if (a.expires <= Date.now()) artifacts.delete(id) }
   const capabilities = (scope: 'read' | 'write') => ({ ...api.capabilities(), vectorArtifact: { limits: SVG_ARTIFACT_LIMITS, storage: RASTER_LIMITS, transport: 'session-local handles; vector.read chunks; vector.release', embeddedFonts: 'whole local TTF/OTF plus bundled default; explicit redistribution permission' }, raster: { renderer: 'product-cpu-export', backend: 'cpu', limits: RASTER_LIMITS, pngTransparency: 'preserved', jpegQuality: 100, webpCompression: 'lossless', transport: 'session-local handles; raster.read chunks; raster.release' }, methods: methods.filter(method => scope === 'write' || !method.mutates), preview: { renderer: 'product-cpu-export', backend: 'cpu', formats: PREVIEW_FORMATS, screenshot: false, gpuDisplayPixelEquivalence: false, runtime: typeof Worker === 'function' ? 'worker-available-unprobed' : 'worker-unavailable', limits: PREVIEW_LIMITS, transport: 'Inline MCP image content for small PNG, JPEG, or WebP; exact bytes for every format in session-local resources' } })
   const active = new Map<string, AbortController>()
@@ -283,11 +287,26 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
         const { assets: _assets, ...metadata } = result
         await respond(payload.requestId, { ...envelope, ok: true, result: { ...metadata, format: 'futureox.design-raster.v1', documentId, session, revision, files, limits: RASTER_LIMITS } }); return
       }
+      if (request.method === 'document.exportFiles' && api.prepareDesignFiles &&
+          (dependencies.exportFiles || typeof Worker === 'function')) {
+        if (filesBusy) throw bridgeError('EXPORT_BUSY', 'An editable export is still running')
+        const { response, job } = api.prepareDesignFiles(request)
+        if (!response.ok) { await respond(payload.requestId, response); return }
+        if (!job) throw bridgeError('INVALID_REQUEST', 'Missing admitted export snapshot')
+        filesBusy = true
+        try {
+          const result = await runAsync(() => (dependencies.exportFiles ?? exportDesignFilesInWorker)(job, controller.signal))
+          check()
+          if (editor.state.version !== revision) throw bridgeError('STALE_REVISION', 'The document changed during editable export')
+          await respond(payload.requestId, { ...response, result }, true)
+        } finally { filesBusy = false }
+        return
+      }
       if (request.method !== 'preview.capture') {
         // The shared API owns validation, fenced atomic writes and history.
         // This path is synchronous: no partially-applied asynchronous edits.
         check()
-        await respond(payload.requestId, api.execute(request), ['document.export', 'sketch.export', 'clipboard.export'].includes(request.method))
+        await respond(payload.requestId, api.execute(request), ['document.export', 'document.exportFiles', 'sketch.export', 'clipboard.export'].includes(request.method))
         return
       }
       if (request.expectedRevision !== undefined && (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision !== revision)) throw bridgeError('REVISION_CONFLICT', 'The design revision changed')

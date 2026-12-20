@@ -67,3 +67,72 @@ test('blended fragments retain backdrop and LRU touch preserves equal-density dr
   expect([...touchCompositeContributors(live, used).keys()]).toEqual(['hidden', 'a', 'b'])
   expect([...live.keys()]).toEqual(['hidden', 'a', 'b'])
 })
+
+test('unchanged validated frame and eligible items reuse the cached contributor Set', () => {
+  const value = tile('cached', 2), live = new Map([[value.key, value]]), ready = new Set([value.key])
+  const captured = frame([value]), used = visibleCompositeContributors(captured, owner, live, ready)
+  expect(used).toEqual(new Set([value]))
+  expect(visibleCompositeContributors(captured, owner, live, ready)).toBe(used)
+
+  const recaptured = visibleCompositeContributors(frame([value]), owner, live, ready)
+  expect(recaptured).toEqual(used)
+  expect(recaptured).not.toBe(used)
+  const moved = frame([value])
+  moved.view = { ...moved.view, x: -1000 }
+  expect(visibleCompositeContributors(moved, { ...owner, view: { ...moved.view } }, live, ready).size).toBe(0)
+  expect(visibleCompositeContributors(captured, owner, live, ready)).toBe(used)
+})
+
+test('live, ready and owner changes invalidate reuse for the same frame', () => {
+  const value = tile('cached', 2), live = new Map([[value.key, value]]), ready = new Set([value.key])
+  const captured = frame([value]), used = visibleCompositeContributors(captured, owner, live, ready)
+  const changedLive = visibleCompositeContributors(captured, owner, new Map([[value.key, { ...value }]]), ready)
+  expect(changedLive.size).toBe(0)
+  expect(changedLive).not.toBe(used)
+
+  ready.delete(value.key)
+  const notReady = visibleCompositeContributors(captured, owner, live, ready)
+  expect(notReady.size).toBe(0)
+  expect(notReady).not.toBe(used)
+  ready.add(value.key)
+  const restored = visibleCompositeContributors(captured, owner, live, ready)
+  expect(restored).toEqual(new Set([value]))
+  expect(restored).not.toBe(used)
+  expect(visibleCompositeContributors(captured, owner, live, ready)).toBe(restored)
+
+  for (const patch of [{ document: {} }, { revision: 8 }, { view: { ...owner.view, x: -24 } },
+    { width: 101 }, { height: 101 }, { dpr: 1 }])
+    expect(visibleCompositeContributors(captured, { ...owner, ...patch }, live, ready).size).toBe(0)
+  expect(visibleCompositeContributors(captured, owner, live, ready)).toBe(restored)
+})
+
+test('filtered eligibility order and active state invalidate reuse for the same frame', () => {
+  const a = tile('a', 2), b = tile('b', 2)
+  const live = new Map([a, b].map(tile => [tile.key, tile])), ready = new Set(live.keys())
+  const captured = frame([a, b]), used = visibleCompositeContributors(captured, owner, live, ready)
+  expect(used).toEqual(new Set([b]))
+  captured.items = [...captured.items].reverse()
+  const reordered = visibleCompositeContributors(captured, owner, live, ready)
+  expect(reordered).toEqual(used)
+  expect(reordered).not.toBe(used)
+  captured.items[0].active = false
+  const deactivated = visibleCompositeContributors(captured, owner, live, ready)
+  expect(deactivated).toEqual(new Set([a]))
+  expect(deactivated).not.toBe(reordered)
+  captured.items[1].active = false
+  expect(visibleCompositeContributors(captured, owner, live, ready).size).toBe(0)
+})
+
+test('frame geometry changes invalidate reuse for the same frame identity', () => {
+  for (const patch of [{ width: 101 }, { height: 101 }, { dpr: 1 }, { view: { ...owner.view, x: -1000 } }]) {
+    const value = tile('geometry', 2), live = new Map([[value.key, value]]), ready = new Set([value.key])
+    const captured = frame([value]), used = visibleCompositeContributors(captured, owner, live, ready)
+    expect(used).toEqual(new Set([value]))
+    Object.assign(captured, patch)
+    const current = { ...owner, ...patch }
+    const changed = visibleCompositeContributors(captured, current, live, ready)
+    expect(changed).not.toBe(used)
+    expect(changed.size).toBe('view' in patch ? 0 : 1)
+    expect(visibleCompositeContributors(captured, current, live, ready)).toBe(changed)
+  }
+})

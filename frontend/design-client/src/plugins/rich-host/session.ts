@@ -1,17 +1,26 @@
+import { findParentInDoc } from './document-tree'
+import { sketchTextFragments } from './sketch-text-fragments'
+import type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
+export type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
+import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension, sketchTextSpacingStyle } from './sketch-text-spacing'
+import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
+import { parameterValues, type PluginParameterValue } from './parameter-values'
 import { createEditorDesignAutomation } from '../../automation'
+import { planSystemFont } from './system-font-import'
 import { capturePluginRegion } from '../../automation/export'
 import { AutomationError } from '../../automation/types'
 import { emptySystem, variableValue as resolveVariableValue } from '../../design-system'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
 import { fitBounds } from '../../canvas-camera'
-import { selectionParentBounds } from '../../canvas-view'
-import { frameCropPatches } from '../../selection-properties'
+import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-node-bindings'
+import { sketchGroupFitPatches, sketchOrdinaryGroupExtension } from './sketch-ordinary-group'
+import { prepareSelectionScaleBake, SelectionScaleError } from '../../selection-scale'
 import type { CommittedEditReceipt, Editor } from '../../engine'
 import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import {
-  defaultLayout, defaultSizing, defaultTextStyle, effect, paint, stroke, uid, LAYOUT_GAP_LIMIT,
-  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type EllipseArc, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
+  defaultLayout, defaultSizing, defaultTextStyle, uid, LAYOUT_GAP_LIMIT,
+  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type LayoutGrid, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
 import { styleTextRange } from '../../text'
 import {
@@ -21,9 +30,18 @@ import {
 } from './client-storage'
 import { bytesFromDataUrl, dataUrlForImage, imageContentId, imageMime, imageSize } from './images'
 import { PLUGIN_FETCH_METHODS, matchNetworkAccess, pluginFetchHeaders, type PluginFetch } from './network'
-import { figmaColorToDocumentColor, figmaColorToHex, hexToFigmaColor } from './colors'
+import { figmaColorToDocumentColor, hexToFigmaColor } from './colors'
+import { boolean, finite, record, shortText } from './value-guards'
+import {
+  BLEND_TO_FIGMA, FIGMA_TO_BLEND, blankStroke, mapEffects, mapFills, mapNodeFills, mapStrokePaint,
+  toFigmaEffects, toFigmaFills, type PluginImage,
+} from './figma-paints'
 import { PluginApiError, PluginClosed } from './errors'
-import { assignEllipseArcData, ellipseArcData, figmaType } from './node-type'
+import { createSketchHostSupport } from './sketch-host'
+import type { SketchProcessRunner } from './sketch-process'
+import { unpackHostBinaryMessage } from './plugin-binary-message'
+import { WEIGHT_NAMES, formatFontStyle, matchSystemFont, parseFontStyle, styleName } from './system-font-style'
+import { figmaType } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
 import {
@@ -43,19 +61,24 @@ import type { PluginEditorEvent } from './ui-document'
 import {
   pluginDataEmpty, pluginDataGet, pluginDataKeys, pluginDataSet, readPluginData, sharedPluginDataGet, sharedPluginDataKeys, sharedPluginDataSet,
   relaunchDataGet, relaunchDataSet,
-  gridStyleCreate, gridStyleDelete, gridStyleGet, gridStyleList, gridStyleUpdate, nodeGridStyleGet, nodeGridStyleSet,
+  gridStyleGet, nodeGridStyleGet, nodeGridStyleSet,
+  styleDescriptionDelete, styleDescriptionGet, styleDescriptionSet,
   textStyleMetaDelete, textStyleMetaGet, textStyleMetaSet,
   counterAxisSpacingLinked, setCounterAxisSpacingLinked,
   pluginDataExtension, type PluginDataScope, type PluginDataStore, type StoredFigmaLayoutGrid,
 } from './plugin-data'
+import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
+import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 
 type Assignment = { key: string; value: unknown }
 type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
 type Command =
   | { type: 'sketchSection'; id: string; parentId: string; name: string; box: { x: number; y: number; width: number; height: number }; childTransforms: Map<string, Matrix> }
-  | { type: 'create'; id: string; kind: Kind; assignments: Assignment[] }
+  | { type: 'create'; id: string; kind: Kind; assignments: Assignment[]; sketchOrdinary?: true }
   | { type: 'update'; id: string; assignments: Assignment[] }
+  | { type: 'sketchTextSpacing'; id: string; mode: ReturnType<typeof requireSketchTextSpacing> }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
+  | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; working: Working }
   | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textStyleChanged?: boolean; textRuns: TextRun[] }
   | ({ type: 'vectorNetwork'; id: string } & FittedVectorNetwork)
   | { type: 'remove'; id: string }
@@ -64,9 +87,9 @@ type Command =
   | { type: 'setPage'; id: string }
   | { type: 'createPage'; id: string; name?: string; makeCurrent: boolean }
   | { type: 'renamePage'; id: string; name: string }
-  | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect'; name: string; value: unknown; strokes?: Stroke[] }
+  | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect' | 'grid'; name: string; value: unknown; strokes?: Stroke[] }
   | { type: 'styleUpdate'; id: string; name?: string; value?: unknown; strokes?: Stroke[] }
-  | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects'; styleId: string | null }
+  | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'; styleId: string | null }
   | { type: 'styleDelete'; id: string }
   | { type: 'collectionCreate'; id: string; name: string; modes: string[] }
   | { type: 'collectionAddMode'; id: string; mode: string }
@@ -90,6 +113,7 @@ type Working = {
   height: number
   radii: [number, number, number, number]
   strokes: Stroke[]
+  fills: Paint[]
   strokePrefs: StrokeStylePrefs
   layout: AutoLayout | null
   counterAxisLinked: boolean
@@ -100,7 +124,7 @@ type Working = {
   text: string
   italic: boolean
   textDecoration: 'NONE' | 'UNDERLINE' | 'STRIKETHROUGH'
-  textRuns?: TextRun[]; arc?: EllipseArc
+  textRuns?: TextRun[]
 }
 
 type AutomationOp = { method: string; params?: Record<string, unknown> }
@@ -113,21 +137,11 @@ type Hooks = {
   /** Sections from the latest codegen generate event, or the reason it failed. */
   onCodegen?: (output: PluginCodegenOutput) => void
 }
-export type PluginUiState = { html: string; width: number; height: number; title: string; visible: boolean; closed?: boolean }
-/** One section a codegen generate handler returns. */
-export type PluginCodegenSection = { language: string; code: string; title?: string }
-/** What the latest generate event produced, or why it failed. */
-export type PluginCodegenOutput = { sections: PluginCodegenSection[]; error?: string }
-export type PluginCodegenTarget = {
-  nodeId: string
-  language: string
-  preferences: { unit: 'PIXEL'; customSettings: Record<string, string> }
-}
-
 export type PluginSessionOptions = {
   name: string
   pluginId: string
   sketchCompatibility?: boolean
+  sketchResources?: ReadonlyMap<string, Uint8Array>
   /** Isolated storage namespace for Web clientStorage (host-derived, never raw manifest.id alone). */
   storageScope?: string
   command?: string
@@ -142,7 +156,7 @@ export type PluginSessionOptions = {
   /** Manifest permission names. They are recorded, and only teamlibrary reads an empty local catalog. */
   permissions?: readonly string[]
   /** Values supplied by the host for a quick-action run. No parameter prompt is opened. */
-  parameters?: Readonly<Record<string, string | boolean>> | null
+  parameters?: Readonly<Record<string, PluginParameterValue>> | null
   /** Open-document file key for a use_figma run. The Plugins panel leaves this unset. */
   fileKey?: string | null; locale?: string
   fetch?: PluginFetch
@@ -154,305 +168,30 @@ export type PluginSessionOptions = {
   limits?: PluginHostLimitOverrides
   /** Optional host-owned interactive prompt handler (e.g. Sketch UI.getInputFromUser). Absent fails closed. */
   onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
+  /** Optional host-owned synchronous process bridge for Sketch package resource executables. */
+  runSketchCommand?: SketchProcessRunner
+  /** Optional serializable Sketch action context for an action-launched command. */
+  sketchActionContext?: Record<string, unknown>
 }
 
-export type PluginPromptRequest = {
-  message: string
-  initialValue?: string
-  type?: 'string' | 'selection'
-  possibleValues?: string[]
-}
-export type PluginPromptResult = { cancelled: true } | { cancelled: false; value: string }
-export type PluginPromptJob = { id: string; request: PluginPromptRequest }
-
-/** One face from the host font catalog (desktop `fonts.list`). The web build has none. */
-export type PluginSystemFontFace = { id: string; family: string; style: string; index: number; weight?: number; italic?: boolean }
-export type PluginSystemFonts = {
-  list(): Promise<readonly PluginSystemFontFace[] | null>
-  read(request: { id: string }): Promise<{ face: PluginSystemFontFace; data: string } | null>
-}
-export type PluginFontJob = { id: string; family: string; style: string }
-export type PluginExportJob = { id: string; nodeId: string; pageId: string; format: 'png' | 'jpeg' | 'pdf'; scale: number }
-
+type PendingFontImport = NonNullable<ReturnType<typeof planSystemFont>['pending']>
 const KINDS = new Set<Kind>(['slice', 'frame', 'section', 'group', 'rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector', 'text'])
 const TRANSFORM_KEYS = new Set(['x', 'y', 'rotation'])
 const CREATE_SIZE: Partial<Record<Kind, [number, number]>> = {
   text: [100, 40], line: [100, 0.01],
 }
-const BLEND_TO_FIGMA: Record<string, string> = {
-  normal: 'NORMAL', multiply: 'MULTIPLY', screen: 'SCREEN', overlay: 'OVERLAY', darken: 'DARKEN', lighten: 'LIGHTEN',
-  'color-dodge': 'COLOR_DODGE', 'color-burn': 'COLOR_BURN', 'hard-light': 'HARD_LIGHT', 'soft-light': 'SOFT_LIGHT',
-  difference: 'DIFFERENCE', exclusion: 'EXCLUSION', hue: 'HUE', saturation: 'SATURATION', color: 'COLOR', luminosity: 'LUMINOSITY',
-  'linear-burn': 'LINEAR_BURN', 'linear-dodge': 'LINEAR_DODGE', 'pass-through': 'PASS_THROUGH',
-}
-const FIGMA_TO_BLEND = Object.fromEntries(Object.entries(BLEND_TO_FIGMA).map(([key, value]) => [value, key]))
 const ALIGN_TO_FIGMA: Record<string, string> = {
   start: 'MIN', center: 'CENTER', end: 'MAX', stretch: 'STRETCH', scale: 'SCALE',
   'space-between': 'SPACE_BETWEEN', 'space-around': 'SPACE_AROUND', 'space-evenly': 'SPACE_EVENLY',
   'unsafe-center': 'CENTER', 'unsafe-end': 'MAX',
 }
 const FIGMA_TO_ALIGN: Record<string, Constraints['horizontal']> = { MIN: 'start', CENTER: 'center', MAX: 'end', STRETCH: 'stretch', SCALE: 'scale' }
-const WEIGHTS: Record<string, number> = {
-  thin: 100, 'extra light': 200, extralight: 200, light: 300, regular: 400, normal: 400, medium: 500,
-  'semi bold': 600, semibold: 600, bold: 700, 'extra bold': 800, extrabold: 800, black: 900,
-}
-const WEIGHT_NAMES: [number, string][] = [[100, 'Thin'], [200, 'Extra Light'], [300, 'Light'], [400, 'Regular'], [500, 'Medium'], [600, 'Semi Bold'], [700, 'Bold'], [800, 'Extra Bold'], [900, 'Black']]
 /** There is no account or collaboration session; the plugin still sees a stable local identity. */
 const LOCAL_USER = Object.freeze({ id: 'local', name: 'Local user', color: '#0D99FF', photoUrl: null })
 
-function parameterValues(value: PluginSessionOptions['parameters']) {
-  if (value == null) return null
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new PluginApiError('invalid_value', 'Plugin parameters must be an object')
-  const result: Record<string, string | boolean> = {}
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry !== 'string' && typeof entry !== 'boolean')
-      throw new PluginApiError('invalid_value', 'Plugin parameter values must be strings or booleans')
-    result[key] = entry
-  }
-  return result
-}
-
-function finite(value: unknown, label: string, min: number, max: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)
-    throw new PluginApiError('invalid_value', `${label} must be a finite number from ${min} to ${max}`)
-  return value
-}
-function boolean(value: unknown, label: string): boolean {
-  if (typeof value !== 'boolean') throw new PluginApiError('invalid_value', `${label} must be a boolean`)
-  return value
-}
-function shortText(value: unknown, label: string, max: number): string {
-  if (typeof value !== 'string') throw new PluginApiError('invalid_value', `${label} must be a string`)
-  if (value.length > max) throw new PluginApiError('invalid_value', `${label} must be at most ${max} characters`)
-  return value
-}
-function record(value: unknown, label: string): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new PluginApiError('invalid_value', `${label} must be an object`)
-  return value as Record<string, unknown>
-}
 function clampSize(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
 }
-/** Figma rotation pivots around the node's top-left (x, y) origin, preserving tx and ty. */
-function withRotation(matrix: Matrix, degrees: number): Matrix {
-  const [a, b, c, d, tx, ty] = matrix
-  const sx = Math.hypot(a, b) || 1
-  const sy = Math.hypot(c, d) || 1
-  const sign = a * d - b * c < 0 ? -1 : 1
-  const rad = degrees * Math.PI / 180
-  const cos = Math.cos(rad)
-  const sin = Math.sin(rad)
-  const na = sx * cos
-  const nb = -sx * sin
-  const nc = sy * sin * sign
-  const nd = sy * cos * sign
-  return [na, nb, nc, nd, tx, ty]
-}
-function rotationOf(matrix: Matrix): number {
-  const degrees = Math.atan2(-matrix[1], matrix[0]) * 180 / Math.PI
-  if (!Number.isFinite(degrees)) return 0
-  const rounded = Math.round(degrees * 1000) / 1000
-  return rounded === 0 ? 0 : rounded
-}
-function styleName(weight: number): string {
-  let best = WEIGHT_NAMES[3]
-  for (const entry of WEIGHT_NAMES) if (Math.abs(entry[0] - weight) < Math.abs(best[0] - weight)) best = entry
-  return best[1]
-}
-type PluginImage = { mime: string; bytes: Uint8Array; base64: string }
-function mapFill(value: unknown, images?: Map<string, PluginImage>): Paint {
-  const fill = record(value, 'fill')
-  const type = fill.type
-  const visible = fill.visible === undefined ? true : boolean(fill.visible, 'fill.visible')
-  const opacity = fill.opacity === undefined ? 1 : finite(fill.opacity, 'fill.opacity', 0, 1)
-  if (type === 'SOLID') {
-    const color = figmaColorToHex(fill.color)
-    const made = paint(color.hex)
-    made.opacity = Math.min(1, opacity * color.alpha)
-    made.visible = visible
-    made.stops = [{ offset: 0, color: color.hex }, { offset: 1, color: color.hex }]
-    return made
-  }
-  const gradientKind = type === 'GRADIENT_LINEAR' ? 'linear'
-    : type === 'GRADIENT_RADIAL' ? 'radial'
-      : type === 'GRADIENT_ANGULAR' ? 'angular'
-        : type === 'GRADIENT_DIAMOND' ? 'diamond'
-          : null
-  if (gradientKind) {
-    const stops = fill.gradientStops
-    if (!Array.isArray(stops) || stops.length < 2) throw new PluginApiError('invalid_value', `${String(type)} needs at least two gradientStops`)
-    const mapped = stops.map(stop => {
-      const item = record(stop, 'gradientStop')
-      return { offset: finite(item.position, 'gradientStop.position', 0, 1), color: figmaColorToDocumentColor(item.color) }
-    })
-    const made = paint(mapped[0].color, gradientKind)
-    made.opacity = opacity
-    made.visible = visible
-    made.stops = mapped
-    if (fill.gradientTransform !== undefined) {
-      made.transform = parseGradientTransform(fill.gradientTransform)
-      made.angle = angleOf(fill.gradientTransform)
-    } else {
-      made.angle = 180
-    }
-    return made
-  }
-  if (type === 'IMAGE') {
-    const hash = shortText(fill.imageHash, 'imageHash', 80)
-    const stored = images?.get(hash)
-    if (!stored) throw new PluginApiError('invalid_value', 'Unknown image hash. Create the image with figma.createImage first.')
-    const made = paint('#ffffff', 'image')
-    const scale = String(fill.scaleMode || 'FILL')
-    made.fit = scale === 'FIT' ? 'contain' : scale === 'CROP' ? 'stretch' : 'cover'
-    made.image = dataUrlForImage(stored.mime, stored.base64)
-    made.opacity = opacity
-    made.visible = visible
-    return made
-  }
-  throw new PluginApiError('unsupported_api', `Fill ${String(type)} is not available. SOLID, GRADIENT_LINEAR, GRADIENT_RADIAL, GRADIENT_ANGULAR, GRADIENT_DIAMOND, and IMAGE are supported. The previous paints were left unchanged.`)
-}
-function parseGradientTransform(value: unknown): Matrix {
-  if (!Array.isArray(value) || value.length !== 2 || !Array.isArray(value[0]) || !Array.isArray(value[1]) || value[0].length < 3 || value[1].length < 3) {
-    throw new PluginApiError('invalid_value', 'gradientTransform must be a 2×3 matrix')
-  }
-  const matrix = [value[0][0], value[1][0], value[0][1], value[1][1], value[0][2], value[1][2]]
-  if (matrix.some(item => typeof item !== 'number' || !Number.isFinite(item))) {
-    throw new PluginApiError('invalid_value', 'gradientTransform must be finite')
-  }
-  const determinant = matrix[0] * matrix[3] - matrix[1] * matrix[2]
-  if (Math.abs(determinant) < 1e-12) throw new PluginApiError('invalid_value', 'gradientTransform is singular')
-  return matrix as Matrix
-}
-function angleToGradientTransform(angle: number): [[number, number, number], [number, number, number]] {
-  const rad = (Number.isFinite(angle) ? angle : 180) * Math.PI / 180
-  const cos = Math.cos(rad)
-  const sin = Math.sin(rad)
-  return [[cos, -sin, 0], [sin, cos, 0]]
-}
-function unpackHostBinaryMessage(value: unknown, depth = 0): unknown {
-  if (depth > 32 || value === null || typeof value !== 'object') return value
-  if (Array.isArray(value)) return value.map(item => unpackHostBinaryMessage(item, depth + 1))
-  const rec = value as Record<string, unknown>
-  const keys = Object.keys(rec)
-  if (keys.length === 1 && keys[0] === '__futureox_u8__' && typeof rec.__futureox_u8__ === 'string') {
-    const binary = atob(rec.__futureox_u8__)
-    const out = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-    return out
-  }
-  const out: Record<string, unknown> = {}
-  for (const key of keys) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
-    out[key] = unpackHostBinaryMessage(rec[key], depth + 1)
-  }
-  return out
-}
-function angleOf(transform: unknown): number {
-  if (!Array.isArray(transform) || !Array.isArray(transform[0]) || !Array.isArray(transform[1])) return 180
-  const a = Number(transform[0][0])
-  const b = Number(transform[1][0])
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return 180
-  const degrees = Math.atan2(b, a) * 180 / Math.PI
-  return Number.isFinite(degrees) ? degrees : 180
-}
-function mapFills(value: unknown, images?: Map<string, PluginImage>): Paint[] {
-  if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'fills must be an array of at most 16 paints')
-  return value.map(item => mapFill(item, images))
-}
-function mapStrokePaint(value: unknown): Paint {
-  const body = record(value, 'stroke')
-  return mapFill({ ...body, type: body.type ?? 'SOLID' })
-}
-function blankStroke(width: number): Stroke {
-  const made = stroke('#000000', width)
-  made.align = 'center'
-  made.cap = 'butt'
-  return made
-}
-function mapEffects(value: unknown): Effect[] {
-  if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'effects must be an array of at most 16 effects')
-  return value.map(item => {
-    const effectValue = record(item, 'effect')
-    const visible = effectValue.visible === undefined ? true : boolean(effectValue.visible, 'effect.visible')
-    if (effectValue.type === 'DROP_SHADOW' || effectValue.type === 'INNER_SHADOW') {
-      const made = effect(effectValue.type === 'DROP_SHADOW' ? 'shadow' : 'inner-shadow')
-      const color = effectValue.color ? figmaColorToHex(effectValue.color) : { hex: '#000000', alpha: 1 }
-      const offset = effectValue.offset ? record(effectValue.offset, 'effect.offset') : {}
-      made.visible = visible
-      made.color = color.hex
-      made.opacity = color.alpha
-      made.x = finite(offset.x ?? 0, 'effect.offset.x', -1e7, 1e7)
-      made.y = finite(offset.y ?? 0, 'effect.offset.y', -1e7, 1e7)
-      made.radius = finite(effectValue.radius ?? 0, 'effect.radius', 0, 1000)
-      made.spread = finite(effectValue.spread ?? 0, 'effect.spread', -1e7, 1e7)
-      return made
-    }
-    if (effectValue.type === 'LAYER_BLUR' || effectValue.type === 'BACKGROUND_BLUR') {
-      const made = effect(effectValue.type === 'LAYER_BLUR' ? 'blur' : 'background-blur')
-      made.visible = visible
-      made.radius = finite(effectValue.radius ?? 0, 'effect.radius', 0, 1000)
-      made.x = 0
-      made.y = 0
-      made.spread = 0
-      made.opacity = 1
-      return made
-    }
-    throw new PluginApiError('unsupported_api', `Effect ${String(effectValue.type)} is not available`)
-  })
-}
-function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: Map<string, string>) {
-  return fills.map(item => {
-    if (item.kind === 'image' && item.image) {
-      let hash = urls?.get(item.image) ?? null
-      if (!hash) {
-        const decoded = bytesFromDataUrl(item.image)
-        if (decoded && images && urls) {
-          hash = imageContentId(decoded.bytes)
-          let binary = ''
-          for (const byte of decoded.bytes) binary += String.fromCharCode(byte)
-          images.set(hash, { mime: decoded.mime, bytes: decoded.bytes, base64: btoa(binary) })
-          urls.set(item.image, hash)
-        }
-      }
-      const scale = item.fit === 'contain' ? 'FIT' : item.fit === 'stretch' ? 'CROP' : 'FILL'
-      return { type: 'IMAGE', imageHash: hash, scaleMode: scale, opacity: item.opacity, visible: item.visible }
-    }
-    if (item.kind === 'solid') {
-      const c = hexToFigmaColor(item.color)
-      return { type: 'SOLID', color: { r: c.r, g: c.g, b: c.b }, opacity: Math.min(1, item.opacity * (c.a ?? 1)), visible: item.visible }
-    }
-    const gradient = item.kind === 'linear' ? 'GRADIENT_LINEAR'
-      : item.kind === 'radial' ? 'GRADIENT_RADIAL'
-        : item.kind === 'angular' ? 'GRADIENT_ANGULAR'
-          : item.kind === 'diamond' ? 'GRADIENT_DIAMOND'
-            : null
-    if (gradient) return {
-      type: gradient, opacity: item.opacity, visible: item.visible,
-      gradientTransform: item.transform
-        ? [[item.transform[0], item.transform[2], item.transform[4]], [item.transform[1], item.transform[3], item.transform[5]]]
-        : angleToGradientTransform(item.angle),
-      gradientStops: item.stops.map(stop => {
-        const c = hexToFigmaColor(stop.color)
-        return { position: stop.offset, color: { r: c.r, g: c.g, b: c.b, a: c.a ?? 1 } }
-      }),
-    }
-    return { type: 'UNSUPPORTED', kind: item.kind }
-  })
-}
-function toFigmaEffects(effects: Effect[]) {
-  return effects.map(item => {
-    if (item.kind === 'shadow' || item.kind === 'inner-shadow') return {
-      type: item.kind === 'shadow' ? 'DROP_SHADOW' : 'INNER_SHADOW', visible: item.visible,
-      color: { ...hexToFigmaColor(item.color), a: item.opacity }, offset: { x: item.x, y: item.y }, radius: item.radius, spread: item.spread,
-    }
-    if (item.kind === 'blur' || item.kind === 'background-blur') return {
-      type: item.kind === 'blur' ? 'LAYER_BLUR' : 'BACKGROUND_BLUR', visible: item.visible, radius: item.radius,
-    }
-    return { type: 'UNSUPPORTED', kind: item.kind }
-  })
-}
-
 export type PluginSession = ReturnType<typeof createPluginSession>
 
 export function createPluginSession(editor: Editor, options: PluginSessionOptions) {
@@ -461,7 +200,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let undoGroupTail: CommittedEditReceipt | undefined
   const amendLastForMutation = () => undoGroupTail
   const noteMutationCommitted = (receipt: CommittedEditReceipt | undefined) => { undoGroupTail = receipt }
-  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension], {
+  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension, ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension] : [])], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
   })
@@ -488,6 +227,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const systemFonts = options.systemFonts
   const systemFontAliases = new Map<string, string>()
   const systemFaceImports = new Map<string, string>()
+  /** A preload is available to staged layout across read-only turns. Only
+   * flush imports with authored operations. A preload alone must not change
+   * the document, create an undo entry or split a later text edit. */
+  const pendingFonts = new Map<string, PendingFontImport>()
   let fontJobSerial = 0
   let exportJobSerial = 0
   let promptJobSerial = 0
@@ -500,7 +243,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const logs: string[] = []
   let ui: PluginUiState | null = null
   let uiShown = false
-  const listeners = new Set<PluginEditorEvent>()
+  const listeners = new Set<PluginEditorEvent | 'drop'>()
   let runListening = false
   let codegenListening = false
   const codegenOutputs: PluginCodegenOutput[] = []
@@ -511,6 +254,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let flushes = 0
   let calls = 0
   let applying = 0
+  const sketchHost = createSketchHostSupport({
+    editor, mode, command: options.command, sketchCompatibility: options.sketchCompatibility === true,
+    sketchResources: options.sketchResources, hostLimits,
+    commandCount: () => pendingOpCount() + Number(pluginStoreDirty),
+    apply: work => { applying += 1; try { work() } finally { applying -= 1 } },
+    hasImage: hash => images.has(hash),
+    putImage: (hash, mime, bytes, base64) => { images.set(hash, { mime, bytes, base64 }); imageUrls.set(dataUrlForImage(mime, base64), hash) },
+    runSketchCommand: options.runSketchCommand,
+  })
   let pluginStore: PluginDataStore = {}
   let pluginStoreDirty = false
   let fontFamilies: Record<string, { family: string }> | null = null
@@ -543,9 +295,23 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     map.set(oldMode, newMode)
   }
+  function pendingFontImportOps(): { method: string; params: Record<string, unknown> }[] {
+    return [...pendingFonts.values()].map(font => ({ method: 'font.import', params: font.params }))
+  }
+  function dropPendingFontState(fontIds: Iterable<string>) {
+    const dropped = new Set(fontIds)
+    if (!dropped.size) return
+    for (const [faceId, fontId] of [...systemFaceImports]) {
+      if (dropped.has(fontId)) systemFaceImports.delete(faceId)
+    }
+    for (const [alias, fontId] of [...systemFontAliases]) {
+      if (dropped.has(fontId)) systemFontAliases.delete(alias)
+    }
+    fontFamilies = null
+  }
   function stagedView(): { document: DesignDocument; pageId: string; selection: string[] } {
     failIfReplaced()
-    if (!commands.length && !pluginStoreDirty) {
+    if (!commands.length && !pluginStoreDirty && !pendingFonts.size) {
       return { document: editor.authoredDocument, pageId: editor.state.page, selection: editor.state.selection }
     }
     const selectionKey = editor.state.selection.join('\0')
@@ -558,7 +324,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     ) {
       return cachedStaged
     }
-    const ops = compile(commands, editor.state.page)
+    const ops = [...pendingFontImportOps(), ...compile(commands, editor.state.page)]
     if (pluginStoreDirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
     const preview = api.preview(ops)
     const stagedDocument = preview.document.schemaVersion < 38 && hasSchema38Features(preview.document)
@@ -576,26 +342,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       selection: preview.selection,
     }
     return cachedStaged
-  }
-  function findParentInDoc(doc: DesignDocument, id: string): { parentId?: string; pageId: string } {
-    for (const page of doc.pages) {
-      if (page.children.includes(id)) return { parentId: page.id, pageId: page.id }
-    }
-    for (const [candidateId, candidate] of Object.entries(doc.nodes)) {
-      if (candidate.children.includes(id)) {
-        // Walk up to find owning page
-        let cur = candidateId
-        for (let guard = 0; guard < 256; guard++) {
-          const owningPage = doc.pages.find(p => p.children.includes(cur))
-          if (owningPage) return { parentId: candidateId, pageId: owningPage.id }
-          const nextParent = Object.entries(doc.nodes).find(([, n]) => n.children.includes(cur))?.[0]
-          if (!nextParent) break
-          cur = nextParent
-        }
-        return { parentId: candidateId, pageId: doc.pages[0]?.id ?? '' }
-      }
-    }
-    return { parentId: undefined, pageId: doc.pages[0]?.id ?? '' }
   }
   function failIfReplaced() {
     if (editor.state.doc.id !== documentId || editor.sessionGeneration !== sessionId)
@@ -643,13 +389,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return id
   }
   function pendingOpCount() {
-    return commands.length + (options.sketchCompatibility
-      ? commands.filter(command => command.type === 'sketchSection' && command.childTransforms.size > 0).length
+    return pendingFonts.size + commands.length + (options.sketchCompatibility
+      ? commands.filter(command => command.type === 'sketchSection' ? command.childTransforms.size > 0 : command.type === 'create' && command.sketchOrdinary).length
       : 0)
   }
-  function ensureRoom() {
+  function ensureRoom(cost = 1) {
     requireDesignWrite()
-    if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flushQueued()
+    if (pendingOpCount() + cost > PLUGIN_LIMITS.batchOps) flushQueued()
   }
   function hasMove(id: string) {
     return commands.some(command => command.type === 'move' && command.id === id)
@@ -666,22 +412,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function cloneWorking(w: Working): Working {
     return {
-      kind: w.kind,
+      ...w,
       transform: [...w.transform] as Matrix,
-      width: w.width,
-      height: w.height,
       radii: [...w.radii] as Working['radii'],
       strokes: structuredClone(w.strokes),
       strokePrefs: { ...w.strokePrefs },
       layout: w.layout ? structuredClone(w.layout) : null,
-      counterAxisLinked: w.counterAxisLinked,
       sizing: w.sizing ? structuredClone(w.sizing) : null,
       constraints: w.constraints ? structuredClone(w.constraints) : null,
       textStyle: w.textStyle ? structuredClone(w.textStyle) : null,
-      fontSize: w.fontSize,
-      text: w.text,
-      italic: w.italic,
-      textDecoration: w.textDecoration,
       textRuns: w.textRuns ? structuredClone(w.textRuns) : undefined,
     }
   }
@@ -717,7 +456,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const doc = execute('document.get', {}, false) as { fonts?: Record<string, { family: string }> }
       fontFamilies = doc.fonts || {}
     }
-    return fontFamilies
+    if (!pendingFonts.size) return fontFamilies
+    const merged: Record<string, { family: string }> = { ...fontFamilies }
+    for (const font of pendingFonts.values()) merged[font.id] = { family: font.family }
+    return merged
   }
   function resolveFamilyDoc(family: string): string | null {
     const wanted = family.trim()
@@ -725,22 +467,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     for (const [id, font] of Object.entries(families()))
       if (font.family === wanted || font.family.toLowerCase() === wanted.toLowerCase()) return id
     return null
-  }
-  /** Parse a Figma font style string such as "Regular", "Bold", "Italic", "Bold Italic", or "Semi Bold Oblique". */
-  function parseFontStyle(style: string): { weight: number; italic: boolean } | null {
-    const trimmed = style.trim().toLowerCase()
-    if (!trimmed) return null
-    const italic = /\b(?:italic|oblique)\b/i.test(trimmed)
-    const base = trimmed.replace(/\b(?:italic|oblique)\b/gi, '').replace(/\s+/g, ' ').trim()
-    if (!base && italic) return { weight: 400, italic: true }
-    const weight = WEIGHTS[base]
-    if (!weight) return null
-    return { weight, italic }
-  }
-  function formatFontStyle(weight: number, italic: boolean): string {
-    const base = styleName(weight)
-    if (!italic) return base
-    return base === 'Regular' ? 'Italic' : `${base} Italic`
   }
   /** Session imports alias per family+weight+italic so static families keep separate
    * faces per weight/slant while variable families share one embedded face. */
@@ -764,19 +490,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     for (const [entryKey, fontId] of systemFontAliases) if (entryKey.startsWith(prefix)) return fontId
     return resolveFamilyDoc(family)
   }
-  function matchSystemFont(faces: readonly PluginSystemFontFace[], family: string, style: string): PluginSystemFontFace | null {
-    const parsed = parseFontStyle(style)
-    if (!parsed) return null
-    const wanted = family.trim().toLowerCase()
-    const familyFaces = faces.filter(face => face.family.trim().toLowerCase() === wanted)
-    if (!familyFaces.length) return null
-    const slantMatches = familyFaces.filter(face => Boolean(face.italic) === parsed.italic)
-    const candidates = slantMatches.length ? slantMatches : familyFaces
-    const named = style.trim().toLowerCase()
-    return candidates.find(face => face.style.trim().toLowerCase() === named)
-      ?? candidates.find(face => (face.weight ?? 400) === parsed.weight)
-      ?? candidates.reduce((best, face) => Math.abs((face.weight ?? 400) - parsed.weight) < Math.abs((best.weight ?? 400) - parsed.weight) ? face : best)
-  }
   /** Registers catalog bytes through the same `font.import` admission as any
    * other caller: face parsing, embedding rights, and the 24 MiB document
    * budget. Rejections surface to the plugin's loadFontAsync promise. */
@@ -786,18 +499,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     // reuse it (the text weight field drives the wght axis at render time).
     let fontId = systemFaceImports.get(face.id)
     if (!fontId) {
-      const slug = (text: string) => text.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'font'
-      // Mutating registry calls answer with the batch envelope, not the bare result.
-      const result = execute('font.import', {
-        id: `font:sys:${slug(job.family)}-${slug(job.style)}`,
-        data,
-        faceIndex: face.index ?? 0,
-        embeddingAllowed: true,
-      }, true) as { id?: string; operations?: { method: string; result?: { id?: string } }[] }
-      fontId = result.id ?? result.operations?.find(op => op.method === 'font.import')?.result?.id
-      if (!fontId) throw new PluginApiError('font_failed', 'font.import did not return a font id')
+      if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flushQueued()
+      const plan = planSystemFont(editor.authoredDocument.fonts, pendingFonts.values(), job, data, face.index ?? 0)
+      fontId = plan.id
+      if (plan.pending) {
+        pendingFonts.set(fontId, plan.pending)
+        fontFamilies = null
+        markCommandsDirty()
+      }
       systemFaceImports.set(face.id, fontId)
-      fontFamilies = null
     }
     const key = job.family.trim().toLowerCase()
     systemFontAliases.set(`${key}|${parsed.weight}|${parsed.italic ? 'i' : 'n'}`, fontId)
@@ -926,16 +636,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const pixels = unit === 'PIXELS' ? amount : unit === 'PERCENT' ? amount / 100 * fontSize : NaN
     return finite(pixels, 'letterSpacing', -1000, 1000)
   }
-  function relativeMatrix(value: unknown): Matrix {
-    if (!Array.isArray(value) || value.length !== 2 || !Array.isArray(value[0]) || !Array.isArray(value[1]) || value[0].length < 3 || value[1].length < 3)
-      throw new PluginApiError('invalid_value', 'relativeTransform must be a 2×3 matrix')
-    const matrix = [value[0][0], value[1][0], value[0][1], value[1][1], value[0][2], value[1][2]]
-    if (matrix.some(item => typeof item !== 'number' || !Number.isFinite(item)))
-      throw new PluginApiError('invalid_value', 'relativeTransform must be finite')
-    const determinant = matrix[0] * matrix[3] - matrix[1] * matrix[2]
-    if (Math.abs(determinant) < 1e-8) throw new PluginApiError('invalid_value', 'relativeTransform is singular')
-    return matrix as Matrix
-  }
   function loadPluginStore() {
     if (!pluginStoreDirty) pluginStore = readPluginData(editor.authoredDocument)
   }
@@ -967,7 +667,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function defaults(kind: Kind, id?: string): Working {
     const [width, height] = CREATE_SIZE[kind] ?? [100, 100]
     return {
-      kind, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: [],
+      kind, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: [], fills: [],
       strokePrefs: id ? { ...(committedStrokePrefs.get(id) ?? {}) } : {},
       layout: null, counterAxisLinked: false, sizing: null, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
       fontSize: 28, text: '', italic: false, textDecoration: 'NONE',
@@ -987,6 +687,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       height: node.height,
       radii: [...node.radii] as Working['radii'],
       strokes: structuredClone(node.strokes),
+      fills: node.fills,
       strokePrefs,
       layout: node.layout ? structuredClone(node.layout) : null,
       counterAxisLinked: counterAxisSpacingLinked(pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument), id),
@@ -997,7 +698,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       text: node.text,
       italic: Boolean(node.textRuns?.length && node.textRuns.every(run => run.italic)),
       textDecoration: node.textRuns?.some(run => run.strikethrough) ? 'STRIKETHROUGH' : node.textRuns?.some(run => run.underline) ? 'UNDERLINE' : 'NONE',
-      textRuns: node.textRuns ? structuredClone(node.textRuns) : undefined, arc: node.arc ? structuredClone(node.arc) : undefined,
+      textRuns: node.textRuns ? structuredClone(node.textRuns) : undefined,
     }
   }
   function fromDocument(id: string): Working {
@@ -1033,7 +734,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const blend = FIGMA_TO_BLEND[String(value)]
       if (!blend) throw new PluginApiError('unsupported_api', `Blend mode ${String(value)} is not available`)
       patch.blend = blend
-    } else if (key === 'fills') patch.fills = mapFills(value, images)
+    } else if (key === 'fills') {
+      working.fills = mapNodeFills(value, images, nodeId, working.fills)
+      patch.fills = working.fills
+    }
     else if (key === 'strokes') {
       if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'strokes must be an array of at most 16 strokes')
       const prev = working.strokes[0]
@@ -1150,9 +854,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       working.italic = resolved.italic
       patch.textStyle = working.textStyle
       if (working.text.length || resolved.italic) patch.textRuns = decorationRuns(working)
+    } else if (key === 'arcData') {
+      if (working.kind !== 'ellipse') throw new PluginApiError('invalid_kind', 'arcData is only available on ellipses')
+      patch.arc = parseEllipseArc(value)
     } else if (key === 'pointCount') patch.points = finite(value, 'pointCount', 3, 128)
     else if (key === 'innerRadius') patch.innerRadius = finite(value, 'innerRadius', 0, 1)
-    else if (key === 'arcData') assignEllipseArcData(working, value, patch)
     else if (key === 'layoutMode' || key === 'itemSpacing' || key === 'paddingTop' || key === 'paddingRight' || key === 'paddingBottom' || key === 'paddingLeft' || key === 'primaryAxisAlignItems' || key === 'counterAxisAlignItems') {
       if (!working.layout) {
         if (key !== 'layoutMode') throw new PluginApiError('invalid_value', 'Set layoutMode before other auto-layout properties')
@@ -1295,6 +1001,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           method: 'node.create',
           params: { id: command.id, kind: command.kind, parentId: page, x: working.transform[4], y: working.transform[5], width: working.width, height: working.height, ...(Object.keys(patch).length ? { patch } : {}) },
         })
+        if (command.sketchOrdinary) ops.push({ method: 'plugin.sketch.markOrdinaryGroup', params: { id: command.id } })
       } else if (command.type === 'sketchSection') {
         const { id, parentId, name, box, childTransforms } = command
         parentById.set(id, parentId)
@@ -1318,6 +1025,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const patch = compileAssignments(working, command.assignments, command.id, parentLayoutModeOf(command.id))
         synthetic.set(command.id, working)
         if (Object.keys(patch).length) ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
+      } else if (command.type === 'rescaleGeometry') {
+        synthetic.set(command.id, cloneWorking(command.working))
+        ops.push({ method: 'node.update', params: { ids: [command.id], patch: command.patch } })
+      } else if (command.type === 'sketchTextSpacing') {
+        const working = synthetic.get(command.id) ?? fromDocument(command.id)
+        working.textStyle = sketchTextSpacingStyle(working, command.mode) ?? null
+        synthetic.set(command.id, working)
+        ops.push({ method: 'plugin.sketch.textSpacing', params: { id: command.id, mode: command.mode } })
       } else if (command.type === 'sketchFitGeometry') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
         Object.assign(working, command.patch)
@@ -1397,18 +1112,25 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     flushing = true
     const list = commands.splice(0)
     const dirty = pluginStoreDirty
+    const pending = [...pendingFonts.values()]
     try {
-      const ops = compile(list, editor.state.page)
+      const ops: AutomationOp[] = pending.map(font => ({ method: 'font.import', params: font.params }))
+      ops.push(...compile(list, editor.state.page))
       if (dirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
       if (ops.length) batch(ops)
       if (dirty && pluginDataEmpty(pluginStore)) pluginStore = {}
       pluginStoreDirty = false
+      for (const font of pending) pendingFonts.delete(font.id)
+      if (pending.length) fontFamilies = null
       for (const [id, w] of workingPreview) {
         if (Object.keys(w.strokePrefs).length) committedStrokePrefs.set(id, { ...w.strokePrefs })
       }
       workingPreview.clear()
       markCommandsDirty()
     } catch (error) {
+      // The batch is atomic: none of this turn's deferred fonts were written.
+      for (const font of pending) pendingFonts.delete(font.id)
+      dropPendingFontState(pending.map(font => font.id))
       // Never re-queue a failed batch onto commands[]; clear transient preview so
       // subsequent valid writes in a try/catch block can proceed cleanly.
       pluginStoreDirty = false
@@ -1525,22 +1247,19 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       strokeAliases.sort((a, b) => a.index - b.index)
       boundVariables.strokes = strokeAliases.map(item => ({ type: 'VARIABLE_ALIAS', id: item.id }))
     }
-    const boundGridStyleId = nodeGridStyleGet(storedPluginData, node.id)
-    const boundGridStyle = boundGridStyleId ? gridStyleGet(storedPluginData, boundGridStyleId) : null
+    const boundGridStyleId = node.styleRefs?.layoutGrids ?? nodeGridStyleGet(storedPluginData, node.id)
+    const sharedGridStyle = boundGridStyleId ? doc.designSystem?.styles?.[boundGridStyleId] : undefined
+    const legacyGridStyle = boundGridStyleId && sharedGridStyle?.kind !== 'grid' ? gridStyleGet(storedPluginData, boundGridStyleId) : null
     const rawLayoutGrids = node.layoutGrid ? [node.layoutGrid] : (node.layoutGrids ?? [])
-    const layoutGrids = boundGridStyle
-      ? boundGridStyle.layoutGrids
-      : rawLayoutGrids.map(g => ({
-          pattern: g.axis === 'column' ? 'COLUMNS' : g.axis === 'row' ? 'ROWS' : 'GRID',
-          sectionSize: g.sectionSize ?? 10,
-          visible: g.visible,
-          alignment: g.alignment === 'start' ? 'MIN' : g.alignment === 'end' ? 'MAX' : g.alignment === 'center' ? 'CENTER' : 'STRETCH',
-          gutterSize: g.gutter,
-          offset: g.margin,
-          count: g.count,
-        }))
+    const layoutGrids = sharedGridStyle?.kind === 'grid' && Array.isArray(sharedGridStyle.value)
+      ? documentLayoutGridsToFigma(sharedGridStyle.value as LayoutGrid[])
+      : legacyGridStyle
+        ? legacyGridStyle.layoutGrids
+        : documentLayoutGridsToFigma(rawLayoutGrids)
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
+      ...(options.sketchCompatibility && type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true'
+        ? { sketchOrdinaryGroup: true } : {}),
       ...(type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE'
         ? { numberOfFixedChildren: fixedChildCount(node, doc), layoutGrids } : {}),
       width: node.width,
@@ -1550,7 +1269,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       absoluteTransform: toTransform(worldMatrix(doc, id)),
       absoluteBoundingBox: absoluteBox(id, node, doc),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL',
-      fills: toFigmaFills(node.fills, images, imageUrls),
+      fills: toFigmaFills(node.fills, images, imageUrls, id),
       strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls)[0], strokeWeight: item.width })),
       strokeWeight: firstStroke?.width ?? prefs?.weight ?? 1,
       strokeAlign: (firstStroke?.align ?? prefs?.align ?? 'center').toUpperCase(),
@@ -1585,7 +1304,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       maxHeight: sizing && sizing.maxHeight !== undefined && sizing.maxHeight < 1e7 ? sizing.maxHeight : null,
       fillStyleId: node.styleRefs?.fills ?? '',
       strokeStyleId: node.styleRefs?.strokes ?? '',
-      gridStyleId: nodeGridStyleGet(storedPluginData, node.id) ?? '',
+      gridStyleId: node.styleRefs?.layoutGrids ?? nodeGridStyleGet(storedPluginData, node.id) ?? '',
       textStyleId: node.kind === 'text' ? (node.styleRefs?.textStyle ?? '') : '',
       effectStyleId: node.styleRefs?.effects ?? '',
       boundVariables,
@@ -1602,7 +1321,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       paragraphSpacing: node.kind === 'text' ? node.textStyle?.paragraphSpacing ?? 0 : null,
       paragraphIndent: node.kind === 'text' ? node.textStyle?.paragraphIndent ?? 0 : null,
       pointCount: node.points, innerRadius: node.innerRadius,
-      ...(type === 'ELLIPSE' ? { arcData: ellipseArcData(node.arc) } : {}),
+      ...(node.kind === 'ellipse' ? { arcData: node.arc
+        ? { startingAngle: node.arc.startAngle, endingAngle: node.arc.startAngle + node.arc.sweepAngle, innerRadius: node.arc.innerRadius }
+        : { startingAngle: 0, endingAngle: 2 * Math.PI, innerRadius: 0 } } : {}),
       parentId: parentId ?? null, parentIsPage: parentId === pageId,
       childIds: node.children, mainComponentId: node.instance?.componentId ?? null,
     }
@@ -1618,7 +1339,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const styles = stagedView().document.designSystem?.styles
     if (!styles || !Object.hasOwn(styles, id)) return null
     const found = styles[id]
-    return { id, name: found.name, kind: found.kind as 'paint' | 'text' | 'effect', value: found.value, strokes: found.strokes }
+    return { id, name: found.name, kind: found.kind as 'paint' | 'text' | 'effect' | 'grid', value: found.value, strokes: found.strokes, bindings: found.bindings }
   }
   function resolveTextStyleFontSize(styleId: string): number {
     const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
@@ -1651,7 +1372,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (grid.gutterSize !== undefined) out.gutterSize = finite(grid.gutterSize, 'gutterSize', 0, 1e5)
       if (grid.offset !== undefined) out.offset = finite(grid.offset, 'offset', 0, 1e5)
-      if (grid.count !== undefined) out.count = Math.round(finite(grid.count, 'count', 0, 1000))
+      if (grid.count !== undefined) out.count = Math.round(finite(grid.count, 'count', 0, 64))
       if (grid.color !== undefined) {
         const c = record(grid.color, 'color')
         out.color = {
@@ -1666,19 +1387,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function styleView(id: string) {
     const style = styleRecord(id)
+    const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
     if (!style) {
-      const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
       const grid = gridStyleGet(stored, id)
-      if (!grid) return null
-      return {
-        id: grid.id,
-        type: 'GRID',
-        name: grid.name,
-        description: grid.description ?? '',
-        layoutGrids: grid.layoutGrids,
-      }
+      return grid ? legacyGridView(grid, styleDescriptionGet(stored, id) || grid.description) : null
     }
-    const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
+    const description = styleDescriptionGet(stored, style.id)
+    if (style.kind === 'grid') return gridStyleView(style.id, style, description)
     const text = style.kind === 'text' ? { ...defaultTextStyle(), ...(style.value as TextStyle) } : null
     const family = text ? (text.fontId === 'default' ? 'Noto Sans SC' : families()[text.fontId]?.family || 'Noto Sans SC') : ''
     const paintList =
@@ -1694,6 +1409,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       id: style.id,
       type: style.kind === 'paint' ? 'PAINT' : style.kind === 'text' ? 'TEXT' : 'EFFECT',
       name: style.name,
+      description,
       paints: paintList,
       effects: style.kind === 'effect' && Array.isArray(style.value) ? toFigmaEffects(style.value as Effect[]) : [],
       fontName: text ? { family, style: styleName(text.weight) } : null,
@@ -1726,6 +1442,18 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const current = styleRecord(id)
     if (!current) throw new PluginApiError('not_found', 'Style does not exist')
     if (typeof body.name === 'string') writeStyle(id, { name: shortText(body.name, 'name', 200) })
+    if (body.description !== undefined) {
+      loadPluginStore()
+      styleDescriptionSet(pluginStore, id, shortText(body.description, 'description', 1000))
+      pluginStoreDirty = true
+      markCommandsDirty()
+    }
+    if (current.kind === 'grid') {
+      if (body.layoutGrids !== undefined) {
+        writeStyle(id, { value: figmaLayoutGridsToDocument(validateLayoutGrids(body.layoutGrids)) })
+      }
+      return null
+    }
     if (current.kind === 'paint' && body.paints !== undefined) {
       const mapped = mapFills(body.paints, images)
       const isStrokeStyle =
@@ -1968,7 +1696,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   return {
     notifications, logs,
     get ui() { return ui }, get uiShown() { return uiShown }, get listening() { return listeners.size > 0 || codegenListening }, get applying() { return applying > 0 },
-    watches: (type: PluginEditorEvent) => listeners.has(type),
+    watches: (type: PluginEditorEvent | 'drop') => listeners.has(type),
     get launchMode() { return mode }, listensToRun: () => runListening,
     get codegenOutputs() { return codegenOutputs },
     takeCodegenRefresh() { const wanted = codegenRefresh; codegenRefresh = false; return wanted },
@@ -1978,6 +1706,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     /** Drop the queued turn after a failed run. Already flushed history stays. */
     abandonTurn() {
       commands.splice(0)
+      const droppedFonts = [...pendingFonts.keys()]
+      pendingFonts.clear()
+      dropPendingFontState(droppedFonts)
       undoGroupTail = undefined
       pluginStoreDirty = false
       workingPreview.clear()
@@ -2029,6 +1760,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       calls += 1
       if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
+      const sketch = sketchHost.handle(op, body)
+      if (sketch.handled) return sketch.value
       if (op === 'readReactions') {
         const id = shortText(body.id, 'id', 80)
         const doc = stagedView().document
@@ -2242,6 +1975,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'meta') return {
         pluginId, command: options.command ?? null, editorType: pluginEditorType(mode), mode, fileKey: options.fileKey ?? null,
         currentUser: LOCAL_USER, permissions, parameters, locale: options.locale ?? 'en-US',
+        ...(options.sketchActionContext ? { actionContext: options.sketchActionContext } : {}),
         limits: {
           imageBytes: hostLimits.imageBytes,
           exportBase64Chars: hostLimits.exportBase64Chars,
@@ -2259,7 +1993,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           codegenListening = body.active !== false
           return null
         }
-        if (type !== 'documentchange' && type !== 'currentpagechange' && type !== 'selectionchange' && type !== 'drop')
+        if (type === 'drop' && (mode !== 'default' || options.sketchCompatibility))
+          throw new PluginApiError('unsupported_api', 'PNG drop listeners are available to Figma design plugins only')
+        if (type !== 'drop' && type !== 'documentchange' && type !== 'currentpagechange' && type !== 'selectionchange')
           throw new PluginApiError('invalid_value', 'Unknown plugin editor event')
         if (body.active === false) listeners.delete(type)
         else listeners.add(type)
@@ -2672,13 +2408,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         for (const nodeId of [id, ...ids]) workingPreview.set(nodeId, workingFromNode(nodeId, next.nodes[nodeId]!))
         return { id }
       }
-      if (op === 'create') {
-        const kind = body.kind
+      if (op === 'create' || op === 'createSketchOrdinaryGroup') {
+        const ordinary = op === 'createSketchOrdinaryGroup'
+        if (ordinary && !options.sketchCompatibility)
+          throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const kind = ordinary ? 'frame' : body.kind
         if (typeof kind !== 'string' || !KINDS.has(kind as Kind) || kind === 'group')
           throw new PluginApiError('unsupported_api', `Cannot create ${String(kind)}`)
-        ensureRoom()
+        ensureRoom(ordinary ? 2 : 1)
         const id = crypto.randomUUID()
-        commands.push({ type: 'create', id, kind: kind as Kind, assignments: [] })
+        commands.push({ type: 'create', id, kind: kind as Kind, assignments: [], ...(ordinary ? { sketchOrdinary: true as const } : {}) })
         workingPreview.set(id, defaults(kind as Kind, id))
         markCommandsDirty()
         return { id }
@@ -2716,9 +2455,25 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           } else if (key === 'gridStyleId') {
             assertDataTarget('node', id)
             const styleId = value === null || value === '' ? null : shortText(value, 'gridStyleId', 128)
-            loadPluginStore()
-            nodeGridStyleSet(pluginStore, id, styleId)
-            pluginStoreDirty = true
+            const style = styleId ? styleRecord(styleId) : null
+            if (styleId && !style) {
+              loadPluginStore()
+              nodeGridStyleSet(pluginStore, id, styleId)
+              pluginStoreDirty = true
+            } else {
+              if (style) {
+                if (style.kind !== 'grid') throw new PluginApiError('invalid_value', 'gridStyleId must reference a grid style')
+                const target = stagedView().document.nodes[id]
+                if (target && target.kind !== 'frame') throw new PluginApiError('invalid_kind', 'gridStyleId is only available on frames')
+              }
+              ensureRoom()
+              loadPluginStore()
+              if (nodeGridStyleGet(pluginStore, id)) {
+                nodeGridStyleSet(pluginStore, id, null)
+                pluginStoreDirty = true
+              }
+              commands.push({ type: 'styleApply', nodeId: id, field: 'layoutGrids', styleId })
+            }
             markCommandsDirty()
           } else write(id, key, value)
         }
@@ -2787,38 +2542,36 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         return null
       }
+      if (op === 'readSketchTextFragments') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        return sketchTextFragments(stagedView().document, id)
+      }
+      if (op === 'readSketchTextSpacing' || op === 'writeSketchTextSpacing') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        const view = stagedView()
+        const layer = view.document.nodes[id]
+        if (!layer || layer.kind !== 'text') throw new PluginApiError('invalid_kind', 'Sketch typesetter requires an authored text layer')
+        const current = sketchTextSpacing(view.document, layer)
+        if (op === 'readSketchTextSpacing') return current
+        requireDesignWrite()
+        const mode = requireSketchTextSpacing(body.mode)
+        if (current === mode && (sketchTextSpacingStyle(layer, mode)?.lineBoxBaseline === layer.textStyle?.lineBoxBaseline)) return null
+        ensureRoom()
+        const command: Command = { type: 'sketchTextSpacing', id, mode }
+        const preview = api.preview(compile([...commands, command], editor.state.page))
+        commands.push(command)
+        markCommandsDirty()
+        workingPreview.set(id, workingFromNode(id, preview.document.nodes[id]))
+        return null
+      }
       if (op === 'fitSketchGroup') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         requireDesignWrite()
         const id = shortText(body.id, 'id', 80)
-        const doc = stagedView().document
-        const node = doc.nodes[id]
-        if (!node) throw new PluginApiError('not_found', 'Group does not exist')
-        if ((node.kind !== 'frame' && node.kind !== 'group') || (node.layout && node.layout.mode !== 'none'))
-          throw new PluginApiError('unsupported_api', 'Adjust to Fit requires an ordinary Sketch group')
-        if (!node.children.length) return null
-        const parents = allParents(doc)
-        for (let cursor: string | undefined = id; cursor !== undefined; cursor = parents.get(cursor)) {
-          if (doc.nodes[cursor]?.locked) throw new PluginApiError('locked', 'Group or its parent is locked')
-          if (cursor === id) {
-            const parent = doc.nodes[parents.get(cursor) ?? '']
-            if (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute)
-              throw new PluginApiError('unsupported_api', 'Adjust to Fit cannot rebase a group positioned by its parent layout')
-          }
-        }
-        const box = unionBounds(node.children.map(child => selectionParentBounds(doc, child)))
-        if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0)
-          throw new PluginApiError('invalid_value', 'Group children do not have a finite non-empty bounds')
-        const near = (a: number, b: number) => Math.abs(a - b) <= 1e-10 * Math.max(1, Math.abs(b))
-        if (near(box.x, 0) && near(box.y, 0) && near(box.width, node.width) && near(box.height, node.height)) return null
-        const origin = apply(node.transform, { x: box.x, y: box.y })
-        const patches = Object.entries(frameCropPatches(doc, id, {
-          transform: [node.transform[0], node.transform[1], node.transform[2], node.transform[3], origin.x, origin.y],
-          width: box.width,
-          height: box.height,
-        }))
-        if (patches.some(([target]) => doc.nodes[target]?.locked))
-          throw new PluginApiError('locked', 'A group child is locked')
+        const patches = sketchGroupFitPatches(stagedView().document, id)
+        if (!patches.length) return null
         // Keep the group and all children in one guarded, undoable batch.
         if (compile(commands, editor.state.page).length + patches.length + Number(pluginStoreDirty) > PLUGIN_LIMITS.batchOps)
           throw new PluginApiError('plugin_limit', 'Group fit exceeds the plugin edit batch limit')
@@ -2829,6 +2582,38 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         for (const { target, patch, value } of staged) {
           commands.push({ type: 'sketchFitGeometry', id: target, patch })
           workingPreview.set(target, value)
+        }
+        markCommandsDirty()
+        return null
+      }
+      if (op === 'rescale') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        const factor = finite(body.factor, 'scale factor', 0.01, 1e4)
+        const view = stagedView()
+        let plan: ReturnType<typeof prepareSelectionScaleBake>
+        try {
+          // Figma's Scale tool preserves the node's local top-left point.
+          plan = prepareSelectionScaleBake(view.document, view.pageId, [id], factor, 0,
+            { fresh: !commands.length && !pluginStoreDirty })
+        } catch (error) {
+          if (error instanceof SelectionScaleError) throw new PluginApiError(error.code, error.message)
+          throw error
+        }
+        const edits = Object.entries(plan.patches)
+        if (!edits.length) return null
+        const ops = compile(commands, editor.state.page)
+        if (pluginStoreDirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
+        if (ops.length + edits.length > PLUGIN_LIMITS.batchOps)
+          throw new PluginApiError('plugin_limit', 'Rescale exceeds the plugin edit batch limit')
+        for (const [nodeId, patch] of edits) {
+          ops.push({ method: 'node.update', params: { ids: [nodeId], patch } })
+        }
+        const preview = api.preview(ops)
+        for (const [nodeId, patch] of edits) {
+          const working = workingFromNode(nodeId, preview.document.nodes[nodeId])
+          commands.push({ type: 'rescaleGeometry', id: nodeId, patch, working })
+          workingPreview.set(nodeId, working)
         }
         markCommandsDirty()
         return null
@@ -2911,7 +2696,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'clone' || op === 'group' || op === 'ungroup' || op === 'component' || op === 'componentFromNode' || op === 'combineVariants' || op === 'instance' || op === 'detach' || op === 'boolean') {
         flushQueued()
         if (op === 'clone') {
-          const duplicated = execute('batch.apply', { operations: [{ method: 'node.duplicate', params: { ids: [shortText(body.id, 'id', 80)] } }], label: `Plugin: ${pluginName}`.slice(0, 200) }, true) as { operations?: { result?: { ids?: string[] } }[] }
+          const duplicated = execute('batch.apply', { operations: [{ method: 'node.duplicate', params: { ids: [shortText(body.id, 'id', 80)], ...(options.sketchCompatibility ? {} : { selectCopies: false }) } }], label: `Plugin: ${pluginName}`.slice(0, 200) }, true) as { operations?: { result?: { ids?: string[] } }[] }
           flushes += 1
           const id = duplicated.operations?.[0]?.result?.ids?.[0]
           if (!id) throw new PluginApiError('plugin_failed', 'Clone did not return a node')
@@ -3026,49 +2811,20 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const binary = atob(data)
         return [...binary].map(character => character.charCodeAt(0))
       }
-      if (op === 'gridStyleList') {
-        const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
-        return gridStyleList(stored).map(item => ({ id: item.id, type: 'GRID', name: item.name, description: item.description ?? '', layoutGrids: item.layoutGrids }))
-      }
-      if (op === 'gridStyleRead') {
-        const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
-        const item = gridStyleGet(stored, shortText(body.id, 'id', 128))
-        return item ? { id: item.id, type: 'GRID', name: item.name, description: item.description ?? '', layoutGrids: item.layoutGrids } : null
-      }
-      if (op === 'gridStyleCreate') {
-        requireDesignWrite()
-        const id = crypto.randomUUID()
-        loadPluginStore()
-        gridStyleCreate(pluginStore, id, { name: 'Grid', layoutGrids: [] })
-        pluginStoreDirty = true
-        markCommandsDirty()
-        return { id }
-      }
-      if (op === 'gridStylePatch') {
-        requireDesignWrite()
-        const id = shortText(body.id, 'id', 128)
-        loadPluginStore()
-        const patch: { name?: string; description?: string; layoutGrids?: StoredFigmaLayoutGrid[] } = {}
-        if (body.name !== undefined) patch.name = shortText(body.name, 'name', 200)
-        if (body.description !== undefined) patch.description = shortText(body.description, 'description', 1000)
-        if (body.layoutGrids !== undefined) patch.layoutGrids = validateLayoutGrids(body.layoutGrids)
-        gridStyleUpdate(pluginStore, id, patch)
-        pluginStoreDirty = true
-        markCommandsDirty()
-        return null
-      }
-      if (op === 'gridStyleDelete') {
-        requireDesignWrite()
-        const id = shortText(body.id, 'id', 128)
-        loadPluginStore()
-        gridStyleDelete(pluginStore, id)
-        pluginStoreDirty = true
-        markCommandsDirty()
-        return null
+      if (op.startsWith('gridStyle')) {
+        const grid = handleGridStyleHostOp(op, {
+          body, stagedDocument: () => stagedView().document, styleRecord, writeStyle,
+          pushCommand: command => commands.push(command), newId: () => crypto.randomUUID(),
+          requireDesignWrite, ensureRoom, markCommandsDirty, validateLayoutGrids,
+          loadStore: () => { loadPluginStore(); return pluginStore },
+          currentStore: () => pluginStoreDirty ? pluginStore : readPluginData(stagedView().document),
+          setStoreDirty: () => { pluginStoreDirty = true },
+        })
+        if (grid.handled) return grid.value
       }
       if (op === 'styleList') {
         const kind = body.kind
-        if (kind !== 'paint' && kind !== 'text' && kind !== 'effect') throw new PluginApiError('invalid_value', 'Style kind is invalid')
+        if (kind !== 'paint' && kind !== 'text' && kind !== 'effect' && kind !== 'grid') throw new PluginApiError('invalid_value', 'Style kind is invalid')
         const styles = stagedView().document.designSystem?.styles ?? {}
         return Object.entries(styles)
           .filter(([, style]) => style.kind === kind)
@@ -3097,9 +2853,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         ensureRoom()
         commands.push({ type: 'styleDelete', id })
         const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
-        if (textStyleMetaGet(stored, id)) {
+        if (textStyleMetaGet(stored, id) || styleDescriptionGet(stored, id)) {
           loadPluginStore()
-          textStyleMetaDelete(pluginStore, id)
+          if (textStyleMetaGet(pluginStore, id)) textStyleMetaDelete(pluginStore, id)
+          if (styleDescriptionGet(pluginStore, id)) styleDescriptionDelete(pluginStore, id)
           pluginStoreDirty = true
         }
         markCommandsDirty()

@@ -25,7 +25,8 @@ import { textureByteLength } from './texture-byte-length'
 /// <reference types="@webgpu/types" />
 import defaultVectorShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import { analyticSolidBatchWgsl, sampledSolidBatchWgsl } from './compositor-solid-shaders'
-import { minifiedPreviewRgba8, packReadbackRows, unorm8ToFloat32 } from './rgba8'
+import { linearToStraightRgba8, minifiedPreviewRgba8, packReadbackRows, unorm8ToFloat32 } from './rgba8'
+import { resolvePreviewBytes } from './preview-q12'
 import samplingShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/sampling.wgsl?raw'
 import { exactFilterWgsl, rationalStubWgsl } from './exact-filter'
 import { canvasBlurPassEligible, canvasBlurSceneEligible, canvasBlurGeometry } from './canvas-blur-filter'
@@ -82,7 +83,9 @@ import { MAX_SOLID_INSTANCES, SOLID_INSTANCE_FLOATS } from './solid-batch'
 import { ANALYTIC_GRADIENT_FLOATS, ANALYTIC_SOLID_FLOATS, ANALYTIC_SOLID_LIMIT, acceptAnalyticGradientBatch } from './analytic-solid-batch'
 import { GpuBindingCache } from './binding-cache'
 import { ResidentGeometry } from './resident-geometry'
-import { ResidentPrograms, type ProgramPlan } from './resident-programs'
+import { ResidentVertices } from './resident-vertices'
+import { viewportGrid } from './viewport-solids'
+import { ResidentPrograms, type ProgramPlan, uploadProgramSpans, programHistoryWords } from './resident-programs'
 import { PipelineRegistry } from './pipeline-registry'
 import { encodeSolidBinScene, SolidBinPipeline, SOLID_BIN_MAX_SIDE, SOLID_BIN_SIDE, type SolidBinScene } from './solid-bins'
 const vectorShader = import.meta.env?.VITE_DESIGN_ZERO_PHASE_SAMPLING === '1'
@@ -122,19 +125,7 @@ type ImageTableRetirement = {
  * adapter/device/pipeline rebuild. Idle entries are reaped so the memory
  * returns when no recovery follows (freeGPUMemoryForWorker semantics). */
 const PARKED_REAP_MS = 30_000
-function boundedDisplayRadius(radius: number, limit: number, channels = 15) {
-  return Number.isFinite(limit) && limit > 0 && limit <= 32 && Number.isFinite(radius) &&
-    radius > 0 && radius <= limit && channels === 15 && Math.ceil(Math.fround(radius)) === Math.ceil(radius)
-}
-function displayFilterPass(enabled: boolean, limit: number | undefined, prepared: boolean,
-  u: Float32Array, channels: number, filter?: {kind: 'tent'; radius: number}) {
-  if (!enabled || u[16] !== 22 || u[39] === 2 || u[39] === 4) return false
-  if (limit === undefined) return true // Existing unbounded web display contract.
-  // The rational and display coefficient textures have different layouts.
-  // Keep the original radius, not just its rounded uniform, in the decision.
-  return prepared && filter?.kind === 'tent' && Math.fround(filter.radius) === u[36] &&
-    boundedDisplayRadius(filter.radius, limit, channels)
-}
+import { boundedDisplayRadius, displayFilterPass } from './display-filter-pass'
 type ParkedDriver = {
   driver: WebGpuDriver
   key: string
@@ -142,33 +133,8 @@ type ParkedDriver = {
   reaper: ReturnType<typeof setTimeout>
 }
 
-/** Format a bounded, sanitized WebGPU adapter label from `GPUAdapterInfo` so
- * users on dual-GPU Windows hosts can see whether Chromium selected an iGPU
- * or dGPU even when `info.description` is masked to an empty string (#2218). */
-export function formatWebGpuAdapterLabel(info?: {
-  vendor?: string
-  architecture?: string
-  device?: string
-  description?: string
-} | null): string {
-  const clean = (raw?: string) =>
-    typeof raw === 'string'
-      ? raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/[\\/]/g, ' ').replace(/\s+/g, ' ').trim()
-      : ''
-  const description = clean(info?.description)
-  const vendor = clean(info?.vendor)
-  const architecture = clean(info?.architecture)
-  const device = clean(info?.device)
-  let label = description
-  if (label && vendor && !label.toLowerCase().includes(vendor.toLowerCase())) {
-    label = `${vendor} ${label}`
-  }
-  if (!label) {
-    label = [vendor, architecture, device].filter(Boolean).join(' ')
-  }
-  return (label || 'WebGPU').slice(0, 96)
-}
-
+import { formatWebGpuAdapterLabel } from './adapter-label'
+export { formatWebGpuAdapterLabel }
 export class WebGpuDriver implements Driver {
   private gaussianAutoEnabled=import.meta.env.VITE_DESIGN_GAUSSIAN_AUTO!=='0'
   private gaussianPrefixRequested=false
@@ -312,7 +278,8 @@ export class WebGpuDriver implements Driver {
   private pipelines = new PipelineRegistry()
   private readonly emptySceneComposeEnabled = import.meta.env.VITE_DESIGN_EMPTY_SCENE_COMPOSE === '1'
   private curveMirror = new ResidentGeometry()
-  private vertexMirror = new ResidentGeometry()
+  private vertexMirror = new ResidentVertices()
+  private bankVertices = false
   private sparseVertexUpload = false
   private geometryUploadBytes = 0
   private rasterReadbackBytes = 0
@@ -322,6 +289,7 @@ export class WebGpuDriver implements Driver {
   private crossDeviceBitmaps = 0
   private residentCaptures = 0
   private programArena = new ResidentPrograms()
+  private recyclePrograms = false
   private scenePrograms?: NonNullable<PathMesh['area']>[]
   private programOffsets?: Map<number,number>
   private programGpuValid = false
@@ -503,6 +471,7 @@ export class WebGpuDriver implements Driver {
   private releasePose = false
   private clippedViewport = false
   private releaseFence?: { device: GPUDevice; epoch: number; completion: Promise<void> }
+  private periodicFence?: { device: GPUDevice; epoch: number; completion: Promise<undefined | { error: unknown }> }
   waitForRasterTurn() {
     const fence = this.releaseFence
     if (!fence) return
@@ -795,7 +764,8 @@ private queuedNativeInteractionPresentation = false
   private solidBinPlans = new WeakMap<GpuScene, SolidBinScene | null>()
   // Only explicitly initialized planes are valid for skipping the
   // intermediate integer-centre sampling of newly painted finite pixels.
-  private solidBinBases = import.meta.env.VITE_DESIGN_SOLID_BINS === '1' ? new WeakSet<Texture>() : undefined
+  private solidBinBases = import.meta.env.VITE_DESIGN_SOLID_BINS === '1' || import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS === '1'
+    ? new WeakMap<Texture, boolean>() : undefined
   solidBinDispatches = 0
   solidBinNodes = 0
   private solidUploaded = 0
@@ -1632,7 +1602,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     })
   }
   async prepareScene(scene: GpuScene, displayOnly = false, gradientFusion?: boolean) {
-    this.sparseVertexUpload = false
+    this.sparseVertexUpload = this.bankVertices = false
     this.encodedP3 = scene.colorManagement?.compositingSpace === 'display-p3'
     this.solidBinScene = undefined
     if (this.solidBinBases && displayOnly && this.managed && !this.hdr && !this.displayMath && !this.encodedP3 &&
@@ -1740,6 +1710,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // rotation. Compile it on this display device while the existing canvas
     // pipelines prepare, without making the ordinary canvas frame await it.
     if (maskedBitmap && this.requiresExactBoxFilters) void this.prepareSmallExactBox()
+    this.recyclePrograms = import.meta.env.VITE_DESIGN_RECYCLE_PROGRAMS === '1' && displayOnly &&
+      !this.hdr && !scene.softwareRaster && !scene.resolve && !scene.presentation
     this.scenePrograms = import.meta.env.VITE_DESIGN_PROGRAM_RESIDENCY !== '0' &&
       !paths.some(p=>p.analytic||p.area&&!p.area.fingerprint)
       ? paths.flatMap(p=>p.area?[p.area]:[]) : undefined
@@ -1881,8 +1853,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       }
     })() : undefined
     await Promise.all([modesPrepared, blurTail])
-    this.sparseVertexUpload = import.meta.env.VITE_DESIGN_SPARSE_VERTEX_UPLOAD === '1' &&
-      displayOnly && !this.hdr && !scene.softwareRaster && !scene.resolve && !scene.presentation
+    const residentDisplay = displayOnly && !this.hdr && !scene.softwareRaster && !scene.resolve && !scene.presentation
+    this.sparseVertexUpload = residentDisplay && import.meta.env.VITE_DESIGN_SPARSE_VERTEX_UPLOAD === '1'
+    this.bankVertices = residentDisplay && import.meta.env.VITE_DESIGN_RESIDENT_VERTEX_BANKS === '1'
   }
   async prepareSourceDisplay(){
     if(!this.managed||this.hdr||this.displayMath)return
@@ -2625,8 +2598,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.collectRetiredImageTables(tables)
   }
   begin(vertices: Float32Array, curves = new Float32Array(0)) {
-    const sparseVertices = this.sparseVertexUpload
-    this.sparseVertexUpload = false
+    const sparseVertices = this.sparseVertexUpload, bankVertices = this.bankVertices
+    this.sparseVertexUpload = this.bankVertices = false
     this.admissionCompletion = undefined
     if (this.releaseFence) throw Error('GPU pose completion is pending')
     this.drawWork?.reset(gpuDiagnosticsEnabled())
@@ -2686,13 +2659,14 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.solidOffset = 0
     this.solidBinPipeline?.begin()
     this.solidBinDispatches = this.solidBinNodes = 0
-    this.solidUploaded = 0
-    this.solidUploadBytes = 0
+    this.solidUploaded = this.solidUploadBytes = 0
     this.solidRanges.clear()
     this.errors = []
     if (!this.programArenaActive) this.programArena.reset()
     const gpuValidWords = this.programGpuValid && this.curves ? (this.curveCapacity >>> 2) : 0
-    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms,gpuValidWords):undefined)
+    const recycle = this.recyclePrograms && this.completedSubmissionSequence >= this.submissionSequence
+    const history = recycle ? programHistoryWords(this.displayBudgetBytes, this.presenter?.residentBytes ?? 0) : undefined
+    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms,gpuValidWords,undefined,recycle,history):undefined)
     this.programOffsets=programs?.offsets
     this.programHits=programs?.hits||0;this.programHitBytes=programs?.hitBytes||0
     if(!programs&&this.programArenaActive){this.programArena.reset();this.curveMirror.reset()}
@@ -2721,13 +2695,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     let curveUploadedBytes = 0
     if (programs) {
-      const uploads = this.programGpuValid
-        ? (programs.uploads ?? (programs.upload ? [programs.upload] : []))
-        : (programs.words.byteLength ? [{ offset: 0, data: programs.words }] : [])
-      for (const span of uploads) {
-        this.device.queue.writeBuffer(this.curves, span.offset, span.data)
-        curveUploadedBytes += span.data.byteLength
-      }
+      const valid = this.programGpuValid
+      this.programGpuValid = false
+      curveUploadedBytes = uploadProgramSpans(programs, valid, this.device.queue, this.curves)
     } else {
       curveUploadedBytes = this.curveMirror.uploadPages(
         curves.byteLength ? curves : new Float32Array(4),
@@ -2745,29 +2715,19 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.byteTentRecordingFailed = false
     this.prefix?.resetCounters(this.encoder)
     this.trackCapacityDemand(vertices.byteLength, this.vertexCapacity, this.vertexShrink, 256)
-    if (vertices.byteLength > this.vertexCapacity) {
-      this.vertices?.destroy()
-      this.vertexMirror.reset()
-      this.vertexCapacity = Math.max(
-        256,
-        2 ** Math.ceil(Math.log2(Math.max(1, vertices.byteLength))),
-      )
-      this.vertices = this.device.createBuffer({
-        size: this.vertexCapacity,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-      })
-    }
-    if (!this.vertices) {
-      this.vertexCapacity = 256
-      this.vertices = this.device.createBuffer({
-        size: 256,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-      })
-    }
-    this.geometryUploadBytes += this.vertexMirror.upload(vertices, sparseVertices, (offset, data) =>
-      this.device.queue.writeBuffer(this.vertices!, offset, data))
+    if (!this.vertices || vertices.byteLength > this.vertexCapacity)
+      this.resizeVertices(Math.max(256, 2 ** Math.ceil(Math.log2(Math.max(1, vertices.byteLength)))))
+    this.geometryUploadBytes += this.vertexMirror.upload(vertices, this.vertexCapacity, bankVertices, sparseVertices,
+      (offset, data) => this.device.queue.writeBuffer(this.vertices!, offset, data))
     this.device.pushErrorScope('validation')
     this.frameScopeOpen = true
+  }
+  private resizeVertices(size: number) {
+    const buffer = this.device.createBuffer({ size, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+    this.vertices?.destroy()
+    this.vertexMirror.reset()
+    this.vertexCapacity = size
+    this.vertices = buffer
   }
   /** Track consecutive frames whose demand stays ≥4× below the capacity,
    * remembering the window's peak demand so a shrink targets the next
@@ -2792,13 +2752,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const target = Math.max(256, 2 ** Math.ceil(Math.log2(Math.max(1, this.vertexShrink.maxDemand))))
       if (target < this.vertexCapacity) {
         console.debug(`DESIGN_GPU_SHRINK ${JSON.stringify({ buffer: 'vertices', from: this.vertexCapacity, to: target })}`)
-        this.vertices.destroy()
-        this.vertexMirror.reset()
-        this.vertexCapacity = target
-        this.vertices = this.device.createBuffer({
-          size: target,
-          usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        })
+        this.resizeVertices(target)
       }
       this.vertexShrink = { frames: 0, maxDemand: 0 }
     }
@@ -3094,7 +3048,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // an unorm conversion before the sRGB table could be reconstructed.
     const texture=this.createByteImage(width,height+2)
     try{
-      this.device.queue.writeTexture({texture:texture.resource as GPUTexture},image.bytes as Uint8Array<ArrayBuffer>,{bytesPerRow:image.bytesPerRow},[width,height])
+      this.device.queue.writeTexture({texture:texture.resource as GPUTexture},synchronousUploadView(image.bytes),{bytesPerRow:image.bytesPerRow},[width,height])
       this.device.queue.writeTexture({texture:texture.resource as GPUTexture,origin:[0,height]},table,{bytesPerRow:1024},[256,2])
       this.straightSources.add(texture);return texture
     }catch(e){this.destroy(texture);throw e}
@@ -3242,7 +3196,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       ],
     })
     pass.end()
-    if (this.managed && !t.scalarCoverage && !t.binaryCoverage) this.solidBinBases?.add(t)
+    if (this.managed && !t.scalarCoverage && !t.binaryCoverage) this.solidBinBases?.set(t, true)
   }
   private uniform(u: Float32Array) {
     if(!Number.isSafeInteger(this.uniformCommands+1))throw Error('GPU command sequence exhausted')
@@ -3817,7 +3771,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         })
         pass.setBindGroup(0, bind)
         pass.setPipeline(this.maskPipelines.get(path.rule)!)
-        pass.setVertexBuffer(0, this.vertices!)
+        pass.setVertexBuffer(0, this.vertices!, this.vertexMirror.offset)
         pass.setStencilReference(path.rule === 'union' ? 1 : 0)
         pass.draw(path.count, 1, path.first)
         this.noteDraw(63)
@@ -3907,7 +3861,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.invalidateTextureCertificates(output)
     const columns = Math.ceil(target.w / SOLID_BIN_SIDE), rows = Math.ceil(target.h / SOLID_BIN_SIDE)
     const u = parameters(target)
-    u.set([run.start, run.count, columns, rows], 36)
+    u.set([run.start, run.count, columns, rows, Number(this.solidBinBases.get(base))], 36)
     const uniform = this.uniform(u)
     pipeline.encode(this.encoder, uniform, this.curves, this.bindingCache.view(base.resource as GPUTexture),
       this.bindingCache.view(output.resource as GPUTexture), columns, rows)
@@ -4006,21 +3960,23 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     return this.programOffsets.get(first)
   }
   drawAnalyticSolids(output:Texture, source:Texture, sourceRect:Rect, clip:Texture|undefined, clipRect:Rect|undefined, data:Float32Array, count:number, fullPass:boolean, gradient=false){
-    if(!this.analyticSolidPipeline||!this.curves||!this.encoder||this.lost||this.disposed||!Number.isInteger(count)||count<1||count>ANALYTIC_SOLID_LIMIT)return false
+    const constant=(source.uniformColor || source.transparentZero) && source.width===1 && source.height===1
+    const grid=import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS==='1' && !gradient && !clip && (constant || source.width===sourceRect.w && source.height===sourceRect.h) ? viewportGrid(data,count,sourceRect) : 0
+    if(!this.analyticSolidPipeline||!this.curves||!this.encoder||this.lost||this.disposed||!Number.isInteger(count)||count<1||(!grid&&count>ANALYTIC_SOLID_LIMIT))return false
     const stride=gradient?ANALYTIC_GRADIENT_FLOATS:ANALYTIC_SOLID_FLOATS
     if(!(data instanceof Float32Array)||output===source||output.resource===source.resource)return false
-    if(gradient?!acceptAnalyticGradientBatch(data,count):data.length!==count*stride)return false
-    if(output.width!==sourceRect.w||output.height!==sourceRect.h||source.width!==sourceRect.w||source.height!==sourceRect.h)return false
+    if(!grid && (gradient?!acceptAnalyticGradientBatch(data,count):data.length!==count*stride))return false
+    if(output.width!==sourceRect.w||output.height!==sourceRect.h||!grid&&(source.width!==sourceRect.w||source.height!==sourceRect.h))return false
     if(output.binaryCoverage||output.scalarCoverage||source.binaryCoverage||source.scalarCoverage)return false
     if(!this.textures.has(output)||!this.textures.has(source))return false
     if(clip&&(!clipRect||clip===output||clip.resource===output.resource||!this.textures.has(clip)))return false
-    const relocated=new Float32Array(data)
+    const relocated=this.programOffsets ? new Float32Array(data) : data
     for(let index=0;index<count;index++){
       const at=index*stride
       if(relocated[at+7]>=2)continue
       const mapped=this.relocateCoverageProgram(relocated[at+4])
       if(mapped===undefined)return false
-      relocated[at+4]=mapped
+      if (relocated!==data) relocated[at+4]=mapped
     }
     if(!this.solidBuffer){
       this.solidBuffer=this.device.createBuffer({size:this.solidData.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST})
@@ -4028,12 +3984,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     if(this.solidOffset+relocated.length>this.solidData.length)return false
     const base=this.solidOffset/4
-    this.solidData.set(relocated,this.solidOffset)
-    this.solidOffset+=relocated.length
+    this.solidData.set(relocated,this.solidOffset);this.solidOffset+=relocated.length
     this.invalidateTextureCertificates(output)
     this.closeOver()
     const u=parameters(sourceRect,sourceRect,sourceRect,clipRect||sourceRect)
-    u[16]=78;u[19]=clip?1:0;u[36]=base;u[37]=count;u[38]=fullPass?1:0;u[39]=gradient?1:0
+    u[16]=78;u[19]=clip?1:0;u[36]=base;u[37]=count;u[38]=fullPass?1:0;u[39]=grid?2:gradient?1:0;u[40]=grid
     const bind=this.bind(u,clip?[source,source,clip]:[source])
     const pass=this.encoder.beginRenderPass({colorAttachments:[{
       view:this.bindingCache.view(output.resource as GPUTexture),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0],
@@ -4041,10 +3996,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     pass.setPipeline(this.analyticSolidPipeline)
     pass.setBindGroup(0,bind.group,bind.offsets)
     pass.setBindGroup(1,this.solidBind!)
-    pass.draw(3)
-    pass.end()
-    this.noteDraw(78,1,sourceRect.w*sourceRect.h)
-    this.triangles+=1
+    pass.draw(3);pass.end()
+    this.noteDraw(78,1,sourceRect.w*sourceRect.h);this.triangles+=1
     return true
   }
   pass(target: Texture, u: Float32Array, inputs: Texture[], region?: Rect, channels = 15, filter?: {kind: 'tent'; radius: number}, clearOutside = false) {
@@ -4064,7 +4017,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       u[16] === 0 && u[242] === 0 && u.subarray(0, 16).every(v => Number.isInteger(v) && Math.abs(v) <= 1048576) &&
         inputs.length === 1 && bases.has(inputs[0]))
     this.encodePass(target,u,inputs,region,channels,filter,clearOutside)
-    if (solidBase) bases.add(target)
+    if (solidBase) bases.set(target, false)
   }
   passFilterWindow(target: Texture, uniforms: Float32Array, inputs: Texture[], physicalWindow: Readonly<Rect>,
     channels: number, filter: {kind: 'tent'; radius: number}, availableBytes: number): boolean {
@@ -4453,7 +4406,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         const content=this.contentScene && this.tileCamera && !preview && !this.linearCapture && !samples &&
           outputRect?.w===width && outputRect.h===height
           ? {...this.contentScene,raster:{view:this.tileCamera,rect:{...outputRect}}} : this.contentScene
-        captured=withRenderFailureStage(10,()=>this.presenter!.capture(width,height,background,content,this.linearCapture,samples?4:1))
+        captured=withRenderFailureStage(10,()=>this.presenter!.capture(width,height,background,content,this.linearCapture,samples?4:1,true))
       }
     }
     if (this.canvas.width !== width) this.canvas.width = width
@@ -4608,13 +4561,37 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const deferRelease = queuedPose && this.releasePose && waitReason === 'periodic' &&
       !prefixCounterBoundary && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
       !byteTentSnapshot.length && !retiredTables.length
+    // Pipeline ordinary periodic presentation backpressure one window behind
+    // (await the previous 4-tile window before arming the next) instead of
+    // hard-draining the GPU queue mid-viewport. Scratch/readback/exact fences
+    // remain strictly synchronous.
+    const pipelinedPeriodic = !deferRelease && waitReason === 'periodic' &&
+      !prefixCounterBoundary && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
+      !byteTentSnapshot.length && !retiredTables.length
     if (deferRelease) {
+      this.periodicFence = undefined
       const completion = this.waitForQueue('periodic', undefined, true)
       this.releaseFence = { device: this.device, epoch: this.resourceEpoch, completion }
       // A rejected fence is consumed at the next raster boundary. The current
       // compositor also observes queue failure through its own completion.
       void completion.catch(() => {})
+    } else if (pipelinedPeriodic) {
+      const prior = this.periodicFence
+      this.periodicFence = undefined
+      if (prior && prior.device === this.device) {
+        const failure = await prior.completion
+        if (failure) { releasePendingStaging(); throw failure.error }
+        if (!this.lost) this.completedResourceEpoch = Math.max(this.completedResourceEpoch, prior.epoch)
+        if (this.lost) { releasePendingStaging(); throw new Error('GPU 设备已丢失') }
+      }
+      // Observe rejection immediately and propagate the same failure when
+      // the next periodic submission consumes this fence.
+      const nextCompletion = this.waitForQueue('periodic', undefined, true).then(
+        () => undefined, (error: unknown) => ({ error }))
+      this.periodicFence = { device: this.device, epoch: this.resourceEpoch, completion: nextCompletion }
+      this.presentationSubmissions = 0
     } else if (waitReason) {
+      this.periodicFence = undefined
       const epoch = this.resourceEpoch
       const coveredCompletion = this.waitForQueue(waitReason)
       if (waitReason === 'interaction' && !byteTentSnapshot.length && !retiredTables.length) {
@@ -4645,7 +4622,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.admissionCompletion) await this.finishAdmissionCompletion(this.admissionCompletion)
     // Keep the existing submitted-geometry shrink policy. Filter storage above
     // is reclaimed only by the actual completed snapshot, never by this ACK.
-    if (waitReason && !deferRelease || this.completedResourceEpoch >= this.resourceEpoch) this.shrinkCapacities()
+    if (waitReason && !deferRelease && !pipelinedPeriodic || this.completedResourceEpoch >= this.resourceEpoch) this.shrinkCapacities()
     if (readPrefixCounters) {
       const counters=await this.prefix!.readCounters()
       this.prefixCounterSamples++
@@ -4712,13 +4689,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.msaa.clear()
     this.transientBytes = 0
     if (bytePreview && linear) {
-      straightRgba = new Uint8Array(linear.length)
-      for (let i = 0; i < linear.length; i++)
-        straightRgba[i] = Math.round(Math.max(0, Math.min(1, linear[i])) * 255)
+      straightRgba = linearToStraightRgba8(linear)
       linear = undefined
     }
     if (rgba && preview && preview.scale < 1) {
-      straightRgba = minifiedPreviewRgba8(rgba)
+      straightRgba = import.meta.env.VITE_DESIGN_WASM_THREADS === '1' ? await resolvePreviewBytes(rgba) : minifiedPreviewRgba8(rgba)
       rgba = undefined
     }
     let bitmap = present && !captured ? withRenderFailureStage(10, () => this.canvas.transferToImageBitmap()) : undefined
@@ -4877,6 +4852,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
    * device, pipelines and uniform arena for a matching future create. */
   private reclaimForPark(): Promise<void> {
     return (async () => {
+      this.periodicFence = undefined
       this.abandonByteTentEncoder()
       const byteTentSnapshot = this.byteTentSnapshot()
       const coveredCompletion = this.waitForQueue('park')
@@ -4929,6 +4905,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
    * commands completed (park path) or after device loss (every destroy is then
    * a safe no-op). */
   private releaseFrameResources(recreateEncoder = true) {
+    this.periodicFence = undefined
     this.admissionCompletion = undefined
     this.preparedGeometryOwner = undefined
     this.submittedBoundaryReady = false; this.submittedBoundaryGeneration++

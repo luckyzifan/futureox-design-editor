@@ -221,7 +221,7 @@ async fn autosave_recovery_failed_upgrade_keeps_prior_schema_then_retries() {
             .fetch_one(&mut connection)
             .await
             .unwrap(),
-        futureox_design_desktop_backend::workspace::SCHEMA_VERSION
+        futureox_design_desktop_backend::workspace::COMPATIBLE_SCHEMA_VERSION
     );
     connection.close().await.unwrap();
     store.close().await;
@@ -634,7 +634,10 @@ fn autosave_recovery_explicit_discard_does_not_revive_interrupted_writes() {
     // Superseded duplicate temp for `other` was cleaned up during startup
     // reconciliation while the published `other.recovery.json` stays intact (#2767).
     assert!(!other_temp.exists());
-    assert_eq!(fs::read(recovery.join("other.recovery.json")).unwrap(), other_bytes);
+    assert_eq!(
+        fs::read(recovery.join("other.recovery.json")).unwrap(),
+        other_bytes
+    );
     assert_eq!(fs::read(&partial).unwrap(), partial_bytes);
     assert_eq!(fs::read(&original).unwrap(), original_bytes);
 }
@@ -708,9 +711,9 @@ mod signed_package_sidecar {
     use futureox_design_desktop_backend::workspace::WorkspaceStore;
     use serde_json::{Value, json};
     use sqlx::{
-    Connection, Executor,
-    sqlite::{SqliteConnectOptions, SqliteConnection},
-};
+        Connection, Executor,
+        sqlite::{SqliteConnectOptions, SqliteConnection},
+    };
     use std::{
         fs,
         io::{BufRead, BufReader, Write},
@@ -1382,7 +1385,7 @@ mod signed_package_sidecar {
         }
         assert_eq!(
             sql_i64(&database, "PRAGMA user_version"),
-            futureox_design_desktop_backend::workspace::SCHEMA_VERSION
+            futureox_design_desktop_backend::workspace::COMPATIBLE_SCHEMA_VERSION
         );
         eprintln!("MEASURE signed_upgrade reopened_revision=1 schema_retried=1");
     }

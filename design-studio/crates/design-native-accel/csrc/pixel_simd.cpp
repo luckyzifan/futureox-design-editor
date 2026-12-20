@@ -44,6 +44,41 @@ namespace {
     return v;
 }
 
+// Exact scalar gradient-blur composite for one pixel. `b` comes from
+// `fmaf(a, x, fmaf(b, y, c))` + Rust `f32::clamp`; every other product and
+// sum stays separate (no FMA contraction) and the `b < 1` sharp pass-through
+// happens before any pixel arithmetic.
+[[maybe_unused]] inline void gradient_blur_composite_pixel_scalar(
+    float* sharp,
+    const float* blurred,
+    float b,
+    int smooth
+) noexcept {
+    if (b < 1.0f) {
+        return;
+    }
+    const float d = b - 1.0f;
+    const float q = d * d + (d + d);
+    const float w = smooth ? q + q : q;
+    const float wb = w * w;
+    const float ws = b * b;
+    const float total = wb + ws;
+    for (int c = 0; c < 4; ++c) {
+        sharp[c] = (wb * blurred[c] + ws * sharp[c]) / total;
+    }
+}
+
+// Exact scalar endpoint mix: `left + (right - left) * t` in source order.
+[[maybe_unused]] inline void gradient_endpoint_pixel_scalar(
+    float* left,
+    const float* right,
+    float t
+) noexcept {
+    for (int c = 0; c < 4; ++c) {
+        left[c] = left[c] + (right[c] - left[c]) * t;
+    }
+}
+
 // Exact IEEE-754 round-ties-to-even for values in [-0.0f, 255.0f], preserving -0.0f.
 [[maybe_unused]] inline float round_ties_even_255(float x) noexcept {
     if (x == 0.0f) {
@@ -115,6 +150,30 @@ inline void color_matrix_3x3_pixel_scalar(float* p, const float m[9]) noexcept {
 }
 
 #if defined(FUTUREOX_PIXEL_NEON)
+[[maybe_unused]] inline float32x4_t f32x4_clamp_unit_preserve_nan(float32x4_t v) noexcept {
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t ge0 = vbslq_f32(vcltq_f32(v, zero), zero, v);
+    return vbslq_f32(vcgtq_f32(ge0, one), one, ge0);
+}
+
+// Nonzero in lanes holding an infinity or NaN (exponent all ones).
+[[maybe_unused]] inline uint32x4_t f32x4_nonfinite_lanes(float32x4_t v) noexcept {
+    const uint32x4_t exponent = vandq_u32(
+        vreinterpretq_u32_f32(v),
+        vdupq_n_u32(0x7f800000u));
+    return vceqq_u32(exponent, vdupq_n_u32(0x7f800000u));
+}
+
+[[maybe_unused]] inline float f32x4_lane(float32x4_t v, int lane) noexcept {
+    switch (lane) {
+    case 0: return vgetq_lane_f32(v, 0);
+    case 1: return vgetq_lane_f32(v, 1);
+    case 2: return vgetq_lane_f32(v, 2);
+    default: return vgetq_lane_f32(v, 3);
+    }
+}
+
 inline void color_matrix_3x3_pixel_neon(
     float* p,
     float32x4_t col0,
@@ -138,14 +197,17 @@ inline void color_matrix_3x3_pixel_neon(
 #define FUTUREOX_TARGET_SSSE3 __attribute__((target("ssse3")))
 #define FUTUREOX_TARGET_AVX2 __attribute__((target("avx2,sse4.1")))
 #define FUTUREOX_TARGET_AVX512F __attribute__((target("avx512f,evex512")))
+#define FUTUREOX_TARGET_FMA __attribute__((target("fma")))
 #elif defined(__GNUC__)
 #define FUTUREOX_TARGET_SSSE3 __attribute__((target("ssse3")))
 #define FUTUREOX_TARGET_AVX2 __attribute__((target("avx2,sse4.1")))
 #define FUTUREOX_TARGET_AVX512F __attribute__((target("avx512f")))
+#define FUTUREOX_TARGET_FMA __attribute__((target("fma")))
 #else
 #define FUTUREOX_TARGET_SSSE3
 #define FUTUREOX_TARGET_AVX2
 #define FUTUREOX_TARGET_AVX512F
+#define FUTUREOX_TARGET_FMA
 #endif
 
 inline __m128i pack4_u32_to_low_bytes(__m128i v) noexcept {
@@ -380,6 +442,24 @@ void scale_f32x4_avx2(float* pixels, size_t pixel_count, float factor) noexcept 
 
 } // namespace
 
+#if defined(FUTUREOX_PIXEL_NEON)
+[[maybe_unused]] inline void neon_store_rgba4(
+    uint8_t* dp,
+    uint8x8_t r,
+    uint8x8_t g,
+    uint8x8_t b,
+    uint8x8_t a
+) noexcept {
+    // Pack four planar channel quartets into one 16-byte RGBA8 pixel store.
+    const uint8x8_t rg = vzip1_u8(r, g);
+    const uint8x8_t ba = vzip1_u8(b, a);
+    const uint16x8_t wide = vzip1q_u16(
+        vreinterpretq_u16_u8(vcombine_u8(rg, rg)),
+        vreinterpretq_u16_u8(vcombine_u8(ba, ba)));
+    vst1q_u8(dp, vreinterpretq_u8_u16(wide));
+}
+#endif
+
 extern "C" void futureox_cpp_simd_quantize_rgba8_f32x4(
     float* rgba_f32,
     size_t pixel_count
@@ -467,17 +547,12 @@ extern "C" void futureox_cpp_simd_premul_f32_to_rgba8(
                 const uint16x4_t u16 = vmovn_u32(u32);
                 out_channels[c] = vmovn_u16(vcombine_u16(u16, u16));
             }
-            const uint8x8x4_t packed = {
+            neon_store_rgba4(
+                dp,
                 out_channels[0],
                 out_channels[1],
                 out_channels[2],
-                vdup_n_u8(255u)
-            };
-            // Store lower 4 pixels (16 bytes) by interleaving 4 lanes.
-            vst4_lane_u8(dp + 0, packed, 0);
-            vst4_lane_u8(dp + 4, packed, 1);
-            vst4_lane_u8(dp + 8, packed, 2);
-            vst4_lane_u8(dp + 12, packed, 3);
+                vdup_n_u8(255u));
             continue;
         }
 
@@ -523,16 +598,12 @@ extern "C" void futureox_cpp_simd_premul_f32_to_rgba8(
             out_channels[c] = vmovn_u16(vcombine_u16(u16, u16));
         }
         const uint16x4_t a16 = vmovn_u32(alpha_u32);
-        const uint8x8x4_t packed = {
+        neon_store_rgba4(
+            dp,
             out_channels[0],
             out_channels[1],
             out_channels[2],
-            vmovn_u16(vcombine_u16(a16, a16))
-        };
-        vst4_lane_u8(dp + 0, packed, 0);
-        vst4_lane_u8(dp + 4, packed, 1);
-        vst4_lane_u8(dp + 8, packed, 2);
-        vst4_lane_u8(dp + 12, packed, 3);
+            vmovn_u16(vcombine_u16(a16, a16)));
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
     const __m128 zero = _mm_setzero_ps();
@@ -965,6 +1036,404 @@ extern "C" void futureox_cpp_simd_color_matrix_3x3_f32x4(
     for (size_t i = 0; i < pixel_count; ++i) {
         color_matrix_3x3_pixel_scalar(pixels_f32x4 + i * 4, m);
     }
+#endif
+}
+
+namespace {
+
+[[maybe_unused]] inline bool gradient_f32_is_finite(float v) noexcept {
+    uint32_t bits = 0;
+    memcpy(&bits, &v, sizeof(bits));
+    return (bits & 0x7f800000u) != 0x7f800000u;
+}
+
+#if defined(FUTUREOX_PIXEL_X86_64)
+constexpr float kGradientBlurX86Limit = 1.0e6f;
+
+[[maybe_unused]] inline bool gradient_blur_x86_bounded(float v) noexcept {
+    // False for NaN/infinity, so this also proves the vector path stays finite
+    // (including the `b`-derived weights) for the bounded x86_64 kernel.
+    return fabsf(v) <= kGradientBlurX86Limit;
+}
+
+[[maybe_unused]] inline bool gradient_blur_x86_scan_bounded(
+    const float* a,
+    const float* b,
+    size_t float_count
+) noexcept {
+    for (size_t i = 0; i < float_count; ++i) {
+        if (!gradient_blur_x86_bounded(a[i]) || !gradient_blur_x86_bounded(b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[maybe_unused]] inline bool gradient_blur_x86_bounds_ok(
+    int32_t rect_x,
+    int32_t rect_y,
+    uint32_t width,
+    uint32_t height,
+    float origin_x,
+    float origin_y,
+    float a,
+    float b,
+    float c
+) noexcept {
+    if (!gradient_blur_x86_bounded(origin_x) ||
+        !gradient_blur_x86_bounded(origin_y) ||
+        !gradient_blur_x86_bounded(a) ||
+        !gradient_blur_x86_bounded(b) ||
+        !gradient_blur_x86_bounded(c)) {
+        return false;
+    }
+    const int64_t x0 = rect_x;
+    const int64_t y0 = rect_y;
+    return x0 >= -1000000 && x0 + static_cast<int64_t>(width) <= 1000000 &&
+        y0 >= -1000000 && y0 + static_cast<int64_t>(height) <= 1000000;
+}
+
+FUTUREOX_TARGET_FMA
+int gradient_blur_composite_f32x4_x86(
+    float* target,
+    const float* blurred,
+    size_t pixel_count,
+    uint32_t width,
+    uint32_t height,
+    int32_t rect_x,
+    int32_t rect_y,
+    float origin_x,
+    float origin_y,
+    float field_a,
+    float field_b,
+    float field_c,
+    float start_count,
+    float end_count,
+    int smooth
+) noexcept {
+    if (!gradient_blur_x86_bounds_ok(
+            rect_x, rect_y, width, height, origin_x, origin_y,
+            field_a, field_b, field_c) ||
+        !gradient_blur_x86_bounded(start_count) ||
+        !gradient_blur_x86_bounded(end_count) ||
+        !gradient_blur_x86_scan_bounded(target, blurred, pixel_count * 4)) {
+        return 0;
+    }
+    const float count_span = end_count - start_count;
+    for (uint32_t row = 0; row < height; ++row) {
+        const int32_t y = rect_y + static_cast<int32_t>(row);
+        const float py = (static_cast<float>(y) + 0.5f) + origin_y;
+        const float inner = fmaf(field_b, py, field_c);
+        for (uint32_t col = 0; col < width; ++col) {
+            const int32_t x = rect_x + static_cast<int32_t>(col);
+            const float px = (static_cast<float>(x) + 0.5f) + origin_x;
+            const float t = clamp_unit_preserve_nan(
+                fmaf(field_a, px, inner));
+            const float b = start_count + count_span * t;
+            if (b < 1.0f) {
+                continue;
+            }
+            const size_t index = static_cast<size_t>(row) * width + col;
+            float* dst = target + index * 4;
+            const float* br = blurred + index * 4;
+            const float d = b - 1.0f;
+            const float q = d * d + (d + d);
+            const float w = smooth ? q + q : q;
+            const float wb = w * w;
+            const float ws = b * b;
+            const float total = wb + ws;
+            const __m128 sharp = _mm_loadu_ps(dst);
+            const __m128 blur = _mm_loadu_ps(br);
+            _mm_storeu_ps(dst, _mm_div_ps(
+                _mm_add_ps(
+                    _mm_mul_ps(_mm_set1_ps(wb), blur),
+                    _mm_mul_ps(_mm_set1_ps(ws), sharp)),
+                _mm_set1_ps(total)));
+        }
+    }
+    return 1;
+}
+
+FUTUREOX_TARGET_FMA
+int gradient_endpoint_mix_f32x4_x86(
+    float* left,
+    const float* right,
+    size_t pixel_count,
+    uint32_t width,
+    uint32_t height,
+    int32_t rect_x,
+    int32_t rect_y,
+    float origin_x,
+    float origin_y,
+    float field_a,
+    float field_b,
+    float field_c
+) noexcept {
+    if (!gradient_blur_x86_bounds_ok(
+            rect_x, rect_y, width, height, origin_x, origin_y,
+            field_a, field_b, field_c) ||
+        !gradient_blur_x86_scan_bounded(left, right, pixel_count * 4)) {
+        return 0;
+    }
+    for (uint32_t row = 0; row < height; ++row) {
+        const int32_t y = rect_y + static_cast<int32_t>(row);
+        const float py = (static_cast<float>(y) + 0.5f) + origin_y;
+        const float inner = fmaf(field_b, py, field_c);
+        for (uint32_t col = 0; col < width; ++col) {
+            const int32_t x = rect_x + static_cast<int32_t>(col);
+            const float px = (static_cast<float>(x) + 0.5f) + origin_x;
+            const float t = clamp_unit_preserve_nan(
+                fmaf(field_a, px, inner));
+            const size_t index = static_cast<size_t>(row) * width + col;
+            float* dst = left + index * 4;
+            const float* src = right + index * 4;
+            const __m128 l = _mm_loadu_ps(dst);
+            const __m128 r = _mm_loadu_ps(src);
+            const __m128 tv = _mm_set1_ps(t);
+            _mm_storeu_ps(dst, _mm_add_ps(
+                l, _mm_mul_ps(_mm_sub_ps(r, l), tv)));
+        }
+    }
+    return 1;
+}
+#endif
+
+} // namespace
+
+extern "C" int futureox_cpp_simd_gradient_blur_composite_f32x4(
+    float* target_f32x4,
+    const float* blurred_f32x4,
+    size_t pixel_count,
+    uint32_t width,
+    uint32_t height,
+    int32_t rect_x,
+    int32_t rect_y,
+    float origin_x,
+    float origin_y,
+    float field_a,
+    float field_b,
+    float field_c,
+    float start_count,
+    float end_count,
+    int smooth
+) {
+    if (target_f32x4 == nullptr || blurred_f32x4 == nullptr || pixel_count == 0 ||
+        width == 0 || height == 0 ||
+        static_cast<uint64_t>(width) * static_cast<uint64_t>(height) !=
+            static_cast<uint64_t>(pixel_count) ||
+        static_cast<int64_t>(rect_x) + static_cast<int64_t>(width) > INT32_MAX ||
+        static_cast<int64_t>(rect_y) + static_cast<int64_t>(height) > INT32_MAX ||
+        !gradient_f32_is_finite(origin_x) || !gradient_f32_is_finite(origin_y) ||
+        !gradient_f32_is_finite(field_a) || !gradient_f32_is_finite(field_b) ||
+        !gradient_f32_is_finite(field_c) ||
+        !gradient_f32_is_finite(start_count) ||
+        !gradient_f32_is_finite(end_count)) {
+        return 0;
+    }
+#if defined(FUTUREOX_PIXEL_NEON)
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t half = vdupq_n_f32(0.5f);
+    const float32x4_t origin_x_v = vdupq_n_f32(origin_x);
+    const float32x4_t field_a_v = vdupq_n_f32(field_a);
+    const float count_span = end_count - start_count;
+    const float32x4_t start_count_v = vdupq_n_f32(start_count);
+    const float32x4_t count_span_v = vdupq_n_f32(count_span);
+    const uint32x4_t smooth_mask =
+        vdupq_n_u32(smooth ? 0xffffffffu : 0u);
+    alignas(16) const int32_t lane_offsets[4] = {0, 1, 2, 3};
+    const int32x4_t lane_offsets_v = vld1q_s32(lane_offsets);
+    size_t index = 0;
+    for (uint32_t row = 0; row < height; ++row) {
+        const int32_t y = rect_y + static_cast<int32_t>(row);
+        const float py = (static_cast<float>(y) + 0.5f) + origin_y;
+        const float inner_scalar = fmaf(field_b, py, field_c);
+        const float32x4_t inner = vdupq_n_f32(inner_scalar);
+        uint32_t col = 0;
+        for (; col + 4 <= width; col += 4) {
+            const int32x4_t xi = vaddq_s32(
+                vdupq_n_s32(rect_x + static_cast<int32_t>(col)),
+                lane_offsets_v);
+            const float32x4_t px = vaddq_f32(
+                vaddq_f32(vcvtq_f32_s32(xi), half), origin_x_v);
+            const float32x4_t t = f32x4_clamp_unit_preserve_nan(
+                vfmaq_f32(inner, field_a_v, px));
+            const float32x4_t b = vaddq_f32(
+                start_count_v, vmulq_f32(count_span_v, t));
+            const uint32x4_t keep_sharp = vcltq_f32(b, one);
+            if (vminvq_u32(keep_sharp) == 0xffffffffu) {
+                index += 4;
+                continue;
+            }
+            float* dst = target_f32x4 + index * 4;
+            const float* br = blurred_f32x4 + index * 4;
+            const float32x4x4_t sharp = vld4q_f32(dst);
+            const float32x4x4_t blur = vld4q_f32(br);
+            uint32x4_t bad = vdupq_n_u32(0u);
+            for (int c = 0; c < 4; ++c) {
+                bad = vorrq_u32(bad, f32x4_nonfinite_lanes(sharp.val[c]));
+                bad = vorrq_u32(bad, f32x4_nonfinite_lanes(blur.val[c]));
+            }
+            if (vmaxvq_u32(bad) != 0u) {
+                for (int lane = 0; lane < 4; ++lane) {
+                    gradient_blur_composite_pixel_scalar(
+                        dst + lane * 4,
+                        br + lane * 4,
+                        f32x4_lane(b, lane),
+                        smooth);
+                }
+                index += 4;
+                continue;
+            }
+            const float32x4_t d = vsubq_f32(b, one);
+            const float32x4_t q = vaddq_f32(
+                vmulq_f32(d, d), vaddq_f32(d, d));
+            const float32x4_t w = vbslq_f32(
+                smooth_mask, vaddq_f32(q, q), q);
+            const float32x4_t wb = vmulq_f32(w, w);
+            const float32x4_t ws = vmulq_f32(b, b);
+            const float32x4_t total = vaddq_f32(wb, ws);
+            float32x4_t out[4];
+            for (int c = 0; c < 4; ++c) {
+                out[c] = vbslq_f32(
+                    keep_sharp,
+                    sharp.val[c],
+                    vdivq_f32(
+                        vaddq_f32(
+                            vmulq_f32(wb, blur.val[c]),
+                            vmulq_f32(ws, sharp.val[c])),
+                        total));
+            }
+            const float32x4x4_t packed = {out[0], out[1], out[2], out[3]};
+            vst4q_f32(dst, packed);
+            index += 4;
+        }
+        for (; col < width; ++col) {
+            const int32_t x = rect_x + static_cast<int32_t>(col);
+            const float px = (static_cast<float>(x) + 0.5f) + origin_x;
+            const float t = clamp_unit_preserve_nan(
+                fmaf(field_a, px, inner_scalar));
+            const float b = start_count + count_span * t;
+            gradient_blur_composite_pixel_scalar(
+                target_f32x4 + index * 4,
+                blurred_f32x4 + index * 4,
+                b,
+                smooth);
+            ++index;
+        }
+    }
+    return 1;
+#elif defined(FUTUREOX_PIXEL_X86_64)
+    if ((futureox_cpu_features() & FUTUREOX_CPU_X86_FMA) == 0u) {
+        return 0;
+    }
+    return gradient_blur_composite_f32x4_x86(
+        target_f32x4, blurred_f32x4, pixel_count, width, height,
+        rect_x, rect_y, origin_x, origin_y,
+        field_a, field_b, field_c, start_count, end_count, smooth);
+#else
+    return 0;
+#endif
+}
+
+extern "C" int futureox_cpp_simd_gradient_endpoint_mix_f32x4(
+    float* left_f32x4,
+    const float* right_f32x4,
+    size_t pixel_count,
+    uint32_t width,
+    uint32_t height,
+    int32_t rect_x,
+    int32_t rect_y,
+    float origin_x,
+    float origin_y,
+    float field_a,
+    float field_b,
+    float field_c
+) {
+    if (left_f32x4 == nullptr || right_f32x4 == nullptr || pixel_count == 0 ||
+        width == 0 || height == 0 ||
+        static_cast<uint64_t>(width) * static_cast<uint64_t>(height) !=
+            static_cast<uint64_t>(pixel_count) ||
+        static_cast<int64_t>(rect_x) + static_cast<int64_t>(width) > INT32_MAX ||
+        static_cast<int64_t>(rect_y) + static_cast<int64_t>(height) > INT32_MAX ||
+        !gradient_f32_is_finite(origin_x) || !gradient_f32_is_finite(origin_y) ||
+        !gradient_f32_is_finite(field_a) || !gradient_f32_is_finite(field_b) ||
+        !gradient_f32_is_finite(field_c)) {
+        return 0;
+    }
+#if defined(FUTUREOX_PIXEL_NEON)
+    const float32x4_t half = vdupq_n_f32(0.5f);
+    const float32x4_t origin_x_v = vdupq_n_f32(origin_x);
+    const float32x4_t field_a_v = vdupq_n_f32(field_a);
+    alignas(16) const int32_t lane_offsets[4] = {0, 1, 2, 3};
+    const int32x4_t lane_offsets_v = vld1q_s32(lane_offsets);
+    size_t index = 0;
+    for (uint32_t row = 0; row < height; ++row) {
+        const int32_t y = rect_y + static_cast<int32_t>(row);
+        const float py = (static_cast<float>(y) + 0.5f) + origin_y;
+        const float inner_scalar = fmaf(field_b, py, field_c);
+        const float32x4_t inner = vdupq_n_f32(inner_scalar);
+        uint32_t col = 0;
+        for (; col + 4 <= width; col += 4) {
+            const int32x4_t xi = vaddq_s32(
+                vdupq_n_s32(rect_x + static_cast<int32_t>(col)),
+                lane_offsets_v);
+            const float32x4_t px = vaddq_f32(
+                vaddq_f32(vcvtq_f32_s32(xi), half), origin_x_v);
+            const float32x4_t t = f32x4_clamp_unit_preserve_nan(
+                vfmaq_f32(inner, field_a_v, px));
+            float* dst = left_f32x4 + index * 4;
+            const float* src = right_f32x4 + index * 4;
+            const float32x4x4_t left = vld4q_f32(dst);
+            const float32x4x4_t right = vld4q_f32(src);
+            uint32x4_t bad = vdupq_n_u32(0u);
+            for (int c = 0; c < 4; ++c) {
+                bad = vorrq_u32(bad, f32x4_nonfinite_lanes(left.val[c]));
+                bad = vorrq_u32(bad, f32x4_nonfinite_lanes(right.val[c]));
+            }
+            if (vmaxvq_u32(bad) != 0u) {
+                for (int lane = 0; lane < 4; ++lane) {
+                    gradient_endpoint_pixel_scalar(
+                        dst + lane * 4,
+                        src + lane * 4,
+                        f32x4_lane(t, lane));
+                }
+                index += 4;
+                continue;
+            }
+            float32x4_t out[4];
+            for (int c = 0; c < 4; ++c) {
+                out[c] = vaddq_f32(
+                    left.val[c],
+                    vmulq_f32(
+                        vsubq_f32(right.val[c], left.val[c]), t));
+            }
+            const float32x4x4_t packed = {out[0], out[1], out[2], out[3]};
+            vst4q_f32(dst, packed);
+            index += 4;
+        }
+        for (; col < width; ++col) {
+            const int32_t x = rect_x + static_cast<int32_t>(col);
+            const float px = (static_cast<float>(x) + 0.5f) + origin_x;
+            const float t = clamp_unit_preserve_nan(
+                fmaf(field_a, px, inner_scalar));
+            gradient_endpoint_pixel_scalar(
+                left_f32x4 + index * 4,
+                right_f32x4 + index * 4,
+                t);
+            ++index;
+        }
+    }
+    return 1;
+#elif defined(FUTUREOX_PIXEL_X86_64)
+    if ((futureox_cpu_features() & FUTUREOX_CPU_X86_FMA) == 0u) {
+        return 0;
+    }
+    return gradient_endpoint_mix_f32x4_x86(
+        left_f32x4, right_f32x4, pixel_count, width, height,
+        rect_x, rect_y, origin_x, origin_y,
+        field_a, field_b, field_c);
+#else
+    return 0;
 #endif
 }
 

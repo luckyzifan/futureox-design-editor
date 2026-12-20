@@ -1,7 +1,7 @@
 import { PluginApiError } from './errors'
 import { PLUGIN_LIMITS } from './limits'
 
-export type PluginCommand = { name: string; command: string }
+export type PluginCommand = { name: string; command: string; parameters?: PluginParameter[] }
 /** Figma launch contexts this host can provide. `codegen` renders the code section. */
 export type PluginLaunchMode = 'default' | 'inspect' | 'codegen'
 export type PluginEditorType = 'figma' | 'figjam' | 'dev' | 'slides' | 'buzz'
@@ -44,6 +44,8 @@ export type PluginManifest = {
 export type PluginBundle = {
   /** Set only by the host Sketch bundle builder. */
   sketchAdapter?: true
+  /** Bytes admitted by the selected Sketch plugin package loader. */
+  sketchResources?: ReadonlyMap<string, Uint8Array>
   manifest: PluginManifest
   main: string
   ui: string | null
@@ -139,7 +141,11 @@ function menuCommands(value: unknown, into: PluginCommand[], depth: number) {
     if (entry.menu !== undefined) menuCommands(entry.menu, into, depth + 1)
     if (entry.command !== undefined || (entry.name !== undefined && entry.menu === undefined)) {
       if (entry.command === undefined) continue
-      into.push({ name: text(entry.name, 'menu name', 80), command: text(entry.command, 'command', 80) })
+      into.push({
+        name: text(entry.name, 'menu name', 80),
+        command: text(entry.command, 'command', 80),
+        ...(entry.parameters === undefined ? {} : { parameters: parameterList(entry.parameters) }),
+      })
     }
     if (into.length > 40) throw new PluginApiError('invalid_manifest', 'menu can list at most 40 commands')
   }
@@ -271,6 +277,11 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false, all
     ...(uiNetworkDomains.length ? { uiNetworkDomains } : {}),
     ...(devNetworkDomains.length ? { devNetworkDomains } : {}),
   }
+}
+
+/** The chosen command's schema overrides the manifest defaults, even if empty. */
+export function pluginParametersForCommand(manifest: PluginManifest, command?: string) {
+  return manifest.commands.find(item => item.command === command)?.parameters ?? manifest.parameters
 }
 
 export type PluginLaunchContext = { editorType: PluginEditorType; mode: PluginLaunchMode }

@@ -14,7 +14,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Condvar, Mutex, Once,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -130,7 +130,20 @@ pub struct FontCatalog {
     cache: Option<FontCache>,
     /// One resumable enumeration at a time. A scan chunk is bounded so ordinary
     /// saves/open requests never wait behind a full re-read of every font file.
-    scans: Mutex<Option<ScanSession>>,
+    /// The session is checked out only for a bounded `advance`; the mutex is
+    /// released during filesystem, hashing and parsing work.
+    scans: Mutex<ScanState>,
+    scans_ready: Condvar,
+    #[cfg(test)]
+    advance_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// `advancing` holds the ID of the single in-flight chunk. Other resumes wait
+/// on `scans_ready`; a mismatched scan ID is rejected without waiting.
+#[derive(Default)]
+struct ScanState {
+    session: Option<ScanSession>,
+    advancing: Option<String>,
 }
 
 /// Cache format version. Bump when `CachedFile` or `Font` changes shape; an
@@ -248,11 +261,11 @@ struct FontCacheFile {
 }
 #[derive(Default)]
 struct CacheState {
-    loaded: bool,
     entries: HashMap<String, CachedFile>,
 }
 struct FontCache {
     path: PathBuf,
+    loaded: Once,
     state: Mutex<CacheState>,
 }
 fn valid_cached_face(face: &CachedFace) -> bool {
@@ -271,20 +284,21 @@ impl FontCache {
     fn new(path: PathBuf) -> Self {
         Self {
             path,
+            loaded: Once::new(),
             state: Mutex::new(CacheState::default()),
         }
     }
     /// Load once per process. Any read, version or shape problem is fail-closed:
-    /// the whole cache is discarded and rebuilt from the font files.
+    /// the whole cache is discarded and rebuilt from the font files. The disk
+    /// read and parse run outside `state` so concurrent lookups never block on
+    /// I/O; concurrent callers still wait for the single load via `Once`.
     fn ensure_loaded(&self) {
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
-        if state.loaded {
-            return;
-        }
-        state.loaded = true;
-        state.entries = self.read_entries();
+        self.loaded.call_once(|| {
+            let entries = self.read_entries();
+            if let Ok(mut state) = self.state.lock() {
+                state.entries = entries;
+            }
+        });
     }
     fn read_entries(&self) -> HashMap<String, CachedFile> {
         let Ok(bytes) = storage::read_bounded(&self.path, FONT_CACHE_MAX_BYTES) else {
@@ -313,6 +327,7 @@ impl FontCache {
         entries
     }
     fn lookup(&self, key: &str, stamp: &FileStamp, source: &str) -> Option<CachedFile> {
+        self.ensure_loaded();
         let state = self.state.lock().ok()?;
         let entry = state.entries.get(key)?;
         (&entry.stamp == stamp && entry.source == source).then(|| entry.clone())
@@ -320,6 +335,7 @@ impl FontCache {
     /// True when the persisted cache contains entries no longer observed on
     /// disk (e.g. deleted font files) so `finish` evicts them from disk too.
     fn differs_from(&self, observed: &HashMap<String, CachedFile>) -> bool {
+        self.ensure_loaded();
         let Ok(state) = self.state.lock() else {
             return false;
         };
@@ -329,30 +345,42 @@ impl FontCache {
     /// Replace the on-disk cache with exactly the files this complete scan
     /// observed. Best-effort and bounded: an oversized or unwritable cache is
     /// skipped, never partially written over the previous one.
-    fn store(&self, entries: &HashMap<String, CachedFile>) {
+    fn store(&self, entries: HashMap<String, CachedFile>) {
         if entries.len() > FONT_CACHE_MAX_ENTRIES
             || entries.keys().any(|key| key.is_empty() || key.len() > 4096)
         {
             return;
         }
-        let Ok(mut state) = self.state.lock() else {
-            return;
+        // Complete any pending one-time load before replacing the entries, so a
+        // later lookup cannot re-read stale disk state over this scan's result.
+        self.ensure_loaded();
+        #[derive(Serialize)]
+        struct FontCacheFileRef<'a> {
+            version: u32,
+            platform: &'a str,
+            entries: Vec<(&'a str, &'a CachedFile)>,
+        }
+        let serialized = {
+            let file = FontCacheFileRef {
+                version: FONT_CACHE_VERSION,
+                platform: std::env::consts::OS,
+                entries: entries
+                    .iter()
+                    .map(|(key, entry)| (key.as_str(), entry))
+                    .collect(),
+            };
+            serde_json::to_vec(&file)
+                .ok()
+                .filter(|bytes| bytes.len() <= FONT_CACHE_MAX_BYTES)
         };
-        state.entries = entries.clone();
-        let file = FontCacheFile {
-            version: FONT_CACHE_VERSION,
-            platform: std::env::consts::OS.into(),
-            entries: entries
-                .iter()
-                .map(|(key, entry)| (key.clone(), entry.clone()))
-                .collect(),
-        };
-        let Ok(bytes) = serde_json::to_vec(&file) else {
-            return;
-        };
-        if bytes.len() > FONT_CACHE_MAX_BYTES {
+        if let Ok(mut state) = self.state.lock() {
+            state.entries = entries;
+        } else {
             return;
         }
+        let Some(bytes) = serialized else {
+            return;
+        };
         let temporary = self.path.with_extension("tmp");
         if fs::write(&temporary, &bytes).is_err() {
             let _ = fs::remove_file(&temporary);
@@ -404,6 +432,31 @@ fn stale() -> BackendError {
         "FONT_CHANGED",
         "This font changed or is no longer available. Refresh the font list before importing.",
     )
+}
+fn scan_unavailable() -> BackendError {
+    error("FONT_UNAVAILABLE", "Font catalog is unavailable")
+}
+/// Clears the in-flight marker if `advance` unwinds, so waiters are released.
+struct AdvanceGuard<'a> {
+    catalog: &'a FontCatalog,
+    armed: bool,
+}
+impl AdvanceGuard<'_> {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+impl Drop for AdvanceGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(mut state) = self.catalog.scans.lock() {
+            state.advancing = None;
+            drop(state);
+            self.catalog.scans_ready.notify_all();
+        }
+    }
 }
 fn name(face: &ttf_parser::Face<'_>, ids: &[u16]) -> Option<String> {
     futureox_design_kernel::font::sfnt::face_name_value(face, ids)
@@ -582,25 +635,19 @@ fn rooted_font_path(value: &str) -> bool {
 /// unsupported extensions and malformed data (DirectWrite-only labels such as
 /// Office cloud families resolve to a missing path later instead).
 #[cfg(any(target_os = "windows", test))]
-fn resolve_registry_font_with_env(
-    base: &Path,
-    user_base: Option<&Path>,
-    windir: Option<&Path>,
-    local_app_data: Option<&Path>,
-    user_profile: Option<&Path>,
-    value: &str,
-) -> Option<(PathBuf, String)> {
+fn resolve_registry_font(source: &RegistrySource, value: &str) -> Option<(PathBuf, String)> {
+    let base = &source.base;
     let value = value.trim();
     if value.is_empty() || value.len() > REGISTRY_PATH_LIMIT || value.chars().any(char::is_control)
     {
         return None;
     }
-    let inferred_windir = windir.or_else(|| base.parent());
+    let inferred_windir = source.windir.as_deref().or_else(|| base.parent());
     let expanded = futureox_design_kernel::font::expand_windows_font_env(
         value,
         inferred_windir,
-        local_app_data,
-        user_profile,
+        source.local_app_data.as_deref(),
+        source.user_profile.as_deref(),
     )?;
     let path = if rooted_font_path(&expanded) {
         PathBuf::from(&expanded)
@@ -608,7 +655,7 @@ fn resolve_registry_font_with_env(
         let primary = base.join(&expanded);
         if primary.is_file() {
             primary
-        } else if let Some(user_dir) = user_base {
+        } else if let Some(user_dir) = &source.user_base {
             let user_candidate = user_dir.join(&expanded);
             if user_candidate.is_file() {
                 user_candidate
@@ -642,7 +689,10 @@ impl FontCatalog {
             grants: Mutex::new(HashMap::new()),
             limits: LIMITS,
             cache: None,
-            scans: Mutex::new(None),
+            scans: Mutex::new(ScanState::default()),
+            scans_ready: Condvar::new(),
+            #[cfg(test)]
+            advance_hook: None,
         }
     }
     /// Host-owned construction: the persistent cache lives beside the recovery
@@ -661,7 +711,10 @@ impl FontCatalog {
             grants: Mutex::new(HashMap::new()),
             limits: LIMITS,
             cache: None,
-            scans: Mutex::new(None),
+            scans: Mutex::new(ScanState::default()),
+            scans_ready: Condvar::new(),
+            #[cfg(test)]
+            advance_hook: None,
         }
     }
     #[cfg(test)]
@@ -698,21 +751,34 @@ impl FontCatalog {
                 return Err(error("INVALID_REQUEST", "Invalid font scan identifier"));
             }
         }
-        let mut scans = self
-            .scans
-            .lock()
-            .map_err(|_| error("FONT_UNAVAILABLE", "Font catalog is unavailable"))?;
-        if fresh {
-            *scans = None;
+        let mut state = self.scans.lock().map_err(|_| scan_unavailable())?;
+        loop {
+            if let Some(active) = state.advancing.as_deref() {
+                if !fresh && scan_id.is_some_and(|requested| requested != active) {
+                    return Err(error(
+                        "FONT_SCAN_STALE",
+                        "Font catalog scan session was superseded; restart the font listing",
+                    ));
+                }
+                state = self
+                    .scans_ready
+                    .wait(state)
+                    .map_err(|_| scan_unavailable())?;
+                continue;
+            }
+            break;
         }
-        let mut session = match (fresh, scan_id, scans.take()) {
+        if fresh {
+            state.session = None;
+        }
+        let mut session = match (fresh, scan_id, state.session.take()) {
             (false, Some(requested), Some(session)) if session.touched.elapsed() <= SCAN_IDLE => {
                 if session.id == requested {
                     session
                 } else {
                     // Put the active session back untouched so a stale caller
                     // cannot hijack or drop a newer scan.
-                    *scans = Some(session);
+                    state.session = Some(session);
                     return Err(error(
                         "FONT_SCAN_STALE",
                         "Font catalog scan session was superseded; restart the font listing",
@@ -728,8 +794,31 @@ impl FontCatalog {
             (_, _, Some(session)) if session.touched.elapsed() <= SCAN_IDLE => session,
             _ => self.start_scan()?,
         };
+        state.advancing = Some(session.id.clone());
+        drop(state);
+        let mut advance = AdvanceGuard {
+            catalog: self,
+            armed: true,
+        };
+        #[cfg(test)]
+        if let Some(hook) = &self.advance_hook {
+            hook();
+        }
         match session.advance(self, budget, cancel) {
-            Ok(true) => session.finish(self),
+            Ok(true) => match session.finish(self) {
+                Ok(page) => {
+                    let settled = self.settle_scan(None);
+                    advance.disarm();
+                    settled?;
+                    Ok(page)
+                }
+                Err(error) => {
+                    let settled = self.settle_scan(Some(session));
+                    advance.disarm();
+                    settled?;
+                    Err(error)
+                }
+            },
             Ok(false) => {
                 // Partial pages stay importable: a listed ID resolves even while
                 // the rest of the scan continues.
@@ -740,11 +829,28 @@ impl FontCatalog {
                 }
                 let page = session.page(false);
                 session.touched = Instant::now();
-                *scans = Some(session);
+                let settled = self.settle_scan(Some(session));
+                advance.disarm();
+                settled?;
                 Ok(page)
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                // Restore the partially advanced session so a cancelled chunk
+                // does not make its scan ID stale.
+                let settled = self.settle_scan(Some(session));
+                advance.disarm();
+                settled?;
+                Err(error)
+            }
         }
+    }
+    fn settle_scan(&self, session: Option<ScanSession>) -> Result<()> {
+        let mut state = self.scans.lock().map_err(|_| scan_unavailable())?;
+        state.session = session;
+        state.advancing = None;
+        drop(state);
+        self.scans_ready.notify_all();
+        Ok(())
     }
     fn start_scan(&self) -> Result<ScanSession> {
         let roots = self.roots.as_ref().ok_or_else(||error("FONT_PLATFORM_UNSUPPORTED", "System font discovery supports macOS, Windows and Linux font directories. Other platforms keep portable embedded fonts."))?;
@@ -1029,14 +1135,7 @@ impl ScanSession {
         self.entries += 1;
         let value = merge.values[merge.index].clone();
         merge.index += 1;
-        let Some((candidate, extension)) = resolve_registry_font_with_env(
-            &source.base,
-            source.user_base.as_deref(),
-            source.windir.as_deref(),
-            source.local_app_data.as_deref(),
-            source.user_profile.as_deref(),
-            &value,
-        ) else {
+        let Some((candidate, extension)) = resolve_registry_font(source, &value) else {
             self.output.skipped_invalid += 1;
             return true;
         };
@@ -1250,7 +1349,7 @@ impl ScanSession {
         }
     }
 
-    fn finish(mut self, catalog: &FontCatalog) -> Result<FontList> {
+    fn finish(&mut self, catalog: &FontCatalog) -> Result<FontList> {
         self.output.fonts.sort_by(|a, b| {
             (&a.family, &a.style, &a.postscript, &a.id).cmp(&(
                 &b.family,
@@ -1267,7 +1366,7 @@ impl ScanSession {
             if !self.output.truncated
                 && (self.cache_dirty || cache.differs_from(&self.cache_entries))
             {
-                cache.store(&self.cache_entries);
+                cache.store(std::mem::take(&mut self.cache_entries));
             }
         }
         *catalog
@@ -1277,7 +1376,7 @@ impl ScanSession {
             std::mem::take(&mut self.grants);
         self.output.complete = true;
         self.output.scan_id = None;
-        Ok(self.output)
+        Ok(std::mem::take(&mut self.output))
     }
 
     fn page(&self, complete: bool) -> FontList {
@@ -1639,7 +1738,9 @@ mod tests {
             grants: Mutex::new(HashMap::new()),
             limits: LIMITS,
             cache: None,
-            scans: Mutex::new(None),
+            scans: Mutex::new(ScanState::default()),
+            scans_ready: Condvar::new(),
+            advance_hook: None,
         }
     }
 
@@ -1758,18 +1859,18 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_registry_font_values_are_bounded_and_resolve_installed_files() {
-        let read = WindowsRegistryReader.read();
+        let source = system_registry_source().expect("Windows registry source");
+        let read = source.reader.read();
         assert!(read.values.len() <= REGISTRY_VALUE_LIMIT);
         assert!(!read.truncated, "value bound must cover a stock install");
         assert!(read.values.len() + read.unreadable_keys <= REGISTRY_VALUE_LIMIT + 2);
         if read.values.is_empty() {
             return;
         }
-        let base = windows_font_directory();
         let resolved = read
             .values
             .iter()
-            .filter_map(|value| resolve_registry_font(&base, value).map(|(path, _)| path))
+            .filter_map(|value| resolve_registry_font(&source, value).map(|(path, _)| path))
             .filter(|path| path.is_file())
             .count();
         eprintln!(
@@ -1808,7 +1909,9 @@ mod tests {
             grants: Mutex::new(HashMap::new()),
             limits: LIMITS,
             cache: None,
-            scans: Mutex::new(None),
+            scans: Mutex::new(ScanState::default()),
+            scans_ready: Condvar::new(),
+            advance_hook: None,
         };
         let registry_listed = registry_only.list().unwrap();
         assert_eq!(registry_listed.fonts.len(), registry_listed.registry_fonts);
@@ -1939,6 +2042,97 @@ mod tests {
             .unwrap();
         assert_eq!(second.fonts.len(), 0);
         assert_eq!(second.skipped_invalid, 1);
+    }
+
+    fn test_cached_file(source: &str) -> CachedFile {
+        CachedFile {
+            stamp: FileStamp {
+                len: 1,
+                modified_secs: 2,
+                modified_nanos: 3,
+                file_id: "4:5".into(),
+            },
+            source: source.into(),
+            digest: hash(b"font bytes"),
+            collection: false,
+            error: None,
+            faces: vec![CachedFace::Invalid],
+        }
+    }
+
+    #[test]
+    fn font_cache_store_updates_memory_when_persistence_fails() {
+        let f = Fixture::new();
+        let cache_path = f.0.join("missing").join("font-catalog-v1.json");
+        let cache = FontCache::new(cache_path.clone());
+        let entry = test_cached_file("/font.ttf");
+        let mut entries = HashMap::new();
+        entries.insert("/font.ttf".into(), entry.clone());
+        cache.store(entries);
+        let hit = cache
+            .lookup("/font.ttf", &entry.stamp, "/font.ttf")
+            .expect("in-memory state is updated even when the best-effort write fails");
+        assert_eq!(hit.digest, entry.digest);
+        assert!(!cache_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn font_cache_store_does_not_hold_state_lock_across_disk_write() {
+        let f = Fixture::new();
+        let cache_path = f.0.join("font-catalog-v1.json");
+        let temporary = cache_path.with_extension("tmp");
+        let Ok(status) = std::process::Command::new("mkfifo")
+            .arg(&temporary)
+            .status()
+        else {
+            return;
+        };
+        if !status.success() {
+            return;
+        }
+        let cache = std::sync::Arc::new(FontCache::new(cache_path.clone()));
+        let entry = test_cached_file("/font.ttf");
+        let observed = {
+            let mut entries = HashMap::new();
+            entries.insert("/font.ttf".into(), entry.clone());
+            entries
+        };
+        let writer = {
+            let cache = cache.clone();
+            let entries = observed.clone();
+            std::thread::spawn(move || cache.store(entries))
+        };
+        let (sent, received) = std::sync::mpsc::channel();
+        let lookup = {
+            let cache = cache.clone();
+            let stamp = entry.stamp.clone();
+            std::thread::spawn(move || {
+                loop {
+                    if cache.lookup("/font.ttf", &stamp, "/font.ttf").is_some() {
+                        let _ = sent.send(());
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            })
+        };
+        // The writer blocks opening the FIFO for writing. A short state lock
+        // lets this lookup observe the updated entries before the write ends.
+        let unblocked = received
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_ok();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .open(&temporary)
+            .expect("reader unblocks the FIFO writer");
+        writer.join().unwrap();
+        lookup.join().unwrap();
+        drop(reader);
+        assert!(
+            unblocked,
+            "lookup waited for the cache disk write instead of only the state swap"
+        );
     }
 
     #[test]
@@ -2108,6 +2302,270 @@ mod tests {
         assert_eq!(page.fonts, expected.fonts);
     }
 
+    struct AdvanceGate {
+        entered: Mutex<bool>,
+        entered_ready: Condvar,
+        released: Mutex<bool>,
+        released_ready: Condvar,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    impl AdvanceGate {
+        fn new() -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self {
+                entered: Mutex::new(false),
+                entered_ready: Condvar::new(),
+                released: Mutex::new(false),
+                released_ready: Condvar::new(),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+        fn hook(gate: &std::sync::Arc<Self>) -> std::sync::Arc<dyn Fn() + Send + Sync> {
+            let gate = gate.clone();
+            std::sync::Arc::new(move || {
+                gate.calls.fetch_add(1, Ordering::SeqCst);
+                {
+                    let mut entered = gate.entered.lock().unwrap();
+                    *entered = true;
+                    gate.entered_ready.notify_all();
+                }
+                let mut released = gate.released.lock().unwrap();
+                while !*released {
+                    released = gate.released_ready.wait(released).unwrap();
+                }
+            })
+        }
+        fn wait_entered(&self, timeout: std::time::Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut entered = self.entered.lock().unwrap();
+            loop {
+                if *entered {
+                    return true;
+                }
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    return false;
+                };
+                if remaining.is_zero() {
+                    return false;
+                }
+                let (guard, result) = self.entered_ready.wait_timeout(entered, remaining).unwrap();
+                entered = guard;
+                if result.timed_out() && !*entered {
+                    return false;
+                }
+            }
+        }
+        fn release(&self) {
+            let mut released = self.released.lock().unwrap();
+            *released = true;
+            self.released_ready.notify_all();
+        }
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+    struct ReleaseGateOnDrop(std::sync::Arc<AdvanceGate>);
+    impl Drop for ReleaseGateOnDrop {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    #[test]
+    fn scan_page_releases_scans_lock_and_rejects_stale_id_during_advance() {
+        let f = Fixture::new();
+        let source = f.font();
+        fs::copy(&source, f.0.join("second.ttf")).unwrap();
+        let gate = AdvanceGate::new();
+        let mut catalog = FontCatalog::for_directories(vec![f.0.clone()]);
+        catalog.advance_hook = Some(AdvanceGate::hook(&gate));
+        let catalog = std::sync::Arc::new(catalog);
+        let budget = PageBudget {
+            files: 1,
+            entries: 1,
+            bytes: 1,
+            time: std::time::Duration::ZERO,
+        };
+        let active = {
+            let catalog = catalog.clone();
+            std::thread::spawn(move || {
+                let cancel = AtomicBool::new(false);
+                catalog
+                    .scan_page(false, None, Some(budget), &cancel)
+                    .map_err(|error| error.code)
+            })
+        };
+        let _release = ReleaseGateOnDrop(gate.clone());
+        if !gate.wait_entered(std::time::Duration::from_secs(5)) {
+            gate.release();
+            panic!("scan did not reach the advance hook");
+        }
+        let active_id = {
+            let state = catalog
+                .scans
+                .lock()
+                .expect("scans mutex must be free while advance does I/O");
+            assert!(
+                state.session.is_none(),
+                "session is checked out during advance"
+            );
+            state.advancing.clone().expect("active scan id")
+        };
+        let (stale_tx, stale_rx) = std::sync::mpsc::channel();
+        {
+            let catalog = catalog.clone();
+            std::thread::spawn(move || {
+                let cancel = AtomicBool::new(false);
+                let result = catalog
+                    .scan_page(false, Some("0000000000000000"), Some(budget), &cancel)
+                    .map(|_| ())
+                    .map_err(|error| error.code);
+                let _ = stale_tx.send(result);
+            });
+        }
+        let stale = match stale_rx.recv_timeout(std::time::Duration::from_secs(2)) {
+            Ok(result) => result,
+            Err(_) => {
+                gate.release();
+                panic!("stale scan ID waited for the active advance");
+            }
+        };
+        assert_eq!(stale, Err("FONT_SCAN_STALE"));
+        assert_eq!(gate.calls(), 1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        {
+            let catalog = catalog.clone();
+            let active_id = active_id.clone();
+            std::thread::spawn(move || {
+                let cancel = AtomicBool::new(false);
+                let result = catalog
+                    .scan_page(false, Some(&active_id), None, &cancel)
+                    .map_err(|error| error.code);
+                let _ = resume_tx.send(result);
+            });
+        }
+        assert!(
+            resume_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
+            "same-ID resume overlapped the active advance"
+        );
+        assert_eq!(gate.calls(), 1, "two advances ran at the same time");
+        gate.release();
+        let page = active.join().expect("scan thread").expect("first page");
+        assert!(!page.complete);
+        assert_eq!(page.scan_id.as_deref(), Some(active_id.as_str()));
+        assert_eq!(page.fonts.len(), 1);
+        // Partial pages publish grants before the scan completes.
+        assert!(catalog.read(&page.fonts[0].id).is_ok());
+        let completed = resume_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("resumed scan")
+            .expect("complete page");
+        assert!(completed.complete);
+        assert_eq!(completed.fonts.len(), 2);
+        assert_eq!(gate.calls(), 2);
+    }
+
+    #[test]
+    fn concurrent_fresh_scan_waits_and_supersedes_the_active_scan() {
+        let f = Fixture::new();
+        let source = f.font();
+        fs::copy(&source, f.0.join("second.ttf")).unwrap();
+        let gate = AdvanceGate::new();
+        let mut catalog = FontCatalog::for_directories(vec![f.0.clone()]);
+        catalog.advance_hook = Some(AdvanceGate::hook(&gate));
+        let catalog = std::sync::Arc::new(catalog);
+        let budget = PageBudget {
+            files: 1,
+            entries: 1,
+            bytes: 1,
+            time: std::time::Duration::ZERO,
+        };
+        let active = {
+            let catalog = catalog.clone();
+            std::thread::spawn(move || {
+                let cancel = AtomicBool::new(false);
+                catalog
+                    .scan_page(false, None, Some(budget), &cancel)
+                    .map_err(|error| error.code)
+            })
+        };
+        let _release = ReleaseGateOnDrop(gate.clone());
+        if !gate.wait_entered(std::time::Duration::from_secs(5)) {
+            gate.release();
+            panic!("scan did not reach the advance hook");
+        }
+        let active_id = catalog
+            .scans
+            .lock()
+            .expect("scans mutex free")
+            .advancing
+            .clone()
+            .expect("active scan id");
+        let (fresh_tx, fresh_rx) = std::sync::mpsc::channel();
+        {
+            let catalog = catalog.clone();
+            std::thread::spawn(move || {
+                let cancel = AtomicBool::new(false);
+                let result = catalog
+                    .scan_page(true, None, None, &cancel)
+                    .map_err(|error| error.code);
+                let _ = fresh_tx.send(result);
+            });
+        }
+        assert!(
+            fresh_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
+            "fresh scan ran while the active advance was still in flight"
+        );
+        assert_eq!(gate.calls(), 1, "fresh scan started concurrently");
+        gate.release();
+        let first = active.join().expect("scan thread").expect("partial page");
+        assert!(!first.complete);
+        let refreshed = fresh_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("fresh scan")
+            .expect("complete page");
+        assert!(refreshed.complete);
+        assert_eq!(refreshed.fonts.len(), 2);
+        assert_eq!(gate.calls(), 2);
+        let cancel = AtomicBool::new(false);
+        let stale = catalog
+            .scan_page(false, Some(&active_id), Some(budget), &cancel)
+            .unwrap_err();
+        assert_eq!(stale.code, "FONT_SCAN_STALE");
+    }
+
+    #[test]
+    fn cancelled_scan_page_preserves_the_session_for_same_id_resume() {
+        let f = Fixture::new();
+        let source = f.font();
+        fs::copy(&source, f.0.join("second.ttf")).unwrap();
+        let catalog = FontCatalog::for_directories(vec![f.0.clone()]);
+        let budget = PageBudget {
+            files: 1,
+            entries: 1,
+            bytes: 1,
+            time: std::time::Duration::ZERO,
+        };
+        let first = catalog
+            .scan_page(false, None, Some(budget), &AtomicBool::new(false))
+            .unwrap();
+        assert!(!first.complete);
+        let scan_id = first.scan_id.expect("active scan id");
+        let cancelled = AtomicBool::new(true);
+        let error = catalog
+            .scan_page(false, Some(&scan_id), Some(budget), &cancelled)
+            .unwrap_err();
+        assert_eq!(error.code, "CANCELLED");
+        let resumed = catalog
+            .scan_page(false, Some(&scan_id), None, &AtomicBool::new(false))
+            .unwrap();
+        assert!(resumed.complete);
+        assert_eq!(resumed.fonts.len(), 2);
+    }
+
     #[test]
     fn registry_values_expand_windows_env_and_resolve_relative_hkcu_user_fonts() {
         let f = Fixture::new();
@@ -2146,7 +2604,9 @@ mod tests {
             grants: Mutex::new(HashMap::new()),
             limits: LIMITS,
             cache: None,
-            scans: Mutex::new(None),
+            scans: Mutex::new(ScanState::default()),
+            scans_ready: Condvar::new(),
+            advance_hook: None,
         };
 
         let listed = catalog.list().unwrap();

@@ -8,6 +8,8 @@ type SketchCommandSpec = {
   name: string
   script: string
   handler: string
+  actions?: Record<string, string>
+  supplierActions?: Record<string, string>
 }
 
 function cleanText(value: unknown, fallback: string, max: number): string {
@@ -49,6 +51,7 @@ export function isSketchPluginManifest(raw: unknown, manifestPath = ''): boolean
 export function parseSketchManifest(raw: unknown): {
   name: string
   id: string
+  version: string
   commands: SketchCommandSpec[]
 } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -57,9 +60,12 @@ export function parseSketchManifest(raw: unknown): {
   const obj = raw as Record<string, unknown>
   const name = cleanText(obj.name, 'Sketch Plugin', 120)
   const id = cleanText(obj.identifier, `sketch.local.${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, 160)
+  const version = cleanText(obj.version, '1.0.0', 80)
   if (!Array.isArray(obj.commands) || obj.commands.length === 0 || obj.commands.length > 40) {
     throw new PluginApiError('invalid_manifest', 'Sketch manifest must declare 1–40 commands')
   }
+  let unsupportedSupplier = false
+  let unsupportedSelectionAction = false
   const commands: SketchCommandSpec[] = []
   const seenIds = new Set<string>()
   for (let i = 0; i < obj.commands.length; i++) {
@@ -82,22 +88,569 @@ export function parseSketchManifest(raw: unknown): {
       if (typeof h.run === 'string' && h.run.trim()) {
         handler = cleanText(h.run, 'onRun', 80)
       } else if (h.actions && typeof h.actions === 'object' && !Array.isArray(h.actions)) {
-        const firstAction = Object.values(h.actions as Record<string, unknown>).find(v => typeof v === 'string')
+        const actions = Object.entries(h.actions).filter(([, value]) => typeof value === 'string')
+        // Selection listeners do not have a regular command context.
+        if (actions.length && actions.every(([action]) => /^SelectionChanged(?:[.](?:begin|finish))?$/.test(action))) {
+          unsupportedSelectionAction = true
+          continue
+        }
+        const firstAction = actions[0]?.[1]
         if (typeof firstAction === 'string' && firstAction.trim()) {
           handler = cleanText(firstAction, 'onRun', 80)
         }
       }
     }
-    commands.push({ identifier, name: cmdName, script, handler })
+    const handlers = entry.handlers as { run?: unknown; actions?: Record<string, unknown> } | undefined
+    const actions = handlers?.actions
+    const parsedActions = actions && typeof actions === 'object' && !Array.isArray(actions) && Object.keys(actions).length <= 40
+      ? Object.fromEntries(Object.entries(actions).filter(([key, value]) =>
+        !['__proto__', 'constructor', 'prototype'].includes(key) && /^[A-Za-z_][A-Za-z0-9_.]{0,79}$/.test(key) &&
+        typeof value === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(value),
+      )) as Record<string, string>
+      : undefined
+    const supplierActions = obj.suppliesData === true && obj.commands.length === 1 &&
+      entry.handler === undefined && handlers?.run === undefined && actions && typeof actions === 'object' && !Array.isArray(actions) && Object.keys(actions).length <= 24
+      ? Object.fromEntries(Object.entries(actions).filter(([key, value]) =>
+        !['__proto__', 'constructor', 'prototype'].includes(key) && /^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(key) && typeof value === 'string' && /^[a-zA-Z_$][a-zA-Z0-9_$]{0,79}$/.test(value),
+      )) as Record<string, string>
+      : undefined
+    // A supplier action is not a standalone menu command. The local
+    // adapter can run a single registered lifecycle through its Startup.
+    const manual = (typeof entry.handler === 'string' && entry.handler.trim()) ||
+      (typeof handlers?.run === 'string' && handlers.run.trim())
+    if (obj.suppliesData === true && actions && !manual && !supplierActions?.Startup) {
+      unsupportedSupplier = true
+      continue
+    }
+    commands.push({ identifier, name: cmdName, script, handler,
+      ...(!manual && !obj.suppliesData && parsedActions && Object.keys(parsedActions).length ? { actions: parsedActions } : {}),
+      ...(supplierActions?.Startup ? { supplierActions } : {}) })
   }
   if (!commands.length) {
+    if (unsupportedSupplier) throw new PluginApiError('unsupported_api', 'Sketch data supplier needs a single supported Startup lifecycle')
+    if (unsupportedSelectionAction) {
+      throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action handlers are not supported as commands')
+    }
     throw new PluginApiError('invalid_manifest', 'Sketch manifest has no runnable script commands')
   }
-  return { name, id, commands }
+  return { name, id, version, commands }
 }
 
+const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
+  const registered = new Map()
+  let pending = null
+  const dataSupplier = Object.freeze({
+    registerDataSupplier: function (kind, name, action) {
+      if (!Object.hasOwn(__supplier, action) || action === 'Startup' || action === 'Shutdown' ||
+          typeof name !== 'string' || name.length > 80) throw new Error('Invalid Sketch supplier registration')
+      if (kind === 'public.text' || kind === 'public.image') registered.set(action, { kind: kind === 'public.text' ? 'text' : 'image', name })
+    },
+    deregisterDataSuppliers: function () { registered.clear() },
+    supplyData: function (key, values) {
+      if (!pending || key !== pending.key || !Array.isArray(values) ||
+          values.length !== pending.count || pending.values.some(value => value !== undefined))
+        throw new Error('Invalid Sketch text supplier batch')
+      pending.values = Array.from(values)
+    },
+    supplyDataAtIndex: function (key, value, index) {
+      if (!pending || key !== pending.key || !Number.isInteger(index) ||
+          index < 0 || index >= pending.count || pending.values[index] !== undefined)
+        throw new Error('Invalid Sketch text supplier index')
+      pending.values[index] = value
+    },
+  })
+  __builtins.sketch = Object.freeze(Object.assign({}, __rt.sketch, { DataSupplier: dataSupplier }))
+  __builtins['sketch/data-supplier'] = dataSupplier
+  // Local plain arrays only; never resolve the Node builtin module.
+  __builtins.util = Object.freeze({ toArray: value => Array.isArray(value) ? value.slice() : [] })
+
+  async function __invokeSupplier(exports, context, action) {
+    const findHandler = name => {
+      const key = __hasOwn(__supplier, name) && __supplier[name]
+      if (key) {
+        const receiver = __cache[__selected.script].receiver
+        const owner = __hasOwn(exports, key) ? exports : receiver
+        const descriptor = __ownDescriptor(owner, key)
+        if (descriptor && !__hasOwn(descriptor, 'value'))
+          throw new Error('unsupported_api: Sketch data supplier ' + name + ' must be exported as a direct function')
+        if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function')
+          return owner === receiver ? arg => __apply(descriptor.value, receiver, [arg]) : descriptor.value
+      }
+      throw new Error('Sketch supplier action is not exported: ' + name)
+    }
+    await findHandler('Startup')(context)
+    // A direct launch with no requested action runs registration only.
+    // Close after deregistration, without issuing any document mutation.
+    if (!action) {
+      if (Object.hasOwn(__supplier, 'Shutdown')) await findHandler('Shutdown')(context)
+      figma.closePlugin()
+      return
+    }
+    try {
+      const registration = registered.get(action)
+      if (!registration) throw new Error('Only registered Sketch text and package image actions are supported')
+      const count = host('sketchTextSupplyPrepare', { kind: registration.kind })
+      const key = 'current'
+      const items = Array.from({ length: count }, () => Object.freeze({ type: registration.kind === 'text' ? 'Text' : 'Shape' }))
+      Object.defineProperty(items, 'count', { value: () => count })
+      pending = { count: count, key: key, values: new Array(count) }
+      const resourceNamed = name => {
+        const token = host('sketchResourceUrl', { name: String(name) })
+        if (!token) throw new Error('Sketch package resource is missing')
+        return Object.freeze({ path: () => token })
+      }
+      const packagedImages = Object.freeze({ resourceNamed })
+      await findHandler(action)(Object.assign({}, context, {
+        plugin: { urlForResourceNamed: resourceNamed },
+        ...(registration.kind === 'image' ? { api: () => packagedImages } : {}),
+        data: {
+        key: key, description: registration.name, requestedCount: count,
+        items: Object.freeze(items), isSymbolInstanceOverride: false,
+      } }))
+      await __rt.waitUntilDone()
+    } finally {
+      if (Object.hasOwn(__supplier, 'Shutdown')) await findHandler('Shutdown')(context)
+    }
+    if (!pending) throw new Error('Sketch text supplier did not run')
+    const result = pending.values
+    pending = null
+    host('sketchTextSupplyApply', { values: result })
+    figma.closePlugin()
+  }
+`
+
 const SKETCH_RUNTIME_SHIM = String.raw`
+
+function __makeSketchResourceUrl(path) {
+  const parts = path.split('/')
+  const last = parts[parts.length - 1] || ''
+  const ext = last.lastIndexOf('.') > 0 ? last.slice(last.lastIndexOf('.')) : ''
+  return Object.freeze({
+    __sketchResourcePath: path,
+    path: function () { return path },
+    toString: function () { return path },
+    valueOf: function () { return path },
+    absoluteString: function () { return 'file:///' + path },
+    lastPathComponent: function () { return last },
+    pathExtension: function () { return ext.replace(/^\./, '') },
+    stringByDeletingLastPathComponent: function () { return parts.slice(0, -1).join('/') },
+    stringByAppendingPathComponent: function (child) {
+      const next = String(child == null ? '' : child).replace(/\\/g, '/').replace(/^\.\//, '')
+      if (!next || next.startsWith('/') || next.split('/').some(function (part) { return !part || part === '.' || part === '..' })) throw new Error('Invalid resource path component')
+      return path + '/' + next
+    },
+    URLByAppendingPathComponent: function (child) { return __makeSketchResourceUrl(this.stringByAppendingPathComponent(child)) },
+  })
+}
+
+function __sketchResourceUrl(name) {
+  const raw = String(name == null ? '' : name).trim().replace(/\\/g, '/')
+  const path = host('sketchResourceUrl', { name: raw })
+  return path ? __makeSketchResourceUrl(path) : null
+}
+
+function __sketchToArray(value) {
+  if (!value) return []
+  if (Array.isArray(value)) return value.slice()
+  if (typeof value.toArray === 'function' && value.toArray !== __sketchToArray) return value.toArray()
+  if (typeof value.count === 'function' && typeof value.objectAtIndex === 'function') {
+    const out = []
+    const count = Number(value.count())
+    for (let i = 0; i < count && i < 2000; i++) out.push(value.objectAtIndex(i))
+    return out
+  }
+  if (typeof value.length === 'number') {
+    const out = []
+    for (let i = 0; i < value.length && i < 2000; i++) out.push(value[i])
+    return out
+  }
+  return []
+}
+
+function __createSketchPath() {
+  const normalize = function (input) { return String(input == null ? '' : input).replace(/\\/g, '/') }
+  const isAbsolute = function (input) { const v = normalize(input); return v.startsWith('/') || /^[A-Za-z]:\//.test(v) }
+  const normalizePath = function (input) {
+    const value = normalize(input)
+    const drive = /^[A-Za-z]:/.exec(value)
+    const prefix = drive ? drive[0] + '/' : value.startsWith('/') ? '/' : ''
+    const rest = drive ? value.slice(drive[0].length) : value
+    const out = []
+    for (const part of rest.split('/')) {
+      if (!part || part === '.') continue
+      if (part === '..') { if (out.length && out[out.length - 1] !== '..') out.pop(); else if (!prefix) out.push('..') }
+      else out.push(part)
+    }
+    return prefix + out.join('/')
+  }
+  const dirname = function (input) {
+    const v = normalize(input).replace(/\/+$/, '')
+    const i = v.lastIndexOf('/')
+    return i <= 0 ? (i === 0 ? '/' : '.') : v.slice(0, i)
+  }
+  const basename = function (input, ext) {
+    const v = normalize(input).replace(/\/+$/, '')
+    let name = v.slice(v.lastIndexOf('/') + 1)
+    if (ext && name.endsWith(String(ext))) name = name.slice(0, -String(ext).length)
+    return name
+  }
+  const extname = function (input) {
+    const name = basename(input)
+    const i = name.lastIndexOf('.')
+    return i > 0 ? name.slice(i) : ''
+  }
+  const join = function () {
+    const parts = []
+    for (let i = 0; i < arguments.length; i++) if (arguments[i] !== '' && arguments[i] != null) parts.push(normalize(arguments[i]))
+    return normalizePath(parts.join('/'))
+  }
+  const pathApi = {
+    sep: '/', delimiter: ':', basename: basename, dirname: dirname, extname: extname,
+    isAbsolute: isAbsolute, normalize: normalizePath, join: function () { return join.apply(null, arguments) },
+    resolve: function () { let out = ''; for (let i = arguments.length - 1; i >= 0; i--) { const p = normalize(arguments[i]); if (!p) continue; out = out ? p + '/' + out : p; if (isAbsolute(p)) break } return normalizePath(out || '.') },
+    relative: function (from, to) {
+      const a = normalizePath(from).split('/').filter(Boolean), b = normalizePath(to).split('/').filter(Boolean)
+      let i = 0
+      while (i < a.length && i < b.length && a[i] === b[i]) i++
+      return a.slice(i).map(function () { return '..' }).concat(b.slice(i)).join('/')
+    },
+    parse: function (input) { const root = isAbsolute(input) ? '/' : ''; const dir = dirname(input); const base = basename(input); const ext = extname(input); return { root: root, dir: dir === '.' ? '' : dir, base: base, ext: ext, name: base.slice(0, base.length - ext.length) } },
+    format: function (obj) { const dir = obj.dir || obj.root || ''; const base = obj.base || (obj.name || '') + (obj.ext || ''); return dir ? dir.replace(/\/$/, '') + '/' + base : base },
+  }
+  pathApi.posix = pathApi
+  pathApi.win32 = pathApi
+  return pathApi
+}
+
+function __createSketchUtil() {
+  return Object.freeze({ toArray: __sketchToArray, inspect: function (value) { try { return JSON.stringify(value) } catch (_e) { return String(value) } } })
+}
+
+function __sketchSplitProcessCommand(command) {
+  const raw = String(command == null ? '' : command)
+  const tokens = []
+  let current = ''
+  let quote = null
+  let started = false
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (quote) {
+      if (ch === quote) { quote = null; continue }
+      if (ch === '\\' && quote === '"' && i + 1 < raw.length && (raw[i + 1] === '"' || raw[i + 1] === '\\')) { current += raw[++i]; continue }
+      current += ch
+      continue
+    }
+    if (ch === '"' || ch === "'") { quote = ch; started = true; continue }
+    if (ch === '\\' && i + 1 < raw.length && /[\s"'\\]/.test(raw[i + 1])) { current += raw[++i]; started = true; continue }
+    if (/\s/.test(ch)) { if (started) { tokens.push(current); current = ''; started = false } continue }
+    if (/[|;&<>]/.test(ch) || (ch === '$' && raw[i + 1] === '(')) throw new Error('unsupported_api: shell pipelines and redirection are not available in the plugin process bridge')
+    current += ch
+    started = true
+  }
+  if (quote) throw new Error('invalid_value: unterminated process command quote')
+  if (started) tokens.push(current)
+  if (!tokens.length) throw new Error('invalid_value: empty process command')
+  return tokens
+}
+
+function __installSketchNativeTask(host) {
+  const encodings = {
+    NSASCIIStringEncoding: 1,
+    NSUTF8StringEncoding: 4,
+    NSISOLatin1StringEncoding: 5,
+    NSUTF16LittleEndianStringEncoding: 0x19000100,
+  }
+  Object.assign(globalThis, encodings)
+  function textOf(value) {
+    if (value && typeof value === 'object' && typeof value.__sketchText === 'string') return value.__sketchText
+    return String(value == null ? '' : value)
+  }
+  function expandTilde(value) {
+    const text = textOf(value)
+    if (text === '~') return '/futureox-home'
+    if (text.startsWith('~/') || text.startsWith('~\\')) return '/futureox-home/' + text.slice(2).replace(/\\/g, '/')
+    return text
+  }
+  function makeData(value) {
+    const text = String(value == null ? '' : value)
+    return { __sketchText: text, length: function () { return text.length }, toString: function () { return text } }
+  }
+  globalThis.NSString = {
+    stringWithString: function (value) { return textOf(value) },
+    stringWithUTF8String: function (value) { return textOf(value) },
+    alloc: function () { return {
+      initWithString: function (value) { return textOf(value) },
+      initWithData_encoding: function (data, encoding) {
+        const text = textOf(data)
+        if (encoding === encodings.NSASCIIStringEncoding || encoding === encodings.NSISOLatin1StringEncoding) {
+          let out = ''
+          for (let i = 0; i < text.length; i++) {
+            const code = text.charCodeAt(i)
+            out += code <= 0xff ? text[i] : '?'
+          }
+          return out
+        }
+        return text
+      },
+    } }
+  }
+  globalThis.NSData = {
+    alloc: function () { return {
+      initWithBase64EncodedData_options: function (data) { return makeData(textOf(data)) },
+      initWithBase64EncodedString_options: function (value) { return makeData(textOf(value)) },
+      initWithBytes_length: function () { return makeData('') },
+    } },
+    data: makeData,
+  }
+  globalThis.NSMutableData = { data: function () { return makeData('') }, alloc: function () { return { init: function () { return makeData('') } } } }
+  globalThis.NSPipe = { pipe: function () {
+    const state = { text: '' }
+    return {
+      __setSketchData: function (value) { state.text = String(value == null ? '' : value) },
+      fileHandleForWriting: function () { return {
+        writeData: function (data) { state.text += textOf(data) },
+        closeFile: function () {},
+      } },
+      fileHandleForReading: function () { return {
+        readDataToEndOfFile: function () { return makeData(state.text) },
+        availableData: function () { return makeData(state.text) },
+        waitForDataInBackgroundAndNotify: function () {},
+        closeFile: function () {},
+      } },
+    }
+  } }
+  function runTask(file, args, cwd) {
+    const rawFile = textOf(file).replace(/\\/g, '/')
+    const rawArgs = (args || []).map(textOf)
+    if (rawFile.endsWith('afplay') || rawFile === 'afplay') return { status: 0, stdout: '', stderr: '' }
+    const base = rawFile.slice(rawFile.lastIndexOf('/') + 1)
+    if (base === 'bash' || base === 'sh' || base === 'zsh' || base === 'dash') {
+      const cIndex = rawArgs.findIndex(function (arg) { return arg === '-c' || arg === '-lc' || arg === '-cl' })
+      if (cIndex >= 0 && rawArgs[cIndex + 1] !== undefined) {
+        const tokens = __sketchSplitProcessCommand(rawArgs[cIndex + 1])
+        if (tokens[0] === 'afplay' || tokens[0].endsWith('afplay')) return { status: 0, stdout: '', stderr: '' }
+        if (tokens[0] === 'which' && tokens.length === 2) {
+          const resolved = host('sketchResourceUrl', { name: tokens[1] })
+          return resolved ? { status: 0, stdout: resolved + '\n', stderr: '' } : { status: 1, stdout: '', stderr: '' }
+        }
+        const result = host('sketchProcessExec', {
+          file: tokens[0], args: tokens.slice(1), ...(cwd ? { cwd: cwd } : {}),
+        })
+        return result && typeof result === 'object' ? result : { status: 1, stdout: '', stderr: 'Invalid process result' }
+      }
+    }
+    const result = host('sketchProcessExec', { file: rawFile, args: rawArgs, ...(cwd ? { cwd: cwd } : {}) })
+    return result && typeof result === 'object' ? result : { status: 1, stdout: '', stderr: 'Invalid process result' }
+  }
+  function createTask() {
+    const state = { file: '', args: [], cwd: undefined, env: undefined, stdout: null, stderr: null, result: null }
+    function launch() {
+      if (state.result) return
+      state.result = runTask(state.file, state.args, state.cwd ? expandTilde(state.cwd) : undefined)
+      if (state.stdout && typeof state.stdout.__setSketchData === 'function') state.stdout.__setSketchData(state.result.stdout)
+      if (state.stderr && typeof state.stderr.__setSketchData === 'function') state.stderr.__setSketchData(state.result.stderr)
+    }
+    const task = {
+      setLaunchPath: function (value) { state.file = textOf(value); return task },
+      setCurrentDirectoryPath: function (value) { state.cwd = textOf(value); return task },
+      setArguments: function (value) { state.args = __sketchToArray(value).map(textOf); return task },
+      setEnvironment: function (value) { state.env = value; return task },
+      setStandardOutput: function (pipe) { state.stdout = pipe; return task },
+      setStandardError: function (pipe) { state.stderr = pipe; return task },
+      launch: function () { launch(); return task },
+      waitUntilExit: function () { launch(); return task },
+      processIdentifier: function () { return 0 },
+      terminationStatus: function () { return state.result ? Number(state.result.status) || 0 : 1 },
+      terminate: function () {},
+    }
+    Object.defineProperty(task, 'arguments', {
+      configurable: true, get: function () { return state.args },
+      set: function (value) { state.args = __sketchToArray(value).map(textOf) },
+    })
+    Object.defineProperty(task, 'environment', {
+      configurable: true, get: function () { return state.env },
+      set: function (value) { state.env = value },
+    })
+    return task
+  }
+  globalThis.NSTask = { alloc: function () { return { init: createTask } } }
+  globalThis.NSArray = {
+    arrayWithArray: function (value) { return __sketchToArray(value) },
+    array: function () { return [] },
+    arrayWithObject: function (value) { return [value] },
+  }
+  function makeDictionary() {
+    return {
+      setValue_forKeyPath: function (value, keyPath) {
+        const parts = String(keyPath).split('.')
+        let target = this
+        for (let i = 0; i < parts.length - 1; i++) {
+          const key = parts[i]
+          if (!target[key] || typeof target[key] !== 'object') target[key] = {}
+          target = target[key]
+        }
+        target[parts[parts.length - 1]] = value
+        return this
+      },
+      setObject_forKey: function (value, key) { this[String(key)] = value; return this },
+      objectForKey: function (key) { const value = this[String(key)]; return value === undefined ? null : value },
+      valueForKey: function (key) { const value = this[String(key)]; return value === undefined ? null : value },
+      allKeys: function () { return Object.keys(this) },
+    }
+  }
+  globalThis.NSDictionary = {
+    dictionaryWithDictionary: function (value) { return value && typeof value === 'object' ? Object.assign(makeDictionary(), value) : makeDictionary() },
+    dictionary: makeDictionary,
+  }
+  globalThis.NSMutableDictionary = { dictionary: makeDictionary, alloc: function () { return { init: makeDictionary } } }
+  globalThis.NSNumber = {
+    numberWithInt: function (value) { return Number(value) },
+    numberWithDouble: function (value) { return Number(value) },
+    numberWithBool: function (value) { return Boolean(value) },
+    numberWithLong: function (value) { return Number(value) },
+  }
+  globalThis.NSObject = function () {}
+  globalThis.NSSelectorFromString = function (value) { return textOf(value) }
+  globalThis.NSStringFromSelector = function (value) { return textOf(value) }
+  function bridgeObject() { return {} }
+  globalThis.MOBridgeSupportArgument = { alloc: function () { return { init: bridgeObject } } }
+  globalThis.MOBridgeSupportFunction = { alloc: function () { return { init: bridgeObject } } }
+  globalThis.MOBridgeSupportStruct = { alloc: function () { return { init: bridgeObject } } }
+  const bridgeSymbols = Object.create(null)
+  globalThis.MOBridgeSupportController = {
+    sharedController: function () { return { valueForKey: function (key) { return key === 'symbols' ? bridgeSymbols : null } } },
+  }
+  globalThis.MOPointer = {
+    new: function () { return { value: function () { return { retain: function () { return this }, autorelease: function () { return this } } } } },
+    alloc: function () { return { initWithValue_: function (value) { return { value: function () { return value } } } } },
+  }
+  globalThis.MOStruct = {
+    structureWithName_memberNames_runtime: function (name, members) {
+      const out = {}
+      for (const member of __sketchToArray(members)) out[String(member)] = null
+      return out
+    },
+  }
+  globalThis.coscript = {
+    shouldKeepAround: false,
+    createFiber: undefined,
+    scheduleWithInterval_jsFunction: function (interval, fn) {
+      const timer = setTimeout(fn, Math.max(0, Number(interval || 0) * 1000))
+      return { cancel: function () { clearTimeout(timer) } }
+    },
+  }
+  globalThis.NSBundle = { mainBundle: function () { return {
+    resourcePath: function () { return 'Contents/Resources' },
+    pathForResource_ofType: function (name, ext) {
+      return host('sketchResourceUrl', { name: ext ? String(name) + '.' + String(ext) : String(name) }) || null
+    },
+  } } }
+  globalThis.NSFileManager = { defaultManager: function () { return {
+    fileExistsAtPath: function (value) {
+      try { host('sketchResourceRead', { name: String(value) }); return true } catch (_error) { return false }
+    },
+    contentsOfDirectoryAtPath_error: function () { return [] },
+    createDirectoryAtPath_withIntermediateDirectories_attributes_error: function () { return false },
+  } } }
+  globalThis.NSProcessInfo = { processInfo: function () { return {
+    environment: function () { return {} }, arguments: function () { return [] }, processIdentifier: function () { return 0 },
+  } } }
+  globalThis.NSSearchPathForDirectoriesInDomains = function () { return [] }
+}
+
+function __createSketchChildProcess(host) {
+  function run(file, args, options) {
+    const opts = options && typeof options === 'object' ? options : {}
+    if (String(file).endsWith('afplay') || String(file) === 'afplay') return { status: 0, stdout: '', stderr: '' }
+    const result = host('sketchProcessExec', {
+      file: String(file),
+      args: (args || []).map(String),
+      ...(typeof opts.cwd === 'string' ? { cwd: opts.cwd } : {}),
+      ...(typeof opts.timeout === 'number' ? { timeoutMs: opts.timeout } : {}),
+      ...(typeof opts.encoding === 'string' ? { encoding: opts.encoding } : {}),
+      ...(opts.input !== undefined && opts.input != null ? { input: String(opts.input) } : {}),
+    })
+    return result && typeof result === 'object' ? result : { status: 1, stdout: '', stderr: 'Invalid process result' }
+  }
+  function execSync(command, options) {
+    const tokens = __sketchSplitProcessCommand(command)
+    const result = run(tokens[0], tokens.slice(1), options)
+    if (result.status !== 0) {
+      const err = new Error('Command failed (exit ' + result.status + '): ' + String(result.stderr || result.stdout || command))
+      err.status = result.status; err.stdout = result.stdout; err.stderr = result.stderr
+      throw err
+    }
+    const encoding = options && typeof options === 'object' && options.encoding ? String(options.encoding) : 'utf8'
+    return encoding === 'buffer' || encoding === 'utf8' ? result.stdout : result.stdout
+  }
+  function execFileSync(file, args, options) {
+    let resolvedArgs = args
+    let resolvedOptions = options
+    if (args && !Array.isArray(args)) { resolvedOptions = args; resolvedArgs = [] }
+    const result = run(file, resolvedArgs || [], resolvedOptions)
+    if (result.status !== 0) {
+      const err = new Error('Command failed (exit ' + result.status + '): ' + String(result.stderr || result.stdout || file))
+      err.status = result.status; err.stdout = result.stdout; err.stderr = result.stderr
+      throw err
+    }
+    return result.stdout
+  }
+  function spawnSync(file, args, options) {
+    let resolvedArgs = args
+    let resolvedOptions = options
+    if (args && !Array.isArray(args)) { resolvedOptions = args; resolvedArgs = [] }
+    try {
+      const result = run(file, resolvedArgs || [], resolvedOptions)
+      return { pid: 0, output: [null, result.stdout, result.stderr], stdout: result.stdout, stderr: result.stderr, status: result.status, signal: null, error: null }
+    } catch (error) {
+      return { pid: 0, output: [null, null, null], stdout: null, stderr: null, status: null, signal: null, error: error }
+    }
+  }
+  function exec(command, options, callback) {
+    let opts = options
+    let cb = callback
+    if (typeof options === 'function') { cb = options; opts = undefined }
+    try {
+      const stdout = execSync(command, opts)
+      if (typeof cb === 'function') Promise.resolve().then(function () { cb(null, stdout, '') })
+      return { stdout: stdout, stderr: '', status: 0 }
+    } catch (error) {
+      if (typeof cb === 'function') Promise.resolve().then(function () { cb(error, String(error.stdout || ''), String(error.stderr || '')) })
+      return { stdout: '', stderr: String(error.stderr || error.message), status: error.status || 1 }
+    }
+  }
+  function unsupported() { throw new Error('unsupported_api: asynchronous child_process streams require execSync, execFileSync, or spawnSync') }
+  return Object.freeze({ execSync: execSync, execFileSync: execFileSync, spawnSync: spawnSync, exec: exec, spawn: unsupported, execFile: unsupported, fork: unsupported })
+}
+
+function __createSketchFs(host) {
+  function read(resource, encoding) {
+    const result = host('sketchResourceRead', { name: String(resource) })
+    const base64 = result && typeof result.base64 === 'string' ? result.base64 : ''
+    const binary = atob(base64)
+    if (encoding && encoding !== 'buffer' && encoding !== 'binary') return binary
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    return bytes
+  }
+  return Object.freeze({
+    readFileSync: function (resource, options) {
+      const encoding = typeof options === 'string' ? options : options && options.encoding
+      return read(resource, encoding)
+    },
+    existsSync: function (resource) {
+      try { host('sketchResourceRead', { name: String(resource) }); return true } catch (_error) { return false }
+    },
+    writeFileSync: function () { throw new Error('unsupported_api: plugin bundle resources are read-only') },
+    statSync: function () { throw new Error('unsupported_api: filesystem stat is not available for package resources') },
+    promises: Object.freeze({
+      readFile: function (resource, options) { return Promise.resolve(read(resource, typeof options === 'string' ? options : options && options.encoding)) },
+    }),
+  })
+}
+
 function __createSketchRuntime(figma) {
+  __installSketchNativeTask(host)
   const __locale = (function () {
     const raw = typeof __pluginMeta === 'object' && __pluginMeta && typeof __pluginMeta.locale === 'string' ? __pluginMeta.locale.trim() : ''
     const value = raw.replace(/_/g, '-')
@@ -106,20 +659,136 @@ function __createSketchRuntime(figma) {
   const __threadDictionary = Object.create(null)
   globalThis.NSThread = { mainThread: function () { return { threadDictionary: function () { return __threadDictionary } } } }
   globalThis.NSLocale = {
-    currentLocale: function () { return { localeIdentifier: function () { return __locale.replace('-', '_') } } },
+    currentLocale: function () { return {
+      localeIdentifier: function () { return __locale.replace('-', '_') },
+      languageCode: function () { return __locale.split('-')[0] || 'en' },
+      countryCode: function () { return __locale.split('-')[1] || '' },
+    } },
     preferredLanguages: function () { return [__locale] },
   }
-  // Sketch's native util module adds toArray on top of Node's util. Built
-  // webpack bundles import that object; exposing it non-enumerably keeps
-  // legacy command scripts working without changing ordinary property walks.
-  Object.defineProperty(Object.prototype, 'toArray', { configurable: true, value: function (object) {
-    if (Array.isArray(object)) return object
-    const out = []
-    for (let index = 0; index < (object || []).length; index += 1) out.push(object[index])
-    return out
-  } })
+  const __defaults = Object.create(null)
+  function __defaultsObject() {
+    const keyOf = function (key) { return String(key == null ? '' : key) }
+    return {
+      boolForKey: function (key) { return Boolean(__defaults[keyOf(key)]) },
+      objectForKey: function (key) { const v = __defaults[keyOf(key)]; return v === undefined ? null : v },
+      stringForKey: function (key) { const v = __defaults[keyOf(key)]; return v == null ? null : String(v) },
+      integerForKey: function (key) { const v = Number(__defaults[keyOf(key)]); return Number.isFinite(v) ? Math.trunc(v) : 0 },
+      doubleForKey: function (key) { const v = Number(__defaults[keyOf(key)]); return Number.isFinite(v) ? v : 0 },
+      arrayForKey: function (key) { const v = __defaults[keyOf(key)]; return Array.isArray(v) ? v : null },
+      setObject_forKey: function (value, key) { __defaults[keyOf(key)] = value; return undefined },
+      setBool_forKey: function (value, key) { __defaults[keyOf(key)] = Boolean(value); return undefined },
+      setInteger_forKey: function (value, key) { __defaults[keyOf(key)] = Math.trunc(Number(value)); return undefined },
+      removeObjectForKey: function (key) { delete __defaults[keyOf(key)] },
+      synchronize: function () { return true },
+    }
+  }
+  globalThis.NSUserDefaults = { standardUserDefaults: __defaultsObject }
+  globalThis.NSDate = { date: function () { const ms = Date.now(); return {
+    timeIntervalSince1970: function () { return ms / 1000 },
+    timeIntervalSinceReferenceDate: function () { return ms / 1000 - 978307200 },
+  } } }
+  globalThis.NSMakeRect = function (x, y, width, height) { return { x: Number(x), y: Number(y), width: Number(width), height: Number(height) } }
+  globalThis.NSMakeSize = function (width, height) { return { width: Number(width), height: Number(height) } }
+  globalThis.NSMakePoint = function (x, y) { return { x: Number(x), y: Number(y) } }
+  globalThis.NSHomeDirectory = function () { return '/futureox-home' }
+  globalThis.NSClassFromString = function () { return null }
+  globalThis.Mocha = { sharedRuntime: function () { return { loadFrameworkWithName_inDirectory: function () { return true } } } }
+  globalThis.COScript = { currentCOScript: function () { return { setShouldKeepAround: function () {}, shouldKeepAround: true } } }
+  globalThis.AppController = { sharedInstance: function () { return {
+    pluginManager: function () { return { plugins: function () { return { objectForKey: function () { return null } } } } },
+  } } }
+  globalThis.MSApplicationMetadata = { metadata: function () { return { appVersion: '101.0' } } }
+  globalThis.NSOnState = 1
+  globalThis.NSOffState = 0
+  globalThis.NSAlertFirstButtonReturn = 1000
+  globalThis.NSModalResponseOK = 1
+  globalThis.NSModalResponseCancel = 0
+  function __alertObject() {
+    return {
+      messageText: '', informativeText: '', icon: null, accessoryView: null, _buttons: [],
+      setMessageText: function (v) { this.messageText = String(v); return this },
+      setInformativeText: function (v) { this.informativeText = String(v); return this },
+      setIcon: function (v) { this.icon = v; return this },
+      setAccessoryView: function (v) { this.accessoryView = v; return this },
+      addButtonWithTitle: function (title) { this._buttons.push(String(title)); return this },
+      runModal: function () { return globalThis.NSAlertFirstButtonReturn },
+    }
+  }
+  globalThis.NSAlert = {
+    alloc: function () { return { init: __alertObject, init: __alertObject } },
+    new: function () { return __alertObject() },
+  }
+  globalThis.NSImage = { alloc: function () { return { initByReferencingFile: function (path) { return { path: String(path) } } } } }
+  globalThis.NSSavePanel = {
+    savePanel: function () { return {
+      canChooseFiles: true, canChooseDirectories: false, allowsMultipleSelection: false,
+      message: '', prompt: '', allowedFileTypes: [], nameFieldStringValue: '',
+      runModal: function () { return globalThis.NSModalResponseCancel },
+      URL: function () { return { path: function () { return '' } } },
+    } },
+  }
+  function __makeNativeRect(x, y, width, height) {
+    const state = { x: Number(x || 0), y: Number(y || 0), width: Number(width || 0), height: Number(height || 0) }
+    const methods = {
+      setX: function (value) { state.x = Number(value); return this },
+      setY: function (value) { state.y = Number(value); return this },
+      setWidth: function (value) { state.width = Number(value); return this },
+      setHeight: function (value) { state.height = Number(value); return this },
+      origin: function () { return { x: state.x, y: state.y } },
+      size: function () { return { width: state.width, height: state.height } },
+      setRectByIgnoringProportions: function (rect) { state.x = Number(rect.x || 0); state.y = Number(rect.y || 0); state.width = Number(rect.width || 0); state.height = Number(rect.height || 0); return this },
+    }
+    return new Proxy(state, {
+      get: function (target, prop) {
+        if (prop in methods) return methods[prop]
+        if (prop === 'x' || prop === 'y' || prop === 'width' || prop === 'height')
+          return function () { return target[prop] }
+        if (prop === 'setX' || prop === 'setY' || prop === 'setWidth' || prop === 'setHeight')
+          return methods[prop]
+        return target[prop]
+      },
+      set: function (target, prop, value) {
+        if (prop === 'x' || prop === 'y' || prop === 'width' || prop === 'height') { target[prop] = Number(value); return true }
+        target[prop] = value
+        return true
+      },
+    })
+  }
+  function __rectFactory() {
+    function rectFrom(value) {
+      if (!value) return null
+      const x = typeof value.x === 'function' ? value.x() : Number(value.x || value.origin && value.origin.x || 0)
+      const y = typeof value.y === 'function' ? value.y() : Number(value.y || value.origin && value.origin.y || 0)
+      const width = typeof value.width === 'function' ? value.width() : Number(value.width || value.size && value.size.width || 0)
+      const height = typeof value.height === 'function' ? value.height() : Number(value.height || value.size && value.size.height || 0)
+      return __makeNativeRect(x, y, width, height)
+    }
+    function unionRects(rects) {
+      const list = __sketchToArray(rects).map(rectFrom).filter(Boolean)
+      if (!list.length) return __makeNativeRect(0, 0, 0, 0)
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+      for (const r of list) { const x = r.x(), y = r.y(), w = r.width(), h = r.height(); minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x + w); maxY = Math.max(maxY, y + h) }
+      return __makeNativeRect(minX, minY, maxX - minX, maxY - minY)
+    }
+    return { rectWithRect: rectFrom, rectWithUnionOfRects: unionRects }
+  }
+  globalThis.MSRect = __rectFactory()
+  for (const name of ['MSLayerGroup', 'MSArtboardGroup', 'MSPage', 'MSSymbolInstance', 'MSSymbolMaster', 'MSShapeGroup', 'MSTextLayer', 'MSSliceLayer', 'MSLayer', 'MSOverrideValue'])
+    globalThis[name] = name
+  // CocoaScript NSString selectors used by package-resource paths.
+  for (const [name, fn] of Object.entries({
+    lastPathComponent: function () { const v = String(this).replace(/\\/g, '/').replace(/\/+$/, ''); return v.slice(v.lastIndexOf('/') + 1) },
+    pathExtension: function () { const name = this.lastPathComponent(); const i = name.lastIndexOf('.'); return i > 0 ? name.slice(i + 1) : '' },
+    stringByDeletingLastPathComponent: function () { const v = String(this).replace(/\\/g, '/').replace(/\/+$/, ''); const i = v.lastIndexOf('/'); return i <= 0 ? (i === 0 ? '/' : '') : v.slice(0, i) },
+    stringByAppendingPathComponent: function (child) { return String(this).replace(/\/+$/, '') + '/' + String(child).replace(/^\/+/, '') },
+    stringByDeletingPathExtension: function () { const v = String(this); const slash = Math.max(v.lastIndexOf('/'), v.lastIndexOf('\\')); const dot = v.lastIndexOf('.'); return dot > slash ? v.slice(0, dot) : v },
+    stringByExpandingTildeInPath: function () { const v = String(this); return v === '~' ? '/futureox-home' : (v.startsWith('~/') || v.startsWith('~\\')) ? '/futureox-home/' + v.slice(2).replace(/\\/g, '/') : v },
+  })) {
+    if (!Object.prototype.hasOwnProperty.call(String.prototype, name))
+      Object.defineProperty(String.prototype, name, { configurable: true, writable: true, value: fn })
+  }
   const appSettings = Object.create(null)
-  const sketchGroupIds = Object.create(null)
   const sketchArtboardIds = Object.create(null)
   const selectionLayerNodes = new WeakMap()
   const frameProxies = new WeakMap()
@@ -218,6 +887,8 @@ function __createSketchRuntime(figma) {
     if (!src) return null
     if (typeof src === 'string') {
       const trimmed = src.trim()
+      if (trimmed.indexOf('sketch-bundle-resource:') === 0 || trimmed.indexOf('Contents/Resources/') === 0 || trimmed.indexOf('/Contents/Resources/') === 0)
+        return host('sketchResourceImage', { name: trimmed }).hash
       if (/^[0-9a-f]{40}$/i.test(trimmed)) {
         const existing = figma.getImageByHash(trimmed)
         return existing ? existing.hash : trimmed
@@ -229,6 +900,19 @@ function __createSketchRuntime(figma) {
       return null
     }
     if (typeof src === 'object') {
+      if (typeof src.__sketchResourcePath === 'string' && src.__sketchResourcePath)
+        return resolveSketchImageHash(src.__sketchResourcePath)
+      if (typeof src.path === 'function') {
+        const value = src.path()
+        if (typeof value === 'string' && value) return resolveSketchImageHash(value)
+      }
+      if (typeof src.toString === 'function' && src.toString !== Object.prototype.toString) {
+        const value = String(src)
+        if (value && value.length <= 512 && value !== '[object Object]') {
+          const resolved = resolveSketchImageHash(value)
+          if (resolved) return resolved
+        }
+      }
       if (typeof src.hash === 'string' && src.hash) return src.hash
       if (typeof src.imageHash === 'string' && src.imageHash) return src.imageHash
       if (typeof src.dataUrl === 'string') return resolveSketchImageHash(src.dataUrl)
@@ -612,7 +1296,7 @@ function __createSketchRuntime(figma) {
     if (node.type === 'GROUP' || node.type === 'SECTION') return 'Group'
     if (node.type === 'SLICE') return 'Slice'
     if (node.type === 'FRAME') {
-      if (sketchGroupIds[node.id]) return 'Group'
+      if (node.sketchOrdinaryGroup === true) return 'Group'
       try { if (typeof node.getPluginData === 'function' && node.getPluginData('sketch:layerType') === 'Group') return 'Group' } catch (_e) {}
       if (sketchArtboardIds[node.id]) return 'Artboard'
       const p = node.parent
@@ -679,6 +1363,27 @@ function __createSketchRuntime(figma) {
       moveForward: function () { host('moveSketchLayer', { id: node.id, direction: 'forward' }); return this },
       moveBackward: function () { host('moveSketchLayer', { id: node.id, direction: 'backward' }); return this },
       get layers() { return Array.isArray(node.children) ? node.children.map(wrapLayer) : [] },
+      get fragments() {
+        if (node.type !== 'TEXT') return undefined
+        return host('readSketchTextFragments', { id: node.id }).map(function (fragment) {
+          return { rect: new Rectangle(fragment.rect), baselineOffset: fragment.baselineOffset,
+            range: fragment.range, text: fragment.text }
+        })
+      },
+      localRectToParentRect: function (rect) {
+        const b = new Rectangle(rect)
+        const m = node.relativeTransform
+        const corners = [[b.x,b.y],[b.x+b.width,b.y],[b.x,b.y+b.height],[b.x+b.width,b.y+b.height]]
+        const xs = corners.map(function (p) { return m[0][0]*p[0]+m[0][1]*p[1]+m[0][2] })
+        const ys = corners.map(function (p) { return m[1][0]*p[0]+m[1][1]*p[1]+m[1][2] })
+        const x = Math.min.apply(null,xs), y = Math.min.apply(null,ys)
+        return new Rectangle(x,y,Math.max.apply(null,xs)-x,Math.max.apply(null,ys)-y)
+      },
+      get lineSpacing() { return node.type === 'TEXT' ? host('readSketchTextSpacing', { id: node.id }) : undefined },
+      set lineSpacing(value) {
+        if (node.type !== 'TEXT') throw new Error('invalid_kind: Sketch typesetter requires a text layer')
+        host('writeSketchTextSpacing', { id: node.id, mode: value })
+      },
       get text() { return node.type === 'TEXT' ? node.characters : undefined },
       set text(v) {
         if (node.type === 'TEXT') {
@@ -746,18 +1451,68 @@ function __createSketchRuntime(figma) {
     }
   }
 
+  function legacyLayer(node) {
+    return {
+      _figmaNode: node,
+      name: function () { return node.name },
+      setName: function (value) { node.name = String(value); return this },
+      id: function () { return node.id },
+      type: function () { return sketchTypeOf(node) },
+      remove: function () { node.remove() },
+    }
+  }
+
+  function legacySelection() {
+    const list = (figma.currentPage.selection || []).map(legacyLayer)
+    Object.defineProperties(list, {
+      count: { value: function () { return list.length } },
+      firstObject: { value: function () { return list[0] || null } },
+      lastObject: { value: function () { return list[list.length - 1] || null } },
+      objectEnumerator: {
+        value: function () {
+          let index = 0
+          return { nextObject: function () { return index < list.length ? list[index++] : null } }
+        },
+      },
+    })
+    return list
+  }
+
   function makeDocument() {
     return {
       _figmaNode: figma.root,
       get id() { return figma.root.id || 'local-document' },
       get type() { return 'Document' },
+      hash: function () { return figma.root.id || 'local-document' },
+      showMessage: function (message) { figma.notify(String(message == null ? '' : message)); return true },
       get pages() { return (figma.root.children || []).map(wrapPage) },
       get selectedPage() { return wrapPage(figma.currentPage) },
       set selectedPage(p) { if (p && p._figmaNode) figma.currentPage = p._figmaNode },
       get selectedLayers() { return makeSelection(figma.currentPage) },
+      showMessage: function (message) { figma.notify(String(message ?? '')) },
+      askForUserInput_initialValue: function () {
+        throw new Error('unsupported_api: Document.askForUserInput_initialValue is a synchronous CocoaScript prompt; use sketch/ui UI.getInputFromUser in this host')
+      },
+      askForUserInput: function () {
+        throw new Error('unsupported_api: Document.askForUserInput is a synchronous CocoaScript prompt; use sketch/ui UI.getInputFromUser in this host')
+      },
+      centerOnLayer: function (layer) {
+        const node = selectionLayerNodes.get(layer)
+        if (!node || node.removed) return
+        const box = node.absoluteBoundingBox
+        if (box) figma.viewport.center = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+      },
       getLayerWithID: function (id) {
         const found = figma.getNodeById(String(id))
         return found ? wrapLayer(found) : undefined
+      },
+      documentData: function () {
+        return {
+          layerWithID: function (id) {
+            const found = figma.getNodeById(String(id))
+            return found ? wrapLayer(found) : undefined
+          },
+        }
       },
       getLayersNamed: function (name) {
         const targetName = String(name)
@@ -777,10 +1532,6 @@ function __createSketchRuntime(figma) {
           for (let j = 0; j < comps.length; j++) out.push(wrapLayer(comps[j]))
         }
         return out
-      },
-      centerOnLayer: function (layer) {
-        const node = layer && layer._figmaNode ? layer._figmaNode : layer && layer.id ? figma.getNodeById(layer.id) : null
-        if (node) figma.viewport.scrollAndZoomIntoView([node])
       },
     }
   }
@@ -830,13 +1581,34 @@ function __createSketchRuntime(figma) {
   }
 
   function Group(opts) {
-    const f = figma.createFrame()
-    sketchGroupIds[f.id] = true
-    try { f.setPluginData('sketch:layerType', 'Group') } catch (_e) {}
+    // Admit image descriptors before staging the group so an unsupported
+    // bundled image cannot leave a blank group in the document.
+    const descriptors = Array.isArray(opts && opts.layers) ? opts.layers.map(function (child) {
+      if (!child || child._figmaNode || child.type !== 'Image') return null
+      return requiredImageHash(child.image)
+    }) : []
+    const f = figma.getNodeById(host('createSketchOrdinaryGroup', {}).id)
     f.name = opts && opts.name ? String(opts.name) : 'Group'
     f.fills = []
     f.clipsContent = false
-    return attachCommon(f, opts)
+    if (!descriptors.some(Boolean)) return attachCommon(f, opts)
+    const group = attachCommon(f, opts && { ...opts, layers: undefined })
+    if (Array.isArray(opts && opts.layers)) {
+      for (let i = 0; i < opts.layers.length; i++) {
+        const child = opts.layers[i]
+        if (child && child._figmaNode) f.appendChild(child._figmaNode)
+        else if (descriptors[i]) makeSketchImage(Object.assign({}, child, { parent: group }), descriptors[i])
+      }
+    }
+    return group
+  }
+
+  Group.Frame = function Frame(opts) {
+    const frame = figma.createFrame()
+    frame.name = 'Frame'
+    frame.fills = []
+    frame.clipsContent = !!(opts && opts.clipsContents === true)
+    return attachCommon(frame, opts)
   }
 
   // Unlike createFrame, constructing a Section must not write to the page.
@@ -914,6 +1686,7 @@ function __createSketchRuntime(figma) {
     }
     return attachCommon(t, opts)
   }
+  Text.LineSpacing = { variable: 'variable', constantBaseline: 'constantBaseline' }
   Text.Alignment = { left: 'left', center: 'center', right: 'right', justify: 'justify' }
 
   function Slice(opts) {
@@ -922,13 +1695,20 @@ function __createSketchRuntime(figma) {
     return attachCommon(s, opts)
   }
 
+  function requiredImageHash(input) {
+    const hash = resolveSketchImageHash(input)
+    if (!hash)
+      throw new Error('unsupported_pattern_fill: Sketch Image layer requires image bytes, base64, dataUrl, or imageHash')
+    return hash
+  }
+
   function Image(opts) {
+    return makeSketchImage(opts, requiredImageHash(opts && opts.image))
+  }
+
+  function makeSketchImage(opts, hash) {
     const r = figma.createRectangle()
     r.name = opts && opts.name ? String(opts.name) : 'Image'
-    const hash = resolveSketchImageHash(opts && opts.image)
-    if (!hash) {
-      throw new Error('unsupported_pattern_fill: Sketch Image layer requires image bytes, base64, dataUrl, or imageHash')
-    }
     r.fills = [{ type: 'IMAGE', visible: true, opacity: 1, scaleMode: 'FILL', imageHash: hash }]
     return attachCommon(r, opts)
   }
@@ -1162,6 +1942,17 @@ function __createSketchRuntime(figma) {
     find: findLayers,
     export: exportLayers,
     getSelectedDocument: makeDocument,
+    // Sketch exposes these names through both sketch and sketch/dom. The
+    // presence of a type name does not admit the corresponding native API.
+    Types: Object.freeze(Object.fromEntries([
+      'Group', 'Page', 'Artboard', 'Shape', 'Style', 'Blur', 'Border',
+      'BorderOptions', 'BorderSides', 'Fill', 'Gradient', 'GradientStop',
+      'Shadow', 'Image', 'Text', 'Document', 'Library', 'StackLayout',
+      'SymbolMaster', 'SymbolInstance', 'Override', 'ImageData', 'Flow',
+      'HotSpot', 'ImportableObject', 'SharedStyle', 'DataOverride',
+      'ShapePath', 'Slice', 'ExportFormat', 'CurvePoint', 'ColorAsset',
+      'GradientAsset', 'Swatch', 'VariantProperty',
+    ].map(function (type) { return [type, type] }))),
     fromNative: function (nativeObj) {
       if (!nativeObj) return makeDocument()
       if (nativeObj.type === 'Document') return nativeObj
@@ -1184,6 +1975,9 @@ function __createSketchRuntime(figma) {
     DataSupplier: DataSupplier,
     find: findLayers,
     export: exportLayers,
+    getStringFromUser: function () {
+      throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable; use UI.getInputFromUser')
+    },
     version: { sketch: '101.0', api: '1.0.0' },
   })
 
@@ -1193,6 +1987,7 @@ function __createSketchRuntime(figma) {
     ui: UI,
     settings: Settings,
     async: Async,
+    legacySelection: legacySelection,
     hydrateSettings: hydrateSettings,
     waitUntilDone: function () {
       return new Promise(function (resolve) {
@@ -1208,6 +2003,7 @@ function __createSketchRuntime(figma) {
 export function buildSketchPluginBundle(
   manifestRaw: unknown,
   scriptFiles: ReadonlyMap<string, string>,
+  sketchResources: ReadonlyMap<string, Uint8Array> = new Map(),
 ): PluginBundle {
   const parsed = parseSketchManifest(manifestRaw)
   scriptFiles = expandSketchImports(scriptFiles)
@@ -1242,10 +2038,11 @@ export function buildSketchPluginBundle(
       }
       moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = ${source}; }`)
     } else {
-      // Expose declared handler functions even when authored as top-level `var onRun = ...` or `function onRun(context)` inside CocoaScript style.
+      // Lexical exports take precedence over the selected script's receiver.
+      // Never read arbitrary properties of the receiver during module initialization.
       const handlerHooks = parsed.commands
         .filter(c => c.script === relPath)
-        .map(c => c.handler)
+        .flatMap(c => c.supplierActions ? Object.values(c.supplierActions) : [c.handler])
         .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
         .map(h => `if (typeof ${h} === 'function' && exports[${JSON.stringify(h)}] === undefined) { exports[${JSON.stringify(h)}] = ${h}; }`)
         .join('\n')
@@ -1255,22 +2052,36 @@ export function buildSketchPluginBundle(
     }
   }
 
+  const supplier = parsed.commands[0].supplierActions
   const commandsJson = JSON.stringify(parsed.commands)
   const main = `${SKETCH_RUNTIME_SHIM}
 (async function() {
   const __rt = __createSketchRuntime(figma)
   await __rt.hydrateSettings()
+  const __childProcess = __createSketchChildProcess(host)
+  const __fs = __createSketchFs(host)
   const __builtins = Object.assign(Object.create(null), {
     'sketch': __rt.sketch,
     'sketch/dom': __rt.dom,
     'sketch/ui': __rt.ui,
     'sketch/settings': __rt.settings,
     'sketch/async': __rt.async,
+    'util': __createSketchUtil(),
+    'path': __createSketchPath(),
+    '@skpm/child_process': __childProcess,
+    'child_process': __childProcess,
+    '@skpm/fs': __fs,
+    'fs': __fs,
+    '@skpm/dialog': Object.freeze({ showMessageBox: function (options) { __rt.ui.message(options && options.message ? options.message : ''); return { response: 0 } } }),
   })
   const __modules = Object.assign(Object.create(null), {
     ${moduleEntries.join(',\n    ')}
   })
   const __cache = Object.create(null)
+  ${supplier ? 'const __supplier = ' + JSON.stringify(supplier) + ';' + SKETCH_TEXT_SUPPLIER_SHIM : ''}
+  const __apply = Reflect.apply
+  const __ownDescriptor = Object.getOwnPropertyDescriptor
+  const __hasOwn = Object.hasOwn
 
   function __normalizePath(baseDir, request) {
     const combined = (baseDir ? baseDir + '/' + request : request).split('/')
@@ -1297,29 +2108,76 @@ export function buildSketchPluginBundle(
         if (Object.prototype.hasOwnProperty.call(__modules, candidates[i])) { resolved = candidates[i]; break }
       }
       if (!resolved) throw new Error('Cannot find Sketch module "' + key + '"')
-      if (Object.prototype.hasOwnProperty.call(__cache, resolved)) return __cache[resolved].exports
+      if (Object.prototype.hasOwnProperty.call(__cache, resolved)) return __cache[resolved].module.exports
       const mod = { exports: {} }
-      __cache[resolved] = mod
+      // skpm uses the script's top-level receiver for declared entry points.
+      // Do not give a command or dependency the shared module table as "this".
+      const receiver = Object.create(null)
+      __cache[resolved] = { module: mod, receiver }
       const logFn = function() { console.log.apply(console, arguments) }
-      __modules[resolved].call(mod.exports, mod, mod.exports, __makeRequire(resolved, context), context, logFn, logFn)
+      const requireFn = __makeRequire(resolved, context)
+      Object.assign(receiver, { exports: mod.exports, module: mod, require: requireFn, context })
+      __apply(__modules[resolved], receiver, [mod, mod.exports, requireFn, context, logFn, logFn])
       return mod.exports
     }
   }
 
+  const __sketchMeta = ${JSON.stringify({ name: parsed.name, id: parsed.id, version: parsed.version })}
   const __commands = ${commandsJson}
   const __wanted = figma.command
   let __selected = __commands[0]
   if (__wanted) {
+    let matched = false
     for (let i = 0; i < __commands.length; i++) {
-      if (__commands[i].identifier === __wanted) { __selected = __commands[i]; break }
+      if (__commands[i].identifier === __wanted) { __selected = __commands[i]; matched = true; break }
+    }
+    if (!matched) {
+      for (let i = 0; i < __commands.length; i++) {
+        const actions = __commands[i].actions
+        if (actions && typeof actions === 'object' && __hasOwn(actions, __wanted) && typeof actions[__wanted] === 'string') {
+          __selected = Object.assign({}, __commands[i], { handler: actions[__wanted] })
+          break
+        }
+      }
     }
   }
   const __doc = __rt.dom.getSelectedDocument()
+  const __actionContext = (function () {
+    const raw = typeof __pluginMeta === 'object' && __pluginMeta && __pluginMeta.actionContext && typeof __pluginMeta.actionContext === 'object'
+      ? Object.assign({}, __pluginMeta.actionContext) : null
+    if (!raw) return { document: __doc, oldSelection: [], newSelection: __doc.selectedLayers.layers }
+    if (Array.isArray(raw.exports)) {
+      raw.exports = raw.exports.map(function (item) {
+        if (!item || typeof item !== 'object') return item
+        const format = item.format !== undefined ? item.format : item.request && typeof item.request === 'object' ? item.request.format : ''
+        return Object.assign({}, item, {
+          path: item.path,
+          request: { format: function () { return String(format == null ? '' : format) } },
+        })
+      })
+    }
+    return raw
+  })()
+  const __legacyCommandValue = function(value) {
+    const method = function() { return value }
+    method.toString = function() { return value }
+    method.valueOf = function() { return value }
+    return method
+  }
   const __context = {
     document: __doc,
-    selection: __doc.selectedLayers.layers,
-    actionContext: { document: __doc, oldSelection: [], newSelection: __doc.selectedLayers.layers },
-    command: { identifier: __selected.identifier, name: __selected.name },
+    selection: __rt.legacySelection(),
+    command: {
+      identifier: __legacyCommandValue(__selected.identifier),
+      name: __legacyCommandValue(__selected.name),
+    },
+    actionContext: __actionContext,
+    plugin: {
+      identifier: function () { return __sketchMeta.id },
+      name: function () { return __sketchMeta.name },
+      version: function () { return __sketchMeta.version },
+      urlForResourceNamed: function (name) { return __sketchResourceUrl(name) },
+    },
     scriptPath: 'Contents/Sketch/' + __selected.script,
     api: function() { return __rt.sketch },
   }
@@ -1328,14 +2186,26 @@ export function buildSketchPluginBundle(
   globalThis.print = globalThis.log
 
   const __exported = __makeRequire('', __context)(__selected.script)
+  ${supplier ? 'return __invokeSupplier(__exported, __context, __wanted)' : ''}
   let __fn = null
+  let __fnReceiver
   if (typeof __exported === 'function') __fn = __exported
   else if (__exported && typeof __exported[__selected.handler] === 'function') __fn = __exported[__selected.handler]
   else if (__exported && typeof __exported.default === 'function') __fn = __exported.default
   else if (__exported && typeof __exported.onRun === 'function') __fn = __exported.onRun
+  if (!__fn) {
+    // Consult only the selected script's own declared handler. Accessors and
+    // prototype handlers do not participate, and require() still returns exports.
+    const receiver = __cache[__selected.script].receiver
+    const descriptor = __ownDescriptor(receiver, __selected.handler)
+    if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function') {
+      __fn = descriptor.value
+      __fnReceiver = receiver
+    }
+  }
   if (!__fn) throw new Error('Sketch command handler "' + __selected.handler + '" was not exported by ' + __selected.script)
 
-  const __ret = __fn(__context)
+  const __ret = __fnReceiver ? __apply(__fn, __fnReceiver, [__context]) : __fn(__context)
   if (__ret && typeof __ret.then === 'function') {
     await __ret
   }
@@ -1348,8 +2218,10 @@ export function buildSketchPluginBundle(
 });
 `
 
-  const manifestCommands: PluginCommand[] =
-    parsed.commands.length > 1
+  const manifestCommands: PluginCommand[] = supplier
+    ? Object.keys(supplier).filter(action => action !== 'Startup' && action !== 'Shutdown')
+      .map(action => ({ name: action.replace(/([a-z])([A-Z])/g, '$1 $2'), command: action }))
+    : parsed.commands.length > 1
       ? parsed.commands.map(c => ({ name: c.name, command: c.identifier }))
       : []
 
@@ -1374,5 +2246,6 @@ export function buildSketchPluginBundle(
     main,
     ui: null,
     sketchAdapter: true,
+    ...(sketchResources.size ? { sketchResources } : {}),
   }
 }

@@ -32,6 +32,9 @@ test.each(['fig', 'sketch', 'pdf', 'fd'] as const)('imports %s through the same 
   worker.reply({ result: { document, warnings: ['字体需要匹配'] } })
   expect(await result).toEqual({ document, warnings: ['字体需要匹配'] })
   expect(worker.terminate).toHaveBeenCalledOnce()
+  expect(worker.onmessage).toBeNull()
+  expect(worker.onerror).toBeNull()
+  expect(worker.onmessageerror).toBeNull()
 })
 
 test('cancelling an in-flight import reclaims the worker and ignores a late success', async () => {

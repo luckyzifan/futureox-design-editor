@@ -9,7 +9,6 @@ import { ResidentCompositeSurface } from './ResidentCompositeSurface'
 // no GPU/device timing is claimed. Only unrelated interaction/content services
 // and the worker transport are controlled.
 const interactionState = vi.hoisted(() => ({ tiles: [] as any[], active: false, onAcceptInput: undefined as undefined | (() => void) }))
-vi.mock('./resident-presentation', () => ({ ResidentPresentation: class { stage() { return undefined } rejectsAcknowledgement() { return false } resolve() {} snapshotResolver() { return () => undefined } } }))
 vi.mock('./content-plane', () => ({ registerContentPlane: () => () => {} }))
 vi.mock('./interaction-renderer', () => ({ InteractionRenderer: class {
   get tiles() { return interactionState.tiles }
@@ -142,4 +141,25 @@ test('onPresentation publishes camera/document state before acceptPresentedInput
     input: { owner: client.presentationInputOwner, sequence: 3, at: performance.now() },
   }))
   expect(order).toEqual(['onPresented', 'acceptPresentedInput'])
+})
+
+test.each(['0', '1'])('the resident surface chooses exactly one canvas owner (%s)', async flag => {
+  vi.stubEnv('VITE_DESIGN_WORKER_OFFSCREEN_PRESENT', flag)
+  const { descriptorPresenter } = await import('./descriptor-presenter.test-helper')
+  const { presenter } = descriptorPresenter(() => {})
+  const camera = await import('./camera-reprojection')
+  const bitmap = vi.spyOn(camera, 'atomicPresentationContext').mockReturnValue({ transferFromImageBitmap: vi.fn() } as unknown as ImageBitmapRenderingContext)
+  try {
+    const h = harness()
+    await h.render([item(1, 77)])
+    expect(h.client.attachPresentation).toHaveBeenCalledExactlyOnceWith(expect.anything(), flag !== '1')
+    expect(HTMLCanvasElement.prototype.transferControlToOffscreen).toHaveBeenCalledTimes(Number(flag === '1'))
+    expect(bitmap).toHaveBeenCalledTimes(Number(flag === '0'))
+    expect(h.props.onFailure).not.toHaveBeenCalled()
+    await h.unmount()
+  } finally {
+    presenter.dispose()
+    bitmap.mockRestore()
+    vi.unstubAllEnvs()
+  }
 })

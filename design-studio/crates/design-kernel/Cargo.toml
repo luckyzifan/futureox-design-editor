@@ -11,6 +11,7 @@ autotests = false
 crate-type = ["rlib"]
 
 [features]
+cuda-preview = ["futureox-design-native-accel/cuda-preview"]
 # The three performance features are compiled in by default but stay
 # behavior-neutral until the host opts in at runtime: sonic-rs requires
 # CORE_NATIVE_JSON_DECODER=sonic (serde remains the default decoder), mapped
@@ -65,7 +66,6 @@ futureox-design-text = { path = "../design-text" }
 futureox-design-model = { path = "../design-model" }
 serde.workspace = true
 serde_json.workspace = true
-zmij = "1.0.23"
 bytemuck = "1.25.2"
 thin-vec = { version = "=0.2.19", features = ["serde"], optional = true }
 image.workspace = true

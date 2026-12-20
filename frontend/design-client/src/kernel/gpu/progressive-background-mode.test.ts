@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { effect } from '../../model'
-import { compositorModes } from './compositor-modes'
+import { compositorModes, webglCompositorModes } from './compositor-modes'
 import type { GpuScene } from './types'
 
 function scene(
@@ -33,4 +33,20 @@ test('progressive backdrop prepares the compositor that matches the scene precis
   expect(compositorModes(scene('blur', true, true, true, true)).has(46)).toBe(true)
   expect(compositorModes(scene('background-blur', false)).has(65)).toBe(false)
   expect(compositorModes(scene('background-blur', true, false)).has(65)).toBe(false)
+})
+
+test('GL mode selection visits an empty or single-node table just once', () => {
+  for (const empty of [true, false]) for (const managed of [true, false]) {
+    const input = scene('background-blur', true)
+    if (empty) input.nodes = {}
+    const expected = compositorModes(input)
+    if (!managed) for (const m of expected) if (![61, 62, 65].includes(m)) expected.delete(m)
+    if (!empty) expected.add(3)
+    let passes = 0
+    input.nodes = new Proxy(input.nodes, {
+      ownKeys(target) { passes++; return Reflect.ownKeys(target) },
+    })
+    expect(webglCompositorModes(input, managed)).toEqual(expected)
+    expect(passes).toBe(1)
+  }
 })

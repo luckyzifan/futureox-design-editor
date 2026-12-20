@@ -108,7 +108,10 @@ pub(crate) fn projection(
     inverse: &crate::math::Transform,
     params: &crate::scene::GradientBlurParameters,
 ) -> [f64; 3] {
-    let d = [params.end[0] - params.start[0], params.end[1] - params.start[1]];
+    let d = [
+        params.end[0] - params.start[0],
+        params.end[1] - params.start[1],
+    ];
     let len2 = d[0] * d[0] + d[1] * d[1];
     if !(len2 > 0. && len2.is_finite()) {
         return [0., 0., 0.];
@@ -142,7 +145,9 @@ impl CompositeField {
     /// Keep each product/addition rounded separately; only the projection uses FMA.
     pub fn composite(&self, sharp: [f32; 4], blurred: [f32; 4], x: f32, y: f32) -> [f32; 4] {
         let b = self.strength_f32(x, y);
-        if b < 1. { return sharp; }
+        if b < 1. {
+            return sharp;
+        }
         let d = b - 1.;
         let q = d * d + (d + d);
         let w = if self.smooth { q + q } else { q };
@@ -157,6 +162,89 @@ impl CompositeField {
     pub fn strength_f32(&self, x: f32, y: f32) -> f32 {
         let t = self.a.mul_add(x, self.b.mul_add(y, self.c)).clamp(0., 1.);
         self.start_count + (self.end_count - self.start_count) * t
+    }
+
+    /// Try the C++17 full-rectangle composite kernel for
+    /// `gradient_blur_composite_at`. Returns `false` without writing when the
+    /// scalar Rust loop must run instead (non-finite field/origin, mismatched
+    /// rects, length/edge contracts, or an unsupported target).
+    pub(crate) fn composite_native(
+        &self,
+        target: &mut crate::blend::Surface,
+        blurred: &crate::blend::Surface,
+        origin: crate::math::Point,
+    ) -> bool {
+        let rect = target.rect;
+        let (ox, oy) = (origin.x as f32, origin.y as f32);
+        if !self.a.is_finite()
+            || !self.b.is_finite()
+            || !self.c.is_finite()
+            || !self.start_count.is_finite()
+            || !self.end_count.is_finite()
+            || !ox.is_finite()
+            || !oy.is_finite()
+            || rect != blurred.rect
+            || target.pixels.len() != blurred.pixels.len()
+            || rect.w.checked_mul(rect.h).map(|n| n as usize) != Some(target.pixels.len())
+            || rect.checked_right().is_none()
+            || rect.checked_bottom().is_none()
+        {
+            return false;
+        }
+        crate::native_accel::gradient_blur_composite_pixels(
+            &mut target.pixels,
+            &blurred.pixels,
+            rect.w,
+            rect.h,
+            rect.x,
+            rect.y,
+            ox,
+            oy,
+            self.a,
+            self.b,
+            self.c,
+            self.start_count,
+            self.end_count,
+            self.smooth,
+        )
+    }
+
+    /// Try the C++17 full-rectangle progressive endpoint-mix kernel for
+    /// `gradient_endpoint_mix_at` with the same all-or-nothing fallback.
+    pub(crate) fn endpoint_native(
+        &self,
+        start: &mut crate::blend::Surface,
+        end: &crate::blend::Surface,
+        origin: crate::math::Point,
+    ) -> bool {
+        let rect = start.rect;
+        let (ox, oy) = (origin.x as f32, origin.y as f32);
+        if !self.a.is_finite()
+            || !self.b.is_finite()
+            || !self.c.is_finite()
+            || !ox.is_finite()
+            || !oy.is_finite()
+            || rect != end.rect
+            || start.pixels.len() != end.pixels.len()
+            || rect.w.checked_mul(rect.h).map(|n| n as usize) != Some(start.pixels.len())
+            || rect.checked_right().is_none()
+            || rect.checked_bottom().is_none()
+        {
+            return false;
+        }
+        crate::native_accel::gradient_endpoint_mix_pixels(
+            &mut start.pixels,
+            &end.pixels,
+            rect.w,
+            rect.h,
+            rect.x,
+            rect.y,
+            ox,
+            oy,
+            self.a,
+            self.b,
+            self.c,
+        )
     }
 }
 
@@ -186,7 +274,8 @@ pub fn admit_two_end_progressive(
     start_radius: f64,
     end_radius: f64,
 ) -> Result<TwoEndAdmission, TwoEndReject> {
-    if !start_radius.is_finite() || !end_radius.is_finite() || start_radius < 0. || end_radius < 0. {
+    if !start_radius.is_finite() || !end_radius.is_finite() || start_radius < 0. || end_radius < 0.
+    {
         return Err(TwoEndReject::OutsideModel);
     }
     if start_radius == end_radius {
@@ -195,18 +284,24 @@ pub fn admit_two_end_progressive(
     if start_radius > 64. || end_radius > 64. || start_radius.max(end_radius) < 1. {
         return Err(TwoEndReject::OutsideModel);
     }
-    if start.iter().chain(end.iter()).any(|value| !value.is_finite() || value.abs() > 1e7) {
+    if start
+        .iter()
+        .chain(end.iter())
+        .any(|value| !value.is_finite() || value.abs() > 1e7)
+    {
         return Err(TwoEndReject::Endpoints);
     }
-    Ok(TwoEndAdmission::Ramp(crate::scene::GradientBlurParameters {
-        start,
-        end,
-        start_count: start_radius,
-        end_count: end_radius,
-        // Same tier the background-blur card writes when progressive mode is enabled.
-        smooth: true,
-        sketch: None,
-    }))
+    Ok(TwoEndAdmission::Ramp(
+        crate::scene::GradientBlurParameters {
+            start,
+            end,
+            start_count: start_radius,
+            end_count: end_radius,
+            // Same tier the background-blur card writes when progressive mode is enabled.
+            smooth: true,
+            sketch: None,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -437,17 +532,41 @@ mod tests {
 
     #[test]
     fn two_end_admission_keeps_equal_radii_uniform_and_stores_a_ramp_as_strengths() {
-        assert_eq!(admit_two_end_progressive([0., 0.], [10., 0.], 6., 6.), Ok(TwoEndAdmission::Uniform(6.)));
-        assert_eq!(admit_two_end_progressive([0., 0.], [10., 0.], 80., 80.), Ok(TwoEndAdmission::Uniform(80.)));
+        assert_eq!(
+            admit_two_end_progressive([0., 0.], [10., 0.], 6., 6.),
+            Ok(TwoEndAdmission::Uniform(6.))
+        );
+        assert_eq!(
+            admit_two_end_progressive([0., 0.], [10., 0.], 80., 80.),
+            Ok(TwoEndAdmission::Uniform(80.))
+        );
         let ramp = admit_two_end_progressive([0., 4.], [32., 4.], 0., 8.).unwrap();
         match ramp {
             TwoEndAdmission::Ramp(params) => {
-                assert_eq!((params.start, params.end, params.start_count, params.end_count, params.smooth), ([0., 4.], [32., 4.], 0., 8., true));
+                assert_eq!(
+                    (
+                        params.start,
+                        params.end,
+                        params.start_count,
+                        params.end_count,
+                        params.smooth
+                    ),
+                    ([0., 4.], [32., 4.], 0., 8., true)
+                );
             }
             TwoEndAdmission::Uniform(_) => panic!("a differing pair is a ramp"),
         }
-        assert_eq!(admit_two_end_progressive([0., 0.], [1., 0.], 0., 80.), Err(TwoEndReject::OutsideModel));
-        assert_eq!(admit_two_end_progressive([0., 0.], [1., 0.], 0., 0.5), Err(TwoEndReject::OutsideModel));
-        assert_eq!(admit_two_end_progressive([1e8, 0.], [0., 0.], 0., 4.), Err(TwoEndReject::Endpoints));
+        assert_eq!(
+            admit_two_end_progressive([0., 0.], [1., 0.], 0., 80.),
+            Err(TwoEndReject::OutsideModel)
+        );
+        assert_eq!(
+            admit_two_end_progressive([0., 0.], [1., 0.], 0., 0.5),
+            Err(TwoEndReject::OutsideModel)
+        );
+        assert_eq!(
+            admit_two_end_progressive([1e8, 0.], [0., 0.], 0., 4.),
+            Err(TwoEndReject::Endpoints)
+        );
     }
 }

@@ -17,6 +17,9 @@ network fetch. The upstream MIT licences are kept beside the fixtures.
 | `sketch/text-utilities` | https://github.com/sketch-hq/sketchapi/tree/develop/examples/text-utilities | same | built `plugin.sketchplugin` (manifest + bundle) |
 | `sketch/selection-changed` | https://github.com/sketch-hq/sketchapi/tree/develop/examples/selection-changed | same | built `plugin.sketchplugin` (manifest + bundle) |
 | `sketch/date-time` | https://github.com/sketch-hq/date-time-sketchplugin | `3803aec919d893f2bf01675e4a61b3b6e70f850f` | locally built `plugin.sketchplugin` (manifest + bundle) |
+| `sketch/resources` | https://github.com/sketch-hq/sketchapi/tree/develop/examples/resources | `5e8981d07be030512b2f9db7765112843fb059a2` | locally built `plugin.sketchplugin` (manifest + bundle + World.pdf) |
+| `sketch/svgo-export` | https://github.com/sketch-hq/sketchapi/tree/develop/examples/svgo-export | same | locally built `plugin.sketchplugin` bundle; the 1240-file `node_modules/svgo` tree is replaced by a tiny deterministic CLI stub in this fixture |
+| `sketch/paddy` | https://github.com/DWilliames/paddy-sketch-plugin | `6d2d3371bef49fa3cbfccc90bb60c6711320b899` | verbatim `Paddy.sketchplugin` and MIT `LICENSE` |
 
 The Sketch examples were built locally with their upstream `skpm-build`
 configuration (no source edits). The date-time example was built with

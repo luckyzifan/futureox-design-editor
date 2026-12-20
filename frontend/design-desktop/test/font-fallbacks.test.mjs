@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   WINDOWS_FAMILIES,
    parseWindowsRegistryQueryOutput,
@@ -15,7 +16,6 @@ test('windows declares trusted font directories and script-complete family order
       WINDIR: 'C:\\Windows',
       LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local',
     },
-    registryValues: [],
   }))
   assert.deepEqual(spec.dirs, [
     'C:\\Windows\\Fonts',
@@ -44,6 +44,28 @@ test('windows declares trusted font directories and script-complete family order
     WINDOWS_FAMILIES.indexOf('Segoe UI Emoji') < WINDOWS_FAMILIES.indexOf('Segoe UI Symbol'),
     'Segoe UI Emoji must rank ahead of Segoe UI Symbol',
   )
+})
+
+test('windows host policy leaves live registry discovery to the native font catalog', () => {
+  const source = readFileSync(new URL('../src/font-fallbacks.mjs', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /execFileSync|readLiveWindowsRegistryFontValues|WINDOWS_FONTS_REG_KEYS/)
+  assert.doesNotMatch(source, /reg\.exe/)
+
+  const spec = JSON.parse(platformFontFallbackSpec({
+    platform: 'win32',
+    env: { WINDIR: 'C:\\Windows' },
+  }))
+  assert.deepEqual(spec.dirs, ['C:\\Windows\\Fonts'])
+
+  // Explicit host data still flows through the bounded normalizer, and the
+  // Rust catalog still receives/merges the live registry roots.
+  const explicit = JSON.parse(platformFontFallbackSpec({
+    platform: 'win32',
+    env: { WINDIR: 'C:\\Windows' },
+    registryValues: ['D:\\Fonts\\extra.ttf'],
+    isDir: () => true,
+  }))
+  assert.deepEqual(explicit.dirs, ['C:\\Windows\\Fonts', 'D:\\Fonts'])
 })
 
 test('windows derives per-user font dir from USERPROFILE and merges deduplicated HKLM/HKCU registry dirs up to 8', () => {

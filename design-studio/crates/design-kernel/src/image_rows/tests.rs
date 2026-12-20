@@ -888,3 +888,312 @@ fn linear_grid_matches_next_rows_bits_with_duplicate_and_unsorted_taps() {
         }
     }
 }
+
+fn uri_with_samples(width: u32, height: u32, color: png::ColorType, samples: &[u8]) -> String {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(samples).unwrap();
+    }
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+fn deterministic_png_samples(seed: u32, len: usize) -> Vec<u8> {
+    let mut state = seed;
+    (0..len)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+fn float_bits(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|value| value.to_bits()).collect()
+}
+
+/// Independent reference: the full float decode plus the untouched
+/// `WorkingTransform::apply` and the same premultiplication the decoder does
+/// after its transform.
+fn working_transform_reference(data_uri: &str, settings: ColorSettings) -> Vec<f32> {
+    let bytes = png_bytes_of(data_uri);
+    let mut image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .unwrap()
+        .into_rgba32f();
+    image_color::WorkingTransform::new(settings, None, None)
+        .unwrap()
+        .apply(&mut image)
+        .unwrap();
+    for pixel in image.pixels_mut() {
+        pixel.0 = Pixel::rgba(pixel[0], pixel[1], pixel[2], pixel[3]).0;
+    }
+    image.into_raw()
+}
+
+fn srgb8_lut_fixtures() -> Vec<(&'static str, String, u32, u32, png::ColorType)> {
+    let gray_ramp: Vec<u8> = (0..=255).collect();
+    let gray = uri_with_samples(256, 1, png::ColorType::Grayscale, &gray_ramp);
+    let mut alpha_ramp = Vec::with_capacity(256 * 4);
+    for value in 0..=255u8 {
+        alpha_ramp.extend_from_slice(&[255 - value, 128, value, value]);
+    }
+    let alpha = uri_with_samples(256, 1, png::ColorType::Rgba, &alpha_ramp);
+    let mut rgba_gray_ramp = Vec::with_capacity(256 * 4);
+    for value in 0..=255u8 {
+        rgba_gray_ramp.extend_from_slice(&[value, value, value, 255]);
+    }
+    let rgba_gray = uri_with_samples(256, 1, png::ColorType::Rgba, &rgba_gray_ramp);
+    let rgb = uri_with_samples(
+        37,
+        19,
+        png::ColorType::Rgb,
+        &deterministic_png_samples(0x9e37_79b9, 37 * 19 * 3),
+    );
+    let rgba = uri_with_samples(
+        29,
+        23,
+        png::ColorType::Rgba,
+        &deterministic_png_samples(0x85eb_ca6b, 29 * 23 * 4),
+    );
+    let gray_alpha = uri_with_samples(
+        41,
+        7,
+        png::ColorType::GrayscaleAlpha,
+        &deterministic_png_samples(0xc2b2_ae35, 41 * 7 * 2),
+    );
+    let wide = uri_with_samples(
+        1025,
+        257,
+        png::ColorType::Rgb,
+        &deterministic_png_samples(0x27d4_eb2f, 1025 * 257 * 3),
+    );
+    vec![
+        ("gray-256-ramp", gray, 256, 1, png::ColorType::Grayscale),
+        ("rgba-256-alpha-ramp", alpha, 256, 1, png::ColorType::Rgba),
+        (
+            "rgba-256-gray-ramp",
+            rgba_gray,
+            256,
+            1,
+            png::ColorType::Rgba,
+        ),
+        ("rgb-37x19", rgb, 37, 19, png::ColorType::Rgb),
+        ("rgba-29x23", rgba, 29, 23, png::ColorType::Rgba),
+        (
+            "grayalpha-41x7",
+            gray_alpha,
+            41,
+            7,
+            png::ColorType::GrayscaleAlpha,
+        ),
+        (
+            "rgb-1025x257-multistrip",
+            wide,
+            1025,
+            257,
+            png::ColorType::Rgb,
+        ),
+    ]
+}
+
+#[test]
+fn managed_srgb8_lut_matches_working_transform_bits_for_non_encoded_p3_settings() {
+    let settings_list = [
+        ColorSettings::default(),
+        ColorSettings {
+            document_space: ColorSpace::Srgb,
+            reference_white_nits: 250.,
+            peak_luminance_nits: 1600.,
+            compositing_space: None,
+        },
+        ColorSettings {
+            document_space: ColorSpace::DisplayP3,
+            reference_white_nits: 80.,
+            peak_luminance_nits: 4000.,
+            compositing_space: None,
+        },
+    ];
+    for (label, data, width, height, color) in srgb8_lut_fixtures() {
+        for settings in settings_list {
+            assert!(!settings.uses_encoded_p3());
+            assert!(settings.validate().is_ok());
+            let reference = working_transform_reference(&data, settings);
+            assert_eq!(reference.len(), (width * height * 4) as usize);
+
+            // Full row stream: the wide fixture crosses a ROW_PIXELS strip
+            // boundary, the remaining fixtures vary channel layouts/strides.
+            let mut decoder = Decoder::new(&data, Some(settings)).unwrap();
+            // `image` converts RGB/RGBA8 to RGBA32F with `v / 255.0`, which
+            // matches the table; its CICP fallback for grayscale expands with
+            // `v * (1.0 / 255.0)` and can differ by one f32 ulp, so those
+            // channels must keep the working transform path.
+            assert_eq!(
+                decoder.managed_srgb8_lut_eligible(),
+                matches!(color, png::ColorType::Rgb | png::ColorType::Rgba),
+                "{label}"
+            );
+            let mut actual = Vec::new();
+            loop {
+                let part = decoder.next_rows().unwrap();
+                if part.is_empty() {
+                    break;
+                }
+                assert!(part.len() <= ROW_PIXELS * 4);
+                actual.extend(part);
+            }
+            assert_eq!(
+                float_bits(&actual),
+                float_bits(&reference),
+                "next_rows {label} {settings:?}"
+            );
+
+            // A sub-window away from the origin.
+            let ww = width.min(13);
+            let wh = height.min(9);
+            let wx = (width - ww) / 2;
+            let wy = (height - wh) / 2;
+            let window = Decoder::new(&data, Some(settings))
+                .unwrap()
+                .window(wx, wy, ww, wh)
+                .unwrap();
+            let mut window_reference = Vec::new();
+            for row in wy..wy + wh {
+                let at = ((row * width + wx) * 4) as usize;
+                window_reference.extend_from_slice(&reference[at..at + ww as usize * 4]);
+            }
+            assert_eq!(
+                float_bits(&window),
+                float_bits(&window_reference),
+                "window {label} {settings:?}"
+            );
+
+            // Sparse grid in an unsorted row/column order.
+            let xs = [width - 1, 0, width / 2];
+            let ys = [height - 1, 0, height / 2];
+            let grid = Decoder::new(&data, Some(settings))
+                .unwrap()
+                .linear_grid(&xs, &ys)
+                .unwrap();
+            let mut grid_reference = Vec::new();
+            for &y in &ys {
+                for &x in &xs {
+                    let at = ((y * width + x) * 4) as usize;
+                    grid_reference.extend_from_slice(&reference[at..at + 4]);
+                }
+            }
+            assert_eq!(
+                float_bits(&grid),
+                float_bits(&grid_reference),
+                "linear_grid {label} {settings:?}"
+            );
+
+            // The straight-band path only accepts RGB/RGBA sRGB documents;
+            // its existing gate must stay in place for non-sRGB documents.
+            if matches!(color, png::ColorType::Rgb | png::ColorType::Rgba) {
+                if settings.document_space == ColorSpace::Srgb {
+                    let band_y = wy.saturating_sub(2);
+                    let band_h = (wh + 4).min(height - band_y);
+                    let band = Decoder::new(&data, Some(settings))
+                        .unwrap()
+                        .straight_srgb8_band(band_y, band_h)
+                        .unwrap();
+                    assert_eq!(band.len(), width as usize * band_h as usize * 4);
+                    let settings_json = serde_json::to_string(&settings).unwrap();
+                    let band_window = srgb8_band_window(
+                        &band,
+                        width,
+                        band_h,
+                        wx,
+                        wy - band_y,
+                        ww,
+                        wh,
+                        &settings_json,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        float_bits(&band_window),
+                        float_bits(&window_reference),
+                        "band window {label} {settings:?}"
+                    );
+                } else {
+                    let band = Decoder::new(&data, Some(settings))
+                        .unwrap()
+                        .straight_srgb8_band(0, 1)
+                        .unwrap();
+                    assert!(band.is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn encoded_p3_rows_stay_on_the_working_transform_path() {
+    let samples = deterministic_png_samples(0x1234_5678, 31 * 17 * 4);
+    let data = uri_with_samples(31, 17, png::ColorType::Rgba, &samples);
+    let settings = ColorSettings {
+        document_space: ColorSpace::DisplayP3,
+        compositing_space: Some(ColorSpace::DisplayP3),
+        ..Default::default()
+    };
+    assert!(settings.uses_encoded_p3());
+    let reference = working_transform_reference(&data, settings);
+
+    let mut decoder = Decoder::new(&data, Some(settings)).unwrap();
+    assert!(!decoder.managed_srgb8_lut_eligible());
+    let mut actual = Vec::new();
+    loop {
+        let part = decoder.next_rows().unwrap();
+        if part.is_empty() {
+            break;
+        }
+        actual.extend(part);
+    }
+    assert_eq!(float_bits(&actual), float_bits(&reference));
+
+    let window = Decoder::new(&data, Some(settings))
+        .unwrap()
+        .window(3, 2, 11, 7)
+        .unwrap();
+    let mut window_reference = Vec::new();
+    for row in 2..9 {
+        let at = ((row * 31 + 3) * 4) as usize;
+        window_reference.extend_from_slice(&reference[at..at + 11 * 4]);
+    }
+    assert_eq!(float_bits(&window), float_bits(&window_reference));
+
+    // A per-channel LUT would discard the encoded-P3 cross-channel matrix;
+    // the real path must not produce those words.
+    let [rgb, alpha] = srgb8_channels();
+    let mut per_channel = Vec::new();
+    for sample in samples.chunks_exact(4) {
+        per_channel.extend_from_slice(
+            &Pixel::rgba(
+                rgb[sample[0] as usize],
+                rgb[sample[1] as usize],
+                rgb[sample[2] as usize],
+                alpha[sample[3] as usize],
+            )
+            .0,
+        );
+    }
+    assert_ne!(float_bits(&actual), float_bits(&per_channel));
+
+    // The band helpers reject encoded-P3 settings rather than returning LUT
+    // words or a straight sRGB band.
+    assert!(
+        Decoder::new(&data, Some(settings))
+            .unwrap()
+            .straight_srgb8_band(0, 1)
+            .unwrap()
+            .is_empty()
+    );
+    let settings_json = serde_json::to_string(&settings).unwrap();
+    assert!(srgb8_band_window(&[0; 16], 2, 2, 0, 0, 2, 2, &settings_json).is_err());
+}

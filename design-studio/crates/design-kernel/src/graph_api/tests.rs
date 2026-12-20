@@ -7,13 +7,22 @@ use crate::facet::sample_node;
 fn checked_compact_snapshot(api: &GraphApi) -> String {
     let graph = api.document_json();
     let decoded: Document = serde_json::from_str(&graph).unwrap();
-    assert_eq!(graph, crate::scene::wire_defaults::graph_json(&decoded).unwrap());
+    assert_eq!(
+        graph,
+        crate::scene::wire_defaults::graph_json(&decoded).unwrap()
+    );
     let raw: serde_json::Value = serde_json::from_str(&graph).unwrap();
     for (id, node) in &decoded.nodes {
         let entry = &raw["nodes"][id];
         assert_eq!(entry["visible"], node.visible);
-        assert_eq!(entry["transform"], serde_json::to_value(node.transform).unwrap());
-        assert_eq!(entry["children"], serde_json::to_value(&node.children).unwrap());
+        assert_eq!(
+            entry["transform"],
+            serde_json::to_value(node.transform).unwrap()
+        );
+        assert_eq!(
+            entry["children"],
+            serde_json::to_value(&node.children).unwrap()
+        );
         for (index, paint) in node.fills.iter().enumerate() {
             assert_eq!(entry["fills"][index]["opacity"], paint.opacity);
         }
@@ -21,7 +30,7 @@ fn checked_compact_snapshot(api: &GraphApi) -> String {
     serde_json::to_string(&decoded).unwrap()
 }
 
-fn document_json() -> String {
+pub(super) fn document_json() -> String {
     let mut doc = Document {
         reviews: Vec::new(),
         design_system: None,
@@ -73,7 +82,10 @@ fn page_leaf_append_matches_replacement_and_preserves_the_journal() {
     };
     api.append_page_leaf_scoped("p1", 1, &json, scope).unwrap();
     let committed = api.document_json();
-    assert_eq!(checked_compact_snapshot(&api), serde_json::to_string(&expected).unwrap());
+    assert_eq!(
+        checked_compact_snapshot(&api),
+        serde_json::to_string(&expected).unwrap()
+    );
     assert_eq!(api.store.arc_ptr("f1"), frame);
     assert_eq!(api.last_commit_scope().unwrap().source, EditSource::Ai);
     assert_eq!(api.undo_depth(), 1);

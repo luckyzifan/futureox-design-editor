@@ -1,3 +1,4 @@
+import { editIndex, hasSketchSmartLayout as hasSketchSmartLayoutBinding, type EditIndex } from './scene-dependencies'
 import { documentPatch } from './document-patch'
 import { displacedChildPermutationIds } from './kernel/tile-damage-reuse'
 import { validateStructure, type DesignDocument, type DesignNode, type Paint } from './model'
@@ -5,7 +6,7 @@ import { validateStructure, type DesignDocument, type DesignNode, type Paint } f
 /** Derived dependencies over an immutable, structurally checked snapshot.
  * Only the exact producer transition below can inherit this index. Pages alone,
  * selection hints, document IDs and revisions never establish its validity. */
-type DependencyIndex = { parents: Map<string, string>; translationReferences: boolean; repeats: boolean }
+type DependencyIndex = Pick<EditIndex, 'parents' | 'translationReferences' | 'repeats'>
 const indices = new WeakMap<DesignDocument, DependencyIndex>()
 // Keep at most eight live snapshot mappings. Old undo snapshots must not pin
 // a fresh O(document) index after every structural edit. Eviction only rebuilds
@@ -24,14 +25,7 @@ function dependencies(document: DesignDocument): DependencyIndex {
   const known = indices.get(document)
   if (known) { rememberIndex(document, known); return known }
   validateStructure(document)
-  const parents = new Map<string, string>()
-  let translationReferences = false, repeats = false
-  for (const n of Object.values(document.nodes)) {
-    for (const id of n.children) parents.set(id, n.id)
-    translationReferences ||= !!(n.connector || n.textPath || (n.board?.kind === 'code-block' && n.board.language))
-    repeats ||= !!n.repeat
-  }
-  const index = { parents, translationReferences, repeats }
+  const index = editIndex(document)
   rememberIndex(document, index)
   return index
 }
@@ -168,17 +162,6 @@ function hasMaskDisplaced(doc: DesignDocument, a: readonly string[], b: readonly
   return false
 }
 
-function hasSketchSmartLayoutBinding(doc: DesignDocument, n: DesignNode): boolean {
-  const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as
-    Record<string, { bindings?: Record<string, unknown> }> | undefined
-  const direct = (id: string | undefined) => {
-    if (!id) return false
-    const target = doc.nodes[id]
-    return typeof target?.bindings?.sketchSmartLayout === 'string' || typeof metadata?.[id]?.bindings?.sketchSmartLayout === 'string'
-  }
-  return direct(n.id) || direct(n.instance?.componentId) || direct(n.instanceOrigin?.source)
-}
-
 function hasStructuralReferences(n: DesignNode): boolean {
   return !!(n.component || n.componentSet || n.instance || n.instanceOrigin ||
     n.booleanOperation || n.repeat)
@@ -270,7 +253,9 @@ export function proveLocalEdit(before: DesignDocument, after: DesignDocument): L
         (n.layout && n.layout.mode !== 'none') ||
         (n.sizing && (n.sizing.width !== 'fixed' || n.sizing.height !== 'fixed'))))) return
       chain.push(at)
-      at = index.parents.get(at)
+      const parent: string | undefined = index.parents.get(at)
+      // The shared graph also includes page pseudo-parents.
+      at = parent && Object.hasOwn(before.nodes, parent) ? parent : undefined
     }
     let inheritedModes: Record<string, string> | undefined
     for (let i = chain.length - 1; i >= 0; i--) {
