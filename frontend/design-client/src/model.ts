@@ -779,6 +779,8 @@ export type DesignDocument = {
   pages: Page[]
   nodes: Record<string, DesignNode>
 }
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export const isDocumentUuid = (value: string) => uuid.test(value)
 export const uid = () => crypto.randomUUID()
 export const identity = (): Matrix => [1, 0, 0, 1, 0, 0]
 export const container = (n: DesignNode) => ['frame', 'section', 'group'].includes(n.kind)
@@ -1212,8 +1214,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   for(const page of d.pages)validateGuides(page?.guides)
   if (d.rasterProfile !== undefined && !['analytic', 'figma', 'figmaSoftware'].includes(d.rasterProfile))
     throw new Error('未知的文档渲染模式')
-  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-  if (!uuid.test(d.id) || !d.name.trim() || d.name.length > 200 || !wellFormed(d.name))
+  if (!isDocumentUuid(d.id) || !d.name.trim() || d.name.length > 200 || !wellFormed(d.name))
     throw new Error('文档标识或名称无效')
   if(d.reviews!==undefined){
     if(!Array.isArray(d.reviews)||d.reviews.length>2000||(d.reviews.length&&d.schemaVersion<10))throw new Error('本地评论需要版本10')
@@ -1659,7 +1660,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (
       !n ||
       n.id !== id ||
-      !uuid.test(id) ||
+      !isDocumentUuid(id) ||
       !Object.hasOwn(defaultNodeNames, n.kind) ||
       !validNodeTransform(n.transform) ||
       // Import admission follows Rust's positive f64 extent contract. UI
@@ -1994,7 +1995,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (
       !p ||
       typeof p.id !== 'string' ||
-      !uuid.test(p.id) ||
+      !isDocumentUuid(p.id) ||
       pages.has(p.id) ||
       typeof p.name !== 'string' ||
       !wellFormed(p.name) ||

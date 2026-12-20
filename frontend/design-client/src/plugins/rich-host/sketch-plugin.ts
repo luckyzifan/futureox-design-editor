@@ -60,6 +60,8 @@ export function parseSketchManifest(raw: unknown): {
   if (!Array.isArray(obj.commands) || obj.commands.length === 0 || obj.commands.length > 40) {
     throw new PluginApiError('invalid_manifest', 'Sketch manifest must declare 1–40 commands')
   }
+  let unsupportedSupplier = false
+  let unsupportedSelectionAction = false
   const commands: SketchCommandSpec[] = []
   const seenIds = new Set<string>()
   for (let i = 0; i < obj.commands.length; i++) {
@@ -82,7 +84,13 @@ export function parseSketchManifest(raw: unknown): {
       if (typeof h.run === 'string' && h.run.trim()) {
         handler = cleanText(h.run, 'onRun', 80)
       } else if (h.actions && typeof h.actions === 'object' && !Array.isArray(h.actions)) {
-        const firstAction = Object.values(h.actions as Record<string, unknown>).find(v => typeof v === 'string')
+        const actions = Object.entries(h.actions).filter(([, value]) => typeof value === 'string')
+        // Selection listeners do not have a regular command context.
+        if (actions.length && actions.every(([action]) => /^SelectionChanged(?:[.](?:begin|finish))?$/.test(action))) {
+          unsupportedSelectionAction = true
+          continue
+        }
+        const firstAction = actions[0]?.[1]
         if (typeof firstAction === 'string' && firstAction.trim()) {
           handler = cleanText(firstAction, 'onRun', 80)
         }
@@ -96,9 +104,21 @@ export function parseSketchManifest(raw: unknown): {
         !['__proto__', 'constructor', 'prototype'].includes(key) && /^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(key) && typeof value === 'string' && /^[a-zA-Z_$][a-zA-Z0-9_$]{0,79}$/.test(value),
       )) as Record<string, string>
       : undefined
+    // A supplier action is not a standalone menu command. The local
+    // adapter can run a single registered lifecycle through its Startup.
+    const manual = (typeof entry.handler === 'string' && entry.handler.trim()) ||
+      (typeof handlers?.run === 'string' && handlers.run.trim())
+    if (obj.suppliesData === true && actions && !manual && !supplierActions?.Startup) {
+      unsupportedSupplier = true
+      continue
+    }
     commands.push({ identifier, name: cmdName, script, handler, ...(supplierActions?.Startup ? { supplierActions } : {}) })
   }
   if (!commands.length) {
+    if (unsupportedSupplier) throw new PluginApiError('unsupported_api', 'Sketch data supplier needs a single supported Startup lifecycle')
+    if (unsupportedSelectionAction) {
+      throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action handlers are not supported as commands')
+    }
     throw new PluginApiError('invalid_manifest', 'Sketch manifest has no runnable script commands')
   }
   return { name, id, commands }
@@ -134,10 +154,15 @@ const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
 
   async function __invokeSupplier(exports, context, action) {
     const findHandler = name => {
-      const handler = Object.hasOwn(__supplier, name) && Object.hasOwn(exports, __supplier[name])
-        ? exports[__supplier[name]] : null
-      if (typeof handler !== 'function') throw new Error('Sketch supplier action is not exported: ' + name)
-      return handler
+      const key = __hasOwn(__supplier, name) && __supplier[name]
+      if (key) {
+        const receiver = __cache[__selected.script].receiver
+        const owner = __hasOwn(exports, key) ? exports : receiver
+        const descriptor = __ownDescriptor(owner, key)
+        if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function')
+          return owner === receiver ? arg => __apply(descriptor.value, receiver, [arg]) : descriptor.value
+      }
+      throw new Error('Sketch supplier action is not exported: ' + name)
     }
     await findHandler('Startup')(context)
     try {
@@ -1367,16 +1392,13 @@ export function buildSketchPluginBundle(
       }
       moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = ${source}; }`)
     } else {
-      // Expose declared handler functions authored as top-level lexical
-      // functions or written to the CommonJS/skpm per-module `this` receiver
-      // (e.g. `var globalThis = this; globalThis['onRun'] = ...`). Only the
-      // handlers declared by this script's own manifest commands are copied;
-      // required helper modules never leak functions across modules.
+      // Lexical exports take precedence over the selected script's receiver.
+      // Never read arbitrary properties of the receiver during module initialization.
       const handlerHooks = parsed.commands
         .filter(c => c.script === relPath)
         .flatMap(c => c.supplierActions ? Object.values(c.supplierActions) : [c.handler])
         .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
-        .map(h => `if (typeof ${h} === 'function' && exports[${JSON.stringify(h)}] === undefined) { exports[${JSON.stringify(h)}] = ${h}; }\nif (this && typeof this[${JSON.stringify(h)}] === 'function' && exports[${JSON.stringify(h)}] === undefined) { exports[${JSON.stringify(h)}] = this[${JSON.stringify(h)}]; }`)
+        .map(h => `if (typeof ${h} === 'function' && exports[${JSON.stringify(h)}] === undefined) { exports[${JSON.stringify(h)}] = ${h}; }`)
         .join('\n')
       moduleEntries.push(
         `${JSON.stringify(relPath)}: function(module, exports, require, context, log, print) {\n${source}\n${handlerHooks}\n}`,
@@ -1402,6 +1424,9 @@ export function buildSketchPluginBundle(
   })
   const __cache = Object.create(null)
   ${supplier ? 'const __supplier = ' + JSON.stringify(supplier) + ';' + SKETCH_TEXT_SUPPLIER_SHIM : ''}
+  const __apply = Reflect.apply
+  const __ownDescriptor = Object.getOwnPropertyDescriptor
+  const __hasOwn = Object.hasOwn
 
   function __normalizePath(baseDir, request) {
     const combined = (baseDir ? baseDir + '/' + request : request).split('/')
@@ -1428,17 +1453,16 @@ export function buildSketchPluginBundle(
         if (Object.prototype.hasOwnProperty.call(__modules, candidates[i])) { resolved = candidates[i]; break }
       }
       if (!resolved) throw new Error('Cannot find Sketch module "' + key + '"')
-      if (Object.prototype.hasOwnProperty.call(__cache, resolved)) return __cache[resolved].exports
+      if (Object.prototype.hasOwnProperty.call(__cache, resolved)) return __cache[resolved].module.exports
       const mod = { exports: {} }
-      __cache[resolved] = mod
+      // skpm uses the script's top-level receiver for declared entry points.
+      // Do not give a command or dependency the shared module table as "this".
+      const receiver = Object.create(null)
+      __cache[resolved] = { module: mod, receiver }
       const logFn = function() { console.log.apply(console, arguments) }
       const requireFn = __makeRequire(resolved, context)
-      const moduleScope = Object.create(globalThis)
-      moduleScope.exports = mod.exports
-      moduleScope.module = mod
-      moduleScope.require = requireFn
-      moduleScope.context = context
-      __modules[resolved].call(moduleScope, mod, mod.exports, requireFn, context, logFn, logFn)
+      Object.assign(receiver, { exports: mod.exports, module: mod, require: requireFn, context })
+      __apply(__modules[resolved], receiver, [mod, mod.exports, requireFn, context, logFn, logFn])
       return mod.exports
     }
   }
@@ -1480,13 +1504,24 @@ export function buildSketchPluginBundle(
   const __exported = __makeRequire('', __context)(__selected.script)
   ${supplier ? 'return __invokeSupplier(__exported, __context, __wanted)' : ''}
   let __fn = null
+  let __fnReceiver
   if (typeof __exported === 'function') __fn = __exported
   else if (__exported && typeof __exported[__selected.handler] === 'function') __fn = __exported[__selected.handler]
   else if (__exported && typeof __exported.default === 'function') __fn = __exported.default
   else if (__exported && typeof __exported.onRun === 'function') __fn = __exported.onRun
+  if (!__fn) {
+    // Consult only the selected script's own declared handler. Accessors and
+    // prototype handlers do not participate, and require() still returns exports.
+    const receiver = __cache[__selected.script].receiver
+    const descriptor = __ownDescriptor(receiver, __selected.handler)
+    if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function') {
+      __fn = descriptor.value
+      __fnReceiver = receiver
+    }
+  }
   if (!__fn) throw new Error('Sketch command handler "' + __selected.handler + '" was not exported by ' + __selected.script)
 
-  const __ret = __fn(__context)
+  const __ret = __fnReceiver ? __apply(__fn, __fnReceiver, [__context]) : __fn(__context)
   if (__ret && typeof __ret.then === 'function') {
     await __ret
   }
