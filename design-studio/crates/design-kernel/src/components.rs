@@ -348,6 +348,7 @@ pub const FIELDS: &[&str] = &[
     "variableModes",
     "bindings",
     "styleRefs",
+    "prototypeInteractions",
     "booleanOperation",
     "maskType",
     "name",

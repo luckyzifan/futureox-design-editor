@@ -638,11 +638,30 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             vec![
                 ("INSTANT_TRANSITION", "", false),
                 ("DISSOLVE", "", false),
+                ("FADE", "", false),
                 ("SLIDE_FROM_LEFT", "", false),
                 ("SLIDE_FROM_RIGHT", "", false),
                 ("SLIDE_FROM_TOP", "", false),
                 ("SLIDE_FROM_BOTTOM", "", false),
+                ("PUSH_FROM_LEFT", "", false),
+                ("PUSH_FROM_RIGHT", "", false),
+                ("PUSH_FROM_TOP", "", false),
+                ("PUSH_FROM_BOTTOM", "", false),
+                ("MOVE_FROM_LEFT", "", false),
+                ("MOVE_FROM_RIGHT", "", false),
+                ("MOVE_FROM_TOP", "", false),
+                ("MOVE_FROM_BOTTOM", "", false),
+                ("SLIDE_OUT_TO_LEFT", "", false),
+                ("SLIDE_OUT_TO_RIGHT", "", false),
+                ("SLIDE_OUT_TO_TOP", "", false),
+                ("SLIDE_OUT_TO_BOTTOM", "", false),
+                ("MOVE_OUT_TO_LEFT", "", false),
+                ("MOVE_OUT_TO_RIGHT", "", false),
+                ("MOVE_OUT_TO_TOP", "", false),
+                ("MOVE_OUT_TO_BOTTOM", "", false),
+                ("MAGIC_MOVE", "", false),
                 ("SMART_ANIMATE", "", false),
+                ("SCROLL_ANIMATE", "", false),
             ],
         ),
         (
@@ -653,7 +672,18 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("OUT_CUBIC", "", false),
                 ("INOUT_CUBIC", "", false),
                 ("LINEAR", "", false),
+                ("IN_BACK_CUBIC", "", false),
+                ("OUT_BACK_CUBIC", "", false),
+                ("INOUT_BACK_CUBIC", "", false),
+                ("CUSTOM_CUBIC", "", false),
                 ("SPRING", "", false),
+                ("GENTLE_SPRING", "", false),
+                ("CUSTOM_SPRING", "", false),
+                ("SPRING_PRESET_ONE", "", false),
+                ("SPRING_PRESET_TWO", "", false),
+                ("SPRING_PRESET_THREE", "", false),
+                ("HOLD", "", false),
+                ("EASE_IN", "", false),
             ],
         ),
         (
@@ -1140,6 +1170,40 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             vec![("nodeID", "GUID", false), ("name", "string", false)],
         ),
         (
+            "PrototypeStartingPoint",
+            2,
+            vec![
+                ("name", "string", false),
+                ("description", "string", false),
+                ("position", "string", false),
+            ],
+        ),
+        (
+            "PrototypeDeviceType",
+            0,
+            vec![
+                ("NONE", "", false),
+                ("PRESET", "", false),
+                ("CUSTOM", "", false),
+                ("PRESENTATION", "", false),
+            ],
+        ),
+        (
+            "DeviceRotation",
+            0,
+            vec![("NONE", "", false), ("CCW_90", "", false)],
+        ),
+        (
+            "PrototypeDevice",
+            2,
+            vec![
+                ("type", "PrototypeDeviceType", false),
+                ("size", "Vector", false),
+                ("presetIdentifier", "string", false),
+                ("rotation", "DeviceRotation", false),
+            ],
+        ),
+        (
             "PrototypeEvent",
             2,
             vec![
@@ -1182,6 +1246,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("id", "GUID", false),
                 ("event", "PrototypeEvent", false),
                 ("actions", "PrototypeAction", true),
+                ("isDeleted", "bool", false),
             ],
         ),
         (
@@ -1306,7 +1371,9 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("variableConsumptionMap", "VariableDataMap", false),
                 ("flowStartingPoints", "FlowStartingPoint", true),
                 ("prototypeStartNodeID", "GUID", false),
+                ("prototypeDevice", "PrototypeDevice", false),
                 ("prototypeInteractions", "PrototypeInteraction", true),
+                ("prototypeStartingPoint", "PrototypeStartingPoint", false),
                 ("backgroundEnabled", "bool", false),
                 ("backgroundOpacity", "float", false),
             ],
@@ -2002,6 +2069,10 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "sharedStyleMasterData") => 172,
                         ("NodeChange", "isPublishable") => 174,
                         ("NodeChange", "inheritFillStyleIDForStroke") => 185,
+                        ("NodeChange", "prototypeStartNodeID") => 140,
+                        ("NodeChange", "prototypeDevice") => 184,
+                        ("NodeChange", "prototypeInteractions") => 226,
+                        ("NodeChange", "prototypeStartingPoint") => 249,
                         ("NodeChange", "overlayPositionType") => 198,
                         ("NodeChange", "overlayBackgroundInteraction") => 200,
                         ("NodeChange", "overlayBackgroundAppearance") => 201,
@@ -2408,6 +2479,16 @@ mod schema_ordinals {
         assert_eq!(ordinal("NodeChange", "inheritFillStyleID"), 158);
         assert_eq!(ordinal("NodeChange", "isStrokeStyle"), 161);
         assert_eq!(ordinal("NodeChange", "inheritStrokeStyleID"), 162);
+        assert_eq!(ordinal("NodeChange", "prototypeStartNodeID"), 140);
+        assert_eq!(ordinal("NodeChange", "prototypeDevice"), 184);
+        assert_eq!(ordinal("NodeChange", "prototypeInteractions"), 226);
+        assert_eq!(ordinal("NodeChange", "prototypeStartingPoint"), 249);
+        assert_eq!(ordinal("TransitionType", "MOVE_FROM_LEFT"), 11);
+        assert_eq!(ordinal("TransitionType", "SLIDE_OUT_TO_TOP"), 17);
+        assert_eq!(ordinal("TransitionType", "MAGIC_MOVE"), 23);
+        assert_eq!(ordinal("TransitionType", "SCROLL_ANIMATE"), 25);
+        assert_eq!(ordinal("EasingType", "GENTLE_SPRING"), 9);
+        assert_eq!(ordinal("EasingType", "SPRING_PRESET_THREE"), 13);
         assert_eq!(ordinal("NodeChange", "overlayPositionType"), 198);
         assert_eq!(ordinal("NodeChange", "overlayBackgroundInteraction"), 200);
         assert_eq!(ordinal("NodeChange", "overlayBackgroundAppearance"), 201);

@@ -1,6 +1,9 @@
+import { emptySystem } from './design-system'
 import { readFigOverlayFields } from './fig-overlay-settings'
 import type { DesignDocument } from './model'
 import { hasSchemaExtras, isPrototypeEasing, normalizeSafePrototypeUrl, type Interaction, type PrototypeAction } from './prototype'
+import type { DeviceFramePresetId } from './prototype-device'
+import { writePrototypeDevicePreset } from './prototype-presentation'
 import type { Expr } from './prototype-logic'
 
 /** Desktop FIG import. Mirrors `fig_prototype::install_fig_prototype`: named
@@ -180,6 +183,7 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
   const pageStarts: Start[] = []
   const nodeStarts: Start[] = []
   const frameOverlays: Array<{ id: string; settings: string }> = []
+  const canvasDevices = new Map<string, Record<string, unknown>>()
   const recordsByNodeId = new Map<string, Record<string, any>>()
   const parents = new Map<string, string>()
   for (const [nodeId, node] of Object.entries(doc.nodes)) {
@@ -200,6 +204,10 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
         const parentId = parentGuid ? (ids.get(parentGuid) ?? (doc.nodes[parentGuid] ? parentGuid : undefined)) : undefined
         if (parentId) parents.set(mappedId, parentId)
       }
+    }
+    if (record.type === 'CANVAS' && mappedId) {
+      const device = readCanvasPrototypeDevice(record.prototypeDevice)
+      if (device) canvasDevices.set(mappedId, device)
     }
     const points = record.flowStartingPoints
     if (Array.isArray(points)) {
@@ -322,6 +330,29 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
       }
     }
   }
+  applyInstancePrototypeOverrides(doc, ctx, notes)
+  if (canvasDevices.size) {
+    const system = doc.designSystem ?? (doc.designSystem = emptySystem())
+    const containers = system.sketchContainers ?? (system.sketchContainers = {})
+    const stored: Record<string, unknown> = {}
+    for (const [pageId, device] of canvasDevices) {
+      const page = doc.pages.find(item => item.id === pageId)
+      if (!page) continue
+      stored[pageId] = device
+      const preset = devicePresetFromFigma(device)
+      if (!preset) continue
+      const visit = (ids: readonly string[]) => {
+        for (const id of ids) {
+          const node = doc.nodes[id]
+          if (!node || node.kind !== 'frame' || node.instanceOrigin) continue
+          writePrototypeDevicePreset(doc, node, preset)
+          visit(node.children)
+        }
+      }
+      visit(page.children)
+    }
+    if (Object.keys(stored).length) containers.figCanvasPrototypeDevices = stored
+  }
   const status: FigPrototypeStatus = seenInteractions === 0 && !flows.length && !startNode
     ? 'absent'
     : failed === 0
@@ -330,6 +361,102 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
         ? 'unplayable'
         : 'partial'
   return { status, receipts, notes, schemaFloor, frameOverlays }
+}
+
+function convertOverrideInteractions(
+  raw: unknown[],
+  sourceNodeId: string,
+  ctx: MapContext,
+): { interactions: Interaction[] } | { reason: string } {
+  const out: Interaction[] = []
+  for (const item of raw) {
+    const interaction = objectOf(item)
+    if (!interaction) return { reason: '动作格式无效' }
+    if (interaction.isDeleted === true) continue
+    const event = objectOf(interaction.event) ?? {}
+    const triggerName = typeof event.interactionType === 'string' ? event.interactionType : 'ON_CLICK'
+    const actions = Array.isArray(interaction.actions) ? interaction.actions : []
+    if (!actions.length) continue
+    const played = playableInteraction(sourceNodeId, interaction, triggerName, actions, ctx)
+    if ('reason' in played) return played
+    out.push(played.interaction)
+  }
+  return { interactions: out }
+}
+
+function applyInstancePrototypeOverrides(doc: DesignDocument, ctx: MapContext, notes: string[]) {
+  for (const node of Object.values(doc.nodes)) {
+    const instance = node.instance
+    if (!instance?.overrides) continue
+    for (const [path, fields] of Object.entries(instance.overrides)) {
+      if (!fields || !Object.hasOwn(fields, 'prototypeInteractions')) continue
+      const raw = fields.prototypeInteractions
+      if (!Array.isArray(raw)) continue
+      const sourceNodeId = path === '$root' ? node.id : (doc.nodes[path] ? path : instance.componentId)
+      const converted = convertOverrideInteractions(raw, sourceNodeId, ctx)
+      if ('reason' in converted) {
+        rememberNote(notes, `FIG 实例覆盖 prototypeInteractions（${node.name || node.id}）未能直接执行（${converted.reason}），已保留原始覆盖数据`)
+        continue
+      }
+      fields.prototypeInteractions = converted.interactions
+    }
+  }
+}
+
+function readCanvasPrototypeDevice(value: unknown): Record<string, unknown> | undefined {
+  const source = objectOf(value)
+  if (!source) return undefined
+  const out: Record<string, unknown> = {}
+  const type = stringOf(source.type)
+  if (type && ['NONE', 'PRESET', 'CUSTOM', 'PRESENTATION'].includes(type)) out.type = type
+  const size = objectOf(source.size)
+  const x = numberOf(size?.x), y = numberOf(size?.y)
+  if (x !== undefined && y !== undefined && Math.abs(x) <= 1e7 && Math.abs(y) <= 1e7) out.size = { x, y }
+  const preset = stringOf(source.presetIdentifier)
+  if (preset !== undefined && preset.length <= 200) out.presetIdentifier = preset
+  const rotation = stringOf(source.rotation)
+  if (rotation && ['NONE', 'CCW_90'].includes(rotation)) out.rotation = rotation
+  return Object.keys(out).length ? out : undefined
+}
+
+function devicePresetFromFigma(device: Record<string, unknown>): DeviceFramePresetId | undefined {
+  const type = stringOf(device.type)
+  if (type === 'NONE' || type === 'PRESENTATION') return undefined
+  const identifier = (stringOf(device.presetIdentifier) ?? '').toUpperCase()
+  const size = objectOf(device.size)
+  const width = numberOf(size?.x), height = numberOf(size?.y)
+  if (identifier.includes('WATCH')) return 'apple-watch-ultra'
+  if (identifier.includes('IPAD')) {
+    return /(?:^|[^0-9])(?:13|12[._]9)(?:[^0-9]|$)/.test(identifier) ? 'ipad-pro-13' : 'ipad-pro-11'
+  }
+  if (identifier.includes('MACBOOK')) return identifier.includes('16') ? 'macbook-pro-16' : 'macbook-pro-14'
+  if (identifier.includes('PIXEL')) return 'pixel-9'
+  if (identifier.includes('GALAXY') || identifier.includes('SAMSUNG')) return 'galaxy-s25'
+  if (identifier.includes('DESKTOP') || identifier.includes('BROWSER')) {
+    return identifier.includes('1920') ? 'desktop-1920' : 'desktop-1440'
+  }
+  if (identifier.includes('IPHONE')) {
+    if (identifier.includes('_SE')) return 'iphone-se'
+    if (identifier.includes('PRO_MAX') || identifier.includes('PROMAX') || identifier.includes('PLUS')) return 'iphone-16-pro-max'
+    if (identifier.includes('PRO')) return 'iphone-16-pro'
+    if (identifier.includes('16')) return 'iphone-16'
+  }
+  if (width !== undefined && height !== undefined) {
+    return devicePresetFromSize(width, height)
+  }
+  return undefined
+}
+
+function devicePresetFromSize(width: number, height: number): DeviceFramePresetId | undefined {
+  const short = Math.min(width, height), long = Math.max(width, height)
+  if (short >= 400 && short <= 460 && long >= 900) return 'iphone-16-pro-max'
+  if (short >= 360 && short <= 400 && long >= 780 && long <= 900) {
+    return short <= 380 ? 'iphone-se' : 'iphone-16-pro'
+  }
+  if (short >= 400 && short <= 430 && long >= 880 && long <= 940) return 'iphone-16-pro'
+  if (short >= 800 && short <= 860 && long >= 1150) return 'ipad-pro-11'
+  if (short >= 1000 && short <= 1060 && long >= 1300) return 'ipad-pro-13'
+  return undefined
 }
 
 function isComponentNode(ctx: MapContext, id: string): boolean {
@@ -880,34 +1007,26 @@ function styled(action: PrototypeAction, source: Record<string, unknown>): Proto
     case 'FADE':
       style = 'dissolve'
       break
-    case 'SLIDE_FROM_LEFT':
-    case 'PUSH_FROM_LEFT':
-    case 'MOVE_FROM_LEFT':
-    case 'SLIDE_OUT_TO_RIGHT':
-    case 'MOVE_OUT_TO_RIGHT':
-      style = 'slide-left'
-      break
-    case 'SLIDE_FROM_RIGHT':
-    case 'PUSH_FROM_RIGHT':
-    case 'MOVE_FROM_RIGHT':
-    case 'SLIDE_OUT_TO_LEFT':
-    case 'MOVE_OUT_TO_LEFT':
-      style = 'slide-right'
-      break
-    case 'SLIDE_FROM_TOP':
-    case 'PUSH_FROM_TOP':
-    case 'MOVE_FROM_TOP':
-    case 'SLIDE_OUT_TO_BOTTOM':
-    case 'MOVE_OUT_TO_BOTTOM':
-      style = 'slide-top'
-      break
-    case 'SLIDE_FROM_BOTTOM':
-    case 'PUSH_FROM_BOTTOM':
-    case 'MOVE_FROM_BOTTOM':
-    case 'SLIDE_OUT_TO_TOP':
-    case 'MOVE_OUT_TO_TOP':
-      style = 'slide-bottom'
-      break
+    case 'SLIDE_FROM_LEFT': style = 'slide-left'; break
+    case 'SLIDE_FROM_RIGHT': style = 'slide-right'; break
+    case 'SLIDE_FROM_TOP': style = 'slide-top'; break
+    case 'SLIDE_FROM_BOTTOM': style = 'slide-bottom'; break
+    case 'SLIDE_OUT_TO_LEFT': style = 'slide-out-left'; break
+    case 'SLIDE_OUT_TO_RIGHT': style = 'slide-out-right'; break
+    case 'SLIDE_OUT_TO_TOP': style = 'slide-out-top'; break
+    case 'SLIDE_OUT_TO_BOTTOM': style = 'slide-out-bottom'; break
+    case 'PUSH_FROM_LEFT': style = 'push-left'; break
+    case 'PUSH_FROM_RIGHT': style = 'push-right'; break
+    case 'PUSH_FROM_TOP': style = 'push-top'; break
+    case 'PUSH_FROM_BOTTOM': style = 'push-bottom'; break
+    case 'MOVE_FROM_LEFT': style = 'move-in-left'; break
+    case 'MOVE_FROM_RIGHT': style = 'move-in-right'; break
+    case 'MOVE_FROM_TOP': style = 'move-in-top'; break
+    case 'MOVE_FROM_BOTTOM': style = 'move-in-bottom'; break
+    case 'MOVE_OUT_TO_LEFT': style = 'move-out-left'; break
+    case 'MOVE_OUT_TO_RIGHT': style = 'move-out-right'; break
+    case 'MOVE_OUT_TO_TOP': style = 'move-out-top'; break
+    case 'MOVE_OUT_TO_BOTTOM': style = 'move-out-bottom'; break
     default: return
   }
   if (action.kind === 'change-to' && style && style !== 'none' && style !== 'dissolve') return
@@ -960,11 +1079,15 @@ function easingCurve(kind: string | undefined): PrototypeAction['easingCurve'] |
     case 'EASE_IN_AND_OUT':
     case 'EASE_IN_OUT': return 'ease-in-out'
     case 'SPRING':
-    case 'GENTLE_SPRING':
-    case 'CUSTOM_SPRING':
-    case 'SPRING_PRESET_ONE':
-    case 'SPRING_PRESET_TWO':
-    case 'SPRING_PRESET_THREE': return 'spring'
+    case 'CUSTOM_SPRING': return 'spring'
+    case 'GENTLE':
+    case 'GENTLE_SPRING': return 'gentle-spring'
+    case 'QUICK':
+    case 'SPRING_PRESET_ONE': return 'quick-spring'
+    case 'BOUNCY':
+    case 'SPRING_PRESET_TWO': return 'bouncy-spring'
+    case 'SLOW':
+    case 'SPRING_PRESET_THREE': return 'slow-spring'
     case 'IN_BACK_CUBIC': return 'cubic-bezier(0.3, -0.05, 0.7, -0.5)'
     case 'OUT_BACK_CUBIC': return 'cubic-bezier(0.45, 1.45, 0.8, 1)'
     case 'INOUT_BACK_CUBIC': return 'cubic-bezier(0.7, -0.4, 0.4, 1.4)'
@@ -993,7 +1116,7 @@ function delayMs(event: Record<string, unknown>): number | undefined {
   const raw = numberOf(event.transitionTimeout) ?? numberOf(event.interactionDuration)
   if (raw === undefined) return
   if (!Number.isFinite(raw) || raw < 0) return
-  const ms = raw === 0 ? 0 : raw < 20 ? raw * 1000 : raw
+  const ms = raw * 1000
   if (ms > 3_600_000) return
   return Math.round(ms)
 }

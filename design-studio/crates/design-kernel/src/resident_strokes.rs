@@ -449,7 +449,7 @@ mod tests {
     #[test]
     fn residency_preserves_exact_geometry_and_all_geometry_dependencies() {
         let p = Path::ellipse(80., 48.);
-        let owner = Arc::new(crate::path::LocalPaths::Owned((p.clone(), p)));
+        let owner = Arc::new(crate::path::LocalPaths::Owned(Box::new((p.clone(), p))));
         let mut s:Stroke=serde_json::from_value(serde_json::json!({"paint":{"kind":"solid","color":"#113355"},"width":3.,"cap":"round","join":"round","dash":"4 2"})).unwrap();
         let mut cache = ResidentStrokes::default();
         for step in 0..8 {
@@ -503,10 +503,10 @@ mod tests {
                 assert!(Arc::ptr_eq(&key.style, &entry.key.style));
             }
         }
-        let other = Arc::new(crate::path::LocalPaths::Owned((
+        let other = Arc::new(crate::path::LocalPaths::Owned(Box::new((
             owner.pair().0.clone(),
             owner.pair().1.clone(),
-        )));
+        ))));
         cache.get(&other, &s, 0.0625, 0.0625).unwrap();
         assert_eq!(cache.builds, 6);
     }
@@ -515,7 +515,7 @@ mod tests {
     fn exact_rectangles_share_outlines_across_owners() {
         let rectangle = |w, h| {
             let path = Path::rectangle(w, h, [0.; 4], 0.);
-            Arc::new(crate::path::LocalPaths::Owned((path.clone(), path)))
+            Arc::new(crate::path::LocalPaths::Owned(Box::new((path.clone(), path))))
         };
         let stroke: Stroke = serde_json::from_value(serde_json::json!({
             "paint": {"kind":"solid","color":"#113355"}, "width": 3., "dash": "4 2"

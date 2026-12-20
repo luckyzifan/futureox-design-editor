@@ -1326,6 +1326,10 @@ pub fn document_from_canvas_generated(
     let prototype_floor = prototype.schema_floor;
     document::import_styles(&mut doc, &records, &importer, &mut document_notes)?;
     components::import(&mut doc, &records, &importer, &mut document_notes)?;
+    document_notes.extend(crate::fig_prototype::install_fig_prototype_overrides(
+        &mut doc,
+        &records,
+    ));
     normalize_mask_runs(&mut doc)?;
     document::apply_component_sets(&mut doc, &records, &mut document_notes)?;
     import_fig_annotations(&mut doc, &records);
