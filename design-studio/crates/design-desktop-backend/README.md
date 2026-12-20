@@ -169,7 +169,26 @@ dirty. A failed or disconnected write must not be displayed as successfully save
   within one document in `snapshot_blocks`. A revision is independently readable.
   The read transaction checks ordinals, block sizes and hashes in windows of
   eight before streaming to the JSON parser. The public hash, asset and document
-  validations still apply. Saves still encode and hash the full document.
+  validations still apply.
+- For a warm matching delta head, changes to existing node properties, pages,
+  name or schema version can re-encode just the affected records. Equal-width
+  edits retain block boundaries and unaffected range hashes. Variable-width
+  edits merge byte spans once and rebuild offsets. The public SHA-256 uses a
+  verified prefix checkpoint every 256 KiB and hashes the remaining suffix.
+  A change near the start can still require hashing the entire public image.
+  The delta-head LRU retains its 128 MiB accounting limit. Admitted documents
+  from 256 KiB through the host document allowance can seed an incremental
+  image. If the charge exceeds the LRU limit, one head may park its private
+  and optional public image in anonymous scratch files. Range metadata and
+  checksum storage count against the limit. The decoded model is dropped
+  when necessary. Reopening verifies every 256 KiB segment before using
+  offsets and reconstructs the model if needed. This bounds retained cache
+  charges, not peak memory during validation, reconstruction or staging.
+  SQLite remains the only durable source. A failed scratch allocation
+  leaves the next edit cold. A corrupt cache read rejects the operation
+  before publication. Missing entries, node upserts, deletions and
+  unsupported layouts use the full encoder. Complete typed validation,
+  head CAS, block checks and durable retry receipts remain mandatory.
 - `revision_node_ranges` indexes groups of up to 128 consecutive node records
   without duplicating node bodies. A group targets 192 KiB. A single larger
   node can span multiple blocks. A read verifies the relevant blocks, range

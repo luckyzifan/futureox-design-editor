@@ -1,3 +1,4 @@
+import { projectedNode } from './immutable-document'
 import { pathNetwork } from './path-network'
 import { multiply, apply, boxPoints, bounds, unionBounds } from './commands/affine'
 import { maximumStrokeWidth } from './stroke-profile'
@@ -496,7 +497,7 @@ function transformedBoxBounds(m: Matrix, width: number, height: number): Bounds 
 
 function sceneVisitor(d: DesignDocument, result: SceneEntry[], includeHidden: boolean) {
   const visit = (id: string, parent: string, m: Matrix, lineage: SceneLineage | undefined, locked: boolean, ancestorHidden = false) => {
-    const n = d.nodes[id]
+    const n = projectedNode(d,id)
     if (!n || !n.visible && !includeHidden) return
     const hidden = includeHidden && (ancestorHidden || !n.visible)
     const wm = multiply(m, n.transform)
@@ -582,7 +583,7 @@ export function scenePoseChanges(before: DesignDocument, after: DesignDocument, 
     if (start === changes.length) return
     bounds.set(id, changes[start].bounds)
     while (parent && !groups.has(parent)) {
-      const node = after.nodes[parent.id]
+      const node = projectedNode(after,parent.id)
       if (node.kind !== 'group' || hasSketchSmartLayout(after, node)) break
       groups.add(parent)
       parent = parent.depth ? previous(parent.parent) : undefined
@@ -590,7 +591,7 @@ export function scenePoseChanges(before: DesignDocument, after: DesignDocument, 
   }
   for (const group of [...groups].sort((a, b) => b.depth - a.depth)) {
     const children: Bounds[] = []
-    for (const id of after.nodes[group.id].children) {
+    for (const id of projectedNode(after,group.id).children) {
       const child = bounds.get(id) ?? previous(id)?.bounds
       if (child) children.push(child)
     }
@@ -640,27 +641,27 @@ export function allParents(d: DesignDocument): Map<string, string> {
 }
 export function lockedInHierarchy(doc: DesignDocument, id: string, parents: ParentMap): boolean {
   const visited = new Set<string>()
-  for (let current: string | undefined = id; current && doc.nodes[current]; current = parents.get(current)) {
-    if (doc.nodes[current].locked || visited.has(current)) return true
+  for (let current: string | undefined = id; current && projectedNode(doc,current); current = parents.get(current)) {
+    if (projectedNode(doc,current).locked || visited.has(current)) return true
     visited.add(current)
   }
   return false
 }
 export function corners(d: DesignDocument, id: string, parents?: ParentMap): Point[] {
-  const n = d.nodes[id]
+  const n = projectedNode(d,id)
   if (!n) return []
   const m = worldMatrix(d, id, parents)
   return boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(p => apply(m, p))
 }
 function worldMatrixFrom(d: DesignDocument, id: string, parents: ParentMap, depth: number): Matrix {
-  const node = d.nodes[id]
+  const node = projectedNode(d,id)
   const parent = parents.get(id)
-  if (!parent || !d.nodes[parent]) return node.transform
+  if (!parent || !projectedNode(d,parent)) return node.transform
   if (depth === 64) throw new Error('Node hierarchy exceeds maximum depth')
   return multiply(worldMatrixFrom(d, parent, parents, depth + 1), node.transform)
 }
 export function worldMatrix(d: DesignDocument, id: string, parents: ParentMap = allParents(d)): Matrix {
-  if (!d.nodes[id]) return identity()
+  if (!projectedNode(d,id)) return identity()
   return worldMatrixFrom(d, id, parents, 0)
 }
 export function preciseHit(n: DesignNode, p: Point, tolerance: number): boolean {

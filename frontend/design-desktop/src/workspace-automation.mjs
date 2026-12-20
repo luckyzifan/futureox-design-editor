@@ -6,6 +6,36 @@ const plain = value => value !== null && typeof value === 'object' && !Array.isA
 const boundedId = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value)
 const validMutation = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
 const integer = (value, min = 0) => Number.isSafeInteger(value) && value >= min
+const primitive = value => value === null || (typeof value !== 'object' && typeof value !== 'function' && typeof value !== 'symbol')
+const dataEntries = value => {
+  if (!plain(value) || Object.getOwnPropertySymbols(value).length) return null
+  const entries = []
+  for (const key of Object.keys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (!descriptor || !('value' in descriptor)) return null
+    entries.push([key, descriptor.value])
+  }
+  return entries
+}
+// Valid workspace params contain only immutable primitives, except the bounded
+// settings patch. Copy those containers without serializing multi-megabyte
+// importCopy strings through structuredClone; exotic values keep the exact
+// structuredClone failure and detach semantics.
+function snapshotParams(value) {
+  if (value === undefined || value === null) return {}
+  const entries = dataEntries(value)
+  if (!entries) return structuredClone(value)
+  const copied = []
+  for (const [key, entry] of entries) {
+    if (primitive(entry)) copied.push([key, entry])
+    else if (key === 'patch') {
+      const patch = dataEntries(entry)
+      if (!patch || !patch.every(([, item]) => primitive(item))) return structuredClone(value)
+      copied.push([key, Object.fromEntries(patch)])
+    } else return structuredClone(value)
+  }
+  return Object.fromEntries(copied)
+}
 const string = { type: 'string', minLength: 1, maxLength: 128 }
 const number = { type: 'integer', minimum: 1 }
 const IMPORT_COPY_BYTES = 32 * 1024 * 1024 - 128 * 1024
@@ -117,7 +147,7 @@ export class WorkspaceAutomationHost {
       checkGrantNow()
     }
     await checkGrant()
-    const params = structuredClone(request.params ?? {})
+    const params = snapshotParams(request.params)
     this.validate(method, params)
     if ('rootHandle' in params && params.rootHandle !== grant.rootHandle) throw fail('WRONG_ROOT', 'This root handle belongs to another workspace grant')
     if (request.documentId !== payload.documentId || request.session !== payload.session) throw fail('STALE_SESSION', 'The selected editor session changed')
