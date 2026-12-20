@@ -103,10 +103,8 @@ test('source files never invert registered opt-in or promoted flag polarities', 
       const inverted = new RegExp(`import\\.meta\\.env\\.${flag}\\s*===\\s*['"]1['"]`)
       if (inverted.test(content)) violations.push(`${rel}: promoted default-on flag ${flag} checked with === '1'`)
     }
-    // Promoted default-on flags must use the registry evaluator so only the
-    // exact string '0' disables them.
-    if (rel.endsWith('Canvas.tsx') && !content.includes("isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_DEFER_DRAG_REPARENT')"))
-      violations.push(`${rel}: deferred drag reparent must use isDefaultOnFlagEnabled`)
+    if (rel.endsWith('Canvas.tsx') && !content.includes("isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_DEFER_DRAG_REPARENT')"))
+      violations.push(`${rel}: deferred drag reparent must use isOptInFlagEnabled`)
   }
   assert.deepEqual(violations, [])
 })
