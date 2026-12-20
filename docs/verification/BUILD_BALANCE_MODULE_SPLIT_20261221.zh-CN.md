@@ -8,7 +8,7 @@
 
 - `#4266` 已清理 7 项低质量 Rust benchmark/timing 测试（`workspace_open_bench.rs`、`editing_latency.rs`、`worker_pool.rs`、`mask_picking.rs`、kernel `gpu/packet` 与 `program_cache_invalidation_tests.rs` 等）；本次**不触碰**这些文件与用例，只清理其余未覆盖的忽略型计时/打印基准或将其转为确定性断言。
 - `#4419`（`design-gpu`、`design-native-accel`、`scene_store.rs`、client）与 `#4376`（`design-native-accel`、`design-runtime/document_transport.rs`、client）已被 `origin/main` 合入；本次不修改这些重点文件。
-- 第一版分支基于 `dd23b616a`，随后合并 `origin/main` `198e9ea9b` 并在此基础上继续深度抽取（`#4473` 同一 PR 分支）；本次新增的 `heic/encode.rs`、`source_bitmap_pixels.rs`、`local_sources.rs`、`encode.rs` 与在途 `#4425`/`#4457` 等 PR 无文件重叠。
+- 第一版分支基于 `dd23b616a`，随后合并 `origin/main` `198e9ea9b` 并继续深度抽取，最终再合并 `origin/main` `516af838c`（`#4425`/`#4427`，仅 `animation.rs`/`resident_strokes.rs` 测试断言格式冲突，沿用上游修复）；本次新增的 `heic/encode.rs`、`source_bitmap_pixels.rs`、`local_sources.rs`、`encode.rs` 与在途 `#4425`/`#4457` 等 PR 无文件重叠。
 - 既有构建优化（`#4232` dev build-override、`#4233` cc jobserver、`#4141` WASM 输入图、`#4263`–`#4265` 叶子模块抽取等）保持不变，不重复实现。
 
 ## 2. 改动清单
@@ -71,7 +71,7 @@
 | kernel 字体/HEIC/位图单测 | `cargo test --locked --offline --profile desktop-dev -p futureox-design-kernel --lib -- font heic_export source_bitmap_pixels_tests` | **129 passed / 0 failed**（含迁移后的 `source_bitmap_pixels_tests` 2 项、HEIC 导出/往返测试与 font/host catalog/fallback 测试） |
 | kernel 效果/绘制/复放单测 | `cargo test --locked --offline --profile desktop-dev -p futureox-design-kernel --lib -- effects:: paint:: texture_replay` | **65 passed / 0 failed / 1 ignored**（显式大型 CPU 高倍缩放回归） |
 | 后端编译检查 | `cargo check --locked --offline --profile desktop-dev -p futureox-design-desktop-backend --lib` | 通过（验证 `archive_key` 经 `design-kernel` re-export 的跨 crate 路径） |
-| kernel native 编译检查 | `cargo check --locked --offline --profile desktop-dev -p futureox-design-kernel --lib` | 通过（既有 warning 不影响） |
+| kernel native 编译检查 | `cargo check --locked --offline --profile desktop-dev -p futureox-design-kernel --lib` | 通过（合并 `516af838c` 后复检通过，25.11s；既有 warning 不影响） |
 | kernel WASM 编译检查 | `cargo check --locked --offline --profile desktop-dev -p futureox-design-kernel --lib --target wasm32-unknown-unknown` | 通过（18.86s；`design-text::local_sources` 与 `source_bitmap_pixels` 未引入 WASM 依赖） |
 | kernel 无默认特性检查 | `cargo check --locked --offline --profile desktop-dev -p futureox-design-kernel --lib --no-default-features` | 通过（23.56s；`heic-decode` 关闭的 fail-closed 分支与目标门控通过） |
 | 仓库契约 | `node scripts/check-repo-contracts.mjs` | 通过（0 violations） |
