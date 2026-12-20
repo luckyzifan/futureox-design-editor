@@ -590,6 +590,7 @@ pub struct View {
 }
 mod document_json_id;
 use document_json_id::document_json_id;
+
 std::thread_local! {
     static ACTIVE_PATTERN_SOURCES: std::cell::RefCell<std::collections::BTreeSet<String>> =
         const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
@@ -7305,6 +7306,10 @@ impl Coverage for AccountedMask {
     }
     fn at(&self, x: i32, y: i32) -> f32 {
         self.mask.at(x, y)
+    }
+    #[inline]
+    fn row_slice(&self, y: i32, origin_x: i32, len: usize) -> Option<&[f32]> {
+        self.mask.row_slice(y, origin_x, len)
     }
 }
 

@@ -6,7 +6,8 @@ import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
 import { validateSvgOptions, svgFileBytes } from './export-options'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
 import { immutableDocument } from './immutable-document'
@@ -226,7 +227,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   /** Selection export parity with the File menu: offer the appearance-baking choice. */
   onSketchImageAppearanceRefusal?: (prompt: SketchImageAppearancePrompt) => void
 }) {
-  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
+  const s = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, page: panel.page, selection: panel.selection, version: panel.version }),
+  )
   const { locale, uiMode } = useInterfacePreferences()
   const tx = (zh: string, en: string) => locale === 'en' ? en : zh
   const selectionPresets = initialTarget === 'selection-presets'

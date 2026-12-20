@@ -13,6 +13,8 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [视口批绘和导航预览的回收](VIEWPORT_GPU_ZOOM_DEFAULT_20261220.zh-CN.md)
+
 - [选择预热的时机和边界](IDLE_WARM_SELECTION_DEFAULT_20261220.zh-CN.md)
 - [跨容器拖动和切页取消](DEFER_DRAG_REPARENT_DEFAULT_20261220.zh-CN.md)
 - [2026-12-20 复杂矢量、滤镜、半透明与高刷新率合成](VIEWPORT_VECTOR_FILTERS_20261220.zh-CN.md)（WebGPU 实窗、窗口变化采样、呈现器峰值、分页编码与临时工作区验证）

@@ -31,8 +31,10 @@ import {
 } from './font-family-groups'
 import { FONT_IMPORT_ACCEPT, type FontUploadFile } from './font-file-import'
 import type { FontResource } from './font-matching'
+import { withFontResource } from './font-management'
 import { importStep, ImportOwner, type ImportRequest } from './import-ownership'
-import type { DesignDocument } from './model'
+import { defaultTextStyle, type DesignDocument } from './model'
+import { applyWholeTextStyle } from './text'
 import { commitPendingEdits } from './pending-edits'
 import { propertyStatusText, usePropertyText, type PropertyStatus } from './property-interface-messages'
 import { base64ToBytes, sha256HexBytes } from './shared/encoding'
@@ -240,6 +242,108 @@ export type ResolvedFontSelection = {
 
 const INITIAL_RENDER_COUNT = 80
 const RENDER_STEP_COUNT = 80
+const MAX_FONT_PREVIEW_CACHE = 32
+const fontPreviewCache = new Map<string, { fontId: string; resource?: FontResource }>()
+
+function rememberFontPreviewResource(key: string, entry: { fontId: string; resource?: FontResource }) {
+  if (fontPreviewCache.has(key)) fontPreviewCache.delete(key)
+  fontPreviewCache.set(key, entry)
+  if (fontPreviewCache.size > MAX_FONT_PREVIEW_CACHE) {
+    const oldest = fontPreviewCache.keys().next().value
+    if (oldest !== undefined) fontPreviewCache.delete(oldest)
+  }
+}
+
+function applyTransientFontToSelection(
+  draft: DesignDocument,
+  selection: readonly string[],
+  fontId: string,
+  weight: number,
+  italic: boolean,
+  resource?: FontResource,
+) {
+  if (resource && fontId && fontId !== 'default') {
+    draft.fonts = withFontResource(draft.fonts, fontId, resource)
+  }
+  for (const id of selection) {
+    const target = draft.nodes[id]
+    if (!target || target.kind !== 'text') continue
+    if (!target.textStyle) target.textStyle = defaultTextStyle()
+    applyWholeTextStyle(target, { fontId, weight, italic })
+  }
+}
+
+function useFontHoverPreview(
+  editor: Editor,
+  enabled: boolean,
+  mergedFonts: Record<string, FontResource>,
+) {
+  const tokenRef = useRef(0)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  const clearPreview = useCallback(() => {
+    tokenRef.current++
+    if (timerRef.current !== undefined) {
+      clearTimeout(timerRef.current)
+      timerRef.current = undefined
+    }
+    if (enabled) editor.clearTransientPreview()
+  }, [editor, enabled])
+
+  useEffect(() => () => {
+    tokenRef.current++
+    if (timerRef.current !== undefined) {
+      clearTimeout(timerRef.current)
+      timerRef.current = undefined
+    }
+    if (enabled) editor.clearTransientPreview()
+  }, [editor, enabled])
+
+  const previewStyleOption = useCallback((option: UnifiedFontStyleOption | null) => {
+    if (!enabled) return
+    tokenRef.current++
+    const token = tokenRef.current
+    if (timerRef.current !== undefined) {
+      clearTimeout(timerRef.current)
+      timerRef.current = undefined
+    }
+    if (!option) {
+      editor.clearTransientPreview()
+      return
+    }
+    const selection = editor.state.selection
+    if (!selection.length) return
+    const apply = (fontId: string, resource?: FontResource) => {
+      if (tokenRef.current !== token) return
+      editor.setTransientPreview(draft => {
+        applyTransientFontToSelection(draft, editor.state.selection, fontId, option.weight, option.italic, resource)
+      })
+    }
+    if (option.fontId === 'default' || (option.fontId && Object.hasOwn(mergedFonts, option.fontId))) {
+      apply(option.fontId || 'default')
+      return
+    }
+    const cacheKey = option.fontId || option.localFont?.id || option.key
+    const cached = fontPreviewCache.get(cacheKey)
+    if (cached) {
+      apply(cached.fontId, cached.resource)
+      return
+    }
+    timerRef.current = setTimeout(() => {
+      timerRef.current = undefined
+      void resolveFontStyleResource(option, undefined, mergedFonts)
+        .then(resolved => {
+          rememberFontPreviewResource(cacheKey, { fontId: resolved.fontId, resource: resolved.resource })
+          apply(resolved.fontId, resolved.resource)
+        })
+        .catch(() => {
+          // Ignore transient hover preview font-load failures.
+        })
+    }, 45)
+  }, [editor, enabled, mergedFonts])
+
+  return { previewStyleOption, clearPreview }
+}
 
 export function FigmaFontPicker({
   editor,
@@ -339,6 +443,19 @@ export function FigmaFontPicker({
     () => ({ ...(docFonts ?? {}), ...(draftFonts ?? {}) }),
     [docFonts, draftFonts],
   )
+  const { previewStyleOption, clearPreview: clearFontPreview } = useFontHoverPreview(
+    editor,
+    variant === 'inspector',
+    mergedFonts,
+  )
+  const previewFamily = useCallback((family: UnifiedFontFamily | null) => {
+    if (!family || busy) {
+      clearFontPreview()
+      return
+    }
+    const chosen = pickBestStyleInFamily(family, activeWeight, activeItalic)
+    previewStyleOption(chosen ?? null)
+  }, [activeItalic, activeWeight, busy, clearFontPreview, previewStyleOption])
 
   const filtered = useMemo(
     () => filterUnifiedFontFamilies(families, query, tab),
@@ -489,6 +606,7 @@ export function FigmaFontPicker({
 
   const closePopover = useCallback(
     (restore = true) => {
+      clearFontPreview()
       owner.invalidate()
       cancelCatalog()
       setBusy(false)
@@ -499,7 +617,7 @@ export function FigmaFontPicker({
         else triggerRef.current?.focus({ preventScroll: true })
       }
     },
-    [onRestoreFocus, owner, cancelCatalog],
+    [clearFontPreview, onRestoreFocus, owner, cancelCatalog],
   )
 
   // Font-file import (#3430): the desktop host owns the localized picker so
@@ -588,6 +706,7 @@ export function FigmaFontPicker({
   }, [closePopover, open, updatePopoverPosition])
 
   const selectFamily = async (family: UnifiedFontFamily) => {
+    clearFontPreview()
     const chosenStyle = pickBestStyleInFamily(family, activeWeight, activeItalic)
     if (!chosenStyle || busy) return
     cancelCatalog()
@@ -612,6 +731,7 @@ export function FigmaFontPicker({
       const clamped = Math.max(0, Math.min(filtered.length - 1, nextIndex))
       if (clamped >= visibleLimit - 4) setVisibleLimit((limit) => Math.max(limit, clamped + RENDER_STEP_COUNT))
       setHighlightIndex(clamped)
+      previewFamily(filtered[clamped] ?? null)
       requestAnimationFrame(() => {
         const option = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[clamped + (allowInherit && !query && tab === 'all' && onSelectInherit ? 1 : 0)]
         option?.scrollIntoView?.({ block: 'nearest' })
@@ -809,6 +929,7 @@ export function FigmaFontPicker({
         className="figma-font-list"
         role="listbox"
         aria-label={tr('字体家族列表')}
+        onMouseLeave={() => clearFontPreview()}
         onScroll={(e) => {
           const el = e.currentTarget
           if (el.scrollTop + el.clientHeight >= el.scrollHeight - 80 && visibleLimit < filtered.length) {
@@ -847,7 +968,7 @@ export function FigmaFontPicker({
               disabled={busy}
               className={`figma-font-item${isSelected ? ' is-selected' : ''}${isHighlighted ? ' is-highlighted' : ''}`}
               style={{ fontFamily: familyPreviewCssStack(family) }}
-              onMouseEnter={() => setHighlightIndex(index)}
+              onMouseEnter={() => { setHighlightIndex(index); previewFamily(family) }}
               onClick={() => void selectFamily(family)}
             >
               <span className="figma-font-check">{isSelected ? '✓' : ''}</span>
@@ -965,6 +1086,7 @@ export function LinuxFontStyleMenu({
   testId = 'figma-font-style-select',
   variant = 'inspector',
   onChoose,
+  onOptionHover,
 }: {
   label: string
   styles: readonly { key: string; label: string }[]
@@ -973,6 +1095,7 @@ export function LinuxFontStyleMenu({
   testId?: string
   variant?: 'inspector' | 'toolbar'
   onChoose: (key: string) => void
+  onOptionHover?: (key: string | null) => void
 }) {
   const trigger = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
@@ -980,6 +1103,14 @@ export function LinuxFontStyleMenu({
   const [active, setActive] = useState(0)
   const open = placement !== null
   const selected = styles.find(style => style.key === selectedKey)
+  const onOptionHoverRef = useRef(onOptionHover)
+  onOptionHoverRef.current = onOptionHover
+  const hoveredKeyRef = useRef<string | null>(null)
+  const emitHover = useCallback((next: string | null) => {
+    if (hoveredKeyRef.current === next) return
+    hoveredKeyRef.current = next
+    onOptionHoverRef.current?.(next)
+  }, [])
 
   const show = useCallback((direction: 1 | -1 = 1) => {
     const triggerButton = trigger.current
@@ -999,9 +1130,12 @@ export function LinuxFontStyleMenu({
   }, [selectedKey, styles])
 
   const close = useCallback((restoreFocus = false) => {
+    emitHover(null)
     setPlacement(null)
     if (restoreFocus) trigger.current?.focus({ preventScroll: true })
-  }, [])
+  }, [emitHover])
+
+  useEffect(() => () => { emitHover(null) }, [emitHover])
 
   useEffect(() => {
     if (!open) return
@@ -1022,6 +1156,7 @@ export function LinuxFontStyleMenu({
   }, [open, active])
 
   const choose = (key: string) => {
+    emitHover(null)
     close(true)
     onChoose(key)
   }
@@ -1053,12 +1188,15 @@ export function LinuxFontStyleMenu({
       aria-label={label}
       className="figma-font-style-menu"
       style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight }}
+      onMouseLeave={() => emitHover(null)}
       onKeyDown={event => {
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true) }
         else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
           event.preventDefault()
-          setActive(index => event.key === 'Home' ? 0 : event.key === 'End' ? styles.length - 1
-            : Math.max(0, Math.min(styles.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))))
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? styles.length - 1
+            : Math.max(0, Math.min(styles.length - 1, active + (event.key === 'ArrowDown' ? 1 : -1)))
+          setActive(next)
+          emitHover(styles[next]?.key ?? null)
         } else if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
           const option = styles[active]
@@ -1075,7 +1213,7 @@ export function LinuxFontStyleMenu({
         data-style-key={style.key}
         tabIndex={index === active ? 0 : -1}
         className={index === active ? 'is-active' : undefined}
-        onMouseEnter={() => setActive(index)}
+        onMouseEnter={() => { setActive(index); emitHover(style.key) }}
         onClick={() => choose(style.key)}
       >{style.label}</button>)}
     </div>, document.body)}
@@ -1127,8 +1265,22 @@ export function FigmaFontStyleSelect({
 
   const styles = activeFamily?.styles ?? []
   const selectedKey = activeStyle?.key ?? styles[0]?.key ?? ''
+  const { previewStyleOption, clearPreview: clearStylePreview } = useFontHoverPreview(
+    editor,
+    variant === 'inspector',
+    mergedFonts,
+  )
+  const previewStyleKey = useCallback((nextKey: string | null) => {
+    if (!nextKey) {
+      clearStylePreview()
+      return
+    }
+    const option = styles.find((item) => item.key === nextKey)
+    previewStyleOption(option ?? null)
+  }, [clearStylePreview, previewStyleOption, styles])
 
   const chooseStyle = async (nextKey: string) => {
+    clearStylePreview()
     const option = styles.find((item) => item.key === nextKey)
     if (!option) return
     if (variant === 'inspector' && !commitPendingEdits(editor)) return
@@ -1150,6 +1302,7 @@ export function FigmaFontStyleSelect({
   if (typeof navigator !== 'undefined' && /Linux/.test(navigator.platform))
     return <LinuxFontStyleMenu label={label} styles={styles} selectedKey={selectedKey}
       disabled={disabled || styles.length === 0} testId={testId} variant={variant}
+      onOptionHover={previewStyleKey}
       onChoose={(key) => void chooseStyle(key)} />
   return (
     <select
@@ -1158,10 +1311,16 @@ export function FigmaFontStyleSelect({
       className={`figma-font-style-select figma-font-style-select-${variant}`}
       disabled={disabled || styles.length === 0}
       value={selectedKey}
+      onMouseLeave={() => clearStylePreview()}
+      onBlur={() => clearStylePreview()}
       onChange={(e) => void chooseStyle(e.currentTarget.value)}
     >
       {styles.map((styleOption) => (
-        <option key={styleOption.key} value={styleOption.key}>
+        <option
+          key={styleOption.key}
+          value={styleOption.key}
+          onMouseEnter={() => previewStyleKey(styleOption.key)}
+        >
           {styleOption.label}
         </option>
       ))}

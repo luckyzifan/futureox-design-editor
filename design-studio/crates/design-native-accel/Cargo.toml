@@ -13,7 +13,9 @@ half.workspace = true
 sha2.workspace = true
 
 [build-dependencies]
-cc = "1.11.0"
+# Compile independent C and C++ translation units concurrently using Cargo's
+# jobserver tokens instead of one compiler process at a time.
+cc = { version = "1.11.0", features = ["parallel"] }
 
 [features]
 cuda-preview = []

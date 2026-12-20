@@ -40,31 +40,62 @@ export function PrototypeFlowBadges({ document, page, entries, view, size, local
   </div>
 }
 
-type WirePress = { pointer: number; origin: Point; session: number; revision: number; moved: boolean }
+type WireEdge = 'right' | 'bottom' | 'left' | 'top'
+const WIRE_EDGES: readonly WireEdge[] = ['right', 'bottom', 'left', 'top']
+
+function edgeAnchorScreen(view: CanvasCamera, bounds: { x: number; y: number; width: number; height: number }, edge: WireEdge): Point {
+  if (edge === 'top') return worldToScreen(view, { x: bounds.x + bounds.width / 2, y: bounds.y })
+  if (edge === 'bottom') return worldToScreen(view, { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height })
+  if (edge === 'left') return worldToScreen(view, { x: bounds.x, y: bounds.y + bounds.height / 2 })
+  return worldToScreen(view, { x: bounds.x + bounds.width, y: bounds.y + bounds.height / 2 })
+}
+
+function wireCurveControls(edge: WireEdge, from: Point, to: Point): { c1: Point; c2: Point } {
+  const dist = Math.max(18, Math.hypot(to.x - from.x, to.y - from.y) * 0.42)
+  if (edge === 'top') return { c1: { x: from.x, y: from.y - dist }, c2: { x: to.x, y: to.y + dist * 0.5 } }
+  if (edge === 'bottom') return { c1: { x: from.x, y: from.y + dist }, c2: { x: to.x, y: to.y - dist * 0.5 } }
+  if (edge === 'left') return { c1: { x: from.x - dist, y: from.y }, c2: { x: to.x + dist, y: to.y } }
+  return { c1: { x: from.x + dist, y: from.y }, c2: { x: to.x - dist, y: to.y } }
+}
+
+type WirePress = { pointer: number; origin: Point; session: number; revision: number; moved: boolean; sourceId: string; edge: WireEdge }
 
 /** The handle owns pointer input until release. The wire and target outline
  * are transient canvas chrome and never enter the rendering document. */
-export function PrototypeWire({ editor, entries, view, locale, sketch = false, overlayPreview = false }: {
-  overlayPreview?: boolean; sketch?: boolean; editor: Editor; entries: readonly SceneEntry[]; view: CanvasCamera; locale: string
+export function PrototypeWire({ editor, entries, view, locale, sketch = false, overlayPreview = false, hoverId = null }: {
+  overlayPreview?: boolean; sketch?: boolean; editor: Editor; entries: readonly SceneEntry[]; view: CanvasCamera; locale: string; hoverId?: string | null
 }) {
   const { doc, page, selection } = editor.state
   const armed = sketch && !!editor.state.sketchWire
-  const selected = selection.length === 1 || armed ? selection[0] : undefined
-  const source = selected ? entries.find(entry => entry.id === selected && !entry.hidden && !entry.locked) : undefined
-  const node = source && doc.nodes[source.id]
-  const usable = node && (!sketch || node.kind !== 'section') && node.kind !== 'slice' && !node.instanceOrigin
+  const isUsableEntry = (id: string | null | undefined): SceneEntry | undefined => {
+    if (!id) return undefined
+    const entry = entries.find(item => item.id === id && !item.hidden && !item.locked)
+    if (!entry) return undefined
+    const n = doc.nodes[entry.id]
+    if (!n || (sketch && n.kind === 'section') || n.kind === 'slice' || n.instanceOrigin) return undefined
+    return entry
+  }
   const layer = useRef<HTMLDivElement>(null)
   const choiceSelect = useRef<HTMLSelectElement>(null)
   const press = useRef<WirePress | null>(null)
   const ignoreMouseClick = useRef(false)
-  const [preview, setPreview] = useState<{ point: Point; target?: SceneEntry } | null>(null)
-  const [choosing, setChoosing] = useState(false)
+  const [preview, setPreview] = useState<{ point: Point; target?: SceneEntry; edge: WireEdge } | null>(null)
+  const [choosing, setChoosing] = useState<{ sourceId: string; edge: WireEdge } | null>(null)
+  const [pinnedHoverId, setPinnedHoverId] = useState<string | null>(null)
+  const selectedId = selection.length === 1 || armed ? selection[0] : undefined
+  const activeSourceId = press.current?.sourceId
+    ?? (armed ? selection[0] : undefined)
+    ?? choosing?.sourceId
+    ?? (pinnedHoverId && isUsableEntry(pinnedHoverId) ? pinnedHoverId : undefined)
+    ?? (hoverId && isUsableEntry(hoverId) ? hoverId : undefined)
+    ?? selectedId
+  const source = isUsableEntry(activeSourceId)
   useEffect(() => {
     if (!choosing) return
     const outside = (event: globalThis.PointerEvent) => {
       const target = event.target as Node | null
       if (choiceSelect.current?.contains(target)) return
-      setChoosing(false)
+      setChoosing(null)
     }
     document.addEventListener('pointerdown', outside, true)
     return () => document.removeEventListener('pointerdown', outside, true)
@@ -72,15 +103,16 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
   const targets = useMemo(() => {
     if (!source) return []
     const parents = editor.parentMap(doc)
-    return entries.filter(entry => entry.id !== selected && !entry.hidden &&
+    return entries.filter(entry => entry.id !== source.id && !entry.hidden &&
       doc.nodes[entry.id]?.kind === 'frame' && !doc.nodes[entry.id].instanceOrigin &&
       outerPrototypeFrame(doc, entry.id, parents) === entry.id)
-  }, [doc, editor, entries, selected, !!source])
+  }, [doc, editor, entries, source?.id])
   const clear = () => { press.current = null; setPreview(null) }
   useEffect(() => {
     clear()
-    setChoosing(false)
-  }, [editor, editor.sessionGeneration, editor.state.version, page, selected, armed, sketch])
+    setChoosing(null)
+    setPinnedHoverId(null)
+  }, [editor, editor.sessionGeneration, editor.state.version, page, selectedId, armed, sketch])
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || (!press.current && !choosing)) return
@@ -88,15 +120,15 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
       event.stopPropagation()
       ignoreMouseClick.current = !!press.current
       clear()
-      setChoosing(false)
+      setChoosing(null)
     }
     window.addEventListener('keydown', key, true)
     return () => window.removeEventListener('keydown', key, true)
   }, [choosing])
-  if (!source || !usable) return null
+  if (!source) return null
   const outer = sketch ? outerPrototypeFrame(doc, source.id, editor.parentMap(doc)) : undefined
   const frame = outer && entries.find(entry => entry.id === outer)
-  const rtl=sketch && activeSketchFrameOrder()==='rtl'
+  const rtl = sketch && activeSketchFrameOrder() === 'rtl'
   const shortcuts = frame ? (['back', 'automatic'] as const).map(mode => {
     const right = (mode === 'automatic') !== rtl
     const corner = worldToScreen(view, { x: frame.bounds.x + (right ? frame.bounds.width : 0), y: frame.bounds.y })
@@ -108,9 +140,11 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
   const action = existing?.actions[sketchNavigationIndex(existing)]
   const targetId = isSketchAutoLink(action, source.id) ? nextSketchFrame(doc, source.id) : action?.target
   const end = targetId && !armed ? targets.find(entry => entry.id === targetId) : undefined
-  const left = rtl && isSketchAutoLink(action,source.id)
+  const left = rtl && isSketchAutoLink(action, source.id)
+  const primaryEdge: WireEdge = left ? 'left' : 'right'
   const head = end && worldToScreen(view, { x: end.bounds.x + (left ? end.bounds.width : 0), y: end.bounds.y + end.bounds.height / 2 })
-  const from = worldToScreen(view, { x: source.bounds.x + (left ? 0 : source.bounds.width), y: source.bounds.y + source.bounds.height / 2 })
+  const activeEdge: WireEdge = preview?.edge ?? press.current?.edge ?? choosing?.edge ?? primaryEdge
+  const from = edgeAnchorScreen(view, source.bounds, activeEdge)
   const position = (event: PointerEvent) => {
     const box = layer.current!.getBoundingClientRect()
     return { x: event.clientX - box.left, y: event.clientY - box.top }
@@ -122,18 +156,21 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
       if (world.x < entry.bounds.x || world.y < entry.bounds.y ||
           world.x > entry.bounds.x + entry.bounds.width || world.y > entry.bounds.y + entry.bounds.height) return false
       const local = apply(inverse(entry.matrix), world)
-      const frame = doc.nodes[entry.id]
-      return local.x >= 0 && local.y >= 0 && local.x <= frame.width && local.y <= frame.height
+      const targetFrame = doc.nodes[entry.id]
+      return local.x >= 0 && local.y >= 0 && local.x <= targetFrame.width && local.y <= targetFrame.height
     })
   }
   const generation = editor.sessionGeneration
   const link = (target: string, expected?: WirePress, relative?: 'back' | 'automatic') => {
-    if (editor.state.doc !== doc || editor.state.page !== page || editor.state.selection[0] !== source.id ||
+    const linkSourceId = expected?.sourceId ?? source.id
+    if (editor.state.doc !== doc || editor.state.page !== page ||
+        (sketch && editor.state.selection[0] !== linkSourceId) ||
         editor.interactionActive || editor.state.busy || !relative && !targets.some(entry => entry.id === target) ||
         expected && (editor.sessionGeneration !== expected.session || editor.state.version !== expected.revision) ||
         !commitPendingEdits(editor)) return
     if (editor.state.doc !== doc || editor.sessionGeneration !== generation || editor.state.page !== page ||
-        editor.state.selection !== selection) return
+        (sketch && editor.state.selection !== selection)) return
+    if (!doc.nodes[linkSourceId] || doc.nodes[linkSourceId].locked) return
     if (sketch) {
       const ids = sketchWireSources(editor)
       if (!ids.length || ids.includes(target)) return
@@ -143,13 +180,13 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
     }
     editor.change('连接原型画框', draft => {
       const prototype = draft.prototype ??= { interactions: {} }
-      const existing = prototype.interactions[source.id] ??= []
-      if (existing.some(event => event.trigger === 'click' && !event.condition &&
-        event.actions.some(action => action.kind === 'navigate' && action.target === target))) return
-      const start = outerPrototypeFrame(draft, source.id)
+      const existingList = prototype.interactions[linkSourceId] ??= []
+      if (existingList.some(event => event.trigger === 'click' && !event.condition &&
+        event.actions.some(act => act.kind === 'navigate' && act.target === target))) return
+      const start = outerPrototypeFrame(draft, linkSourceId)
       if (start && !draft.nodes[start].locked && prototypeFlowsOnPage(draft, page).length === 0)
         addPrototypeFlow(draft, page, start)
-      existing.push({ trigger: 'click', actions: [{ kind: 'navigate', target, transitionStyle: 'none' }] })
+      existingList.push({ trigger: 'click', actions: [{ kind: 'navigate', target, transitionStyle: 'none' }] })
     })
   }
   const drop = (point: Point, expected?: WirePress) => {
@@ -163,18 +200,36 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
   const to = quick?.point ?? (preview?.target ? worldToScreen(view, {
     x: preview.target.bounds.x, y: preview.target.bounds.y + preview.target.bounds.height / 2,
   }) : preview?.point)
-  const bend = to ? (left ? -1 : 1) * Math.max(18, Math.abs(from.x - to.x) * 0.45) : 0
+  const curve = to ? wireCurveControls(activeEdge, from, to) : null
   const outline = quick ? undefined : preview?.target?.bounds
   const en = locale === 'en'
   const label = en ? 'Connect prototype' : '连接原型'
-  return <div ref={layer} className="prototype-wire-layer">
+  const visibleEdges: readonly WireEdge[] = sketch && armed ? [primaryEdge] : WIRE_EDGES
+  const edgeHandles: { key: string; testId: string; edge: WireEdge; point: Point; isHead: boolean }[] = visibleEdges.map(edge => ({
+    key: `edge-${edge}`,
+    testId: edge === primaryEdge ? 'prototype-wire-handle' : `prototype-wire-handle-${edge}`,
+    edge,
+    point: edgeAnchorScreen(view, source.bounds, edge),
+    isHead: false,
+  }))
+  if (head) {
+    edgeHandles.push({
+      key: 'sketch-head',
+      testId: 'sketch-wire-head',
+      edge: primaryEdge,
+      point: head,
+      isHead: true,
+    })
+  }
+  const choiceOrigin = choosing ? edgeAnchorScreen(view, source.bounds, choosing.edge) : from
+  return <div ref={layer} className="prototype-wire-layer" data-wire-source={source.id}>
     {sketch && overlayPreview && !armed && !preview && frame && targetId &&
       sketchOverlay(doc, doc.nodes[targetId]) && <SketchCanvasOverlay key={source.id + targetId} editor={editor}
         source={source} frame={frame} target={targetId} view={view} locale={locale} />}
     {armed && <div data-testid="sketch-wire-target" className="sketch-wire-target"
       onPointerMove={event => {
         const point = position(event)
-        setPreview({ point, target: match(point) })
+        setPreview({ point, target: match(point), edge: primaryEdge })
       }}
       onPointerDown={event => { event.preventDefault(); event.stopPropagation() }}
       onPointerUp={event => {
@@ -182,11 +237,11 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
         if (event.button !== 0 || !editor.state.sketchWire) return
         drop(position(event))
       }} onDoubleClick={event => event.stopPropagation()} />}
-    {to && <svg className="prototype-wire-preview" aria-hidden="true">
-      <path d={`M${from.x} ${from.y} C${from.x+bend} ${from.y} ${to.x-bend} ${to.y} ${to.x} ${to.y}`} />
-      <polygon data-testid="prototype-wire-arrow" points={prototypeArrowPoints(to, { x: from.x + bend, y: from.y }, 1).map(point => `${point.x},${point.y}`).join(' ')} />
-      {outline && <rect x={outline.x*view.zoom+view.x} y={outline.y*view.zoom+view.y}
-        width={outline.width*view.zoom} height={outline.height*view.zoom} />}
+    {to && curve && <svg className="prototype-wire-preview" aria-hidden="true">
+      <path d={`M${from.x} ${from.y} C${curve.c1.x} ${curve.c1.y} ${curve.c2.x} ${curve.c2.y} ${to.x} ${to.y}`} />
+      <polygon data-testid="prototype-wire-arrow" points={prototypeArrowPoints(to, curve.c2, 1).map(point => `${point.x},${point.y}`).join(' ')} />
+      {outline && <rect x={outline.x * view.zoom + view.x} y={outline.y * view.zoom + view.y}
+        width={outline.width * view.zoom} height={outline.height * view.zoom} />}
     </svg>}
     {(armed || press.current?.moved) && shortcuts.map(({ mode, right, point }) => {
       const title = mode === 'back' ? (en ? 'Previous Frame' : '上一个画框')
@@ -198,11 +253,13 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
         {right ? <ArrowRight size={13} /> : <ArrowLeft size={13} />}
       </button>
     })}
-    {(head ? [from, head] : [from]).map((anchor, i) => <button type="button" key={i}
-      data-testid={i ? 'sketch-wire-head' : 'prototype-wire-handle'} className="prototype-wire-handle"
-      aria-label={i ? (en ? 'Edit prototype destination' : '修改原型目标') : label}
-      title={i ? (en ? 'Drag to change target' : '拖动以修改目标') : label}
+    {edgeHandles.map(({ key, testId, edge, point: anchor, isHead }) => <button type="button" key={key}
+      data-testid={testId} data-wire-edge={edge} data-node-id={source.id} className="prototype-wire-handle"
+      aria-label={isHead ? (en ? 'Edit prototype destination' : '修改原型目标') : label}
+      title={isHead ? (en ? 'Drag to change target' : '拖动以修改目标') : label}
       style={{ left: anchor.x, top: anchor.y }}
+      onPointerEnter={() => setPinnedHoverId(source.id)}
+      onPointerLeave={() => setPinnedHoverId(current => current === source.id ? null : current)}
       onPointerDown={event => {
         event.stopPropagation()
         if (event.button !== 0 || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor) || editor.state.doc !== doc) return
@@ -211,22 +268,22 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
         event.currentTarget.focus({ preventScroll: true })
         event.currentTarget.setPointerCapture(event.pointerId)
         press.current = { pointer: event.pointerId, origin: position(event), session: editor.sessionGeneration,
-          revision: editor.state.version, moved: false }
+          revision: editor.state.version, moved: false, sourceId: source.id, edge }
       }}
       onPointerMove={event => {
         if (press.current?.pointer !== event.pointerId) return
         event.stopPropagation()
         const point = position(event)
-        if (!press.current.moved && Math.hypot(point.x-press.current.origin.x, point.y-press.current.origin.y) < 3) return
+        if (!press.current.moved && Math.hypot(point.x - press.current.origin.x, point.y - press.current.origin.y) < 3) return
         press.current.moved = true
-        setPreview({ point, target: match(point) })
+        setPreview({ point, target: match(point), edge: press.current.edge })
       }}
       onPointerUp={event => {
         event.stopPropagation()
         const active = press.current
         if (active?.pointer !== event.pointerId) return
         const point = position(event)
-        const moved = active.moved || Math.hypot(point.x-active.origin.x, point.y-active.origin.y) >= 3
+        const moved = active.moved || Math.hypot(point.x - active.origin.x, point.y - active.origin.y) >= 3
         ignoreMouseClick.current = moved
         clear()
         if (moved) drop(point, active)
@@ -237,30 +294,34 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
       onClick={event => {
         event.stopPropagation()
         if (ignoreMouseClick.current && event.detail !== 0) return
-        if (i && end && layer.current) {
+        if (isHead && end && layer.current) {
           const { width, height } = layer.current.getBoundingClientRect()
           jumpToNode(editor, end.id, { width, height })
-        } else if (sketch) editor.set({ sketchWire: true })
-        else setChoosing(value => !value)
-      }}>{i ? <ArrowRight size={13} aria-hidden="true" /> : <Plus size={12} aria-hidden="true" />}</button>)}
+        } else if (sketch) {
+          if (editor.state.selection[0] !== source.id) editor.select([source.id])
+          editor.set({ sketchWire: true })
+        } else {
+          setChoosing(value => value?.sourceId === source.id && value.edge === edge ? null : { sourceId: source.id, edge })
+        }
+      }}>{isHead ? <ArrowRight size={13} aria-hidden="true" /> : <Plus size={12} aria-hidden="true" />}</button>)}
     {choosing && (() => {
       const box = layer.current?.getBoundingClientRect()
       const maxW = box?.width || 800, maxH = box?.height || 600
       const selectW = 160, selectH = 30
-      const choiceLeft = Math.max(8, Math.min(from.x + 14, Math.max(8, maxW - selectW - 8)))
-      const choiceTop = Math.max(8, Math.min(from.y, Math.max(8, maxH - selectH - 8)))
+      const choiceLeft = Math.max(8, Math.min(choiceOrigin.x + 14, Math.max(8, maxW - selectW - 8)))
+      const choiceTop = Math.max(8, Math.min(choiceOrigin.y, Math.max(8, maxH - selectH - 8)))
       return <select ref={choiceSelect} autoFocus className="prototype-wire-choice" style={{ left: choiceLeft, top: choiceTop }}
         aria-label={en ? 'Prototype destination' : '原型目标'} value=""
         onPointerDown={event => event.stopPropagation()}
-        onBlur={() => setChoosing(false)}
+        onBlur={() => setChoosing(null)}
         onChange={event => {
           const val = event.currentTarget.value
           if (val === '__back__' || val === '__url__') {
             if (editor.state.doc === doc && editor.state.page === page && !editor.interactionActive && !editor.state.busy && commitPendingEdits(editor)) {
               editor.change('添加原型交互', draft => {
                 const prototype = draft.prototype ??= { interactions: {} }
-                const existing = prototype.interactions[source.id] ??= []
-                existing.push({
+                const existingList = prototype.interactions[source.id] ??= []
+                existingList.push({
                   trigger: 'click',
                   actions: [val === '__back__' ? { kind: 'back', transitionStyle: 'none' } : { kind: 'open-link', url: 'https://example.com', openInNewTab: true }],
                 })
@@ -269,7 +330,7 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
           } else {
             link(val)
           }
-          setChoosing(false)
+          setChoosing(null)
         }}>
         <option value="" disabled>{en ? 'Choose action or frame' : '选择画框或动作'}</option>
         {targets.map(entry => <option key={entry.id} value={entry.id}>{doc.nodes[entry.id].name}</option>)}

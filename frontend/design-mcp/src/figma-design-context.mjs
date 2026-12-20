@@ -31,8 +31,20 @@ const percent = value => `${round(Math.max(0, Math.min(1, finite(value, 1))) * 1
 const list = value => Array.isArray(value) ? value : []
 const record = value => isRecord(value) ? value : {}
 
+const WS_RE = /\s+/g
+const HEX_COLOR_RE = /^#([0-9a-f]{3,8})$/i
+const FN_COLOR_RE = /^(rgba?|hsla?|color)\(([^()]*)\)$/i
+const FN_ARGS_SPLIT_RE = /[\s,/]+/
+const COLOR_SPACE_RE = /^[a-z0-9-]+$/i
+const NUMERIC_ARG_RE = /^-?[\d.]+%?$/
+const NAMED_COLOR_RE = /^[a-z]{3,24}$/i
+const FRAMEWORK_REACT_RE = /react|javascript|typescript|unknown/i
+const STANDARD_TYPES = new Set(['frame', 'group', 'section', 'rectangle', 'ellipse', 'text'])
+const RESPONSIVE_SIZING = new Set(['fill', 'hug', 'relative'])
+const INDENTS = Array.from({ length: 32 }, (_, i) => '  '.repeat(i))
+
 /** Tailwind arbitrary values cannot contain literal spaces. */
-const arbitrary = value => value.replace(/\s+/g, '_')
+const arbitrary = value => value.replace(WS_RE, '_')
 
 /** Normalize an authored CSS color to a Tailwind-arbitrary-safe literal.
  * Alpha, Display-P3 and rgb()/hsl() forms keep their authored color space so a
@@ -41,22 +53,26 @@ const arbitrary = value => value.replace(/\s+/g, '_')
 function cssColor(value) {
   if (typeof value !== 'string') return null
   const text = value.trim()
-  const hexMatch = /^#([0-9a-f]{3,8})$/i.exec(text)
+  const hexMatch = HEX_COLOR_RE.exec(text)
   if (hexMatch) {
     const digits = hexMatch[1].toLowerCase()
-    if (![3, 4, 6, 8].includes(digits.length)) return null
-    const full = digits.length <= 4 ? [...digits].map(char => char + char).join('') : digits
-    return `#${full}`
+    if (digits.length !== 3 && digits.length !== 4 && digits.length !== 6 && digits.length !== 8) return null
+    if (digits.length <= 4) {
+      let full = '#'
+      for (let i = 0; i < digits.length; i++) full += digits[i] + digits[i]
+      return full
+    }
+    return `#${digits}`
   }
-  const fnMatch = /^(rgba?|hsla?|color)\(([^()]*)\)$/i.exec(text)
+  const fnMatch = FN_COLOR_RE.exec(text)
   if (fnMatch) {
     const name = fnMatch[1].toLowerCase()
-    const args = fnMatch[2].split(/[\s,/]+/).filter(Boolean)
-    if (name === 'color' && args.length >= 4 && /^[a-z0-9-]+$/i.test(args[0])) return arbitrary(text)
-    if (name !== 'color' && args.length >= 3 && args.length <= 4 && args.every(arg => /^-?[\d.]+%?$/.test(arg))) return arbitrary(text)
+    const args = fnMatch[2].split(FN_ARGS_SPLIT_RE).filter(Boolean)
+    if (name === 'color' && args.length >= 4 && COLOR_SPACE_RE.test(args[0])) return arbitrary(text)
+    if (name !== 'color' && args.length >= 3 && args.length <= 4 && args.every(arg => NUMERIC_ARG_RE.test(arg))) return arbitrary(text)
     return null
   }
-  if (/^[a-z]{3,24}$/i.test(text)) return text.toLowerCase()
+  if (NAMED_COLOR_RE.test(text)) return text.toLowerCase()
   return null
 }
 
@@ -364,16 +380,27 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       if (visible.length > 1) mark(nodeId, 'fills', 'only the first paint layer maps to a background; stacked paints are not represented', visible.length)
     }
 
-    const stroke = node.strokes.find(item => item.visible && item.width > 0)
+    let stroke
+    let visibleStrokeCount = 0
+    for (let i = 0; i < node.strokes.length; i++) {
+      const item = node.strokes[i]
+      if (item.visible && item.width > 0) {
+        if (!stroke) stroke = item
+        visibleStrokeCount++
+      }
+    }
     if (stroke) {
       const classes = paintClasses('border', stroke.paint)
       if (classes.length) {
         node.classes.push(`border-[${unit(stroke.width)}]`, ...classes)
         if (stroke.align !== 'center') mark(nodeId, 'strokes[0].align', 'CSS borders do not reproduce inside/outside stroke alignment', stroke.align)
       } else mark(nodeId, 'strokes[0]', 'stroke paint has no Tailwind border equivalent', stroke.paint)
-      if (node.strokes.filter(item => item.visible && item.width > 0).length > 1) mark(nodeId, 'strokes', 'only the first visible stroke maps to a border', node.strokes.length)
+      if (visibleStrokeCount > 1) mark(nodeId, 'strokes', 'only the first visible stroke maps to a border', node.strokes.length)
     }
-    for (const effect of node.effects.filter(item => item.visible)) mark(nodeId, 'effects', 'effects are not silently approximated as Tailwind shadows or filters', effect.kind)
+    for (let i = 0; i < node.effects.length; i++) {
+      const effect = node.effects[i]
+      if (effect.visible) mark(nodeId, 'effects', 'effects are not silently approximated as Tailwind shadows or filters', effect.kind)
+    }
 
     const radii = node.radii.length === 4 ? node.radii : []
     if (radii.some(value => value > 0)) {
@@ -383,10 +410,10 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     if (node.clip) node.classes.push('overflow-hidden')
     if (node.mask) mark(nodeId, 'mask', 'masking is not represented in the JSX approximation', node.maskType ?? true)
     if (node.booleanOperation) mark(nodeId, 'booleanOperation', 'boolean path operations are not represented in JSX', node.booleanOperation)
-    if (!['frame', 'group', 'section', 'rectangle', 'ellipse', 'text'].includes(node.type)) mark(nodeId, 'type', 'vector/shape geometry is not reproduced by the JSX approximation', node.type)
+    if (!STANDARD_TYPES.has(node.type)) mark(nodeId, 'type', 'vector/shape geometry is not reproduced by the JSX approximation', node.type)
     if (Object.keys(node.components).length) mark(nodeId, 'components', 'component/instance semantics and Code Connect are unavailable', node.components)
     const sizing = node.sizing
-    if (['fill', 'hug', 'relative'].includes(sizing.width) || ['fill', 'hug', 'relative'].includes(sizing.height))
+    if (RESPONSIVE_SIZING.has(sizing.width) || RESPONSIVE_SIZING.has(sizing.height))
       mark(nodeId, 'sizing', 'responsive sizing is not inferred; the JSX uses the current computed bounds', { width: sizing.width, height: sizing.height })
     if (Object.keys(node.constraints).length) mark(nodeId, 'constraints', 'responsive constraints are not represented in the JSX approximation', node.constraints)
 
@@ -411,8 +438,9 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     name: typeof context.page?.name === 'string' ? context.page.name : '',
     background: cssColor(context.page?.background),
   }
-  const classNames = [...new Set(tree.flatMap(collectClasses))]
-  const code = renderJsx(page, tree)
+  const classSet = new Set()
+  for (let i = 0; i < tree.length && classSet.size < 512; i++) collectClassesInto(tree[i], classSet, 512)
+  const classNames = [...classSet]
   const pagination = isRecord(context.pagination) ? {
     offset: context.pagination.offset, returned: context.pagination.returned, total: context.pagination.total,
     limit: context.pagination.limit, nextCursor: context.pagination.nextCursor ?? null,
@@ -422,9 +450,11 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
   if (unmappedCount > unmapped.length) warnings.push({ code: 'UNMAPPED_TRUNCATED', message: `unmapped lists the first ${unmapped.length} of ${unmappedCount} unmapped fields.` })
   const frameworks = list(options.clientFrameworks).filter(value => typeof value === 'string')
   const skillNames = list(options.skillNames).filter(value => typeof value === 'string').slice(0, 20)
-  if (frameworks.length && !frameworks.some(value => /react|javascript|typescript|unknown/i.test(value)))
+  if (frameworks.length && !frameworks.some(value => FRAMEWORK_REACT_RE.test(value)))
     warnings.push({ code: 'FRAMEWORK_DEFAULT_REACT', message: `clientFrameworks (${frameworks.join(', ')}) selects Code Connect labels. The generated source is React and Tailwind.` })
   const sparse = options.forceCode !== true && Boolean(pagination?.nextCursor)
+  // Skip JSX materialization entirely on sparse paginated selections where code is omitted.
+  const code = sparse ? '' : renderJsx(page, tree)
   const result = {
     format: DESIGN_CONTEXT_FORMAT,
     language: 'jsx',
@@ -443,7 +473,7 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     usedVariables: [...usedVariables].slice(0, 256),
     usedStyles: [...usedStyles].slice(0, 256),
     ...(sparse ? {} : { code }),
-    tailwind: { version: 3, classes: classNames.slice(0, 512), arbitraryValues: true },
+    tailwind: { version: 3, classes: classNames, arbitraryValues: true },
     unmapped,
     warnings: warnings.slice(0, 64),
     nodeCount: entries.size,
@@ -461,23 +491,32 @@ function catalog(value, field) {
   return entries.filter(isRecord).map(entry => ({ ...entry })).slice(0, 256)
 }
 
-function collectClasses(node) {
-  return [...node.classes, ...node.children.flatMap(collectClasses)]
+function collectClassesInto(node, target, limit) {
+  for (let i = 0; i < node.classes.length; i++) {
+    target.add(node.classes[i])
+    if (target.size >= limit) return
+  }
+  for (let i = 0; i < node.children.length; i++) {
+    collectClassesInto(node.children[i], target, limit)
+    if (target.size >= limit) return
+  }
 }
 
 function renderJsx(page, roots) {
   const images = []
   const seen = new Set()
+  let hasEmbedded = false
   const visit = node => {
     if (node.image && !seen.has(node.image.constName)) {
       seen.add(node.image.constName)
       images.push(node.image)
+      if (node.image.source === 'embedded') hasEmbedded = true
     }
-    for (const child of node.children) visit(child)
+    for (let i = 0; i < node.children.length; i++) visit(node.children[i])
   }
-  for (const root of roots) visit(root)
+  for (let i = 0; i < roots.length; i++) visit(roots[i])
   const declarations = images.map(image => `const ${image.constName} = ${JSON.stringify(image.url)}`).join('\n')
-  const note = images.some(image => image.source === 'embedded')
+  const note = hasEmbedded
     ? '/* Embedded image URLs are loopback assets. Fetch them with the same Authorization bearer as this MCP connection. */\n'
     : ''
   const header = `${note}${declarations ? `${declarations}\n\n` : ''}`
@@ -488,7 +527,7 @@ function renderJsx(page, roots) {
 }
 
 function renderNode(node, depth) {
-  const indent = ' '.repeat(depth)
+  const indent = depth % 2 === 0 && depth / 2 < INDENTS.length ? INDENTS[depth / 2] : ' '.repeat(depth)
   const element = node.type === 'text' ? 'p' : 'div'
   const attributes = [`data-node-id={${JSON.stringify(node.id)}}`]
   if (node.name) attributes.push(`data-name={${JSON.stringify(node.name)}}`)

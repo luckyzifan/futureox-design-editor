@@ -493,8 +493,8 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
   const items = canvasContextItems(editor, { profile: 'figma-like', platform: 'mac', desktop: true })
   const commands = items.map(item => item.command)
   expect(commands).toEqual([
-    'copy', 'paste', 'paste-to-replace',
-    'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-html', 'copy-link', 'copy-properties', 'paste-properties',
+    'copy', 'paste', 'paste-here', 'paste-to-replace', 'paste-over-selection',
+    'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-html', 'copy-link', 'copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
     'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
     'group', 'frame-selection', 'rename',
     'auto-layout',
@@ -516,7 +516,7 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
   expect(moveToPageIndex(commands)).toBe(commands.length)
   expect(pluginsMenuIndex(commands)).toBe(commands.length)
   expect(commands.indexOf('flip-vertical')).toBeLessThan(moveToPageIndex(commands))
-  for (const absent of ['cut', 'duplicate', 'delete', 'paste-in-place', 'paste-here', 'undo', 'select-inverse', 'paste-over-selection', 'copy-fills', 'copy-strokes', 'copy-effects', 'rotate-180', 'rotate-90-left', 'rotate-90-right'] as const)
+  for (const absent of ['cut', 'duplicate', 'delete', 'paste-in-place', 'undo', 'select-inverse', 'rotate-180', 'rotate-90-left', 'rotate-90-right'] as const)
     expect(commands, absent).not.toContain(absent)
   editor.select([])
   expect(canvasContextItems(editor, { profile: 'figma-like', platform: 'mac', desktop: true }).map(item => item.command))

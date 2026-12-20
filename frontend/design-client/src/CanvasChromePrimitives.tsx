@@ -16,7 +16,11 @@ import type { SmartSnapResult, SnapDistanceLine } from './canvas-smart-guides'
 import type { ResizeDimensionMatch } from './canvas-view'
 import type { Editor, View } from './engine'
 import type { Bounds, Point } from './model'
+import { ALIGNMENT_GUIDE } from './kernel/gpu/canvas-overlay'
 import { SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER } from './selection-blue'
+
+/** Sketch Option/Alt measurement redline accent, distinct from Figma's SPACING_RED while keeping white pill text legible. */
+export const SKETCH_MEASURE_RED = ALIGNMENT_GUIDE
 import type { selectionHandles } from './selection-handles'
 
 /** A camera-following canvas child. It subscribes to the committed camera
@@ -162,7 +166,7 @@ export function MeasurementGuides({ measurements, labels, zoom, hidden, crisp, c
 }) {
   if (!measurements.length && !labels.length) return null
   const customColor = color !== SPACING_RED ? color : undefined
-  return <g data-testid={testId} pointerEvents="none" opacity={hidden ? 0 : 1}>
+  return <g data-testid={testId} data-measure-color={color} pointerEvents="none" opacity={hidden ? 0 : 1}>
     {measurements.map((m, i) => <g key={`line-${i}`}>
       <line data-measure={m.role || 'gap'} data-distance={m.distance} data-dashed={m.dash || undefined} x1={m.from.x} y1={m.from.y} x2={m.to.x} y2={m.to.y}
         stroke={color} strokeWidth={1 / zoom} strokeDasharray={m.dash ? `${4 / zoom} ${3 / zoom}` : undefined}

@@ -81,11 +81,18 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
     return { ...sketchBundle, sketchResources, storageScope: `folder:${fp}:${sketchBundle.manifest.id}` }
   }
   const manifest = parsePluginManifest(rawManifest)
-  const read = async (path: string, limit: number) => {
+  const read = async (path: string, limit: number, kind?: 'ui') => {
     const full = `${root}${path}`
     const file = list.find(item => relativePath(item) === full)
     if (!file) throw missingPluginSource(manifest, path)
-    if (file.size > limit) throw new PluginApiError('plugin_too_large', `${path} is too large`)
+    if (file.size > limit) {
+      throw new PluginApiError(
+        'plugin_too_large',
+        kind === 'ui'
+          ? `${path} is too large (${file.size} bytes; the local plugin UI panel limit is ${limit} bytes)`
+          : `${path} is too large (${file.size} bytes; the limit is ${limit} bytes)`,
+      )
+    }
     return file.text()
   }
   const has = (path: string) => list.some(item => relativePath(item) === `${root}${path}`)
@@ -101,7 +108,7 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
   for (const path of pluginUiPaths(manifest)) {
     const uiPath = pluginUiSourcePaths(path).find(has)
     if (!uiPath) throw missingPluginSource(manifest, path)
-    const source = await read(uiPath, remaining)
+    const source = await read(uiPath, remaining, 'ui')
     remaining -= assertPluginSource(source, uiPath, remaining)
     sources.set(path, source)
   }

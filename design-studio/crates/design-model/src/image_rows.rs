@@ -1,12 +1,12 @@
 //! Native-resolution PNG rows for GPU uploads without a complete float image.
 //! Source dimensions/encoded length are not cache-capacity quotas. The upload
 //! destination still checks the actual device's dimensions and residency.
-use crate::{
+use base64::Engine as _;
+use futureox_design_color::{
     blend::Pixel,
     color::{ColorSettings, ColorSpace},
     image_color,
 };
-use base64::Engine as _;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -725,7 +725,7 @@ pub fn source_jpeg_srgb8(uri: &str) -> Result<Vec<u8>, String> {
 }
 /// Table words come from the same 8-bit conversion and working transform as a
 /// full RGBA32F upload. The shader premultiplies each texel before bilinear filtering.
-pub(crate) fn srgb8_channels() -> &'static [[f32; 256]; 2] {
+pub fn srgb8_channels() -> &'static [[f32; 256]; 2] {
     static CHANNELS: std::sync::OnceLock<[[f32; 256]; 2]> = std::sync::OnceLock::new();
     CHANNELS.get_or_init(|| {
         // Use image's own byte-to-float conversion before the same working
