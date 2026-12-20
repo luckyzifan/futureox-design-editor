@@ -864,6 +864,31 @@ test('get_variable_defs reports only active literal solid-fill shared style depe
   }
 })
 
+test('get_variable_defs expands shared style bindings across paint, text, effect, and grid styles', async () => {
+  const brand = { id: 'brand', name: 'Brand', kind: 'color', values: { Light: '#203040' } }
+  const space = { id: 'space', name: 'Space', kind: 'number', values: { Light: 12 } }
+  const styles = [
+    { id: 'paint', kind: 'paint', value: [{ kind: 'solid', visible: true }], strokes: [{ visible: true }], effects: [{ visible: true }],
+      bindings: { 'fills.0.color': 'brand', 'strokes.0.paint.color': 'brand', 'effects.0.radius': 'space' } },
+    { id: 'text', kind: 'text', value: {}, bindings: { fontSize: 'space' } },
+    { id: 'fx', kind: 'effect', value: [{ visible: true }], bindings: { 'effects.0.color': 'brand', 'effects.0.radius': 'space' } },
+    { id: 'grid', kind: 'grid', value: [{ axis: 'column' }] },
+  ]
+  const { api, calls } = facade({
+    'node.find': () => ({ nodes: [{ id: '2:2' }], total: 1, nextCursor: null }),
+    'node.get': () => ({ node: { id: '2:2', styleRefs: { fills: 'paint', textStyle: 'text', effects: 'fx', layoutGrids: 'grid' } }, parentId: 'frame-1' }),
+    'variable.list': () => [brand, space],
+    'style.list': () => styles,
+    'variable.resolve': request => ({ value: request.params.variableId === 'brand' ? '#203040' : 12 }),
+  }, { methods: [...METHODS, 'variable.resolve'] })
+  const { result } = ok(await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2' }))
+  assert.deepEqual(result.variables.map(item => item.id), ['brand', 'space'])
+  assert.deepEqual(result.styles.map(item => item.id), ['paint', 'text', 'fx', 'grid'])
+  assert.equal(result.variables.find(item => item.id === 'brand').resolvedValue, '#203040')
+  assert.equal(result.variables.find(item => item.id === 'space').resolvedValue, 12)
+  assert.equal(calls.filter(call => call.method === 'variable.resolve').length, 2)
+})
+
 test('get_variable_defs reads instance overrides, page layers, and resolved literals', async () => {
   const libraryId = '11111111-1111-4111-8111-111111111111'
   const variables = [

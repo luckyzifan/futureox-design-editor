@@ -6,7 +6,17 @@ import { previewCameraScaleWithinLimit, showRetainedPreview, zoomOutBeyondPrevie
 
 import { NavigationBacking, type ScreenRect } from './navigation-backing'
 import { scheduleImmediateHostTask } from './host-yield'
+import { currentTileSchedulePolicy } from './tile-schedule-source'
 export { keepCompleteCameraBacking } from './navigation-backing'
+
+/** Scale zoom-hold window above 60 Hz so high-refresh displays settle crisp
+ * faster while 60 Hz and unknown hosts keep the exact 80 ms baseline. */
+export function zoomHoldDelayMs(displayFrequencyHz?: number): number {
+  if (typeof displayFrequencyHz !== 'number' || !Number.isFinite(displayFrequencyHz) || displayFrequencyHz <= 60 || displayFrequencyHz > 1000) {
+    return 80
+  }
+  return Math.max(32, Math.min(80, Math.round(4800 / displayFrequencyHz)))
+}
 
 /** Main-thread ownership makes image replacement and CSS camera publication
  * atomic. A worker-owned live canvas must never use this reprojection path. */
@@ -102,12 +112,13 @@ export class CameraReprojection {
         // itself stays open for the same quiet window, so a narrow crop cannot
         // replace the wide picture between two wheel events.
         this.zooming=true;this.cancelZoomJumpTask?.();this.cancelZoomJumpTask=undefined;clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold)
+        const holdMs = zoomHoldDelayMs(currentTileSchedulePolicy().displayFrequencyHz)
         if(jump){
           this.cancelZoomJumpTask=scheduleImmediateHostTask(()=>{this.cancelZoomJumpTask=undefined;this.zoomSettled?.()})
           // A narrow exact image may have been discarded during the hold.
           // Wake the presenter again once it can accept the latest cohort.
-          this.zoomHold=setTimeout(()=>{this.zoomHold=undefined;this.zooming=false;this.zoomSettled?.()},80)
-        }else this.zoomTimer=setTimeout(()=>{this.zoomTimer=undefined;this.zooming=false;this.zoomSettled?.()},80)
+          this.zoomHold=setTimeout(()=>{this.zoomHold=undefined;this.zooming=false;this.zoomSettled?.()},holdMs)
+        }else this.zoomTimer=setTimeout(()=>{this.zoomTimer=undefined;this.zooming=false;this.zoomSettled?.()},holdMs)
       }
       this.zoom=view.zoom
     }
