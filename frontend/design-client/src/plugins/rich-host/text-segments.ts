@@ -1,12 +1,13 @@
 import { insertTextWithNeighborStyle, replaceTextRange, styleTextRange } from '../../text'
 import type { DesignNode, TextCase, TextRun } from '../../model'
 import { PluginApiError } from './errors'
-import { hexToFigmaColor } from './colors'
+import { hexToFigmaColor, type FigmaColorSpace } from './colors'
 
 export type TextSegmentHelpers = {
   familyOf?: (fontId: string) => string
   styleNameOf?: (weight: number) => string
   nodeFills?: () => unknown[]
+  colorSpace?: FigmaColorSpace
 }
 
 const DEFAULT_WEIGHT_NAMES: readonly [number, string][] = [
@@ -29,8 +30,8 @@ function defaultStyleName(weight: number): string {
   return best[1]
 }
 
-function solidTextPaint(value: string, opacity = 1) {
-  const { r, g, b, a = 1 } = hexToFigmaColor(value)
+function solidTextPaint(value: string, opacity = 1, colorSpace: FigmaColorSpace = 'srgb') {
+  const { r, g, b, a = 1 } = hexToFigmaColor(value, colorSpace)
   return {
     type: 'SOLID',
     visible: true,
@@ -44,12 +45,13 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
   const style = node.textStyle
   const familyOf = helpers?.familyOf ?? (id => (id === 'default' ? 'Noto Sans SC' : id))
   const styleNameOf = helpers?.styleNameOf ?? defaultStyleName
+  const colorSpace = helpers?.colorSpace ?? 'srgb'
   const baseFills = () =>
     helpers?.nodeFills
       ? helpers.nodeFills()
       : node.fills.length
-        ? node.fills.map(f => solidTextPaint(f.color, f.opacity))
-        : [solidTextPaint('#000000', 1)]
+        ? node.fills.map(f => solidTextPaint(f.color, f.opacity, colorSpace))
+        : [solidTextPaint('#000000', 1, colorSpace)]
 
   return {
     fontSize: (run?: TextRun) => run?.fontSize ?? node.fontSize,
@@ -63,7 +65,7 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
         style: run?.italic ? `${styleNameOf(weight)} Italic` : styleNameOf(weight),
       }
     },
-    fills: (run?: TextRun) => (run?.color ? [solidTextPaint(run.color, 1)] : baseFills()),
+    fills: (run?: TextRun) => (run?.color ? [solidTextPaint(run.color, 1, colorSpace)] : baseFills()),
     hyperlink: (run?: TextRun) => (run?.link ? { type: 'URL', value: run.link } : null),
     textDecoration: (run?: TextRun) =>
       run?.strikethrough ? 'STRIKETHROUGH' : run?.underline ? 'UNDERLINE' : 'NONE',
