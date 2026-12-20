@@ -5,8 +5,8 @@
 //! Individual payload reads remain authenticated, including later file changes.
 use crate::scene::{Document, Node};
 use crate::vector_geometry::{GeometryKey, VectorGeometry, packed::PackedGeometry};
+use futureox_design_native_accel::Sha256Stream as Sha256;
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
-use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
@@ -594,10 +594,10 @@ fn index_layout(nodes: u64) -> io::Result<(u64, u64, u64)> {
     Ok((bytes, leaves, tree))
 }
 fn pair_hash(left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash.update(left);
-    hash.update(right);
-    hash.finalize().into()
+    let mut pair = [0_u8; 64];
+    pair[..32].copy_from_slice(&left);
+    pair[32..].copy_from_slice(&right);
+    futureox_design_native_accel::sha256_digest(&pair)
 }
 /// Build each tree level with bounded sequential buffers. No node-count-sized
 /// index/tree allocation is required at publication or at reader creation.

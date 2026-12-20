@@ -1750,6 +1750,73 @@ size_t sdr_storage_encode_avx512(
     return (features & FUTUREOX_CPU_ARM_SVE2) != 0u;
 }
 
+#if defined(FUTUREOX_PHASE2_NEON)
+inline void store_rgba4_neon(
+    uint8_t* dp,
+    uint8x8_t r,
+    uint8x8_t g,
+    uint8x8_t b,
+    uint8x8_t a
+) noexcept {
+    const uint8x8_t rg = vzip1_u8(r, g);
+    const uint8x8_t ba = vzip1_u8(b, a);
+    const uint16x8_t wide = vzip1q_u16(
+        vreinterpretq_u16_u8(vcombine_u8(rg, rg)),
+        vreinterpretq_u16_u8(vcombine_u8(ba, ba)));
+    vst1q_u8(dp, vreinterpretq_u8_u16(wide));
+}
+#endif
+
+inline void preview_q12_pixel_scalar(uint8_t* p) noexcept {
+    const uint32_t alpha = p[3];
+    for (int c = 0; c < 3; ++c) {
+        if (alpha == 0u) {
+            p[c] = 0u;
+        } else {
+            const uint32_t value = (uint32_t(p[c]) * 510u + alpha) / (alpha * 2u);
+            p[c] = static_cast<uint8_t>(value < 255u ? value : 255u);
+        }
+    }
+}
+
+#if defined(FUTUREOX_PHASE2_NEON)
+inline void preview_q12_neon(uint8_t* rgba, size_t pixel_count) noexcept {
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const float32x4_t limit = vdupq_n_f32(255.0f);
+    const float32x4_t scale = vdupq_n_f32(510.0f);
+    size_t i = 0;
+    for (; i + 8 <= pixel_count; i += 8) {
+        uint8_t* p = rgba + i * 4;
+        const uint8x8x4_t px = vld4_u8(p);
+        const uint16x8_t a16 = vmovl_u8(px.val[3]);
+        const float32x4_t a_lo = vcvtq_f32_u32(vmovl_u16(vget_low_u16(a16)));
+        const float32x4_t a_hi = vcvtq_f32_u32(vmovl_u16(vget_high_u16(a16)));
+        const float32x4_t den_lo = vaddq_f32(a_lo, a_lo);
+        const float32x4_t den_hi = vaddq_f32(a_hi, a_hi);
+        const uint32x4_t zero_a_lo = vceqq_f32(a_lo, zero);
+        const uint32x4_t zero_a_hi = vceqq_f32(a_hi, zero);
+        uint8x8x4_t out;
+        for (int c = 0; c < 3; ++c) {
+            const uint16x8_t c16 = vmovl_u8(px.val[c]);
+            const float32x4_t c_lo = vcvtq_f32_u32(vmovl_u16(vget_low_u16(c16)));
+            const float32x4_t c_hi = vcvtq_f32_u32(vmovl_u16(vget_high_u16(c16)));
+            const float32x4_t num_lo = vaddq_f32(a_lo, vmulq_f32(c_lo, scale));
+            const float32x4_t num_hi = vaddq_f32(a_hi, vmulq_f32(c_hi, scale));
+            const float32x4_t q_lo = vminq_f32(vrndmq_f32(vdivq_f32(num_lo, den_lo)), limit);
+            const float32x4_t q_hi = vminq_f32(vrndmq_f32(vdivq_f32(num_hi, den_hi)), limit);
+            const uint32x4_t r_lo = vcvtq_u32_f32(vbslq_f32(zero_a_lo, zero, q_lo));
+            const uint32x4_t r_hi = vcvtq_u32_f32(vbslq_f32(zero_a_hi, zero, q_hi));
+            out.val[c] = vmovn_u16(vcombine_u16(vmovn_u32(r_lo), vmovn_u32(r_hi)));
+        }
+        out.val[3] = px.val[3];
+        vst4_u8(p, out);
+    }
+    for (; i < pixel_count; ++i) {
+        preview_q12_pixel_scalar(rgba + i * 4);
+    }
+}
+#endif
+
 } // namespace
 
 extern "C" {
@@ -2001,6 +2068,134 @@ size_t futureox_cpp_simd_sdr_storage_encode_f32x4(
         src_f32x4, dst_f32x4, 0, pixel_count, thresholds, coarse, fallback_flags
     );
 #endif
+}
+
+void futureox_cpp_simd_preview_q12_rgba8(uint8_t* rgba, size_t pixel_count) {
+    if (rgba == nullptr || pixel_count == 0) {
+        return;
+    }
+#if defined(FUTUREOX_PHASE2_NEON)
+    preview_q12_neon(rgba, pixel_count);
+#else
+    for (size_t i = 0; i < pixel_count; ++i) {
+        preview_q12_pixel_scalar(rgba + i * 4);
+    }
+#endif
+}
+
+inline uint8_t straight_rgba8_channel_scalar(float value) noexcept {
+    if (!(value > 0.0f)) {
+        return 0u;
+    }
+    if (value >= 1.0f) {
+        return 255u;
+    }
+    const float rounded = roundf(value * 255.0f);
+    return static_cast<uint8_t>(rounded);
+}
+
+int32_t futureox_cpp_simd_f32_straight_rgba8(
+    const float* values,
+    uint8_t* dst,
+    size_t value_count
+) {
+    if (value_count == 0u) {
+        return 1;
+    }
+    if (values == nullptr || dst == nullptr) {
+        return 0;
+    }
+    size_t i = 0;
+#if defined(FUTUREOX_PHASE2_NEON)
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t c255 = vdupq_n_f32(255.0f);
+    const uint32x4_t exp_mask = vdupq_n_u32(0x7f800000u);
+    const size_t pixels = value_count / 4u;
+    for (; i + 4 <= pixels; i += 4) {
+        const float32x4x4_t v = vld4q_f32(values + i * 4);
+        uint32x4_t bad = vceqq_u32(vandq_u32(vreinterpretq_u32_f32(v.val[0]), exp_mask), exp_mask);
+        bad = vorrq_u32(bad, vceqq_u32(vandq_u32(vreinterpretq_u32_f32(v.val[1]), exp_mask), exp_mask));
+        bad = vorrq_u32(bad, vceqq_u32(vandq_u32(vreinterpretq_u32_f32(v.val[2]), exp_mask), exp_mask));
+        bad = vorrq_u32(bad, vceqq_u32(vandq_u32(vreinterpretq_u32_f32(v.val[3]), exp_mask), exp_mask));
+        if (vmaxvq_u32(bad) != 0u) {
+            return 0;
+        }
+        uint8x8_t out[4];
+        for (int c = 0; c < 4; ++c) {
+            const float32x4_t clamped = vminq_f32(vmaxq_f32(v.val[c], zero), one);
+            const uint32x4_t u32 = vcvtq_u32_f32(vrndaq_f32(vmulq_f32(clamped, c255)));
+            const uint16x4_t u16 = vmovn_u32(u32);
+            out[c] = vmovn_u16(vcombine_u16(u16, u16));
+        }
+        store_rgba4_neon(dst + i * 4, out[0], out[1], out[2], out[3]);
+    }
+    i *= 4;
+#else
+    const size_t pixels = value_count / 4u;
+    for (; i < pixels; ++i) {
+        for (int c = 0; c < 4; ++c) {
+            uint32_t bits = 0;
+            memcpy(&bits, values + i * 4 + c, sizeof(bits));
+            if ((bits & 0x7f800000u) == 0x7f800000u) {
+                return 0;
+            }
+        }
+        for (int c = 0; c < 4; ++c) {
+            dst[i * 4 + c] = straight_rgba8_channel_scalar(values[i * 4 + c]);
+        }
+    }
+    i *= 4;
+#endif
+    for (; i < value_count; ++i) {
+        uint32_t bits = 0;
+        memcpy(&bits, values + i, sizeof(bits));
+        if ((bits & 0x7f800000u) == 0x7f800000u) {
+            return 0;
+        }
+        dst[i] = straight_rgba8_channel_scalar(values[i]);
+    }
+    return 1;
+}
+
+int32_t futureox_cpp_simd_f32_all_finite(const float* values, size_t count) {
+    if (values == nullptr) {
+        return count == 0 ? 1 : 0;
+    }
+    size_t i = 0;
+#if defined(FUTUREOX_PHASE2_NEON)
+    const uint32x4_t exp_mask = vdupq_n_u32(0x7f800000u);
+    for (; i + 16 <= count; i += 16) {
+        const uint32x4_t v0 = vld1q_u32(reinterpret_cast<const uint32_t*>(values + i));
+        const uint32x4_t v1 = vld1q_u32(reinterpret_cast<const uint32_t*>(values + i + 4));
+        const uint32x4_t v2 = vld1q_u32(reinterpret_cast<const uint32_t*>(values + i + 8));
+        const uint32x4_t v3 = vld1q_u32(reinterpret_cast<const uint32_t*>(values + i + 12));
+        const uint32x4_t b0 = vceqq_u32(vandq_u32(v0, exp_mask), exp_mask);
+        const uint32x4_t b1 = vceqq_u32(vandq_u32(v1, exp_mask), exp_mask);
+        const uint32x4_t b2 = vceqq_u32(vandq_u32(v2, exp_mask), exp_mask);
+        const uint32x4_t b3 = vceqq_u32(vandq_u32(v3, exp_mask), exp_mask);
+        if (vmaxvq_u32(vorrq_u32(vorrq_u32(b0, b1), vorrq_u32(b2, b3))) != 0u) {
+            return 0;
+        }
+    }
+#elif defined(FUTUREOX_PHASE2_X86_64)
+    const __m128i exp_mask = _mm_set1_epi32(0x7f800000);
+    for (; i + 4 <= count; i += 4) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(values + i));
+        const __m128i bad = _mm_cmpeq_epi32(_mm_and_si128(v, exp_mask), exp_mask);
+        if (_mm_movemask_epi8(bad) != 0) {
+            return 0;
+        }
+    }
+#endif
+    for (; i < count; ++i) {
+        uint32_t bits = 0;
+        memcpy(&bits, values + i, sizeof(bits));
+        if ((bits & 0x7f800000u) == 0x7f800000u) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 } // extern "C"
