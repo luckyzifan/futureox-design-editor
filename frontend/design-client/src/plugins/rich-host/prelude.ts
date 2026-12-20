@@ -81,6 +81,12 @@ function relaunchMethods(scope, id) {
     setRelaunchData: function (data) { host('relaunchDataSet', { scope: scope, id: id, data: data }) },
   }
 }
+function resolveChildInsertIndex(length, current, index) {
+  if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0)
+    throw new Error('invalid_value: index must be a non-negative integer')
+  if (index > length) throw new Error('invalid_value: index must be between 0 and ' + length)
+  return current >= 0 && index > current ? index - 1 : index
+}
 function pageProxy(id) {
   if (pageProxies.has(id)) return pageProxies.get(id)
   const data = pluginDataMethods('page', id)
@@ -103,7 +109,11 @@ function pageProxy(id) {
       else host('selection', { ids: ids, pageId: id })
     },
     appendChild: function (child) { host('move', { id: child.id, parentId: id }); return child },
-    insertChild: function (index, child) { host('move', { id: child.id, parentId: id, index: index }); return child },
+    insertChild: function (index, child) {
+      const children = pageRecord(id).childIds
+      host('move', { id: child.id, parentId: id, index: resolveChildInsertIndex(children.length, children.indexOf(child.id), index) })
+      return child
+    },
     findAll: function (callback) { return findAll(id, callback) },
     findOne: function (callback) { return findOne(id, callback) },
     findAllWithCriteria: function (criteria) { return findAll(id, function (node) { return criteriaMatch(criteria, node) }) },
@@ -195,6 +205,7 @@ const STROKES_TYPES = {
   BOOLEAN_OPERATION: 1, COMPONENT: 1, COMPONENT_SET: 1, ELLIPSE: 1, FRAME: 1, INSTANCE: 1,
   LINE: 1, POLYGON: 1, RECTANGLE: 1, STAR: 1, TEXT: 1, VECTOR: 1,
 }
+const BACKGROUND_TYPES = { COMPONENT: 1, COMPONENT_SET: 1, FRAME: 1, GROUP: 1, INSTANCE: 1 }
 const BLEND_TYPES = {
   BOOLEAN_OPERATION: 1, COMPONENT: 1, COMPONENT_SET: 1, ELLIPSE: 1, FRAME: 1, GROUP: 1, INSTANCE: 1,
   LINE: 1, POLYGON: 1, RECTANGLE: 1, STAR: 1, TEXT: 1, VECTOR: 1,
@@ -242,6 +253,10 @@ function wrap(id) {
       if (key === 'strokes') {
         const snap = read(id)
         return Boolean(STROKES_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
+      }
+      if (key === 'backgrounds') {
+        const snap = read(id)
+        return Boolean(BACKGROUND_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
       }
       if (key === 'clipsContent') {
         const snap = read(id)
@@ -429,6 +444,7 @@ function wrap(id) {
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
       if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
+      if (prop === 'backgrounds' && Array.isArray(snap.backgrounds)) return exposeNodePaints(snap.backgrounds)
       if (prop === 'exportSettings' && Array.isArray(snap.exportSettings)) return cloneExportSettings(snap.exportSettings)
       if (prop === 'layoutGrids' && Array.isArray(snap.layoutGrids)) return gridAutoCount(snap.layoutGrids, 0, Infinity)
       if (Object.prototype.hasOwnProperty.call(snap, prop)) return snap[prop]
@@ -442,6 +458,11 @@ function wrap(id) {
       }
       if (prop === 'vectorPaths') {
         host('writeVectorPaths', { id: target.id, paths: value })
+        return true
+      }
+      if (prop === 'backgrounds') {
+        if (!BACKGROUND_TYPES[read(target.id).type]) throw new Error('unsupported_api: backgrounds is not available on this node')
+        host('patch', { id: target.id, props: { fills: Array.isArray(value) ? marshalNodePaints(value) : value } })
         return true
       }
       host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalNodePaints(value) : value } })
@@ -851,6 +872,8 @@ const figma = {
       get id() { return id },
       get name() { return readDocument().name },
       get children() { return readDocument().pages.map(function (page) { return pageProxy(page.id) }) },
+      appendChild: function (child) { host('reorderPage', { id: child.id }); return child },
+      insertChild: function (index, child) { host('reorderPage', { id: child.id, index: index }); return child },
       findChildren: function (callback) {
         const pages = readDocument().pages
         const limit = currentFindLimit()

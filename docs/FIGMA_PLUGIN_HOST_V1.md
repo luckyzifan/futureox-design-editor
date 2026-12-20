@@ -147,6 +147,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.layoutGrow` | supported | 1 sets FILL and 0 sets FIXED along the parent container’s primary auto-layout axis (horizontal -> width, vertical -> height). |
 | `SceneNode.blendMode` | partial | Mapped to the editor blend list, including PASS_THROUGH. Unlisted modes throw. |
 | `SceneNode.fills` | partial | SOLID, GRADIENT_LINEAR, GRADIENT_RADIAL, GRADIENT_ANGULAR, GRADIENT_DIAMOND, and IMAGE. Any other paint throws on write and is returned as type UNSUPPORTED on read, so assigning the array back does not replace it with a solid. Gradient handles are an angle plus stops, not gradientTransform fidelity. |
+| `GroupNode.backgrounds` | supported | Deprecated read/write alias of the node fills on group, frame, component, component set, and instance. Reads return [] when unfilled and the matching paints when filled; other node types do not expose the property. |
 | `SceneNode.strokes` | partial | Same paint types as fills. A gradient or image stroke is not reported as SOLID. One strokeWeight is written onto every stroke. Unsupported paints throw on write and stay on the node. |
 | `SceneNode.strokeWeight` | partial | Creates one black stroke when the node has none. |
 | `SceneNode.strokeAlign` | partial | CENTER, INSIDE, or OUTSIDE. |
@@ -197,6 +198,9 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `ComponentNode.createInstance` | supported | Local component only. No team library. |
 | `InstanceNode.detachInstance` | partial | Detaches a resolved outer instance. A brand-new instance is committed before detach. |
 | `PageNode.name` | supported | Renames a page. |
+| `PageNode.insertChild` | supported | Current-list index for page-level children; preserves world position when reparenting. |
+| `DocumentNode.insertChild` | supported | Current-list index for pages. Moves a page without changing the current page, page content, node ids, or geometry; only out-of-range indexes throw. |
+| `DocumentNode.appendChild` | supported | Moves a page to the end of the document page list. |
 | `figma.createImage` | partial | Accepts PNG, JPEG, or WebP bytes up to the host-owned 8 MiB cap (host-narrowable only). GIF is refused because the document does not admit a GIF data URL. The hash is the SHA-1 of those bytes, the same content id a .fig archive uses for images/<hash>. |
 | `figma.getImageByHash` | partial | Resolves a SHA-1 hash from this session or from an image paint already stored on a fill or stroke. getBytesAsync reads those bytes. getSizeAsync supports PNG and JPEG. |
 | `figma.createImageAsync` | partial | Fetches through the declared-domain main-script bridge and applies the same image format and host-owned 8 MiB limit as createImage. |

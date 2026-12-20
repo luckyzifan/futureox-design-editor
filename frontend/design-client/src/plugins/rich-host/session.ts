@@ -1,4 +1,4 @@
-import { createSnapshotParentFinder } from './document-tree'
+import { collectParents, createSnapshotParentFinder } from './document-tree'
 import { sketchTextFragments } from './sketch-text-fragments'
 import type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
 export type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
@@ -42,7 +42,7 @@ import { handleSketchSessionVariable } from './sketch-session-variables'
 import type { SketchProcessRunner } from './sketch-process'
 import { unpackHostBinaryMessage } from './plugin-binary-message'
 import { WEIGHT_NAMES, formatFontStyle, matchSystemFont, parseFontStyle, styleName } from './system-font-style'
-import { figmaType } from './node-type'
+import { figmaType, supportsBackgrounds } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
 import {
@@ -71,9 +71,9 @@ import {
 import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
 import { appendPluginMoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
 import { toFigmaExportSettings } from './figma-export-settings'
+import { resolvePageInsert } from './figma-page-order'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
-
 type Assignment = { key: string; value: unknown }
 type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
 type Command =
@@ -93,6 +93,7 @@ type Command =
   | { type: 'setPage'; id: string }
   | { type: 'createPage'; id: string; name?: string; makeCurrent: boolean }
   | { type: 'renamePage'; id: string; name: string }
+  | { type: 'reorderPage'; id: string; index: number }
   | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect' | 'grid'; name: string; value: unknown; strokes?: Stroke[] }
   | { type: 'styleUpdate'; id: string; name?: string; value?: unknown; strokes?: Stroke[] }
   | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'; styleId: string | null }
@@ -103,7 +104,6 @@ type Command =
   | { type: 'variableCreate'; id: string; name: string; collectionId: string; kind: 'color' | 'number' | 'boolean' | 'string'; values: Record<string, unknown> }
   | { type: 'variableSet'; id: string; mode: string; value: unknown }
   | { type: 'variableBind'; nodeId: string; path: string; variableId: string | null }
-
 type StrokeStylePrefs = {
   weight?: number
   align?: Stroke['align']
@@ -113,7 +113,6 @@ type StrokeStylePrefs = {
   join?: Stroke['join']
   dash?: string
 }
-
 const FIGMA_TEXT_CASE_TO_MODEL: Record<string, TextCase> = {
   ORIGINAL: 'original',
   UPPER: 'upper',
@@ -122,7 +121,6 @@ const FIGMA_TEXT_CASE_TO_MODEL: Record<string, TextCase> = {
   SMALL_CAPS: 'smallCaps',
   SMALL_CAPS_FORCED: 'smallCapsForced',
 }
-
 function toFigmaTextCase(value: TextCase | undefined): string {
   switch (value) {
     case 'upper': return 'UPPER'
@@ -1161,7 +1159,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function compile(list: Command[], pageId: string): AutomationOp[] {
     const ops: AutomationOp[] = []
     const synthetic = new Map<string, Working>()
-    const parentById = allParents(editor.authoredDocument)
+    const parentById = collectParents(editor.authoredDocument)
     const groupRemaining = new Map<string, Set<string>>()
     const kindOf = (nodeId: string): Kind | undefined => synthetic.get(nodeId)?.kind ?? editor.authoredDocument.nodes[nodeId]?.kind
     const parentLayoutModeOf = (nodeId: string): AutoLayout['mode'] | null => {
@@ -1273,6 +1271,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         ops.push({ method: 'page.create', params: { id: command.id, ...(command.name ? { name: command.name } : {}), makeCurrent: command.makeCurrent } })
         if (command.makeCurrent) page = command.id
       } else if (command.type === 'renamePage') ops.push({ method: 'page.update', params: { id: command.id, patch: { name: command.name } } })
+      else if (command.type === 'reorderPage') ops.push({ method: 'page.reorder', params: { id: command.id, index: command.index } })
       else if (command.type === 'styleCreate') ops.push({ method: 'style.create', params: { id: command.id, name: command.name, kind: command.kind, value: command.value, ...(command.strokes ? { strokes: command.strokes } : {}) } })
       else if (command.type === 'styleUpdate') {
         const params: Record<string, unknown> = { styleId: command.id }
@@ -1458,7 +1457,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       absoluteTransform: toTransform(absolute),
       absoluteBoundingBox: absoluteBox(id, node, doc, absolute),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL',
-      fills: toFigmaFills(node.fills, images, imageUrls, id),
+      fills: toFigmaFills(node.fills, images, imageUrls, id), ...(supportsBackgrounds(type) ? { backgrounds: toFigmaFills(node.fills, images, imageUrls, id) } : {}),
       strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls)[0], strokeWeight: item.width })),
       strokeWeight: firstStroke?.width ?? prefs?.weight ?? 1,
       strokeAlign: (firstStroke?.align ?? prefs?.align ?? 'center').toUpperCase(),
@@ -2983,6 +2982,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return { id }
       }
       if (op === 'renamePage') { ensureRoom(); commands.push({ type: 'renamePage', id: shortText(body.id, 'id', 80), name: shortText(body.name, 'name', 200) }); markCommandsDirty(); return null }
+      if (op === 'reorderPage') { ensureRoom(); const id = shortText(body.id, 'id', 80); const plan = resolvePageInsert(editor.authoredDocument, commands, id, body.index); if (plan.index !== plan.current) commands.push({ type: 'reorderPage', id, index: plan.index }); markCommandsDirty(); return null }
       if (op === 'clone' || op === 'group' || op === 'ungroup' || op === 'component' || op === 'componentFromNode' || op === 'combineVariants' || op === 'instance' || op === 'detach' || op === 'boolean') {
         flushQueued()
         if (op === 'clone') {
