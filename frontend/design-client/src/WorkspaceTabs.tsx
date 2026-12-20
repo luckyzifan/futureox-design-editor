@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, File, CirclePlus, X } from 'lucide-react'
 import type { DesktopSession } from './desktop-session'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
@@ -38,7 +38,7 @@ function revealWorkspaceError(platform: ReturnType<typeof shortcutPlatform>, en:
   return en ? 'Could not show the workspace in File Manager' : '无法在文件管理器中显示工作副本'
 }
 
-export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOpenNewTab, newDocumentTab, onActivateDocument }: {
+export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOpenNewTab, newDocumentTab, onActivateDocument }: {
   session: DesktopSession; activeId: string; sidebar?: boolean; editor?: Editor; onOpenNewTab?: () => void
   newDocumentTab?: { selected: boolean; select: () => void; close: () => void }
   onActivateDocument?: () => void
@@ -106,8 +106,11 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
   // Each layout keeps its own order. Reordering the Sketch document list does not rearrange Figma's tab strip.
   const orders = sidebar ? sketchOrders : figmaOrders
   const [order, setOrder] = useState(() => orders.get(session) ?? [])
-  const rank = new Map(order.map((id, i) => [id, i]))
-  const shown = order.length ? [...tabs].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length)) : tabs
+  const shown = useMemo(() => {
+    if (!order.length) return tabs
+    const rank = new Map(order.map((id, i) => [id, i]))
+    return [...tabs].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length))
+  }, [order, tabs])
   const scrollTabIntoView = (element: HTMLElement | null) => {
     const list = tablistRef.current
     if (!list || !element) return
@@ -442,4 +445,4 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
         onClick={() => void revealWorkspace()}>{revealWorkspaceLabel(shortcutPlatform(), en)}</button>
     </ActionContextMenu>}
   </nav>
-}
+})

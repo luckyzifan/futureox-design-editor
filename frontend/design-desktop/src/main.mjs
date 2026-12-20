@@ -19,6 +19,7 @@ import { createDesignKnowledgeHost } from './knowledge-host.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
 import { diagnosticFileAdapter } from './diagnostic-file.mjs'
+import { HOST_ERROR_LOG_DIRECTORY, createHostErrorReporter, hostErrorLogEnabled } from './host-error-log.mjs'
 import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
@@ -125,19 +126,17 @@ import {
   selectLinuxNoHardwareGpuFallback,
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
-import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay } from './display-policy.mjs'
+import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'
 import { probeHostDisplay } from './display-probe.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
 import { createAssistantWindow } from './assistant-window.mjs'
-
 // V8 compile cache for the host module graph. Warm launches reuse compiled
 // bytecode instead of re-parsing every host module. Best-effort by design: an
 // unavailable or read-only cache directory is an optimization miss, never a
 // startup failure or a policy decision.
 try { module.enableCompileCache?.() } catch { /* compile cache unavailable */ }
-
 let interfaceLocale = detectSystemLocale(app)
 const fileDialog = createLinuxDialogFacade({
   dialog,
@@ -195,10 +194,6 @@ function clearEditorMenuState() {
   shortcutRecording = false
   refreshEditorMenu(false)
 }
-// Assigned by createWindow; the display-metrics listener in whenReady calls it
-// so a same-display refresh-rate change also re-reports the window's budget.
-let pushEditorDisplayFrequency = () => {}
-
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
 const terminalDiagnostics=createRenderDiagnostics({enabled:renderDiagnosticsEnabled,source:'host',session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
 const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
@@ -347,6 +342,7 @@ if(peerWindowId!==undefined){
 }
 const localChildren=new Set()
 let pendingPeerLaunches = 0
+const hostErrors = createHostErrorReporter({ enabled: hostErrorLogEnabled(process.env), directory: path.join(app.getPath('userData'), HOST_ERROR_LOG_DIRECTORY) })
 if (!desktopProfile && peerWindowId === undefined) {
   // 3917bba91 renamed the app (Forma* → futureox-desgin*), which re-homes every
   // durable store under the new productName. Carry the old profile's catalog,
@@ -358,8 +354,8 @@ if (!desktopProfile && peerWindowId === undefined) {
       userData: app.getPath('userData'),
     }))
     if (migrated) console.log(`LEGACY_USER_DATA_MIGRATED ${migrated.source} ${migrated.copied.length}`)
-  } catch (error) {
-    console.warn(`Legacy user data migration skipped: ${error}`)
+  } catch {
+    hostErrors('legacy-user-data-migration')
   }
 }
 if (!desktopProfile && peerWindowId === undefined && typeof app.setPath === 'function') {
@@ -374,8 +370,8 @@ const recentDocuments = new RecentDocumentsStore({
 })
 const here = path.dirname(fileURLToPath(import.meta.url))
 const assets = app.isPackaged ? app.getAppPath() : path.resolve(here, '../dist')
-// Host-owned Windows display capability probe (issue #2237). Electron exposes
-// only `screen.getPrimaryDisplay()`'s color space and depth; HDR state, the SDR
+// Host-owned Windows display capability probe (issue #2237). Electron's
+// per-display `Display` reports only color space and depth; HDR state, the SDR
 // white point, and the ICC profile in use come from the trusted Rust probe. One
 // short, bounded run per host process; macOS/Linux skip it entirely and every
 // failure stays "unsupported", so display launch adds at most one 1.5s-bounded
@@ -449,7 +445,7 @@ async function createSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
   try { pluginStorageDb = path.join(await realpath(sharedProfileRoot), 'plugin-storage-v1.sqlite3') }
   catch {
     try { pluginStorageDb = path.join(await realpath(app.getPath('userData')), 'plugin-storage-v1.sqlite3') }
-    catch { console.warn('Local plugin storage profile is unavailable') }
+    catch { hostErrors('plugin-storage-profile') }
   }
   backendEpoch += 1
   const sidecar = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec, transferBudget, startupTimeoutMs: 150_000 })
@@ -750,13 +746,13 @@ const windowlessOpenFilters = () => [
 function noteRecent(filePath) {
   if (!isSupportedLaunchFilePath(filePath, process.platform)) return
   if (process.platform === 'darwin' || process.platform === 'win32') {
-    try { app.addRecentDocument(filePath) } catch (error) { console.warn('Could not update recent documents:', error.message) }
+    try { app.addRecentDocument(filePath) } catch { hostErrors('recent-documents-add') }
   }
   recentDocuments.add(filePath)
   if (hostReady && process.platform !== 'darwin') rebuildApplicationMenu()
 }
 function clearRecentDocuments() {
-  try { app.clearRecentDocuments?.() } catch (error) { console.warn('Could not clear recent documents:', error.message) }
+  try { app.clearRecentDocuments?.() } catch { hostErrors('recent-documents-clear') }
   recentDocuments.clear()
   if (hostReady) rebuildApplicationMenu()
 }
@@ -814,8 +810,8 @@ function refreshWindowsJumpList() {
   if (process.platform !== 'win32' || smoke || renderCheck || guiTest) return
   try {
     app.setUserTasks?.(windowsJumpListTasks({ execPath: process.execPath, locale: interfaceLocale }))
-  } catch (error) {
-    console.warn('Could not register Windows Jump List tasks:', error.message)
+  } catch {
+    hostErrors('windows-jump-list')
   }
 }
 function reportPendingOverflow() {
@@ -827,7 +823,7 @@ function reportPendingOverflow() {
 // this queue; the renderer cannot submit paths or consume one before accepting it.
 app.on('open-file', (event, filePath) => { event.preventDefault(); enqueueNativeFile(filePath) })
 app.on('open-url', (event, rawUrl) => { event.preventDefault(); enqueueDeepLink(rawUrl) })
-function reportWindowError(error) { console.error('Could not open desktop window:', error.message) }
+function reportWindowError() { hostErrors('window-open') }
 const desktopWindowLayout = () => interfaceMode
 
 function constrainEditorWindow(target, { fitBounds = true } = {}) {
@@ -852,7 +848,7 @@ function saveWindowState(target) {
   if (!target || target.isDestroyed()) return windowStateWrites
   const state = currentWindowState(target)
   windowStateWrites = windowStateWrites.then(() => writeWindowState(path.join(app.getPath('userData'), 'window-state-v1.json'), state))
-    .catch(error => { console.warn('Could not save window preferences:', error.message) })
+    .catch(() => { hostErrors('window-state-save') })
   return windowStateWrites
 }
 // Per-resource asynchronous lanes replace the old single global mutex. Operations
@@ -1306,7 +1302,7 @@ function sendCommand(command) {
   if (closePending || quitRequested || shutdownComplete) return
   if (!window || window.isDestroyed() || !rendererReady) {
     if (pendingCommands.length < 32) pendingCommands.push(command)
-    else console.warn('Desktop command queue is full; wait for the editor to finish loading')
+    else hostErrors('command-queue')
     if ((!window || window.isDestroyed()) && hostReady) void createWindow().catch(reportWindowError)
     return
   }
@@ -1336,6 +1332,7 @@ register('diagnostics-write', async value => {
   diagnosticWritePending = true
   try { await diagnosticFiles.write(value); return {ok:true} } finally { diagnosticWritePending = false }
 }, false)
+let windowRefresh
 register('renderer-ready', (locale) => {
   if (locale !== undefined && locale !== 'en' && locale !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   rendererReady = true
@@ -1344,6 +1341,7 @@ register('renderer-ready', (locale) => {
   else refreshEditorMenu()
   const flushed = pendingCommands.splice(0)
   for (const command of flushed) sendCommand(command)
+  windowRefresh?.publish()
   if (pendingFiles.length > 0 && !flushed.includes('openPending')) {
     let headFormat
     try { headFormat = pendingFileFormatForNativePath(pendingFiles[0]) } catch { headFormat = undefined }
@@ -2803,7 +2801,7 @@ async function buildWindow() {
   await windowStateWrites
   let saved
   try { saved = await readWindowState(path.join(app.getPath('userData'), 'window-state-v1.json')) }
-  catch (error) { console.warn('Could not restore window preferences:', error.message) }
+  catch { hostErrors('window-state-restore') }
   if (desktopWindowLayout() && saved?.layout) {
     interfaceMode = saved.layout
     windowLayoutWidths = saved.layoutWidths
@@ -2813,6 +2811,7 @@ async function buildWindow() {
   const placement = fitWindowState(saved, screen.getAllDisplays(), screen.getPrimaryDisplay(), {
     layout, preferredWidth: windowLayoutWidths[layout],
   })
+  const windowDisplay = selectWindowDisplay(screen, placement.bounds, screen.getPrimaryDisplay())
   if (process.platform === 'win32' || process.platform === 'linux') {
     const display = screen.getDisplayMatching?.(placement.bounds) ?? screen.getPrimaryDisplay()
     latestGpuBudgetDisplay = { viewport: placement.bounds, scaleFactor: display.scaleFactor }
@@ -2882,8 +2881,8 @@ async function buildWindow() {
         ...(gpuPreference === undefined || cpuOnly ? [] : [`--core-gpu-adapter-preference=${gpuPreference}`]),
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
         ...(displayDither ? ['--desktop-display-dither'] : []),
-        ...displayCapabilityArguments(screen.getPrimaryDisplay()),
-        ...displayFrequencyArgument(screen.getPrimaryDisplay()),
+        ...displayCapabilityArguments(windowDisplay),
+        ...displayFrequencyArgument(windowDisplay),
         ...(tileFrameBudgetMs === undefined ? [] : [`--core-tile-frame-budget-ms=${tileFrameBudgetMs}`]),
         ...displayProbeArguments(displayProbe),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
@@ -2915,26 +2914,7 @@ async function buildWindow() {
   ownedWindow.on('move', () => constrainEditorWindow(ownedWindow, { fitBounds: false }))
   for (const event of ['unmaximize', 'leave-full-screen'])
     ownedWindow.on(event, () => constrainEditorWindow(ownedWindow))
-  // Refresh-rate-aware tile budgets re-derive when the window's display
-  // changes: report the owning display's Hz on layout changes and once after
-  // each load (correcting a launch on a non-primary display). Only preload-
-  // validated decimals reach the renderer; nothing is sent while unchanged.
-  let sentDisplayFrequency
-  const pushDisplayFrequency = () => {
-    if (ownedWindow.isDestroyed()) return
-    const hz = selectDisplayFrequencyHz(screen.getDisplayMatching(ownedWindow.getBounds()))
-    if (hz === sentDisplayFrequency) return
-    sentDisplayFrequency = hz
-    ownedWindow.webContents.send('design-desktop:display-frequency', hz)
-  }
-  for (const event of ['move', 'resize', 'maximize', 'enter-full-screen', 'leave-full-screen'])
-    ownedWindow.on(event, pushDisplayFrequency)
-  ownedWindow.webContents.on('did-finish-load', () => {
-    // Each renderer starts from its launch arguments, even on the same display.
-    sentDisplayFrequency = null
-    pushDisplayFrequency()
-  })
-  pushEditorDisplayFrequency = pushDisplayFrequency
+  const refresh = windowRefresh = watchWindowDisplayFrequency(ownedWindow, screen, powerMonitor, windowDisplay)
   petHost?.attachEditor(ownedWindow)
   detachMemoryWindow()
   detachMemoryWindow = memoryCleaner.attachWindow(ownedWindow)
@@ -3050,11 +3030,13 @@ async function buildWindow() {
           writeWindowStateSync(path.join(app.getPath('userData'), 'window-state-v1.json'), currentWindowState(ownedWindow))
         },
         quitAfterFlush: () => ownedWindow.close(),
-        warn: () => console.warn('Could not flush the session-end window state'),
+        warn: () => hostErrors('session-end-state'),
       })
     })
   }
   window.on('closed', () => {
+    refresh.detach()
+    if (windowRefresh === refresh) windowRefresh = undefined
     memoryGovernor.stop()
     prototypeWindow.close()
     assistantWindow.close()
@@ -3100,8 +3082,8 @@ async function buildWindow() {
         try {
           await writeFile(screenshot, (await window.webContents.capturePage()).toPNG())
           console.log(`DESKTOP_GUI_SCREENSHOT ${screenshot}`)
-        } catch (error) {
-          console.error('Desktop GUI screenshot failed:', error)
+        } catch {
+          hostErrors('gui-screenshot')
         }
       },
       figmaMenu,
@@ -3280,11 +3262,10 @@ else {
         if (window && !window.isDestroyed()) window.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
       })
       refreshWindowsJumpList()
-      screen.on('display-metrics-changed', () => pushEditorDisplayFrequency())
       await createWindow()
       if (pendingFiles.length) sendCommand('openPending')
       let pluginLoadPromise
-      if (!quitRequested) pluginLoadPromise = pluginHost.loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
+      if (!quitRequested) pluginLoadPromise = pluginHost.loadDeclaredPlugins().catch(() => hostErrors('plugin-scan'))
       activePluginLoadPromise = pluginLoadPromise
       if (!quitRequested && !smoke && !renderCheck) {
         void externalMcp.autoConnectSaved().catch(() => {})
@@ -3308,8 +3289,8 @@ else {
         })
       if (smoke) await runSmoke()
     })
-    .catch(async (error) => {
-      console.error('Desktop startup failed:', error.message)
+    .catch(async () => {
+      hostErrors('startup')
       pluginHost.closeWatcher()
       await backend?.stop()
       await sqliteCodec.close()
@@ -3337,9 +3318,9 @@ async function shutdown() {
       sourceWatch?.close()
       await Promise.all([...grants.keys()].map(handle => releaseGrant(handle)))
       let leaseTimer
-      if(backend)try{await Promise.race([backend.request('workspace.leave',{id:localSessionId}),new Promise((_,reject)=>{leaseTimer=setTimeout(()=>reject(new Error('Local lease cleanup timed out')),3000)})])}catch(error){console.warn('Local presence lease will expire:',error.message)}finally{clearTimeout(leaseTimer)}
+      if(backend)try{await Promise.race([backend.request('workspace.leave',{id:localSessionId}),new Promise((_,reject)=>{leaseTimer=setTimeout(()=>reject(new Error('Local lease cleanup timed out')),3000)})])}catch{hostErrors('workspace-leave')}finally{clearTimeout(leaseTimer)}
       if (backend && !(await backend.stop()))
-        console.error('Backend termination did not complete within the timeout')
+        hostErrors('shutdown')
       // Detached peer windows own independent save/close flows and clean up their
       // own profiles on exit; never force-kill unsaved child windows here.
       await sqliteCodec.close()

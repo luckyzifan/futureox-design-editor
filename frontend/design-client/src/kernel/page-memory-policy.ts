@@ -69,7 +69,8 @@ export class TileResidencyLedger {
     else owners.rest = new Map([[ticket, size]])
   }
   private removeAllocation(key: object | number, ticket: number) {
-    const owners = this.resources.get(key)!
+    const owners = this.resources.get(key)
+    if (!owners) throw Error('Missing tile allocation')
     if (owners.first !== ticket) { owners.rest?.delete(ticket); return }
     const rest = owners.rest
     if (!rest?.size) {
@@ -77,7 +78,8 @@ export class TileResidencyLedger {
       this.resources.delete(key)
       return
     }
-    const next = rest.entries().next().value!
+    const next = rest.entries().next().value
+    if (!next) throw Error('Missing shared tile owner')
     rest.delete(next[0])
     if (!rest.size) owners.rest = undefined
     this.bytes += next[1] - owners.firstSize
@@ -111,7 +113,9 @@ export class TileResidencyLedger {
       ticket = current
       this.objects.delete(tile)
     } else {
-      ticket = current.values().next().value!
+      const first = current.values().next().value
+      if (first === undefined) throw Error('Missing alias ticket')
+      ticket = first
       current.delete(ticket)
       if (!current.size) this.objects.delete(tile)
     }

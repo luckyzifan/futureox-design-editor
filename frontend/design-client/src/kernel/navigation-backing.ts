@@ -505,7 +505,7 @@ export class NavigationBacking {
     // A complete page atlas may exclude the pasteboard surrounding a
     // fitted page. Check the actual painted intersection first. Requiring
     // the atlas to cover empty margins stalls every inward GPU zoom frame.
-    if (import.meta.env?.VITE_DESIGN_GPU_ZOOM === '1' && bounds && this.coversPage(next,backing,bounds))
+    if (import.meta.env?.VITE_DESIGN_GPU_ZOOM !== '0' && bounds && this.coversPage(next,backing,bounds))
       return {view:{...backing.view},width:backing.width,height:backing.height}
     if (this.completeFrame) return this.completeFrame
     if (bounds && this.coversPage(next, backing, bounds))
@@ -545,11 +545,16 @@ export class NavigationBacking {
 
   show(backing: ResidentAcknowledgement, target: CameraWindow) {
     if (!this.frame || !this.clip || !this.surface) return
+    // Most native pan samples stay inside an oversized backing. Do not allocate
+    // margin strips or visit the history atlas until the camera leaves it.
+    if ((!backing.preview || backing.previewGaps?.length === 0) && coversViewport(backing, target)) {
+      this.hide()
+      return
+    }
     // A far atlas is blurry, not a reason to leave the hole blank. Camera
     // reprojection hides this layer once a closer covering image exists.
     // A preview crop often has no gap list. `missing` then refuses to certify
     // the interior, which also used to hide the wide page in the margin.
-    if (!backing.preview && coversViewport(backing, target)) { this.hide(); return }
     const rect = project(this.frame, target)
     // Input, React and the worker may all request the same strip. A preview
     // can acquire new holes and a partial atlas can gain tiles at any time.

@@ -501,3 +501,16 @@ test('horizontal and vertical pan strips resize independently and survive a dire
   observer.disconnect()
   projection.dispose()
 })
+
+test('custom gapBackground matches the active page background while preserving #f5f5f5 default', () => {
+  const f = fixture(), view = { x: 30, y: 25, zoom: 1 }
+  f.projection.update(f.backing, view, 100, 80, true, undefined, false, false, '#1e1e1e')
+  const gaps = [...f.host.querySelectorAll('div')].filter(e => e.style.display !== 'none')
+  expect(gaps.length).toBeGreaterThan(0)
+  expect(gaps.every(e => e.style.backgroundColor === 'rgb(30, 30, 30)')).toBe(true)
+  for (const value of ['url(invalid)', 'var(--arbitrary-fill)', undefined]) {
+    f.projection.update(f.backing, view, 100, 80, true, undefined, false, false, value)
+    expect(gaps.every(e => e.style.backgroundColor === 'rgb(245, 245, 245)' && !e.style.backgroundImage)).toBe(true)
+  }
+  f.projection.dispose()
+})

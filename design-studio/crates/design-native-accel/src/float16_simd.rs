@@ -14,18 +14,22 @@
 //! `design-native-accel`.
 
 /// Smallest magnitude whose f16 encoding is a normal value (2^-14).
+#[cfg(any(test, target_arch = "wasm32"))]
 const NORMAL_MIN_BITS: u32 = 0x3880_0000;
 /// First magnitude that is no longer a normal f16 value (65536).
+#[cfg(any(test, target_arch = "wasm32"))]
 const NORMAL_MAX_BITS: u32 = 0x4780_0000;
 /// Largest magnitude that rounds to signed zero (2^-25; a tie rounds to even).
+#[cfg(any(test, target_arch = "wasm32"))]
 const ROUNDS_TO_ZERO_MAX_BITS: u32 = 0x3300_0000;
 /// `(127 - 15) << 23`: the f32 exponent bias for a half normal.
+#[cfg(any(test, target_arch = "wasm32"))]
 const HALF_BIAS_SHIFT: u32 = 0x3800_0000;
 
 /// Fast-lane f32→f16 encoding for one bit pattern. Returns `None` for values
 /// that need `half`'s scalar path (subnormal results, magnitudes >= 65536,
 /// infinity, NaN).
-#[cfg(any(test, not(all(target_arch = "wasm32", target_feature = "simd128"))))]
+#[cfg(any(test, all(target_arch = "wasm32", not(target_feature = "simd128"))))]
 #[inline]
 pub(crate) fn encode_fast(bits: u32) -> Option<u16> {
     let magnitude = bits & 0x7fff_ffff;
@@ -47,7 +51,7 @@ pub(crate) fn encode_fast(bits: u32) -> Option<u16> {
 }
 
 /// f32→f16 bits for one value: fast lane, then the `half` scalar fallback.
-#[cfg(any(test, not(all(target_arch = "wasm32", target_feature = "simd128"))))]
+#[cfg(any(test, all(target_arch = "wasm32", not(target_feature = "simd128"))))]
 #[inline]
 pub(crate) fn encode_bits(bits: u32) -> u16 {
     encode_fast(bits).unwrap_or_else(|| half::f16::from_f32_const(f32::from_bits(bits)).to_bits())
@@ -55,7 +59,7 @@ pub(crate) fn encode_bits(bits: u32) -> u16 {
 
 /// Fast-lane f16→f32 decoding for one bit pattern. Returns `None` for values
 /// that need `half`'s scalar path (subnormals, infinity, NaN).
-#[cfg(any(test, not(all(target_arch = "wasm32", target_feature = "simd128"))))]
+#[cfg(any(test, all(target_arch = "wasm32", not(target_feature = "simd128"))))]
 #[inline]
 pub(crate) fn decode_fast(bits: u16) -> Option<f32> {
     let magnitude = (bits & 0x7fff) as u32;
@@ -74,7 +78,7 @@ pub(crate) fn decode_fast(bits: u16) -> Option<f32> {
 }
 
 /// f16 bits→f32 for one value: fast lane, then the `half` scalar fallback.
-#[cfg(any(test, not(all(target_arch = "wasm32", target_feature = "simd128"))))]
+#[cfg(any(test, all(target_arch = "wasm32", not(target_feature = "simd128"))))]
 #[inline]
 pub(crate) fn decode_bits(bits: u16) -> f32 {
     decode_fast(bits).unwrap_or_else(|| half::f16::from_bits(bits).to_f32_const())
@@ -185,7 +189,8 @@ mod wasm_simd {
 }
 
 /// Encode `values` into `out` (same length): four-lane simd128 on
-/// wasm32+simd128, otherwise the scalar lane helper.
+/// wasm32+simd128, hardware AArch64 `fcvtn` / x86_64 F16C / C++17 SIMD on
+/// native targets, otherwise the scalar lane helper.
 #[inline]
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub fn encode_f16_into(values: &[f32], out: &mut [u16]) {
@@ -193,7 +198,24 @@ pub fn encode_f16_into(values: &[f32], out: &mut [u16]) {
 }
 
 #[inline]
-#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+#[cfg(not(target_arch = "wasm32"))]
+pub fn encode_f16_into(values: &[f32], out: &mut [u16]) {
+    assert_eq!(values.len(), out.len());
+    if values.is_empty() {
+        return;
+    }
+    // SAFETY: `values` and `out` are non-overlapping slices of identical length.
+    unsafe {
+        crate::scanline_simd::futureox_cpp_simd_f32_to_f16(
+            values.as_ptr(),
+            out.as_mut_ptr(),
+            values.len(),
+        );
+    }
+}
+
+#[inline]
+#[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
 pub fn encode_f16_into(values: &[f32], out: &mut [u16]) {
     debug_assert_eq!(values.len(), out.len());
     for (slot, value) in out.iter_mut().zip(values) {
@@ -202,7 +224,8 @@ pub fn encode_f16_into(values: &[f32], out: &mut [u16]) {
 }
 
 /// Decode `values` into `out` (same length): four-lane simd128 on
-/// wasm32+simd128, otherwise the scalar lane helper.
+/// wasm32+simd128, hardware AArch64 `fcvtl` / x86_64 F16C / C++17 SIMD on
+/// native targets, otherwise the scalar lane helper.
 #[inline]
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub fn decode_f16_into(values: &[u16], out: &mut [f32]) {
@@ -210,7 +233,24 @@ pub fn decode_f16_into(values: &[u16], out: &mut [f32]) {
 }
 
 #[inline]
-#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+#[cfg(not(target_arch = "wasm32"))]
+pub fn decode_f16_into(values: &[u16], out: &mut [f32]) {
+    assert_eq!(values.len(), out.len());
+    if values.is_empty() {
+        return;
+    }
+    // SAFETY: `values` and `out` are non-overlapping slices of identical length.
+    unsafe {
+        crate::scanline_simd::futureox_cpp_simd_f16_to_f32(
+            values.as_ptr(),
+            out.as_mut_ptr(),
+            values.len(),
+        );
+    }
+}
+
+#[inline]
+#[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
 pub fn decode_f16_into(values: &[u16], out: &mut [f32]) {
     debug_assert_eq!(values.len(), out.len());
     for (slot, value) in out.iter_mut().zip(values) {
@@ -442,6 +482,55 @@ mod tests {
                     .iter()
                     .all(|v| v.to_bits() == sentinel_f32.to_bits()),
                 "decode wrote past the output at length {length}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_slice_decode_and_encode_match_half_exhaustively_including_nans_and_subnormals() {
+        // Exhaustively verify all 65,536 possible f16 bit patterns through decode_f16,
+        // including every subnormal, signed zero, infinity, sNaN, and qNaN payload.
+        let all_u16: Vec<u16> = (0..=u16::MAX).collect();
+        let decoded = decode_f16(&all_u16);
+        for (&bits, &actual) in all_u16.iter().zip(&decoded) {
+            let expected = half::f16::from_bits(bits).to_f32_const();
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "decode_f16 mismatch at 0x{bits:04x}"
+            );
+        }
+        // Round-trip every decoded f32 back to f16 via encode_f16 alongside NaN payloads,
+        // subnormal rounding boundaries, and odd tails.
+        let mut f32_cases = decoded;
+        for extra_bits in [
+            0x0000_0000_u32,
+            0x8000_0000,
+            0x32ff_ffff,
+            0x3300_0000,
+            0x3300_0001,
+            0x337f_ffff,
+            0x3380_0000,
+            0x387f_ffff,
+            0x3880_0000,
+            0x477f_efff,
+            0x477f_f000,
+            0x4780_0000,
+            0x7f80_0001,
+            0xff80_0001,
+            0x7fc0_1234,
+            0xffff_ffff,
+        ] {
+            f32_cases.push(f32::from_bits(extra_bits));
+        }
+        let encoded = encode_f16(&f32_cases);
+        for (i, (&val, &actual)) in f32_cases.iter().zip(&encoded).enumerate() {
+            let expected = half::f16::from_f32_const(val).to_bits();
+            assert_eq!(
+                actual,
+                expected,
+                "encode_f16 mismatch at idx {i} bits=0x{:08x}",
+                val.to_bits()
             );
         }
     }

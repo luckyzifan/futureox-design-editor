@@ -63,15 +63,26 @@ const byPrefetchOrder = (a: number, b: number) => {
   return left.y - right.y || left.x - right.x || a - b
 }
 
+export type TileFocusPoint = Readonly<{ x: number; y: number }>
+
 /** Partition a fill set into on-screen (viewport-intersecting) and off-screen
- * tiles. Visible tiles sort center-out, with input order breaking equal
- * center distances. Off-screen tiles retain viewport-distance / row order.
- * Coverage repair can then stably promote visible holes before batch slicing.
+ * tiles. Visible tiles sort outward from the clamped focus point (or viewport
+ * center when omitted), with input order breaking equal distances. Off-screen
+ * tiles retain viewport-distance / row order.
  * Tiles planned with `prefetch` (the rim around the viewport set) are always
  * off-screen: their one-pixel overlap gutters can touch the viewport edge,
  * but gutter pixels alone must never buy the on-screen budget exemption. */
-export function prioritizeTileFill(tiles: RasterTile[], viewport: ViewportRect): PrioritizedTileFill {
-  const centerX = viewport.x + viewport.width / 2, centerY = viewport.y + viewport.height / 2
+export function prioritizeTileFill(
+  tiles: RasterTile[],
+  viewport: ViewportRect,
+  focus?: TileFocusPoint,
+): PrioritizedTileFill {
+  const centerX = focus && Number.isFinite(focus.x)
+    ? Math.max(viewport.x, Math.min(viewport.x + viewport.width, focus.x))
+    : viewport.x + viewport.width / 2
+  const centerY = focus && Number.isFinite(focus.y)
+    ? Math.max(viewport.y, Math.min(viewport.y + viewport.height, focus.y))
+    : viewport.y + viewport.height / 2
   const count = tiles.length
   if (count > fillCapacity) reserveFillScratch(count)
   let visibleCount = 0, prefetchCount = 0
@@ -79,10 +90,9 @@ export function prioritizeTileFill(tiles: RasterTile[], viewport: ViewportRect):
   for (let index = 0; index < count; index++) {
     const tile = tiles[index]
     if (tile.prefetch !== true && tileOverlapsViewport(tile, viewport)) {
-      visibleDistance[index] = Math.hypot(
-        (tile.x + tile.width / 2 - (tile.phaseX || 0)) / tile.zoom - centerX,
-        (tile.y + tile.height / 2 - (tile.phaseY || 0)) / tile.zoom - centerY,
-      )
+      const dx = (tile.x + tile.width / 2 - (tile.phaseX || 0)) / tile.zoom - centerX
+      const dy = (tile.y + tile.height / 2 - (tile.phaseY || 0)) / tile.zoom - centerY
+      visibleDistance[index] = dx * dx + dy * dy
       visibleOrder[visibleCount++] = index
     } else {
       prefetchDistance[index] = tileViewportDistance(tile, viewport)
@@ -119,10 +129,13 @@ export class TileFrameBudget {
   readonly timeBudgetMs: number
   readonly tileRenderBudget: number
   private readonly now: () => number
-  private readonly adaptive = import.meta.env?.VITE_DESIGN_ADAPTIVE_TILE_BUDGET === '1'
-  private predictedMs = 0
+  private readonly adaptive = import.meta.env?.VITE_DESIGN_ADAPTIVE_TILE_BUDGET !== '0'
+  private requiredPredictedMs = 0
+  private prefetchPredictedMs = 0
+  private prefetchObserved = false
   private batchStartMs = 0
   private batchCount = 0
+  private batchIsPrefetch = false
   private frameStartMs = 0
   private tileRendersRemaining = 0
 
@@ -141,12 +154,20 @@ export class TileFrameBudget {
     this.tileRendersRemaining = this.tileRenderBudget
   }
 
-  permitsMoreWork() {
+  permitsMoreWork(nextTile?: RasterTile) {
     // An estimate can only *narrow* the host window. Always allow the
     // first eligible job in a fresh frame, even after one expensive tile.
     if (this.tileRendersRemaining <= 0) return false
-    const reserve = this.tileRendersRemaining === this.tileRenderBudget ? 0 : this.predictedMs
+    const predicted = nextTile?.prefetch && this.prefetchObserved
+      ? this.prefetchPredictedMs
+      : this.requiredPredictedMs
+    const reserve = this.tileRendersRemaining === this.tileRenderBudget ? 0 : predicted
     return this.now() - this.frameStartMs + reserve < this.timeBudgetMs
+  }
+
+  /** Online predicted cost (ms/tile) for diagnostics or scheduling tests. */
+  predictedTileCostMs(isPrefetch = false) {
+    return isPrefetch && this.prefetchObserved ? this.prefetchPredictedMs : this.requiredPredictedMs
   }
 
   recordBatch(tiles: readonly RasterTile[]) {
@@ -154,16 +175,34 @@ export class TileFrameBudget {
     if (this.adaptive) {
       this.batchStartMs = this.now()
       this.batchCount = tiles.length
+      this.batchIsPrefetch = tiles.length > 0 && tiles.every(tile => tile.prefetch === true)
     }
   }
 
   finishBatch() {
     if (!this.adaptive || !this.batchCount) return
     const cost = (this.now() - this.batchStartMs) / this.batchCount
+    const isPrefetch = this.batchIsPrefetch
     this.batchCount = 0
     if (!Number.isFinite(cost) || cost < 0) return
-    // Include queue stalls, react immediately to overload, recover gradually.
-    this.predictedMs = Math.min(this.timeBudgetMs, Math.max(cost, this.predictedMs * 0.75 + cost * 0.25))
+    // Separate online EWMA cost models for required vs. speculative prefetch
+    // tiles prevent one heavy visible composite from starving subsequent
+    // lightweight rim tiles while still reacting immediately to overload.
+    const clampedCost = Math.min(this.timeBudgetMs, cost)
+    if (isPrefetch) {
+      const prior = this.prefetchObserved ? this.prefetchPredictedMs : clampedCost
+      this.prefetchPredictedMs = Math.min(
+        this.timeBudgetMs,
+        clampedCost > prior ? clampedCost : prior * 0.65 + clampedCost * 0.35,
+      )
+      this.prefetchObserved = true
+    } else {
+      const prior = this.requiredPredictedMs
+      this.requiredPredictedMs = Math.min(
+        this.timeBudgetMs,
+        clampedCost > prior ? clampedCost : prior * 0.75 + clampedCost * 0.25,
+      )
+    }
   }
 
   pastTimeBudgetMs() {
@@ -210,6 +249,7 @@ export type TileFillSchedulerConfig = {
    * chunk before pacing the next frame; rejections abort the fill. */
   submit: (tiles: RasterTile[]) => Promise<void> | void
   viewport: ViewportRect
+  focus?: TileFocusPoint
   driver?: TileFrameDriver
   budget?: TileFrameBudgetOptions
   /** Sample at dispatch, including when a stroke starts during a visible batch.
@@ -245,13 +285,21 @@ export class TileFillScheduler {
 
   fill(tiles: RasterTile[]): Promise<void> {
     if (this.cancelled) return Promise.resolve()
-    const prioritized = prioritizeTileFill(tiles, this.config.viewport)
+    const prioritized = prioritizeTileFill(tiles, this.config.viewport, this.config.focus)
     this.onScreen = prioritized.onScreen
-    this.offScreen = prioritized.offScreen
-    if (import.meta.env?.VITE_DESIGN_ADAPTIVE_TILE_BUDGET === '1') {
-      // Stable partition: required work before speculative rim tiles,
+    if (import.meta.env?.VITE_DESIGN_ADAPTIVE_TILE_BUDGET !== '0' && prioritized.offScreen.length > 1) {
+      // O(N) stable partition: required work before speculative rim tiles,
       // preserving viewport distance and deterministic ties in each group.
-      this.offScreen.sort((a, b) => Number(!!a.prefetch) - Number(!!b.prefetch))
+      const required: RasterTile[] = []
+      const speculative: RasterTile[] = []
+      for (let i = 0; i < prioritized.offScreen.length; i++) {
+        const tile = prioritized.offScreen[i]
+        if (tile.prefetch) speculative.push(tile)
+        else required.push(tile)
+      }
+      this.offScreen = required.length && speculative.length ? [...required, ...speculative] : prioritized.offScreen
+    } else {
+      this.offScreen = prioritized.offScreen
     }
     this.offScreenIndex = 0
     return new Promise<void>((resolve, reject) => {
@@ -311,7 +359,8 @@ export class TileFillScheduler {
           return
         }
       }
-      while (!this.cancelled && this.offScreenIndex < this.offScreen.length && this.budget.permitsMoreWork()) {
+      while (!this.cancelled && this.offScreenIndex < this.offScreen.length &&
+          this.budget.permitsMoreWork(this.offScreen[this.offScreenIndex])) {
         const next = this.offScreen[this.offScreenIndex++]
         if (next.prefetch && this.config.suppressPrefetch?.()) continue
         const chunk = [next]

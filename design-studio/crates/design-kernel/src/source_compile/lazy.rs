@@ -118,9 +118,16 @@ impl LazyRuntime {
             if selection.required_nodes == directory.total_nodes() {
                 return self.decline("complete-demand");
             }
-            if self.compiler.is_none()
-                || self.selection.as_ref().map(|s| &s.units) != Some(&selection.units)
-            {
+            let reuse = expansions == 0
+                && self.compiler.is_some()
+                && self.selection.as_ref().is_some_and(|cached| {
+                    selection
+                        .units
+                        .iter()
+                        .all(|u| cached.units.binary_search(u).is_ok())
+                        && cached.units.len() <= selection.units.len().saturating_mul(2).max(4)
+                });
+            if !reuse {
                 // Drop the obsolete optional working set before admitting its
                 // successor. The visible GPU backing has a separate owner.
                 self.compiler = None;
@@ -248,6 +255,7 @@ impl LazyRuntime {
                 // Normal tile coverage remains responsible for presentation.
                 page_paint_rects: None,
             });
+            let active_units = &self.selection.as_ref().unwrap().units;
             let mut expanded = None;
             std::mem::swap(&mut compiler.frame_scene, &mut owner.frame_scene);
             let result = compiler.compile_gpu_packet_request_checked(request, |scene| {
@@ -258,7 +266,7 @@ impl LazyRuntime {
                 if next
                     .units
                     .iter()
-                    .any(|unit| selection.units.binary_search(unit).is_err())
+                    .any(|unit| active_units.binary_search(unit).is_err())
                 {
                     expanded = Some(next);
                     return Err("SOURCE_DEMAND_REPLAN".into());
@@ -275,8 +283,12 @@ impl LazyRuntime {
                 selection = next;
                 continue;
             }
-            self.stats = json!({"mode":"mapped-demand","lazy":true,"sourceNodes":directory.total_nodes(),"residentAuthoredNodes":selection.required_nodes,
-                "coldNodes":directory.total_nodes().saturating_sub(selection.required_nodes),"resolvedCompileNodes":compiler.doc.as_ref().unwrap().nodes.len(),
+            let resident_nodes = self
+                .selection
+                .as_ref()
+                .map_or(selection.required_nodes, |s| s.required_nodes);
+            self.stats = json!({"mode":"mapped-demand","lazy":true,"sourceNodes":directory.total_nodes(),"residentAuthoredNodes":resident_nodes,
+                "coldNodes":directory.total_nodes().saturating_sub(resident_nodes),"resolvedCompileNodes":compiler.doc.as_ref().unwrap().nodes.len(),
                 "indexMappedBytes":directory.mapped_bytes(),"indexResidentBytes":directory.bytes(),"rootDirectoryBytes":self.children_bytes,"globalPadding":padding,"contextMarginBytes":margin.bytes(),"scopeExpansions":expansions,
                 "projectionRebuilds":self.rebuilds,"projectionReuses":self.reuses,"cache":cache});
             // Compiler failures retain the exact complete path. Cancellation
