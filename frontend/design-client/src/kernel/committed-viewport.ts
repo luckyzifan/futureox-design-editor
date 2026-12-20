@@ -4,9 +4,11 @@ import type { CanvasCamera } from '../canvas-camera'
 /** Only a replayable viewport-solid capture retires unrelated navigation
  * preview cache entries. Ordinary whole-viewport fallbacks (for example a
  * multiply-blend scene) still keep those previews for a later return zoom. */
-export function retiresNavigationPreview(tile: Pick<RasterTile, 'committedViewport' | 'viewportReplay'>) {
-  return import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' &&
-    tile.committedViewport === true && tile.viewportReplay === true
+export function retiresNavigationPreview(tiles: Iterable<Pick<RasterTile, 'committedViewport' | 'viewportReplay'>>) {
+  if (import.meta.env?.VITE_DESIGN_VIEWPORT_SOLIDS !== '1') return false
+  for (const tile of tiles)
+    if (tile.committedViewport === true && tile.viewportReplay === true) return true
+  return false
 }
 
 /** An exact viewport capture can consist of several disjoint horizontal

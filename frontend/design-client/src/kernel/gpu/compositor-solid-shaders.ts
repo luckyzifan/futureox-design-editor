@@ -36,7 +36,7 @@ export function analyticSolidBatchWgsl(
   const cornerWgsl = managed
     ? exactBsCorner4Wgsl
     : 'fn bsCorner4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>)->vec4<f32>{return a;}\n'
-  const viewportSolids = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1'
+  const viewportSolids = import.meta.env?.VITE_DESIGN_VIEWPORT_SOLIDS === '1'
   let source =
     areaCoverageWgsl +
     '\n' +
