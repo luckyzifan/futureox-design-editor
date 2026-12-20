@@ -1344,6 +1344,7 @@ register('renderer-ready', (locale) => {
   else refreshEditorMenu()
   const flushed = pendingCommands.splice(0)
   for (const command of flushed) sendCommand(command)
+  pushEditorDisplayFrequency()
   if (pendingFiles.length > 0 && !flushed.includes('openPending')) {
     let headFormat
     try { headFormat = pendingFileFormatForNativePath(pendingFiles[0]) } catch { headFormat = undefined }
@@ -2927,7 +2928,7 @@ async function buildWindow() {
     sentDisplayFrequency = hz
     ownedWindow.webContents.send('design-desktop:display-frequency', hz)
   }
-  for (const event of ['move', 'resize', 'maximize', 'enter-full-screen', 'leave-full-screen'])
+  for (const event of ['move', 'resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'])
     ownedWindow.on(event, pushDisplayFrequency)
   ownedWindow.webContents.on('did-finish-load', () => {
     // Each renderer starts from its launch arguments, even on the same display.
@@ -3280,6 +3281,8 @@ else {
         if (window && !window.isDestroyed()) window.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
       })
       refreshWindowsJumpList()
+      screen.on('display-added', () => pushEditorDisplayFrequency())
+      screen.on('display-removed', () => pushEditorDisplayFrequency())
       screen.on('display-metrics-changed', () => pushEditorDisplayFrequency())
       await createWindow()
       if (pendingFiles.length) sendCommand('openPending')
