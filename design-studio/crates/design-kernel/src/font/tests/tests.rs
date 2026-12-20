@@ -787,6 +787,26 @@ fn measurement_uses_the_first_cap_and_last_baseline_after_vertical_alignment() {
     assert!(measurement.baseline_y < node.height);
 }
 #[test]
+fn horizontal_fragment_metrics_preserve_offset_and_utf16_clusters() {
+    let f = fonts();
+    let n = node(
+        "A😀\u{2028}中文",
+        serde_json::json!({"verticalAlign":"bottom","align":"center"}),
+        290.,
+    );
+    let layout = f.node_layout(&n, Some(n.width)).unwrap();
+    assert_eq!(layout.lines.len(), 2);
+    assert_eq!((layout.lines[0].start, layout.lines[0].end), (0, 3));
+    assert_eq!((layout.lines[1].start, layout.lines[1].end), (4, 6));
+    for line in &layout.lines {
+        let baseline = line.y + line.height - line.baseline_offset.unwrap();
+        let glyphs = line_glyphs(&layout, line);
+        assert!(line.inline_start.unwrap() > 0.);
+        assert!(!glyphs.is_empty());
+        assert!(glyphs.iter().any(|glyph| (glyph.y - baseline).abs() < 1e-9));
+    }
+}
+#[test]
 fn explicit_pixel_line_height_does_not_scale_with_the_font() {
     let fonts = fonts();
     let mut fixed = node(
