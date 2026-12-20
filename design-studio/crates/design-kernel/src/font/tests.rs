@@ -169,3 +169,7 @@ mod issues_2150_2223_regressions;
 #[cfg(test)]
 #[path = "tests/ending_truncation_tests.rs"]
 mod ending_truncation_tests;
+
+#[cfg(test)]
+#[path = "tests/typography_advanced_tests.rs"]
+mod typography_advanced_tests;

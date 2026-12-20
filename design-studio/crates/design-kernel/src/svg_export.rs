@@ -204,6 +204,7 @@ fn path_data(path: &Path) -> String {
 struct Writer<'a> {
     doc: &'a Document,
     color_settings: Option<crate::color::ColorSettings>,
+    fonts: Option<&'a crate::font::Fonts>,
     body: String,
     defs: String,
     gradient_counter: usize,
@@ -617,6 +618,155 @@ impl Writer<'_> {
             && node.transform.0[1] == 0.
             && node.transform.0[2] == 0.
             && node.transform.0[3] == 1.;
+        let (base_x, base_y, emit_matrix) = if emit_transform && pure_translation {
+            (node.transform.0[4], node.transform.0[5], false)
+        } else {
+            (0., 0., emit_transform)
+        };
+        let style = node.text_style.as_deref();
+        let uses_advanced = style.is_some_and(|s| {
+            s.writing_mode != "vertical"
+                && (s.leading_trim == "cap-height" || s.hanging_punctuation || s.hanging_list)
+        });
+        if uses_advanced {
+            if let Some(fonts) = self.fonts {
+                let layout = fonts.node_layout(node, crate::font::node_wrap_limit(node))?;
+                if layout.lines.len() <= 1 && layout.list_markers.is_empty() {
+                    let local_x = layout
+                        .glyphs
+                        .iter()
+                        .map(|g| g.x)
+                        .fold(f64::INFINITY, f64::min);
+                    let local_x = if local_x.is_finite() { local_x } else { 0. };
+                    let local_y = layout
+                        .glyphs
+                        .first()
+                        .map(|g| g.y)
+                        .or_else(|| layout.lines.first().map(|l| l.y + l.height))
+                        .unwrap_or(node.font_size);
+                    let _ = write!(
+                        out,
+                        " x=\"{}\" y=\"{}\"",
+                        g6(base_x + local_x),
+                        g6(base_y + local_y)
+                    );
+                    if emit_matrix && let Some(transform) = transform_attr(&node.transform) {
+                        let _ = write!(out, " transform=\"{transform}\"");
+                    }
+                    let _ = writeln!(out, ">{}</text>", escape_xml(&node.text));
+                } else {
+                    if emit_matrix && let Some(transform) = transform_attr(&node.transform) {
+                        let _ = write!(out, " transform=\"{transform}\"");
+                    }
+                    out.push('>');
+                    for marker in &layout.list_markers {
+                        let _ = write!(
+                            out,
+                            "<tspan x=\"{}\" y=\"{}\">{}</tspan>",
+                            g6(base_x + marker.x),
+                            g6(base_y + marker.y),
+                            escape_xml(&marker.text)
+                        );
+                    }
+                    let utf16_to_byte = |target_u16: usize| -> usize {
+                        let mut u16_pos = 0usize;
+                        for (byte, ch) in node.text.char_indices() {
+                            if u16_pos >= target_u16 {
+                                return byte;
+                            }
+                            u16_pos += ch.len_utf16();
+                        }
+                        node.text.len()
+                    };
+                    for line in &layout.lines {
+                        let start_b = utf16_to_byte(line.start);
+                        let end_b = utf16_to_byte(line.end);
+                        let slice = node.text.get(start_b..end_b).unwrap_or("");
+                        let mut min_x = f64::INFINITY;
+                        let mut line_y = None;
+                        for g in layout
+                            .glyphs
+                            .iter()
+                            .filter(|g| line.start <= g.cluster && g.cluster < line.end)
+                        {
+                            min_x = min_x.min(g.x);
+                            line_y.get_or_insert(g.y);
+                        }
+                        let local_x = if min_x.is_finite() { min_x } else { 0. };
+                        let local_y = line_y.unwrap_or(line.y + line.height);
+                        let _ = write!(
+                            out,
+                            "<tspan x=\"{}\" y=\"{}\">{}</tspan>",
+                            g6(base_x + local_x),
+                            g6(base_y + local_y),
+                            escape_xml(slice)
+                        );
+                    }
+                    out.push_str("</text>\n");
+                }
+                self.body.push_str(&out);
+                return Ok(());
+            }
+            let style = style.expect("uses_advanced requires text_style");
+            let local_y = if style.leading_trim == "cap-height" {
+                node.font_size * 0.72
+            } else {
+                node.font_size
+            };
+            let is_rtl = style.direction == "rtl";
+            let local_x = if style.hanging_punctuation
+                && !is_rtl
+                && matches!(style.align.as_str(), "start" | "justify")
+                && node
+                    .text
+                    .chars()
+                    .next()
+                    .is_some_and(crate::font::is_opening_hanging_punctuation)
+            {
+                -node.font_size * 0.35
+            } else {
+                0.
+            };
+            if style.hanging_list && matches!(style.list.as_str(), "bullet" | "ordered") {
+                if emit_matrix && let Some(transform) = transform_attr(&node.transform) {
+                    let _ = write!(out, " transform=\"{transform}\"");
+                }
+                let marker = if style.list == "ordered" {
+                    "1."
+                } else {
+                    "\u{2022}"
+                };
+                let marker_x = if is_rtl {
+                    node.width + node.font_size * 0.5
+                } else {
+                    -(node.font_size * 0.5 + node.font_size * 0.5)
+                };
+                let _ = writeln!(
+                    out,
+                    "><tspan x=\"{}\" y=\"{}\">{}</tspan><tspan x=\"{}\" y=\"{}\">{}</tspan></text>",
+                    g6(base_x + marker_x),
+                    g6(base_y + local_y),
+                    escape_xml(marker),
+                    g6(base_x + local_x),
+                    g6(base_y + local_y),
+                    escape_xml(&node.text)
+                );
+                self.body.push_str(&out);
+                return Ok(());
+            }
+            let _ = write!(
+                out,
+                " x=\"{}\" y=\"{}\"",
+                g6(base_x + local_x),
+                g6(base_y + local_y)
+            );
+            if emit_matrix && let Some(transform) = transform_attr(&node.transform) {
+                let _ = write!(out, " transform=\"{transform}\"");
+            }
+            let _ = writeln!(out, ">{}</text>", escape_xml(&node.text));
+            self.body.push_str(&out);
+            return Ok(());
+        }
         if emit_transform && pure_translation {
             let _ = write!(
                 out,
@@ -717,6 +867,17 @@ impl Writer<'_> {
 /// Export one page as a standalone SVG document. The viewBox is the exact
 /// union of the root nodes' transformed path bounds.
 pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
+    export_svg_with_fonts(doc, page_id, None)
+}
+
+/// Export one page as a standalone SVG document, optionally using loaded `Fonts`
+/// for exact typography layout metrics (`leadingTrim`, `hangingPunctuation`,
+/// `hangingList`).
+pub fn export_svg_with_fonts(
+    doc: &Document,
+    page_id: &str,
+    fonts: Option<&crate::font::Fonts>,
+) -> Result<String, String> {
     // Compound brushes are authored as one colored guide; their per-layer
     // geometry lives in disposable derived children. Resolve on a private copy
     // so the caller's document is untouched.
@@ -791,6 +952,7 @@ pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
     let mut writer = Writer {
         doc,
         color_settings: doc.color_management,
+        fonts,
         body: String::new(),
         defs: String::new(),
         gradient_counter: 0,

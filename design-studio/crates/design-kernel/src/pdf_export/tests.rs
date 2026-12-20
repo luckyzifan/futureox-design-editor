@@ -1724,3 +1724,89 @@ fn aliased_cjk_glyph_keeps_each_authored_scalar() {
     let pdf = export_text(text_node("Plain Latin text", json!({})));
     assert!(!content_stream(&pdf).contains("/ActualText"));
 }
+
+#[test]
+fn pdf_export_reflects_leading_trim_hanging_punctuation_and_hanging_list() {
+    let mut fonts = Fonts::new();
+    fonts
+        .load(
+            &std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+
+    // Negative control: default vs explicit standard/false produces identical PDF bytes.
+    let plain_n = text_node("“Hello”", json!({}));
+    let false_n = text_node(
+        "“Hello”",
+        json!({"textStyle": {"leadingTrim": "standard", "hangingPunctuation": false, "hangingList": false}}),
+    );
+    assert_eq!(export_text(plain_n.clone()), export_text(false_n));
+
+    // leadingTrim: cap-height + hangingPunctuation shift PDF Tm X/Y to exact layout glyph coords.
+    let trimmed_n = text_node(
+        "“Hello”",
+        json!({"textStyle": {"leadingTrim": "cap-height", "hangingPunctuation": true}}),
+    );
+    let plain_node: Node = serde_json::from_value(plain_n.clone()).unwrap();
+    let trimmed_node: Node = serde_json::from_value(trimmed_n.clone()).unwrap();
+    let plain_layout = fonts.node_layout(&plain_node, Some(plain_node.width)).unwrap();
+    let trimmed_layout = fonts
+        .node_layout(&trimmed_node, Some(trimmed_node.width))
+        .unwrap();
+    assert!(trimmed_layout.glyphs[0].y < plain_layout.glyphs[0].y - 0.5);
+    assert!(trimmed_layout.glyphs[0].x < -1.0);
+    let trimmed_pdf = export_text(trimmed_n);
+    assert_xref_offsets(&trimmed_pdf);
+    let trimmed_stream = content_stream(&trimmed_pdf);
+    let expected_tm = format!(
+        "1 0 0 -1 {} {} Tm",
+        num(trimmed_layout.glyphs[0].x + trimmed_layout.glyphs[0].ink_offset.x).unwrap(),
+        num(trimmed_layout.glyphs[0].y + trimmed_layout.glyphs[0].ink_offset.y).unwrap()
+    );
+    assert!(
+        trimmed_stream.contains(&expected_tm),
+        "expected {expected_tm} in PDF stream:\n{trimmed_stream}"
+    );
+
+    // hangingList emits negative-X list marker Tm and flush x=0 first body glyph Tm.
+    let list_n = text_node(
+        "Item",
+        json!({"textStyle": {"list": "bullet", "hangingList": true}}),
+    );
+    let list_node: Node = serde_json::from_value(list_n.clone()).unwrap();
+    let list_layout = fonts.node_layout(&list_node, Some(list_node.width)).unwrap();
+    assert!(list_layout.list_markers[0].x < -1.0);
+    assert!(list_layout.glyphs[0].x.abs() < 1e-6);
+    let mut list_engine = Engine::new();
+    list_engine.load_font(&kernel_font_bytes()).unwrap();
+    let list_doc = json!({
+        "schemaVersion": 33,
+        "id": "d",
+        "name": "pdf list",
+        "pages": [{"id": "p", "name": "page", "children": ["t"], "background": "#ffffff"}],
+        "nodes": {"t": list_n}
+    });
+    list_engine.load_document(&list_doc.to_string()).unwrap();
+    let list_opts: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 500, "height": 120, "transparent": true,
+        "view": {"x": 0., "y": 0., "zoom": 1.}
+    }))
+    .unwrap();
+    let list_pdf = list_engine.export_pdf_vector(&list_opts).unwrap();
+    assert_xref_offsets(&list_pdf);
+    let list_stream = content_stream(&list_pdf);
+    let marker_glyph = &list_layout.list_marker_glyphs[0];
+    let marker_tm = format!(
+        "1 0 0 -1 {} {} Tm",
+        num(marker_glyph.x + marker_glyph.ink_offset.x).unwrap(),
+        num(marker_glyph.y + marker_glyph.ink_offset.y).unwrap()
+    );
+    assert!(
+        list_stream.contains(&marker_tm),
+        "expected hanging marker {marker_tm} in PDF stream:\n{list_stream}"
+    );
+}

@@ -1160,6 +1160,67 @@ fn capital_height(face: &futureox_design_text::ShapingFace) -> Option<i16> {
         })
         .filter(|&height| height > 0)
 }
+
+/// Cap height in design pixels from OS/2 `sCapHeight` (with MVAR `cpht`), then
+/// uppercase `'H'` glyph bounds, falling back to `ascender * 0.72` when absent.
+fn effective_cap_height_px(face: &futureox_design_text::ShapingFace, size: f64) -> f64 {
+    let upem = f64::from(face.units_per_em().max(1));
+    let cap_units = capital_height(face)
+        .map(f64::from)
+        .unwrap_or_else(|| (f64::from(face.ascender()) * 0.72).max(0.));
+    (cap_units * size / upem).max(0.)
+}
+
+/// Characters that hang outside the start margin when `hangingPunctuation` is enabled.
+pub(crate) fn is_opening_hanging_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        '\u{201C}' // “
+            | '\u{2018}' // ‘
+            | '"'
+            | '\''
+            | '('
+            | '['
+            | '{'
+            | '\u{00AB}' // «
+            | '\u{2039}' // ‹
+            | '\u{300C}' // 「
+            | '\u{300E}' // 『
+            | '\u{FF08}' // （
+            | '\u{3010}' // 【
+            | '\u{300A}' // 《
+            | '\u{3008}' // 〈
+    )
+}
+
+/// Characters that hang outside the end margin when `hangingPunctuation` is enabled.
+pub(crate) fn is_closing_hanging_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        '\u{201D}' // ”
+            | '\u{2019}' // ’
+            | '"'
+            | '\''
+            | ')'
+            | ']'
+            | '}'
+            | '\u{00BB}' // »
+            | '\u{203A}' // ›
+            | '\u{300D}' // 」
+            | '\u{300F}' // 』
+            | '\u{FF09}' // ）
+            | '\u{3011}' // 】
+            | '\u{300B}' // 》
+            | '\u{3009}' // 〉
+            | '.'
+            | ','
+            | '\u{3002}' // 。
+            | '\u{FF0C}' // ，
+            | '\u{3001}' // 、
+            | '-'
+            | '\u{2014}' // —
+    )
+}
 /// Synthetic small caps for faces without `smcp`/`c2sc` (the bundled default
 /// Noto Sans SC has neither). Shaping already substituted the glyph when the
 /// font supports the feature; otherwise uppercase the glyph and scale its ink
@@ -2574,6 +2635,12 @@ impl Fonts {
                 for glyph in &mut result.glyphs {
                     glyph.y += offset;
                 }
+                for glyph in &mut result.list_marker_glyphs {
+                    glyph.y += offset;
+                }
+                for marker in &mut result.list_markers {
+                    marker.y += offset;
+                }
                 for line in &mut result.lines {
                     line.y += offset;
                 }
@@ -3514,6 +3581,8 @@ impl Fonts {
         }
         utf16[text.len()] = pos;
         let mut lines = Vec::new();
+        let mut line_baselines = Vec::new();
+        let mut cap_top_trim: Option<f64> = None;
         let mut glyphs = Vec::new();
         let mut y = 0.;
         let mut previous_figma_line = None;
@@ -3687,12 +3756,18 @@ impl Fonts {
                 list_glyphs[index] = glyphs;
             }
             // Numbers of one level share a column, so "9." and "10." end alike.
+            // With `hanging_list`, level-0 markers hang outside the text box margin
+            // while body text aligns flush with the container edge.
             for (index, item) in list_items.iter_mut().enumerate() {
                 if let Some((level, _)) = &prepared[index] {
+                    let base_indent = LIST_LEVEL_INDENT * *level as f64 * size;
+                    let indent = if style.hanging_list {
+                        base_indent
+                    } else {
+                        base_indent + columns[*level] + LIST_MARKER_GAP * size
+                    };
                     *item = Some(ListItem {
-                        indent: LIST_LEVEL_INDENT * *level as f64 * size
-                            + columns[*level]
-                            + LIST_MARKER_GAP * size,
+                        indent,
                         gap: LIST_MARKER_GAP * size,
                         marker_width: widths[index],
                         text: texts[index].clone(),
@@ -4289,6 +4364,34 @@ impl Fonts {
                     .sum();
                 let baseline_y = y + ascent;
                 first_baseline.get_or_insert(baseline_y);
+                line_baselines.push(baseline_y);
+                if style.leading_trim == "cap-height" && cap_top_trim.is_none() {
+                    let mut previous_cap: Option<&Glyph> = None;
+                    let cap_px = metrics
+                        .iter()
+                        .filter_map(|glyph| {
+                            let duplicate = previous_cap.replace(glyph).is_some_and(|prev| {
+                                prev.font_id == glyph.font_id
+                                    && prev.weight == glyph.weight
+                                    && prev.size == glyph.size
+                                    && prev.vars == glyph.vars
+                            });
+                            if duplicate {
+                                return None;
+                            }
+                            let face = self
+                                .face_with(&glyph.font_id, glyph.weight, &glyph.vars)
+                                .ok()?;
+                            Some(effective_cap_height_px(face.borrow_face(), glyph.size))
+                        })
+                        .reduce(f64::max)
+                        .or_else(|| {
+                            let face = self.face(&style.font_id, style.weight).ok()?;
+                            Some(effective_cap_height_px(face.borrow_face(), size))
+                        })
+                        .unwrap_or(size * 0.72);
+                    cap_top_trim = Some((baseline_y - cap_px).max(0.));
+                }
                 // Figma snaps the ink baseline in text-local points. Keep
                 // fractional layout, diacritic offsets and line advances.
                 let ink_y = if snap_figma_ink && attributes.is_none() {
@@ -4296,16 +4399,80 @@ impl Fonts {
                 } else {
                     0.
                 };
+                // Optical margin alignment for opening/closing hanging punctuation,
+                // respecting BiDi/RTL direction: in LTR visual-left is logical start
+                // and visual-right is logical end; in RTL those edges swap.
+                let (open_hang, close_hang, same_hang_cluster) = if style.hanging_punctuation {
+                    let vis_left = shaped.iter().find(|g| !is_hanging(g));
+                    let vis_right = shaped.iter().rev().find(|g| !is_hanging(g));
+                    let last_logical_byte = shaped
+                        .iter()
+                        .filter(|g| !is_hanging(g))
+                        .map(|g| g.byte)
+                        .max();
+                    let cluster_width = |edge: &Glyph| -> f64 {
+                        let sum: f64 = shaped
+                            .iter()
+                            .filter(|g| !is_hanging(g) && g.cluster == edge.cluster)
+                            .map(|g| g.advance)
+                            .sum();
+                        let has_trailing = last_logical_byte.is_some_and(|b| {
+                            shaped
+                                .iter()
+                                .any(|g| !is_hanging(g) && g.cluster == edge.cluster && g.byte == b)
+                        });
+                        if has_trailing {
+                            (sum - trailing).max(0.)
+                        } else {
+                            sum.max(0.)
+                        }
+                    };
+                    let char_of = |g: &Glyph| text.get(g.byte..).and_then(|s| s.chars().next());
+                    let (start_glyph, end_glyph) = if is_rtl {
+                        (vis_right, vis_left)
+                    } else {
+                        (vis_left, vis_right)
+                    };
+                    let hang_start = matches!(style.align.as_str(), "start" | "justify");
+                    let hang_end = style.align == "end"
+                        || (style.align == "justify" && wrapped_line);
+                    let open = if hang_start
+                        && let Some(edge) = start_glyph
+                        && char_of(edge).is_some_and(is_opening_hanging_punctuation)
+                    {
+                        cluster_width(edge)
+                    } else {
+                        0.
+                    };
+                    let close = if hang_end
+                        && let Some(edge) = end_glyph
+                        && char_of(edge).is_some_and(is_closing_hanging_punctuation)
+                    {
+                        cluster_width(edge)
+                    } else {
+                        0.
+                    };
+                    let same = match (start_glyph, end_glyph) {
+                        (Some(a), Some(b)) => a.cluster == b.cluster,
+                        _ => false,
+                    };
+                    (open, close, same)
+                } else {
+                    (0., 0., false)
+                };
                 if let (true, Some(item)) = (range.start == paragraph.start, list_item)
                     && !item.text.is_empty()
                 {
                     // LTR markers sit in the left gutter; RTL markers sit in the right gutter.
+                    // When `hanging_punctuation` outdents the line's opening glyph, keep the
+                    // list marker cleanly outside the hung punctuation.
                     let marker_x = if is_rtl {
                         width
                             .map(|w| (w - list_indent).max(0.) + item.gap)
                             .unwrap_or(line_width + item.gap)
+                            + open_hang
                     } else {
-                        list_indent - item.gap - item.marker_width
+                        list_indent - item.gap - item.marker_width - open_hang
                     };
                     let mut pen = marker_x;
                     for mut glyph in std::mem::take(&mut list_glyphs[paragraph_index]) {
@@ -4365,8 +4532,13 @@ impl Fonts {
                 };
                 let rtl = is_rtl;
                 let justify_target = (available - first_indent).max(0.);
+                let justify_hang = if same_hang_cluster {
+                    open_hang.max(close_hang)
+                } else {
+                    open_hang + close_hang
+                };
                 let justify_slack = if style.align == "justify" && wrapped_line {
-                    (justify_target - line_width).max(0.)
+                    (justify_target - (line_width - justify_hang).max(0.)).max(0.)
                 } else {
                     0.
                 };
@@ -4416,23 +4588,27 @@ impl Fonts {
                 let mut x = if !rtl {
                     let mut x = match style.align.as_str() {
                         "center" => (available - line_width) / 2.,
-                        "end" => available - line_width,
-                        _ => 0.,
+                        "end" => available - line_width + close_hang,
+                        _ => -open_hang,
                     };
                     // A list item keeps every line after its marker gutter.
                     x += list_indent;
                     x += first_indent;
                     x
                 } else if width.is_none() {
-                    0.
+                    match style.align.as_str() {
+                        "center" => 0.,
+                        "end" => -close_hang,
+                        _ => open_hang,
+                    }
                 } else {
                     // RTL start edge is the right edge of `[0..available]`; first-line
                     // indent pushes inward (leftward) rather than overflowing right.
                     match style.align.as_str() {
                         "center" => (available - first_indent - line_width) / 2.,
-                        "end" => 0.,
-                        "justify" if is_justified => 0.,
-                        _ => available - first_indent - line_width,
+                        "end" => -close_hang,
+                        "justify" if is_justified => -close_hang,
+                        _ => available - first_indent - line_width + open_hang,
                     }
                 };
                 x -= leading_hanging_width;
@@ -4520,6 +4696,8 @@ impl Fonts {
                 effective_max_height,
                 effective_max_lines,
                 &mut lines,
+                &mut line_baselines,
+                cap_top_trim,
                 &mut glyphs,
                 &mut list_marker_glyphs,
                 &mut list_markers,
@@ -4528,6 +4706,54 @@ impl Fonts {
                 &mut measurement,
                 sketch_display_fallback,
             )?;
+        }
+        if style.leading_trim == "cap-height"
+            && style.writing_mode == "horizontal"
+            && baseline.is_none()
+            && !lines.is_empty()
+            && line_baselines.len() == lines.len()
+        {
+            let top_trim = cap_top_trim.unwrap_or(0.);
+            let last_baseline = *line_baselines.last().unwrap_or(&y);
+            let bottom_trim = (y - last_baseline).max(0.);
+            if top_trim > 0. {
+                for glyph in &mut glyphs {
+                    glyph.y -= top_trim;
+                    if snap_figma_ink && glyph.ink_offset.y != 0. {
+                        glyph.ink_offset.y = glyph.y.round() - glyph.y;
+                    }
+                }
+                for glyph in &mut list_marker_glyphs {
+                    glyph.y -= top_trim;
+                    if snap_figma_ink && glyph.ink_offset.y != 0. {
+                        glyph.ink_offset.y = glyph.y.round() - glyph.y;
+                    }
+                }
+                for marker in &mut list_markers {
+                    marker.y -= top_trim;
+                }
+                if let Some(fb) = &mut first_baseline {
+                    *fb -= top_trim;
+                }
+                if let Some(m) = &mut measurement {
+                    m.cap_y = m.cap_y.map(|cy| cy - top_trim);
+                    m.baseline_y -= top_trim;
+                }
+            }
+            if lines.len() == 1 {
+                lines[0].y = 0.;
+                lines[0].height = (lines[0].height - top_trim - bottom_trim).max(0.);
+            } else {
+                lines[0].y = 0.;
+                lines[0].height = (lines[0].height - top_trim).max(0.);
+                let last_idx = lines.len() - 1;
+                for line in &mut lines[1..last_idx] {
+                    line.y -= top_trim;
+                }
+                lines[last_idx].y -= top_trim;
+                lines[last_idx].height = (lines[last_idx].height - bottom_trim).max(0.);
+            }
+            y = (y - top_trim - bottom_trim).max(0.);
         }
         let mut path = Path::default();
         let mut spans: Vec<TextSpan> = Vec::new();
