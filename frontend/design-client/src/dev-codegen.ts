@@ -178,12 +178,13 @@ export function generateDevCode(document: DesignDocument, options: DevCodeOption
   const scale = options.unitScale && Number.isFinite(options.unitScale) && options.unitScale > 0 ? options.unitScale : 1
   const remBase = options.remBase && Number.isFinite(options.remBase) && options.remBase > 0 ? options.remBase : 16
   if (options.platform === 'css' || options.platform === 'scss') {
-    const raw = exportDesignCode(document, {
+    const exported = exportDesignCode(document, {
       pageId: options.pageId,
       nodeIds: options.nodeIds,
       syntax: options.platform,
       keepBoxPaint: true,
-    }).css
+    })
+    const raw = options.platform === 'scss' ? exported.scss ?? exported.css : exported.css
     return convertCssUnits(raw, options.unit, scale, remBase)
   }
   const nodes = options.nodeIds.map(id => document.nodes[id]).filter(Boolean)

@@ -7,12 +7,13 @@
 //! read from `~/.cc-switch/cc-switch.db`.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::presets::{find_preset, ProviderQuirks};
+use crate::presets::{ProviderQuirks, find_preset};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -181,7 +182,12 @@ impl Provider {
     /// Resolves base URL for the active wire protocol, honoring multi-protocol `urls` overrides.
     pub fn base_for_wire(&self, wire: Wire) -> &str {
         if !self.full_url {
-            if let Some(specific) = self.urls.get(wire.key()).map(String::as_str).filter(|u| !u.trim().is_empty()) {
+            if let Some(specific) = self
+                .urls
+                .get(wire.key())
+                .map(String::as_str)
+                .filter(|u| !u.trim().is_empty())
+            {
                 return specific;
             }
         }
@@ -276,7 +282,8 @@ impl ProviderSet {
             id: "ccswitch".into(),
             name: "CC Switch".into(),
             kind: ProviderKind::CcSwitch,
-            base_url: std::env::var("CCSWITCH_PROXY_URL").unwrap_or_else(|_| "http://127.0.0.1:15721/v1".into()),
+            base_url: std::env::var("CCSWITCH_PROXY_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:15721/v1".into()),
             secret: std::env::var("CCSWITCH_PROXY_TOKEN").unwrap_or_default(),
             model: std::env::var("CCSWITCH_MODEL").unwrap_or_else(|_| "gpt-5.4".into()),
             wire: Wire::OpenaiChat,
@@ -319,7 +326,11 @@ impl ProviderSet {
         self.upsert_with_clear_secret(provider, false)
     }
 
-    pub fn upsert_with_clear_secret(&mut self, mut provider: Provider, clear_secret: bool) -> Result<(), String> {
+    pub fn upsert_with_clear_secret(
+        &mut self,
+        mut provider: Provider,
+        clear_secret: bool,
+    ) -> Result<(), String> {
         // Hydrate preset defaults (urls, quirks, coding_plan) when preset_id is supplied
         if !provider.preset_id.is_empty() {
             if let Some(preset) = find_preset(&provider.preset_id) {
@@ -349,7 +360,10 @@ impl ProviderSet {
             if !clear_secret {
                 let omitting_secret = provider.secret.trim().is_empty()
                     && provider.secrets.iter().all(|s| s.trim().is_empty());
-                if omitting_secret && existing.has_any_secret() && provider.kind != ProviderKind::Local {
+                if omitting_secret
+                    && existing.has_any_secret()
+                    && provider.kind != ProviderKind::Local
+                {
                     let base_matches = existing.matches_saved_origin(&provider.base_url);
                     let urls_match = provider
                         .urls
@@ -357,7 +371,9 @@ impl ProviderSet {
                         .filter(|u| !u.trim().is_empty())
                         .all(|u| existing.matches_saved_origin(u));
                     if !base_matches || !urls_match {
-                        return Err("修改接口地址源站时必须重新提供密钥，不能沿用原源站保存的密钥。".into());
+                        return Err(
+                            "修改接口地址源站时必须重新提供密钥，不能沿用原源站保存的密钥。".into(),
+                        );
                     }
                     provider.secret = existing.secret.clone();
                     provider.secrets = existing.secrets.clone();
@@ -389,7 +405,9 @@ impl ProviderSet {
         };
         if !profile_id.is_empty() {
             if item.kind != ProviderKind::CcSwitch {
-                return Err("a CC Switch profile can only be selected on the CC Switch connection".into());
+                return Err(
+                    "a CC Switch profile can only be selected on the CC Switch connection".into(),
+                );
             }
             if !profile_id.contains(':') || profile_id.len() > 160 {
                 return Err("CC Switch profile id must look like app:provider".into());
@@ -418,7 +436,15 @@ impl ProviderSet {
     }
 }
 
-fn env_provider(id: &str, name: &str, kind: ProviderKind, url_key: &str, secret_key: &str, model_key: &str, default_model: &str) -> Option<Provider> {
+fn env_provider(
+    id: &str,
+    name: &str,
+    kind: ProviderKind,
+    url_key: &str,
+    secret_key: &str,
+    model_key: &str,
+    default_model: &str,
+) -> Option<Provider> {
     let secret = std::env::var(secret_key).unwrap_or_default();
     let base_url = std::env::var(url_key).unwrap_or_default();
     if secret.is_empty() || base_url.is_empty() {
@@ -437,11 +463,21 @@ fn env_provider(id: &str, name: &str, kind: ProviderKind, url_key: &str, secret_
 }
 
 pub(crate) fn startup_active(items: &[Provider]) -> &'static str {
-    if items.iter().any(|item| item.id == "grok") { "grok" } else { "local" }
+    if items.iter().any(|item| item.id == "grok") {
+        "grok"
+    } else {
+        "local"
+    }
 }
 
 pub fn validate(provider: &Provider) -> Result<(), String> {
-    if !provider.id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') || provider.id.is_empty() || provider.id.len() > 64 {
+    if !provider
+        .id
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        || provider.id.is_empty()
+        || provider.id.len() > 64
+    {
         return Err("provider id must be 1–64 letters, numbers, - or _".into());
     }
     if provider.name.trim().is_empty() || provider.name.chars().count() > 80 {
@@ -458,7 +494,9 @@ pub fn validate(provider: &Provider) -> Result<(), String> {
     }
     for key in &provider.secrets {
         if key.len() > 512 || key.chars().any(|ch| ch.is_control()) {
-            return Err("each fallback secret must be a single line of at most 512 characters".into());
+            return Err(
+                "each fallback secret must be a single line of at most 512 characters".into(),
+            );
         }
     }
     if provider.kind != ProviderKind::Local {
@@ -595,7 +633,10 @@ fn has_version_or_api_suffix(base: &str) -> bool {
         return true;
     }
     if let Some(last) = lower.rsplit('/').next() {
-        if last.starts_with('v') && last.len() >= 2 && last[1..].chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        if last.starts_with('v')
+            && last.len() >= 2
+            && last[1..].chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
             return true;
         }
     }
@@ -631,14 +672,22 @@ pub fn parse_model_list(json: &Value) -> Vec<FetchedModel> {
         } else {
             ["id", "model", "name"]
                 .iter()
-                .find_map(|key| item.get(*key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+                .find_map(|key| {
+                    item.get(*key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
                 .unwrap_or("")
                 .to_string()
         };
         if raw_id.is_empty() {
             continue;
         }
-        let id = raw_id.strip_prefix("models/").unwrap_or(&raw_id).to_string();
+        let id = raw_id
+            .strip_prefix("models/")
+            .unwrap_or(&raw_id)
+            .to_string();
         if !seen.insert(id.clone()) {
             continue;
         }
@@ -676,7 +725,9 @@ pub async fn fetch_upstream_models(
     if !secret.trim().is_empty() {
         match wire {
             Wire::Anthropic => {
-                req = req.header("x-api-key", secret.trim()).header("anthropic-version", "2023-06-01");
+                req = req
+                    .header("x-api-key", secret.trim())
+                    .header("anthropic-version", "2023-06-01");
             }
             Wire::Gemini => {
                 req = req.header("x-goog-api-key", secret.trim());
@@ -697,7 +748,10 @@ pub async fn fetch_upstream_models(
     if !status.is_success() {
         return Err(format!("模型列表接口返回 HTTP {}", status.as_u16()));
     }
-    let body: Value = resp.json().await.map_err(|_| "模型列表响应不是合法 JSON".to_string())?;
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|_| "模型列表响应不是合法 JSON".to_string())?;
     Ok(parse_model_list(&body))
 }
 
@@ -746,7 +800,11 @@ pub struct ProbeResponse {
 
 /// Probes candidate protocol routes in parallel (inspired by nomi-ai `gateway/probe/detect.go`)
 /// and fetches upstream `/models` when available.
-pub async fn probe_endpoint(http: &reqwest::Client, req: &ProbeRequest, fallback_provider: Option<&Provider>) -> ProbeResponse {
+pub async fn probe_endpoint(
+    http: &reqwest::Client,
+    req: &ProbeRequest,
+    fallback_provider: Option<&Provider>,
+) -> ProbeResponse {
     let base = req
         .base_url
         .as_deref()
@@ -759,8 +817,8 @@ pub async fn probe_endpoint(http: &reqwest::Client, req: &ProbeRequest, fallback
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let using_saved_secret = explicit_secret.is_none()
-        && fallback_provider.is_some_and(|p| p.has_any_secret());
+    let using_saved_secret =
+        explicit_secret.is_none() && fallback_provider.is_some_and(|p| p.has_any_secret());
     if using_saved_secret {
         let saved = fallback_provider.expect("checked is_some_and");
         if !saved.matches_saved_origin(base) {
@@ -781,7 +839,11 @@ pub async fn probe_endpoint(http: &reqwest::Client, req: &ProbeRequest, fallback
                 if !s.is_empty() {
                     Some(s)
                 } else {
-                    p.secrets.iter().map(String::as_str).map(str::trim).find(|k| !k.is_empty())
+                    p.secrets
+                        .iter()
+                        .map(String::as_str)
+                        .map(str::trim)
+                        .find(|k| !k.is_empty())
                 }
             })
         })
@@ -840,8 +902,17 @@ pub async fn probe_endpoint(http: &reqwest::Client, req: &ProbeRequest, fallback
         .model
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| fallback_provider.map(|p| p.model.as_str()).filter(|s| !s.is_empty()))
-        .or_else(|| preset.as_ref().map(|p| p.default_model.as_str()).filter(|s| !s.is_empty()))
+        .or_else(|| {
+            fallback_provider
+                .map(|p| p.model.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            preset
+                .as_ref()
+                .map(|p| p.default_model.as_str())
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or("probe-check")
         .to_string();
 
@@ -852,7 +923,8 @@ pub async fn probe_endpoint(http: &reqwest::Client, req: &ProbeRequest, fallback
         let test_model = test_model.clone();
         let full_url = req.full_url;
         set.spawn(async move {
-            let result = probe_one_wire(&http, wire, &candidate_base, &secret, &test_model, full_url).await;
+            let result =
+                probe_one_wire(&http, wire, &candidate_base, &secret, &test_model, full_url).await;
             (idx, candidate_base, result)
         });
     }
@@ -871,8 +943,13 @@ pub async fn probe_endpoint(http: &reqwest::Client, req: &ProbeRequest, fallback
 
     for (_, candidate_base, result) in collected {
         if result.reachable {
-            detected_urls.entry(result.wire.key().to_string()).or_insert(candidate_base);
-            if recommended_wire.is_none() || (result.authenticated && !results.iter().any(|r: &WireProbeResult| r.authenticated)) {
+            detected_urls
+                .entry(result.wire.key().to_string())
+                .or_insert(candidate_base);
+            if recommended_wire.is_none()
+                || (result.authenticated
+                    && !results.iter().any(|r: &WireProbeResult| r.authenticated))
+            {
                 recommended_wire = Some(result.wire);
             }
         }
@@ -880,7 +957,10 @@ pub async fn probe_endpoint(http: &reqwest::Client, req: &ProbeRequest, fallback
     }
 
     let fetch_wire = recommended_wire.or(req.wire).unwrap_or(Wire::OpenaiChat);
-    let fetch_base = detected_urls.get(fetch_wire.key()).map(String::as_str).unwrap_or(base);
+    let fetch_base = detected_urls
+        .get(fetch_wire.key())
+        .map(String::as_str)
+        .unwrap_or(base);
     let models = fetch_upstream_models(http, fetch_wire, fetch_base, &secret, req.full_url)
         .await
         .unwrap_or_default();
@@ -897,12 +977,22 @@ pub async fn probe_endpoint(http: &reqwest::Client, req: &ProbeRequest, fallback
     } else if any_reach && !secret.is_empty() {
         "端点可达，但鉴权被拒绝（请检查 API Key 或套餐额度）。".into()
     } else if any_reach {
-        format!("端点可达（未填写密钥），已识别 {} 条协议。", detected_urls.len())
+        format!(
+            "端点可达（未填写密钥），已识别 {} 条协议。",
+            detected_urls.len()
+        )
     } else {
         "未探测到可用协议，请检查地址与网络连接。".into()
     };
 
-    ProbeResponse { ok, recommended_wire, detected_urls, results, models, detail }
+    ProbeResponse {
+        ok,
+        recommended_wire,
+        detected_urls,
+        results,
+        models,
+        detail,
+    }
 }
 
 async fn probe_one_wire(
@@ -921,16 +1011,27 @@ async fn probe_one_wire(
         Wire::Gemini => gemini_url(base, model, false, full_url),
     };
     let payload = match wire {
-        Wire::OpenaiChat => json!({ "model": model, "messages": [{ "role": "user", "content": "hi" }], "max_tokens": 1 }),
+        Wire::OpenaiChat => {
+            json!({ "model": model, "messages": [{ "role": "user", "content": "hi" }], "max_tokens": 1 })
+        }
         Wire::OpenaiResponses => json!({ "model": model, "input": "hi", "max_output_tokens": 1 }),
-        Wire::Anthropic => json!({ "model": model, "max_tokens": 1, "messages": [{ "role": "user", "content": "hi" }] }),
-        Wire::Gemini => json!({ "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }], "generationConfig": { "maxOutputTokens": 1 } }),
+        Wire::Anthropic => {
+            json!({ "model": model, "max_tokens": 1, "messages": [{ "role": "user", "content": "hi" }] })
+        }
+        Wire::Gemini => {
+            json!({ "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }], "generationConfig": { "maxOutputTokens": 1 } })
+        }
     };
-    let mut req = http.post(&url).json(&payload).timeout(std::time::Duration::from_secs(6));
+    let mut req = http
+        .post(&url)
+        .json(&payload)
+        .timeout(std::time::Duration::from_secs(6));
     if !secret.is_empty() {
         match wire {
             Wire::Anthropic => {
-                req = req.header("x-api-key", secret).header("anthropic-version", "2023-06-01");
+                req = req
+                    .header("x-api-key", secret)
+                    .header("anthropic-version", "2023-06-01");
             }
             Wire::Gemini => {
                 req = req.header("x-goog-api-key", secret);
@@ -972,15 +1073,16 @@ async fn probe_one_wire(
     }
 }
 
-pub fn tool_schema() -> Value {
-    json!([
+pub fn tool_schema() -> &'static Value {
+    static SCHEMA: OnceLock<Value> = OnceLock::new();
+    SCHEMA.get_or_init(|| json!([
         { "type": "function", "function": { "name": "design_agent_read", "description": "Read page names and text already on the target page.", "parameters": { "type": "object", "properties": {}, "additionalProperties": false } } },
         { "type": "function", "function": { "name": "design_agent_generate", "description": "Create one editable page with nav, title, subtitle, three points, button and footer.", "parameters": { "type": "object", "properties": { "title": { "type": "string" }, "subtitle": { "type": "string" }, "features": { "type": "array", "items": { "type": "string" } }, "accent": { "type": "string" } }, "additionalProperties": false } } },
         { "type": "function", "function": { "name": "design_agent_adjust", "description": "Change text, fill, or corner radius on the target page. Name another page in the user message to switch.", "parameters": { "type": "object", "properties": { "text": { "type": "string" }, "fill": { "type": "string" }, "radius": { "type": "number" } }, "additionalProperties": false } } },
         { "type": "function", "function": { "name": "design_agent_layout", "description": "Snap existing text on the target page to an 8px rhythm.", "parameters": { "type": "object", "properties": {}, "additionalProperties": false } } },
         { "type": "function", "function": { "name": "design_agent_style", "description": "Recolor the target page frame.", "parameters": { "type": "object", "properties": { "fill": { "type": "string" } }, "additionalProperties": false } } },
         { "type": "function", "function": { "name": "design_agent_critique", "description": "Comment on the target page text without writing.", "parameters": { "type": "object", "properties": {}, "additionalProperties": false } } }
-    ])
+    ]))
 }
 
 #[cfg(test)]
@@ -1008,33 +1110,84 @@ mod tests {
         assert!(!json.contains("backup-secret-token"));
         assert!(json.contains("\"has_secret\":true"));
         assert!(json.contains("\"key_count\":2"));
-        assert_eq!(chat_url("http://127.0.0.1:15721/v1"), "http://127.0.0.1:15721/v1/chat/completions");
-        assert_eq!(chat_url("https://api.example.test"), "https://api.example.test/v1/chat/completions");
-        assert_eq!(chat_url("https://open.bigmodel.cn/api/paas/v4"), "https://open.bigmodel.cn/api/paas/v4/chat/completions");
-        assert_eq!(chat_url("https://ark.cn-beijing.volces.com/api/v3"), "https://ark.cn-beijing.volces.com/api/v3/chat/completions");
-        assert_eq!(chat_url("https://generativelanguage.googleapis.com/v1beta/openai"), "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
-        assert_eq!(responses_url("https://api.openai.com/v1", false), "https://api.openai.com/v1/responses");
-        assert_eq!(anthropic_url("https://api.anthropic.com"), "https://api.anthropic.com/v1/messages");
-        assert_eq!(gemini_url("https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-pro", true, false), "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse");
+        assert_eq!(
+            chat_url("http://127.0.0.1:15721/v1"),
+            "http://127.0.0.1:15721/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_url("https://api.example.test"),
+            "https://api.example.test/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_url("https://open.bigmodel.cn/api/paas/v4"),
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+        );
+        assert_eq!(
+            chat_url("https://ark.cn-beijing.volces.com/api/v3"),
+            "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+        );
+        assert_eq!(
+            chat_url("https://generativelanguage.googleapis.com/v1beta/openai"),
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        );
+        assert_eq!(
+            responses_url("https://api.openai.com/v1", false),
+            "https://api.openai.com/v1/responses"
+        );
+        assert_eq!(
+            anthropic_url("https://api.anthropic.com"),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            gemini_url(
+                "https://generativelanguage.googleapis.com/v1beta",
+                "gemini-2.5-pro",
+                true,
+                false
+            ),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        );
         assert_eq!(startup_active(&set.items), "local");
-        let (mode, label) = availability(&ProviderSet { items: vec![super::local_provider()], active: "local".into() });
+        let (mode, label) = availability(&ProviderSet {
+            items: vec![super::local_provider()],
+            active: "local".into(),
+        });
         assert_eq!(mode, "local");
         assert_eq!(label, "本机模式");
         let local = super::local_provider();
         assert!(local.secret.is_empty());
         assert_eq!(local.name, "本机模式");
-        set.items.insert(1, Provider { id: "grok".into(), name: "Grok".into(), kind: ProviderKind::Api, base_url: "https://grok.example/v1".into(), secret: "g".into(), model: "grok-4".into(), wire: Wire::OpenaiChat, ..Provider::default() });
+        set.items.insert(
+            1,
+            Provider {
+                id: "grok".into(),
+                name: "Grok".into(),
+                kind: ProviderKind::Api,
+                base_url: "https://grok.example/v1".into(),
+                secret: "g".into(),
+                model: "grok-4".into(),
+                wire: Wire::OpenaiChat,
+                ..Provider::default()
+            },
+        );
         assert_eq!(startup_active(&set.items), "grok");
-        let configured = ProviderSet { items: set.items.clone(), active: "grok".into() };
+        let configured = ProviderSet {
+            items: set.items.clone(),
+            active: "grok".into(),
+        };
         assert_eq!(availability(&configured).0, "configured");
     }
 
     #[test]
     fn parse_model_list_supports_openai_anthropic_ollama_and_gemini() {
-        let openai = parse_model_list(&json!({ "object": "list", "data": [{ "id": "gpt-5", "owned_by": "openai" }, { "id": "gpt-4.1" }] }));
+        let openai = parse_model_list(
+            &json!({ "object": "list", "data": [{ "id": "gpt-5", "owned_by": "openai" }, { "id": "gpt-4.1" }] }),
+        );
         assert_eq!(openai.len(), 2);
         assert_eq!(openai[0].id, "gpt-4.1");
-        let ollama = parse_model_list(&json!({ "models": [{ "name": "qwen2.5:14b" }, { "name": "models/gemini-2.5-pro" }] }));
+        let ollama = parse_model_list(
+            &json!({ "models": [{ "name": "qwen2.5:14b" }, { "name": "models/gemini-2.5-pro" }] }),
+        );
         assert_eq!(ollama[0].id, "gemini-2.5-pro");
         assert_eq!(ollama[1].id, "qwen2.5:14b");
     }
@@ -1083,42 +1236,69 @@ INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);"#;
 
     #[test]
     fn remove_reports_the_connection_the_next_turn_uses() {
-        let mut set = ProviderSet { items: vec![local_provider()], active: "local".into() };
+        let mut set = ProviderSet {
+            items: vec![local_provider()],
+            active: "local".into(),
+        };
         set.upsert(saved("qa-a", ProviderKind::Api)).unwrap();
-        set.upsert(saved("qa-deleted", ProviderKind::TokenPlan)).unwrap();
+        set.upsert(saved("qa-deleted", ProviderKind::TokenPlan))
+            .unwrap();
         set.activate("qa-a").unwrap();
         assert_eq!(set.remove("qa-deleted").unwrap(), "qa-a");
         assert_eq!(set.active, "qa-a");
         assert!(set.items.iter().all(|item| item.id != "qa-deleted"));
-        assert!(!serde_json::to_string(&set.views()).unwrap().contains("synthetic-qa-deleted-key"));
+        assert!(
+            !serde_json::to_string(&set.views())
+                .unwrap()
+                .contains("synthetic-qa-deleted-key")
+        );
         assert!(set.remove("qa-deleted").is_err());
         assert_eq!(set.active, "qa-a");
         assert!(set.remove("local").is_err());
         assert!(set.items.iter().any(|item| item.id == "local"));
         assert_eq!(set.remove("qa-a").unwrap(), "local");
         assert_eq!(set.active, "local");
-        assert!(set.views().iter().any(|item| item.id == "local" && item.active));
+        assert!(
+            set.views()
+                .iter()
+                .any(|item| item.id == "local" && item.active)
+        );
         assert!(set.views().iter().all(|item| item.id != "qa-a"));
     }
 
     #[tokio::test]
     async fn probe_detects_available_wires_and_fetches_models() {
         let app = axum::Router::new()
-            .route("/v1/chat/completions", axum::routing::post(|| async { axum::Json(json!({"choices":[{"message":{"content":"ok"}}]})) }))
-            .route("/v1/models", axum::routing::get(|| async { axum::Json(json!({"data":[{"id":"demo-model-a"},{"id":"demo-model-b"}]})) }));
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(|| async {
+                    axum::Json(json!({"choices":[{"message":{"content":"ok"}}]}))
+                }),
+            )
+            .route(
+                "/v1/models",
+                axum::routing::get(|| async {
+                    axum::Json(json!({"data":[{"id":"demo-model-a"},{"id":"demo-model-b"}]}))
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let http = reqwest::Client::new();
-        let res = probe_endpoint(&http, &ProbeRequest {
-            provider_id: None,
-            preset_id: None,
-            base_url: Some(format!("http://{addr}/v1")),
-            secret: Some("sk-test".into()),
-            wire: None,
-            model: Some("demo-model-a".into()),
-            full_url: false,
-        }, None).await;
+        let res = probe_endpoint(
+            &http,
+            &ProbeRequest {
+                provider_id: None,
+                preset_id: None,
+                base_url: Some(format!("http://{addr}/v1")),
+                secret: Some("sk-test".into()),
+                wire: None,
+                model: Some("demo-model-a".into()),
+                full_url: false,
+            },
+            None,
+        )
+        .await;
         assert!(res.ok, "{}", res.detail);
         assert_eq!(res.recommended_wire, Some(Wire::OpenaiChat));
         assert_eq!(res.models.len(), 2);
@@ -1127,7 +1307,10 @@ INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);"#;
 
     #[test]
     fn upsert_with_clear_secret_clears_single_and_pooled_secrets_immediately() {
-        let mut set = ProviderSet { items: vec![local_provider()], active: "local".into() };
+        let mut set = ProviderSet {
+            items: vec![local_provider()],
+            active: "local".into(),
+        };
         set.upsert(Provider {
             id: "api-demo".into(),
             name: "Demo".into(),
@@ -1141,7 +1324,11 @@ INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);"#;
             ..Provider::default()
         })
         .unwrap();
-        let before = set.views().into_iter().find(|p| p.id == "api-demo").unwrap();
+        let before = set
+            .views()
+            .into_iter()
+            .find(|p| p.id == "api-demo")
+            .unwrap();
         assert!(before.has_secret);
         assert_eq!(before.key_count, 2);
 
@@ -1160,7 +1347,11 @@ INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);"#;
             false,
         )
         .unwrap();
-        let preserved = set.views().into_iter().find(|p| p.id == "api-demo").unwrap();
+        let preserved = set
+            .views()
+            .into_iter()
+            .find(|p| p.id == "api-demo")
+            .unwrap();
         assert!(preserved.has_secret);
         assert_eq!(preserved.key_count, 2);
         assert_eq!(preserved.models, vec!["demo-v1", "demo-v2"]);
@@ -1180,7 +1371,11 @@ INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);"#;
             true,
         )
         .unwrap();
-        let cleared = set.views().into_iter().find(|p| p.id == "api-demo").unwrap();
+        let cleared = set
+            .views()
+            .into_iter()
+            .find(|p| p.id == "api-demo")
+            .unwrap();
         assert!(!cleared.has_secret);
         assert_eq!(cleared.key_count, 0);
         assert_eq!(cleared.models, vec!["demo-v1", "demo-v2"]);

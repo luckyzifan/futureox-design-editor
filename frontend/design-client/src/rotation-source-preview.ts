@@ -374,7 +374,9 @@ export function mountRotationSource(host: HTMLElement, options: {
     transformOrigin: '0 0', willChange: 'transform',
   })
   let paintFailed = false
+  let destroyed = false
   let destroyPaint: (() => void) | undefined
+  let cleanupImageListeners: (() => void) | undefined
   if (plan.paint.kind === 'solid') source.style.background = plan.paint.color
   else {
     source.style.visibility = 'hidden'
@@ -383,11 +385,23 @@ export function mountRotationSource(host: HTMLElement, options: {
     image.alt = ''
     image.draggable = false
     const reveal = () => {
+      if (destroyed) return
       source.style.visibility = ''
       for (const patch of patches) patch.style.visibility = ''
     }
+    const onError = () => {
+      if (destroyed) return
+      paintFailed = true
+      options.onPaintError?.()
+      destroyPaint?.()
+    }
+    cleanupImageListeners = () => {
+      image.removeEventListener('load', reveal)
+      image.removeEventListener('error', onError)
+      image.src = ''
+    }
     image.addEventListener('load', reveal)
-    image.addEventListener('error', () => { paintFailed = true; options.onPaintError?.(); destroyPaint?.() })
+    image.addEventListener('error', onError)
     image.src = plan.paint.src
     if (image.complete && image.naturalWidth > 0) reveal()
     Object.assign(image.style, { width: '100%', height: '100%', objectFit: plan.paint.fit, display: 'block' })
@@ -438,7 +452,6 @@ export function mountRotationSource(host: HTMLElement, options: {
     root.append(ownedHint)
   }
   host.append(root)
-  let destroyed = false
   let holding = false
   let waiting: import('./model').DesignDocument | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -512,6 +525,8 @@ export function mountRotationSource(host: HTMLElement, options: {
       holding = false
       waiting = undefined
       clearTimeout(timer)
+      cleanupImageListeners?.()
+      cleanupImageListeners = undefined
       restoreCanvasFeedbackVisibility(hidden)
       root.remove()
       options.onDestroy?.()

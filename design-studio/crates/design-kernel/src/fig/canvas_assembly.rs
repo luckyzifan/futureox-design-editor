@@ -1448,6 +1448,50 @@ pub fn document_from_canvas_generated(
     // Source receipts are inert metadata, never executable variable bindings.
     let mut metadata = serde_json::Map::new();
     for node in doc.nodes.values_mut() {
+        // Mirror TS import-fig.ts Futureox roundtrip hints so native Rust FIG
+        // import preserves Sketch scale-symbol containers and default-font
+        // text fallback metrics identically (#3966).
+        if importer.futureox_generator
+            && let Some(record) = records.get(&node.id)
+        {
+            if str_of(record, "type") == Some("INSTANCE")
+                && bool_of(record, "futureoxScaleSymbol") == Some(true)
+                && node.kind == "frame"
+                && let Some(component_id) = node.instance.as_ref().map(|i| i.component_id.clone())
+            {
+                node.bindings.insert("instanceOf".into(), component_id);
+                node.kind = "group".into();
+            }
+            if str_of(record, "type") == Some("TEXT")
+                && node.kind == "text"
+                && let Some(style) = node.text_style.as_deref_mut()
+                && style.font_id == "default"
+                && style.line_height_auto
+                && let Some(weight) = record
+                    .get("futureoxFallbackWeight")
+                    .and_then(Value::as_f64)
+                    .filter(|w| w.is_finite() && (1.0..=1000.0).contains(w))
+                && let Some(line) = str_of(record, "futureoxAutoLineHeight")
+                    .filter(|s| s.len() <= 32)
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v > 0.0 && *v <= 10.0)
+                && node.text_runs.iter().all(|run| {
+                    run.font_id
+                        .as_deref()
+                        .is_none_or(|f| f.is_empty() || f == "default")
+                        && run
+                            .weight
+                            .is_none_or(|rw| (rw - style.weight).abs() < f32::EPSILON)
+                })
+            {
+                style.weight = weight as f32;
+                style.line_height = line;
+                style.line_box_baseline.clear();
+                for run in node.text_runs.iter_mut() {
+                    run.weight = None;
+                }
+            }
+        }
         let fill_map = node
             .bindings
             .remove("figFillSlotMap")
@@ -1487,6 +1531,15 @@ pub fn document_from_canvas_generated(
             .is_some_and(|layout| layout.stacking_order.is_some())
         {
             version = version.max(31);
+        }
+        if matches!(
+            node.boolean_operation,
+            Some(
+                crate::boolean::Operation::CompoundNonzero
+                    | crate::boolean::Operation::CompoundEvenodd
+            )
+        ) {
+            version = version.max(16);
         }
         if !node.bindings.is_empty() {
             metadata.insert(
@@ -1584,6 +1637,29 @@ pub(super) fn attach_children(
         }
     }
     Ok(root_ordered)
+}
+
+pub(super) fn fig_boolean_operation(
+    change: &Value,
+    futureox_generator: bool,
+) -> Result<Option<crate::boolean::Operation>, Error> {
+    match str_of(change, "booleanOperation") {
+        Some("INTERSECT") => Ok(Some(crate::boolean::Operation::Intersect)),
+        Some("SUBTRACT") => Ok(Some(crate::boolean::Operation::Subtract)),
+        Some("XOR")
+            if futureox_generator && bool_of(change, "futureoxCompoundEvenodd") == Some(true) =>
+        {
+            Ok(Some(crate::boolean::Operation::CompoundEvenodd))
+        }
+        Some("XOR") => Ok(Some(crate::boolean::Operation::Exclude)),
+        None | Some("UNION")
+            if futureox_generator && bool_of(change, "futureoxCompoundNonzero") == Some(true) =>
+        {
+            Ok(Some(crate::boolean::Operation::CompoundNonzero))
+        }
+        None | Some("UNION") => Ok(Some(crate::boolean::Operation::Union)),
+        Some(other) => Err(Error::Unsupported(format!("booleanOperation={other}"))),
+    }
 }
 
 /// Native `.fig` import into the kernel document model.

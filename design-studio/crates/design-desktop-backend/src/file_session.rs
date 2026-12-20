@@ -41,6 +41,73 @@ pub struct FileSessions {
     open: HashMap<PathBuf, Session>,
 }
 
+pub(crate) struct PreparedAdmit {
+    len: u64,
+    modified: Option<SystemTime>,
+    readonly: bool,
+    immutable: bool,
+}
+
+pub(crate) struct PreparedPoll {
+    pub(crate) path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    mode_readonly: bool,
+    immutable: bool,
+}
+
+pub(crate) struct PollSnapshot {
+    readonly: bool,
+    immutable: bool,
+    external_lock: bool,
+    hash: String,
+    same_meta: bool,
+}
+
+impl PollSnapshot {
+    pub(crate) fn finish(self, path: &Path) -> Result<FileAccess> {
+        let hash = if self.same_meta {
+            self.hash.clone()
+        } else {
+            storage::file_hash(path, document_byte_limit())?.unwrap_or_else(|| self.hash.clone())
+        };
+        let changed = hash != self.hash;
+        Ok(FileAccess {
+            readonly: self.readonly || self.external_lock,
+            immutable: self.immutable,
+            external_lock: self.external_lock,
+            hash,
+            changed,
+        })
+    }
+}
+
+pub(crate) fn prepare_admit(path: &Path) -> Result<PreparedAdmit> {
+    let meta = storage::checked_metadata(path)?
+        .ok_or_else(|| BackendError::new("NOT_FOUND", "File does not exist"))?;
+    let (readonly, immutable) = classify(path, &meta)?;
+    Ok(PreparedAdmit {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        readonly,
+        immutable,
+    })
+}
+
+pub(crate) fn prepare_poll(path: &Path) -> Result<PreparedPoll> {
+    let path = storage::document_path(path)?;
+    let meta = storage::checked_metadata(&path)?
+        .ok_or_else(|| BackendError::new("NOT_FOUND", "File does not exist"))?;
+    let (mode_readonly, immutable) = classify(&path, &meta)?;
+    Ok(PreparedPoll {
+        path,
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        mode_readonly,
+        immutable,
+    })
+}
+
 impl FileSessions {
     pub fn new() -> Self {
         Self {
@@ -48,15 +115,22 @@ impl FileSessions {
         }
     }
 
-    pub fn admit(&mut self, mut opened: OpenedDocument) -> Result<OpenedDocument> {
+    pub(crate) fn admit_prepared(
+        &mut self,
+        mut opened: OpenedDocument,
+        prepared: PreparedAdmit,
+    ) -> Result<OpenedDocument> {
         let path = opened.path.clone();
-        let meta = storage::checked_metadata(&path)?
-            .ok_or_else(|| BackendError::new("NOT_FOUND", "File does not exist"))?;
-        let (readonly, immutable) = classify(&path, &meta)?;
+        let PreparedAdmit {
+            len,
+            modified,
+            readonly,
+            immutable,
+        } = prepared;
         if let Some(session) = self.open.get_mut(&path) {
             session.hash = opened.hash.clone();
-            session.len = meta.len();
-            session.modified = meta.modified().ok();
+            session.len = len;
+            session.modified = modified;
             session.immutable = immutable;
             if readonly {
                 session.readonly = true;
@@ -97,8 +171,8 @@ impl FileSessions {
             immutable,
             external_lock: false,
             hash: opened.hash.clone(),
-            len: meta.len(),
-            modified: meta.modified().ok(),
+            len,
+            modified,
         };
         if !readonly {
             match try_exclusive(&path) {
@@ -126,9 +200,8 @@ impl FileSessions {
         Ok(opened)
     }
 
-    pub fn write_gate(&self, path: &Path) -> Result<()> {
-        let path = storage::document_path(path)?;
-        match self.open.get(&path) {
+    pub(crate) fn write_gate_normalized(&self, path: &Path) -> Result<()> {
+        match self.open.get(path) {
             Some(session) if session.external_lock => Err(BackendError::new(
                 "FILE_LOCKED",
                 "Another window already has this file open for editing",
@@ -142,9 +215,12 @@ impl FileSessions {
         }
     }
 
-    pub fn note_saved(&mut self, path: &Path, hash: &str) -> Result<()> {
-        let path = storage::document_path(path)?;
-        let meta = storage::checked_metadata(&path)?;
+    pub(crate) fn note_saved_prepared(
+        &mut self,
+        path: PathBuf,
+        meta: Option<fs::Metadata>,
+        hash: &str,
+    ) -> Result<()> {
         if let Some(session) = self.open.get_mut(&path) {
             session.hash = hash.to_string();
             if let Some(meta) = meta {
@@ -181,29 +257,51 @@ impl FileSessions {
         Ok(())
     }
 
-    pub fn release(&mut self, path: &Path) -> Result<()> {
-        let path = storage::document_path(path)?;
-        self.open.remove(&path);
-        Ok(())
+    pub(crate) fn release_normalized(&mut self, path: &Path) {
+        self.open.remove(path);
     }
 
-    pub fn poll(&mut self, path: &Path) -> Result<FileAccess> {
-        let path = storage::document_path(path)?;
-        let meta = storage::checked_metadata(&path)?
-            .ok_or_else(|| BackendError::new("NOT_FOUND", "File does not exist"))?;
-        let (mode_readonly, immutable) = classify(&path, &meta)?;
+    /// Read-lock fast path for `poll`: succeeds without acquiring a write lock
+    /// whenever the tracked lock state already matches the filesystem state.
+    pub(crate) fn poll_read_only(&self, prepared: &PreparedPoll) -> Result<Option<PollSnapshot>> {
         let session = self
             .open
-            .get_mut(&path)
+            .get(&prepared.path)
             .ok_or_else(|| BackendError::new("NOT_FOUND", "That file is not open in this window"))?;
-        if mode_readonly {
+        let steady = if prepared.mode_readonly {
+            session.readonly
+                && session.immutable == prepared.immutable
+                && !session.exclusive
+                && !session.external_lock
+                && session.lock_file.is_none()
+        } else {
+            session.exclusive
+        };
+        if !steady {
+            return Ok(None);
+        }
+        Ok(Some(PollSnapshot {
+            readonly: session.readonly,
+            immutable: session.immutable,
+            external_lock: session.external_lock,
+            hash: session.hash.clone(),
+            same_meta: session.len == prepared.len && session.modified == prepared.modified,
+        }))
+    }
+
+    pub(crate) fn poll_update(&mut self, prepared: &PreparedPoll) -> Result<PollSnapshot> {
+        let session = self
+            .open
+            .get_mut(&prepared.path)
+            .ok_or_else(|| BackendError::new("NOT_FOUND", "That file is not open in this window"))?;
+        if prepared.mode_readonly {
             session.readonly = true;
-            session.immutable = immutable;
+            session.immutable = prepared.immutable;
             session.exclusive = false;
             session.external_lock = false;
             session.lock_file = None;
         } else if !session.exclusive {
-            match try_exclusive(&path) {
+            match try_exclusive(&prepared.path) {
                 Ok(file) => {
                     session.lock_file = Some(file);
                     session.exclusive = true;
@@ -222,23 +320,15 @@ impl FileSessions {
                 Err(LockFail::Io(_)) => {}
             }
         }
-        let same_meta = session.len == meta.len() && session.modified == meta.modified().ok();
-        let hash = if same_meta {
-            session.hash.clone()
-        } else {
-            storage::file_hash(&path, document_byte_limit())?
-                .unwrap_or_else(|| session.hash.clone())
-        };
-        let changed = hash != session.hash;
-        if mode_readonly {
-            session.immutable = immutable;
+        if prepared.mode_readonly {
+            session.immutable = prepared.immutable;
         }
-        Ok(FileAccess {
-            readonly: session.readonly || session.external_lock,
+        Ok(PollSnapshot {
+            readonly: session.readonly,
             immutable: session.immutable,
             external_lock: session.external_lock,
-            hash,
-            changed,
+            hash: session.hash.clone(),
+            same_meta: session.len == prepared.len && session.modified == prepared.modified,
         })
     }
 }

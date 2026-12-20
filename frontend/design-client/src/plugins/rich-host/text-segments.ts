@@ -69,7 +69,17 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
       run?.strikethrough ? 'STRIKETHROUGH' : run?.underline ? 'UNDERLINE' : 'NONE',
     textCase: (run?: TextRun) => {
       const value = run?.textCase ?? style?.textCase
-      return value === 'upper' ? 'UPPER' : value === 'lower' ? 'LOWER' : value === 'title' ? 'TITLE' : 'ORIGINAL'
+      return value === 'upper'
+        ? 'UPPER'
+        : value === 'lower'
+          ? 'LOWER'
+          : value === 'title'
+            ? 'TITLE'
+            : value === 'smallCaps'
+              ? 'SMALL_CAPS'
+              : value === 'smallCapsForced'
+                ? 'SMALL_CAPS_FORCED'
+                : 'ORIGINAL'
     },
     lineHeight: (run?: TextRun) => {
       if (run?.lineHeight !== undefined)
@@ -269,6 +279,8 @@ export function parseFigmaRangeTextCase(value: unknown): TextCase | undefined {
   if (value === 'UPPER') return 'upper'
   if (value === 'LOWER') return 'lower'
   if (value === 'TITLE') return 'title'
+  if (value === 'SMALL_CAPS') return 'smallCaps'
+  if (value === 'SMALL_CAPS_FORCED') return 'smallCapsForced'
   throw new PluginApiError('unsupported_api', `Range textCase ${String(value)} is not available`)
 }
 

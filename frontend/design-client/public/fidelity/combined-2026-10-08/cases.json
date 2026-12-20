@@ -2771,8 +2771,8 @@
   },
   {
     "id": "MaterialQA-light-0",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: amount=depth*refraction, opacity=lightIntensity; independent depth, dispersion and lightAngle are not implemented by this kernel schema.",
+    "strictComparable": true,
+    "mappingNote": "Explicit independent material parameters; all nonzero external pixel differences remain failures.",
     "figmaNodeId": "62:5",
     "figmaEffects": [
       {
@@ -2788,7 +2788,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-light-0",
       "name": "MaterialQA-light-0",
       "pages": [
@@ -2850,8 +2850,15 @@
               "kind": "glass",
               "radius": 0,
               "amount": 0,
-              "opacity": 0.5,
-              "color": "#000000"
+              "opacity": 1,
+              "color": "#000000",
+              "glass": {
+                "depth": 8,
+                "refraction": 0,
+                "dispersion": 0,
+                "lightAngle": 0,
+                "lightIntensity": 0.5
+              }
             }
           ]
         }
@@ -2873,8 +2880,8 @@
   },
   {
     "id": "MaterialQA-light-90",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: amount=depth*refraction, opacity=lightIntensity; independent depth, dispersion and lightAngle are not implemented by this kernel schema.",
+    "strictComparable": true,
+    "mappingNote": "Explicit independent material parameters; all nonzero external pixel differences remain failures.",
     "figmaNodeId": "62:7",
     "figmaEffects": [
       {
@@ -2890,7 +2897,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-light-90",
       "name": "MaterialQA-light-90",
       "pages": [
@@ -2952,8 +2959,15 @@
               "kind": "glass",
               "radius": 0,
               "amount": 0,
-              "opacity": 0.5,
-              "color": "#000000"
+              "opacity": 1,
+              "color": "#000000",
+              "glass": {
+                "depth": 8,
+                "refraction": 0,
+                "dispersion": 0,
+                "lightAngle": 90,
+                "lightIntensity": 0.5
+              }
             }
           ]
         }
@@ -2975,8 +2989,8 @@
   },
   {
     "id": "MaterialQA-light-180",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: amount=depth*refraction, opacity=lightIntensity; independent depth, dispersion and lightAngle are not implemented by this kernel schema.",
+    "strictComparable": true,
+    "mappingNote": "Explicit independent material parameters; all nonzero external pixel differences remain failures.",
     "figmaNodeId": "62:9",
     "figmaEffects": [
       {
@@ -2992,7 +3006,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-light-180",
       "name": "MaterialQA-light-180",
       "pages": [
@@ -3054,8 +3068,15 @@
               "kind": "glass",
               "radius": 0,
               "amount": 0,
-              "opacity": 0.5,
-              "color": "#000000"
+              "opacity": 1,
+              "color": "#000000",
+              "glass": {
+                "depth": 8,
+                "refraction": 0,
+                "dispersion": 0,
+                "lightAngle": 180,
+                "lightIntensity": 0.5
+              }
             }
           ]
         }
@@ -3077,8 +3098,8 @@
   },
   {
     "id": "MaterialQA-light-270",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: amount=depth*refraction, opacity=lightIntensity; independent depth, dispersion and lightAngle are not implemented by this kernel schema.",
+    "strictComparable": true,
+    "mappingNote": "Explicit independent material parameters; all nonzero external pixel differences remain failures.",
     "figmaNodeId": "62:11",
     "figmaEffects": [
       {
@@ -3094,7 +3115,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-light-270",
       "name": "MaterialQA-light-270",
       "pages": [
@@ -3156,8 +3177,15 @@
               "kind": "glass",
               "radius": 0,
               "amount": 0,
-              "opacity": 0.5,
-              "color": "#000000"
+              "opacity": 1,
+              "color": "#000000",
+              "glass": {
+                "depth": 8,
+                "refraction": 0,
+                "dispersion": 0,
+                "lightAngle": 270,
+                "lightIntensity": 0.5
+              }
             }
           ]
         }
@@ -3179,8 +3207,8 @@
   },
   {
     "id": "MaterialQA-light-strong",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: amount=depth*refraction, opacity=lightIntensity; independent depth, dispersion and lightAngle are not implemented by this kernel schema.",
+    "strictComparable": true,
+    "mappingNote": "Explicit independent material parameters; all nonzero external pixel differences remain failures.",
     "figmaNodeId": "62:13",
     "figmaEffects": [
       {
@@ -3196,7 +3224,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-light-strong",
       "name": "MaterialQA-light-strong",
       "pages": [
@@ -3259,7 +3287,14 @@
               "radius": 0,
               "amount": 0,
               "opacity": 1,
-              "color": "#000000"
+              "color": "#000000",
+              "glass": {
+                "depth": 8,
+                "refraction": 0,
+                "dispersion": 0,
+                "lightAngle": 45,
+                "lightIntensity": 1
+              }
             }
           ]
         }
@@ -3281,8 +3316,8 @@
   },
   {
     "id": "MaterialQA-depth-1",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: amount=depth*refraction, opacity=lightIntensity; independent depth, dispersion and lightAngle are not implemented by this kernel schema.",
+    "strictComparable": true,
+    "mappingNote": "Explicit independent material parameters; all nonzero external pixel differences remain failures.",
     "figmaNodeId": "62:15",
     "figmaEffects": [
       {
@@ -3298,7 +3333,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-depth-1",
       "name": "MaterialQA-depth-1",
       "pages": [
@@ -3711,9 +3746,16 @@
             {
               "kind": "glass",
               "radius": 0,
-              "amount": 0.5,
-              "opacity": 0,
-              "color": "#000000"
+              "amount": 0,
+              "opacity": 1,
+              "color": "#000000",
+              "glass": {
+                "depth": 1,
+                "refraction": 0.5,
+                "dispersion": 0,
+                "lightAngle": 45,
+                "lightIntensity": 0
+              }
             }
           ]
         }
@@ -3735,8 +3777,8 @@
   },
   {
     "id": "MaterialQA-depth-8",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: amount=depth*refraction, opacity=lightIntensity; independent depth, dispersion and lightAngle are not implemented by this kernel schema.",
+    "strictComparable": true,
+    "mappingNote": "Explicit independent material parameters; all nonzero external pixel differences remain failures.",
     "figmaNodeId": "62:33",
     "figmaEffects": [
       {
@@ -3752,7 +3794,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-depth-8",
       "name": "MaterialQA-depth-8",
       "pages": [
@@ -4165,9 +4207,16 @@
             {
               "kind": "glass",
               "radius": 0,
-              "amount": 4.0,
-              "opacity": 0,
-              "color": "#000000"
+              "amount": 0,
+              "opacity": 1,
+              "color": "#000000",
+              "glass": {
+                "depth": 8,
+                "refraction": 0.5,
+                "dispersion": 0,
+                "lightAngle": 45,
+                "lightIntensity": 0
+              }
             }
           ]
         }
@@ -4189,8 +4238,8 @@
   },
   {
     "id": "MaterialQA-depth-24",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: amount=depth*refraction, opacity=lightIntensity; independent depth, dispersion and lightAngle are not implemented by this kernel schema.",
+    "strictComparable": true,
+    "mappingNote": "Explicit independent material parameters; all nonzero external pixel differences remain failures.",
     "figmaNodeId": "62:51",
     "figmaEffects": [
       {
@@ -4206,7 +4255,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-depth-24",
       "name": "MaterialQA-depth-24",
       "pages": [
@@ -4619,9 +4668,16 @@
             {
               "kind": "glass",
               "radius": 0,
-              "amount": 12.0,
-              "opacity": 0,
-              "color": "#000000"
+              "amount": 0,
+              "opacity": 1,
+              "color": "#000000",
+              "glass": {
+                "depth": 24,
+                "refraction": 0.5,
+                "dispersion": 0,
+                "lightAngle": 45,
+                "lightIntensity": 0
+              }
             }
           ]
         }
@@ -4643,8 +4699,8 @@
   },
   {
     "id": "MaterialQA-refraction-1",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: amount=depth*refraction, opacity=lightIntensity; independent depth, dispersion and lightAngle are not implemented by this kernel schema.",
+    "strictComparable": true,
+    "mappingNote": "Explicit independent material parameters; all nonzero external pixel differences remain failures.",
     "figmaNodeId": "62:69",
     "figmaEffects": [
       {
@@ -4660,7 +4716,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-refraction-1",
       "name": "MaterialQA-refraction-1",
       "pages": [
@@ -5073,9 +5129,16 @@
             {
               "kind": "glass",
               "radius": 0,
-              "amount": 8,
-              "opacity": 0,
-              "color": "#000000"
+              "amount": 0,
+              "opacity": 1,
+              "color": "#000000",
+              "glass": {
+                "depth": 8,
+                "refraction": 1,
+                "dispersion": 0,
+                "lightAngle": 45,
+                "lightIntensity": 0
+              }
             }
           ]
         }
@@ -5097,8 +5160,8 @@
   },
   {
     "id": "MaterialQA-dispersion-half",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: amount=depth*refraction, opacity=lightIntensity; independent depth, dispersion and lightAngle are not implemented by this kernel schema.",
+    "strictComparable": true,
+    "mappingNote": "Explicit independent material parameters; all nonzero external pixel differences remain failures.",
     "figmaNodeId": "62:87",
     "figmaEffects": [
       {
@@ -5114,7 +5177,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-dispersion-half",
       "name": "MaterialQA-dispersion-half",
       "pages": [
@@ -5527,9 +5590,16 @@
             {
               "kind": "glass",
               "radius": 0,
-              "amount": 4.0,
-              "opacity": 0,
-              "color": "#000000"
+              "amount": 0,
+              "opacity": 1,
+              "color": "#000000",
+              "glass": {
+                "depth": 8,
+                "refraction": 0.5,
+                "dispersion": 0.5,
+                "lightAngle": 45,
+                "lightIntensity": 0
+              }
             }
           ]
         }
@@ -5551,8 +5621,8 @@
   },
   {
     "id": "MaterialQA-dispersion-without-refraction",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: amount=depth*refraction, opacity=lightIntensity; independent depth, dispersion and lightAngle are not implemented by this kernel schema.",
+    "strictComparable": true,
+    "mappingNote": "Explicit independent material parameters; all nonzero external pixel differences remain failures.",
     "figmaNodeId": "62:105",
     "figmaEffects": [
       {
@@ -5568,7 +5638,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-dispersion-without-refraction",
       "name": "MaterialQA-dispersion-without-refraction",
       "pages": [
@@ -5982,8 +6052,15 @@
               "kind": "glass",
               "radius": 0,
               "amount": 0,
-              "opacity": 0,
-              "color": "#000000"
+              "opacity": 1,
+              "color": "#000000",
+              "glass": {
+                "depth": 8,
+                "refraction": 0,
+                "dispersion": 1,
+                "lightAngle": 45,
+                "lightIntensity": 0
+              }
             }
           ]
         }

@@ -90,7 +90,10 @@ impl CooldownTracker {
         if secs == 0 {
             return;
         }
-        self.entries.insert(provider_id.to_string(), (Instant::now() + Duration::from_secs(secs), reason));
+        self.entries.insert(
+            provider_id.to_string(),
+            (Instant::now() + Duration::from_secs(secs), reason),
+        );
     }
 
     pub fn clear(&mut self, provider_id: &str) {
@@ -98,7 +101,9 @@ impl CooldownTracker {
     }
 
     pub fn is_cooled(&self, provider_id: &str) -> bool {
-        self.entries.get(provider_id).is_some_and(|(until, _)| Instant::now() < *until)
+        self.entries
+            .get(provider_id)
+            .is_some_and(|(until, _)| Instant::now() < *until)
     }
 
     pub fn active_list(&self) -> Vec<CooldownInfo> {
@@ -163,7 +168,9 @@ pub fn resolve_candidates(
             }
             if p.kind != ProviderKind::Local
                 && !p.base_for_wire(p.wire).trim().is_empty()
-                && (p.kind == ProviderKind::CcSwitch || !p.effective_secrets().is_empty() || crate::privacy::is_local_url(p.base_for_wire(p.wire)))
+                && (p.kind == ProviderKind::CcSwitch
+                    || !p.effective_secrets().is_empty()
+                    || crate::privacy::is_local_url(p.base_for_wire(p.wire)))
             {
                 ordered.push(p.clone());
             }
@@ -181,6 +188,112 @@ pub fn resolve_candidates(
     let mut result = healthy;
     result.extend(cooled);
     result
+}
+
+const MAX_HEALTH_ENTRIES: usize = 64;
+const FAILURE_LATENCY_PENALTY_MS: f64 = 500.0;
+
+#[derive(Debug, Clone, Copy)]
+struct ProviderHealthEntry {
+    ewma_latency_ms: f64,
+    consecutive_failures: u32,
+}
+
+/// Content-free, bounded, deterministic EWMA health & latency tracker for
+/// adaptive multi-provider failover routing. Never stores prompts, payloads,
+/// or raw error text.
+#[derive(Debug, Clone, Default)]
+pub struct ProviderHealthTracker {
+    entries: HashMap<String, ProviderHealthEntry>,
+}
+
+impl ProviderHealthTracker {
+    pub fn record_success(&mut self, provider_id: &str, latency_ms: f64) {
+        if !latency_ms.is_finite() || latency_ms < 0.0 {
+            return;
+        }
+        let clamped = latency_ms.min(60_000.0);
+        if let Some(entry) = self.entries.get_mut(provider_id) {
+            entry.ewma_latency_ms = entry.ewma_latency_ms * 0.7 + clamped * 0.3;
+            entry.consecutive_failures = 0;
+            return;
+        }
+        if self.entries.len() >= MAX_HEALTH_ENTRIES {
+            return;
+        }
+        self.entries.insert(
+            provider_id.to_string(),
+            ProviderHealthEntry {
+                ewma_latency_ms: clamped,
+                consecutive_failures: 0,
+            },
+        );
+    }
+
+    pub fn record_failure(&mut self, provider_id: &str) {
+        if let Some(entry) = self.entries.get_mut(provider_id) {
+            entry.consecutive_failures = entry.consecutive_failures.saturating_add(1).min(16);
+            return;
+        }
+        if self.entries.len() >= MAX_HEALTH_ENTRIES {
+            return;
+        }
+        self.entries.insert(
+            provider_id.to_string(),
+            ProviderHealthEntry {
+                ewma_latency_ms: 1_000.0,
+                consecutive_failures: 1,
+            },
+        );
+    }
+
+    pub fn score_ms(&self, provider_id: &str) -> Option<f64> {
+        self.entries.get(provider_id).map(|entry| {
+            entry.ewma_latency_ms
+                + f64::from(entry.consecutive_failures) * FAILURE_LATENCY_PENALTY_MS
+        })
+    }
+}
+
+/// Health-aware candidate resolution. Preserves primary selection, explicit
+/// `fallback_order`, privacy rules, and cooldown ordering; when automatic
+/// failover discovery (`fallback_order.is_empty()`) chooses among multiple
+/// healthy backups, prefers backups with lower observed EWMA latency and fewer
+/// consecutive failures.
+pub fn resolve_candidates_with_health(
+    set: &ProviderSet,
+    primary_id: Option<&str>,
+    cfg: &GatewayConfig,
+    cooldowns: &CooldownTracker,
+    health: &ProviderHealthTracker,
+) -> Vec<Provider> {
+    let mut candidates = resolve_candidates(set, primary_id, cfg, cooldowns);
+    if !cfg.fallback_order.is_empty() || candidates.len() <= 2 {
+        return candidates;
+    }
+    let healthy_count = candidates
+        .iter()
+        .take_while(|p| !cooldowns.is_cooled(&p.id))
+        .count();
+    let active_primary_id = primary_id
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| set.active().map(|p| p.id.as_str()));
+    // Keep a healthy explicit/active primary pinned at index 0; adaptively rank
+    // only the healthy auto-discovered fallback tail.
+    let rank_start = usize::from(
+        healthy_count > 0 && active_primary_id.is_some_and(|pid| candidates[0].id == pid),
+    );
+    if healthy_count > rank_start + 1 {
+        candidates[rank_start..healthy_count].sort_by(|a, b| {
+            match (health.score_ms(&a.id), health.score_ms(&b.id)) {
+                (Some(sa), Some(sb)) => sa.total_cmp(&sb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        });
+    }
+    candidates
 }
 
 #[cfg(test)]
@@ -204,7 +317,11 @@ mod tests {
     #[test]
     fn resolves_fallback_order_and_deprioritizes_cooled_providers() {
         let set = ProviderSet {
-            items: vec![make_provider("primary"), make_provider("backup1"), make_provider("backup2")],
+            items: vec![
+                make_provider("primary"),
+                make_provider("backup1"),
+                make_provider("backup2"),
+            ],
             active: "primary".into(),
         };
         let cfg = GatewayConfig {
@@ -214,15 +331,64 @@ mod tests {
         };
         let mut cd = CooldownTracker::default();
         let list = resolve_candidates(&set, None, &cfg, &cd);
-        assert_eq!(list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["primary", "backup1", "backup2"]);
+        assert_eq!(
+            list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["primary", "backup1", "backup2"]
+        );
 
         cd.mark("primary", 60, "HTTP 429".into());
         let list2 = resolve_candidates(&set, None, &cfg, &cd);
-        assert_eq!(list2.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["backup1", "backup2", "primary"]);
+        assert_eq!(
+            list2.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["backup1", "backup2", "primary"]
+        );
 
         // Empty fallback_order with auto_fallback=true still discovers other configured remote providers
         let auto_cfg = GatewayConfig::default();
         let list3 = resolve_candidates(&set, None, &auto_cfg, &CooldownTracker::default());
-        assert_eq!(list3.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["primary", "backup1", "backup2"]);
+        assert_eq!(
+            list3.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["primary", "backup1", "backup2"]
+        );
+    }
+
+    #[test]
+    fn health_aware_routing_prefers_faster_healthy_auto_backups_and_pins_primary() {
+        let set = ProviderSet {
+            items: vec![
+                make_provider("primary"),
+                make_provider("slow"),
+                make_provider("fast"),
+                make_provider("flaky"),
+            ],
+            active: "primary".into(),
+        };
+        let auto_cfg = GatewayConfig::default();
+        let mut health = ProviderHealthTracker::default();
+        health.record_success("primary", 900.0);
+        health.record_success("slow", 850.0);
+        health.record_success("fast", 120.0);
+        health.record_success("flaky", 100.0);
+        health.record_failure("flaky"); // +500 ms penalty => 600 ms > fast(120 ms)
+
+        let cd = CooldownTracker::default();
+        let ordered = resolve_candidates_with_health(&set, None, &auto_cfg, &cd, &health);
+        // Primary stays pinned at index 0; healthy auto-backups rank fast -> flaky -> slow.
+        assert_eq!(
+            ordered.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["primary", "fast", "flaky", "slow"]
+        );
+
+        // Explicit fallback_order stays strictly respected without reordering.
+        let explicit_cfg = GatewayConfig {
+            auto_fallback: true,
+            fallback_order: vec!["slow".into(), "fast".into()],
+            ..GatewayConfig::default()
+        };
+        let explicit = resolve_candidates_with_health(&set, None, &explicit_cfg, &cd, &health);
+        assert_eq!(
+            explicit.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["primary", "slow", "fast"]
+        );
     }
 }

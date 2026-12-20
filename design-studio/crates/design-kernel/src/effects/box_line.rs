@@ -96,24 +96,25 @@ fn filter_exact_edge_line<const CLAMP_EDGES: bool, const CHANNELS: usize>(
     let denominator = f64::from(2 * radius as i32 + 1);
     let mut sum = [0_f64; CHANNELS];
     // Window at 0: samples 0..=radius, bounded by the line or by its edge.
-    for index in 0..=radius {
-        let pixel = if CLAMP_EDGES {
-            &source[index.min(len - 1)]
-        } else if index < len {
-            &source[index]
-        } else {
-            break;
-        };
+    // All samples satisfy `exact_line_by_exponents`, so multiplying an edge
+    // sample by its exact replication count is exact in binary64 (O(1)).
+    let direct_end = (radius + 1).min(len);
+    for pixel in &source[..direct_end] {
         for (s, value) in sum.iter_mut().zip(pixel) {
             *s += f64::from(*value);
         }
     }
-    // A replicated boundary also counts the `radius` samples before 0.
     if CLAMP_EDGES {
-        for _ in 0..radius {
-            for (s, value) in sum.iter_mut().zip(&source[0]) {
-                *s += f64::from(*value);
+        if radius + 1 > len {
+            let tail_repeat = f64::from((radius + 1 - len) as u32);
+            for (s, value) in sum.iter_mut().zip(&source[len - 1]) {
+                *s += tail_repeat * f64::from(*value);
             }
+        }
+        // A replicated boundary also counts the `radius` samples before 0.
+        let lead_repeat = f64::from(radius as u32);
+        for (s, value) in sum.iter_mut().zip(&source[0]) {
+            *s += lead_repeat * f64::from(*value);
         }
     }
     let emit = |out: &mut [f32; CHANNELS], sum: &[f64; CHANNELS]| {

@@ -105,8 +105,8 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.currentPage` | supported | Get and set the editor’s active page. |
 | `figma.currentPage.selection` | supported | Get and set the active page selection. |
 | `figma.currentPage.appendChild` | supported | Reparents while preserving world position, then local x/y can be set. |
-| `figma.currentPage.findAll` | partial | Walks at most 2000 nodes. The callback runs inside the plugin sandbox. |
-| `figma.currentPage.findOne` | partial | Same walk limit as findAll. |
+| `figma.currentPage.findAll` | partial | Walks at most 10,000 nodes by default (host-narrowable via `limits.findNodes`) and throws a structured `plugin_limit` error on overflow. The callback runs inside the plugin sandbox. |
+| `figma.currentPage.findOne` | partial | Same host-configurable walk limit (default 10,000) as `findAll`. |
 | `figma.root` | supported | Document name and page children. The root is not a frame. |
 | `figma.notify` | supported | Shows the editor status line and the plugin log. No toast UI. |
 | `figma.closePlugin` | supported | Flushes pending edits, then stops the script. The message is returned to the host. |
@@ -134,8 +134,8 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.y` | supported | Parent-local translation y of the node origin. |
 | `SceneNode.width` | supported | Local width. Minimum 0.01. |
 | `SceneNode.height` | supported | Local height. Minimum 0.01. |
-| `SceneNode.resize` | partial | Sets width and height. Figma constraints are not re-solved; this matches resizeWithoutConstraints. |
-| `SceneNode.resizeWithoutConstraints` | partial | Same implementation as resize. |
+| `SceneNode.resize` | supported | Sets width and height while solving child layout constraints (MIN, CENTER, MAX, STRETCH, SCALE) and re-anchoring reference bounds. |
+| `SceneNode.resizeWithoutConstraints` | supported | Sets width and height directly without moving or scaling constrained children. |
 | `SceneNode.visible` | supported | Authored visibility. |
 | `SceneNode.locked` | supported | Locked nodes reject later edits, as in the editor. |
 | `SceneNode.opacity` | supported | 0 to 1. |
@@ -150,7 +150,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.strokes` | partial | Same paint types as fills. A gradient or image stroke is not reported as SOLID. One strokeWeight is written onto every stroke. Unsupported paints throw on write and stay on the node. |
 | `SceneNode.strokeWeight` | partial | Creates one black stroke when the node has none. |
 | `SceneNode.strokeAlign` | partial | CENTER, INSIDE, or OUTSIDE. |
-| `SceneNode.strokeCap` | partial | NONE, BUTT, ROUND, or SQUARE. Arrow caps throw. |
+| `SceneNode.strokeCap` | supported | NONE, BUTT, ROUND, SQUARE, ARROW_LINES, ARROW_EQUILATERAL, TRIANGLE_FILLED, DIAMOND_FILLED, and CIRCLE_FILLED. |
 | `SceneNode.strokeJoin` | partial | MITER, BEVEL, or ROUND. |
 | `SceneNode.dashPattern` | partial | A list of dash lengths stored on the first stroke. |
 | `SceneNode.cornerRadius` | partial | One number writes all four corners. Mixed corners read as figma.mixed. |
@@ -158,10 +158,14 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.topRightRadius` | supported | Independent corner radius. |
 | `SceneNode.bottomRightRadius` | supported | Independent corner radius. |
 | `SceneNode.bottomLeftRadius` | supported | Independent corner radius. |
-| `SceneNode.effects` | partial | DROP_SHADOW, INNER_SHADOW, LAYER_BLUR, and BACKGROUND_BLUR. Other effects throw. |
+| `SceneNode.effects` | partial | DROP_SHADOW, INNER_SHADOW, LAYER_BLUR, BACKGROUND_BLUR, PROGRESSIVE_BLUR, GLASS, NOISE, and TEXTURE. Other effects throw. |
 | `SceneNode.constraints` | partial | MIN, CENTER, MAX, STRETCH, and SCALE. Setting constraints clears authored reference size. |
 | `SceneNode.clipsContent` | supported | Frame clip flag. |
-| `FrameNode.layoutMode` | partial | NONE, HORIZONTAL, or VERTICAL. Grid layout is not written. Reading grid reports GRID, which is not a Figma value. |
+| `FrameNode.layoutMode` | supported | NONE, HORIZONTAL, VERTICAL, or GRID. |
+| `FrameNode.gridColumnCount` | supported | Gets and sets the column count (1–64) on a GRID layout frame and updates `gridColumns` track length. |
+| `FrameNode.gridRowCount` | supported | Gets and sets the row count (1–64) on a GRID layout frame. |
+| `FrameNode.gridColumns` | supported | Gets and sets column tracks (`FIXED`, `FLEX`, `HUG`, or CSS track template strings) on a GRID layout frame. |
+| `FrameNode.gridRows` | supported | Gets and sets row tracks (`FIXED`, `FLEX`, `HUG`, or CSS track template strings) on a GRID layout frame. |
 | `FrameNode.itemSpacing` | partial | Main-axis gap. Set layoutMode first when the frame has no layout. |
 | `FrameNode.paddingTop` | partial | Auto-layout padding. |
 | `FrameNode.paddingRight` | partial | Auto-layout padding. |
@@ -188,8 +192,8 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.insertChild` | supported | Index is the final sibling index. |
 | `SceneNode.remove` | supported | Deletes the subtree. |
 | `SceneNode.clone` | partial | Uses editor duplicate. Figma places a page-level or free-section frame or section to the right by the world-bounds width plus 40, and leaves other selections in place above the source. Sketch steps +10,+10. |
-| `SceneNode.findAll` | partial | At most 2000 visited nodes. |
-| `SceneNode.findOne` | partial | At most 2000 visited nodes. |
+| `SceneNode.findAll` | partial | Walks at most 10,000 nodes by default (host-narrowable via `limits.findNodes`) and throws a structured `plugin_limit` error on overflow. |
+| `SceneNode.findOne` | partial | Same host-configurable walk limit (default 10,000) as `findAll`. |
 | `ComponentNode.createInstance` | supported | Local component only. No team library. |
 | `InstanceNode.detachInstance` | partial | Detaches a resolved outer instance. A brand-new instance is committed before detach. |
 | `PageNode.name` | supported | Renames a page. |
@@ -242,7 +246,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.getRelaunchData` | supported | Reads descriptions written by `setRelaunchData`. Nodes with none return an empty object. |
 | `SceneNode.boundVariables` | partial | Reads official VARIABLE_ALIAS shapes for scalar bindings written by setBoundVariable across width, height, opacity, characters, visible, fontSize, itemSpacing, padding, and corner radii, plus fills and strokes paint color/opacity/width. |
 | `TextNode.getStyledTextSegments` | partial | Reads UTF-16 ranges and groups equal adjacent styles. Supports fontSize, fontWeight, fontStyle, textDecoration, textCase, lineHeight, letterSpacing, paragraphSpacing, and paragraphIndent. |
-| `figma.currentPage.findAllWithCriteria` | partial | Filters by types only, up to 2000 nodes. pluginData criteria throws. |
+| `figma.currentPage.findAllWithCriteria` | partial | Filters by types only, up to the host `findNodes` limit (default 10,000). `pluginData` criteria throws. |
 | `figma.createNodeFromSvg` | partial | Imports the SVG through the editor SVG importer and returns the created root. Scripts, external URLs, and animation are rejected. A multi-root import is grouped. The import is its own undo step. |
 | `figma.createPaintStyle` | partial | Creates a local paint style. name, description and paints can be set. No cloud library or style key. |
 | `figma.createTextStyle` | partial | Creates a local text style. name, description, fontName, fontSize, lineHeight, letterSpacing, textCase, textDecoration, and paragraph spacing can be set. |
@@ -261,7 +265,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.layoutPositioning` | partial | AUTO or ABSOLUTE. ABSOLUTE sets sizing.absolute. |
 | `SceneNode.minWidth` | partial | minWidth, maxWidth, minHeight, and maxHeight write sizing limits. null resets the default bound. |
 | `TextNode.textAutoResize` | partial | NONE, WIDTH_AND_HEIGHT, HEIGHT, or TRUNCATE. TRUNCATE clears wrapping and does not clip glyphs. |
-| `TextNode.textCase` | partial | ORIGINAL, UPPER, or LOWER. TITLE and small caps throw. |
+| `TextNode.textCase` | supported | ORIGINAL, UPPER, LOWER, TITLE, SMALL_CAPS, or SMALL_CAPS_FORCED (including text ranges and text styles). |
 | `TextNode.textDecoration` | partial | NONE, UNDERLINE, or STRIKETHROUGH on the whole string. |
 | `TextNode.paragraphSpacing` | partial | 0 to 10000. |
 | `TextNode.paragraphIndent` | partial | -10000 to 10000. |
@@ -276,7 +280,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `TextNode.setRangeFontName` | partial | Writes loaded family/weight on `[start, end)` and `getRangeFontName` reads it back (or `figma.mixed`). |
 | `TextNode.setRangeFills` | partial | Writes `SOLID` fill color on `[start, end)` and `getRangeFills` reads it back (or `figma.mixed`). |
 | `TextNode.setRangeTextDecoration` | supported | Writes `NONE`, `UNDERLINE`, or `STRIKETHROUGH` on `[start, end)` and `getRangeTextDecoration` reads it back. |
-| `TextNode.setRangeTextCase` | supported | Writes `ORIGINAL`, `UPPER`, `LOWER`, or `TITLE` on `[start, end)` and `getRangeTextCase` reads it back. |
+| `TextNode.setRangeTextCase` | supported | Writes `ORIGINAL`, `UPPER`, `LOWER`, `TITLE`, `SMALL_CAPS`, or `SMALL_CAPS_FORCED` on `[start, end)` and `getRangeTextCase` reads it back. |
 | `TextNode.setRangeLetterSpacing` | supported | Writes `PIXELS` or `PERCENT` `letterSpacing` on `[start, end)` and `getRangeLetterSpacing` reads it back. |
 | `TextNode.setRangeLineHeight` | supported | Writes `AUTO`, `PERCENT`, or `PIXELS` `lineHeight` on `[start, end)` and `getRangeLineHeight` reads it back. |
 | `TextNode.setRangeHyperlink` | partial | Writes `http://`, `https://`, or `mailto:` URL targets (or `null`) on `[start, end)` and `getRangeHyperlink` reads it back. |

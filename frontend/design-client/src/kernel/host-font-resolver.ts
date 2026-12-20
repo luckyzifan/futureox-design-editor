@@ -181,7 +181,7 @@ type FontBridge = NonNullable<DesktopBridge['fonts']>
 type IndexedCatalog = {
   byPostscript: Map<string, DesktopFont>
   byFull: Map<string, DesktopFont>
-  byFamily: Map<string, { regular?: DesktopFont; fallback?: DesktopFont }>
+  byFamily: Map<string, DesktopFont[]>
   latinFallback?: DesktopFont
   cjkFallback?: DesktopFont
 }
@@ -190,6 +190,139 @@ const STALE_FONT_ERROR_CODES = new Set(['FONT_CHANGED', 'FONT_NOT_FOUND'])
 const listedFontsCache = new WeakMap<FontBridge, Promise<readonly DesktopFont[]>>()
 const indexedCatalogCache = new WeakMap<readonly DesktopFont[], IndexedCatalog>()
 const invalidationListeners = new Set<(bridge?: FontBridge) => void>()
+
+function isRegularStyleCompact(style: string): boolean {
+  return (
+    style === '' ||
+    style === 'regular' ||
+    style === 'book' ||
+    style === 'normal' ||
+    style === 'plain' ||
+    style === 'roman'
+  )
+}
+
+function parseStyleWeightAndItalic(rawStyle: string): { weight: number; italic: boolean } | undefined {
+  const compact = compactHostFontName(rawStyle)
+  if (!compact) return { weight: 400, italic: false }
+  let body = compact
+  let italic = false
+  if (body.endsWith('italic')) {
+    italic = true
+    body = body.slice(0, -6)
+  } else if (body.endsWith('oblique')) {
+    italic = true
+    body = body.slice(0, -7)
+  }
+  // Strip leading numeric weight prefixes such as "65medium" or "55regular".
+  body = body.replace(/^\d+/, '')
+  if (body === '' || body === 'regular' || body === 'book' || body === 'normal' || body === 'plain' || body === 'roman') {
+    return { weight: 400, italic }
+  }
+  if (body === 'thin' || body === 'hairline') return { weight: 100, italic }
+  if (body === 'extralight' || body === 'ultralight') return { weight: 200, italic }
+  if (body === 'light') return { weight: 300, italic }
+  if (body === 'medium') return { weight: 500, italic }
+  if (body === 'semibold' || body === 'demibold' || body === 'demi') return { weight: 600, italic }
+  if (body === 'bold') return { weight: 700, italic }
+  if (body === 'extrabold' || body === 'ultrabold') return { weight: 800, italic }
+  if (body === 'black' || body === 'heavy') return { weight: 900, italic }
+  return undefined
+}
+
+function isNumericVersionToken(token: string): boolean {
+  return /^\d+(?:\.\d+)*$/.test(token)
+}
+
+function parseSourceFontLookup(rawName: string): {
+  aliases: string[]
+  baseFamily?: string
+  weight?: number
+  italic?: boolean
+} {
+  const tokens = rawName
+    .split(/[-_\s\u00a0]+/)
+    .filter((token) => token.length > 0)
+  if (tokens.length < 2) return { aliases: [] }
+  const nonNumeric: string[] = []
+  let hadNumeric = false
+  for (let i = 0; i < tokens.length; i++) {
+    if (i > 0 && isNumericVersionToken(tokens[i])) {
+      hadNumeric = true
+      continue
+    }
+    nonNumeric.push(tokens[i])
+  }
+  const aliases: string[] = []
+  if (hadNumeric && nonNumeric.length > 0) {
+    const stripped = compactHostFontName(nonNumeric.join(''))
+    if ([...stripped].length >= 4) aliases.push(stripped)
+  }
+  const last = nonNumeric[nonNumeric.length - 1]
+  const parsedStyle = last ? parseStyleWeightAndItalic(last) : undefined
+  if (parsedStyle && nonNumeric.length >= 2) {
+    const baseFamily = compactHostFontName(nonNumeric.slice(0, -1).join(''))
+    if ([...baseFamily].length >= 4) {
+      return {
+        aliases,
+        baseFamily,
+        weight: parsedStyle.weight,
+        italic: parsedStyle.italic,
+      }
+    }
+  }
+  return { aliases }
+}
+
+function latinFallbackTier(ps: string, family: string, style: string): number {
+  const regular = isRegularStyleCompact(style)
+  if (ps === '.sfnsregular') return 0
+  if (ps === 'helvetica' || (family === 'helvetica' && regular)) return 1
+  if ((family === 'segoeui' && regular) || ps === 'segoeui') return 2
+  if ((family === 'arial' && regular) || ps === 'arialmt' || ps === 'arial') return 3
+  if ((family === 'notosans' && regular) || ps === 'notosansregular') return 4
+  if ((family === 'dejavusans' && regular) || ps === 'dejavusans') return 5
+  if ((family === 'liberationsans' && regular) || ps === 'liberationsans') return 6
+  if ((family === 'ubuntu' && regular) || ps === 'ubunturegular' || ps === 'ubuntu') return 7
+  return Number.POSITIVE_INFINITY
+}
+
+function cjkFallbackTier(ps: string, family: string, style: string): number {
+  const regular = isRegularStyleCompact(style)
+  if (ps === 'pingfangscregular' || (family === 'pingfangsc' && regular)) return 0
+  if ((family === 'microsoftyaheiui' && regular) || ps === 'microsoftyaheiui') return 1
+  if ((family === 'microsoftyahei' && regular) || ps === 'microsoftyahei') return 2
+  if ((family === 'microsoftjhengheiui' && regular) || ps === 'microsoftjhengheiui') return 3
+  if ((family === 'notosanscjksc' && regular) || ps === 'notosanscjkscregular') return 4
+  if ((family === 'sourcehansanssc' && regular) || ps === 'sourcehansansscregular') return 5
+  if ((family === 'wenquanyimicrohei' && regular) || ps === 'wenquanyimicrohei') return 6
+  if ((family === 'wenquanyizenhei' && regular) || ps === 'wenquanyizenhei') return 7
+  if ((family === 'simhei' && regular) || ps === 'simhei') return 8
+  return Number.POSITIVE_INFINITY
+}
+
+function pickFamilyRegularFace(faces: readonly DesktopFont[] | undefined): DesktopFont | undefined {
+  if (!faces || faces.length === 0) return undefined
+  for (const font of faces) {
+    if (isRegularStyleCompact(compactHostFontName(font.style || ''))) return font
+  }
+  return faces[0]
+}
+
+function pickFamilyStyleFace(
+  faces: readonly DesktopFont[] | undefined,
+  targetWeight: number,
+  targetItalic: boolean,
+): DesktopFont | undefined {
+  if (!faces || faces.length === 0) return undefined
+  for (const font of faces) {
+    const parsed = parseStyleWeightAndItalic(font.style || '')
+    if (parsed && parsed.weight === targetWeight && parsed.italic === targetItalic) {
+      return font
+    }
+  }
+  return undefined
+}
 
 export function isStaleDesktopFontError(result: DesktopResult<unknown> | undefined): boolean {
   return !!result && result.status === 'error' && STALE_FONT_ERROR_CODES.has(result.code)
@@ -270,10 +403,11 @@ function indexDesktopFonts(catalog: readonly DesktopFont[]): IndexedCatalog {
   if (cached) return cached
   const byPostscript = new Map<string, DesktopFont>()
   const byFull = new Map<string, DesktopFont>()
-  const byFamily = new Map<string, { regular?: DesktopFont; fallback?: DesktopFont }>()
-  let sfnsFallback: DesktopFont | undefined
-  let helveticaFallback: DesktopFont | undefined
+  const byFamily = new Map<string, DesktopFont[]>()
+  let latinFallback: DesktopFont | undefined
+  let bestLatinTier = Number.POSITIVE_INFINITY
   let cjkFallback: DesktopFont | undefined
+  let bestCjkTier = Number.POSITIVE_INFINITY
   for (const font of catalog) {
     if (typeof font.id !== 'string' || !font.id) continue
     const ps = compactHostFontName(font.postscript || '')
@@ -285,24 +419,27 @@ function indexDesktopFonts(catalog: readonly DesktopFont[]): IndexedCatalog {
     if (family) {
       let bucket = byFamily.get(family)
       if (!bucket) {
-        bucket = {}
+        bucket = []
         byFamily.set(family, bucket)
       }
-      const isRegular = style === 'regular' || style === 'book' || style === 'normal'
-      if (isRegular && !bucket.regular) bucket.regular = font
-      else if (!isRegular && !bucket.fallback) bucket.fallback = font
+      bucket.push(font)
     }
-    if (!sfnsFallback && ps === '.sfnsregular') sfnsFallback = font
-    if (!helveticaFallback && (ps === 'helvetica' || (family === 'helvetica' && style === 'regular'))) {
-      helveticaFallback = font
+    const latinTier = latinFallbackTier(ps, family, style)
+    if (latinTier < bestLatinTier) {
+      bestLatinTier = latinTier
+      latinFallback = font
     }
-    if (!cjkFallback && ps === 'pingfangscregular') cjkFallback = font
+    const cjkTier = cjkFallbackTier(ps, family, style)
+    if (cjkTier < bestCjkTier) {
+      bestCjkTier = cjkTier
+      cjkFallback = font
+    }
   }
   cached = {
     byPostscript,
     byFull,
     byFamily,
-    latinFallback: sfnsFallback ?? helveticaFallback,
+    latinFallback,
     cjkFallback,
   }
   indexedCatalogCache.set(catalog, cached)
@@ -374,12 +511,24 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
         unresolvedCount++
         continue
       }
-      const familyBucket = indexed.byFamily.get(wanted)
-      const bestFont =
+      let bestFont =
         indexed.byPostscript.get(wanted) ??
         indexed.byFull.get(wanted) ??
-        familyBucket?.regular ??
-        familyBucket?.fallback
+        pickFamilyRegularFace(indexed.byFamily.get(wanted))
+      if (!bestFont) {
+        const parsed = parseSourceFontLookup(rawName)
+        for (const alias of parsed.aliases) {
+          bestFont = indexed.byPostscript.get(alias) ?? indexed.byFull.get(alias)
+          if (bestFont) break
+        }
+        if (!bestFont && parsed.baseFamily && parsed.weight !== undefined && parsed.italic !== undefined) {
+          bestFont = pickFamilyStyleFace(
+            indexed.byFamily.get(parsed.baseFamily),
+            parsed.weight,
+            parsed.italic,
+          )
+        }
+      }
       if (bestFont) {
         if (selectedIds.length < MAX_HOST_FONTS && !seenIds.has(bestFont.id)) {
           seenIds.add(bestFont.id)

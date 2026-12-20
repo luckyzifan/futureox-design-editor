@@ -641,14 +641,12 @@ pub fn main_with_args(argv: impl Iterator<Item = String>) -> Result<(), String> 
 // Serve mode for frontend/design-desktop/src/native-render.mjs.
 // ---------------------------------------------------------------------------
 
-// Some Windows driver stacks (hybrid GPUs, remote or virtual displays) block
-// adapter/device creation indefinitely. `auto` falls back to the exact CPU
-// tiled renderer instead of stalling the first frame; an explicitly named
+// Driver stacks on hybrid GPUs, remote displays, or degraded environments can
+// block adapter/device creation indefinitely. `auto` falls back to the exact
+// CPU tiled renderer instead of stalling the first frame; an explicitly named
 // backend keeps reporting the failure.
-#[cfg(windows)]
 const GPU_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
-#[cfg(windows)]
 fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, String> {
     if backends.is_empty() {
         return Ok(None);
@@ -684,6 +682,12 @@ fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, 
     }
 }
 
+struct ServeGpuPolicy {
+    backends: Backends,
+    allow_gpu_recreate: bool,
+    auto_cpu_fallback: bool,
+}
+
 fn serve(a: Args) -> Result<(), String> {
     let font = if let Some(path) = &a.font {
         Some(read(path, 32 * 1024 * 1024)?)
@@ -704,27 +708,17 @@ fn serve(a: Args) -> Result<(), String> {
         "cpu" => Backends::empty(),
         _ => return Err("Unknown backend".into()),
     };
-    #[cfg(windows)]
-    let gpu = acquire_gpu(backends, a.backend == "auto")?;
-    #[cfg(not(windows))]
-    let gpu = if backends.is_empty() {
-        None
-    } else {
-        Some(poll::block_on(NativeGpu::new(backends))?)
-    };
+    let auto_cpu_fallback = a.backend == "auto";
+    let gpu = acquire_gpu(backends, auto_cpu_fallback)?;
     // A CPU backend renders through the Sketch-parity tiled host, keeping the
     // debugging counters the bridge protocol was shaped around.
     let cpu_tiled = a.cpu_tiled || gpu.is_none();
-    let allow_gpu_recreate = !backends.is_empty() && !cpu_tiled;
-    serve_loop(
-        gpu,
-        font,
-        cpu_tiled,
-        a.serve_protocol,
-        frame_shm,
+    let policy = ServeGpuPolicy {
         backends,
-        allow_gpu_recreate,
-    )
+        allow_gpu_recreate: !backends.is_empty() && !cpu_tiled,
+        auto_cpu_fallback,
+    };
+    serve_loop(gpu, font, cpu_tiled, a.serve_protocol, frame_shm, policy)
 }
 
 #[derive(Default)]
@@ -737,15 +731,36 @@ struct NativeServeTiles {
     full_frames: usize,
 }
 
+fn activate_cpu_tiled_fallback(
+    cpu_tiled: &mut bool,
+    host: &mut Option<TiledFrameHost>,
+    engine: Option<&mut Engine>,
+) {
+    *cpu_tiled = true;
+    if let Some(engine) = engine {
+        engine.tiled_renderer_mut().set_flags(RenderFeatureFlags {
+            rasterize_concurrently: true,
+            ..RenderFeatureFlags::default()
+        });
+    }
+    if host.is_none() {
+        *host = Some(TiledFrameHost::new());
+    }
+}
+
 fn recover_lost_gpu(
     gpu: &mut Option<NativeGpu>,
     backend: &mut Option<String>,
     native_tiles: &mut NativeServeTiles,
-    engine: Option<&Engine>,
-    backends: wgpu::Backends,
-    allow_gpu_recreate: bool,
+    engine: Option<&mut Engine>,
+    host: &mut Option<TiledFrameHost>,
+    cpu_tiled: &mut bool,
+    policy: &ServeGpuPolicy,
 ) -> Result<bool, String> {
     if !gpu.as_ref().is_some_and(NativeGpu::is_device_lost) {
+        if gpu.is_none() && host.is_none() && !*cpu_tiled && !policy.backends.is_empty() {
+            return Err("GPU_DEVICE_LOST: native GPU device is unavailable".into());
+        }
         return Ok(false);
     }
     // Clear every cached tile surface and drop the lost device before creating
@@ -753,13 +768,12 @@ fn recover_lost_gpu(
     native_tiles.cache.clear();
     *gpu = None;
     *backend = None;
-    if !allow_gpu_recreate {
+    if !policy.allow_gpu_recreate {
         return Err("GPU_DEVICE_LOST: native GPU device was lost".into());
     }
     eprintln!("Native GPU device lost; clearing tile cache and recreating device");
-    let recreated = poll::block_on(NativeGpu::new(backends));
-    match recreated {
-        Ok(mut replacement) => {
+    match acquire_gpu(policy.backends, false) {
+        Ok(Some(mut replacement)) => {
             if let Some(engine) = engine {
                 replacement.set_memory_ledger(engine.gpu_memory_ledger());
             }
@@ -767,6 +781,17 @@ fn recover_lost_gpu(
             *gpu = Some(replacement);
             Ok(true)
         }
+        Ok(None) if policy.auto_cpu_fallback => {
+            eprintln!("Native GPU unavailable after loss; falling back to CPU tiled renderer");
+            activate_cpu_tiled_fallback(cpu_tiled, host, engine);
+            Ok(true)
+        }
+        Err(error) if policy.auto_cpu_fallback => {
+            eprintln!("Native GPU recovery failed ({error}); falling back to CPU tiled renderer");
+            activate_cpu_tiled_fallback(cpu_tiled, host, engine);
+            Ok(true)
+        }
+        Ok(None) => Err("GPU_DEVICE_LOST: device recovery returned no GPU adapter".into()),
         Err(error) => Err(format!("GPU_DEVICE_LOST: device recovery failed ({error})")),
     }
 }
@@ -795,11 +820,10 @@ fn serve_pan_reuse_requires_host_opt_in() {
 fn serve_loop(
     mut gpu: Option<NativeGpu>,
     font: Option<Vec<u8>>,
-    cpu_tiled: bool,
+    mut cpu_tiled: bool,
     protocol: Protocol,
     mut frame_shm: Option<FrameShm>,
-    backends: wgpu::Backends,
-    allow_gpu_recreate: bool,
+    policy: ServeGpuPolicy,
 ) -> Result<(), String> {
     use std::io::{BufRead, Read, Write};
     let mut backend = gpu.as_ref().map(|g| g.description().backend.clone());
@@ -932,9 +956,10 @@ fn serve_loop(
                         &mut gpu,
                         &mut backend,
                         &mut native_tiles,
-                        engine.as_ref(),
-                        backends,
-                        allow_gpu_recreate,
+                        engine.as_mut(),
+                        &mut host,
+                        &mut cpu_tiled,
+                        &policy,
                     ) {
                         Err(err)
                     } else {
@@ -956,9 +981,10 @@ fn serve_loop(
                                     &mut gpu,
                                     &mut backend,
                                     &mut native_tiles,
-                                    engine.as_ref(),
-                                    backends,
-                                    allow_gpu_recreate,
+                                    engine.as_mut(),
+                                    &mut host,
+                                    &mut cpu_tiled,
+                                    &policy,
                                 ) {
                                     Ok(true) => serve_frame(
                                         protocol,

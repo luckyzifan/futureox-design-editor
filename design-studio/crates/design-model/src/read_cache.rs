@@ -13,18 +13,33 @@ use std::{
     hash::{BuildHasher, Hash},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU8, AtomicU64, Ordering},
     },
 };
 
+const MAX_FREQ: u8 = 3;
 const EMPTY_SLOT: u32 = u32::MAX;
 
 struct Entry<K, V> {
     key: K,
     hash: u64,
     value: Arc<V>,
-    recent: AtomicBool,
+    frequency: AtomicU8,
     bytes: usize,
+}
+impl<K, V> Entry<K, V> {
+    // Approximate eviction credit. Readers can share the lock. Saturated
+    // entries need no further writes to the per-entry counter.
+    fn touch(&self) {
+        let seen = self.frequency.load(Ordering::Relaxed);
+        if seen < MAX_FREQ {
+            let _ = self
+                .frequency
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    (n < MAX_FREQ).then_some(n + 1)
+                });
+        }
+    }
 }
 
 pub struct ReadCache<K, V> {
@@ -156,7 +171,7 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
         let hash = self.hash_key(key);
         let slot_idx = self.find_slot(key, hash)?;
         let entry = self.slots[slot_idx].as_ref().expect("located cache slot");
-        entry.recent.store(true, Ordering::Relaxed);
+        entry.touch();
         self.hits.fetch_add(1, Ordering::Relaxed);
         Some(entry.value.clone())
     }
@@ -166,7 +181,7 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
         let hash = self.hash_key(&key);
         if let Some(slot_idx) = self.find_slot(&key, hash) {
             let entry = self.slots[slot_idx].as_ref().expect("located cache slot");
-            entry.recent.store(true, Ordering::Relaxed);
+            entry.touch();
             self.hits.fetch_add(1, Ordering::Relaxed);
             return entry.value.clone();
         }
@@ -174,14 +189,16 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
         if bytes > self.limit || self.capacity == 0 {
             return value;
         }
-        while self.bytes + bytes > self.limit || self.len >= self.capacity {
+        while self.bytes > self.limit - bytes || self.len >= self.capacity {
             let Some(old_idx) = self.order.pop_front() else {
                 break;
             };
             let entry = self.slots[old_idx as usize]
                 .as_ref()
                 .expect("cache order contains a resident slot");
-            if entry.recent.swap(false, Ordering::Relaxed) {
+            let credit = entry.frequency.load(Ordering::Relaxed);
+            if credit != 0 {
+                entry.frequency.store(credit - 1, Ordering::Relaxed);
                 self.order.push_back(old_idx);
             } else {
                 let old_hash = entry.hash;
@@ -198,7 +215,7 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
             key,
             hash,
             value: value.clone(),
-            recent: AtomicBool::new(false),
+            frequency: AtomicU8::new(0),
             bytes,
         };
         let slot_idx = if let Some(reused) = self.free.pop() {
@@ -284,28 +301,28 @@ mod tests {
         }
 
         let mut cache: ReadCache<Colliding, u32> = ReadCache::new(1024, 16);
-        let mut expected_order: VecDeque<(u32, bool)> = VecDeque::new();
+        let mut expected_order: VecDeque<(u32, u8)> = VecDeque::new();
         for step in 0u32..512 {
             // Touch an existing item periodically to exercise second-chance rotation.
             if let Some(&(front_id, _)) = expected_order.front()
                 && step % 3 == 0
             {
                 assert_eq!(*cache.get(&Colliding(front_id)).unwrap(), front_id);
-                expected_order[0].1 = true;
+                expected_order[0].1 = (expected_order[0].1 + 1).min(MAX_FREQ);
             }
             cache.insert(Colliding(step), step, 1);
             while expected_order.len() >= 16 {
                 let (old, recent) = expected_order.pop_front().unwrap();
-                if recent {
-                    expected_order.push_back((old, false));
+                if recent > 0 {
+                    expected_order.push_back((old, recent - 1));
                 } else {
                     break;
                 }
             }
-            expected_order.push_back((step, false));
+            expected_order.push_back((step, 0));
             assert_eq!(cache.len, expected_order.len());
             for &(id, _) in &expected_order {
-                // Verify resident entries are still reachable via lookup without mutating `recent`.
+                // Verify resident entries are still reachable via lookup without mutating the frequency.
                 let hash = cache.hash_key(&Colliding(id));
                 let slot = cache
                     .find_slot(&Colliding(id), hash)
@@ -313,5 +330,23 @@ mod tests {
                 assert_eq!(*cache.slots[slot].as_ref().unwrap().value, id);
             }
         }
+    }
+
+    #[test]
+    fn saturated_hot_entries_survive_multi_pass_scan_bursts() {
+        let mut cache = ReadCache::new(4, 4);
+        let hot = cache.insert(0, vec![0], 1);
+        for i in 1..4 {
+            cache.insert(i, vec![i], 1);
+        }
+        // Saturate entry 0 to MAX_FREQ (= 3).
+        for _ in 0..8 {
+            assert!(Arc::ptr_eq(&cache.get(&0).unwrap(), &hot));
+        }
+        // A scan burst of 6 one-hit items must not evict the hot entry.
+        for i in 10..16 {
+            cache.insert(i, vec![i], 1);
+        }
+        assert!(cache.get(&0).is_some());
     }
 }

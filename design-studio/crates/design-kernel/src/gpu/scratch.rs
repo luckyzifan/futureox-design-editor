@@ -23,11 +23,11 @@ fn take(slot: &'static std::thread::LocalKey<RefCell<Vec<f32>>>) -> Vec<f32> {
 }
 
 /// `Compiler::install_program` rejects an aggregate above 8_000_000 floats.
-/// Vec growth stops at the next power of two, 8_388_608 words.
-const MAX_SPARE_BYTES: usize = 8_388_608 * 4;
+/// Vec growth stops at the next power of two, 8_388_608 `f32` words (32 MiB).
+const MAX_SPARE_WORDS: usize = 8_388_608;
 
 fn recycle(slot: &'static std::thread::LocalKey<RefCell<Vec<f32>>>, mut values: Vec<f32>) {
-    if values.capacity() == 0 || values.capacity() > MAX_SPARE_BYTES {
+    if values.capacity() == 0 || values.capacity() > MAX_SPARE_WORDS {
         return;
     }
     values.clear();
@@ -203,5 +203,24 @@ mod tests {
             packet(&mut fresh, &base),
             "clipped drag pose"
         );
+    }
+
+    #[test]
+    fn oversize_spare_buffers_beyond_word_cap_are_dropped() {
+        let _ = take_curves();
+        let _ = take_vertices();
+        assert_eq!(curve_spare_capacity(), 0);
+
+        recycle_curves(Vec::with_capacity(MAX_SPARE_WORDS + 1));
+        assert_eq!(
+            curve_spare_capacity(),
+            0,
+            "buffers exceeding MAX_SPARE_WORDS must not be retained thread-locally"
+        );
+
+        recycle_curves(Vec::with_capacity(1024));
+        assert!(curve_spare_capacity() >= 1024);
+        let _ = take_curves();
+        assert_eq!(curve_spare_capacity(), 0);
     }
 }

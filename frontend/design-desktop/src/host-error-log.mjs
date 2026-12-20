@@ -27,6 +27,9 @@ const operations = new Map([
   ['startup', ['error', 'Desktop startup failed']],
   ['workspace-leave', ['warn', 'Local presence lease will expire']],
   ['shutdown', ['error', 'Backend termination did not complete within the timeout']],
+  ['native-render-shm-cleanup', ['warn', 'Native render temporary frame slot cleanup failed']],
+  ['preparation-fatal', ['error', 'Native preparation session failed']],
+  ['automation-error-dialog', ['warn', 'Local automation activation failed']],
 ])
 
 /** Diagnostic host switch; default off and only an explicit host value enables it. */

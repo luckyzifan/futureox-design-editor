@@ -1198,16 +1198,16 @@ export function McpExtensionsSection({
                         {srv.name} · <code>{srv.transport}</code> · {srv.connected ? (en ? `Connected (${srv.tools.length} tools)` : `已连接 (${srv.tools.length} 工具)`) : srv.status === 'connecting' ? (en ? 'Connecting…' : '正在连接…') : srv.error || tr('未连接')}
                       </span>
                       <span className="agent-saved-actions">
-                        <select
-                          aria-label={en ? `${srv.name} trust level` : `${srv.name} 信任级别`}
+                        <AppSelect<'ask' | 'read-auto' | 'auto'>
+                          ariaLabel={en ? `${srv.name} trust level` : `${srv.name} 信任级别`}
                           value={srv.trustLevel}
-                          onChange={e => void updateTrust(srv, e.target.value as 'ask' | 'read-auto' | 'auto')}
-                          style={{ minHeight: 26, fontSize: 11 }}
-                        >
-                          <option value="ask">{en ? 'Ask every time (ask)' : '每次确认 (ask)'}</option>
-                          <option value="read-auto">{en ? 'Read auto (read-auto)' : '只读自动 (read-auto)'}</option>
-                          <option value="auto">{en ? 'Trust all (auto)' : '全部信任 (auto)'}</option>
-                        </select>
+                          onChange={next => void updateTrust(srv, next)}
+                          options={[
+                            { value: 'ask', label: en ? 'Ask every time (ask)' : '每次确认 (ask)' },
+                            { value: 'read-auto', label: en ? 'Read auto (read-auto)' : '只读自动 (read-auto)' },
+                            { value: 'auto', label: en ? 'Trust all (auto)' : '全部信任 (auto)' },
+                          ]}
+                        />
                         <label className="nomi-inline-check" style={{ fontSize: 11 }}>
                           <input type="checkbox" checked={Boolean(srv.autoConnect)} onChange={() => void toggleAutoConnect(srv)} />
                           <span>{en ? 'Auto-connect' : '自动连'}</span>

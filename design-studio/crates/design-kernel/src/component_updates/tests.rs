@@ -744,3 +744,141 @@ fn static_ancestor_style_ref_and_binding_stay_scoped_and_match_full() {
     resolve_full(&mut oracle2, &fonts).unwrap();
     assert_eq!(state.document.as_ref().unwrap(), &oracle2);
 }
+
+#[test]
+fn incremental_topology_index_tracks_reparent_reorder_pose_and_rollback() {
+    let fonts = Fonts::new();
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 38,
+        "id": "topo",
+        "name": "topology index",
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["a", "b", "c", "wire"]}],
+        "nodes": {
+            "a": {"id": "a", "kind": "frame", "width": 200, "height": 200, "children": ["child1", "child2"]},
+            "b": {"id": "b", "kind": "frame", "width": 200, "height": 200, "children": ["target"]},
+            "c": {"id": "c", "kind": "frame", "width": 200, "height": 200, "children": []},
+            "child1": {"id": "child1", "kind": "rectangle", "width": 30, "height": 20},
+            "child2": {"id": "child2", "kind": "rectangle", "width": 30, "height": 20},
+            "target": {"id": "target", "kind": "rectangle", "width": 30, "height": 20},
+            "wire": {"id": "wire", "kind": "vector", "width": 10, "height": 10,
+                "connector": {"from": {"point": {"x": 0, "y": 0}, "nodeId": "target", "anchor": {"x": 0.5, "y": 0.5}}, "to": {"point": {"x": 120, "y": 40}}, "style": "straight"}}
+        }
+    }))
+    .unwrap();
+    let mut state = State::default();
+    state
+        .full(&serde_json::to_string(&doc).unwrap(), &fonts)
+        .unwrap();
+    state
+        .topology
+        .as_ref()
+        .unwrap()
+        .assert_matches(state.document.as_ref().unwrap());
+
+    // 1. Pose on child1 (unrelated to wire->target) takes pose fast path.
+    let base = state.document.clone().unwrap();
+    let mut moved = base.clone();
+    moved.nodes.get_mut("child1").unwrap().transform.0[4] += 12.;
+    let patch = DocumentPatch::between(&base, &moved).unwrap();
+    let reply: serde_json::Value = serde_json::from_str(
+        &state
+            .patch_pose(
+                &serde_json::to_string(&patch).unwrap(),
+                state.receipt,
+                &fonts,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reply["stats"]["pose"], true);
+
+    // 2. Pure child reorder inside `a` keeps topology exact.
+    let base = state.document.clone().unwrap();
+    let mut reordered = base.clone();
+    reordered.nodes.get_mut("a").unwrap().children.reverse();
+    let patch = DocumentPatch::between(&base, &reordered).unwrap();
+    state
+        .patch(
+            &serde_json::to_string(&patch).unwrap(),
+            state.receipt,
+            &fonts,
+        )
+        .unwrap();
+
+    // 3. Scoped reparent moves `child1` from `a` to `c` (two affected parents, neither wired).
+    let base = state.document.clone().unwrap();
+    let mut reparented = base.clone();
+    reparented
+        .nodes
+        .get_mut("a")
+        .unwrap()
+        .children
+        .retain(|id| id != "child1");
+    reparented
+        .nodes
+        .get_mut("c")
+        .unwrap()
+        .children
+        .push("child1".into());
+    let patch = DocumentPatch::between(&base, &reparented).unwrap();
+    let reply: serde_json::Value = serde_json::from_str(
+        &state
+            .patch(
+                &serde_json::to_string(&patch).unwrap(),
+                state.receipt,
+                &fonts,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reply["stats"]["scoped"], true);
+    assert_eq!(
+        state.topology.as_ref().unwrap().parent_of("child1"),
+        Some("c")
+    );
+
+    // 4. Moving `b` moves descendant `target` (wired to `wire`) so pose must decline.
+    let base = state.document.clone().unwrap();
+    let mut moved_b = base.clone();
+    moved_b.nodes.get_mut("b").unwrap().transform.0[4] += 5.;
+    let patch = DocumentPatch::between(&base, &moved_b).unwrap();
+    assert!(
+        state
+            .try_pose(
+                &serde_json::to_string(&patch).unwrap(),
+                state.receipt,
+                &fonts
+            )
+            .unwrap()
+            .is_none()
+    );
+
+    // 5. Invalid scoped edit (duplicate child) fails atomically and preserves topology.
+    let base = state.document.clone().unwrap();
+    let mut invalid = base.clone();
+    invalid
+        .nodes
+        .get_mut("a")
+        .unwrap()
+        .children
+        .push("child1".into());
+    let patch = DocumentPatch::between(&base, &invalid).unwrap();
+    assert!(
+        state
+            .patch(
+                &serde_json::to_string(&patch).unwrap(),
+                state.receipt,
+                &fonts
+            )
+            .is_err()
+    );
+    assert_eq!(
+        state.topology.as_ref().unwrap().parent_of("child1"),
+        Some("c")
+    );
+    state
+        .topology
+        .as_ref()
+        .unwrap()
+        .assert_matches(state.document.as_ref().unwrap());
+}

@@ -436,3 +436,70 @@ fn repeated_bands_with_a_one_pixel_change_match_the_reference() {
         }
     }
 }
+
+#[cfg(test)]
+mod wide_shadow_prefix_tests {
+    use crate::{
+        blend::{Pixel, Surface},
+        effects,
+        math::Rect,
+        rational_filter::RationalKernel,
+    };
+
+    fn direct(source: &Surface, radius: f64) -> Surface {
+        let kernel = RationalKernel::tent(radius).unwrap();
+        let reach = kernel.reach() as i32;
+        let mut expected = source.try_clone().unwrap();
+        let mut taps = vec![0.; kernel.reach() * 2 + 1];
+        for horizontal in [true, false] {
+            let rect = expected.rect;
+            let mut out = Surface::new(rect).unwrap();
+            for y in rect.y..rect.bottom() {
+                for x in rect.x..rect.right() {
+                    let mut value = [0.; 4];
+                    for (channel, sample) in value.iter_mut().enumerate() {
+                        for (index, tap) in taps.iter_mut().enumerate() {
+                            let delta = index as i32 - reach;
+                            let (sx, sy) = if horizontal {
+                                (x + delta, y)
+                            } else {
+                                (x, y + delta)
+                            };
+                            *tap = expected.at(sx, sy).0[channel];
+                        }
+                        *sample = kernel.convolve(&taps).unwrap();
+                    }
+                    out.pixels[rect.index(x, y).unwrap()] = Pixel(value);
+                }
+            }
+            expected = out;
+        }
+        expected
+    }
+
+    #[test]
+    fn wide_shadow_radii_keep_exact_bits_through_the_q64_prefix() {
+        for radius in [64., 128.5, 256., 384.] {
+            assert!(
+                RationalKernel::tent(radius)
+                    .unwrap()
+                    .q64_prefix(radius)
+                    .is_some(),
+                "{radius}"
+            );
+            let mut source = Surface::new(Rect::new(-4, 2, 64, 3)).unwrap();
+            for x in 12..40 {
+                source.pixels[64 + x] = Pixel([0.35, -0.5, 1., 0.125]);
+            }
+            let actual = effects::linear_tent_blur(&source, radius, false).unwrap();
+            let expected = direct(&source, radius);
+            for (index, (got, want)) in actual.pixels.iter().zip(&expected.pixels).enumerate() {
+                assert_eq!(
+                    got.0.map(f32::to_bits),
+                    want.0.map(f32::to_bits),
+                    "r={radius} pixel={index}"
+                );
+            }
+        }
+    }
+}

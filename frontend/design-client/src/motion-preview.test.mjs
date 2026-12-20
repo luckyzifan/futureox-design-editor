@@ -6,6 +6,7 @@ import {
   motionClipExportDurationMs,
   motionFileName,
   motionPreviewTimes,
+  resolveMotionExportDimensions,
   MOTION_EXPORT_DEFAULT_FPS,
   MOTION_PREVIEW_FPS,
   MOTION_PREVIEW_MAX_FRAMES,
@@ -14,25 +15,34 @@ import {
 
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1])
 
-test('long clips cover the full duration up to 300 frames and fail closed beyond the frame cap', () => {
-  const times20s = motionPreviewTimes(20_000, 12)
-  assert.equal(times20s.length, 240)
-  assert.equal(times20s[0], 0)
-  assert.equal(times20s.at(-1), 20_000)
+test('long clips cover the full duration up to 1800 frames and fail closed beyond the frame cap', () => {
+  assert.equal(MOTION_PREVIEW_MAX_FRAMES, 1800)
+  const times30s60 = motionPreviewTimes(30_000, 60)
+  assert.equal(times30s60.length, 1800)
+  assert.equal(times30s60[0], 0)
+  assert.equal(times30s60.at(-1), 30_000)
 
-  const times25s = motionPreviewTimes(MOTION_PREVIEW_MAX_MS, 12)
-  assert.equal(times25s.length, MOTION_PREVIEW_MAX_FRAMES)
-  assert.equal(times25s[0], 0)
-  assert.equal(times25s.at(-1), MOTION_PREVIEW_MAX_MS)
+  const times75s24 = motionPreviewTimes(75_000, 24)
+  assert.equal(times75s24.length, 1800)
+
+  const timesMax12 = motionPreviewTimes(MOTION_PREVIEW_MAX_MS, 12)
+  assert.equal(timesMax12.length, MOTION_PREVIEW_MAX_FRAMES)
+  assert.equal(timesMax12[0], 0)
+  assert.equal(timesMax12.at(-1), MOTION_PREVIEW_MAX_MS)
 
   assert.equal(MOTION_PREVIEW_FPS, 12)
   assert.equal(MOTION_EXPORT_DEFAULT_FPS, 24)
   assert.equal(defaultMotionFps(5_000), 24)
-  assert.equal(defaultMotionFps(20_000), 12)
+  assert.equal(defaultMotionFps(100_000), 12)
 
-  // Clips exceeding the 300-frame encoder budget must fail explicitly rather than silently truncating.
-  assert.throws(() => motionPreviewTimes(60_000, 12), /300/)
-  assert.throws(() => motionPreviewTimes(20_000, 24), /300/)
+  // Clips exceeding the 1800-frame encoder budget must fail explicitly rather than silently truncating.
+  assert.throws(() => motionPreviewTimes(180_000, 12), /1800/)
+  assert.throws(() => motionPreviewTimes(35_000, 60), /1800/)
+
+  // Resolution presets clamp to even encoder-safe dimensions.
+  assert.deepEqual(resolveMotionExportDimensions('720p', { width: 393, height: 852 }), { width: 1280, height: 720 })
+  assert.deepEqual(resolveMotionExportDimensions('1080p', { width: 393, height: 852 }), { width: 1920, height: 1080 })
+  assert.deepEqual(resolveMotionExportDimensions('frame', { width: 393, height: 851 }), { width: 392, height: 850 })
 })
 
 test('alternate clips export both forward and reverse legs', () => {

@@ -6,6 +6,17 @@ import path from 'node:path'
 import { createRenderDiagnostics, PREFIX } from './render-terminal-diagnostics.mjs'
 import { MAX_LANE_BYTES } from './transfer-budget.mjs'
 import { rendererHostMethods } from './preparation-protocol.mjs'
+import { hasHostPathOrOsError } from './security.mjs'
+import { createHostErrorReporter } from './host-error-log.mjs'
+
+const reportPreparationHostError = createHostErrorReporter()
+
+export function sanitizePreparationError(error, fallback = 'Native preparation failed') {
+ const raw = typeof error === 'string' ? error : (error instanceof Error && error.message ? error.message : String(error ?? ''))
+ const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
+ if (!cleaned || hasHostPathOrOsError(cleaned)) return fallback
+ return cleaned.slice(0, 512)
+}
 // Renderer-visible names come from preparation-methods-v1.ts. Private source
 // snapshots stay on loadSourceSnapshot, and codec names stay in the Node worker.
 const methods=rendererHostMethods()
@@ -215,7 +226,8 @@ export function bindPosePreparationPort(port,worker,current,retire){
  let active=0,last=0,closed=false
  let movesBuffers=false
  const fatal=error=>{
-  if(!closed&&current())port.postMessage({fatal:String(error)})
+  reportPreparationHostError('preparation-fatal')
+  if(!closed&&current())port.postMessage({fatal:sanitizePreparationError(error,'Terminal preparation session failed')})
   closed=true;retire();port.close()
  }
  const unwrap=port instanceof ThreadMessagePort?message=>message:event=>event?.data
@@ -265,7 +277,8 @@ function validCanvasPatchOptions(value) {
 export function bindCanvasPatchPort(port,worker,current,retire){
  let active=0,last=0,closed=false
  const fatal=error=>{
-  if(!closed&&current())port.postMessage({fatal:String(error)})
+  reportPreparationHostError('preparation-fatal')
+  if(!closed&&current())port.postMessage({fatal:sanitizePreparationError(error,'Canvas patch preparation session failed')})
   closed=true;retire();port.close()
  }
  const unwrap=port instanceof ThreadMessagePort?message=>message:event=>event?.data
@@ -296,7 +309,8 @@ export function bindCanvasCompilePort(port,worker,current,retire){
  let active=0,last=0,closed=false
  let movesBuffers=false
  const fatal=error=>{
-  if(!closed&&current())port.postMessage({fatal:String(error)})
+  reportPreparationHostError('preparation-fatal')
+  if(!closed&&current())port.postMessage({fatal:sanitizePreparationError(error,'Canvas compile preparation session failed')})
   closed=true;retire();port.close()
  }
  const unwrap=port instanceof ThreadMessagePort?message=>message:event=>event?.data

@@ -96,8 +96,12 @@ export function focusTilesDuringZoom(
   const patchRight = worldX + halfPatchWorld
   const patchBottom = worldY + halfPatchWorld
 
-  const candidates: { tile: RasterTile; dist: number }[] = []
+  const candidates: { tile: RasterTile; distSq: number }[] = []
   const seen = new Set<string>()
+  // Allow both halves straddling a 256px internal tile seam to be promoted in
+  // one coalesced focal RPC whenever maxTiles >= 2 (matching ProgressiveSurface's
+  // 2-tile focal budget), not only when maxTiles >= 4.
+  const offsets = maxTiles >= 2 ? [-side / 2, side / 2] : [0]
   for (const tile of tiles) {
     const core = tileVisibleWorld(tile, view, size)
     if (!core) continue
@@ -109,9 +113,9 @@ export function focusTilesDuringZoom(
     if (coreW <= side && coreH <= side) {
       if (!seen.has(tile.key)) {
         seen.add(tile.key)
-        const cx = core.x + core.width / 2
-        const cy = core.y + core.height / 2
-        candidates.push({ tile, dist: Math.hypot(cx - worldX, cy - worldY) })
+        const dx = core.x + core.width / 2 - worldX
+        const dy = core.y + core.height / 2 - worldY
+        candidates.push({ tile, distSq: dx * dx + dy * dy })
       }
       continue
     }
@@ -125,24 +129,23 @@ export function focusTilesDuringZoom(
     }
     const anchorDevX = worldX * tile.zoom + phaseX
     const anchorDevY = worldY * tile.zoom + phaseY
-    const offsets = maxTiles >= 4 ? [-side / 2, side / 2] : [0]
-    for (const dy of offsets) {
-      for (const dx of offsets) {
-        const sx = clampStart(anchorDevX + dx, originX, coreW)
-        const sy = clampStart(anchorDevY + dy, originY, coreH)
+    for (let yi = 0; yi < offsets.length; yi++) {
+      const sy = clampStart(anchorDevY + offsets[yi], originY, coreH)
+      for (let xi = 0; xi < offsets.length; xi++) {
+        const sx = clampStart(anchorDevX + offsets[xi], originX, coreW)
         const crop = clipAlignedTile(tile, { x: sx, y: sy, w: side, h: side })
         const cropped = crop === tile ? tile : { ...crop, key: `${crop.key}/zoom-focus:${sx}:${sy}` }
         if (seen.has(cropped.key)) continue
         const cropVis = tileVisibleWorld(cropped, view, size)
         if (!cropVis) continue
         seen.add(cropped.key)
-        const cx = (sx + Math.min(side, coreW) / 2 - phaseX) / tile.zoom
-        const cy = (sy + Math.min(side, coreH) / 2 - phaseY) / tile.zoom
-        candidates.push({ tile: cropped, dist: Math.hypot(cx - worldX, cy - worldY) })
+        const dx = (sx + Math.min(side, coreW) / 2 - phaseX) / tile.zoom - worldX
+        const dy = (sy + Math.min(side, coreH) / 2 - phaseY) / tile.zoom - worldY
+        candidates.push({ tile: cropped, distSq: dx * dx + dy * dy })
       }
     }
   }
-  candidates.sort((a, b) => a.dist - b.dist)
+  candidates.sort((a, b) => a.distSq - b.distSq)
   return candidates.slice(0, maxTiles).map(entry => entry.tile)
 }
 
@@ -177,13 +180,6 @@ export function retainedPreviewUnderlay(
   return { u0, v0, u1, v1 }
 }
 
-function tileCore(tile: RasterTile) {
-  const gutter = tile.gutter ?? 1
-  const x = (tile.x + gutter - (tile.phaseX ?? 0)) / tile.zoom
-  const y = (tile.y + gutter - (tile.phaseY ?? 0)) / tile.zoom
-  return { x, y, width: (tile.width - 2 * gutter) / tile.zoom, height: (tile.height - 2 * gutter) / tile.zoom }
-}
-
 /** A ready tile improves a zoom underlay when it is finer than the retained
  * picture and the retained tiles do not already paint its rectangle at that
  * density. The retained bitmap still fills everything else.
@@ -200,16 +196,27 @@ export function zoomUnderlayImproves(
 ) {
   const density = pictureDensity !== undefined && pictureDensity > 0 ? pictureDensity : previous.view.zoom * previous.dpr
   if (!(density > 0) || !Number.isFinite(density)) return false
-  return tiles.some(tile => {
-    if (!(tile.zoom > density + 1e-6)) return false
-    const core = tileCore(tile)
-    const x = Math.max(core.x, -view.x / view.zoom)
-    const y = Math.max(core.y, -view.y / view.zoom)
-    const right = Math.min(core.x + core.width, (size.width - view.x) / view.zoom)
-    const bottom = Math.min(core.y + core.height, (size.height - view.y) / view.zoom)
-    if (!(right > x) || !(bottom > y)) return false
-    return !tilesCoverBounds([...former], { x, y, width: right - x, height: bottom - y }, tile.zoom)
-  })
+  const minZoom = density + 1e-6
+  const invZoom = 1 / view.zoom
+  const viewLeft = -view.x * invZoom
+  const viewTop = -view.y * invZoom
+  const viewRight = (size.width - view.x) * invZoom
+  const viewBottom = (size.height - view.y) * invZoom
+  for (let i = 0; i < tiles.length; i++) {
+    const tile = tiles[i]
+    if (!(tile.zoom > minZoom)) continue
+    const gutter = tile.gutter ?? 1
+    const tileInv = 1 / tile.zoom
+    const coreX = (tile.x + gutter - (tile.phaseX ?? 0)) * tileInv
+    const coreY = (tile.y + gutter - (tile.phaseY ?? 0)) * tileInv
+    const x = Math.max(coreX, viewLeft)
+    const y = Math.max(coreY, viewTop)
+    const right = Math.min(coreX + (tile.width - 2 * gutter) * tileInv, viewRight)
+    const bottom = Math.min(coreY + (tile.height - 2 * gutter) * tileInv, viewBottom)
+    if (!(right > x) || !(bottom > y)) continue
+    if (!tilesCoverBounds(former, { x, y, width: right - x, height: bottom - y }, tile.zoom)) return true
+  }
+  return false
 }
 
 /** A finished tile may paint over the retained picture as soon as this camera
@@ -235,30 +242,63 @@ export function zoomInPartialTiles<T extends RasterTile>(
   basisDensity = 0,
 ) {
   if (!backing.length) return
-  const available = [...cached]
+  const available: readonly T[] = Array.isArray(cached) ? cached : [...cached]
   const extra = selectSharperCoverage(available, view, size, backing)
   if (!extra.length) return
   if (!(basisDensity > 0) || !Number.isFinite(basisDensity)) return extra
-  const live = new Map(available.map(tile => [tile.key, tile]))
+  const minZoom = basisDensity * (1 + 1e-9)
+  const live = new Map<string, T>()
+  for (let i = 0; i < available.length; i++) {
+    const tile = available[i]
+    live.set(tile.key, tile)
+  }
   const seen = new Set<string>()
   const kept: T[] = []
-  for (const tile of backing) {
-    const current = live.get(tile.key)
-    if (!current || seen.has(current.key) || !(current.zoom > basisDensity * (1 + 1e-9))) continue
-    if (!tileVisibleWorld(current, view, size)) continue
+  const keptVisible: { x: number; y: number; width: number; height: number }[] = []
+  let maxCombinedZoom = 0
+  for (let i = 0; i < backing.length; i++) {
+    const current = live.get(backing[i].key)
+    if (!current || seen.has(current.key) || !(current.zoom > minZoom)) continue
+    const visible = tileVisibleWorld(current, view, size)
+    if (!visible) continue
     seen.add(current.key)
     kept.push(current)
+    keptVisible.push(visible)
+    if (current.zoom > maxCombinedZoom) maxCombinedZoom = current.zoom
   }
   // A coarse resident can fill a hole beside the earlier tile. The underlay
   // already is that picture. Drawing it again, after the sharp tiles, covers them.
-  const fresh = extra.filter(tile => !seen.has(tile.key) && tile.zoom > basisDensity * (1 + 1e-9))
+  const fresh: T[] = []
+  for (let i = 0; i < extra.length; i++) {
+    const tile = extra[i]
+    if (!seen.has(tile.key) && tile.zoom > minZoom) {
+      fresh.push(tile)
+      if (tile.zoom > maxCombinedZoom) maxCombinedZoom = tile.zoom
+    }
+  }
   if (!fresh.length) return
-  const combined = [...kept, ...fresh]
-  const survivingKept = kept.filter(tile => {
-    const visible = tileVisibleWorld(tile, view, size)
-    if (!visible) return false
-    const finer = combined.filter(other => other !== tile && other.zoom > tile.zoom * (1 + 1e-9))
-    return !finer.length || !tilesCoverBounds(finer, visible, tile.zoom * (1 + 1e-9))
-  })
-  return [...survivingKept.slice(0, 24), ...fresh]
+  if (!kept.length) return fresh
+  const survivingKept: T[] = []
+  const finer: T[] = []
+  for (let i = 0; i < kept.length; i++) {
+    const tile = kept[i]
+    const threshold = tile.zoom * (1 + 1e-9)
+    if (threshold >= maxCombinedZoom) {
+      survivingKept.push(tile)
+      if (survivingKept.length >= 24) break
+      continue
+    }
+    finer.length = 0
+    for (let j = 0; j < kept.length; j++) {
+      if (j !== i && kept[j].zoom > threshold) finer.push(kept[j])
+    }
+    for (let j = 0; j < fresh.length; j++) {
+      if (fresh[j].zoom > threshold) finer.push(fresh[j])
+    }
+    if (!finer.length || !tilesCoverBounds(finer, keptVisible[i], threshold)) {
+      survivingKept.push(tile)
+      if (survivingKept.length >= 24) break
+    }
+  }
+  return survivingKept.length ? [...survivingKept, ...fresh] : fresh
 }

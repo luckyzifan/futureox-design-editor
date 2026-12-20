@@ -159,3 +159,18 @@ test('focusTilesDuringZoom builds a cursor-centered 2x2 focal patch ordered clos
   }
   expect(focusTilesDuringZoom(tiles, oldView, newView, { width: 400, height: 300 }, { side: 256, maxTiles: 4 })).toEqual([])
 })
+
+test('focusTilesDuringZoom with maxTiles=2 promotes both sides of an internal 256px seam inside one 512px tile (#1507)', () => {
+  const parent = tile('single', 4, -1, -1, 514)
+  const oldView = { x: 0, y: 0, zoom: 1 }
+  // Zoom 1 -> 2 anchored at screen (64, 32) => world (64, 32) => device (256, 128),
+  // right on the internal x=256 seam between left [0..256] and right [256..512] crops.
+  const newView = { x: -64, y: -32, zoom: 2 }
+  const pair = focusTilesDuringZoom([parent], newView, oldView, { width: 400, height: 300 }, { side: 256, maxTiles: 2 })
+  expect(pair).toHaveLength(2)
+  expect(pair.map(crop => crop.x).sort((a, b) => a - b)).toEqual([-1, 255])
+  expect(pair.every(crop => crop.y === -1 && crop.width === 258 && crop.height === 258)).toBe(true)
+  // maxTiles=1 still stays strictly single-crop.
+  const single = focusTilesDuringZoom([parent], newView, oldView, { width: 400, height: 300 }, { side: 256, maxTiles: 1 })
+  expect(single).toHaveLength(1)
+})

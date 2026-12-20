@@ -1,5 +1,6 @@
 import { parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import { assertDocumentJson } from '../document-capacity'
+import { immutableDocument } from '../immutable-document'
 import { EMBEDDED_FONT_WARNING } from '../svg-font-embedding'
 import { hasLogic } from '../prototype-logic'
 import { EDITABLE_TEXT_WARNING } from '../svg-editable-text'
@@ -47,8 +48,12 @@ export type CodeExportRegion = {
 }
 export type CodeAsset = AssetReference & { path: string; emitted: boolean; dataUrl?: string }
 export const EXPORT_LIMITS = Object.freeze({ nodes: 500, bytes: 8 * 1024 * 1024, nativeBytes: 32 * 1024 * 1024 - 64 * 1024, embeddedAsset: 256 * 1024, embeddedTotal: 2 * 1024 * 1024, previewPixels: 16 * 1024 * 1024 })
-const htmlEscape = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
-const cssString = (value: string) => `"${Array.from(value, char => /^[a-z\d _-]$/i.test(char) ? char : `\\${char.codePointAt(0)!.toString(16)} `).join('')}"`
+const HTML_ESCAPE: Readonly<Record<string, string>> = Object.freeze({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+})
+const htmlEscape = (value: string) => value.replace(/[&<>"']/g, char => HTML_ESCAPE[char]!)
+const CSS_STRING_NEEDS_ESCAPE = /[^A-Za-z\d _-]/gu
+const cssString = (value: string) => `"${value.replace(CSS_STRING_NEEDS_ESCAPE, char => `\\${char.codePointAt(0)!.toString(16)} `)}"`
 const number = (value: number) => {
   if (!Number.isFinite(value) || Math.abs(value) > 1e12) throw new AutomationError('invalid_params', 'Export contains invalid geometry')
   return String(Math.round(value * 1e6) / 1e6)
@@ -60,11 +65,15 @@ const CROSS_FADE = 'background-image:-webkit-cross-fade(url(a.png),url(b.png),0%
 const NAMED_COLORS = new Set('aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen currentcolor transparent'.split(' '))
 // rgb()/hsl() channel values may use exponent notation, e.g. 1e2 or 1e-2.
 const CSS_NUMBER = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?%?'
+const CSS_FUNCTION_COLOR = new RegExp(`^(?:rgb|rgba|hsl|hsla)\\(\\s*${CSS_NUMBER}(?:[\\s,]+${CSS_NUMBER}){2,3}\\s*(?:/\\s*${CSS_NUMBER}\\s*)?\\)$`, 'i')
+const CSS_COLOR_SPACE = /^color\((?:srgb|display-p3)\s+[\d.eE+\-\s/]+\)$/
+const HEX_COLOR = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i
 function cssColor(value: string): string | undefined {
-  if (/^#[\da-f]{3,4}$/i.test(value) || /^#(?:[\da-f]{6}|[\da-f]{8})$/i.test(value)) return value.toLowerCase()
-  if (NAMED_COLORS.has(value.toLowerCase())) return value.toLowerCase()
-  if (new RegExp(`^(?:rgb|rgba|hsl|hsla)\\(\\s*${CSS_NUMBER}(?:[\\s,]+${CSS_NUMBER}){2,3}\\s*(?:/\\s*${CSS_NUMBER}\\s*)?\\)$`, 'i').test(value)) return value
-  if (/^color\((?:srgb|display-p3)\s+[\d.eE+\-\s/]+\)$/.test(value)) return value
+  if (HEX_COLOR.test(value)) return value.toLowerCase()
+  const lower = value.toLowerCase()
+  if (NAMED_COLORS.has(lower)) return lower
+  if (CSS_FUNCTION_COLOR.test(value)) return value
+  if (CSS_COLOR_SPACE.test(value)) return value
   return undefined
 }
 function stableJson(value: unknown): string {
@@ -306,18 +315,22 @@ function sliceContentSelection(document: DesignDocument, pageId: string, scope: 
 
 /** The menu and the automation export share the same resolved properties.
  * Collect declarations before they are bundled with HTML-only selectors. */
+const resolveAutomationLayout = (document: DesignDocument) =>
+  kernelLayout(document, immutableDocument(document) ? document : undefined)
 function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
-    collect?: (node:DesignNode,declarations:readonly string[],border?:string)=>void) {
+    collect?: (node:DesignNode,declarations:readonly string[],border?:string)=>void, declarationOnly = false) {
   const options = codeOptions(input as Record<string, unknown>)
+  const maxDepth = declarationOnly ? 0 : 64
   // An explicit region is bounded after intersecting page layers are pruned;
   // checking the whole page budget first would reject large canvases whose
   // region only owns a handful of nodes.
+  let sourceContext: ReturnType<typeof contextEntries> | undefined
   if (!input.region) {
-    const source = contextEntries(document, { ...options, maxDepth: 64, limit: 500 })
-    if (source.omittedByDepth) throw new AutomationError('invalid_params', 'Code export exceeds 64 levels; select a smaller subtree')
-    if (source.entries.length > options.maxNodes!) throw new AutomationError('invalid_params', `Code export exceeds maxNodes (${options.maxNodes}); select a smaller subtree`)
+    sourceContext = contextEntries(document, { ...options, maxDepth, limit: 500 })
+    if (!declarationOnly && sourceContext.omittedByDepth) throw new AutomationError('invalid_params', 'Code export exceeds 64 levels; select a smaller subtree')
+    if (sourceContext.entries.length > options.maxNodes!) throw new AutomationError('invalid_params', `Code export exceeds maxNodes (${options.maxNodes}); select a smaller subtree`)
   }
-  const resolved = kernelLayout(document)
+  const resolved = resolveAutomationLayout(document)
   const sliceScope = sliceExportScope(resolved, options.nodeIds) ?? (input.region ? regionExportScope(input.region) : undefined)
   const scopePage = sliceScope
     ? resolved.pages.find(item => item.id === (options.pageId ?? resolved.pages[0]?.id)) : undefined
@@ -328,11 +341,13 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   const sliceSelection = sliceScope && scopePage ? sliceContentSelection(resolved, scopePage.id, sliceScope) : undefined
   const scopedIds = sliceSelection?.roots
   const emptySliceScope = Boolean(sliceScope && sliceSelection && !sliceSelection.roots.length)
-  const resolvedContext = emptySliceScope ? undefined : contextEntries(resolved, {
-    ...options,
-    ...(scopedIds?.length ? { nodeIds: scopedIds } : sliceScope ? { nodeIds: sliceScope.ids } : {}),
-    maxDepth: 64, limit: 500,
-  })
+  const resolvedContext = emptySliceScope ? undefined
+    : !sliceScope && sourceContext && resolved === document ? sourceContext
+    : contextEntries(resolved, {
+      ...options,
+      ...(scopedIds?.length ? { nodeIds: scopedIds } : sliceScope ? { nodeIds: sliceScope.ids } : {}),
+      maxDepth, limit: 500,
+    })
   const page = resolvedContext?.page ?? scopePage!
   const omittedByDepth = resolvedContext?.omittedByDepth ?? 0
   const entries = resolvedContext
@@ -346,10 +361,14 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       : resolvedContext.roots
     : []
   const slicePrunedParents = sliceSelection?.prunedParents ?? new Set<string>()
-  if (entries.length > options.maxNodes! || omittedByDepth) throw new AutomationError('invalid_params', 'Resolved component subtree exceeds export limits; select a smaller subtree')
+  if (entries.length > options.maxNodes! || (!declarationOnly && omittedByDepth)) throw new AutomationError('invalid_params', 'Resolved component subtree exceeds export limits; select a smaller subtree')
   const warnings: DesignAutomationWarning[] = []
+  const warnedKeys = new Set<string>()
   const warn = (code: string, message: string, nodeId?: string) => {
-    if (!warnings.some(w => w.code === code && w.nodeId === nodeId)) warnings.push({ code, message, ...(nodeId ? { nodeId } : {}) })
+    const key = `${code}\0${nodeId ?? ''}`
+    if (warnedKeys.has(key)) return
+    warnedKeys.add(key)
+    warnings.push({ code, message, ...(nodeId ? { nodeId } : {}) })
   }
   if (sliceScope) {
     const id = sliceScope.ids.length === 1 ? sliceScope.ids[0] : undefined
@@ -1120,6 +1139,55 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   return result
 }
 
+/** Split the generated flat declaration list without breaking a quoted
+ * font name or semicolon inside a function such as url(data:...). */
+function* inspectorDeclarationParts(line: string): Iterable<string> {
+  let start = 0, depth = 0, quote = ''
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (ch === '\\') { i++; continue }
+    if (quote) {
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue }
+    if (ch === '(') depth++
+    else if (ch === ')') depth = Math.max(0, depth - 1)
+    else if (ch === ';' && depth === 0) {
+      yield line.slice(start, i)
+      start = i + 1
+    }
+  }
+  yield line.slice(start)
+}
+
+/** Return the local Inspector's CSS declaration map for one layer. It shares
+ * the handoff CSS values but does not traverse the selected layer's children. */
+export function nodeInspectorCss(document: DesignDocument, pageId: string, nodeId: string): Record<string, string> {
+  const target = document.nodes[nodeId]
+  if (!target || target.kind === 'slice') throw new AutomationError('invalid_params', 'No CSS declarations available for this layer')
+  let result: Record<string, string> | undefined
+  generateDesignCode(document, { pageId, nodeIds: [nodeId], keepBoxPaint: true }, (node, declarations, border) => {
+    if (node.id !== nodeId) return
+    const values: [string, string][] = []
+    for (const line of declarations) {
+      for (const declaration of inspectorDeclarationParts(line)) {
+        const colon = declaration.indexOf(':')
+        if (colon <= 0) continue
+        const key = declaration.slice(0, colon).trim()
+        if (!/^(-[a-z]+-)?[a-z][a-z-]*$/.test(key) || key === 'z-index' || key === 'position') continue
+        values.push([key, declaration.slice(colon + 1).trim()])
+      }
+    }
+    // An inside/centered stroke can be drawn by a pseudo-element in the HTML
+    // handoff, which cannot be represented in a single-node property map.
+    if (border && !values.some(([key]) => key === 'outline')) values.push(['border', border.slice('border:'.length)])
+    result = Object.fromEntries(values)
+  }, true)
+  if (!result) throw new AutomationError('invalid_params', 'No CSS declarations available for this layer')
+  return result
+}
+
 /** Sketch copies appearance attributes for each selected layer. Scene CSS,
  * generated elements and HTML are unnecessary for clipboard declarations. */
 export function sketchCssAttributes(document:DesignDocument,pageId:string,nodeIds:string[]) {
@@ -1168,11 +1236,11 @@ export function sketchCssAttributes(document:DesignDocument,pageId:string,nodeId
 /** Vector serialization reuses the existing native SVG path exporter. Unsupported
  * effects are rejected, never silently rasterized or claimed to be editable SVG. */
 export function exportDesignSvg(document: DesignDocument, input: CodeExportOptions & SvgExportOptions = {}) {
+  const resolved = resolveAutomationLayout(document)
   for (const key of Object.keys(input)) if (!['pageId', 'nodeIds', 'maxNodes', 'scale', 'precision', 'compression', 'textMode', 'fontMode', 'fontEmbeddingAllowed'].includes(key)) throw new AutomationError('invalid_params', `Unsupported SVG option: ${key}`)
   let svgOptions: ReturnType<typeof validateSvgOptions>
   try { svgOptions = validateSvgOptions({ scale: input.scale, precision: input.precision, compression: input.compression, textMode: input.textMode, fontMode: input.fontMode, fontEmbeddingAllowed: input.fontEmbeddingAllowed }) } catch (error) { throw new AutomationError('invalid_params', String(error)) }
   const options = codeOptions(input as Record<string, unknown>)
-  const resolved = kernelLayout(document)
   const selected = contextEntries(resolved, { ...options, maxDepth: 64 })
   if (selected.entries.length > options.maxNodes! || selected.omittedByDepth) throw new AutomationError('response_limit', 'SVG export scope exceeds node/depth limits')
   for (const { node } of selected.entries) for (const paint of [...node.fills, ...node.strokes.map(s => s.paint)]) {
@@ -1215,7 +1283,7 @@ async function renderProductRegion(document: DesignDocument, options: ProductReg
   if (options.nodeIds && options.nodeIds.length > PREVIEW_LIMITS.nodeIds) throw new AutomationError('invalid_params', 'Preview supports at most 256 node ids')
   const { exportImage, exportRasterBatch, rasterExportBounds } = await import('../export')
   options.signal?.throwIfAborted()
-  const prepared = kernelLayout(document)
+  const prepared = resolveAutomationLayout(document)
   const target = options.nodeIds ? { kind: 'selection' as const, nodeIds: selection.roots } : { kind: 'page' as const, padding: 0 }
   const bounds = rasterExportBounds(prepared, selection.page.id, target, format)
   const longest = Math.max(bounds.width, bounds.height)

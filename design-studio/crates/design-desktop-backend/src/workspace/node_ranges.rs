@@ -191,16 +191,29 @@ impl Group {
         }
         crate::digest_hex(&digest.finalize()[..])
     }
-    pub(super) async fn publish(
-        &self,
+    pub(super) async fn publish_batch(
+        groups: &[Group],
         conn: &mut SqliteConnection,
         id: &str,
         revision: i64,
         document_hash: &str,
     ) -> Result<()> {
-        sqlx::query("INSERT INTO revision_node_ranges(document_id,revision,first_id,ordinal,in_block,byte_count,asset_refs,proof) VALUES(?,?,?,?,?,?,?,?)")
-            .bind(id).bind(revision).bind(&self.first).bind(self.ordinal as i64).bind(self.skip as i64).bind(self.size as i64)
-            .bind(&self.assets).bind(self.proof(id,revision,document_hash)).execute(conn).await.map_err(db)?;
+        for chunk in groups.chunks(32) {
+            let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "INSERT INTO revision_node_ranges(document_id,revision,first_id,ordinal,in_block,byte_count,asset_refs,proof) ",
+            );
+            qb.push_values(chunk, |mut b, group| {
+                b.push_bind(id)
+                    .push_bind(revision)
+                    .push_bind(&group.first)
+                    .push_bind(group.ordinal as i64)
+                    .push_bind(group.skip as i64)
+                    .push_bind(group.size as i64)
+                    .push_bind(&group.assets)
+                    .push_bind(group.proof(id, revision, document_hash));
+            });
+            qb.build().execute(&mut *conn).await.map_err(db)?;
+        }
         Ok(())
     }
 }

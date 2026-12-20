@@ -1,6 +1,18 @@
 import { scene } from './geometry'
 import type { Bounds, DesignDocument, DesignNode } from './model'
 import { assignFixedToViewport, prototypeFrameView } from './prototype'
+import {
+  DEVICE_FRAME_PRESETS,
+  DEVICE_SHELL_COLORS,
+  isDeviceFramePresetId,
+  orientDeviceFrame,
+  resolveDeviceFrame,
+  type DeviceFramePreset,
+  type DeviceFramePresetId,
+  type DeviceOrientation,
+  type DeviceShellColor,
+  type DeviceShellColorId,
+} from './prototype-device'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
 export type PrototypeScrollBehavior = 'scroll' | 'fixed' | 'sticky'
@@ -298,110 +310,16 @@ export function smartAnimateMatchedLayers(
   return { matchedNames, onlyInFrom: [...onlyInFrom], onlyInTo: [...onlyInTo] }
 }
 
-export type DeviceFramePresetId =
-  | 'none'
-  | 'auto'
-  | 'iphone-16-pro'
-  | 'ipad-pro-11'
-  | 'macbook-pro-14'
-  | 'desktop-1440'
-
-export type DeviceFramePreset = {
-  id: Exclude<DeviceFramePresetId, 'auto'>
-  zh: string
-  en: string
-  category: 'none' | 'phone' | 'tablet' | 'laptop' | 'desktop'
-  width: number
-  height: number
-  bezelPx: number
-  outerRadius: number
-  screenRadius: number
-  notch: 'island' | 'camera' | 'browser' | 'none'
-  hasChin?: boolean
-}
-
-export const DEVICE_FRAME_PRESETS: readonly DeviceFramePreset[] = [
-  {
-    id: 'none',
-    zh: '无设备外框',
-    en: 'No device frame',
-    category: 'none',
-    width: 0,
-    height: 0,
-    bezelPx: 0,
-    outerRadius: 0,
-    screenRadius: 0,
-    notch: 'none',
-  },
-  {
-    id: 'iphone-16-pro',
-    zh: 'iPhone 16 Pro',
-    en: 'iPhone 16 Pro',
-    category: 'phone',
-    width: 393,
-    height: 852,
-    bezelPx: 14,
-    outerRadius: 46,
-    screenRadius: 34,
-    notch: 'island',
-  },
-  {
-    id: 'ipad-pro-11',
-    zh: 'iPad Pro 11"',
-    en: 'iPad Pro 11"',
-    category: 'tablet',
-    width: 834,
-    height: 1194,
-    bezelPx: 18,
-    outerRadius: 30,
-    screenRadius: 16,
-    notch: 'camera',
-  },
-  {
-    id: 'macbook-pro-14',
-    zh: 'MacBook Pro 14"',
-    en: 'MacBook Pro 14"',
-    category: 'laptop',
-    width: 1512,
-    height: 982,
-    bezelPx: 14,
-    outerRadius: 16,
-    screenRadius: 6,
-    notch: 'camera',
-    hasChin: true,
-  },
-  {
-    id: 'desktop-1440',
-    zh: '桌面浏览器',
-    en: 'Desktop Browser',
-    category: 'desktop',
-    width: 1440,
-    height: 900,
-    bezelPx: 8,
-    outerRadius: 12,
-    screenRadius: 4,
-    notch: 'browser',
-  },
-]
-
-export function resolveDeviceFrame(
-  presetId: DeviceFramePresetId,
-  frameWidth: number,
-  frameHeight: number,
-): DeviceFramePreset {
-  if (presetId !== 'auto') {
-    return DEVICE_FRAME_PRESETS.find(p => p.id === presetId) ?? DEVICE_FRAME_PRESETS[0]
-  }
-  if (frameWidth <= 480 && frameHeight >= 560) {
-    return DEVICE_FRAME_PRESETS.find(p => p.id === 'iphone-16-pro')!
-  }
-  if (frameWidth <= 1024 && frameHeight >= 700) {
-    return DEVICE_FRAME_PRESETS.find(p => p.id === 'ipad-pro-11')!
-  }
-  if (frameWidth >= 1100) {
-    return DEVICE_FRAME_PRESETS.find(p => p.id === 'macbook-pro-14')!
-  }
-  return DEVICE_FRAME_PRESETS[0]
+export {
+  DEVICE_FRAME_PRESETS,
+  DEVICE_SHELL_COLORS,
+  orientDeviceFrame,
+  resolveDeviceFrame,
+  type DeviceFramePreset,
+  type DeviceFramePresetId,
+  type DeviceOrientation,
+  type DeviceShellColor,
+  type DeviceShellColorId,
 }
 
 export function readPrototypeDevicePreset(
@@ -409,14 +327,7 @@ export function readPrototypeDevicePreset(
   node: DesignNode | undefined,
 ): DeviceFramePresetId {
   const raw = node ? readSketchNodeBinding(doc, node, PROTOTYPE_DEVICE_PRESET_KEY) : undefined
-  if (
-    raw === 'none' ||
-    raw === 'auto' ||
-    raw === 'iphone-16-pro' ||
-    raw === 'ipad-pro-11' ||
-    raw === 'macbook-pro-14' ||
-    raw === 'desktop-1440'
-  ) {
+  if (isDeviceFramePresetId(raw)) {
     return raw
   }
   return 'none'

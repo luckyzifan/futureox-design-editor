@@ -3,7 +3,7 @@ import test from 'node:test'
 import {mkdtemp, readdir, readFile, writeFile, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
-import {createDiagnosticStore, browserDiagnosticAdapter, installDiagnosticHooks, DIAGNOSTIC_LIMIT, DIAGNOSTIC_BYTES, classifyDiagnostic, parseDiagnostics} from '../src/diagnostic-store.mjs'
+import {createDiagnosticStore, browserDiagnosticAdapter, installDiagnosticHooks, isCancelledDiagnostic, DIAGNOSTIC_LIMIT, DIAGNOSTIC_BYTES, classifyDiagnostic, parseDiagnostics} from '../src/diagnostic-store.mjs'
 import {diagnosticFileAdapter} from '../src/diagnostic-file.mjs'
 const opts = {random:()=>new Uint32Array([1,2]), delay:60000}
 
@@ -66,8 +66,19 @@ test('mock browser events: uncaught/rejection capture and pagehide flush; cleanu
  const rejection=new Event('unhandledrejection');rejection.reason='token-secret';target.dispatchEvent(rejection)
  target.dispatchEvent(new Event('pagehide'));await store.flush()
  assert.deepEqual(JSON.parse(raw).records.map(x=>x.code),['QUOTA_EXCEEDED','UNHANDLED_REJECTION'])
+ const cancelled=new Event('error');cancelled.error='PREVIEW_CANCELLED';target.dispatchEvent(cancelled)
+ assert.equal(store.snapshot().records.length,2)
  remove();target.dispatchEvent(new Event('error'));assert.equal(store.snapshot().records.length,2)
+ assert.equal(isCancelledDiagnostic('PREVIEW_CANCELLED'),true)
+ assert.equal(isCancelledDiagnostic(Object.assign(new Error('PREVIEW_CANCELLED: old frame'),{code:'PREVIEW_CANCELLED'})),true)
+ assert.equal(isCancelledDiagnostic('error PREVIEW_CANCELLED elsewhere'),false)
+ assert.equal(isCancelledDiagnostic(new Proxy({}, {get(){throw Error('hostile')}})),false)
  assert.equal(classifyDiagnostic({name:'SecurityError'}),'PERMISSION_DENIED')
+ assert.equal(classifyDiagnostic({code:'DOCUMENT_TOO_LARGE'}),'QUOTA_EXCEEDED')
+ assert.equal(classifyDiagnostic({code:'WORKSPACE_STORAGE_FULL'}),'QUOTA_EXCEEDED')
+ assert.equal(classifyDiagnostic({code:'EACCES'}),'PERMISSION_DENIED')
+ assert.equal(classifyDiagnostic({code:'SOURCE_UNAVAILABLE'}),'NOT_FOUND')
+ assert.equal(classifyDiagnostic({code:'MEMORY_LIMIT'}),'OUT_OF_MEMORY')
 })
 test('CPU: errors during initial read merge with prior records, hostile error getters cannot recurse', async()=>{
  let load, raw
