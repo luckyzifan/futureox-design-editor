@@ -269,16 +269,27 @@ export function setOverride(
 }
 
 /** Binding a variable on an instance must remove the literal override for the
- * same path; otherwise the explicit value keeps winning over the new binding. */
+ * same path; otherwise the explicit value keeps winning over the new binding.
+ * Compound overrides are stored under their top-level field (`fills`,
+ * `layout`, ...) even when the bound path is `fills.0.color`, so clear the
+ * owning compound entry as well. */
 export function clearBindingOverride(d: DesignDocument, id: string, path: string) {
   const node = d.nodes[id]
   const owner = node?.instanceOrigin?.owner ?? (node?.instance && !node.instanceOrigin ? id : undefined)
   const key = node?.instanceOrigin?.key ?? '$root'
   const instance = owner ? d.nodes[owner]?.instance : undefined
   const fields = instance?.overrides?.[key]
-  if (!owner || !instance || !fields || !Object.hasOwn(fields, path)) return
+  if (!owner || !instance || !fields) return
+  const matching = new Set<string>()
+  if (Object.hasOwn(fields, path)) matching.add(path)
+  let ancestor = path
+  while (ancestor.includes('.')) {
+    ancestor = ancestor.slice(0, ancestor.lastIndexOf('.'))
+    if (Object.hasOwn(fields, ancestor)) matching.add(ancestor)
+  }
+  if (!matching.size) return
   const next = { ...fields }
-  delete next[path]
+  for (const field of matching) delete next[field]
   editInstance(d, owner, (i) => {
     if (Object.keys(next).length) i.overrides[key] = next
     else delete i.overrides[key]

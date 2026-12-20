@@ -4,7 +4,7 @@ import { useInterfacePreferences } from './interface-preference'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { usePropertyText, stylePropertyLabel, blendModeLabel } from './property-interface-messages'
 import type { Editor } from './engine'
-import { blendModes, paint, stroke, supportsIndividualStrokes, effect, type DesignNode, type Effect, type Paint, type Stroke } from './model'
+import { blendModes, paint, stroke, supportsIndividualStrokes, effect, type DesignDocument, type DesignNode, type Effect, type Paint, type Stroke } from './model'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
 import { commonValue } from './selection-properties'
 import { MixedNumberField } from './MixedNumberField'
@@ -16,7 +16,9 @@ import { propertyExpression, type NumericUnit } from './numeric-expression'
 import { validColor } from './color'
 import { commitPendingEdits } from './pending-edits'
 import { clearWholeTextRunColor } from './text'
-import { movePaintRow, removePaintRow } from './paint-row-clipboard'
+import { moveEffectRow, movePaintRow, pruneInvalidIndexedBindings, removeEffectRow, removePaintRow } from './paint-row-clipboard'
+import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
+import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
 import { clearStyleStack, styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField } from './style-stack'
 import { MultiFillRow, MultiStrokeColorField, paintNames } from './MultiPaintFields'
 import {
@@ -43,6 +45,13 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
   const nodes = useMemo(() => inputNodes.map(node => doc.nodes[node.id] ?? node), [doc, inputNodes])
   const { locale, tr } = usePropertyText()
   const sketch = useInterfacePreferences().uiMode === 'sketch'
+  const editTargets = (targets: string[], edit: (node: DesignNode, document: DesignDocument) => void, label: string) =>
+    editor.updateProperties(targets, (node, document) => {
+      const styleEdit = sketch ? undefined : beginSharedStyleEdit(node)
+      edit(node, document)
+      if (styleEdit) detachEditedSharedStyles(node, styleEdit)
+      pruneInvalidIndexedBindings(node)
+    }, label)
   const [customSidesOpen, setCustomSidesOpen] = useState(false)
   const managed = !!editor.authoredDocument.colorManagement
   const add = (kind: Effect['kind'] = 'shadow') => {
@@ -50,19 +59,21 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     if (!eligible.length) return
     const open = eligible.filter(n => n[field].length < 16)
     if (!open.length) { editor.notify(tr('每层最多支持 16 项样式')); return }
-    editor.updateProperties(open.map(n => n.id), n => {
+    editTargets(open.map(n => n.id), n => {
       if (n[field].length >= 16) return
       if (field === 'fills') { n.fills.push(paint()); clearWholeTextRunColor(n) }
       else if (field === 'strokes') n.strokes.push(stroke())
       else n.effects.push(effect(kind))
     }, `批量添加${names[field]}`)
   }
+  const styleTargets = nodes.filter(node => supportsStyleField(node, field))
   return <section aria-label={locale === 'en' ? `Multi-selection ${tr(names[field]).toLowerCase()}` : `多选${names[field]}`}><h3>{tr(names[field])}
+    {styleTargets.length > 0 && <FigmaMultiSharedStylePicker editor={editor} nodes={styleTargets} field={field} />}
     {sketch && removeStacks ? <button type="button" aria-label={tr(`移除全部${names[field]}`)}
       disabled={!nodes.some(node => node[field].length || node.styleRefs?.[field])}
       onClick={() => {
         if (commitPendingEdits(editor))
-          editor.updateProperties(nodes.map(node => node.id), node => {
+          editTargets(nodes.map(node => node.id), node => {
             if (node[field].length || node.styleRefs?.[field]) clearStyleStack(node, field)
           }, `移除全部${names[field]}`)
       }}>−</button> : field === 'effects' ? <AppSelect
@@ -82,7 +93,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     const displayLabel = (label: string) => stylePropertyLabel(field, slot.index, label.slice(title.length), locale)
     const update = (path: string, value: unknown, scaled = false) => {
       const units = propertyUnitReader(editor.state.doc)
-      editor.updateProperties(slot.ids, n =>
+      editTargets(slot.ids, n =>
       editStyleSlot(n, field, slot, item => {
         const nextVal = scaled && typeof value === 'number' ? value / units(n.id).style : value
         if (sketch && field === 'strokes' && path === 'width' && typeof nextVal === 'number') {
@@ -115,7 +126,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         bases={definedBases}
         onExpression={expr => {
           const units = propertyUnitReader(editor.state.doc)
-          editor.updateProperties(slot.ids, n =>
+          editTargets(slot.ids, n =>
             editStyleSlot(n, field, slot, item => {
               const raw = styleValue(item, path)
               if (typeof raw !== 'number') return
@@ -168,27 +179,26 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         normalize={v => v.trim()} validate={v => !v || validColor(v, managed)} onCommit={v => { if (v) update(path, v) }}/></label>
     }
     const updatePaintColor = (nextColor: string, nextOpacity?: number) => {
-      editor.updateProperties(slot.ids, n => editStyleSlot(n, field, slot, item => {
+      editTargets(slot.ids, n => editStyleSlot(n, field, slot, item => {
         setStyleValue(item, `${prefix}color`, nextColor)
         if (typeof nextOpacity === 'number' && Number.isFinite(nextOpacity))
           setStyleValue(item, `${prefix}opacity`, Math.max(0, Math.min(1, nextOpacity)))
         if (field === 'fills') clearWholeTextRunColor(n)
       }), `批量修改${title}颜色`)
     }
-    const remove = () => editor.updateProperties(slot.ids, n => editStyleSlot(n, field, slot, () => {
-      if (field === 'effects') {
-        n.effects.splice(slot.index, 1)
-        return
-      }
-      removePaintRow(n, field, slot.index)
-    }), `删除${title}`)
-    const reorder = (delta: number) => editor.updateProperties(slot.ids, n => editStyleSlot(n, field, slot, () => {
-      const target = slot.index + delta
-      if (field === 'effects') {
-        const list = n.effects
-        if (target >= 0 && target < list.length) [list[slot.index], list[target]] = [list[target], list[slot.index]]
-      } else movePaintRow(n, field, slot.index, target)
-    }), `排列${title}`)
+    const remove = () => editTargets(slot.ids, n => {
+      editStyleSlot(n, field, slot, () => {
+        if (field === 'effects') removeEffectRow(n, slot.index)
+        else removePaintRow(n, field, slot.index)
+      })
+    }, `删除${title}`)
+    const reorder = (delta: number) => editTargets(slot.ids, n => {
+      editStyleSlot(n, field, slot, () => {
+        const target = slot.index + delta
+        if (field === 'effects') moveEffectRow(n, slot.index, target)
+        else movePaintRow(n, field, slot.index, target)
+      })
+    }, `排列${title}`)
     const visibleCount = items.filter(item => item.visible).length
     const visible = visibleCount === items.length
     const visibleMixed = visibleCount > 0 && visibleCount < items.length
@@ -254,7 +264,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       </>}
       {field === 'strokes' && <>
         {sketch ? <SketchBorderControls key={slot.ids.join(',')} nodes={selected} index={slot.index}
-          update={(change, label) => editor.updateProperties(slot.ids, n => editStyleSlot(n, field, slot, () => change(n)), label)}
+          update={(change, label) => editTargets(slot.ids, n => editStyleSlot(n, field, slot, () => change(n)), label)}
           scale={n => readUnits(n.id).style}
           description={styleUnitDescription(editor.state.doc, slot.ids, editor.parentMap())}
           widthField={number('width', `${title}粗细`, 0, 10000, true)}
@@ -266,7 +276,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
           const showCustomInputs = customSidesOpen || sideModes.includes('custom')
           const applySidePreset = (nextSide: IndividualStrokeSide) => {
             setCustomSidesOpen(nextSide === 'custom')
-            editor.updateProperties(slot.ids, n => {
+            editTargets(slot.ids, n => {
               if (!supportsIndividualStrokes(n)) return
               const prevMax = n.strokeWeights ? Math.max(0, ...n.strokeWeights) : 0
               const baseW = prevMax > 0 ? prevMax : (n.strokes[0]?.width ?? 1) || 1
@@ -304,7 +314,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                 max={10000}
                 onExpression={expr => {
                   const units = propertyUnitReader(editor.state.doc)
-                  editor.updateProperties(slot.ids, n => {
+                  editTargets(slot.ids, n => {
                     if (!supportsIndividualStrokes(n)) return
                     const fallback = n.strokes[0]?.width ?? 1
                     const next: [number, number, number, number] = n.strokeWeights ? [...n.strokeWeights] : [fallback, fallback, fallback, fallback]
@@ -316,7 +326,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                 }}
                 onChange={v => {
                   const units = propertyUnitReader(editor.state.doc)
-                  editor.updateProperties(slot.ids, n => {
+                  editTargets(slot.ids, n => {
                     if (!supportsIndividualStrokes(n)) return
                     const fallback = n.strokes[0]?.width ?? 1
                     const next: [number, number, number, number] = n.strokeWeights ? [...n.strokeWeights] : [fallback, fallback, fallback, fallback]

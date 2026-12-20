@@ -26,7 +26,7 @@ import { readSketchNodeBinding } from './sketch-node-bindings'
 import { canUseSketchFade, defaultSketchFade, SketchFadeSection } from './SketchFadeSection'
 import { SketchAppearancePreviewToggle } from './SketchSwatchActions'
 import { clearStyleStack } from './style-stack'
-import { removePaintRow } from './paint-row-clipboard'
+import { filterEffectRows, reconcilePaintRowBindings, removeEffectRow, removePaintRow } from './paint-row-clipboard'
 import { StylePropertyRow, useSketchStyleReorder } from './StylePropertyRow'
 import { clearWholeTextRunColor } from './text'
 import { UnitNumberField } from './UnitNumberField'
@@ -223,7 +223,7 @@ export function SketchStyleSections({
           aria-label={`${tr('删除')} ${labelPrefix} ${ordinal}`}
           onClick={() => update(target => {
             const idx = fx ? target.effects.findIndex(item => item.id === fx.id) : effectIndex
-            if (idx >= 0) target.effects.splice(idx, 1)
+            if (idx >= 0) removeEffectRow(target, idx)
           })}
         >
           <Trash2 size={13} />
@@ -449,6 +449,7 @@ export function SketchStyleSections({
                       if (item) {
                         item.kind = 'solid'
                         item.color = color
+                        reconcilePaintRowBindings(target, 'fills', target.fills.indexOf(item))
                       }
                     }, '修改色调颜色')}
                   />
@@ -499,7 +500,7 @@ export function SketchStyleSections({
               title={removeStacks ? (en ? 'Remove all shadows' : '移除全部阴影') : (en ? 'Add shadow' : '添加阴影')}
               disabled={removeStacks ? !shadows.length : n.effects.length >= 16}
               onClick={() => update(target => {
-                if (removeStacks) target.effects = target.effects.filter(item => item.kind !== 'shadow')
+                if (removeStacks) filterEffectRows(target, item => item.kind !== 'shadow')
                 else if (target.effects.length < 16) target.effects.push(effect('shadow'))
               }, removeStacks ? '移除全部阴影' : '添加阴影')}
             >
@@ -525,7 +526,7 @@ export function SketchStyleSections({
               title={removeStacks ? (en ? 'Remove all inner shadows' : '移除全部内阴影') : (en ? 'Add inner shadow' : '添加内阴影')}
               disabled={removeStacks ? !innerShadows.length : n.effects.length >= 16}
               onClick={() => update(target => {
-                if (removeStacks) target.effects = target.effects.filter(item => item.kind !== 'inner-shadow')
+                if (removeStacks) filterEffectRows(target, item => item.kind !== 'inner-shadow')
                 else if (target.effects.length < 16) target.effects.push(effect('inner-shadow'))
               }, removeStacks ? '移除全部内阴影' : '添加内阴影')}
             >
@@ -593,7 +594,7 @@ export function SketchStyleSections({
                   if (removeStacks) {
                     onEditBlur?.(null)
                     update(target => {
-                      target.effects = target.effects.filter(item => !SKETCH_BLUR_FAMILY.has(item.kind))
+                      filterEffectRows(target, item => !SKETCH_BLUR_FAMILY.has(item.kind))
                     }, '移除模糊')
                   } else {
                     addBlurKind('gaussian-blur')
@@ -934,7 +935,7 @@ export function SketchStyleSections({
                   title={tr('删除')}
                   onClick={() => update(target => {
                     const idx = target.effects.findIndex(item => item.id === colorAdjust.id)
-                    if (idx >= 0) target.effects.splice(idx, 1)
+                    if (idx >= 0) removeEffectRow(target, idx)
                   }, '移除色彩调整')}
                 >
                   <Trash2 size={13} />
