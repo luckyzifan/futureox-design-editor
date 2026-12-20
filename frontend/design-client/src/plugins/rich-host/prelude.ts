@@ -197,23 +197,23 @@ const CONTAINER_TYPES = {
   FRAME: 1, GROUP: 1, SECTION: 1, COMPONENT: 1, COMPONENT_SET: 1, INSTANCE: 1, BOOLEAN_OPERATION: 1,
 }
 // Keep host paint provenance out of ordinary guest JSON. Enumerable symbols
-// follow object spread, but not a fresh Figma image-paint literal.
-const imagePaintOrigin = Symbol()
-function exposeImagePaints(fills) {
+// follow object spread, but not a fresh Figma paint literal.
+const nodePaintOrigin = Symbol()
+function exposeNodePaints(fills) {
   return fills.map(function (fill) {
-    if (fill.type === 'IMAGE' && typeof fill.__futureoxPaintOrigin === 'string') {
-      Object.defineProperty(fill, imagePaintOrigin, { value: fill.__futureoxPaintOrigin, enumerable: true })
+    if (typeof fill.__futureoxPaintOrigin === 'string') {
+      Object.defineProperty(fill, nodePaintOrigin, { value: fill.__futureoxPaintOrigin, enumerable: true })
       delete fill.__futureoxPaintOrigin
     }
     return fill
   })
 }
-function marshalImagePaints(fills) {
+function marshalNodePaints(fills) {
   return fills.map(function (fill) {
     if (!fill || typeof fill !== 'object') return fill
     const result = { ...fill }
     delete result.__futureoxPaintOrigin
-    if (typeof fill[imagePaintOrigin] === 'string') result.__futureoxPaintOrigin = fill[imagePaintOrigin]
+    if (typeof fill[nodePaintOrigin] === 'string') result.__futureoxPaintOrigin = fill[nodePaintOrigin]
     return result
   })
 }
@@ -416,7 +416,7 @@ function wrap(id) {
       const snap = read(nodeId)
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
-      if (prop === 'fills' && Array.isArray(snap.fills)) return exposeImagePaints(snap.fills)
+      if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
       if (prop === 'exportSettings' && Array.isArray(snap.exportSettings)) return cloneExportSettings(snap.exportSettings)
       if (prop === 'layoutGrids' && Array.isArray(snap.layoutGrids)) return gridAutoCount(snap.layoutGrids, 0, Infinity)
       if (Object.prototype.hasOwnProperty.call(snap, prop)) return snap[prop]
@@ -432,7 +432,7 @@ function wrap(id) {
         host('writeVectorPaths', { id: target.id, paths: value })
         return true
       }
-      host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalImagePaints(value) : value } })
+      host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalNodePaints(value) : value } })
       return true
     },
   })

@@ -158,8 +158,22 @@ export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, i
   const used = new Set<string>()
   return next.map((mapped, i) => {
     const raw = source[i]
-    if (mapped.kind !== 'image' || typeof raw.__futureoxPaintOrigin !== 'string') return mapped
-    if (!raw.__futureoxPaintOrigin.startsWith(id + ':')) return mapped
+    if (typeof raw.__futureoxPaintOrigin !== 'string' || !raw.__futureoxPaintOrigin.startsWith(id + ':')) return mapped
+    if (mapped.kind === 'solid') {
+      const origin = previous.find(p => p.kind === 'solid' && id + ':' + p.id === raw.__futureoxPaintOrigin)
+      if (!origin || used.has(origin.id)) return mapped
+      const projected = solidPaintView(origin)
+      const color = record(raw.color, 'fill.color')
+      // Preserve authored data only when the guest returned its own unchanged view.
+      if (color.r === projected.color.r && color.g === projected.color.g && color.b === projected.color.b &&
+          (color.a ?? 1) === 1 && (raw.opacity ?? 1) === projected.opacity &&
+          (raw.visible ?? true) === projected.visible && (raw.blendMode ?? 'NORMAL') === projected.blendMode) {
+        used.add(origin.id)
+        return origin
+      }
+      return mapped
+    }
+    if (mapped.kind !== 'image') return mapped
     const origin = previous.find(p => hasLocalImageSettings(p) && id + ':' + p.id === raw.__futureoxPaintOrigin)
     if (!origin) throw new PluginApiError('image_paint_changed', 'The source image fill changed. Read fills again before writing.')
     if (raw.scaleMode !== authoredImageMode(origin) || ['imageTransform', 'filters', 'scalingFactor', 'rotation'].some(k => Object.hasOwn(raw, k)))
@@ -173,6 +187,12 @@ export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, i
 
 function figmaPaintBlend(blend: Paint['blend']) {
   return blend === 'plus-lighter' ? 'LINEAR_DODGE' : blend === 'plus-darker' ? 'LINEAR_BURN' : BLEND_TO_FIGMA[blend]
+}
+
+function solidPaintView(item: Paint) {
+  const c = hexToFigmaColor(item.color)
+  return { type: 'SOLID', color: { r: c.r, g: c.g, b: c.b }, opacity: Math.min(1, item.opacity * (c.a ?? 1)),
+    visible: item.visible, blendMode: figmaPaintBlend(item.blend) }
 }
 
 export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: Map<string, string>, nodeId?: string) {
@@ -194,10 +214,7 @@ export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, 
       const keep = nodeId && hasLocalImageSettings(item) ? { __futureoxPaintOrigin: nodeId + ':' + item.id } : {}
       return { type: 'IMAGE', imageHash: hash, scaleMode: keep.__futureoxPaintOrigin ? authoredImageMode(item) : scale, opacity: item.opacity, visible: item.visible, blendMode, ...keep }
     }
-    if (item.kind === 'solid') {
-      const c = hexToFigmaColor(item.color)
-      return { type: 'SOLID', color: { r: c.r, g: c.g, b: c.b }, opacity: Math.min(1, item.opacity * (c.a ?? 1)), visible: item.visible, blendMode }
-    }
+    if (item.kind === 'solid') return { ...solidPaintView(item), ...(nodeId ? { __futureoxPaintOrigin: nodeId + ':' + item.id } : {}) }
     const gradient = item.kind === 'linear' ? 'GRADIENT_LINEAR'
       : item.kind === 'radial' ? 'GRADIENT_RADIAL'
         : item.kind === 'angular' ? 'GRADIENT_ANGULAR'
