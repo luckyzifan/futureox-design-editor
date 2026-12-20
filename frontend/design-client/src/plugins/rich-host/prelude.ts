@@ -1380,12 +1380,19 @@ globalThis.__deliverPluginEvent = function (type, changes) {
   for (let i = 0; i < list.length; i++) list[i](event)
 }
 globalThis.figma = figma
+function consoleText(args) {
+  return Array.prototype.map.call(args, function (value) {
+    if (value === null || value === undefined) return ''
+    try { return String(value) }
+    catch (_) { return '[object Object]' }
+  }).join(' ')
+}
 globalThis.console = {
-  log: function () { host('log', { level: 'log', message: Array.prototype.join.call(arguments, ' ') }) },
-  info: function () { host('log', { level: 'info', message: Array.prototype.join.call(arguments, ' ') }) },
-  debug: function () { host('log', { level: 'debug', message: Array.prototype.join.call(arguments, ' ') }) },
-  warn: function () { host('log', { level: 'warn', message: Array.prototype.join.call(arguments, ' ') }) },
-  error: function () { host('log', { level: 'error', message: Array.prototype.join.call(arguments, ' ') }) },
+  log: function () { host('log', { level: 'log', message: consoleText(arguments) }) },
+  info: function () { host('log', { level: 'info', message: consoleText(arguments) }) },
+  debug: function () { host('log', { level: 'debug', message: consoleText(arguments) }) },
+  warn: function () { host('log', { level: 'warn', message: consoleText(arguments) }) },
+  error: function () { host('log', { level: 'error', message: consoleText(arguments) }) },
   clear: function () { host('logClear', null) },
 }
 const fetchWaiters = {}
