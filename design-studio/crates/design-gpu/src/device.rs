@@ -2148,13 +2148,19 @@ impl ReadbackMapping<'_> {
             .slots
             .get(index)
             .ok_or_else(|| "GPU readback slot outside its batch".to_owned())?;
-        unpad_readback_slot(self.view.as_ref().ok_or_else(|| "GPU readback view dropped".to_owned())?, slot)
+        unpad_readback_slot(
+            self.view
+                .as_ref()
+                .ok_or_else(|| "GPU readback view dropped".to_owned())?,
+            slot,
+        )
     }
 }
 
 impl Drop for ReadbackMapping<'_> {
     fn drop(&mut self) {
-        drop(self.view.take()); self.buffer.unmap();
+        drop(self.view.take());
+        self.buffer.unmap();
     }
 }
 pub(crate) fn extend_floats(out: &mut Vec<u8>, data: &[f32]) {
