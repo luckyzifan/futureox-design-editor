@@ -206,11 +206,60 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   useEffect(() => {
     setPaintRow(null)
     setContext(null)
+    setRowContext(null)
     setPresetFrameId(null)
     setBlurToOpen(null)
     setSpatialOpen(null)
     setGlassToOpen(null)
-  }, [selectionKey])
+  }, [selectionKey, editor.sessionGeneration])
+  const blendMenuLabel = tr('混合模式')
+  useEffect(() => {
+    let previewingMenuBlend = false
+    const clearBlendPreview = () => {
+      if (!previewingMenuBlend) return
+      previewingMenuBlend = false
+      editor.clearTransientPreview()
+    }
+    const onMouseOver = (event: MouseEvent) => {
+      const target = event.target as Element | null
+      const option = target?.closest<HTMLElement>('.menu-select-menu[role="listbox"] [role="option"][data-value]')
+      const menuEl = option?.closest<HTMLElement>('.menu-select-menu[role="listbox"]')
+      if (!option || !menuEl || menuEl.getAttribute('aria-label') !== blendMenuLabel) return
+      const value = option.dataset.value as NodeBlend | undefined
+      if (!value || !editor.state.selection.length) return
+      const validBlend = value === 'pass-through' || blends.includes(value as Blend)
+      if (!validBlend) return
+      previewingMenuBlend = true
+      editor.setTransientPreview(draft => {
+        for (const id of editor.state.selection) {
+          const nodeTarget = draft.nodes[id]
+          if (nodeTarget) nodeTarget.blend = value
+        }
+      })
+    }
+    const onMouseOut = (event: MouseEvent) => {
+      if (!previewingMenuBlend) return
+      const related = event.relatedTarget as Element | null
+      const relatedMenu = related?.closest<HTMLElement>('.menu-select-menu[role="listbox"]')
+      if (relatedMenu && relatedMenu.getAttribute('aria-label') === blendMenuLabel) return
+      clearBlendPreview()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') clearBlendPreview()
+    }
+    const onPointerDown = () => { clearBlendPreview() }
+    document.addEventListener('mouseover', onMouseOver, true)
+    document.addEventListener('mouseout', onMouseOut, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      document.removeEventListener('mouseover', onMouseOver, true)
+      document.removeEventListener('mouseout', onMouseOut, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      clearBlendPreview()
+    }
+  }, [editor, blendMenuLabel])
   const relaunchActions = useMemo(
     () => (n ? nodeRelaunchActions(s.doc, n.id) : pageRelaunchActions(s.doc, s.page)),
     [s.doc, n, s.page],
@@ -785,9 +834,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       { value: 'perspective', label: locale === 'en' ? 'Perspective' : '透视', disabled: !!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic },
     ] : []),
   ]
-  useEffect(() => {
-    setRowContext(null)
-  }, [s.selection[0], editor.sessionGeneration])
   const canQuick3D = allowSpatial && !['slice', 'section'].includes(n.kind)
   const quick3DButton = canQuick3D ? (
     <button
@@ -1156,6 +1202,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 {rawOpacityControl}
               </PropertyVariableSlot>
             ) : rawOpacityControl
+            const previewLayerBlend = (hovered: NodeBlend | null) => {
+              if (!hovered) {
+                editor.clearTransientPreview()
+                return
+              }
+              editor.setTransientPreview(draft => {
+                for (const id of ids) {
+                  const target = draft.nodes[id]
+                  if (target) target.blend = hovered
+                }
+              })
+            }
             const blendControl = (
               <label className="labeled-select">{tr("混合模式")}<MenuSelect
                   label={tr("混合模式")}
@@ -1164,11 +1222,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
                     ...blends.map((b) => ({ value: b, label: blendModeLabel(b, locale) })),
                   ]}
-                  onChange={(value) =>
+                  onChange={(value) => {
+                    editor.clearTransientPreview()
                     update((n) => {
                       n.blend = value
                     })
-                  }
+                  }}
                 /></label>
             )
             const hasCorners = ['rectangle', 'frame', 'section'].includes(n.kind)
@@ -1205,6 +1264,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
                       ...blends.map((b) => ({ value: b, label: blendModeLabel(b, locale) })),
                     ]}
+                    onOptionHover={previewLayerBlend}
                     onChange={(value) =>
                       update((n) => {
                         n.blend = value
@@ -2113,7 +2173,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   if (field === 'effects') {
                     const source = node.effects[index]
                     if (source && node.effects.length < 16) {
-                      node.effects.splice(index + 1, 0, { ...structuredClone(source), id: uid() })
+                      node.effects.splice(index + 1, 0, { ...(JSON.parse(JSON.stringify(source)) as Effect), id: uid() })
                     }
                   } else {
                     duplicatePaintRow(node, field as PaintRowField, index)
@@ -2172,7 +2232,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               rowEdit(node => {
                 const list = node.exportSettings
                 if (list && list[exportIndex] && list.length < 16) {
-                  list.splice(exportIndex + 1, 0, { ...structuredClone(list[exportIndex]), id: uid() })
+                  list.splice(exportIndex + 1, 0, { ...(JSON.parse(JSON.stringify(list[exportIndex])) as NonNullable<DesignNode['exportSettings']>[number]), id: uid() })
                 }
               }, '复制导出设置')
             }}>

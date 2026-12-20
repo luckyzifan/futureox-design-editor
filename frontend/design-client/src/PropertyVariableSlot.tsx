@@ -82,19 +82,26 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
   const opener = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      editor.clearTransientPreview()
+      return
+    }
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
-      if (target && !slotRef.current?.contains(target)) setOpen(false)
+      if (target && !slotRef.current?.contains(target)) {
+        editor.clearTransientPreview()
+        setOpen(false)
+      }
     }
-    const onBlur = () => setOpen(false)
+    const onBlur = () => { editor.clearTransientPreview(); setOpen(false) }
     document.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('blur', onBlur)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('blur', onBlur)
     }
-  }, [open])
+  }, [editor, open])
+  useEffect(() => () => { editor.clearTransientPreview() }, [editor])
   const doc = editor.state.doc
   const node = doc.nodes[nodeId]
   const system = doc.designSystem
@@ -110,8 +117,21 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
       .map(({ id, name, collectionId, collectionName }) => ({ id, name, collectionId, collectionName }))
   }, [catalog, kindsKey, node?.kind, path])
   if (!node || (!variables.length && !bound)) return <>{children}</>
-  const close = () => { setOpen(false); opener.current?.focus() }
+  const close = () => { editor.clearTransientPreview(); setOpen(false); opener.current?.focus() }
+  const previewVariable = (id: string | null) => {
+    if (!id) {
+      editor.clearTransientPreview()
+      return
+    }
+    editor.setTransientPreview(draft => {
+      const target = draft.nodes[nodeId]
+      if (!target || !draft.designSystem?.variables[id]) return
+      target.bindings = { ...target.bindings, [path]: id }
+      clearBindingOverride(draft, nodeId, path)
+    })
+  }
   const bind = (id: string) => {
+    editor.clearTransientPreview()
     editor.change('绑定变量', draft => {
       const target = draft.nodes[nodeId]
       if (!target) return
@@ -121,6 +141,7 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
     setOpen(false)
   }
   const unbind = () => {
+    editor.clearTransientPreview()
     editor.change('解除变量绑定', draft => {
       const target = draft.nodes[nodeId]
       if (!target?.bindings?.[path]) return
@@ -132,9 +153,27 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
     setOpen(false)
   }
   const boundLabel = `${locale === 'en' ? boundPrefix.en : boundPrefix.zh} ${bound?.name || boundId}`
-  const picker = open && <VariablePicker variables={variables} selectedId={boundId || undefined}
-    searchLabel={tr(searchLabel)} filterLabel={tr(filterLabel)} allLabel={tr('全部集合')}
-    listLabel={tr(listLabel)} emptyLabel={tr(emptyLabel)} onSelect={bind} onCancel={close} />
+  const picker = open && (
+    <div
+      className="property-variable-picker-host"
+      onMouseOver={event => {
+        const option = (event.target as Element | null)?.closest<HTMLElement>('[role="option"][data-variable-id]')
+        if (option?.dataset.variableId) previewVariable(option.dataset.variableId)
+      }}
+      onMouseLeave={() => previewVariable(null)}
+      onFocusCapture={event => {
+        const option = (event.target as Element | null)?.closest<HTMLElement>('[role="option"][data-variable-id]')
+        if (option?.dataset.variableId) previewVariable(option.dataset.variableId)
+      }}
+      onBlurCapture={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) previewVariable(null)
+      }}
+    >
+      <VariablePicker variables={variables} selectedId={boundId || undefined}
+        searchLabel={tr(searchLabel)} filterLabel={tr(filterLabel)} allLabel={tr('全部集合')}
+        listLabel={tr(listLabel)} emptyLabel={tr(emptyLabel)} onSelect={bind} onCancel={close} />
+    </div>
+  )
   const displayValue = formatBoundPropertyValue(node, path)
   return <div ref={slotRef} className="property-variable-slot" data-variable-path={path}>
     {(!bound || (preserveField && children != null)) && <div className="property-variable-field">{children}

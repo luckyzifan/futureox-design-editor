@@ -272,7 +272,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
       {currentMenu && (() => {
         const assetNode = doc.nodes[currentMenu.id]
         const assetLocked = !assetNode || assetNode.locked || editor.state.busy || editor.interactionActive
-        return <ActionContextMenu point={currentMenu.point} returnFocus={currentMenu.trigger}
+        return <ActionContextMenu className="asset-context-menu" point={currentMenu.point} returnFocus={currentMenu.trigger}
           label={tr('组件操作')} onClose={() => setMenu(null)}>
           <button type="button" role="menuitem" data-menu-command="insert-instance" onClick={() => void place()}>{tr('插入实例')}</button>
           <button type="button" role="menuitem" data-menu-command="go-to-main-component" onClick={reveal}>{tr('查看主组件')}</button>
