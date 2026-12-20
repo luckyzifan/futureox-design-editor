@@ -1011,8 +1011,8 @@ export function ProgressiveSurfaceImpl(
       editHistoryFrame.current = null
     }
     if (previous && previous !== displayed)
-      bitmapRetirement.retire(previous.residents.values(), [...tileRef.current.values(), ...pageResidency.values(),
-        ...(displayed?.residents.values() || [])])
+      bitmapRetirement.retire(previous.residents.values(), residentTiles(tileRef.current.values(), pageResidency.values(),
+        displayed?.residents.values() || []))
   }, [displayed, bitmapRetirement, pageResidency, residentEditHistory, nativeLeafHistory, displayBudget, residencyBudget, memoryPolicy,
     requestedView.x, requestedView.y, requestedView.zoom, width, height, dpr])
   useLayoutEffect(() => {
@@ -1120,9 +1120,9 @@ export function ProgressiveSurfaceImpl(
   const readyHandler = useRef((id: string, serial: number, managed: boolean) => {
     if (tileRef.current.get(id)?.serial !== serial) return
     const tile = tileRef.current.get(id)!
-    const alreadyReady = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-      ready.current.has(id) && (tile.bytes?.byteLength ?? 0) === 0 && tile.linear === undefined
-    tile.bytes = new Uint8Array(0); tile.linear = undefined; admissionTracker.refresh(tile)
+    const empty = tile.bytes?.byteLength === 0 && tile.linear === undefined
+    const alreadyReady = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && ready.current.has(id) && empty
+    if (!empty) { tile.bytes = new Uint8Array(0); tile.linear = undefined; admissionTracker.refresh(tile) }
     ready.current.add(id)
     failedTiles.current.delete(id)
     if (!alreadyReady) setTiles(new Map(tileRef.current))
@@ -1153,8 +1153,8 @@ export function ProgressiveSurfaceImpl(
       map.delete(key)
       ready.current.delete(key)
     }
-    bitmapRetirement.retire(victims.map(([, tile]) => tile), [...map.values(), ...pageResidency.values(),
-      ...(heldDisplay.current?.residents.values() || [])])
+    bitmapRetirement.retire(victims.map(([, tile]) => tile), residentTiles(map.values(), pageResidency.values(),
+      heldDisplay.current?.residents.values() || []))
     admissionTracker.reset()
     tileRef.current = map
     if (!silent) setTiles(map)
@@ -2098,7 +2098,7 @@ export function ProgressiveSurfaceImpl(
       cacheAdmission.current.totalHighWater = Math.max(cacheAdmission.current.totalHighWater, totalBytes)
       reportAdmission(admission.diagnostic, false, totalBytes)
       try {
-        if ([...retired].some(tile => tile.bitmap)) bitmapRetirement.retire(retired, residentTiles(map.values(), pageResidency.values(),
+        bitmapRetirement.retire(retired, residentTiles(map.values(), pageResidency.values(),
           heldDisplay.current?.residents.values() || []))
       }
       catch (error) { completionErrors.push(error) }
@@ -2935,8 +2935,8 @@ export function ProgressiveSurfaceImpl(
             activePlan.current = { ...history, document: doc, key: frameKey, revision: contract.revision,
               ids: new Set(desired.current), residents: new Map() }
             previewReuseSequence.current++
-            bitmapRetirement.retire(previousTiles.values(), [...restored.values(), ...pageResidency.values(),
-              ...(heldDisplay.current?.residents.values() || [])])
+            bitmapRetirement.retire(previousTiles.values(), residentTiles(restored.values(), pageResidency.values(),
+              heldDisplay.current?.residents.values() || []))
             setTiles(restored)
             setStats(s => ({ ...s, hits: s.hits + restored.size, completeKey: frameKey, complete: true }))
             commitRef.current()

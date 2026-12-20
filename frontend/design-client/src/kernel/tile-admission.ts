@@ -103,7 +103,9 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
   private residenceBytes = 0
   private minOrder = 0
   private maxOrder = -1
-  private untracked?: T[]
+  // Keep only the admitted map and held owners until a second delivery
+  // actually reuses them. A pan often touches LRU order between deliveries.
+  private untracked?: Pick<TileAdmissionPlan<T>, 'map' | 'held'>
 
   get bytes() { return this.residenceBytes }
 
@@ -227,7 +229,11 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
   /** Update one resident tile after its bytes/linear/bitmap/gpuTile/color or
    * geometry changed in place. Cost is bounded by that tile's allocations. */
   refresh(tile: T) {
-    if (this.untracked) { this.residenceBytes = estimatedTileResidencyBytes(this.untracked); return }
+    if (this.untracked) {
+      const { map, held } = this.untracked
+      this.residenceBytes = estimatedTileResidencyBytes(residentTiles(map.values(), held))
+      return
+    }
     const ticket = this.ticketByTile.get(tile)
     if (!ticket) return
     for (const node of ticket.nodes) this.removeNode(node)
@@ -243,9 +249,8 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
    * without enumerating or allocating nodes for the current residents. */
   bytesWith(...groups: Iterable<Payload>[]): number {
     if (this.untracked) {
-      const all: Payload[] = this.untracked.slice()
-      for (const group of groups) for (const tile of group) all.push(tile)
-      return estimatedTileResidencyBytes(all)
+      const { map, held } = this.untracked
+      return estimatedTileResidencyBytes(residentTiles<Payload>(map.values(), held, ...groups))
     }
     if (this.mapRef === undefined) throw Error('Tile admission tracker is not initialized')
     let bytes = this.residenceBytes
@@ -264,13 +269,13 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
   plan(live: ReadonlyMap<string, T>, incoming: T, options: TileAdmissionOptions<T>): TileAdmissionPlan<T> {
     try {
       if (this.mapRef !== live || this.mapSize !== live.size) {
-        if (live.size < 4 || !this.initialize(live)) {
-          // Tiny sets cost less to recount than to index.
-          if (live.size < 4) this.reset()
-          // Noncanonical keys may refer to one tile more than once. Recount
-          // that plan for the inactive-page and history budgets as well.
+        // Index only a stable map. Building a linked allocation ledger on
+        // each single-use, reordered pan snapshot costs more than a scan.
+        const reusable = live.size >= 4 && this.untracked?.map === live
+        if (!reusable || !this.initialize(live)) {
+          if (!reusable) this.reset()
           const plan = planTileAdmissionUntracked(live, incoming, options)
-          this.untracked = [...plan.map.values(), ...plan.held]
+          this.untracked = { map: plan.map, held: plan.held }
           this.residenceBytes = plan.bytes
           return plan
         }
