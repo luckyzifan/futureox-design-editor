@@ -4,7 +4,7 @@ import { sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { ChevronDown, ImagePlus, Orbit, RotateCcw } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
-import { useId, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
 import { container, defaultPatternTile } from './model'
@@ -464,15 +464,15 @@ export function ComponentPanel({
   ids: string[]
 }) {
   const d = editor.state.doc,
-    definition = definitionOwner(d, n.id, editor.parentMap(d)),
+    parents = editor.parentMap(d),
+    definition = definitionOwner(d, n.id, parents),
     owner = instanceOwner(d, n.id),
     target = n.instance ? n : d.nodes[owner || ''],
     source = d.nodes[target?.instance?.componentId || ''],
-    set = source ? family(d, source.id) : undefined
+    set = source ? family(d, source.id, parents) : undefined
   const { locale, tr } = usePropertyText()
   const {uiMode,sketchPreserveInstanceSize} = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
-  const parents = editor.parentMap(d)
   const locked = isEffectivelyLocked(d, n.id, parents)
   const [propertyName, setPropertyName] = useState(''),
     [axisName, setAxisName] = useState(''),
@@ -484,10 +484,39 @@ export function ComponentPanel({
   const listScope = useId()
   const variants = n.component?.variants || {},
     sourceProps = source ? effectiveComponentProperties(d, source.id) : {}
-  const ownVariantSet = n.component ? family(d, n.id) : undefined
+  const ownVariantSet = n.component ? family(d, n.id, parents) : undefined
   const memberEffectiveProps = n.component ? effectiveComponentProperties(d, n.id) : {}
   const variantRoot = sketch ? (n.componentSet || dormantVariantSet(d,n) ? n
-    : variantOwner(d, source?.id ?? n.id, editor.parentMap(d))) : undefined
+    : variantOwner(d, source?.id ?? n.id, parents)) : undefined
+  const hasComponentContext = Boolean(n.component || n.componentSet || owner || definition)
+  const masters = useMemo(
+    () => (hasComponentContext ? Object.values(d.nodes).filter(node => node.component) : []),
+    [d, hasComponentContext],
+  )
+  const hasInstanceSlots = Boolean(target?.instance && source?.component?.slots && Object.keys(source.component.slots).length > 0)
+  const slotCandidates = useMemo(() => {
+    if (!hasInstanceSlots || !target) return []
+    return Object.values(d.nodes).filter(candidate =>
+      candidate.id !== target.id &&
+      !candidate.instanceOrigin &&
+      !candidate.component &&
+      !candidate.componentSet &&
+      !candidate.locked &&
+      !definitionOwner(d, candidate.id, parents),
+    )
+  }, [d, hasInstanceSlots, parents, target])
+  const masterDescendants = useMemo(
+    () => (n.component ? collectSubtreeDescendants(d, n.id) : []),
+    [d, n.component, n.id],
+  )
+  const exposedNestedInstances = useMemo(() => {
+    const exposed = source?.component?.exposedInstances
+    if (!target?.instance || !exposed?.length) return []
+    const exposedSet = new Set(exposed)
+    return collectSubtreeDescendants(d, target.id).filter(child =>
+      !!child.instance && exposedSet.has(child.instanceOrigin?.key ?? child.componentKey ?? child.id),
+    )
+  }, [d, source, target])
   if (variantRoot && !variantRoot.componentSet) return <section className="component-panel">
     <h3>{variantRoot.name}</h3>
     <SketchVariantEditor key={variantRoot.id} editor={editor} owner={variantRoot}/>
@@ -507,7 +536,7 @@ export function ComponentPanel({
         )}
       </section>
     )
-  const sourceSet = sketch && n.component ? family(d, n.id) : undefined
+  const sourceSet = sketch && n.component ? ownVariantSet : undefined
   const editableSet = n.componentSet ? n : sourceSet
   const members = editableSet ? variantMembers(d,editableSet) : []
   const siblings = set ? variantMembers(d,set) : []
@@ -528,16 +557,8 @@ export function ComponentPanel({
       <option key={choice} value={choice}/>)}
     </datalist>}
   </div>
-  const masters = Object.values(d.nodes).filter(node => node.component)
   const allowedProperty = sketch && source ? sketchSourcePropertyFilter(d, source) : () => true
-  const masterDescendants = n.component ? collectSubtreeDescendants(d, n.id) : []
   const nestedMasterInstances = masterDescendants.filter(child => !!child.instance && !child.instanceOrigin)
-  const exposedNestedInstances = target?.instance && source?.component?.exposedInstances?.length
-    ? collectSubtreeDescendants(d, target.id).filter(child =>
-        !!child.instance &&
-        source.component!.exposedInstances!.includes(child.instanceOrigin?.key ?? child.componentKey ?? child.id),
-      )
-    : []
   return (
     <section className="component-panel">
       {!(sketch && target?.instance && source) && <h3>
@@ -598,8 +619,10 @@ export function ComponentPanel({
                   <details className="component-preferred-values" data-testid={`preferred-values-${id}`}>
                     <summary>{locale === 'en' ? `Preferred values (${p.preferredValues?.length ?? 0})` : `首选替换值（${p.preferredValues?.length ?? 0}）`}</summary>
                     <div className="component-preferred-list">
-                      {masters.map(m => {
-                        const checked = (p.preferredValues ?? []).includes(m.id)
+                      {(() => {
+                        const preferredSet = new Set(p.preferredValues ?? [])
+                        return masters.map(m => {
+                        const checked = preferredSet.has(m.id)
                         return (
                           <label key={m.id} className="check-row">
                             <input
@@ -620,7 +643,8 @@ export function ComponentPanel({
                             {m.name}
                           </label>
                         )
-                      })}
+                      })
+                      })()}
                     </div>
                   </details>
                 )}
@@ -932,20 +956,23 @@ export function ComponentPanel({
       )}
       {target?.instance && (
         <>
-          {Object.entries(source?.component?.slots || {}).map(([id, slot]) => (
+          {Object.entries(source?.component?.slots || {}).map(([id, slot]) => {
+            const assignedSlotSet = new Set(target.instance?.slotContents?.[id] || [])
+            return (
             <div className="component-property" key={id}>
               <span>{locale === 'en' ? `${slot.name} · ${target.instance?.slotContents?.[id]?.length ?? 'default'} ${target.instance?.slotContents?.[id]?.length === 1 ? 'content root' : 'content roots'}` : `${slot.name} · ${target.instance?.slotContents?.[id]?.length ?? '默认'} 个内容根`}</span>
               <select aria-label={locale === 'en' ? `Add content to slot ${slot.name}` : `向插槽 ${slot.name} 添加内容`} value="" onChange={event => {
                 if (event.target.value) editor.assignComponentSlot(target.id, id, [...(target.instance?.slotContents?.[id] || []), event.target.value])
               }}>
                 <option value="">{tr('选择现有内容子树…')}</option>
-                {Object.values(d.nodes).filter(candidate => candidate.id !== target.id && !candidate.instanceOrigin && !candidate.component && !candidate.componentSet && !candidate.locked && !definitionOwner(d, candidate.id) && !(target.instance?.slotContents?.[id] || []).includes(candidate.id)).map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+                {slotCandidates.filter(candidate => !assignedSlotSet.has(candidate.id)).map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
               </select>
               {!!target.instance?.slotContents?.[id]?.length && <button onClick={() => editor.select(target.instance!.slotContents![id])}>{tr('选择插槽内容')}</button>}
               <button onClick={() => editor.assignComponentSlot(target.id, id, [])}>{tr('清空')}</button>
               <button onClick={() => editor.assignComponentSlot(target.id, id, null)}>{tr('恢复默认')}</button>
             </div>
-          ))}
+            )
+          })}
           {sketch && source && <SketchLibraryActions editor={editor} id={source.id} category="symbols" instance={target.id} />}
           {!sketch && <p className="component-source">{source?.name || tr('主组件缺失')}</p>}
           {!sketch && source?.component?.description && (
