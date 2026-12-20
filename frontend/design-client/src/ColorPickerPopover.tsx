@@ -696,11 +696,15 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   // Opening the picker dismisses those panels instead of letting them cover
   // the close button/alpha field on the picker's right edge.
   useEffect(() => {
+    const anchor = trigger.current
     for (const element of document.querySelectorAll<HTMLElement>('[popover]:popover-open')) {
-      if (panel.current?.contains(element)) continue
+      // Keep the settings popover that anchors this picker open so its trigger
+      // keeps its layout rect for placement. CSS hides that panel behind the
+      // color picker while this top-layer popover is open.
+      if (panel.current?.contains(element) || (anchor && element.contains(anchor))) continue
       try { element.hidePopover() } catch { /* Browser without popover retains z-index. */ }
     }
-  }, [])
+  }, [trigger])
   const variableTrigger = useRef<HTMLButtonElement>(null)
   const styleNameField = useRef<HTMLInputElement>(null), styleTrigger = useRef<HTMLButtonElement>(null)
   const notationTrigger = useRef<HTMLButtonElement>(null), notationMenu = useRef<HTMLDivElement>(null)

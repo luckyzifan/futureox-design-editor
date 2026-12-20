@@ -21,6 +21,7 @@ import {
   defaultSizing,
   formatGridTrackTemplate,
   node,
+  paint,
   parseGridTrackTemplate,
   validGridTrack,
   validateDocument,
@@ -32,6 +33,7 @@ import {
   perspectiveOriginAfterDrag,
   perspectiveOriginWorldPoint,
 } from './spatial-canvas-controls'
+import { perspectiveDragSpatial, perspectiveGestureState, spatialSelectionState } from './spatial-canvas-interaction'
 import { LayoutPanel } from './LayoutPanel'
 import { CanvasLayoutHandles } from './CanvasLayoutHandles'
 import {
@@ -232,6 +234,16 @@ describe('2.5D spatial presets, vanishing point, extrusion & GPU gradient projec
     expect(() => validateDocument(doc)).toThrow()
     rect.spatial.pose!.extrusion = { depth: 32, color: '#1d4ed8', lighting: 0.7 }
 
+    // Display P3 side colors are valid only when the document is color-managed.
+    rect.spatial.pose!.extrusion = { depth: 32, color: 'color(display-p3 1 0.2 0.1 / 0.8)', lighting: 0.7 }
+    expect(() => validateDocument(doc)).toThrow()
+    doc.rasterProfile = 'figma'
+    doc.colorManagement = { documentSpace: 'display-p3', referenceWhiteNits: 203, peakLuminanceNits: 1000 }
+    expect(() => validateDocument(doc)).not.toThrow()
+    delete doc.colorManagement
+    doc.rasterProfile = 'analytic'
+    rect.spatial.pose!.extrusion = { depth: 32, color: '#1d4ed8', lighting: 0.7 }
+
     await withJsdom(async () => {
       const editor = new Editor(doc)
       const root = createRoot(document.getElementById('root')!)
@@ -267,6 +279,136 @@ describe('2.5D spatial presets, vanishing point, extrusion & GPU gradient projec
         editor.dispose()
       }
     })
+  })
+
+  test('3D side color picker stays anchored to its swatch and keeps the 3D panel open', async () => {
+    const doc = blank()
+    doc.schemaVersion = 42
+    const rect = node('rectangle', 0, 0, 100, 80)
+    rect.spatial = {
+      pose: {
+        rotateX: 54.74, rotateY: 0, rotateZ: 45, depth: 0, origin: [0.5, 0.5],
+        backfaceVisible: true, visible: true,
+        extrusion: { depth: 32, color: '#1d4ed8', lighting: 0.7 },
+      },
+    }
+    doc.nodes[rect.id] = rect
+    doc.pages[0].children = [rect.id]
+    await withJsdom(async () => {
+      const editor = new Editor(doc)
+      const root = createRoot(document.getElementById('root')!)
+      const opened: boolean[] = []
+      let anchorHidden = false
+      const originalQuerySelectorAll = document.querySelectorAll.bind(document)
+      try {
+        await act(async () => {
+          root.render(<SpatialEffectRow editor={editor} layer={editor.authoredDocument.nodes[rect.id]} kind="pose" open onOpen={value => opened.push(value)} />)
+        })
+        const panel = document.querySelector<HTMLElement>('.blur-settings-popover')!
+        expect(panel).not.toBeNull()
+        // Simulate the browser's top-layer popover state for the anchor panel.
+        Object.defineProperty(panel, 'matches', { configurable: true, value: (selector: string) => selector === ':popover-open' })
+        panel.hidePopover = () => { anchorHidden = true }
+        document.querySelectorAll = ((selector: string) =>
+          selector.includes(':popover-open') ? [panel] : originalQuerySelectorAll(selector)) as typeof document.querySelectorAll
+        const colorHost = document.querySelector<HTMLElement>('[data-testid="spatial-extrusion-color"]')!
+        const swatch = colorHost.querySelector<HTMLButtonElement>('.color-swatch-trigger')!
+        expect(swatch).not.toBeNull()
+        swatch.getBoundingClientRect = () => ({
+          x: 300, y: 100, left: 300, top: 100, right: 320, bottom: 120, width: 20, height: 20,
+          toJSON: () => ({}),
+        }) as DOMRect
+        await act(async () => swatch.click())
+        const picker = document.querySelector<HTMLElement>('.property-color-popover')
+        expect(picker).not.toBeNull()
+        expect(anchorHidden).toBe(false)
+        expect(picker!.style.left).toBe('40px')
+        expect(picker!.style.top).toBe('100px')
+        // Clicking inside the portaled picker must not dismiss the 3D panel.
+        await act(async () => {
+          picker!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+        })
+        expect(opened).not.toContain(false)
+        expect(document.querySelector('.blur-settings-popover')).toBe(panel)
+        await act(async () => {
+          picker!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+        })
+        expect(opened).not.toContain(false)
+      } finally {
+        document.querySelectorAll = originalQuerySelectorAll
+        await act(async () => root.unmount())
+        editor.dispose()
+      }
+    })
+  })
+
+  test('perspective vanishing point handle state and child selection inside tilted Preserve 3D frames', async () => {
+    await initializePicking()
+    const doc = blank()
+    doc.schemaVersion = 42
+    const frame = node('frame', 100, 50, 400, 200)
+    frame.spatial = { perspective: { distance: 720, visible: true, origin: [0.25, 0.75] } }
+    doc.nodes[frame.id] = frame
+    doc.pages[0].children = [frame.id]
+    const parents = new Map([[frame.id, doc.pages[0].id]])
+    const state = spatialSelectionState({
+      shownDocument: doc,
+      authoringDocument: doc,
+      spatialId: frame.id,
+      selectedTop: true,
+      spatialContext: false,
+      controlsVisible: true,
+      parentsFor: () => parents,
+    })
+    expect(state.vanishingPointScreen).toEqual({ x: 200, y: 200 })
+    const gesture = perspectiveGestureState(state.perspectiveFrame!, { x: 200, y: 200 })
+    const dragged = perspectiveDragSpatial(frame, gesture, { x: 200, y: 200 }, { x: 300, y: 250 }, false)
+    expect(dragged?.perspective?.origin).toEqual([0.5, 1])
+
+    const sharedDoc = blank()
+    sharedDoc.schemaVersion = 42
+    const stage = node('frame', 100, 50, 300, 220)
+    stage.spatial = {
+      preserve3d: true,
+      pose: {
+        rotateX: 30, rotateY: 25, rotateZ: 10, depth: 0,
+        origin: [0.5, 0.5], backfaceVisible: true, visible: true,
+      },
+    }
+    const child = node('rectangle', 40, 30, 120, 80)
+    child.fills = [paint('#3b82f6')]
+    stage.children = [child.id]
+    sharedDoc.nodes = { [stage.id]: stage, [child.id]: child }
+    sharedDoc.pages[0].children = [stage.id]
+    validateDocument(sharedDoc)
+    const childState = spatialSelectionState({
+      shownDocument: sharedDoc,
+      authoringDocument: sharedDoc,
+      spatialId: child.id,
+      selectedTop: true,
+      spatialContext: true,
+      controlsVisible: true,
+      parentsFor: () => new Map([[child.id, stage.id], [stage.id, sharedDoc.pages[0].id]]),
+    })
+    expect(childState.spatialPivot).toBeNull()
+    expect(childState.spatialOutline).toBeDefined()
+    expect(childState.spatialOutline).toHaveLength(4)
+    expect(Math.abs(childState.spatialOutline![1].y - childState.spatialOutline![0].y)).toBeGreaterThan(1)
+
+    const flat = node('rectangle', 0, 0, 50, 40)
+    sharedDoc.nodes[flat.id] = flat
+    sharedDoc.pages[0].children.push(flat.id)
+    const flatState = spatialSelectionState({
+      shownDocument: sharedDoc,
+      authoringDocument: sharedDoc,
+      spatialId: flat.id,
+      selectedTop: true,
+      spatialContext: false,
+      controlsVisible: true,
+      parentsFor: () => new Map([[flat.id, sharedDoc.pages[0].id], [stage.id, sharedDoc.pages[0].id], [child.id, stage.id]]),
+    })
+    expect(flatState.spatialOutline).toBeUndefined()
+    expect(flatState.spatialPivot).toBeNull()
   })
 
   test('WebGPU vector.glsl and renderer.ts apply inverse homography before all 4 gradient kinds', () => {

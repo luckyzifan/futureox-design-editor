@@ -29,8 +29,10 @@ import { COMPONENT_PURPLE, HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX,
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { componentChromeSelection } from './component-chrome'
 import { componentDragSnapshot, endComponentDrag, moveComponentDrag, subscribeComponentDrag } from './component-drag'
-import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
-import { kernelSpatialDocument, kernelSpatialPivotPlane, kernelSpatialSelectionCorners } from './kernel/picking'
+import { SpatialCanvasControls, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
+import { perspectiveDragSpatial, perspectiveGestureState, spatialSelectionState } from './spatial-canvas-interaction'
+import { publishLiveGeometry as publishGeometry, publishLiveRotation, resizeArgsFor, transformCursorFor } from './canvas-transform-gestures'
+import { kernelSpatialDocument } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
 import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
 import { selectionPivotWorld } from './selection-pivot'
@@ -2171,22 +2173,31 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const canRotateSelection = !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
-  const shownPose = spatialId && shownSpatialDocument?.nodes[spatialId]?.spatial?.pose
-  const spatialOutline = spatialId && selected[0]?.id === spatialId && shownSpatialDocument && shownPose && shownPose.visible
-    ? kernelSpatialSelectionCorners(shownSpatialDocument, spatialId) : undefined
-  const spatialPlane = state.tool === 'select' && !selectionFeedback.readOnly &&
+  const spatialControlsVisible = state.tool === 'select' && !selectionFeedback.readOnly &&
     !hideSelection && !hidePanChrome && !spaceHeld &&
-    canTransform && !editingBlur && !nativeSource && !openingSource && (!ownedDrag || ownedDrag.spatial) &&
-    spatialId && shownSpatialDocument && shownPose && shownPose.visible && state.doc.nodes[spatialId]?.visible
-    ? kernelSpatialPivotPlane(shownSpatialDocument, spatialId) : undefined
-  const spatialPivot = spatialPlane && shownPose ? spatialPivotPoint(spatialPlane, shownPose.origin) : null
+    canTransform && !editingBlur && !nativeSource && !openingSource &&
+    (!ownedDrag || !!(ownedDrag.spatial || ownedDrag.perspective))
+  const { spatialOutline, spatialPlane, spatialPivot, perspectiveFrame, vanishingPointScreen } = spatialSelectionState({
+    shownDocument: shownSpatialDocument,
+    authoringDocument: state.doc,
+    spatialId,
+    selectedTop: selected[0]?.id === spatialId,
+    spatialContext: hasSpatialSelection,
+    controlsVisible: spatialControlsVisible,
+    parentsFor: document => editor.parentMap(document),
+  })
+  const spatialVanishingPoint = perspectiveFrame && vanishingPointScreen ? {
+    origin: perspectiveFrame.origin,
+    screen: worldToScreen(displayView, vanishingPointScreen),
+    onStart: startPerspectiveGesture,
+  } : undefined
   // A single two-point line or arrow owns two free endpoint controls in Figma
   // and Sketch. Its collapsed box cannot express a diagonal drag, so the 2D
   // resize/rotate frame would swallow the vertical component and can mirror
   // the node across its start. The endpoint handles replace that frame.
   const lineEndpointControl = !devInspect && canTransform && state.tool !== 'scale' && chromeSelected.length === 1 &&
     !!lineEndpointVertices(chromeDocument.nodes[chromeSelected[0].id])
-  const showRotationOrigin = !quadTransformOpen && !hideSelection && !hidePanChrome && !sketchMoveHideChrome && canTransform && !editingBlur && !editingFade && !spatialPivot && !lineEndpointControl
+  const showRotationOrigin = !quadTransformOpen && !hideSelection && !hidePanChrome && !sketchMoveHideChrome && canTransform && !editingBlur && !editingFade && !spatialPivot && !spatialOutline && !lineEndpointControl
   const showTransformHandles = showRotationOrigin && !sketchRotateHideHandles
   const showLineEndpoints = lineEndpointControl && showSelectionChrome && !sketchRotateHideHandles
   const showPixelGrid = !hidePanChrome && state.pixelGrid
@@ -4162,44 +4173,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     gesture.spatial = { handle, plane: spatialPlane, pivot: spatialPivot }
     editor.begin(handle === 'origin' ? '移动 3D 原点' : '旋转 3D 图层')
   }
-  function resizeArgs(d: Drag, e: { shiftKey: boolean; ctrlKey: boolean; altKey: boolean }, p: Point): Parameters<typeof resizeInBasis> | null {
-    if (d.kind !== 'resize' && d.kind !== 'scale') return null
-    const snapPixels = d.kind !== 'scale' && editor.state.snapPixels
-    if (d.basis && d.localBox) {
-      const n = editor.state.doc.nodes[d.ids[0]]
-      if (!n) return null
-      return [d.basis, d.localBox, d.start, p, d.handle || 0,
-        d.kind === 'scale' || (!e.ctrlKey && ((d.ids.length === 1 && !!n.constrainProportions) || e.shiftKey)),
-        e.altKey,
-        // Control suspends object snap and the aspect lock. Layer and frame
-        // pixel snapping still follows the preference.
-        snapPixels, undefined, d.view.zoom]
-    }
-    return [[1, 0, 0, 1, d.box.x, d.box.y], { x: 0, y: 0, width: d.box.width, height: d.box.height },
-      d.start, p, d.handle || 0,
-      d.kind === 'scale' || (e.shiftKey && !e.ctrlKey), e.altKey,
-      snapPixels, undefined, d.view.zoom]
-  }
-  /** Screen-space direction of the handle a resize gesture grabbed. Local
-   * corner diagonals and edge normals turn with the live gesture matrix, so a
-   * drag across the opposite edge mirrors the double arrow like Figma. */
-  function transformCursorFor(d: Drag, transform: Matrix, p: Point): string {
-    if (d.kind === 'rotate') {
-      const center = d.rotationCenter
-      const angle = center ? Math.atan2(p.y - center.y, p.x - center.x) * 180 / Math.PI : 0
-      return transformCursor('rotate', angle + 90)
-    }
-    const handle = d.handle ?? 0
-    const basis = d.basis && d.localBox ? d.basis : ([1, 0, 0, 1, d.box.x, d.box.y] as Matrix)
-    const [dx, dy] = handle >= 4
-      ? ([[1, 0], [0, 1], [-1, 0], [0, -1]] as const)[handle - 4] ?? [1, 0]
-      : ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const)[handle] ?? [1, 1]
-    // Baseline world direction of this local axis, then the gesture's turn.
-    const worldX = basis[0] * dx + basis[2] * dy, worldY = basis[1] * dx + basis[3] * dy
-    const liveX = transform[0] * worldX + transform[2] * worldY,
-      liveY = transform[1] * worldX + transform[3] * worldY
-    const angle = Math.atan2(liveY, liveX) * 180 / Math.PI
-    return transformCursor('resize', handle >= 4 ? angle + 90 : angle)
+  function startPerspectiveGesture(event: React.PointerEvent<SVGGElement>) {
+    if (space.current || editor.state.tool === 'hand' || event.button !== 0) return
+    event.stopPropagation()
+    if (editor.interactionActive || !spatialId || !shownSpatialDocument || !perspectiveFrame ||
+        editor.state.doc !== shownSpatialDocument || !commitPendingEdits(editor) || editor.state.doc !== shownSpatialDocument) return
+    start(event, 'parameter', undefined, spatialId)
+    const gesture = drag.current
+    if (gesture?.kind !== 'parameter' || gesture.node?.id !== spatialId) return
+    gesture.perspective = perspectiveGestureState(perspectiveFrame, gesture.start)
+    editor.begin('移动透视灭点')
   }
   /** The pointer-captured host paints the gesture cursor, not the SVG handle
    * that the capture retargeted away from. */
@@ -4209,36 +4192,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (cursor === d.gestureCursor) return
     d.gestureCursor = cursor
     if (host.current?.style) host.current.style.cursor = cursor
-  }
-  function publishRotation(d: Drag, transform: Matrix) {
-    const parents = editor.parentMap()
-    const textById: Record<string, string> = {}
-    for (const id of d.ids) {
-      const parent = d.parentMatrices?.[id] || worldMatrix(editor.state.doc, parents.get(id)!, parents)
-      try {
-        textById[id] = formatFigmaAngle(panelRotationDegrees(multiply(inverse(parent), multiply(transform, d.matrices[id])), uiMode))
-      } catch { /* A singular parent keeps the previous readout. */ }
-    }
-    const values = Object.values(textById)
-    const shared = values.length > 0 && values.every(value => value === values[0]) ? Number(values[0]) : undefined
-    d.rotationDegrees = shared ?? d.rotationDegrees
-    editor.setLiveRotation({ session: d.session, page: d.page, documentId: editor.state.doc.id, textById })
-  }
-  /** Panels read live X/Y/W/H from the same pointer-sampled patches the canvas
-   * is previewing, so the fields never wait for the transaction to commit. */
-  function publishLiveGeometry(d: Drag, patches: Record<string, Partial<DesignNode>>, factor?: number) {
-    const values: Record<string, LiveGeometryPatch> = {}
-    for (const id of d.ids) {
-      const patch = patches[id]
-      if (!patch) continue
-      const value: LiveGeometryPatch = {}
-      if (patch.transform) value.transform = patch.transform
-      if (typeof patch.width === 'number') value.width = patch.width
-      if (typeof patch.height === 'number') value.height = patch.height
-      values[id] = value
-    }
-    editor.setLiveGeometry({ session: d.session, page: d.page, documentId: editor.state.doc.id, patches: values,
-      ...(factor !== undefined ? { factor } : {}) })
   }
   function ensureGuideIndex(d: Drag) {
     const spacing = d.kind === 'move'
@@ -4330,7 +4283,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return { matrix, guides: {}, degrees: panelRotationFromClockwise(cwDegrees, uiMode) }
     }
     if (d.kind === 'resize' || d.kind === 'scale') {
-      const args = resizeArgs(d, e, p)
+      const args = resizeArgsFor(d, e, p, editor.state.doc, editor.state.snapPixels)
       if (!args) return null
       const snapped = snappedResizeArgs(d, e, args)
       return { matrix: resizeInBasis(...snapped.args), guides: snapped.guides, resizeArgs: snapped.args }
@@ -4800,6 +4753,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (pose) editor.preview({ [d.node.id]: { spatial: { ...d.node.spatial, pose } } })
         return
       }
+      if (d.perspective && d.node.spatial?.perspective) {
+        const spatial = perspectiveDragSpatial(d.node, d.perspective, d.start, p, e.shiftKey)
+        editor.preview(spatial ? { [d.node.id]: { spatial } } : {})
+        return
+      }
       if (d.parameter === 'lineStart' || d.parameter === 'lineEnd') {
         // Pointer capture retargets the pointer to the host, so keep the
         // endpoint's free-direction cursor for the whole drag.
@@ -5205,7 +5163,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     } else if (d.kind === 'rotate' || d.kind === 'resize' || d.kind === 'scale') {
       const visual = gestureVisualMatrix(d, e, p, pointerScreen)
       if (!visual) return
-      const traced = visual.resizeArgs ?? ((d.kind === 'resize' || d.kind === 'scale') ? resizeArgs(d, e, p) : null)
+      const traced = visual.resizeArgs ?? ((d.kind === 'resize' || d.kind === 'scale') ? resizeArgsFor(d, e, p, editor.state.doc, editor.state.snapPixels) : null)
       transform = traced ? resizeWithTrace(d, ...traced) : visual.matrix
       if (d.kind === 'scale' && traced) {
         const det = transform[0] * transform[3] - transform[1] * transform[2]
@@ -5220,7 +5178,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // Keep the direction cursor on the captured host for the whole gesture.
       publishGestureCursor(d, transform, p)
     }
-    if (d.kind === 'rotate') publishRotation(d, transform)
+    if (d.kind === 'rotate') publishLiveRotation(editor, d, transform, uiMode)
     if (!cropFrame && ['move', 'rotate', 'scale', 'resize'].includes(d.kind))
       placeGestureFollow(d, transform, pointerScreen, d.rotationDegrees)
     const parents = d.kind === 'move' && d.sourceParents || editor.parentMap()
@@ -5242,7 +5200,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               t[5] + k * (t[1] * local.x + t[3] * local.y)] }
         }
       }
-      publishLiveGeometry(d, live, d.kind === 'scale' ? d.scaleFactor : undefined)
+      publishGeometry(editor, d, live, d.kind === 'scale' ? d.scaleFactor : undefined)
     }
     if (d.actionToken && d.actionBefore) {
       d.actionProposal = actionGeometry(editor.state.doc, d.ids, patches)
@@ -5508,7 +5466,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         try {
           const baked = scaleSubtreePatches(d.sourceDocument || editor.state.doc, d.ids, d.scaleFactor, d.scaleAnchorWorld)
           editor.preview(baked, undefined)
-          publishLiveGeometry(d, baked)
+          publishGeometry(editor, d, baked)
         } catch (error) {
           editor.notify(error instanceof Error ? error.message : String(error))
         }
@@ -7130,11 +7088,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           chromeCopy={chromeCopy}
           onStart={(e, kind, handle) => start(e, kind, handle)}
         />
-        {spatialPivot && (cameraFreeFlag
-          ? <g data-canvas-camera-pan="screen"><SpatialCanvasControls pivot={spatialPivot} screen={worldToScreen(displayView, spatialPivot)}
-              zoom={zoom} locale={locale} onStart={startSpatialGesture} /></g>
-          : <SpatialCanvasControls pivot={spatialPivot} screen={worldToScreen(displayView, spatialPivot)}
-              zoom={zoom} locale={locale} onStart={startSpatialGesture} />)}
+        {(spatialPivot || spatialVanishingPoint) && (cameraFreeFlag
+          ? <g data-canvas-camera-pan="screen"><SpatialCanvasControls pivot={spatialPivot ?? undefined}
+              screen={spatialPivot ? worldToScreen(displayView, spatialPivot) : undefined}
+              zoom={zoom} locale={locale} onStart={startSpatialGesture} vanishingPoint={spatialVanishingPoint} /></g>
+          : <SpatialCanvasControls pivot={spatialPivot ?? undefined}
+              screen={spatialPivot ? worldToScreen(displayView, spatialPivot) : undefined}
+              zoom={zoom} locale={locale} onStart={startSpatialGesture} vanishingPoint={spatialVanishingPoint} />)}
         <CanvasVectorAndPenSvg
           panMarker={panMarker}
           displayView={displayView}

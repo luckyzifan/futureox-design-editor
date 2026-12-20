@@ -777,7 +777,12 @@ function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps,scene
  * vocabulary cannot express the document's compositing contract. */
 export async function exportVisualSvg(doc: DesignDocument, pageId: string, scale = 2) {
   const issues = svgExportIssues(doc, pageId)
-  if (!issues.length) return exportImage(doc, pageId, 'svg', 1)
+  // Projected 3D materials (blends, strokes, extrusions and shared depth) have
+  // no lossless SVG vector form. Embed the exact CPU reference instead of
+  // letting the strict vector writer silently flatten or reject them.
+  const spatialRaster = requiresSpatialRaster(doc, exportSpatialScope(doc, pageId, { kind: 'page' }))
+  if (!issues.length && !spatialRaster) return exportImage(doc, pageId, 'svg', 1)
+  if (!issues.length) issues.push('投影 3D 材质')
   const asset = await exportImage(
     doc,
     pageId,
@@ -818,7 +823,7 @@ function svgSourceFromAuthored(
 ) {
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
   if (targetRequiresSpatialRaster(authored, exportSpatialScope(authored, pageId, target)))
-    throw new Error('3D 混色和投影描边请用 PNG 或保留视觉效果的 SVG 导出')
+    throw new Error('3D 混色、挤出和投影描边请用 PNG 或保留视觉效果的 SVG 导出')
   // Slices always keep their explicit viewport in a Sketch SVG.
   const trim = target.kind === 'selection' && target.nodeIds.length === 1 &&
     !!authored.nodes[target.nodeIds[0]] && sketchTrimsExport(authored, authored.nodes[target.nodeIds[0]])

@@ -3206,7 +3206,7 @@ impl Document {
                 return Err("Graphics require a non-stack frame and schema 23".into());
             }
             if let Some(effects) = &n.spatial {
-                effects.validate(n, self.schema_version)?;
+                effects.validate(n, self.schema_version, self.color_management.as_ref())?;
             }
             if n.sketch_layer_style_overridden && self.schema_version < 26 {
                 return Err("Local Sketch layer style overrides require schema 26".into());
