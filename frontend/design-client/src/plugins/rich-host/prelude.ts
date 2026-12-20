@@ -159,7 +159,8 @@ function findAllDocument(callback) {
   for (let i = 0; i < pages.length; i++) {
     const page = pageProxy(pages[i].id)
     state.count += 1
-    if (state.count > FIND_LIMIT) throw new Error('findAll visited more than ' + FIND_LIMIT + ' nodes')
+    const limit = currentFindLimit()
+    if (state.count > limit) throw new Error('plugin_limit: findAll visited more than ' + limit + ' nodes')
     if (!callback || callback(page)) found.push(page)
     visit(pages[i].id, callback, found, state, false, false)
   }
@@ -173,7 +174,8 @@ function findOneDocument(callback) {
     for (let i = 0; i < pages.length; i++) {
       const page = pageProxy(pages[i].id)
       state.count += 1
-      if (state.count > FIND_LIMIT) throw new Error('findAll visited more than ' + FIND_LIMIT + ' nodes')
+      const limit = currentFindLimit()
+      if (state.count > limit) throw new Error('plugin_limit: findAll visited more than ' + limit + ' nodes')
       if (callback(page)) return page
       visit(pages[i].id, function (node) { if (callback(node)) { found.push(node); throw found } return false }, [], state, false, false)
     }
