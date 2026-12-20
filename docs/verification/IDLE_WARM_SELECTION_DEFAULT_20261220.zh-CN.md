@@ -69,18 +69,6 @@
 
 预热捕获为每次停稳上下文一次：合成夹具 17–29 ms（text/vector）与 58–163 ms（viewport，视口倍率更高）；真实 9,403 节点夹具 96–322 ms。进程级内存（`app.getAppMetrics` workingSetKB 前后差）在共享主机上噪声较大（基线也呈大幅波动），不据此声称内存收益/回退；CPU 空闲采样 `cpuPercent` 基线约 2–6%，预热臂相近。预热只在 `allowIdleWarm`（桌面显示策略）且精确停稳、空闲、无手势/交接/错误时调度一次，失败后同上下文不重试。
 
-## 5. 复现与验证
-
-- 结果与原始数据保存在本机 `.local/perf-idle-warm-1220/`（`harness/`、`fixtures/`、`raw/eval-matrix/`、`raw/post-promotion/`、`citations.md`），不入库；本机 `build-inputs.test.mjs`、注册表测试、定向 Vitest、typecheck 见 PR 正文与报告。
-- 引用（均已实际抓取核对）：web.dev INP / Rendering performance；MDN `requestIdleCallback`、`Scheduler.postTask`、`PointerEvent.getCoalescedEvents`；WICG Prioritized Task Scheduling；Chromium RenderingNG architecture / data structures；React `startTransition` / `flushSync`；Figma WebGPU 渲染博客。完整 URL 与核对点见 `.local/perf-idle-warm-1220/citations.md`。
-
-## 6. 限制
-
-- 仅一台 M2 Pro / macOS 26 内置 120 Hz 屏 / Electron 44.7.0 / Metal WebGPU / DPR 2；未测外接显示器、Windows、Linux、软件渲染、HDR 或电池状态。
-- 共享主机有其他代理构建/基准并发（loadavg 约 9–27），单次移动姿态延迟存在明显抖动（例如 3000/text 预热 73–378 ms）；ABBA 与负数控制可归因方向，但绝对毫秒数应在安静主机复测。CDP screencast/页面 rAF 是合成器/主线程观察，不等同面板物理扫描；未声称物理 120 FPS。
-- 真实 `.fig` 夹具不含可用的内阴影+静止形状蒙版矢量，因此 viewport 开关仅在合成夹具上实测；`overview-vector` 未在 300/8192/Figma817 全矩阵重复，仅作组合对照。
-- `isDefaultOnFlagEnabled(import.meta.env, ...)` 在 Vite 生产包中读取内联的构建期 env 对象字面量（三个开关在默认构建中不出现，`'0'`/`'1'` 以字面量烘入）；未像严格 opt-in 的 `=== '1'` 分支那样常量折叠为布尔分支，运行时仅多一次极小函数调用，未观察到帧时间回归。
-
 ## 5. 提升后默认构建与 `'0'` 负控复验
 
 提升代码后重新构建三套生产 Vite renderer bundle：环境变量全不设置（`promoted-default`）、三个开关精确 `'0'`（`promoted-kill`）、显式 `'1'`（`promoted-exp`）。产物核对：默认 bundle 的 Vite env 对象不含三个键、helper 收到 `undefined` 故开启；kill bundle env 字面量为 `` `0` ``；exp bundle 为 `` `1` ``。
@@ -93,4 +81,16 @@
 - 3000/viewport：default `firstInt/firstMoved` 135.4/161.9 ms，kill 278.1/278.1 ms，exp 143.7/163.3 ms；20000/viewport default 300.3/522.3 ms，kill 无交互帧。
 - 每个夹具/场景所有臂的合成器 RGBA 哈希在初始/停稳后/Undo 三态均唯一（1/1/1）；截图哈希各状态跨臂也均唯一（1/1/1）；拖拽/撤销正确性全部通过。
 
-无探针 clean production bundle 在 synthetic-300 上对 text/vector/viewport 的 default/kill/exp 各跑一次：初始、拖拽后、Undo 合成器像素哈希跨臂完全一致；default 的合成器 DOM 进入交互态耗时 16.4/21.2/97.8 ms，kill 为 64.8/100.4/300.6 ms；松手收敛 default 732.8/739.2/700.1 ms、kill 710.6/1045.7/1025.0 ms（clean 检查器固定等待，绝对值只作方向核对）。选择状态与轮廓在全部运行中可见，节点数稳定。
+无探针 clean production bundle 在 synthetic-300 上对 text/vector/viewport 的 default/kill/exp 各跑一次：初始、拖拽后、Undo 合成器像素哈希跨臂完全一致；default 的合成器 DOM 进入交互态耗时 16.4/21.2/97.8 ms，kill 为 64.8/100.4/300.6 ms；松手收敛 default 732.8/739.2/700.1 ms、kill 710.6/1045.7/1025.0 ms（clean 检查器固定等待，绝对值只作方向核对）。选择状态与轮廓在全部运行中可见，节点数稳定。合并最新 `origin/main`（`28c68baf5`）后重新构建 clean bundle 并完成 text default/kill 对拍（像素、截图哈希一致），全部自动化门禁复跑通过。
+
+## 6. 复现与验证
+
+- 结果与原始数据保存在本机 `.local/perf-idle-warm-1220/`（`harness/`、`fixtures/`、`raw/eval-matrix/`、`raw/post-promotion/`、`citations.md`），不入库；本机 `build-inputs.test.mjs`、注册表测试、定向 Vitest、typecheck 见 PR 正文与报告。
+- 引用（均已实际抓取核对）：web.dev INP / Rendering performance；MDN `requestIdleCallback`、`Scheduler.postTask`、`PointerEvent.getCoalescedEvents`；WICG Prioritized Task Scheduling；Chromium RenderingNG architecture / data structures；React `startTransition` / `flushSync`；Figma WebGPU 渲染博客。完整 URL 与核对点见 `.local/perf-idle-warm-1220/citations.md`。
+
+## 7. 限制
+
+- 仅一台 M2 Pro / macOS 26 内置 120 Hz 屏 / Electron 44.7.0 / Metal WebGPU / DPR 2；未测外接显示器、Windows、Linux、软件渲染、HDR 或电池状态。
+- 共享主机有其他代理构建/基准并发（loadavg 约 9–27），单次移动姿态延迟存在明显抖动（例如 3000/text 预热 73–378 ms）；ABBA 与负数控制可归因方向，但绝对毫秒数应在安静主机复测。CDP screencast/页面 rAF 是合成器/主线程观察，不等同面板物理扫描；未声称物理 120 FPS。
+- 真实 `.fig` 夹具不含可用的内阴影+静止形状蒙版矢量，因此 viewport 开关仅在合成夹具上实测；`overview-vector` 未在 300/8192/Figma817 全矩阵重复，仅作组合对照。
+- `isDefaultOnFlagEnabled(import.meta.env, ...)` 在 Vite 生产包中读取内联的构建期 env 对象字面量（三个开关在默认构建中不出现，`'0'`/`'1'` 以字面量烘入）；未像严格 opt-in 的 `=== '1'` 分支那样常量折叠为布尔分支，运行时仅多一次极小函数调用，未观察到帧时间回归。
