@@ -15,9 +15,9 @@
 //!   unconditional survivor list and are never culled.
 
 mod root_columns;
+use foldhash::{HashMap, HashMapExt};
 use futureox_design_native_accel::{morton_encode_2d_batch, simd_aabb_intersect_soa};
 use root_columns::RootColumns;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Compact 32-bit interned node identifier (`NodeId::NONE == u32::MAX`).
