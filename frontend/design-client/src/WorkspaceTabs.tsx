@@ -4,6 +4,8 @@ import type { DesktopSession } from './desktop-session'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
+import { editableOwnsKeyboard, modalOwnsKeyboard } from './modal-keyboard'
+import { paintRowOwnsKeyboard } from './paint-row-keyboard'
 import { shortcutPlatform } from './shortcut-profiles'
 import { commitPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
@@ -82,7 +84,10 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     window.addEventListener(REOPEN_CLOSED_TAB_EVENT, onReopen)
     return () => window.removeEventListener(REOPEN_CLOSED_TAB_EVENT, onReopen)
   }, [session, busy, closedVersion])
-  const newDocument = () => void open(() => session.replace(blankForLocale(interfacePreference.getSnapshot().locale)))
+  const newDocument = () => void open(() => {
+    const blank = blankForLocale(interfacePreference.getSnapshot().locale)
+    return typeof session.newDocument === 'function' ? session.newDocument(blank) : session.replace(blank)
+  })
   const activateDocument = (id: string) => {
     if (id === activeId) { void session.requestWorkspaceTab(id); onActivateDocument?.(); return Promise.resolve(true) }
     return open(async () => {
@@ -181,7 +186,9 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     if (!editor) return
     const switchDocument = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
-          shortcutTargetOwnsKeyboard(event.target) || busy || editor.state.busy || editor.interactionActive) return
+          busy || editor.state.busy || editor.interactionActive) return
+      if (shortcutTargetOwnsKeyboard(event.target) &&
+          (!editableOwnsKeyboard(event.target) || modalOwnsKeyboard(event.target) || paintRowOwnsKeyboard(event.target))) return
       const available = shown.filter(tab => tab.id === activeId || tab.persisted)
       if (event.key === 'Tab' && event.ctrlKey && !event.altKey && !event.metaKey) {
         const index = available.findIndex(tab => tab.id === activeId)
@@ -285,7 +292,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     try {
       for (const tab of all) {
         if (session.tabsSnapshot().length < 2) break
-        await session.closeWorkspaceTab(tab.id)
+        if (!await closeTabWithHistory(tab)) break
       }
     } finally { setBusy(false) }
   }
@@ -384,7 +391,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
             if (event.button !== 1 || busy) return
             event.preventDefault()
             event.stopPropagation()
-            void open(() => session.closeWorkspaceTab(tab.id))
+            void open(() => closeTabWithHistory(tab))
           }}
           onDragStart={event => {
             drag.current = tab.id

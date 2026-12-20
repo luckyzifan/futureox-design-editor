@@ -9,7 +9,6 @@ import { importFailureText } from './import-failure-text'
 import { documentCapacity } from './document-capacity'
 import { bindImportWarnings } from './import-warnings-bus'
 import { beginImportDiagnostic, ImportStage, ImportFailure, type ImportDiagnostic } from './import-diagnostics'
-import { operationStatusText } from './operation-status-messages'
 import { translateProfessional } from './professional-dialog-messages'
 import { FramePresetPanel } from './FramePresetPanel'
 import { SketchInsertionDialog, type SketchInsertionAnchor } from './SketchInsertionDialog'
@@ -76,7 +75,6 @@ import { exportFdInWorker, importSketchWithLibraries, preparedImportFormat } fro
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
 import { alignmentAvailability } from './alignment-availability'
-import { accessibilitySelectionSummary } from './accessibility-summary'
 import { SettingsDialog, subscribeSettingsSection, type SettingsSection } from './SettingsDialog'
 import { PanelResizeHandle, useAdaptivePanels } from './AdaptivePanels'
 import { useBodyWorkspaceState } from './workspace-body-state'
@@ -112,7 +110,8 @@ import { resetSketchTextStyle, sketchSharedStyleMenuState, subscribeOpenAssetInV
 import { sketchStackMenuState } from './sketch-stack-commands'
 import { isSelectionSketchThumbnail } from './sketch-thumbnail'
 import { matchesTypefaceShortcut } from './typeface-shortcut'
-import { canvasStatusLabel } from './canvas-status-label'
+import { AppStatusFooter, ExportAssetPreviewModal } from './app-status-chrome'
+export { ExportAssetPreviewModal } from './app-status-chrome'
 import { activateTool, cancelToolActivation } from './tool-activation'
 import { sketchToolbarSupportsTool, vectorEditFallbackTool } from './interface-layout'
 import { readStartupPreview, writeStartupPreview, type StartupPreview, type PreviewPixels } from './startup-preview'
@@ -123,7 +122,7 @@ import { WorkspaceTabs } from './WorkspaceTabs'
 import { PendingEditContext } from './pending-edit-context'
 import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, subscribePendingEdits } from './pending-edits'
 import { registerChromeCommands } from './chrome-commands'
-import { modalKeyDown, modalOwnsKeyboard, useModalOwnership } from './modal-keyboard'
+import { modalOwnsKeyboard } from './modal-keyboard'
 import { DesignTools, type DesignToolsTab } from './DesignTools'
 import { sketchPreviewStart } from './sketch-prototype-actions'
 import { SketchPrototypePopup } from './SketchPrototypePopup'
@@ -153,7 +152,7 @@ import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
 import { activityKind, activityLabel, activityText } from './activity-chrome'
 import { type GlyphIcon } from './chrome-icons'
-import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import type { PageLinkResolver } from './PageList'
 import { flushSync } from 'react-dom'
@@ -282,6 +281,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const documentChooserActive = uiMode === 'figma' && showHome && newDocumentTab === 'selected'
   const documentChooser = useRef(documentChooserActive)
   documentChooser.current = documentChooserActive
+  const showHomeRef = useRef(showHome); showHomeRef.current = showHome
   const enteredCanvas = useRef(false)
   const [homeOpenedSession, setHomeOpenedSession] = useState(-1)
   useLayoutEffect(() => {
@@ -290,7 +290,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (newDocumentTab === 'selected') setNewDocumentTab(null)
   }, [showHome, newDocumentTab])
   const [homeImportError, setHomeImportError] = useState('')
-  const [libraryGap, setLibraryGap] = useState<{ file: File; error: string } | null>(null)
+  const [libraryGap, setLibraryGap] = useState<{ file: File; error: string; documentId: string; session: number; onHome: boolean } | null>(null)
   const [startupError, setStartupError] = useState('')
   const homeSettingsFocus = useRef<HTMLElement | null>(null)
   const [findColor,setFindColor] = useState<LibrarySession['base']>()
@@ -1019,9 +1019,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         // preserves the existing atomic rejection and, on a canvas, says the
         // current edits are retained.
         const reason = importFailureText(error, locale, !showHome) ?? raw
-        if (mode === 'open' && /\.sketch$/i.test(f.name) && sketchOpenBlock(raw)) setLibraryGap({ file: f, error: raw })
-        editor.notify(reason, importInputStatus(error))
-        if (showHome) setHomeImportError(reason)
+        const block = mode === 'open' && /\.sketch$/i.test(f.name) ? sketchOpenBlock(raw) : null
+        if (block) setLibraryGap({ file: f, error: raw, documentId: editor.state.doc.id, session: editor.sessionGeneration, onHome: showHomeRef.current })
+        else { editor.notify(reason, importInputStatus(error)); if (showHome) setHomeImportError(reason) }
       }
       settleOpening(openingToken, 'failed')
       return false
@@ -1291,6 +1291,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (activeCanvasOpening !== undefined) settleOpening(activeCanvasOpening, status)
   }, [desktopSession, editor, activeCanvasOpening, settleOpening])
   useEffect(() => { setShowPrototype(false) }, [s.doc.id, s.page, showHome])
+  useEffect(() => { setLibraryGap(null) }, [locale, uiMode, s.doc.id, editor.sessionGeneration, showHome, showWorkspaceLibrary, showCatalog, showTools])
+  const libraryGapBlock = libraryGap && libraryGap.documentId === s.doc.id && libraryGap.session === editor.sessionGeneration &&
+    libraryGap.onHome === showHome && !showWorkspaceLibrary && !showCatalog && !showTools ? sketchOpenBlock(libraryGap.error) : null
   const variablesVisible = variableWorkspace !== null && !showHome
   const variablesExpanded = variablesVisible && variableWorkspace === 'expanded'
   useLayoutEffect(() => { setVariableWorkspace(null) }, [uiMode, showHome, s.doc.id, editor.sessionGeneration])
@@ -2042,6 +2045,27 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation); recordLocalError('workspace', error, 'STORAGE_ERROR'); editor.notify(String(error)) }
     finally { trace.finish() }
   }
+  async function createNewDocument(input: DesignDocument | PreparedDocument, request?: ImportRequest, onAdopted?: () => void) {
+    if (!desktopSession?.supportsWorkspace) return switchDocument(input, undefined, true, request, onAdopted)
+    const trace = beginEditorAction(editor, CanvasAction.import, ActionSource.lifecycle, 314)
+    trace.result(ActionOutcome.cancelled, ActionReason.unobserved)
+    try {
+      if (request && !request.isCurrent()) return false
+      if (!editor.settleOwnedPropertyPreview('navigation') || desktopSession.status.busy) return false
+      const adoption = request || fileImports.begin(editor)
+      if (!adoption.isCurrent()) return false
+      const opened = await desktopSession.newDocument(input, adoption.isCurrent)
+      if (opened && adoption.isLatest()) {
+        if (!enteredCanvas.current && editor.preservedViewSession !== editor.sessionGeneration)
+          setHomeOpenedSession(editor.sessionGeneration)
+        onAdopted?.()
+        setMenu(false)
+        trace.result(ActionOutcome.observed)
+        setShowHome(false)
+      }
+      return opened
+    } finally { trace.finish() }
+  }
   const openSpecification = useCallback((id: string) => {
     if (source || largeDocument || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     const { doc, page, selection } = editor.state
@@ -2052,7 +2076,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [source, largeDocument, editor])
   async function openNewSpecification() {
     const { document, nodeId } = createSpecificationDocument(interfacePreference.getSnapshot().locale)
-    const opened = await switchDocument(document)
+    const opened = await createNewDocument(document)
     if (opened && editor.state.doc.id === document.id) {
       editor.select([nodeId])
       openSpecification(nodeId)
@@ -2477,7 +2501,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           transitioning: desktopStatus.transitioning, interactionActive: editor.interactionActive,
           modalOwnsFocus: modalOwnsKeyboard(document.activeElement) })) return
         if (!commitPendingEdits(editor)) return
-        if (name === 'new') void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
+        if (name === 'new') void createNewDocument(blankForLocale(interfacePreference.getSnapshot().locale))
         else if (name === 'open') void openLocalDesign().then(result => { if (result === true) resumeEditor() }).catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
         else if (name === 'openPending') void openPendingDesign().then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
         return
@@ -2534,7 +2558,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'saveAs') void desktopSession.save(true)
       else if (name === 'revert') void desktopSession.revert()
       else if (name === 'duplicate-document') void desktopSession.duplicateDocument()
-      else if (name === 'new') void desktopSession.replace(blankForLocale(interfacePreference.getSnapshot().locale))
+      else if (name === 'new') void createNewDocument(blankForLocale(interfacePreference.getSnapshot().locale))
       else if (name === 'recover') void desktopSession.recover()
       else if (name === 'sketch-focus-layers' || name === 'sketch-find-layer' || name === 'sketch-reveal-layer' || name === 'sketch-collapse-layers') {
         if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement)) sketchLayersAction.current?.(name)
@@ -3444,7 +3468,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         {source?.busy&&<button type="button" data-desktop-dialog onClick={source.cancel}>{menuText.stopOperation}</button>}
       </ActivityBanner>}
       {importing && !openingActivity && !showHome && !showFileActivity && <ActivityBanner activity="import" label={activityText[locale].importing} />}
-      {libraryGap && sketchOpenBlock(libraryGap.error) && <SketchLibraryLocate block={sketchOpenBlock(libraryGap.error)!} error={libraryGap.error} busy={importing} onClose={() => setLibraryGap(null)} onOpenSource={desktop?.largeDocument && !source ? () => {
+      {libraryGap && libraryGapBlock && <SketchLibraryLocate block={libraryGapBlock} error={libraryGap.error} busy={importing} onClose={() => setLibraryGap(null)} onOpenSource={desktop?.largeDocument && !source ? () => {
         setLargeDocument({ file: libraryGap.file, openingToken: beginOpening('import') })
         setLibraryGap(null)
         setHomeImportError('')
@@ -3475,17 +3499,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if (request.signal.aborted || !request.isCurrent()) return
           const raw = error instanceof Error ? error.message : String(error)
           const reason = importFailureText(error, locale, !showHome) ?? raw
-          setLibraryGap({ file: libraryGap.file, error: raw })
-          if (showHome) setHomeImportError(reason)
-          editor.notify(reason, importInputStatus(error))
+          if (sketchOpenBlock(raw)) setLibraryGap(gap => gap ? { ...gap, error: raw } : null)
+          else { setLibraryGap(null); if (showHome) setHomeImportError(reason); editor.notify(reason, importInputStatus(error)) }
         } finally { request.finish(); cancelOpeningRead(openingToken); setImporting(false) }
       }} />}
       {showHome && homeSource && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
         currentName={s.doc.name} onResume={resumeEditor}
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
-        onNew={() => openWebDesign(() => switchDocument(blankForLocale(interfacePreference.getSnapshot().locale)))}
+        onNew={() => openWebDesign(() => createNewDocument(blankForLocale(interfacePreference.getSnapshot().locale)))}
         onNewSpecification={uiMode === 'figma' && !source && !largeDocument ? openNewSpecification : undefined}
-        onCreateTemplate={(id) => openWebDesign(() => switchDocument(documentFromHomeTemplate(id, interfacePreference.getSnapshot().locale)))}
+        onCreateTemplate={(id) => openWebDesign(() => createNewDocument(documentFromHomeTemplate(id, interfacePreference.getSnapshot().locale)))}
         libraries={Object.entries(s.doc.designSystem?.libraries ?? {}).flatMap(([id, library]) => typeof library?.name === 'string' ? [{ id, name: library.name }] : [])}
         chooseLayout={!!desktop && uiMode === 'figma'}
         onDropFiles={async files => {
@@ -3684,7 +3707,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             </button>
             <button
               onClick={() => {
-                void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
+                void createNewDocument(blankForLocale(interfacePreference.getSnapshot().locale))
               }}
             >
               <Plus size={15} />
@@ -4280,131 +4303,4 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     </div>
     {openingOverlay}
   </>)
-}
-
-const AppStatusFooter = memo(function AppStatusFooter({
-  editor,
-  uiMode,
-  locale,
-  figmaScreenReader,
-}: {
-  editor: Editor
-  uiMode: 'figma' | 'sketch'
-  locale: 'zh-CN' | 'en'
-  figmaScreenReader: boolean
-}) {
-  const s = useEditorPanelSlice(
-    editor,
-    panel => panel,
-    (a, b) =>
-      a.message === b.message &&
-      a.messageSerial === b.messageSerial &&
-      a.messagePresentation === b.messagePresentation &&
-      a.busy === b.busy &&
-      (!(uiMode === 'figma' && !b.busy && b.messagePresentation?.status.key === 'layersMovedToPage') || a.version === b.version) &&
-      (uiMode === 'figma' || a.selection.length === b.selection.length) &&
-      (!figmaScreenReader || (a.doc === b.doc && a.page === b.page && a.selection === b.selection)),
-    [uiMode, figmaScreenReader],
-  )
-  // Successful operation notices clear themselves; error/blocked messages stay
-  // until the user acts. Re-keying by version also replays the Sketch toast
-  // transition for the same text.
-  useEffect(() => {
-    if (!s.message || s.busy || s.messagePresentation?.status || s.messagePresentation?.status.key === 'layersMovedToPage') return
-    if (/失败|错误|无法|不能|请先|请结束|请一次|当前输入已保留|尚未完成|导出已取消/.test(s.message)) return
-    const timer = window.setTimeout(() => editor.set({ message: '就绪', messagePresentation: undefined }), 4200)
-    return () => window.clearTimeout(timer)
-  }, [editor, s.message, s.messageSerial, s.busy, s.messagePresentation])
-  const pageMoveFeedback = uiMode === 'figma' && !s.busy && s.messagePresentation?.status.key === 'layersMovedToPage'
-  const statusMessage = operationStatusText(s.message, s.messagePresentation, locale)
-  const screenReaderSummary = useMemo(() =>
-    figmaScreenReader ? accessibilitySelectionSummary(s.doc, s.selection, s.page, locale) : '',
-  [figmaScreenReader, s.doc, s.selection, s.page, locale])
-  return (
-    <footer key={uiMode === 'sketch' ? `sketch-status-${s.messageSerial}-${s.message}` : pageMoveFeedback ? `page-move-${s.version}` : 'status'}
-      data-dismiss={pageMoveFeedback || (uiMode === 'sketch' && !s.busy &&
-        (s.messagePresentation?.status.key === 'designImportComplete' || /^(撤销|重做)：/.test(s.message) || ['调整淡化', '调整层叠顺序', '隐藏时留白', '修改选区颜色不透明度', '修改自动布局', '修改重叠顺序'].includes(s.message)))}
-      hidden={!s.busy && (!s.message || ['就绪', '设计已打开', '已打开示例画布', '已加载示例设计', '示例设计已加载'].includes(s.message))}>
-      <span role="status" aria-live="polite">
-        {s.busy ? <span className="spinner" /> : <span className="footer-dot" />}
-        {pageMoveFeedback ? statusMessage : translateProfessional(canvasStatusLabel(statusMessage), locale)}
-      </span>
-      {figmaScreenReader && <span className="sr-only" data-testid="screen-reader-announcement"
-        role="status" aria-live="polite" aria-atomic="true">{screenReaderSummary}</span>}
-      {s.message && !s.busy && <button type="button" className="footer-notice-dismiss" aria-label={locale === 'en' ? 'Dismiss notification' : '关闭通知'}
-        title={locale === 'en' ? 'Dismiss notification' : '关闭通知'}
-        onClick={() => editor.set({ message: '就绪', messagePresentation: undefined })}>×</button>}
-      {uiMode !== 'figma' && <div>
-        {s.selection.length ? translateProfessional(`${s.selection.length} 个图层已选择`, locale) : translateProfessional('空格拖动画布 · Esc 选择 · V 钢笔', locale)}
-        <span>·</span>
-        <button onClick={() => editor.reorder('front')} disabled={!s.selection.length}>
-          {translateProfessional('置顶', locale)}
-        </button>
-        <button onClick={() => editor.reorder('back')} disabled={!s.selection.length}>
-          {translateProfessional('置底', locale)}
-        </button>
-        <button onClick={() => editor.ungroup()} disabled={!s.selection.length}>
-          {translateProfessional('解除编组', locale)}
-        </button>
-      </div>}
-    </footer>
-  )
-})
-
-export function ExportAssetPreviewModal({
-  asset,
-  locale,
-  onClose,
-}: {
-  asset: { url: string; name: string }
-  locale: 'zh-CN' | 'en'
-  onClose: () => void
-}) {
-  const modalRef = useRef<HTMLElement>(null)
-  const closeRef = useRef<HTMLButtonElement>(null)
-  useModalOwnership(modalRef, closeRef)
-  const title = translateProfessional('导出预览', locale)
-  return (
-    <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <section
-        ref={modalRef}
-        className="remote-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        tabIndex={-1}
-        onKeyDown={e => modalKeyDown(e, onClose)}
-      >
-        <h2>
-          {title}
-          <button
-            ref={closeRef}
-            type="button"
-            className="dialog-close-btn"
-            aria-label={translateProfessional('关闭导出预览', locale)}
-            onClick={onClose}
-          >
-            ×
-          </button>
-        </h2>
-        <div className="dialog-card" style={{ padding: 8, marginBottom: 12, background: 'repeating-conic-gradient(#eceff3 0% 25%, #ffffff 0% 50%) 0 / 12px 12px' }}>
-          <img
-            src={asset.url}
-            alt={translateProfessional('设计导出预览', locale)}
-            style={{ width: '100%', maxHeight: '46vh', objectFit: 'contain', display: 'block' }}
-          />
-        </div>
-        <div className="dialog-footer-end">
-          <a
-            className="primary dialog-btn"
-            style={{ textDecoration: 'none' }}
-            href={asset.url}
-            download={asset.name}
-          >
-            {translateProfessional('下载', locale)} {asset.name}
-          </a>
-        </div>
-      </section>
-    </div>
-  )
 }
