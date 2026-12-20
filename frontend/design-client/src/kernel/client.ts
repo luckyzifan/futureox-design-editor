@@ -33,6 +33,7 @@ import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
 import { currentPreparedDocumentJson } from '../prepared-document'
+import { notifyMemoryReclaim } from './memory-reclaim-bus'
 import { figReceipt } from '../fig-document'
 import { interactionDocumentSource, poseOrigin } from './interaction-document-source'
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
@@ -234,6 +235,7 @@ export function activeKernelClients(): readonly KernelClient[] {
   return [...activeClients]
 }
 export function reclaimAllKernelMemory(): void {
+  notifyMemoryReclaim()
   for (const client of activeClients) client.reclaimMemory()
 }
 
@@ -537,18 +539,22 @@ function recordDamage(damage: TileDamage) {
     console.debug(`[damage] full=${damage.full} reason=${damage.reason ?? '-'} bounds=${JSON.stringify(damage.bounds ?? null)}`)
 }
 // Electron's contextBridge marshals deep-frozen object graphs property-by-property
-// across the isolated world boundary, stalling the renderer main thread for tens
-// of seconds on 10k-40k node documents (vs <1s for direct JSON.stringify). Keep
-// nativeSerializer for small payloads and serialize large documents/patches
-// directly with the exact same JSON.stringify codec.
-const NATIVE_SERIALIZER_MAX_NODES = 2048
+// across the isolated world boundary, stalling the renderer main thread on
+// large or font/image-heavy documents (vs milliseconds for direct JSON.stringify).
+// Keep nativeSerializer for small font-free payloads and serialize larger or
+// embedded-font documents directly with the exact same JSON.stringify codec.
+const NATIVE_SERIALIZER_MAX_NODES = 512
 function serializeDocumentForWorker(
   document: DesignDocument,
   serializer?: (value: unknown) => Promise<string>,
 ): string | Promise<string> {
   const prepared = currentPreparedDocumentJson(document)
   if (prepared !== undefined) return prepared
-  if (serializer && Object.keys(document.nodes).length < NATIVE_SERIALIZER_MAX_NODES) {
+  if (
+    serializer &&
+    Object.keys(document.nodes).length < NATIVE_SERIALIZER_MAX_NODES &&
+    (!document.fonts || Object.keys(document.fonts).length === 0)
+  ) {
     return serializer(document)
   }
   return serializeDocumentJson(document)

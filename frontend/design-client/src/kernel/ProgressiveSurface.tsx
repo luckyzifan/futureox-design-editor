@@ -59,6 +59,8 @@ import { isolatedSrgbBoard } from './page-translation'
 import { clippedBoardPrefetch, clippedBoardSource, clippedCommitTiles, tileOnBoardLattice } from './clipped-board-drag'
 import { PresentationOwnership } from './presentation-ownership'
 import { PageResidencyCache, pageResidencyScope, prioritizePageResidents } from './page-residency-cache'
+import { DocumentResidencyCache, documentResidencyScope } from './document-residency-cache'
+import { subscribeMemoryReclaim } from './memory-reclaim-bus'
 import { pageEditScope } from '../page-edit-scope'
 import { captureImmutable, immutableDocument, projectedNode, tableIdentity } from '../immutable-document'
 import { equalValue } from '../document-patch'
@@ -556,11 +558,16 @@ export function ProgressiveSurfaceImpl(
   const editHistoryFrame = useRef<{ frame: DisplayFrame; witness: SurfaceProps['document'] } | null>(null)
   const memoryTier = useRenderMemoryTier()
   const memoryPolicy = PAGE_MEMORY_POLICIES[memoryTier]
+  const [documentResidency] = useState(() => new DocumentResidencyCache<PaintedTile>(memoryPolicy.inactiveBytes, 4, tile => {
+    bitmapRetirement.retire([tile], [...tileRef.current.values(), ...pageResidency.values(),
+      ...documentResidency.values(), ...(heldDisplay.current?.residents.values() || [])])
+  }))
   const [pageResidency] = useState(() => new PageResidencyCache<PaintedTile>(memoryPolicy.inactiveBytes, memoryPolicy.maxPages, tile => {
     bitmapRetirement.retire([tile], [...tileRef.current.values(), ...pageResidency.values(),
-      ...(heldDisplay.current?.residents.values() || [])])
+      ...documentResidency.values(), ...(heldDisplay.current?.residents.values() || [])])
   }, estimatedTileResidencyBytes))
-  const pageOwner = useRef({ document: doc, pageId, scope: '', synchronized: false })
+  const restoredDocumentTiles = useRef<SurfaceProps['document'] | null>(null)
+  const pageOwner = useRef({ document: doc, pageId, scope: '', docScope: '', synchronized: false })
   const outgoingCamera = useRef({ document: doc, pageId, view, width, height, renderScale: view.zoom })
   const presentationWaiters = useRef<Array<() => void>>([])
   const desired = useRef<string[]>([])
@@ -791,6 +798,9 @@ export function ProgressiveSurfaceImpl(
   const pageScope = pageResidencyScope({ documentId: doc.id, sessionEpoch: props.presentationEpoch || 0, backend,
     grid: !!props.grid, checkerboard: !!props.checkerboard, pixelPreview: props.pixelPreview || 0,
     rasterProfile, displayCapability, hdrCompositing })
+  const docScope = documentResidencyScope({ backend,
+    grid: !!props.grid, checkerboard: !!props.checkerboard, pixelPreview: props.pixelPreview || 0,
+    rasterProfile, displayCapability, hdrCompositing })
   const selectionCount = props.interaction?.selection.length ?? 0
   // A producer-owned transform snapshot preserves reachability and effects.
   const filterDocument = import.meta.env.VITE_DESIGN_RIGID_SIBLING_SELECTION === '1' &&
@@ -994,7 +1004,7 @@ export function ProgressiveSurfaceImpl(
           (displayed.settleMilliseconds ?? 0) >= NATIVE_HISTORY_MIN_SETTLE_MS) &&
         nativeHistoryFrame(previous, c, device.key, presentationOwnership.current)) {
       const priorTiles = [...previous.residents.values()]
-      const inactive = [...priorTiles, ...pageResidency.values()]
+      const inactive = [...priorTiles, ...pageResidency.values(), ...documentResidency.values()]
       // Reserve history for costly refreshes. Quick native repairs keep their
       // existing worker-owned backing. Active pixels take priority under pressure.
       if (estimatedTileResidencyBytes(priorTiles) <= displayBudget / 4 &&
@@ -1012,12 +1022,25 @@ export function ProgressiveSurfaceImpl(
     }
     if (previous && previous !== displayed)
       bitmapRetirement.retire(previous.residents.values(), [...tileRef.current.values(), ...pageResidency.values(),
-        ...(displayed?.residents.values() || [])])
-  }, [displayed, bitmapRetirement, pageResidency, residentEditHistory, nativeLeafHistory, displayBudget, residencyBudget, memoryPolicy,
+        ...documentResidency.values(), ...(displayed?.residents.values() || [])])
+  }, [displayed, bitmapRetirement, pageResidency, documentResidency, residentEditHistory, nativeLeafHistory, displayBudget, residencyBudget, memoryPolicy,
     requestedView.x, requestedView.y, requestedView.zoom, width, height, dpr])
   useLayoutEffect(() => {
-    if (pageResidency.configure(memoryPolicy.inactiveBytes, memoryPolicy.maxPages)) setTiles(new Map(tileRef.current))
-  }, [pageResidency, memoryPolicy])
+    const trimmedDoc = documentResidency.configure(memoryPolicy.inactiveBytes, 4)
+    const trimmedPage = pageResidency.configure(memoryPolicy.inactiveBytes, memoryPolicy.maxPages)
+    if (trimmedDoc || trimmedPage) setTiles(new Map(tileRef.current))
+  }, [pageResidency, documentResidency, memoryPolicy])
+  useEffect(() => subscribeMemoryReclaim(() => {
+    if (!documentResidency.size) return
+    documentResidency.clear()
+    const retired = presentationOwnership.current.retireExcept([
+      ...tileRef.current.values(),
+      ...pageResidency.values(),
+      ...(heldDisplay.current?.residents.values() || []),
+      ...(editHistoryFrame.current?.frame.residents.values() || []),
+    ].map(tile => tile.gpuTile))
+    if (retired.length) client.current?.releasePresented(retired)
+  }), [documentResidency, pageResidency])
   // Both density and coverage are measured in world units. A high zoom alone
   // does not increase the number of device pixels needed to cover the screen.
   const maxTiles = budgetTileLimit(displayBudget, hdrCompositing && !!doc.colorManagement)
@@ -1155,7 +1178,7 @@ export function ProgressiveSurfaceImpl(
       ready.current.delete(key)
     }
     bitmapRetirement.retire(victims.map(([, tile]) => tile), [...map.values(), ...pageResidency.values(),
-      ...(heldDisplay.current?.residents.values() || [])])
+      ...documentResidency.values(), ...(heldDisplay.current?.residents.values() || [])])
     tileRef.current = map
     if (!silent) setTiles(map)
     return true
@@ -1232,7 +1255,13 @@ export function ProgressiveSurfaceImpl(
         local.fullInvalidated = true
         local.lazyDamage = false
       }
-      pageResidency.clear(); coverageRetention.current.clear(); markSilent(dropTiles(() => true, deferRepaint))
+      if (restoredDocumentTiles.current === pageOwner.current.document) {
+        restoredDocumentTiles.current = null
+        coverageRetention.current.clear()
+        markSilent(dropTiles((_key, tile) => tile.document !== pageOwner.current.document, deferRepaint))
+        return
+      }
+      pageResidency.clear(); documentResidency.evictDocument(pageOwner.current.document.id); coverageRetention.current.clear(); markSilent(dropTiles(() => true, deferRepaint))
     } else {
       if (matchesLocal && local.directTransition) {
         local.workerBoundedDamage = true
@@ -1284,9 +1313,10 @@ export function ProgressiveSurfaceImpl(
       owner.dispose()
       lodSnapshots.clear()
       bitmapRetirement.retire([...tileRef.current.values(), ...pageResidency.values(),
-        ...(heldDisplay.current?.residents.values() || [])], [])
+        ...documentResidency.values(), ...(heldDisplay.current?.residents.values() || [])], [])
       heldDisplay.current = null
       pageResidency.clear()
+      documentResidency.clear()
     }
   }, [owner, lodSnapshots, damageHandler, navigationIntentOwner, nativeNavigationHandoff])
   useEffect(() => {
@@ -1324,6 +1354,7 @@ export function ProgressiveSurfaceImpl(
     const local = pageResidency.size && old.scope === pageScope && old.document !== doc && old.document.pages === doc.pages
       ? pageEditScope(old.document, doc) : undefined
     const invalidated = pageResidency.synchronize(doc, pageScope, local?.pageId)
+    documentResidency.synchronize(doc.id, doc, docScope)
     const synchronized = old.scope === pageScope && (syncedDoc.current === doc || (!invalidated && old.synchronized))
     if (local) for (const tile of pageResidency.values()) {
       // Only the inactive, proved-unchanged page owners are rebound. Any
@@ -1333,24 +1364,45 @@ export function ProgressiveSurfaceImpl(
       tile.previewSource = undefined
     }
     if (lastIdentity.current !== identity) {
+      const device = previewDevice.current
+      const activeDeviceKey = residentDisplay && client.current && device.client === client.current ? device.key : undefined
       // Take the destination first: admitting the outgoing page must not evict
       // the very page being revisited. A local edit only preserves pages
       // certified independent of its modified nodes and resources.
-      const restored = pageResidency.take(pageId)
-      const candidates = !invalidated && old.document === doc && old.scope === pageScope && syncedDoc.current === doc
-        ? [...tileRef.current.values()].filter(tile => ready.current.has(tile.key) && tile.document === doc) : []
-      const outgoingDisplayed = heldDisplay.current?.document === doc && heldDisplay.current.pageId === old.pageId
+      let restored = pageResidency.take(pageId)
+      let restoredFromDocument = false
+      if (!restored && activeDeviceKey && old.document.id !== doc.id && immutableDocument(doc)) {
+        const parked = documentResidency.take(doc.id, pageId, doc, docScope, activeDeviceKey)
+        if (parked?.length && parked.every(tile =>
+          tile.document === doc && tile.gpuTile !== undefined &&
+          tile.residentDevice?.client === client.current && tile.residentDevice.key === activeDeviceKey)) {
+          restored = parked
+          restoredFromDocument = true
+        }
+      }
+      const sameDocSwitch = !invalidated && old.document === doc && old.scope === pageScope && syncedDoc.current === doc
+      const crossDocSwitch = !!activeDeviceKey && old.document !== doc && old.document.id !== doc.id &&
+        old.docScope === docScope && immutableDocument(old.document) && syncedDoc.current === old.document
+      const candidates = sameDocSwitch
+        ? [...tileRef.current.values()].filter(tile => ready.current.has(tile.key) && tile.document === doc)
+        : crossDocSwitch
+          ? [...tileRef.current.values()].filter(tile =>
+              ready.current.has(tile.key) && tile.document === old.document && tile.gpuTile !== undefined &&
+              tile.residentDevice?.client === client.current && tile.residentDevice.key === activeDeviceKey)
+          : []
+      const outgoingDoc = sameDocSwitch ? doc : old.document
+      const outgoingDisplayed = heldDisplay.current?.document === outgoingDoc && heldDisplay.current.pageId === old.pageId
         ? [...heldDisplay.current.residents.values()] : []
-      const outgoingPlan = activePlan.current?.document === doc && activePlan.current.pageId === old.pageId
+      const outgoingPlan = activePlan.current?.document === outgoingDoc && activePlan.current.pageId === old.pageId
         ? [...activePlan.current.ids].flatMap(key => {
             const tile = tileRef.current.get(key)
             return tile ? [tile] : []
           }) : []
-      const priorCamera = outgoingCamera.current.document === doc && outgoingCamera.current.pageId === old.pageId
+      const priorCamera = outgoingCamera.current.document === outgoingDoc && outgoingCamera.current.pageId === old.pageId
         ? outgoingCamera.current
-        : heldDisplay.current?.document === doc && heldDisplay.current.pageId === old.pageId
+        : heldDisplay.current?.document === outgoingDoc && heldDisplay.current.pageId === old.pageId
           ? { view: heldDisplay.current.view, width: heldDisplay.current.width, height: heldDisplay.current.height, renderScale: heldDisplay.current.rasterScale }
-          : activePlan.current?.document === doc && activePlan.current.pageId === old.pageId
+          : activePlan.current?.document === outgoingDoc && activePlan.current.pageId === old.pageId
             ? { view: activePlan.current.view, width: activePlan.current.width, height: activePlan.current.height, renderScale: activePlan.current.rasterScale }
             : undefined
       const priorViewport = priorCamera && priorCamera.width > 0 && priorCamera.height > 0 && priorCamera.view.zoom > 0
@@ -1361,19 +1413,37 @@ export function ProgressiveSurfaceImpl(
             height: priorCamera.height / priorCamera.view.zoom,
           }
         : undefined
-      const retain = candidates.length
-        ? prioritizePageResidents({
-            candidates,
-            displayed: outgoingDisplayed,
-            activePlan: outgoingPlan,
-            viewport: priorViewport,
-            scale: priorCamera?.renderScale,
-            byteLimit: pageResidency.limit,
-          })
-        : []
-      if (retain.length) pageResidency.store(old.pageId, retain,
-        estimatedTileResidencyBytes(retain))
-      const retained = new Set(pageResidency.values())
+      if (sameDocSwitch) {
+        const retain = candidates.length
+          ? prioritizePageResidents({
+              candidates,
+              displayed: outgoingDisplayed,
+              activePlan: outgoingPlan,
+              viewport: priorViewport,
+              scale: priorCamera?.renderScale,
+              byteLimit: pageResidency.limit,
+            })
+          : []
+        if (retain.length) pageResidency.store(old.pageId, retain,
+          estimatedTileResidencyBytes(retain))
+      } else if (crossDocSwitch && candidates.length) {
+        const availableInactive = Math.max(0, memoryPolicy.inactiveBytes - pageResidency.bytes)
+        const retain = availableInactive > 0
+          ? prioritizePageResidents({
+              candidates,
+              displayed: outgoingDisplayed,
+              activePlan: outgoingPlan,
+              viewport: priorViewport,
+              scale: priorCamera?.renderScale,
+              byteLimit: availableInactive,
+            })
+          : []
+        if (retain.length) {
+          documentResidency.store(old.document.id, old.pageId, old.document, docScope, activeDeviceKey, retain, availableInactive)
+        }
+      }
+      restoredDocumentTiles.current = restoredFromDocument ? doc : null
+      const retained = new Set([...pageResidency.values(), ...documentResidency.values()])
       coverageRetention.current.clear()
       dropTiles((_key, tile) => !retained.has(tile))
       const map = new Map((restored || []).map(tile => {
@@ -1394,8 +1464,8 @@ export function ProgressiveSurfaceImpl(
       setDisplayed(null)
       lastIdentity.current = identity
     }
-    pageOwner.current = { document: doc, pageId, scope: pageScope, synchronized }
-  }, [identity, doc, pageScope, contract.revision, dropTiles, pageResidency])
+    pageOwner.current = { document: doc, pageId, scope: pageScope, docScope, synchronized }
+  }, [identity, doc, pageScope, docScope, residentDisplay, memoryPolicy.inactiveBytes, contract.revision, dropTiles, pageResidency, documentResidency])
   const preflightContext = useRef({
     doc, pageId, pageScope, view, requestedView, renderCamera, renderPhase, renderScale,
     width, height, dpr, backend, rasterProfile, residentDisplay, residentEditHistory,
@@ -1982,7 +2052,7 @@ export function ProgressiveSurfaceImpl(
     const receive = (tile: TileResult & { viewportCache?: ViewportPreviewCacheEntry; nativeNavigationDevice?: string; previewSource?: PaintedTile['previewSource'] }, deferPublish = false) => {
       if (!sameContent()) {
         try { retireRejectedTile(tile, [...tileRef.current.values(), ...pageResidency.values(),
-          ...(heldDisplay.current?.residents.values() || [])], bitmapRetirement, ids => c.releasePresented(ids)) }
+          ...documentResidency.values(), ...(heldDisplay.current?.residents.values() || [])], bitmapRetirement, ids => c.releasePresented(ids)) }
         catch (error) { throw new HandledTileDeliveryError(error) }
         return
       }
@@ -2058,7 +2128,7 @@ export function ProgressiveSurfaceImpl(
         // only unshared incoming resources; transport must not dispose again.
         let cleanupError: unknown
         try { retireRejectedTile(tile, [...tileRef.current.values(), ...pageResidency.values(),
-          ...(heldDisplay.current?.residents.values() || [])], bitmapRetirement, ids => c.releasePresented(ids)) }
+          ...documentResidency.values(), ...(heldDisplay.current?.residents.values() || [])], bitmapRetirement, ids => c.releasePresented(ids)) }
         catch (failure) { cleanupError = failure }
         // Optional old-camera/prefetch work cannot cancel the newer required
         // fill merely because it no longer fits its steady history allowance.
@@ -2083,16 +2153,20 @@ export function ProgressiveSurfaceImpl(
       let totalBytes = admission.bytes
       try {
         const history = editHistoryFrame.current?.frame
-        if (history && (estimatedTileResidencyBytes([...pageResidency.values(), ...history.residents.values()]) > pageResidency.limit ||
-            estimatedTileResidencyBytes([...map.values(), ...held, ...pageResidency.values(),
+        documentResidency.trim(memoryPolicy.inactiveBytes, parked =>
+          estimatedTileResidencyBytes([...pageResidency.values(), ...parked]) > memoryPolicy.inactiveBytes ||
+          estimatedTileResidencyBytes([...map.values(), ...held, ...pageResidency.values(), ...parked,
+            ...(history?.residents.values() || [])]) > cacheResidencyBudget)
+        if (history && (estimatedTileResidencyBytes([...pageResidency.values(), ...documentResidency.values(), ...history.residents.values()]) > pageResidency.limit ||
+            estimatedTileResidencyBytes([...map.values(), ...held, ...pageResidency.values(), ...documentResidency.values(),
               ...history.residents.values()]) > cacheResidencyBudget)) editHistoryFrame.current = null
         pageResidency.trim(pageResidency.limit, inactive => {
-          totalBytes = estimatedTileResidencyBytes([...map.values(), ...held, ...inactive,
+          totalBytes = estimatedTileResidencyBytes([...map.values(), ...held, ...inactive, ...documentResidency.values(),
             ...(editHistoryFrame.current?.frame.residents.values() || [])])
           return totalBytes > cacheResidencyBudget
         })
-        if (!pageResidency.size) totalBytes = editHistoryFrame.current
-          ? estimatedTileResidencyBytes([...map.values(), ...held, ...editHistoryFrame.current.frame.residents.values()])
+        if (!pageResidency.size) totalBytes = editHistoryFrame.current || documentResidency.size
+          ? estimatedTileResidencyBytes([...map.values(), ...held, ...documentResidency.values(), ...(editHistoryFrame.current?.frame.residents.values() || [])])
           : admission.bytes
       }
       catch (error) { completionErrors.push(error) }
@@ -2101,7 +2175,7 @@ export function ProgressiveSurfaceImpl(
       reportAdmission(admission.diagnostic, false, totalBytes)
       try {
         if ([...retired].some(tile => tile.bitmap)) bitmapRetirement.retire(retired, [...map.values(), ...pageResidency.values(),
-          ...(heldDisplay.current?.residents.values() || [])])
+          ...documentResidency.values(), ...(heldDisplay.current?.residents.values() || [])])
       }
       catch (error) { completionErrors.push(error) }
       // Retirement failure cannot leave React on the old map or authorize the
@@ -2190,7 +2264,7 @@ export function ProgressiveSurfaceImpl(
     const canWholeViewportRefineBase = canReuseCommittedViewport &&
       !reuseOverviewTiles && !navigationZoom.active && !props.interaction?.active && (!retainedEditViewport || batchEdit)
     const matchingCommittedViewport = () => {
-      if (!canReuseCommittedViewport || syncedDoc.current !== doc) return undefined
+      if (!canReuseCommittedViewport || (syncedDoc.current !== doc && restoredDocumentTiles.current !== doc)) return undefined
       const device = previewDevice.current
       if (device.client !== c || !device.key) return undefined
       return committedViewport(tileRef.current.values(), tile => tile.document===doc &&
@@ -2625,6 +2699,7 @@ export function ProgressiveSurfaceImpl(
         coverageFlight.current = null
         previewDevice.current = { client: c }
         pageResidency.clear()
+        documentResidency.clear()
         setTiles(new Map(tileRef.current))
       }
       recordRenderDiagnostic({ kind: 'error', zoom: view.zoom, dpr,
@@ -2867,7 +2942,7 @@ export function ProgressiveSurfaceImpl(
             // Content, suspension and actual device replacement revoke late
             // delivery. A pan alone does not: its world tile remains history.
             try { retireRejectedTile(result, [...tileRef.current.values(), ...pageResidency.values(),
-              ...(heldDisplay.current?.residents.values() || [])], bitmapRetirement, ids => c.releasePresented(ids)) }
+              ...documentResidency.values(), ...(heldDisplay.current?.residents.values() || [])], bitmapRetirement, ids => c.releasePresented(ids)) }
             catch (error) { throw new HandledTileDeliveryError(error) }
           }
           try {
@@ -2919,6 +2994,7 @@ export function ProgressiveSurfaceImpl(
           }
           syncedDoc.current = doc
           lastSubmittedSyncDoc.current = doc
+          if (restoredDocumentTiles.current === doc) restoredDocumentTiles.current = null
           if (editHistoryFrame.current === retained && !latestContext.current.animation && previewDevice.current.client === c &&
               previewDevice.current.key === device.key &&
               (matchedPreflight?.witnessVerified === doc || equalValue(retained?.witness, doc))) {
@@ -2937,7 +3013,7 @@ export function ProgressiveSurfaceImpl(
               ids: new Set(desired.current), residents: new Map() }
             previewReuseSequence.current++
             bitmapRetirement.retire(previousTiles.values(), [...restored.values(), ...pageResidency.values(),
-              ...(heldDisplay.current?.residents.values() || [])])
+              ...documentResidency.values(), ...(heldDisplay.current?.residents.values() || [])])
             setTiles(restored)
             setStats(s => ({ ...s, hits: s.hits + restored.size, completeKey: frameKey, complete: true }))
             commitRef.current()
@@ -3063,7 +3139,7 @@ export function ProgressiveSurfaceImpl(
         const pageFitsView = !!extent && viewport.x <= extent.x && viewport.y <= extent.y &&
           viewport.x + viewport.width >= extent.x + extent.width &&
           viewport.y + viewport.height >= extent.y + extent.height
-        const restoredExactTiles = !displayed && syncedDoc.current === doc
+        const restoredExactTiles = !displayed && (syncedDoc.current === doc || restoredDocumentTiles.current === doc)
           ? [...tileRef.current.values()].filter(tile =>
               tile.document === doc && tile.revision === contract.revision &&
               ready.current.has(tile.key) && !tile.viewportPreview && !tile.lod &&
@@ -3542,7 +3618,7 @@ export function ProgressiveSurfaceImpl(
           cachedLocalizedDamage = prevSyncedDoc ? computeLocalizedDocumentDamage(prevSyncedDoc, doc, pageId) : null
           return cachedLocalizedDamage
         }
-        const restoredEdgeViewport = !edgeViewport && !displayed && syncedDoc.current === doc &&
+        const restoredEdgeViewport = !edgeViewport && !displayed && (syncedDoc.current === doc || restoredDocumentTiles.current === doc) &&
           view.zoom < 1 && progressiveNativeRepair && residentDisplay && phaseExact &&
           renderScale === detailLevel && rejectedEdgeCrop.current !== frameKey &&
           !cameraDependent && !navigationZoom.active && !props.interaction?.active && !retainedEditViewport
@@ -3660,11 +3736,16 @@ export function ProgressiveSurfaceImpl(
           let syncDamageState: NonNullable<typeof pendingLocalizedDamage.current> | null = preflightCommit?.syncDamageState ?? null
           const bufferedSyncTiles: TileResult[] = []
           const batchSyncTiles = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0'
-          const inlineRepairTiles = batchSyncTiles && residentDisplay && backend === 'webgpu' &&
+          const restoredCommitted = restoredDocumentTiles.current === doc ? matchingCommittedViewport() : undefined
+          const allPlanRestored = !!restoredCommitted || (plan.length > 0 && plan.every(tile => {
+            const resident = tileRef.current.get(tile.key)
+            return resident?.document === doc && resident.revision === contract.revision && ready.current.has(tile.key)
+          }))
+          const inlineRepairTiles = !allPlanRestored && batchSyncTiles && residentDisplay && backend === 'webgpu' &&
             rasterProfile === 'analytic' && !props.grid && !props.checkerboard && !props.pixelPreview &&
             !hdrCompositing && !props.animation && renderScale <= 64 && !bands && plan.length > 0 && plan.length <= 64
             ? plan : undefined
-          const syncWholeViewport = canWholeViewportRefine && !canLocalizedReuse && !preflightCommit && !repairSyncedSelection
+          const syncWholeViewport = !allPlanRestored && canWholeViewportRefine && !canLocalizedReuse && !preflightCommit && !repairSyncedSelection
           // Without a native repair proof, keep the ordinary miss test.
           const syncRigidRepair = canSyncRigidRepair && !syncWholeViewport
           if (syncWholeViewport) wholeViewportAttempted = true
@@ -3745,6 +3826,7 @@ export function ProgressiveSurfaceImpl(
           const incomingSyncTiles = preflightCommit ? preflightCommit.bufferedTiles.splice(0) : bufferedSyncTiles.splice(0)
           syncedDoc.current = doc
           lastSubmittedSyncDoc.current = doc
+          if (restoredDocumentTiles.current === doc) restoredDocumentTiles.current = null
           if (synchronized.retainedCommit) {
             for (const tile of incomingSyncTiles) {
               receive(tile, true)
@@ -4097,9 +4179,10 @@ export function ProgressiveSurfaceImpl(
         // Cached pages are expendable under device pressure, before retiring
         // current-page coverage or retrying an exact visible request.
         const tileBudgetError = isDisplayBudgetError(error) || isTileAdmissionBudgetError(error)
-        const retiredPages = current() && tileBudgetError && (pageResidency.size > 0 || !!editHistoryFrame.current)
+        const retiredPages = current() && tileBudgetError && (pageResidency.size > 0 || documentResidency.size > 0 || !!editHistoryFrame.current)
         if (retiredPages) {
           editHistoryFrame.current = null
+          documentResidency.clear()
           pageResidency.clear()
           setTiles(new Map(tileRef.current))
         }
@@ -4212,18 +4295,21 @@ export function ProgressiveSurfaceImpl(
   const visible = [...new Set([...activeResidents, ...inactiveResidents])]
   useLayoutEffect(() => {
     const history = editHistoryFrame.current?.frame
-    if (history && (estimatedTileResidencyBytes([...inactiveResidents, ...history.residents.values()]) > pageResidency.limit ||
-        estimatedTileResidencyBytes([...activeResidents, ...inactiveResidents, ...history.residents.values()]) > residencyBudget))
+    const trimmedDoc = documentResidency.trim(memoryPolicy.inactiveBytes, parked =>
+      estimatedTileResidencyBytes([...inactiveResidents, ...parked]) > memoryPolicy.inactiveBytes ||
+      estimatedTileResidencyBytes([...activeResidents, ...inactiveResidents, ...parked]) > residencyBudget)
+    if (history && (estimatedTileResidencyBytes([...inactiveResidents, ...documentResidency.values(), ...history.residents.values()]) > pageResidency.limit ||
+        estimatedTileResidencyBytes([...activeResidents, ...inactiveResidents, ...documentResidency.values(), ...history.residents.values()]) > residencyBudget))
       editHistoryFrame.current = null
     if (pageResidency.trim(pageResidency.limit, inactive =>
-      estimatedTileResidencyBytes([...activeResidents, ...inactive]) > residencyBudget))
+      estimatedTileResidencyBytes([...activeResidents, ...inactive, ...documentResidency.values()]) > residencyBudget) || trimmedDoc)
       setTiles(new Map(tileRef.current))
   })
   useLayoutEffect(() => {
     // Child layout effects have already queued their new display frame. Keep
     // both rendered residents and deliveries newer than this React render.
     const retired = presentationOwnership.current.retireExcept(
-      [...visible, ...tileRef.current.values(), ...(editHistoryFrame.current?.frame.residents.values() || [])].map(tile => tile.gpuTile),
+      [...visible, ...documentResidency.values(), ...tileRef.current.values(), ...(editHistoryFrame.current?.frame.residents.values() || [])].map(tile => tile.gpuTile),
     )
     if (retired.length) client.current?.releasePresented(retired)
   })
@@ -4566,7 +4652,7 @@ export function ProgressiveSurfaceImpl(
         data-tile-budget-cache-cutoffs={scheduleCounters.current?.cutoffs.offscreenHitCacheLimit ?? 0}
         data-tile-cache-skipped-tiles={scheduleCounters.current?.cacheSkippedTiles ?? 0}
         data-tile-prefetch-rings={tilePrefetchRings(currentTileSchedulePolicy())}
-        data-resident-bytes={estimatedTileResidencyBytes(visible)}
+        data-resident-bytes={estimatedTileResidencyBytes([...visible, ...documentResidency.values()])}
         data-resident-budget={residencyBudget}
         data-active-resident-budget={displayBudget}
         data-cache-steady-budget={displayBudget}
