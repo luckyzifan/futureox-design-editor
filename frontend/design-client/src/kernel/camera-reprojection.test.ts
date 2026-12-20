@@ -469,6 +469,10 @@ test('custom gapBackground matches the active page background while preserving #
   f.projection.update(f.backing, view, 100, 80, true, undefined, false, false, '#1e1e1e')
   const gaps = [...f.host.querySelectorAll('div')].filter(e => e.style.display !== 'none')
   expect(gaps.length).toBeGreaterThan(0)
-  expect(gaps.every(e => e.style.background === 'rgb(30, 30, 30)')).toBe(true)
+  expect(gaps.every(e => e.style.backgroundColor === 'rgb(30, 30, 30)')).toBe(true)
+  for (const value of ['url(invalid)', 'var(--arbitrary-fill)', undefined]) {
+    f.projection.update(f.backing, view, 100, 80, true, undefined, false, false, value)
+    expect(gaps.every(e => e.style.backgroundColor === 'rgb(245, 245, 245)' && !e.style.backgroundImage)).toBe(true)
+  }
   f.projection.dispose()
 })

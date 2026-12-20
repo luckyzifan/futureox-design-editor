@@ -1,3 +1,4 @@
+import { validColor } from '../color'
 import type { CanvasCamera } from '../canvas-camera'
 import { frameTransform, rasterCanvasCssSize } from './presentation'
 import type { ResidentAcknowledgement } from './resident-presentation'
@@ -183,7 +184,7 @@ export class CameraReprojection {
     const wantHeight = `${canvasSize.height}px`
     if (this.canvas.style.width !== wantWidth) this.canvas.style.width = wantWidth
     if (this.canvas.style.height !== wantHeight) this.canvas.style.height = wantHeight
-    const gapColor = gapBackground || '#f5f5f5'
+    const gapColor = gapBackground && validColor(gapBackground, true) ? gapBackground : '#f5f5f5'
     const key = `${active ? 1 : 0}|${transform ? `${transform.x},${transform.y},${transform.scale}` : ''}|${width}|${height}|${backing?.width ?? ''}|${backing?.height ?? ''}|${shown.x}|${shown.y}|${shown.zoom}|${hasUnderlay ? 1 : 0}|${gapColor}`
     const changed = key !== this.key
     if (changed) {
@@ -215,9 +216,9 @@ export class CameraReprojection {
         if (!gap) {
           gap = this.gaps[i] = this.host.insertBefore(document.createElement('div'), this.canvas)
           gap.setAttribute('aria-hidden', 'true')
-          Object.assign(gap.style, { position: 'absolute', pointerEvents: 'none', background: gapColor })
+          Object.assign(gap.style, { position: 'absolute', pointerEvents: 'none' })
         }
-        Object.assign(gap.style, { display: 'block', left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px`, background: gapColor })
+        Object.assign(gap.style, { display: 'block', left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px`, backgroundColor: gapColor })
       }
       this.key = key
     }

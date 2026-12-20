@@ -3757,7 +3757,7 @@ export function ProgressiveSurfaceImpl(
               setStats(s => ({ ...s, ms: synchronized.milliseconds, compileMs: synchronized.compileMs || 0, graphMs: synchronized.graphMs || 0, finishMs: synchronized.finishMs || 0, completeKey: frameKey, complete: true }))
               commitRef.current()
               if (!adaptivePan && !primedFit && !sharpNavigation && !nativeVisibleTiles && !pageFitsView && !cameraMoving && !props.progressiveBlurRepair && !props.interaction?.selection.length && baseOverview && baseOverview.tiles.some(tile => !ready.current.has(tile.key)))
-                cancelOverviewHold.current = scheduleRasterMaintenance([baseOverview], coldOverview ?? (() => fillOverview()), () => current() && desired.current.every(key => ready.current.has(key)), error => console.debug('[overview] optional maintenance dropped', error))
+                cancelOverviewHold.current = scheduleRasterMaintenance([baseOverview], coldOverview ?? (() => fillOverview()), () => current() && desired.current.every(key => ready.current.has(key)), () => { if (import.meta.env.DEV) console.debug('[overview] optional maintenance dropped') })
               return
             }
             if (incomingSyncTiles.length) publishTileDeliveries()
@@ -3954,7 +3954,7 @@ export function ProgressiveSurfaceImpl(
           if (baseOverview && baseOverview.tiles.some(tile=>!ready.current.has(tile.key))) {
             cancelOverviewHold.current = scheduleRasterMaintenance([baseOverview],coldOverview ?? (()=>fillOverview()),
               () => current() && plan.every(tile => ready.current.has(tile.key)),
-              error => console.debug('[overview] optional maintenance dropped',error))
+              () => { if (import.meta.env.DEV) console.debug('[overview] optional maintenance dropped') })
           }
         }
         // Visible pixels always start before whole-page maintenance. Retained

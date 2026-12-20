@@ -139,7 +139,16 @@ export function ResidentCompositeSurface(props: {
   const currentHistoryScope = useRef(historyScope)
   currentHistoryScope.current = historyScope
 const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
-  const pageGapColor = (p: typeof props) => p.sourceDocument.pages.find(page => page.id === p.pageId)?.background || '#f5f5f5'
+  // A gesture samples the same page repeatedly. Recheck the identity, not
+  // just the index, so page moves and replacements cannot reuse a stale fill.
+  const gapPageIndex = useRef(0)
+  const pageGapColor = (p: typeof props) => {
+    const pages = p.sourceDocument.pages
+    if (!pages?.length) return undefined
+    if (pages[gapPageIndex.current]?.id !== p.pageId)
+      gapPageIndex.current = pages.findIndex(page => page.id === p.pageId)
+    return pages[gapPageIndex.current]?.background
+  }
   const projectLivePan=(live: CanvasCamera)=>{
     const p = latest.current, committed = p.view, backing = acceptedCamera.current, projection = cameraProjection.current
     const sameZoom = coalescedSameZoomPan(live, committed)
