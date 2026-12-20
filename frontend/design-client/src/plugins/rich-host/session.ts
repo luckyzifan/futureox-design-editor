@@ -1,3 +1,5 @@
+import type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
+export type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
 import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension, sketchTextSpacingStyle } from './sketch-text-spacing'
 import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
 import { parameterValues, type PluginParameterValue } from './parameter-values'
@@ -133,17 +135,6 @@ type Hooks = {
   /** Sections from the latest codegen generate event, or the reason it failed. */
   onCodegen?: (output: PluginCodegenOutput) => void
 }
-export type PluginUiState = { html: string; width: number; height: number; title: string; visible: boolean; closed?: boolean }
-/** One section a codegen generate handler returns. */
-export type PluginCodegenSection = { language: string; code: string; title?: string }
-/** What the latest generate event produced, or why it failed. */
-export type PluginCodegenOutput = { sections: PluginCodegenSection[]; error?: string }
-export type PluginCodegenTarget = {
-  nodeId: string
-  language: string
-  preferences: { unit: 'PIXEL'; customSettings: Record<string, string> }
-}
-
 export type PluginSessionOptions = {
   name: string
   pluginId: string
@@ -177,25 +168,7 @@ export type PluginSessionOptions = {
   onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
 }
 
-export type PluginPromptRequest = {
-  message: string
-  initialValue?: string
-  type?: 'string' | 'selection'
-  possibleValues?: string[]
-}
-export type PluginPromptResult = { cancelled: true } | { cancelled: false; value: string }
-export type PluginPromptJob = { id: string; request: PluginPromptRequest }
-
-/** One face from the host font catalog (desktop `fonts.list`). The web build has none. */
-export type PluginSystemFontFace = { id: string; family: string; style: string; index: number; weight?: number; italic?: boolean }
-export type PluginSystemFonts = {
-  list(): Promise<readonly PluginSystemFontFace[] | null>
-  read(request: { id: string }): Promise<{ face: PluginSystemFontFace; data: string } | null>
-}
-export type PluginFontJob = { id: string; family: string; style: string }
 type PendingFontImport = NonNullable<ReturnType<typeof planSystemFont>['pending']>
-export type PluginExportJob = { id: string; nodeId: string; pageId: string; format: 'png' | 'jpeg' | 'pdf'; scale: number }
-
 const KINDS = new Set<Kind>(['slice', 'frame', 'section', 'group', 'rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector', 'text'])
 const TRANSFORM_KEYS = new Set(['x', 'y', 'rotation'])
 const CREATE_SIZE: Partial<Record<Kind, [number, number]>> = {

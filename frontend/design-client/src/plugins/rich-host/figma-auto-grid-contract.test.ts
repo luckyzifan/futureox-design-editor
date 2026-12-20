@@ -1,6 +1,6 @@
 import { expect,it } from 'vitest'
 import { Editor } from '../../engine'
-import { blank } from '../../model'
+import { blank, validateDocument } from '../../model'
 import { encodeDocumentBinary,decodeDocumentBinary } from '../../kernel/binfmt'
 import { openPlugin, parsePluginManifest } from './index'
 
@@ -20,7 +20,7 @@ it.each(scenarios)('documented Auto %s survives binding, resize, and cold FD',as
   expect(live).toMatchObject({styleAuto:true,frameAuto:true})
   expect(current.authoredDocument.nodes[live.frame].styleRefs?.layoutGrids).toBe(live.style)
   expect(current.authoredDocument.designSystem?.styles[live.style].value).toEqual([expect.objectContaining({count:0})])
-  revived=new Editor(decodeDocumentBinary(encodeDocumentBinary(current.authoredDocument)))
+  revived=new Editor(validateDocument(decodeDocumentBinary(encodeDocumentBinary(current.authoredDocument))))
   const reader=await openPlugin(revived,guest(`
    const f=figma.getNodeById(${JSON.stringify(live.frame)})
    const s=figma.getStyleById(${JSON.stringify(live.style)})
