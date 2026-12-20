@@ -245,15 +245,19 @@ export class ColorPresenter {
       ? new Uint16Array(half.buffer, half.byteOffset, half.length)
       : new Uint16Array(half)
     this.device.pushErrorScope('validation')
-    this.device.queue.writeTexture(
-      { texture: this.context.getCurrentTexture() },
-      upload,
-      { bytesPerRow: width * 8 },
-      [width, height],
-    )
-    await this.done()
-    const error = await this.device.popErrorScope()
-    if (error) throw new Error(error.message)
+    let scopeError: GPUError | null = null
+    try {
+      this.device.queue.writeTexture(
+        { texture: this.context.getCurrentTexture() },
+        upload,
+        { bytesPerRow: width * 8 },
+        [width, height],
+      )
+      await this.done()
+    } finally {
+      try { scopeError = await this.device.popErrorScope() } catch { scopeError = null }
+    }
+    if (scopeError) throw new Error(scopeError.message)
     this.canvas.dataset.transport = 'linear-float-buffer'
   }
   /** Strict opt-in read at use time: only the exact string `'1'` moves the

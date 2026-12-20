@@ -45,6 +45,7 @@ import { subscribeDesktopMemoryPressure } from './memory-pressure'
 import { clearVerifiedBundledFontCache } from '../bundled-import-fonts'
 import { certifiedKernelModuleSha256, postKernelModuleShare } from './module-sharing'
 import { retireWorker } from './retired-worker'
+import { isSessionGpuUnavailable, markSessionGpuUnavailable } from './cpu-fallback'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -189,11 +190,17 @@ export const renderExecutionPolicy = hostRenderPolicy(
 // Touch live display-frequency subscription on startup so cross-display moves
 // keep `currentTileSchedulePolicy()` updated for both tile fills and idle maintenance.
 void currentTileSchedulePolicy()
+// Subscribe once to trusted host GPU crash-loop notifications. Monotonic
+// narrowing only: once the host disables GPU for this session, new clients and
+// canvases start directly on exact CPU instead of retrying a crash-looping GPU.
+desktopHost?.onGpuProcessGone?.(event => {
+  if (event.gpuDisabled) markSessionGpuUnavailable()
+})
 export function backendPreference(): BackendPreference {
   // One product renderer. Legacy per-browser choices must not silently put a
   // returning document on another backend. Trusted CPU-only hosts and explicit
   // internal reference/export requests keep their execution-policy contract.
-  return effectiveBackend(renderExecutionPolicy, 'webgpu')
+  return effectiveBackend(renderExecutionPolicy, isSessionGpuUnavailable() ? 'cpu' : 'webgpu')
 }
 
 export function canWarmDesktopCanvas(): boolean {
@@ -723,6 +730,7 @@ export class KernelClient {
    * Default WebGPU/WebGL2 sessions never instantiate pool workers. */
   private cpuTilePool?: CpuTileWorkerPool
   private closeNativePreparation?: () => void
+  private nativePreparationFailed = false
   private serializeNative?: (value: unknown) => Promise<string>
   private nativeSubmission: Promise<void> = Promise.resolve()
   private nativeSubmissionIdle = true
@@ -821,10 +829,16 @@ export class KernelClient {
     if (this.terminalDiagnostics.enabled) worker.postMessage({command:'terminal-diagnostics',session:this.diagnosticSession,detail:this.terminalDiagnostics.detail})
     const certifiedSha = certifiedKernelModuleSha256()
     shareCompiledKernelWithWorker(worker)
-    if (desktopHost?.preparation) {
+    if (desktopHost?.preparation && !this.nativePreparationFailed) {
       const channel = new MessageChannel()
       const native = connectNativePreparation(desktopHost.preparation, channel.port1, error => {
-        if (this.worker === worker) this.reset(error)
+        if (this.worker === worker) {
+          this.nativePreparationFailed = true
+          this.closeNativePreparation?.()
+          this.closeNativePreparation = undefined
+          this.serializeNative = undefined
+          this.reset(error, 3)
+        }
       }, fields => this.terminalDiagnostics.record('preparation', fields))
       this.closeNativePreparation = native.close
       this.serializeNative = native.serialize
@@ -1059,7 +1073,8 @@ export class KernelClient {
     const effectiveError = this.terminalError ?? error
     if(this.presentationAttached&&!this.disposed){
       this.presentationAttached=false
-      this.onPresentation?.({error:`GPU 显示线程已重置: ${effectiveError.message}`})
+      const prefix = resetCode === 3 && !this.terminalError ? 'PREPARATION_RESET' : 'GPU 显示线程已重置'
+      this.onPresentation?.({error:`${prefix}: ${effectiveError.message}`})
     }
     const retiringWorker = this.worker
     this.worker = undefined
@@ -1530,14 +1545,14 @@ export class KernelClient {
     if (!canWarmDesktopCanvas() || this.disposed) return
     await this.request({ command: 'warm-canvas-preparation', backend: 'webgpu', channel: 'canvas' })
   }
-  renderSource(snapshot:SourceRenderSnapshot,options:KernelOptions,progress?:(tile:TileResult)=>void,signal?:AbortSignal):Promise<KernelResult> {
+  renderSource(snapshot:SourceRenderSnapshot,options:KernelOptions,progress?:(tile:TileResult)=>void,signal?:AbortSignal,backendOverride?:BackendPreference):Promise<KernelResult> {
     if(this.disposed)return Promise.reject(Error('渲染器已关闭'))
     if(this.documentSnapshot||this.interactionSnapshot)return Promise.reject(Error('Use a separate native source render owner'))
     let source:SourceRenderSnapshot
     try{source=sourceRenderSnapshot(snapshot)}catch(error){return Promise.reject(error)}
     if(options.pageId!==source.pageId||options.interactionChannel)return Promise.reject(Error('Invalid source canvas render scope'))
     this.sourceCanvas=true
-    const backend=effectiveBackend(renderExecutionPolicy,backendPreference(),false)
+    const backend=effectiveBackend(renderExecutionPolicy,backendOverride ?? backendPreference(),false)
     if(options.renderIntent!=='preview'||!options.tileViewport)signal=undefined
     const submit=()=>{
       if(this.disposed)return Promise.reject(Error('渲染器已关闭'))

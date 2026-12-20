@@ -476,6 +476,7 @@ export interface DesktopBridge {
    * renderer reads it; it never selects or overrides it. */
   readonly powerState?: () => Promise<DesktopPowerSnapshot | { status: 'error'; code: string; message: string }>
   onPowerState?(callback: (snapshot: DesktopPowerSnapshot) => void): () => void
+  onGpuProcessGone?(callback: (event: { reasonCode: number; crashCount: number; gpuDisabled: boolean }) => void): () => void
   petConfigure?(mode: import('./desktop-pet').PetMode): Promise<unknown>
   petEvent?(event: import('./desktop-pet').PetEvent): Promise<unknown>
   readonly automation?: import('./automation/bridge').DesktopAutomationTransport
