@@ -3,6 +3,52 @@ use super::{
     scratch_admitted, unit_line_at,
 };
 
+/// Three-phase branchless fast path for exact unit-alpha lines (`exact_unit_line`),
+/// matching [`filter_unit_alpha_line`] bit-for-bit without per-pixel bounds checks,
+/// certification arithmetic, or nonzero counters.
+fn filter_exact_unit_alpha_line(
+    source_line: &[f32],
+    radius: usize,
+    mut write: impl FnMut(usize, f32),
+) {
+    let len = source_line.len();
+    if len == 0 {
+        return;
+    }
+    let denominator = f64::from(2 * radius as i32 + 1);
+    let mut sum = 0_f64;
+    let init_end = (radius + 1).min(len);
+    for &value in &source_line[..init_end] {
+        sum += f64::from(value);
+    }
+    let leaving = radius.min(len);
+    for at in 0..leaving {
+        write(at, (sum / denominator) as f32);
+        if let Some(&entering) = source_line.get(at + radius + 1) {
+            sum += f64::from(entering);
+        }
+    }
+    let middle_end = len.saturating_sub(radius + 1);
+    if middle_end > radius {
+        let mut at = radius;
+        for (&entering, &leaving_sample) in source_line[2 * radius + 1..len]
+            .iter()
+            .zip(&source_line[..middle_end - radius])
+        {
+            write(at, (sum / denominator) as f32);
+            sum += f64::from(entering);
+            sum -= f64::from(leaving_sample);
+            at += 1;
+        }
+    }
+    for at in middle_end.max(leaving)..len {
+        write(at, (sum / denominator) as f32);
+        if at >= radius {
+            sum -= f64::from(source_line[at - radius]);
+        }
+    }
+}
+
 fn filter_unit_alpha_line(
     source_line: &[f32],
     r: i32,
@@ -15,6 +61,10 @@ fn filter_unit_alpha_line(
     let denominator = f64::from(2 * r + 1);
     let window = denominator;
     let exact_line = exact_unit_line(source_line, 2 * r + 2);
+    if exact_line && skip.is_none() && r > 0 {
+        filter_exact_unit_alpha_line(source_line, r as usize, write);
+        return Ok(());
+    }
     let mut sum = 0_f64;
     let mut nonzeros = 0_usize;
     for k in -r..=r {
@@ -372,4 +422,45 @@ pub(super) fn box_pass_unit_alpha(
         base += count;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{exact_unit_line, filter_exact_unit_alpha_line, filter_unit_alpha_line};
+
+    #[test]
+    fn exact_unit_alpha_fast_path_matches_certified_reference_bit_for_bit() {
+        for (len, radius) in [(1, 1), (5, 3), (32, 4), (128, 12), (257, 25)] {
+            let line: Vec<f32> = (0..len)
+                .map(|i| ((i * 37 + 11) % 256) as f32 / 255.)
+                .collect();
+            assert!(exact_unit_line(&line, 2 * radius + 2));
+            let mut fast = vec![0_f32; len];
+            filter_exact_unit_alpha_line(&line, radius as usize, |at, v| fast[at] = v);
+
+            // Force general reference path by passing a dummy empty-skip range outside the line.
+            let kernel =
+                crate::rational_filter::RationalKernel::uniform_box(radius as u32).unwrap();
+            let mut taps = vec![0_f32; (2 * radius + 1) as usize];
+            let mut reference = vec![0_f32; len];
+            filter_unit_alpha_line(
+                &line,
+                radius,
+                &kernel,
+                &mut taps,
+                Some((-1, -1)),
+                |at, v| reference[at] = v,
+            )
+            .unwrap();
+            for i in 0..len {
+                assert_eq!(
+                    fast[i].to_bits(),
+                    reference[i].to_bits(),
+                    "len={len} radius={radius} idx={i}: fast={} ref={}",
+                    fast[i],
+                    reference[i]
+                );
+            }
+        }
+    }
 }
