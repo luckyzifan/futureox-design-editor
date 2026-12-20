@@ -1559,6 +1559,49 @@ pub(crate) struct NodeModeContext {
     pub inherited: Modes,
     pub effective: Modes,
 }
+/// Whether any node or page can carry a non-default variable mode selection.
+/// When false, every `node_mode_contexts` entry is the default `Modes` scope.
+pub(crate) fn has_mode_selections(doc: &Document) -> bool {
+    doc.design_system
+        .as_ref()
+        .is_some_and(|system| !system.active_modes.is_empty())
+        || doc.pages.iter().any(|page| !page.variable_modes.is_empty())
+        || doc.nodes.values().any(|node| {
+            !node.variable_modes.is_empty()
+                || node
+                    .instance
+                    .as_ref()
+                    .and_then(|instance| instance.overrides.get("$root"))
+                    .is_some_and(|fields| fields.contains_key("variableModes"))
+        })
+}
+/// Validate mode-ancestry structure without materializing default contexts.
+/// Matches `node_mode_contexts` traversal order and errors when no node or
+/// page selects modes.
+pub(crate) fn validate_mode_ancestry(doc: &Document) -> Result<(), String> {
+    fn walk<'a>(
+        doc: &'a Document,
+        id: &'a str,
+        seen: &mut std::collections::HashSet<&'a str>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 64 || !seen.insert(id) {
+            return Err("Cyclic or repeated node mode ancestry".into());
+        }
+        let n = doc.nodes.get(id).ok_or("Missing mode ancestor")?;
+        for child in &n.children {
+            walk(doc, child.as_str(), seen, depth + 1)?;
+        }
+        Ok(())
+    }
+    let mut seen = std::collections::HashSet::new();
+    for page in &doc.pages {
+        for id in &page.children {
+            walk(doc, id.as_str(), &mut seen, 0)?;
+        }
+    }
+    Ok(())
+}
 /// Effective contexts in the authored/materialized tree. Definition ancestors
 /// outside a placement's ancestry never contribute modes. Each source selection
 /// map is retained only once, even when a large template has many placements.
@@ -1645,11 +1688,30 @@ pub fn resolve(doc: &mut Document) -> Result<(), String> {
 /// reject a valid document on its next edit or reload.
 pub(crate) fn resolve_authored(doc: &mut Document) -> Result<(), String> {
     validate(doc)?;
-    let contexts = node_mode_contexts(doc)?;
     let sketch_metadata = doc
         .design_system
         .as_ref()
         .and_then(|system| system.sketch_containers.get("nodeMetadata"));
+    let needs_pass = sketch_metadata.is_some()
+        || doc.nodes.values().any(|n| {
+            !n.bindings.is_empty()
+                || !n.style_refs.is_empty()
+                || !n.variable_modes.is_empty()
+                || n.boolean_operation.is_some()
+                || n.instance
+                    .as_ref()
+                    .and_then(|i| i.overrides.get("$root"))
+                    .is_some_and(|fields| fields.contains_key("variableModes"))
+        });
+    if !needs_pass {
+        return Ok(());
+    }
+    let default_modes = Modes::default();
+    let contexts = if has_mode_selections(doc) {
+        Some(node_mode_contexts(doc)?)
+    } else {
+        None
+    };
     let mut boolean_resizes = Vec::new();
     for n in doc
         .nodes
@@ -1658,7 +1720,9 @@ pub(crate) fn resolve_authored(doc: &mut Document) -> Result<(), String> {
     {
         crate::interop::restore_legacy_sketch_line_box(n, sketch_metadata);
         let old_size = (n.width, n.height);
-        let modes = &contexts[&n.id].effective;
+        let modes = contexts
+            .as_ref()
+            .map_or(&default_modes, |contexts| &contexts[&n.id].effective);
         let placement = n.instance.is_some();
         // Builder takes geometry/paint/text from the main component, not its
         // placement's cached values. Of the placement fields Builder preserves,
