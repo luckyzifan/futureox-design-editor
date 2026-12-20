@@ -91,6 +91,8 @@ function pageProxy(id) {
     get name() { return pageRecord(id).name },
     set name(value) { host('renamePage', { id: id, name: value }) },
     get children() { return pageRecord(id).childIds.map(wrap) },
+    // Local pages already reside in the document; validate the page without switching it.
+    loadAsync: async function () { pageRecord(id) },
     get selection() {
       const doc = readDocument()
       return doc.currentPageId === id ? doc.selection.map(wrap) : []
