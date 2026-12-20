@@ -82,6 +82,9 @@ export class CanvasLabels {
   private entries = new Map<string, Entry>()
   private bytes = 0
   private uniform: GPUBuffer
+  private uniformData = new Float32Array(512 * 64)
+  private protectedKeys = new Set<string>()
+  private pendingDraws: { entry: Entry; offset: number }[] = []
   private sampler: GPUSampler
   private pipeline: GPURenderPipeline
   private layout: GPUBindGroupLayout
@@ -110,7 +113,8 @@ struct V { @builtin(position) p:vec4<f32>, @location(0) uv:vec2<f32> }
         color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } } }] } })
   }
   private entry(label: CanvasLabel, density: number, protectedKeys: Set<string>) {
-    const key = JSON.stringify([label.text,label.size,label.color,!!label.halo,label.chip||'',label.frame||'',label.accent||'',density,!!label.bold])
+    const chip = label.chip || '', frame = label.frame || '', accent = label.accent || ''
+    const key = `${label.text.length}:${label.text}|${label.size}|${label.color.length}:${label.color}|${label.halo ? 1 : 0}|${chip.length}:${chip}|${frame.length}:${frame}|${accent.length}:${accent}|${density}|${label.bold ? 1 : 0}`
     const existing = this.entries.get(key)
     if (existing) { this.entries.delete(key); this.entries.set(key,existing); protectedKeys.add(key); return existing }
     const metrics=measureLabel(label,density,this.measure),{width,height,left,top,advance}=metrics,bytes=width*height*4
@@ -129,26 +133,52 @@ struct V { @builtin(position) p:vec4<f32>, @location(0) uv:vec2<f32> }
     const result={texture,bind,width:width/density,height:height/density,left,top,advance,bytes}
     this.entries.set(key,result);this.bytes+=bytes;protectedKeys.add(key);return result
   }
-  draw(encoder:GPUCommandEncoder,target:GPUTexture,labels:CanvasLabel[],view:CanvasCamera,width:number,height:number,dpr:number) {
-    const draws:{entry:Entry;offset:number}[]=[], data=new Float32Array(512*64), protectedKeys=new Set<string>()
-    for (const label of labels) {
+  /** Prepare label textures and uniforms into reusable scratch buffers so
+   * `CanvasOverlayRenderer` can encode overlay geometry and labels in one TBDR pass. */
+  prepare(labels:CanvasLabel[],view:CanvasCamera,width:number,height:number,dpr:number): number {
+    const draws = this.pendingDraws, data = this.uniformData, protectedKeys = this.protectedKeys
+    draws.length = 0
+    protectedKeys.clear()
+    for (let i = 0; i < labels.length; i++) {
       if (draws.length>=512) break
-      const basis=label.basis||[1,0,0,1], x=label.anchor.x*view.zoom+view.x, y=label.anchor.y*view.zoom+view.y
+      const label = labels[i]
+      const basis = label.basis
+      const b0 = basis ? basis[0] : 1, b1 = basis ? basis[1] : 0, b2 = basis ? basis[2] : 0, b3 = basis ? basis[3] : 1
+      const x=label.anchor.x*view.zoom+view.x, y=label.anchor.y*view.zoom+view.y
       // A conservative text bound avoids rasterizing offscreen board names.
-      const span=(label.text.length+2)*label.size*Math.max(1,Math.hypot(...basis))*2
+      const span=(label.text.length+2)*label.size*Math.max(1,Math.hypot(b0,b1,b2,b3))*2
       if (x+span<0||x-span>width||y+span<0||y-span>height) continue
-      const density=Math.max(1,Math.ceil(dpr*Math.max(Math.hypot(basis[0],basis[1]),Math.hypot(basis[2],basis[3]))*4)/4)
+      const density=Math.max(1,Math.ceil(dpr*Math.max(Math.hypot(b0,b1),Math.hypot(b2,b3))*4)/4)
       const entry=this.entry(label,density,protectedKeys);if(!entry)continue
       const ox=label.offset.x-entry.left-(label.centered?entry.advance/2:0),oy=label.offset.y-entry.top
-      const index=draws.length, origin=[x+basis[0]*ox+basis[2]*oy,y+basis[1]*ox+basis[3]*oy]
-      data.set([...origin,basis[0]*entry.width,basis[1]*entry.width,basis[2]*entry.height,basis[3]*entry.height,width,height],index*64)
+      const index=draws.length, base = index * 64
+      data[base] = x + b0 * ox + b2 * oy
+      data[base + 1] = y + b1 * ox + b3 * oy
+      data[base + 2] = b0 * entry.width
+      data[base + 3] = b1 * entry.width
+      data[base + 4] = b2 * entry.height
+      data[base + 5] = b3 * entry.height
+      data[base + 6] = width
+      data[base + 7] = height
       draws.push({entry,offset:index*256})
     }
-    if(!draws.length)return
-    this.device.queue.writeBuffer(this.uniform,0,data.subarray(0,draws.length*64))
-    const pass=encoder.beginRenderPass({colorAttachments:[{view:target.createView(),loadOp:'load',storeOp:'store'}]})
+    if (draws.length) this.device.queue.writeBuffer(this.uniform,0,data.subarray(0,draws.length*64))
+    return draws.length
+  }
+  encode(pass: GPURenderPassEncoder) {
+    const draws = this.pendingDraws
+    if (!draws.length) return
     pass.setPipeline(this.pipeline)
-    for(const draw of draws){pass.setBindGroup(0,draw.entry.bind,[draw.offset]);pass.draw(6)}
+    for (let i = 0; i < draws.length; i++) {
+      const draw = draws[i]
+      pass.setBindGroup(0, draw.entry.bind, [draw.offset])
+      pass.draw(6)
+    }
+  }
+  draw(encoder:GPUCommandEncoder,target:GPUTexture,labels:CanvasLabel[],view:CanvasCamera,width:number,height:number,dpr:number) {
+    if (!this.prepare(labels, view, width, height, dpr)) return
+    const pass=encoder.beginRenderPass({colorAttachments:[{view:target.createView(),loadOp:'load',storeOp:'store'}]})
+    this.encode(pass)
     pass.end()
   }
   dispose(){for(const entry of this.entries.values())entry.texture.destroy();this.entries.clear();this.uniform.destroy()}

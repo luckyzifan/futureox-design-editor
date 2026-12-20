@@ -575,3 +575,27 @@ test('reordering root and child layers reuses untouched islands and updates pain
   expect(afterChildReorder.entry(second.id)).toBe(initial.entry(second.id))
   exact(afterChildReorder.entries, actual.scene(e.state.doc, page.id))
 })
+
+test('selectionBounds short-circuits empty selections and uses O(|sel|) selectedFor borrow in paint order', () => {
+  const { doc, a, vector } = fixture(), e = makeEditor(doc), store = new CanvasSceneSnapshots()
+  const page = e.state.page
+  e.select([])
+  const scenesBeforeEmpty = work.scenes
+  expect(e.selectionBounds()).toEqual({ x: 0, y: 0, width: 0, height: 0 })
+  expect(work.scenes).toBe(scenesBeforeEmpty)
+
+  store.begin(e, e.sessionGeneration, page, true)
+  store.currentScene(e.state.doc, page)
+  const borrow = store.borrowCurrentScene(e.state.doc, page, e.sessionGeneration)!
+  expect(borrow.selectedFor).toBeTypeOf('function')
+  const unbind = e.bindPublishedScene(borrow)
+  try {
+    const scenesBeforeSel = work.scenes
+    e.select([vector.id, a.id, vector.id])
+    const expected = actual.unionBounds(actual.scene(e.state.doc, page).filter(x => x.id === a.id || x.id === vector.id).map(x => x.bounds))
+    expect(e.selectionBounds()).toEqual(expected)
+    expect(work.scenes).toBe(scenesBeforeSel)
+  } finally {
+    unbind()
+  }
+})

@@ -1617,8 +1617,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     },
     scene: screenPaper && interactionScene ? {
       entriesFor: (document, pageId, epoch) => interactionScene.entriesFor(authoredPageDocument(document), pageId, epoch),
+      selectedFor: interactionScene.selectedFor
+        ? (document, pageId, epoch, ids) => interactionScene.selectedFor!(authoredPageDocument(document), pageId, epoch, ids)
+        : undefined,
     } : interactionScene }),
     [interactionDocument, state.selection, uiMode, editor.interactionActive, editor.sessionGeneration, interactionReady, interactionScene, drag.current?.kind,gpuReadyRevision, screenPaper, outlines, endGpuMove])
+  const openingContentFrames = useMemo(() => openingSource?.items?.map(item => item.placed), [openingSource?.items])
   const sliceEntries = useMemo(() => entries.filter(entry => state.doc.nodes[entry.id].kind === 'slice'),
     [entries, state.doc])
   const componentSetEntries = useMemo(() => uiMode === 'figma'
@@ -6740,7 +6744,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       {openingSource&&<SourceOpeningSurface coverage={thumbnailCoverage} onImageReady={onOpeningStatus ? openingThumbnailReady : undefined} nativeRegions={visibleSourceNativeRegions(sourceNativeCoverage,nativeSource,view,!!hideNative&&!renderExecutionPolicy.cpuOnly)} pageId={openingPage} focused={focusedMaterial} onDetail={onSourceDetail} onViewport={(box,density)=>onSourceViewport?.(box,overviewAnchor.current,density)} source={openingSource} view={view} width={size.width} height={size.height}/>}
       {openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys&&sourcePageBoxes&&
         <SourceOverviewImage source={nativeSource} materials={sourcePageBoxes} view={view} width={size.width} height={size.height}/>}
-      {nativeSource||openingSource||prepareSourceDisplay?<NativeSourceSurface navigationInputOwner={editor} suppressStatusBadge={suppressLoadingPlaceholder} hover={pickSourceMaterial?sourceHover:undefined} overviewBoxes={openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys?sourcePageBoxes:undefined} contentFrames={openingSource?.items?.map(item=>item.placed)} panGestureActive={panning || wheelPanning} parked={parkNative} underlay={openingSource&&nativeSource?.revision===0&&openingSource.owner.documentId===nativeSource.owner.documentId&&openingSource.owner.sessionEpoch===nativeSource.owner.sessionEpoch?thumbnailCoverage:undefined} wheelView={sourceWheel.current?.token===nativeSource?.token?sourceWheel.current?.view:undefined} warm={!!openingSource||prepareSourceDisplay} hidden={hideNative&&!renderExecutionPolicy.cpuOnly} clipPath={sourcePageClip(sourcePageBoxes,view,size.width,size.height)} source={nativeSource} view={view} width={size.width} height={size.height} onStatus={onNativeSourceStatus} onPresented={(frame,complete,regions)=>{
+      {nativeSource||openingSource||prepareSourceDisplay?<NativeSourceSurface navigationInputOwner={editor} suppressStatusBadge={suppressLoadingPlaceholder} hover={pickSourceMaterial?sourceHover:undefined} overviewBoxes={openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys?sourcePageBoxes:undefined} contentFrames={openingContentFrames} panGestureActive={panning || wheelPanning} parked={parkNative} underlay={openingSource&&nativeSource?.revision===0&&openingSource.owner.documentId===nativeSource.owner.documentId&&openingSource.owner.sessionEpoch===nativeSource.owner.sessionEpoch?thumbnailCoverage:undefined} wheelView={sourceWheel.current?.token===nativeSource?.token?sourceWheel.current?.view:undefined} warm={!!openingSource||prepareSourceDisplay} hidden={hideNative&&!renderExecutionPolicy.cpuOnly} clipPath={sourcePageClip(sourcePageBoxes,view,size.width,size.height)} source={nativeSource} view={view} width={size.width} height={size.height} onStatus={onNativeSourceStatus} onPresented={(frame,complete,regions)=>{
         if(nativeSource&&(complete||regions?.length)){
           const accepted=acceptedSourceNativeRegions(nativeSource,regions,openingSource?.items??[],openingPage,sourcePageBoxes)
           setSourceNativeCoverage({source:nativeSource,frame,regions:accepted.map(b=>({x:b.x-MATERIAL_MARGIN,y:b.y-MATERIAL_MARGIN,width:b.width+2*MATERIAL_MARGIN,height:b.height+2*MATERIAL_MARGIN}))})

@@ -20,6 +20,7 @@ type SnapshotKey = {
  * immutable Editor publication path may issue this capability. */
 export type CanvasSceneBorrow = {
   entriesFor(document: DesignDocument, pageId: string, epoch: number): readonly SceneEntry[] | undefined
+  selectedFor?(document: DesignDocument, pageId: string, epoch: number, ids: readonly string[]): readonly SceneEntry[] | undefined
 }
 
 function key(document: DesignDocument, pageId: string): SnapshotKey {
@@ -208,10 +209,19 @@ class CanvasSceneSnapshot {
     return this.islands.get(root)![rank - this.ranks.get(root)!]
   }
   selected(ids: readonly string[]) {
-    return [...new Set(ids)].flatMap(id => {
+    const out: SceneEntry[] = []
+    const seen = ids.length > 1 ? new Set<string>() : undefined
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i]!
+      if (seen) {
+        if (seen.has(id)) continue
+        seen.add(id)
+      }
       const entry = this.entry(id)
-      return entry ? [entry] : []
-    }).sort((a, b) => this.ranks.get(a.id)! - this.ranks.get(b.id)!)
+      if (entry) out.push(entry)
+    }
+    if (out.length > 1) out.sort((a, b) => this.ranks.get(a.id)! - this.ranks.get(b.id)!)
+    return out
   }
   get index() { return this.spatialIndex ??= new SpatialIndex(this.entries, undefined, undefined, this.ranks) }
   get overview() {
@@ -287,11 +297,18 @@ export class CanvasSceneSnapshots {
     const expected = key(document, pageId)
     if (!this.current || !matches(this.current.key, expected)) return
     const scope = this.borrowScope
-    return { entriesFor: (nextDocument, nextPageId, nextEpoch) => {
-      if (this.borrowScope !== scope || !this.ready || this.session !== epoch || nextEpoch !== epoch ||
-          this.pageId !== pageId || nextPageId !== pageId || !matches(expected, key(nextDocument, nextPageId))) return
-      return this.find(expected)?.entries
-    } }
+    return {
+      entriesFor: (nextDocument, nextPageId, nextEpoch) => {
+        if (this.borrowScope !== scope || !this.ready || this.session !== epoch || nextEpoch !== epoch ||
+            this.pageId !== pageId || nextPageId !== pageId || !matches(expected, key(nextDocument, nextPageId))) return
+        return this.find(expected)?.entries
+      },
+      selectedFor: (nextDocument, nextPageId, nextEpoch, ids) => {
+        if (this.borrowScope !== scope || !this.ready || this.session !== epoch || nextEpoch !== epoch ||
+            this.pageId !== pageId || nextPageId !== pageId || !matches(expected, key(nextDocument, nextPageId))) return
+        return this.find(expected)?.selected(ids)
+      },
+    }
   }
 
   displayedScene(document: DesignDocument | undefined, pageId: string | undefined, build = true) {

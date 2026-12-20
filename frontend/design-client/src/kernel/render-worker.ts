@@ -95,7 +95,7 @@ import { GPU_PRIORITY_BURST, RenderWorkQueue } from './render-work-queue'
 import { analyticDisplayDamage, disjointNativeRepair, paintDamageIntersects, viewportDamage, type AnalyticBackdropRead, type PaintDamage, type PaintRect } from './paint-damage'
 import { rigidSiblingRepair } from './rigid-sibling-repair'
 import { pageHasFilteredContent } from './canvas-effect-sampling'
-import {residentFrameSignature} from './gpu/resident-frame'
+import {residentFrameSignature, sameResidentFrame} from './gpu/resident-frame'
 import { canCommitResidentFrame, matchesResidentFrame } from './gpu/retained-commit'
 import { pageTranslationCommit } from './gpu/page-translation-commit'
 import { bindContentOwner, pixelSourceContract } from './gpu/page-background'
@@ -2115,7 +2115,7 @@ self.onmessage = (e) => {
         previous.input.sequence === displayFrame.input?.sequence &&
         displayFrame.items.some(item => item.active && item.tile.gpuTile === poseSession?.slot) &&
         displayAttachment && displayAttachment.driver === gpu?.driver && !displayAttachment.driver.lost &&
-        residentFrameSignature(previous) === residentFrameSignature(displayFrame) &&
+        sameResidentFrame(previous, displayFrame) &&
         equalValue(previous.overlayAffines,displayFrame.overlayAffines) &&
         equalValue(previous.overlayPose,displayFrame.overlayPose)) return
     displayCoverageVersion = {}

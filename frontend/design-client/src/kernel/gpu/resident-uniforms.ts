@@ -24,6 +24,34 @@ export class ResidentUniforms {
     }
     if(changed){if (this.dirty) this.dirty[slot] = 1;this.first=Math.min(this.first,slot);this.last=Math.max(this.last,slot)}
   }
+  /** Zero-allocation scalar overload matching `set()` bit-for-bit. */
+  set12(
+    slot: number,
+    v0: number, v1: number, v2: number, v3: number,
+    v4: number, v5: number, v6: number, v7: number,
+    v8: number, v9: number, v10: number, v11: number,
+  ) {
+    if (!Number.isSafeInteger(slot) || slot < 0 || slot >= this.slots) throw Error('Invalid resident transform slot')
+    const o = slot * 64, d = this.data
+    let changed = false
+    const f0 = Math.fround(v0); if (!Object.is(d[o], f0)) { d[o] = f0; changed = true }
+    const f1 = Math.fround(v1); if (!Object.is(d[o + 1], f1)) { d[o + 1] = f1; changed = true }
+    const f2 = Math.fround(v2); if (!Object.is(d[o + 2], f2)) { d[o + 2] = f2; changed = true }
+    const f3 = Math.fround(v3); if (!Object.is(d[o + 3], f3)) { d[o + 3] = f3; changed = true }
+    const f4 = Math.fround(v4); if (!Object.is(d[o + 4], f4)) { d[o + 4] = f4; changed = true }
+    const f5 = Math.fround(v5); if (!Object.is(d[o + 5], f5)) { d[o + 5] = f5; changed = true }
+    const f6 = Math.fround(v6); if (!Object.is(d[o + 6], f6)) { d[o + 6] = f6; changed = true }
+    const f7 = Math.fround(v7); if (!Object.is(d[o + 7], f7)) { d[o + 7] = f7; changed = true }
+    const f8 = Math.fround(v8); if (!Object.is(d[o + 8], f8)) { d[o + 8] = f8; changed = true }
+    const f9 = Math.fround(v9); if (!Object.is(d[o + 9], f9)) { d[o + 9] = f9; changed = true }
+    const f10 = Math.fround(v10); if (!Object.is(d[o + 10], f10)) { d[o + 10] = f10; changed = true }
+    const f11 = Math.fround(v11); if (!Object.is(d[o + 11], f11)) { d[o + 11] = f11; changed = true }
+    if (changed) {
+      if (this.dirty) this.dirty[slot] = 1
+      if (slot < this.first) this.first = slot
+      if (slot > this.last) this.last = slot
+    }
+  }
   upload(write: (offset: number, data: Float32Array<ArrayBuffer>) => void, fullSlots?: number): number {
     const send = (first: number, end: number) => {
       const data = this.data.subarray(first * 64, end * 64)

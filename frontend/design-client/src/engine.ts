@@ -2433,7 +2433,15 @@ export class Editor {
     return entries ? [...entries] : scene(this.state.doc, this.state.page)
   }
   selectionBounds() {
-    const ids = new Set(this.topSelection())
+    const top = this.topSelection()
+    if (!top.length) return { x: 0, y: 0, width: 0, height: 0 }
+    const selected = this.publishedScene?.selectedFor?.(this.state.doc, this.state.page, this.sessionGeneration, top)
+    if (selected) {
+      const boxes = new Array<(typeof selected)[number]['bounds']>(selected.length)
+      for (let i = 0; i < selected.length; i++) boxes[i] = selected[i]!.bounds
+      return unionBounds(boxes)
+    }
+    const ids = new Set(top)
     const list = this.publishedScene?.entriesFor(this.state.doc, this.state.page, this.sessionGeneration)
       ?? scene(this.state.doc, this.state.page)
     const boxes = []

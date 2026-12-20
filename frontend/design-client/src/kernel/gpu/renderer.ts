@@ -70,6 +70,7 @@ import { inverse } from '../../geometry'
 import { EncodeYield } from './encode-yield'
 import { BYTE_RASTER_SLICE_PIXELS, OVERVIEW_SLICE_DRAWS, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
 import { sceneIndex, opaqueSolidGroup, opaqueSolidRuns, boundedPaintGroup, hasOpaqueSolidGroups, sceneScale as scale, type SceneIndex } from './scene-index'
+import { sceneEffectScan } from './scene-effect-scan'
 import type { Driver, GpuAdmissionDiagnostic, Texture, Rect, GpuNode, GpuScene, PathMesh, GpuPaint, TextureReplayPlan, TextureSourcePlan } from './types'
 import { parameters, shaderBlendIndex, rect, intersect } from './types'
 import { opaquePainterStart, sourcePainterOrder } from './opaque-painter-prefix'
@@ -1575,8 +1576,10 @@ export class GpuRenderer {
     return output
   }
   private async cropTargets(targets: Surface[], output: Rect | undefined): Promise<Surface[]> {
-    if (!output || targets.every(target => Object.keys(output).every(key =>
-      Object.is((target.logicalBounds || target.rect)[key as keyof Rect], output[key as keyof Rect])))) return targets
+    if (!output || targets.every(target => {
+      const b = target.logicalBounds || target.rect
+      return Object.is(b.x, output.x) && Object.is(b.y, output.y) && Object.is(b.w, output.w) && Object.is(b.h, output.h)
+    })) return targets
     if (!this.driver.copyColorRegion) throw Error('Native painter stages require exact color copies')
     for (const target of targets) if (!exactBlendLattice([target.rect, output, target.logicalBounds || target.rect]) ||
         !containsRect(target.logicalBounds || target.rect, output)) throw Error('Native painter suffix exceeds its prefix')
@@ -1645,17 +1648,24 @@ export class GpuRenderer {
   private run(mode: number, r: Rect, inputs: Surface[], configure?: (u: Float32Array) => void, channels = 15, filter?: {kind: 'tent'; radius: number}, scalarOutput = false, destination?: Surface, fullPhysicalTarget = false) {
     const bandDestination = destination && this.displayBackdropDestinations.get(destination)
     if (destination && bandDestination) { this.displayBackdropDestinations.delete(destination); this.checkFrameCurrent() }
-    const unchangedRect = (a: Rect, b: Rect) => Object.keys(a).every(key => Object.is(a[key as keyof Rect], b[key as keyof Rect]))
+    const unchangedRect = (a: Rect, b: Rect) =>
+      Object.is(a.x, b.x) && Object.is(a.y, b.y) && Object.is(a.w, b.w) && Object.is(a.h, b.h)
     const certifiedBand = !!bandDestination && allowsDisplayTentRadius(this.scene, this.driver, false, true) &&
       bandDestination.epoch === this.driver.resourceEpoch && bandDestination.source === inputs[0] && bandDestination.radius === filter?.radius &&
       this.privateBandDestination(destination!) && this.busy.has(inputs[0].texture) && !this.ledger.isReleased(inputs[0]) &&
       bandDestination.sourceResource === inputs[0].texture.resource && bandDestination.targetResource === destination!.texture.resource &&
       unchangedRect(bandDestination.sourceRect, inputs[0].rect) && unchangedRect(bandDestination.targetRect, destination!.rect) &&
-      bandDestination.sourceShape.every((value, index) => value === [inputs[0].texture.width, inputs[0].texture.height, inputs[0].texture.bytes][index]) &&
-      bandDestination.sourceFlags.every((value, index) => value === [inputs[0].texture.binaryCoverage, inputs[0].texture.scalarCoverage,
-        inputs[0].texture.uniformColor, inputs[0].texture.transparentZero, inputs[0].texture.opaqueAlpha, inputs[0].texture.finitePixels][index])
+      bandDestination.sourceShape[0] === inputs[0].texture.width &&
+      bandDestination.sourceShape[1] === inputs[0].texture.height &&
+      bandDestination.sourceShape[2] === inputs[0].texture.bytes &&
+      bandDestination.sourceFlags[0] === inputs[0].texture.binaryCoverage &&
+      bandDestination.sourceFlags[1] === inputs[0].texture.scalarCoverage &&
+      bandDestination.sourceFlags[2] === inputs[0].texture.uniformColor &&
+      bandDestination.sourceFlags[3] === inputs[0].texture.transparentZero &&
+      bandDestination.sourceFlags[4] === inputs[0].texture.opaqueAlpha &&
+      bandDestination.sourceFlags[5] === inputs[0].texture.finitePixels
     if (destination && (mode !== 22 || !filter || channels !== 15 || scalarOutput || !this.driver.managed ||
-        r.w <= 0 || r.h <= 0 || !exactBlendLattice([r, destination.rect]) && !certifiedBand || !Object.keys(r).every(key => Object.is(r[key as keyof Rect], destination.rect[key as keyof Rect])) ||
+        r.w <= 0 || r.h <= 0 || !exactBlendLattice([r, destination.rect]) && !certifiedBand || !unchangedRect(r, destination.rect) ||
         destination.texture.width !== r.w || destination.texture.height !== r.h || destination.texture.bytes !== r.w * r.h * 16 ||
         destination.texture.binaryCoverage || destination.texture.scalarCoverage || !this.busy.has(destination.texture) ||
         this.ledger.isReleased(destination) || (this.ledger.aliasesFor(destination.texture) || 1) > 1 ||
@@ -1932,7 +1942,17 @@ export class GpuRenderer {
     if (!this.optimized || !this.driver.managed) return
     if((this.ledger.aliasesFor(dst.texture)||1)>1){this.fastWork.add('fastRegionalSharedReject');return}
     if(sources.some(s=>s.texture===dst.texture)){this.fastWork.add('fastRegionalFeedbackReject');return}
-    if([bounds,dst.rect,...sources.map(s=>s.rect)].some(r=>Object.values(r).some(v=>!Number.isInteger(v)||Math.abs(v)>1048576))){this.fastWork.add('fastRegionalLatticeReject');return}
+    const validLatticeRect = (r: Rect) =>
+      Number.isInteger(r.x) && Math.abs(r.x) <= 1048576 &&
+      Number.isInteger(r.y) && Math.abs(r.y) <= 1048576 &&
+      Number.isInteger(r.w) && Math.abs(r.w) <= 1048576 &&
+      Number.isInteger(r.h) && Math.abs(r.h) <= 1048576
+    if (!validLatticeRect(bounds) || !validLatticeRect(dst.rect)) {
+      this.fastWork.add('fastRegionalLatticeReject'); return
+    }
+    for (let i = 0; i < sources.length; i++) {
+      if (!validLatticeRect(sources[i]!.rect)) { this.fastWork.add('fastRegionalLatticeReject'); return }
+    }
     const region = intersect(bounds, dst.rect)
     if (!region.w || !region.h) return { region, before: undefined }
     // A full-surface update gains nothing from the extra copy.
@@ -2005,10 +2025,17 @@ export class GpuRenderer {
     return out
   }
   private exactSolidPaintRegion(n: GpuNode, paint: GpuPaint, mask: Surface, dst: Surface, clip?: Surface): Rect | undefined {
-    if (this.optimized && this.driver.managed && this.driver.exactSolidPaintOver &&
-        paint.kind === 'solid' && paint.blend === 'normal' &&
-        [...this.color(paint.color), this.alpha(paint.color), paint.opacity].every((v) => Number.isFinite(Math.fround(v))) &&
-        [n.rect, mask.rect, dst.rect, ...(clip ? [clip.rect] : [])].every((r) => Object.values(r).every((v) => Number.isInteger(v) && Math.abs(v) <= 1048576)))
+    if (!this.optimized || !this.driver.managed || !this.driver.exactSolidPaintOver ||
+        paint.kind !== 'solid' || paint.blend !== 'normal') return
+    const c = this.color(paint.color)
+    if (!Number.isFinite(Math.fround(c[0])) || !Number.isFinite(Math.fround(c[1])) || !Number.isFinite(Math.fround(c[2])) ||
+        !Number.isFinite(Math.fround(this.alpha(paint.color))) || !Number.isFinite(Math.fround(paint.opacity))) return
+    const valid = (r: Rect) =>
+      Number.isInteger(r.x) && Math.abs(r.x) <= 1048576 &&
+      Number.isInteger(r.y) && Math.abs(r.y) <= 1048576 &&
+      Number.isInteger(r.w) && Math.abs(r.w) <= 1048576 &&
+      Number.isInteger(r.h) && Math.abs(r.h) <= 1048576
+    if (valid(n.rect) && valid(mask.rect) && valid(dst.rect) && (!clip || valid(clip.rect)))
       return clip ? intersect(intersect(n.rect, mask.rect), clip.rect) : intersect(n.rect, mask.rect)
   }
   private compactSolidNode(n: GpuNode, paint = n.fills[0]) {
@@ -8206,9 +8233,17 @@ export class GpuRenderer {
         readback, present, softwareRaster: scene.softwareRaster,
       })
     const workingTarget = scene.interactionWindow || scene.output || scene.extent
-    const opticalPixels = nativeDisplay && scene.nativeInteraction && import.meta.env.VITE_DESIGN_OPTICAL_HEADROOM==='1'
-      ?Object.values(scene.nodes).reduce((largest,n)=>n.effects.some(e=>e.visible&&(e.kind==='glass'||e.kind==='background-blur'))
-        ?Math.max(largest,intersect(n.rect,scene.extent).w*intersect(n.rect,scene.extent).h):largest,0):0
+    let opticalPixels = 0
+    if (nativeDisplay && scene.nativeInteraction && import.meta.env.VITE_DESIGN_OPTICAL_HEADROOM === '1') {
+      for (const id in scene.nodes) {
+        const n = scene.nodes[id]!
+        if (n.effects.some(e => e.visible && (e.kind === 'glass' || e.kind === 'background-blur'))) {
+          const hit = intersect(n.rect, scene.extent)
+          const area = hit.w * hit.h
+          if (area > opticalPixels) opticalPixels = area
+        }
+      }
+    }
     this.frameBudget = workingSetBudget(workingTarget.w, workingTarget.h, nativeDisplay, opticalPixels, this.gpuWorkingBudgetMiB)
     try { this.recordRuntimeConfiguration(scene, readback, present) }
     catch { this.activeRuntimeConfiguration = undefined /* diagnostics must not change rendering */ }
@@ -8259,8 +8294,17 @@ export class GpuRenderer {
     this.imageAxisFields = this.imageFieldBytes = 0
     this.beginKernelFrame()
     const trimLarge=nativeDisplay&&scene.nativeInteraction&&import.meta.env.VITE_DESIGN_TRIM_LARGE_POOL==='1'
-    const upcomingLargeSizes=trimLarge?new Set([scene.extent,scene.output,workingTarget,...Object.values(scene.nodes).map(n=>n.rect)]
-      .filter((r):r is Rect=>!!r).map(r=>`${r.w}:${r.h}`)):undefined
+    let upcomingLargeSizes: Set<string> | undefined
+    if (trimLarge) {
+      upcomingLargeSizes = new Set<string>()
+      if (scene.extent) upcomingLargeSizes.add(`${scene.extent.w}:${scene.extent.h}`)
+      if (scene.output) upcomingLargeSizes.add(`${scene.output.w}:${scene.output.h}`)
+      if (workingTarget) upcomingLargeSizes.add(`${workingTarget.w}:${workingTarget.h}`)
+      for (const id in scene.nodes) {
+        const nr = scene.nodes[id]!.rect
+        if (nr) upcomingLargeSizes.add(`${nr.w}:${nr.h}`)
+      }
+    }
     // Reclaim sizes no longer used after a resize/zoom. A pool stamp ahead of
     // device completion is still a queued read, including deferred presentation.
     this.reapCompletedFreeTextures()
@@ -8276,9 +8320,8 @@ export class GpuRenderer {
       ? localPoseDemand(scene, analyticPoseDemand) : undefined
     this.solidRunsActive=hasOpaqueSolidGroups(scene)
     this.gradientFusionActive=!!this.driver.exactGradientPaintOver&&gradientFusionWorthwhile(scene,this.analyticPaintFusionEnabled())
-    this.constantCoverageActive=this.constantCoverageEnabled&&scene.coherentSamples===true&&Object.values(scene.nodes).some(n=>
-      (n.clip||n.fills.some(p=>p.visible)||n.strokes.some(s=>s.align!=='center')||!!backdropEffect(n.effects))&&
-      (n.opaqueCoverage||n.fill.sampleCount===4&&containsRect(n.fill.opaqueRect,n.rect)&&containsRect(n.fill.rect,n.rect)))
+    const effectScan = sceneEffectScan(scene, false)
+    this.constantCoverageActive = this.constantCoverageEnabled && scene.coherentSamples === true && effectScan.hasConstantCoverageCandidate
     this.passPixels = 0
     this.slicePixels = 0
     this.fastWork.reset(gpuDiagnosticsEnabled())
@@ -8299,10 +8342,8 @@ export class GpuRenderer {
     const shadowBoxLowZoom = import.meta.env.VITE_DESIGN_EXACT_SHADOW_BOX_LOW_ZOOM !== '0' && zoom >= 8
     const analyticBoxes = index.hasFilters && managedDisplay && this.optimized && !!scene.output && scene.coherentSamples === false &&
       !scene.colorManagement && !scene.integratedBlur && !scene.interactionRetained && !scene.resolve && !scene.presentation &&
-      !scene.softwareRaster && (highZoom || shadowBoxLowZoom) && Object.values(scene.nodes).some(node => node.effects.some(effect =>
-        effect.visible && (effect.kind === 'shadow' ||
-          highZoom && (effect.kind === 'inner-shadow' || effect.kind === 'blur' || effect.kind === 'background-blur')) &&
-        effect.radius * scale(node.matrix) >= 2 * PREFIX_MIN_RADIUS))
+      !scene.softwareRaster && (highZoom || shadowBoxLowZoom) &&
+      (highZoom ? effectScan.maxBoxEffectScaledRadius : effectScan.maxShadowScaledRadius) >= 2 * PREFIX_MIN_RADIUS
     this.analyticDisplayColorBoxes = analyticBoxes && highZoom
     this.analyticDisplayShadowBoxes = analyticBoxes && !highZoom
     // Backdrop, layer blur and shadows that stay on marker 1 still emit the
@@ -8311,12 +8352,9 @@ export class GpuRenderer {
     const exactPolicyOneBoxes = index.hasFilters && managedDisplay && this.optimized && !!scene.output &&
       scene.coherentSamples === false && !scene.colorManagement && !scene.integratedBlur &&
       (!scene.interactionRetained || analyticPoseDemand && !!this.poseDemand) && !scene.resolve && !scene.presentation && !scene.softwareRaster &&
-      Object.values(scene.nodes).some(node => node.effects.some(effect =>
-        effect.visible && (effect.kind === 'shadow' || effect.kind === 'inner-shadow' ||
-          effect.kind === 'blur' || effect.kind === 'background-blur') &&
-        effect.radius * scale(node.matrix) >= 2 * POLICY1_BOX_PREFIX_MIN_RADIUS))
+      effectScan.maxBoxEffectScaledRadius >= 2 * POLICY1_BOX_PREFIX_MIN_RADIUS
     if (index.hasFilters) {
-      const regionalBoxes = highZoom && Object.values(scene.nodes).some(n => n.analyticRegion)
+      const regionalBoxes = highZoom && effectScan.hasAnalyticRegion
       preparation.push(this.prepareWithFailureOrigin(2, () => this.driver.prepareFilters?.(Boolean(this.prefixAllowed && this.optimized &&
         this.driver.managed && (scene.integratedBlur && index.hasPrefixFilter || regionalBoxes || analyticBoxes || exactPolicyOneBoxes)))))
     }

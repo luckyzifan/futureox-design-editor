@@ -417,7 +417,7 @@ export function NativeSourceSurface(props:Props){
             const tile = document.createElement('canvas')
             tile.width = cell * 2; tile.height = cell * 2
             const tctx = tile.getContext('2d')
-            if (tctx) {
+            if (tctx && typeof cpuContext.createPattern === 'function') {
               tctx.fillStyle = pasteboardCoverageColor(0, 0, cell); tctx.fillRect(0, 0, cell, cell); tctx.fillRect(cell, cell, cell, cell)
               tctx.fillStyle = pasteboardCoverageColor(cell, 0, cell); tctx.fillRect(cell, 0, cell, cell); tctx.fillRect(0, cell, cell, cell)
               cpuPasteboardPattern = cpuContext.createPattern(tile, 'repeat')
@@ -519,9 +519,24 @@ export function NativeSourceSurface(props:Props){
         // A zoom-out must not wait for the whole target lattice. Publish the
         // coarse overview together with any sharper residents as soon as that
         // union covers the viewport; until then the previous image stays.
+        const cachedTiles = (planned: readonly { key: string }[]) => {
+          const out: Tile[] = []
+          for (let i = 0; i < planned.length; i++) {
+            const hit = cache.get(planned[i]!.key)
+            if (hit) out.push(hit)
+          }
+          return out
+        }
+        const residentTiles = (requirePlacement: boolean) => {
+          const out: Tile[] = []
+          for (const tile of cache.values()) {
+            if (requirePlacement ? (tile.gpuTile && tile.placement) : tile.gpuTile != null) out.push(tile)
+          }
+          return out
+        }
         const continuityCover=()=>{
           if(!bitmapContext)return
-          const resident=[...cache.values()].filter(tile=>tile.gpuTile&&tile.placement)
+          const resident=residentTiles(true)
           const shown=backing
           // No bitmap yet. A page tile that already covers the viewport,
           // including pasteboard, is the picture. Waiting for the artboard
@@ -542,7 +557,7 @@ export function NativeSourceSurface(props:Props){
         // A ready finer tile has to land on this frame. Waiting for the whole
         // lattice is what leaves the low-density bitmap stretched across it.
         // This reads the cache only. It does not start a page raster.
-        const residentPlan=tiles.flatMap(tile=>{const hit=cache.get(tile.key);return hit?[hit]:[]})
+        const residentPlan=cachedTiles(tiles)
         const planIsNative=!refining&&densityCertifiesDemand(residentPlan,p.view.zoom*ratio)
         // While the lattice is in flight, any twice-finer cached region can
         // replace the stretched backing. Once that lattice is cached it is
@@ -566,10 +581,10 @@ export function NativeSourceSurface(props:Props){
         // the original picture once underneath it. This does not start a
         // smaller raster, and a partial stack is still not screen-ready.
         const inwardHold=!!backing && moving && continuousZoom && zoomingIn && zoomInCanShowReadyTile(backing.view.zoom,p.view.zoom)
-        const partialZoom=!promoted && inwardHold ? zoomInPartialTiles([...cache.values()].filter(tile=>tile.gpuTile!=null),backingTiles,p.view,{width:p.width,height:p.height,dpr:ratio},zoomBasisDensity) : undefined
+        const partialZoom=!promoted && inwardHold ? zoomInPartialTiles(residentTiles(false),backingTiles,p.view,{width:p.width,height:p.height,dpr:ratio},zoomBasisDensity) : undefined
         let visible:Tile[],partialTiles:Tile[]|undefined,regions:OverviewMaterial[]|undefined
         if(!promoted&&!stored&&(refining||focal)&&done&&exact&&p.overviewBoxes?.length&&bitmapContext&&(!backing||partialMaterials||focal)){
-          const ready=tiles.flatMap(tile=>{const entry=cache.get(tile.key);return entry?[entry]:[]})
+          const ready=residentPlan
           const certified=completeMaterialRegions(materialRegions(p.overviewBoxes,p,ratio),ready,raster.scale)
           if(certified.length&&retainsVisibleMaterials(partialMaterials,certified,p,ratio)){
             regions=certified.map(r=>r.material);partialTiles=ready
@@ -586,7 +601,7 @@ export function NativeSourceSurface(props:Props){
         let certify=complete,continuity=!!stored
         if(partialTiles){visible=partialTiles}
         else if(stored){
-          const choice=settledCoverageChoice({stored,exact:tiles.flatMap(tile=>{const entry=cache.get(tile.key);return entry?[entry]:[]}),exactComplete:complete,targetScale:p.view.zoom*ratio})
+          const choice=settledCoverageChoice({stored,exact:residentPlan,exactComplete:complete,targetScale:p.view.zoom*ratio})
           visible=choice.tiles as Tile[]
           certify=choice.certify
           continuity=choice.continuity
@@ -1204,8 +1219,12 @@ export function NativeSourceSurface(props:Props){
       project()
       if(zoomChanged&&initialized){
         const native=plan(true)
-        const arrived=native.tiles.filter(tile=>cache.has(tile.key)).length
-        const cached=native.tiles.flatMap(tile=>{const entry=cache.get(tile.key);return entry?[entry]:[]})
+        const cached: Tile[] = []
+        for (let i = 0; i < native.tiles.length; i++) {
+          const entry = cache.get(native.tiles[i]!.key)
+          if (entry) cached.push(entry)
+        }
+        const arrived = cached.length
         const rejected=element.dataset.previewUpscaleRejected==='true'
         // A cached motion rung is not the current sample. Ready still requires
         // the exact phase and a density that certifies this camera.

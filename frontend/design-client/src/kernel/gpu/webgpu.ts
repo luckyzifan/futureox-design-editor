@@ -837,6 +837,12 @@ private queuedNativeInteractionPresentation = false
   private uniformMirror = new ResidentGeometry()
   private uniformCommands = 0
   private uniformData = new Float32Array(1024 * 1024)
+  private uniformDataU32 = new Uint32Array(this.uniformData.buffer, this.uniformData.byteOffset, this.uniformData.length)
+  private readonly bindKey7: object[] = new Array(7)
+  private readonly bindKey8: object[] = new Array(8)
+  private readonly byteBoxKey4: object[] = new Array(4)
+  private static readonly EMPTY_OFFSETS: number[] = []
+  private static readonly EMPTY_RESOURCES: readonly object[] = Object.freeze([])
   private timingQueries?: GPUQuerySet
   private passTimings?: { mode: number; radius: number; width: number; height: number; count: number; ms: number }[]
   private timingRows: { mode: number; radius: number; width: number; height: number; blend?: number; paint?: number; integerCentres?: boolean; stage?: string; channel?: number }[] = []
@@ -3249,7 +3255,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.uniformCommands++
     if(this.offset+1024>Math.min(this.uniformData.byteLength,this.rasterPacing?RASTER_SLICE_COMMANDS*1024:Infinity))this.submitCommands()
     const offset=this.offset;this.offset+=1024
-    new Uint32Array(this.uniformData.buffer,this.uniformData.byteOffset+offset,256).set(words)
+    this.uniformDataU32.set(words, offset >>> 2)
     return {buffer:this.uniforms,offset,size:1024}
   }
   private submitCommands() {
@@ -3838,41 +3844,79 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   }
   private bind(u: Float32Array, inputs: Texture[]) {
     const straight = this.managed && inputs[1] && this.straightSources.has(inputs[1]) ? inputs[1] : undefined
-    if (this.managed && inputs.some((texture, index) => index !== 1 && texture && this.straightSources.has(texture)))
-      throw Error('Straight RGBA byte image must be the hosted paint source')
+    if (this.managed) {
+      for (let i = 0; i < inputs.length; i++) {
+        if (i !== 1 && inputs[i] && this.straightSources.has(inputs[i]!))
+          throw Error('Straight RGBA byte image must be the hosted paint source')
+      }
+    }
     if (straight && u[207] !== 1) throw Error('Straight RGBA byte image requires hosted byte sampling')
-    const routed = hostedStraightFloatInputs(inputs, straight, this.blank)
-    const byteImage = straight ? routed.byteImage : this.byteBlank
-    if (straight && !byteImage) throw Error('Hosted byte image sampler is unavailable')
-    u[SCALAR_COVERAGE_UNIFORM]=routed.inputs.reduce((flags,t,i)=>flags|
-      (t?.scalarCoverage?1<<i:0)|(t?.transparentZero?1<<(i+4):0)|(t?.uniformColor?1<<(i+8):0),0)
+    let i0: Texture | undefined, i1: Texture | undefined, i2: Texture | undefined, i3: Texture | undefined
+    let byteImage: Texture | undefined
+    if (straight) {
+      const routed = hostedStraightFloatInputs(inputs, straight, this.blank)
+      i0 = routed.inputs[0]; i1 = routed.inputs[1]; i2 = routed.inputs[2]; i3 = routed.inputs[3]
+      byteImage = routed.byteImage
+      if (!byteImage) throw Error('Hosted byte image sampler is unavailable')
+    } else {
+      i0 = inputs[0]; i1 = inputs[1]; i2 = inputs[2]; i3 = inputs[3]
+      byteImage = this.byteBlank
+    }
+    let flags = 0
+    if (i0) flags |= (i0.scalarCoverage ? 1 : 0) | (i0.transparentZero ? 16 : 0) | (i0.uniformColor ? 256 : 0)
+    if (i1) flags |= (i1.scalarCoverage ? 2 : 0) | (i1.transparentZero ? 32 : 0) | (i1.uniformColor ? 512 : 0)
+    if (i2) flags |= (i2.scalarCoverage ? 4 : 0) | (i2.transparentZero ? 64 : 0) | (i2.uniformColor ? 1024 : 0)
+    if (i3) flags |= (i3.scalarCoverage ? 8 : 0) | (i3.transparentZero ? 128 : 0) | (i3.uniformColor ? 2048 : 0)
+    u[SCALAR_COVERAGE_UNIFORM] = flags
     u[240] = this.managed ? 1 : 0
     u[253] = this.softwareRaster ? 1 : 0
     u[254] = 9
     u[255] = 19 // Exact sampler limb count; keep compiler loops bounded.
-    const uniform = this.uniform(u), textures = [0, 1, 2, 3].map(i => (routed.inputs[i] || this.blank).resource as GPUTexture)
-    const byteResource = byteImage ? byteImage.resource as GPUTexture : undefined
-    for (const resource of textures) this.noteUnsubmittedTexture(resource)
+    const uniform = this.uniform(u)
+    const blankRes = this.blank.resource as GPUTexture
+    const t0 = i0 ? (i0.resource as GPUTexture) : blankRes
+    const t1 = i1 ? (i1.resource as GPUTexture) : blankRes
+    const t2 = i2 ? (i2.resource as GPUTexture) : blankRes
+    const t3 = i3 ? (i3.resource as GPUTexture) : blankRes
+    const byteResource = byteImage ? (byteImage.resource as GPUTexture) : undefined
+    this.noteUnsubmittedTexture(t0)
+    this.noteUnsubmittedTexture(t1)
+    this.noteUnsubmittedTexture(t2)
+    this.noteUnsubmittedTexture(t3)
     this.noteUnsubmittedTexture(byteResource)
     const offset = this.dynamicUniformBindings ? 0 : uniform.offset
-    const create = () => this.device.createBindGroup({
-      layout: this.layout,
-      entries: [
+    const create = () => {
+      const entries: GPUBindGroupEntry[] = [
         { binding: 0, resource: { ...uniform, offset } },
-        ...[0, 1, 2, 3].map((i) => ({
-          binding: i === 3 ? 5 : i + 1,
-          resource: this.bindingCache.view(textures[i]),
-        })),
+        { binding: 1, resource: this.bindingCache.view(t0) },
+        { binding: 2, resource: this.bindingCache.view(t1) },
+        { binding: 3, resource: this.bindingCache.view(t2) },
+        { binding: 5, resource: this.bindingCache.view(t3) },
         { binding: 4, resource: { buffer: this.curves! } },
-        ...(byteResource ? [{ binding: 6, resource: this.bindingCache.view(byteResource) }] : []),
-      ],
-    })
+      ]
+      if (byteResource) entries.push({ binding: 6, resource: this.bindingCache.view(byteResource) })
+      return this.device.createBindGroup({ layout: this.layout, entries })
+    }
     let group: GPUBindGroup
-    const key = byteResource ? [this.layout, uniform.buffer, this.curves!, ...textures, byteResource] : [this.layout, uniform.buffer, this.curves!, ...textures]
-    if (import.meta.env.VITE_DESIGN_BINDING_CACHE === '0') { this.bindingCache.groupCreates++; group = create() }
-    else group = this.bindingCache.group(key, offset, create)
-    const resources = byteResource ? [...textures, byteResource] : textures
-    return { group, offsets: this.dynamicUniformBindings ? [uniform.offset] : [], resources }
+    if (import.meta.env.VITE_DESIGN_BINDING_CACHE === '0') {
+      this.bindingCache.groupCreates++
+      group = create()
+    } else {
+      const key = byteResource ? this.bindKey8 : this.bindKey7
+      key[0] = this.layout
+      key[1] = uniform.buffer
+      key[2] = this.curves!
+      key[3] = t0
+      key[4] = t1
+      key[5] = t2
+      key[6] = t3
+      if (byteResource) key[7] = byteResource
+      group = this.bindingCache.group(key, offset, create)
+    }
+    const resources = this.renderBundlesEnabled
+      ? (byteResource ? [t0, t1, t2, t3, byteResource] : [t0, t1, t2, t3])
+      : WebGpuDriver.EMPTY_RESOURCES
+    return { group, offsets: this.dynamicUniformBindings ? [uniform.offset] : WebGpuDriver.EMPTY_OFFSETS, resources }
   }
   solidBatchRemaining() {
     // Four sample planes share one data object. Only unique uploads consume
@@ -4007,21 +4051,27 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if(output.binaryCoverage||output.scalarCoverage||source.binaryCoverage||source.scalarCoverage)return false
     if(!this.textures.has(output)||!this.textures.has(source))return false
     if(clip&&(!clipRect||clip===output||clip.resource===output.resource||!this.textures.has(clip)))return false
-    const relocated=this.programOffsets ? new Float32Array(data) : data
-    for(let index=0;index<count;index++){
-      const at=index*stride
-      if(relocated[at+7]>=2)continue
-      const mapped=this.relocateCoverageProgram(relocated[at+4])
-      if(mapped===undefined)return false
-      if (relocated!==data) relocated[at+4]=mapped
+    if (this.solidOffset + data.length > this.solidData.length) return false
+    for (let index = 0; index < count; index++) {
+      const at = index * stride
+      if (data[at + 7] >= 2) continue
+      if (this.relocateCoverageProgram(data[at + 4]) === undefined) return false
     }
-    if(!this.solidBuffer){
-      this.solidBuffer=this.device.createBuffer({size:this.solidData.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST})
-      this.solidBind=this.device.createBindGroup({layout:this.solidLayout,entries:[{binding:0,resource:{buffer:this.solidBuffer}}]})
+    if (!this.solidBuffer) {
+      this.solidBuffer = this.device.createBuffer({ size: this.solidData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      this.solidBind = this.device.createBindGroup({ layout: this.solidLayout, entries: [{ binding: 0, resource: { buffer: this.solidBuffer } }] })
     }
-    if(this.solidOffset+relocated.length>this.solidData.length)return false
-    const base=this.solidOffset/4
-    this.solidData.set(relocated,this.solidOffset);this.solidOffset+=relocated.length
+    const baseOffset = this.solidOffset
+    const base = baseOffset / 4
+    this.solidData.set(data, baseOffset)
+    if (this.programOffsets) {
+      for (let index = 0; index < count; index++) {
+        const at = index * stride
+        if (data[at + 7] >= 2) continue
+        this.solidData[baseOffset + at + 4] = this.programOffsets.get(data[at + 4])!
+      }
+    }
+    this.solidOffset += data.length
     this.invalidateTextureCertificates(output)
     this.closeOver()
     const u=parameters(sourceRect,sourceRect,sourceRect,clipRect||sourceRect)
@@ -4138,11 +4188,25 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         this.textures.has(target) && canScanByteBox(u, inputs[0], target)) {
       const { pipeline, layout } = this.byteBoxScan
       const uniform = this.uniform(u)
-      const group = this.device.createBindGroup({ layout, entries: [
+      const srcRes = inputs[0].resource as GPUTexture
+      const dstRes = target.resource as GPUTexture
+      const create = () => this.device.createBindGroup({ layout, entries: [
         { binding: 0, resource: uniform },
-        { binding: 1, resource: this.bindingCache.view(inputs[0].resource as GPUTexture) },
-        { binding: 2, resource: this.bindingCache.view(target.resource as GPUTexture) },
+        { binding: 1, resource: this.bindingCache.view(srcRes) },
+        { binding: 2, resource: this.bindingCache.view(dstRes) },
       ] })
+      let group: GPUBindGroup
+      if (import.meta.env.VITE_DESIGN_BINDING_CACHE === '0') {
+        this.bindingCache.groupCreates++
+        group = create()
+      } else {
+        const key = this.byteBoxKey4
+        key[0] = layout
+        key[1] = uniform.buffer
+        key[2] = srcRes
+        key[3] = dstRes
+        group = this.bindingCache.group(key, uniform.offset, create)
+      }
       const pass = this.encoder.beginComputePass()
       pass.setPipeline(pipeline)
       pass.setBindGroup(0, group)
