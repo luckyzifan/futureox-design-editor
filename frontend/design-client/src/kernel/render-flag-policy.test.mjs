@@ -89,6 +89,20 @@ test('exact render invariants hold across policy, preview ratio, tent-radius cou
   assert.match(tilePreviewSource, /\bexport const MAX_PREVIEW_SCALE_RATIO\s*=\s*2\b/)
 })
 
+test('idle warm work requires explicit opt-in even after an exact frame is settled', () => {
+  const renderer = readFileSync(path.join(SRC_ROOT, 'kernel/interaction-renderer.ts'), 'utf8')
+  for (const flag of ['VITE_DESIGN_TEXT_SELECTION_WARM', 'VITE_DESIGN_VECTOR_SELECTION_WARM', 'VITE_DESIGN_VIEWPORT_POSE_WARM']) {
+    assert.ok(EXPERIMENTAL_OPT_IN_FLAGS.includes(flag))
+    assert.equal(PROMOTED_DEFAULT_ON_FLAGS.includes(flag), false)
+    for (const off of [undefined, '', '0', 'true', 'false', 1, true]) {
+      assert.equal(isOptInFlagEnabled({ [flag]: off }, flag), false)
+    }
+    assert.equal(isOptInFlagEnabled({ [flag]: '1' }, flag), true)
+    assert.ok(renderer.includes("isOptInFlagEnabled(import.meta.env, '" + flag + "')"))
+  }
+  assert.ok(EXPERIMENTAL_OPT_IN_FLAGS.includes('VITE_DESIGN_OVERVIEW_WARM_AFTER_PRESENT'))
+})
+
 test('source files never invert registered opt-in or promoted flag polarities', () => {
   const files = collectRuntimeSourceFiles(SRC_ROOT)
   const violations = []
