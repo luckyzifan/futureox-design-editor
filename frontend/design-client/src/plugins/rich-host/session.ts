@@ -5,8 +5,6 @@ export type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSy
 import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension, sketchTextSpacingStyle } from './sketch-text-spacing'
 import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
 import { parameterValues, type PluginParameterValue } from './parameter-values'
-import { prepareSketchDataSupplier } from '../../sketch-data'
-import { bundledResource, supplierImage } from './sketch-resource-images'
 import { createEditorDesignAutomation } from '../../automation'
 import { planSystemFont } from './system-font-import'
 import { capturePluginRegion } from '../../automation/export'
@@ -39,6 +37,8 @@ import {
   toFigmaEffects, toFigmaFills, type PluginImage,
 } from './figma-paints'
 import { PluginApiError, PluginClosed } from './errors'
+import { createSketchHostSupport } from './sketch-host'
+import type { SketchProcessRunner } from './sketch-process'
 import { unpackHostBinaryMessage } from './plugin-binary-message'
 import { WEIGHT_NAMES, formatFontStyle, matchSystemFont, parseFontStyle, styleName } from './system-font-style'
 import { figmaType } from './node-type'
@@ -158,7 +158,7 @@ export type PluginSessionOptions = {
   /** Values supplied by the host for a quick-action run. No parameter prompt is opened. */
   parameters?: Readonly<Record<string, PluginParameterValue>> | null
   /** Open-document file key for a use_figma run. The Plugins panel leaves this unset. */
-  fileKey?: string | null
+  fileKey?: string | null; locale?: string
   fetch?: PluginFetch
   hooks?: Hooks
   systemFonts?: PluginSystemFonts
@@ -168,6 +168,10 @@ export type PluginSessionOptions = {
   limits?: PluginHostLimitOverrides
   /** Optional host-owned interactive prompt handler (e.g. Sketch UI.getInputFromUser). Absent fails closed. */
   onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
+  /** Optional host-owned synchronous process bridge for Sketch package resource executables. */
+  runSketchCommand?: SketchProcessRunner
+  /** Optional serializable Sketch action context for an action-launched command. */
+  sketchActionContext?: Record<string, unknown>
 }
 
 type PendingFontImport = NonNullable<ReturnType<typeof planSystemFont>['pending']>
@@ -248,10 +252,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let closeMessage = ''
   let flushing = false
   let flushes = 0
-  let textSupplyStarted = false
-  let textSupply: ReturnType<typeof prepareSketchDataSupplier> | undefined
   let calls = 0
   let applying = 0
+  const sketchHost = createSketchHostSupport({
+    editor, mode, command: options.command, sketchCompatibility: options.sketchCompatibility === true,
+    sketchResources: options.sketchResources, hostLimits,
+    commandCount: () => pendingOpCount() + Number(pluginStoreDirty),
+    apply: work => { applying += 1; try { work() } finally { applying -= 1 } },
+    hasImage: hash => images.has(hash),
+    putImage: (hash, mime, bytes, base64) => { images.set(hash, { mime, bytes, base64 }); imageUrls.set(dataUrlForImage(mime, base64), hash) },
+    runSketchCommand: options.runSketchCommand,
+  })
   let pluginStore: PluginDataStore = {}
   let pluginStoreDirty = false
   let fontFamilies: Record<string, { family: string }> | null = null
@@ -261,7 +272,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const pageSelections = new Map<string, string[]>()
   const committedStrokePrefs = new Map<string, StrokeStylePrefs>()
   const modeAliases = new Map<string, Map<string, string>>()
-
   function markCommandsDirty() {
     commandVersion += 1
     cachedStaged = null
@@ -1750,24 +1760,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       calls += 1
       if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
-      if (op === 'sketchTextSupplyPrepare' || op === 'sketchTextSupplyApply') {
-        if (!options.sketchCompatibility || mode !== 'default' || !options.command)
-          throw new PluginApiError('unsupported_api', 'Start a local Sketch supplier command first')
-        if (op === 'sketchTextSupplyPrepare') {
-          if (textSupplyStarted) throw new PluginApiError('invalid_value', 'Only one Sketch text supplier request is allowed per run')
-          textSupplyStarted = true
-          if (body.kind !== 'text' && body.kind !== 'image')
-            throw new PluginApiError('invalid_value', 'Only text and package raster suppliers are supported')
-          textSupply = prepareSketchDataSupplier(editor, body.kind, supplierImage(options.sketchResources, hostLimits.imageBytes))
-          return textSupply.count
-        }
-        if (!textSupply || pendingOpCount() || pluginStoreDirty) throw new PluginApiError('invalid_value', 'No isolated text supplier request is pending')
-        const request = textSupply
-        textSupply = undefined
-        applying += 1
-        try { request.apply(body.values) } finally { applying -= 1 }
-        return null
-      }
+      const sketch = sketchHost.handle(op, body)
+      if (sketch.handled) return sketch.value
       if (op === 'readReactions') {
         const id = shortText(body.id, 'id', 80)
         const doc = stagedView().document
@@ -1980,7 +1974,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'meta') return {
         pluginId, command: options.command ?? null, editorType: pluginEditorType(mode), mode, fileKey: options.fileKey ?? null,
-        currentUser: LOCAL_USER, permissions, parameters,
+        currentUser: LOCAL_USER, permissions, parameters, locale: options.locale ?? 'en-US',
+        ...(options.sketchActionContext ? { actionContext: options.sketchActionContext } : {}),
         limits: {
           imageBytes: hostLimits.imageBytes,
           exportBase64Chars: hostLimits.exportBase64Chars,
@@ -2866,11 +2861,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         markCommandsDirty()
         return null
-      }
-      if (op === 'sketchResourceUrl' || op === 'sketchResourceImage') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Bundled resources are available to local Sketch plugins only')
-        const name = shortText(body.name, 'resource name', 160)
-        return bundledResource(op, name, options.sketchResources, hostLimits.imageBytes, images, imageUrls)
       }
       if (op === 'imageCreate') {
         if (typeof body.base64 !== 'string' || !body.base64) throw new PluginApiError('invalid_value', 'createImage expects image bytes')
