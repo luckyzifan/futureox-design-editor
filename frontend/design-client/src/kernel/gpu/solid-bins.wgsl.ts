@@ -20,28 +20,56 @@ export function solidBinningSource(indirect: boolean) {
 struct Draw { vertices:u32, instances:atomic<u32>, firstVertex:u32, firstInstance:u32 }
 @group(0) @binding(3) var<storage,read_write> visibleBins:array<u32>;
 @group(0) @binding(4) var<storage,read_write> args:Draw;
+var<workgroup> wgCount:atomic<u32>;
+var<workgroup> wgBase:u32;
 ` : '') + /* wgsl */ `
 @group(0) @binding(2) var<storage,read_write> bins:array<vec2<u32>>;
-@compute @workgroup_size(8,8) fn bin(@builtin(global_invocation_id) index:vec3<u32>) {
-  if(any(index.xy>=vec2<u32>(params.values[9].zw))) { return; }
-  let lo=vec2<i32>(params.values[0].xy)+vec2<i32>(index.xy)*16;
-  let hi=lo+vec2<i32>(16);
+var<workgroup> sharedBounds:array<vec4<i32>,64>;
+@compute @workgroup_size(8,8) fn bin(
+  @builtin(global_invocation_id) index:vec3<u32>,
+  @builtin(local_invocation_id) localId:vec3<u32>,
+) {
   let start=u32(params.values[9].x);
-  var mask=vec2<u32>(0u);
-  for(var i=0u;i<u32(params.values[9].y);i++) {
-    let bounds=records[start+i].bounds;
-    if(all(bounds.xy<hi)&&all(bounds.zw>lo)) {
-      mask[i/32u] |= 1u<<(i%32u);
-    }
+  let count=min(u32(params.values[9].y),64u);
+  let lane=localId.y*8u+localId.x;
+  if(lane<count) {
+    sharedBounds[lane]=records[start+lane].bounds;
   }
-  let slot=index.y*u32(params.values[9].z)+index.x;
-  bins[slot]=mask;
+  ${indirect ? 'if(lane==0u) { atomicStore(&wgCount,0u); }' : ''}
+  workgroupBarrier();
+  let grid=vec2<u32>(params.values[9].zw);
+  let inBounds=all(index.xy<grid);
+  var mask=vec2<u32>(0u);
+  var slot=0u;
+  ${indirect ? 'var visible=false; var localSlot=0u;' : ''}
+  if(inBounds) {
+    let lo=vec2<i32>(params.values[0].xy)+vec2<i32>(index.xy)*16;
+    let hi=lo+vec2<i32>(16);
+    for(var i=0u;i<count;i++) {
+      let bounds=sharedBounds[i];
+      if(all(bounds.xy<hi)&&all(bounds.zw>lo)) {
+        mask[i/32u] |= 1u<<(i%32u);
+      }
+    }
+    slot=index.y*grid.x+index.x;
+    bins[slot]=mask;
+    ${indirect ? `
+    if(slot==0u) { args.vertices=6u; }
+    // Only a driver-certified zero base permits empty tiles to stay clear.
+    if(params.values[10].x==0. || any(mask!=vec2<u32>(0u))) {
+      visible=true;
+      localSlot=atomicAdd(&wgCount,1u);
+    }` : ''}
+  }
   ${indirect ? `
-  if(slot==0u) { args.vertices=6u; }
-  // Only a driver-certified zero base permits empty tiles to stay clear.
-  if(params.values[10].x==0. || any(mask!=vec2<u32>(0u))) {
-    let dest=atomicAdd(&args.instances,1u);
-    visibleBins[dest]=slot;
+  workgroupBarrier();
+  if(lane==0u) {
+    let n=atomicLoad(&wgCount);
+    if(n>0u) { wgBase=atomicAdd(&args.instances,n); }
+  }
+  workgroupBarrier();
+  if(visible) {
+    visibleBins[wgBase+localSlot]=slot;
   }` : ''}
 }
 `

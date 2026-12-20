@@ -26,9 +26,11 @@ export function variableFilterSource(source: string, format: 'rgba32float' | 'rg
   specialized = patchFunction(specialized, 'fn sketchBlurBox(', cached)
   // The fragment entry point cannot reference the compute workgroup cache.
   specialized = patchFunction(specialized, '@fragment fn fragment(', () => '')
+  const packedByte = format === 'rgba8unorm'
+  const lineCapacity = VARIABLE_FILTER_LANES + 2 * VARIABLE_FILTER_REACH
   return specialized + `
 @group(0) @binding(7) var variableOutput:texture_storage_2d<${format},write>;
-var<workgroup> variableLine:array<vec4<f32>,${VARIABLE_FILTER_LANES + 2 * VARIABLE_FILTER_REACH}>;
+var<workgroup> variableLine:array<${packedByte ? 'u32' : 'vec4<f32>'},${lineCapacity}>;
 var<private> variableHorizontal:bool;
 var<private> variableFirst:i32;
 var<private> variableCount:i32;
@@ -39,7 +41,7 @@ fn variableTap(point:vec2<f32>,bounds:vec4<f32>)->vec4<f32>{
  if(any(q<vec2<i32>(0))||any(q>=vec2<i32>(bounds.zw))){return vec4<f32>(0.);}
  let along=select(q.y,q.x,variableHorizontal)-variableFirst;
  let cross=select(q.x,q.y,variableHorizontal);
- if(along>=0&&along<variableCount&&cross==variableCross){return variableLine[along];}
+ if(along>=0&&along<variableCount&&cross==variableCross){return ${packedByte ? 'unpack4x8unorm(variableLine[along])' : 'variableLine[along]'};}
  return textureLoad(sourceA,q,0);
 }
 
@@ -59,8 +61,8 @@ fn variableFilter(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocati
   let along=variableFirst+i32(slot);
   if(along>=0&&along<length&&variableCross<crossLength){
    let q=select(vec2<i32>(variableCross,along),vec2<i32>(along,variableCross),variableHorizontal);
-   variableLine[slot]=textureLoad(sourceA,q,0);
-  }else{variableLine[slot]=vec4<f32>(0.);}
+   variableLine[slot]=${packedByte ? 'pack4x8unorm(textureLoad(sourceA,q,0))' : 'textureLoad(sourceA,q,0)'};
+  }else{variableLine[slot]=${packedByte ? '0u' : 'vec4<f32>(0.)'};}
  }
  workgroupBarrier();
  let along=base+i32(lane);
@@ -69,7 +71,7 @@ fn variableFilter(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocati
  let point=(vec2<f32>(q)+0.5)+u(0).xy;
  var value:vec4<f32>;
  if(sketch){value=sketchBlurBox(point);}else{value=progressiveTent(point);}
- ${format === 'rgba8unorm' ? 'value=round(clamp(value,vec4<f32>(0.),vec4<f32>(1.))*255.)/255.;' : ''}
+ ${packedByte ? 'value=round(clamp(value,vec4<f32>(0.),vec4<f32>(1.))*255.)/255.;' : ''}
  textureStore(variableOutput,q,value);
 }`
 }

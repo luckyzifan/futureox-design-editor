@@ -335,14 +335,7 @@ int materialSelect(int a,int b,bool s){return s?b:a;}
 // the same contracts as design-kernel/src/figma_sampling.rs. No texture data,
 // reference pixels or vendor shader source is embedded here.
 uint figmaMsb32(uint rawValue) {
-    uint value=rawValue;
-    uint result=0u;
-    if(value>=65536u){value=value>>16u;result=result+16u;}
-    if(value>=256u){value=value>>8u;result=result+8u;}
-    if(value>=16u){value=value>>4u;result=result+4u;}
-    if(value>=4u){value=value>>2u;result=result+2u;}
-    if(value>=2u){result=result+1u;}
-    return result;
+    return highestBit(rawValue);
 }
 uint figmaFractionQ8(float value) {
     uint bits=floatBitsToUint(value);
@@ -1236,7 +1229,7 @@ float curvePointX(int kind,vec4 a,vec4 b,float t){if(kind==2)return a.x+a.z*cos(
 float curvePointY(int kind,vec4 a,vec4 b,float t){if(kind==2)return a.y+a.w*cos(t)+b.y*sin(t);float ab=mix(a.y,a.w,t),bc=mix(a.w,b.y,t),cd=mix(b.y,b.w,t);return mix(mix(ab,bc,t),mix(bc,cd,t),t);}
 vec2 curvePoint(int kind,vec4 a,vec4 b,float t){return vec2(curvePointX(kind,a,b,t),curvePointY(kind,a,b,t));}
 int windingFor(vec2 point,vec2 span,vec2 bands){int winding=0,first=int(span.x),count=int(span.y);if(bands.y>0.){vec4 band=curveData(int(bands.x)+int(clamp(floor(point.y/16.),0.,bands.y-1.)));first=int(band.x);count=int(band.y);}for(int i=0;i<count;i++){int base=first+i*4;if(bands.y>0.)base=int(curveData(first+i/4)[i%4]);vec4 range=curveData(base+3);if(point.y<range.z||point.y>=range.w)continue;vec4 segmentInfo=curveData(base),a=curveData(base+1);int kind=int(segmentInfo.x);
-if(kind==0){float maxX=max(a.x,a.z),guard=max(1e-4,(abs(a.x)+abs(maxX))*1.9073486e-6);if(maxX+guard<=point.x)continue;float dy=a.w-a.y,side=(a.z-a.x)*(point.y-a.y)-(point.x-a.x)*dy;if((dy>0.&&side>0.)||(dy<0.&&side<0.))winding+=int(segmentInfo.y);continue;}vec4 b=curveData(base+2);if(kind==1&&range.x>=0.&&range.y<=1.){float minX=min(min(a.x,a.z),min(b.x,b.z)),maxX=max(max(a.x,a.z),max(b.x,b.z)),guard=max(1e-4,max(abs(minX),abs(maxX))*1.9073486e-6);if(maxX+guard<=point.x)continue;if(minX-guard>point.x){winding+=int(segmentInfo.y);continue;}}float lo=0.,hi=1.;for(int n=0;n<26;n++){float mid=(lo+hi)*.5;float qy=curvePointY(kind,a,b,mix(range.x,range.y,mid));if((qy<point.y)==(segmentInfo.y>0.))lo=mid;else hi=mid;}float x=curvePointX(kind,a,b,mix(range.x,range.y,(lo+hi)*.5));if(x>point.x)winding+=int(segmentInfo.y);}return winding;}
+if(kind==0){float minX=min(a.x,a.z),maxX=max(a.x,a.z),guard=max(1e-4,(abs(a.x)+abs(a.z))*1.9073486e-6);if(maxX+guard<=point.x)continue;if(minX-guard>point.x){winding+=int(segmentInfo.y);continue;}float dy=a.w-a.y,side=(a.z-a.x)*(point.y-a.y)-(point.x-a.x)*dy;if((dy>0.&&side>0.)||(dy<0.&&side<0.))winding+=int(segmentInfo.y);continue;}vec4 b=curveData(base+2);if(kind==1&&range.x>=0.&&range.y<=1.){float minX=min(min(a.x,a.z),min(b.x,b.z)),maxX=max(max(a.x,a.z),max(b.x,b.z)),guard=max(1e-4,max(abs(minX),abs(maxX))*1.9073486e-6);if(maxX+guard<=point.x)continue;if(minX-guard>point.x){winding+=int(segmentInfo.y);continue;}}if(kind==2){float rx=abs(a.z)+abs(b.x),minX=a.x-rx,maxX=a.x+rx,guard=max(1e-4,max(abs(minX),abs(maxX))*1.9073486e-6);if(maxX+guard<=point.x)continue;if(minX-guard>point.x){winding+=int(segmentInfo.y);continue;}}float lo=0.,hi=1.;for(int n=0;n<26;n++){float mid=(lo+hi)*.5;float qy=curvePointY(kind,a,b,mix(range.x,range.y,mid));if((qy<point.y)==(segmentInfo.y>0.))lo=mid;else hi=mid;}float x=curvePointX(kind,a,b,mix(range.x,range.y,(lo+hi)*.5));if(x>point.x)winding+=int(segmentInfo.y);}return winding;}
 int windingAt(vec2 point){return windingFor(point,u[9].xy,u[10].xy);}
 vec4 curveMask(vec2 p){vec2 offsets[4]=vec2[4](vec2(.375,.125),vec2(.875,.375),vec2(.125,.625),vec2(.625,.875));if(u[9].w>0.){int index=int(u[9].w)-1;int w=windingAt(p-u[0].xy-.5+offsets[index]);return vec4((u[9].z>.5?abs(w)%2!=0:w!=0)?1.:0.);}float samples=0.;for(int i=0;i<4;i++){int w=windingAt(p-u[0].xy-.5+offsets[i]);bool inside=u[9].z>.5?abs(w)%2!=0:w!=0;if(inside)samples+=1.;}return u[60].x>.5?vec4(samples*.25):vec4(roundEven(samples*63.75)/255.);}
 float tentWeight(float radius,float x){

@@ -395,3 +395,214 @@ async fn byte_tent_prefix_scan_and_resolve_match_exact_rational_oracle_on_metal(
         }
     }
 }
+
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires a real GPU")]
+async fn byte_box_scan_tiled_and_scan_match_exact_integer_oracle_on_metal() {
+    #[cfg(feature = "hardware-tests")]
+    {
+        use std::sync::mpsc;
+        use wgpu::util::DeviceExt;
+
+        let wgsl =
+            include_str!("../../../../frontend/design-client/src/kernel/gpu/byte-box-scan.wgsl");
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::PRIMARY,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
+        let (device, queue) = adapter.request_device(&Default::default()).await.unwrap();
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("byte-box-scan"),
+            source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+        });
+        let make_pipeline = |entry: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let p_tiled = make_pipeline("boxScanTiled");
+        let p_blocks = make_pipeline("boxScanTiledBlocks");
+        let p_scan = make_pipeline("boxScan");
+
+        let w = 67_u32;
+        let h = 53_u32;
+        let mut seed = 0x1357_9bdf_u32;
+        let mut src_rgba = vec![0_u8; (w * h * 4) as usize];
+        for b in &mut src_rgba {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *b = (seed >> 24) as u8;
+        }
+        let src_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("box-src"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            src_tex.as_image_copy(),
+            &src_rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        let out_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("box-out"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let src_view = src_tex.create_view(&Default::default());
+        let out_view = out_tex.create_view(&Default::default());
+        let padded_bpr = ((w * 4 + 255) / 256) * 256;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("box-readback"),
+            size: u64::from(padded_bpr * h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        for &radius in &[8_i32, 23, 24, 56, 64] {
+            for &axis in &[0_u32, 1] {
+                for &extend in &[0_u32, 1] {
+                    let horizontal = axis == 0;
+                    let mut uniforms = [0.0_f32; 256];
+                    uniforms[0..4].copy_from_slice(&[0.0, 0.0, w as f32, h as f32]);
+                    uniforms[4..8].copy_from_slice(&[0.0, 0.0, w as f32, h as f32]);
+                    uniforms[16] = 22.0;
+                    uniforms[36..40].copy_from_slice(&[radius as f32, axis as f32, extend as f32, 2.0]);
+                    let u_bytes: Vec<u8> = uniforms.iter().flat_map(|v| v.to_le_bytes()).collect();
+                    let u_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("box-u"),
+                        contents: &u_bytes,
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                    let (pipeline, dx, dy) = if radius <= 23 {
+                        (&p_tiled, w.div_ceil(16), h.div_ceil(16))
+                    } else if radius <= 56 {
+                        (&p_blocks, w.div_ceil(16), h.div_ceil(16))
+                    } else {
+                        (
+                            &p_scan,
+                            (if horizontal { h } else { w }).div_ceil(32),
+                            (if horizontal { w } else { h }).div_ceil(32),
+                        )
+                    };
+                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("box-bg"),
+                        layout: &pipeline.get_bind_group_layout(0),
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: u_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(&src_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::TextureView(&out_view),
+                            },
+                        ],
+                    });
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    {
+                        let mut pass = encoder.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, &bg, &[]);
+                        pass.dispatch_workgroups(dx, dy, 1);
+                    }
+                    encoder.copy_texture_to_buffer(
+                        out_tex.as_image_copy(),
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: &readback,
+                            layout: wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(padded_bpr),
+                                rows_per_image: Some(h),
+                            },
+                        },
+                        wgpu::Extent3d {
+                            width: w,
+                            height: h,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    queue.submit([encoder.finish()]);
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    readback.map_async(wgpu::MapMode::Read, .., move |res| {
+                        tx.send(res).unwrap();
+                    });
+                    device
+                        .poll(wgpu::PollType::Wait {
+                            submission_index: None,
+                            timeout: Some(std::time::Duration::from_secs(30)),
+                        })
+                        .unwrap();
+                    rx.recv_timeout(std::time::Duration::from_secs(1))
+                        .unwrap()
+                        .unwrap();
+                    let mapped = readback.get_mapped_range(..).unwrap();
+                    let denom = (radius * 2 + 1) as u32;
+                    for y in 0..h as i32 {
+                        for x in 0..w as i32 {
+                            let mut sum = [0_u32; 4];
+                            let len = if horizontal { w as i32 } else { h as i32 };
+                            for d in -radius..=radius {
+                                let p = (if horizontal { x } else { y }) + d;
+                                if extend == 0 && (p < 0 || p >= len) {
+                                    continue;
+                                }
+                                let cp = p.clamp(0, len - 1);
+                                let (sx, sy) = if horizontal { (cp, y) } else { (x, cp) };
+                                let off = ((sy as u32 * w + sx as u32) * 4) as usize;
+                                for c in 0..4 {
+                                    sum[c] += u32::from(src_rgba[off + c]);
+                                }
+                            }
+                            let row = (y as u32 * padded_bpr + x as u32 * 4) as usize;
+                            for c in 0..4 {
+                                let expected = ((sum[c] + denom / 2) / denom) as u8;
+                                assert_eq!(
+                                    mapped[row + c], expected,
+                                    "boxScan mismatch r={radius} axis={axis} extend={extend} ({x},{y}) ch={c}"
+                                );
+                            }
+                        }
+                    }
+                    drop(mapped);
+                    readback.unmap();
+                }
+            }
+        }
+    }
+}

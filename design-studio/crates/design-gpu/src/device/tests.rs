@@ -114,6 +114,18 @@ fn diagnostic_switches_default_off_and_accept_explicit_true_tokens() {
 }
 
 #[test]
+fn per_mode_compose_defaults_off_on_metal_vulkan_and_always_on_for_dx12() {
+    assert!(!use_per_mode_compose(wgpu::Backend::Metal, false, false));
+    assert!(!use_per_mode_compose(wgpu::Backend::Vulkan, false, false));
+    assert!(use_per_mode_compose(wgpu::Backend::Metal, false, true));
+    assert!(use_per_mode_compose(wgpu::Backend::Vulkan, false, true));
+    // DX12 always specializes per mode and never falls back to the all-mode program.
+    assert!(use_per_mode_compose(wgpu::Backend::Dx12, true, false));
+    assert!(use_per_mode_compose(wgpu::Backend::Dx12, false, false));
+    assert!(use_per_mode_compose(wgpu::Backend::Dx12, true, true));
+}
+
+#[test]
 fn upload_float_bytes_borrows_little_endian_and_keeps_explicit_fallback_bytes() {
     let values = [
         0.0_f32,
