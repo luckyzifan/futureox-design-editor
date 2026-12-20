@@ -106,6 +106,12 @@ impl FrozenKeyIndex {
     }
 
     #[inline]
+    fn get_key_value(&self, id: &str) -> Option<(&String, usize)> {
+        let slot = self.get(id)?;
+        Some((&self.keys[slot], slot))
+    }
+
+    #[inline]
     fn contains_key(&self, id: &str) -> bool {
         self.get(id).is_some()
     }
@@ -298,7 +304,7 @@ impl DocumentNodes {
         match &self.0 {
             Storage::Owned(map) => map.get_key_value(id),
             Storage::Shared { index, slots } => {
-                let (key, &slot) = index.get_key_value(id)?;
+                let (key, slot) = index.get_key_value(id)?;
                 Some((key, slots[slot].as_ref()))
             }
         }
