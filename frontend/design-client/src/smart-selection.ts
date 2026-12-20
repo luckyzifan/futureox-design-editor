@@ -1,7 +1,7 @@
 import type {Bounds,DesignDocument,Matrix,Point} from './model'
 import {allParents,scene,unionBounds,multiply,inverse,worldMatrix,translate,type SceneEntry} from './geometry'
 export type SmartTrack={ids:string[];bounds:Bounds}
-export type SmartSelection={ids:string[];boxes:Record<string,Bounds>;x:SmartTrack[];y:SmartTrack[];gapX:number;gapY:number;unevenAxis?:'x'|'y';gapsX?:number[];gapsY?:number[]}
+export type SmartSelection={ids:string[];boxes:Record<string,Bounds>;x:SmartTrack[];y:SmartTrack[];gapX:number;gapY:number;unevenAxis?:'x'|'y';gapsX?:number[];gapsY?:number[];allowUnevenLine?:boolean}
 function tracks(ids:string[],boxes:Record<string,Bounds>,axis:'x'|'y'):SmartTrack[]{
   const length=axis==='x'?'width':'height',sorted=[...ids].sort((a,b)=>boxes[a][axis]-boxes[b][axis]),groups:SmartTrack[]=[]
   let end=-Infinity
@@ -78,6 +78,7 @@ function sketchLineSelection(ids: string[], boxes: Record<string, Bounds>): Smar
     gapX: axis === 'x' ? value : 0, gapY: axis === 'y' ? value : 0,
     ...(axis === 'x' ? { gapsX: gaps } : { gapsY: gaps }),
     ...(even === null ? { unevenAxis: axis } : {}),
+    allowUnevenLine: true,
   }
 }
 /** Geometric inference only. Never changes parentage or treats auto-layout
@@ -103,7 +104,8 @@ export function smartSelection(doc:DesignDocument,page:string,ids:string[],publi
   if(x.length*y.length!==ids.length||x.some(c=>y.some(r=>c.ids.filter(id=>r.ids.includes(id)).length!==1)))return null
   const gapsX = trackGaps(x, 'x'), gapsY = trackGaps(y, 'y')
   const gapX = gap(gapsX), gapY = gap(gapsY)
-  if (gapX !== null && gapY !== null) return { ids: [...ids], boxes, x, y, gapX, gapY, gapsX, gapsY }
+  if (gapX !== null && gapY !== null) return { ids: [...ids], boxes, x, y, gapX, gapY, gapsX, gapsY,
+    ...(allowUnevenLine ? { allowUnevenLine: true } : {}) }
   // An irregular row or column can be respaced directly from the Inspector.
   // Grid inference and canvas reorder still require a uniform selection.
   const unevenAxis = y.length === 1 && gapX === null ? 'x' : x.length === 1 && gapY === null ? 'y' : null
@@ -112,7 +114,8 @@ export function smartSelection(doc:DesignDocument,page:string,ids:string[],publi
   if (unevenGaps.some(value => value < -0.01)) return null
   const average = unevenGaps.reduce((sum, value) => sum + value, 0) / unevenGaps.length
   return { ids: [...ids], boxes, x, y, gapX: gapX ?? average, gapY: gapY ?? average, unevenAxis,
-    ...(unevenAxis === 'x' ? { gapsX: gapsX } : { gapsY: gapsY }) }
+    ...(unevenAxis === 'x' ? { gapsX: gapsX } : { gapsY: gapsY }),
+    allowUnevenLine: true }
 }
 /**
  * Infer a same-parent row or column around a single selected Sketch layer.
@@ -155,7 +158,7 @@ export function smartSelectionForLayer(doc: DesignDocument, page: string, id: st
       const ids = ordered.slice(first, last + 1).map(entry => entry.id)
       const model = smartSelection(doc, page, ids, entries)
       if (model && model[cross].length === 1 && model[axis].length === ids.length)
-        models.set(ids.join('\n'), model)
+        models.set(ids.join('\n'), { ...model, allowUnevenLine: true })
     }
   }
   const [best, other] = [...models.values()].sort((a, b) => b.ids.length - a.ids.length)
@@ -177,13 +180,14 @@ export function smartSpacing(doc:DesignDocument,model:SmartSelection,axis:'x'|'y
   const gaps = axis === 'x' ? model.gapsX : model.gapsY
   const original = axis === 'x' ? model.gapX : model.gapY
   let cursor = model[axis][0].bounds[axis]
+  const perGap = index !== undefined && model.allowUnevenLine === true
   for (const [at, { bounds, ids }] of model[axis].entries()) {
     const delta = cursor - bounds[axis]
     for (const id of ids) positions[id] = axis === 'x' ? { x: delta, y: 0 } : { x: 0, y: delta }
-    // Dragging one gap handle adjusts only that gap; later tracks shift by the
-    // same delta instead of amplifying the pointer by their ordinal.
+    // Figma spacing handles redistribute every gap evenly; only lines that
+    // explicitly allow uneven spacing keep a single-gap drag.
     const currentGap = gaps?.[at] ?? original
-    cursor += bounds[length] + (index === undefined ? value : at === index ? value : currentGap)
+    cursor += bounds[length] + (perGap ? (at === index ? value : currentGap) : value)
   }
   return patchesFor(doc,positions)
 }
