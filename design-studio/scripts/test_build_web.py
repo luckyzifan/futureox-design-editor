@@ -1,5 +1,8 @@
 import importlib.util
+import json
 import os
+import shutil
+import sys
 from pathlib import Path
 import unittest
 import tempfile
@@ -173,6 +176,123 @@ class BuildWebTests(unittest.TestCase):
         ):
             with self.subTest(declarer=relative):
                 self.assertIn(relative, hashed)
+
+    def test_test_only_and_binary_sources_are_excluded_from_the_wasm_fingerprint(self):
+        args = build_web.argument_parser().parse_args([])
+        samples = (
+            'design-studio/crates/design-kernel/src/renderer_tests/cpu_frame.rs',
+            'design-studio/crates/design-kernel/src/font/tests/ending_truncation_tests.rs',
+            'design-studio/crates/design-kernel/src/paint/tests.rs',
+            'design-studio/crates/design-color/src/blend_prepared_tests.rs',
+            'design-studio/crates/design-kernel/src/bin/render.rs',
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            before = build_web.kernel_input_fingerprint(args, root)
+            for relative in samples:
+                with self.subTest(relative=relative):
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('test-only source', encoding='utf8')
+                    self.assertTrue(build_web._is_test_or_binary_source(relative))
+                    self.assertEqual(before, build_web.kernel_input_fingerprint(args, root))
+                    path.write_text('edited test-only source', encoding='utf8')
+                    self.assertEqual(before, build_web.kernel_input_fingerprint(args, root))
+            # Production sources in the same directories remain inputs.
+            for relative in (
+                'design-studio/crates/design-kernel/src/lib.rs',
+                'design-studio/crates/design-kernel/src/renderer.rs',
+            ):
+                with self.subTest(relative=relative):
+                    self.assertFalse(build_web._is_test_or_binary_source(relative))
+            prod = root / 'design-studio/crates/design-kernel/src/renderer.rs'
+            prod.write_text('production', encoding='utf8')
+            self.assertNotEqual(before, build_web.kernel_input_fingerprint(args, root))
+            # Vendor helper macros are production code even if their filename starts with test_.
+            self.assertFalse(build_web._is_test_or_binary_source(
+                'vendor/flo_curves/src/test_assert.rs'))
+        hashed = {relative for relative, _ in build_web._kernel_input_paths(build_web.ROOT)}
+        for relative in samples:
+            self.assertTrue((build_web.ROOT / relative).is_file(), relative)
+            self.assertNotIn(relative, hashed)
+        for relative in (
+            'design-studio/crates/design-kernel/src/lib.rs',
+            'design-studio/crates/design-kernel/src/renderer.rs',
+            'design-studio/crates/design-kernel/src/paint.rs',
+            'vendor/flo_curves/src/test_assert.rs',
+        ):
+            self.assertIn(relative, hashed)
+
+    def test_do_not_invoke_old_scanners_without_wasm_opt_in(self):
+        with patch.dict(os.environ, {'FUTUREOX_FASTSCAN_BIN': sys.executable}):
+            os.environ.pop('FUTUREOX_FASTSCAN', None)
+            self.assertIsNone(build_web._fastscan_binary())
+            os.environ['FUTUREOX_FASTSCAN'] = '0'
+            self.assertIsNone(build_web._fastscan_binary())
+            os.environ['FUTUREOX_FASTSCAN'] = '1'
+            self.assertEqual(build_web._fastscan_binary(), sys.executable)
+
+    def test_optional_fastscan_fingerprint_uses_request_and_fails_closed(self):
+        if os.name == 'nt':
+            self.skipTest('fake executable helper uses a POSIX shebang')
+        args = build_web.argument_parser().parse_args([])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'repo'
+            source = root / 'design-studio/crates/design-foundation/src/lib.rs'
+            source.parent.mkdir(parents=True)
+            source.write_text('pub fn canonical() {}', encoding='utf8')
+            capture = Path(directory) / 'request.json'
+            fake = Path(directory) / 'fastscan'
+            fake.write_text(
+                f'#!{sys.executable}\n'
+                'import json, pathlib, sys\n'
+                f'pathlib.Path({str(capture)!r}).write_bytes(sys.stdin.buffer.read())\n'
+                "print('a' * 64)\n",
+                encoding='utf8')
+            fake.chmod(0o755)
+            with patch.dict(os.environ, {'FUTUREOX_FASTSCAN_BIN': str(fake), 'FUTUREOX_FASTSCAN': '1'}):
+                self.assertEqual(build_web.kernel_input_fingerprint(args, root), 'a' * 64)
+            request = json.loads(capture.read_text('utf8'))
+            self.assertEqual(request['root'], str(root.resolve()))
+            self.assertEqual(request['files'], ['design-studio/crates/design-foundation/src/lib.rs'])
+            options = json.loads(request['options'])
+            self.assertEqual(options['profile'], 'release')
+            self.assertFalse(options['simd'] is None)
+            with patch.dict(os.environ, {'FUTUREOX_FASTSCAN': '0'}):
+                python_key = build_web.kernel_input_fingerprint(args, root)
+            self.assertEqual(python_key, build_web.kernel_input_fingerprint(args, root))
+            fake.write_text(
+                f'#!{sys.executable}\n'
+                'import sys\nsys.exit(7)\n', encoding='utf8')
+            fake.chmod(0o755)
+            with patch.dict(os.environ, {'FUTUREOX_FASTSCAN_BIN': str(fake), 'FUTUREOX_FASTSCAN': '1'}):
+                with self.assertRaises(RuntimeError):
+                    build_web.kernel_input_fingerprint(args, root)
+            fake.write_text(
+                f'#!{sys.executable}\n'
+                "print('not-a-digest')\n", encoding='utf8')
+            fake.chmod(0o755)
+            with patch.dict(os.environ, {'FUTUREOX_FASTSCAN_BIN': str(fake), 'FUTUREOX_FASTSCAN': '1'}):
+                with self.assertRaises(RuntimeError):
+                    build_web.kernel_input_fingerprint(args, root)
+
+    @unittest.skipUnless(shutil.which('go'), 'Go toolchain unavailable')
+    def test_go_fastscan_wasm_fingerprint_matches_python_fallback(self):
+        args = build_web.argument_parser().parse_args([])
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / 'fastscan'
+            subprocess.run(
+                ['go', 'build', '-o', str(binary), '.'],
+                cwd=str(build_web.ROOT / 'tools/fastscan'),
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            with patch.dict(os.environ, {'FUTUREOX_FASTSCAN': '0'}):
+                expected = build_web.kernel_input_fingerprint(args)
+            with patch.dict(os.environ, {'FUTUREOX_FASTSCAN': '1', 'FUTUREOX_FASTSCAN_BIN': str(binary)}):
+                actual = build_web.kernel_input_fingerprint(args)
+            self.assertEqual(actual, expected)
 
     def test_only_optional_names_removed(self):
         header = b'\0asm\1\0\0\0'

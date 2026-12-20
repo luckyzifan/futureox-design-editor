@@ -21,7 +21,7 @@
  */
 import type { Op } from './graph'
 import { documentPatch, equalValue, MAX_TRANSITION_IDS, peekChangedNodes } from '../document-patch'
-import { immutableDocument } from '../immutable-document'
+import { immutableDocument, projectedNode, projectedOrder, projectionRoot, hasSharedRoster } from '../immutable-document'
 import { localEditProof } from '../local-edit-proof'
 import { snapshotParent } from '../page-edit-scope'
 import { poseDocumentSource } from '../pose-document'
@@ -400,24 +400,23 @@ export function compileEditOps(before: DesignDocument, after: DesignDocument): C
   const pose=poseDocumentSource(before,after)
   if(pose){
     // Preserve the existing node-map wire order for a multi-target batch.
-    const ids=Object.keys(pose),order=ids.length>1?Object.keys(before.nodes).filter(id=>Object.hasOwn(pose,id)):ids
-    return {mode:'ops',ops:order.filter(id=>!equalValue(before.nodes[id].transform,pose[id]))
+    const order=projectedOrder(before,Object.keys(pose))
+    return {mode:'ops',ops:order.filter(id=>!equalValue(projectedNode(before,id).transform,pose[id]))
       .map(id=>({type:'setTransform' as const,id,matrix:[...pose[id]]}))}
   }
   // Page pseudo nodes do not update GraphApi.base.pages. Include every base
   // field, including unknown forward-compatible metadata, in this comparison.
-  const { nodes: _beforeNodes, ...beforeBase } = before
-  const { nodes: _afterNodes, ...afterBase } = after
+  const beforeBase = projectionRoot(before), afterBase = projectionRoot(after)
   if (!equalValue(beforeBase, afterBase)) return replacement('document metadata changed')
   try {
-    const appended = compileSingleLeafAppend(before, after)
+    const appended = !hasSharedRoster(before,after) && compileSingleLeafAppend(before, after)
     if (appended) return { mode: 'ops', ops: appended }
     const local = localEditProof(before, after)
     if (local?.ids.length === 1) {
       const ops: Op[] = []
       let complete = true
       for (const id of local.ids) {
-        const batch = scalarOps(id, before.nodes[id], after.nodes[id])
+        const batch = scalarOps(id, projectedNode(before,id), projectedNode(after,id))
         if (!batch) { complete = false; break }
         ops.push(...batch)
       }
@@ -432,8 +431,8 @@ export function compileEditOps(before: DesignDocument, after: DesignDocument): C
     // wire ordering when the batch could actually consist of poses.
     const changes = Object.keys(patch.nodes)
     if (changes.length > 1 && changes.length <= MAX_TRANSITION_IDS &&
-        changes.every(id => before.nodes[id] && patch.nodes[id] && before.nodes[id].transform !== patch.nodes[id]?.transform)) {
-      const poses = sparseTransformOps(before.nodes, after.nodes)
+        changes.every(id => projectedNode(before,id) && patch.nodes[id] && projectedNode(before,id).transform !== patch.nodes[id]?.transform)) {
+      const poses = sparseTransformOps(before, after, changes)
       if (poses) return { mode: 'ops', ops: poses }
     }
     const unmoved = compileUnmovedContent(before, after, patch)
@@ -456,7 +455,7 @@ function compileChildReorder(before: DesignDocument, after: DesignDocument, patc
   const ids = Object.keys(patch.nodes)
   if (ids.length !== 1) return
   const id = ids[0]
-  const prior = before.nodes[id]
+  const prior = projectedNode(before,id)
   const next = patch.nodes[id]
   if (!prior || !next || prior.id !== id || next.id !== id) return
   if (prior.children === next.children || prior.children.length !== next.children.length) return
@@ -476,13 +475,14 @@ function compileChildReorder(before: DesignDocument, after: DesignDocument, patc
 /** Check actual node membership and every distinct record. The public
  * document can be versioned in place, so caller hints cannot certify a diff.
  * A pose edits no child list. The original node order is also the op order. */
-function sparseTransformOps(before: DesignDocument['nodes'], after: DesignDocument['nodes']): Op[] | undefined {
-  const ids = Object.keys(before)
-  if (ids.length !== Object.keys(after).length) return
+function sparseTransformOps(before: DesignDocument, after: DesignDocument, changes:string[]): Op[] | undefined {
+  const shared = hasSharedRoster(before,after)
+  const ids = shared ? projectedOrder(before,changes) : Object.keys(before.nodes)
+  if (!shared && ids.length !== Object.keys(after.nodes).length) return
   const ops: Op[] = []
   for (const id of ids) {
-    if (!Object.hasOwn(after, id)) return
-    const a = before[id], b = after[id]
+    if (!shared && !Object.hasOwn(after.nodes, id)) return
+    const a = projectedNode(before,id), b = projectedNode(after,id)
     if (a === b) continue
     if (ops.length >= MAX_TRANSITION_IDS || a.id !== id || b.id !== id || a.transform === b.transform) return
     const change = scalarOps(id, a, b)
@@ -512,7 +512,7 @@ function compileUnmovedContent(before: DesignDocument, after: DesignDocument, pa
   if (!ids.length) return
   const ops: Op[] = []
   for (const id of ids) {
-    const prior = before.nodes[id]
+    const prior = projectedNode(before,id)
     const next = patch.nodes[id]
     if (!prior || !next || prior.id !== id || next.id !== id) return
     if (!Array.isArray(prior.children) || !Array.isArray(next.children) || !sameChildren(prior.children, next.children)) return
@@ -535,7 +535,7 @@ function compileStableNode(before: DesignDocument, after: DesignDocument, patch:
   const ids = Object.keys(patch.nodes)
   if (ids.length !== 1) return
   const id = ids[0]
-  const prior = before.nodes[id]
+  const prior = projectedNode(before,id)
   const next = patch.nodes[id]
   if (!prior || !next) return
   if (prior.children.length !== next.children.length || prior.children.some((child, index) => child !== next.children[index])) return
