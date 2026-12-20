@@ -1,3 +1,5 @@
+import { findParentInDoc } from './document-tree'
+import { sketchTextFragments } from './sketch-text-fragments'
 import type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
 export type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
 import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension, sketchTextSpacingStyle } from './sketch-text-spacing'
@@ -331,27 +333,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     return cachedStaged
   }
-  function findParentInDoc(doc: DesignDocument, id: string): { parentId?: string; pageId: string } {
-    for (const page of doc.pages) {
-      if (page.children.includes(id)) return { parentId: page.id, pageId: page.id }
-    }
-    for (const [candidateId, candidate] of Object.entries(doc.nodes)) {
-      if (candidate.children.includes(id)) {
-        // Walk up to find owning page
-        let cur = candidateId
-        for (let guard = 0; guard < 256; guard++) {
-          const owningPage = doc.pages.find(p => p.children.includes(cur))
-          if (owningPage) return { parentId: candidateId, pageId: owningPage.id }
-          const nextParent = Object.entries(doc.nodes).find(([, n]) => n.children.includes(cur))?.[0]
-          if (!nextParent) break
-          cur = nextParent
-        }
-        return { parentId: candidateId, pageId: doc.pages[0]?.id ?? '' }
-      }
-    }
-    return { parentId: undefined, pageId: doc.pages[0]?.id ?? '' }
-  }
-
   function failIfReplaced() {
     if (editor.state.doc.id !== documentId || editor.sessionGeneration !== sessionId)
       throw new PluginApiError('document_changed', 'The open document changed while the plugin was running')
@@ -2565,6 +2546,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         commands.push(command)
         markCommandsDirty()
         return null
+      }
+      if (op === 'readSketchTextFragments') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        return sketchTextFragments(stagedView().document, id)
       }
       if (op === 'readSketchTextSpacing' || op === 'writeSketchTextSpacing') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
