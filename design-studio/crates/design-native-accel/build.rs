@@ -31,6 +31,8 @@ fn main() {
         "csrc/cpu_features.h",
         "csrc/cpu_features.c",
         "csrc/simd_scan.c",
+        "csrc/png_filter_simd.h",
+        "csrc/png_filter_simd.c",
         "csrc/sha256_hw.h",
         "csrc/sha256_hw.c",
         "csrc/platform_shm.h",
@@ -50,6 +52,9 @@ fn main() {
         "csrc/scanline_simd.hpp",
         "csrc/scanline_simd.cpp",
         "csrc/aarch64_scanline_kernels.S",
+        "csrc/box_blur_simd.hpp",
+        "csrc/box_blur_simd.cpp",
+        "csrc/aarch64_blur_pixel_kernels.S",
     ] {
         println!("cargo::rerun-if-changed={file}");
     }
@@ -84,6 +89,7 @@ fn main() {
         .include("csrc")
         .file("csrc/cpu_features.c")
         .file("csrc/simd_scan.c")
+        .file("csrc/png_filter_simd.c")
         .file("csrc/sha256_hw.c")
         .file("csrc/platform_shm.c")
         .file("csrc/android_font_ndk.c")
@@ -118,6 +124,7 @@ fn main() {
             .file("csrc/aarch64_kernels.S")
             .file("csrc/aarch64_diff_kernels.S")
             .file("csrc/aarch64_scanline_kernels.S")
+            .file("csrc/aarch64_blur_pixel_kernels.S")
             .opt_level(3);
         asm_build.compile("futureox_native_accel_asm");
     }
@@ -132,6 +139,7 @@ fn main() {
         .file("csrc/spatial_simd.cpp")
         .file("csrc/image_mipmap_simd.cpp")
         .file("csrc/scanline_simd.cpp")
+        .file("csrc/box_blur_simd.cpp")
         .opt_level(3);
     if aarch64_asm {
         cpp_build.define("FUTUREOX_HAVE_AARCH64_ASM", None);

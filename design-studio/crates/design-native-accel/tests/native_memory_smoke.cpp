@@ -5,12 +5,14 @@
 // cover more than happy-path unit tests.
 
 #include "android_font_ndk.h"
+#include "box_blur_simd.hpp"
 #include "cpu_features.h"
 #include "gpu_buffer_simd.hpp"
 #include "image_mipmap_simd.hpp"
 #include "pixel_simd.hpp"
 #include "platform_shm.h"
 #include "scanline_simd.hpp"
+#include "png_filter_simd.h"
 #include "sha256_hw.h"
 #include "spatial_simd.hpp"
 
@@ -410,11 +412,67 @@ static void exercise_scanline_and_f16_kernels() {
     CHECK(futureox_cpp_simd_fill_opaque_solid_masked_f32x4(nullptr, nullptr, 0, color) == 0);
 }
 
+static void exercise_png_and_box_blur_kernels() {
+    // PNG row unfilter: all 5 filter modes + invalid filter fail-closed.
+    for (size_t bpp : {size_t{1}, size_t{3}, size_t{4}}) {
+        const size_t width = 67u;
+        const size_t rows = 5u;
+        std::vector<uint8_t> encoded(rows * (width + 1u), 0u);
+        for (size_t r = 0; r < rows; ++r) {
+            encoded[r * (width + 1u)] = static_cast<uint8_t>(r);
+            for (size_t i = 0; i < width; ++i) {
+                encoded[r * (width + 1u) + 1u + i] = static_cast<uint8_t>((r * 31u + i * 7u) & 0xFFu);
+            }
+        }
+        std::vector<uint8_t> out(rows * width, 0u);
+        CHECK(futureox_simd_png_unfilter_rows(
+                  encoded.data(), encoded.size(), width, bpp, out.data(), out.size()) == 0);
+        encoded[0] = 5u;
+        CHECK(futureox_simd_png_unfilter_rows(
+                  encoded.data(), encoded.size(), width, bpp, out.data(), out.size()) != 0);
+    }
+    CHECK(futureox_simd_png_unfilter_rows(nullptr, 0u, 4u, 4u, nullptr, 0u) != 0);
+
+    // f32 unit-exponent bounds scanner.
+    std::vector<float> unit(131u, 0.5f);
+    unit[0] = 0.0f;
+    unit[130] = 1.0f;
+    uint32_t max_bits = 0u;
+    uint32_t min_nz = 0u;
+    CHECK(futureox_simd_f32_unit_exponent_bounds(unit.data(), unit.size(), &max_bits, &min_nz) == 1);
+    CHECK(max_bits == 0x3F800000u);
+    CHECK(min_nz == 0x3F000000u);
+    unit[65] = -0.0f;
+    CHECK(futureox_simd_f32_unit_exponent_bounds(unit.data(), unit.size(), &max_bits, &min_nz) == 0);
+
+    // Exact binary64 RGBA sliding box blur.
+    const size_t blur_len = 73u;
+    std::vector<float> blur_src(blur_len * 4u);
+    std::vector<float> blur_dst(blur_len * 4u, 0.0f);
+    for (size_t i = 0; i < blur_src.size(); ++i) {
+        blur_src[i] = static_cast<float>(i % 256u) / 255.0f;
+    }
+    futureox_cpp_simd_box_blur_exact_rgba_f32(blur_src.data(), blur_dst.data(), blur_len, 7u, 0);
+    futureox_cpp_simd_box_blur_exact_rgba_f32(blur_src.data(), blur_dst.data(), blur_len, 7u, 1);
+    CHECK(std::isfinite(blur_dst[0]) && std::isfinite(blur_dst[blur_len * 4u - 1u]));
+
+    // Premultiplied sRGB8 -> RGBA32F batch conversion.
+    const size_t px_count = 67u;
+    std::vector<uint8_t> rgba8(px_count * 4u);
+    std::vector<float> pm_f32(px_count * 4u, 0.0f);
+    for (size_t i = 0; i < rgba8.size(); ++i) {
+        rgba8[i] = static_cast<uint8_t>((i * 53u + 11u) & 0xFFu);
+    }
+    futureox_cpp_simd_premultiplied_srgb8_to_f32(rgba8.data(), pm_f32.data(), px_count);
+    CHECK(pm_f32[3] == static_cast<float>(rgba8[3]) / 255.0f);
+}
+
 int main() {
     exercise_cpu_feature_detector();
     exercise_host_topology();
     exercise_pixel_and_buffer_kernels();
     exercise_scanline_and_f16_kernels();
+    exercise_png_and_box_blur_kernels();
     exercise_scanners_and_sha();
     exercise_platform_bridges();
     if (failures != 0) {

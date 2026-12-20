@@ -83,6 +83,16 @@ fn filter_exact_edge_line<const CLAMP_EDGES: bool, const CHANNELS: usize>(
     if len == 0 {
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if CHANNELS == 4 {
+        crate::native_accel::box_blur_exact_rgba_flat(
+            source.as_flattened(),
+            dest.as_flattened_mut(),
+            radius,
+            CLAMP_EDGES,
+        );
+        return;
+    }
     let denominator = f64::from(2 * radius as i32 + 1);
     let mut sum = [0_f64; CHANNELS];
     // Window at 0: samples 0..=radius, bounded by the line or by its edge.

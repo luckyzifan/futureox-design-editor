@@ -97,3 +97,38 @@ fn float_and_byte_vector_shaders_parse() {
         "exact rational filter shader unexpectedly declares module-scope var<private>: {filter_private:?}"
     );
 }
+
+#[test]
+fn coverage64_and_prefix_shaders_keep_register_only_arithmetic_and_reuse_pairs() {
+    let coverage64_wgsl = include_str!("../../design-gpu-packet/shaders/coverage64.wgsl");
+    let coverage64_glsl = include_str!("../../../../frontend/design-client/src/kernel/gpu/coverage64.glsl");
+    let prefix128 = include_str!("../../../../frontend/design-client/src/kernel/gpu/prefix-int128.wgsl");
+    let prefix256 = include_str!("../../../../frontend/design-client/src/kernel/gpu/prefix-int256.wgsl");
+    let certified_prefix =
+        include_str!("../../../../frontend/design-client/src/kernel/gpu/certified-prefix.wgsl");
+
+    assert!(
+        !coverage64_wgsl.contains("array<u32,4>"),
+        "coverage64.wgsl cvProduct must stay register-only without local array<u32,4>"
+    );
+    assert!(
+        !coverage64_wgsl.contains("for(var i:u32=0u;i<4u"),
+        "coverage64.wgsl must avoid dynamic vec4 indexing loops"
+    );
+    assert!(
+        !coverage64_glsl.contains("uint words[4]"),
+        "generated coverage64.glsl must match register-only cvProduct"
+    );
+    assert!(
+        !prefix128.contains("for(var i=0u;i<4u"),
+        "prefix-int128.wgsl must use straight-line register component ops"
+    );
+    assert!(
+        !certified_prefix.contains("prefixValueAt(base,x)"),
+        "certified-prefix.wgsl must reuse afterCenter.sum - middle.sum"
+    );
+    assert!(
+        !prefix256.contains("prefixValueAt(base,x)"),
+        "prefix-int256.wgsl must reuse afterCenter.sum - middle.sum"
+    );
+}

@@ -9,6 +9,7 @@
 
 pub mod android_font;
 pub mod apple_iosurface;
+pub mod box_blur_simd;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cpu_features;
 pub mod float16_simd;
@@ -17,6 +18,7 @@ pub mod gpu_frame_slots;
 pub mod image_mipmap_simd;
 pub mod pixel_simd;
 pub mod platform_shm;
+pub mod png_filter_simd;
 pub mod preview_q12;
 pub mod scanline_simd;
 pub mod sha256_hw;
@@ -25,6 +27,11 @@ pub mod spatial_simd;
 pub use android_font::android_match_system_font_file;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use apple_iosurface::AppleIoSurfaceSlot;
+pub use box_blur_simd::{
+    box_blur_exact_rgba_f32, box_blur_exact_rgba_flat, premultiplied_srgb8_to_f32,
+    premultiplied_srgb8_to_pixels, scalar_box_blur_exact_rgba_f32,
+    scalar_premultiplied_srgb8_to_f32,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use cpu_features::{CpuFeatures, SimdBackend};
 pub use float16_simd::{decode_f16, decode_f16_into, encode_f16, encode_f16_into};
@@ -55,6 +62,10 @@ pub use scanline_simd::{
     box_blur_exact_alpha_line, box_blur_exact_rgba_line, exact_line_by_exponents,
     fill_opaque_solid_masked, scalar_box_blur_exact_line, scalar_exact_line_by_exponents,
     scalar_fill_opaque_solid_masked, scalar_shade_solid_normal_masked, shade_solid_normal_masked,
+};
+pub use png_filter_simd::{
+    f32_unit_exponent_bounds, png_unfilter_rows, scalar_f32_unit_exponent_bounds,
+    scalar_png_unfilter_rows,
 };
 pub use sha256_hw::{
     Sha256Stream, digest32_to_hex, sha256_digest, sha256_hex, sha256_hw_supported,

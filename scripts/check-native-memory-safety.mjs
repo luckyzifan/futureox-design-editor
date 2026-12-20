@@ -15,6 +15,7 @@ const repoRootDefault = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 export const NATIVE_SAFETY_C_UNITS = Object.freeze([
   'cpu_features.c',
   'simd_scan.c',
+  'png_filter_simd.c',
   'sha256_hw.c',
   'platform_shm.c',
   'android_font_ndk.c',
@@ -26,6 +27,7 @@ export const NATIVE_SAFETY_CPP_UNITS = Object.freeze([
   'spatial_simd.cpp',
   'image_mipmap_simd.cpp',
   'scanline_simd.cpp',
+  'box_blur_simd.cpp',
 ])
 
 export function haveCompiler(bin) {
