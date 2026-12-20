@@ -1,3 +1,4 @@
+import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension, sketchTextSpacingStyle } from './sketch-text-spacing'
 import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
 import { parameterValues, type PluginParameterValue } from './parameter-values'
 import { prepareSketchDataSupplier } from '../../sketch-data'
@@ -71,6 +72,7 @@ type Command =
   | { type: 'sketchSection'; id: string; parentId: string; name: string; box: { x: number; y: number; width: number; height: number }; childTransforms: Map<string, Matrix> }
   | { type: 'create'; id: string; kind: Kind; assignments: Assignment[]; sketchOrdinary?: true }
   | { type: 'update'; id: string; assignments: Assignment[] }
+  | { type: 'sketchTextSpacing'; id: string; mode: ReturnType<typeof requireSketchTextSpacing> }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; working: Working }
   | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textStyleChanged?: boolean; textRuns: TextRun[] }
@@ -219,7 +221,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let undoGroupTail: CommittedEditReceipt | undefined
   const amendLastForMutation = () => undoGroupTail
   const noteMutationCommitted = (receipt: CommittedEditReceipt | undefined) => { undoGroupTail = receipt }
-  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension, ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension] : [])], {
+  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension, ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension] : [])], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
   })
@@ -1062,6 +1064,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       } else if (command.type === 'rescaleGeometry') {
         synthetic.set(command.id, cloneWorking(command.working))
         ops.push({ method: 'node.update', params: { ids: [command.id], patch: command.patch } })
+      } else if (command.type === 'sketchTextSpacing') {
+        const working = synthetic.get(command.id) ?? fromDocument(command.id)
+        working.textStyle = sketchTextSpacingStyle(working, command.mode) ?? null
+        synthetic.set(command.id, working)
+        ops.push({ method: 'plugin.sketch.textSpacing', params: { id: command.id, mode: command.mode } })
       } else if (command.type === 'sketchFitGeometry') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
         Object.assign(working, command.patch)
@@ -2584,6 +2591,25 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         commands.push(command)
         markCommandsDirty()
+        return null
+      }
+      if (op === 'readSketchTextSpacing' || op === 'writeSketchTextSpacing') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        const view = stagedView()
+        const layer = view.document.nodes[id]
+        if (!layer || layer.kind !== 'text') throw new PluginApiError('invalid_kind', 'Sketch typesetter requires an authored text layer')
+        const current = sketchTextSpacing(view.document, layer)
+        if (op === 'readSketchTextSpacing') return current
+        requireDesignWrite()
+        const mode = requireSketchTextSpacing(body.mode)
+        if (current === mode && (sketchTextSpacingStyle(layer, mode)?.lineBoxBaseline === layer.textStyle?.lineBoxBaseline)) return null
+        ensureRoom()
+        const command: Command = { type: 'sketchTextSpacing', id, mode }
+        const preview = api.preview(compile([...commands, command], editor.state.page))
+        commands.push(command)
+        markCommandsDirty()
+        workingPreview.set(id, workingFromNode(id, preview.document.nodes[id]))
         return null
       }
       if (op === 'fitSketchGroup') {
