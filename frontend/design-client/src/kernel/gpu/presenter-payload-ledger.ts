@@ -47,6 +47,11 @@ export class PresenterPayloadLedger {
     if (this.idle && this.idle.bytes > remaining) this.idle.trim(this.idle.bytes - remaining)
     return true
   }
+  /** Probe optional display work without reserving bytes or waiting for
+   * retirement. The real allocation must still use reserve(). */
+  canPresent(bytes:number) {
+    return !this.closed && Number.isSafeInteger(bytes) && bytes>0 && this.fits(bytes,'surface')
+  }
   private admit(bytes: number, kind: PayloadKind) {
     const token = Object.freeze({ bytes, kind })
     this.entries.set(token, { token, state: 'reserved' })

@@ -9,8 +9,8 @@ import { AutomationError } from '../../automation/types'
 import { emptySystem, variableValue as resolveVariableValue } from '../../design-system'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
 import { fitBounds } from '../../canvas-camera'
-import { selectionParentBounds } from '../../canvas-view'
-import { frameCropPatches } from '../../selection-properties'
+import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-node-bindings'
+import { sketchGroupFitPatches, sketchOrdinaryGroupExtension } from './sketch-ordinary-group'
 import { prepareSelectionScaleBake, SelectionScaleError } from '../../selection-scale'
 import type { CommittedEditReceipt, Editor } from '../../engine'
 import { hasSchema38Features } from '../../schema-features'
@@ -30,7 +30,7 @@ import { PLUGIN_FETCH_METHODS, matchNetworkAccess, pluginFetchHeaders, type Plug
 import { figmaColorToDocumentColor, hexToFigmaColor } from './colors'
 import { boolean, finite, record, shortText } from './value-guards'
 import {
-  BLEND_TO_FIGMA, FIGMA_TO_BLEND, blankStroke, mapEffects, mapFills, mapStrokePaint,
+  BLEND_TO_FIGMA, FIGMA_TO_BLEND, blankStroke, mapEffects, mapFills, mapNodeFills, mapStrokePaint,
   toFigmaEffects, toFigmaFills, type PluginImage,
 } from './figma-paints'
 import { PluginApiError, PluginClosed } from './errors'
@@ -66,7 +66,7 @@ type Assignment = { key: string; value: unknown }
 type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
 type Command =
   | { type: 'sketchSection'; id: string; parentId: string; name: string; box: { x: number; y: number; width: number; height: number }; childTransforms: Map<string, Matrix> }
-  | { type: 'create'; id: string; kind: Kind; assignments: Assignment[] }
+  | { type: 'create'; id: string; kind: Kind; assignments: Assignment[]; sketchOrdinary?: true }
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; working: Working }
@@ -104,6 +104,7 @@ type Working = {
   height: number
   radii: [number, number, number, number]
   strokes: Stroke[]
+  fills: Paint[]
   strokePrefs: StrokeStylePrefs
   layout: AutoLayout | null
   counterAxisLinked: boolean
@@ -215,7 +216,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let undoGroupTail: CommittedEditReceipt | undefined
   const amendLastForMutation = () => undoGroupTail
   const noteMutationCommitted = (receipt: CommittedEditReceipt | undefined) => { undoGroupTail = receipt }
-  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension], {
+  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension, ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension] : [])], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
   })
@@ -242,9 +243,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const systemFonts = options.systemFonts
   const systemFontAliases = new Map<string, string>()
   const systemFaceImports = new Map<string, string>()
-  /** System faces loaded during the current plugin turn. Their font.import
-   * operations commit atomically with the turn's other mutations at flush, so
-   * a failed or abandoned turn leaves no unused document font or undo entry. */
+  /** A preload is available to staged layout across read-only turns. Only
+   * flush imports with authored operations. A preload alone must not change
+   * the document, create an undo entry or split a later text edit. */
   const pendingFonts = new Map<string, PendingFontImport>()
   let fontJobSerial = 0
   let exportJobSerial = 0
@@ -420,12 +421,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function pendingOpCount() {
     return pendingFonts.size + commands.length + (options.sketchCompatibility
-      ? commands.filter(command => command.type === 'sketchSection' && command.childTransforms.size > 0).length
+      ? commands.filter(command => command.type === 'sketchSection' ? command.childTransforms.size > 0 : command.type === 'create' && command.sketchOrdinary).length
       : 0)
   }
-  function ensureRoom() {
+  function ensureRoom(cost = 1) {
     requireDesignWrite()
-    if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flushQueued()
+    if (pendingOpCount() + cost > PLUGIN_LIMITS.batchOps) flushQueued()
   }
   function hasMove(id: string) {
     return commands.some(command => command.type === 'move' && command.id === id)
@@ -442,22 +443,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function cloneWorking(w: Working): Working {
     return {
-      kind: w.kind,
+      ...w,
       transform: [...w.transform] as Matrix,
-      width: w.width,
-      height: w.height,
       radii: [...w.radii] as Working['radii'],
       strokes: structuredClone(w.strokes),
       strokePrefs: { ...w.strokePrefs },
       layout: w.layout ? structuredClone(w.layout) : null,
-      counterAxisLinked: w.counterAxisLinked,
       sizing: w.sizing ? structuredClone(w.sizing) : null,
       constraints: w.constraints ? structuredClone(w.constraints) : null,
       textStyle: w.textStyle ? structuredClone(w.textStyle) : null,
-      fontSize: w.fontSize,
-      text: w.text,
-      italic: w.italic,
-      textDecoration: w.textDecoration,
       textRuns: w.textRuns ? structuredClone(w.textRuns) : undefined,
     }
   }
@@ -704,7 +698,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function defaults(kind: Kind, id?: string): Working {
     const [width, height] = CREATE_SIZE[kind] ?? [100, 100]
     return {
-      kind, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: [],
+      kind, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: [], fills: [],
       strokePrefs: id ? { ...(committedStrokePrefs.get(id) ?? {}) } : {},
       layout: null, counterAxisLinked: false, sizing: null, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
       fontSize: 28, text: '', italic: false, textDecoration: 'NONE',
@@ -724,6 +718,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       height: node.height,
       radii: [...node.radii] as Working['radii'],
       strokes: structuredClone(node.strokes),
+      fills: node.fills,
       strokePrefs,
       layout: node.layout ? structuredClone(node.layout) : null,
       counterAxisLinked: counterAxisSpacingLinked(pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument), id),
@@ -770,7 +765,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const blend = FIGMA_TO_BLEND[String(value)]
       if (!blend) throw new PluginApiError('unsupported_api', `Blend mode ${String(value)} is not available`)
       patch.blend = blend
-    } else if (key === 'fills') patch.fills = mapFills(value, images)
+    } else if (key === 'fills') {
+      working.fills = mapNodeFills(value, images, nodeId, working.fills)
+      patch.fills = working.fills
+    }
     else if (key === 'strokes') {
       if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'strokes must be an array of at most 16 strokes')
       const prev = working.strokes[0]
@@ -1034,6 +1032,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           method: 'node.create',
           params: { id: command.id, kind: command.kind, parentId: page, x: working.transform[4], y: working.transform[5], width: working.width, height: working.height, ...(Object.keys(patch).length ? { patch } : {}) },
         })
+        if (command.sketchOrdinary) ops.push({ method: 'plugin.sketch.markOrdinaryGroup', params: { id: command.id } })
       } else if (command.type === 'sketchSection') {
         const { id, parentId, name, box, childTransforms } = command
         parentById.set(id, parentId)
@@ -1135,7 +1134,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return ops
   }
   function flushQueued() {
-    if (flushing || (!commands.length && !pluginStoreDirty && !pendingFonts.size)) return
+    if (flushing || (!commands.length && !pluginStoreDirty)) return
     flushing = true
     const list = commands.splice(0)
     const dirty = pluginStoreDirty
@@ -1290,6 +1289,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }))
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
+      ...(options.sketchCompatibility && type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true'
+        ? { sketchOrdinaryGroup: true } : {}),
       ...(type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE'
         ? { numberOfFixedChildren: fixedChildCount(node, doc), layoutGrids } : {}),
       width: node.width,
@@ -1299,7 +1300,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       absoluteTransform: toTransform(worldMatrix(doc, id)),
       absoluteBoundingBox: absoluteBox(id, node, doc),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL',
-      fills: toFigmaFills(node.fills, images, imageUrls),
+      fills: toFigmaFills(node.fills, images, imageUrls, id),
       strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls)[0], strokeWeight: item.width })),
       strokeWeight: firstStroke?.width ?? prefs?.weight ?? 1,
       strokeAlign: (firstStroke?.align ?? prefs?.align ?? 'center').toUpperCase(),
@@ -2446,13 +2447,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         for (const nodeId of [id, ...ids]) workingPreview.set(nodeId, workingFromNode(nodeId, next.nodes[nodeId]!))
         return { id }
       }
-      if (op === 'create') {
-        const kind = body.kind
+      if (op === 'create' || op === 'createSketchOrdinaryGroup') {
+        const ordinary = op === 'createSketchOrdinaryGroup'
+        if (ordinary && !options.sketchCompatibility)
+          throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const kind = ordinary ? 'frame' : body.kind
         if (typeof kind !== 'string' || !KINDS.has(kind as Kind) || kind === 'group')
           throw new PluginApiError('unsupported_api', `Cannot create ${String(kind)}`)
-        ensureRoom()
+        ensureRoom(ordinary ? 2 : 1)
         const id = crypto.randomUUID()
-        commands.push({ type: 'create', id, kind: kind as Kind, assignments: [] })
+        commands.push({ type: 'create', id, kind: kind as Kind, assignments: [], ...(ordinary ? { sketchOrdinary: true as const } : {}) })
         workingPreview.set(id, defaults(kind as Kind, id))
         markCommandsDirty()
         return { id }
@@ -2565,34 +2569,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         requireDesignWrite()
         const id = shortText(body.id, 'id', 80)
-        const doc = stagedView().document
-        const node = doc.nodes[id]
-        if (!node) throw new PluginApiError('not_found', 'Group does not exist')
-        if ((node.kind !== 'frame' && node.kind !== 'group') || (node.layout && node.layout.mode !== 'none'))
-          throw new PluginApiError('unsupported_api', 'Adjust to Fit requires an ordinary Sketch group')
-        if (!node.children.length) return null
-        const parents = allParents(doc)
-        for (let cursor: string | undefined = id; cursor !== undefined; cursor = parents.get(cursor)) {
-          if (doc.nodes[cursor]?.locked) throw new PluginApiError('locked', 'Group or its parent is locked')
-          if (cursor === id) {
-            const parent = doc.nodes[parents.get(cursor) ?? '']
-            if (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute)
-              throw new PluginApiError('unsupported_api', 'Adjust to Fit cannot rebase a group positioned by its parent layout')
-          }
-        }
-        const box = unionBounds(node.children.map(child => selectionParentBounds(doc, child)))
-        if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0)
-          throw new PluginApiError('invalid_value', 'Group children do not have a finite non-empty bounds')
-        const near = (a: number, b: number) => Math.abs(a - b) <= 1e-10 * Math.max(1, Math.abs(b))
-        if (near(box.x, 0) && near(box.y, 0) && near(box.width, node.width) && near(box.height, node.height)) return null
-        const origin = apply(node.transform, { x: box.x, y: box.y })
-        const patches = Object.entries(frameCropPatches(doc, id, {
-          transform: [node.transform[0], node.transform[1], node.transform[2], node.transform[3], origin.x, origin.y],
-          width: box.width,
-          height: box.height,
-        }))
-        if (patches.some(([target]) => doc.nodes[target]?.locked))
-          throw new PluginApiError('locked', 'A group child is locked')
+        const patches = sketchGroupFitPatches(stagedView().document, id)
+        if (!patches.length) return null
         // Keep the group and all children in one guarded, undoable batch.
         if (compile(commands, editor.state.page).length + patches.length + Number(pluginStoreDirty) > PLUGIN_LIMITS.batchOps)
           throw new PluginApiError('plugin_limit', 'Group fit exceeds the plugin edit batch limit')

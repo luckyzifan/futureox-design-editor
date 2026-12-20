@@ -23,6 +23,7 @@ mapped-source-snapshot = ["futureox-design-kernel/mapped-source-snapshot"]
 multi-call = ["dep:futureox-design-gpu"]
 
 [dependencies]
+tempfile = { version = "=3.27.0", default-features = false }
 futureox-design-foundation = { path = "../design-foundation" }
 futureox-design-runtime = { path = "../design-runtime" }
 futureox-design-kernel = { path = "../design-kernel" }
@@ -43,7 +44,6 @@ mimalloc = "0.1.52"
 
 [target.'cfg(windows)'.dependencies]
 same-file = "=1.0.6"
-tempfile = { version = "=3.27.0", default-features = false }
 winreg = "=0.56.0"
 
 [dev-dependencies]
