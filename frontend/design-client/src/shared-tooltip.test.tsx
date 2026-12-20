@@ -80,6 +80,88 @@ test('shared tooltip tears down when its control becomes disabled mid-hover', as
   expect(document.querySelector('[role="tooltip"]')).toBeNull()
 })
 
+test('shared tooltip positions non-toolbar chrome buttons inside the viewport and restores title on leave and unmount', async () => {
+  Object.defineProperty(dom.window, 'innerWidth', { value: 1200, configurable: true })
+  Object.defineProperty(dom.window, 'innerHeight', { value: 800, configurable: true })
+  await act(async () => root.render(<>
+    <SharedTooltipHost />
+    <header className="editor-header">
+      <button type="button" data-testid="header-btn" title="Zoom to fit (⇧1)">100%</button>
+    </header>
+    <aside className="layers-panel">
+      <button type="button" data-testid="layers-btn" title="Collapse layers (⌥L)">collapse</button>
+    </aside>
+    <aside className="inspector">
+      <button type="button" data-testid="inspector-btn" title="Add fill">add</button>
+    </aside>
+  </>))
+
+  const headerBtn = document.querySelector<HTMLButtonElement>('[data-testid="header-btn"]')!
+  const layersBtn = document.querySelector<HTMLButtonElement>('[data-testid="layers-btn"]')!
+  const inspectorBtn = document.querySelector<HTMLButtonElement>('[data-testid="inspector-btn"]')!
+
+  // Near top edge -> flips below anchor
+  vi.spyOn(headerBtn, 'getBoundingClientRect').mockReturnValue({
+    left: 200, right: 260, top: 6, bottom: 32, width: 60, height: 26, x: 200, y: 6, toJSON() {},
+  } as DOMRect)
+  // Mid-left -> sits above anchor
+  vi.spyOn(layersBtn, 'getBoundingClientRect').mockReturnValue({
+    left: 40, right: 80, top: 300, bottom: 324, width: 40, height: 24, x: 40, y: 300, toJSON() {},
+  } as DOMRect)
+  // Near right edge -> clamped inside viewport
+  vi.spyOn(inspectorBtn, 'getBoundingClientRect').mockReturnValue({
+    left: 1160, right: 1192, top: 240, bottom: 264, width: 32, height: 24, x: 1160, y: 240, toJSON() {},
+  } as DOMRect)
+
+  const originalProtoRect = dom.window.HTMLElement.prototype.getBoundingClientRect
+  vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.getAttribute('role') === 'tooltip') {
+      return { left: 0, right: 120, top: 0, bottom: 28, width: 120, height: 28, x: 0, y: 0, toJSON() {} } as DOMRect
+    }
+    return originalProtoRect.call(this)
+  })
+
+  await act(async () => headerBtn.dispatchEvent(new dom.window.MouseEvent('pointerover', { bubbles: true, relatedTarget: document.body })))
+  await act(async () => { await settle() })
+  let tip = document.querySelector<HTMLElement>('[role="tooltip"]')!
+  expect(tip).not.toBeNull()
+  expect(parseFloat(tip.style.left)).toBe(170) // 200 + (60 - 120)/2
+  expect(parseFloat(tip.style.top)).toBe(40) // flips below: 32 + 8
+  expect(headerBtn.hasAttribute('title')).toBe(false)
+
+  // Warm handoff to Layers button -> sits above anchor
+  await act(async () => layersBtn.dispatchEvent(new dom.window.MouseEvent('pointerover', { bubbles: true, relatedTarget: headerBtn })))
+  tip = document.querySelector<HTMLElement>('[role="tooltip"]')!
+  expect(parseFloat(tip.style.left)).toBe(8) // clamped to margin 8
+  expect(parseFloat(tip.style.top)).toBe(264) // 300 - 28 - 8
+  expect(headerBtn.getAttribute('title')).toBe('Zoom to fit (⇧1)')
+  expect(layersBtn.hasAttribute('title')).toBe(false)
+
+  // Warm handoff to right-edge Inspector button -> clamped inside 1200px viewport
+  await act(async () => inspectorBtn.dispatchEvent(new dom.window.MouseEvent('pointerover', { bubbles: true, relatedTarget: layersBtn })))
+  tip = document.querySelector<HTMLElement>('[role="tooltip"]')!
+  expect(parseFloat(tip.style.left)).toBe(1072) // 1200 - 120 - 8
+  expect(parseFloat(tip.style.top)).toBe(204) // 240 - 28 - 8
+  expect(layersBtn.getAttribute('title')).toBe('Collapse layers (⌥L)')
+
+  await act(async () => root.render(<>
+    {false && <SharedTooltipHost />}
+    <header className="editor-header">
+      <button type="button" data-testid="header-btn" title="Zoom to fit (⇧1)">100%</button>
+    </header>
+    <aside className="layers-panel">
+      <button type="button" data-testid="layers-btn" title="Collapse layers (⌥L)">collapse</button>
+    </aside>
+    <aside className="inspector">
+      <button type="button" data-testid="inspector-btn" title="Add fill">add</button>
+    </aside>
+  </>))
+  expect(inspectorBtn.isConnected).toBe(true)
+  expect(inspectorBtn.getAttribute('title')).toBe('Add fill')
+  expect(inspectorBtn.dataset.sharedTooltipTitle).toBeUndefined()
+  expect(inspectorBtn.getAttribute('data-shared-tooltip-managed')).toBeNull()
+})
+
 test('tooltipParts only promotes shortcut-shaped suffixes', () => {
   expect(tooltipParts('Code block (B)')).toEqual({ label: 'Code block', shortcut: 'B' })
   expect(tooltipParts('撤销 (⌘Z)')).toEqual({ label: '撤销', shortcut: '⌘Z' })

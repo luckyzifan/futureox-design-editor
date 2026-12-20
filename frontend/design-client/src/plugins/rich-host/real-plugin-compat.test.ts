@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { strToU8, zipSync } from 'fflate'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '../../engine'
-import { blank } from '../../model'
+import { blank, type DesignDocument } from '../../model'
 import { decodeDocumentBinary, encodeDocumentBinary } from '../../kernel/binfmt'
 import { installDom } from '../../test-dom'
 import { pluginBundleFromFiles, type PluginFile } from './load-folder'
@@ -194,7 +194,7 @@ describe('real Figma and Sketch plugin compatibility', () => {
 
     await run(order === 'figma-first' ? sketch : figma)
     const after = snapshot()
-    const reopened = decodeDocumentBinary(after)!
+    const reopened = decodeDocumentBinary(after) as DesignDocument
     const reopenedNodes = Object.values(reopened.nodes)
     expect(reopenedNodes.filter(layer => layer.kind === 'rectangle')
       .map(layer => layer.transform[4]).sort((a, b) => a - b)).toEqual([0, 150, 300, 450, 600])

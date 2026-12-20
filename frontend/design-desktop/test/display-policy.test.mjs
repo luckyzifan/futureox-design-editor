@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, parseDisplayDither, parseHdrDisplay, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay } from '../src/display-policy.mjs'
+import { EventEmitter } from 'node:events'
+import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, parseDisplayDither, parseHdrDisplay, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay, selectWindowDisplay, watchWindowDisplayFrequency } from '../src/display-policy.mjs'
 import { displayProbeCapability, displayProbeReport, probeHostDisplay } from '../src/display-probe.mjs'
 
 test('HDR display launches stay off unless the host explicitly opts in', () => {
@@ -68,6 +69,39 @@ test('only recognized display capability fields are forwarded to the renderer pr
   assert.deepEqual(displayCapabilityArguments({ colorSpace: 'srgb' }), ['--desktop-display-color-space=srgb'])
 })
 
+test('window display selection uses only valid matching bounds and falls back safely', () => {
+  const primary = { id: 1, displayFrequency: 60 }
+  const secondary = { id: 2, displayFrequency: 120, colorSpace: 'display-p3' }
+  const seen = []
+  const screen = {
+    getDisplayMatching(bounds) {
+      seen.push(bounds)
+      return bounds.x >= 1728 ? secondary : primary
+    },
+  }
+  const bounds = { x: 1800, y: 0, width: 1280, height: 800 }
+  assert.equal(selectWindowDisplay(screen, bounds, primary), secondary)
+  assert.deepEqual(seen, [bounds])
+  // Malformed or empty rectangles never reach the host lookup.
+  seen.length = 0
+  for (const invalid of [
+    undefined, null, {}, { x: 0, y: 0, width: 0, height: 800 }, { x: 0, y: 0, width: 800, height: -1 },
+    { x: NaN, y: 0, width: 800, height: 600 }, { x: 0, y: Infinity, width: 800, height: 600 },
+    { x: 0, y: 0, width: '800', height: 600 }, [],
+  ]) {
+    assert.equal(selectWindowDisplay(screen, invalid, primary), primary, JSON.stringify(invalid))
+  }
+  assert.deepEqual(seen, [])
+  // Missing, throwing or malformed host results degrade to the caller fallback.
+  assert.equal(selectWindowDisplay(undefined, bounds, primary), primary)
+  assert.equal(selectWindowDisplay({}, bounds, primary), primary)
+  assert.equal(selectWindowDisplay({ getDisplayMatching: () => { throw new Error('unavailable') } }, bounds, primary), primary)
+  assert.equal(selectWindowDisplay({ getDisplayMatching: () => null }, bounds, primary), primary)
+  assert.equal(selectWindowDisplay({ getDisplayMatching: () => 'display' }, bounds, primary), primary)
+  assert.equal(selectWindowDisplay({ getDisplayMatching: () => secondary }, bounds), secondary)
+  assert.equal(selectWindowDisplay(screen, { x: 0, y: 0, width: 0, height: 0 }), undefined)
+})
+
 test('only an in-range reported refresh rate reaches the renderer preload', () => {
   assert.equal(selectDisplayFrequencyHz(undefined), undefined)
   assert.equal(selectDisplayFrequencyHz({}), undefined)
@@ -114,7 +148,8 @@ test('main forwards the HDR bit and display capability before the first window',
   assert.match(main, /const hdrDisplay = !cpuOnly && selectHdrDisplay\(\{\s*flag: process\.argv\.includes\('--desktop-hdr-display'\),\s*env: process\.env\.CORE_HDR_DISPLAY,\s*\}\)/)
   assert.ok(main.indexOf('const hdrDisplay = ') < main.indexOf('.whenReady()'), 'The HDR bit must be fixed before the first window')
   assert.match(main, /\.\.\.\(hdrDisplay \? \['--desktop-hdr-display'\] : \[\]\)/)
-  assert.match(main, /\.\.\.displayCapabilityArguments\(screen\.getPrimaryDisplay\(\)\)/)
+  assert.match(main, /const windowDisplay = selectWindowDisplay\(screen, placement\.bounds, screen\.getPrimaryDisplay\(\)\)/)
+  assert.match(main, /\.\.\.displayCapabilityArguments\(windowDisplay\)/)
   assert.match(main, /\.\.\.displayProbeArguments\(displayProbe\)/)
   assert.ok(main.indexOf('const displayProbe = ') < main.indexOf('async function createWindow()'),
     'The display probe must be fixed before the first window')
@@ -122,16 +157,22 @@ test('main forwards the HDR bit and display capability before the first window',
 
 test('main forwards the launch display frequency and refresh-rate-derived budget inputs before the first window', async () => {
   const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
-  assert.match(main, /\.\.\.displayFrequencyArgument\(screen\.getPrimaryDisplay\(\)\)/)
+  assert.match(main, /\.\.\.displayFrequencyArgument\(windowDisplay\)/)
   assert.match(main, /const tileFrameBudgetMs = selectTileFrameBudgetMs\(process\.env\.CORE_TILE_FRAME_BUDGET_MS\)/)
   assert.ok(main.indexOf('const tileFrameBudgetMs = ') < main.indexOf('.whenReady()'), 'The tile frame budget must be fixed before the first window')
   assert.match(main, /\.\.\.\(tileFrameBudgetMs === undefined \? \[\] : \[`--core-tile-frame-budget-ms=\$\{tileFrameBudgetMs\}`\]\)/)
-  // Cross-display moves, unmaximize, and display hotplug/metric changes re-report the frequency.
-  assert.match(main, /screen\.getDisplayMatching\(ownedWindow\.getBounds\(\)\)/)
-  assert.match(main, /ownedWindow\.webContents\.send\('design-desktop:display-frequency', hz\)/)
-  assert.match(main, /'unmaximize'[\s\S]*ownedWindow\.on\(event, pushDisplayFrequency\)/)
-  assert.match(main, /screen\.on\('display-added', \(\) => pushEditorDisplayFrequency\(\)\)/)
-  assert.match(main, /screen\.on\('display-removed', \(\) => pushEditorDisplayFrequency\(\)\)/)
+  // Cross-display moves, display topology/metric changes and wake re-report the frequency.
+  assert.match(main, /watchWindowDisplayFrequency\(ownedWindow, screen, powerMonitor, windowDisplay\)/)
+  const policy = await readFile(new URL('../src/display-policy.mjs', import.meta.url), 'utf8')
+  assert.match(policy, /const bounds = window\.getBounds\?\.\(\)/)
+  assert.match(policy, /selectWindowDisplay\(screen, bounds\)/)
+  assert.match(policy, /'maximize', 'unmaximize', 'restore', 'focus'/)
+  assert.match(policy, /for \(const event of topology\) screen\.on\(event, publish\)/)
+  assert.match(policy, /const topology = \['display-added', 'display-removed', 'display-metrics-changed'\]/)
+  assert.match(policy, /powerMonitor\.on\('resume', publish\)/)
+  assert.match(policy, /contents\.send\('design-desktop:display-frequency', hz\)/)
+  assert.match(policy, /contents\.removeListener\('did-finish-load', reload\)/)
+  assert.match(main, /refresh\.detach\(\)/)
 })
 
 test('the probe capability is forwarded as canonical, bounded arguments only', () => {
@@ -246,4 +287,36 @@ test('the probe never spawns on macOS/Linux and fails closed on every error', ()
   assert.equal(probeHostDisplay({ ...ok(), spawn: () => ({ error: new Error('missing'), status: null }) }), undefined)
   assert.equal(probeHostDisplay({ ...ok(), spawn: () => { throw new Error('boom') } }), undefined)
   assert.equal(probeHostDisplay({ ...ok(), spawn: () => ({ status: 0, stdout: '{"schema":2}' }) }), undefined)
+})
+
+test('coalesces identical bounds only, rematching after wake, reload and failed probes', () => {
+  const bounds = { x: 0, y: 0, width: 1280, height: 820 }
+  const sent = []
+  const webContents = Object.assign(new EventEmitter(), { send: (_, hz) => sent.push(hz) })
+  const window = Object.assign(new EventEmitter(), { isDestroyed: () => false, getBounds: () => bounds, webContents })
+  const power = new EventEmitter()
+  let matches = 0, hz = 120
+  const screen = Object.assign(new EventEmitter(), { getDisplayMatching() {
+    matches++
+    if (hz === null) throw Error('temporary display failure')
+    return { displayFrequency: hz }
+  } })
+  const { detach } = watchWindowDisplayFrequency(window, screen, power)
+  webContents.emit('did-finish-load')
+  for (let i = 0; i < 100; i++) { window.emit('move'); window.emit('resize') }
+  assert.equal(matches, 1)
+  bounds.x++
+  window.emit('move')
+  assert.equal(matches, 2)
+  hz = 144
+  screen.emit('display-metrics-changed')
+  hz = null
+  power.emit('resume')
+  hz = 60
+  window.emit('resize')
+  webContents.emit('did-finish-load')
+  assert.deepEqual(sent, [120, 144, undefined, 60, 60])
+  detach()
+  assert.equal(window.listenerCount('move'), 0)
+  assert.equal(window.listenerCount('resize'), 0)
 })

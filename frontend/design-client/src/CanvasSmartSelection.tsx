@@ -1,5 +1,6 @@
 import { utilityAction, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { unionBounds, type SceneEntry } from './geometry'
 import { useInterfacePreferences } from './interface-preference'
 import type {Editor} from './engine'
@@ -28,8 +29,17 @@ function gapBand(prev: Bounds, next: Bounds, axis: 'x' | 'y'): Bounds {
 
 function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Editor;view:CanvasCamera;size:CanvasSize;entries?:readonly SceneEntry[];visible:boolean}){
   const { uiMode, locale } = useInterfacePreferences()
-  const readPanel = editor.panelSnapshot ?? (() => editor.state)
-  const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
+  const panel = useEditorPanelSlice(
+    editor,
+    state => ({
+      doc: state.doc,
+      page: state.page,
+      selection: state.selection,
+      tool: state.tool,
+      busy: state.busy,
+      session: editor.sessionGeneration,
+    }),
+  )
   const host=useRef<HTMLDivElement>(null),[marked,setMarked]=useState<string[]>([]),[label,setLabel]=useState<{point:Point;text:string}|null>(null),[hover,setHover]=useState(false),[hoverAxis,setHoverAxis]=useState<'x'|'y'|null>(null)
   const hostRect=useRef<{left:number;top:number}|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;doc:DesignDocument;model:SmartSelection;view:CanvasCamera;start:Point;axis?:'x'|'y';gapIndex?:number;marked:string[];moved:boolean}|null>(null)
