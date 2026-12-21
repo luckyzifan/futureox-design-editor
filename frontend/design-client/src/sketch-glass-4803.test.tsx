@@ -81,6 +81,17 @@ test('Sketch glass hides the ineffective light angle control and keeps Specular 
   let latest = createGlassEffect('sketch')
   await act(async () => root.render(<GlassHarness initial={latest} onLatest={fx => { latest = fx }} />))
 
+  const trigger = document.querySelector<HTMLButtonElement>('.glass-settings-trigger')!
+  const popover = document.querySelector<HTMLElement>('.glass-settings-popover')!
+  let open = false
+  const matches = popover.matches.bind(popover)
+  vi.spyOn(popover, 'matches').mockImplementation(selector => selector === ':popover-open' ? open : matches(selector))
+  Object.defineProperties(popover, {
+    showPopover: { configurable: true, value: () => { open = true; popover.dispatchEvent(new Event('toggle')) } },
+    hidePopover: { configurable: true, value: () => { open = false; popover.dispatchEvent(new Event('toggle')) } },
+  })
+  await act(async () => { trigger.click() })
+
   const material = document.querySelector<HTMLSelectElement>('select[aria-label="Glass material"]')!
   expect(material.value).toBe('clear')
   expect(document.querySelector('[aria-label="Light angle"]')).toBeNull()
