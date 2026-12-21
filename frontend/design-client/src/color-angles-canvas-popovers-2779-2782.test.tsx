@@ -979,7 +979,10 @@ describe('#2781 Direct canvas popovers P0/P1', () => {
     const input = popover.querySelector<HTMLInputElement>('input')!
     expect(document.activeElement).toBe(input)
     // Clamped clear of Sketch 52px topbar + 20px ruler (>= 80px)
-    expect(Number.parseFloat(popover.style.top)).toBeGreaterThanOrEqual(80)
+    const popoverPlace = /translate3d\(([-0-9.e]+)px, ([-0-9.e]+)px, 0\)/.exec(popover.style.transform)
+    expect(popoverPlace).not.toBeNull()
+    expect(popover.style.top).toBe('0px')
+    expect(Number.parseFloat(popoverPlace![2])).toBeGreaterThanOrEqual(80)
 
     // Hidden when visible=false (e.g. during pan)
     await act(async () => {
@@ -1141,7 +1144,10 @@ describe('#2782 Direct canvas popovers & live HUDs', () => {
       )
     })
     const sketchCard = mount.querySelector<HTMLElement>('[data-testid="comment-draft-popover"]')!
-    expect(Number.parseFloat(sketchCard.style.top)).toBeGreaterThanOrEqual(60)
+    const cardPlace = /translate3d\(([-0-9.e]+)px, ([-0-9.e]+)px, 0\)/.exec(sketchCard.style.transform)
+    expect(cardPlace).not.toBeNull()
+    expect(sketchCard.style.top).toBe('0px')
+    expect(Number.parseFloat(cardPlace![2])).toBeGreaterThanOrEqual(60)
     const sketchArea = mount.querySelector<HTMLTextAreaElement>('textarea')!
     await act(async () => {
       setInputValue(sketchArea, 'Sketch ctrl note')

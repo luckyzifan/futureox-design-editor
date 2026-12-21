@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import { Search } from 'lucide-react'
 import type { Editor } from './engine'
 import { useInterfacePreferences, useInterfaceText } from './interface-preference'
 import {
-  adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindExclusions, layerFindResults, layerFindTextExcerpt, layerFindTypes, locateLayerFindResult, replaceLayerFindTextDetailed,
+  adjacentLayerFindResult, canReplaceLayerFindTarget, createLayerFindIndex, layerFindExclusions, layerFindResultsFromIndex, layerFindTextExcerpt, layerFindTypes, locateLayerFindResult, replaceLayerFindTextDetailed,
   type LayerFindScope, type LayerFindType,
 } from './layer-find'
 import { closeLayerFind, layerFindMode } from './layer-find-session'
@@ -30,6 +30,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   const [mode, setMode] = useState<'find' | 'replace'>(() => layerFindMode())
   const [replacement, setReplacement] = useState('')
   const replaceInput = useRef<HTMLInputElement>(null)
@@ -42,11 +43,18 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const [scroll, setScroll] = useState(0)
   const [height, setHeight] = useState(480)
   const rowHeight = 32
-  const results = useMemo(() => layerFindResults(s.doc, {
-    query, scope, pageId: s.page, matchCase, wholeWords,
+  // Build the lowercase name/text index once per document (and page while the
+  // panel opens) so the first keystroke never re-walks the tree.
+  const findIndex = useMemo(() => {
+    const index = createLayerFindIndex(s.doc)
+    index.entries('page', s.page)
+    return index
+  }, [s.doc, s.page])
+  const results = useMemo(() => layerFindResultsFromIndex(findIndex, {
+    query: deferredQuery, scope, pageId: s.page, matchCase, wholeWords,
     types: mode === 'replace' ? new Set() : types,
     textOnly: mode === 'replace',
-  }), [s.doc, s.page, query, scope, matchCase, wholeWords, types, mode])
+  }), [findIndex, s.page, deferredQuery, scope, matchCase, wholeWords, types, mode])
   const rows = useMemo(() => {
     const built: FindRow[] = []
     let lastPage = ''
@@ -91,14 +99,14 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   }, [rows, selectedIndex, height])
   // Only a new search should reposition the selection. Navigating across
   // pages, undoing an edit or revealing a hit must not restart the search.
-  const search = useMemo(() => ({ query, scope, types, matchCase, wholeWords, mode }),
-    [query, scope, types, matchCase, wholeWords, mode])
+  const search = useMemo(() => ({ query: deferredQuery, scope, types, matchCase, wholeWords, mode }),
+    [deferredQuery, scope, types, matchCase, wholeWords, mode])
   const previousSearch = useRef(search)
   useLayoutEffect(() => {
     if (previousSearch.current === search) return
     previousSearch.current = search
-    if (query.trim() && results.length) locateLayerFindResult(editor, results[0])
-  }, [editor, search, results, query])
+    if (deferredQuery.trim() && results.length) locateLayerFindResult(editor, results[0])
+  }, [editor, search, results, deferredQuery])
   const exclusions = useMemo(() => layerFindExclusions(s.doc), [s.doc])
   const parents = useMemo(() => editor.parentMap(s.doc), [editor, s.doc])
   const selectedResult = selectedIndex >= 0 ? results[selectedIndex] : null
@@ -121,7 +129,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     const targets = which === 'all' ? results : selected?.type === 'text' ? [selected] : []
     if (!targets.length || editor.state.busy || editor.interactionActive) return
     const next = which === 'one' ? adjacentLayerFindResult(results, selected, 1) : null
-    const outcome = replaceLayerFindTextDetailed(editor, targets, query, replacement, matchCase, wholeWords, which)
+    const outcome = replaceLayerFindTextDetailed(editor, targets, deferredQuery, replacement, matchCase, wholeWords, which)
     if (outcome.rejection) {
       // A transaction rejected by grapheme protection is not a lock. Keep the
       // editor's structured reason instead of mislabeling it as locked.
@@ -143,7 +151,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   }
   const start = Math.max(0, Math.floor(scroll / rowHeight) - 4)
   const end = Math.min(rows.length, start + Math.ceil(height / rowHeight) + 8)
-  const trimmed = query.trim()
+  const trimmed = deferredQuery.trim()
   return <div className="layer-find" data-layer-find="open" onKeyDown={event => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     if (event.key === 'Escape') {
@@ -229,17 +237,17 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
         {rows.slice(start, end).map((row, offset) => {
           const index = start + offset
           const top = index * rowHeight
-          if (row.kind === 'heading') return <div key={row.key} className="layer-find-page" style={{ position: 'absolute', top, left: 0, right: 0, height: rowHeight }}>{row.label}</div>
+          if (row.kind === 'heading') return <div key={row.key} className="layer-find-page" style={{ position: 'absolute', top: 0, left: 0, right: 0, height: rowHeight, transform: `translate3d(0, ${top}px, 0)` }}>{row.label}</div>
           const result = results[row.resultIndex]
           const node = s.doc.nodes[result.id]
           // Text layers show a one-line excerpt with the keyword highlighted,
           // so same-named hits stay distinguishable at a glance.
           const excerpt = result.type === 'text'
-            ? layerFindTextExcerpt(node?.kind === 'text' ? node.text : '', query, matchCase, wholeWords)
+            ? layerFindTextExcerpt(node?.kind === 'text' ? node.text : '', deferredQuery, matchCase, wholeWords)
             : undefined
           const excerptText = excerpt?.map(segment => segment.text).join('')
           return <button key={row.key} type="button" role="option" className="layer-row" data-find-type={result.type} data-find-id={result.id}
-            aria-selected={row.resultIndex === selectedIndex} style={{ position: 'absolute', top, left: 0, right: 0, height: rowHeight }}
+            aria-selected={row.resultIndex === selectedIndex} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: rowHeight, transform: `translate3d(0, ${top}px, 0)` }}
             onMouseDown={event => event.preventDefault()} onClick={() => locateLayerFindResult(editor, result)}>
             <span className="layer-find-kind">{text[typeTextKey[result.type]]}</span>
             <span className="layer-name">{result.name}</span>

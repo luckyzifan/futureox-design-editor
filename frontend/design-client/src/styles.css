@@ -2572,18 +2572,18 @@ footer button {
 .canvas.canvas-object-dragging { cursor: grabbing; }
 .canvas.canvas-alt-duplicate, .canvas.canvas-alt-duplicate.canvas-object-dragging { cursor: copy; }
 .canvas-scrollbars { position:absolute; inset:0; pointer-events:none; z-index:25; }
-.canvas-scrollbar { position:absolute; pointer-events:auto; border-radius:6px; touch-action:none; outline:none; }
+.canvas-scrollbar { position:absolute; pointer-events:auto; border-radius:6px; touch-action:none; outline:none; --canvas-scrollbar-thumb-color:#757b8580; --canvas-scrollbar-thumb-inset:2px; }
 /* A fitted document has no real scroll range; the axis still reserves a pan
    allowance, so do not paint that track under the Figma floating toolbar
    (#2993). Any content outside the visible viewport keeps its scrollbar. */
 .canvas-scrollbar[data-scrollable="false"] { display:none; }
 .canvas-scrollbar.horizontal { left:4px; right:16px; bottom:3px; height:11px; }
 .canvas-scrollbar.vertical { top:4px; bottom:16px; right:3px; width:11px; }
-.canvas-scrollbar-thumb { position:absolute; border-radius:6px; background:#757b8580; border:2px solid transparent; background-clip:padding-box; }
-.canvas-scrollbar.horizontal .canvas-scrollbar-thumb { height:11px; top:0; }
-.canvas-scrollbar.vertical .canvas-scrollbar-thumb { width:11px; left:0; }
-.canvas-scrollbar:hover,.canvas-scrollbar:focus-visible { background:#757b8518; }
-.canvas-scrollbar:hover .canvas-scrollbar-thumb,.canvas-scrollbar:focus-visible .canvas-scrollbar-thumb { background-color:#757b85b8; }
+.canvas-scrollbar-thumb { position:absolute; left:0; top:0; border-radius:6px; background-clip:padding-box; transform-origin:0 0; will-change:transform; }
+.canvas-scrollbar.horizontal .canvas-scrollbar-thumb { width:1px; height:11px; border-radius:50%; background:linear-gradient(to bottom,transparent var(--canvas-scrollbar-thumb-inset),var(--canvas-scrollbar-thumb-color) var(--canvas-scrollbar-thumb-inset),var(--canvas-scrollbar-thumb-color) calc(100% - var(--canvas-scrollbar-thumb-inset)),transparent calc(100% - var(--canvas-scrollbar-thumb-inset))); }
+.canvas-scrollbar.vertical .canvas-scrollbar-thumb { width:11px; height:1px; border-radius:50%; background:linear-gradient(to right,transparent var(--canvas-scrollbar-thumb-inset),var(--canvas-scrollbar-thumb-color) var(--canvas-scrollbar-thumb-inset),var(--canvas-scrollbar-thumb-color) calc(100% - var(--canvas-scrollbar-thumb-inset)),transparent calc(100% - var(--canvas-scrollbar-thumb-inset))); }
+.canvas-scrollbar:hover,.canvas-scrollbar:focus-visible { background:#757b8518; --canvas-scrollbar-thumb-color:#757b85b8; }
+.canvas-scrollbar:active { --canvas-scrollbar-thumb-color:#3c4658d0; }
 .canvas.canvas-space-held .handle, .canvas.canvas-panning .handle { cursor: inherit; }
 
 /* A neutral active page keeps layer selection as the primary blue highlight. */
@@ -3029,7 +3029,7 @@ footer button {
 .canvas-guide-layer{position:absolute;inset:0;z-index:13;pointer-events:none;outline:none}.ruler-guide-lines{position:absolute;inset:0;pointer-events:none}
 .canvas-ruler{position:absolute;background:var(--workspace-panel,#fff);border-color:var(--workspace-border,#e6e6e6);color:var(--workspace-muted,#959595);pointer-events:auto;touch-action:none;overflow:hidden;font-size:9px;font-variant-numeric:tabular-nums;user-select:none}
 .canvas-ruler.horizontal{left:0;right:0;top:0;height:20px;border-bottom:1px solid var(--workspace-border,#e6e6e6);cursor:ns-resize}.canvas-ruler.vertical{left:0;top:0;bottom:0;width:20px;border-right:1px solid var(--workspace-border,#e6e6e6);cursor:ew-resize}
-.canvas-ruler span{position:absolute;pointer-events:none}.canvas-ruler.horizontal span{border-left:1px solid var(--workspace-border,#d0d0d0);padding-left:2px;top:5px;height:15px}.canvas-ruler.vertical span{border-top:1px solid var(--workspace-border,#d0d0d0);padding-top:2px;left:3px;width:17px;writing-mode:vertical-rl}
+.canvas-ruler canvas{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}.canvas-ruler span{position:absolute;pointer-events:none}.canvas-ruler.horizontal span{border-left:1px solid var(--workspace-border,#d0d0d0);padding-left:2px;top:5px;height:15px}.canvas-ruler.vertical span{border-top:1px solid var(--workspace-border,#d0d0d0);padding-top:2px;left:3px;width:17px;writing-mode:vertical-rl}
 .ruler-origin{position:absolute;left:0;top:0;width:20px;height:20px;background:var(--workspace-panel,#fff);border-right:1px solid var(--workspace-border,#e6e6e6);border-bottom:1px solid var(--workspace-border,#e6e6e6);z-index:1;box-sizing:border-box}
 .ruler-origin::before,.ruler-origin::after{content:'';position:absolute;background:#c5c8d0;pointer-events:none}
 .ruler-origin::before{left:5px;right:5px;top:9px;height:1px}

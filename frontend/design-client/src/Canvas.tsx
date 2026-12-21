@@ -306,8 +306,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       width: host.current?.clientWidth || size.width,
       height: host.current?.clientHeight || size.height,
     })
-    hint.style.left = `${clamped.x}px`
-    hint.style.top = `${clamped.y}px`
+    hint.style.transform = `translate3d(${clamped.x}px, ${clamped.y}px, 0)`
     hint.textContent = formatRotationHint(degrees)
   }
   const sourceRotation = useRef(false)
@@ -6438,7 +6437,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             desktop: !!desktopBridge(),
           }) ?? formatShortcutCombo(platform === 'mac' ? 'Mod+Y' : 'Mod+Alt+K', platform)
           return <button type="button" aria-label={label} title={`${label} (${addVariantShortcut})`} className="sketch-add-variant"
-            data-sketch-add-variant={node.id} style={{ left: variantLeft, top: variantTop }}
+            data-sketch-add-variant={node.id} style={{ left: 0, top: 0, transform: `translate3d(${variantLeft}px, ${variantTop}px, 0)` }}
             onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
             onClick={() => {
               if (editor.state.selection.length === 1 && editor.state.selection[0] === node.id)
@@ -6472,8 +6471,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             value={frameTitleEdit.draft}
             style={{
               position: 'absolute',
-              left,
-              top,
+              left: 0,
+              top: 0,
+              transform: `translate3d(${left}px, ${top}px, 0)`,
               zIndex: 30,
               minWidth: 96,
               width: inputWidth,
@@ -6551,7 +6551,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return selectedReview ? <CommentThreadPopover editor={editor} review={selectedReview} view={displayView} viewport={size} /> : null
       })()}
       {state.tool==='eyedropper' && colorPick && <div className="canvas-color-loupe" role="status" data-testid="color-sample-loupe"
-        style={{ left: colorPick.x, top: colorPick.y }}>
+        style={{ left: 0, top: 0, transform: `translate3d(${colorPick.x}px, ${colorPick.y}px, 0) translate(-50%, -50%)` }}>
         <div className="canvas-color-grid" style={{ gridTemplateColumns: `repeat(${colorPick.span}, 1fr)`, gridTemplateRows: `repeat(${colorPick.span}, 1fr)` }}>
           {colorPick.cells.map((cell, index) => <i key={index} style={{ background: cell }} data-center={index === colorPick.center ? '' : undefined}
             data-testid={index === colorPick.center ? 'color-sample-point' : undefined} />)}
@@ -6571,7 +6571,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return <div
           ref={rotationHintRef}
           className="canvas-rotation-hint" role="status" data-testid="rotation-feedback"
-          style={{ left: pos.x, top: pos.y }}>
+          style={{ left: 0, top: 0, transform: `translate3d(${pos.x}px, ${pos.y}px, 0)` }}>
           {formatRotationHint(drag.current.rotationDegrees)}
         </div>
       })()}
@@ -6615,7 +6615,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         />
       )}
       {keyboardTarget && <div aria-hidden="true" data-testid="keyboard-placement-target" className="keyboard-placement-target"
-        style={{ left: keyboardTarget.x, top: keyboardTarget.y }} />}
+        style={{ left: 0, top: 0, transform: `translate3d(${keyboardTarget.x}px, ${keyboardTarget.y}px, 0) translate(-50%, -50%)` }} />}
       {uiMode === 'figma' && keyboardMark && (() => {
         const screen = worldToScreen(displayView, keyboardMark.point)
         const box = keyboardMark.area
@@ -6653,7 +6653,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           const label = locale === 'en' ? (side < 0 ? 'Add frame on the left' : 'Add frame on the right') :
             (side < 0 ? '在左侧添加画板' : '在右侧添加画板')
           return <button key={side} type="button" data-frame-adjacent={side < 0 ? 'left' : 'right'}
-            className="frame-adjacent-button" aria-label={label} title={label} style={{ left: x, top: y }}
+            className="frame-adjacent-button" aria-label={label} title={label} style={{ left: 0, top: 0, transform: `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)` }}
             onPointerDown={event => event.stopPropagation()} onPointerMove={event => event.stopPropagation()}
             onKeyDown={event => event.stopPropagation()} onClick={event => {
               event.stopPropagation()
@@ -6745,7 +6745,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       />)}
       {selectedMaterialBox && (openingSource||nativeSource) && <div aria-hidden="true" className="source-selected-material" style={{
         position:'absolute',pointerEvents:'none',boxSizing:'border-box',zIndex:3,outline:`1px solid ${selectionColor}`,
-        left:view.x+selectedMaterialBox.x*view.zoom,top:view.y+selectedMaterialBox.y*view.zoom,
+        left:0,top:0,transform:`translate3d(${view.x+selectedMaterialBox.x*view.zoom}px, ${view.y+selectedMaterialBox.y*view.zoom}px, 0)`,
         width:selectedMaterialBox.width*view.zoom,height:selectedMaterialBox.height*view.zoom
       }}/>}
       {pickSourceMaterial&&(openingSource||nativeSource)&&<SourceMaterialHover detail={sourceHover} host={host} view={view} panning={panning} chromeSelector={canvasChromeSelector} pick={pickSourceMaterial}/>}

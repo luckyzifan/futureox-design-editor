@@ -138,7 +138,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
         <div
           className="grid-span-control"
           data-testid="grid-span-col-controls"
-          style={{ position: 'absolute', left: rightMid.x + 6, top: rightMid.y - 12, display: 'flex', gap: 2 }}
+          style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${rightMid.x + 6}px, ${rightMid.y - 12}px, 0)`, display: 'flex', gap: 2 }}
           onPointerDown={(e) => e.stopPropagation()}
         >
           <button
@@ -160,7 +160,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
         <div
           className="grid-span-control"
           data-testid="grid-span-row-controls"
-          style={{ position: 'absolute', left: bottomMid.x - 24, top: bottomMid.y + 6, display: 'flex', gap: 2 }}
+          style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${bottomMid.x - 24}px, ${bottomMid.y + 6}px, 0)`, display: 'flex', gap: 2 }}
           onPointerDown={(e) => e.stopPropagation()}
         >
           <button
@@ -411,7 +411,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
           <div
             className="grid-track-header-controls"
             data-testid="grid-col-header-controls"
-            style={{ position: 'absolute', left: topRight.x + 6, top: topRight.y - 22, display: 'flex', gap: 2 }}
+            style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${topRight.x + 6}px, ${topRight.y - 22}px, 0)`, display: 'flex', gap: 2 }}
             onPointerDown={(e) => e.stopPropagation()}
           >
             <button
@@ -431,7 +431,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
           <div
             className="grid-track-header-controls"
             data-testid="grid-row-header-controls"
-            style={{ position: 'absolute', left: bottomLeft.x - 24, top: bottomLeft.y + 6, display: 'flex', gap: 2 }}
+            style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${bottomLeft.x - 24}px, ${bottomLeft.y + 6}px, 0)`, display: 'flex', gap: 2 }}
             onPointerDown={(e) => e.stopPropagation()}
           >
             <button
@@ -453,9 +453,9 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     })()}
     {visible&&gridReadout&&(()=>{
       const p=screen(gridReadout.point)
-      return <div className="layout-handle-capsule" data-testid="grid-divider-readout" style={{left:Math.max(8,Math.min(p.x+10,Math.max(8,size.width-160))),top:Math.max((uiMode==='sketch'?60:8)+(panel.rulers?20:0)+28,Math.min(p.y-28,Math.max(36,size.height-28-8-(uiMode==='figma'?64:0))))}}>{gridReadout.text}</div>
+      return <div className="layout-handle-capsule" data-testid="grid-divider-readout" style={{left:0,top:0,transform:`translate3d(${Math.max(8,Math.min(p.x+10,Math.max(8,size.width-160)))}px, ${Math.max((uiMode==='sketch'?60:8)+(panel.rulers?20:0)+28,Math.min(p.y-28,Math.max(36,size.height-28-8-(uiMode==='figma'?64:0))))}px, 0) translate(10px, -28px)`}}>{gridReadout.text}</div>
     })()}
-    {visible&&capsuleText&&capsulePoint&&<div className="layout-handle-capsule" data-testid="layout-value-capsule" style={{left:Math.max(8,Math.min(capsulePoint.x+10,Math.max(8,size.width-64))),top:Math.max((uiMode==='sketch'?60:8)+(panel.rulers?20:0)+28,Math.min(capsulePoint.y-28,Math.max(36,size.height-28-8-(uiMode==='figma'?64:0))))}}>{capsuleText}</div>}
+    {visible&&capsuleText&&capsulePoint&&<div className="layout-handle-capsule" data-testid="layout-value-capsule" style={{left:0,top:0,transform:`translate3d(${Math.max(8,Math.min(capsulePoint.x+10,Math.max(8,size.width-64)))}px, ${Math.max((uiMode==='sketch'?60:8)+(panel.rulers?20:0)+28,Math.min(capsulePoint.y-28,Math.max(36,size.height-28-8-(uiMode==='figma'?64:0))))}px, 0) translate(10px, -28px)`}}>{capsuleText}</div>}
     {visible&&input&&(()=>{
       const anchor=screen(input.handle.point)
       const rulerInset=panel.rulers?20:0
@@ -464,7 +464,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
       const popW=210,popH=46
       const left=Math.max(minLeft,Math.min(anchor.x+12,Math.max(minLeft,size.width-popW-8)))
       const top=Math.max(minTop,Math.min(anchor.y+12,Math.max(minTop,size.height-popH-8-(uiMode==='figma'?64:0))))
-      return <div ref={inputPopover} className="layout-handle-input" style={{left,top}} onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
+      return <div ref={inputPopover} className="layout-handle-input" style={{left:0,top:0,transform:`translate3d(${left}px, ${top}px, 0)`}} onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
         <NumberField autoFocus label={inputProperty?'间距':'内边距'}
           value={inputProperty?nodeLayout[inputProperty]:nodeLayout.padding[input.handle.padding!]}
           min={inputMin} max={LAYOUT_GAP_LIMIT}

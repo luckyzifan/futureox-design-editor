@@ -273,7 +273,7 @@ export function CanvasPrototypeInteractionPopover({
     data-testid="prototype-interaction-popover"
     role="group"
     aria-label={en ? 'Interaction details' : '交互详情'}
-    style={{ left, top }}
+    style={{ left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }}
     onPointerDown={event => event.stopPropagation()}
     onDoubleClick={event => event.stopPropagation()}
     onKeyDown={event => {
