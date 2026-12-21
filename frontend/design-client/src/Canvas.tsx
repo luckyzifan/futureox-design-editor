@@ -36,7 +36,7 @@ import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } 
 import { normalizedPivotPoint, selectionPivotWorld, selectionRotationFrame } from './selection-pivot'
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-commands'
-
+import { devUnitPreference, useDevUnit } from './ruler-units'
 import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, measurementHoverTarget, readoutAtPoint, spacingInteraction, SPACING_RED, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
 import { localMeasurementSpace } from './canvas-measurement-space'
 import { nearestGeometrySnap } from './snap-to-geometry'
@@ -217,7 +217,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const componentDrag = useSyncExternalStore(subscribeComponentDrag, componentDragSnapshot, componentDragSnapshot)
   const componentSelection = componentChromeSelection(uiMode, state.selection.map(id => state.doc.nodes[id]))
   const selectionColor = componentSelection ? COMPONENT_PURPLE : selectionStroke(uiMode)
-  const devMode = useFigmaDevMode()
+  const devMode = useFigmaDevMode(), devUnit = useDevUnit()
   const devInspect = devMode && uiMode === 'figma'
   useEffect(() => {
     if (editor.state.alignmentReference && editor.state.selection.length < 2)
@@ -1991,14 +1991,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const measurementTarget = interaction?.kind === 'layers' ? interaction.id : null
   let directMeasurement: { lines: Measurement[]; pills: SpacingPill[] } | null = null
   if (interaction?.kind === 'guide' && guideChrome.hover) {
-    directMeasurement = diagramFromLines(measureGuideSpacing(selectionBox, guideChrome.hover), zoom)
+    directMeasurement = diagramFromLines(measureGuideSpacing(selectionBox, guideChrome.hover), zoom, devUnit)
   } else if (interaction?.kind === 'guide-positions' && guideChrome.selected && guideChrome.hover) {
-    directMeasurement = { lines: [], pills: guidePositionReadout([guideChrome.selected.label, guideChrome.hover.label], guideChrome.hover.at) }
+    directMeasurement = { lines: [], pills: guidePositionReadout([guideChrome.selected.label, guideChrome.hover.label], guideChrome.hover.at, devUnit) }
   } else if (interaction?.kind === 'anchors' && vectorFrom && vectorTo && vectorId) {
     const matrix = worldMatrix(state.doc, vectorId)
-    directMeasurement = diagramFromLines(measureAnchors(apply(matrix, vectorFrom), apply(matrix, vectorTo)), zoom)
+    directMeasurement = diagramFromLines(measureAnchors(apply(matrix, vectorFrom), apply(matrix, vectorTo)), zoom, devUnit)
   } else if (interaction?.kind === 'anchor-place' && vectorFrom && cursor && vectorId) {
-    directMeasurement = anchorPlacementBox(apply(worldMatrix(state.doc, vectorId), vectorFrom), vectorPlacementPoint(cursor))
+    directMeasurement = anchorPlacementBox(apply(worldMatrix(state.doc, vectorId), vectorFrom), vectorPlacementPoint(cursor), devUnit)
   }
   const measurementEntry = measurementTarget ? getDisplayedScene()?.entry(measurementTarget) : undefined
   const measurementDocument = displayedSnapshot?.document
@@ -2198,10 +2198,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     selectionCorners:spatialOutline ?? selectionChromeCorners,selectionBox:selectionChromeBox,measurementSelectionBounds:measurementSpace?.selection ?? selectionMeasurementBounds,
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&(measurementSpace||measurementBounds)?{id:measurementTarget,bounds:measurementSpace?.target ?? measurementBounds!}:null,
     measurementTransform:measurementSpace?.transform,
-    directMeasurement, zoom, uiMode, activeGesture, gestureKind: liveTransformKind, alignmentReference: state.alignmentReference,
+    directMeasurement, zoom, uiMode, devUnit, activeGesture, gestureKind: liveTransformKind, alignmentReference: state.alignmentReference,
     sceneEntries: entries,
   }, selectionMembers), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,selectionMembers,
-    measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionChromeCorners,selectionChromeBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
+    measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionChromeCorners,selectionChromeBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,devUnit,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
   const sizePillTextBounds = useMemo(() => showSelectionChrome
     ? selectionSizePillTextBounds(state.doc, entries, selected.map(entry => entry.id))
     : [], [showSelectionChrome, state.doc, entries, selected])
@@ -2637,7 +2637,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       if ((e.key === ' ' || e.code === 'Space') && !e.repeat && !e.metaKey && !e.ctrlKey && !e.shiftKey && cursorPoint.current) {
         const readout = measureReadoutRef.current
-        const text = readoutAtPoint(readout.lines, readout.pills, cursorPoint.current, readout.zoom)
+        const text = readoutAtPoint(readout.lines, readout.pills, cursorPoint.current, readout.zoom, undefined, devUnitPreference.getSnapshot())
         // Option+Space enters or switches keyboard selection. It repeats a
         // value only after pick select is already active.
         if (text && (!e.altKey || keyboardBox.current?.mode === 'pick')) {
