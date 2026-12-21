@@ -218,8 +218,9 @@ describe('#2159 — Decoupled shortcut profile & dual-layout consistency in sour
       profileExplicit: true,
     }
     expect(resolveShortcut({ key: 'S', code: 'KeyS', ctrlKey: false, metaKey: false, altKey: false, shiftKey: true, repeat: false, isComposing: false, defaultPrevented: false }, ctx)?.command).toBe('auto-layout')
-    expect(resolveShortcut({ key: 'ø', code: 'KeyO', ctrlKey: false, metaKey: true, altKey: true, shiftKey: false, repeat: false, isComposing: false, defaultPrevented: false }, ctx)?.command).toBe('close-path')
-    expect(resolveShortcut({ key: 'O', code: 'KeyO', ctrlKey: false, metaKey: true, altKey: false, shiftKey: true, repeat: false, isComposing: false, defaultPrevented: false }, ctx)?.command).toBe('outline-stroke')
+    // Sketch 2026.4: Alt+Cmd+O converts to outlines and Close Path has no chord.
+    expect(resolveShortcut({ key: 'ø', code: 'KeyO', ctrlKey: false, metaKey: true, altKey: true, shiftKey: false, repeat: false, isComposing: false, defaultPrevented: false }, ctx)?.command).toBe('outline-stroke')
+    expect(resolveShortcut({ key: 'O', code: 'KeyO', ctrlKey: false, metaKey: true, altKey: false, shiftKey: true, repeat: false, isComposing: false, defaultPrevented: false }, ctx)?.command).toBeUndefined()
 
     // Returning to Follow Layout re-links to Figma layout
     await chooseProfile('follow-layout')

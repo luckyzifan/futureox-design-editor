@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { AngleDial } from './AngleDial'
 import { ColorEditSession, type ColorDraft } from './color-edit-session'
 import { PendingEditContext } from './pending-edit-context'
+import { subscribePendingEdits } from './pending-edits'
 import { cancelCanvasColorPicker, hasCanvasColorPicker, requestCanvasColor, requestScreenColor, sampledColorValue, supportsScreenEyeDropper } from './canvas-color-picker'
 import { recentColorsStore, useRecentColors } from './recent-colors'
 import type { PaintColorTarget } from './property-preview'
@@ -29,6 +30,7 @@ import { useSketchStyleOptions } from './StylePropertyRow'
 import { rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
 import { gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { desktopBridge } from './desktop'
+import { bodyPortalScale, menuPlacementScale } from './menu-placement-scale'
 
 type KindChoice = Paint['kind'] | 'none'
 type KindPatch = { color?: string; opacity?: number; keepOpen?: boolean }
@@ -59,7 +61,9 @@ export function gradientPreview(source: { kind?: string; angle?: number; transfo
   return `linear-gradient(${cssAngle}deg,${list})`
 }
 
-/** Right edge sits one gap left of the inspector. Without a real right-hand inspector, keep the trigger anchor. */
+/** Right edge sits one gap left of the inspector. Without a real right-hand inspector, keep the trigger anchor.
+ * All coordinates and the optional `width` are visual viewport pixels; callers under the body-portal scale
+ * pass the scaled panel width so the dock and clamp reserve its rendered size (#4725). */
 export function placeColorPopover(input: {
   triggerLeft: number
   triggerTop: number
@@ -68,9 +72,10 @@ export function placeColorPopover(input: {
   viewportHeight: number
   inspectorLeft?: number
   bottomClearance?: number
+  width?: number
 }) {
   const gap = 8
-  const width = Math.min(252, Math.max(0, input.viewportWidth - 16))
+  const width = input.width ?? Math.min(252, Math.max(0, input.viewportWidth - 16))
   const docked = input.inspectorLeft === undefined ? input.triggerLeft - width - gap : input.inspectorLeft - gap - width
   const bottomLimit = Math.max(gap, input.viewportHeight - input.panelHeight - Math.max(gap, input.bottomClearance ?? gap))
   return {
@@ -129,8 +134,61 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const { tr } = usePropertyText(), { uiMode } = useInterfacePreferences()
   const editor = useContext(PendingEditContext), trigger = useRef<HTMLButtonElement>(null)
   const [session, setSession] = useState<ColorEditSession | null>(null), [error, setError] = useState('')
+  const [errorAnchor, setErrorAnchor] = useState<{ left: number; top: number; maxWidth: number } | null>(null)
   const [boundDraft, setBoundDraft] = useState<ColorDraft | null>(null)
   useEffect(() => () => { session?.dispose() }, [session])
+  const clearError = () => { setError(''); setErrorAnchor(null) }
+  const showError = (message: string) => {
+    if (!message) { clearError(); return }
+    setError(message)
+    const rect = trigger.current?.getBoundingClientRect()
+    if (!rect) { setErrorAnchor(null); return }
+    const viewportWidth = typeof window === 'undefined' ? 1024 : window.innerWidth
+    const viewportHeight = typeof window === 'undefined' ? 768 : window.innerHeight
+    const maxWidth = Math.min(232, Math.max(120, viewportWidth - 16))
+    setErrorAnchor({
+      left: Math.max(8, Math.min(rect.left, viewportWidth - maxWidth - 8)),
+      top: Math.max(8, Math.min(rect.bottom + 4, viewportHeight - 64)),
+      maxWidth,
+    })
+  }
+  // A blocked color edit (for example an uncommitted invalid opacity draft)
+  // clears as soon as the pending edit ends, the editor changes, focus leaves,
+  // or Escape is pressed. The alert floats above the row with wrapping text so
+  // it never clips inside the narrow Fill/Stroke color slot (#4745).
+  useEffect(() => {
+    if (!error) return
+    const clear = () => { setError(''); setErrorAnchor(null) }
+    const unsubscribePending = editor ? subscribePendingEdits(editor, clear) : undefined
+    const initial = editor ? {
+      doc: editor.state.doc, version: editor.state.version, page: editor.state.page,
+      selection: JSON.stringify(editor.state.selection), busy: editor.state.busy,
+      active: editor.interactionActive, session: editor.sessionGeneration,
+    } : undefined
+    const unsubscribeEditor = editor ? editor.subscribe(() => {
+      const state = editor.state
+      if (!initial || state.doc !== initial.doc || state.version !== initial.version || state.page !== initial.page ||
+          state.busy !== initial.busy || editor.interactionActive !== initial.active ||
+          editor.sessionGeneration !== initial.session || JSON.stringify(state.selection) !== initial.selection) clear()
+    }) : undefined
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') clear() }
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !trigger.current?.contains(event.target)) clear()
+    }
+    const onViewportChange = () => clear()
+    window.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('scroll', onViewportChange, true)
+    window.addEventListener('resize', onViewportChange)
+    return () => {
+      unsubscribePending?.()
+      unsubscribeEditor?.()
+      window.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('scroll', onViewportChange, true)
+      window.removeEventListener('resize', onViewportChange)
+    }
+  }, [editor, error])
   // A Figma shared paint style owns the color while it stays linked. Keep the
   // swatch readable but state the route instead of reporting a broken action.
   const styleBound = uiMode === 'figma' && !!editor?.state.doc.nodes[target.nodeId]?.styleRefs?.[
@@ -143,33 +201,36 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const boundVariable = boundVariableId ? editor?.state.doc.designSystem?.variables[boundVariableId] : undefined
   const open = () => {
     rememberPaintChannel(editor, channel)
-    if (!editor) { setError('颜色编辑需要有效文档'); return }
+    if (!editor) { showError('颜色编辑需要有效文档'); return }
     if (session?.active) { setSession(null); return }
     if (boundDraft) { setBoundDraft(null); return }
-    if (styleBound) { setError(boundCopy); return }
+    if (styleBound) { showError(boundCopy); return }
     const next = ColorEditSession.open(editor, target)
-    if (next) { setError(''); setSession(next); return }
+    if (next) { clearError(); setSession(next); return }
     if (boundVariableId && boundVariable && !editor.state.busy && !editor.interactionActive) {
       const sourceNode = editor.authoredDocument.nodes[target.nodeId] ?? editor.state.doc.nodes[target.nodeId]
       const sourcePaint = target.kind === 'solid-fill' ? sourceNode?.fills[target.fillIndex] : sourceNode?.strokes[target.strokeIndex]?.paint
-      setError('')
+      clearError()
       setBoundDraft({ color: sourcePaint?.color ?? value, opacity: String((sourcePaint?.opacity ?? 1) * 100) })
       return
     }
-    setError('请先结束当前操作；引用填充需先转为本地填充')
+    showError('请先结束当前操作；引用填充需先转为本地填充')
   }
   const managed = !!editor?.state.doc.colorManagement
   const boundValid = !!boundDraft && validColor(boundDraft.color, managed) && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(boundDraft.opacity.trim()) && Number(boundDraft.opacity) >= 0 && Number(boundDraft.opacity) <= 100
-  return <span className="color-input" data-property-preview-trigger>
+  return <>
+  <span className="color-input" data-property-preview-trigger>
     <button ref={trigger} type="button" className={opacity ? 'paint-opacity-trigger' : 'color-swatch-trigger'}
       aria-label={label} aria-haspopup="dialog" aria-expanded={!!session?.active || !!boundDraft}
-      aria-description={styleBound ? tr(boundCopy) : undefined} title={styleBound ? tr(boundCopy) : undefined}
+      aria-description={error ? tr(error) : styleBound ? tr(boundCopy) : undefined}
+      title={error ? tr(error) : styleBound ? tr(boundCopy) : undefined}
       data-style-bound={styleBound ? 'true' : undefined}
-      style={opacity ? undefined : { background: swatchPaint(value, editor?.state.doc.colorManagement?.documentSpace) ?? value }} onClick={open}>
+      style={opacity ? undefined : { background: swatchPaint(value, editor?.state.doc.colorManagement?.documentSpace) ?? value }}
+      onBlur={() => { if (error) clearError() }}
+      onClick={open}>
       {buttonText ?? (opacity ? `${value}%` : <span className="sr-only">{label}</span>)}
     </button>
     {!opacity && <GamutBadge color={value} />}
-    {error && <span role="alert">{tr(error)}</span>}
     {session && <ColorPickerPopover session={session} trigger={trigger} focusOpacity={opacity} kind={kind} onKind={onKind}
       onVideo={onVideo} fillTarget={target} blend={blend} onBlend={onBlend} onClose={() => setSession(null)} />}
     {!session && boundDraft && editor && boundVariableId && <MacColorDialog
@@ -256,6 +317,12 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       }}
     />}
   </span>
+  {error && typeof document !== 'undefined' && createPortal(
+    <span className="color-input-alert" role="alert" title={tr(error)}
+      style={errorAnchor ? { left: `${errorAnchor.left}px`, top: `${errorAnchor.top}px`, maxWidth: `${errorAnchor.maxWidth}px` } : undefined}>
+      {tr(error)}
+    </span>, document.body)}
+  </>
 }
 
 export function paintSummarySwatch(paintValue: Paint | undefined, color: string, documentSpace?: string): string {
@@ -787,19 +854,24 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   useLayoutEffect(() => {
     const place = () => {
       const rect = trigger.current?.getBoundingClientRect(), box = panel.current?.getBoundingClientRect()
+      // The body portal scales the popover visually around its top-left anchor
+      // while zoomed hosts scale every CSS length; rects stay visual either way,
+      // so only layout sizes and the viewport cap are converted back (#4725).
+      const { scale, zoom } = menuPlacementScale(panel.current, portalContainer ?? document.body)
       const toolbar = document.querySelector<HTMLElement>('.canvas-workspace > .floating-toolbar')
       const toolbarBox = toolbar?.getBoundingClientRect()
       const dockLeft = inspectorDockLeft(rect?.left ?? 8, window.innerWidth)
-      const width = Math.min(252, Math.max(0, window.innerWidth - 16))
+      const width = Math.min(252, Math.max(0, window.innerWidth / scale - 16)) * scale
       const predictedLeft = Math.max(8, Math.min((dockLeft === undefined ? (rect?.left ?? 8) - width - 8 : dockLeft - 8 - width), window.innerWidth - width - 8))
       const overlapsToolbarHoriz = !!toolbarBox && toolbarBox.width > 0 && predictedLeft < toolbarBox.right + 8 && predictedLeft + width > toolbarBox.left - 8
       const bottomClearance = overlapsToolbarHoriz ? Math.ceil(window.innerHeight - toolbarBox.top + 8) : 8
       const clearance = Math.max(8, bottomClearance)
-      const maxHeight = Math.max(120, window.innerHeight - 8 - clearance)
+      const maxHeightVisual = Math.max(120, window.innerHeight - 8 - clearance)
+      const maxHeight = maxHeightVisual / scale
       const contentHeight = panel.current
-        ? Math.max(box?.height ?? 0, panel.current.scrollHeight ? panel.current.scrollHeight + 2 : 0)
+        ? Math.max(box?.height ?? 0, panel.current.scrollHeight ? (panel.current.scrollHeight + 2) * scale : 0)
         : 0
-      const panelHeight = contentHeight > 0 ? Math.min(maxHeight, contentHeight) : Math.min(maxHeight, 520)
+      const panelHeight = contentHeight > 0 ? Math.min(maxHeightVisual, contentHeight) : Math.min(maxHeightVisual, 520 * scale)
       const placed = placeColorPopover({
         triggerLeft: rect?.left ?? 8,
         triggerTop: rect?.top ?? 8,
@@ -808,11 +880,14 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
         viewportHeight: window.innerHeight,
         inspectorLeft: dockLeft,
         bottomClearance: clearance,
+        width,
       })
+      const left = zoom ? placed.left / scale : placed.left
+      const top = zoom ? placed.top / scale : placed.top
       setPosition(previous => (
-        previous.left === placed.left && previous.top === placed.top && previous.maxHeight === maxHeight
+        previous.left === left && previous.top === top && previous.maxHeight === maxHeight
           ? previous
-          : { ...placed, maxHeight }
+          : { left, top, maxHeight }
       ))
     }
     const onScroll = (event: Event) => {
@@ -1537,8 +1612,16 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     const stop = stopsRef.current[index]
     if (!stop) return
     setStopAt(index)
-    setStopMenu({ index, stop, x: Math.max(8, Math.min(x, window.innerWidth - 202)),
-      y: Math.max(8, Math.min(y, window.innerHeight - 140)) })
+    // The stop menu is fixed inside the scaled popover, so that transformed
+    // ancestor owns its coordinates: clamp on the visual viewport with the
+    // scaled menu size, then convert into the popover's unscaled space (#4725).
+    const scale = bodyPortalScale()
+    const clampedX = Math.max(8, Math.min(x, window.innerWidth - 202 * scale))
+    const clampedY = Math.max(8, Math.min(y, window.innerHeight - 140 * scale))
+    const hostBox = scale === 1 ? null : bar.current?.closest('.property-color-popover')?.getBoundingClientRect()
+    setStopMenu({ index, stop,
+      x: hostBox ? (clampedX - hostBox.left) / scale : clampedX,
+      y: hostBox ? (clampedY - hostBox.top) / scale : clampedY })
   }
   const copyStopColor = async (text: string) => {
     try {

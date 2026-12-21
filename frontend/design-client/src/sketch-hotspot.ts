@@ -1,4 +1,6 @@
+import { presentChrome } from './english-chrome'
 import { emptySystem } from './design-system'
+import { interfacePreference } from './interface-preference'
 import { defaultSizing, type DesignDocument, type DesignNode } from './model'
 
 type LayerMetadata = Record<string, { bindings?: Record<string, string> }>
@@ -9,9 +11,10 @@ export function isSketchHotspot(doc: DesignDocument, node: DesignNode | undefine
   return !!(node.bindings?.sketchSourceHotspot || metadata?.[node.id]?.bindings?.sketchSourceHotspot)
 }
 
-/** Use the same paintless layer and metadata the Sketch importer produces. */
+/** Use the same paintless layer and metadata the Sketch importer produces.
+ * The generated layer name follows the host interface locale. */
 export function authorSketchHotspot(doc: DesignDocument, node: DesignNode) {
-  node.name = '热区'
+  node.name = presentChrome('热区', interfacePreference.getSnapshot().locale)
   node.fills = []
   node.strokes = []
   node.sizing = { ...defaultSizing(), absolute: true }

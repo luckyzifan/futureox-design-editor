@@ -85,10 +85,19 @@ pub fn route_skills(latest: &str, earlier: &str, ctx: &DesignContext) -> Vec<Ski
         return vec![SkillId::Critique];
     }
     if has_design {
-        if latest.contains('色') && !picked.contains(&SkillId::Style) && !picked.contains(&SkillId::OneClickGenerate) {
+        if latest.contains('色')
+            && !picked.contains(&SkillId::Style)
+            && !picked.contains(&SkillId::OneClickGenerate)
+        {
             picked.push(SkillId::Style);
         }
-        if picked.is_empty() && (latest.contains('改') || latest.contains('调') || latest.contains("这个") || latest.contains("这一页") || latest.contains("它")) {
+        if picked.is_empty()
+            && (latest.contains('改')
+                || latest.contains('调')
+                || latest.contains("这个")
+                || latest.contains("这一页")
+                || latest.contains("它"))
+        {
             picked.push(SkillId::DetailAdjust);
         }
     }
@@ -106,55 +115,198 @@ pub fn route_skills(latest: &str, earlier: &str, ctx: &DesignContext) -> Vec<Ski
 }
 
 fn target_has_design(ctx: &DesignContext) -> bool {
-    let target = ctx.target_page_id.clone().filter(|id| !id.is_empty()).unwrap_or_else(|| ctx.current_page_id.clone());
+    let target = ctx
+        .target_page_id
+        .clone()
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| ctx.current_page_id.clone());
     ctx.nodes.iter().any(|node| {
         (target.is_empty() || node.page_id == target)
-            && (node.kind == "frame" || node.kind == "text" || node.name.contains("标题") || node.name == "画板")
+            && (node.kind == "frame"
+                || node.kind == "text"
+                || node.name.contains("标题")
+                || node.name == "画板")
     })
 }
 
 fn matches_in(text: &str) -> Vec<SkillId> {
     let mut out = Vec::new();
     let lower = text.to_lowercase();
-    let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(&needle.to_lowercase()));
-    if has(&["一键出图", "生成", "出图", "做一页", "做个", "做一个", "落地页", "海报", "poster", "generate", "新页面"]) {
+    let has = |needles: &[&str]| {
+        needles
+            .iter()
+            .any(|needle| lower.contains(&needle.to_lowercase()))
+    };
+    if has(&[
+        "一键出图",
+        "生成",
+        "出图",
+        "做一页",
+        "做个",
+        "做一个",
+        "落地页",
+        "海报",
+        "poster",
+        "generate",
+        "新页面",
+    ]) {
         out.push(SkillId::OneClickGenerate);
     }
-    if has(&["细节", "调整", "改成", "换成", "修改", "定向", "字号", "圆角", "标题改", "adjust", "tweak"]) {
+    if has(&[
+        "细节",
+        "调整",
+        "改成",
+        "换成",
+        "修改",
+        "定向",
+        "字号",
+        "圆角",
+        "标题改",
+        "adjust",
+        "tweak",
+    ]) {
         out.push(SkillId::DetailAdjust);
     }
-    if has(&["布局", "对齐", "间距", "边距", "排列", "layout", "align", "padding"]) {
+    if has(&[
+        "布局", "对齐", "间距", "边距", "排列", "layout", "align", "padding",
+    ]) {
         out.push(SkillId::Layout);
     }
-    if has(&["配色", "风格", "主色", "背景色", "字体颜色", "palette", "recolor"]) {
+    if has(&[
+        "配色",
+        "风格",
+        "主色",
+        "背景色",
+        "字体颜色",
+        "palette",
+        "recolor",
+    ]) {
         out.push(SkillId::Style);
     }
-    if has(&["评价", "看看", "审查", "好不好", "问题", "critique", "review"]) {
+    if has(&[
+        "评价",
+        "看看",
+        "审查",
+        "好不好",
+        "问题",
+        "critique",
+        "review",
+    ]) {
         out.push(SkillId::Critique);
     }
-    if has(&["再来", "另一版", "继续做一页", "重做一页", "迭代", "iterate", "another version"]) {
+    if has(&[
+        "再来",
+        "另一版",
+        "继续做一页",
+        "重做一页",
+        "迭代",
+        "iterate",
+        "another version",
+    ]) {
         out.push(SkillId::Iterate);
     }
     out
 }
 
 pub(crate) fn looks_like_mutation(text: &str) -> bool {
-    ["改成", "换成", "修改", "生成", "出图", "做一页", "做个", "做一个", "调整", "新建", "删除", "对齐"]
-        .iter()
-        .any(|needle| text.contains(needle))
+    [
+        "改成",
+        "换成",
+        "修改",
+        "生成",
+        "出图",
+        "做一页",
+        "做个",
+        "做一个",
+        "调整",
+        "新建",
+        "删除",
+        "对齐",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+/// Selection AI commands that require model-level semantic reasoning. Local
+/// rules cannot author semantic names/rewrites/links, so refuse them truthfully
+/// instead of routing them into a critique template or an unrelated edit.
+pub(crate) fn semantic_action_request(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    let contains = |needle: &str| text.contains(needle);
+    let lower_contains = |needle: &str| lower.contains(needle);
+    if contains("重命名")
+        || lower_contains("rename selected")
+        || lower_contains("rename layers")
+        || lower_contains("ai rename")
+    {
+        return Some("AI 重命名选中图层");
+    }
+    if contains("原型连线")
+        || lower_contains("prototype connection")
+        || lower_contains("make prototype")
+    {
+        return Some("AI 生成原型连线");
+    }
+    if (contains("改写") && contains("文字"))
+        || lower_contains("rewrite selected text")
+        || (lower_contains("rewrite") && lower_contains("text"))
+    {
+        return Some("AI 改写选中文本");
+    }
+    if (contains("浓缩") && contains("文字"))
+        || lower_contains("shorten selected text")
+        || (contains("精简") && contains("文字"))
+    {
+        return Some("AI 浓缩选中文本");
+    }
+    if (contains("翻译") && contains("文字"))
+        || lower_contains("translate selected text")
+        || (lower_contains("translate") && lower_contains("text"))
+    {
+        return Some("AI 翻译选中文本");
+    }
+    None
 }
 
 /// Explicit read-only intent. These phrases are deliberately narrow: they
 /// describe the answer contract, not a permission policy. The caller still
 /// reads only; nothing here can widen access or turn a question into a write.
 pub(crate) fn looks_read_only(text: &str) -> bool {
+    if semantic_action_request(text).is_some() {
+        return false;
+    }
     const PHRASES: &[&str] = &[
-        "只回答", "只要答案", "只需要答案", "仅回答", "只读", "只看看", "只看不改",
-        "不要修改", "不要改动", "不要更改", "不要生成", "不要新建", "不要创建",
-        "不修改", "不改动", "无需修改", "不需要修改", "别修改", "别改",
-        "不做修改", "保持原样", "answer only", "read only", "read-only",
-        "do not modify", "don't modify", "do not change", "don't change",
-        "just answer", "no changes", "without changing",
+        "只回答",
+        "只要答案",
+        "只需要答案",
+        "仅回答",
+        "只读",
+        "只看看",
+        "只看不改",
+        "不要修改",
+        "不要改动",
+        "不要更改",
+        "不要生成",
+        "不要新建",
+        "不要创建",
+        "不修改",
+        "不改动",
+        "无需修改",
+        "不需要修改",
+        "别修改",
+        "别改",
+        "不做修改",
+        "保持原样",
+        "answer only",
+        "read only",
+        "read-only",
+        "do not modify",
+        "don't modify",
+        "do not change",
+        "don't change",
+        "just answer",
+        "no changes",
+        "without changing",
     ];
     let lower = text.to_lowercase();
     PHRASES.iter().any(|phrase| lower.contains(phrase))
@@ -164,9 +316,19 @@ pub(crate) fn looks_like_question(text: &str) -> bool {
     let trimmed = text.trim();
     trimmed.ends_with('?')
         || trimmed.ends_with('？')
-        || ["为什么", "怎么", "什么", "哪个", "哪些", "吗", "解释", "介绍", "说明一下"]
-            .iter()
-            .any(|needle| trimmed.contains(needle))
+        || [
+            "为什么",
+            "怎么",
+            "什么",
+            "哪个",
+            "哪些",
+            "吗",
+            "解释",
+            "介绍",
+            "说明一下",
+        ]
+        .iter()
+        .any(|needle| trimmed.contains(needle))
 }
 
 #[cfg(test)]
@@ -175,13 +337,21 @@ mod tests {
 
     #[test]
     fn routes_from_the_latest_conversation_line() {
-        let skills = route_skills("细节调整：把标题改成秋日特惠", "一键出图 咖啡", &DesignContext::default());
+        let skills = route_skills(
+            "细节调整：把标题改成秋日特惠",
+            "一键出图 咖啡",
+            &DesignContext::default(),
+        );
         assert_eq!(skills, vec![SkillId::DetailAdjust]);
     }
 
     #[test]
     fn falls_back_to_earlier_turns_when_the_latest_line_is_vague() {
-        let skills = route_skills("再具体一点", "帮我一键出图一张咖啡落地页", &DesignContext::default());
+        let skills = route_skills(
+            "再具体一点",
+            "帮我一键出图一张咖啡落地页",
+            &DesignContext::default(),
+        );
         assert!(skills.contains(&SkillId::OneClickGenerate));
     }
 
@@ -201,13 +371,23 @@ mod tests {
             "What color is Board Beta? Answer only; do not modify anything.",
         ] {
             assert!(looks_read_only(prompt), "{prompt}");
-            assert_eq!(route_skills(prompt, "", &DesignContext::default()), vec![SkillId::Critique], "{prompt}");
+            assert_eq!(
+                route_skills(prompt, "", &DesignContext::default()),
+                vec![SkillId::Critique],
+                "{prompt}"
+            );
         }
         // A real edit stays a write even when it mentions an object.
         assert!(!looks_read_only("把 Board Beta 的填充色改成 #263DF1"));
-        assert!(route_skills("把 Board Beta 的填充色改成 #263DF1", "", &DesignContext::default())
+        assert!(
+            route_skills(
+                "把 Board Beta 的填充色改成 #263DF1",
+                "",
+                &DesignContext::default()
+            )
             .iter()
-            .any(|skill| *skill == SkillId::DetailAdjust));
+            .any(|skill| *skill == SkillId::DetailAdjust)
+        );
     }
 
     #[test]
@@ -215,7 +395,10 @@ mod tests {
         let ctx = DesignContext {
             current_page_id: "page-1".into(),
             target_page_id: Some("page-1".into()),
-            pages: vec![crate::operations::PageRef { id: "page-1".into(), name: "秋日特惠".into() }],
+            pages: vec![crate::operations::PageRef {
+                id: "page-1".into(),
+                name: "秋日特惠".into(),
+            }],
             nodes: vec![crate::operations::NodeRef {
                 id: "frame".into(),
                 page_id: "page-1".into(),
@@ -249,5 +432,18 @@ mod tests {
         assert!(!skills.contains(&SkillId::OneClickGenerate));
         let empty = route_skills("改一下", "", &DesignContext::default());
         assert_eq!(empty, vec![SkillId::OneClickGenerate]);
+    }
+
+    #[test]
+    fn semantic_selection_actions_are_not_misrouted_as_read_only_critique() {
+        let rename = "用 AI 重命名 「矩形」：根据每个图层的内容、文字与用途生成简洁语义化名称（批量时保持同一命名体系），只修改图层名称，不要改动画布上任何其他属性。";
+        assert_eq!(semantic_action_request(rename), Some("AI 重命名选中图层"));
+        assert!(!looks_read_only(rename));
+        assert!(!route_skills(rename, "", &DesignContext::default()).contains(&SkillId::Critique));
+        assert_eq!(
+            semantic_action_request("AI rename selected layers: rename only"),
+            Some("AI 重命名选中图层")
+        );
+        assert!(semantic_action_request("把标题改成秋日特惠").is_none());
     }
 }

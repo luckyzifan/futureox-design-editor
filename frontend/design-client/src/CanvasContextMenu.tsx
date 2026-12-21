@@ -25,6 +25,7 @@ import { designImageAiMenuLabel, imageAiMenuReason, runDesignImageAiMenu, type D
 import { requestOpenDesignAssistant, requestSelectionAi, selectionAiLabel, selectionAiReason, type SelectionAiAction } from './design-ai/selection-ai-actions'
 import { selectedDesignAiImage } from './design-ai/import-layers'
 import { sketchSelectivePasteCommandIds } from './sketch-selective-paste'
+import { bodyPortalScale } from './menu-placement-scale'
 
 export type CanvasLayerCandidate = { id: string; name: string; locked: boolean; hidden?: boolean }
 export type VectorContextTarget = { nodeId: string; vertexId?: string; edgeId?: string }
@@ -139,7 +140,10 @@ function menuButtons(menu: HTMLElement) {
  * measured after layout; without a layout engine the room is used as it is.
  */
 function useRowBoundMaxHeight(menu: RefObject<HTMLElement | null>, top: number | null) {
-  const room = top === null ? undefined : Math.max(160, window.innerHeight - top - 8)
+  // The body portal scales the menu visually around its top-left corner: `top`
+  // stays a viewport coordinate, but the CSS `maxHeight` caps layout pixels, so
+  // the room below it is converted once into the menu's own space (#4725).
+  const room = top === null ? undefined : Math.max(160, (window.innerHeight - top - 8) / bodyPortalScale())
   const [bound, setBound] = useState<number | null>(null)
   useLayoutEffect(() => {
     const element = menu.current
@@ -213,8 +217,11 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   useLayoutEffect(() => {
     const menu = root.current
     if (!menu) return
+    // scrollWidth/Height are layout pixels while the portal renders them
+    // scaled; convert so the clamp reserves the menu's visual size (#4725).
+    const scale = bodyPortalScale()
     const rect = menu.getBoundingClientRect()
-    const size = { width: Math.max(rect.width, menu.scrollWidth), height: Math.max(rect.height, menu.scrollHeight) }
+    const size = { width: Math.max(rect.width, menu.scrollWidth * scale), height: Math.max(rect.height, menu.scrollHeight * scale) }
     const next = clampContextMenu({ x, y }, size, { width: window.innerWidth, height: window.innerHeight })
     setPosition((old) => old.x === next.x && old.y === next.y ? old : next)
   }, [x, y, primaryBranch, plugins ? pluginRows.length : 0, locale])

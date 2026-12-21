@@ -1,5 +1,5 @@
 import { allParents } from './geometry'
-import { uid, validFlowName, type DesignDocument } from './model'
+import { uid, validFlowName, type DesignDocument, type DesignNode } from './model'
 
 export type PrototypeFlow = { id: string; name: string; startNode: string }
 
@@ -20,6 +20,39 @@ export function outerPrototypeFrame(doc: DesignDocument, id: string, parents: Re
     current = parents.get(current)
   }
   return current ? outer : undefined
+}
+
+/** Top-level frames and sections in document order. Frames inside sections
+ * remain prototype screens, while frames nested in another frame do not. */
+export function topLevelPrototypeTargets(doc: DesignDocument, pageId: string): DesignNode[] {
+  const page = doc.pages.find(item => item.id === pageId)
+  if (!page) return []
+  const targets: DesignNode[] = []
+  const seen = new Set<string>()
+  const visit = (id: string, depth: number) => {
+    if (depth > 64 || seen.has(id)) return
+    seen.add(id)
+    const node = doc.nodes[id]
+    if (!node || node.instanceOrigin) return
+    if (node.kind === 'frame') {
+      targets.push(node)
+      return
+    }
+    if (node.kind !== 'section') return
+    targets.push(node)
+    for (const child of node.children) visit(child, depth + 1)
+  }
+  for (const id of page.children) visit(id, 0)
+  return targets
+}
+
+/** Navigate to only targets another top-level frame on the current page.
+ * Missing candidates leave the target empty instead of inventing an invalid one. */
+export function defaultPrototypeNavigateTarget(doc: DesignDocument, pageId: string, sourceId: string): string | undefined {
+  if (!doc.nodes[sourceId] || !doc.pages.some(page => page.id === pageId)) return undefined
+  const sourceFrame = outerPrototypeFrame(doc, sourceId, allParents(doc))
+  return topLevelPrototypeTargets(doc, pageId)
+    .find(node => node.kind === 'frame' && node.id !== sourceId && node.id !== sourceFrame)?.id
 }
 
 export function prototypeFlowsOnPage(doc: DesignDocument, pageId: string): PrototypeFlow[] {

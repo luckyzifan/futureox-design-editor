@@ -1,6 +1,6 @@
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
-import type { Editor } from './engine'
+import type { CommittedEditReceipt, Editor } from './engine'
 import { commitPendingEdits, pendingEditsChanged, registerPendingEdit } from './pending-edits'
 
 const owners = new WeakMap<Editor, { active: boolean }>()
@@ -11,18 +11,35 @@ export function keyboardNudgeOwnsKey(editor: Editor, event: Pick<KeyboardEvent, 
   return keyboardNudgeActive(editor) && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape', 'Shift', 'Control', 'Meta', 'Alt'].includes(event.key)
 }
 
+/** Taps of the same nudge inside this window amend the previous undo entry
+ * instead of opening a new one, matching Figma's burst behaviour (#4722). */
+const NUDGE_UNDO_COALESCE_MS = 400
+
 /** Owns only keyboard-nudge transactions. Pointer gestures and unrelated taps
  * are never coalesced. No idle timer can silently split a held key. */
 export function createKeyboardNudgeGesture(editor: Editor) {
   const owner = { active: false }; owners.set(editor, owner)
-  let active: { key: string; session: number; document: string; context: string; trace: ReturnType<typeof beginEditorAction> } | null = null
+  let active: { key: string; identity: string; amend: CommittedEditReceipt | false; session: number; document: string; context: string; trace: ReturnType<typeof beginEditorAction> } | null = null
+  // The last coalescable nudge commit: its identity, commit time and the
+  // receipt whose guarded amend the next same-identity nudge may offer. The
+  // push-side guards (latest entry, document, session, revision) stay
+  // authoritative, so a stale tail can only fall back to a new entry.
+  let tail: { identity: string; at: number; receipt: CommittedEditReceipt } | null = null
   const context = () => JSON.stringify([editor.state.page, editor.state.selection, editor.state.tool, editor.state.editingVertex, editor.state.editingVertices])
+  // Direction changes stay one gesture; a modifier change (Shift 10px, Alt
+  // fine nudge) or a different nudge kind starts a new undo step.
+  const identity = (event: Pick<KeyboardEvent, 'shiftKey' | 'metaKey' | 'ctrlKey' | 'altKey'>, label: string) =>
+    JSON.stringify([context(), label, event.shiftKey, event.altKey, event.metaKey, event.ctrlKey])
   const finish = (cancel = false) => {
     const previous = active
     if (!previous) return false
     active = null; owner.active = false
     if (previous.session === editor.sessionGeneration && previous.document === editor.state.doc.id && editor.interactionActive) {
-      if (cancel) editor.cancel(); else editor.commit()
+      if (cancel) editor.cancel()
+      else {
+        const receipt = editor.committedEditReceipt(editor.commit(previous.amend))
+        if (receipt) tail = { identity: previous.identity, at: Date.now(), receipt }
+      }
     }
     if (cancel) previous.trace.result(ActionOutcome.cancelled, ActionReason.escape)
     previous.trace.finish()
@@ -38,11 +55,13 @@ export function createKeyboardNudgeGesture(editor: Editor) {
   return {
     get active() { return !!active },
     step(event: Pick<KeyboardEvent, 'key' | 'repeat' | 'shiftKey' | 'metaKey' | 'ctrlKey' | 'altKey'>, label: string, mutate: () => void) {
-      if (active && (!event.repeat || active.key !== event.key)) finish()
+      const id = identity(event, label)
+      if (active && (event.repeat ? active.key !== event.key : active.identity !== id)) finish()
       if (!active) {
         if (event.repeat) return
         if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
-        active = { key: event.key, session: editor.sessionGeneration, document: editor.state.doc.id, context: context(), trace: beginEditorAction(editor, CanvasAction.move, ActionSource.keyboard, 320) }
+        const amend = tail && tail.identity === id && Date.now() - tail.at <= NUDGE_UNDO_COALESCE_MS ? tail.receipt : false
+        active = { key: event.key, identity: id, amend, session: editor.sessionGeneration, document: editor.state.doc.id, context: context(), trace: beginEditorAction(editor, CanvasAction.move, ActionSource.keyboard, 320) }
         owner.active = true
         editor.begin(label); pendingEditsChanged(editor)
       }

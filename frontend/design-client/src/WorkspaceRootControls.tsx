@@ -6,7 +6,7 @@ import { useProfessionalDialogText } from './professional-dialog-messages'
 export function WorkspaceRootControls({ bridge, busy, onChoose }: {
   bridge: WorkspaceRootBridge; busy: boolean; onChoose: (original: boolean) => void
 }) {
-  const { tr } = useProfessionalDialogText()
+  const { locale, tr } = useProfessionalDialogText()
   const [refresh, setRefresh] = useState(0)
   const [checking, setChecking] = useState(true)
   const [state, setState] = useState<{ label: string; canSwitch: boolean; isDefault: boolean; error?: string }>({ label: '', canSwitch: false, isDefault: false })
@@ -19,9 +19,11 @@ export function WorkspaceRootControls({ bridge, busy, onChoose }: {
       else setState({ label: '工作区不可用', canSwitch: false, isDefault: false, error: result.status === 'cancelled' ? '读取已取消' : result.message })
     }).catch(error => { if (active) setState({ label: '工作区不可用', canSwitch: false, isDefault: false, error: String(error) }) })
       .finally(() => { if (active) setChecking(false) })
+    // A locale change re-reads the host label so the generated default-workspace
+    // name follows the interface language the host resolved.
     return () => { active = false }
-  }, [bridge, refresh])
-  const workspaceLabel = !state.label ? tr('正在读取工作区…') : state.label === '工作区不可用' ? tr(state.label) : state.label
+  }, [bridge, refresh, locale])
+  const workspaceLabel = !state.label ? tr('正在读取工作区…') : tr(state.label)
   return <section className="settings-card" aria-label={tr('本地工作区')}>
     <div className="dialog-row">
       <h3>{tr('本地工作区')}</h3>

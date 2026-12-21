@@ -81,7 +81,7 @@ import { refreshSketchData } from './sketch-data'
 import { requestQuadTransform } from './quad-transform-session'
 import { canvasText } from './canvas-interface-messages'
 import { removePaintRow } from './paint-row-clipboard'
-import { blank, defaultSizing, defaultTextStyle, effect, node, paint, stroke, container, uid, type Bounds, type Constraints, type DesignNode, type DesignDocument, type Edge, type Network, type Point } from './model'
+import { blank, defaultSizing, defaultTextStyle, effect, node, paint, stroke, container, uid, outlineLayerName, type Bounds, type Constraints, type DesignNode, type DesignDocument, type Edge, type Network, type Point } from './model'
 import { canAddSketchEffect } from './blur-settings'
 import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
@@ -232,7 +232,7 @@ async function outlineFigmaStrokedContainers(editor: Editor, containerIds: reado
     if (!flat.length) continue
     const box = bounds(flat)
     const outline = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
-    outline.name = `${source.name} / 描边轮廓`
+    outline.name = outlineLayerName(source.name, interfacePreference.getSnapshot().locale)
     outline.network = contoursToOutlineNetwork(parentContours.map(ring => ring.map(p => ({ x: p.x - box.x, y: p.y - box.y }))))
     outline.fills = [cloneValue(strokePaint)]
     outline.strokes = []

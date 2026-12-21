@@ -140,6 +140,10 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const visIdx = visibilityIndex(event)
   const visAction = visIdx >= 0 ? event!.actions[visIdx] : undefined
   const target = isSketchAutoLink(action, layer.id) ? automatic : action?.kind === 'back' ? previous : action?.target ?? ''
+  const targetTitle = target === previous ? (english ? 'Previous frame' : '上一画框')
+    : target === automatic ? autoLinkLabel(locale)
+    : target ? doc.nodes[target]?.name ?? target
+    : (english ? 'None' : '无')
   const destination = target && target !== previous && target !== automatic ? sketchOverlay(doc, doc.nodes[target]) : undefined
   const linkOptions = sketchFlowOverlay(doc, layer)
   const overlayButton = (id: string, source: string | undefined, settings?: Record<string, unknown>) => {
@@ -244,7 +248,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
             })}>−</button>}
     </header>
     {expanded && <>
-    <label>{floating ? (english ? 'Target' : '目标') : targetLabel}<select aria-label={targetLabel}
+    <label className="sketch-prototype-target">{floating ? (english ? 'Target' : '目标') : targetLabel}<select aria-label={targetLabel} title={targetTitle}
       value={target}
       onChange={change => {
         const selected = change.currentTarget.value

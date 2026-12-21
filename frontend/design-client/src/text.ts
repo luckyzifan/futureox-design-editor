@@ -31,6 +31,19 @@ export function updateTextLayerTitle(node: DesignNode, value: string, previous =
   if (placeholder || node.name === textLayerTitle(previous)) node.name = textLayerTitle(value) || '文字'
 }
 
+/** Run fields that also own a baseline style value. A whole-text range edit
+ * normalizes them exactly like an inspector edit (#4729); the run-only fields
+ * (color, underline, strikethrough, link, fontSize) and the run-carried font
+ * choice stay in the runs. */
+const baselineRunPatchKeys = ['weight', 'italic', 'letterSpacing', 'lineHeight', 'textCase', 'features', 'variations'] as const
+export function baselineTextStylePatch(patch: Partial<TextRun>): Partial<TextStyle> {
+  const style: Partial<TextStyle> = {}
+  for (const key of baselineRunPatchKeys) {
+    if (patch[key] !== undefined) (style as Record<string, unknown>)[key] = patch[key]
+  }
+  return style
+}
+
 /** Inspector formatting applies to the entire layer; range formatting stays in styleTextRange. */
 export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>) {
   if (node.kind !== 'text') return
@@ -53,6 +66,7 @@ export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>)
     if (patch.fontId !== undefined || patch.variations !== undefined) delete run.variations
     if (patch.fontId !== undefined) delete run.fontId
     if (patch.weight !== undefined) delete run.weight
+    if (patch.italic !== undefined) delete run.italic
     if (patch.textCase !== undefined) delete run.textCase
     if (patch.letterSpacing !== undefined) delete run.letterSpacing
     if (patch.lineHeightAuto !== undefined || patch.lineHeight !== undefined || patch.lineHeightPixels !== undefined) delete run.lineHeight
@@ -84,6 +98,22 @@ export function wholeTextCase(node: DesignNode): TextCase | 'mixed' {
   }
   if (end < node.text.length || !cases.size) cases.add(base)
   return cases.size === 1 ? cases.values().next().value! : 'mixed'
+}
+
+/** Distinct effective values across the whole text: each character's run
+ * override, and the layer value in the gaps and the trailing remainder,
+ * exactly like wholeTextCase (#4729). */
+export function wholeTextRunValues<T>(node: DesignNode, pick: (run: TextRun | undefined) => T): T[] {
+  const values = new Set<T>()
+  const runs = node.textRuns ?? []
+  let covered = 0
+  for (const run of runs) {
+    if (run.start > covered) values.add(pick(undefined))
+    values.add(pick(run))
+    covered = run.end
+  }
+  if (!runs.length || covered < node.text.length) values.add(pick(undefined))
+  return [...values]
 }
 
 export function setWholeTextFontSize(node: DesignNode, size: number) {

@@ -455,9 +455,9 @@ export function AgentSettings({
                     >
                       <span className="agent-saved-summary">
                         {provider.active ? tr('使用中 · ') : ''}
-                        {provider.name}
+                        {tr(provider.name)}
                         {provider.id === 'local' || provider.kind === 'local' ? '' : ` · ${provider.kind}`}
-                        {' · '}{provider.model}
+                        {' · '}{tr(provider.model)}
                         {provider.coding_plan ? ' · Coding Plan' : ''}
                         {provider.key_count && provider.key_count > 1 ? ` · ${provider.key_count} Keys` : ''}
                         {provider.has_secret ? tr(' · 已保存密钥') : ''}

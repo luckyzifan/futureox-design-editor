@@ -317,8 +317,10 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'sketch-detach-all-contents', combo: 'Mod+Alt+Shift+Y' },
       { command: 'select-containing-symbol', combo: 'Shift+Escape' },
       { command: 'edit-selection', combo: 'Mod+Enter' },
-      { command: 'outline-stroke', combo: 'Mod+Shift+O' },
-      { command: 'close-path', combo: 'Mod+Alt+O' },
+      // Sketch 2026.4 Layer > Convert to Outlines is Alt+Cmd+O. Close Path has
+      // no native chord there, so it stays menu-only instead of holding the
+      // Convert to Outlines key.
+      { command: 'outline-stroke', combo: 'Mod+Alt+O' },
     )
     // Sketch 2026.4 Show Pixels on Zoom is Control+P, separate from Control+X.
     bindings.push({ command: 'toggle-pixel-preview', combo: 'Ctrl+P', physicalCode: 'KeyP' })

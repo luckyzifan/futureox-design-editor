@@ -171,8 +171,10 @@ test('play prototype opens a device frame, flow list, zoom controls, and the var
   expect(sidebarToggle).not.toBeNull()
   await act(async () => { sidebarToggle!.click() })
   expect(document.querySelector('[data-testid="prototype-flows-sidebar"]')).not.toBeNull()
-  expect(document.querySelector('[data-testid="prototype-zoom-fit"]')?.getAttribute('aria-pressed')).toBe('true')
-  expect(document.querySelector('[data-testid="prototype-zoom-actual"]')).not.toBeNull()
+  // Fit and 100% live only in the options menu; the duplicated buttons are gone.
+  expect(document.querySelector('[data-testid="prototype-zoom-fit"]')).toBeNull()
+  expect(document.querySelector('[data-testid="prototype-zoom-actual"]')).toBeNull()
+  expect(document.querySelector('[data-testid="prototype-scale-trigger"]')).not.toBeNull()
   expect(document.querySelector('.prototype-inline')).toBeNull()
   const view = JSON.parse(document.querySelector('[data-testid="surface-boundary"]')?.getAttribute('data-view') || '{}')
   expect(view.zoom).toBeGreaterThan(0)

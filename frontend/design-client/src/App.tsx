@@ -1406,7 +1406,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (uiMode !== 'sketch' || showHome || sketchPreview?.session !== editor.sessionGeneration) setSketchPreview(undefined)
   }, [uiMode, showHome, editor.sessionGeneration, sketchPreview?.session])
   const sketchDocumentInspector = uiMode === 'sketch' && !sourceBrowsing && !s.selection.length &&
-    !['frame', 'graphic', 'scale', 'comments', 'annotate'].includes(s.tool)
+    !sketchHotspotArmed && !s.sketchWire && !['frame', 'graphic', 'scale', 'comments', 'annotate'].includes(s.tool)
   useEffect(() => {
     if (uiMode !== 'sketch') {
       if (s.sketchWire) editor.set({ sketchWire: false })
@@ -3200,7 +3200,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   )
   const fileActivity = activityKind({ ready, switching, transitioning: !!(desktopStatus.transitioning && !desktopPrompt), importing })
   const canvasEmpty = !source && (s.doc.pages.find(page => page.id === s.page)?.children.length ?? 0) === 0
-  const vectorLatch = useRef(false)
   const saveStatusSource = source
     ? (source.error ? '自动保存或加载失败' : source.busy ? '处理中…' : source.dirty ? '自动保存中…' : '已自动保存到工作副本')
     : desktopSession
@@ -3300,8 +3299,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </button>
   }
   const figmaInspectorDocked = uiMode === 'figma' && !showHome && !uiHidden && selectionShowsInspector && !agentDockDocked
-  const vectorChrome = vectorEditChrome(s.tool, vectorLatch.current)
-  vectorLatch.current = vectorChrome.latched
+  const vectorChrome = vectorEditChrome(s.tool, s.vectorEditLatched ?? false)
   const figmaVectorEdit = uiMode === 'figma' && !figmaDev && vectorChrome.active
   const figmaViewsFloat = uiMode === 'figma' && !uiMinimized && !figmaVectorEdit
   const figmaZoomDocked = figmaInspectorDocked && !figmaViewsFloat
@@ -3332,7 +3330,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             aria-label={chromeCollapsed ? menuText.expandUi : menuText.collapseUi}
             title={`${menuText.collapseUi} / ${menuText.expandUi} (${chromeUsesHidden ? figmaHideLabel ?? formatShortcutCombo('Mod+\\', shortcutContext.platform) : formatShortcutCombo('Mod+.', shortcutContext.platform)})`}
             aria-pressed={chromeCollapsed} onClick={toggleShownChrome}>
-            {chromeCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+            {chromeCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}<span className="ui-collapse-toggle-label" aria-hidden="true">{chromeCollapsed ? menuText.expandUi : menuText.collapseUi}</span>
           </button>
   const previewPrototype = uiMode === 'figma' && <button type="button" className="prototype-preview-button" aria-label={locale === 'en' ? 'Preview prototype' : '预览原型'} title={locale === 'en' ? 'Preview prototype' : '预览原型'}
             disabled={!canPreviewPrototype} onClick={() => setShowPrototype({ kind: 'inline' })}><Play size={16} /><span>{locale === 'en' ? 'Preview' : '预览'}</span></button>
@@ -4314,7 +4312,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           zoom={uiMode === 'figma' && figmaZoomDocked ? figmaZoom : undefined}
           actions={uiMode === 'figma' && figmaInspectorDocked ? <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</> : undefined}
           documentView={uiMode === 'sketch' && sketchDocumentInspector}
-          prototype={uiMode === 'sketch' && activeProperties === 'prototype' && !showHome && !sourceBrowsing && !uiMinimized
+          prototype={uiMode === 'sketch' && activeProperties === 'prototype' && !sketchDocumentInspector && !showHome && !sourceBrowsing && !uiMinimized
             ? <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
                 preview={sketchStart ? () => requestSketchPreview() : undefined}
                 playStart={requestSketchPreview}

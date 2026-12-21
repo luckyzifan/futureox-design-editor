@@ -75,6 +75,20 @@ test.each(['figma', 'sketch'] as const)('%s CPU fallback updates its accessible 
   }
 })
 
+test('auxiliary preview surfaces forward fail-fast GPU scheduling without changing the primary gate', () => {
+  const document = blank(), render = harness()
+  const base: SurfaceProps = { document, pageId: document.pages[0].id, width: 300, height: 200,
+    view: { x: 0, y: 0, zoom: 1 }, grid: false }
+  const auxiliary = render({ ...base, gpuFallbackOnBusy: true })
+  expect(child(auxiliary, ProgressiveSurface)?.props.gpuFallbackOnBusy).toBe(true)
+  const primary = render(base)
+  expect(child(primary, ProgressiveSurface)?.props.gpuFallbackOnBusy).toBeUndefined()
+  expect(Reflect.get(ProgressiveSurface, 'compare')(
+    child(auxiliary, ProgressiveSurface)!.props,
+    { ...child(auxiliary, ProgressiveSurface)!.props, gpuFallbackOnBusy: false },
+  )).toBe(false)
+})
+
 test('pending fallback retains GPU across pixel-preview and playback switches until exact CPU commit', () => {
   const document = blank(), render = harness()
   let props: SurfaceProps = { document, pageId: document.pages[0].id, width: 900, height: 650, view: { x: 0, y: 0, zoom: 1 }, grid: false }

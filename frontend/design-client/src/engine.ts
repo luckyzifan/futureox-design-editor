@@ -71,7 +71,7 @@ import {
   blank, container, copyName, defaultLayout, defaultSizing, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
   hasAnimatedSpatialPose, hasImageAdjusts, hasLayerExports, hasLocalTools, hasLocalVariableModes, hasPatternTiles, hasRulerGuides, hasSchema12FrameProperties,
   hasSchema17Features, hasSchema18Features, hasSchema19Features, hasSchema20Features, hasSchema21Features, hasSchema22Features,
-  hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node,
+  hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node, fillLayerName, outlineLayerName,
   PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validateDocument,
   validateMovedStructure, validateStructure,
 } from './model'
@@ -96,7 +96,8 @@ import { invalidatedFlowStarts } from './prototype-flows'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { remapCopiedConnector } from './clipboard-core'
 import { editableNetwork } from './editable-network'
-import { defaultPencil, defaultBrush, defaultMarker, defaultTape, SKETCH_PENCIL_COLOR, type PencilSettings } from './freehand'
+import { nextVectorEditLatch } from './figma-vector-edit'
+import { defaultPencil, defaultBrush, defaultMarker, defaultTape, freehandToolActionLabel, SKETCH_PENCIL_COLOR, type FreehandTool, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
 import { wrappedInsertion } from './layout-order'
 import { sketchMaskScene } from './render-outline-mask'
@@ -155,7 +156,6 @@ import { rigidSelectionTranslation, rigidSiblingInterval } from './kernel/rigid-
 /** Text/image/visibility/instance fields whose native Sketch override can be
  * disabled on a symbol. Geometry and paint colour are not part of this list. */
 import { overrideFieldSnapshot, changedOverrideFields } from './override-field-snapshot'
-
 function disabledOverrideFields(doc: DesignDocument, id: string): Set<string> | null {
   const node = doc.nodes[id]
   if (!node) return null
@@ -348,7 +348,7 @@ export type EditorState = {
   'washi-tape': PencilSettings
   renamingLayer: string | null
   editingVertices?: string[]
-  editingVertex: string | null
+  editingVertex: string | null; vectorEditLatched?: boolean
   version: number
 }
 /** Internal audit receipt, not replay authorization. The normalized document is
@@ -776,7 +776,7 @@ export class Editor {
       pencil: defaultPencil(),
       brush: defaultBrush(),marker:defaultMarker(),'washi-tape':defaultTape(),
       bucket: { color: '#000000' },
-      editingVertex: null, editingVertices: [],
+      editingVertex: null, editingVertices: [], vectorEditLatched: false,
       renamingLayer: null,
       version: 0,
     }
@@ -1149,7 +1149,7 @@ export class Editor {
         transferNavigationInput(this, patch.view, accepted)
       patch = { ...patch, view: accepted ?? this.state.view }
     }
-    const next = { ...this.state, ...patch }
+    const next = { ...this.state, ...patch }; if (patch.tool !== undefined) next.vectorEditLatched = nextVectorEditLatch(patch.tool, this.state.vectorEditLatched)
     if (next.alignmentReference && (navigationChanged || next.selection.length < 2 ||
         !next.selection.includes(next.alignmentReference) ||
         !next.doc.nodes[next.alignmentReference]?.visible || next.doc.nodes[next.alignmentReference].locked ||
@@ -2202,12 +2202,12 @@ export class Editor {
       return false
     }
   }
-  commit() {
+  commit(amendLast: boolean | CommittedEditReceipt = false) {
     this.previewLayout = undefined
     this.posePreview=undefined
-    return canvasActions(this).cpu.run(CpuStage.commit, () => this.commitCore())
+    return canvasActions(this).cpu.run(CpuStage.commit, () => this.commitCore(amendLast))
   }
-  private commitCore() {
+  private commitCore(amendLast: boolean | CommittedEditReceipt = false) {
     if (this.propertyPreview && !this.propertyPreviewWrite) return
     if (!this.transaction) return
     const before = this.transaction
@@ -2227,7 +2227,7 @@ export class Editor {
     try {
       this.admitSpatial(checked)
       const doc = measureCpuStage(CpuStage.commitShare, () => shareDocument(before.doc, checked))
-      const committed = doc !== before.doc ? measureCpuStage(CpuStage.commitHistory, () => this.push(before, doc)) : undefined
+      const committed = doc !== before.doc ? measureCpuStage(CpuStage.commitHistory, () => this.push(before, doc, 'user', amendLast)) : undefined
       if (committed) {
         const editIdentity = { documentId: committed.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
         const committedPage = this.state.page
@@ -2863,13 +2863,13 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
-  addFreehand(n: DesignNode) {
+  addFreehand(n: DesignNode, tool?: FreehandTool) {
     const action = beginEditorAction(this, CanvasAction.create, ActionSource.unknown, 203)
     try {
       // A pending property edit can settle a different snapshot inside change().
       const source = this.propertyPreview || this.propertyPreviewWrite ? undefined : this.state.doc
       const recipe = freehandRecipe(n, this.state.page, source)
-      this.change('绘制铅笔路径', recipe, [n.id])
+      this.change(freehandToolActionLabel(tool), recipe, [n.id])
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
@@ -5185,7 +5185,7 @@ export class Editor {
           if (source.fills.some((p) => p.visible)) {
             const fill = cloneValue(source)
             fill.id = uid()
-            fill.name += ' / 填充'
+            fill.name = fillLayerName(source.name, interfacePreference.getSnapshot().locale)
             fill.strokes = []
             // Outline is a baked geometry conversion, including effective paint.
             delete fill.bindings; delete fill.styleRefs; delete fill.sketchLayerStyleOverridden
@@ -5207,7 +5207,7 @@ export class Editor {
           })))
           const box = bounds(localContours.flat())
           const outline = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
-          outline.name = source.name + ' / 描边轮廓'
+          outline.name = outlineLayerName(source.name, interfacePreference.getSnapshot().locale)
           outline.network = contoursToNetwork(localContours.map((ps) => ps.map((p) => ({ x: p.x - box.x, y: p.y - box.y }))))
           outline.fills = [cloneValue(paint)]
           outline.strokes = []

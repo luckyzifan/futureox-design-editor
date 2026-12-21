@@ -120,12 +120,20 @@ async function openInsert() {
   expect(menu).not.toBeNull()
   return menu!
 }
+function itemLabel(item: Element) {
+  return item.querySelector('span')?.textContent ?? item.textContent
+}
 function itemLabels(menu: ParentNode) {
-  return [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"],[role="menuitem"]')].map(item => item.textContent)
+  return [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"],[role="menuitem"]')].map(itemLabel)
+}
+function itemShortcut(menu: ParentNode, label: string) {
+  const item = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"],[role="menuitem"]')]
+    .find(entry => itemLabel(entry) === label)
+  return item?.querySelector('kbd')?.textContent ?? ''
 }
 async function chooseInsert(label: string) {
   const menu = await openInsert()
-  const item = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(entry => entry.textContent === label)
+  const item = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(entry => itemLabel(entry) === label)
   expect(item, itemLabels(menu).join(' | ')).toBeDefined()
   await act(async () => item!.click())
   return item!
@@ -160,12 +168,25 @@ test('Sketch Insert pencil starts the same tool and stroke settings as P, then k
   expect(itemLabels(toolsMenu!)).toContain('铅笔')
   await act(async () => mount.querySelector<HTMLButtonElement>('button[aria-label="工具"]')!.click())
 
-  const chinese = itemLabels(await openInsert())
+  const insertMenu = await openInsert()
+  const chinese = itemLabels(insertMenu)
   expect(chinese).toEqual([
-    '画框', '图形', '分区', '切片', '交互', '矩形', '圆角矩形', '椭圆', '三角形', '直线', '箭头', '多边形', '星形', '钢笔', '铅笔', '文本',
-    '图片…', '批量置入图片… (⇧⌘K)', '设备与尺寸预设…',
+    '画框', '图形', '分区', '切片', '热点', '矩形', '圆角矩形', '椭圆', '三角形', '直线', '箭头', '多边形', '星形', '钢笔', '铅笔', '文本',
+    '图片…', '批量置入图片…', '设备与尺寸预设…',
   ])
-  const pencil = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(entry => entry.textContent === '铅笔')!
+  expect(itemShortcut(insertMenu, '画框')).toBe('F / A')
+  expect(itemShortcut(insertMenu, '热点')).toBe('W')
+  expect(itemShortcut(insertMenu, '矩形')).toBe('R')
+  expect(itemShortcut(insertMenu, '圆角矩形')).toBe('U')
+  expect(itemShortcut(insertMenu, '椭圆')).toBe('O')
+  expect(itemShortcut(insertMenu, '三角形')).toBe('')
+  expect(itemShortcut(insertMenu, '直线')).toBe('L')
+  expect(itemShortcut(insertMenu, '箭头')).toBe('⇧L')
+  expect(itemShortcut(insertMenu, '钢笔')).toBe('V')
+  expect(itemShortcut(insertMenu, '铅笔')).toBe('P')
+  expect(itemShortcut(insertMenu, '文本')).toBe('T')
+  expect(itemShortcut(insertMenu, '批量置入图片…')).toBe('⇧⌘K')
+  const pencil = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(entry => itemLabel(entry) === '铅笔')!
   expect(pencil.getAttribute('aria-checked')).toBe('false')
   await act(async () => pencil.click())
   expect(editor.state.tool).toBe('pencil')
@@ -229,17 +250,19 @@ test('Sketch Insert pencil starts the same tool and stroke settings as P, then k
   expect(editor.state.tool).toBe('pencil')
   expect(editor.state.pencil).toEqual({ ...settings, width: 6 })
   const checked = await openInsert()
-  expect(checked.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]')?.textContent).toBe('铅笔')
+  const checkedPencil = checked.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]')
+  expect(checkedPencil ? itemLabel(checkedPencil) : null).toBe('铅笔')
 
   await act(async () => interfacePreference.set({ locale: 'en' }))
   const englishMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Insert"]')
   expect(englishMenu).not.toBeNull()
   const english = itemLabels(englishMenu!)
   expect(english).toEqual([
-    'Frame', 'Graphic', 'Section', 'Slice', 'Interaction', 'Rectangle', 'Rounded Rectangle', 'Ellipse', 'Triangle', 'Line', 'Arrow', 'Polygon', 'Star', 'Pen', 'Pencil', 'Text',
-    'Image…', 'Place images… (⇧⌘K)', 'Device and size presets…',
+    'Frame', 'Graphic', 'Section', 'Slice', 'Hotspot', 'Rectangle', 'Rounded Rectangle', 'Ellipse', 'Triangle', 'Line', 'Arrow', 'Polygon', 'Star', 'Pen', 'Pencil', 'Text',
+    'Image…', 'Place images…', 'Device and size presets…',
   ])
-  const pencilEn = [...englishMenu!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(entry => entry.textContent === 'Pencil')!
+  expect(itemShortcut(englishMenu!, 'Place images…')).toBe('⇧⌘K')
+  const pencilEn = [...englishMenu!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(entry => itemLabel(entry) === 'Pencil')!
   await act(async () => pencilEn.click())
   expect(editor.state.tool).toBe('pencil')
   expect(editor.state.pencil).toEqual({ ...settings, width: 6 })
