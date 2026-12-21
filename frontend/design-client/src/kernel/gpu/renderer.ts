@@ -1856,7 +1856,7 @@ export class GpuRenderer {
       containsRect(n.fill.opaqueRect, n.rect) && containsRect(n.fill.rect, n.rect) &&
       exactBlendLattice([n.fill.rect, n.fill.opaqueRect!, n.rect])
     const opaque = n.opaqueCoverage || certifiedInterior || this.painterStagesEnabled() && compact && fullSampleCoverage(n.fill, this.scene.curves, n.rect)
-    if (!opaque || !this.optimized){if(independent)this.fastWork.add('fastCoverageRejected');return admit ? this.mask(n.fill, true, defer) : this.mask(n.fill, false, defer)}
+    if (!opaque || !this.optimized || this.driver.binaryCoveragePipelineReady === false){if(independent)this.fastWork.add('fastCoverageRejected');return admit ? this.mask(n.fill, true, defer) : this.mask(n.fill, false, defer)}
     const key = `opaque:${n.rect.x}:${n.rect.y}:${n.rect.w}:${n.rect.h}`
     const known = this.masks.get(key)
     if (known) return this.trackMask({ ...known, opaqueInterior: n.fill?.opaqueRect })
@@ -4117,6 +4117,7 @@ export class GpuRenderer {
   }
   private hasBlendedOuterShadow(n: GpuNode): boolean {
     if (n.mask) return false
+    if (n.separateOuterShadows) return true
     let sawBlended = false, sawAny = false
     for (const fx of n.effects) {
       if (!fx.visible) continue
@@ -7191,7 +7192,7 @@ export class GpuRenderer {
     // Match Effect::sketch_backdrop_sigma for both Sketch backdrop modes.
     if (effect?.gradientBlur?.sketch) return this.sketchBlurRamp(input, node, effect, radius * Math.SQRT2 * 0.75, true)
     if (effect?.sketchBackdrop) {
-      const sketchSigma = effect.kind === 'glass' ? effect.radius * scale(node.matrix) : radius * Math.SQRT2
+      const sketchSigma = effect.kind === 'glass' ? effect.radius * scale(node.matrix) : radius
       return this.blur(input, sketchSigma, true, false, false, true, false, true)
     }
     const backdrop = node.blend === 'normal' ? backdropEffect(node.effects || []) : undefined

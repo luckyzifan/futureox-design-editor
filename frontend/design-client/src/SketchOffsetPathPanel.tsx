@@ -11,9 +11,14 @@ import { PendingEditContext } from './pending-edit-context'
  * history churn); Finish cancels the live preview and bakes the offset in one
  * clean undo step so Undo never restores unbaked `pathOffset`, and Cancel
  * rolls back cleanly with zero history entries. */
-export function SketchOffsetPathPanel({ editor, node }: { editor: Editor; node: DesignNode }) {
+export function SketchOffsetPathPanel({ editor, node, activeTool = false }: {
+  editor: Editor
+  node: DesignNode
+  activeTool?: boolean
+}) {
   const { locale } = useInterfacePreferences()
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
+  const panelRef = useRef<HTMLFieldSetElement>(null)
   const [original] = useState<number | undefined>(() => node.pathOffset)
   const [offset, setOffset] = useState<number>(() => node.pathOffset ?? 0)
   const [createCopy, setCreateCopy] = useState(true)
@@ -28,6 +33,14 @@ export function SketchOffsetPathPanel({ editor, node }: { editor: Editor; node: 
   useEffect(() => {
     if (!previewing.current) setOffset(node.pathOffset ?? 0)
   }, [node.pathOffset])
+  useEffect(() => {
+    if (!activeTool) return
+    const panel = panelRef.current
+    if (!panel) return
+    const scrollHost = panel.closest<HTMLElement>('.inspector-scroll')
+    if (scrollHost) scrollHost.scrollTop = 0
+    panel.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+  }, [activeTool, node.id])
   useEffect(() => () => {
     if (previewing.current) {
       previewing.current = false
@@ -84,7 +97,8 @@ export function SketchOffsetPathPanel({ editor, node }: { editor: Editor; node: 
     editor.set({ tool: 'select' })
   }
   return (
-    <fieldset className="sketch-offset-path-panel" data-testid="sketch-offset-path-panel" disabled={disabled}>
+    <fieldset ref={panelRef} className="sketch-offset-path-panel" data-testid="sketch-offset-path-panel"
+      data-active-tool={activeTool ? 'true' : undefined} disabled={disabled}>
       <legend>{label('偏移路径', 'OFFSET PATH')}</legend>
       <PendingEditContext.Provider value={null}>
         <NumberField
@@ -92,6 +106,7 @@ export function SketchOffsetPathPanel({ editor, node }: { editor: Editor; node: 
           historyLabel="路径偏移距离"
           diagnosticFamily={2}
           unit="number"
+          autoFocus={activeTool}
           min={isOpenPath ? 0 : -10000}
           max={10000}
           step={1}

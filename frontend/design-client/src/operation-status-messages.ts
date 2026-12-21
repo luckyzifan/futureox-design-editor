@@ -2,13 +2,14 @@ import type { InterfaceLocale } from './interface-preference'
 import { localizedToolCommands, unavailableReason } from './tool-registry'
 /** Ephemeral UI metadata only. Never serialize into a document or history label. */
 export type OperationStatus =
-  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' }
+  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' }
   | { key: 'importedGroupsAppended'; count: number }
   | { key: 'layersMovedToPage'; pageName: string; layerName?: string; count: number }
   | { key: 'imageImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed'; error: string }
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
   | { key: 'emptyClipboard' }
   | { key: 'sizingSetToFixed'; axis: 'width' | 'height'; layerName: string }
+  | { key: 'pdfFramesExported'; delivered: string; output: 'book' | 'separate'; count: number; rasterCount: number; rasterScale: number }
 export type MessagePresentation = Readonly<{ raw: string; status: OperationStatus }>
 /** Only explicitly tagged producers localize; arbitrary text is never interpreted. */
 export function operationStatusText(raw: string, presentation: MessagePresentation | undefined, locale: InterfaceLocale): string {
@@ -17,6 +18,13 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
   switch (status?.key) {
     case 'emptyClipboard': return 'The clipboard has no layers, images, or text to paste'
     case 'sizingSetToFixed': return `${status.axis === 'width' ? 'Width' : 'Height'} set to Fixed for ${status.layerName}`
+    case 'pdfFramesExported': {
+      const countText = status.output === 'book'
+        ? `${status.count} ${status.count === 1 ? 'page' : 'pages'}`
+        : `${status.count} ${status.count === 1 ? 'PDF file' : 'PDF files'}`
+      const rasterText = status.rasterCount > 0 ? `, ${status.rasterCount} raster at ${status.rasterScale}×` : ''
+      return `Exported ${status.delivered} (${countText}${rasterText}).`
+    }
     case 'exportPreviewGenerating': return 'Generating export preview…'
     case 'exportFileReady': return 'Export file ready'
     case 'figExportGenerating': return 'Generating native .fig archive…'
@@ -54,6 +62,8 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'unknownToolCommand': return `Unknown tool command ${status.commandId}`
     case 'sharedFontStyleNeedsLocalOverride': return 'Selected text uses a shared style; enable “Convert to local text style” first'
     case 'instanceDetachHint': return 'Instance content derives from its main component: use “Detach instance” on the context menu to edit child layers'
+    case 'devModeReadOnly': return 'Dev Mode is view-only; documents cannot be modified.'
+    case 'devModeCannotImportImages': return 'Dev Mode is view-only; images cannot be imported.'
     default: return raw
   }
 }

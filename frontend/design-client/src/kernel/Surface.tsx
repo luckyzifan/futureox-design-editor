@@ -127,6 +127,9 @@ export type SurfaceProps = {
   height: number
   view: KernelOptions['view']
   checkerboard?: boolean
+  /** Opt-in transparent compositing for prototype fixed/sticky overlay layers.
+   * Defaults to false so normal workspace canvas and exact exports stay opaque. */
+  transparent?: boolean
   grid: boolean
   pixelPreview?: 0 | 1 | 2
   /** Hide non-error canvas loading placeholder and status badge while an outer opening overlay owns progress. */
@@ -160,6 +163,7 @@ export function ReferenceSurface(
     view,
     grid,
     checkerboard = false,
+    transparent = false,
     pixelPreview = 0,
     animation,
     rasterProfile,
@@ -243,6 +247,7 @@ export function ReferenceSurface(
       computeBackend: displayed.request.backend,
       grid: displayed.request.options.grid,
       checkerboard: displayed.request.options.checkerboard,
+      transparent: displayed.request.options.transparent,
       pixelPreview: displayed.request.options.pixelPreview,
       rasterProfile: displayed.request.options.rasterProfile,
       animation: displayed.request.options.animation,
@@ -295,6 +300,7 @@ export function ReferenceSurface(
           width: latest.current.width, height: latest.current.height, pixelRatio: latestPixelRatio.current,
         }) &&
         request.options.grid === latest.current.grid &&
+        !!request.options.transparent === !!latest.current.transparent &&
         request.options.pixelPreview === (latest.current.pixelPreview || undefined) &&
         request.options.rasterProfile === latest.current.rasterProfile &&
         request.options.animation?.clipId === latest.current.animation?.clipId
@@ -374,6 +380,7 @@ export function ReferenceSurface(
           request.epoch === (latest.current.presentationEpoch || 0) &&
           request.options.grid === latest.current.grid &&
           !!request.options.checkerboard === !!latest.current.checkerboard &&
+          !!request.options.transparent === !!latest.current.transparent &&
           (request.options.pixelPreview || 0) === (latest.current.pixelPreview || 0) &&
           request.options.rasterProfile === latest.current.rasterProfile
         const acceptFrame = () => sameFile && acceptFinishedReferenceFrame({
@@ -448,14 +455,17 @@ export function ReferenceSurface(
         // payload, so present that atomically and record why it degraded.
         if (request.requireManaged && request.document.colorManagement && !colorDisplay)
           displayFallback ??= displayFallbackReason.current ?? 'float-display:unavailable'
-        const context = el.getContext('2d', { alpha: false, colorSpace: 'srgb' })
+        const context = el.getContext('2d', { alpha: !!request.options.transparent, colorSpace: 'srgb' })
         if (!context) throw new Error('无法创建像素显示表面')
         // Presentation only: geometry is compiled in Rust; GPU shaders or Rust CPU rasterize it.
         // An extended bitmap cannot be drawn as exact SDR; prefer the byte
         // payload that was encoded for the SDR presentation path.
         const preferSdrBytes = !colorDisplay && !!request.document.colorManagement && !!result.bitmapExtended
         if (result.bitmap && !preferSdrBytes) {
-          if (!colorDisplay) context.drawImage(result.bitmap, 0, 0)
+          if (!colorDisplay) {
+            if (request.options.transparent) context.clearRect(0, 0, el.width, el.height)
+            context.drawImage(result.bitmap, 0, 0)
+          }
         } else if (!colorDisplay)
           context.putImageData(
             new ImageData(frameBytes ?? new Uint8ClampedArray(result.bytes), el.width, el.height, {
@@ -586,7 +596,7 @@ export function ReferenceSurface(
   // The number is a readiness diagnostic; raster options stay on the request.
   const frameRevision = useRef(0)
   const requestedRevision = useMemo(() => ++frameRevision.current, [
-    document, pageId, backend, grid, checkerboard, pixelPreview, rasterProfile,
+    document, pageId, backend, grid, checkerboard, transparent, pixelPreview, rasterProfile,
     animation?.clipId, props.presentationEpoch, displayCapability,
   ])
   const referenceScheduleKey = navigationPreviewScheduleKey({
@@ -598,7 +608,7 @@ export function ReferenceSurface(
     zoomingOut: referenceNavigation.zoomingOut,
     panAfterZoomOut: referenceNavigation.panAfterZoomOut,
     panGestureActive: false,
-    identity: `${document.id}:${pageId}:${grid}:${checkerboard}:${rasterProfile || ''}`,
+    identity: `${document.id}:${pageId}:${grid}:${checkerboard}:${transparent ? 'transparent:' : ''}${rasterProfile || ''}`,
     revision: requestedRevision,
     width, height, dpr: devicePixelRatio,
     x: view.x, y: view.y, zoom: view.zoom,
@@ -669,7 +679,7 @@ export function ReferenceSurface(
           width: 1,
           height: 1,
           view: camera,
-          transparent: false,
+          transparent,
           grid,
           checkerboard,
           pixelPreview: pixelPreview || undefined,
@@ -700,6 +710,7 @@ export function ReferenceSurface(
     view.zoom,
     grid,
     checkerboard,
+    transparent,
     pixelPreview,
     animation?.clipId,
     animation?.timeMs,
@@ -749,12 +760,13 @@ export function ReferenceSurface(
     pixelRatio: displayed.request.quality,
     grid: displayed.request.options.grid,
     checkerboard: displayed.request.options.checkerboard,
+    transparent: displayed.request.options.transparent,
     pixelPreview: displayed.request.options.pixelPreview,
     rasterProfile: displayed.request.options.rasterProfile,
     animation: displayed.request.options.animation,
     displayCapability: displayed.request.displayCapability,
   }, { document, pageId, epoch: props.presentationEpoch || 0, view: props.requestedView || view, width, height, pixelRatio: devicePixelRatio,
-    grid, checkerboard, pixelPreview, rasterProfile, animation, displayCapability })
+    grid, checkerboard, transparent, pixelPreview, rasterProfile, animation, displayCapability })
   return (
     <div ref={referenceHost} className="kernel-reference"
       data-navigation-schedule-runs={referenceScheduleRuns.current}
@@ -775,7 +787,7 @@ export function ReferenceSurface(
       data-frame-height={displayed?.height ?? 0}
       data-render-scale={displayed?.renderScale ?? 0}
       style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
-      <div
+      {!transparent && <div
         aria-hidden="true"
         style={{
           position: 'absolute',
@@ -784,14 +796,14 @@ export function ReferenceSurface(
           background: document.pages.find((page) => page.id === pageId)?.background || '#f5f5f5',
           visibility: props.visible === false ? 'hidden' : 'visible',
         }}
-      />
+      />}
       {[0, 1, 2].flatMap((slot) =>
         [false, true].map((managed) => {
           const activeSlot = !!frameValid && shown?.slot === slot
           const visible = props.visible !== false && activeSlot && shown?.managed === managed
           return (
             <canvas
-              key={`${slot}:${managed}`}
+              key={transparent ? `${slot}:${managed}:transparent` : `${slot}:${managed}`}
               ref={(element) => {
                 ;(managed ? managedCanvases : canvases).current[slot] = element
               }}
@@ -868,7 +880,7 @@ export function KernelSurface(props: SurfaceProps) {
   const dpr = useDevicePixelRatio()
   const capability = useDisplayCapability()
   const directReference = effectiveBackend(renderExecutionPolicy, backend) === 'cpu' ||
-    !!props.animation || !!props.pixelPreview
+    !!props.animation || !!props.pixelPreview || !!props.transparent
   const target = fallback || directReference ? 'cpu' : 'gpu'
   // Launch policy of the host: until the GPU displays this document, the exact
   // CPU reference may show it while the first GPU programs compile. A host
@@ -888,7 +900,7 @@ export function KernelSurface(props: SurfaceProps) {
   // its completed tiles immediately while the latest exact camera is
   // refined; completion remains separate from the live preview camera.
   const contract = useMemo(() => ({}), [props.document, props.pageId, props.width, props.height,
-    props.grid, props.checkerboard, props.pixelPreview, props.rasterProfile, props.presentationEpoch,
+    props.grid, props.checkerboard, props.transparent, props.pixelPreview, props.rasterProfile, props.presentationEpoch,
     props.animation, backend, target, dpr, displayCapability])
   const renderView = props.view
   const [failedPresentation, setFailedPresentation] = useState<{ contract: object; view: SurfaceProps['view'] } | null>(null)
@@ -1026,9 +1038,10 @@ export function KernelSurface(props: SurfaceProps) {
       style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
       {/* Workspace chrome only: never paint this into a content canvas or
           document/export pixels. Transparent pages and a cold/failed renderer
-          must still have a stable, opaque surface beneath their content. */}
-      <div className="kernel-workspace-backdrop" aria-hidden="true"
-        style={{ position: 'absolute', inset: 0, pointerEvents: 'none', backgroundColor: 'var(--workspace-canvas, #f5f5f5)' }} />
+          must still have a stable, opaque surface beneath their content,
+          unless the caller explicitly requests transparent overlay compositing. */}
+      {!props.transparent && <div className="kernel-workspace-backdrop" aria-hidden="true"
+        style={{ position: 'absolute', inset: 0, pointerEvents: 'none', backgroundColor: 'var(--workspace-canvas, #f5f5f5)' }} />}
       {[...gpuSources].map((source) => {
         const held = holdGpu && presented?.computeBackend === source
         return <ProgressiveSurface key={`gpu:${source}`}

@@ -256,6 +256,8 @@ class CanvasSceneSnapshot {
  * four-number Bounds; its temporary scene is released after the calculation.
  * Consumers only read entries and indexes (query returns a new array).
  */
+const MAX_PAGE_SNAPSHOTS = 8
+
 export class CanvasSceneSnapshots {
   private owner?: object
   private session?: number
@@ -265,9 +267,42 @@ export class CanvasSceneSnapshots {
   private current?: CanvasSceneSnapshot
   private displayed?: CanvasSceneSnapshot
   private refine?: { key: SnapshotKey; overview: Bounds }
+  /** Bounded per-document LRU of inactive pages for the active immutable
+   * document so multi-page switching avoids rebuilding full scene geometry and
+   * SpatialIndex on recently visited pages. Cleared immediately whenever the
+   * owner, session, readiness, document, containers, or geometry epoch change. */
+  private readonly pageCache = new Map<string, CanvasSceneSnapshot>()
+
+  clearInactivePages() {
+    this.pageCache.clear()
+  }
+
+  private rememberPage(snapshot: CanvasSceneSnapshot | undefined) {
+    if (!snapshot || !immutableDocument(snapshot.key.document)) return
+    const first = this.pageCache.values().next().value as CanvasSceneSnapshot | undefined
+    if (first && (
+      first.key.document !== snapshot.key.document ||
+      first.key.nodes !== snapshot.key.nodes ||
+      first.key.pages !== snapshot.key.pages ||
+      first.key.fonts !== snapshot.key.fonts ||
+      first.key.geometryEpoch !== snapshot.key.geometryEpoch
+    )) {
+      this.pageCache.clear()
+    }
+    this.pageCache.delete(snapshot.key.pageId)
+    this.pageCache.set(snapshot.key.pageId, snapshot)
+    while (this.pageCache.size > MAX_PAGE_SNAPSHOTS) {
+      const oldest = this.pageCache.keys().next().value
+      if (oldest === undefined) break
+      this.pageCache.delete(oldest)
+    }
+  }
 
   begin(owner: object, session: number, pageId: string, ready: boolean) {
-    if (owner !== this.owner || session !== this.session || pageId !== this.pageId || ready !== this.ready) {
+    const scopeChanged = owner !== this.owner || session !== this.session || ready !== this.ready
+    if (scopeChanged || pageId !== this.pageId) {
+      if (scopeChanged) this.pageCache.clear()
+      else this.rememberPage(this.current)
       this.borrowScope = {}
       this.current = this.displayed = undefined
       this.refine = undefined
@@ -286,6 +321,24 @@ export class CanvasSceneSnapshots {
     // scene or index available to another owner.
     const cached = this.find(next)
     if (cached) return this.current = cached
+    if (this.pageCache.size) {
+      const pageHit = this.pageCache.get(pageId)
+      if (pageHit && matches(pageHit.key, next)) {
+        this.pageCache.delete(pageId)
+        this.pageCache.set(pageId, pageHit)
+        return this.current = pageHit
+      }
+      const sample = this.pageCache.values().next().value as CanvasSceneSnapshot | undefined
+      if (sample && (
+        sample.key.document !== next.document ||
+        sample.key.nodes !== next.nodes ||
+        sample.key.pages !== next.pages ||
+        sample.key.fonts !== next.fonts ||
+        sample.key.geometryEpoch !== next.geometryEpoch
+      )) {
+        this.pageCache.clear()
+      }
+    }
     const previous = this.current
     const current = new CanvasSceneSnapshot(next, previous, previous && relatedPoseNodeIds(previous.key.document, next.document))
     // At commit the screen can still show the previous revision. Transfer its

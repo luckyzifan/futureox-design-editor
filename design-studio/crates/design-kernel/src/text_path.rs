@@ -233,9 +233,17 @@ mod tests {
             (caret.y - (50.0 - ascent)).abs() < 1e-6,
             "horizontal path caret y is the glyph top above baseline 50: {caret:?}"
         );
-        assert!(caret.y < 40.0, "caret must not sit on/below the path baseline: {caret:?}");
+        assert!(
+            caret.y < 40.0,
+            "caret must not sit on/below the path baseline: {caret:?}"
+        );
         assert_eq!(fonts.hit_caret(&n, caret.x, caret.y).unwrap(), 4);
-        assert_eq!(fonts.hit_caret(&n, caret.x, caret.y + caret.height / 2.0).unwrap(), 4);
+        assert_eq!(
+            fonts
+                .hit_caret(&n, caret.x, caret.y + caret.height / 2.0)
+                .unwrap(),
+            4
+        );
     }
 
     #[test]
@@ -259,8 +267,14 @@ mod tests {
         let m_layout = fonts.node_layout(&multi, Some(multi.width)).unwrap();
         let h_glyph = m_layout.glyphs.iter().find(|g| g.cluster == 0).unwrap();
         let w_glyph = m_layout.glyphs.iter().find(|g| g.cluster == 6).unwrap();
-        let h_pt = h_glyph.path_transform.unwrap().point(Point::new(h_glyph.x, h_glyph.y));
-        let w_pt = w_glyph.path_transform.unwrap().point(Point::new(w_glyph.x, w_glyph.y));
+        let h_pt = h_glyph
+            .path_transform
+            .unwrap()
+            .point(Point::new(h_glyph.x, h_glyph.y));
+        let w_pt = w_glyph
+            .path_transform
+            .unwrap()
+            .point(Point::new(w_glyph.x, w_glyph.y));
         assert!(
             (w_pt.y - h_pt.y).abs() > 10.0,
             "multiline line 2 must offset along normal: H={h_pt:?}, W={w_pt:?}"
@@ -290,6 +304,152 @@ mod tests {
                 pair[1] - pair[0] > 5.0,
                 "vertical glyphs on path must advance monotonically: {xs:?}"
             );
+        }
+    }
+
+    #[test]
+    fn issue_4676_gpu_packet_and_cpu_render_update_when_text_path_attaches_edits_and_detaches() {
+        let font_bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+        ))
+        .unwrap();
+        let ellipse: Node = serde_json::from_value(json!({
+            "id": "e1",
+            "kind": "ellipse",
+            "width": 180.0,
+            "height": 180.0,
+            "transform": [1, 0, 0, 1, 40, 40],
+            "strokes": [{"paint": {"kind": "solid", "color": "#cccccc"}, "width": 1.0}]
+        }))
+        .unwrap();
+        let kappa = (4.0 / 3.0) * (std::f64::consts::FRAC_PI_8).tan();
+        let (rx, ry) = (90.0, 90.0);
+        let (kx, ky) = (rx * kappa, ry * kappa);
+        let circle_net = json!({
+            "vertices": [
+                {"id": "v0", "x": 180.0, "y": ry},
+                {"id": "v1", "x": rx, "y": 180.0},
+                {"id": "v2", "x": 0.0, "y": ry},
+                {"id": "v3", "x": rx, "y": 0.0}
+            ],
+            "edges": [
+                {"id": "e0", "from": "v0", "to": "v1", "c1": {"x": 180.0, "y": ry + ky}, "c2": {"x": rx + kx, "y": 180.0}},
+                {"id": "e1", "from": "v1", "to": "v2", "c1": {"x": rx - kx, "y": 180.0}, "c2": {"x": 0.0, "y": ry + ky}},
+                {"id": "e2", "from": "v2", "to": "v3", "c1": {"x": 0.0, "y": ry - ky}, "c2": {"x": rx - kx, "y": 0.0}},
+                {"id": "e3", "from": "v3", "to": "v0", "c1": {"x": rx + kx, "y": 0.0}, "c2": {"x": 180.0, "y": ry - ky}}
+            ],
+            "fillRule": "evenodd"
+        });
+        let doc_before: crate::scene::Document = serde_json::from_value(json!({
+            "schemaVersion": 20,
+            "id": "doc-4676",
+            "name": "doc-4676",
+            "pages": [{"id": "p1", "name": "Page 1", "background": "#ffffff", "children": ["e1", "t1"]}],
+            "nodes": {
+                "e1": ellipse,
+                "t1": {
+                    "id": "t1",
+                    "kind": "text",
+                    "text": "Curved Path Text 曲线文字",
+                    "fontSize": 14.0,
+                    "width": 180.0,
+                    "height": 20.0,
+                    "sizing": {"width": "hug", "height": "hug"},
+                    "transform": [1, 0, 0, 1, 40, 40],
+                    "fills": [{"kind": "solid", "color": "#111111"}]
+                }
+            }
+        }))
+        .unwrap();
+        let gpu_req = json!({
+            "pageId": "p1",
+            "width": 300,
+            "height": 300,
+            "view": {"x": 0, "y": 0, "zoom": 1},
+            "rasterProfile": "analytic"
+        })
+        .to_string();
+
+        // Warm Engine with plain horizontal Hug text first (this populates Engine::paths["t1"]).
+        let mut engine = crate::renderer::Engine::new();
+        engine.load_font(&font_bytes).unwrap();
+        engine
+            .load_document(&serde_json::to_string(&doc_before).unwrap())
+            .unwrap();
+        let plain_gpu = engine.compile_gpu_request(&gpu_req).unwrap();
+        let plain_rect = plain_gpu.nodes["t1"].rect;
+        assert!(
+            plain_rect.y < 70 && plain_rect.h < 40,
+            "pre-attach horizontal text sits near top of circle: {plain_rect:?}"
+        );
+
+        // Attach textPath (same transform as ellipse), edit offset/normal/reverse, and detach.
+        let mut doc_prev = doc_before.clone();
+        for (label, next_tp) in [
+            (
+                "attach",
+                Some(
+                    json!({"network": circle_net, "offset": 0.0, "normal": 0.0, "reverse": false}),
+                ),
+            ),
+            (
+                "offset",
+                Some(
+                    json!({"network": circle_net, "offset": 90.0, "normal": 0.0, "reverse": false}),
+                ),
+            ),
+            (
+                "normal",
+                Some(
+                    json!({"network": circle_net, "offset": 90.0, "normal": -12.0, "reverse": false}),
+                ),
+            ),
+            (
+                "reverse",
+                Some(json!({"network": circle_net, "offset": 0.0, "normal": 0.0, "reverse": true})),
+            ),
+            ("detach", None),
+        ] {
+            let mut doc_next = doc_prev.clone();
+            let t = doc_next.nodes.get_mut("t1").unwrap();
+            t.width = 180.0;
+            t.height = 180.0;
+            t.text_path = next_tp.map(|v| Box::new(serde_json::from_value::<TextPath>(v).unwrap()));
+            let patch = crate::editing::DocumentPatch::between(&doc_prev, &doc_next).unwrap();
+            engine.apply_document_patch_with_damage(&patch).unwrap();
+            let patched_gpu = engine.compile_gpu_request(&gpu_req).unwrap();
+
+            let mut fresh = crate::renderer::Engine::new();
+            fresh.load_font(&font_bytes).unwrap();
+            fresh
+                .load_document(&serde_json::to_string(&doc_next).unwrap())
+                .unwrap();
+            let fresh_gpu = fresh.compile_gpu_request(&gpu_req).unwrap();
+
+            assert_eq!(
+                patched_gpu.nodes["t1"].rect, fresh_gpu.nodes["t1"].rect,
+                "GPU rect for step '{label}' must match fresh curved render"
+            );
+            assert_eq!(
+                serde_json::to_value(&patched_gpu.nodes["t1"].fill).unwrap(),
+                serde_json::to_value(&fresh_gpu.nodes["t1"].fill).unwrap(),
+                "GPU fill area program for step '{label}' must match fresh curved render"
+            );
+            let cpu_opts: crate::renderer::RenderOptions = serde_json::from_str(&gpu_req).unwrap();
+            assert_eq!(
+                engine.render(&cpu_opts).unwrap(),
+                fresh.render(&cpu_opts).unwrap(),
+                "CPU render pixels for step '{label}' must match fresh curved render"
+            );
+            if label == "attach" {
+                let curved_rect = patched_gpu.nodes["t1"].rect;
+                assert!(
+                    curved_rect.y > 100 && curved_rect.h > 70,
+                    "attached curved text must move into bottom-right arc, not stay flat at top: {curved_rect:?}"
+                );
+            }
+            doc_prev = doc_next;
         }
     }
 }

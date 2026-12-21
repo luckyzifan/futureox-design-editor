@@ -1,6 +1,6 @@
 import { activateDocumentFonts, prepareDocumentForEditing, prepareDocumentJsonForEditing, warmPreparedComponents } from './kernel/picking'
 import type { DesignDocument } from './model'
-import { paperPageProjection, projectPreparedPageBackground } from './paper-page-projection'
+import { paperPageProjection, projectPreparedPageBackgrounds } from './paper-page-projection'
 import { requestDocumentPreparation, type DocumentPreparationIdentity } from './document-preparation-worker-client'
 import { documentPreparationRuntime, sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
 import {freezeOwnedDocument,freezeTrustedJsonDocumentInTasks,immutableDocument} from './immutable-document'
@@ -201,7 +201,7 @@ export function currentPreparedDocumentJson(document: DesignDocument): string | 
     currentEncodings.delete(projection.source)
     return
   }
-  return projectPreparedPageBackground(source.json, projection.page, projection.background)
+  return projectPreparedPageBackgrounds(source.json, projection.source.pages, projection.pages)
 }
 
 /** Release retained wire bytes as soon as the editor changes or disposes, even

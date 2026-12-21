@@ -233,13 +233,19 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
       }
       if (abortRef.current !== controller) return
       desktopPet.event('export')
-      const count = output === 'book'
-        ? tx(`${selectedCount} 页`, `${selectedCount} pages`)
-        : tx(`${selectedCount} 个 PDF 文件`, `${selectedCount} PDF files`)
-      const raster = rasterCount
-        ? tx(`，${rasterCount} 项使用 ${FRAME_PDF_SCALES[quality]}× 位图`, `, ${rasterCount} raster at ${FRAME_PDF_SCALES[quality]}×`)
-        : ''
-      setStatus(tx(`已导出 ${delivered}（${count}${raster}）`, `Exported ${delivered} (${count}${raster}).`))
+      const rasterScale = FRAME_PDF_SCALES[quality]
+      const zhCount = output === 'book' ? `${selectedCount} 页` : `${selectedCount} 个 PDF 文件`
+      const zhRaster = rasterCount ? `，${rasterCount} 项使用 ${rasterScale}× 位图` : ''
+      const zhNotice = `已导出 ${delivered}（${zhCount}${zhRaster}）`
+      editor.notify(zhNotice, {
+        key: 'pdfFramesExported',
+        delivered,
+        output,
+        count: selectedCount,
+        rasterCount,
+        rasterScale,
+      })
+      onClose()
     } catch (error) {
       if (abortRef.current !== controller) return
       setStatus(controller.signal.aborted

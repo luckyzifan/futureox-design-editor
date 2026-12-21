@@ -132,16 +132,12 @@ function treeSelected() {
 test.each(['figma', 'sketch'] as const)('selection color accepts hex typing in the %s inspector/colors surface', async uiMode => {
   const { solid, faded } = fixture()
   interfacePreference.set({ uiMode })
-  if (uiMode === 'sketch') {
-    // One plain Sketch layer has no selection colors.
-    await act(async () => { editor.select([solid.id]) })
-    await render()
-    expect(mount.querySelector('.selection-color-row')).toBeNull()
-    expect(mount.querySelector('input[aria-label="选区颜色 1"]')).toBeNull()
-    await act(async () => { editor.select([solid.id, faded.id]) })
-  } else {
-    await act(async () => { editor.select([solid.id]) })
-  }
+  // Both Figma and Sketch hide Selection Colors for a single plain leaf layer (#4649).
+  await act(async () => { editor.select([solid.id]) })
+  await render()
+  expect(mount.querySelector('.selection-color-row')).toBeNull()
+  expect(mount.querySelector('input[aria-label="选区颜色 1"]')).toBeNull()
+  await act(async () => { editor.select([solid.id, faded.id]) })
   const original = editor.state.doc
   await render()
   const field = () => mount.querySelector<HTMLInputElement>('input[type="text"][aria-label="选区颜色 1"]')!
@@ -406,8 +402,8 @@ test('Sketch colors rank by frequency, preview all matches, and leave selection 
 })
 
 test('clicking a selection color swatch opens the viewport-clamped custom color popover instead of an unpositioned native picker (#1833)', async () => {
-  const { solid } = fixture()
-  editor.select([solid.id])
+  const { solid, faded } = fixture()
+  editor.select([solid.id, faded.id])
   interfacePreference.set({ uiMode: 'figma' })
   await render()
   const swatch = mount.querySelector<HTMLButtonElement>('button.color-swatch-trigger[aria-label="选区颜色 1 色板"]')!
@@ -458,8 +454,13 @@ test('Sketch lists selection colors for one container with colors inside it, not
   await render()
   expect(section()).toBeNull()
 
-  // Figma lists the colors of any selection, one plain layer included.
+  // Figma also hides Selection Colors for one plain leaf layer (#4649),
+  // and displays them for containers with colored children or multi-selection.
   await act(async () => { interfacePreference.set({ uiMode: 'figma' }); editor.select([solid.id]) })
   await render()
-  expect(rows()).toEqual([BLUE])
+  expect(section()).toBeNull()
+  expect(rows()).toEqual([])
+  await act(async () => { editor.select([frame.id]) })
+  await render()
+  expect(rows()).toContain(BLUE)
 })

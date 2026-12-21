@@ -1007,11 +1007,12 @@ export function FigmaFontPicker({
           type="button"
           className="figma-font-import-btn"
           data-testid="figma-font-batch-import-btn"
+          title={tr('导入字体文件 (.ttf / .otf / .ttc，可多选) 提示')}
           disabled={busy}
           onClick={() => void pickFontFiles()}
         >
-          <span aria-hidden="true">＋</span>
-          <span>{tr('导入字体文件 (.ttf / .otf / .ttc，可多选)')}</span>
+          <span className="figma-font-import-plus" aria-hidden="true">＋</span>
+          <span className="figma-font-import-label">{tr('导入字体文件 (.ttf / .otf / .ttc，可多选)')}</span>
         </button>
         <input
           ref={fileInputRef}

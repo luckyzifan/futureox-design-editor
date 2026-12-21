@@ -1,8 +1,8 @@
 /** Sketch 2026.4.1 Size to Fill (both axes + Width/Height) & Width/Height Size to Fit. */
-import { selectionParentBounds } from './canvas-view'
+import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
 import { multiply } from './geometry'
-import { container, defaultSizing, type DesignDocument, type DesignNode } from './model'
+import { container, defaultSizing, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { resizedNode } from './selection-properties'
 
 export const sketchSizingCommandIds = [
@@ -21,6 +21,75 @@ export function isSketchSizingCommand(command: string): command is SketchSizingC
 
 function isStackContainer(node: DesignNode | undefined): boolean {
   return node?.layout?.mode === 'horizontal' || node?.layout?.mode === 'vertical'
+}
+
+function projectLocalScales(sourceLinear: Matrix, transform: Matrix): [number, number] {
+  const xAxis = sourceLinear[0] * sourceLinear[0] + sourceLinear[1] * sourceLinear[1]
+  const yAxis = sourceLinear[2] * sourceLinear[2] + sourceLinear[3] * sourceLinear[3]
+  if (!(xAxis > 0) || !(yAxis > 0)) return [1, 1]
+  let sx = (transform[0] * sourceLinear[0] + transform[1] * sourceLinear[1]) / xAxis
+  let sy = (transform[2] * sourceLinear[2] + transform[3] * sourceLinear[3]) / yAxis
+  const sourceXLength = Math.sqrt(xAxis)
+  const sourceYLength = Math.sqrt(yAxis)
+  const sxLength = Math.hypot(transform[0], transform[1])
+  const syLength = Math.hypot(transform[2], transform[3])
+  if (Math.abs(sx) <= 1e-6 * sxLength / sourceXLength) sx = sxLength / sourceXLength
+  if (Math.abs(sy) <= 1e-6 * syLength / sourceYLength) sy = syLength / sourceYLength
+  const scaleX = Number.isFinite(sx) && Math.abs(sx) > 1e-9 ? Math.abs(sx) : 1
+  const scaleY = Number.isFinite(sy) && Math.abs(sy) > 1e-9 ? Math.abs(sy) : 1
+  return [scaleX, scaleY]
+}
+
+/** Resize a rotated/flipped Group without injecting scale or shear into its
+ * affine matrix, keeping `.sketch` export lossless (#4620). */
+function resizeGroupWithoutShear(
+  draft: DesignDocument,
+  group: DesignNode,
+  candidateTransform: Matrix,
+  axes: readonly ('width' | 'height')[],
+  fillWidth: boolean,
+  fillHeight: boolean,
+  targetW: number,
+  targetH: number,
+) {
+  const [scaleX, scaleY] = projectLocalScales(group.transform, candidateTransform)
+  const localBox = selectionLocalBounds(draft, group.id)
+  const localScale: Matrix = [scaleX, 0, 0, scaleY, localBox.x * (1 - scaleX), localBox.y * (1 - scaleY)]
+  const scaleChildren = (parent: DesignNode, matrix: Matrix) => {
+    for (const childId of parent.children) {
+      const child = draft.nodes[childId]
+      if (!child || child.instanceOrigin) continue
+      const childCandidate = multiply(matrix, child.transform)
+      if (child.kind === 'group' && !child.instance) {
+        const [csx, csy] = projectLocalScales(child.transform, childCandidate)
+        const childLocal = selectionLocalBounds(draft, child.id)
+        const nestedScale: Matrix = [csx, 0, 0, csy, childLocal.x * (1 - csx), childLocal.y * (1 - csy)]
+        scaleChildren(child, nestedScale)
+        child.width = Math.max(0.01, child.width * csx)
+        child.height = Math.max(0.01, child.height * csy)
+        child.transform = [
+          child.transform[0], child.transform[1], child.transform[2], child.transform[3],
+          childCandidate[4], childCandidate[5],
+        ]
+      } else {
+        Object.assign(child, resizedNode(child, childCandidate, axes))
+      }
+    }
+  }
+  if (!group.instance) scaleChildren(group, localScale)
+  group.width = Math.max(0.01, group.width * scaleX)
+  group.height = Math.max(0.01, group.height * scaleY)
+  group.transform = [
+    group.transform[0], group.transform[1], group.transform[2], group.transform[3],
+    candidateTransform[4], candidateTransform[5],
+  ]
+  const afterBox = selectionParentBounds(draft, group.id, group.transform)
+  if (fillWidth && Number.isFinite(afterBox.x) && Number.isFinite(afterBox.width)) {
+    group.transform[4] += (targetW - afterBox.width) / 2 - afterBox.x
+  }
+  if (fillHeight && Number.isFinite(afterBox.y) && Number.isFinite(afterBox.height)) {
+    group.transform[5] += (targetH - afterBox.height) / 2 - afterBox.y
+  }
 }
 
 export function canSizeToFill(
@@ -64,8 +133,8 @@ export function sizeSelectionToFill(
       const inActiveStack = isStackContainer(parent) && !target.sizing?.absolute
       if (inActiveStack) {
         const nextSizing = { ...defaultSizing(), ...target.sizing }
-        if (fillWidth) nextSizing.width = 'fill'
-        if (fillHeight) nextSizing.height = 'fill'
+        if (fillWidth) { nextSizing.width = 'fill'; delete nextSizing.widthRatio }
+        if (fillHeight) { nextSizing.height = 'fill'; delete nextSizing.heightRatio }
         target.sizing = nextSizing
         continue
       }
@@ -88,14 +157,20 @@ export function sizeSelectionToFill(
         const dx = fillWidth ? -box.x * sx : 0
         const dy = fillHeight ? -box.y * sy : 0
         const nextTransform = multiply([sx, 0, 0, sy, dx, dy], target.transform)
-        const resized = resizedNode(target, nextTransform, axes)
-        Object.assign(target, resized)
+        if (target.kind === 'group') {
+          resizeGroupWithoutShear(draft, target, nextTransform, axes, fillWidth, fillHeight, targetW, targetH)
+        } else {
+          const resized = resizedNode(target, nextTransform, axes)
+          Object.assign(target, resized)
+        }
       }
 
       if (target.sizing) {
         const nextSizing = { ...defaultSizing(), ...target.sizing }
         if (fillWidth && nextSizing.width !== 'fixed') nextSizing.width = 'fixed'
         if (fillHeight && nextSizing.height !== 'fixed') nextSizing.height = 'fixed'
+        if (nextSizing.width !== 'relative') delete nextSizing.widthRatio
+        if (nextSizing.height !== 'relative') delete nextSizing.heightRatio
         target.sizing = nextSizing
       }
     }

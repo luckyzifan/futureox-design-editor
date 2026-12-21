@@ -383,7 +383,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
                 void editor.geometry(op)
               }}
             >
-              {booleanOperationLabel(op, locale)}
+              {booleanOperationLabel(op, locale, uiMode)}
             </button>
           ))}
         </div>,

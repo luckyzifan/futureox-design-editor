@@ -23,7 +23,7 @@ type BoundKey = 'minWidth' | 'minHeight' | 'maxWidth' | 'maxHeight'
  * toggles/constraints and shared Auto Layout container properties. Every
  * change is one editor.updateProperties transaction so undo is atomic. */
 export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
-  const { tr } = usePropertyText()
+  const { locale, tr } = usePropertyText()
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)
   const readUnits = propertyUnitReader(doc, parents)
@@ -151,10 +151,10 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
   const sizingBounds = <details className="figma-minmax-disclosure" open>
     <summary>{tr('最小 / 最大尺寸')}</summary>
     <div className="field-grid">
-      {boundField('minWidth', tr('最小宽度'), tr('最小宽度'))}
-      {boundField('minHeight', tr('最小高度'), tr('最小高度'))}
-      {boundField('maxWidth', tr('最大宽度'), tr('最大宽度'))}
-      {boundField('maxHeight', tr('最大高度'), tr('最大高度'))}
+      {boundField('minWidth', tr('最小宽度'), locale === 'en' ? 'Min W' : '最小宽')}
+      {boundField('minHeight', tr('最小高度'), locale === 'en' ? 'Min H' : '最小高')}
+      {boundField('maxWidth', tr('最大宽度'), locale === 'en' ? 'Max W' : '最大宽')}
+      {boundField('maxHeight', tr('最大高度'), locale === 'en' ? 'Max H' : '最大高')}
     </div>
   </details>
   return <>

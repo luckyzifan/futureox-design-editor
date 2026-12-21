@@ -1248,7 +1248,8 @@ impl<'c> Compositor<'_, '_, 'c> {
         }
         self.inherited_tints.truncate(tint_depth);
         let sc = n.matrix.max_scale();
-        let separate_outer_shadows = has_blended_outer_shadow(n.mask, &n.effects);
+        let separate_outer_shadows =
+            n.separate_outer_shadows || has_blended_outer_shadow(n.mask, &n.effects);
         let mut under_shadows: Vec<(Surface, String)> = Vec::new();
         let shares_shadow_basis = separate_outer_shadows
             || n.effects
@@ -2534,7 +2535,9 @@ impl<'c> Compositor<'_, '_, 'c> {
                     node: n.id.clone(),
                     fit: p.fit.clone(),
                     transform: p.transform.map(|m| m.0.map(f64::to_bits)),
-                    paint_projection: p.paint_projection.map(|proj| proj.inverse.map(f64::to_bits)),
+                    paint_projection: p
+                        .paint_projection
+                        .map(|proj| proj.inverse.map(f64::to_bits)),
                     width: image.rect.w,
                     height: image.rect.h,
                     sample: if self.scene.float_compositing {
@@ -2601,7 +2604,9 @@ impl<'c> Compositor<'_, '_, 'c> {
                 kind: p.kind.clone(),
                 angle: p.angle.to_bits(),
                 transform: p.transform.map(|m| m.0.map(f64::to_bits)),
-                paint_projection: p.paint_projection.map(|proj| proj.inverse.map(f64::to_bits)),
+                paint_projection: p
+                    .paint_projection
+                    .map(|proj| proj.inverse.map(f64::to_bits)),
                 offsets: p.stops.iter().map(|s| s.offset.to_bits()).collect(),
                 sample,
             };
@@ -4664,7 +4669,8 @@ impl<'c> Compositor<'_, '_, 'c> {
         coverage: &mut Option<Vec<Surface>>,
     ) -> Result<(Vec<Surface>, Vec<(Vec<Surface>, String)>), String> {
         let sc = n.matrix.max_scale();
-        let separate_outer_shadows = has_blended_outer_shadow(n.mask, &n.effects);
+        let separate_outer_shadows =
+            n.separate_outer_shadows || has_blended_outer_shadow(n.mask, &n.effects);
         let mut under_shadows: Vec<(Vec<Surface>, String)> = Vec::new();
         let shares_shadow_basis = separate_outer_shadows
             || n.effects
@@ -5450,25 +5456,43 @@ mod paint_projection_tests {
         ]);
         let png_1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
         let paints = [
-            ("linear", serde_json::json!({"kind": "linear", "color": "#000000", "angle": 30, "stops": stops})),
-            ("radial", serde_json::json!({"kind": "radial", "color": "#000000", "stops": stops})),
-            ("angular", serde_json::json!({"kind": "angular", "color": "#000000", "angle": 15, "stops": stops})),
-            ("diamond", serde_json::json!({"kind": "diamond", "color": "#000000", "angle": 0, "stops": stops})),
-            ("image", serde_json::json!({"kind": "image", "color": "#000000", "image": png_1x1, "fit": "cover"})),
-            ("mesh", serde_json::json!({
-                "kind": "mesh",
-                "color": "#000000",
-                "mesh": {
-                    "rows": 2,
-                    "columns": 2,
-                    "points": [
-                        {"x": 0.0, "y": 0.0, "color": "#ff0000"},
-                        {"x": 1.0, "y": 0.0, "color": "#00ff00"},
-                        {"x": 0.0, "y": 1.0, "color": "#0000ff"},
-                        {"x": 1.0, "y": 1.0, "color": "#ffff00"}
-                    ]
-                }
-            })),
+            (
+                "linear",
+                serde_json::json!({"kind": "linear", "color": "#000000", "angle": 30, "stops": stops}),
+            ),
+            (
+                "radial",
+                serde_json::json!({"kind": "radial", "color": "#000000", "stops": stops}),
+            ),
+            (
+                "angular",
+                serde_json::json!({"kind": "angular", "color": "#000000", "angle": 15, "stops": stops}),
+            ),
+            (
+                "diamond",
+                serde_json::json!({"kind": "diamond", "color": "#000000", "angle": 0, "stops": stops}),
+            ),
+            (
+                "image",
+                serde_json::json!({"kind": "image", "color": "#000000", "image": png_1x1, "fit": "cover"}),
+            ),
+            (
+                "mesh",
+                serde_json::json!({
+                    "kind": "mesh",
+                    "color": "#000000",
+                    "mesh": {
+                        "rows": 2,
+                        "columns": 2,
+                        "points": [
+                            {"x": 0.0, "y": 0.0, "color": "#ff0000"},
+                            {"x": 1.0, "y": 0.0, "color": "#00ff00"},
+                            {"x": 0.0, "y": 1.0, "color": "#0000ff"},
+                            {"x": 1.0, "y": 1.0, "color": "#ffff00"}
+                        ]
+                    }
+                }),
+            ),
         ];
         let request = serde_json::json!({
             "pageId": "page", "width": 320, "height": 220, "transparent": true,

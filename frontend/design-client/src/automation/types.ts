@@ -15,6 +15,9 @@ export interface AutomationRequest {
 export interface AutomationContext {
   /** Trusted synchronous stage fact, not part of AutomationRequest or a grant. */
   selectionGeometryFresh?: boolean
+  /** Host-owned node ids locked by the active Figma plugin session itself,
+   * never derived from AutomationRequest or external callers (#4628). */
+  allowLockedIds?: ReadonlySet<string>
   /** Trusted stage-local facts. Only the Editor owns persistent repeat state. */
   duplicationSingleStep?: boolean
   duplicationRepeat?: DuplicationRepeat | null
