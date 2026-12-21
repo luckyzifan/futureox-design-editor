@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { assertIndependentExport } from './independent-export.mjs'
 import { DOCUMENT_BYTE_LIMIT } from './document-capacity.mjs'
@@ -73,6 +74,30 @@ export class LargeDocumentHost {
   #recallScene(revision,scope) {
     const snapshot=this.#rememberedScenes.get(`${revision}\n${scope??''}`)
     return snapshot && snapshot.revision===revision && snapshot.scope===scope ? snapshot : undefined
+  }
+  #evictSnapshot(snapshot) {
+    if(!snapshot)return
+    const key=`${snapshot.revision}\n${snapshot.scope??''}`
+    if(this.#rememberedScenes.get(key)===snapshot)this.#rememberedScenes.delete(key)
+  }
+  async #probeSnapshotDisk(snapshot) {
+    if(!snapshot?.descriptor?.path)return
+    try {
+      const info=await stat(snapshot.descriptor.path)
+      snapshot.backedOnDisk=info.isFile() && info.size===snapshot.descriptor.store.bytes
+    } catch {
+      snapshot.backedOnDisk=false
+    }
+  }
+  async #snapshotIntact(snapshot) {
+    if(!snapshot)return false
+    if(!snapshot.backedOnDisk)return true
+    try {
+      const info=await stat(snapshot.descriptor.path)
+      return info.isFile() && info.size===snapshot.descriptor.store.bytes
+    } catch {
+      return false
+    }
   }
   async #exclusive(work) {
     if (this.#busy) throw Error('Large document operation is busy')
@@ -273,12 +298,21 @@ export class LargeDocumentHost {
          Object.keys(b).length!==4||!(b.width>0&&b.height>0)||![b.x+b.width,b.y+b.height].every(Number.isFinite))
         throw Error('Invalid material navigation window')
     }
-    if(active.snapshot?.revision===active.status.revision && active.snapshot.scope===scope)return {status:'ok',...active.snapshot.public}
+    if(active.snapshot?.revision===active.status.revision && active.snapshot.scope===scope){
+      if(await this.#snapshotIntact(active.snapshot))return {status:'ok',...active.snapshot.public}
+      this.#evictSnapshot(active.snapshot)
+      active.snapshot=undefined
+    }
     const remembered=this.#recallScene(active.status.revision,scope)
-    if(remembered){active.snapshot=remembered;return {status:'ok',...remembered.public}}
+    if(remembered){
+      if(await this.#snapshotIntact(remembered)){active.snapshot=remembered;return {status:'ok',...remembered.public}}
+      this.#evictSnapshot(remembered)
+    }
     const result=await this.request('large.canvasSnapshot',value)
     this.#check(value,fields)
-    return {status:'ok',...this.#publishSnapshot(active,value,result,keys,scope)}
+    const published=this.#publishSnapshot(active,value,result,keys,scope)
+    await this.#probeSnapshotDisk(active.snapshot)
+    return {status:'ok',...published}
   }) }
   #publishSnapshot(active,value,result,keys,scope) {
     const suffix=scope?'-'+scope:''

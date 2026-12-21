@@ -39,6 +39,8 @@ import { LocalHome, HomeCanvasGate } from './LocalHome'
 import { createSpecification, createSpecificationDocument, isSpecification, specificationText } from './specifications'
 import type { SpecificationSession } from './SpecificationDialog'
 import { localHomeSource, admitHomeDocumentCommand, type HomeEntry } from './local-home-source'
+import { localHomeMetaStore, type HomeDesignFormat } from './local-home-meta'
+import { offerLocalPngDrop } from './plugins/local-png-drop'
 import { interactivePath } from './selection-hierarchy'
 import { documentFromHomeTemplate } from './home-templates'
 import { loadHomeArtboardPreview } from './home-artboard-preview'
@@ -952,9 +954,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setLibraryGap(null)
     diagnostic.bindRequest(request)
     try {
+      const importedFormat: HomeDesignFormat | undefined = /\.(fig|jam|deck)$/i.test(f.name)
+        ? 'fig'
+        : /\.sketch$/i.test(f.name)
+          ? 'sketch'
+          : /\.fd$/i.test(f.name)
+            ? 'fd'
+            : undefined
       const open = async (document: DesignDocument | PreparedDocument, warnings: string[]) => {
         const opened = await diagnostic.wait(ImportStage.open, () => switchDocument(document, undefined, true, request, showImportedCanvas))
-        if (opened) trace.result(ActionOutcome.observed)
+        if (opened) {
+          trace.result(ActionOutcome.observed)
+          if (importedFormat) localHomeMetaStore.setEntryFormat(document.id, importedFormat)
+        }
         // The reading overlay closes in `finally`, so an import that resolved
         // without adopting the document must never end without a reason.
         // A retired request stays silent; a current one reports the refusal.
@@ -3166,10 +3178,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
     outerOpeningOverlayActive={documentOpeningSuppressesCanvasLoading(openingActivity)}
     renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
-    onExit={file=>{onLargeOpening('failed');setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}} onWindowClose={async requestId=>{
+    onExit={file=>{onLargeOpening('failed');setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}}
+    onPrepareWindowClose={async requestId=>{
       void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(() => {})
       const approved=!!desktopSession&&await desktopSession.requestClose()
       const allow=approved&&!!desktopSession?.closeReady
+      if(!allow){
+        await desktop.respondToClose({allow:false,requestId})
+        desktopSession?.cancelClose()
+        return false
+      }
+      return true
+    }}
+    onWindowClose={async requestId=>{
+      const allow=!!desktopSession?.closeReady
       const response=await desktop.respondToClose({allow,requestId})
       if(!allow||!response.accepted)desktopSession?.cancelClose()
     }}/></Suspense></ErrorBoundary>{openingOverlay}</>
@@ -3440,6 +3462,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       onKeyUp={e=>{if(showHome)e.stopPropagation()}}
       onDragOverCapture={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault()}}
       onDropCapture={e=>{
+        const targetEl = e.target as Element | null
+        if (targetEl?.closest?.('[data-local-drop-zone="true"]')) return
         const files=[...e.dataTransfer.files]
         const decision=classifyEditorDrop(files, showHome)
         if(decision.kind==='ignore')return
@@ -3457,7 +3481,25 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
         if(decision.kind==='import-layers'){
           if(figmaDev){editor.notify('开发模式只能查看，不能导入图片');return}
-          try { void importDroppedFiles(decision.indexes.map(index=>files[index]), dropWorldPoint(editor, e.clientX, e.clientY), decision.skippedIndexes?.length ?? 0) }
+          const droppedFiles = decision.indexes.map(index => files[index])
+          const dropPoint = dropWorldPoint(editor, e.clientX, e.clientY)
+          const skippedCount = decision.skippedIndexes?.length ?? 0
+          const generation = editor.sessionGeneration
+          const page = editor.state.page
+          const isCurrent = () => editor.sessionGeneration === generation && editor.state.page === page
+          if (targetEl?.closest?.('[data-testid="canvas"]')) {
+            const offered = offerLocalPngDrop(editor, droppedFiles, dropPoint, isCurrent)
+            if (offered) {
+              void offered.then(handled => {
+                if (handled || !isCurrent()) return
+                return importDroppedFiles(droppedFiles, dropPoint, skippedCount)
+              }).catch(error => {
+                if (isCurrent()) editor.notify(error instanceof Error ? error.message : String(error))
+              })
+              return
+            }
+          }
+          try { void importDroppedFiles(droppedFiles, dropPoint, skippedCount) }
           catch (error) { editor.notify(error instanceof Error ? error.message : String(error)) }
           return
         }
@@ -3552,7 +3594,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         onDropFiles={async files => {
           const first = files[0]
           if (!first) return false
-          await importDesignFile(first, 'open')
+          await openDroppedDesign(first)
           return 'pending'
         }}
         onOpenFile={openLocalDesign} onSettings={() => {

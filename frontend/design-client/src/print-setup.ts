@@ -217,16 +217,22 @@ export function buildPrintableHtmlDocument(
 ): string {
   const { widthMm, heightMm } = pageDimensionsMm(setup)
   const margins = resolvedMarginsMm(setup)
-  const scaleFactor = setup.scaleMode === 'custom' ? setup.scalePercent / 100 : 1
-  const imgStyle =
-    setup.scaleMode === 'fit'
-      ? 'max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;'
-      : `max-width:none;width:${Math.round(scaleFactor * 100)}%;height:auto;`
+  // Desktop print / printToPDF applies scaleFactor up to 200% (Chromium printToPDF
+  // max is 2.0). Never also apply width:scale% in HTML for <=200% (which would
+  // square the scale). Only apply residual CSS scaling above 200%, and size
+  // actual/custom images using true physical mm from 96 CSS px/in.
+  const pxToMm = (px: number) => Number(((Math.max(1, px) / 96) * 25.4).toFixed(2))
+  const residualCssScale =
+    setup.scaleMode === 'custom' && setup.scalePercent > 200 ? setup.scalePercent / 200 : 1
 
   const sheetBlocks = sheets
     .map((sheet, index) => {
       const safeTitle = escapeHtml(sheet.title)
       const isLast = index === sheets.length - 1
+      const imgStyle =
+        setup.scaleMode === 'fit'
+          ? 'max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;'
+          : `max-width:none;width:${(pxToMm(sheet.width) * residualCssScale).toFixed(2)}mm;height:${(pxToMm(sheet.height) * residualCssScale).toFixed(2)}mm;`
       return `<section class="sheet${isLast ? ' last' : ''}">${
         setup.showFrameTitles ? `<header class="sheet-title">${safeTitle}</header>` : ''
       }<div class="sheet-stage"><img src="${sheet.dataUrl}" alt="${safeTitle}" style="${imgStyle}" /></div></section>`
@@ -282,7 +288,7 @@ export function toDesktopPrintRequest(
           },
         }
       : {}),
-    scaleFactor: clean.scaleMode === 'custom' ? clean.scalePercent : 100,
+    scaleFactor: clean.scaleMode === 'custom' ? Math.min(200, clean.scalePercent) : 100,
     printBackground: clean.printBackground,
     html: options.html,
     filename: options.filename,

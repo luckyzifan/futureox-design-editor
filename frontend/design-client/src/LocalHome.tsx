@@ -265,7 +265,9 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   // it only leaves the search input, and Home stays mounted.
   if(document.activeElement===search.current)search.current?.blur()
  }
- const pool=section==='trash'&&(source.listDeleted ?? source.listTrash)?deletedEntries:entries
+ const pool=(section==='trash'&&(source.listDeleted ?? source.listTrash)?deletedEntries:entries).map(entry =>
+   entry.format || !homeMeta.formats[entry.id] ? entry : { ...entry, format: homeMeta.formats[entry.id] }
+ )
  const ordered=visibleHomeEntries(pool,{section,folderId,query,format,sort,direction,organization,locale})
  const orderedIds=ordered.map(entry=>entry.id)
  const orderedIdsKey=orderedIds.join('\0')
@@ -396,7 +398,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    void run(async () => (await onDropFiles(supported)) ?? 'pending')
   }
  }
- return <section ref={root} className="local-home" data-ui-mode={uiMode} data-drop-active={dragOver ? 'true' : undefined} aria-label={text.localDesignHome} aria-busy={loading||working||!ready} onKeyUp={e=>e.stopPropagation()} onClick={e=>{if(menu&&!(e.target instanceof Element&&e.target.closest('.local-home-entry-menu,.local-home-entry-actions')))dismissEntryMenu(false)}} onKeyDown={onHomeKeyDown} onDragOver={e=>{e.preventDefault();if(!disabled)setDragOver(true)}} onDragLeave={e=>{if(e.currentTarget===e.target)setDragOver(false)}} onDrop={handleDrop}>
+ return <section ref={root} className="local-home" data-local-drop-zone="true" data-ui-mode={uiMode} data-drop-active={dragOver ? 'true' : undefined} aria-label={text.localDesignHome} aria-busy={loading||working||!ready} onKeyUp={e=>e.stopPropagation()} onClick={e=>{if(menu&&!(e.target instanceof Element&&e.target.closest('.local-home-entry-menu,.local-home-entry-actions')))dismissEntryMenu(false)}} onKeyDown={onHomeKeyDown} onDragOver={e=>{e.preventDefault();if(!disabled)setDragOver(true)}} onDragLeave={e=>{if(e.currentTarget===e.target)setDragOver(false)}} onDrop={handleDrop}>
   <aside className="local-home-sidebar"><div className="local-home-brand"><img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" /><strong>Futureox Design</strong></div><div className="local-home-identity"><span aria-hidden="true">a</span><div><strong>admin</strong><small>{text.localWorkspace}</small></div></div>
    <nav aria-label={text.homeSections}>{SECTIONS.map(id=>{const Icon=sectionIcon(id);return <button key={id} type="button" data-home-section={id} aria-current={section===id?'page':undefined} onClick={()=>chooseSection(id)}><Icon size={16}/>{id==='recent'?text.homeRecent:sectionTitle[id]}</button>})}</nav>
    <nav aria-label={text.settingsTitle}>
@@ -454,7 +456,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     const meta = locale === 'en' ? `Version ${entry.revision} · Updated ${when}` : `版本 ${entry.revision} · 更新于 ${when}`
     const editing = renaming?.id === entry.id ? renaming : null
     const current = source.currentId === entry.id
-    const entryFormat = homeFileFormat(entry.name, entry.format)
+    const entryFormat = homeFileFormat(entry.name, entry.format ?? homeMeta.formats[entry.id])
     const previewUrl = previews[`${entry.id}:${entry.revision}`] ?? (isSafeHomeThumbnail(entry.thumbnail) ? entry.thumbnail : undefined) ?? homeMeta.thumbnails[entry.id]
     const card = <><span className="local-home-placeholder" aria-hidden="true">{previewUrl?<img className="local-home-thumb" alt="" src={previewUrl}/>:<FileMark kind={entryFormat} size={40}/>}<span className="local-home-format-badge">.{entryFormat}</span></span>
      <span className="local-home-file-meta">

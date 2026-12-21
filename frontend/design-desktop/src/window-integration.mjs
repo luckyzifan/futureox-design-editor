@@ -29,7 +29,19 @@ const PRINT_ALLOWED_KEYS = new Set([
   'requestId',
 ])
 const PRINT_MARGIN_KEYS = new Set(['top', 'bottom', 'left', 'right'])
-const FORBIDDEN_PRINT_HTML_RE = /<\s*(?:script|iframe|object|embed|applet)\b|javascript\s*:|https?:\/\//i
+const FORBIDDEN_PRINT_TAG_RE = /<\s*(?:script|iframe|object|embed|applet|base|link)\b|<\s*meta\b[^>]*http-equiv\s*=\s*['"]?\s*refresh\b/i
+const FORBIDDEN_PRINT_SCHEME_RE = /(?:javascript|vbscript)\s*:|\bon[a-z]+\s*=/i
+const FORBIDDEN_PRINT_ATTR_URL_RE = /\b(?:src|href|action|formaction|poster|data|srcset|xlink:href|cite|background|codebase)\s*=\s*(?:["']\s*(?:https?:|file:|ftp:|\/\/)|(?:https?:|file:|ftp:|\/\/))/i
+const FORBIDDEN_PRINT_CSS_URL_RE = /url\(\s*['"]?\s*(?:https?:|file:|ftp:|\/\/)/i
+
+function hasForbiddenPrintHtml(html) {
+  return (
+    FORBIDDEN_PRINT_TAG_RE.test(html) ||
+    FORBIDDEN_PRINT_SCHEME_RE.test(html) ||
+    FORBIDDEN_PRINT_ATTR_URL_RE.test(html) ||
+    FORBIDDEN_PRINT_CSS_URL_RE.test(html)
+  )
+}
 
 /** macOS-specific BrowserWindow presentation and native tab grouping options. */
 export function macWindowOptions(platform) {
@@ -179,7 +191,7 @@ export function validatePrintRequest(value) {
     if (bytes > PRINT_HTML_BYTE_LIMIT) {
       throw new TypeError('Printable document exceeds 32 MiB host limit')
     }
-    if (FORBIDDEN_PRINT_HTML_RE.test(value.html)) {
+    if (hasForbiddenPrintHtml(value.html)) {
       throw new TypeError('Printable document contains forbidden active or external content')
     }
     html = value.html
@@ -343,19 +355,25 @@ export async function runHostPrint({
     if (active?.cancelled) return { status: 'cancelled' }
 
     applyWindowProgress(parentWindow, 0.55)
+    const MINIMUM_MARGIN_INCHES = Number((5 / 25.4).toFixed(4))
+    const MINIMUM_MARGIN_PX = Math.round((5 / 25.4) * 96)
     if (options.mode === 'pdf') {
+      const pdfScale = Math.min(2, Math.max(0.1, options.scaleFactor / 100))
+      const pdfMargins = options.margins
+        ? { margins: options.margins }
+        : options.marginsType === 'none'
+          ? { margins: { top: 0, bottom: 0, left: 0, right: 0 } }
+          : options.marginsType === 'minimum'
+            ? { margins: { top: MINIMUM_MARGIN_INCHES, bottom: MINIMUM_MARGIN_INCHES, left: MINIMUM_MARGIN_INCHES, right: MINIMUM_MARGIN_INCHES } }
+            : {}
       const pdfBytes = await withTimeout(
         targetContents.printToPDF({
           landscape: options.landscape,
           pageSize: electronPageSizeForPdf(options.pageSize),
           printBackground: options.printBackground,
           preferCSSPageSize: false,
-          scale: options.scaleFactor / 100,
-          ...(options.margins
-            ? { margins: options.margins }
-            : options.marginsType === 'none'
-              ? { margins: { top: 0, bottom: 0, left: 0, right: 0 } }
-              : {}),
+          scale: pdfScale,
+          ...pdfMargins,
         }),
         pdfTimeoutMs,
         'PRINT_PDF_TIMEOUT',
@@ -372,10 +390,25 @@ export async function runHostPrint({
       return { status: 'ok', displayName: path.basename(pdfPath) }
     }
 
+    const inchesToPx = inches => Math.max(0, Math.round(inches * 96))
     const marginsOpt =
       options.margins
-        ? { marginType: 'custom', ...options.margins }
-        : { marginType: options.marginsType }
+        ? {
+            marginType: 'custom',
+            ...(options.margins.top !== undefined ? { top: inchesToPx(options.margins.top) } : {}),
+            ...(options.margins.right !== undefined ? { right: inchesToPx(options.margins.right) } : {}),
+            ...(options.margins.bottom !== undefined ? { bottom: inchesToPx(options.margins.bottom) } : {}),
+            ...(options.margins.left !== undefined ? { left: inchesToPx(options.margins.left) } : {}),
+          }
+        : options.marginsType === 'minimum'
+          ? {
+              marginType: 'custom',
+              top: MINIMUM_MARGIN_PX,
+              right: MINIMUM_MARGIN_PX,
+              bottom: MINIMUM_MARGIN_PX,
+              left: MINIMUM_MARGIN_PX,
+            }
+          : { marginType: options.marginsType }
     const printResult = await new Promise((resolve) => {
       if (active) active.cancel = () => resolve({ status: 'cancelled' })
       targetContents.print(

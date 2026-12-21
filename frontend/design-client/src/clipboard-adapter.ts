@@ -11,7 +11,7 @@ const figmaBufferRe = /(?:<!--|&lt;!--)\(figma\)([A-Za-z0-9+/=\s]+?)(?:\(\/figma
 const figmaMetaRe = /(?:<!--|&lt;!--)\(figmeta\)([A-Za-z0-9+/=\s]+?)(?:\(\/figmeta\))?(?:-->|--&gt;)/
 const base64Re = /^[A-Za-z0-9+/]+={0,2}$/
 
-function extractInlineSvg(html: string) {
+export function extractInlineSvg(html: string) {
   const tokens = /<!--|<\/?svg(?=[ \t\n\f\r/>])/gi
   let start = -1, depth = 0
   for (let match: RegExpExecArray | null; (match = tokens.exec(html));) {
@@ -36,7 +36,19 @@ function extractInlineSvg(html: string) {
     tokens.lastIndex = end + 1
     if (closing) depth--
     else if (html[end - 1] !== '/') depth++
-    if (!depth) return html.slice(start, end + 1)
+    if (!depth) {
+      const svg = html.slice(start, end + 1)
+      const rest = (html.slice(0, start) + html.slice(end + 1))
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<(?:head|style|script)\b[^>]*>[\s\S]*?<\/(?:head|style|script)>/gi, '')
+        .replace(/<(?:meta|link)\b[^>]*>/gi, '')
+      if (/<(?:img|p|h[1-6]|article|section|main|nav|header|footer|ul|ol|li|table|tr|td|th|blockquote|pre|code|form)\b/i.test(rest)) {
+        return null
+      }
+      const outsideText = rest.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+      if (outsideText.length > 24) return null
+      return svg
+    }
   }
   return null
 }

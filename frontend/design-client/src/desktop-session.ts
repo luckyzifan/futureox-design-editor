@@ -269,6 +269,7 @@ export class DesktopSession {
   // Source file bindings survive tab switches for this app session. The host
   // resolves the path; the renderer only remembers which document it adopted.
   private readonly sourceBindings = new Map<string, { displayName: string; handle: string }>()
+  private readonly sourceReadonly = new Map<string, string>()
   private readonly sourceSavedGeneration = new Map<string, number>()
   // Content-based disk dirtiness per document. It survives tab switches and
   // version recovery; only an acknowledged source write or verified undo to
@@ -307,7 +308,10 @@ export class DesktopSession {
   }
   private releaseSourceBinding(id: string, keepHandle?: string) {
     const previous = this.sourceBindings.get(id)
-    if (!keepHandle) this.sourceBindings.delete(id)
+    if (!keepHandle) {
+      this.sourceBindings.delete(id)
+      this.sourceReadonly.delete(id)
+    }
     if (previous && previous.handle !== keepHandle) this.forgetHandle(previous.handle)
   }
   isWorkspacePersisted(id = this.currentDocument.id) {
@@ -789,7 +793,10 @@ export class DesktopSession {
     if (!writable) {
       this.workspaceWriteBlocked = true
       this.editor.setMutationRestriction?.('另一个窗口正在编辑此设计。当前为只读，可重新加载或接管编辑。', 'workspace-observer')
-    } else this.editor.setMutationRestriction?.(undefined, 'workspace-observer')
+    } else {
+      this.workspaceWriteBlocked = false
+      this.editor.setMutationRestriction?.(undefined, 'workspace-observer')
+    }
     this.publish()
   }
   noteFileAccess(access: { handle?: string; sourceKind?: string; readonly?: boolean; externalLock?: boolean; changed?: boolean }) {
@@ -798,18 +805,27 @@ export class DesktopSession {
       return
     }
     if (!access.handle) return
+    const nextReadonlyMessage = access.readonly !== undefined || access.externalLock !== undefined
+      ? (access.externalLock
+        ? '另一个窗口正在编辑此文件，当前为只读。'
+        : access.readonly ? '此文件为只读或已锁定，不能修改。' : undefined)
+      : undefined
     let matchedCurrent = this.portableFile && this.handle === access.handle
     for (const [docId, binding] of this.sourceBindings) {
       if (binding.handle === access.handle) {
         if (access.changed) this.externalChangedDocuments.add(docId)
+        if (access.readonly !== undefined || access.externalLock !== undefined) {
+          if (nextReadonlyMessage) this.sourceReadonly.set(docId, nextReadonlyMessage)
+          else this.sourceReadonly.delete(docId)
+        }
         if (docId === this.currentDocument.id) matchedCurrent = true
       }
     }
     if (!matchedCurrent) return
     if (access.changed) this.externalChange = true
     if (access.readonly !== undefined || access.externalLock !== undefined) {
-      this.fileReadonly = !!(access.readonly || access.externalLock)
-      this.editor.setMutationRestriction?.(this.fileReadonly ? (access.externalLock ? '另一个窗口正在编辑此文件，当前为只读。' : '此文件为只读或已锁定，不能修改。') : undefined, 'file-readonly')
+      this.fileReadonly = !!nextReadonlyMessage
+      this.editor.setMutationRestriction?.(nextReadonlyMessage, 'file-readonly')
     }
     this.publish()
   }
@@ -845,10 +861,11 @@ export class DesktopSession {
       const restored = this.sourceBindings.has(id) && prepared.id !== id
         ? prepareDocument({ ...prepared.snapshot(), id })
         : prepared
-      this.openingPortable = !this.bridge.source
-      this.openingReadonly = result.externalLock
+      const readonlyMessage = result.externalLock
         ? '另一个窗口正在编辑此文件，当前为只读。'
         : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined
+      this.openingPortable = !this.bridge.source
+      this.openingReadonly = readonlyMessage
       this.externalChangedDocuments.delete(id)
       this.externalChange = false
       this.sourceChanged = false
@@ -861,6 +878,8 @@ export class DesktopSession {
         const adoptedId = this.currentDocument.id
         this.releaseSourceBinding(adoptedId, result.handle)
         this.sourceBindings.set(adoptedId, { handle: result.handle, displayName: result.displayName })
+        if (readonlyMessage) this.sourceReadonly.set(adoptedId, readonlyMessage)
+        else this.sourceReadonly.delete(adoptedId)
         this.sourceSavedGeneration.set(adoptedId, this.generation)
         this.sourceDirtyDocuments.delete(adoptedId)
         this.externalChangedDocuments.delete(adoptedId)
@@ -1441,6 +1460,7 @@ export class DesktopSession {
       const approved = await this.leave('recover')
       if (!this.authorized(approved)) return false
       if (!(await this.restore(document, recovery, approved))) return false
+      openedInitialDocument = true
       this.editor.notify(this.supportsWorkspace ? '已恢复独立设计副本，将保存到本机文档库' : '已恢复未保存的设计副本；请保存到设计文件')
       return true
     })
@@ -1690,17 +1710,18 @@ export class DesktopSession {
           return existing.status === 'cancelled' ? false : this.failed(existing)
         }
       }
-      this.openingPortable = !importedCopy && !this.bridge.source
-      this.openingReadonly = !importedCopy
+      const readonlyMessage = !importedCopy
         ? (result.externalLock
           ? '另一个窗口正在编辑此文件，当前为只读。'
           : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined)
         : undefined
+      this.openingPortable = !importedCopy && !this.bridge.source
+      this.openingReadonly = readonlyMessage
       if (importedCopy) void this.bridge.releaseDocument?.({ handle: result.handle })
       const loaded = this.load(document, (!importedCopy && !this.bridge.source) || !this.supportsWorkspace, result.handle, result.displayName)
       this.openingPortable = false
+      this.openingReadonly = undefined
       if (!loaded) {
-        this.openingReadonly = undefined
         return false
       }
       const adoptedGeneration = this.generation
@@ -1721,6 +1742,8 @@ export class DesktopSession {
       if (!importedCopy && this.bridge.source) {
         this.releaseSourceBinding(adoptedId, result.handle)
         this.sourceBindings.set(adoptedId, { handle: result.handle, displayName: result.displayName })
+        if (readonlyMessage) this.sourceReadonly.set(adoptedId, readonlyMessage)
+        else this.sourceReadonly.delete(adoptedId)
         this.sourceSavedGeneration.set(adoptedId, adoptedGeneration)
         this.sourceDirtyDocuments.delete(adoptedId)
         this.externalChangedDocuments.delete(adoptedId)
@@ -2222,9 +2245,10 @@ export class DesktopSession {
     this.portableFile = !!handle && this.openingPortable
     this.externalChange = handle ? false : this.externalChangedDocuments.has(adoptedId)
     this.sourceChanged = false
-    if (handle && this.openingReadonly) {
+    const readonlyMessage = handle ? this.openingReadonly : this.sourceReadonly.get(adoptedId)
+    if (readonlyMessage) {
       this.fileReadonly = true
-      this.editor.setMutationRestriction?.(this.openingReadonly, 'file-readonly')
+      this.editor.setMutationRestriction?.(readonlyMessage, 'file-readonly')
     } else {
       this.fileReadonly = false
       this.editor.setMutationRestriction?.(undefined, 'file-readonly')
@@ -2252,7 +2276,7 @@ export class DesktopSession {
     if (!commitPendingEdits(this.editor)) return false
     const diskBound = this.portableFile || this.sourceBindings.has(this.currentDocument.id)
     if (diskBound && !saveAs && this.fileReadonly) {
-      this.editor.notify(this.openingReadonly || '此文件为只读或已锁定，请另存为副本')
+      this.editor.notify(this.sourceReadonly.get(this.currentDocument.id) || this.openingReadonly || '此文件为只读或已锁定，请另存为副本')
       return false
     }
     if (diskBound && !saveAs && this.externalChange) {
@@ -2412,12 +2436,20 @@ export class DesktopSession {
       if (!this.authorized(confirmed)) return false
       // A working copy may have forked the portable ID on its first import.
       const restored = prepared.id === id ? prepared : prepareDocument({ ...prepared.snapshot(), id })
-      if (!this.load(restored, !this.supportsWorkspace, result.handle, result.displayName)) return false
+      const readonlyMessage = result.externalLock
+        ? '另一个窗口正在编辑此文件，当前为只读。'
+        : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined
+      this.openingReadonly = readonlyMessage
+      const loaded = this.load(restored, !this.supportsWorkspace, result.handle, result.displayName)
+      this.openingReadonly = undefined
+      if (!loaded) return false
       const generation = this.generation
       const accepted = await this.bridge.acceptDocument({ handle: result.handle })
       if (accepted.status !== 'ok') return accepted.status === 'cancelled' ? false : this.failed(accepted)
       this.releaseSourceBinding(id, result.handle)
       this.sourceBindings.set(id, { handle: result.handle, displayName: result.displayName })
+      if (readonlyMessage) this.sourceReadonly.set(id, readonlyMessage)
+      else this.sourceReadonly.delete(id)
       this.sourceSavedGeneration.set(id, generation)
       this.sourceDirtyDocuments.delete(id)
       this.externalChangedDocuments.delete(id)

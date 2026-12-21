@@ -1083,7 +1083,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           if (imported.warnings.length) importedWarnings = imported.warnings
           normalized = JSON.stringify({ format: 'forma-nodes', version: 1, document: imported.document, roots: sourcePage.children })
         }
-        else if (content.svg || /^\s*(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(content.text || '')) {
+        else if (
+          content.svg ||
+          /^\s*(?:(?:<\?xml[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[\s\S]*?>)\s*)*<svg[\s>]/i.test(content.text || '')
+        ) {
           const { importSvg } = await import('./import-svg')
           const input = content.svg || content.text!; assertSize(input)
           if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
@@ -1119,6 +1122,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           const scaleX = mime === 'png' && content.pngScale === 2 ? 2 : (density?.x ?? 1)
           const scaleY = mime === 'png' && content.pngScale === 2 ? 2 : (density?.y ?? 1)
           const doc = blank('粘贴的图片'), n = node('rectangle', 0, 0, Math.max(1, pixelWidth / scaleX), Math.max(1, pixelHeight / scaleY))
+          if (editor.state.doc.colorManagement) {
+            doc.colorManagement = { ...editor.state.doc.colorManagement }
+            delete doc.rasterProfile
+          }
           n.fills = [{ ...paint(), kind:'image', image:content.image, fit:'cover' }]
           doc.nodes[n.id] = n; doc.pages[0].children.push(n.id); normalized = packet(doc)
         } else if (content.text) {

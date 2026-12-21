@@ -57,7 +57,20 @@ function extractInlineSvg(html) {
     tokens.lastIndex = end + 1
     if (closing) depth--
     else if (html[end - 1] !== '/') depth++
-    if (!depth) return html.slice(start, end + 1)
+    if (!depth) {
+      const svg = html.slice(start, end + 1)
+      const rest = (html.slice(0, start) + html.slice(end + 1))
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<(?:head|style|script)\b[^>]*>[\s\S]*?<\/(?:head|style|script)>/gi, '')
+        .replace(/<(?:meta|link)\b[^>]*>/gi, '')
+      // Do not let a decorative inline <svg> icon inside copied webpage prose/images hijack paste.
+      if (/<(?:img|p|h[1-6]|article|section|main|nav|header|footer|ul|ol|li|table|tr|td|th|blockquote|pre|code|form)\b/i.test(rest)) {
+        return null
+      }
+      const outsideText = rest.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+      if (outsideText.length > 24) return null
+      return svg
+    }
   }
   return null
 }
