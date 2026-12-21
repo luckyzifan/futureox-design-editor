@@ -28,6 +28,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { useEditorPanelSlice } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import { clampAnchoredMenu } from './anchored-menu'
+import { bodyPortalScale } from './menu-placement-scale'
 import { selectionLocalBounds, rotateNode, rotateNodeAroundWorld } from './canvas-view'
 import { selectionPivotWorld } from './selection-pivot'
 import { formatAngleDegrees } from './selection-handles'
@@ -340,7 +341,10 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         onClick={event => {
           if (booleanOpen) { setBooleanMenu(null); return }
           const box = event.currentTarget.getBoundingClientRect()
-          const pos = clampAnchoredMenu(box, { width: 148, height: 148 }, { prefer: 'below' })
+          // The body portal scales the menu visually; reserve the scaled size
+          // and convert the maxHeight cap into layout pixels (#4725).
+          const scale = bodyPortalScale()
+          const pos = clampAnchoredMenu(box, { width: 148 * scale, height: 148 * scale }, { prefer: 'below', uiScale: scale })
           setBooleanMenu({ left: pos.left, top: pos.top, maxHeight: pos.maxHeight })
         }}
       >

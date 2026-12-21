@@ -2593,9 +2593,10 @@ footer button {
 /* Electron on macOS uses titleBarStyle hiddenInset, so the traffic lights
    overlay this bar. Linux and Windows keep the OS frame outside the page
    and do not receive this inset. 80px clears the three lights; it is not a
-   measured content-y. */
+   measured content-y. The zoomed shell shrinks physical lengths, so divide
+   by the interface scale to keep the physical clearance (#4725). */
 .editor-shell[data-window-controls="inset"] > .editor-header {
-  padding-left: 80px;
+  padding-left: calc(80px / var(--workspace-ui-scale, 1));
   -webkit-app-region: drag;
 }
 .editor-shell[data-window-controls="inset"] > .editor-header :is(button, input, select, a, label, .header-right, .document-title) {
@@ -4130,7 +4131,7 @@ html[data-reduced-motion=true] .animation-modal * {
   z-index: 32;
   overflow: visible;
 }
-.editor-shell[data-ui-mode="sketch"][data-window-controls="inset"] > .editor-header { padding-left: 80px; }
+.editor-shell[data-ui-mode="sketch"][data-window-controls="inset"] > .editor-header { padding-left: calc(80px / var(--workspace-ui-scale, 1)); }
 .editor-shell[data-window-controls="inset"] > .editor-header .floating-toolbar { -webkit-app-region: no-drag; }
 .workspace-tabs.sketch-document-list {
   flex-direction: column;
@@ -5682,4 +5683,18 @@ html[data-reduced-motion="true"] :is(
 :root[data-interface-scale] .file-menu-layer > .file-menu {
   scale: var(--workspace-ui-scale, 1);
   transform-origin: top left;
+}
+/* Members whose viewport cap lives in a stylesheet (JS sets none) would scale
+   that cap visually past the window edge; divide it so the cap stays physical. */
+:root[data-interface-scale] body > .canvas-context-menu {
+  max-height: calc((100dvh - 16px) / var(--workspace-ui-scale, 1));
+}
+:root[data-interface-scale] body > .tool-popover-content {
+  max-height: min(calc(65dvh / var(--workspace-ui-scale, 1)), calc((100dvh - 16px) / var(--workspace-ui-scale, 1)), calc(540px / var(--workspace-ui-scale, 1)));
+}
+:root[data-interface-scale] body > .figma-font-popover {
+  max-height: min(calc(430px / var(--workspace-ui-scale, 1)), calc((100vh - 16px) / var(--workspace-ui-scale, 1)));
+}
+:root[data-interface-scale] body > .sketch-fade-popup {
+  max-height: calc((100vh - 16px) / var(--workspace-ui-scale, 1));
 }
