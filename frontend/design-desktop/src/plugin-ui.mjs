@@ -420,7 +420,8 @@ export function createPluginUiHost({
   function notifyNetworkBlocked(owner) {
     if (!owner || owner.isDestroyed() || navigatedAway.has(owner) || networkNoticeSent.has(owner)) return
     networkNoticeSent.add(owner)
-    const locale = getLocale?.() === 'en' ? 'en' : 'zh-CN'
+    const rawLocale = getLocale?.()
+    const locale = Object.hasOwn(desktopText, rawLocale) ? rawLocale : 'zh-CN'
     send('design-desktop:plugin-ui-notice', { kind: 'network-blocked' })
     try {
       owner.webContents?.send?.('design-desktop:plugin-ui-notice', { kind: 'network-blocked', locale })
@@ -516,8 +517,7 @@ export function createPluginUiHost({
               send('design-desktop:plugin-ui-notice', { kind: 'download-rejected' })
               return
             }
-            const locale = getLocale?.() === 'en' ? 'en' : 'zh-CN'
-            const text = desktopText[locale]
+            const text = desktopText[getLocale?.()] ?? desktopText['zh-CN']
             const extName = safeFile.ext.slice(1)
             const saveOptions = {
               title: text.savePluginDownload,

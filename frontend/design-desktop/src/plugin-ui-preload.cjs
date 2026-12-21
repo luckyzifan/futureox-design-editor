@@ -55,6 +55,16 @@ if (window.top === window && window.location.protocol === 'data:') {
     deliverIncoming(value.pluginMessage)
   })
 
+  const NOTICE_TEXT = {
+    en: {
+      networkBlocked: 'Local sandbox policy blocked external network resources requested by this plugin UI.',
+      dismiss: 'Dismiss',
+    },
+    'zh-CN': {
+      networkBlocked: '本机离线沙箱策略已阻止此插件界面加载外部网络资源。',
+      dismiss: '知道了',
+    },
+  }
   let noticeBannerShown = false
   const mountNoticeBanner = locale => {
     if (noticeBannerShown) return
@@ -63,7 +73,7 @@ if (window.top === window && window.location.protocol === 'data:') {
       const parent = document.body || document.documentElement
       if (!parent) return
       noticeBannerShown = true
-      const en = locale === 'en'
+      const copy = NOTICE_TEXT[locale] ?? NOTICE_TEXT['zh-CN']
       const host = document.createElement('div')
       host.setAttribute('data-futureox-plugin-notice', 'network-blocked')
       const shadow = host.attachShadow({ mode: 'closed' })
@@ -80,13 +90,11 @@ if (window.top === window && window.location.protocol === 'data:') {
       bar.setAttribute('role', 'status')
       const msg = document.createElement('span')
       msg.className = 'msg'
-      msg.textContent = en
-        ? 'Local sandbox policy blocked external network resources requested by this plugin UI.'
-        : '本机离线沙箱策略已阻止此插件界面加载外部网络资源。'
+      msg.textContent = copy.networkBlocked
       const closeBtn = document.createElement('button')
       closeBtn.type = 'button'
       closeBtn.className = 'btn'
-      closeBtn.textContent = en ? 'Dismiss' : '知道了'
+      closeBtn.textContent = copy.dismiss
       closeBtn.addEventListener('click', () => { host.remove() })
       bar.append(msg, closeBtn)
       shadow.append(style, bar)
@@ -99,7 +107,7 @@ if (window.top === window && window.location.protocol === 'data:') {
   ipcRenderer.on('design-desktop:plugin-ui-notice', (_event, value) => {
     if (!value || typeof value !== 'object') return
     if (value.kind === 'network-blocked') {
-      mountNoticeBanner(value.locale === 'en' ? 'en' : 'zh-CN')
+      mountNoticeBanner(Object.hasOwn(NOTICE_TEXT, value.locale) ? value.locale : 'zh-CN')
     }
   })
 
