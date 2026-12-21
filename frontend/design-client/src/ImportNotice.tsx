@@ -171,7 +171,7 @@ export function importWarningText(message: string, locale: InterfaceLocale = 'zh
   if (replacement) return locale === 'en' ? message :
     `找不到用于替换的嵌套组件 ${replacement[1]}。画布显示原组件，导出 .sketch 时会保留这条替换记录。`
   if (message.startsWith('Sketch Fade is preserved in .sketch files')) return locale === 'en' ? message :
-    '此图层暂时不能预览、编辑或导出淡化效果。导回 .sketch 时会保留原始设置。'
+    '此图层暂时不能预览、编辑或导出渐隐效果。导回 .sketch 时会保留原始设置。'
   const detail = STALE_OVERRIDE_DETAIL.exec(message)
   if (detail) {
     const [, name, id, overrideName, missing] = detail

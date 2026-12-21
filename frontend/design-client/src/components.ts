@@ -883,7 +883,7 @@ export function remapInstance(
   if (!fresh?.component) throw new Error('替换目标不是主组件')
   const fail = () => {
     throw new Error(sketch==='en' ? 'No unique matching layer for one or more overrides, properties or slots. Kept the original component.'
-      : '部分覆写、属性或插槽找不到唯一匹配的图层。已保留原组件。')
+      : '部分覆盖、属性或插槽找不到唯一匹配的图层。已保留原组件。')
   }
   next.componentId = target
   if (spec.slotContents) {
@@ -986,7 +986,7 @@ export function swapInstance(d: DesignDocument, id: string, target: string, sket
   }
   if (sketch && target!==effective.componentId && readSketchNodeBinding(d,n,'sketchStaleOverrides'))
     throw new Error(sketch==='en' ? 'Resolve the missing Sketch overrides before replacing this component.'
-      : '请先解决缺失的 Sketch 覆写，再替换此组件。')
+      : '请先解决缺失的 Sketch 覆盖，再替换此组件。')
   const remapped = remapInstance(d, effective, target,sketch)
   if (keepSize !== undefined && target !== effective.componentId) {
     const master = d.nodes[target]

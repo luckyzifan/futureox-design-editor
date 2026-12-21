@@ -188,7 +188,7 @@ export function buildApplicationMenuTemplate({
           { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
           { type: 'separator' },
           { label: 'Paste Style', accelerator: 'CmdOrCtrl+Alt+V', click: () => sendCommand('paste-properties') },
-          { label: 'Paste Style with Corners', ...(platform === 'darwin' ? { accelerator: 'Control+Alt+Command+V' } : {}), registerAccelerator: false, click: () => sendCommand('paste-properties-with-corners') },
+          { label: 'Paste Style without Corners', ...(platform === 'darwin' ? { accelerator: 'Control+Alt+Command+V' } : {}), registerAccelerator: false, click: () => sendCommand('paste-properties-no-corners') },
           { type: 'separator' },
           { label: 'Paste Fills', click: () => sendCommand('paste-fills') },
           { label: 'Paste and Replace Fills', click: () => sendCommand('paste-replace-fills') },
@@ -356,7 +356,7 @@ export function buildApplicationMenuTemplate({
       automationMenu,
       sendCommand,
     }),
-  ], interfaceLocale)
+  ], interfaceLocale, interfaceMode)
 }
 
 /**

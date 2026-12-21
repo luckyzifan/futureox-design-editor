@@ -2446,7 +2446,9 @@ test('Sketch menu bar follows the native 2025.1.3 groups and each available leaf
     assert.equal(arrange.find(item => item.label === 'Group as Frame').accelerator, 'CmdOrCtrl+F')
     assert.equal(arrange.find(item => item.label === 'Ungroup').accelerator, 'CmdOrCtrl+Shift+G')
     const view = leaves(top('View'))
-    assert.equal(view.find(item => item.label === 'Previous Page').accelerator, undefined)
+    const previousPage = view.find(item => item.label === 'Previous Page')
+    assert.equal(previousPage.accelerator, 'PageUp')
+    assert.equal(previousPage.registerAccelerator, false)
     state.sent = []
     view.find(item => item.label === 'Previous Page').click()
     view.find(item => item.label === 'Next Page').click()

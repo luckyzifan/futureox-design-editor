@@ -239,10 +239,10 @@ test('locked and empty commands show why they are disabled and do not edit', asy
   editor.select([shape.id])
   const before = editor.state.doc
   const input = await openSearch()
-  await setQuery(input, '编组')
-  const group = option('group')
-  expect(group.getAttribute('aria-disabled')).toBe('true')
-  expect(group.textContent).toContain('选区或父级已锁定')
+  await setQuery(input, '锁定图层')
+  const lock = option('lock-selection')
+  expect(lock.getAttribute('aria-disabled')).toBe('true')
+  expect(lock.textContent).toContain('选中的图层已经锁定')
   await act(async () => { press(input, 'Enter') })
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(false)
@@ -535,6 +535,26 @@ test('search follows renamed rows, modified aliases and updated shortcuts', () =
   row.shortcut = 'Cmd+4'
   expect(filterCommandSearch([row], 'Cmd+4')).toEqual([row])
   expect(filterCommandSearch([row], 'Cmd+3')).toEqual([])
+})
+
+test('#4752 executable commands outrank disabled matches and Enter runs Add Stack Layout for 层叠', async () => {
+  const rows = [
+    { id: 'disabled-stack', label: '层叠交叉轴：拉伸', aliases: [], order: 0, group: 'layout', disabled: true, action: { kind: 'find-color' as const } },
+    { id: 'enabled-stack', label: '添加层叠布局', aliases: [], order: 1, group: 'layout', disabled: false, action: { kind: 'find-color' as const } },
+  ]
+  expect(filterCommandSearch(rows, '层叠').map(entry => entry.id)).toEqual(['enabled-stack', 'disabled-stack'])
+
+  const shape = node('rectangle', 10, 20, 40, 30)
+  const editor = editorWith([shape])
+  editor.select([shape.id])
+  const input = await openSearch()
+  await setQuery(input, '层叠')
+  const first = document.querySelector<HTMLButtonElement>('[data-command]')
+  expect(first?.dataset.command).toBe('auto-layout')
+  expect(option('auto-layout').getAttribute('aria-disabled')).toBeNull()
+  await act(async () => { press(input, 'Enter') })
+  await flush()
+  expect(editor.state.doc.nodes[shape.id].layout?.mode).not.toBe('none')
 })
 
 test('indexed command lookups keep first duplicate tool presentation and shortcut bindings', () => {

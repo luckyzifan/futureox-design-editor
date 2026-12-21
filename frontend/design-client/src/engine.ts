@@ -2948,7 +2948,7 @@ export class Editor {
               const blocked = [...changedOverrideFields(n, overrideBefore)].filter(field => disabledOverrides.has(field))
               if (blocked.length) throw new Error(interfacePreference.getSnapshot().locale === 'en'
                 ? 'This component property is disabled for overrides'
-                : '此组件属性已禁用覆写')
+                : '此组件属性已禁用覆盖')
             }
             if (drawBrush) reconcileDrawBrush(n, drawBrush)
             if (sketchProperties) keepSketchLayerStyleEdit(d, n, this.state.doc.nodes[id])
@@ -2966,7 +2966,7 @@ export class Editor {
     )
     if (result?.status === 'rejected') {
       action?.result(ActionOutcome.rejected, ActionReason.validation)
-      if (result.message.includes('禁用覆写') || result.message.includes('disabled for overrides')) this.notify(result.message)
+      if (result.message.includes('禁用覆盖') || result.message.includes('disabled for overrides')) this.notify(result.message)
     }
     } finally { action?.finish() }
   }
@@ -3328,7 +3328,7 @@ export class Editor {
         const source = owner?.instance ? d.nodes[owner.instance.componentId] : undefined
         const sourceChild = node?.instanceOrigin ? Components.instanceDescendantSource(d, id) : undefined
         if (source && sourceChild && sketchSourceDisabledFields(d, source, sourceChild.id).has('symbolID')) {
-          throw new Error(locale === 'en' ? 'This symbol override is disabled' : '此嵌套组件已禁用覆写')
+          throw new Error(locale === 'en' ? 'This symbol override is disabled' : '此嵌套组件已禁用覆盖')
         }
       }
       Components.swapInstance(d, id, target,
@@ -3353,7 +3353,7 @@ export class Editor {
           !sketchSourcePropertyFilter(d, source)(property)) {
         throw new Error(interfacePreference.getSnapshot().locale === 'en'
           ? 'This component property is disabled for overrides'
-          : '此组件属性已禁用覆写')
+          : '此组件属性已禁用覆盖')
       }
       Components.setProperty(d, id, key, value)
     })
@@ -3374,7 +3374,7 @@ export class Editor {
   setSketchTextOverride(childId: string, value: string, options?: { explicitBlank?: boolean }) {
     const { uiMode, locale } = interfacePreference.getSnapshot()
     this.change(
-      !options?.explicitBlank && value === '' ? '重置实例文字覆写' : '覆盖实例文字',
+      !options?.explicitBlank && value === '' ? '重置实例文字覆盖' : '覆盖实例文字',
       (d) => {
         if (uiMode === 'sketch') {
           const child = d.nodes[childId]
@@ -3382,7 +3382,7 @@ export class Editor {
           const source = owner?.instance ? d.nodes[owner.instance.componentId] : undefined
           const sourceChild = child?.instanceOrigin ? Components.instanceDescendantSource(d, childId) : undefined
           if (source && sourceChild && sketchSourceDisabledFields(d, source, sourceChild.id).has('stringValue')) {
-            throw new Error(locale === 'en' ? 'This text override is disabled' : '此文本已禁用覆写')
+            throw new Error(locale === 'en' ? 'This text override is disabled' : '此文本已禁用覆盖')
           }
         }
         Components.applySketchTextOverride(d, childId, value, options)
@@ -3674,7 +3674,7 @@ export class Editor {
         const name = uiMode === 'sketch' && !mask ? (locale === 'en' ? 'Combined Shape' : '形状结合') : undefined
         const plan = prepareBooleanCreate(base, this.state.selection, { operation: booleanOperation, ...(name ? { name } : {}) }, { fresh: true }, 'existing-fill')
         if (mask && plan.wrap.ids.length < 2) throw new SelectionCommandError('invalid_params', 'Mask grouping requires at least two nodes')
-        const label = mask ? '创建蒙版' : booleanOperation ? booleanOperationLabel(booleanOperation) : kind === 'frame' ? '创建选区画板' : '编组'
+        const label = mask ? '创建蒙版' : booleanOperation ? booleanOperationLabel(booleanOperation) : kind === 'frame' ? (uiMode === 'sketch' ? '编组画框' : '创建选区画板') : '编组'
         return this.change(label, draft => {
           if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
             throw new SelectionCommandError('superseded', 'Selection owner changed before boolean grouping')
@@ -3712,9 +3712,9 @@ export class Editor {
           : kind === 'graphic'
             ? (locale === 'en' ? 'Graphic' : '图形')
             : kind === 'frame'
-              ? (locale === 'en' ? 'Frame' : '画板')
+              ? (locale === 'en' ? 'Frame' : uiMode === 'sketch' ? '画框' : '画板')
               : (locale === 'en' ? 'Group' : '编组')
-      return this.change(section ? '编组为分区' : mask ? '创建蒙版' : kind === 'graphic' ? '编组图形' : kind === 'frame' ? '创建选区画板' : '编组', draft => {
+      return this.change(section ? '编组为分区' : mask ? '创建蒙版' : kind === 'graphic' ? '编组图形' : kind === 'frame' ? (uiMode === 'sketch' ? '编组画框' : '创建选区画板') : '编组', draft => {
         if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
           throw new SelectionCommandError('superseded', 'Selection owner changed before grouping')
         if (mask) {

@@ -102,7 +102,7 @@ const menuLabels = {
   'Style': '样式', 'Add Glass': '添加玻璃效果', 'Add Fade': '添加渐隐', 'Add Layer Blur': '添加图层模糊', 'Add Background Blur': '添加背景模糊', 'Add Motion & Zoom Blur': '添加运动与变焦模糊',
   'Add Tint': '添加色调', 'Add Fill': '添加填充', 'Add Border': '添加边框', 'Add Shadow': '添加阴影', 'Add Inner Shadow': '添加内阴影',
   'Toggle Fills': '切换填充', 'Toggle Borders': '切换边框', 'Swap Fills and Borders': '交换填充和边框', 'Pick Color': '拾取颜色', 'Remove Unused Styles': '移除未使用的样式',
-  'Edit Parent Component': '编辑父组件', 'Round to Pixel': '舍入到像素', 'Pin': '钉扎', 'Auto Pin': '自动钉扎', 'Auto Pin Contents': '自动钉扎内容',
+  'Edit Parent Component': '编辑父组件', 'Round to Pixel': '舍入到像素', 'Pin': '固定', 'Auto Pin': '自动固定', 'Auto Pin Contents': '自动固定内容',
   'Offset…': '偏移…', 'Convert Groups to Frames…': '将编组转换为画框…',
   'Fill Rule': '填充规则', 'Even-Odd': '奇偶', 'Non-Zero': '非零',
   'Edit': '编辑', 'Settings… / 设置': '设置…', 'Undo': '撤销', 'Redo': '重做', 'Cut': '剪切', 'Copy': '复制',
@@ -141,7 +141,7 @@ const menuLabels = {
   'Pixel Grid': '像素网格', 'Layout Grids': '布局网格', 'Rulers': '标尺', 'Outlines': '轮廓模式', 'Mask Outlines': '蒙版轮廓', 'Accessibility Settings…': '无障碍设置…', 'Show/Hide UI': '显示/隐藏界面',
   'Zoom to Fit': '缩放以适应画布',
   'Artboard': '画板', 'Graphic': '图形', 'Rectangle': '矩形', 'Rounded Rectangle': '圆角矩形', 'Ellipse': '椭圆', 'Triangle': '三角形', 'Polygon': '多边形', 'Star': '星形', 'Line': '直线', 'Arrow': '箭头', 'Pen': '钢笔', 'Pencil': '铅笔',
-  'Hotspot': '热点', 'Slice': '切片', 'Create Symbol': '创建控件', 'Detach Symbol': '分离控件',
+  'Hotspot': '热区', 'Slice': '切片', 'Create Symbol': '创建控件', 'Detach Symbol': '分离控件',
   'Delete': '删除', 'Flip Horizontal': '水平翻转', 'Flip Vertical': '垂直翻转',
   'Mask': '用作蒙版', 'Flatten': '合并', 'Flatten Selection to Bitmap': '拼合选中图像', 'Resize to Original Size': '原始尺寸', 'Edit Bitmap': '编辑位图', 'Select Containing Symbol': '选择包含的控件',
   'Enter Component Source': '进入控件源', 'Rename': '重命名',
@@ -150,7 +150,9 @@ const menuLabels = {
   'Add Stack Layout': '添加层叠布局', 'Remove Stack Layout': '移除层叠布局', 'Make Grid…': '制作网格…',
   'Close Path': '闭合路径', 'Open Path': '打开路径', 'Join': '连接路径', 'Scissors': '剪刀', 'Reverse Order': '倒序', 'Rotate Copies…': '旋转副本…', 'Outline Stroke': '轮廓化描边', 'Convert to Vector': '转换为矢量',
   'Smooth Join Selection': '平滑连接', 'Delete and Heal Selection': '删除并修复', 'Split Vector': '拆分矢量', 'Simplify Vector': '简化矢量', 'Offset Vector': '偏移矢量',
-  'Combine Shapes': '结合形状', 'Union': '联集', 'Subtract': '减去顶层', 'Intersect': '交集', 'Exclude': '差集',
+  'Combine Shapes': '结合形状', 'Add': '添加', 'Union': '联集', 'Subtract': '减去顶层', 'Intersect': '交集', 'Exclude': '差集',
+  'Marquee': '选框工具', 'Replace Component…': '替换组件…',
+  'Baseline': '基线', 'Superscript': '上标', 'Subscript': '下标', 'Raise': '提高', 'Lower': '降低',
   'Insert Text': '插入文本', 'Run Command…': '运行命令…', 'Keyboard Shortcuts': '键盘快捷键',
   'About Futureox Design': '关于 Futureox Design', 'Services': '服务',
   'Hide Futureox Design': '隐藏 Futureox Design', 'Hide Others': '隐藏其他', 'Show All': '全部显示',
@@ -186,7 +188,7 @@ const menuLabels = {
   'Reduce File Size…': '减小文件大小…',
   'Copy CSS Code': '拷贝 CSS 代码', 'Copy SVG Code': '拷贝 SVG 代码',
   'Paste and Replace': '粘贴并替换', 'Paste as Rich Text': '粘贴为富文本',
-  'Paste Style with Corners': '粘贴样式及圆角',
+  'Paste Style without Corners': '粘贴样式而不保留角',
   'Paste Fills': '粘贴填充', 'Paste and Replace Fills': '粘贴并替换填充', 'Paste Image as Fill': '将图像粘贴为填充',
   'Paste Borders': '粘贴边框', 'Paste and Replace Borders': '粘贴并替换边框',
   'Paste Shadows': '粘贴阴影', 'Paste and Replace Shadows': '粘贴并替换阴影',
@@ -196,8 +198,8 @@ const menuLabels = {
   'Size to Fill': '调整为填充', 'Width': '宽度', 'Height': '高度',
   'Fixed': '固定', 'Fit': '适应', 'Fill': '填充', 'Relative': '相对',
   'Move Fills to Tints': '将填充移到色调', 'Copy Fills to Tints': '将填充复制到色调', 'Set as Default Style': '设为默认样式',
-  'Pin to Left': '钉到左侧', 'Pin to Right': '钉到右侧', 'Pin to Top': '钉到顶部', 'Pin to Bottom': '钉到底部',
-  'Pin to All': '钉到全部', 'Pin to None': '不钉扎', 'Reset Pins to Default': '将钉扎恢复为默认值',
+  'Pin to Left': '固定到左侧', 'Pin to Right': '固定到右侧', 'Pin to Top': '固定到顶部', 'Pin to Bottom': '固定到底部',
+  'Pin to All': '固定到全部', 'Pin to None': '不固定', 'Reset Pins to Default': '将固定恢复为默认值',
   'Shared Style': '共享样式', 'Create Style': '创建样式', 'Detach from Style': '取消样式链接',
   'Update Style': '更新样式', 'Unlink and Update Style': '取消链接并更新样式',
   'Include Corners': '包含圆角', 'Include Color': '包括颜色', 'Include Alignment': '包括对齐',
@@ -239,11 +241,15 @@ const menuLabels = {
   'Layering': '层级顺序', 'First on top': '首个置顶', 'Last on top': '末个置顶',
   'Set as Thumbnail': '设为文档缩略图', 'Fit Layers to Pixel Bounds': '将图层对齐到像素边缘',
 }
+/** Sketch 2026.4.2 Chinese terminology for shared native rows (#4742). */
+const sketchMenuLabels = {
+  'Copy': '拷贝', 'Copy Properties': '拷贝属性', 'Copy as PNG': '拷贝为 PNG', 'Duplicate': '复制',
+}
 const roles = {
   recentDocuments: ['最近打开', 'Open Recent'], close: ['关闭窗口', 'Close Window'],
   togglefullscreen: ['切换全屏', 'Toggle Full Screen'], windowMenu: ['窗口', 'Window'],
 }
-export function localizeNativeMenu(template, locale) {
+export function localizeNativeMenu(template, locale, uiMode = 'sketch') {
   if (locale !== 'zh-CN' && locale !== 'en') throw new TypeError('Unsupported interface locale')
   return template.map(item => {
     const copy = { ...item }
@@ -254,7 +260,11 @@ export function localizeNativeMenu(template, locale) {
     const shortcutGap = copy.shortcutGap === true
     delete copy.shortcutGap
     const labelKey = Object.hasOwn(menuLabels, item.id) ? item.id : item.label
-    if (!preserveLabel && typeof item.label === 'string' && Object.hasOwn(menuLabels, labelKey))
+    const sketchLabel = uiMode === 'sketch' && typeof labelKey === 'string' && Object.hasOwn(sketchMenuLabels, labelKey)
+      ? sketchMenuLabels[labelKey] : undefined
+    if (!preserveLabel && typeof item.label === 'string' && sketchLabel !== undefined && locale === 'zh-CN')
+      copy.label = sketchLabel
+    else if (!preserveLabel && typeof item.label === 'string' && Object.hasOwn(menuLabels, labelKey))
       copy.label = locale === 'zh-CN' ? menuLabels[labelKey] : item.label === 'Settings… / 设置' ? 'Settings…' : item.label
     else if (!item.label && Object.hasOwn(roles, item.role)) copy.label = roles[item.role][locale === 'zh-CN' ? 0 : 1]
     if (locale === 'zh-CN' && typeof inlineAccelerator === 'string' && inlineAccelerator && typeof copy.label === 'string') {
@@ -266,7 +276,7 @@ export function localizeNativeMenu(template, locale) {
       // Separate the widest label from its right-aligned accelerator (#3333).
       copy.label = `${copy.label}\u00a0\u00a0`
     }
-    if (Array.isArray(item.submenu)) copy.submenu = localizeNativeMenu(item.submenu, locale)
+    if (Array.isArray(item.submenu)) copy.submenu = localizeNativeMenu(item.submenu, locale, uiMode)
     return copy
   })
 }

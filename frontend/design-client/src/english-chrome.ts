@@ -1092,6 +1092,7 @@ const phrases: Record<string, string> = {
   "制作网格": "Make grid",
   "转换容器类型": "Convert container type",
   "粘贴样式": "Paste style",
+  "粘贴样式而不保留角": "Paste style without corners",
   "粘贴样式及圆角": "Paste style with corners",
   "修改切片组内容导出": "Edit slice group export",
   "修改切片背景色": "Edit slice background color",
