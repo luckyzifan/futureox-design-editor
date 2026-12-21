@@ -1134,6 +1134,22 @@ fieldset.dialog-card > legend + * {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.history-version-entry .history-version-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.history-version-entry .history-version-actions .dialog-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.remote-modal[data-ui-mode="figma"] .history-version-entry .history-version-main {
+  flex: 1 1 280px;
+  min-width: 240px;
+}
 
 /* Compact alert & status banners */
 :is(.remote-modal, .design-tools, .plugin-panel, .frame-preset-panel, .batch-rename-dialog, .shape-builder-dialog) [role="alert"] {

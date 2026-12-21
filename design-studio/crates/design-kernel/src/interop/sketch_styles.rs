@@ -417,33 +417,28 @@ pub(crate) fn sketch_center_dashes(options: &Value) -> bool {
     }
 }
 
-/// Archived borderOptions marker code → kernel stroke marker. The enum is
-/// the Sketch 74–93 / fig2sketch archive set (fig2sketch `MarkerType`, 8
-/// values): 0=None, 1=FilledArrow, 2=Line, 3=OpenCircle, 4=FilledCircle,
-/// 5=OpenSquare, 6=FilledSquare, 7=OpenArrow. The 2025 public schema
-/// re-numbers 0=OpenArrow and drops None — imported against the archive
-/// set the real corpus uses; approximations are reported, never silent.
+/// Official Sketch `startMarkerType` / `endMarkerType` enum → kernel stroke marker (#4654):
+/// 0=None, 1=OpenArrow, 2=FilledArrow, 3=Line(T-bar), 4=OpenCircle, 5=FilledCircle,
+/// 6=OpenSquare, 7=FilledSquare. Open circle/square variants approximate to their
+/// filled kernel shapes and record a lossy note; the raw source code is also
+/// preserved via `sketchSourceMarkerTypes` for lossless round-trip.
 pub(super) fn marker_of(code: i64, lossy: &mut Vec<String>) -> crate::stroke::Marker {
     use crate::stroke::Marker;
     match code {
         0 => Marker::None,
-        // FilledArrow's filled head renders closest to the equilateral
-        // kernel triangle marker.
-        1 => Marker::Triangle,
-        // Sketch "Line" is a perpendicular tick across the endpoint — the
-        // kernel Bar marker.
-        2 => Marker::Bar,
-        3 => {
+        1 => Marker::Arrow,
+        2 => Marker::Triangle,
+        3 => Marker::Bar,
+        4 => {
             note_lossy(lossy, "marker-open-circle->filled-circle");
             Marker::Circle
         }
-        4 => Marker::Circle,
-        5 => {
+        5 => Marker::Circle,
+        6 => {
             note_lossy(lossy, "marker-open-square->filled-square");
             Marker::Square
         }
-        6 => Marker::Square,
-        7 => Marker::Arrow,
+        7 => Marker::Square,
         other => {
             note_lossy(lossy, &format!("marker-type-{other}-unsupported"));
             Marker::None
@@ -451,18 +446,16 @@ pub(super) fn marker_of(code: i64, lossy: &mut Vec<String>) -> crate::stroke::Ma
     }
 }
 
-/// Kernel stroke marker → archived borderOptions code (inverse of
-/// `marker_of`; markers without a Sketch home are noted, never dropped
-/// silently into a different shape).
+/// Kernel stroke marker → official Sketch `startMarkerType` / `endMarkerType` code (#4654).
 pub(super) fn marker_code(marker: crate::stroke::Marker, lossy: &mut Vec<String>) -> i64 {
     use crate::stroke::Marker;
     match marker {
         Marker::None => 0,
-        Marker::Arrow => 7,
-        Marker::Triangle => 1,
-        Marker::Circle => 4,
-        Marker::Square => 6,
-        Marker::Bar => 2,
+        Marker::Arrow => 1,
+        Marker::Triangle => 2,
+        Marker::Bar => 3,
+        Marker::Circle => 5,
+        Marker::Square => 7,
         Marker::Diamond => {
             note_lossy(lossy, "marker-diamond-not-expressible");
             0
@@ -748,7 +741,7 @@ pub(super) fn blend_code(blend: &str) -> u64 {
         "color" => 14,
         "luminosity" => 15,
         "linear-burn" | "plus-darker" => 16,
-        "linear-dodge" => 17,
+        "linear-dodge" | "plus-lighter" => 17,
         _ => 0,
     }
 }
@@ -770,8 +763,8 @@ pub(super) fn blend_from_code(code: u64) -> String {
         13 => "saturation",
         14 => "color",
         15 => "luminosity",
-        16 => "linear-burn",
-        17 => "linear-dodge",
+        16 => "plus-darker",
+        17 => "plus-lighter",
         _ => "normal",
     }
     .into()
@@ -943,9 +936,26 @@ pub(crate) fn sketch_progressive_blur(
     if !matches!(kind, 0 | 3) {
         return Err("progressive-blur-unsupported-effect");
     }
-    let gradient = blur
-        .get("gradient")
-        .ok_or("progressive-blur-gradient-missing")?;
+    let default_gradient;
+    let gradient = match blur.get("gradient").filter(|g| g.is_object()) {
+        Some(g) => g,
+        None => {
+            // Sketch 2026 can enable `isProgressive: true` using its default
+            // top-to-bottom linear ramp without serializing an explicit
+            // `gradient` dictionary (#4659).
+            default_gradient = json!({
+                "_class": "gradient",
+                "gradientType": 0,
+                "from": "{0.5, 0}",
+                "to": "{0.5, 1}",
+                "stops": [
+                    {"_class": "gradientStop", "position": 0.0, "color": {"alpha": 0.0}},
+                    {"_class": "gradientStop", "position": 1.0, "color": {"alpha": 1.0}}
+                ]
+            });
+            &default_gradient
+        }
+    };
     let shape = match gradient.get("gradientType").and_then(Value::as_u64) {
         Some(0) => BlurRampShape::Linear,
         Some(1) => BlurRampShape::Radial,
@@ -1226,10 +1236,19 @@ pub(super) fn sketch_blur_value(e: &Effect, settings: ColorSettings) -> Value {
         .map(|zoom| zoom.center)
         .or(e.motion_zoom_origin)
         .unwrap_or([0.5, 0.5]);
+    let exported_radius = if let Some(z) = e.zoom_blur {
+        z.amount
+    } else if e.kind == "blur" || (e.kind == "background-blur" && !e.sketch_backdrop) {
+        // Generic Figma/CSS `blur` and non-Sketch `background-blur` define
+        // `radius = 2 * sigma`, whereas Sketch's blur radius equals `sigma` (#4659).
+        e.radius.max(0.) * 0.5
+    } else {
+        e.radius.max(0.)
+    };
     let mut value = json!({"_class":"blur","isEnabled":e.visible,
         "center": format!("{{{x}, {y}}}"),
         "motionAngle":if e.motion_angle == 0. { 0. } else { -e.motion_angle },
-        "radius":e.zoom_blur.map_or(e.radius.max(0.),|z|z.amount),
+        "radius":exported_radius,
         "saturation":e.color_controls.map_or(1.,|c|c.saturation),
         "type":match e.kind.as_str() {"background-blur"=>3,"motion-blur"=>1,"zoom-blur"=>2,_=>0}});
     if let Some(g) = &e.glass {
@@ -1703,11 +1722,23 @@ mod tests {
             let got = fx.glass.as_ref().expect(label);
             assert_eq!(got.material, expected.material, "{label}");
             assert_eq!(got.tint_color, expected.tint_color, "{label}");
-            assert!((got.light_angle - expected.light_angle).abs() < 1e-9, "{label}");
-            assert!((got.light_intensity - expected.light_intensity).abs() < 1e-9, "{label}");
+            assert!(
+                (got.light_angle - expected.light_angle).abs() < 1e-9,
+                "{label}"
+            );
+            assert!(
+                (got.light_intensity - expected.light_intensity).abs() < 1e-9,
+                "{label}"
+            );
             assert!((got.depth - expected.depth).abs() < 1e-9, "{label}");
-            assert!((got.refraction - expected.refraction).abs() < 1e-9, "{label}");
-            assert!((got.dispersion - expected.dispersion).abs() < 1e-9, "{label}");
+            assert!(
+                (got.refraction - expected.refraction).abs() < 1e-9,
+                "{label}"
+            );
+            assert!(
+                (got.dispersion - expected.dispersion).abs() < 1e-9,
+                "{label}"
+            );
         }
     }
 
@@ -1747,11 +1778,7 @@ mod tests {
 
             // Edit lightAngle and switch tinted -> clear; isProgressive & gradient must survive,
             // while stale tintColor / isTintedGlass must be removed cleanly.
-            let g_mut = doc
-                .nodes
-                .get_mut("GLASS-1")
-                .unwrap()
-                .effects[0]
+            let g_mut = doc.nodes.get_mut("GLASS-1").unwrap().effects[0]
                 .glass
                 .as_mut()
                 .unwrap();
@@ -1780,13 +1807,16 @@ mod tests {
 
     #[test]
     fn sketch_glass_rejects_malformed_material_tint_and_light_angle_fail_closed() {
-        let bad_material = json!({"_class": "blur", "isEnabled": true, "type": 4, "glassMaterial": "frosted"});
+        let bad_material =
+            json!({"_class": "blur", "isEnabled": true, "type": 4, "glassMaterial": "frosted"});
         assert!(sketch_glass(&bad_material, ColorSpace::Srgb).is_none());
 
-        let bad_tint = json!({"_class": "blur", "isEnabled": true, "type": 4, "tintColor": "not-a-color"});
+        let bad_tint =
+            json!({"_class": "blur", "isEnabled": true, "type": 4, "tintColor": "not-a-color"});
         assert!(sketch_glass(&bad_tint, ColorSpace::Srgb).is_none());
 
-        let bad_angle = json!({"_class": "blur", "isEnabled": true, "type": 4, "lightAngle": "diagonal"});
+        let bad_angle =
+            json!({"_class": "blur", "isEnabled": true, "type": 4, "lightAngle": "diagonal"});
         assert!(sketch_glass(&bad_angle, ColorSpace::Srgb).is_none());
 
         // Native Sketch 2026 tinted glass detected from isCustomGlass:false + valid tintColor

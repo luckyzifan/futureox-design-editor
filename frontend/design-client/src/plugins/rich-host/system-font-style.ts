@@ -1,6 +1,13 @@
 export const WEIGHTS: Record<string, number> = {
-  thin: 100, 'extra light': 200, extralight: 200, light: 300, regular: 400, normal: 400, medium: 500,
-  'semi bold': 600, semibold: 600, bold: 700, 'extra bold': 800, extrabold: 800, black: 900,
+  thin: 100,
+  'extra light': 200, extralight: 200, 'ultra light': 200, ultralight: 200,
+  light: 300,
+  regular: 400, normal: 400, book: 400, plain: 400, roman: 400,
+  medium: 500,
+  'semi bold': 600, semibold: 600, 'demi bold': 600, demibold: 600,
+  bold: 700,
+  'extra bold': 800, extrabold: 800, 'ultra bold': 800, ultrabold: 800,
+  black: 900, heavy: 900,
 }
 export const WEIGHT_NAMES: [number, string][] = [
   [100, 'Thin'], [200, 'Extra Light'], [300, 'Light'], [400, 'Regular'], [500, 'Medium'],

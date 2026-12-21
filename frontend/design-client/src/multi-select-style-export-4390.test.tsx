@@ -257,7 +257,7 @@ test('#4390.3 multi-select export lists added presets, offers PNG/SVG/PDF format
   const menu = document.body.querySelector<HTMLElement>('[role="listbox"][aria-label="导出格式 1"]')!
   expect(menu).not.toBeNull()
   const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => [option.dataset.value, option.textContent])
-  expect(options).toEqual([['png', 'PNG'], ['svg', 'SVG'], ['pdf', 'PDF']])
+  expect(options).toEqual([['png', 'PNG'], ['jpeg', 'JPG'], ['svg', 'SVG'], ['pdf', 'PDF']])
   await act(async () => { menu.querySelector<HTMLButtonElement>('[role="option"][data-value="svg"]')!.click() })
   for (const id of [a.id, b.id]) expect(ed.state.doc.nodes[id].exportSettings?.[0].format).toBe('svg')
   expect(formatTrigger().querySelector('.app-select-label')?.textContent).toBe('SVG')
@@ -368,7 +368,7 @@ test('#4390.3 multi-select export copies the N-layer export label in English and
   const trigger = () => section.querySelector<HTMLButtonElement>('button[aria-label="Export format 1"]')!
   await act(async () => { trigger().click() })
   const menu = document.body.querySelector<HTMLElement>('[role="listbox"][aria-label="Export format 1"]')!
-  expect([...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => option.textContent)).toEqual(['PNG', 'SVG', 'PDF'])
+  expect([...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => option.textContent)).toEqual(['PNG', 'JPG', 'SVG', 'PDF'])
   await act(async () => { menu.querySelector<HTMLButtonElement>('[role="option"][data-value="pdf"]')!.click() })
   for (const id of [a.id, b.id]) expect(ed.state.doc.nodes[id].exportSettings?.[0].format).toBe('pdf')
 })

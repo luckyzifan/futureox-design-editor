@@ -1,4 +1,4 @@
-export type PluginUiState = { html: string; width: number; height: number; title: string; visible: boolean; closed?: boolean }
+export type PluginUiState = { html: string; width: number; height: number; title: string; visible: boolean; themeColors?: boolean; closed?: boolean }
 /** One section a codegen generate handler returns. */
 export type PluginCodegenSection = { language: string; code: string; title?: string }
 /** What the latest generate event produced, or why it failed. */
