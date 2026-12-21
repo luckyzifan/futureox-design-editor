@@ -111,22 +111,23 @@ export async function transcodePngBlob(
   scale: number,
   options: RasterEncodeOptions = {},
 ): Promise<{ blob: Blob; lossyApplied: boolean; usedLosslessFallback: boolean }> {
-  const pngBytes = await readBlobBytes(pngBlob)
   if (format === 'png') {
     if (!needsCustomPngTranscode(options)) {
       return { blob: pngBlob, lossyApplied: false, usedLosslessFallback: false }
     }
+    const pngBytes = await readBlobBytes(pngBlob)
     const bytes = kernelTranscodeExportPngFull(pngBytes, 'png', scale, {
       saveForWeb: options.saveForWeb,
       interlacePng: options.interlacePng,
     })
     return {
-      blob: new Blob([new Uint8Array(bytes)], { type: 'image/png' }),
+      blob: new Blob([bytes], { type: 'image/png' }),
       lossyApplied: false,
       usedLosslessFallback: false,
     }
   }
   if (format === 'jpeg') {
+    const pngBytes = await readBlobBytes(pngBlob)
     const quality = clampExportQuality(options.jpegQuality, 100)
     const matte = parseHexRgb(options.jpegMatteColor)
     const isWhiteMatte = matte[0] === 255 && matte[1] === 255 && matte[2] === 255
@@ -141,7 +142,7 @@ export async function transcodePngBlob(
         ? kernelTranscodeExportPngWithQuality(pngBytes, 'jpeg', scale, quality)
         : kernelTranscodeExportPngWithOptions(pngBytes, 'jpeg', scale, quality, matte)
     return {
-      blob: new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }),
+      blob: new Blob([bytes], { type: 'image/jpeg' }),
       lossyApplied: true,
       usedLosslessFallback: false,
     }
@@ -152,11 +153,12 @@ export async function transcodePngBlob(
     const lossy = await encodeLossyWebpFromPng(pngBlob, quality)
     if (lossy) return { blob: lossy, lossyApplied: true, usedLosslessFallback: false }
   }
+  const pngBytes = await readBlobBytes(pngBlob)
   const losslessBytes = options.saveForWeb
     ? kernelTranscodeExportPngFull(pngBytes, 'webp', scale, { saveForWeb: true })
     : kernelTranscodeExportPng(pngBytes, 'webp', scale)
   return {
-    blob: new Blob([new Uint8Array(losslessBytes)], { type: 'image/webp' }),
+    blob: new Blob([losslessBytes], { type: 'image/webp' }),
     lossyApplied: false,
     usedLosslessFallback: wantsLossy,
   }

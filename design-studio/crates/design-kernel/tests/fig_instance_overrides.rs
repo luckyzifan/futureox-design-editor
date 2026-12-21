@@ -384,7 +384,8 @@ fn in_file_layout_font_variants_and_missing_targets_stay_partial() {
                 "stackPrimarySizing": "FIXED",
                 "stackCounterSizing": "FIXED",
                 "stackPrimaryAlignItems": "CENTER",
-                "proportionsConstrained": true
+                "proportionsConstrained": true,
+                "targetAspectRatio": {"value": {"x": 11., "y": 22.}}
             },
             {
                 "guidPath": {"guids": [g(1, 11)]},
@@ -463,6 +464,7 @@ fn in_file_layout_font_variants_and_missing_targets_stay_partial() {
     assert_eq!(frame_fields["sizing"]["width"], "fixed");
     assert_eq!(frame_fields["sizing"]["height"], "fixed");
     assert_eq!(frame_fields["constrainProportions"], json!(true));
+    assert_eq!(frame_fields["targetAspectRatio"], json!([11., 22.]));
     let grown = spec.overrides.get("fig-1-11").unwrap();
     assert_eq!(grown["sizing"]["width"], "fill");
     assert_eq!(grown["sizing"]["height"], "fill");
@@ -537,6 +539,7 @@ fn in_file_layout_font_variants_and_missing_targets_stay_partial() {
         "textTracking",
         "toggledOnOTFeatures",
         "proportionsConstrained",
+        "targetAspectRatio",
         "variableConsumptionMap.RECTANGLE_TOP_LEFT_CORNER_RADIUS",
     ] {
         assert!(
@@ -1666,4 +1669,90 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
         [5., 5., 5., 5.]
     );
     assert_eq!(generated_at(&undone, "fig-1-16").radii, [9., 5., 5., 5.]);
+}
+
+#[test]
+fn instance_override_target_aspect_ratio_round_trips_through_fig() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 7,
+        "id": "aspect-override",
+        "name": "Aspect override",
+        "pages": [{
+            "id": "p",
+            "name": "Page",
+            "background": "#ffffff",
+            "children": ["master", "inst"]
+        }],
+        "nodes": {
+            "master": {
+                "id": "master",
+                "name": "Master",
+                "kind": "frame",
+                "width": 100.0,
+                "height": 100.0,
+                "children": ["child"],
+                "component": {"variants": {}, "properties": {}}
+            },
+            "child": {
+                "id": "child",
+                "name": "Child",
+                "kind": "rectangle",
+                "width": 40.0,
+                "height": 20.0,
+                "componentKey": "child"
+            },
+            "inst": {
+                "id": "inst",
+                "name": "Instance",
+                "kind": "frame",
+                "width": 100.0,
+                "height": 100.0,
+                "instance": {
+                    "componentId": "master",
+                    "overrides": {
+                        "child": {
+                            "constrainProportions": true,
+                            "targetAspectRatio": [100.0, 50.0]
+                        }
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+    let archive = futureox_design_kernel::fig::export_fig(&doc).unwrap();
+    let files = futureox_design_kernel::interop::read_zip_public(&archive).unwrap();
+    let decoded = futureox_design_kernel::fig::decode_canvas(&files["canvas.fig"]).unwrap();
+    let instance = decoded["nodeChanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"] == "Instance")
+        .unwrap();
+    let overrides = instance["symbolData"]["symbolOverrides"]
+        .as_array()
+        .unwrap();
+    let child = overrides
+        .iter()
+        .find(|entry| entry.get("targetAspectRatio").is_some())
+        .expect("targetAspectRatio override exported");
+    assert_eq!(child["proportionsConstrained"], json!(true));
+    assert_eq!(
+        child["targetAspectRatio"],
+        json!({"value": {"x": 100.0, "y": 50.0}})
+    );
+    let reopened =
+        futureox_design_kernel::fig::import_fig_native(&archive).unwrap();
+    let reopened_instance = reopened.nodes.values().find(|n| n.name == "Instance").unwrap();
+    let fields = reopened_instance
+        .instance
+        .as_ref()
+        .unwrap()
+        .overrides
+        .values()
+        .find(|fields| fields.get("targetAspectRatio").is_some())
+        .expect("targetAspectRatio override survived import");
+    assert_eq!(fields["targetAspectRatio"], json!([100.0, 50.0]));
+    assert_eq!(fields["constrainProportions"], json!(true));
 }

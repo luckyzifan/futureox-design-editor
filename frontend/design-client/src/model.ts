@@ -1,11 +1,12 @@
 import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-data-contract'
 import { graphemeBoundaryChecker } from './intl-text'
+import { validOpenTypeFeature } from './opentype-features'
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { immutableDocument } from './immutable-document'
 import { validSharedCorners } from './sketch-shared-corners'
-import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema42Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
-export { GRADIENT_SPREAD_SCHEMA, hasSchema38Features, hasSchema42Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
+import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema42Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
+export { GRADIENT_SPREAD_SCHEMA, hasSchema38Features, hasSchema42Features, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes } from './schema-features'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
 import { hasLogic, validateLogicActions } from './prototype-logic'
 import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
@@ -1409,6 +1410,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         (d.schemaVersion < 38 || style.kind !== 'paint' || !validSharedCorners(style.sketchCorners)))
       throw new Error('共享样式的角属性无效或文件版本低于 38')
   }
+  if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && prototypeNeedsSchema38(featureDoc))
+    throw new Error('原型媒体、替换页面和动画动作需要设计文件版本 38')
   if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDoc, nodes)) {
     if (nodes.some(hasTextRangeAxes)) throw new Error('文字区间的可变字体轴需要设计文件版本 38')
     throw new Error('独立四边描边需要设计文件版本 38')
@@ -1609,7 +1612,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         !Array.isArray(style.fallbacks) ||
         style.fallbacks.length > 16 ||
         (style.variations !== undefined && !validRangeAxes(style.variations)) ||
-        (style.features !== undefined && (!Array.isArray(style.features) || style.features.length > 16 || style.features.some(f => typeof f !== 'string' || !/^-?[a-z0-9]{4}(?:=[01])?$/.test(f)))) ||
+        (style.features !== undefined && (!Array.isArray(style.features) || style.features.length > 16 || style.features.some(f => !validOpenTypeFeature(f)))) ||
         [style.fontId, ...style.fallbacks].some(
           (id) =>
             typeof id !== 'string' ||
@@ -1635,7 +1638,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (run.fontSize !== undefined && !finite(run.fontSize, 1, 4096)) ||
           (run.weight !== undefined && !finite(run.weight, 1, 1000)) ||
           (run.variations !== undefined && (d.schemaVersion < 38 || !validRangeAxes(run.variations))) ||
-          (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => typeof f !== 'string' || f.length > 32 || !/^[+-]?[A-Za-z0-9]{4}(?:\[\d*(?:[:;]\d*)?\])?(?:=(?:\d+|on|off))?$/.test(f)))) ||
+          (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => !validOpenTypeFeature(f)))) ||
           (run.color != null && !color.test(run.color)) ||
           (run.link != null && (typeof run.link !== 'string' || !wellFormed(run.link) || run.link.length > 4096 || /[\u0000-\u001f\u007f]/.test(run.link) || !/^(?:https?:\/\/|mailto:)/.test(run.link))) ||
           (run.letterSpacing !== undefined && !finite(run.letterSpacing, -1000, 1000)) ||
@@ -1981,7 +1984,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         !finite(z.maxHeight, z.minHeight) ||
         typeof z.absolute !== 'boolean' ||
         (z.alignSelf !== null && !['start', 'center', 'end', 'stretch'].includes(z.alignSelf)) ||
-        (z.justifySelf !== undefined && z.justifySelf !== null && !['start', 'center', 'end', 'stretch'].includes(z.justifySelf)) ||
+        (z.justifySelf !== undefined && z.justifySelf !== null &&
+          (d.schemaVersion < 38 || !['start', 'center', 'end', 'stretch'].includes(z.justifySelf))) ||
         ![z.rowSpan, z.columnSpan].every((v) => Number.isInteger(v) && finite(v, 1, 64)) ||
         (z.columnStart !== undefined && (d.schemaVersion < 38 || !Number.isInteger(z.columnStart) || !finite(z.columnStart, 1, 64))) ||
         (z.rowStart !== undefined && (d.schemaVersion < 38 || !Number.isInteger(z.rowStart) || !finite(z.rowStart, 1, 256)))

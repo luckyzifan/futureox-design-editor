@@ -17,7 +17,7 @@ type BrowserFont = { family: string; style: string; postscriptName: string; blob
 type SystemFont = { id: string; family: string; style: string; postscript: string; index: number; weight?: number; italic?: boolean; variable?: boolean; axes?: ReadonlyArray<{ tag: string; min: number; max: number; default?: number }>; browserFont?: BrowserFont }
 const queryFonts = () => (window as unknown as { queryLocalFonts?: () => Promise<BrowserFont[]> }).queryLocalFonts
 
-function fontAccessStatus(error: unknown): PropertyStatus {
+export function fontAccessStatus(error: unknown): PropertyStatus {
   // DOMExceptions can originate in another realm. Store a presentation key so
   // a later locale change translates the existing result without re-requesting
   // permission. Unknown/native diagnostics remain intact.

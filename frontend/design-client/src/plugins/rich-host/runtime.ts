@@ -156,6 +156,7 @@ export class PluginController {
         sketchResources: bundle.sketchAdapter === true ? bundle.sketchResources : undefined,
         storageScope: effectiveStorageScope,
         command: hooks?.command,
+        locale: hooks?.locale,
         mode: launch.mode,
         codegenLanguages: bundle.manifest.codegenLanguages.map(language => language.value),
         isModeCurrent: hooks?.isModeCurrent,
@@ -383,7 +384,9 @@ export class PluginController {
   private finishTurn() {
     if (!this.context) return
     this.session.flush()
-    if (this.session.closed || (!this.session.uiShown && !this.session.listening && !this.session.nextInterval())) this.release()
+    if (!this.session.closed && !this.session.uiShown && !this.session.listening && !this.session.nextInterval())
+      this.session.complete()
+    if (this.session.closed) this.release()
     else this.scheduleInterval()
   }
 

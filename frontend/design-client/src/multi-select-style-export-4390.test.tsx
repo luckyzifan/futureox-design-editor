@@ -15,7 +15,7 @@ import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { MultiStylePanel } from './MultiStylePanel'
 import { PendingEditContext } from './pending-edit-context'
 import { interfacePreference } from './interface-preference'
-import { blank, node, paint, stroke } from './model'
+import { blank, defaultTextStyle, node, paint, stroke } from './model'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
 
 const exportImageMock = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => ({
@@ -314,6 +314,48 @@ test('#4390 static MultiSelectionInspector props refresh their own rows after ed
   await act(async () => { section().querySelector<HTMLButtonElement>('button[aria-label="为所选图层添加导出设置"]')!.click() })
   expect(section().querySelector('[data-testid="multi-export-setting-0"]')).not.toBeNull()
   expect(section().querySelector<HTMLButtonElement>('button[aria-label="导出格式 1"]')).not.toBeNull()
+})
+
+test('#4490.1 mixed font size and weight step relative per layer instead of collapsing to 1', async () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const doc = blank('mixed type')
+  const small = node('text', 0, 0, 120, 40), large = node('text', 0, 60, 120, 40)
+  small.text = 'Small'; large.text = 'Large'
+  small.fontSize = 24; large.fontSize = 36
+  small.textStyle = { ...defaultTextStyle(), weight: 400 }
+  large.textStyle = { ...defaultTextStyle(), weight: 600 }
+  doc.nodes = { [small.id]: small, [large.id]: large }
+  doc.pages[0].children = [small.id, large.id]
+  const ed = new Editor(doc); editor = ed; ed.select([small.id, large.id])
+  mount(<InspectorHarness target={ed} ids={[small.id, large.id]} />)
+
+  const size = document.querySelector<HTMLInputElement>('input[aria-label="字号"]')!
+  expect(size.value).toBe(''); expect(size.getAttribute('placeholder')).toBe('混合')
+  await act(async () => { size.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })) })
+  expect(ed.state.doc.nodes[small.id].fontSize).toBe(25)
+  expect(ed.state.doc.nodes[large.id].fontSize).toBe(37)
+
+  const weight = document.querySelector<HTMLInputElement>('input[aria-label="字重"]')!
+  expect(weight.value).toBe(''); expect(weight.getAttribute('placeholder')).toBe('混合')
+  await act(async () => { weight.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })) })
+  expect(ed.state.doc.nodes[small.id].textStyle?.weight).toBe(401)
+  expect(ed.state.doc.nodes[large.id].textStyle?.weight).toBe(601)
+})
+
+test('#4490.1 mixed corner radius steps relative per layer instead of collapsing to 1', async () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const doc = blank('mixed radius')
+  const first = node('rectangle', 0, 0, 40, 40), second = node('rectangle', 60, 0, 40, 40)
+  first.radii = [4, 4, 4, 4]; second.radii = [8, 8, 8, 8]
+  doc.nodes = { [first.id]: first, [second.id]: second }
+  doc.pages[0].children = [first.id, second.id]
+  const ed = new Editor(doc); editor = ed; ed.select([first.id, second.id])
+  mount(<InspectorHarness target={ed} ids={[first.id, second.id]} />)
+  const radius = document.querySelector<HTMLInputElement>('input[aria-label="圆角"]')!
+  expect(radius.value).toBe(''); expect(radius.getAttribute('placeholder')).toBe('混合')
+  await act(async () => { radius.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })) })
+  expect(ed.state.doc.nodes[first.id].radii).toEqual([5, 5, 5, 5])
+  expect(ed.state.doc.nodes[second.id].radii).toEqual([9, 9, 9, 9])
 })
 
 test('#4390.3 multi-select export copies the N-layer export label in English and supports SVG/PDF choices', async () => {
