@@ -164,6 +164,15 @@ pub fn local_turn(
         .iter()
         .rev()
         .take_while(|item| !matches!(item, TurnItem::UserMessage { .. }));
+    if let Some(action) = crate::skills::semantic_action_request(latest) {
+        return ModelTurn {
+            plan: None,
+            message: Some(format!(
+                "{action}需要理解图层语义，本机规则模式无法可靠完成。需先在设计助手设置中配置模型连接；本次没有修改画布。"
+            )),
+            tool_calls: Vec::new(),
+        };
+    }
     if skills.iter().all(|skill| *skill == SkillId::Critique)
         && (crate::skills::looks_read_only(latest) || !crate::skills::looks_like_mutation(latest))
     {
@@ -544,6 +553,27 @@ pub fn skills_for(latest: &str, earlier: &str, ctx: &DesignContext) -> Vec<Skill
     route_skills(latest, earlier, ctx)
 }
 
+fn localized_kind(kind: &str) -> &str {
+    match kind {
+        "frame" => "画框",
+        "section" => "分区",
+        "group" => "分组",
+        "text" => "文字",
+        "vector" => "矢量",
+        "rectangle" => "矩形",
+        "ellipse" => "椭圆",
+        "line" => "线条",
+        "polygon" => "多边形",
+        "star" => "星形",
+        "slice" => "切片",
+        "component" => "组件",
+        "componentSet" => "组件集",
+        "instance" => "实例",
+        "graphic" => "图形",
+        other => other,
+    }
+}
+
 /// Codex `clone_history` sends the stored session back to the model. This is
 /// the design-only slice of that: prior turns plus the live page, selection,
 /// and node fields. It is not a coding transcript.
@@ -588,7 +618,7 @@ pub fn design_context_text(ctx: &DesignContext) -> String {
             format!(
                 "{}（{}）{}{}{}{}{}{}{}",
                 node.name,
-                node.kind,
+                localized_kind(&node.kind),
                 node.text
                     .as_ref()
                     .map(|text| format!(" 文字「{text}」"))
@@ -683,7 +713,7 @@ pub fn answer_design_question(latest: &str, items: &[TurnItem], ctx: &DesignCont
         format!(
             "提到的图层是「{}」，类型 {}{}{}{}{}{}{}{}。",
             node.name,
-            node.kind,
+            localized_kind(&node.kind),
             node.text
                 .as_ref()
                 .map(|text| format!("，文字「{text}」"))
@@ -1237,6 +1267,59 @@ mod tests {
         let message = turn.message.unwrap();
         assert!(message.contains("#299bc0"), "{message}");
         assert!(message.contains("Board Beta"), "{message}");
+    }
+
+    #[test]
+    fn local_rules_refuse_semantic_rename_truthfully_and_localize_kinds() {
+        let ctx = crate::operations::DesignContext {
+            current_page_id: "page-1".into(),
+            target_page_id: Some("page-1".into()),
+            pages: vec![crate::operations::PageRef {
+                id: "page-1".into(),
+                name: "页面 1".into(),
+            }],
+            nodes: vec![crate::operations::NodeRef {
+                id: "rect".into(),
+                page_id: "page-1".into(),
+                parent_id: None,
+                name: "矩形".into(),
+                kind: "rectangle".into(),
+                x: 0.0,
+                y: 0.0,
+                width: 80.0,
+                height: 40.0,
+                text: None,
+                fill: Some("#ff0000".into()),
+                stroke: None,
+                stroke_width: None,
+                stroke_align: None,
+                stroke_cap: None,
+                stroke_join: None,
+                stroke_dash: None,
+                opacity: None,
+                corner_radius: None,
+                font_size: None,
+                font_id: None,
+            }],
+            selection: vec!["rect".into()],
+            ..crate::operations::DesignContext::default()
+        };
+        let prompt = "用 AI 重命名 「矩形」：根据每个图层的内容、文字与用途生成简洁语义化名称，只修改图层名称，不要改动画布上任何其他属性。";
+        let items = vec![TurnItem::UserMessage {
+            id: "u1".into(),
+            text: prompt.into(),
+        }];
+        let turn = local_turn(prompt, "", &items, &[crate::skills::SkillId::DetailAdjust], &ctx);
+        assert!(turn.tool_calls.is_empty());
+        let message = turn.message.unwrap();
+        assert!(message.contains("需先在设计助手设置中配置模型连接"), "{message}");
+        assert!(!message.contains("这只讨论设计"), "{message}");
+        let context = design_context_text(&ctx);
+        assert!(context.contains("矩形（矩形）"), "{context}");
+        assert!(!context.contains("rectangle"), "{context}");
+        let answer = answer_design_question("矩形是什么颜色？", &items, &ctx);
+        assert!(answer.contains("类型 矩形"), "{answer}");
+        assert!(!answer.contains("rectangle"), "{answer}");
     }
 
     #[test]

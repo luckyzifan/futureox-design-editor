@@ -144,10 +144,52 @@ pub(crate) fn looks_like_mutation(text: &str) -> bool {
         .any(|needle| text.contains(needle))
 }
 
+/// Selection AI commands that require model-level semantic reasoning. Local
+/// rules cannot author semantic names/rewrites/links, so refuse them truthfully
+/// instead of routing them into a critique template or an unrelated edit.
+pub(crate) fn semantic_action_request(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    let contains = |needle: &str| text.contains(needle);
+    let lower_contains = |needle: &str| lower.contains(needle);
+    if contains("重命名")
+        || lower_contains("rename selected")
+        || lower_contains("rename layers")
+        || lower_contains("ai rename")
+    {
+        return Some("AI 重命名选中图层");
+    }
+    if contains("原型连线") || lower_contains("prototype connection") || lower_contains("make prototype")
+    {
+        return Some("AI 生成原型连线");
+    }
+    if (contains("改写") && contains("文字"))
+        || lower_contains("rewrite selected text")
+        || (lower_contains("rewrite") && lower_contains("text"))
+    {
+        return Some("AI 改写选中文本");
+    }
+    if (contains("浓缩") && contains("文字"))
+        || lower_contains("shorten selected text")
+        || (contains("精简") && contains("文字"))
+    {
+        return Some("AI 浓缩选中文本");
+    }
+    if (contains("翻译") && contains("文字"))
+        || lower_contains("translate selected text")
+        || (lower_contains("translate") && lower_contains("text"))
+    {
+        return Some("AI 翻译选中文本");
+    }
+    None
+}
+
 /// Explicit read-only intent. These phrases are deliberately narrow: they
 /// describe the answer contract, not a permission policy. The caller still
 /// reads only; nothing here can widen access or turn a question into a write.
 pub(crate) fn looks_read_only(text: &str) -> bool {
+    if semantic_action_request(text).is_some() {
+        return false;
+    }
     const PHRASES: &[&str] = &[
         "只回答", "只要答案", "只需要答案", "仅回答", "只读", "只看看", "只看不改",
         "不要修改", "不要改动", "不要更改", "不要生成", "不要新建", "不要创建",
@@ -249,5 +291,18 @@ mod tests {
         assert!(!skills.contains(&SkillId::OneClickGenerate));
         let empty = route_skills("改一下", "", &DesignContext::default());
         assert_eq!(empty, vec![SkillId::OneClickGenerate]);
+    }
+
+    #[test]
+    fn semantic_selection_actions_are_not_misrouted_as_read_only_critique() {
+        let rename = "用 AI 重命名 「矩形」：根据每个图层的内容、文字与用途生成简洁语义化名称（批量时保持同一命名体系），只修改图层名称，不要改动画布上任何其他属性。";
+        assert_eq!(semantic_action_request(rename), Some("AI 重命名选中图层"));
+        assert!(!looks_read_only(rename));
+        assert!(!route_skills(rename, "", &DesignContext::default()).contains(&SkillId::Critique));
+        assert_eq!(
+            semantic_action_request("AI rename selected layers: rename only"),
+            Some("AI 重命名选中图层")
+        );
+        assert!(semantic_action_request("把标题改成秋日特惠").is_none());
     }
 }
