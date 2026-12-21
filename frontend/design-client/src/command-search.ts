@@ -106,7 +106,7 @@ const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   effects: ['效果', 'Effects'], style: ['样式', 'Style'], plugins: ['插件', 'Plugins'],
   edit: ['编辑', 'Edit'], typography: ['文字排版', 'Typography'],
   variables: ['变量', 'Variables'], templates: ['模板', 'Templates'],
-  panels: ['面板', 'Panels'], pages: ['页面', 'Pages'],
+  panels: ['面板', 'Panels'], pages: ['页面', 'Pages'], libraries: ['组件库', 'Libraries'],
   ai: ['AI 助手', 'AI assistant'],
 }
 
@@ -1113,6 +1113,23 @@ export function commandSearchEntries(
       label: phrase(locale, '在资源视图中显示', 'Show in Assets View'),
       aliases: ['show in assets view', 'assets view', '在资源视图中显示', '查看组件源'],
       action: { kind: 'sketch-action', action: 'show-in-assets' },
+    })
+    push({
+      id: 'sketch-add-library',
+      group: 'libraries',
+      label: phrase(locale, '添加 / 导入组件库…', 'Add / Import Library…'),
+      aliases: [
+        'add library', 'import library', 'library', 'libraries', 'open library',
+        '添加组件库', '导入组件库', '组件库', '导入组件库文件',
+      ],
+      action: { kind: 'sketch-action', action: 'add-library' },
+    })
+    push({
+      id: 'sketch-manage-libraries',
+      group: 'libraries',
+      label: phrase(locale, '管理组件库…', 'Manage Libraries…'),
+      aliases: ['manage libraries', 'library settings', 'manage library', '管理组件库', '组件库设置', '组件库'],
+      action: { kind: 'sketch-action', action: 'manage-libraries' },
     })
   }
   const selectedNodes = editor.state.selection.map(id => editor.state.doc.nodes[id]).filter(Boolean)

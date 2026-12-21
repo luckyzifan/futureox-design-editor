@@ -110,7 +110,7 @@ test('keyboard duplication reveals the copy on its sorted variable page', async 
 
  test('collection and typed variable controls commit atomic changes and UI edits survive binary disk reopen', async () => {
   const e = editor(); await act(async () => root.render(<VariablesPanel editor={e} />))
-  type(label('集合名称'), 'Tokens'); click(button('新建集合')); click(button('+ number'))
+  type(label('集合名称'), 'Tokens'); click(button('新建集合')); click(button('+ 数值'))
   const id = Object.keys(e.state.doc.designSystem!.variables)[0], cid = Object.keys(e.state.doc.designSystem!.collections)[0]
   finish('变量名称', 'Spacing/base')
   const before = e.state.doc, version = e.state.version
@@ -123,7 +123,7 @@ test('keyboard duplication reveals the copy on its sorted variable page', async 
   click(button('重做')); expect(label('Spacing/base Dark').value).toBe('1.23456789012345')
   finish('重命名集合', 'Saved tokens'); finish('重命名模式 Dark', 'Night')
   expect(e.state.doc.designSystem!.collections[cid].modes).toEqual(['Light', 'Night'])
-  click(button('+ boolean'))
+  click(button('+ 布尔'))
   choose('新boolean变量 Light', 'false')
   const booleanId = Object.keys(e.state.doc.designSystem!.variables).find(key => key !== id)!
   expect(e.state.doc.designSystem!.variables[booleanId].values.Light).toBe(false)

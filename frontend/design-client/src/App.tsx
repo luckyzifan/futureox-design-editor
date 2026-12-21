@@ -1506,7 +1506,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const selectionLibrary=selectedMaster && assetLink(s.doc,'symbols',selectedMaster)
   const libraryEdit = !selectionLibrary ? 'none'
     : librarySource(editor,selectionLibrary.library) && desktopSession?.supportsWorkspace ? 'available' : 'unavailable'
-  const librarySwap = !ready || showHome || source || Object.keys(s.doc.designSystem?.libraries ?? {}).length < 2
+  const librarySwap = !ready || showHome || source || Object.keys(s.doc.designSystem?.libraries ?? {}).length < 1
     ? 'none' : s.selection.length ? 'selection' : 'all'
   useEffect(() => {setLibraryPreview(undefined);setFindColor(undefined)},[uiMode,showHome,s.doc.id])
   useEffect(() => {
@@ -2483,7 +2483,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         const only=name==='sketch-replace-selected-library'
         if (uiMode !== 'sketch' || !ready || showHome || switching || desktopStatus.busy ||
             modalOwnsKeyboard(document.activeElement) || editor.interactionActive || !commitPendingEdits(editor) ||
-            Object.keys(editor.authoredDocument.designSystem?.libraries ?? {}).length < 2 ||
+            Object.keys(editor.authoredDocument.designSystem?.libraries ?? {}).length < 1 ||
             only && !editor.state.selection.length) return
         setMenu(false)
         setLibraryPreview({base:editor.authoredDocument,selection:[...editor.state.selection],scope:only?'selection':'all'})
@@ -4189,7 +4189,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         {sketchComponentsVisible && <Suspense fallback={null}><SketchComponentsView commandRef={assetCommand} editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
           viewMode={sketchAssetsViewMode} onViewMode={setSketchAssetsViewMode} initialAssetId={sketchInitialAssetId}
           searchField={sketchComponentSearch}
-          onReturnToCanvas={() => { switchSketchWorkspace(false) }}
+          onReturnToCanvas={() => { switchSketchWorkspace(false) }} onManageLibraries={() => openLibraries()}
           onInsert={id => {
             if (switchSketchWorkspace(false)) editor.insertComponent(id)
           }} /></Suspense>}
@@ -4221,7 +4221,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             showDocumentTitle={!figmaNameInSidebar}
             pageLink={layerPageLink}
             onCopyPageLink={onCopyPageLink}
-            onOpenLibraries={uiMode === 'figma' && !sourceBrowsing ? openLibraries : undefined} /></Suspense>}
+            onOpenLibraries={!sourceBrowsing && (uiMode === 'figma' || uiMode === 'sketch') ? openLibraries : undefined} /></Suspense>}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={previewCanvas} inert={variablesExpanded}>
           {!showHome&&!uiMinimized&&!figmaChromeHidden&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
