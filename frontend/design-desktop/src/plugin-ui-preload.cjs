@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer } = require('electron')
 if (window.top === window && window.location.protocol === 'data:') {
   const MAX_PENDING_INCOMING = 64
-  let incomingReady = false
+  let incomingReady = typeof document === 'undefined' || !document
   let readyTimer = null
   const pendingIncoming = []
   // Capture native postMessage before executeInMainWorld wraps main-world window.postMessage.
@@ -15,7 +15,7 @@ if (window.top === window && window.location.protocol === 'data:') {
   const flushIncoming = () => {
     if (incomingReady) return
     incomingReady = true
-    if (readyTimer !== null) {
+    if (readyTimer !== null && typeof clearTimeout === 'function') {
       clearTimeout(readyTimer)
       readyTimer = null
     }
@@ -26,6 +26,10 @@ if (window.top === window && window.location.protocol === 'data:') {
 
   const scheduleReadyAfterMount = () => {
     if (incomingReady) return
+    if (typeof setTimeout !== 'function') {
+      flushIncoming()
+      return
+    }
     // Allow React/Preact useEffect and Svelte mount callbacks to register
     // window.onmessage / addEventListener('message') before delivering startup
     // figma.ui.postMessage payloads (#4628, #4633). Keep a bounded timer
@@ -40,10 +44,12 @@ if (window.top === window && window.location.protocol === 'data:') {
     }
   }
 
-  if (document.readyState === 'complete') {
-    scheduleReadyAfterMount()
-  } else {
-    window.addEventListener('load', scheduleReadyAfterMount, { once: true })
+  if (!incomingReady) {
+    if (document.readyState === 'complete') {
+      scheduleReadyAfterMount()
+    } else {
+      window.addEventListener('load', scheduleReadyAfterMount, { once: true })
+    }
   }
 
   ipcRenderer.on('design-desktop:plugin-ui-deliver', (_event, value) => {
@@ -67,7 +73,7 @@ if (window.top === window && window.location.protocol === 'data:') {
   }
   let noticeBannerShown = false
   const mountNoticeBanner = locale => {
-    if (noticeBannerShown) return
+    if (noticeBannerShown || typeof document === 'undefined' || !document) return
     const attach = () => {
       if (noticeBannerShown) return
       const parent = document.body || document.documentElement
@@ -113,7 +119,10 @@ if (window.top === window && window.location.protocol === 'data:') {
 
   contextBridge.exposeInMainWorld('__futureoxPluginSendMessage', pluginMessage => {
     ipcRenderer.send('design-desktop:plugin-ui-message', { pluginMessage })
-    if (!incomingReady) setTimeout(flushIncoming, 0)
+    if (!incomingReady) {
+      if (typeof setTimeout === 'function') setTimeout(flushIncoming, 0)
+      else flushIncoming()
+    }
   })
   contextBridge.exposeInMainWorld('__futureoxPluginSendDrop', pluginDrop => {
     ipcRenderer.send('design-desktop:plugin-ui-drop', { pluginDrop })
@@ -122,30 +131,51 @@ if (window.top === window && window.location.protocol === 'data:') {
     ipcRenderer.invoke('design-desktop:plugin-ui-fetch', { url, method, accept }))
   contextBridge.executeInMainWorld({
     func: () => {
-      const sendMessage = window.__futureoxPluginSendMessage
-      const sendDrop = window.__futureoxPluginSendDrop
-      const ask = window.__futureoxPluginFetch
-      try { delete window.__futureoxPluginSendMessage } catch {}
-      try { delete window.__futureoxPluginSendDrop } catch {}
-      try { delete window.__futureoxPluginFetch } catch {}
+      const selfWindow = window
+      const sendMessage = selfWindow.__futureoxPluginSendMessage
+      const sendDrop = selfWindow.__futureoxPluginSendDrop
+      const ask = selfWindow.__futureoxPluginFetch
+      try { delete selfWindow.__futureoxPluginSendMessage } catch {}
+      try { delete selfWindow.__futureoxPluginSendDrop } catch {}
+      try { delete selfWindow.__futureoxPluginFetch } catch {}
 
-      // Intercept parent.postMessage / window.postMessage for Figma plugin
-      // payloads so a top-level BrowserWindow (where window.parent === window)
+      // Intercept parent.postMessage / window.postMessage (including Window.prototype)
+      // for Figma plugin payloads so a top-level BrowserWindow (where window.parent === window)
       // forwards directly to the host without echoing back into the UI's own
-      // window.onmessage listener (#4636, #4628, #4652).
-      const nativePostMessage = window.postMessage.bind(window)
-      window.postMessage = function (message) {
-        if (message && typeof message === 'object') {
-          if (Object.prototype.hasOwnProperty.call(message, 'pluginMessage')) {
+      // window.onmessage listener (#4636, #4628, #4652, #4699, #4702).
+      const nativePostMessage = typeof selfWindow.Window === 'function' && selfWindow.Window.prototype && typeof selfWindow.Window.prototype.postMessage === 'function'
+        ? selfWindow.Window.prototype.postMessage
+        : selfWindow.postMessage
+      function wrappedPostMessage(message) {
+        if (this === selfWindow && message && typeof message === 'object') {
+          if (Object.hasOwn(message, 'pluginMessage')) {
             sendMessage(message.pluginMessage)
             return
           }
-          if (Object.prototype.hasOwnProperty.call(message, 'pluginDrop')) {
+          if (Object.hasOwn(message, 'pluginDrop')) {
             sendDrop(message.pluginDrop)
             return
           }
         }
-        return nativePostMessage.apply(window, arguments)
+        return Reflect.apply(nativePostMessage, this, arguments)
+      }
+      if (typeof selfWindow.Window === 'function' && selfWindow.Window.prototype) {
+        try {
+          Object.defineProperty(selfWindow.Window.prototype, 'postMessage', {
+            value: wrappedPostMessage,
+            writable: true,
+            configurable: true,
+          })
+        } catch {}
+      }
+      try {
+        Object.defineProperty(selfWindow, 'postMessage', {
+          value: wrappedPostMessage,
+          writable: true,
+          configurable: true,
+        })
+      } catch {
+        selfWindow.postMessage = wrappedPostMessage
       }
 
       // Render plugin window.alert() as an app-owned in-window modal rather
@@ -190,7 +220,7 @@ if (window.top === window && window.location.protocol === 'data:') {
           const lang = (document.documentElement && document.documentElement.lang) || navigator.language || ''
           ok.textContent = /^zh\b/i.test(lang) ? '确定' : 'OK'
           const dismiss = () => {
-            window.removeEventListener('keydown', onKeyDown, true)
+            selfWindow.removeEventListener('keydown', onKeyDown, true)
             host.remove()
             if (alertHost === host) alertHost = null
             showNextAlert()
@@ -203,7 +233,7 @@ if (window.top === window && window.location.protocol === 'data:') {
             }
           }
           ok.addEventListener('click', dismiss)
-          window.addEventListener('keydown', onKeyDown, true)
+          selfWindow.addEventListener('keydown', onKeyDown, true)
           actions.append(ok)
           card.append(body, actions)
           backdrop.append(card)
@@ -212,14 +242,13 @@ if (window.top === window && window.location.protocol === 'data:') {
           try { ok.focus({ preventScroll: true }) } catch {}
         }
         if (document.body || document.documentElement) mount()
-        else window.addEventListener('DOMContentLoaded', mount, { once: true })
+        else selfWindow.addEventListener('DOMContentLoaded', mount, { once: true })
       }
-      window.alert = function (message) {
+      selfWindow.alert = function (message) {
         if (alertQueue.length >= 16) return
         alertQueue.push(message === undefined ? '' : String(message).slice(0, 2000))
         showNextAlert()
       }
-
       const browserFetch = window.fetch.bind(window)
       window.fetch = async function (input, init) {
         const request = new Request(input, init)

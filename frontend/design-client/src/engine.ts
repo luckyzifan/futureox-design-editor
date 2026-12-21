@@ -1497,6 +1497,7 @@ export class Editor {
       let detached = false
       const d = certifiedPose ?? (local ? authored : produceDocumentDraft(authored, (draft) => {
         draft.schemaVersion = Math.max(2, draft.schemaVersion) as 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
+        if (draft.schemaVersion < 4 && featureNodesOf(authored).some(n => Object.keys(n.bindings || {}).length > 0)) draft.schemaVersion = 4
         if (draft.schemaVersion < 15 && hasSchema15Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = 15
         if(draft.schemaVersion < 16 && featureNodesOf(authored).some(n=>n.vectorGeometry ||
           n.booleanOperation === 'compoundEvenodd' || n.booleanOperation === 'compoundNonzero'))draft.schemaVersion=16
@@ -3283,7 +3284,7 @@ export class Editor {
         throw new Error('请选择可编辑且未嵌套在组件中的普通图层')
       const roots = ids.map(id => Components.createMain(draft, [id], page, figma))
       if (!asSet) { created = roots; return }
-      const set = Components.variantSet(draft, roots, page)
+      const set = Components.variantSet(draft, roots, page, undefined, { uiLocale: interfacePreference.getSnapshot().locale })
       const used = new Set<string>()
       for (const id of roots) {
         const name = draft.nodes[id].name.trim() || 'Variant'
@@ -3398,7 +3399,8 @@ export class Editor {
     const first = sketch && !Components.family(this.state.doc, id)
     let created = ''
     this.change('添加组件变体', d => {
-      created = Components.addVariant(d, id, this.state.page, sketch ? interfacePreference.getSnapshot().locale : undefined)
+      const activeLocale = interfacePreference.getSnapshot().locale
+      created = Components.addVariant(d, id, this.state.page, sketch ? activeLocale : undefined, sketch ? undefined : activeLocale)
     })
     if (this.state.doc.nodes[created]?.component)
       this.select([first ? this.parentMap().get(created)! : created])
@@ -3410,7 +3412,8 @@ export class Editor {
         !sketchComponentAction(this.state.doc, ids, this.parentMap()).enabled)) return
     let id = ''
     this.change('创建组件集', d => {
-      id = Components.variantSet(d, ids, this.state.page, sketch ? interfacePreference.getSnapshot().locale : undefined)
+      const activeLocale = interfacePreference.getSnapshot().locale
+      id = Components.variantSet(d, ids, this.state.page, sketch ? activeLocale : undefined, sketch ? undefined : { uiLocale: activeLocale })
     })
     if (this.state.doc.nodes[id]?.componentSet) this.select([id])
   }

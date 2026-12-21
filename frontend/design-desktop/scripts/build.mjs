@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildInputs, buildOutput, buildProfile, buildTarget, nativeBuildEnvironment, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, rendererSwitchEnvironment, targetCrtContract, targetDetails } from './build-inputs.mjs'
+import { buildInputs, buildOutput, buildProfile, buildTarget, desktopNativeFeatures, nativeBuildEnvironment, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, targetCrtContract, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar, installSidecarLink } from './install-sidecar.mjs'
 import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
@@ -26,12 +26,11 @@ const profile = buildProfile(process.argv.slice(2))
 // `bin/design-render`, and `bin/design-prepare` share one compiled image and OS code-page mapping
 // (opt out via `--separate-binaries` or `FUTUREOX_SEPARATE_BINARIES=1`).
 const separateBinaries = process.argv.includes('--separate-binaries') || process.env.FUTUREOX_SEPARATE_BINARIES === '1'
-const nativeFeatures = [
-  ...(separateBinaries ? [] : ['futureox-design-desktop-backend/multi-call']),
-  ...(process.argv.includes('--mapped-source-snapshot')
-    ? ['futureox-design-kernel/mapped-source-snapshot', 'futureox-design-desktop-backend/mapped-source-snapshot']
-    : []),
-]
+const nativeFeatures = desktopNativeFeatures({
+  separateBinaries,
+  mappedSourceSnapshot: process.argv.includes('--mapped-source-snapshot'),
+  staticDxc: staticDxcBuildRequested(process.env),
+})
 const experiments = renderExperiments()
 const ifStale = process.argv.includes('--if-stale')
 // A preview inventory needs JS module provenance even with fast Rust binaries.

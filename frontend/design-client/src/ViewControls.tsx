@@ -5,7 +5,7 @@ import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { platformModifierText } from './interface-messages'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { requestShortcutReference } from './shortcut-reference-session'
-import { interfacePreference, useInterfacePreferences, useInterfaceText } from './interface-preference'
+import { interfacePreference, useInterfacePreferences, useInterfaceText, type SketchAppearance } from './interface-preference'
 import { guidesLockedPreference, resetRulerOrigin, useGuidesLocked, useRulerOrigin } from './guides-preferences'
 import type { Editor } from './engine'
 import { zoomAt, zoomStep, MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM } from './canvas-camera'
@@ -472,6 +472,21 @@ export function ViewControls({
               onChange={(e) => editor.set({ snapPixels: e.target.checked })}
             />
             {text.snapPixels}{pixelSnapKey && <kbd>{pixelSnapKey}</kbd>}
+          </label>
+          <label>
+            {text.appearance}
+            <AppSelect<SketchAppearance>
+              ariaLabel={text.appearance}
+              value={preferences.sketchAppearance}
+              triggerTestId="view-menu-appearance"
+              menuTestId="view-menu-appearance-menu"
+              options={[
+                { value: 'system', label: text.appearanceSystem },
+                { value: 'light', label: text.appearanceLight },
+                { value: 'dark', label: text.appearanceDark },
+              ]}
+              onChange={value => interfacePreference.set({ sketchAppearance: value })}
+            />
           </label>
           <button type="button" onClick={() => {
             const trigger = menu.current?.querySelector('summary') ?? null

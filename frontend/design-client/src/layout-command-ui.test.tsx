@@ -57,9 +57,9 @@ test('LayoutPanel explicit direction and remove use native history; infer remain
     e.undo(); e.undo(); expect(e.state.doc).toEqual(before)
   } finally { e.dispose() }
 })
-test('Sketch layout alignment hides allow-overflow options and normalizes stored values', () => {
+test('Sketch layout alignment hides allow-overflow options and uses signed Sketch overflow semantics (#4616)', () => {
   const doc = blank(), frame = node('frame', 0, 0, 100, 40), a = node('rectangle', 0, 0, 80, 10), b = node('rectangle', 80, 0, 80, 10)
-  frame.layout = { ...defaultLayout(), mode: 'horizontal', gap: 0, padding: [0, 0, 0, 0], justify: 'unsafe-center', align: 'unsafe-center' }
+  frame.layout = { ...defaultLayout(), mode: 'horizontal', gap: 0, padding: [0, 0, 0, 0], justify: 'center', align: 'center' }
   frame.children = [a.id, b.id]
   doc.nodes = { [frame.id]: frame, [a.id]: a, [b.id]: b }
   doc.pages[0].children = [frame.id]
@@ -78,15 +78,21 @@ test('Sketch layout alignment hides allow-overflow options and normalizes stored
     expect(find(sketch(), v => v.type === 'button' && v.props['aria-label'] === '居中 居中')?.props['aria-pressed']).toBe(true)
     expect(options(figma, '主轴分布')).toContain('unsafe-center')
     expect(options(figma, '交叉轴对齐')).toContain('unsafe-center')
-    expect(select(figma, '主轴分布').props.value).toBe('unsafe-center')
+    expect(select(figma, '主轴分布').props.value).toBe('center')
 
-    // The first Sketch layout edit collapses the Figma-only value so the
-    // overflowing children keep the leading edge instead of x=-30.
-    expect(e.state.doc.nodes[a.id].transform[4]).toBe(-30)
-    find(sketch(), v => v.type === 'button' && v.props['aria-label'] === '居中 居中').props.onClick()
-    expect(e.state.doc.nodes[frame.id].layout).toMatchObject({ justify: 'center', align: 'center' })
+    // Plain Figma safe center clamps overflowing children to x=0.
     expect(e.state.doc.nodes[a.id].transform.slice(4)).toEqual([0, 15])
     expect(e.state.doc.nodes[b.id].transform.slice(4)).toEqual([80, 15])
+
+    // Editing in Sketch mode applies Sketch 2026.4.2 signed overflow alignment
+    // (unsafe-center + sketchStack binding) while keeping the dropdown value as 'center'.
+    find(sketch(), v => v.type === 'button' && v.props['aria-label'] === '居中 居中').props.onClick()
+    expect(e.state.doc.nodes[frame.id].layout).toMatchObject({ justify: 'unsafe-center', align: 'unsafe-center' })
+    expect(e.state.doc.nodes[frame.id].bindings?.sketchStack).toBe('true')
+    expect(select(sketch, '主轴分布').props.value).toBe('center')
+    expect(select(sketch, '交叉轴对齐').props.value).toBe('center')
+    expect(e.state.doc.nodes[a.id].transform.slice(4)).toEqual([-30, 15])
+    expect(e.state.doc.nodes[b.id].transform.slice(4)).toEqual([50, 15])
     expect(e.state.version).toBe(1)
 
     // Non-overflowing Sketch center keeps a at x=15 and b at x=105 (width 200, gap 10).

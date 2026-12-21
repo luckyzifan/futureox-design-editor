@@ -11,7 +11,11 @@ import {
   type ComponentProperty, type DesignDocument, type DesignNode,
 } from '../model'
 import { validColor } from '../color'
-import { bindingKindsForProperty, prototypeVariableModeReferences, remapVariableModeReferences, validVariableCode, validVariableDescription, variableKinds } from '../variable-editing'
+import {
+  bindingKindsForProperty, prototypeVariableModeReferences, remapVariableModeReferences,
+  setVariableCodeSyntax, setVariableDescription, setVariableScopes,
+  validVariableCode, validVariableDescription, variableKinds,
+} from '../variable-editing'
 import { isPrototypeEasing } from '../prototype'
 import { allParents } from '../geometry'
 import { unmatchedSourceFonts } from '../font-matching'
@@ -778,8 +782,38 @@ export const designSystemExtensions: AutomationExtension[] = [
     s.variables[id] = { name: key(p.name, 'name', 512), collection: collectionId, kind: p.kind as Variable['kind'], values: copy(object(p.values, 'values')) as Variable['values'] }
     return { id }
   }),
-  extension('variable.update', 'Rename a local variable without changing its identity or kind.', { variableId: str, name: str }, ['variableId', 'name'], true, (d, p) => {
-    resource(d.designSystem?.variables, p.variableId, 'variable').name = key(p.name, 'name', 512); return { id: p.variableId }
+  extension('variable.update', 'Update a local variable name, description, scopes, or codeSyntax without changing its identity or kind.', {
+    variableId: str,
+    name: str,
+    description: str,
+    scopes: { type: 'array', items: str },
+    codeSyntax: { type: 'object', additionalProperties: { oneOf: [str, { type: 'null' }] } },
+  }, ['variableId'], true, (d, p) => {
+    const id = key(p.variableId, 'variableId')
+    const v = resource(d.designSystem?.variables, id, 'variable')
+    const hasField = p.name !== undefined || p.description !== undefined || p.scopes !== undefined || p.codeSyntax !== undefined
+    if (!hasField) throw new Error('variable.update requires at least one field to update')
+    if (p.name !== undefined) v.name = key(p.name, 'name', 512)
+    if (p.description !== undefined) {
+      if (typeof p.description !== 'string') throw new Error('Invalid description')
+      setVariableDescription(d, id, p.description)
+    }
+    if (p.scopes !== undefined) {
+      if (!Array.isArray(p.scopes) || p.scopes.some(item => typeof item !== 'string')) throw new Error('Invalid variable scopes')
+      setVariableScopes(d, id, p.scopes)
+    }
+    if (p.codeSyntax !== undefined) {
+      const entries = object(p.codeSyntax, 'codeSyntax')
+      for (const [platform, code] of Object.entries(entries)) {
+        if (platform !== 'WEB' && platform !== 'ANDROID' && platform !== 'iOS') {
+          throw new Error(`Unsupported codeSyntax platform: ${platform}`)
+        }
+        if (code === null) setVariableCodeSyntax(d, id, platform, '')
+        else if (typeof code === 'string') setVariableCodeSyntax(d, id, platform, code)
+        else throw new Error(`Invalid codeSyntax value for ${platform}`)
+      }
+    }
+    return { id }
   }),
   extension('variable.setValue', 'Set one typed mode value or a compatible alias; cycles are rejected.', { variableId: str, mode: str, value: {} }, ['variableId', 'mode', 'value'], true, (d, p) => {
     const v = resource(d.designSystem?.variables, p.variableId, 'variable'), mode = key(p.mode, 'mode'), c = resource(d.designSystem?.collections, v.collection, 'collection')

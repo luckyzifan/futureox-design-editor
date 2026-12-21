@@ -112,6 +112,11 @@ impl LegacyConstraintReceipt {
 }
 
 pub(crate) const SKETCH_FIXED_UNPINNED_AXES: &str = "sketchFixedUnpinnedAxes";
+pub(crate) const SKETCH_STACK_LAYOUT: &str = "sketchStack";
+
+pub(crate) fn is_sketch_stack(doc: &Document, node: &Node) -> bool {
+    sketch_binding(doc, node, SKETCH_STACK_LAYOUT) == Some("true")
+}
 
 pub(crate) const SKETCH_RESPONSIVE_INSTANCE: &str = "sketchResponsiveSymbolInstance";
 pub(crate) const SKETCH_FUTUREOX_SYMBOL_PLACEMENT: &str = "sketchFutureoxSymbolPlacement";
@@ -122,11 +127,12 @@ pub(crate) fn has_standard_sketch_resize_geometry(node: &Node) -> bool {
 }
 
 pub(crate) fn sketch_fixed_unpinned_axes(doc: &Document, node: &Node, source: &Node) -> [bool; 2] {
-    let Some(constraints) = node
-        .constraints
-        .as_ref()
-        .filter(|_| has_standard_sketch_resize_geometry(node))
-    else {
+    let geometry_ok = has_standard_sketch_resize_geometry(node)
+        || (!node.constrain_proportions
+            && node.transform.0[..4] != [1., 0., 0., 1.]
+            && crate::sketch::geometry::frame_placement(node.transform, node.width, node.height)
+                .is_some());
+    let Some(constraints) = node.constraints.as_ref().filter(|_| geometry_ok) else {
         return [false; 2];
     };
     let Some([x, y]) = sketch_binding(doc, source, SKETCH_FIXED_UNPINNED_AXES)

@@ -117,6 +117,7 @@ import { selectionSizeLabel } from './selection-size-label'
 import { selectionParentBounds } from './canvas-view'
 import { selectionPivotWorld } from './selection-pivot'
 import { sketchAutoPin } from './sketch-auto-pin'
+import { syncSketchUnpinnedAxes } from './layout-constraints'
 import { swapSelectionPaints, toggleSketchPaintVisibility } from './sketch-paint-commands'
 import { canFitFrameContents, editableFrameCrop, frameCropPatches } from './selection-properties'
 import { interfacePreference, type UiMode } from './interface-preference'
@@ -1543,7 +1544,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const axes = options.fitAxes ?? ['width', 'height']
         const sizing = { ...defaultSizing(), ...frame.sizing }
         if (frame.kind === 'text') {
-          for (const axis of axes) sizing[axis] = 'hug'
+          for (const axis of axes) {
+            sizing[axis] = 'hug'
+            if (axis === 'width') delete sizing.widthRatio
+            else delete sizing.heightRatio
+          }
           editor.updateProperties(ids, node => {
             node.sizing = sizing
             applyWholeTextStyle(node, { wrap: sizing.width !== 'hug' })
@@ -1551,7 +1556,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           break
         }
         const stack = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical'
-        for (const axis of axes) sizing[axis] = stack ? 'hug' : 'fixed'
+        for (const axis of axes) {
+          sizing[axis] = stack ? 'hug' : 'fixed'
+          if (axis === 'width') delete sizing.widthRatio
+          else delete sizing.heightRatio
+        }
         if (stack) {
           if (axes.every(axis => frame.sizing?.[axis] === 'hug')) break
           editor.change('调整尺寸以适应内容', draft => { draft.nodes[frame.id].sizing = sizing })
@@ -2285,7 +2294,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           return [id, { width: parent?.width ?? before.nodes[id].width, height: parent?.height ?? before.nodes[id].height }]
         }))
         editor.update(ids, target => {
-          if (command === 'reset-pins') { delete target.constraints; return }
+          if (command === 'reset-pins') {
+            delete target.constraints
+            syncSketchUnpinnedAxes(target)
+            return
+          }
           const reference = references.get(target.id)!
           const constraints: Constraints = {
             horizontal: target.constraints?.horizontal ?? 'start',
@@ -2298,8 +2311,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           else if (command === 'pin-top') constraints.vertical = 'start'
           else if (command === 'pin-bottom') constraints.vertical = 'end'
           else if (command === 'pin-all') { constraints.horizontal = 'stretch'; constraints.vertical = 'stretch' }
-          else if (command === 'pin-none') { constraints.horizontal = 'center'; constraints.vertical = 'center' }
+          else if (command === 'pin-none') { constraints.horizontal = 'scale'; constraints.vertical = 'scale' }
           target.constraints = constraints
+          syncSketchUnpinnedAxes(target)
         }, command === 'reset-pins' ? '重置钉扎' : '修改钉扎')
         break
       }
@@ -2318,14 +2332,19 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const mode = command.endsWith('-fixed') ? 'fixed' : command.endsWith('-fit') ? 'hug'
           : command.endsWith('-fill') ? 'fill' : 'relative'
         editor.update(ids, target => {
-          target.sizing = { ...defaultSizing(), ...target.sizing, [axis]: mode }
+          const nextSizing = { ...defaultSizing(), ...target.sizing, [axis]: mode }
           if (mode === 'relative') {
             if (axis === 'width') {
-              if (!target.sizing!.widthRatio || !Number.isFinite(target.sizing!.widthRatio)) target.sizing!.widthRatio = 1
-            } else if (!target.sizing!.heightRatio || !Number.isFinite(target.sizing!.heightRatio)) {
-              target.sizing!.heightRatio = 1
+              if (!nextSizing.widthRatio || !Number.isFinite(nextSizing.widthRatio)) nextSizing.widthRatio = 1
+            } else if (!nextSizing.heightRatio || !Number.isFinite(nextSizing.heightRatio)) {
+              nextSizing.heightRatio = 1
             }
+          } else if (axis === 'width') {
+            delete nextSizing.widthRatio
+          } else {
+            delete nextSizing.heightRatio
           }
+          target.sizing = nextSizing
         }, axis === 'width' ? '修改宽度模式' : '修改高度模式')
         break
       }

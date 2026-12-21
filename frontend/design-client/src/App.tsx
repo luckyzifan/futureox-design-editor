@@ -3,6 +3,7 @@ import { webPath } from './web-path'
 import { pageDivider } from './fig-document'
 import { isDocumentCapacityError } from './kernel/error-codes'
 import { importInputStatus, assertImportInputBytes } from './import-input-policy'
+import { applyNativeSystemAppearance } from './sketch-appearance'
 import { DraftInput } from './DraftInput'
 import { InputFamily } from './input-diagnostics'
 import { importFailureText } from './import-failure-text'
@@ -393,12 +394,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const appMenuBarVisible = desktop?.platform === 'linux'
   const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
   const adaptivePanels = useAdaptivePanels(insetWindowControls)
-  // #2696: Electron native chrome (titlebar, menus, system dialogs) follows
-  // the same Light/Dark/System choice as the Sketch editor.
+  // #2696 / #4679: Electron native chrome (titlebar, menus, system dialogs) follows
+  // the same Light/Dark/System choice and feeds nativeTheme state back for System mode.
   const nativeAppearance = adaptivePanels.preferences.sketchAppearance
   useEffect(() => {
     if (!desktop?.setAppearance) return
-    void desktop.setAppearance(nativeAppearance).catch(() => {})
+    let cancelled = false
+    void desktop.setAppearance(nativeAppearance).then(
+      result => {
+        if (!cancelled && result?.status === 'ok') applyNativeSystemAppearance(result)
+      },
+      () => undefined,
+    )
+    return () => { cancelled = true }
   }, [desktop, nativeAppearance])
   const showLayers = adaptivePanels.leftOpen
   const setShowLayers = adaptivePanels.setLeftOpen
@@ -2724,13 +2732,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'reopen-closed-tab') {
         requestReopenClosedTab()
       }
+      else if (name === 'appearance-system' || name === 'appearance-light' || name === 'appearance-dark') {
+        const nextAppearance = name === 'appearance-dark' ? 'dark' : name === 'appearance-light' ? 'light' : 'system'
+        interfacePreference.set({ sketchAppearance: nextAppearance })
+      }
       else if (name === 'interface-scale-in' || name === 'interface-scale-out' || name === 'interface-scale-reset') {
         changeInterfaceScale(name)
       }
       else {
         const command = resolveDesktopEditorCommand(name)
         if (command && ['delete', 'cut', 'paste', 'duplicate', 'group', 'ungroup', 'frame-selection'].includes(command) && figmaDev) {
-          editor.notify('开发模式只能查看，不能修改文档')
+          editor.notify('开发模式只能查看，不能修改文档', { key: 'devModeReadOnly' })
           return
         }
         if (command) void dispatchEditorCommand(editor, command)
@@ -3547,7 +3559,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           return
         }
         if(decision.kind==='import-layers'){
-          if(figmaDev){editor.notify('开发模式只能查看，不能导入图片');return}
+          if(figmaDev){editor.notify('开发模式只能查看，不能导入图片', { key: 'devModeCannotImportImages' });return}
           const droppedFiles = decision.indexes.map(index => files[index])
           const dropPoint = dropWorldPoint(editor, e.clientX, e.clientY)
           const skippedCount = decision.skippedIndexes?.length ?? 0
@@ -3715,7 +3727,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             setVariableWorkspace(current => current ? null : 'floating')
           }}
           onShapeBuilder={() => setShowShapeBuilder(true)} />}
-          {uiMode === 'sketch' && <div ref={setSketchZoomHost} className="sketch-window-zoom" />}
+          {uiMode === 'sketch' && !sketchComponentsVisible && <div ref={setSketchZoomHost} className="sketch-window-zoom" />}
         <div className="header-right">
           {uiMode === 'sketch' && !sketchComponentsVisible && <div className="sketch-prototype-actions">
             <button type="button" className="sketch-preview-tool" aria-label={locale === 'en' ? 'Preview' : '预览'}

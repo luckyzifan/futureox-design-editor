@@ -6,7 +6,7 @@
 
 ## 准备依赖
 
-使用仓库固定的 Rust 工具链、Node.js 24+、Bun 1.4+、Python 3 和 `wasm-bindgen-cli 0.2.130`。以下命令用于首次配置和 WASM 重建。[Rust 工具链](../rust-toolchain.toml)
+使用仓库固定的 Rust 工具链、Node.js 26+、Bun 1.4+、Python 3 和 `wasm-bindgen-cli 0.2.130`。以下命令用于首次配置和 WASM 重建。[Rust 工具链](../rust-toolchain.toml)
 
 ```sh
 rustup target add wasm32-unknown-unknown

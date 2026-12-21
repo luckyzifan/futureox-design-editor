@@ -998,3 +998,112 @@ test('desktop catalog, folder picker and archive picker read a single bundled Fi
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('#4699 #4702 plugin-ui-preload intercepts outgoing pluginMessage/pluginDrop without self-echo onto window.onmessage', async () => {
+  const vm = await import('node:vm')
+  const preloadPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../src/plugin-ui-preload.cjs')
+  const preloadCode = await readFile(preloadPath, 'utf8')
+
+  const ipcSent = []
+  const ipcHandlers = new Map()
+  const deliveredToGuest = []
+  let onmessageHandler = null
+
+  function nativePostMessage(data) {
+    const event = { data, source: fakeWindow }
+    if (typeof onmessageHandler === 'function') onmessageHandler(event)
+    for (const fn of messageListeners) fn(event)
+  }
+  const messageListeners = []
+  function FakeWindow() {}
+  FakeWindow.prototype.postMessage = nativePostMessage
+
+  const fakeWindow = Object.create(FakeWindow.prototype)
+  fakeWindow.Window = FakeWindow
+  fakeWindow.top = fakeWindow
+  fakeWindow.parent = fakeWindow
+  fakeWindow.location = { protocol: 'data:' }
+  fakeWindow.fetch = async () => { throw new Error('unexpected fetch') }
+  fakeWindow.addEventListener = (type, fn) => {
+    if (type === 'message') messageListeners.push(fn)
+  }
+  Object.defineProperty(fakeWindow, 'onmessage', {
+    get: () => onmessageHandler,
+    set: fn => { onmessageHandler = fn },
+    configurable: true,
+  })
+
+  const electronStub = {
+    contextBridge: {
+      exposeInMainWorld(name, value) {
+        fakeWindow[name] = value
+      },
+      executeInMainWorld({ func }) {
+        vm.runInContext(`(${func.toString()})()`, vm.createContext({
+          window: fakeWindow,
+          Object,
+          Reflect,
+          Request: globalThis.Request,
+          Response: globalThis.Response,
+          URL: globalThis.URL,
+          Uint8Array,
+          TypeError,
+          atob: globalThis.atob,
+        }))
+      },
+    },
+    ipcRenderer: {
+      send(channel, payload) { ipcSent.push([channel, payload]) },
+      on(channel, listener) { ipcHandlers.set(channel, listener) },
+      invoke() { return Promise.resolve({ ok: false, error: 'blocked' }) },
+    },
+  }
+
+  // Preload runs in an isolated world whose window.postMessage stays native
+  // while main-world window.postMessage is wrapped by executeInMainWorld.
+  const preloadWindow = {
+    top: null,
+    location: fakeWindow.location,
+    postMessage: nativePostMessage,
+  }
+  preloadWindow.top = preloadWindow
+
+  const wrapper = vm.runInNewContext(`(function(require, window) {\n${preloadCode}\n})`, { Object, Set })
+  wrapper(id => {
+    if (id === 'electron') return electronStub
+    throw new Error(`unexpected require: ${id}`)
+  }, preloadWindow)
+
+  // Private bridge helpers must be cleaned off main-world window.
+  assert.equal('__futureoxPluginPost' in fakeWindow, false)
+  assert.equal('__futureoxPluginFetch' in fakeWindow, false)
+
+  fakeWindow.onmessage = ev => deliveredToGuest.push(ev.data)
+
+  // 1. PromisingArtist (#4699 Variables Import): UI -> plugin RPC call must NOT self-echo onto window.onmessage.
+  fakeWindow.parent.postMessage({ pluginMessage: { type: 'call', transactionID: 'UI0', func: 'importFiles', args: [] } }, '*')
+  // 2. EventEmitter.ask (#4702 Measure): UI -> plugin selection query must NOT self-echo onto window.onmessage.
+  fakeWindow.parent.postMessage({ pluginMessage: { name: 'current selection', data: null } }, '*')
+  // 3. Plugin drop payload must forward via IPC without self-echo.
+  fakeWindow.parent.postMessage({ pluginDrop: { items: [{ type: 'text/plain', data: 'a' }] } }, '*')
+  assert.equal(deliveredToGuest.length, 0)
+  assert.deepEqual(structuredClone(ipcSent), [
+    ['design-desktop:plugin-ui-message', { pluginMessage: { type: 'call', transactionID: 'UI0', func: 'importFiles', args: [] } }],
+    ['design-desktop:plugin-ui-message', { pluginMessage: { name: 'current selection', data: null } }],
+    ['design-desktop:plugin-ui-drop', { pluginDrop: { items: [{ type: 'text/plain', data: 'a' }] } }],
+  ])
+
+  // 4. Host -> UI delivery reaches window.onmessage cleanly and never loops back to ipcRenderer.send.
+  const deliver = ipcHandlers.get('design-desktop:plugin-ui-deliver')
+  assert.equal(typeof deliver, 'function')
+  deliver({}, { pluginMessage: { type: 'return', transactionID: 'UI0', value: { imported: 2 } } })
+  assert.deepEqual(structuredClone(deliveredToGuest), [
+    { pluginMessage: { type: 'return', transactionID: 'UI0', value: { imported: 2 } } },
+  ])
+  assert.equal(ipcSent.length, 3)
+
+  // 5. Ordinary non-plugin window.postMessage still dispatches to window listeners without hitting IPC.
+  fakeWindow.postMessage({ type: 'internal-scheduler-tick' }, '*')
+  assert.deepEqual(structuredClone(deliveredToGuest[1]), { type: 'internal-scheduler-tick' })
+  assert.equal(ipcSent.length, 3)
+})

@@ -259,7 +259,7 @@ body[data-ui-mode="figma"] :is(
   -webkit-app-region: drag;
 }
 
-body[data-window-controls="inset"] :is(.modal-backdrop, .settings-backdrop, .feature-backdrop:not(.prototype-present-stage)) {
+body[data-window-controls="inset"] :is(.modal-backdrop, .settings-backdrop, .plugin-panel-backdrop, .check-designs-backdrop, .feature-backdrop:not(.prototype-present-stage)) {
   padding-top: 42px;
 }
 

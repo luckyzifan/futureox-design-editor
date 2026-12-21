@@ -11,7 +11,8 @@ import { PrototypeFlowBadges } from './PrototypeWire'
 import { CanvasPrototypeInteractionPopover } from './CanvasPrototypeInteractionPopover'
 import { prototypeLinks, type PrototypeLink } from './canvas-navigation'
 import { scene } from './geometry'
-import { initialPrototype, prototypeEvent, prototypeFixedViews } from './prototype'
+import { insertInstance } from './components'
+import { effectivePrototypeInteractions, initialPrototype, prototypeEvent, prototypeFixedViews } from './prototype'
 import { setPrototypeTab } from './prototype-chrome'
 import { writePrototypeDevicePreset } from './prototype-presentation'
 
@@ -270,6 +271,42 @@ describe('#4409 canvas wires and interaction popup', () => {
     const links = prototypeLinks(doc, doc.pages[0].id)
     expect(links.map(link => link.id)).toEqual([`${a.id}:0:0`, `${a.id}:0:1`, `${a.id}:0:2`])
     expect(links.map(link => link.targetId)).toEqual([b.id, c.id, d.id])
+  })
+
+  test('#4700 wire picker retargets the played instance override', async () => {
+    const doc = blank('wire imported override')
+    const master = node('frame', 0, 0, 80, 50)
+    master.component = { variants: {}, properties: {} }
+    const previous = node('frame', 310, 0, 100, 80)
+    const destination = node('frame', 470, 0, 100, 80)
+    doc.nodes = { [master.id]: master, [previous.id]: previous, [destination.id]: destination }
+    doc.pages[0].children = [master.id, previous.id, destination.id]
+    const id = insertInstance(doc, master.id, doc.pages[0].id, { x: 150, y: 0 })
+    doc.nodes[id].instance!.overrides.$root = {
+      prototypeInteractions: [{ trigger: 'click', actions: [
+        { kind: 'navigate', target: previous.id, transitionStyle: 'dissolve' },
+      ] }],
+    }
+    const editor = makeEditor(doc)
+    editor.select([id])
+    const entries = scene(editor.state.doc, editor.state.page)
+    await act(async () => root.render(<PrototypeWire editor={editor} entries={entries}
+      view={{ x: 0, y: 0, zoom: 1 }} locale="en" />))
+    const handle = host.querySelector<HTMLButtonElement>('[data-testid="prototype-wire-handle"]')!
+    expect(handle).not.toBeNull()
+    await act(async () => { handle.click() })
+    const select = host.querySelector<HTMLSelectElement>('.prototype-wire-choice')!
+    expect(select).not.toBeNull()
+    await act(async () => {
+      select.value = destination.id
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const actions = effectivePrototypeInteractions(editor.authoredDocument, id).flatMap(event => event.actions)
+    expect(actions).toEqual([{ kind: 'navigate', target: destination.id, transitionStyle: 'dissolve' }])
+    expect(editor.authoredDocument.prototype?.interactions[id]).toBeUndefined()
+    const figmaLinks = prototypeLinks(editor.state.doc, editor.state.page, undefined, true)
+    expect(figmaLinks.filter(link => link.sourceId === id).map(link => link.targetId)).toEqual([destination.id])
+    expect(prototypeLinks(editor.state.doc, editor.state.page).some(link => link.sourceId === id)).toBe(false)
   })
 
   test('PrototypeWire can target variants and sections and rewires a single click interaction', async () => {
