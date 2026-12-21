@@ -132,6 +132,7 @@ function surfaceHarness(seedResidents: boolean | RasterTile[] = true, sourceDoc 
       if (!memos[index] || !same(memos[index].deps, deps)) memos[index] = { deps, value: read() }
       return memos[index].value
     },
+    useCallback<T>(callback: T, deps: any[]): T { return hooks.useMemo(() => callback, deps) },
     useEffect(callback: () => any, deps: any[]) { schedule(effectSlots, effectIndex++, callback, deps, effects) },
     useLayoutEffect(callback: () => any, deps: any[]) { schedule(layoutSlots, layoutIndex++, callback, deps, layouts) },
   }
