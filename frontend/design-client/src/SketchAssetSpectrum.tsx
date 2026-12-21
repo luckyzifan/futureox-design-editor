@@ -102,7 +102,7 @@ export function SketchAssetSpectrum({
             'linear-gradient(to top,black,transparent),linear-gradient(to right,white,' + paint(1, 1) + ')',
         }}
       >
-        <i style={{ left: percent(s), top: percent(1 - b) }} />
+        <i style={{ left: `clamp(8px, ${percent(s)}, calc(100% - 8px))`, top: `clamp(8px, ${percent(1 - b)}, calc(100% - 8px))` }} />
       </div>
       <div
         {...control('hue')}

@@ -141,10 +141,14 @@
 .prototype-native .prototype-player > header > .app-select {
   min-width: 62px; width: 160px; max-width: 28%; flex: 0 1 auto;
 }
-.prototype-native .prototype-player > header > .app-select .app-select-trigger {
-  width: 100%; min-height: 25px; height: 25px; border: 0; border-radius: 6px;
+.prototype-native .prototype-player > header > .app-select.prototype-display-select {
+  width: auto; min-width: max-content; max-width: none; flex: 0 0 auto;
 }
-.prototype-native header button, .prototype-window-settings summary, .prototype-window-more summary {
+.prototype-native .prototype-player > header > .app-select .app-select-trigger {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 6px;
+  width: 100%; min-width: max-content; min-height: 25px; height: 25px; padding: 0 8px; border: 0; border-radius: 6px;
+}
+.prototype-native header button:not(.app-select-trigger), .prototype-window-settings summary, .prototype-window-more summary {
   display: grid; place-items: center;
   background: transparent; color: #414144; border: 0;
   width: 24px; height: 28px; padding: 0; cursor: pointer;
@@ -210,11 +214,11 @@
   .prototype-native .prototype-player > header > .app-select .app-select-trigger {
     background: #303034; color: #ededee;
   }
-  .prototype-native header button,
+  .prototype-native header button:not(.app-select-trigger),
   .prototype-native .prototype-window-settings summary {
     color: #d9d9de;
   }
-  .prototype-native header button:hover:not(:disabled),
+  .prototype-native header button:not(.app-select-trigger):hover:not(:disabled),
   .prototype-native .prototype-window-settings summary:hover {
     background: #38383b;
   }

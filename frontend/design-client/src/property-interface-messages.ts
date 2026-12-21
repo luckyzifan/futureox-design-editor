@@ -1001,13 +1001,20 @@ const booleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: 
   exclude: ['排除', 'Exclude'],
 })
 
+const sketchBooleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: string]>> = Object.freeze({
+  union: ['合并', 'Union'],
+  subtract: ['减去', 'Subtract'],
+  intersect: ['交集', 'Intersect'],
+  exclude: ['差集', 'Exclude'],
+})
+
 export function blendModeLabel(mode: string, locale: InterfaceLocale) {
   const pair = blendModeLabels[mode]
   return pair ? pair[locale === 'en' ? 1 : 0] : mode
 }
 
-export function booleanOperationLabel(op: string, locale: InterfaceLocale) {
-  const pair = booleanOperationLabels[op]
+export function booleanOperationLabel(op: string, locale: InterfaceLocale, uiMode?: UiMode) {
+  const pair = (uiMode === 'sketch' ? sketchBooleanOperationLabels[op] : undefined) ?? booleanOperationLabels[op]
   return pair ? pair[locale === 'en' ? 1 : 0] : op
 }
 export function propertyOwnerLabel(name: string, locale: InterfaceLocale) { return locale === 'en' ? `Properties for ${name}` : `${name} 属性` }

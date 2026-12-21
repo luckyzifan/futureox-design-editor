@@ -60,6 +60,22 @@
   line-height: 1.35;
   cursor: pointer;
 }
+.app-select-menu > button.app-select-option.has-shortcut {
+  justify-content: space-between;
+  gap: 12px;
+}
+.app-select-option-label {
+  min-width: 0;
+}
+.app-select-shortcut {
+  flex: none;
+  margin-left: auto;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--workspace-muted, #666666);
+  opacity: 0.85;
+}
 .app-select-menu > button.app-select-option:hover:not(:disabled),
 .app-select-menu > button.app-select-option.is-active { background: var(--workspace-hover, #f0f0f0); }
 .app-select-menu > button.app-select-option[aria-selected="true"] {

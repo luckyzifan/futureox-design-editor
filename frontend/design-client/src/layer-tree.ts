@@ -126,12 +126,33 @@ export function relatedLayerRows(
  * no copied subtree arrays or second whole-document index are maintained.
  * Inputs follow the editor's immutable snapshot/Set contract.
  */
+type LayerRowsEntry = { doc: DesignDocument; page: string; expansion: LayerExpansion; query: string; figmaFlow: boolean; rows: ReturnType<typeof layerTreeRows> }
+const MAX_LAYER_ROW_CACHE_ENTRIES = 8
+
 export class LayerRowsCache {
-  private previous?: { doc: DesignDocument; page: string; expansion: LayerExpansion; query: string; figmaFlow: boolean; rows: ReturnType<typeof layerTreeRows> }
+  private previous?: LayerRowsEntry
+  private recent: LayerRowsEntry[] = []
   readonly stats = { builds: 0, nodeChecks: 0, certificateHits: 0, rowAllocations: 0 }
-  clear() { this.previous = undefined }
+  clear() { this.previous = undefined; this.recent = [] }
   read(doc: DesignDocument, page: string, expansion: LayerExpansion, search: string, figmaFlow = usesFigmaLayerFlow(doc)) {
     const query = search.trim().toLocaleLowerCase(), old = this.previous
+    if (old && old.doc === doc) {
+      const hitIndex = this.recent.findIndex(entry =>
+        entry.doc === doc && entry.page === page && entry.query === query && entry.figmaFlow === figmaFlow &&
+        (query !== '' || entry.expansion === expansion))
+      if (hitIndex >= 0) {
+        const hit = this.recent[hitIndex]
+        if (hitIndex !== this.recent.length - 1) {
+          this.recent.splice(hitIndex, 1)
+          this.recent.push(hit)
+        }
+        this.previous = hit
+        return hit.rows
+      }
+    } else if (this.recent.length) {
+      // Never retain previous document snapshots across edits or document switches.
+      this.recent = []
+    }
     let reusable = !!old && old.doc.id === doc.id && old.page === page && old.query === query && old.figmaFlow === figmaFlow &&
       (query !== '' || old.expansion === expansion)
     if (reusable && old && old.doc !== doc) {
@@ -170,7 +191,10 @@ export class LayerRowsCache {
     }
     const rows = reusable && old ? old.rows : layerTreeRows(doc, page, expansion, query, figmaFlow)
     if (!reusable) { this.stats.builds++; this.stats.rowAllocations += rows.length }
-    this.previous = { doc, page, expansion, query, figmaFlow, rows }
+    const entry: LayerRowsEntry = { doc, page, expansion, query, figmaFlow, rows }
+    this.previous = entry
+    this.recent.push(entry)
+    if (this.recent.length > MAX_LAYER_ROW_CACHE_ENTRIES) this.recent.shift()
     return rows
   }
 }

@@ -15,6 +15,10 @@ import './app-select.css'
 export type AppSelectOption<T extends string = string> = {
   value: T
   label: ReactNode
+  /** Optional concise label shown inside the closed trigger button. */
+  triggerLabel?: ReactNode
+  /** Optional keyboard shortcut badge rendered on the trailing side of the listbox option. */
+  shortcut?: string
   disabled?: boolean
   /** Optional heading rendered once before the first option of the group. */
   group?: string
@@ -308,7 +312,7 @@ export function AppSelect<T extends string>({
           onClick={() => { if (open) close(true); else show() }}
           onKeyDown={onTriggerKeyDown}
         >
-          <span className="app-select-label">{selected?.label ?? ''}</span>
+          <span className="app-select-label">{selected?.triggerLabel ?? selected?.label ?? ''}</span>
           <span className="app-select-chevron" aria-hidden="true">▾</span>
         </button>
       </div>
@@ -340,11 +344,12 @@ export function AppSelect<T extends string>({
                 tabIndex={-1}
                 data-option-index={index}
                 data-value={option.value}
-                className={`app-select-option${index === active ? ' is-active' : ''}${option.value === value ? ' is-selected' : ''}`}
+                className={`app-select-option${index === active ? ' is-active' : ''}${option.value === value ? ' is-selected' : ''}${option.shortcut ? ' has-shortcut' : ''}`}
                 onMouseEnter={() => { if (!option.disabled) { setActive(index); emitHover(option.value) } }}
                 onClick={() => { if (!option.disabled) choose(option.value) }}
               >
-                {option.label}
+                <span className="app-select-option-label">{option.label}</span>
+                {option.shortcut && <kbd className="app-select-shortcut">{option.shortcut}</kbd>}
               </button>
             </Fragment>
           ))}

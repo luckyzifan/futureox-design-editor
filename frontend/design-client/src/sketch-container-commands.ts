@@ -17,6 +17,24 @@ type ContainerType = 'frame' | 'graphic' | 'group' | 'section'
 const names = { section: ['分区', 'Section'], frame: ['画框', 'Frame'], graphic: ['图形', 'Graphic'], group: ['编组', 'Group'] } as const
 const typeOf = (n: DesignNode): ContainerType => n.kind === 'section' ? 'section' : n.graphic ? 'graphic' : n.kind === 'group' ? 'group' : 'frame'
 
+export function nextUniqueSketchFrameName(doc: DesignDocument, pageId: string, base: string): string {
+  const page = doc.pages.find(p => p.id === pageId)
+  if (!page) return base
+  const used = new Set<string>()
+  const stack = [...page.children]
+  while (stack.length) {
+    const id = stack.pop()!
+    const item = doc.nodes[id]
+    if (!item) continue
+    used.add(item.name)
+    for (const child of item.children) stack.push(child)
+  }
+  if (!used.has(base)) return base
+  let index = 2
+  while (used.has(`${base} ${index}`)) index += 1
+  return `${base} ${index}`
+}
+
 function readLayerFlags(doc: DesignDocument, node: DesignNode): Record<string, unknown> | undefined {
   const raw = readSketchNodeBinding(doc, node, 'sketchLayerFlags')
   if (raw === undefined) return {}
