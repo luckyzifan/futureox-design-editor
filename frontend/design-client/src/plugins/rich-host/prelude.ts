@@ -390,7 +390,7 @@ function wrap(id) {
         const main = snap.mainComponentId
         return main ? wrap(main) : null
       }
-      if (prop === 'getMainComponentAsync' && read(nodeId).type === 'INSTANCE') {
+      if (prop === 'getMainComponentAsync') {
         return async function () {
           const snap = read(nodeId)
           if (snap.type !== 'INSTANCE') return null
