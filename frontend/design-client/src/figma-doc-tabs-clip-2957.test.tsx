@@ -116,6 +116,47 @@ test('#2957 tabs shrink to an ellipsis before the strip scrolls, and the scroll 
   expect(leading.textContent).toContain('Futureox /')
 })
 
+test('#4867 scroll and active reveal reuse ResizeObserver-cached tab widths instead of remeasuring every tab', async () => {
+  tabs = Array.from({ length: 12 }, (_, index) => ({
+    id: `doc-${index}`,
+    name: `Futureox / 本机设计 ${index + 1}`,
+    persisted: true,
+  }))
+  widthDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+    configurable: true,
+    get() { return (this as HTMLElement).getAttribute('role') === 'tablist' ? LIST_WIDTH : 0 },
+  })
+  let tabRectReads = 0
+  rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains('workspace-tab')) tabRectReads++
+    if (this.getAttribute('role') === 'tablist') return box(0, 0, LIST_WIDTH, 34)
+    if (this.classList.contains('workspace-tab')) {
+      const list = this.closest<HTMLElement>('[role="tablist"]')!
+      const index = [...list.querySelectorAll<HTMLElement>('.workspace-tab')].indexOf(this)
+      return box(index * TAB_WIDTH - list.scrollLeft, 0, TAB_WIDTH, 34)
+    }
+    return box(0, 0, 0, 0)
+  })
+  const shared = session()
+  await act(async () => { root!.render(<WorkspaceTabs session={shared} activeId="doc-11" />) })
+  const list = document.querySelector<HTMLElement>('[role="tablist"]')!
+  expect(tabRectReads).toBeGreaterThan(0)
+  const initialMountReads = tabRectReads
+  tabRectReads = 0
+  await act(async () => {
+    list.scrollLeft = 144
+    list.dispatchEvent(new Event('scroll'))
+    await new Promise(resolve => setTimeout(resolve, 25))
+  })
+  expect(tabRectReads).toBe(0)
+  // Revealing another active tab uses cached spans; it must not re-read every tab width.
+  await act(async () => { root!.render(<WorkspaceTabs session={shared} activeId="doc-10" />) })
+  expect(tabRectReads).toBe(0)
+  expect(list.scrollLeft % TAB_WIDTH).toBe(0)
+  expect(initialMountReads).toBeGreaterThanOrEqual(12)
+})
+
 test('#2957 styles keep the inline document tab label on one ellipsized line', () => {
   const css = postcss.parse(readFileSync(new FileURL('./styles.css', import.meta.url), 'utf8'))
   const declarations = (pattern: RegExp) => {
