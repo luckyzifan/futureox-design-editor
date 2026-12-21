@@ -1231,6 +1231,9 @@ ${SKETCH_RECTANGLE_SOURCE}  function applyStyleObject(node, styleObj) {
       if (typeof styleObj.fontSize === 'number') {
         node.fontSize = Math.max(1, styleObj.fontSize)
       }
+      if (styleObj.kerning === null || typeof styleObj.kerning === 'number') {
+        node.letterSpacing = { unit: 'PIXELS', value: styleObj.kerning ?? 0 }
+      }
       if (styleObj.alignment) {
         const map = { left: 'LEFT', center: 'CENTER', right: 'RIGHT', justify: 'JUSTIFIED' }
         const mapped = map[String(styleObj.alignment).toLowerCase()]
@@ -1289,6 +1292,14 @@ ${SKETCH_RECTANGLE_SOURCE}  function applyStyleObject(node, styleObj) {
             })
         }
         if (prop === 'fontSize' && node.type === 'TEXT') return node.fontSize
+        if (prop === 'fontFamily' && node.type === 'TEXT') {
+          const name = node.fontName
+          return name && typeof name.family === 'string' ? name.family : undefined
+        }
+        if (prop === 'kerning' && node.type === 'TEXT') {
+          const spacing = node.letterSpacing
+          return spacing && spacing.unit === 'PIXELS' ? spacing.value : null
+        }
         if (prop === 'textColor' && node.type === 'TEXT') {
           const fills = node.fills
           return Array.isArray(fills) && fills[0] ? rgbaToSketchHex(fills[0].color, fills[0].opacity) : '#000000ff'
