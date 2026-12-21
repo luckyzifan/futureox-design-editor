@@ -266,36 +266,47 @@ test('#4720 dev-mode annotations created in English are authored as Local user',
 test('#4721 a linked selection color keeps its swatch and value, with a compact icon convert action', async () => {
   interfacePreference.set({ locale: 'en' })
   const doc = blank('Linked selection color')
-  const rect = node('rectangle', 0, 0, 80, 60)
-  rect.fills = [paint('#d9d8b8')]
-  rect.styleRefs = { fills: 'style-1' }
-  doc.nodes = { [rect.id]: rect }
-  doc.pages[0].children = [rect.id]
+  // One plain leaf layer edits its own colors in Fill/Stroke (#4649); the shared
+  // row is shown once several layers share one fill style.
+  const first = node('rectangle', 0, 0, 80, 60)
+  const second = node('rectangle', 100, 0, 80, 60)
+  for (const rect of [first, second]) {
+    rect.fills = [paint('#d9d8b8')]
+    rect.styleRefs = { fills: 'style-1' }
+  }
+  const ids = [first.id, second.id]
+  doc.nodes = { [first.id]: first, [second.id]: second }
+  doc.pages[0].children = ids
   const owned = new Editor(doc)
   editor = owned
-  owned.select([rect.id])
+  owned.select(ids)
   const host = await mount(<PendingEditContext.Provider value={owned}><SelectionColorsPanel editor={owned} /></PendingEditContext.Provider>)
-  const row = host.querySelector<HTMLElement>('.selection-color-row')!
-  const swatch = row.querySelector<HTMLElement>('.linked-color-swatch')!
+  const row = host.querySelector<HTMLElement>('.selection-color-row')
+  expect(row).not.toBeNull()
+  const swatch = row!.querySelector<HTMLElement>('.linked-color-swatch')
   expect(swatch).not.toBeNull()
-  expect(swatch.style.background).toBeTruthy()
-  expect(row.querySelector('.linked-color')!.textContent).toBe('D9D8B8')
-  const convert = row.querySelector<HTMLButtonElement>('.selection-color-convert')!
-  expect(convert.getAttribute('aria-label')).toBe('Convert to local color')
-  expect(convert.getAttribute('title')).toContain('Convert to local color')
+  expect(swatch!.style.background).toBeTruthy()
+  expect(row!.querySelector('.linked-color')!.textContent).toBe('D9D8B8')
+  const convert = row!.querySelector<HTMLButtonElement>('.selection-color-convert')
+  expect(convert).not.toBeNull()
+  expect(convert!.getAttribute('aria-label')).toBe('Convert to local color')
+  expect(convert!.getAttribute('title')).toContain('Convert to local color')
   // Icon-only: the long text button that squeezed the value is gone.
-  expect(convert.textContent!.trim()).toBe('')
-  await act(async () => convert.click())
-  expect(owned.state.doc.nodes[rect.id].styleRefs).toBeUndefined()
-  expect(owned.state.doc.nodes[rect.id].fills[0].color).toBe('#d9d8b8')
+  expect(convert!.textContent!.trim()).toBe('')
+  await act(async () => convert!.click())
+  for (const id of ids) {
+    expect(owned.state.doc.nodes[id].styleRefs).toBeUndefined()
+    expect(owned.state.doc.nodes[id].fills[0].color).toBe('#d9d8b8')
+  }
   expect(owned.canUndo).toBe(true)
   await act(async () => root?.unmount())
   interfacePreference.reset()
   owned.undo()
   const zh = await mount(<PendingEditContext.Provider value={owned}><SelectionColorsPanel editor={owned} /></PendingEditContext.Provider>)
-  const zhConvert = zh.querySelector<HTMLButtonElement>('.selection-color-convert')!
-  expect(zhConvert.getAttribute('aria-label')).toBe('转为本地颜色')
-  expect(zhConvert.textContent!.trim()).toBe('')
+  const zhConvert = zh.querySelector<HTMLButtonElement>('.selection-color-convert')
+  expect(zhConvert).not.toBeNull()
+  expect(zhConvert!.getAttribute('aria-label')).toBe('转为本地颜色')
+  expect(zhConvert!.textContent!.trim()).toBe('')
   expect(zh.querySelector<HTMLElement>('.linked-color-swatch')).not.toBeNull()
 })
 
