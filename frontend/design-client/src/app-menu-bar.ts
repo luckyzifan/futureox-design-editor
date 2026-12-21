@@ -589,7 +589,10 @@ const trailingMenus = (sketch = false): AppMenu[] => [
       sep,
       cmd('sketch-start-mcp-server', '启动 MCP 服务器', 'Start MCP Server', 'sketch-start-mcp-server', mcpGroup),
       cmd('sketch-copy-layer-id', '拷贝图层 ID', 'Copy Layer ID', 'sketch-copy-layer-id', developerGroup),
-    ] : [cmd('plugins', '打开插件宿主…', 'Open plugin host…', 'plugins')],
+    ] : [
+      cmd('plugins', '打开插件宿主…', 'Open plugin host…', 'plugins'),
+      cmd('figma-run-last-plugin', '运行上一个插件', 'Run Last Plugin', 'figma-run-last-plugin'),
+    ],
   },
   ...(!sketch ? [{
     id: 'automation',

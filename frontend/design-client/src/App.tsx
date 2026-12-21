@@ -1675,6 +1675,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       'interface-scale-in': () => changeInterfaceScale('interface-scale-in'),
       'interface-scale-out': () => changeInterfaceScale('interface-scale-out'),
       'interface-scale-reset': () => changeInterfaceScale('interface-scale-reset'),
+      'figma-run-last-plugin': () => uiMode === 'figma' && !showHome && !menu && ready && !switching && !largeDocument && !source && !modalOwnsKeyboard(document.activeElement) && handleSketchPluginCommand('figma-run-last-plugin', { editor, desktop, uiMode, setMenu, setPluginPanelView, setPluginLaunch, pluginLaunchToken }),
     })
     const onKey = (event: KeyboardEvent) => {
       // The panel and interface-scale chords are Figma-only. Sketch keeps its
@@ -1715,7 +1716,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       window.removeEventListener('keydown', onKey, true)
       registerChromeCommands(undefined)
     }
-  }, [uiMode, editor, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale, openLibraries])
+  }, [uiMode, editor, desktop, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, menu, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale, openLibraries])
   useEffect(() => {
     // Shift+Space previews beside the canvas. Option-Command-Return presents.
     if (uiMode !== 'figma' || showHome || !ready || largeDocument) return
@@ -3281,7 +3282,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const vectorChrome = vectorEditChrome(s.tool, s.vectorEditLatched ?? false)
   const figmaVectorEdit = uiMode === 'figma' && !figmaDev && vectorChrome.active
   const figmaViewsFloat = uiMode === 'figma' && !uiMinimized && !figmaVectorEdit
-  const figmaZoomDocked = figmaInspectorDocked && !figmaViewsFloat
+  const figmaZoomDocked = figmaInspectorDocked
   const figmaPreviewDocked = figmaInspectorDocked
   const documentNameField = <DraftInput
             aria-label={menuText.documentName}
@@ -3313,7 +3314,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </button>
   const previewPrototype = uiMode === 'figma' && <button type="button" className="prototype-preview-button" aria-label={locale === 'en' ? 'Preview prototype' : '预览原型'} title={locale === 'en' ? 'Preview prototype' : '预览原型'}
             disabled={!canPreviewPrototype} onClick={() => setShowPrototype({ kind: 'inline' })}><Play size={16} /><span>{locale === 'en' ? 'Preview' : '预览'}</span></button>
-  const figmaZoom = <div ref={setFigmaZoomHost} className={figmaViewsFloat ? 'figma-view-zoom' : 'properties-zoom'}
+  const figmaZoom = <div ref={setFigmaZoomHost} className="properties-zoom"
     data-testid={figmaZoomDocked ? 'figma-docked-zoom' : undefined}
     onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
     onKeyDown={event => event.stopPropagation()} />
@@ -3440,7 +3441,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       codeToolLabel={codeToolLabel}
       sidebarUtilities={figmaNameInSidebar && !figmaDraw}
       codeToolKey={codeToolKey}
-      figmaZoom={figmaZoom}
       placeVideoInput={placeVideoInput}
       chooseTool={chooseTool}
       exitVectorEdit={exitVectorEdit}
@@ -3803,7 +3803,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </span>
           {uiMode === 'sketch' && sketchComponentsVisible && agentLauncher}
           {uiMode === 'figma' && uiMinimized && agentLauncher}
-          {uiMode === 'figma' && !figmaViewsFloat && !figmaZoomDocked && figmaZoom}
+          {uiMode === 'figma' && !figmaZoomDocked && !showHome && !figmaChromeHidden && figmaZoom}
           {!figmaPreviewDocked && previewPrototype}
           {uiMode === 'figma' && !figmaPreviewDocked && presentationChoices}
           {!figmaInspectorDocked && workspaceExport}

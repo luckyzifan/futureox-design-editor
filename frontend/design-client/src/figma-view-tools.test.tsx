@@ -104,26 +104,68 @@ test('Figma zoom accepts absolute percentages and keeps decimal percentages', as
   expect(editor!.canUndo).toBe(false)
 })
 
-test('Figma keeps canvas navigation above the toolbar with either inspector state and Sketch uses the header', async () => {
+test('#4853 Figma zoom percentage sits at the right end of the inspector tabs and keeps its view popover usable', async () => {
+  await openEditor()
+  const docked = () => document.querySelector<HTMLElement>('[data-testid="figma-docked-zoom"]')
+  const tabs = document.querySelector<HTMLElement>('.properties-tabs')!
+  expect(docked()).not.toBeNull()
+  expect(tabs.lastElementChild).toBe(docked())
+  expect(tabs.querySelector('.properties-tab-buttons')).not.toBeNull()
+  expect(readout()?.closest('.properties-zoom')?.parentElement).toBe(tabs)
+  expect(readout()?.closest('.floating-toolbar')).toBeNull()
+
+  await act(async () => readout()!.click())
+  const details = readout()!.closest('details')!
+  expect(details.open).toBe(true)
+  expect(details.querySelector('input[role="spinbutton"]')).not.toBeNull()
+  const preset = (percent: number) => [...details.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => button.textContent?.includes(`${percent}%`))!
+  await act(async () => preset(200).click())
+  expect(readout()?.textContent).toBe('200%')
+  expect(details.open).toBe(false)
+
+  const toggle = document.querySelector<HTMLButtonElement>('.canvas-panel-toggle.right')!
+  await act(async () => toggle.click())
+  expect(readout()?.closest('.editor-header')).not.toBeNull()
+  expect(readout()?.closest('.floating-toolbar')).toBeNull()
+  expect(docked()).toBeNull()
+  await act(async () => readout()!.click())
+  const headerDetails = readout()!.closest('details')!
+  expect(headerDetails.querySelector('input[role="spinbutton"]')).not.toBeNull()
+  await act(async () => [...headerDetails.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => button.textContent?.includes('100%'))!.click())
+  expect(readout()?.textContent).toBe('100%')
+
+  await act(async () => toggle.click())
+  expect(readout()?.closest('.properties-tabs')).not.toBeNull()
+  expect(docked()).not.toBeNull()
+})
+
+test('Figma keeps zoom in the inspector tabs and the hand tool above the toolbar, while Sketch uses the header', async () => {
   await openEditor()
   expect(document.querySelector('.editor-shell')?.getAttribute('data-ui-mode')).toBe('figma')
   expect(readout()?.textContent).toMatch(/%$/)
   expect(group()).not.toBeNull()
-  expect(document.querySelector('[data-testid="figma-docked-zoom"]')).toBeNull()
-  expect(readout()?.closest('[data-testid="figma-view-tools"]')).toBe(group())
-  const toggle = document.querySelector<HTMLButtonElement>('.canvas-panel-toggle.right')!
-  await act(async () => toggle.click())
-  expect(toggle.getAttribute('aria-expanded')).toBe('false')
   expect(group()?.closest('.canvas-workspace .floating-toolbar')).not.toBeNull()
-  expect(readout()?.closest('[data-testid="figma-view-tools"]')).toBe(group())
+  expect(document.querySelector('[data-testid="figma-docked-zoom"]')).not.toBeNull()
+  expect(readout()?.closest('.properties-tabs')).not.toBeNull()
+  expect(readout()?.closest('[data-testid="figma-view-tools"]')).toBeNull()
   const hand = group()?.querySelector('button')!
   await act(async () => hand.click())
   expect(editor?.state.tool).toBe('hand')
   expect(hand.getAttribute('aria-pressed')).toBe('true')
 
+  const toggle = document.querySelector<HTMLButtonElement>('.canvas-panel-toggle.right')!
+  await act(async () => toggle.click())
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  expect(readout()?.closest('.editor-header')).not.toBeNull()
+  expect(readout()?.closest('.floating-toolbar')).toBeNull()
+  expect(document.querySelector('[data-testid="figma-docked-zoom"]')).toBeNull()
+
   await act(async () => toggle.click())
   expect(toggle.getAttribute('aria-expanded')).toBe('true')
-  expect(readout()?.closest('[data-testid="figma-view-tools"]')).toBe(group())
+  expect(readout()?.closest('.properties-tabs')).not.toBeNull()
+  expect(document.querySelector('[data-testid="figma-docked-zoom"]')).not.toBeNull()
 
   await act(async () => button('Sketch').click())
   expect(document.querySelector('.editor-shell')?.getAttribute('data-ui-mode')).toBe('sketch')
@@ -149,7 +191,7 @@ test('Figma keeps canvas navigation above the toolbar with either inspector stat
   expect(editor?.state.tool).toBe('rectangle')
 
   await act(async () => button('Figma').click())
-  expect(readout()?.closest('[data-testid="figma-view-tools"]')).toBe(group())
+  expect(readout()?.closest('.properties-tabs')).not.toBeNull()
   expect(document.querySelector('.sketch-window-tools')).toBeNull()
   expect(document.querySelector('button[aria-label="预览"]')).toBeNull()
   expect(document.querySelector('.prototype-preview-button')).not.toBeNull()

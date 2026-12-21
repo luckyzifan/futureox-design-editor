@@ -88,7 +88,6 @@ export type AppDesignToolbarProps = {
   codeToolLabel: string
   sidebarUtilities?: boolean
   codeToolKey: string
-  figmaZoom: ReactNode
   placeVideoInput: RefObject<HTMLInputElement | null>
   chooseTool: (tool: Tool) => void
   exitVectorEdit: () => void
@@ -151,7 +150,6 @@ export function AppDesignToolbar({
   codeToolLabel,
   sidebarUtilities,
   codeToolKey,
-  figmaZoom,
   placeVideoInput,
   chooseTool,
   exitVectorEdit,
@@ -383,7 +381,6 @@ export function AppDesignToolbar({
           title={handToolLabel} disabled={toolbarDisabled} onClick={() => chooseTool('hand')}>
           <toolGlyph.hand size={16} aria-hidden="true" />
         </button>}
-        {figmaZoom}
       </div>}
       {!figmaDev && figmaDraw && !toolbarDisabled && (s.tool === 'pencil'
         ? <DrawPencilToolbar editor={editor} />
