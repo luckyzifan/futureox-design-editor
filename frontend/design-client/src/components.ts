@@ -72,6 +72,7 @@ export const overrideFields = [
   'clip',
   'mask',
   'repeat',
+  'spatial',
 ] as const
 const same = (a: unknown, b: unknown) => Object.is(a, b) || JSON.stringify(a) === JSON.stringify(b)
 export type PropertyEditScope = { before: DesignDocument; after: DesignDocument; ids: string[]; parents: ParentMap; definitions: Set<string> }
@@ -269,16 +270,27 @@ export function setOverride(
 }
 
 /** Binding a variable on an instance must remove the literal override for the
- * same path; otherwise the explicit value keeps winning over the new binding. */
+ * same path; otherwise the explicit value keeps winning over the new binding.
+ * Compound overrides are stored under their top-level field (`fills`,
+ * `layout`, ...) even when the bound path is `fills.0.color`, so clear the
+ * owning compound entry as well. */
 export function clearBindingOverride(d: DesignDocument, id: string, path: string) {
   const node = d.nodes[id]
   const owner = node?.instanceOrigin?.owner ?? (node?.instance && !node.instanceOrigin ? id : undefined)
   const key = node?.instanceOrigin?.key ?? '$root'
   const instance = owner ? d.nodes[owner]?.instance : undefined
   const fields = instance?.overrides?.[key]
-  if (!owner || !instance || !fields || !Object.hasOwn(fields, path)) return
+  if (!owner || !instance || !fields) return
+  const matching = new Set<string>()
+  if (Object.hasOwn(fields, path)) matching.add(path)
+  let ancestor = path
+  while (ancestor.includes('.')) {
+    ancestor = ancestor.slice(0, ancestor.lastIndexOf('.'))
+    if (Object.hasOwn(fields, ancestor)) matching.add(ancestor)
+  }
+  if (!matching.size) return
   const next = { ...fields }
-  delete next[path]
+  for (const field of matching) delete next[field]
   editInstance(d, owner, (i) => {
     if (Object.keys(next).length) i.overrides[key] = next
     else delete i.overrides[key]
@@ -656,9 +668,33 @@ export function detach(d: DesignDocument, id: string, previous = d) {
   const parents = allParents(d)
   const def = definitionOwner(d, parents.get(id) || '', parents)
   const prefix = def ? (root.componentKey || id) + '/' : ''
+  const overrides = root.instance.overrides || {}
   for (const n of Object.values(d.nodes)) {
     if (n.instanceOrigin?.owner !== id) continue
-    n.componentKey = prefix + n.instanceOrigin.key
+    const originKey = n.instanceOrigin.key
+    // A nested instance remains a live owner after detaching the outer
+    // instance. Move every override stored for its subtree into its own table
+    // using template-relative paths so reset and re-expansion keep provenance.
+    if (n.instance && d.nodes[n.instance.componentId]?.component) {
+      const next = cloneValue(n.instance)
+      next.overrides ??= {}
+      next.propertyValues ??= {}
+      const rootFields = overrides[originKey]
+      if (rootFields) {
+        const { swapComponent: _swap, propertyValues: values, ...fields } = rootFields
+        if (values && typeof values === 'object')
+          Object.assign(next.propertyValues, cloneValue(values) as Record<string, string | boolean>)
+        if (Object.keys(fields).length)
+          next.overrides.$root = { ...next.overrides.$root, ...cloneValue(fields) }
+      }
+      for (const [path, fields] of Object.entries(overrides)) {
+        if (path === originKey || !path.startsWith(originKey + '/')) continue
+        const relative = path.slice(originKey.length + 1)
+        next.overrides[relative] = { ...next.overrides[relative], ...cloneValue(fields) }
+      }
+      n.instance = next
+    }
+    n.componentKey = prefix + originKey
     delete n.instanceOrigin
     // A nested component instance stays a live, independently editable instance.
     // Deleting `instance` here destroyed every nested button/icon; only children
@@ -971,7 +1007,7 @@ export function swapInstance(d: DesignDocument, id: string, target: string, sket
       // Keep the parent instance's instance-swap property value in sync with a
       // direct nested replacement. Otherwise the controlled property select
       // still shows the old component and choosing it again is a no-op (#2623).
-      const properties = d.nodes[i.componentId]?.component?.properties || {}
+      const properties = effectiveComponentProperties(d, i.componentId)
       for (const [propId, p] of Object.entries(properties))
         if (p.kind === 'instance-swap' &&
             (p.targetKey === o.key || p.alsoTargets?.includes(o.key)))
@@ -1067,7 +1103,7 @@ export function resetInstance(d: DesignDocument, id: string) {
     editInstance(d, owner, (i) => {
       for (const k of Object.keys(i.overrides))
         if (k === prefix || k.startsWith(prefix + '/')) delete i.overrides[k]
-      const props = d.nodes[i.componentId].component!.properties
+      const props = effectiveComponentProperties(d, i.componentId)
       for (const [key, p] of Object.entries(props))
         if (p.targetKey === prefix || p.targetKey.startsWith(prefix + '/') ||
             p.alsoTargets?.some(target => target === prefix || target.startsWith(prefix + '/')))
@@ -1075,6 +1111,29 @@ export function resetInstance(d: DesignDocument, id: string) {
     })
     resetNested(prefix)
   }
+}
+
+/** Whether resetting this instance (or nested instance) would clear any
+ * explicit overrides, including entries owned by its outer materialized root. */
+export function instanceHasChanges(d: DesignDocument, id: string): boolean {
+  const n = d.nodes[id]
+  if (!n?.instance) return false
+  if (Object.keys(n.instance.overrides || {}).length || Object.keys(n.instance.propertyValues || {}).length)
+    return true
+  const origin = n.instanceOrigin
+  if (!origin) return false
+  const ownerNode = d.nodes[origin.owner]
+  const owner = ownerNode?.instance
+  if (!owner) return false
+  if (Object.keys(owner.overrides || {}).some(path => path === origin.key || path.startsWith(origin.key + '/')))
+    return true
+  const properties = effectiveComponentProperties(d, owner.componentId)
+  for (const [propId, p] of Object.entries(properties)) {
+    if (!Object.hasOwn(owner.propertyValues || {}, propId)) continue
+    if ([p.targetKey, ...(p.alsoTargets ?? [])].some(key => key === origin.key || key.startsWith(origin.key + '/')))
+      return true
+  }
+  return false
 }
 
 /** Promote transferable overrides and retain local changes that were not written. */
@@ -1095,11 +1154,14 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
     patches.set(targetId, patch)
   }
   const component = cloneValue(main.component)
+  const effectiveProps = effectiveComponentProperties(d, main.id)
+  const owningSet = family(d, main.id)
+  let setProps: Record<string, ComponentProperty> | undefined
   const fieldForProperty = (prop: ComponentProperty) =>
     prop.kind === 'text' ? 'text' : prop.kind === 'boolean' ? 'visible' : 'swapComponent'
   const sharedFields = new Map<string, boolean>()
   const promotedFields = new Map<string, string | boolean>()
-  for (const prop of Object.values(component.properties)) {
+  for (const prop of Object.values(effectiveProps)) {
     if (prop.unbound) continue
     const field = fieldForProperty(prop)
     const keys = [prop.targetKey, ...(prop.alsoTargets ?? [])]
@@ -1110,7 +1172,7 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
   }
   let properties = false
   for (const [propId, value] of Object.entries(instance.propertyValues)) {
-    const prop = component.properties[propId]
+    const prop = effectiveProps[propId]
     if (!prop || prop.unbound) continue
     const keys = [prop.targetKey, ...(prop.alsoTargets ?? [])]
     const targetIds = keys.map(key => targets.get(key))
@@ -1123,10 +1185,15 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
       if (typeof value !== (field === 'text' ? 'string' : 'boolean')) continue
       for (const targetId of targetIds) addPatch(targetId, field, value)
     }
-    prop.defaultValue = value
+    if (owningSet?.componentSetProperties?.[propId]) {
+      const next = setProps ??= cloneValue(owningSet.componentSetProperties!)
+      next[propId].defaultValue = value
+    } else if (component.properties[propId]) {
+      component.properties[propId].defaultValue = value
+      properties = true
+    }
     for (const key of keys) promotedFields.set(`${key}:${field}`, value)
     delete remaining.propertyValues[propId]
-    properties = true
   }
   for (const [key, values] of Object.entries(instance.overrides)) {
     const targetId = targets.get(key)
@@ -1171,6 +1238,7 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
     if (d.nodes[targetId].instance?.componentId !== replacement) swapInstance(d, targetId, replacement)
   }
   if (properties) d.nodes[main.id] = { ...d.nodes[main.id], component }
+  if (setProps && owningSet) d.nodes[owningSet.id] = { ...d.nodes[owningSet.id], componentSetProperties: setProps }
   d.nodes[ownerId] = { ...d.nodes[ownerId], instance: remaining }
   return true
 }
@@ -1194,9 +1262,9 @@ function targetNode(d: DesignDocument, targets: Map<string, string>, key: string
   return d.nodes[id]
 }
 function clearPropertyField(overrides: ComponentInstance['overrides'], keys: Set<string>, field: string) {
-  for (const [path, fields] of Object.entries(overrides)) {
+  for (const path of keys) {
+    const fields = overrides[path]
     if (!fields || !Object.hasOwn(fields, field)) continue
-    if (!keys.has(path) && ![...keys].some(key => key && path.endsWith('/' + key))) continue
     delete fields[field]
     if (!Object.keys(fields).length) delete overrides[path]
   }
@@ -1221,14 +1289,16 @@ export function setProperty(d: DesignDocument, id: string, key: string, value: s
       },
     })
     editInstance(d, o.owner, (i) => {
-      if (keys.size) {
-        clearPropertyField(i.overrides, keys, field)
-        clearPropertyField(
-          i.overrides,
-          new Set([...keys].flatMap(target => [`${o.key}/${target}`, `${o.key}/$root/${target}`])),
-          field,
-        )
-      }
+      if (!keys.size) return
+      // Only the edited nested instance's own scope can stale-shadow this
+      // property. Sibling instances may legitimately share a template key.
+      clearPropertyField(
+        i.overrides,
+        new Set([...keys].map(target => `${o.key}/${target}`)),
+        field,
+      )
+      // Legacy/$root-prefixed spellings address the same nested target.
+      clearPropertyField(i.overrides, new Set([...keys].map(target => `${o.key}/$root/${target}`)), field)
     })
   } else
     editInstance(d, id, (i) => {
@@ -1339,6 +1409,11 @@ export function defineComponentSetProperty(
   if (!set?.componentSet) throw new Error('请选择组件集')
   const trimmedName = name.trim()
   if (!trimmedName) throw new Error('请输入属性名称')
+  if (kind === 'instance-swap') {
+    const only = typeof defaultValue === 'string' ? d.nodes[defaultValue] : undefined
+    if (!only?.component) throw new Error('实例替换默认组件不存在')
+    if (family(d, only.id)?.id === setId) throw new Error('实例替换默认组件不能来自当前组件集')
+  }
   const setProps = (set.componentSetProperties ??= {})
   if (Object.values(setProps).some(p => p.name === trimmedName)) throw new Error('属性名称已存在')
   const members = variantMembers(d, set)
@@ -1419,7 +1494,7 @@ function overrideComponent(
     }
     const target = source.nodes[templateMap(source, componentId).get(key) || '']
     if (!target?.instance) return undefined
-    const properties = source.nodes[componentId]?.component?.properties || {}
+    const properties = effectiveComponentProperties(source, componentId)
     componentId = target.instance.componentId
     for (const [id, property] of Object.entries(properties)) {
       const value = values[id] ?? property.defaultValue
@@ -1441,15 +1516,58 @@ function overrideComponent(
   }
   return componentId
 }
-export function remapReferences(n: DesignNode, ids: Map<string, string>, source: DesignDocument) {
+export function remapReferences(
+  n: DesignNode,
+  ids: Map<string, string>,
+  source: DesignDocument,
+  templateKeyPolicy: 'clone' | 'source' = 'clone',
+) {
   const mapped = (id: string) => ids.get(id) || id
   // Property values can be literal strings, including strings equal to a UUID.
   // Only instance-swap properties represent component references.
+  const propertyCache = new Map<string, Record<string, ComponentProperty>>()
   const remapValues = (values: Record<string, unknown>, componentId: string | undefined) => {
-    const properties = source.nodes[componentId || '']?.component?.properties || {}
+    const cacheKey = componentId || ''
+    let properties = propertyCache.get(cacheKey)
+    if (!properties) {
+      properties = effectiveComponentProperties(source, cacheKey)
+      propertyCache.set(cacheKey, properties)
+    }
     for (const [key, value] of Object.entries(values))
       if (properties[key]?.kind === 'instance-swap' && typeof value === 'string')
         values[key] = mapped(value)
+  }
+  if (n.component) {
+    const oldRootId = source.nodes[n.id]
+      ? n.id
+      : [...ids].find(([, next]) => next === n.id)?.[0] ?? n.id
+    const remapTemplateKey = (componentId: string, entry: string) => {
+      let current = componentId
+      return entry.split('/').map(segment => {
+        if (!current) return segment
+        const root = source.nodes[current]
+        let found: DesignNode | undefined
+        const stack = root && !root.instance ? [...root.children].reverse() : []
+        while (stack.length) {
+          const id = stack.pop() as string
+          const candidate = source.nodes[id]
+          if (!candidate) continue
+          const key = candidate.componentKey || candidate.id
+          if (key === segment || candidate.id === segment) { found = candidate; break }
+          if (!candidate.instance) for (const child of [...candidate.children].reverse()) stack.push(child)
+        }
+        if (!found) { current = ''; return segment }
+        const next = templateKeyPolicy === 'source'
+          ? found.componentKey || found.id
+          : found.componentKey || mapped(found.id)
+        current = found.instance?.componentId || ''
+        return next
+      }).join('/')
+    }
+    if (n.component.exposedInstances)
+      n.component.exposedInstances = n.component.exposedInstances.map(key => remapTemplateKey(oldRootId, key))
+    if (n.component.disabledOverrides)
+      n.component.disabledOverrides = n.component.disabledOverrides.map(key => remapTemplateKey(oldRootId, key))
   }
   if (n.instance) {
     const componentId = n.instance.componentId
@@ -1504,15 +1622,22 @@ export function remapReferences(n: DesignNode, ids: Map<string, string>, source:
     }
   }
 }
-export function variantSet(d: DesignDocument, ids: string[], page: string, locale?: 'en' | 'zh-CN'): string {
+export function variantSet(d: DesignDocument, ids: string[], page: string, locale?: 'en' | 'zh-CN', destination?: { parentId?: string; index?: number }): string {
   const sketch = !!locale
-  if (!ids.length || ids.some((id) => !d.nodes[id].component)) throw new Error('请选择主组件')
-  const parents = allParents(d),
-    parent = parents.get(ids[0]) || page
-  if (ids.some((id) => (parents.get(id) || page) !== parent))
+  if (!ids.length || ids.some((id) => !d.nodes[id]?.component)) throw new Error('请选择主组件')
+  const parents = allParents(d)
+  const parent = destination?.parentId ?? parents.get(ids[0]) ?? page
+  if (!destination?.parentId && ids.some((id) => (parents.get(id) || page) !== parent))
     throw new Error('组件必须位于同一容器')
-  const list = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
-  if (d.nodes[parent]?.componentSet) return parent
+  const parentNode = d.nodes[parent]
+  const targetPage = d.pages.find((p) => p.id === parent)
+  if (!parentNode && !targetPage) throw new Error('组件集父容器不存在')
+  if (parentNode?.componentSet && !destination?.parentId) return parent
+  for (let at: string | undefined = parent; at && d.nodes[at]; at = parents.get(at)) {
+    if (ids.includes(at)) throw new Error('组件集不能放入所选组件内部')
+  }
+  const list = parentNode?.children ?? targetPage?.children
+  if (!list) throw new Error('组件集父容器不存在')
   const pm = worldMatrix(d, parent, parents),
     b = bounds(
       ids.flatMap((id) =>
@@ -1528,11 +1653,20 @@ export function variantSet(d: DesignDocument, ids: string[], page: string, local
   set.fills = []
   set.componentSet = true
   set.transform = multiply(inverse(pm), translate(b.x - left, b.y - top))
-  const wm = multiply(pm, set.transform),
-    at = Math.min(...ids.map((id) => list.indexOf(id)))
+  const existingInTarget = ids.map((id) => list.indexOf(id)).filter((index) => index >= 0)
+  const defaultAt = existingInTarget.length ? Math.min(...existingInTarget) : list.length
+  const requestedAt = destination?.index === undefined ? defaultAt : Math.max(0, Math.floor(destination.index))
+  for (const id of ids) {
+    const oldParent = parents.get(id) ?? page
+    const oldList = d.nodes[oldParent]?.children ?? d.pages.find((p) => p.id === oldParent)?.children
+    const position = oldList?.indexOf(id) ?? -1
+    if (oldList && position >= 0) oldList.splice(position, 1)
+  }
+  const wm = multiply(pm, set.transform)
+  const at = Math.max(0, Math.min(list.length, requestedAt))
   const firstVariant = d.nodes[list[at]]
   const brokeSiblingChain = !!firstVariant && !firstVariant.mask && firstVariant.maskChain === 'break'
-  if ((!d.nodes[parent] && hasOpenSiblingMaskChain(d, list, at)) || brokeSiblingChain) {
+  if ((!parentNode && hasOpenSiblingMaskChain(d, list, at)) || brokeSiblingChain) {
     set.maskChain = 'break'
     ensureSchema4(d)
   }
@@ -1542,7 +1676,6 @@ export function variantSet(d: DesignDocument, ids: string[], page: string, local
     if (naming) d.nodes[id].name = Object.values(naming.properties[i]).join('/')
     d.nodes[id].component!.variants = naming?.properties[i] ?? { 状态: i === 0 ? '默认' : `变体 ${i + 1}` }
     if (!d.nodes[id].mask) delete d.nodes[id].maskChain
-    list.splice(list.indexOf(id), 1)
   })
   set.children = [...ids]
   d.nodes[set.id] = set
@@ -1643,6 +1776,43 @@ export function addVariant(d: DesignDocument, id: string, page: string, locale?:
   set.width = Math.max(set.width, n.transform[4] + n.width + 24)
   set.children.push(copy)
   return copy
+}
+/** A copied variant member stays a main component inside its owning set. Give it
+ * a unique variant combination/name and carry set-property target bindings so
+ * the document remains valid and the copy resolves set-level properties. */
+export function adoptDuplicatedVariant(d: DesignDocument, setId: string, sourceId: string, copyId: string) {
+  const set = d.nodes[setId], source = d.nodes[sourceId], copy = d.nodes[copyId]
+  if (!set?.componentSet || !source?.component || !copy?.component) return
+  const variants = copy.component.variants
+  const axes = Object.keys(variants)
+  if (axes.length) {
+    const axis = axes[0]
+    const members = variantMembers(d, set).filter(id => id !== copyId)
+    const taken = new Set<string>()
+    for (const id of members) {
+      const value = d.nodes[id]?.component?.variants[axis]
+      if (typeof value === 'string') taken.add(value)
+    }
+    let index = 2
+    while (taken.has(`变体 ${index}`)) index++
+    const value = `变体 ${index}`
+    variants[axis] = value
+    copy.name = `${source.name.slice(0, 200 - value.length - 3)} / ${value}`
+  }
+  if (set.componentSetProperties) {
+    const targets = templateMap(d, copyId)
+    const setProps = cloneValue(set.componentSetProperties)
+    let changed = false
+    for (const prop of Object.values(setProps)) {
+      const srcKeys = prop.variantTargets?.[sourceId]
+      if (!srcKeys?.length) continue
+      const matching = srcKeys.filter(key => targets.has(key))
+      if (!matching.length) continue
+      prop.variantTargets = { ...prop.variantTargets, [copyId]: matching }
+      changed = true
+    }
+    if (changed) d.nodes[setId] = { ...set, componentSetProperties: setProps }
+  }
 }
 export function switchVariant(d: DesignDocument, instanceId: string, axis: string, value: string,
   sketch?: 'en' | 'zh-CN', keepSize?: boolean) {
@@ -1768,7 +1938,7 @@ function importDependencies(
   }
   for (const id of needed) {
     const n = cloneValue(source.nodes[id])
-    remapReferences(n, nodeIds, source)
+    remapReferences(n, nodeIds, source, 'source')
     remapDesignDependencies(n, designSystem)
     n.id = definitionIds.get(id)!
     n.children = n.children

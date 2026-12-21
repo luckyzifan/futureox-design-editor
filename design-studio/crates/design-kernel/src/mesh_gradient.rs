@@ -154,10 +154,17 @@ impl MeshGradient {
             return Err("Mesh gradient requires 2–8 rows and columns".into());
         }
         let patches = self.patches(settings)?;
-        let color_space = match settings {
-            Some(settings) if settings.uses_encoded_p3() => "display-p3",
-            Some(_) => "srgb-linear",
-            None => "srgb",
+        // Sampled colours are stored in the document's picker-supported
+        // display space (encoded sRGB or Display P3) whenever the converted
+        // values remain inside that space. This keeps newly inserted mesh
+        // vertices editable; genuinely out-of-range HDR/wide-gamut values keep
+        // their exact extended linear sRGB representation instead of clamping.
+        let display_target = match settings {
+            Some(settings) if settings.document_space == ColorSpace::DisplayP3 => {
+                Some((ColorSpace::DisplayP3, "display-p3"))
+            }
+            Some(_) => Some((ColorSpace::Srgb, "srgb")),
+            None => None,
         };
         let mut points = Vec::with_capacity(rows * columns);
         for row in 0..rows {
@@ -178,6 +185,31 @@ impl MeshGradient {
                 let pos = patch.eval_pos(s, t);
                 let pixel = patch.eval_color(s, t);
                 let [r, g, b] = pixel.rgb();
+                let (color_space, channels) = match (settings, display_target) {
+                    (Some(settings), Some((space, label))) => {
+                        let encoded_p3 =
+                            settings.uses_encoded_p3() && space == ColorSpace::DisplayP3;
+                        let working = [f64::from(r), f64::from(g), f64::from(b)];
+                        let converted = if encoded_p3 {
+                            working
+                        } else {
+                            settings.from_working(working, space)
+                        };
+                        if converted
+                            .iter()
+                            .all(|value| value.is_finite() && (0. ..=1.).contains(value))
+                        {
+                            (label, converted.map(|value| value as f32))
+                        } else if encoded_p3 {
+                            let linear = settings.from_working(working, ColorSpace::LinearSrgb);
+                            ("srgb-linear", linear.map(|value| value as f32))
+                        } else {
+                            ("srgb-linear", [r, g, b])
+                        }
+                    }
+                    _ => ("srgb", [r, g, b]),
+                };
+                let [r, g, b] = channels;
                 points.push(MeshPoint {
                     x: pos.x,
                     y: pos.y,

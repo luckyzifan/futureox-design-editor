@@ -1,5 +1,6 @@
 import {expect,test,vi,afterEach} from 'vitest'
-import {blank,node,paint,defaultTextStyle,validateDocument,uid} from './model'
+import {blank,node,paint,stroke,defaultLayout,defaultTextStyle,validateDocument,uid} from './model'
+import {defaultColorSettings} from './color'
 import {copyProperties,pasteProperties,readProperties} from './property-clipboard'
 import {Editor} from './engine'
 import {dispatchEditorCommand} from './editor-commands'
@@ -85,6 +86,64 @@ test('pasting a video fill preserves original local media and promotes the desti
   expect(validateDocument(target).schemaVersion).toBe(34)
   expect(target.nodes[destination.id].fills).toEqual(original.fills)
 })
+test('#4415 property clipboard scopes auto layout to containers and preserves target layout both ways', () => {
+  const doc = blank('layout clipboard')
+  doc.schemaVersion = 7
+  const frame = node('frame', 0, 0, 240, 120)
+  frame.layout = { ...defaultLayout(), mode: 'horizontal', gap: 12, padding: [8, 8, 8, 8] }
+  frame.fills = [paint('#112233')]
+  frame.strokes = [{ ...stroke('#445566', 2) }]
+  frame.radii = [6, 6, 6, 6]
+  const rect = node('rectangle', 300, 0, 80, 40)
+  rect.fills = [paint('#ff0000')]
+  rect.strokes = [{ ...stroke('#00aa00', 3) }]
+  rect.radii = [4, 4, 4, 4]
+  const other = node('frame', 500, 0, 200, 100)
+  doc.nodes = { [frame.id]: frame, [rect.id]: rect, [other.id]: other }
+  doc.pages[0].children = [frame.id, rect.id, other.id]
+  const editor = new Editor(doc)
+  try {
+    // Auto-layout frame -> plain rectangle: layout is skipped, other appearance pastes.
+    const framePacket = readProperties(copyProperties(editor.state.doc, frame.id))
+    editor.select([rect.id])
+    const beforeRectPaste = editor.state.doc
+    const rectPaste = editor.change('粘贴属性', draft => pasteProperties(draft, [rect.id], framePacket))
+    expect(rectPaste.status).toBe('committed')
+    expect(() => validateDocument(editor.state.doc)).not.toThrow()
+    const pastedRect = editor.state.doc.nodes[rect.id]
+    expect(pastedRect.layout).toBeUndefined()
+    expect(pastedRect.fills).toEqual(frame.fills)
+    expect(pastedRect.strokes).toEqual(frame.strokes)
+    expect(pastedRect.radii).toEqual([6, 6, 6, 6])
+    editor.undo()
+    expect(editor.state.doc).toEqual(beforeRectPaste)
+
+    // Plain rectangle -> auto-layout frame: target layout and other container appearance stay intact.
+    const rectPacket = readProperties(copyProperties(editor.state.doc, rect.id))
+    editor.select([frame.id])
+    const beforeFramePaste = editor.state.doc
+    const framePaste = editor.change('粘贴属性', draft => pasteProperties(draft, [frame.id], rectPacket))
+    expect(framePaste.status).toBe('committed')
+    expect(() => validateDocument(editor.state.doc)).not.toThrow()
+    const pastedFrame = editor.state.doc.nodes[frame.id]
+    expect(pastedFrame.layout).toEqual(frame.layout)
+    expect(pastedFrame.fills).toEqual(rect.fills)
+    expect(pastedFrame.strokes).toEqual(rect.strokes)
+    expect(pastedFrame.radii).toEqual([4, 4, 4, 4])
+    editor.undo()
+    expect(editor.state.doc).toEqual(beforeFramePaste)
+
+    // Container -> container keeps copying the layout appearance.
+    editor.select([other.id])
+    const beforeOtherPaste = editor.state.doc
+    editor.change('粘贴属性', draft => pasteProperties(draft, [other.id], framePacket))
+    expect(editor.state.doc.nodes[other.id].layout).toEqual(frame.layout)
+    editor.undo()
+    expect(editor.state.doc).toEqual(beforeOtherPaste)
+  } finally {
+    editor.dispose()
+  }
+})
 test('async property paste rejects stale selection and leaves locked layers unchanged',async()=>{
  const d=blank(),a=node('rectangle',0,0,10,10),b=node('rectangle',20,0,10,10);a.fills=[paint('#abcdef')];d.nodes[a.id]=a;d.nodes[b.id]=b;d.pages[0].children=[a.id,b.id]
  const e=new Editor(d),packet=copyProperties(d,a.id);e.select([b.id]);const before=e.state.doc
@@ -94,4 +153,36 @@ test('async property paste rejects stale selection and leaves locked layers unch
  expect(e.state.doc).toBe(before);expect(e.state.message).toContain('已变化')
  e.update([b.id],{locked:true});e.select([b.id]);vi.stubGlobal('window',{coreDesktop:{version:1,clipboard:{read:async()=>({status:'ok',text:packet})}}})
  const locked=e.state.doc;await dispatchEditorCommand(e,'paste-properties');expect(e.state.doc).toBe(locked);e.dispose()
+})
+
+
+test('#4487 P3 style/variable dependencies downgrade on unmanaged paste',()=>{
+ const source=blank('P3 deps'),a=node('rectangle',0,0,20,20)
+ source.schemaVersion=6;source.rasterProfile='figma'
+ source.colorManagement={...defaultColorSettings(),documentSpace:'display-p3',compositingSpace:'display-p3'}
+ source.designSystem=emptySystem()
+ source.designSystem.collections.colors={name:'Colors',modes:['Light'],defaultMode:'Light'}
+ source.designSystem.variables.brand={name:'Brand',kind:'color',collection:'colors',values:{Light:'color(display-p3 1 0 0)'}}
+ source.designSystem.styles.brand={name:'Brand',kind:'paint',value:[{...paint('#ffffff'),color:'color(display-p3 0 1 0)'}]}
+ a.bindings={'fills.0.color':'brand'};a.styleRefs={fills:'brand'}
+ source.nodes[a.id]=a;source.pages[0].children=[a.id]
+ const packet=readProperties(copyProperties(source,a.id,'fills'))
+ const target=blank(),b=node('rectangle',10,10,20,20);target.nodes[b.id]=b;target.pages[0].children=[b.id]
+ pasteProperties(target,[b.id],packet)
+ const variableId=target.nodes[b.id].bindings!['fills.0.color'];const styleId=target.nodes[b.id].styleRefs!.fills
+ expect(target.designSystem!.variables[variableId].values.Light).toBe('#ff0000')
+ expect((target.designSystem!.styles[styleId].value as any)[0].color).toBe('#00ff00')
+ expect(()=>validateDocument(target)).not.toThrow()
+})
+test('#4487 P3 property paste into an unmanaged document downgrades colors and validates',()=>{
+ const source=blank('P3 property'),a=node('rectangle',0,0,20,20)
+ source.schemaVersion=3;source.rasterProfile='figma'
+ source.colorManagement={...defaultColorSettings(),documentSpace:'display-p3',compositingSpace:'display-p3'}
+ a.fills=[{...paint('#ffffff'),color:'color(display-p3 1 0 0)'}]
+ source.nodes[a.id]=a;source.pages[0].children=[a.id]
+ const packet=readProperties(copyProperties(source,a.id,'fills'))
+ const target=blank(),b=node('rectangle',10,10,20,20);target.nodes[b.id]=b;target.pages[0].children=[b.id]
+ pasteProperties(target,[b.id],packet)
+ expect(target.nodes[b.id].fills[0].color).toBe('#ff0000')
+ expect(()=>validateDocument(target)).not.toThrow()
 })

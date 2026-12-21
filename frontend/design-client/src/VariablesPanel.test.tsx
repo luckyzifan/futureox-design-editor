@@ -16,6 +16,8 @@ import { DesignTools } from './DesignTools'
 import * as editing from './variable-editing'
 import { commitPendingEdits, hasPendingEdits } from './pending-edits'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
+import { componentFixture } from './component-fixtures'
+import { interfacePreference } from './interface-preference'
 
 const bootstrap = await vi.hoisted(async () => {
   // @ts-expect-error jsdom is a test-only runtime dependency.
@@ -508,6 +510,73 @@ test('portaled right-click context menus clamp to viewport and execute variable 
   click(menuItem(document.querySelector<HTMLElement>('[data-testid="variables-mode-context-menu"]')!, '删除模式'))
   expect(label('删除检查')).toBeTruthy()
   click(button('取消删除'))
+})
+
+test('unchecking the last variable scope keeps an explicit empty scope distinct from all scopes', async () => {
+  const { doc, layer } = fixture()
+  doc.designSystem!.variables.v0.scopes = ['WIDTH_HEIGHT']
+  const e = editor(doc)
+  e.select([layer.id])
+  await act(async () => root.render(<VariablesPanel editor={e} />))
+  expect(label<HTMLInputElement>('Spacing/0000 宽高').checked).toBe(true)
+  click(label<HTMLInputElement>('Spacing/0000 宽高'))
+  expect(e.state.doc.designSystem!.variables.v0.scopes).toEqual([])
+  expect(label<HTMLInputElement>('Spacing/0000 全部范围').checked).toBe(false)
+  choose('绑定属性', 'width')
+  expect(selectOptions('绑定变量').some(name => name.includes('Spacing/0000'))).toBe(false)
+  click(button('撤销'))
+  expect(e.state.doc.designSystem!.variables.v0.scopes).toEqual(['WIDTH_HEIGHT'])
+})
+
+test('binding a variable clears an instance literal override in one atomic undo step', async () => {
+  const { doc, ids } = componentFixture()
+  doc.schemaVersion = 12
+  doc.designSystem = emptySystem()
+  doc.designSystem.collections.theme = { name: 'Theme', modes: ['Light', 'Dark'], defaultMode: 'Light' }
+  doc.designSystem.activeModes.theme = 'Light'
+  doc.designSystem.variables.widthVar = { name: 'Card width', kind: 'number', collection: 'theme', values: { Light: 55, Dark: 90 } }
+  doc.nodes[ids.a].instance!.overrides.$root = { width: 170 }
+  const e = editor(doc)
+  e.select([ids.a])
+  const before = e.state.doc
+  expect(before.nodes[ids.a].instance!.overrides.$root?.width).toBe(170)
+  await act(async () => root.render(<VariablesPanel editor={e} />))
+  choose('绑定属性', 'width')
+  choose('绑定变量', 'widthVar')
+  expect(e.state.doc.nodes[ids.a].bindings?.width).toBe('widthVar')
+  expect(e.state.doc.nodes[ids.a].instance!.overrides.$root?.width).toBeUndefined()
+  click(button('撤销'))
+  expect(e.state.doc).toEqual(before)
+  expect(e.state.doc.nodes[ids.a].instance!.overrides.$root?.width).toBe(170)
+  expect(e.state.doc.nodes[ids.a].bindings?.width).toBeUndefined()
+})
+
+test('failed variable binding leaves the instance override untouched and reports the error', async () => {
+  const { doc, ids } = componentFixture()
+  doc.schemaVersion = 12
+  doc.designSystem = emptySystem()
+  doc.designSystem.collections.theme = { name: 'Theme', modes: ['Light'], defaultMode: 'Light' }
+  doc.designSystem.activeModes.theme = 'Light'
+  doc.designSystem.variables.widthVar = { name: 'Card width', kind: 'number', collection: 'theme', values: { Light: 55 } }
+  doc.nodes[ids.a].instance!.overrides.$root = { width: 170 }
+  doc.nodes[ids.a].locked = true
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  try {
+    const e = editor(doc)
+    e.select([ids.a])
+    const before = e.state.doc
+    await act(async () => root.render(<VariablesPanel editor={e} />))
+    choose('绑定属性', 'width')
+    choose('绑定变量', 'widthVar')
+    expect(e.state.doc).toBe(before)
+    expect(e.state.doc.nodes[ids.a].instance!.overrides.$root?.width).toBe(170)
+    expect(e.state.doc.nodes[ids.a].bindings?.width).toBeUndefined()
+    expect(mount.querySelector('[role="alert"]')?.textContent).toMatch(/解锁/)
+    expect(e.canUndo).toBe(false)
+  } finally {
+    act(() => { interfacePreference.set(previous) })
+  }
 })
 
 test('extended variable collections UI creates child collection, shows inherited vs overridden badges, overrides per mode, and resets overrides', async () => {

@@ -55,6 +55,23 @@ describe('canvas color controls', () => {
     fx.colorControls.saturation=1
     expect(backdropEffect([fx])).toBeUndefined()
   })
+  it('#4484 legacy glass keeps analytic mode and legacy geometry mode 34', () => {
+    const legacy = effect('glass')
+    delete legacy.glass
+    legacy.amount = 0
+    legacy.opacity = 0
+    legacy.radius = 2
+    const nodeWith = (effectValue: typeof legacy) => ({ blend: 'normal', fills: [], strokes: [], effects: [effectValue] })
+    const scene = {
+      nodes: {
+        legacyMaterialized: { ...nodeWith(legacy), glassShape: { size: [10, 10], radius: 0 } },
+        legacyFallback: nodeWith({ ...effect('glass'), amount: 2 }),
+      },
+    } as unknown as GpuScene
+    const modes = compositorModes(scene)
+    expect(modes.has(34)).toBe(true)
+    expect(modes.has(9)).toBe(true)
+  })
   it('prepares the color pipeline before a browser frame can use it', () => {
     const {n}=fixture()
     const scene={nodes:{[n.id]:{blend:'normal',fills:[],strokes:[],effects:n.effects}}} as unknown as GpuScene

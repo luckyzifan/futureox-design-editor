@@ -128,7 +128,8 @@ fn bench_box_device_hit_fast_path() {
     use std::hint::black_box;
     use std::time::Instant;
     let node: Node = serde_json::from_value(json!({
-        "id":"box", "kind":"frame", "width":100., "height":60., "fills":[]
+        "id":"box", "kind":"frame", "width":100., "height":60.,
+        "fills":[{"kind":"solid","color":"#ffffff"}]
     }))
     .unwrap();
     let matrix = Transform([32., 8., 24., 32., -0.125, 0.375]);
@@ -199,7 +200,7 @@ fn box_device_hit_matches_path_reference_across_affine_and_degenerate_cases() {
         Transform([1., 2., 3., 4., 5., 6.]),
     ];
     let mut compared = 0usize;
-    for kind in ["slice", "frame", "section", "text"] {
+    for kind in ["slice", "section", "text"] {
         for (width, height) in [
             (100., 60.),
             (0., 0.),
@@ -264,18 +265,36 @@ fn frame() -> Node {
 }
 
 #[test]
-fn rounded_clip_uses_fill_geometry_instead_of_selectable_frame_box() {
+fn rounded_clip_uses_fill_geometry_and_transparent_frame_passes_through() {
     let n = frame();
+    let filled: Node = serde_json::from_value(json!({
+        "id":"clip", "kind":"frame", "width":100, "height":100,
+        "radii":[40,40,40,40], "fills":[{"kind":"solid","color":"#ffffff"}], "clip":true
+    }))
+    .unwrap();
     for matrix in [
         Transform([32., 0., 0., 32., 0.125, -0.375]),
         Transform([-32., 0., 0., 32., 120.125, 0.375]),
         Transform([32., 8., 24., 32., -0.125, 0.375]),
     ] {
         let outside = matrix.point(Point::new(1., 1.));
-        assert!(hit_test_device(&n, outside, matrix, 5.).unwrap());
+        let inside = matrix.point(Point::new(25., 25.));
+        assert!(!hit_test_device(&n, outside, matrix, 5.).unwrap());
+        assert!(!hit_test_device(&n, inside, matrix, 5.).unwrap());
         assert!(!hit_test_fill_device(&n, outside, matrix).unwrap());
-        assert!(hit_test_fill_device(&n, matrix.point(Point::new(25., 25.)), matrix).unwrap());
+        assert!(hit_test_fill_device(&n, inside, matrix).unwrap());
+        assert!(!hit_test_device(&filled, outside, matrix, 5.).unwrap());
+        assert!(hit_test_device(&filled, inside, matrix, 5.).unwrap());
     }
+}
+
+#[test]
+fn transparent_frame_does_not_intercept_picking_center() {
+    let n: Node = serde_json::from_value(json!({
+        "id":"frame", "kind":"frame", "width":100, "height":60, "fills":[], "strokes":[]
+    }))
+    .unwrap();
+    assert!(!hit_test_device(&n, Point::new(50., 30.), Transform::default(), 5.).unwrap());
 }
 
 #[test]

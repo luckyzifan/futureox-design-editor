@@ -5,9 +5,9 @@ import { createClip } from './animation'
 import { defaultColorSettings } from './color'
 import { insertInstance, stampKeys } from './components'
 import { Editor } from './engine'
-import { exportImage, exportPdfVector, svgSource, targetBounds, type ExportTarget } from './export'
+import { exportImage, exportPdfVector, sliceExportTarget, svgSource, targetBounds, type ExportTarget } from './export'
 import { exportFramesToPdfBook } from './export-frames-pdf'
-import { layerExportColorOutput } from './export-metadata'
+import { layerExportColorOutput, setSliceExportGroupContentsOnly } from './export-metadata'
 import { kernelLayout } from './kernel/picking'
 import { multiply, rotate, translate } from './commands/affine'
 import type { KernelOptions } from './kernel/client'
@@ -550,4 +550,117 @@ test('selection SVG, PNG, bitmap PDF and ordinary sRGB presets stay real files',
   wide.nodes[childA.id].fills[0].color = 'color(srgb 1.4 0 0)'
   expect(() => layerExportColorOutput(wide, childA.id, '')).toThrow(/不会静默裁成 8 位/)
   expect(JSON.stringify(doc)).toBe(managed)
+})
+
+function pngCicp(bytes: Uint8Array): number[] | undefined {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  let offset = 8
+  while (offset + 12 <= bytes.length) {
+    const length = view.getUint32(offset)
+    const type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7])
+    if (type === 'cICP') return [...bytes.subarray(offset + 8, offset + 8 + length)]
+    if (type === 'IDAT' || type === 'IEND') break
+    offset += 12 + length
+  }
+  return undefined
+}
+
+test('#4441 overflowing child under an unclipped frame renders in slice SVG/PDF and group-only slices outside the frame', async () => {
+  const doc = blank('Overflow slice')
+  doc.schemaVersion = 10
+  const pageId = doc.pages[0].id
+  const frame = node('frame', 50, 20, 100, 80)
+  frame.clip = false
+  frame.fills = []
+  const child = node('rectangle', 150, 10, 20, 20)
+  child.fills = [paint(red)]
+  frame.children = [child.id]
+  const slice = node('slice', 155, 15, 10, 10)
+  doc.nodes = { [frame.id]: frame, [child.id]: child, [slice.id]: slice }
+  doc.pages[0].children = [frame.id, slice.id]
+  const target = { kind: 'slice' as const, bounds: { x: 205, y: 30, width: 10, height: 10 } }
+  const svg = svgSource(doc, pageId, target).source
+  expect(svg).toContain(`data-edit-node="${frame.id}"`)
+  expect(svg).toContain(`data-edit-node="${child.id}"`)
+  expect(svg).toContain(red)
+  frame.clip = true
+  const clippedSvg = svgSource(doc, pageId, target).source
+  expect(clippedSvg).toContain(`data-edit-node="${frame.id}"`)
+  expect(clippedSvg).toContain(`clip-path="url(#clip-`)
+  frame.clip = false
+  const pdfAsset = await exportPdfVector(doc, pageId, target)
+  expect(pdfAsset.fallback).toBeUndefined()
+  expect(pdfAsset.width).toBe(10)
+  expect(pdfAsset.height).toBe(10)
+  const pdf = inspectPdf(new Uint8Array(await pdfAsset.blob.arrayBuffer()))
+  expect(pdf.media).toBe('0 0 10 10')
+  expect(pdf.content).toContain(`${pdfRgb(red)} rg`)
+  // The frame is re-rooted at its world translation and the child keeps its
+  // local overflow transform, so the child lands at x=-5..15 inside 0..10.
+  expect(pdf.content).toContain('1 0 0 1 -155 -10 cm')
+  expect(pdf.content).toContain('1 0 0 1 150 10 cm')
+
+  const grouped = blank('Overflow group slice')
+  grouped.schemaVersion = 10
+  const groupedPage = grouped.pages[0].id
+  const groupFrame = node('frame', 50, 20, 100, 80)
+  groupFrame.clip = false
+  groupFrame.fills = []
+  const groupChild = node('rectangle', 150, 10, 20, 20)
+  groupChild.fills = [paint(red)]
+  const groupSlice = node('slice', 155, 15, 10, 10)
+  groupFrame.children = [groupChild.id, groupSlice.id]
+  grouped.nodes = { [groupFrame.id]: groupFrame, [groupChild.id]: groupChild, [groupSlice.id]: groupSlice }
+  grouped.pages[0].children = [groupFrame.id]
+  setSliceExportGroupContentsOnly(grouped, groupSlice, true)
+  const groupTarget = sliceExportTarget(grouped, groupSlice.id)
+  expect(groupTarget.groupNodeId).toBe(groupFrame.id)
+  expect(groupTarget.bounds).toEqual({ x: 205, y: 35, width: 10, height: 10 })
+  const groupSvg = svgSource(grouped, groupedPage, groupTarget).source
+  expect(groupSvg).toContain(`data-edit-node="${groupFrame.id}"`)
+  expect(groupSvg).toContain(`data-edit-node="${groupChild.id}"`)
+  expect(groupSvg).toContain(red)
+  const groupPdfAsset = await exportPdfVector(grouped, groupedPage, groupTarget)
+  expect(groupPdfAsset.fallback).toBeUndefined()
+  expect([groupPdfAsset.width, groupPdfAsset.height]).toEqual([10, 10])
+  const groupPdf = inspectPdf(new Uint8Array(await groupPdfAsset.blob.arrayBuffer()))
+  expect(groupPdf.content).toContain(`${pdfRgb(red)} rg`)
+  expect(groupPdf.content).toContain('1 0 0 1 -155 -15 cm')
+  expect(groupPdf.content).toContain('1 0 0 1 150 10 cm')
+})
+
+test('#4441 unmanaged explicit Display P3 layer presets export tagged P3 PNG/WebP/JPEG instead of silent sRGB', async () => {
+  installExportWorker()
+  const doc = blank('Unmanaged P3')
+  doc.schemaVersion = 10
+  const pageId = doc.pages[0].id
+  const shape = node('rectangle', 0, 0, 8, 8)
+  shape.fills = [paint(red)]
+  shape.exportSettings = [{ id: 'p3-png', format: 'png', scale: 1, suffix: '' }]
+  doc.nodes = { [shape.id]: shape }
+  doc.pages[0].children = [shape.id]
+  expect(layerExportColorOutput(doc, shape.id, '')).toBeUndefined()
+  expect(layerExportColorOutput(doc, shape.id, 'srgb')).toBeUndefined()
+  const output = layerExportColorOutput(doc, shape.id, 'display-p3')
+  expect(output).toEqual({ space: 'display-p3', toneMap: 'clip' })
+  const target = { kind: 'selection' as const, nodeIds: [shape.id] }
+  const png = await exportImage(doc, pageId, 'png', 1, output, undefined, target)
+  const pngBytes = new Uint8Array(await png.blob.arrayBuffer())
+  const decoded = decodePng(pngBytes)
+  expect(decoded.srgb).toBe(false)
+  expect(decoded.iccp).toBe(true)
+  expect(decoded.cicp).toBe(true)
+  expect(decoded.bitDepth).toBe(8)
+  expect(pngCicp(pngBytes)).toEqual([12, 13, 0, 1])
+  const center = pixel(decoded, 4, 4)
+  expect([center[0] < 255, center[1] > 0, center[2] > 0, center[3]]).toEqual([true, true, true, 255])
+  const webp = await exportImage(doc, pageId, 'webp', 1, output, undefined, target)
+  const webpText = new TextDecoder('latin1').decode(new Uint8Array(await webp.blob.arrayBuffer()))
+  expect(webpText.slice(0, 4)).toBe('RIFF')
+  expect(webpText).toContain('VP8X')
+  expect(webpText).toContain('ICCP')
+  const jpeg = await exportImage(doc, pageId, 'jpeg', 1, output, undefined, target)
+  const jpegBytes = new Uint8Array(await jpeg.blob.arrayBuffer())
+  expect([...jpegBytes.subarray(0, 2)]).toEqual([0xff, 0xd8])
+  expect(new TextDecoder('latin1').decode(jpegBytes)).toContain('ICC_PROFILE')
 })

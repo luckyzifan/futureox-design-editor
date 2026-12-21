@@ -12,7 +12,7 @@ import { equalValue } from './document-patch'
 import { installSketchResources, inheritSketchTypography, syncInstanceOverrideTextStyle, syncInstanceOverrideSharedCorners } from './sketch-library-resources'
 import { applySharedCorners } from './sketch-shared-corners'
 import { importFonts } from './text'
-import { remapReferences } from './components'
+import { effectiveComponentProperties, remapReferences } from './components'
 export type VariableValue = string | number | boolean | { alias: string }
 export type VariableCodeSyntax = { WEB?: string; ANDROID?: string; iOS?: string }
 export const MOTION_VARIABLE_SCHEMA = 36
@@ -461,11 +461,16 @@ function uniqueExtendingCollection(
   baseCollectionId: string,
   modes: Record<string, string>,
 ): string | undefined {
-  if (Object.hasOwn(modes, baseCollectionId)) return undefined
+  const baseSelected = Object.hasOwn(modes, baseCollectionId)
   const candidates: Array<{ id: string; chain: string[] }> = []
   for (const cid of Object.keys(modes)) {
     if (cid === baseCollectionId || !Object.hasOwn(s.collections, cid)) continue
-    if (!s.collections[cid].extendsCollectionId) continue
+    const collection = s.collections[cid]
+    if (!collection.extendsCollectionId) continue
+    // Document activeModes always contains the base collection. Only an
+    // explicit non-default extended document mode should take precedence over
+    // it; an extended layer selection (base key absent) still applies.
+    if (baseSelected && modes[cid] === collection.defaultMode) continue
     try {
       const chain = collectionInheritanceChain(s, cid)
       if (chain.includes(baseCollectionId)) candidates.push({ id: cid, chain })
@@ -499,9 +504,8 @@ export function variableValue(
     let resolveCol = v.collection
     if (activeCollectionHint !== undefined) {
       const hintChain = collectionInheritanceChain(s, activeCollectionHint)
-      if (hintChain.includes(v.collection)) {
-        resolveCol = activeCollectionHint
-      }
+      if (hintChain.includes(v.collection)) resolveCol = activeCollectionHint
+      else resolveCol = uniqueExtendingCollection(s, v.collection, modes) ?? v.collection
     } else {
       resolveCol = uniqueExtendingCollection(s, v.collection, modes) ?? v.collection
     }
@@ -928,6 +932,50 @@ export function setNodeVariableMode(
     doc.schemaVersion = Math.max(doc.schemaVersion, 6) as 6 | 7 | 8 | 9 | 10
   } else delete n.variableModes
 }
+/** Effective modes for a layer, including document, page, component template,
+ * local and replacing instance-root selections. Used by UI operations that
+ * need to write the variable cell currently visible on the canvas. */
+export function effectiveVariableModesForNode(doc: DesignDocument, nodeId: string): Record<string, string> {
+  const system = doc.designSystem
+  const modes: Record<string, string> = { ...(system?.activeModes || {}) }
+  const parents = new Map<string, string>()
+  for (const node of Object.values(doc.nodes)) for (const child of node.children) parents.set(child, node.id)
+  const chain: DesignNode[] = []
+  const seen = new Set<string>()
+  let current: string | undefined = nodeId
+  while (current && !seen.has(current)) {
+    seen.add(current)
+    const node = doc.nodes[current]
+    if (!node) break
+    chain.push(node)
+    current = parents.get(current)
+  }
+  if (!chain.length) return modes
+  chain.reverse()
+  let pageId: string | undefined
+  let atId: string | undefined = chain[0].id
+  while (atId) {
+    pageId = atId
+    atId = parents.get(atId)
+  }
+  const page = doc.pages.find(candidate => candidate.id === pageId)
+  if (page?.variableModes) Object.assign(modes, page.variableModes)
+  for (const node of chain) {
+    const replaces = node.instance && !node.instanceOrigin &&
+      Object.hasOwn(node.instance.overrides.$root || {}, 'variableModes')
+    if (replaces && node.instance) {
+      Object.assign(modes, node.instance.overrides.$root.variableModes as Record<string, string>)
+      continue
+    }
+    if (node.instance && !node.instanceOrigin) {
+      const template = doc.nodes[node.instance.componentId]
+      if (template?.variableModes) Object.assign(modes, template.variableModes)
+    }
+    if (node.variableModes) Object.assign(modes, node.variableModes)
+  }
+  return modes
+}
+
 /** Materialized children already expose their local map. Authored instance roots
  * keep placement modes separate, so their replacing $root override takes priority. */
 export function effectiveNodeVariableModes(n: DesignNode): Record<string, string> | undefined {
@@ -1275,12 +1323,35 @@ export function uninstallLibrary(doc: DesignDocument, id: string) {
   }
   if (references.length)
     throw new Error(`组件库仍被 ${references.length} 个图层引用；请先分离或替换这些实例和样式引用`)
+  if (doc.pages.some(page => Object.keys(page.variableModes || {}).some(foreignReference)))
+    throw new Error('页面变量模式仍引用此组件库')
   if (Object.entries(system.collections).some(([key, col]) => !key.startsWith(prefix) && foreignReference(col.extendsCollectionId)))
     throw new Error('本地扩展集合仍继承此组件库')
+  if (Object.entries(system.collections).some(([key, col]) => !key.startsWith(prefix) &&
+      Object.entries(col.overrides || {}).some(([varId, modeMap]) =>
+        foreignReference(varId) || Object.values(modeMap || {}).some(value =>
+          typeof value === 'object' && value !== null && foreignReference(value.alias)))))
+    throw new Error('本地扩展集合覆盖仍引用此组件库')
   if (Object.entries(system.variables).some(([key, variable]) => !key.startsWith(prefix) &&
       (foreignReference(variable.collection) || Object.values(variable.values).some(value =>
         typeof value === 'object' && foreignReference(value.alias)))))
     throw new Error('本地变量仍引用此组件库')
+  if (Object.entries(system.styles).some(([key, style]) => !key.startsWith(prefix) &&
+      Object.values(style.bindings || {}).some(foreignReference)))
+    throw new Error('本地共享样式仍引用此组件库变量')
+  for (const node of Object.values(doc.nodes)) {
+    if (libraryNodes.has(node.id)) continue
+    for (const p of Object.values(node.componentSetProperties || {}))
+      if (p.kind === 'instance-swap' && foreignReference(p.defaultValue)) {
+        throw new Error('本地组件集属性仍引用此组件库')
+      }
+    if (node.instance) {
+      const properties = effectiveComponentProperties(doc, node.instance.componentId)
+      if (Object.entries(node.instance.propertyValues ?? {}).some(([key, value]) =>
+        properties[key]?.kind === 'instance-swap' && foreignReference(value)))
+        throw new Error('本地实例属性仍引用此组件库')
+    }
+  }
   for (const nodeId of libraryNodes) delete doc.nodes[nodeId]
   for (const page of doc.pages) page.children = page.children.filter(child => !libraryNodes.has(child))
   if (library.pageId) {
@@ -1404,7 +1475,14 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
       const style=incoming.styles[remote]
       if (style?.kind==='text') inheritSketchTypography(node,s.styles[ref!]?.value,style.value)
     }
-    for (const [id, v] of Object.entries(incoming.styles)) s.styles[ns(id)] = v
+    for (const [id, v] of Object.entries(incoming.styles)) {
+      if (v.bindings) {
+        const remapped: Record<string, string> = {}
+        for (const [path, varId] of Object.entries(v.bindings)) remapped[path] = ns(varId)
+        v.bindings = remapped
+      }
+      s.styles[ns(id)] = v
+    }
     for (const node of Object.values(doc.nodes)) {
       if (node.instanceOrigin) continue
       if (node.instance) {
@@ -1512,7 +1590,7 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
   }
   for (const [id, source] of authored) {
     const n = structuredClone(source)
-    remapReferences(n, nodeIds, p.document)
+    remapReferences(n, nodeIds, p.document, 'source')
     n.id = map[id]
     n.children = n.children
       .filter((id) => !p.document.nodes[id].instanceOrigin)

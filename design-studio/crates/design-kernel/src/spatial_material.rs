@@ -18,15 +18,48 @@ pub(crate) struct Appearance {
     pub geometry: VectorGeometry,
     pub rgb: [u8; 3],
     pub alpha: u8,
+    /// Exact managed CSS color for faces that bypass SDR coverage cells.
+    pub color: Option<String>,
 }
 
 const MAX_EXTRUSION_SIDE_FACES: usize = 512;
 
-fn extrusion_base_rgba(node: &Node, color: Option<&str>) -> Result<[f32; 4], String> {
+struct ExtrusionBase {
+    rgb: [f32; 3],
+    alpha: f32,
+    working_space: Option<&'static str>,
+}
+
+fn extrusion_base(
+    node: &Node,
+    color: Option<&str>,
+    management: Option<&crate::color::ColorSettings>,
+) -> Result<ExtrusionBase, String> {
+    let parse = |raw: &str| -> Result<([f32; 3], f32, Option<&'static str>), String> {
+        match management {
+            Some(settings) => {
+                let [r, g, b, a] = settings.parse_straight(raw)?;
+                let space = if settings.uses_encoded_p3() {
+                    "display-p3"
+                } else {
+                    "srgb-linear"
+                };
+                Ok(([r, g, b], a, Some(space)))
+            }
+            None => {
+                let [r, g, b, a] = crate::color::unmanaged_straight(raw)?;
+                Ok(([r, g, b], a, None))
+            }
+        }
+    };
     if let Some(hex) = color {
-        let [r, g, b, a] = crate::color::unmanaged_straight(hex)
-            .map_err(|_| "Extrusion color must be a valid color".to_owned())?;
-        return Ok([r, g, b, a]);
+        let (rgb, alpha, working_space) =
+            parse(hex).map_err(|_| "Extrusion color must be a valid color".to_owned())?;
+        return Ok(ExtrusionBase {
+            rgb,
+            alpha,
+            working_space,
+        });
     }
     for paint in node.fills.iter().filter(|p| p.visible && p.opacity > 0.) {
         let source_color = if paint.kind == "solid" {
@@ -35,13 +68,30 @@ fn extrusion_base_rgba(node: &Node, color: Option<&str>) -> Result<[f32; 4], Str
             paint.stops.first().map(|stop| stop.color.as_str())
         };
         if let Some(raw) = source_color
-            && let Ok([r, g, b, a]) = crate::color::unmanaged_straight(raw)
+            && let Ok((rgb, alpha, working_space)) = parse(raw)
         {
             // Slightly darken derived side walls so extrusion reads crisply against the front face.
-            return Ok([r * 0.78, g * 0.78, b * 0.78, (a * paint.opacity as f32).clamp(0., 1.)]);
+            return Ok(ExtrusionBase {
+                rgb: [rgb[0] * 0.78, rgb[1] * 0.78, rgb[2] * 0.78],
+                alpha: (alpha * paint.opacity as f32).clamp(0., 1.),
+                working_space,
+            });
         }
     }
-    Ok([0.392, 0.455, 0.545, 1.0])
+    if management.is_some() {
+        let (rgb, alpha, working_space) = parse("#64748b")?;
+        Ok(ExtrusionBase {
+            rgb,
+            alpha,
+            working_space,
+        })
+    } else {
+        Ok(ExtrusionBase {
+            rgb: [0.392, 0.455, 0.545],
+            alpha: 1.0,
+            working_space: None,
+        })
+    }
 }
 
 fn contour_signed_area(points: &[Point]) -> f64 {
@@ -54,7 +104,21 @@ fn contour_signed_area(points: &[Point]) -> f64 {
     area * 0.5
 }
 
-fn shade_rgb(base: [f32; 4], normal: [f64; 3], lighting: f64) -> ([u8; 3], u8) {
+fn format_component(value: f32) -> String {
+    let text = format!("{value:.10}");
+    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-0" {
+        "0".into()
+    } else {
+        trimmed.into()
+    }
+}
+
+fn shade_rgba(
+    base: &ExtrusionBase,
+    normal: [f64; 3],
+    lighting: f64,
+) -> ([u8; 3], u8, Option<String>) {
     // Top-left-front directional light in screen/parent coordinates (+X right, +Y down, +Z viewer).
     let light = [-0.45_f64, -0.65_f64, 0.6123724357_f64];
     let len = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
@@ -68,18 +132,60 @@ fn shade_rgb(base: [f32; 4], normal: [f64; 3], lighting: f64) -> ([u8; 3], u8) {
     } else {
         (1.0 + lighting * (0.35 * ndotl - 0.15)).clamp(0.35, 1.35) as f32
     };
-    let rgb = [
-        encode_unorm8((base[0] * factor).clamp(0., 1.)),
-        encode_unorm8((base[1] * factor).clamp(0., 1.)),
-        encode_unorm8((base[2] * factor).clamp(0., 1.)),
+    let alpha = base.alpha.clamp(0., 1.);
+    let alpha8 = encode_unorm8(alpha);
+    let rgb8 = [
+        encode_unorm8((base.rgb[0] * factor).clamp(0., 1.)),
+        encode_unorm8((base.rgb[1] * factor).clamp(0., 1.)),
+        encode_unorm8((base.rgb[2] * factor).clamp(0., 1.)),
     ];
-    let alpha = encode_unorm8(base[3].clamp(0., 1.));
-    (rgb, alpha)
+    let color = base.working_space.map(|space| {
+        format!(
+            "color({space} {} {} {} / {})",
+            format_component(base.rgb[0] * factor),
+            format_component(base.rgb[1] * factor),
+            format_component(base.rgb[2] * factor),
+            format_component(alpha),
+        )
+    });
+    (rgb8, alpha8, color)
 }
 
-/// Generate back-to-front sorted, directionally shaded 2.5D extruded side walls
-/// (and back cap when visible) for a projected planar shape.
-pub(crate) fn extrude_appearances(
+#[derive(Clone)]
+pub(crate) struct ExtrusionFace {
+    pub contours: Vec<Contour>,
+    pub even_odd: bool,
+    /// Projected points and their z/w depths on the first contour, for PlaneDepth.
+    pub depths: Vec<(Point, f64)>,
+    pub rgb: [u8; 3],
+    pub alpha: u8,
+    pub color: Option<String>,
+    pub sort_z: f64,
+    pub order: usize,
+}
+
+impl ExtrusionFace {
+    pub(crate) fn material(&self) -> Material {
+        let alpha = f32::from(self.alpha) / 255.;
+        let channel = |value: u8| (f32::from(value) / 255.) * alpha;
+        Material {
+            shape: Shape {
+                contours: self.contours.clone(),
+                even_odd: self.even_odd,
+            },
+            color: [
+                channel(self.rgb[0]),
+                channel(self.rgb[1]),
+                channel(self.rgb[2]),
+                alpha,
+            ],
+        }
+    }
+}
+
+/// Generate back-to-front ordered 2.5D extruded side walls (and back cap when
+/// visible) for a projected planar shape. Coordinates are supplied by `project3`.
+pub(crate) fn extrude_faces(
     node: &Node,
     path: &crate::path::Path,
     depth: f64,
@@ -89,14 +195,14 @@ pub(crate) fn extrude_appearances(
     rotation_columns: [[f64; 3]; 3],
     transform_sign: f64,
     front_facing: bool,
-    to_local: Transform,
+    management: Option<&crate::color::ColorSettings>,
     project3: impl Fn(Point, f64) -> Result<(Point, f64, f64), String>,
-) -> Result<Vec<Appearance>, String> {
+) -> Result<Vec<ExtrusionFace>, String> {
     if !(depth > 0.) {
         return Ok(Vec::new());
     }
-    let base = extrusion_base_rgba(node, color)?;
-    if base[3] <= 0. {
+    let base = extrusion_base(node, color, management)?;
+    if base.alpha <= 0. {
         return Ok(Vec::new());
     }
     let flat_tolerance = tolerance.max(0.5);
@@ -111,7 +217,7 @@ pub(crate) fn extrude_appearances(
         contours = path.flatten(Transform::default(), coarser)?;
     }
 
-    let mut quads: Vec<(f64, usize, Appearance)> = Vec::new();
+    let mut quads: Vec<ExtrusionFace> = Vec::new();
     let mut order = 0usize;
 
     let front_opaque = node.opacity >= 1.
@@ -121,15 +227,20 @@ pub(crate) fn extrude_appearances(
             .any(|p| p.visible && p.opacity >= 1. && p.kind == "solid");
     if !front_facing || !front_opaque {
         let mut back_contours = Vec::new();
+        let mut depths = Vec::new();
         let mut z_sum = 0.;
         let mut z_count = 0usize;
         for contour in &contours {
             if !contour.closed || contour.points.len() < 3 {
                 continue;
             }
+            let first_contour = back_contours.is_empty();
             let mut projected = Vec::with_capacity(contour.points.len());
             for &pt in &contour.points {
                 let (p, _, z) = project3(pt, -depth)?;
+                if first_contour {
+                    depths.push((p, z));
+                }
                 projected.push(p);
                 z_sum += z;
                 z_count += 1;
@@ -145,17 +256,18 @@ pub(crate) fn extrude_appearances(
                 -rotation_columns[2][1],
                 -rotation_columns[2][2],
             ];
-            let (rgb, alpha) = shade_rgb(base, back_normal, lighting);
+            let (rgb, alpha, shade_color) = shade_rgba(&base, back_normal, lighting);
             if alpha > 0 {
-                quads.push((
-                    z_sum / z_count as f64,
+                quads.push(ExtrusionFace {
+                    contours: back_contours,
+                    even_odd: node.fill_even_odd(),
+                    depths,
+                    rgb,
+                    alpha,
+                    color: shade_color,
+                    sort_z: z_sum / z_count as f64,
                     order,
-                    Appearance {
-                        geometry: outline_geometry(&back_contours, to_local, node.fill_even_odd())?,
-                        rgb,
-                        alpha,
-                    },
-                ));
+                });
                 order += 1;
             }
         }
@@ -206,7 +318,7 @@ pub(crate) fn extrude_appearances(
                 rotation_columns[0][1] * nx + rotation_columns[1][1] * ny,
                 rotation_columns[0][2] * nx + rotation_columns[1][2] * ny,
             ];
-            let (rgb, alpha) = shade_rgb(base, world_normal, lighting);
+            let (rgb, alpha, shade_color) = shade_rgba(&base, world_normal, lighting);
             if alpha == 0 {
                 continue;
             }
@@ -215,22 +327,64 @@ pub(crate) fn extrude_appearances(
                 closed: true,
             };
             let avg_z = (zf0 + zf1 + zb0 + zb1) * 0.25;
-            quads.push((
-                avg_z,
+            quads.push(ExtrusionFace {
+                contours: vec![quad],
+                even_odd: false,
+                depths: vec![(f0, zf0), (f1, zf1), (b1, zb1), (b0, zb0)],
+                rgb,
+                alpha,
+                color: shade_color,
+                sort_z: avg_z,
                 order,
-                Appearance {
-                    geometry: outline_geometry(&[quad], to_local, false)?,
-                    rgb,
-                    alpha,
-                },
-            ));
+            });
             order += 1;
         }
     }
 
+    Ok(quads)
+}
+
+/// Generate shaded extruded faces converted to local geometry appearances.
+pub(crate) fn extrude_appearances(
+    node: &Node,
+    path: &crate::path::Path,
+    depth: f64,
+    color: Option<&str>,
+    lighting: f64,
+    tolerance: f64,
+    rotation_columns: [[f64; 3]; 3],
+    transform_sign: f64,
+    front_facing: bool,
+    management: Option<&crate::color::ColorSettings>,
+    to_local: Transform,
+    project3: impl Fn(Point, f64) -> Result<(Point, f64, f64), String>,
+) -> Result<Vec<Appearance>, String> {
+    let mut faces = extrude_faces(
+        node,
+        path,
+        depth,
+        color,
+        lighting,
+        tolerance,
+        rotation_columns,
+        transform_sign,
+        front_facing,
+        management,
+        project3,
+    )?;
     // Painter order: smaller projected z is farther from the viewer, drawn first.
-    quads.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    Ok(quads.into_iter().map(|(_, _, face)| face).collect())
+    faces.sort_by(|a, b| a.sort_z.total_cmp(&b.sort_z).then(a.order.cmp(&b.order)));
+    faces
+        .into_iter()
+        .map(|face| {
+            Ok(Appearance {
+                geometry: outline_geometry(&face.contours, to_local, face.even_odd)?,
+                rgb: face.rgb,
+                alpha: face.alpha,
+                color: face.color,
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -733,6 +887,7 @@ pub(crate) fn appearances(
                     geometry: outline_geometry(&shape.contours, to_local, shape.even_odd)?,
                     rgb: [r, g, b],
                     alpha: a,
+                    color: None,
                 });
             }
         }

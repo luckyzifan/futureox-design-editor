@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank, node, paint, stroke, effect, validateDocument, defaultLayout, defaultSizing, type DesignDocument, type DesignNode } from './model'
-import { scaleAnchor, scaleInputFactor, selectionScaleFrame } from './selection-scale'
+import { scaleAnchor, scaleInputFactor, scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
+import { insertInstance, stampKeys } from './components'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
 const editors: Editor[] = []
 afterEach(() => editors.splice(0).forEach(e => e.dispose()))
@@ -212,6 +213,123 @@ test('#2700 instance text and effect sentinels scale without leaking invalid geo
   expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
 })
 
+function instanceScaleFixture() {
+  const doc = blank('Scale instance styles'), page = doc.pages[0]
+  const add = (n: DesignNode, parent?: DesignNode) => {
+    doc.nodes[n.id] = n
+    ;(parent ? parent.children : page.children).push(n.id)
+    return n
+  }
+  const icon = add(node('frame', 300, 200, 40, 20))
+  icon.fills = []
+  const iconLabel = add(node('text', 0, 0, 40, 20), icon)
+  iconLabel.text = 'icon'; iconLabel.fontSize = 10
+  icon.component = { variants: {}, properties: {} }
+  stampKeys(doc, icon.id)
+  const master = add(node('frame', 0, 0, 100, 100))
+  master.radii = [12, 12, 12, 12]
+  master.strokes = [{ ...stroke('#000000', 2), width: 2 }]
+  master.effects = [{ ...effect('shadow'), radius: 4, x: 2, y: 2 }]
+  master.layout = { ...defaultLayout(), mode: 'horizontal', gap: 8, padding: [12, 12, 12, 12] }
+  const label = add(node('text', 0, 0, 80, 20), master)
+  label.text = 'Hi'; label.fontSize = 16
+  const nestedId = insertInstance(doc, icon.id, page.id, { x: 0, y: 0 }, master.id)
+  master.component = { variants: {}, properties: {} }
+  stampKeys(doc, master.id)
+  const instanceId = insertInstance(doc, master.id, page.id, { x: 200, y: 100 })
+  return { doc, icon, iconLabel, master, label, nested: doc.nodes[nestedId], nestedId, instance: doc.nodes[instanceId], instanceId }
+}
+test('#4417 instance scale writes root styles/layout overrides and accumulates children and nested instances', () => {
+  const { doc, iconLabel, label, nested, nestedId, instanceId } = instanceScaleFixture()
+  const anchor = { x: 200, y: 100 }, labelKey = label.componentKey || label.id
+  const nestedKey = nested.componentKey || nestedId
+  const nestedLabelKey = `${nestedKey}/${iconLabel.componentKey || iconLabel.id}`
+  const first = scaleSubtreePatches(doc, [instanceId], 2, anchor)[instanceId]
+  const firstRoot: any = first.instance!.overrides.$root
+  expect(firstRoot.width).toBe(200); expect(firstRoot.height).toBe(200)
+  expect(firstRoot.radii).toEqual([24, 24, 24, 24])
+  expect(firstRoot.strokes[0].width).toBe(4)
+  expect(firstRoot.effects[0].radius).toBe(8)
+  expect(firstRoot.layout).toMatchObject({ gap: 16, padding: [24, 24, 24, 24] })
+  expect(first.instance!.overrides[labelKey].fontSize).toBe(32)
+  expect(first.instance!.overrides[nestedKey].width).toBe(80)
+  expect(first.instance!.overrides[nestedLabelKey].fontSize).toBe(20)
+
+  const next = structuredClone(doc)
+  Object.assign(next.nodes[instanceId], structuredClone(first))
+  const second = scaleSubtreePatches(next, [instanceId], 2, anchor)[instanceId]
+  const secondRoot: any = second.instance!.overrides.$root
+  expect(secondRoot.width).toBe(400); expect(secondRoot.height).toBe(400)
+  expect(secondRoot.radii).toEqual([48, 48, 48, 48])
+  expect(secondRoot.strokes[0].width).toBe(8)
+  expect(secondRoot.effects[0].radius).toBe(16)
+  expect(secondRoot.layout).toMatchObject({ gap: 32, padding: [48, 48, 48, 48] })
+  expect(second.instance!.overrides[labelKey].fontSize).toBe(64)
+  expect(second.instance!.overrides[nestedKey].width).toBe(160)
+  expect(second.instance!.overrides[nestedLabelKey].fontSize).toBe(40)
+})
+test('#4417 authored instance reads root styles from its component template until overrides exist', () => {
+  const master = node('frame', 0, 0, 100, 100)
+  master.radii = [12, 12, 12, 12]
+  master.strokes = [{ ...stroke('#000000', 2), width: 2 }]
+  master.effects = [{ ...effect('shadow'), radius: 4, x: 2, y: 2 }]
+  master.layout = { ...defaultLayout(), gap: 8, padding: [12, 12, 12, 12] }
+  const label = node('text', 0, 0, 80, 20)
+  label.text = 'Hi'; label.fontSize = 16; label.componentKey = label.id
+  master.children = [label.id]
+  master.component = { variants: {}, properties: {} }
+  master.componentKey = '$root'
+  const instance = node('frame', 200, 0, 100, 100)
+  instance.instance = { componentId: master.id, overrides: {}, propertyValues: {} }
+  const doc = blank('authored scale instance')
+  doc.nodes = { [master.id]: master, [label.id]: label, [instance.id]: instance }
+  doc.pages[0].children = [master.id, instance.id]
+  const first = scaleSubtreePatches(doc, [instance.id], 2, { x: 200, y: 0 })[instance.id]
+  const firstRoot: any = first.instance!.overrides.$root
+  expect(firstRoot).toMatchObject({
+    width: 200, height: 200, radii: [24, 24, 24, 24], layout: { gap: 16, padding: [24, 24, 24, 24] },
+  })
+  expect(firstRoot.strokes[0].width).toBe(4)
+  expect(firstRoot.effects[0].radius).toBe(8)
+  expect(first.instance!.overrides[label.componentKey].fontSize).toBe(32)
+  const next = structuredClone(doc)
+  Object.assign(next.nodes[instance.id], structuredClone(first))
+  const second = scaleSubtreePatches(next, [instance.id], 2, { x: 200, y: 0 })[instance.id]
+  expect(second.instance!.overrides.$root).toMatchObject({
+    width: 400, height: 400, radii: [48, 48, 48, 48], layout: { gap: 32, padding: [48, 48, 48, 48] },
+  })
+  expect(second.instance!.overrides[label.componentKey].fontSize).toBe(64)
+})
+test('#4417 editor instance scale accumulates generated child fonts and root geometry through two 2x passes', () => {
+  const { doc, iconLabel, label, nested, nestedId, instanceId } = instanceScaleFixture()
+  const editor = new Editor(doc); editors.push(editor)
+  editor.select([instanceId])
+  const initial = editor.state.doc
+  const labelKey = label.componentKey || label.id
+  const nestedKey = nested.componentKey || nestedId
+  const nestedLabelKey = `${nestedKey}/${iconLabel.componentKey || iconLabel.id}`
+  const generated = (source: DesignDocument, key: string) =>
+    Object.values(source.nodes).find(n => n.instanceOrigin?.owner === instanceId && n.instanceOrigin.key === key)
+  expect(editor.scaleSelection(2)).toBe(true)
+  const after1 = editor.state.doc
+  expect(after1.nodes[instanceId].instance!.overrides.$root).toMatchObject({
+    width: 200, height: 200, radii: [24, 24, 24, 24], layout: { gap: 16, padding: [24, 24, 24, 24] },
+  })
+  expect(generated(after1, labelKey)?.fontSize).toBe(32)
+  expect(generated(after1, nestedLabelKey)?.fontSize).toBe(20)
+  expect(editor.scaleSelection(2)).toBe(true)
+  const after2 = editor.state.doc
+  expect(after2.nodes[instanceId].instance!.overrides.$root).toMatchObject({
+    width: 400, height: 400, radii: [48, 48, 48, 48], layout: { gap: 32, padding: [48, 48, 48, 48] },
+  })
+  expect(generated(after2, labelKey)?.fontSize).toBe(64)
+  expect(generated(after2, nestedLabelKey)?.fontSize).toBe(40)
+  expect(generated(after2, nestedKey)?.width).toBe(160)
+  expect(validateDocument(JSON.parse(JSON.stringify(after2)))).toEqual(after2)
+  editor.undo(); expect(editor.state.doc).toEqual(after1)
+  editor.undo(); expect(editor.state.doc).toEqual(initial)
+})
+
 test('#2620 fractional scaling keeps sizing admissible instead of writing sub-minimum constraints', () => {
   const shape = node('rectangle', 0, 0, 40, 40)
   shape.sizing = { ...defaultSizing(), minWidth: 0.01, minHeight: 0.02, maxWidth: 0.02, maxHeight: 0.02 }
@@ -222,5 +340,70 @@ test('#2620 fractional scaling keeps sizing admissible instead of writing sub-mi
   expect(scaled.sizing!.minHeight).toBeGreaterThanOrEqual(0.01)
   expect(scaled.sizing!.maxWidth).toBeGreaterThanOrEqual(scaled.sizing!.minWidth)
   expect(scaled.sizing!.maxHeight).toBeGreaterThanOrEqual(scaled.sizing!.minHeight)
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+})
+
+test('Scale keeps perspective, depth and extrusion depth within schema bounds', () => {
+  const doc = blank('spatial scale')
+  doc.schemaVersion = 24
+  const frame = node('frame', 0, 0, 100, 80)
+  frame.spatial = {
+    pose: {
+      rotateX: 10, rotateY: 20, rotateZ: 0, depth: 120, origin: [0.5, 0.5],
+      backfaceVisible: true, visible: true, extrusion: { depth: 20, color: '#336699', lighting: 0.5 },
+    },
+    perspective: { distance: 2000, visible: true },
+  }
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  const doubled = scaleSubtreePatches(doc, [frame.id], 2, { x: 0, y: 0 })[frame.id]
+  expect(doubled.spatial?.pose?.depth).toBe(240)
+  expect(doubled.spatial?.pose?.extrusion?.depth).toBe(40)
+  expect(doubled.spatial?.perspective?.distance).toBe(4000)
+  const large = scaleSubtreePatches(doc, [frame.id], 10000, { x: 0, y: 0 })[frame.id]
+  expect(large.spatial?.pose?.depth).toBe(1e6)
+  expect(large.spatial?.pose?.extrusion?.depth).toBe(2000)
+  expect(large.spatial?.perspective?.distance).toBe(1e7)
+  expect(() => validateDocument({
+    ...doc, nodes: { ...doc.nodes, [frame.id]: { ...frame, ...large } },
+  })).not.toThrow()
+
+  const edge = structuredClone(doc)
+  const edgeFrame = edge.nodes[frame.id]
+  edgeFrame.spatial!.pose!.depth = 600000
+  edgeFrame.spatial!.perspective!.distance = 10
+  edgeFrame.spatial!.pose!.extrusion = { depth: 20 }
+  const scaled = scaleSubtreePatches(edge, [frame.id], 2, { x: 0, y: 0 })[frame.id]
+  expect(scaled.spatial?.pose?.depth).toBe(1e6)
+  expect(scaled.spatial?.pose?.extrusion?.depth).toBe(40)
+  expect(scaled.spatial?.perspective?.distance).toBe(20)
+  const tiny = scaleSubtreePatches(edge, [frame.id], 0.01, { x: 0, y: 0 })[frame.id]
+  expect(tiny.spatial?.perspective?.distance).toBe(1)
+  expect(tiny.spatial?.pose?.extrusion?.depth).toBe(0.2)
+  expect(() => validateDocument({
+    ...edge, nodes: { ...edge.nodes, [frame.id]: { ...edgeFrame, ...tiny } },
+  })).not.toThrow()
+})
+test('Editor scaleSelection commits valid scaled 3D spatial parameters', () => {
+  const doc = blank('spatial scale editor')
+  doc.schemaVersion = 24
+  const frame = node('frame', 0, 0, 100, 80)
+  frame.spatial = {
+    pose: {
+      rotateX: 12, rotateY: 24, rotateZ: 0, depth: 500000, origin: [0.5, 0.5],
+      backfaceVisible: true, visible: true, extrusion: { depth: 20 },
+    },
+    perspective: { distance: 10, visible: true },
+  }
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([frame.id])
+  expect(editor.scaleSelection(2)).toBe(true)
+  const spatial = editor.state.doc.nodes[frame.id].spatial
+  expect(spatial?.pose?.depth).toBe(1e6)
+  expect(spatial?.pose?.extrusion?.depth).toBe(40)
+  expect(spatial?.perspective?.distance).toBe(20)
   expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
 })

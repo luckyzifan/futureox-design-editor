@@ -71,7 +71,13 @@ impl Fonts {
                         .and_then(|c| c.pose.map(|matrix| (matrix, c.baseline_y)))
                 });
             if let Some((matrix, baseline_y)) = pose {
-                let p = matrix.point(crate::math::Point::new(x, baseline_y));
+                // Path carets sit at the glyph top along the path normal, just
+                // like flat horizontal carets use the line box top.
+                let ascent = line
+                    .baseline_offset
+                    .map(|offset| (line.height - offset).max(0.))
+                    .unwrap_or_else(|| (baseline_y - line.y).max(0.));
+                let p = matrix.point(crate::math::Point::new(x, baseline_y - ascent));
                 return Ok(Caret {
                     x: p.x,
                     y: p.y,

@@ -1,4 +1,5 @@
 import { apply, around, inverse, multiply, rotate } from './commands/affine'
+import { convertEncoded, formatUnit } from './color-field'
 import { MAX_GRADIENT_STOPS, type DesignNode, type Matrix, type Paint, type Point } from './model'
 
 /** Same object-bounding-box line as Renderer.gradientLine and the kernel angle projection. */
@@ -150,12 +151,143 @@ export function firstGlass(node: Pick<DesignNode, 'effects'>): { index: number; 
   return { index, angle: node.effects[index].glass!.lightAngle }
 }
 
-export function gradientEndpoints(width: number, height: number, angle: number): { start: Point; end: Point } {
-  const line = gradientLine(angle)
-  return {
-    start: { x: line.x1 * width, y: line.y1 * height },
-    end: { x: line.x2 * width, y: line.y2 * height },
+const identityMatrix: Matrix = [1, 0, 0, 1, 0, 0]
+const TAU = Math.PI * 2
+
+function clampOffset(offset: number) {
+  return Number.isFinite(offset) ? Math.max(0, Math.min(1, offset)) : 0
+}
+function gradientTransform(transform?: Matrix): Matrix {
+  return transform ?? identityMatrix
+}
+function gradientTransformInverse(transform?: Matrix): Matrix | null {
+  if (!transform) return identityMatrix
+  try {
+    const value = inverse(transform)
+    return value.every(Number.isFinite) ? value : null
+  } catch {
+    return null
   }
+}
+function linearVector(m: Matrix, p: Point): Point {
+  return { x: m[0] * p.x + m[2] * p.y, y: m[1] * p.x + m[3] * p.y }
+}
+function lerpPoint(a: Point, b: Point, t: number): Point {
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+}
+
+/** Geometry of the kernel gradient parameterisation in local pixel space.
+ * `start` is t=0 and `end` is t=1 along the editable axis; radial, diamond and
+ * angular gradients start at the transformed gradient centre (0.5, 0.5)
+ * rather than the object's left edge. */
+export function gradientGeometry(
+  width: number, height: number, angle: number, kind = 'linear', transform?: Matrix,
+) {
+  const finiteAngle = Number.isFinite(angle) ? angle : 0
+  const safeWidth = Number.isFinite(width) && width > 0 ? width : 1
+  const safeHeight = Number.isFinite(height) && height > 0 ? height : 1
+  const matrix = gradientTransform(transform)
+  const inverseMatrix = gradientTransformInverse(transform) ?? identityMatrix
+  const toUv = (local: Point): Point => ({ x: local.x / safeWidth, y: local.y / safeHeight })
+  const toLocal = (uv: Point): Point => ({ x: uv.x * safeWidth, y: uv.y * safeHeight })
+  const mapGradient = (g: Point): Point => toLocal(apply(matrix, g))
+  const sampleGradient = (local: Point): Point => apply(inverseMatrix, toUv(local))
+  const radians = (finiteAngle * Math.PI) / 180
+  const cos = Math.cos(radians)
+  const sin = Math.sin(radians)
+
+  if (kind === 'radial') {
+    const center = mapGradient({ x: 0.5, y: 0.5 })
+    const { primary } = crossBasis(safeWidth, safeHeight, finiteAngle)
+    const mappedPrimary = linearVector(inverseMatrix, primary)
+    const length = Math.hypot(mappedPrimary.x, mappedPrimary.y)
+    const reach = length > 1e-12 ? 0.5 / length : 0.5
+    const end = toLocal(apply(matrix, { x: 0.5 + primary.x * reach, y: 0.5 + primary.y * reach }))
+    return {
+      center, start: center, end,
+      pointAt: (offset: number) => lerpPoint(center, end, clampOffset(offset)),
+      offsetAt: (local: Point) => {
+        const g = sampleGradient(local)
+        return clampOffset(2 * Math.hypot(g.x - 0.5, g.y - 0.5))
+      },
+    }
+  }
+  if (kind === 'diamond') {
+    const center = mapGradient({ x: 0.5, y: 0.5 })
+    const end = mapGradient({ x: 0.5 + 0.5 * cos, y: 0.5 + 0.5 * sin })
+    return {
+      center, start: center, end,
+      pointAt: (offset: number) => lerpPoint(center, end, clampOffset(offset)),
+      offsetAt: (local: Point) => {
+        const g = sampleGradient(local)
+        const dx = g.x - 0.5, dy = g.y - 0.5
+        return clampOffset(2 * (Math.abs(dx * cos + dy * sin) + Math.abs(-dx * sin + dy * cos)))
+      },
+    }
+  }
+  if (kind === 'angular') {
+    const center = mapGradient({ x: 0.5, y: 0.5 })
+    const end = mapGradient({ x: 0.5 + 0.5 * cos, y: 0.5 + 0.5 * sin })
+    return {
+      center, start: center, end,
+      pointAt: (offset: number) => {
+        const a = radians + TAU * clampOffset(offset)
+        return mapGradient({ x: 0.5 + 0.5 * Math.cos(a), y: 0.5 + 0.5 * Math.sin(a) })
+      },
+      offsetAt: (local: Point) => {
+        const g = sampleGradient(local)
+        const dx = g.x - 0.5, dy = g.y - 0.5
+        if (Math.hypot(dx, dy) <= 1e-9) return 0
+        const raw = Math.atan2(dy, dx) - radians
+        return clampOffset(((raw % TAU) + TAU) % TAU / TAU)
+      },
+    }
+  }
+  if (transform) {
+    const start = mapGradient({ x: 0, y: 0.5 })
+    const end = mapGradient({ x: 1, y: 0.5 })
+    return {
+      center: lerpPoint(start, end, 0.5), start, end,
+      pointAt: (offset: number) => lerpPoint(start, end, clampOffset(offset)),
+      offsetAt: (local: Point) => {
+        const g = sampleGradient(local)
+        return clampOffset(g.x)
+      },
+    }
+  }
+  const line = gradientLine(finiteAngle)
+  const start = { x: line.x1 * safeWidth, y: line.y1 * safeHeight }
+  const end = { x: line.x2 * safeWidth, y: line.y2 * safeHeight }
+  const norm = Math.max(Math.abs(cos) + Math.abs(sin), 1e-12)
+  return {
+    center: lerpPoint(start, end, 0.5), start, end,
+    pointAt: (offset: number) => lerpPoint(start, end, clampOffset(offset)),
+    offsetAt: (local: Point) => {
+      // The kernel linear angle parameterizes the normalized object box.
+      const g = toUv(local)
+      return clampOffset(((g.x - 0.5) * cos + (g.y - 0.5) * sin) / norm + 0.5)
+    },
+  }
+}
+
+export function gradientEndpoints(
+  width: number, height: number, angle: number, kind = 'linear', transform?: Matrix,
+): { start: Point; end: Point } {
+  const { start, end } = gradientGeometry(width, height, angle, kind, transform)
+  return { start, end }
+}
+
+export function gradientOffsetAtLocal(
+  width: number, height: number, angle: number, kind: string, transform: Matrix | undefined, local: Point,
+): number {
+  return gradientGeometry(width, height, angle, kind, transform).offsetAt(local)
+}
+
+export function gradientCenterPoint(width: number, height: number, transform?: Matrix): Point {
+  const safeWidth = Number.isFinite(width) && width > 0 ? width : 1
+  const safeHeight = Number.isFinite(height) && height > 0 ? height : 1
+  const center = apply(gradientTransform(transform), { x: 0.5, y: 0.5 })
+  return { x: center.x * safeWidth, y: center.y * safeHeight }
 }
 
 export function gradientAngleFromLocal(width: number, height: number, local: Point, snap: boolean, fallback: number): number {
@@ -167,20 +299,20 @@ export function gradientAngleFromLocal(width: number, height: number, local: Poi
   return angle
 }
 
-export function gradientAngleHandle(width: number, height: number, angle: number, extra: number): Point {
-  const ends = gradientEndpoints(width, height, angle)
+export function gradientAngleHandle(
+  width: number, height: number, angle: number, extra: number, kind = 'linear', transform?: Matrix,
+): Point {
+  const ends = gradientEndpoints(width, height, angle, kind, transform)
   const dx = ends.end.x - ends.start.x
   const dy = ends.end.y - ends.start.y
   const length = Math.hypot(dx, dy) || 1
   return { x: ends.end.x + (dx / length) * extra, y: ends.end.y + (dy / length) * extra }
 }
 
-export function gradientStopPoint(width: number, height: number, angle: number, offset: number): Point {
-  const ends = gradientEndpoints(width, height, angle)
-  return {
-    x: ends.start.x + (ends.end.x - ends.start.x) * offset,
-    y: ends.start.y + (ends.end.y - ends.start.y) * offset,
-  }
+export function gradientStopPoint(
+  width: number, height: number, angle: number, offset: number, kind = 'linear', transform?: Matrix,
+): Point {
+  return gradientGeometry(width, height, angle, kind, transform).pointAt(offset)
 }
 
 export function gradientStopOffset(start: Point, end: Point, local: Point): number {
@@ -231,8 +363,10 @@ export function readGradientCrossRadius(width: number, height: number, angle: nu
   if (!transform) return 0.5
   const { normal } = crossBasis(width, height, angle)
   let mapped: Point
-  try { mapped = apply(inverse(transform), { x: 0.5 + normal.x, y: 0.5 + normal.y }) }
-  catch { return 0.5 }
+  try {
+    const center = apply(transform, { x: 0.5, y: 0.5 })
+    mapped = apply(inverse(transform), { x: center.x + normal.x, y: center.y + normal.y })
+  } catch { return 0.5 }
   const length = Math.hypot(mapped.x - 0.5, mapped.y - 0.5)
   if (!Number.isFinite(length) || length < 1e-6) return 0.5
   return Math.max(0.05, Math.min(3, 0.5 / length))
@@ -251,16 +385,18 @@ export function gradientEllipseTransform(width: number, height: number, angle: n
   return around({ x: 0.5, y: 0.5 }, multiply(basis, multiply(scale, inverse(basis))))
 }
 
-export function gradientCrossHandle(width: number, height: number, angle: number, uvRadius = 0.5): Point {
+export function gradientCrossHandle(width: number, height: number, angle: number, uvRadius = 0.5, transform?: Matrix): Point {
   const { normal } = crossBasis(width, height, angle)
   const radius = Number.isFinite(uvRadius) ? uvRadius : 0.5
-  return { x: width * (0.5 + normal.x * radius), y: height * (0.5 + normal.y * radius) }
+  const center = transform ? apply(transform, { x: 0.5, y: 0.5 }) : { x: 0.5, y: 0.5 }
+  return { x: width * (center.x + normal.x * radius), y: height * (center.y + normal.y * radius) }
 }
 
-export function gradientCrossRadiusFromLocal(width: number, height: number, angle: number, local: Point): number {
+export function gradientCrossRadiusFromLocal(width: number, height: number, angle: number, local: Point, transform?: Matrix): number {
   if (!(width > 0) || !(height > 0)) return 0.5
   const { normal } = crossBasis(width, height, angle)
-  const along = (local.x / width - 0.5) * normal.x + (local.y / height - 0.5) * normal.y
+  const center = transform ? apply(transform, { x: 0.5, y: 0.5 }) : { x: 0.5, y: 0.5 }
+  const along = (local.x / width - center.x) * normal.x + (local.y / height - center.y) * normal.y
   return Math.max(0.05, Math.min(3, Math.abs(along)))
 }
 
@@ -298,11 +434,27 @@ export function setGradientAngle(
     return next
   }
   if (Math.abs(delta) <= 1e-9) return { ...source, angle: nextAngle }
-  const rot = around({ x: 0.5, y: 0.5 }, rotate(delta))
+  const rot = uvRotation(size, delta)
   const nextTransform = source.kind === 'angular' || source.kind === 'diamond'
     ? multiply(multiply(rot, source.transform), around({ x: 0.5, y: 0.5 }, rotate(-delta)))
     : multiply(rot, source.transform)
   return { ...source, angle: nextAngle, transform: nextTransform }
+}
+
+/** Conjugate a pixel-space rotation into the normalised [0,1]² paint UV
+ * space. Rotating directly in UV turns a 400×100 banner 45° into 14.04°. */
+function uvRotation(size: { width: number; height: number } | undefined, deltaDeg: number): Matrix {
+  if (!size || !(size.width > 0) || !(size.height > 0) || !Number.isFinite(size.width) || !Number.isFinite(size.height)) {
+    return around({ x: 0.5, y: 0.5 }, rotate(deltaDeg))
+  }
+  const radians = (deltaDeg * Math.PI) / 180
+  const c = Math.cos(radians), s = Math.sin(radians)
+  const conjugated: Matrix = [
+    c, (s * size.width) / size.height,
+    (-s * size.height) / size.width, c,
+    0, 0,
+  ]
+  return around({ x: 0.5, y: 0.5 }, conjugated)
 }
 
 /** Rotate a gradient paint clockwise by `deltaDeg` (typically 90°), updating both
@@ -322,7 +474,7 @@ export function rotateGradientPaint(
     else delete next.transform
     return next
   }
-  const rot = around({ x: 0.5, y: 0.5 }, rotate(deltaDeg))
+  const rot = uvRotation(size, deltaDeg)
   const nextTransform = source.kind === 'angular' || source.kind === 'diamond'
     ? multiply(multiply(rot, source.transform), around({ x: 0.5, y: 0.5 }, rotate(-deltaDeg)))
     : multiply(rot, source.transform)
@@ -337,7 +489,13 @@ export function canvasGradientEdit(
     if (!paint.visible) return false
     if (paint.kind === 'mesh') return !!paint.mesh
     if (!lineGradientKinds.has(paint.kind) || paint.stops.length < 2) return false
-    if (paint.transform && !ellipseTransformMatches(node.width, node.height, paint)) return false
+    if (paint.transform) {
+      // Transformed gradients keep canvas handles too; only a singular
+      // transform cannot define editable endpoints.
+      try {
+        if (!inverse(paint.transform).every(Number.isFinite)) return false
+      } catch { return false }
+    }
     return true
   }
   const fillIndex = node.fills.findIndex(fill => fill.id === paintId)
@@ -361,6 +519,65 @@ function hexChannels(color: string): [number, number, number] | null {
   return [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)]
 }
 
+const STOP_UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
+const STOP_COLOR = new RegExp(
+  `^color\\(\\s*([a-z0-9-]+)\\s+(${STOP_UNIT})\\s+(${STOP_UNIT})\\s+(${STOP_UNIT})(?:\\s*\\/\\s*(${STOP_UNIT}))?\\s*\\)$`,
+  'i',
+)
+type StopColorValue = {
+  space: string
+  rgb: [number, number, number]
+  alpha: number
+  hasAlpha: boolean
+  hex?: [number, number, number]
+}
+function parseStopColor(value: string): StopColorValue | null {
+  const text = value.trim()
+  const hex = hexChannels(text)
+  if (hex) return { space: 'srgb', rgb: hex.map(v => v / 255) as [number, number, number], alpha: 1, hasAlpha: false, hex }
+  const match = STOP_COLOR.exec(text)
+  if (!match) return null
+  const rgb = [Number(match[2]), Number(match[3]), Number(match[4])] as [number, number, number]
+  const alpha = match[5] === undefined ? 1 : Number(match[5])
+  if (rgb.some(v => !Number.isFinite(v)) || !Number.isFinite(alpha) || alpha < 0 || alpha > 1) return null
+  return { space: match[1].toLowerCase(), rgb, alpha, hasAlpha: match[5] !== undefined }
+}
+function decodeStopChannel(value: number) {
+  const sign = value < 0 ? -1 : 1
+  const magnitude = Math.abs(value)
+  return sign * (magnitude <= 0.04045 ? magnitude / 12.92 : ((magnitude + 0.055) / 1.055) ** 2.4)
+}
+function encodeStopChannel(value: number) {
+  const sign = value < 0 ? -1 : 1
+  const magnitude = Math.abs(value)
+  return sign * (magnitude <= 0.0031308 ? 12.92 * magnitude : 1.055 * magnitude ** (1 / 2.4) - 0.055)
+}
+function encodedStopSpace(space: string): 'srgb' | 'display-p3' | null {
+  if (space === 'srgb' || space === 'display-p3') return space
+  if (space === 'srgb-linear') return 'srgb'
+  if (space === 'display-p3-linear') return 'display-p3'
+  return null
+}
+function convertStopColor(
+  rgb: [number, number, number], from: string, to: string,
+): [number, number, number] | null {
+  if (from === to) return rgb
+  const sourceSpace = encodedStopSpace(from)
+  const targetSpace = encodedStopSpace(to)
+  if (!sourceSpace || !targetSpace) return null
+  const decoded = (from === 'srgb-linear' || from === 'display-p3-linear')
+    ? rgb.map(encodeStopChannel) as [number, number, number]
+    : rgb
+  const converted = convertEncoded(decoded, sourceSpace, targetSpace)
+  return (to === 'srgb-linear' || to === 'display-p3-linear')
+    ? converted.map(decodeStopChannel) as [number, number, number]
+    : converted
+}
+function formatStopColor(space: string, rgb: readonly number[], alpha: number, includeAlpha: boolean) {
+  const channels = rgb.map(channel => formatUnit(channel)).join(' ')
+  return `color(${space} ${channels}${includeAlpha ? ` / ${formatUnit(alpha)}` : ''})`
+}
+
 export function gradientStopColor(stops: readonly { offset: number; color: string }[], offset: number): string {
   const ordered = [...stops].sort((a, b) => a.offset - b.offset)
   const next = ordered.findIndex(stop => stop.offset >= offset)
@@ -369,11 +586,28 @@ export function gradientStopColor(stops: readonly { offset: number; color: strin
   if (!left || !right) return '#000000'
   if (left === right || right.offset === left.offset) return left.color
   const t = (offset - left.offset) / (right.offset - left.offset)
-  const start = hexChannels(left.color)
-  const end = hexChannels(right.color)
+  const start = parseStopColor(left.color)
+  const end = parseStopColor(right.color)
   if (!start || !end) return t < 0.5 ? left.color : right.color
-  const mixed = start.map((channel, index) => Math.max(0, Math.min(255, Math.round(channel + (end[index] - channel) * t))))
-  return '#' + mixed.map(channel => channel.toString(16).padStart(2, '0')).join('')
+  // Preserve the historical byte-rounded hex interpolation for hex pairs.
+  const startHex = start.hex
+  const endHex = end.hex
+  if (startHex && endHex) {
+    const mixed = startHex.map((channel, index) =>
+      Math.max(0, Math.min(255, Math.round(channel + (endHex[index] - channel) * t))))
+    return '#' + mixed.map(channel => channel.toString(16).padStart(2, '0')).join('')
+  }
+  const targetSpace = start.space === end.space
+    ? start.space
+    : startHex && !endHex
+      ? end.space
+      : start.space
+  const a = convertStopColor(start.rgb, start.space, targetSpace)
+  const b = convertStopColor(end.rgb, end.space, targetSpace)
+  if (!a || !b) return t < 0.5 ? left.color : right.color
+  const mixed = a.map((channel, index) => channel + (b[index] - channel) * t) as [number, number, number]
+  const alpha = start.alpha + (end.alpha - start.alpha) * t
+  return formatStopColor(targetSpace, mixed, alpha, start.hasAlpha || end.hasAlpha || Math.abs(alpha - 1) > 1e-9)
 }
 
 export function insertGradientStop(stops: Paint['stops'], offset: number): Paint['stops'] | null {

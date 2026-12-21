@@ -292,7 +292,7 @@ const catalog: readonly Spec[] = [
   { command: 'sketch-move-to-top', layout: 'sketch', zh: '移至画布', en: 'Move to Canvas', group: 'order', aliases: ['move to top', '移至顶部', 'move to canvas'] },
   { command: 'group', zh: '编组', en: 'Group selection', group: 'structure', aliases: ['group'] },
   { command: 'fit-frame-content', zh: '调整尺寸以适应内容', en: 'Resize to fit', group: 'structure', aliases: ['Size to Fit', '适应内容'] },
-  { command: 'section-selection', layout: 'sketch', zh: '编组为分区', en: 'Group as Section', group: 'structure' },
+  { command: 'section-selection', zh: '编组为分区', en: 'Group as Section', group: 'structure' },
   { command: 'sketch-container-section', layout: 'sketch', zh: '转换为分区', en: 'Change to Section', group: 'structure' },
   { command: 'frame-selection', zh: '创建选区画板', en: 'Frame selection', group: 'structure' },
   { command: 'ungroup', zh: '解除编组', en: 'Ungroup', group: 'structure' },

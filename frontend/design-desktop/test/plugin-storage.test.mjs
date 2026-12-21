@@ -108,6 +108,43 @@ function buildStoredZip(files) {
   return Buffer.concat([...locals, cdBuf, eocd])
 }
 
+test('registry writes are serialized/atomic and unexpected cleanup failures are reported', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-registry-'))
+  try {
+    const registryPath = path.join(root, 'registry.json')
+    const scopes = ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)]
+    const reported = []
+    let failPurge = false
+    const host = createPluginStorageHost({
+      folderScope: grant => grant,
+      registryPath,
+      reportError: operation => reported.push(operation),
+      async request(method, params) {
+        if (failPurge) throw Object.assign(new Error('backend unavailable'), { code: 'BACKEND_UNAVAILABLE' })
+        if (method === 'plugin.storage.read') return []
+        return null
+      },
+    })
+    host.begin({ folderGrant: scopes[0] })
+    host.begin({ folderGrant: scopes[1] })
+    host.begin({ folderGrant: scopes[2] })
+    // reconcile waits for the serialized registry queue and persists every scope.
+    await host.reconcileDeclaredScopes(scopes)
+    const saved = JSON.parse(await readFile(registryPath, 'utf8'))
+    assert.deepEqual(new Set(saved.known), new Set(scopes))
+    assert.deepEqual(new Set(saved.declared), new Set(scopes))
+    assert.equal(saved.known.length, 3)
+
+    // A failed scope purge reports through the host diagnostic channel but retries later.
+    assert.deepEqual(await host.reconcileDeclaredScopes([scopes[0], scopes[1]]), [scopes[2]])
+    failPurge = true
+    assert.deepEqual(await host.reconcileDeclaredScopes([scopes[0]]), [])
+    assert.ok(reported.includes('plugin-storage-reconcile'))
+    failPurge = false
+    assert.deepEqual(await host.reconcileDeclaredScopes([scopes[0]]), [scopes[1]])
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
 test('#2678 storage rejects archiveDigest, preserves scope across 1-byte archive upgrades, caps scopes, and purges uninstalled plugins', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-storage-2678-'))
   try {
