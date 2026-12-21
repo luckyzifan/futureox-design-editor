@@ -1767,7 +1767,7 @@ inline void store_rgba4_neon(
 }
 #endif
 
-inline void preview_q12_pixel_scalar(uint8_t* p) noexcept {
+[[maybe_unused]] inline void preview_q12_pixel_scalar(uint8_t* p) noexcept {
     const uint32_t alpha = p[3];
     for (int c = 0; c < 3; ++c) {
         if (alpha == 0u) {
@@ -1813,6 +1813,38 @@ inline void preview_q12_neon(uint8_t* rgba, size_t pixel_count) noexcept {
     }
     for (; i < pixel_count; ++i) {
         preview_q12_pixel_scalar(rgba + i * 4);
+    }
+}
+#endif
+
+#if defined(FUTUREOX_PHASE2_X86_64)
+inline void preview_q12_x86(uint8_t* rgba, size_t pixel_count) noexcept {
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 one = _mm_set1_ps(1.0f);
+    const __m128 limit = _mm_set1_ps(255.0f);
+    const __m128 scale = _mm_set1_ps(510.0f);
+    const __m128i zero_i = _mm_setzero_si128();
+    const __m128i keep_alpha = _mm_set_epi32(-1, 0, 0, 0);
+    for (size_t i = 0; i < pixel_count; ++i) {
+        uint8_t* p = rgba + i * 4;
+        uint32_t word = 0;
+        memcpy(&word, p, sizeof(word));
+        const __m128i bytes = _mm_cvtsi32_si128(static_cast<int>(word));
+        const __m128i u32 = _mm_unpacklo_epi16(_mm_unpacklo_epi8(bytes, zero_i), zero_i);
+        const __m128 f = _mm_cvtepi32_ps(u32);
+        const __m128 a = _mm_shuffle_ps(f, f, _MM_SHUFFLE(3, 3, 3, 3));
+        const __m128 den = _mm_add_ps(a, a);
+        const __m128 zero_a = _mm_cmpeq_ps(a, zero);
+        const __m128 den_safe = _mm_or_ps(_mm_and_ps(zero_a, one), _mm_andnot_ps(zero_a, den));
+        const __m128 quotient = _mm_div_ps(_mm_add_ps(a, _mm_mul_ps(f, scale)), den_safe);
+        const __m128i q = _mm_andnot_si128(
+            _mm_castps_si128(zero_a),
+            _mm_cvttps_epi32(_mm_min_ps(quotient, limit)));
+        const __m128i result = _mm_or_si128(
+            _mm_and_si128(keep_alpha, u32), _mm_andnot_si128(keep_alpha, q));
+        const __m128i packed = _mm_packus_epi16(_mm_packs_epi32(result, zero_i), zero_i);
+        const int out = _mm_cvtsi128_si32(packed);
+        memcpy(p, &out, sizeof(out));
     }
 }
 #endif
@@ -2076,6 +2108,8 @@ void futureox_cpp_simd_preview_q12_rgba8(uint8_t* rgba, size_t pixel_count) {
     }
 #if defined(FUTUREOX_PHASE2_NEON)
     preview_q12_neon(rgba, pixel_count);
+#elif defined(FUTUREOX_PHASE2_X86_64)
+    preview_q12_x86(rgba, pixel_count);
 #else
     for (size_t i = 0; i < pixel_count; ++i) {
         preview_q12_pixel_scalar(rgba + i * 4);
@@ -2131,6 +2165,27 @@ int32_t futureox_cpp_simd_f32_straight_rgba8(
         store_rgba4_neon(dst + i * 4, out[0], out[1], out[2], out[3]);
     }
     i *= 4;
+#elif defined(FUTUREOX_PHASE2_X86_64)
+    const size_t pixels = value_count / 4u;
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 one = _mm_set1_ps(1.0f);
+    const __m128 c255 = _mm_set1_ps(255.0f);
+    const __m128 half = _mm_set1_ps(0.5f);
+    const __m128i exp_mask = _mm_set1_epi32(0x7f800000);
+    for (; i < pixels; ++i) {
+        const __m128 v = _mm_loadu_ps(values + i * 4);
+        const __m128i exp = _mm_and_si128(_mm_castps_si128(v), exp_mask);
+        if (_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(exp, exp_mask))) != 0) {
+            return 0;
+        }
+        const __m128 ge0 = _mm_max_ps(v, zero);
+        const __m128 clamped = _mm_min_ps(ge0, one);
+        const __m128i rounded = _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(clamped, c255), half));
+        const __m128i packed = _mm_packus_epi16(_mm_packs_epi32(rounded, _mm_setzero_si128()), _mm_setzero_si128());
+        const uint32_t out = static_cast<uint32_t>(_mm_cvtsi128_si32(packed));
+        memcpy(dst + i * 4, &out, sizeof(out));
+    }
+    i = pixels * 4;
 #else
     const size_t pixels = value_count / 4u;
     for (; i < pixels; ++i) {

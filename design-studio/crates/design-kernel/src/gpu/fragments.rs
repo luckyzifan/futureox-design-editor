@@ -1,6 +1,7 @@
 //! Exact compiled subtrees at a non-overlapping document frontier. Addresses
 //! are rebound to the current packet using the original immutable programs.
 use super::*;
+use rustc_hash::FxHashMap;
 use std::collections::HashSet;
 struct Fragment {
     nodes: Vec<GpuNode>,
@@ -192,10 +193,10 @@ impl FragmentPolicy {
 
 #[derive(Default)]
 pub(super) struct FragmentCache {
-    entries: HashMap<String, Arc<Fragment>>,
+    entries: FxHashMap<String, Arc<Fragment>>,
     policy: Option<FragmentPolicy>,
     active_bytes: usize,
-    tiles: std::collections::VecDeque<(FragmentPolicy, HashMap<String, Arc<Fragment>>, usize)>,
+    tiles: std::collections::VecDeque<(FragmentPolicy, FxHashMap<String, Arc<Fragment>>, usize)>,
     retain_tiles: bool,
     pub(super) bytes: usize,
     pub(super) hits: u64,
@@ -341,7 +342,7 @@ fn image_payload_fits(nodes: &[&GpuNode], byte_allowance: usize) -> bool {
 }
 impl Compiler<'_> {
     fn fragment_recipe(&self, nodes: &[&GpuNode]) -> Option<(Vec<Arc<CachedProgram>>, Vec<usize>)> {
-        let mut by_address = HashMap::new();
+        let mut by_address = FxHashMap::default();
         let mut programs = Vec::new();
         let mut slots = Vec::new();
         for area in nodes

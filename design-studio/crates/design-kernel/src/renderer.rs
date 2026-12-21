@@ -3791,8 +3791,11 @@ impl Engine {
         // payload allocations. Derived snapshots and packet preparation can
         // then recognize a retained image without copying/hash-scanning it at
         // every camera. This changes no serialized value or resource grant.
-        let mut image_owners =
-            std::collections::HashMap::<std::sync::Arc<str>, std::sync::Arc<str>>::new();
+        let mut image_owners = std::collections::HashMap::<
+            std::sync::Arc<str>,
+            std::sync::Arc<str>,
+            foldhash::quality::RandomState,
+        >::with_hasher(foldhash::quality::RandomState::default());
         if local_nodes.is_none() {
             for n in doc.nodes.values_mut() {
                 n.compact_storage();

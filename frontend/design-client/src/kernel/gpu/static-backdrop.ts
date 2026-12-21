@@ -1,4 +1,4 @@
-import { sceneIndex } from './scene-index'
+import { sceneIndex, selectionHas } from './scene-index'
 import type { GpuNode, GpuScene } from './types'
 
 /** Only the first moving root's stationary clipped backdrop is independent of
@@ -7,7 +7,7 @@ import type { GpuNode, GpuScene } from './types'
 export function staticBackdropKey(scene: GpuScene, n: GpuNode): string | undefined {
   const index = sceneIndex(scene), selection = scene.interactionSelection || []
   if (index.unknownEffectSubtrees.size || !scene.interactionRetained || scene.coherentSamples || !n.clip || n.mask || n.passthrough ||
-      !index.roots.has(n.id) || selection.includes(n.id) || !selection.some(id=>index.rootFor.get(id)===n.id)) return
+      !index.roots.has(n.id) || selectionHas(selection, n.id) || !selection.some(id=>index.rootFor.get(id)===n.id)) return
   const position=scene.roots.indexOf(n.id)
   if(selection.some(id=>{const root=index.rootFor.get(id);return !root||scene.roots.indexOf(root)<position}))return
   const prefix=scene.roots.slice(0,position).map(id=>scene.nodes[id])
@@ -23,10 +23,11 @@ export function staticBackdropKey(scene: GpuScene, n: GpuNode): string | undefin
  * certifies that only selected transforms changed; no arbitrary document edit
  * may reuse this result. Crop boundaries are handled by the overlap planner. */
 export function movingBackdropKey(scene: GpuScene, n: GpuNode): string | undefined {
+  const selection=scene.interactionSelection
   if (!scene.nativeInteraction || !scene.interactionLease || !scene.interactionRetained || scene.coherentSamples ||
-      !n.clip || n.mask || n.passthrough || !scene.interactionSelection?.includes(n.id)) return
+      !n.clip || n.mask || n.passthrough || !selection || !selectionHas(selection, n.id)) return
   const index=sceneIndex(scene), position=scene.roots.indexOf(n.id)
-  if(index.unknownEffectSubtrees.size || position<0 || scene.interactionSelection.some(id=>index.rootFor.get(id)!==n.id))return
+  if(index.unknownEffectSubtrees.size || position<0 || selection.some(id=>index.rootFor.get(id)!==n.id))return
   const prefix=scene.roots.slice(0,position).map(id=>scene.nodes[id])
   if(prefix.some(node=>node?.previewDynamic))return
   return JSON.stringify([prefix.map(node=>node?[node.id,node.rect,node.matrix]:null),n.id,n.effects,

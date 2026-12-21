@@ -208,6 +208,16 @@ import { CanvasVectorAndPenSvg } from './CanvasVectorAndPenSvg'
 import { CanvasQuadTransform } from './CanvasQuadTransform'
 import { quadTransformSnapshot, subscribeQuadTransform } from './quad-transform-session'
 
+const LATEST_ONLY_DRAGS = new Set(['move','pan','resize','scale','parameter','handle','bend','width','crop','marquee','zoom'])
+const TRANSFORM_DRAGS = new Set(['move', 'rotate', 'scale', 'resize'])
+const CAPTURED_TRANSFORMS = new Set(['move', 'resize', 'scale', 'rotate', 'pivot', 'parameter'])
+const NON_POSE_DRAGS = new Set(['move', 'rotate', 'scale', 'pan', 'zoom', 'pivot'])
+const ROTATE_RESIZE_SCALE = new Set(['rotate', 'resize', 'scale'])
+const SELECTION_TOOLS = new Set(['select', 'multiselect', 'scale'])
+const HOVER_TOOLS = new Set(['select', 'multiselect', 'scale', 'vector', 'width'])
+const SMART_HANDLE_KINDS = new Set(['rectangle', 'ellipse', 'polygon', 'star', 'vector', 'frame'])
+const SELECTION_CHROME_EXCLUDED = new Set(['vector', 'width', 'pencil', 'brush', 'marker', 'washi-tape'])
+const CANVAS_POINTER_EXCLUDED = new Set(['pencil', 'brush', 'marker', 'washi-tape', 'hand'])
 export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: CanvasProps) {
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
   // Opt-in pans move the stage imperatively. Zoom still publishes through the committed camera.
@@ -987,7 +997,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // tools accumulate samples and must continue receiving every input event.
     // Rotate is applied in this event. A frame queue left the right-hand angle
     // on an older sample, then pointer-up snapped it to the pointer.
-    const latestOnly = active && (['move','pan','resize','scale','parameter','handle','bend','width','crop','marquee','zoom'].includes(active.kind) ||
+    const latestOnly = active && (LATEST_ONLY_DRAGS.has(active.kind) ||
       active.kind === 'vertex' && !!active.node)
     if (!hover && !latestOnly) { moveCallback.current(event); return }
     if (active && event.pointerId !== active.pointerId) return
@@ -1002,7 +1012,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // can miss the paint; the snapshot has to move in this event.
     const pageRootFollow = !!active && active.followPlan !== null && active.ids.length === 1 &&
       editor.parentMap().get(active.ids[0]) === editor.state.page &&
-      ['move', 'rotate', 'scale', 'resize'].includes(active.kind)
+      TRANSFORM_DRAGS.has(active.kind)
     const leafPixels = !!active && active.kind === 'move' && active.ids.length === 1 && !!active.leafFollow
     if (active && !active.duplicating && (pageRootFollow || leafPixels)) {
       try {
@@ -1785,7 +1795,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const smartHandleHoverBuffer = (world: Point): { id: string; force: boolean } | null => {
     if (state.selection.length !== 1) return null
     const id = state.selection[0], node = state.doc.nodes[id]
-    if (!node || !['rectangle', 'ellipse', 'polygon', 'star', 'vector', 'frame'].includes(node.kind)) return null
+    if (!node || !SMART_HANDLE_KINDS.has(node.kind)) return null
     const entry = getDisplayedScene()?.entry(id)
     if (!entry) return null
     const local = apply(inverse(entry.matrix), world), pad = 18 / displayViewRef.current.zoom
@@ -1799,7 +1809,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   // body. Resolve their authored hit targets directly so a real pointer walk
   // cannot clear hover and unmount the control before the press lands.
   const selectedHandleHover = (world: Point): string | null => {
-    if (state.selection.length !== 1 || !['select', 'multiselect', 'scale'].includes(state.tool)) return null
+    if (state.selection.length !== 1 || !SELECTION_TOOLS.has(state.tool)) return null
     const id = state.selection[0], node = state.doc.nodes[id]
     const line = lineEndpointVertices(node)
     if (!line && node?.kind !== 'ellipse') return null
@@ -1845,7 +1855,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     editor.hoverLayer(point && rect && point.x >= 0 && point.y >= 0 && point.x < rect.width && point.y < rect.height &&
       !space.current &&
-      ['select', 'multiselect', 'scale', 'vector', 'width'].includes(editor.state.tool)
+      HOVER_TOOLS.has(editor.state.tool)
       ? (() => {
           const world = screenToWorld(displayedSnapshot.view, point)
           let hit = displayedHoverHit(world, measureKeys.deep || (devInspect && state.tool === 'select'))
@@ -2145,7 +2155,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     ? rotationStartOutline(heldRotationMembers, chromeSelected.map(entry => ownedDrag?.matrices[entry.id]))
     : chromeOutlineCorners
   const drawnHandles = heldRotationMembers ? selectionHandles(drawnCorners, zoom) : chromeTransformHandles
-  const capturedTransform = !!ownedDrag && ['move', 'resize', 'scale', 'rotate', 'pivot', 'parameter'].includes(ownedDrag.kind)
+  const capturedTransform = !!ownedDrag && CAPTURED_TRANSFORMS.has(ownedDrag.kind)
   // New controls must describe the displayed document. Keep the existing
   // control DOM through its owned preview transaction so capture survives.
   // Pixels lagging an edit (refinement in flight) no longer block gestures:
@@ -2157,7 +2167,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     (state.tool === 'polygon' || state.tool === 'star') &&
     lastPrimitive.current?.session === editor.sessionGeneration &&
     lastPrimitive.current[state.tool]?.id === selected[0].id
-  const canTransform = capturedTransform || (!devInspect && (['select','multiselect','scale'].includes(state.tool) || justCreatedPrimitive) && !spaceHeld && !textEdit &&
+  const canTransform = capturedTransform || (!devInspect && (SELECTION_TOOLS.has(state.tool) || justCreatedPrimitive) && !spaceHeld && !textEdit &&
     !selectionFeedback.readOnly && state.selection.length > 0)
   const editingBlur = blurEffectIndex !== undefined
   const editingFade = uiMode === 'sketch' && !!state.sketchFadeEdit && !editingBlur
@@ -2274,7 +2284,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   // handles are still current, except during geometry-mutating non-pose
   // gestures (such as resize).
   const nonPoseGesture = !!ownedDrag && (
-    !['move', 'rotate', 'scale', 'pan', 'zoom', 'pivot'].includes(ownedDrag.kind) || liveRotating
+    !NON_POSE_DRAGS.has(ownedDrag.kind) || liveRotating
   )
   const gpuBakedSelection = presentationScopeMatches &&
     overlay.selectionIdentity !== undefined &&
@@ -4722,7 +4732,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.hoverLayer(frameHover(p, pointerScreen), 'canvas')
         return
       }
-      editor.hoverLayer(performance.now() >= navigationUntil.current && !textEdit && !space.current && ['select', 'multiselect', 'scale', 'vector', 'width'].includes(editor.state.tool)
+      editor.hoverLayer(performance.now() >= navigationUntil.current && !textEdit && !space.current && HOVER_TOOLS.has(editor.state.tool)
         // Inspect and vector edit use the leaf. Design selection follows the
         // click unless Command or Ctrl is held.
         ? selectedHandleHover(p) ?? retainSmartHandleHover(displayedHoverHit(p, deep || editor.state.tool === 'vector' || (devInspect && editor.state.tool === 'select')), p) : null, 'canvas')
@@ -5996,7 +6006,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const from = pen.network.vertices.find(vertex => vertex.id === pen.last)
     return from ? apply(inverse(penMatrix), constrainToAngles(apply(penMatrix, from), cursor!)) : penLocalCursor
   })() : penLocalCursor, PEN_HIT_PX / zoom, penKeys.alt) : null
-  const selectionChromeOn = !hideSelection && !hidePanChrome && marqueePreview === null && !!selected.length && !['vector', 'width', 'pencil', 'brush', 'marker', 'washi-tape'].includes(state.tool)
+  const selectionChromeOn = !hideSelection && !hidePanChrome && marqueePreview === null && !!selected.length && !SELECTION_CHROME_EXCLUDED.has(state.tool)
   const measurementLabels = (overlay.commands.labels ?? []).filter(label => label.kind === 'measurement')
   const keyboardTarget = uiMode === 'figma' && keyboardPlacesTool(state.tool) && size.width > 0 && size.height > 0 &&
     !hidePanChrome && !keyboardMark && !ownedDrag && !textEdit && !editor.interactionActive && !state.busy
@@ -6064,7 +6074,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       data-transform-gesture={drag.current?.kind}
       data-rotation-shortcut={rotationShortcutActive ? 'armed' : undefined}
       style={marqueeKeyHeld || state.tool === 'marquee' ? { cursor: 'crosshair' }
-        : drag.current?.gestureCursor && ['rotate', 'resize', 'scale'].includes(drag.current.kind) ? { cursor: drag.current.gestureCursor }
+        : drag.current?.gestureCursor && ROTATE_RESIZE_SCALE.has(drag.current.kind) ? { cursor: drag.current.gestureCursor }
         : rotationShortcutActive ? { cursor: transformHandles[0]?.rotateCursor }
         : undefined}
       onPointerDownCapture={e => {
@@ -6316,7 +6326,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const tTap = titleTap.current
         titleTap.current = null
         if (!devInspect && e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
-            ['select', 'multiselect', 'scale'].includes(editor.state.tool) && !space.current && !penRef.current &&
+            SELECTION_TOOLS.has(editor.state.tool) && !space.current && !penRef.current &&
             !drag.current && !editor.interactionActive && !editor.state.busy && host.current?.contains(e.target as Node)) {
           const directTitleId = typeof Element !== 'undefined' && e.target instanceof Element ? frameTitleTargetId(e.target) ?? e.target.closest('[data-frame-title]')?.getAttribute('data-frame-title') : null
           const pt = screenPoint(e)
@@ -6342,7 +6352,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             }
           }
         }
-        if (devInspect || !displayedSnapshot || ['pencil', 'brush', 'marker', 'washi-tape', 'hand'].includes(editor.state.tool) || space.current) return
+        if (devInspect || !displayedSnapshot || CANVAS_POINTER_EXCLUDED.has(editor.state.tool) || space.current) return
         const displayedIndex = getDisplayedIndex()
         if (!displayedIndex) return
         if (penRef.current) {

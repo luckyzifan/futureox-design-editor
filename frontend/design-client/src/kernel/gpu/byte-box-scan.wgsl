@@ -10,9 +10,9 @@ struct Parameters { values: array<vec4<f32>, 64> }
 @group(0) @binding(2) var outputImage: texture_storage_2d<rgba8unorm, write>;
 
 const TILED_MAX_RADIUS: i32 = 56;
-const TILED_STRIDE: u32 = 132u;
+const TILED_STRIDE: u32 = 128u;
 
-var<workgroup> shared_rgba8: array<u32, 2112>;
+var<workgroup> shared_rgba8: array<u32, 2048>;
 var<workgroup> shared_block_sums: array<vec2<u32>, 128>;
 
 fn pixel(pos: i32, line: i32, horizontal: bool) -> vec2<i32> {
@@ -59,27 +59,19 @@ fn loadBoxTile(group: vec3<u32>, local_id: vec3<u32>) {
   let size = vec2<i32>(textureDimensions(source));
   let length = select(size.y, size.x, horizontal);
   let lines_limit = u32(select(size.x, size.y, horizontal));
-  let flat_lane = local_id.y * 16u + local_id.x;
   let apron_len = u32(16 + 2 * radius);
-  let total_samples = 16u * apron_len;
   let tile_fixed_base = select(group.x * 16u, group.y * 16u, horizontal);
   let tile_var_start = i32(select(group.y * 16u, group.x * 16u, horizontal)) - radius;
-
-  var idx = flat_lane;
-  loop {
-    if (idx >= total_samples) {
-      break;
-    }
-    let line_slot = idx / apron_len;
-    let tap_slot = idx % apron_len;
-    let line = tile_fixed_base + line_slot;
+  let line_slot = local_id.y;
+  let line = tile_fixed_base + line_slot;
+  let line_valid = line < lines_limit;
+  for (var tap_slot = local_id.x; tap_slot < apron_len; tap_slot = tap_slot + 16u) {
     var packed = 0u;
-    if (line < lines_limit) {
+    if (line_valid) {
       let pos = tile_var_start + i32(tap_slot);
       packed = pack_rgba8_u32(tap(pos, i32(line), length, horizontal, extend));
     }
     shared_rgba8[line_slot * TILED_STRIDE + tap_slot] = packed;
-    idx = idx + 256u;
   }
 
   workgroupBarrier();
