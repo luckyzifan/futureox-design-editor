@@ -1057,3 +1057,120 @@ fn extended_collection_alias_second_hop_and_document_active_modes_resolve() {
     let selected = plain.active_modes.clone();
     assert_eq!(value(&plain, "blue", &selected).unwrap(), json!("#ff3300"));
 }
+
+#[test]
+fn sketch_layout_receipts_without_design_system_resolve_but_real_bindings_fail_closed() {
+    for key in [
+        crate::sketch_smart_layout::MODEL_BINDING,
+        "sketchLegacyConstraints",
+        "sketchFixedUnpinnedAxes",
+        "sketchStack",
+        "sketchModernLayout",
+        "sketchSourceTransform",
+    ] {
+        let mut bindings = serde_json::Map::new();
+        bindings.insert(key.into(), json!("true"));
+        let node = json!({
+            "id": "n", "kind": "frame", "width": 100., "height": 80.,
+            "bindings": bindings
+        });
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 42, "id": "d", "name": "Sketch receipt",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["n"]}],
+            "nodes": {"n": node}
+        }))
+        .unwrap();
+        validate(&doc).unwrap();
+        let mut resolved = doc;
+        resolve(&mut resolved).unwrap();
+        assert_eq!(resolved.nodes["n"].bindings[key], "true");
+
+        let mut node: crate::scene::Node = serde_json::from_value(json!({
+            "id": "n", "kind": "frame", "width": 100., "height": 80.,
+            "bindings": { (key): "true" }
+        }))
+        .unwrap();
+        resolve_node(None, &mut node, &Modes::default(), |_| false).unwrap();
+        assert_eq!(node.bindings[key], "true");
+    }
+
+    for bindings in [
+        json!({"width": "v"}),
+        json!({"sketchStack": "true", "width": "v"}),
+        json!({"sketchFixedUnpinnedAxes": "[true,true]", "fills.0.color": "brand"}),
+    ] {
+        let mut node: crate::scene::Node = serde_json::from_value(json!({
+            "id": "n", "kind": "frame", "width": 100., "height": 80.,
+            "bindings": bindings
+        }))
+        .unwrap();
+        assert_eq!(
+            resolve_node(None, &mut node, &Modes::default(), |_| false).unwrap_err(),
+            "Bindings require a design system"
+        );
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 42, "id": "d", "name": "Real binding",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["n"]}],
+            "nodes": {"n": {
+                "id": "n", "kind": "frame", "width": 100., "height": 80.,
+                "bindings": bindings
+            }}
+        }))
+        .unwrap();
+        assert_eq!(
+            validate(&doc).unwrap_err(),
+            "Bindings require a design system"
+        );
+    }
+
+    for extra in [
+        json!({"styleRefs": {"fills": "style"}}),
+        json!({"variableModes": {"collection": "mode"}}),
+    ] {
+        let mut value = json!({
+            "id": "n", "kind": "frame", "width": 100., "height": 80.,
+            "bindings": {"sketchStack": "true"}
+        });
+        for (field, field_value) in extra.as_object().unwrap() {
+            value[field] = field_value.clone();
+        }
+        let mut node: crate::scene::Node = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            resolve_node(None, &mut node, &Modes::default(), |_| false).unwrap_err(),
+            "Bindings require a design system"
+        );
+    }
+}
+
+#[test]
+fn sketch_layout_receipts_coexist_with_resolvable_variable_bindings() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 42, "id": "d", "name": "Sketch receipts with variables",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["n"]}],
+        "nodes": {
+            "n": {
+                "id": "n", "kind": "rectangle", "width": 10., "height": 20.,
+                "bindings": {
+                    "width": "v",
+                    "sketchStack": "true",
+                    "sketchFixedUnpinnedAxes": "[true,true]"
+                }
+            }
+        },
+        "designSystem": {
+            "collections": {"c": {"name": "Theme", "modes": ["Default"], "defaultMode": "Default"}},
+            "activeModes": {"c": "Default"},
+            "variables": {"v": {"name": "Width", "collection": "c", "kind": "number", "values": {"Default": 120.}}},
+            "styles": {}
+        }
+    }))
+    .unwrap();
+    validate(&doc).unwrap();
+    resolve(&mut doc).unwrap();
+    validate(&doc).unwrap();
+    let node = &doc.nodes["n"];
+    assert_eq!(node.width, 120.);
+    assert_eq!(node.bindings["width"], "v");
+    assert_eq!(node.bindings["sketchStack"], "true");
+    assert_eq!(node.bindings["sketchFixedUnpinnedAxes"], "[true,true]");
+}

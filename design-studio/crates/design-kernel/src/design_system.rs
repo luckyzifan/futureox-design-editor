@@ -1670,6 +1670,9 @@ pub(crate) fn validate_modes(
 fn validate_node(s: &DesignSystem, n: &Node) -> Result<(), String> {
     validate_modes(s, &n.variable_modes)?;
     for (path, id) in &n.bindings {
+        if is_sketch_layout_receipt_key(path) {
+            continue;
+        }
         let v = s.variables.get(id).ok_or("Missing bound variable")?;
         if !binding_accepts(path, &v.kind) {
             return Err("Variable/property type mismatch".into());
@@ -2237,6 +2240,9 @@ pub(crate) fn resolve_node_with_cache(
     if n.bindings.is_empty() && n.style_refs.is_empty() && n.variable_modes.is_empty() {
         return Ok(());
     }
+    if system.is_none() && sketch_layout_receipt_only(n) {
+        return Ok(());
+    }
     let s = system.ok_or("Bindings require a design system")?;
     // Overrides may introduce references that were absent during document
     // validation. Check them even when an explicit value masks their result.
@@ -2542,10 +2548,9 @@ pub(crate) fn resolve_node_with_cache(
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        for (field, id) in bindings
-            .iter()
-            .filter(|(field, _)| !field.starts_with("strokeWeights."))
-        {
+        for (field, id) in bindings.iter().filter(|(field, _)| {
+            !is_sketch_layout_receipt_key(field) && !field.starts_with("strokeWeights.")
+        }) {
             if !field_overridden(field) {
                 apply_typed_binding(s, n, field, id, modes)?;
             }
