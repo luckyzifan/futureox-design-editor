@@ -6,7 +6,7 @@ import { expect, test } from 'vitest'
 
 const animationCss = readFileSync(new URL('./animation.css', import.meta.url), 'utf8')
 const sketchCss = readFileSync(new URL('./sketch-workspace.css', import.meta.url), 'utf8')
-const animationPanel = readFileSync(new URL('./AnimationPanel.tsx', import.meta.url), 'utf8')
+const animationPanel = readFileSync(new URL('./AnimationPanel.tsx', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('./EasingControls.tsx', import.meta.url), 'utf8')
 const animationRoot = postcss.parse(animationCss)
 
 function declaration(selector: string, prop: string) {
