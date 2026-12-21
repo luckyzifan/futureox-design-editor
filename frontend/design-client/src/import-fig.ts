@@ -1,4 +1,4 @@
-import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rounded_network_json, decode_fig_fill_commands_json, fig_boolean_outline_key_json, network_geometry_json, fig_mask_suffixes, fig_stroke_caps_json, fig_progressive_background_json, fig_singular_container_json, fig_spatial_json } from './generated/design-kernel/design_kernel'
+import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rounded_network_json, decode_fig_fill_commands_json, fig_boolean_outline_key_json, network_geometry_json, fig_mask_suffixes, fig_progressive_background_json, fig_singular_container_json, fig_spatial_json } from './generated/design-kernel/design_kernel'
 import { assertImportInputBytes } from './import-input-policy'
 import { fig_weight_slots_json } from './generated/design-kernel/design_kernel'
 import { figArchive, figArchiveBudget, inflateFigDeflate, isFigCanvasHeader } from './import-fig-archive'
@@ -40,7 +40,6 @@ import {
   type DesignDocument, type DesignNode,
   type Matrix,
   type Paint,
-  type StrokeMarker,
   type Network,
   type Stroke,
   type Effect,
@@ -946,8 +945,6 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     return out
   })()
   assertFigSourceLayerCount(source.length)
-  const capEntries: [string, Stroke['cap'], StrokeMarker][] = JSON.parse(fig_stroke_caps_json())
-  const strokeCaps = new Map(capEntries.map(([name, cap, marker]) => [name, { cap, marker }]))
   const records = new Map<string, any>()
   const removedIds = new Set<string>()
   for (const n of source) {

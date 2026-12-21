@@ -209,11 +209,6 @@ fn buffer<T: Default + Clone>(rect: Rect) -> Result<Vec<T>, String> {
     Ok(data)
 }
 
-/// Standard four-sample coverage, quantized to UNORM8 before paint.
-/// For untrusted input use the fallible entry points below.
-pub fn rasterize_msaa4(cs: &[Contour], limit: Rect, even_odd: bool) -> Mask {
-    rasterize_sample(cs, limit, even_odd, None)
-}
 pub fn rasterize_sample(
     cs: &[Contour],
     limit: Rect,

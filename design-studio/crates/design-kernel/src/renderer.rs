@@ -1358,9 +1358,6 @@ impl Engine {
     pub fn image_data(&mut self, uri: &str) -> Result<Arc<Surface>, String> {
         self.images.image(uri)
     }
-    pub fn image_at_level(&mut self, uri: &str, level: u32) -> Result<Arc<Surface>, String> {
-        self.images.image_at(uri, level)
-    }
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn image_at_selected_level(
         &mut self,
@@ -1413,8 +1410,6 @@ impl Engine {
     pub fn image_mips(&self) -> bool {
         self.images.mips_enabled()
     }
-    /// Compatibility hook: normal display no longer memoises quality loss.
-    pub fn clear_degraded_scopes(&mut self) {}
     pub fn load_document(&mut self, json: &str) -> Result<(), String> {
         self.admit_document_json(json, true).map(|_| ())
     }

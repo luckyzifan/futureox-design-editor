@@ -87,13 +87,6 @@ try {
     for (const key of [...modifiers].reverse()) await p.keyboard.up(key)
   }
   const key = async (value: string) => { await canvas.focus(); await p.keyboard.press(value) }
-  const unmodified = async (before: Awaited<ReturnType<typeof record>>) => {
-    await p.waitForTimeout(500) // Beyond the product's 350 ms save debounce.
-    const after = await record()
-    expect(after.revision).toBe(before.revision)
-    expect(after.document).toEqual(before.document)
-    await expect(p.getByRole('button', { name: '撤销', exact: true })).toBeDisabled()
-  }
   const undo = async (before: DesignDocument) => {
     await p.getByRole('button', { name: '撤销', exact: true }).click()
     await expect.poll(async () => (await stored()).nodes, { timeout: 20_000 }).toEqual(before.nodes)
@@ -121,10 +114,6 @@ try {
   const handle=async(id:string)=>{const b=(await p.getByTestId(id).boundingBox())!;return{x:b.x+b.width/2,y:b.y+b.height/2}}
   const camera=()=>surface.evaluate(el=>({x:Number(el.getAttribute('data-camera-x')),y:Number(el.getAttribute('data-camera-y')),zoom:Number(el.getAttribute('data-camera-zoom'))}))
   const worldPoint=async(x:number,y:number)=>{const b=(await canvas.boundingBox())!,v=await camera();return{x:b.x+v.x+x*v.zoom,y:b.y+v.y+y*v.zoom}}
-  const make=(name:string,kind:'rectangle'|'polygon'='rectangle')=>{
-    const doc=blank(name),a=node(kind,70,80,100,80),b=node('ellipse',300,80,100,80)
-    doc.nodes={[a.id]:a,[b.id]:b};doc.pages[0].children=[a.id,b.id];return{doc,a,b}
-  }
   {
     const doc=blank('Arrow and frame creation'),frame=node('frame',60,60,300,220)
     doc.nodes={[frame.id]:frame};doc.pages[0].children=[frame.id];await fresh(doc)

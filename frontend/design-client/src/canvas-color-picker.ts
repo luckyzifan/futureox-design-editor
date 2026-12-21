@@ -1,7 +1,6 @@
 import { useLayoutEffect, useEffect, useState, useRef, type RefObject } from 'react'
 import { contentPlane } from './kernel/content-plane'
 import type { Editor } from './engine'
-import { snapColorForDocument, type ColorSnapOptions, type ColorSnapResult } from './color-snap'
 import type { PropertyPreviewLease } from './property-preview'
 import { paint, type DesignNode, type Paint } from './model'
 import { displayColorHex, validColor } from './color'
@@ -48,19 +47,6 @@ export function isValidSampledColor(color: string): boolean {
 
 export function sampledColorValue(result: SampledColorResult): string {
   return result.color ?? result.sRGBHex
-}
-
-/**
- * Snap a sampled hex color perceptually (OKLab ΔE) to the nearest document token
- * or swatch when within threshold, leaving out-of-gamut / non-hex colors untouched.
- */
-export function snapSampledColorForEditor(
-  editor: Editor,
-  color: string,
-  options?: ColorSnapOptions,
-): ColorSnapResult {
-  const doc = editor.authoredDocument ?? editor.state.doc
-  return snapColorForDocument(doc, color, options)
 }
 
 function toSampleResult(color: string): SampledColorResult {

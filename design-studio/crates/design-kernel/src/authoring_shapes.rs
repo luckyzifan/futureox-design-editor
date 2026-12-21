@@ -45,7 +45,10 @@ pub fn ellipse_arc(width: f64, height: f64, arc: EllipseArc) -> Path {
         commands.push(Command::Line(center));
     }
     commands.push(Command::Close);
-    Path { commands, ..Path::default() }
+    Path {
+        commands,
+        ..Path::default()
+    }
 }
 
 mod arc_corners;
@@ -58,51 +61,68 @@ pub fn rounded_polygon(points: &[Point], radius: f64) -> Path {
     if radius <= 0. || points.len() < 3 {
         return Path::polygon(points, true);
     }
-    rounded_polygon_with(points, |_|radius, |_|0.)
+    rounded_polygon_with(points, |_| radius, |_| 0.)
 }
 
-/// Explicit imported per-vertex circular corners. Zero keeps a sharp vertex.
-pub fn rounded_polygon_radii(points:&[Point],radii:&[f64])->Result<Path,String>{
-    if points.len()!=radii.len() || radii.iter().any(|r|!r.is_finite()||*r<0.) {
-        return Err("Invalid polygon corner radii".into());
-    }
-    if points.len()<3{return Ok(Path::polygon(points,true));}
-    Ok(rounded_polygon_with(points,|i|radii[i], |_|0.))
-}
-
-/// Same fillets as [`rounded_polygon_radii`], with Figma corner smoothing in
-/// `0..=1`. Zero smoothing keeps the circular arc. A positive value starts the
+/// Same fillets with Figma corner smoothing in `0..=1`. Zero smoothing keeps the circular arc. A positive value starts the
 /// curve farther along each edge and lengthens the cubic handles.
-pub fn rounded_polygon_radii_smoothed(points:&[Point],radii:&[f64],smoothing:f64)->Result<Path,String>{
+pub fn rounded_polygon_radii_smoothed(
+    points: &[Point],
+    radii: &[f64],
+    smoothing: f64,
+) -> Result<Path, String> {
     if !smoothing.is_finite() || !(0. ..=1.).contains(&smoothing) {
         return Err("Invalid polygon corner smoothing".into());
     }
-    if points.len()!=radii.len() || radii.iter().any(|r|!r.is_finite()||*r<0.) {
+    if points.len() != radii.len() || radii.iter().any(|r| !r.is_finite() || *r < 0.) {
         return Err("Invalid polygon corner radii".into());
     }
-    if points.len()<3{return Ok(Path::polygon(points,true));}
-    Ok(rounded_polygon_with(points,|i|radii[i], |_|smoothing))
+    if points.len() < 3 {
+        return Ok(Path::polygon(points, true));
+    }
+    Ok(rounded_polygon_with(points, |i| radii[i], |_| smoothing))
 }
 
 /// Per-vertex Figma corner smoothing. Each corner keeps its own authored
 /// smoothing, so editing one vertex does not move the other corners' curves.
-pub fn rounded_polygon_radii_smoothed_per_vertex(points:&[Point],radii:&[f64],smoothings:&[f64])->Result<Path,String>{
-    if points.len()!=radii.len() || points.len()!=smoothings.len()
-        || smoothings.iter().any(|s| !s.is_finite() || !(0. ..=1.).contains(s)) {
+pub fn rounded_polygon_radii_smoothed_per_vertex(
+    points: &[Point],
+    radii: &[f64],
+    smoothings: &[f64],
+) -> Result<Path, String> {
+    if points.len() != radii.len()
+        || points.len() != smoothings.len()
+        || smoothings
+            .iter()
+            .any(|s| !s.is_finite() || !(0. ..=1.).contains(s))
+    {
         return Err("Invalid polygon corner smoothing".into());
     }
-    if radii.iter().any(|r| !r.is_finite()||*r<0.) {
+    if radii.iter().any(|r| !r.is_finite() || *r < 0.) {
         return Err("Invalid polygon corner radii".into());
     }
-    if points.len()<3{return Ok(Path::polygon(points,true));}
-    Ok(rounded_polygon_with(points,|i|radii[i], |i|smoothings[i]))
+    if points.len() < 3 {
+        return Ok(Path::polygon(points, true));
+    }
+    Ok(rounded_polygon_with(
+        points,
+        |i| radii[i],
+        |i| smoothings[i],
+    ))
 }
 
-fn rounded_polygon_with(points:&[Point],radius:impl Fn(usize)->f64, smoothing:impl Fn(usize)->f64)->Path {
+fn rounded_polygon_with(
+    points: &[Point],
+    radius: impl Fn(usize) -> f64,
+    smoothing: impl Fn(usize) -> f64,
+) -> Path {
     let mut corners = Vec::with_capacity(points.len());
     for (i, &at) in points.iter().enumerate() {
-        let radius=radius(i);
-        if radius==0. {corners.push((at,at,None));continue;}
+        let radius = radius(i);
+        if radius == 0. {
+            corners.push((at, at, None));
+            continue;
+        }
         let smoothing = smoothing(i).clamp(0., 1.);
         let before = points[(i + points.len() - 1) % points.len()];
         let after = points[(i + 1) % points.len()];
@@ -160,7 +180,11 @@ fn rounded_polygon_with(points:&[Point],radius:impl Fn(usize)->f64, smoothing:im
             };
             let tin = unit(tangent(entry));
             let tout = unit(tangent(exit));
-            Command::Cubic(Point::new(entry.x + tin.x, entry.y + tin.y), Point::new(exit.x - tout.x, exit.y - tout.y), exit)
+            Command::Cubic(
+                Point::new(entry.x + tin.x, entry.y + tin.y),
+                Point::new(exit.x - tout.x, exit.y - tout.y),
+                exit,
+            )
         };
         corners.push((entry, exit, Some(curve)));
     }
@@ -172,7 +196,10 @@ fn rounded_polygon_with(points:&[Point],radius:impl Fn(usize)->f64, smoothing:im
         commands.push(curve.unwrap_or(Command::Line(exit)));
     }
     commands.push(Command::Close);
-    Path { commands, ..Path::default() }
+    Path {
+        commands,
+        ..Path::default()
+    }
 }
 
 pub fn is_zero(value: &f64) -> bool {

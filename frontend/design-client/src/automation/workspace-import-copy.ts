@@ -4,7 +4,7 @@ import { decodeSketchImportCopy } from './sketch'
 import { importFileInWorker } from '../import-file-worker'
 import { FIG_WARNINGS_TRUNCATED } from '../import-warnings'
 import { admitDocumentSync } from '../document-admission'
-import { base64ToBytes } from '../shared/encoding'
+import { base64ToBytes, canonicalBase64DecodedLength, utf8ByteLength } from '../shared/encoding'
 
 // Reserve enough framing space for both the external request and the trusted
 // renderer response. The input is data only: no paths, resource URLs or fetches.
@@ -16,14 +16,14 @@ export function prepareWorkspaceImportCopy(params: Record<string, unknown>) {
       !['native-json', 'fd', 'sketch'].includes(String(params.format)) ||
       Object.keys(params).some(key => !['newDocumentId', 'format', 'content', 'base64'].includes(key))) throw failure('INVALID_PARAMS', 'Invalid trusted import-copy arguments')
   const text = params.format !== 'native-json' ? params.base64 : params.content
-  if (typeof text !== 'string' || !text.length || new TextEncoder().encode(text).byteLength > IMPORT_COPY_BYTES ||
+  if (typeof text !== 'string' || !text.length || utf8ByteLength(text) > IMPORT_COPY_BYTES ||
       (params.format !== 'native-json' ? params.content !== undefined : params.base64 !== undefined)) throw failure('INVALID_PARAMS', 'Supply bounded native-json content or FD/Sketch base64, never both')
   try {
     // Reuse append's decoder/admission, not its append/remapping operation.
     // Native IDs remain document-scoped; only the host-owned document ID changes.
     if (params.format !== 'native-json') {
       const paddingAt = text.indexOf('=')
-      if (text.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(text) || (paddingAt !== -1 && !['=', '=='].includes(text.slice(paddingAt))) || btoa(atob(text)) !== text) throw Error('Invalid archive base64')
+      if (text.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(text) || (paddingAt !== -1 && !['=', '=='].includes(text.slice(paddingAt))) || canonicalBase64DecodedLength(text) === null) throw Error('Invalid archive base64')
     }
     const sketch = params.format === 'sketch' ? decodeSketchImportCopy(text) : undefined
     const decoded = sketch?.document ?? decodeNativeImportDocument({ format: params.format, ...(params.format === 'fd' ? { base64: text } : { content: text }) })
@@ -34,7 +34,7 @@ export function prepareWorkspaceImportCopy(params: Record<string, unknown>) {
     const documentJson = serializeDocumentJson(document)
     const prepared = { format: 'native-json', id: document.id, documentJson,
       ...(sketch ? { sourceFormat: sketch.sourceFormat, fidelity: sketch.fidelity, lossless: sketch.lossless, warnings: sketch.warnings } : {}) }
-    if (new TextEncoder().encode(JSON.stringify(prepared)).byteLength > IMPORT_COPY_BYTES) throw Error('Expanded import exceeds transfer budget')
+    if (utf8ByteLength(JSON.stringify(prepared)) > IMPORT_COPY_BYTES) throw Error('Expanded import exceeds transfer budget')
     return prepared
   } catch (error) {
     throw failure('INVALID_DOCUMENT', `Import copy could not be prepared: ${error instanceof Error ? error.message : String(error)}`)
@@ -46,22 +46,21 @@ export function prepareWorkspaceImportCopy(params: Record<string, unknown>) {
 export async function prepareWorkspaceFigImportCopy(params: Record<string, unknown>, signal: AbortSignal) {
   if (typeof params.newDocumentId !== 'string' || !uuid.test(params.newDocumentId) || params.format !== 'fig' ||
       Object.keys(params).some(key => !['newDocumentId', 'format', 'base64'].includes(key)) ||
-      typeof params.base64 !== 'string' || !params.base64.length || new TextEncoder().encode(params.base64).byteLength > IMPORT_COPY_BYTES)
+      typeof params.base64 !== 'string' || !params.base64.length || utf8ByteLength(params.base64) > IMPORT_COPY_BYTES)
     throw failure('INVALID_PARAMS', 'Supply bounded FIG base64 only')
   const newDocumentId = params.newDocumentId, text = params.base64
   try {
     signal.throwIfAborted()
     const paddingAt = text.indexOf('=')
-    if (text.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(text) || (paddingAt !== -1 && !['=', '=='].includes(text.slice(paddingAt))) || btoa(atob(text)) !== text)
+    if (text.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(text) || (paddingAt !== -1 && !['=', '=='].includes(text.slice(paddingAt))) || canonicalBase64DecodedLength(text) === null)
       throw Error('Invalid archive base64')
     const bytes = base64ToBytes(text)
     const buffer = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer
     const report = await importFileInWorker(buffer, 'Imported FIG.fig', 'fig', signal)
     signal.throwIfAborted()
-    const encoder = new TextEncoder()
     if (!Array.isArray(report.warnings) || report.warnings.length > 128 ||
-        report.warnings.some(message => typeof message !== 'string' || !message.length || encoder.encode(message).byteLength > 1024) ||
-        report.warnings.reduce((total, message) => total + encoder.encode(message).byteLength, 0) > 32768 ||
+        report.warnings.some(message => typeof message !== 'string' || !message.length || utf8ByteLength(message) > 1024) ||
+        report.warnings.reduce((total, message) => total + utf8ByteLength(message), 0) > 32768 ||
         (report.droppedOccurrences !== undefined && (!Number.isSafeInteger(report.droppedOccurrences) || report.droppedOccurrences <= 0)) ||
         (report.warnings.filter(message => message === FIG_WARNINGS_TRUNCATED).length !== (report.droppedOccurrences === undefined ? 0 : 1)))
       throw Error('Invalid or oversized FIG compatibility warnings')
@@ -74,7 +73,7 @@ export async function prepareWorkspaceFigImportCopy(params: Record<string, unkno
     const prepared = { format: 'native-json', id: document.id, documentJson: serializeDocumentJson(document),
       sourceFormat: 'fig', fidelity: 'compatibility', lossless: false, warnings,
       ...(report.droppedOccurrences === undefined ? {} : { droppedOccurrences: report.droppedOccurrences }) }
-    if (encoder.encode(JSON.stringify(warnings)).byteLength > 40960 || encoder.encode(JSON.stringify(prepared)).byteLength > IMPORT_COPY_BYTES)
+    if (utf8ByteLength(JSON.stringify(warnings)) > 40960 || utf8ByteLength(JSON.stringify(prepared)) > IMPORT_COPY_BYTES)
       throw Error('Expanded import exceeds transfer budget')
     return prepared
   } catch (error) {

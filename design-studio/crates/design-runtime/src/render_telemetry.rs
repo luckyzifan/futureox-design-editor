@@ -75,8 +75,6 @@ pub struct RenderingTelemetry {
     rasterisation_start_stack: Vec<RasterStart>,
     overlay_statistics: std::collections::VecDeque<OverlayStatistic>,
     overlay_start_stack: Vec<OverlayStart>,
-    rasterisation_count_total: u64,
-    overlay_count_total: u64,
     frame_count: u64,
 }
 
@@ -95,8 +93,6 @@ impl RenderingTelemetry {
             rasterisation_start_stack: Vec::new(),
             overlay_statistics: std::collections::VecDeque::new(),
             overlay_start_stack: Vec::new(),
-            rasterisation_count_total: 0,
-            overlay_count_total: 0,
             frame_count: 0,
         }
     }
@@ -115,7 +111,6 @@ impl RenderingTelemetry {
         let Some(start) = self.rasterisation_start_stack.pop() else {
             return;
         };
-        self.rasterisation_count_total += 1;
         let statistic = RasterStatistic {
             pixel_count: start.pixel_count,
             duration_ms: match (start.started, monotonic_ms()) {
@@ -142,7 +137,6 @@ impl RenderingTelemetry {
         let Some(start) = self.overlay_start_stack.pop() else {
             return;
         };
-        self.overlay_count_total += 1;
         let statistic = OverlayStatistic {
             item_count: start.item_count,
             duration_ms: match (start.started, monotonic_ms()) {
@@ -169,8 +163,6 @@ impl RenderingTelemetry {
         self.overlay_statistics.clear();
         self.rasterisation_start_stack.clear();
         self.overlay_start_stack.clear();
-        self.rasterisation_count_total = 0;
-        self.overlay_count_total = 0;
         self.frame_count = 0;
     }
 

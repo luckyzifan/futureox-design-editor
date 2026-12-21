@@ -94,10 +94,6 @@ export const LOCAL_WEAVE_TOOL_CATALOG = Object.freeze([
 
 const CATALOG_BY_ID = new Map(LOCAL_WEAVE_TOOL_CATALOG.map(entry => [entry.id, entry]))
 
-export function isLocalWeaveId(value) {
-  return typeof value === 'string' && value.startsWith('local:')
-}
-
 function normalizeInputMap(inputs) {
   if (Array.isArray(inputs)) {
     const map = {}

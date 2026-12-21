@@ -114,10 +114,6 @@ fn expected_sha256(index: usize) -> &'static str {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    futureox_design_foundation::hex::encode_lower(bytes)
-}
-
 /// Parse and verify the resource manifest. Pure over the mapped bytes so the
 /// failure modes are unit-testable without touching the shared file.
 fn validate(bytes: &[u8]) -> Result<[(usize, usize); ASSET_COUNT], &'static str> {
@@ -148,7 +144,7 @@ fn validate(bytes: &[u8]) -> Result<[(usize, usize); ASSET_COUNT], &'static str>
         if &digest[..] != manifest_sha {
             return Err("payload does not match the manifest SHA-256");
         }
-        if hex(&digest) != expected_sha256(index) {
+        if futureox_design_foundation::hex::encode_lower(&digest) != expected_sha256(index) {
             return Err("payload does not match the published asset SHA-256");
         }
         // Published length contracts, where they exist.

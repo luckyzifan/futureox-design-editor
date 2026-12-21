@@ -8,7 +8,6 @@ use crate::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const UNEMBEDDED_FONT_WARNING: &str = "Sketch: fonts without embedded resources use the default font; source font names remain in metadata.";
@@ -78,10 +77,6 @@ pub fn absent_abeezee_diagnosis(name: &str) -> Option<String> {
     Some(format!(
         "字体 {name} 没有同名随包文件。不能把 Regular 或 Italic 的换行当成这个请求的结果。文字已保留，显示用当前回退。"
     ))
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    futureox_design_foundation::hex::encode_lower(&Sha256::digest(bytes))
 }
 
 fn decode_font(data: &str) -> Option<Vec<u8>> {
@@ -220,13 +215,13 @@ fn install_cut(document: &mut Document, cut: Cut) -> Option<PinnedFace> {
         }
         Some(PinnedFace {
             id: id.clone(),
-            sha256: sha256_hex(&bytes),
+            sha256: crate::native_accel::sha256_hex(&bytes),
         })
     }) {
         return Some(found);
     }
     let (bytes, expected_sha) = cut.bundled();
-    let sha = sha256_hex(bytes);
+    let sha = crate::native_accel::sha256_hex(bytes);
     if sha != expected_sha || face_postscript(bytes, 0).as_deref() != Some(requested) {
         return None;
     }

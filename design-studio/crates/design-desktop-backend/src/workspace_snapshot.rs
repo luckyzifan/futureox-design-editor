@@ -80,30 +80,7 @@ pub fn asset_hash(kind: Kind, value: &[u8]) -> String {
     digest_hex(&digest.finalize()[..])
 }
 fn base64(value: &str) -> bool {
-    if value.is_empty() || !value.len().is_multiple_of(4) {
-        return false;
-    }
-    let bytes = value.as_bytes();
-    let padding = bytes.iter().rev().take_while(|byte| **byte == b'=').count();
-    if padding > 2 {
-        return false;
-    }
-    let numeric = |byte: u8| match byte {
-        b'A'..=b'Z' => Some(byte - b'A'),
-        b'a'..=b'z' => Some(byte - b'a' + 26),
-        b'0'..=b'9' => Some(byte - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    };
-    if !bytes[..bytes.len() - padding]
-        .iter()
-        .all(|byte| numeric(*byte).is_some())
-    {
-        return false;
-    }
-    let last = numeric(bytes[bytes.len() - padding - 1]).unwrap_or(0);
-    padding == 0 || (padding == 1 && last & 3 == 0) || (padding == 2 && last & 15 == 0)
+    futureox_design_kernel::native_accel::canonical_base64_decoded_len(value.as_bytes()).is_some()
 }
 fn valid_resource(kind: Kind, value: &str) -> bool {
     match kind {

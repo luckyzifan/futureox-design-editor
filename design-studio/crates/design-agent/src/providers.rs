@@ -157,11 +157,18 @@ impl Provider {
     }
 
     pub fn secret_count(&self) -> usize {
-        if !self.has_any_secret() {
-            0
-        } else {
-            self.effective_secrets().len()
+        let mut keys: Vec<&str> = Vec::new();
+        let primary = self.secret.trim();
+        if !primary.is_empty() {
+            keys.push(primary);
         }
+        for key in &self.secrets {
+            let trimmed = key.trim();
+            if !trimmed.is_empty() && !keys.contains(&trimmed) {
+                keys.push(trimmed);
+            }
+        }
+        keys.len()
     }
 
     /// Resolves quirks explicitly stored on the provider, falling back to preset metadata if linked.
@@ -171,8 +178,8 @@ impl Provider {
         }
         if !self.preset_id.is_empty() {
             if let Some(preset) = find_preset(&self.preset_id) {
-                if let Some(quirks) = preset.quirks {
-                    return quirks;
+                if let Some(quirks) = &preset.quirks {
+                    return quirks.clone();
                 }
             }
         }
@@ -335,10 +342,10 @@ impl ProviderSet {
         if !provider.preset_id.is_empty() {
             if let Some(preset) = find_preset(&provider.preset_id) {
                 if provider.urls.is_empty() && !preset.urls.is_empty() {
-                    provider.urls = preset.urls;
+                    provider.urls = preset.urls.clone();
                 }
                 if provider.quirks.is_none() {
-                    provider.quirks = preset.quirks;
+                    provider.quirks = preset.quirks.clone();
                 }
                 if preset.coding_plan {
                     provider.coding_plan = true;

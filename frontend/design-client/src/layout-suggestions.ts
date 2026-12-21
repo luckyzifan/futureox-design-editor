@@ -4,6 +4,7 @@
 import { referenceHash } from './automation/context'
 import { allParents } from './geometry'
 import { container, defaultLayout, type AutoLayout, type DesignDocument, type DesignNode } from './model'
+import { utf8ByteLength } from './shared/encoding'
 
 export const LAYOUT_SUGGESTION_LIMIT = 1000
 const EPS = 1e-9
@@ -80,7 +81,7 @@ export function previewLayoutSuggestion(doc: DesignDocument, frameId: string): L
   // SHA-256 covers the complete subtree without echoing text, fonts or image
   // payloads into the preview. Dispatcher/UI revision guards are also mandatory.
   const snapshot = JSON.stringify(nodes)
-  if (snapshot.length > 8 * 1024 * 1024 || new TextEncoder().encode(snapshot).length > 8 * 1024 * 1024) throw new Error('Layout preview exceeds the 8 MiB fingerprint budget')
+  if (snapshot.length > 8 * 1024 * 1024 || utf8ByteLength(snapshot) > 8 * 1024 * 1024) throw new Error('Layout preview exceeds the 8 MiB fingerprint budget')
   const fingerprint = referenceHash(snapshot)
   const parents = allParents(doc), ancestors = new Set<string>()
   for (let id = parents.get(frameId); id && doc.nodes[id]; id = parents.get(id)) {

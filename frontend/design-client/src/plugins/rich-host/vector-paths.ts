@@ -3,8 +3,9 @@ import { pathNetwork } from '../../path-network'
 import { PluginApiError } from './errors'
 import { fitAuthoredNetwork, type FittedVectorNetwork } from './vector-network'
 import { PLUGIN_LIMITS } from './limits'
+import { utf8ByteLength } from '../../shared/encoding'
 
-const byteCount = (value: string) => new TextEncoder().encode(value).byteLength
+const byteCount = (value: string) => utf8ByteLength(value)
 type Winding = 'EVENODD' | 'NONZERO' | 'NONE'
 type Contour = { edgeIds: string[]; closed: boolean; data: string }
 

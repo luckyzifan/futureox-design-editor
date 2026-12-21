@@ -7,6 +7,7 @@ import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import type { SketchComponentCategory } from './SketchComponentsView'
 import { variantOwner } from './sketch-variants'
+import { utf8ByteLength } from './shared/encoding'
 
 export type Asset = { id: string; name: string; detail?: string; keywords?: string; color?: string }
 export const directory = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
@@ -75,7 +76,7 @@ export function renameAssets(
       a =>
         !a.next ||
         a.next.split('/').some(part => !part.trim()) ||
-        new TextEncoder().encode(a.next).length > 512 ||
+        utf8ByteLength(a.next) > 512 ||
         editableAsset(snapshot, category, a.id)?.name !== a.name,
     )
   )

@@ -3,6 +3,7 @@ import { kernelBounds } from '../../kernel/picking'
 import { node, type Bounds, type DesignNode, type Network, type Point } from '../../model'
 import { PluginApiError } from './errors'
 import { PLUGIN_LIMITS } from './limits'
+import { utf8ByteLength } from '../../shared/encoding'
 
 type Segment = { start: number; end: number }
 export type FittedVectorNetwork = { network: Network; box?: Bounds }
@@ -204,7 +205,7 @@ export function readVectorNetwork(node: DesignNode) {
   const result = { vertices, segments, regions: loops.length ? [
     { windingRule: network.fillRule === 'evenodd' ? 'EVENODD' : 'NONZERO', loops },
   ] : [] }
-  if (new TextEncoder().encode(JSON.stringify(result)).byteLength > PLUGIN_LIMITS.payloadBytes)
+  if (utf8ByteLength(JSON.stringify(result)) > PLUGIN_LIMITS.payloadBytes)
     throw new PluginApiError('plugin_limit', 'Vector network exceeds the plugin payload limit')
   return result
 }

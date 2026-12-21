@@ -280,19 +280,6 @@ impl TileMipLevel {
         Ok(self.enqueue_renderable_tiles_at(world, &addresses, content_revision, false))
     }
 
-    /// Band-painting variant: visible tiles that are missing, stale by
-    /// revision, or hold unfinished pixels inside the visible rectangle.
-    /// Unfinished pixels outside `world` remain dirty until revealed or
-    /// requested by a whole-tile consumer.
-    pub fn enqueue_renderable_tiles_for_visible_band(
-        &mut self,
-        world: [f64; 4],
-        content_revision: u64,
-    ) -> Result<Vec<[i32; 2]>, String> {
-        let addresses = self.addresses_for_world(world)?;
-        Ok(self.enqueue_renderable_tiles_at(world, &addresses, content_revision, true))
-    }
-
     /// Enqueue over addresses the caller already resolved for `world`.
     pub(crate) fn enqueue_renderable_tiles_at(
         &mut self,
