@@ -3,6 +3,7 @@ import { PLUGIN_LIMITS } from './limits'
 import { detectCocoaScriptObjCSyntax } from './sketch-syntax'
 import type { PluginBundle, PluginCommand, PluginManifest } from './manifest'
 import { expandSketchCocoaImports } from './sketch-cocoa-imports'
+import { SKETCH_LEGACY_FRAME_RESIZE_SOURCE } from './sketch-legacy-frame-resize'
 
 type SketchCommandSpec = {
   identifier: string
@@ -1649,59 +1650,6 @@ function __createSketchRuntime(figma) {
     })
     return list
   }
-  function makeLegacyLiveFrame(node) {
-    const setRect = function (rect) {
-      if (!rect) return
-      const x = typeof rect.x === 'function' ? rect.x() : Number(rect.x !== undefined ? rect.x : rect.origin && rect.origin.x || 0)
-      const y = typeof rect.y === 'function' ? rect.y() : Number(rect.y !== undefined ? rect.y : rect.origin && rect.origin.y || 0)
-      const w = typeof rect.width === 'function' ? rect.width() : Number(rect.width !== undefined ? rect.width : rect.size && rect.size.width || node.width)
-      const h = typeof rect.height === 'function' ? rect.height() : Number(rect.height !== undefined ? rect.height : rect.size && rect.size.height || node.height)
-      if (Number.isFinite(x)) node.x = x
-      if (Number.isFinite(y)) node.y = y
-      if (Number.isFinite(w) || Number.isFinite(h)) {
-        node.resize(Math.max(0.01, Number.isFinite(w) ? w : node.width), Math.max(0.01, Number.isFinite(h) ? h : node.height))
-      }
-    }
-    const methods = {
-      setX: function (v) { node.x = Number(v); return proxy },
-      setY: function (v) { node.y = Number(v); return proxy },
-      setWidth: function (v) { node.resize(Math.max(0.01, Number(v)), node.height); return proxy },
-      setHeight: function (v) { node.resize(node.width, Math.max(0.01, Number(v))); return proxy },
-      minX: function () { return node.x },
-      midX: function () { return node.x + node.width / 2 },
-      maxX: function () { return node.x + node.width },
-      minY: function () { return node.y },
-      midY: function () { return node.y + node.height / 2 },
-      maxY: function () { return node.y + node.height },
-      setMinX: function (v) { node.x = Number(v); return proxy },
-      setMidX: function (v) { node.x = Number(v) - node.width / 2; return proxy },
-      setMaxX: function (v) { node.x = Number(v) - node.width; return proxy },
-      setMinY: function (v) { node.y = Number(v); return proxy },
-      setMidY: function (v) { node.y = Number(v) - node.height / 2; return proxy },
-      setMaxY: function (v) { node.y = Number(v) - node.height; return proxy },
-      origin: function () { return { x: node.x, y: node.y } },
-      size: function () { return { width: node.width, height: node.height } },
-      setRectByIgnoringProportions: function (rect) { setRect(rect); return proxy },
-    }
-    const proxy = new Proxy({}, {
-      get: function (_t, prop) {
-        if (prop in methods) return methods[prop]
-        if (prop === 'x') return function () { return node.x }
-        if (prop === 'y') return function () { return node.y }
-        if (prop === 'width') return function () { return node.width }
-        if (prop === 'height') return function () { return node.height }
-        return undefined
-      },
-      set: function (_t, prop, value) {
-        if (prop === 'x') { node.x = Number(value); return true }
-        if (prop === 'y') { node.y = Number(value); return true }
-        if (prop === 'width') { node.resize(Math.max(0.01, Number(value)), node.height); return true }
-        if (prop === 'height') { node.resize(node.width, Math.max(0.01, Number(value))); return true }
-        return true
-      },
-    })
-    return proxy
-  }
   function colorFromMsColor(c) {
     const r = typeof c.red === 'function' ? c.red() : Number(c.r || 0)
     const g = typeof c.green === 'function' ? c.green() : Number(c.g || 0)
@@ -1993,6 +1941,8 @@ function __createSketchRuntime(figma) {
         return (node.children || []).filter(function (c) { return sketchTypeOf(c) === 'Artboard' }).map(legacyLayer)
       },
       frame: function () { return makeLegacyLiveFrame(node) },
+      setWidthRespectingProportions: function (width) { setLegacyLayerWidthRespectingProportions(node, width) },
+      setHeightRespectingProportions: function (height) { setLegacyLayerHeightRespectingProportions(node, height) },
       frameForTransforms: function () {
         const x = typeof node.x === 'number' ? node.x : 0
         const y = typeof node.y === 'number' ? node.y : 0
@@ -2885,6 +2835,7 @@ export function buildSketchPluginBundle(
   const supplier = parsed.commands[0].supplierActions
   const commandsJson = JSON.stringify(parsed.commands)
   const main = `${SKETCH_RUNTIME_SHIM}
+${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
 (async function() {
   const __rt = __createSketchRuntime(figma)
   await __rt.hydrateSettings()
