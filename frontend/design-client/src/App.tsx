@@ -1406,7 +1406,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (uiMode !== 'sketch' || showHome || sketchPreview?.session !== editor.sessionGeneration) setSketchPreview(undefined)
   }, [uiMode, showHome, editor.sessionGeneration, sketchPreview?.session])
   const sketchDocumentInspector = uiMode === 'sketch' && !sourceBrowsing && !s.selection.length &&
-    !['frame', 'graphic', 'scale', 'comments', 'annotate'].includes(s.tool)
+    !sketchHotspotArmed && !s.sketchWire && !['frame', 'graphic', 'scale', 'comments', 'annotate'].includes(s.tool)
   useEffect(() => {
     if (uiMode !== 'sketch') {
       if (s.sketchWire) editor.set({ sketchWire: false })
@@ -4314,7 +4314,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           zoom={uiMode === 'figma' && figmaZoomDocked ? figmaZoom : undefined}
           actions={uiMode === 'figma' && figmaInspectorDocked ? <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</> : undefined}
           documentView={uiMode === 'sketch' && sketchDocumentInspector}
-          prototype={uiMode === 'sketch' && activeProperties === 'prototype' && !showHome && !sourceBrowsing && !uiMinimized
+          prototype={uiMode === 'sketch' && activeProperties === 'prototype' && !sketchDocumentInspector && !showHome && !sourceBrowsing && !uiMinimized
             ? <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
                 preview={sketchStart ? () => requestSketchPreview() : undefined}
                 playStart={requestSketchPreview}
