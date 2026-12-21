@@ -3,6 +3,34 @@ import type { Bounds, DesignDocument, DesignNode, Point } from './model'
 import type { View } from './engine'
 import { scene, SpatialIndex, type SceneEntry } from './geometry'
 import { kernelSpatialDocument, kernelStrokePaths, kernelSvgPaths } from './kernel/picking'
+import { useSketchAppearance } from './sketch-appearance'
+
+export type OutlinePalette = {
+  background: string
+  layer: string
+  hidden: string
+  selected: string
+  component: string
+}
+
+/** Screen-only outline chrome. Light keeps the historical paper palette;
+ * dark follows the dark canvas surface while keeping selection and component
+ * accents luminous enough to read over it. */
+export function outlinePalette(dark: boolean): OutlinePalette {
+  return dark ? {
+    background: '#1e1e1f',
+    layer: '#e8e8ea',
+    hidden: '#8b8b93',
+    selected: '#5bb8ff',
+    component: '#c69cff',
+  } : {
+    background: '#ffffff',
+    layer: '#252525',
+    hidden: '#b7b7b7',
+    selected: '#0d99ff',
+    component: '#9747ff',
+  }
+}
 
 export type OutlineScene = {
   document: DesignDocument
@@ -72,6 +100,7 @@ export function CanvasOutlines({ source, view, size, selected }: {
   selected: ReadonlySet<string>
 }) {
   const ref = useRef<HTMLCanvasElement>(null)
+  const { dark } = useSketchAppearance()
   useLayoutEffect(() => {
     const canvas = ref.current, context = canvas?.getContext('2d', { alpha: false })
     if (!canvas || !context || size.width <= 0 || size.height <= 0) return
@@ -80,8 +109,9 @@ export function CanvasOutlines({ source, view, size, selected }: {
     if (canvas.width !== width) canvas.width = width
     if (canvas.height !== height) canvas.height = height
     // Screen-space paths keep lines one CSS pixel wide, across zoom and skew.
+    const palette = outlinePalette(dark)
     context.setTransform(dpr, 0, 0, dpr, 0, 0)
-    context.fillStyle = '#ffffff'
+    context.fillStyle = palette.background
     context.fillRect(0, 0, size.width, size.height)
     context.lineWidth = 1
     const { x, y, zoom } = view
@@ -89,12 +119,12 @@ export function CanvasOutlines({ source, view, size, selected }: {
     for (const entry of entries) {
       const node = source.document.nodes[entry.id]
       const highlighted = selected.has(entry.id) || entry.ancestors.some(id => selected.has(id))
-      context.strokeStyle = entry.hidden ? '#b7b7b7' :
-        node.instance || node.component || node.componentSet || node.instanceOrigin ? '#9747ff' : highlighted ? '#0d99ff' : '#252525'
+      context.strokeStyle = entry.hidden ? palette.hidden :
+        node.instance || node.component || node.componentSet || node.instanceOrigin ? palette.component : highlighted ? palette.selected : palette.layer
       context.stroke(screenPath(source, entry, view))
     }
     canvas.dataset.outlineCount = String(entries.length)
-  }, [source, view.x, view.y, view.zoom, size.width, size.height, selected])
+  }, [source, view.x, view.y, view.zoom, size.width, size.height, selected, dark])
 
   return <canvas ref={ref} className="canvas-outlines" data-testid="canvas-outlines" aria-hidden="true" />
 }

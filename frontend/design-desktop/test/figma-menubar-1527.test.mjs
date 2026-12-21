@@ -360,6 +360,15 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
     await state.invoke('set-figma-property-labels', true)
     assert.equal(top('View').submenu.find(item => item.label === 'Additional labels').checked, true)
 
+    // #4779 Show Pixels on Zoom is a native checkbox synced from editor state.
+    const showPixels = () => top('View').submenu.find(item => item.label === 'Show Pixels on Zoom')
+    assert.equal(showPixels().type, 'checkbox')
+    assert.equal(showPixels().checked, false)
+    assert.deepEqual(await state.invoke('set-pixel-preview', true), { status: 'ok' })
+    assert.equal(showPixels().checked, true)
+    assert.deepEqual(await state.invoke('set-pixel-preview', false), { status: 'ok' })
+    assert.equal(showPixels().checked, false)
+
     const helpLabels = top('Help').submenu.filter(item => item.label && !item.role).map(item => item.label)
     assert.deepEqual(helpLabels, ['Keyboard Shortcuts', 'Run Command…'])
 

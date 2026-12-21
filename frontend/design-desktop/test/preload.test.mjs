@@ -75,6 +75,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'setEditorMenuState',
       'setEditHistory',
       'setSketchViewOptions',
+      'setPixelPreview',
       'setSketchSmartLayoutPause',
       'setFigmaReviewVisibility',
       'setFigmaKeyboardLayout',

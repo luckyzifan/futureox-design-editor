@@ -195,61 +195,78 @@ fn take_archive_images(files: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec
 }
 
 fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
-    let (tree, images, name, generator, baselines) =
-        if futureox_design_formats::fig::is_fig_canvas_header(bytes) {
-            (
-                decode_canvas(bytes)?,
-                BTreeMap::new(),
-                None,
-                None,
-                BTreeMap::new(),
-            )
-        } else {
-            let files =
-                crate::interop::read_fig_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
-            let name = files
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
-                .map(|(_, bytes)| bytes)
-                .filter(|bytes| bytes.len() <= 64 * 1024)
-                .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-                .and_then(|meta| {
-                    meta["file_name"]
-                        .as_str()
-                        .filter(|name| {
-                            !name.trim().is_empty() && name.encode_utf16().count() <= 200
-                        })
-                        .map(str::to_owned)
-                });
-            let meta = files
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
-                .map(|(_, bytes)| bytes)
-                .filter(|bytes| bytes.len() <= 64 * 1024)
-                .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
-            let generator = meta
-                .as_ref()
-                .and_then(|meta| meta["generator"].as_str().map(str::to_owned));
-            let baselines = if generator.as_deref() == Some("futureox-design") {
-                meta.as_ref()
-                    .map(retained_line_box_baselines)
-                    .unwrap_or_default()
-            } else {
-                BTreeMap::new()
-            };
-            let canvas = files
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("canvas.fig"))
-                .map(|(_, bytes)| bytes)
-                .ok_or(Error::NotAFig("canvas.fig missing".into()))?;
-            (
-                decode_canvas(canvas)?,
-                take_archive_images(files),
-                name,
-                generator,
-                baselines,
-            )
-        };
+    if futureox_design_formats::fig::is_fig_canvas_header(bytes) {
+        return finish_fig_archive((
+            decode_canvas(bytes)?,
+            BTreeMap::new(),
+            None,
+            None,
+            BTreeMap::new(),
+        ));
+    }
+    let files = crate::interop::read_fig_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
+    finish_fig_archive(parse_fig_files(files)?)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_fig_archive_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigArchive, Error> {
+    finish_fig_archive(parse_fig_files(files)?)
+}
+
+type FigContainer = (
+    Value,
+    BTreeMap<String, Vec<u8>>,
+    Option<String>,
+    Option<String>,
+    BTreeMap<String, String>,
+);
+
+fn parse_fig_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigContainer, Error> {
+    let name = files
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
+        .map(|(_, bytes)| bytes)
+        .filter(|bytes| bytes.len() <= 64 * 1024)
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+        .and_then(|meta| {
+            meta["file_name"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty() && name.encode_utf16().count() <= 200)
+                .map(str::to_owned)
+        });
+    let meta = files
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
+        .map(|(_, bytes)| bytes)
+        .filter(|bytes| bytes.len() <= 64 * 1024)
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+    let generator = meta
+        .as_ref()
+        .and_then(|meta| meta["generator"].as_str().map(str::to_owned));
+    let baselines = if generator.as_deref() == Some("futureox-design") {
+        meta.as_ref()
+            .map(retained_line_box_baselines)
+            .unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    };
+    let canvas = files
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("canvas.fig"))
+        .map(|(_, bytes)| bytes)
+        .ok_or(Error::NotAFig("canvas.fig missing".into()))?;
+    Ok((
+        decode_canvas(canvas)?,
+        take_archive_images(files),
+        name,
+        generator,
+        baselines,
+    ))
+}
+
+fn finish_fig_archive(
+    (tree, images, name, generator, baselines): FigContainer,
+) -> Result<FigArchive, Error> {
     // kiwi blobs: {bytes: [u8]} entries carrying vector networks etc.
     let mut kiwi_blobs = Vec::new();
     if let Some(blobs) = tree.get("blobs").and_then(Value::as_array) {
@@ -291,6 +308,8 @@ mod rich_text_and_grids;
 use rich_text_and_grids::*;
 pub(crate) use rich_text_and_grids::{apply_fig_text_lists, styled_text_runs};
 mod canvas_assembly;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use canvas_assembly::import_fig_native_files;
 use canvas_assembly::*;
 pub use canvas_assembly::{document_from_canvas, import_fig_native};
 pub(crate) use canvas_assembly::{fig_collection_modes, reference_guid};

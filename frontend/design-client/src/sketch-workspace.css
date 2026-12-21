@@ -102,6 +102,7 @@
   }
   .editor-header .sketch-window-tools .tool-group,
   .editor-header .sketch-window-zoom .view-menu > summary,
+  .editor-header .sketch-window-zoom .pixel-preview-badge,
   .sketch-prototype-actions {
     height: var(--sketch-tool-size);
     gap: 0;
@@ -127,6 +128,15 @@
   .editor-header .sketch-window-zoom .view-menu > summary { display: inline-flex; align-items: center; justify-content: center; gap: 4px; width: auto; min-width: 87px; padding: 0 13px; box-sizing: border-box; white-space: nowrap; flex: none; font-size: 13px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; transition: background-color 120ms ease, box-shadow 120ms ease, color 120ms ease; }
   .editor-header .sketch-window-zoom .view-menu > summary::after { flex: none; }
   .editor-header .sketch-window-zoom .view-menu > summary:hover { background: rgb(255 255 255 / 98%); color: var(--workspace-text); box-shadow: inset 0 0 0 1px #fff, 0 3px 10px #14141f1c; }
+  .editor-header .sketch-window-zoom .pixel-preview-badge {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: auto; height: var(--sketch-tool-size); margin-left: 4px; padding: 0 11px; box-sizing: border-box;
+    white-space: nowrap; flex: none; border-radius: 22px;
+    background: rgb(255 255 255 / 74%); backdrop-filter: saturate(180%) blur(18px);
+    box-shadow: inset 0 1px 0 #ffffffd9, inset 0 0 0 1px #ffffff8a, 0 0 0 1px rgb(0 0 0 / 12%), 0 2px 9px #14141f12;
+    font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
+    color: var(--workspace-selected-ink, #4143d3);
+  }
   .editor-header .header-right { grid-column: 4; gap: 2px; min-width: 0; }
   .sketch-prototype-actions { display: flex; margin-right: auto; flex: none; background: #f8f8f9; box-shadow: none; -webkit-app-region: no-drag; }
   .sketch-prototype-actions > button { width: 32px; height: 30px; }
@@ -511,6 +521,7 @@
     .editor-header .floating-toolbar.sketch-window-tools { gap: 4px; padding-inline: 4px; }
     .editor-header .sketch-window-zoom { margin-inline: 4px; }
     .editor-header .sketch-window-zoom .view-menu > summary { width: auto; min-width: 76px; padding: 0 10px; }
+    .editor-header .sketch-window-zoom .pixel-preview-badge { padding: 0 9px; }
   }
 }
 @media (max-width: 900px) {
@@ -750,9 +761,14 @@
     }
     .editor-header .sketch-window-tools .tool-group,
     .editor-header .sketch-window-zoom .view-menu > summary,
+    .editor-header .sketch-window-zoom .pixel-preview-badge,
     .sketch-prototype-actions, .editor-header .sketch-asset-switch,
     .editor-header .sketch-workspace-switch .ui-mode-switch {
       background: #1a1a1ae6; color: var(--sketch-ink); backdrop-filter: none;
+      box-shadow: inset 0 1px 0 #ffffff1f, inset 0 0 0 1px #ffffff24, 0 2px 8px #0003;
+    }
+    .editor-header .sketch-window-zoom .pixel-preview-badge {
+      background: #1a1a1ac4; color: var(--sketch-ink); backdrop-filter: saturate(150%) blur(18px);
       box-shadow: inset 0 1px 0 #ffffff1f, inset 0 0 0 1px #ffffff24, 0 2px 8px #0003;
     }
     .editor-header .floating-toolbar.sketch-window-tools :is(.tool-group > button, .tool-popover > button),

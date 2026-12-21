@@ -16,9 +16,38 @@ export const frameCategories = {
 export type FrameCategory = keyof typeof frameCategories
 export type FramePreset = { id: string; category: FrameCategory; name: string; width: number; height: number }
 type PresetGroups = [FrameCategory, [name: string, width: number, height: number][]][]
+const sketchSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+// Sketch generated IDs from the original row index. Keep those IDs for the
+// existing rows so saved viewport/template references survive reordering the
+// phone list, and give newer rows stable name-based IDs instead.
+const legacySketchPhoneIds: Readonly<Record<string, string>> = Object.freeze({
+  'iPhone 13 mini': 'phone-0',
+  'iPhone SE': 'phone-1',
+  'iPhone 13 Pro Max': 'phone-2',
+  'iPhone 13 / 13 Pro': 'phone-3',
+  'iPhone 11 Pro Max': 'phone-4',
+  'iPhone 11 Pro / X': 'phone-5',
+  'iPhone 8 Plus': 'phone-6',
+  'iPhone 8': 'phone-7',
+  'Android Small': 'phone-8',
+  'Android Large': 'phone-9',
+  'Google Pixel 2': 'phone-10',
+  'Google Pixel 2 XL': 'phone-11',
+  'iPhone 17': 'phone-12',
+  'iPhone 17 Air': 'phone-13',
+  'iPhone 17 Pro': 'phone-14',
+  'iPhone 17 Pro Max': 'phone-15',
+})
 const sketchGroups: PresetGroups = [
-  ['phone', [['iPhone 13 mini',375,812],['iPhone SE',320,568],['iPhone 13 Pro Max',428,926],['iPhone 13 / 13 Pro',390,844],['iPhone 11 Pro Max',414,896],['iPhone 11 Pro / X',375,812],['iPhone 8 Plus',414,736],['iPhone 8',375,667],['Android Small',360,640],['Android Large',360,800],['Google Pixel 2',411,731],['Google Pixel 2 XL',411,823],
-    ['iPhone 17',402,874],['iPhone 17 Air',420,912],['iPhone 17 Pro',402,874],['iPhone 17 Pro Max',440,956]]],
+  ['phone', [
+    ['iPhone 17',402,874],['iPhone 17 Air',420,912],['iPhone 17 Pro',402,874],['iPhone 17 Pro Max',440,956],
+    ['iPhone 16',393,852],['iPhone 16 Plus',430,932],['iPhone 16 Pro',402,874],['iPhone 16 Pro Max',440,956],
+    ['iPhone 15',393,852],['iPhone 15 Plus',430,932],['iPhone 15 Pro',393,852],['iPhone 15 Pro Max',430,932],
+    ['iPhone 14',390,844],['iPhone 14 Plus',428,926],['iPhone 14 Pro',393,852],['iPhone 14 Pro Max',430,932],
+    ['iPhone 13 mini',375,812],['iPhone SE',320,568],['iPhone 13 Pro Max',428,926],['iPhone 13 / 13 Pro',390,844],
+    ['iPhone 11 Pro Max',414,896],['iPhone 11 Pro / X',375,812],['iPhone 8 Plus',414,736],['iPhone 8',375,667],
+    ['Android Small',360,640],['Android Large',360,800],['Google Pixel 2',411,731],['Google Pixel 2 XL',411,823],
+  ]],
   ['tablet', [['iPad mini 5',768,1024],['Surface Pro 4',1368,912]]],
   ['desktop', [['MacBook',1152,700],['MacBook Pro',1440,900],['Surface Book',1500,1000],['iMac',1280,720],['Macintosh 128k',512,342]]],
   ['watch', [['Apple Watch 42mm',156,195],['Apple Watch 38mm',136,170]]],
@@ -26,7 +55,12 @@ const sketchGroups: PresetGroups = [
   ['plugin', [['Plugin icon',128,128],['Profile banner',1680,240],['Plugin / file cover',1920,1080]]],
 ]
 export const sketchFramePresets: readonly FramePreset[] = sketchGroups.flatMap(([category, entries]) =>
-  entries.map(([name, width, height], index) => ({ id: `${category}-${index}`, category, name, width, height })))
+  entries.map(([name, width, height], index) => ({
+    id: category === 'phone'
+      ? legacySketchPhoneIds[name] ?? `sketch-phone-${sketchSlug(name)}`
+      : `${category}-${index}`,
+    category, name, width, height,
+  })))
 
 // Logical canvas sizes from Figma Desktop 126.12.8, in its panel order.
 const figmaGroups: PresetGroups = [
@@ -128,11 +162,11 @@ const previousPresetNames: Readonly<Record<string, string>> = {
   'iPhone Air': 'iPhone 17 Air',
   'X (Twitter) header': 'Twitter header',
 }
-const existingPresetIds = new Map(sketchFramePresets.map(preset => [preset.name, preset.id]))
+const existingPresetIds = new Map(sketchFramePresets.filter(preset => !preset.id.startsWith('sketch-')).map(preset => [preset.name, preset.id]))
 export const framePresets: readonly FramePreset[] = figmaGroups.flatMap(([category, entries]) =>
   entries.map(([name, width, height]) => {
     const previousName = previousPresetNames[name] ?? name
-    const id = existingPresetIds.get(previousName) ?? `figma-${category}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-$/, '')}`
+    const id = existingPresetIds.get(previousName) ?? `figma-${category}-${sketchSlug(name)}`
     return { id, category, name, width, height }
   }))
 
