@@ -5266,6 +5266,8 @@ export class Editor {
     this.disposed = true
     this.reclaimInactiveTabHistories(); this.historyCore?.free()
     this.historyCore = null
+    for (const { core } of this.tabHistories.values()) core.free()
+    this.tabHistories.clear()
     this.clearDeferredPanelCommit()
     closeCanvasActions(this)
     this.operationDiagnostics.close()
