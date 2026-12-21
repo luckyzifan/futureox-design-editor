@@ -1428,3 +1428,146 @@
 .editor-shell[data-ui-mode="sketch"] .inspector .sketch-tint-fields.field-grid {
   grid-template-columns: minmax(0, 1fr);
 }
+
+/* #4804: the default 262px Sketch inspector must contain the gradient fill
+   card instead of letting a wide angle row expand the style grid past the
+   right edge (which clipped 100%, blur/interpolation arrows and ↻90°). */
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-style-row {
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-style-details:not([hidden]) {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-style-details > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-style-details .labeled-select {
+  min-width: 0;
+  max-width: 100%;
+  gap: 6px;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-style-details .labeled-select select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-color-row {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-color-row .paint-hex {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-color-row .paint-opacity-trigger {
+  flex: none;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .field-grid {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .field-grid > * {
+  min-width: 0;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor > .labeled-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor > .labeled-select .app-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .angle-field-row {
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .angle-field-row > .number-field {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline: 5px;
+  gap: 3px;
+  overflow: hidden;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .angle-field-row > .number-field > .number-scrub {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .angle-field-row > .number-field input {
+  width: 0;
+  min-width: 18px;
+  flex: 1 1 18px;
+  padding-inline: 1px;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .angle-field-row > button {
+  flex: 0 0 auto;
+  min-width: 0;
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+/* #4804: stop rows keep the swatch, compact readout (hex + alpha %) and
+   eyedropper on one line even for wide-gamut values. */
+.editor-shell[data-ui-mode="sketch"] .inspector .stop-row {
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .stop-row .color-input {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .stop-row .color-input > * {
+  flex: none;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .stop-row .color-input > .color-swatch-trigger {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .stop-row .color-input > .color-readout {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* #4805: Sketch noise and texture controls stay inside the narrow card. */
+.editor-shell[data-ui-mode="sketch"] .inspector .noise-effect-controls {
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .noise-effect-controls > * {
+  min-width: 0;
+  max-width: 100%;
+}
