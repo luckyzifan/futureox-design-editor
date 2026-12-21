@@ -5,7 +5,7 @@ import { displayColorHex } from './color'
 import { opaqueHexColor, swatchPaint } from './color-field'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
-import { ChevronDown, ChevronRight, LinkOff, ListFilter, Settings } from 'lucide-react'
+import { ChevronDown, ChevronRight, Link2Off, ListFilter, Settings } from 'lucide-react'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
@@ -282,7 +282,7 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
           title={`${tr("转为本地颜色")} · ${tr("保留当前外观；所在填充、描边或效果列表的共享样式将转为本地属性")}`} onClick={() => {
           if (!editableIds.length) return
           editor.updateProperties(editableIds, node => replaceSelectionColor(node, editableUses, group.color, true), '将选区颜色转为本地覆盖')
-        }}><LinkOff size={13} aria-hidden="true" /></button>}
+        }}><Link2Off size={13} aria-hidden="true" /></button>}
       </div>
     })}
     {expanded && capped && !showAll && <button type="button" className="sketch-selection-colors-show-all"
