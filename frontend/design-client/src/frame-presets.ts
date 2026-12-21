@@ -7,6 +7,7 @@ import { apply, bounds, boxPoints, multiply } from './geometry'
 import { commitPendingEdits } from './pending-edits'
 import { createShapeSeed } from './shape-creation'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
+import { sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-frame-resize'
 
 export const sketchFrameCategories = { phone: '手机', tablet: '平板', desktop: '桌面', presentation: '演示文稿', watch: '手表', paper: '纸张', social: '社交媒体', plugin: '插件' } as const
 export const frameCategories = {
@@ -21,7 +22,9 @@ const sketchGroups: PresetGroups = [
     ['iPhone 17',402,874],['iPhone 17 Air',420,912],['iPhone 17 Pro',402,874],['iPhone 17 Pro Max',440,956]]],
   ['tablet', [['iPad mini 5',768,1024],['Surface Pro 4',1368,912]]],
   ['desktop', [['MacBook',1152,700],['MacBook Pro',1440,900],['Surface Book',1500,1000],['iMac',1280,720],['Macintosh 128k',512,342]]],
+  ['presentation', [['Slide 16:9',1920,1080],['Slide 4:3',1024,768]]],
   ['watch', [['Apple Watch 42mm',156,195],['Apple Watch 38mm',136,170]]],
+  ['paper', [['A4',595,842],['A5',420,595],['A6',297,420],['Letter',612,792],['Tabloid',792,1224]]],
   ['social', [['Twitter header',1500,500],['Facebook post',1200,630],['Facebook cover',820,312],['Instagram post',1080,1350],['Instagram story',1080,1920],['Dribbble shot',400,300],['Dribbble shot HD',800,600],['LinkedIn cover',1584,396]]],
   ['plugin', [['Plugin icon',128,128],['Profile banner',1680,240],['Plugin / file cover',1920,1080]]],
 ]
@@ -299,6 +302,7 @@ export function applyFrameSizePreset(editor: Editor, size: { width: number; heig
     return { ok: false as const, error: '预设尺寸超出该画板的最小或最大尺寸' }
   if (parentStretchOwnsSize(editor.state.doc, id, editor.parentMap()))
     return { ok: false as const, error: '父级自动布局会改写该画板尺寸，预设未应用' }
+  const source = editor.state.doc
   const result = editor.change('应用画板尺寸预设', draft => {
     const node = draft.nodes[id]
     if (!node || node.kind !== 'frame' || node.graphic || node.instance || node.instanceOrigin || node.locked)
@@ -307,6 +311,12 @@ export function applyFrameSizePreset(editor: Editor, size: { width: number; heig
     node.height = size.height
     if (node.sizing || node.layout && node.layout.mode !== 'none')
       node.sizing = { ...defaultSizing(), ...node.sizing, width: 'fixed', height: 'fixed' }
+    if (interfacePreference.getSnapshot().uiMode === 'sketch' && !sketchFrameAdjustsContent(source, node)) {
+      const patches = sketchFrameContentPatches(source, id, { width: size.width, height: size.height, sizing: node.sizing })
+      if (patches) for (const [patchId, patch] of Object.entries(patches)) {
+        if (patchId !== id && draft.nodes[patchId]) Object.assign(draft.nodes[patchId], patch)
+      }
+    }
   }, undefined, [id], 'user', 'resize', document => {
     const laid = document.nodes[id]
     if (!laid || laid.width !== size.width || laid.height !== size.height)

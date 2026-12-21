@@ -46,14 +46,17 @@ export function SketchFrameTemplates({editor}:{editor:Editor}) {
         <label><input type="checkbox" checked={swap} onChange={event=>setSwap(event.target.checked)}/>{en ? 'Swap orientation' : '交换横竖方向'}</label>
       </div>
       <SketchTemplateBrowser editor={editor} graphic={false}>
-        {Object.entries(sketchFrameCategories).map(([id,label])=><section key={id} className="sketch-frame-template-list">
+        {Object.entries(sketchFrameCategories).flatMap(([id,label])=>{
+          const matches=presets.filter(p=>p.category===id)
+          return matches.length ? [<section key={id} className="sketch-frame-template-list">
           <h3>{category(label)}</h3>
-          {presets.filter(p=>p.category===id).map(p=><button key={p.id} type="button" onClick={()=>{
+          {matches.map(p=><button key={p.id} type="button" onClick={()=>{
             const result=createPresetFrame(editor, swap ? {...p,width:p.height,height:p.width} : p)
             if(result.ok)editor.set({tool:'select'})
             else editor.notify(tr(result.error??'画板未创建'))
           }}><span>{p.name}</span><small>{swap?p.height:p.width} × {swap?p.width:p.height}</small></button>)}
-        </section>)}
+        </section>] : []
+        })}
       </SketchTemplateBrowser>
     </div>
   </aside>

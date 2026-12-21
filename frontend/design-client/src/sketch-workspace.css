@@ -592,11 +592,14 @@
 .editor-shell .sketch-selection-color-previews span { flex: 0 0 13px; height: 13px; border-radius: 50%; border: 1px solid var(--workspace-border); }
 .editor-shell .sketch-selection-color-settings { position: relative; }
 .editor-shell .sketch-selection-color-settings summary { display: flex; align-items: center; cursor: pointer; list-style: none; }
-.editor-shell .sketch-selection-color-settings label {
+.editor-shell .sketch-selection-color-settings-menu {
   position: absolute; z-index: 10; right: 0; top: calc(100% + 4px); padding: 7px 8px;
-  display: flex; align-items: center; gap: 6px; white-space: nowrap;
+  display: flex; flex-direction: column; gap: 4px;
   background: var(--workspace-panel); border: 1px solid var(--workspace-border); border-radius: 7px;
   box-shadow: var(--workspace-shadow);
+}
+.editor-shell .sketch-selection-color-settings-menu label {
+  display: flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer;
 }
 .editor-shell .sketch-selection-colors-show-all {
   padding: 4px 0; border: 0; background: transparent; color: var(--workspace-accent); cursor: pointer;
@@ -952,10 +955,14 @@
   }
   .sketch-selection-color-settings { position: relative; }
   .sketch-selection-color-settings summary { display: flex; align-items: center; cursor: pointer; list-style: none; }
-  .sketch-selection-color-settings label {
+  .sketch-selection-color-settings-menu {
     position: absolute; z-index: 10; right: 0; top: calc(100% + 4px); padding: 7px 8px;
-    display: flex; align-items: center; gap: 6px; white-space: nowrap;
+    display: flex; flex-direction: column; gap: 4px;
     background: var(--workspace-panel); border: 1px solid var(--workspace-border); border-radius: 7px;
+    box-shadow: var(--workspace-shadow);
+  }
+  .sketch-selection-color-settings-menu label {
+    display: flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer;
   }
   .sketch-selection-colors-show-all {
     padding: 4px 0; border: 0; background: transparent; color: var(--workspace-accent); cursor: pointer;

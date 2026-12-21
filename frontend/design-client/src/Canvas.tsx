@@ -73,6 +73,7 @@ import { CanvasOverview } from './CanvasOverview'
 import { CanvasScrollbars } from './CanvasScrollbars'
 import { supportsEditPreview } from './edit-preview'
 import { editableFrameCrop, frameCropPatches, resizeGestureAxes } from './selection-properties'
+import { sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-frame-resize'
 import { fillFlowAxis } from './layout-sizing'
 import { selectionGesturePatches } from './selection-transform'
 import { cancelToolActivation } from './tool-activation'
@@ -5141,8 +5142,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       placeGestureFollow(d, transform, pointerScreen, d.rotationDegrees)
     const parents = d.kind === 'move' && d.sourceParents || editor.parentMap()
     const basePatches = selectionGesturePatches(d, transform, editor.state.doc, parents, e)
+    const contentFrameNode = !cropFrame && d.kind === 'resize' && d.ids.length === 1 && d.sourceDocument
+      ? d.sourceDocument.nodes[d.ids[0]] : undefined
+    const contentFrame = uiMode === 'sketch' && d.sourceDocument && contentFrameNode?.kind === 'frame' &&
+      !contentFrameNode.graphic && !sketchFrameAdjustsContent(d.sourceDocument, contentFrameNode) ? contentFrameNode.id : undefined
     const patches = cropFrame && d.sourceDocument
-      ? frameCropPatches(d.sourceDocument, cropFrame, basePatches[cropFrame]) : basePatches
+      ? frameCropPatches(d.sourceDocument, cropFrame, basePatches[cropFrame])
+      : contentFrame && d.sourceDocument && basePatches[contentFrame]
+        ? sketchFrameContentPatches(d.sourceDocument, contentFrame, basePatches[contentFrame]) ?? basePatches
+        : basePatches
     if (d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale' || d.kind === 'rotate') {
       // K scale previews through the matrix on the canvas, but panels read the
       // baked root transform and factor-scaled box that the release will commit.

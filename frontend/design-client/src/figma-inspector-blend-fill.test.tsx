@@ -212,12 +212,12 @@ test('#1458: multiply blend mode changes composited pixels and MultiStylePanel l
   act(() => {
     root!.render(<MultiStylePanel editor={editor} nodes={[editor.state.doc.nodes[base.id], editor.state.doc.nodes[top.id]]} field="fills" />)
   })
-  expect(container.querySelector('select[aria-label="填充 1混合模式"]')).toBeNull()
-  const multiBlend = container.querySelector<HTMLButtonElement>('button[aria-label="填充 1混合模式"]')!
+  expect(container.querySelector('select[aria-label="填充 1 混合模式"]')).toBeNull()
+  const multiBlend = container.querySelector<HTMLButtonElement>('button[aria-label="填充 1 混合模式"]')!
   expect(multiBlend).toBeTruthy()
   expect(multiBlend.getAttribute('role')).toBe('combobox')
   act(() => { multiBlend.click() })
-  const multiMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="填充 1混合模式"]')!
+  const multiMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="填充 1 混合模式"]')!
   const multiOptions = [...multiMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
     .filter((o) => o.dataset.value).map((o) => [o.dataset.value, o.textContent])
   expect(multiOptions[0]).toEqual(['normal', '正常'])

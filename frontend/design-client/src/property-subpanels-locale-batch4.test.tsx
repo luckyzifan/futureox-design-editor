@@ -98,7 +98,7 @@ test('local font metadata search relabels without another native request or tran
 test('mixed style opacity draft retains units, original history and one undo in English', async () => {
   fixture('rectangle', 2); editor.updateProperties([ids[1]], n => { n.fills[0].opacity = .5 })
   await act(async () => root.render(<Panel kind="styles" />))
-  const field = input('填充 1不透明度 %'), before = editor.state.doc
+  const field = input('填充 1 不透明度 %'), before = editor.state.doc
   expect(field).not.toBeNull(); await type(field, '25%'); await locale('en')
   expect(input('Fill 1 opacity %')).toBe(field); expect(document.activeElement).toBe(field); expect(field.value).toBe('25%'); expect(editor.state.doc).toBe(before)
   await key(field, 'Enter'); for (const id of ids) expect(editor.state.doc.nodes[id].fills[0].opacity).toBe(.25)
