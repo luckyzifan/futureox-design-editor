@@ -343,6 +343,11 @@ contextBridge.exposeInMainWorld(
         value => !!value && typeof value === 'object' && !!value.pluginDrop && Array.isArray(value.pluginDrop.items)),
       onUiClosed: callback => subscribe('design-desktop:plugin-ui-closed', callback,
         value => !!value && value.closed === true),
+      onUiNotice: callback => subscribe('design-desktop:plugin-ui-notice', callback,
+        value => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          typeof value.kind === 'string' &&
+          ['network-blocked', 'download-saved', 'download-cancelled', 'download-rejected'].includes(value.kind) &&
+          (value.filename === undefined || (typeof value.filename === 'string' && value.filename.length <= 200))),
       onLaunch: callback => subscribe('design-desktop:plugin-launch', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) && typeof value.grant === 'string' &&
           /^[0-9a-f-]{36}$/.test(value.grant) && Object.keys(value).length === 1),

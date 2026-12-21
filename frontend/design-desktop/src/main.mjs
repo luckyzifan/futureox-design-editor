@@ -1334,6 +1334,7 @@ const pluginHost = createDesktopPluginHost({
   getProfileRoot: () => sharedProfileRoot,
   getInterfaceLocale: () => interfaceLocale,
   getInterfaceMode: () => interfaceMode,
+  getTheme: () => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light'),
   isRendererReady: () => rendererReady,
   isClosingOrQuitting: () => closePending || quitRequested || shutdownComplete,
   isQuitRequested: () => quitRequested,
