@@ -12,3 +12,8 @@ export function figmaType(node: DesignNode): string {
   }
   return names[node.kind]
 }
+
+/** Figma node types implementing the deprecated backgrounds mixin. */
+export function supportsBackgrounds(type: string): boolean {
+  return type === 'GROUP' || type === 'FRAME' || type === 'COMPONENT' || type === 'COMPONENT_SET' || type === 'INSTANCE'
+}

@@ -567,3 +567,55 @@ fn infer_hierarchy_synthesizes_nested_stacks_for_scattered_siblings() {
         ]
     );
 }
+
+#[test]
+fn resized_mesh_samples_use_picker_compatible_display_colors() {
+    use futureox_design_kernel::color::{ColorSettings, ColorSpace};
+    let mesh = |color: &str| MeshGradient {
+        rows: 3,
+        columns: 3,
+        points: (0..9)
+            .map(|index| MeshPoint {
+                x: (index % 3) as f64 / 2.,
+                y: (index / 3) as f64 / 2.,
+                color: color.into(),
+                opacity: 1.,
+            })
+            .collect(),
+    };
+    let srgb = ColorSettings::default();
+    let resized = mesh("#4f46e5").resized(4, 3, Some(srgb)).unwrap();
+    assert_eq!(resized.points.len(), 12);
+    // Original 3×3 grid resampled to 4×3 inserts rows 1 and 2.
+    let inserted = |resized: &MeshGradient, rows: usize, columns: usize| -> Vec<usize> {
+        (0..resized.points.len())
+            .filter(|index| {
+                let row = index / columns;
+                let col = index % columns;
+                (row == 1 || row == 2) && col < columns && rows == 4 && columns == 3
+            })
+            .collect()
+    };
+    let new_indices = inserted(&resized, 4, 3);
+    assert_eq!(new_indices.len(), 6);
+    for index in new_indices {
+        let color = &resized.points[index].color;
+        assert!(!color.contains("srgb-linear"), "stayed linear: {color}");
+        assert!(color.starts_with("color(srgb "), "picker color: {color}");
+    }
+
+    let p3 = ColorSettings {
+        document_space: ColorSpace::DisplayP3,
+        ..srgb
+    };
+    let resized_p3 = mesh("color(display-p3 0.2 0.1 0.9)")
+        .resized(4, 3, Some(p3))
+        .unwrap();
+    for index in inserted(&resized_p3, 4, 3) {
+        assert!(
+            resized_p3.points[index]
+                .color
+                .starts_with("color(display-p3 ")
+        );
+    }
+}

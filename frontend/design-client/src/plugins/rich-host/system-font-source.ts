@@ -15,7 +15,7 @@ export function desktopSystemFontRead(read: DesktopFontData): PluginSystemFontRe
     face,
     data: read.data,
     index: read.index,
-    ...(sourceIndex !== undefined ? { sourceIndex } : {}),
+    ...(sourceIndex === undefined ? {} : { sourceIndex }),
     ...(typeof read.extracted === 'boolean' ? { extracted: read.extracted } : {}),
   }
 }

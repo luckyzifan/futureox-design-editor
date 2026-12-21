@@ -4,11 +4,12 @@ import {
   decodeSmartSnapPacket,
   flatRects,
   parseSmartSnap,
+  layoutGridSnapTargets,
   smartGuideTargets,
   smartGuidesSnapWorld,
 } from './canvas-smart-guides'
 import { movingSubtreeIds } from './geometry'
-import type { Bounds } from './model'
+import { blank, defaultLayoutGrid, node, type Bounds } from './model'
 // The shared test-setup.ts already initialized the real kernel module.
 
 test('flatRects packs world rects into flat four-value rows', () => {
@@ -285,4 +286,26 @@ test('movingSubtreeIds work is one parent read per entry and never grows with de
   // For contrast, the replaced chain walk grows linearly with depth.
   expect(legacyChainSteps(deep.entries, movingIds)).toBeGreaterThan(40000)
   expect(legacyChainSteps(shallow.entries, movingIds)).toBe(0)
+})
+
+test('layout grid column boundaries join smart-guide snapping as zero-width targets', () => {
+  const doc = blank('Grid snapping')
+  const frame = node('frame', 40, 30, 300, 200)
+  frame.layoutGrid = { ...defaultLayoutGrid(), axis: 'column', count: 3, gutter: 20, margin: 30 }
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  const targets = layoutGridSnapTargets(doc, [frame.id])
+  expect(targets.length).toBeGreaterThanOrEqual(6)
+  expect(targets.every(target => target.width === 0 && target.height === 200)).toBe(true)
+  expect(layoutGridSnapTargets(doc, [frame.id], new Set([frame.id]))).toEqual([])
+  // The first column starts at world x = 40 + 30 = 70. A moving edge at 73
+  // inside the frame height snaps to that column boundary by -3.
+  const snap = smartGuidesSnapWorld({ x: 73, y: 50, width: 20, height: 20 }, undefined, targets, 5)
+  expect(snap.dx).toBe(-3)
+  expect(snap.guides[0]?.position).toBe(70)
+  frame.layoutGrid = { ...defaultLayoutGrid(), axis: 'uniform', alignment: 'start', sectionSize: 8,
+    count: 0, gutter: 0, margin: 0 }
+  const uniform = layoutGridSnapTargets(doc, [frame.id])
+  expect(uniform.some(target => target.width === 0 && target.height === 200)).toBe(true)
+  expect(uniform.some(target => target.height === 0 && target.width === 300)).toBe(true)
 })

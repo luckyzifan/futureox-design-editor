@@ -122,6 +122,17 @@ export function fitFreehand(samples: FreehandSample[], tolerance: number): Fitte
   }
   return JSON.parse(kernelModule.freehand_json(JSON.stringify({ samples, tolerance, pressureTolerance: 0.015 })))
 }
+/** A closed stroke samples both endpoints at the same seam point. Keep the
+ * fitted widths identical there so a pressure profile remains valid and the
+ * brush does not pop or reject on release. */
+function closedWidthProfile(profile: WidthPoint[]): WidthPoint[] {
+  if (profile.length < 2) return profile
+  const first = profile[0]
+  const last = profile[profile.length - 1]
+  if (first.left === last.left && first.right === last.right) return profile
+  return [...profile.slice(0, -1), { ...last, left: first.left, right: first.right }]
+}
+
 function pencilEnds(
   tool: FreehandTool | undefined,
   settings: PencilSettings,
@@ -186,13 +197,14 @@ export function freehandNode(
     Math.hypot(first.x - lastVertex.x, first.y - lastVertex.y) <= Math.max(width * 1.5, 4 / zoom)
   if (closesLoop) {
     fitted.network.edges.push({ id: uid(), from: lastVertex!.id, to: first!.id })
-    if (tool !== 'pencil') n.fills = [paint(settings.color)]
+    if (tool === 'marker' || tool === 'washi-tape') n.fills = [paint(settings.color)]
   }
+  const widthProfile = closesLoop && pressure ? closedWidthProfile(fitted.widthProfile) : fitted.widthProfile
   n.opacity = Math.max(0, Math.min(1, settings.opacity ?? 1))
   if(tool==='marker'){n.name=locale === 'en' ? 'Marker path' : '马克笔路径';n.opacity=.4}
   if(tool==='washi-tape'){n.name=locale === 'en' ? 'Washi tape' : '和纸胶带';n.effects=[{...effect('noise'),opacity:.12,amount:.45}]}
   const ends = pencilEnds(tool, settings, uiMode)
-  n.strokes = [{ ...stroke(settings.color, width), ...(ends ?? {}), ...(pressure ? { widthProfile: fitted.widthProfile } : {}) }]
+  n.strokes = [{ ...stroke(settings.color, width), ...(ends ?? {}), ...(pressure ? { widthProfile } : {}) }]
   if (tool === 'brush' && uiMode !== 'sketch') {
     applyDrawBrushStyle(n, settings)
     if (n.vectorBrush && samples.some(s => Boolean(s.tiltX) || Boolean(s.tiltY))) {

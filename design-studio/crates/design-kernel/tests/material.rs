@@ -356,3 +356,60 @@ fn reference_texture_and_legacy_perlin_remain_distinct_materials() {
             .is_err()
     );
 }
+
+#[test]
+fn texture_blend_and_noise_amount_affect_cpu_rendering() {
+    let render = |document: &serde_json::Value, profile: &str| {
+        let mut engine = Engine::new();
+        engine.load_document(&document.to_string()).unwrap();
+        let options: futureox_design_kernel::RenderOptions = serde_json::from_value(json!({
+            "pageId": "p", "width": 48, "height": 48,
+            "view": {"x": 0, "y": 0, "zoom": 1},
+            "transparent": false, "rasterProfile": profile
+        }))
+        .unwrap();
+        engine.render(&options).unwrap()
+    };
+    let mut texture = json!({
+        "schemaVersion": 5, "id": "texture", "name": "texture",
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["a"]}],
+        "nodes": {"a": {"id": "a", "kind": "rectangle", "width": 32, "height": 32,
+            "transform": [1, 0, 0, 1, 8, 8],
+            "fills": [{"kind": "solid", "color": "#2468ac"}],
+            "effects": [{"kind": "texture", "radius": 4, "opacity": 1,
+                "color": "#000000", "blend": "normal",
+                "texture": {"noiseSize": [8, 8], "clipToShape": true}}]}}
+    });
+    for profile in ["analytic", "figma"] {
+        let normal = render(&texture, profile);
+        let mut explicit = texture.clone();
+        explicit["nodes"]["a"]["effects"][0]["blend"] = json!("normal");
+        assert_eq!(normal, render(&explicit, profile));
+        texture["nodes"]["a"]["effects"][0]["blend"] = json!("difference");
+        let difference = render(&texture, profile);
+        assert_ne!(difference, normal, "texture blend ignored in {profile}");
+        texture["nodes"]["a"]["effects"][0]["blend"] = json!("normal");
+    }
+    let noise_doc = |amount: f64| {
+        json!({
+            "schemaVersion": 5, "id": "noise", "name": "noise",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["a"]}],
+            "nodes": {"a": {"id": "a", "kind": "rectangle", "width": 32, "height": 32,
+                "transform": [1, 0, 0, 1, 8, 8],
+                "fills": [{"kind": "solid", "color": "#2468ac"}],
+                "effects": [{"kind": "noise", "amount": amount, "opacity": 0.5,
+                    "color": "#000000",
+                    "noise": {"mode": "monotone", "density": 0.5,
+                        "noiseSize": [4, 4], "seed": 7}}]}}
+        })
+    };
+    for profile in ["analytic", "figma"] {
+        let zero = render(&noise_doc(0.), profile);
+        let one = render(&noise_doc(1.), profile);
+        assert_ne!(zero, one, "noise amount ignored in {profile}");
+        // amount=0 is fully transparent grain for the modern noise shader.
+        let mut plain = noise_doc(0.);
+        plain["nodes"]["a"]["effects"] = json!([]);
+        assert_eq!(zero, render(&plain, profile));
+    }
+}

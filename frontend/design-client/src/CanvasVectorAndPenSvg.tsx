@@ -88,6 +88,7 @@ export function CanvasVectorAndPenSvg({
   onVectorContextMenu,
   onEditSketchAnchors,
   onStartHandleOrVertex,
+  onStartEdgeBend,
   activeCropNode,
   cropFill,
   cropImageTransform,
@@ -150,6 +151,7 @@ export function CanvasVectorAndPenSvg({
     edge?: string,
     control?: 'c1' | 'c2',
   ) => void
+  onStartEdgeBend?: (e: React.PointerEvent, nodeId: string, edgeId: string) => void
   activeCropNode: DesignNode | null | undefined
   cropFill: Paint | null | undefined
   cropImageTransform: Matrix | null | undefined
@@ -278,6 +280,8 @@ export function CanvasVectorAndPenSvg({
                       },
                       '分割路径段',
                     )
+                  else if (uiMode === 'figma' && (e.metaKey || e.ctrlKey) && !e.shiftKey)
+                    onStartEdgeBend?.(e, vectorNode.id, edge.id)
                 }}
                 onDoubleClick={(e) => {
                   e.stopPropagation()

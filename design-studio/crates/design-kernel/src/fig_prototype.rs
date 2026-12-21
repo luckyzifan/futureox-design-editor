@@ -1609,17 +1609,26 @@ fn easing_curve(kind: &str) -> Option<&'static str> {
         "EASE_IN" | "IN_CUBIC" => "ease-in",
         "OUT_CUBIC" | "EASE_OUT" => "ease-out",
         "INOUT_CUBIC" | "EASE_IN_AND_OUT" | "EASE_IN_OUT" => "ease-in-out",
-        "SPRING"
-        | "GENTLE_SPRING"
-        | "CUSTOM_SPRING"
-        | "SPRING_PRESET_ONE"
-        | "SPRING_PRESET_TWO"
-        | "SPRING_PRESET_THREE" => "spring",
+        "SPRING" => "spring",
+        "GENTLE_SPRING" => "gentle-spring",
+        "CUSTOM_SPRING" => "custom-spring",
+        "SPRING_PRESET_ONE" => "quick-spring",
+        "SPRING_PRESET_TWO" => "bouncy-spring",
+        "SPRING_PRESET_THREE" => "slow-spring",
         "IN_BACK_CUBIC" => "cubic-bezier(0.3, -0.05, 0.7, -0.5)",
         "OUT_BACK_CUBIC" => "cubic-bezier(0.45, 1.45, 0.8, 1)",
         "INOUT_BACK_CUBIC" => "cubic-bezier(0.7, -0.4, 0.4, 1.4)",
         _ => return None,
     })
+}
+
+fn fig_float_text(value: f64) -> String {
+    let f = value as f32;
+    if f == 0. {
+        "0".into()
+    } else {
+        format!("{f}")
+    }
 }
 
 fn easing_curve_for_source(kind: &str, source: &Value) -> Option<String> {
@@ -1641,7 +1650,13 @@ fn easing_curve_for_source(kind: &str, source: &Value) -> Option<String> {
             && (-10. ..=10.).contains(&y1)
             && (-10. ..=10.).contains(&y2)
         {
-            return Some(format!("cubic-bezier({x1}, {y1}, {x2}, {y2})"));
+            return Some(format!(
+                "cubic-bezier({}, {}, {}, {})",
+                fig_float_text(x1),
+                fig_float_text(y1),
+                fig_float_text(x2),
+                fig_float_text(y2)
+            ));
         }
         return Some("ease-in-out".into());
     }

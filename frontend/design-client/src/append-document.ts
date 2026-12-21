@@ -61,7 +61,7 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
   }
   for (const original of nodes) {
     const n = cloneValue(original)
-    remapReferences(n, dependencies.nodeIds, source)
+    remapReferences(n, dependencies.nodeIds, source, 'source')
     remapDesignDependencies(n, dependencies.designSystem)
     if (n.instanceOrigin) n.instanceOrigin.owner = ids.get(original.instanceOrigin!.owner)!
     n.id = ids.get(original.id)!

@@ -800,3 +800,93 @@ fn visibility_keyframes_are_compatible_and_step_at_the_next_keyframe() {
     assert_eq!(after.nodes["r"].fills[0].visible, false);
     assert!((after.nodes["r"].opacity - 0.5).abs() < 1e-6);
 }
+
+#[test]
+fn patch_while_animation_preview_active_rebases_on_edited_document() {
+    let d = animated();
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&d).unwrap())
+        .unwrap();
+    let mut options: RenderOptions = serde_json::from_value(json!({
+        "pageId":"p","width":96,"height":72,"transparent":true,
+        "view":{"x":0,"y":0,"zoom":1},"rasterProfile":"analytic"
+    }))
+    .unwrap();
+    let initial = engine.render(&options).unwrap();
+    options.animation = Some(Sample {
+        clip_id: "move".into(),
+        time_ms: 500.,
+    });
+    let preview = engine.render(&options).unwrap();
+    assert_ne!(preview, initial);
+
+    let mut edited = d.clone();
+    edited.nodes.get_mut("r").unwrap().transform.0[4] = 40.125;
+    edited.nodes.get_mut("r").unwrap().fills[0].color = "#22cc88".into();
+    edited.animations[0].tracks[0].keyframes[1].value.opacity = 0.45;
+    let patch = futureox_design_kernel::editing::DocumentPatch::between(&d, &edited).unwrap();
+    engine.apply_document_patch_with_damage(&patch).unwrap();
+
+    options.animation = None;
+    let stopped = engine.render(&options).unwrap();
+    let mut fresh_edited = Engine::new();
+    fresh_edited
+        .load_document(&serde_json::to_string(&edited).unwrap())
+        .unwrap();
+    assert_eq!(stopped, fresh_edited.render(&options).unwrap());
+
+    options.animation = Some(Sample {
+        clip_id: "move".into(),
+        time_ms: 500.,
+    });
+    let resumed = engine.render(&options).unwrap();
+    let mut fresh_preview = Engine::new();
+    fresh_preview
+        .load_document(&serde_json::to_string(&edited).unwrap())
+        .unwrap();
+    assert_eq!(resumed, fresh_preview.render(&options).unwrap());
+
+    let mut removed = edited.clone();
+    removed.animations.clear();
+    let remove_patch =
+        futureox_design_kernel::editing::DocumentPatch::between(&edited, &removed).unwrap();
+    engine.apply_document_patch_with_damage(&remove_patch).unwrap();
+    assert!(engine.render(&options).is_err());
+    options.animation = None;
+    let mut fresh_removed = Engine::new();
+    fresh_removed
+        .load_document(&serde_json::to_string(&removed).unwrap())
+        .unwrap();
+    assert_eq!(
+        engine.render(&options).unwrap(),
+        fresh_removed.render(&options).unwrap()
+    );
+}
+
+#[test]
+fn animation_page_mismatch_error_recovers_after_clearing_request() {
+    let mut d = animated();
+    let mut second = d.pages[0].clone();
+    second.id = "p2".into();
+    second.children.clear();
+    d.pages.push(second);
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&d).unwrap())
+        .unwrap();
+    let mut options: RenderOptions = serde_json::from_value(json!({
+        "pageId":"p2","width":64,"height":48,"transparent":true,
+        "view":{"x":0,"y":0,"zoom":1},"rasterProfile":"analytic"
+    }))
+    .unwrap();
+    let before = engine.render(&options).unwrap();
+    options.animation = Some(Sample {
+        clip_id: "move".into(),
+        time_ms: 250.,
+    });
+    let error = engine.render(&options).unwrap_err();
+    assert!(error.contains("another page"), "{error}");
+    options.animation = None;
+    assert_eq!(engine.render(&options).unwrap(), before);
+}

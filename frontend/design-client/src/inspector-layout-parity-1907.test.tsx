@@ -174,6 +174,10 @@ test('layout-guide popover shows one percent mark and keeps a bounded width clea
   expect(dialog).not.toBeNull()
   expect(dialog.getAttribute('role')).toBe('dialog')
   expect(dialog.getAttribute('aria-label')).toBe('布局辅助线设置')
+  // The settings panel stays out of the top layer so the body-portaled color
+  // dialog can layer above it instead of being covered.
+  expect(dialog.hasAttribute('popover')).toBe(false)
+  expect(baseCss).toMatch(/\.layout-guide-popover \{[^}]*z-index: 900;/)
   const opacity = dialog.querySelector<HTMLInputElement>('input[aria-label="不透明度 %"]')!
   expect(opacity).not.toBeNull()
   const field = opacity.closest('.number-field')!
