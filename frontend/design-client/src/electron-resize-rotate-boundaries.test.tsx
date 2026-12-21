@@ -359,7 +359,7 @@ test('gradient handles stay hidden until that fill is edited, then the cross axi
   expect(cross).not.toBeNull()
   const untouched = editor.state.doc
   const axis = mount.querySelector('[data-testid="gradient-stop-axis"]')!
-  await at('pointerdown', { x: 140, y: 80 }, axis)
+  await at('pointerdown', { x: 190, y: 80 }, axis)
   expect(editor.state.doc.nodes[shape.id].fills[0].stops.map(stop => stop.offset)).toEqual([0, 0.5, 1])
   await act(async () => editor.undo())
   expect(editor.state.doc).toEqual(untouched)
