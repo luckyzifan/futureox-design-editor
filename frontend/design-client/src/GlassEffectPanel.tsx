@@ -55,7 +55,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
   const place = useCallback(() => {
     const panel = popup.current
     const anchor = button.current?.getBoundingClientRect()
-    if (!isPopoverOpen(panel) || !anchor) return
+    if (!panel || !isPopoverOpen(panel) || !anchor) return
     if (!anchor.width || !anchor.height) {
       panel?.hidePopover?.()
       return
