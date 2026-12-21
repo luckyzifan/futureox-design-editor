@@ -2099,6 +2099,20 @@ function __createSketchRuntime(figma) {
         node.fills = [{ type: 'SOLID', visible: true, opacity: rgba.a, color: { r: rgba.r, g: rgba.g, b: rgba.b } }]
       },
     })
+    if (node.type === 'PAGE') {
+      obj.deselectAllLayers = function () {
+        if (figma.currentPage.id === node.id) figma.currentPage.selection = []
+      }
+      obj.exportableLayers = function () {
+        const ids = host('readSketchExportableLayers', { id: node.id })
+        return legacyList(ids.map(function (id) { return figma.getNodeById(id) }).filter(Boolean).map(legacyLayer))
+      }
+      obj.selectedLayers = function () {
+        return { layers: function () {
+          return figma.currentPage.id === node.id ? legacySelection() : legacyList([])
+        } }
+      }
+    }
     legacyLayerCache.set(node.id, obj)
     return obj
   }
