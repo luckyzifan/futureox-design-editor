@@ -86,6 +86,32 @@ type CcSwitch = {
 
 const builtinIds = new Set(['local', 'grok', 'api', 'token-plan', 'ccswitch'])
 
+function providerNameHash(value: string) {
+  let first = 0x811c9dc5
+  let second = 0x9e3779b9
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0
+    first ^= code
+    first = Math.imul(first, 0x01000193)
+    second ^= code + 0x9e37
+    second = Math.imul(second, 0x85ebca6b)
+    second = (second << 13) | (second >>> 19)
+  }
+  return `${(first >>> 0).toString(16).padStart(8, '0')}${(second >>> 0).toString(16).padStart(8, '0')}`
+}
+
+/** Stable host-valid provider id slug. Pure ASCII names keep the legacy slug;
+ * non-ASCII names receive a deterministic hash suffix so Chinese names never
+ * collapse into the same `custom` id. */
+function customProviderSlug(name: string) {
+  const normalized = name.trim().toLowerCase()
+  if (!normalized) return 'custom'
+  const ascii = normalized.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  if (/^[\x00-\x7f]*$/.test(normalized) && ascii) return ascii.slice(0, 24)
+  const base = ascii.slice(0, 12).replace(/-$/g, '')
+  return `${base ? `${base}-` : 'name-'}${providerNameHash(normalized)}`
+}
+
 function canDelete(provider: ProviderView) {
   return !builtinIds.has(provider.id)
 }
@@ -142,10 +168,9 @@ export function AgentSettings({
   }, [fetchedModels, selectedPreset])
 
   const draftProviderId = useMemo(() => {
-    const slug = (selectedPresetId !== 'custom' ? selectedPresetId : name.trim().toLowerCase())
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 24) || 'custom'
+    const slug = selectedPresetId !== 'custom'
+      ? selectedPresetId.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'custom'
+      : customProviderSlug(name)
     return `${kind}-${slug}`
   }, [kind, name, selectedPresetId])
 

@@ -66,3 +66,33 @@ test('saving unrelated gateway fields keeps the stored secret and allowlist coun
   const detected = await testPrivacyRedaction('secret INTERNAL-ACME-42', null)
   expect(detected.hits.some(hit => hit.kind === 'CUSTOM')).toBe(true)
 })
+
+test('issue #4489: appending custom secrets keeps existing entries and explicit empty clears them', async () => {
+  webStorage()
+  const added = await saveGatewayConfig(update({ customSecrets: ['INTERNAL-OLD-0001'], allowlist: ['public.example'] }), null)
+  expect(added.ok).toBe(true)
+  const appended = await saveGatewayConfig({
+    ...update({}),
+    privacy: { ...update({}).privacy, appendCustomSecrets: ['INTERNAL-NEW-0002'], allowlist: ['public.example'] },
+  }, null)
+  expect(appended.ok).toBe(true)
+  const afterAppend = await getGatewayConfig(null)
+  expect(afterAppend.privacy.customSecretCount).toBe(2)
+  const maskedOld = await testPrivacyRedaction('old INTERNAL-OLD-0001 new INTERNAL-NEW-0002', null)
+  expect(maskedOld.hits.filter(hit => hit.kind === 'CUSTOM')).toHaveLength(2)
+  const cleared = await saveGatewayConfig({
+    ...update({}),
+    privacy: { ...update({}).privacy, customSecrets: [] },
+  }, null)
+  expect(cleared.ok).toBe(true)
+  expect((await getGatewayConfig(null)).privacy.customSecretCount).toBe(0)
+})
+
+test('issue #4489: the web tester keeps stored custom secrets when testing transient extras', async () => {
+  webStorage()
+  await saveGatewayConfig(update({ customSecrets: ['INTERNAL-STORED-01'], allowlist: ['public.example'] }), null)
+  const result = await testPrivacyRedaction('stored INTERNAL-STORED-01 extra INTERNAL-TYPED-02', null, ['INTERNAL-TYPED-02'])
+  expect(result.hits.filter(hit => hit.kind === 'CUSTOM')).toHaveLength(2)
+  expect(result.maskedText).not.toContain('INTERNAL-STORED-01')
+  expect(result.maskedText).not.toContain('INTERNAL-TYPED-02')
+})

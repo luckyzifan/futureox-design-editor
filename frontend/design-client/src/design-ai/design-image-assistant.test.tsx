@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from '../engine'
-import { blank } from '../model'
+import { blank, node } from '../model'
 import type { DesktopBridge } from '../desktop'
 import { DesignImageAssistant } from './DesignImageAssistant'
 import DesignAgentPanel from './DesignAgentPanel'
@@ -356,4 +356,78 @@ test('DesignMcpBridge supports multi-image design_image_generate atomically and 
 
   editor.undo()
   expect(editor.state.doc.pages[0].children).toHaveLength(0)
+})
+
+test('issue #4489: WebP layers enable local expand but keep host PNG/JPEG-only edit, split, and cutout disabled', async () => {
+  const editor = new Editor(blank('WebP Assistant QA'))
+  editors.push(editor)
+  const image = node('rectangle', 10, 10, 120, 90)
+  image.name = 'WebP Layer'
+  image.fills = [{ ...image.fills[0], kind: 'image', image: 'data:image/webp;base64,AAAA', fit: 'cover' }]
+  editor.change('add webp', draft => {
+    draft.nodes[image.id] = image
+    draft.pages[0].children.push(image.id)
+  })
+  editor.select([image.id])
+  const bridge: DesignAiBridge = {
+    async status() { return { status: 'ok', configured: true, busy: false, maxVariants: 4, localRemoveBackground: true } },
+    async configure() { return { status: 'ok', configured: true, busy: false, maxVariants: 4 } },
+    async run() { return { status: 'cancelled' } },
+    async cancel() { return { status: 'ok' } },
+  }
+  const host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => { root!.render(<DesignImageAssistant editor={editor} bridge={bridge} />) })
+  await flush()
+
+  await chooseAppSelect('操作', 'edit')
+  expect(([...document.querySelectorAll('button')].find(b => b.textContent === '开始生成') as HTMLButtonElement).disabled).toBe(true)
+  await chooseAppSelect('操作', 'decompose')
+  expect(([...document.querySelectorAll('button')].find(b => b.textContent === '开始分层') as HTMLButtonElement).disabled).toBe(true)
+  await chooseAppSelect('操作', 'remove-background')
+  expect(document.querySelector<HTMLButtonElement>('[data-local-action="remove-background"]')!.disabled).toBe(true)
+  expect(document.querySelector('[data-local-op="expand"]')).toBeNull()
+  await chooseAppSelect('操作', 'expand')
+  expect(document.querySelector('[data-local-op="expand"]')).not.toBeNull()
+  const submit = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '提交扩图')!
+  expect(submit.disabled).toBe(false)
+})
+
+test('issue #4489: locked PNG layers do not report ready local operations or render controls', async () => {
+  const editor = new Editor(blank('Locked Assistant QA'))
+  editors.push(editor)
+  const image = node('rectangle', 10, 10, 120, 90)
+  image.name = 'Locked PNG'
+  image.locked = true
+  image.fills = [{ ...image.fills[0], kind: 'image', image: makePngDataUrl(16, 16), fit: 'cover' }]
+  editor.change('add locked png', draft => {
+    draft.nodes[image.id] = image
+    draft.pages[0].children.push(image.id)
+  })
+  editor.select([image.id])
+  const bridge: DesignAiBridge = {
+    async status() { return { status: 'ok', configured: true, busy: false, maxVariants: 4, localRemoveBackground: true } },
+    async configure() { return { status: 'ok', configured: true, busy: false, maxVariants: 4 } },
+    async run() { return { status: 'cancelled' } },
+    async cancel() { return { status: 'ok' } },
+  }
+  const host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => { root!.render(<DesignImageAssistant editor={editor} bridge={bridge} />) })
+  await flush()
+
+  await chooseAppSelect('操作', 'expand')
+  expect(document.querySelector('[data-local-op="expand"]')).toBeNull()
+  const panelText = document.querySelector('.design-ai-image-panel')!.textContent || ''
+  expect(panelText).toContain('先关闭面板')
+  expect(panelText).not.toContain('本机操作：不调用图片生成服务')
+  await chooseAppSelect('操作', 'vectorize')
+  expect(document.querySelector('[data-local-op="vectorize"]')).toBeNull()
+  await chooseAppSelect('操作', 'remove-background')
+  expect(document.querySelector<HTMLButtonElement>('[data-local-action="remove-background"]')!.disabled).toBe(true)
+  expect(document.querySelector('.design-ai-image-panel')!.textContent).not.toContain('已就绪')
+  await chooseAppSelect('操作', 'edit')
+  expect(([...document.querySelectorAll('button')].find(b => b.textContent === '开始生成') as HTMLButtonElement).disabled).toBe(true)
 })
