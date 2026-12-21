@@ -174,4 +174,35 @@ describe('Figma root document find regressions (#4422)', () => {
       limits: { findNodes: 5 },
     })).rejects.toMatchObject({ code: 'plugin_limit' })
   })
+
+  it('re-reads reparented children during a find callback and keeps the plugin undo boundary', async () => {
+    const { doc, outerId } = rootFindDoc()
+    const editor = makeEditor(doc)
+    const before = editor.authoredDocument.nodes[outerId].children
+    const run = await openPlugin(editor, pluginBundleFromZip(figmaZip(
+      "const target = figma.root.findOne(n => n.name === 'Selected Nested Frame');" +
+      "const list = figma.root.findAll(n => {" +
+      "  if (n === target) { const layer = figma.createRectangle(); layer.name = 'Inserted During Find'; target.appendChild(layer); }" +
+      "  return true;" +
+      "});" +
+      "const seen = list.filter(n => n.name === 'Inserted During Find');" +
+      "figma.closePlugin(JSON.stringify({ count: seen.length, sameProxy: seen[0] === target.children[1], children: target.children.map(n => n.name) }));",
+    )))
+    try {
+      expect(JSON.parse(run.closeMessage)).toEqual({
+        count: 1,
+        sameProxy: true,
+        children: ['Inner Target', 'Inserted During Find'],
+      })
+      expect(editor.authoredDocument.nodes[outerId].children).toHaveLength(2)
+      expect(editor.canUndo).toBe(true)
+      editor.undo()
+      expect(editor.authoredDocument.nodes[outerId].children).toEqual(before)
+      expect(editor.canUndo).toBe(false)
+      editor.redo()
+      expect(editor.authoredDocument.nodes[outerId].children).toHaveLength(2)
+    } finally {
+      run.close()
+    }
+  })
 })
