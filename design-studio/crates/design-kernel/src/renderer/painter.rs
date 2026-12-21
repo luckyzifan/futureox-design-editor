@@ -2460,7 +2460,7 @@ impl Painter<'_> {
         // chain. They stack underneath; they do not blur the previous shadow.
         let mut shadow_basis = planes.clone();
         let mut silhouette_blurred = false;
-        let separate_outer_shadows = n.has_blended_outer_shadow();
+        let separate_outer_shadows = n.separates_outer_shadows();
         let mut under_shadows: Vec<([Arc<Surface>; 4], String)> = Vec::new();
         for fx in n
             .effects
@@ -3953,6 +3953,9 @@ impl Painter<'_> {
                         self.doc.color_management,
                         fx.kind == "glass" && fx.sketch_backdrop,
                     );
+                    if fx.sketch_backdrop || fx.sketch_ramp().is_some() {
+                        self.clamp_sketch_backdrop_controls(&mut blurred);
+                    }
                 }
                 let background = if let Some((shape, glass)) =
                     crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())
@@ -4209,7 +4212,7 @@ impl Painter<'_> {
         self.inherited_tints.truncate(tint_depth);
         let mut shadow_basis: Option<Surface> = None;
         let mut silhouette_blurred = false;
-        let separate_outer_shadows = apply_effects && n.has_blended_outer_shadow();
+        let separate_outer_shadows = apply_effects && n.separates_outer_shadows();
         let mut under_shadows: Vec<(Surface, String)> = Vec::new();
         let shares_shadow_basis = separate_outer_shadows
             || n.effects
@@ -4439,6 +4442,24 @@ impl Painter<'_> {
                         )?
                     {
                         shadow
+                    } else if separate_outer_shadows && fx.kind == "shadow" {
+                        effects::shadow_with_filter(
+                            shadow_source,
+                            crate::color::pixel(
+                                self.doc.color_management,
+                                &fx.color,
+                                fx.opacity as f32,
+                            )?,
+                            self.blur_filter(if self.doc.color_management.is_none() {
+                                n.text_shadow_radius(fx, scale)
+                            } else {
+                                fx.radius * scale
+                            }),
+                            fx.spread * scale,
+                            offset.x,
+                            offset.y,
+                            false,
+                        )?
                     } else {
                         effects::shadow_with_filter_for_composite(
                             shadow_source,

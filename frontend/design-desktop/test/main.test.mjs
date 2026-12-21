@@ -3578,8 +3578,10 @@ test('#3635 #3653 #3654 Linux File menu Open and exports dispatch renderer comma
       for (const [filename, extra, allowed] of [
         ['117.fig', 32, true],
         ['117.sketch', 32, true],
+        ['117.fig', 76 * 1024 * 1024, true],
         ['117.exe', 32, false],
-        ['117.fig', 65 * 1024 * 1024, false],
+        ['117.png', 65 * 1024 * 1024, false],
+        ['117.fig', 513 * 1024 * 1024, false],
       ]) {
         let options, blocked = 0
         const item = Object.assign(new EventEmitter(), {

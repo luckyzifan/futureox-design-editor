@@ -251,6 +251,13 @@ describe('editor-selectors', () => {
     act(() => {
       editor.select([a.id])
     })
+    expect(commits).toBeGreaterThan(afterMount)
+    // #4649: single plain leaf layers hide Selection Colors in Figma mode; re-selecting both restores rows.
+    expect(host.querySelectorAll('.selection-color-row').length).toBe(0)
+    act(() => {
+      editor.update([b.id], { fills: [paint('#ff0000')] }, 'unify b')
+      editor.select([a.id, b.id])
+    })
     expect(host.querySelectorAll('.selection-color-row').length).toBe(1)
     expect(host.querySelector('[data-selection-color="#ff0000"]')).not.toBeNull()
   })

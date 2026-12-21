@@ -4961,9 +4961,9 @@ export class Editor {
     }
     if (ids.some(id => {
       const n = doc.nodes[id]
-      return !n || n.kind === 'text' || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet
+      return !n || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet
     })) {
-      this.notify('文字、切片和组件不能展平')
+      this.notify('切片和组件不能展平')
       return
     }
     const siblings = doc.nodes[parent]?.children || doc.pages.find(page => page.id === parent)?.children
@@ -4973,7 +4973,7 @@ export class Editor {
     const shapeLeaves = (id: string, into: string[], seen: Set<string>) => {
       if (seen.has(id)) return
       const n = doc.nodes[id]
-      if (!n || !n.visible || n.kind === 'text' || n.kind === 'slice' || n.instance || n.component) return
+      if (!n || !n.visible || n.kind === 'slice' || n.instance || n.component) return
       seen.add(id)
       if ((n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') && n.children.length && !n.booleanOperation) {
         if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) into.push(id)

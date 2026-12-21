@@ -35,7 +35,7 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-insert-frame-template' | 'sketch-insert-graphic-template' | 'sketch-data-populate' |
   'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'
-export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'detach-tab-window' | 'merge-all-windows' | 'appearance-system' | 'appearance-light' | 'appearance-dark' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
+export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | 'show-version-history' | 'save-version-history' | 'open-layer-find' | 'find-and-replace' | 'collapse-layers' | 'toggle-dev-mode' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'detach-tab-window' | 'merge-all-windows' | 'appearance-system' | 'appearance-light' | 'appearance-dark' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
 export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; sketchResources?: string[]; native?: true; nativePlatforms?: string[]; manifestPath?: string }
 export type NativePluginMessage = { type: 'notify'; text: string }
 export type NativePluginRunResult = { messages: NativePluginMessage[]; result: unknown }
@@ -67,7 +67,7 @@ export interface PluginBridge {
     call(request: { token: string; operation: PluginStorageOperation }): Promise<DesktopResult<{ value: unknown }>>
     end(request: { token: string }): Promise<DesktopResult>
   }
-  openUi(request: { html: string; width?: number; height?: number; title?: string; visible?: boolean; grant?: string }): Promise<DesktopResult>
+  openUi(request: { html: string; width?: number; height?: number; title?: string; visible?: boolean; themeColors?: boolean; grant?: string }): Promise<DesktopResult>
   postUi(request: { pluginMessage: unknown }): Promise<DesktopResult>
   closeUi(): Promise<DesktopResult>
   resizeUi(request: { width: number; height: number }): Promise<DesktopResult>
@@ -75,6 +75,7 @@ export interface PluginBridge {
   onUiMessage(callback: (message: { pluginMessage: unknown }) => void): () => void
   onUiDrop?(callback: (message: { pluginDrop: { clientX: number; clientY: number; items: Array<{ type: string; data: string }>; dropMetadata?: unknown } }) => void): () => void
   onUiClosed(callback: () => void): () => void
+  onUiNotice?(callback: (notice: { kind: 'network-blocked' | 'download-saved' | 'download-cancelled' | 'download-rejected'; filename?: string }) => void): () => void
   onLaunch(callback: (message: { grant: string }) => void): () => void
   /** Catalog rescans rotate grants; refresh cached plugin lists. */
   onChanged?(callback: () => void): () => void

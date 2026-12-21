@@ -2314,11 +2314,13 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (mapped.length === 1) {
       if (singleChild) {
         firstChild.repeat = mapped[0]
+        receipts.set(firstChild.id, { ...(receipts.get(firstChild.id) ?? {}), figSourceTransformRepeat: 'true' })
         repeatExpandedEstimate += factor
       } else {
         const lifted = parentRepeat(mapped[0])
         if (lifted && !layer.repeat) {
           layer.repeat = lifted
+          receipts.set(layer.id, { ...(receipts.get(layer.id) ?? {}), figSourceTransformRepeat: 'true' })
           repeatExpandedEstimate += factor * layer.children.length
         } else {
           figNote(receipts, layer.id, `transformModifiers=${visibleMods.length}`)
@@ -2328,7 +2330,9 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       const outer = parentRepeat(mapped[1])
       if (outer) {
         firstChild.repeat = mapped[0]
+        receipts.set(firstChild.id, { ...(receipts.get(firstChild.id) ?? {}), figSourceTransformRepeat: 'true' })
         layer.repeat = outer
+        receipts.set(layer.id, { ...(receipts.get(layer.id) ?? {}), figSourceTransformRepeat: 'true' })
         repeatExpandedEstimate += factor
       } else {
         figNote(receipts, layer.id, `transformModifiers=${visibleMods.length}`)
@@ -2453,6 +2457,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       layer.network = guideNet
       delete layer.vectorGeometry
       layer.vectorBrush = brush
+      receipts.set(layer.id, { ...(receipts.get(layer.id) ?? {}), figSourceBrush: 'true' })
       return true
     }
     const fill = node(layer.kind, 0, 0, layer.width, layer.height)
@@ -2473,6 +2478,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     strokeChild.strokes = [hiddenStroke]
     strokeChild.network = guideNet
     strokeChild.vectorBrush = brush
+    receipts.set(strokeChild.id, { ...(receipts.get(strokeChild.id) ?? {}), figSourceBrush: 'true' })
     if (layer.dynamicStroke) { strokeChild.dynamicStroke = layer.dynamicStroke; delete layer.dynamicStroke }
     layer.kind = 'group'
     layer.fills = []

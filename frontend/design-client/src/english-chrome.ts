@@ -796,6 +796,7 @@ const phrases: Record<string, string> = {
   "图片导入期间画布已变化，请重新导入": "The canvas changed during image import. Import again",
   "完成图层放置": "Finish placing layers",
   "文字、切片和组件不能展平": "Text, slices and components cannot be flattened",
+  "切片和组件不能展平": "Slices and components cannot be flattened",
   "文字输入尚未完成或存在冲突；当前输入已保留，请完成输入后重试": "Text input is unfinished or conflicts. The current input was kept. Finish it and try again",
   "橡皮擦除": "Erase",
   "新建页面": "New page",
@@ -1038,6 +1039,18 @@ const phrases: Record<string, string> = {
   "所选图层已隐藏，画布不显示": "Selected layers are hidden and not shown on the canvas",
   "所选图层不在当前页面或已不存在": "Selected layers are not on the current page or no longer exist",
   "网格渐变": "Mesh gradient",
+  "切片": "Slice",
+  "热区": "Hotspot",
+  "热点": "Hotspot",
+  "画框": "Frame",
+  "制作网格": "Make grid",
+  "转换容器类型": "Convert container type",
+  "粘贴样式": "Paste style",
+  "粘贴样式及圆角": "Paste style with corners",
+  "修改切片组内容导出": "Edit slice group export",
+  "修改切片背景色": "Edit slice background color",
+  "距画框右边": "Distance to frame right",
+  "距画框下边": "Distance to frame bottom",
 }
 
 const patterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[]) => string }> = [

@@ -1,5 +1,5 @@
 import { presentChrome, presentChromePhrase } from './english-chrome'
-import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
+import { interfacePreference, useInterfacePreferences, type InterfaceLocale, type UiMode } from './interface-preference'
 import { getDateTimeFormat } from './intl-text'
 import { translateRuntimeError } from './runtime-error-i18n'
 import { surfaceEnglish } from './surface-dialog-catalog'
@@ -211,13 +211,19 @@ function hasHan(source: string): boolean {
 }
 
 /** Display translation. Unknown diagnostics, authored names and unmatched history summaries stay verbatim. */
-export function translateProfessional(source: string, locale: InterfaceLocale = 'zh-CN'): string {
+export function translateProfessional(source: string, locale: InterfaceLocale = 'zh-CN', uiMode?: UiMode): string {
   if (locale !== 'en' || typeof source !== 'string' || source.length === 0) return source
+  if (source.startsWith('撤销：') || source.startsWith('重做：')) {
+    const prefix = source.startsWith('撤销：') ? 'Undo' : 'Redo'
+    const inner = source.slice(3)
+    const localized = localizeEditHistoryLabel(inner, locale, uiMode)
+    if (localized !== undefined && !/[\u3400-\u9fff]/.test(localized)) return `${prefix}: ${localized}`
+  }
   const direct = catalogValue(source)
   if (direct !== undefined) return direct
   const runtimeError = translateRuntimeError(source, locale)
   if (runtimeError !== source) return runtimeError
-  if (source.startsWith('Error: ')) return `Error: ${translateProfessional(source.slice(7), locale)}`
+  if (source.startsWith('Error: ')) return `Error: ${translateProfessional(source.slice(7), locale, uiMode)}`
   // 44% of dialog labels live only in english-chrome phrases; check that exact catalog
   // before paying for all dynamic regex patterns.
   const phrase = presentChromePhrase(source)
@@ -476,48 +482,118 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '创建矩形': 'Create Rectangle',
   '创建椭圆': 'Create Ellipse',
   '创建画框': 'Create Frame',
+  '创建画板': 'Create Artboard',
   '创建文字': 'Create Text',
   '创建线条': 'Create Line',
+  '创建直线': 'Create Line',
   '创建多边形': 'Create Polygon',
   '创建星形': 'Create Star',
   '创建切片': 'Create Slice',
   '创建分区': 'Create Section',
   '创建编组': 'Create Group',
+  '创建图形': 'Create Graphic',
+  '创建热区': 'Create Hotspot',
+  '创建热点': 'Create Hotspot',
+  '创建矢量': 'Create Vector',
   '创建蒙版': 'Create Mask',
   '创建主组件': 'Create Component',
+  '创建组件': 'Create Component',
   '创建组件集': 'Create Component Set',
   '创建自动布局': 'Add Auto Layout',
   '创建副本': 'Duplicate',
   '创建便签': 'Create Sticky',
+  '创建连接器': 'Create Connector',
+  '创建表格': 'Create Table',
+  '创建代码块': 'Create Code Block',
   '创建选区画板': 'Create Section',
+  '创建路径文本': 'Create Text on Path',
+  '创建动画': 'Create Animation',
+  '创建并应用共享样式': 'Create and Apply Shared Style',
+  '创建资源副本': 'Duplicate Asset',
+  '创建颜色变量副本': 'Duplicate Color Variable',
+  '设置自动布局': 'Set Auto Layout',
+  '修改自动布局': 'Edit Auto Layout',
+  '移除自动布局': 'Remove Auto Layout',
+  '调整自动布局间距': 'Adjust Auto Layout Spacing',
+  '调整内边距': 'Adjust Padding',
+  '调整层叠顺序': 'Adjust Stack Order',
+  '修改重叠顺序': 'Edit Overlap Order',
+  '应用建议布局': 'Apply Suggested Layout',
+  '隐藏时留白': 'Preserve Space When Hidden',
+  '吸附到网格单元格': 'Snap to Grid Cell',
+  '调整网格轨道': 'Resize Grid Track',
+  '重置网格轨道比例': 'Reset Grid Track Ratio',
+  '制作网格': 'Make Grid',
+  '转换容器类型': 'Convert Container Type',
+  '将编组转换为画框': 'Convert Group to Frame',
+  '调整尺寸以适应内容': 'Size to Fit',
+  '调整为填充': 'Size to Fill',
   '移动图层': 'Move Layer',
   '移动图层层级': 'Reorder Layer',
   '移动画框边界': 'Move Frame Bounds',
   '移动矢量节点': 'Move Vector Point',
   '移动 3D 原点': 'Move 3D Origin',
   '移动透视灭点': 'Move Perspective Vanishing Point',
+  '移动参考线': 'Move Guide',
+  '微调参考线': 'Nudge Guide',
+  '设置参考线位置': 'Set Guide Position',
+  '移动关键帧': 'Move Keyframe',
+  '移动属性关键帧': 'Move Property Keyframe',
+  '移动原型流程起点': 'Move Flow Starting Point',
+  '移动覆盖层位置': 'Move Overlay Position',
+  '重置覆盖层位置': 'Reset Overlay Position',
+  '移动评论图钉': 'Move Comment Pin',
+  '移到画框': 'Move to Frame',
+  '在层级结构中上移': 'Move Up in Hierarchy',
+  '发送图层': 'Send Layers',
   '调整大小': 'Resize',
+  '恢复原始尺寸': 'Restore Original Size',
   '缩放图层': 'Scale Layer',
   '等比缩放图层': 'Scale Layer',
+  '四角变换': 'Quad Transform',
+  '旋转': 'Rotate',
+  '旋转画板': 'Rotate Frame',
   '旋转图层': 'Rotate Layer',
   '旋转 180°': 'Rotate 180°',
   '旋转 3D 图层': 'Rotate 3D Layer',
+  '旋转副本': 'Rotate Copies',
+  '重复变换': 'Repeat Transform',
+  '烘焙重复变换': 'Bake Repeat Transform',
   '删除图层': 'Delete Layer',
   '删除页面': 'Delete Page',
   '删除参考线': 'Delete Guide',
+  '移除参考线': 'Remove Guide',
   '添加参考线': 'Add Guide',
   '参考线': 'Edit Guide',
   '删除原型连线': 'Delete Prototype Link',
   '删除矢量节点': 'Delete Vector Point',
   '删除并愈合节点': 'Delete and Heal Point',
+  '删除并修复': 'Delete and Heal',
+  '删除并修复路径': 'Delete and Heal Path',
+  '删除空白文字': 'Delete Empty Text',
   '删除本地评论': 'Delete Comment',
+  '删除评论回复': 'Delete Comment Reply',
   '删除标注': 'Delete Annotation',
   '删除动画': 'Delete Animation',
+  '删除动画轨道': 'Delete Animation Track',
+  '删除关键帧': 'Delete Keyframe',
+  '删除属性关键帧': 'Delete Property Keyframe',
+  '删除交互': 'Delete Interaction',
+  '删除共享样式': 'Delete Shared Style',
+  '删除组件': 'Delete Component',
+  '删除资源': 'Delete Asset',
+  '删除颜色变量': 'Delete Color Variable',
   '修改属性': 'Edit Properties',
   '修改约束': 'Edit Constraints',
   '修改钉扎': 'Edit Constraints',
+  '修改尺寸模式': 'Edit Sizing Mode',
+  '修改填充': 'Edit Fill',
+  '修改描边': 'Edit Stroke',
+  '修改效果': 'Edit Effects',
   '修改填充颜色和不透明度': 'Edit Fill',
   '修改描边颜色和不透明度': 'Edit Stroke',
+  '修改选区颜色不透明度': 'Edit Selection Opacity',
+  '交换填充和描边': 'Swap Fills and Borders',
   '修改宽度模式': 'Edit Width Resizing',
   '修改高度模式': 'Edit Height Resizing',
   '修改文字样式': 'Edit Text Style',
@@ -526,53 +602,321 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '修改文字垂直对齐': 'Edit Vertical Alignment',
   '修改文字大小写': 'Edit Text Case',
   '修改矢量锚点类型': 'Edit Corner Type',
+  '修改锚点曲线模式': 'Edit Point Mode',
   '修改组件属性': 'Edit Component Property',
+  '修改变体值': 'Edit Variant Value',
   '修改蒙版模式': 'Edit Mask Mode',
+  '修改交互': 'Edit Interaction',
+  '修改关键帧缓动': 'Edit Keyframe Easing',
+  '修改当前关键帧缓动': 'Edit Current Keyframe Easing',
+  '修改色彩管理': 'Edit Color Management',
+  '启用色彩管理': 'Enable Color Management',
+  '修改表格行列': 'Edit Table Rows and Columns',
+  '修改覆盖层选项': 'Edit Overlay Options',
+  '修改连接器标签': 'Edit Connector Label',
+  '修改切片组内容导出': 'Edit Slice Group Export',
+  '修改切片背景色': 'Edit Slice Background Color',
   '编辑文字': 'Edit Text',
+  '批量编辑文字': 'Batch Edit Text',
+  '编辑共享样式': 'Edit Shared Style',
+  '编辑变体属性': 'Edit Variant Property',
+  '编辑本地评论': 'Edit Comment',
+  '编辑规格文档': 'Edit Specification',
+  '编辑资源关键词': 'Edit Asset Keywords',
+  '编辑颜色变量': 'Edit Color Variable',
   '重命名图层': 'Rename Layer',
   '重命名文档': 'Rename Document',
+  '重命名页面': 'Rename Page',
   '重命名组件': 'Rename Component',
+  '重命名共享样式': 'Rename Shared Style',
+  '重命名原型流程': 'Rename Prototype Flow',
+  '重命名变体属性': 'Rename Variant Property',
+  '重命名资源': 'Rename Asset',
+  '重命名连接器': 'Rename Connector',
   '重命名颜色变量': 'Rename Color Variable',
   '批量重命名': 'Batch Rename',
   '切换锁定': 'Toggle Lock',
   '切换可见性': 'Toggle Visibility',
   '隐藏图层': 'Hide Layer',
   '展平': 'Flatten',
+  '拼合选中图像': 'Flatten Selection to Bitmap',
   '轮廓化描边': 'Outline Stroke',
   '转换为轮廓': 'Convert to Outlines',
   '矢量几何运算': 'Vector Operation',
+  '切换布尔运算': 'Change Boolean Operation',
+  '倒序排列图层': 'Reverse Layer Order',
+  '剪除路径段': 'Scissors Cut Path',
+  '分割路径段': 'Split Path Segment',
+  '连接路径': 'Join Paths',
+  '路径偏移距离': 'Offset Path',
   '粘贴属性': 'Paste Properties',
   '粘贴样式': 'Paste Style',
   '粘贴样式及圆角': 'Paste Style and Corners',
+  '粘贴图层': 'Paste Layers',
   '放置粘贴图层': 'Paste Layers',
+  '覆盖粘贴': 'Paste Over Selection',
   '粘贴组件实例': 'Paste Instance',
+  '完成图层放置': 'Place Layer',
   '插入组件实例': 'Insert Instance',
+  '插入规格文档': 'Insert Specification',
   '替换组件实例': 'Swap Instance',
   '分离实例': 'Detach Instance',
+  '将更改推送到主组件': 'Push Changes to Main Component',
+  '重置实例覆盖': 'Reset Instance Overrides',
+  '重置全部更改': 'Reset All Changes',
+  '声明内容插槽': 'Declare Content Slot',
+  '设置插槽内容': 'Set Slot Content',
+  '移除内容插槽': 'Remove Content Slot',
+  '定义组件属性': 'Define Component Property',
+  '添加变体属性': 'Add Variant Property',
+  '添加组件变体': 'Add Component Variant',
+  '添加组件集属性': 'Add Component Set Property',
   '切换组件变体': 'Switch Variant',
+  '显示嵌套组件': 'Show Nested Components',
+  '隐藏嵌套组件': 'Hide Nested Components',
   '编组': 'Group',
   '解除编组': 'Ungroup',
-  '移除自动布局': 'Remove Auto Layout',
+  '用作蒙版': 'Use as Mask',
+  '移除蒙版': 'Remove Mask',
   '裁切画框': 'Crop Frame',
+  '裁剪内容': 'Clip Content',
   '裁剪超出内容': 'Clip Content',
+  '裁剪图片': 'Crop Image',
+  '修剪透明区域': 'Trim Transparency',
+  '替换图像': 'Replace Image',
+  '将图像替换为填充样式': 'Replace Image with Fill',
+  '置入图片': 'Place Image',
+  '置入图片到图层': 'Place Image in Layer',
+  '置入视频': 'Place Video',
+  '置入文字样式': 'Insert Text Style',
+  '置入画框模板': 'Insert Frame Template',
+  '导入图层': 'Import Layers',
+  '导入图片': 'Import Image',
+  '追加导入文件': 'Append Imported File',
+  '绘制形状': 'Draw Shape',
   '绘制铅笔路径': 'Draw Pencil Path',
+  '橡皮擦除': 'Erase',
+  '添加模糊': 'Add Blur',
+  '移除模糊': 'Remove Blur',
+  '添加淡化': 'Add Fade',
+  '调整淡化': 'Adjust Fade',
+  '添加淡化色标': 'Add Fade Stop',
+  '添加玻璃效果': 'Add Glass Effect',
+  '移除全部效果': 'Remove All Effects',
+  '移除矢量笔刷': 'Remove Vector Brush',
   '应用共享样式': 'Apply Shared Style',
+  '更新共享样式': 'Update Shared Style',
+  '保存共享样式': 'Save Shared Style',
   '解除共享样式': 'Detach Shared Style',
+  '解除图层样式': 'Detach Layer Style',
+  '保存字符样式': 'Save Text Style',
+  '更新字符样式': 'Update Text Style',
+  '解除字符样式': 'Detach Text Style',
+  '还原字符样式': 'Reset Text Style',
+  '新建本地颜色样式': 'Create Local Color Style',
+  '更新颜色变量值': 'Update Color Variable',
+  '绑定变量': 'Bind Variable',
+  '绑定样式变量': 'Bind Style Variable',
+  '绑定颜色变量': 'Bind Color Variable',
+  '解除变量绑定': 'Unbind Variable',
   '解绑颜色变量': 'Unbind Color Variable',
+  '解绑并修改颜色': 'Unbind and Edit Color',
+  '设置图层局部模式': 'Set Layer Variable Mode',
+  '设置页面变量模式': 'Set Page Variable Mode',
+  '查找并替换颜色': 'Find and Replace Color',
+  '画布取色': 'Pick Color from Canvas',
+  '调整渐变': 'Edit Gradient',
   '复制页面': 'Duplicate Page',
   '调整页面顺序': 'Reorder Pages',
+  '调整图层顺序': 'Reorder Layers',
+  '整理图层': 'Tidy Layers',
   '页面背景': 'Page Background',
+  '设为文档缩略图': 'Set as Thumbnail',
+  '取消文档缩略图': 'Remove Thumbnail',
   '最大圆角': 'Max Corner Radius',
+  '调整圆角': 'Adjust Corner Radius',
+  '调整描边宽度': 'Adjust Stroke Width',
+  '调整智能选区间距': 'Adjust Smart Selection Spacing',
+  '应用画板尺寸预设': 'Apply Frame Size Preset',
   '连接原型画框': 'Connect Prototype',
+  '链接到上一个画框': 'Link to Previous Frame',
+  '添加交互': 'Add Interaction',
+  '添加原型交互': 'Add Prototype Interaction',
+  '添加流程起点': 'Add Flow Starting Point',
+  '移除原型流程': 'Remove Prototype Flow',
+  '将画框设为起点': 'Use Frame as Start Point',
+  '设置原型起点': 'Set Prototype Start Point',
+  '转换为热区': 'Convert to Hotspot Layer',
+  '移除链接': 'Remove Links',
+  '设置原型溢出滚动': 'Set Prototype Overflow',
+  '设置原型滚动方向': 'Set Prototype Scroll Direction',
+  '设置滚动视口': 'Set Scroll Viewport',
+  '设置演示设备外框': 'Set Preview Device Frame',
+  '附加路径文本': 'Attach Text to Path',
+  '解除路径文本': 'Detach Text from Path',
+  '设置代码语言': 'Set Code Language',
+  '复制关键帧': 'Duplicate Keyframe',
+  '记录动画关键帧': 'Record Animation Keyframe',
+  '记录属性关键帧': 'Record Property Keyframe',
+  '添加标注': 'Add Annotation',
+  '回复标注': 'Reply to Annotation',
+  '更新标注分类': 'Update Annotation Category',
+  '更新锚定属性': 'Update Pinning Property',
+  '安装组件库': 'Install Library',
+  '卸载组件库': 'Uninstall Library',
+  '更新组件库': 'Update Library',
+  '定位组件库': 'Locate Library',
+  '与组件库取消关联': 'Unlink from Library',
+  '匹配文档原字体': 'Match Document Font',
+  '应用所选文字字体': 'Apply Font to Selection',
+  '批量导入字体资源': 'Import Font Assets',
+  '批量替换文字字体': 'Replace Fonts',
+  '替换缺失字体': 'Replace Missing Font',
+  '清理未使用的嵌入字体': 'Clean Unused Embedded Fonts',
+  '移除嵌入字体': 'Remove Embedded Font',
+  '原生插件更新文档': 'Plugin Document Update',
+  '标准渲染质量': 'Standard Render Quality',
+  '精细渲染质量': 'Fine Render Quality',
+  'Figma 软件光栅渲染': 'Figma Software Raster Render',
   '导入多页 TIFF': 'Import Multi-Page TIFF',
 }
 
-export function localizeEditHistoryLabel(label: string | undefined, locale: InterfaceLocale): string | undefined {
+const HISTORY_LABEL_SKETCH_EN: Record<string, string> = {
+  '设置自动布局': 'Add Stack Layout',
+  '创建自动布局': 'Add Stack Layout',
+  '修改自动布局': 'Edit Stack Layout',
+  '移除自动布局': 'Remove Stack Layout',
+  '调整自动布局间距': 'Adjust Stack Spacing',
+}
+
+const CREATED_NODE_KIND_EN: Record<string, string> = {
+  '矩形': 'Rectangle',
+  '椭圆': 'Ellipse',
+  '画框': 'Frame',
+  '画板': 'Artboard',
+  '文字': 'Text',
+  '线条': 'Line',
+  '直线': 'Line',
+  '多边形': 'Polygon',
+  '星形': 'Star',
+  '切片': 'Slice',
+  '分区': 'Section',
+  '编组': 'Group',
+  '图形': 'Graphic',
+  '热区': 'Hotspot',
+  '热点': 'Hotspot',
+  '矢量': 'Vector',
+  '便签': 'Sticky',
+  '连接器': 'Connector',
+  '表格': 'Table',
+  '代码块': 'Code Block',
+  '自由绘制': 'Freehand',
+}
+
+const DYNAMIC_HISTORY_PATTERNS: ReadonlyArray<{ pattern: RegExp; format: (groups: string[], uiMode?: UiMode) => string | undefined }> = [
+  {
+    pattern: /^创建(矩形|椭圆|画框|画板|文字|线条|直线|多边形|星形|切片|分区|编组|图形|热区|热点|矢量|便签|连接器|表格|代码块|自由绘制)(?:\s+(\d+))?$/,
+    format: ([kind, num]) => {
+      const en = CREATED_NODE_KIND_EN[kind]
+      return en ? `Create ${en}${num ? ` ${num}` : ''}` : undefined
+    },
+  },
+  {
+    pattern: /^调整 (.+)$/,
+    format: ([inner], uiMode) => {
+      const translated = translateHistoryFragment(inner, uiMode)
+      return translated ? `Adjust ${translated}` : undefined
+    },
+  },
+  {
+    pattern: /^批量修改 (.+)$/,
+    format: ([inner], uiMode) => {
+      const translated = translateHistoryFragment(inner, uiMode)
+      return translated ? `Batch Edit ${translated}` : undefined
+    },
+  },
+  {
+    pattern: /^(.+)（相关实例已分离）$/,
+    format: ([inner], uiMode) => {
+      const translated = localizeEditHistoryLabel(inner, 'en', uiMode)
+      return translated ? `${translated} (Related Instances Detached)` : undefined
+    },
+  },
+  {
+    pattern: /^撤销本轮 AI 修改（(\d+) 项）$/,
+    format: ([count]) => `Revert AI Changes (${count} ${count === '1' ? 'item' : 'items'})`,
+  },
+  { pattern: /^撤销图层修改：(.+)$/, format: ([name]) => `Revert Layer Changes: ${name}` },
+  { pattern: /^撤销新增图层：(.+)$/, format: ([name]) => `Revert Added Layer: ${name}` },
+  { pattern: /^恢复被删图层：(.+)$/, format: ([name]) => `Restore Deleted Layer: ${name}` },
+  { pattern: /^扩图（(.+)）$/, format: ([aspect]) => `Expand Image (${aspect})` },
+]
+
+const HISTORY_FRAGMENT_EN: Record<string, string> = {
+  '旋转 °': 'Rotation °',
+  '旋转': 'Rotation',
+  '不透明度 %': 'Opacity %',
+  '不透明度': 'Opacity',
+  '圆角': 'Corner Radius',
+  '间距': 'Gap',
+  '内边距': 'Padding',
+  '填充': 'Fill',
+  '描边': 'Stroke',
+  '效果': 'Effects',
+  '阴影': 'Shadow',
+  '内阴影': 'Inner Shadow',
+  '模糊': 'Blur',
+  '字号': 'Font Size',
+  '行高': 'Line Height',
+  '字距': 'Letter Spacing',
+  '段距': 'Paragraph Spacing',
+  '粗细': 'Weight',
+  '描边粗细': 'Stroke Weight',
+  '距画框右边': 'Distance to Right',
+  '距画框下边': 'Distance to Bottom',
+  '缩放': 'Scale',
+  '宽度': 'Width',
+  '高度': 'Height',
+  '位置': 'Position',
+  '颜色': 'Color',
+  '色相 °': 'Hue °',
+  '饱和度': 'Saturation',
+  '亮度': 'Brightness',
+  '对比度': 'Contrast',
+  '点半径': 'Corner Radius',
+  '平滑度': 'Corner Smoothing',
+  '顶点数': 'Points',
+  '内半径': 'Inner Radius',
+}
+
+function translateHistoryFragment(fragment: string, uiMode?: UiMode): string | undefined {
+  const sketchExact = uiMode === 'sketch' ? HISTORY_LABEL_SKETCH_EN[fragment] : undefined
+  if (sketchExact) return sketchExact
+  const exact = HISTORY_LABEL_EN[fragment] ?? HISTORY_FRAGMENT_EN[fragment]
+  if (exact) return exact
+  const translated = translateProfessional(fragment, 'en', uiMode)
+  if (translated !== fragment && !/[\u3400-\u9fff]/.test(translated)) return translated
+  return /[\u3400-\u9fff]/.test(fragment) ? undefined : fragment
+}
+
+export function localizeEditHistoryLabel(label: string | undefined, locale: InterfaceLocale, uiMode?: UiMode): string | undefined {
   if (!label) return label
   if (locale !== 'en') return label
+  const effectiveMode = uiMode ?? interfacePreference.getSnapshot().uiMode
+  if (effectiveMode === 'sketch') {
+    const sketchExact = HISTORY_LABEL_SKETCH_EN[label]
+    if (sketchExact) return sketchExact
+  }
   const exact = HISTORY_LABEL_EN[label]
   if (exact) return exact
-  const translated = translateProfessional(label, locale)
+  for (const { pattern, format } of DYNAMIC_HISTORY_PATTERNS) {
+    const match = pattern.exec(label)
+    if (match) {
+      const formatted = format(match.slice(1), effectiveMode)
+      if (formatted && !/[\u3400-\u9fff]/.test(formatted)) return formatted
+    }
+  }
+  const translated = translateProfessional(label, locale, effectiveMode)
   if (translated !== label && !/[\u3400-\u9fff]/.test(translated)) return translated
   return /[\u3400-\u9fff]/.test(label) ? undefined : label
 }

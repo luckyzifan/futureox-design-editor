@@ -103,6 +103,7 @@ const sketchDirect: EditorCommand[] = [
   'sketch-replace-layer-style', 'create-component', 'sketch-replace-with-component', 'detach-instance', 'sketch-detach-all-contents',
   'mask-selection', 'ignore-underlying-mask',
   'edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid',
+  'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links',
   'export-selected',
 ]
 const grouped = new Set<string>(['move-to-page', ...Object.values(sketchBranches).flat(), ...sketchDirect])
@@ -381,6 +382,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const pagePicker = (disabled: boolean) => branchButton('pages', !send && disabled)
   function menuCommand(item: (typeof items)[number]) {
     const role = typeof item.checked === 'boolean' ? 'menuitemcheckbox' : 'menuitem'
+    const trailingCheck = item.command === 'sketch-set-thumbnail'
     return <button type="button" role={role} key={item.command} data-menu-command={item.command} aria-label={item.label}
       aria-checked={item.checked} disabled={item.disabled}
       className={item.danger ? 'context-danger' : undefined}
@@ -392,7 +394,9 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         if (!item.disabled) event.currentTarget.focus({ preventScroll: true })
       }}
       onClick={() => action(item.command)}>
-      <span className="context-label">{typeof item.checked === 'boolean' && <Check size={13} aria-hidden="true" style={{ visibility: item.checked ? 'visible' : 'hidden', flex: 'none' }} />}{item.label}</span>{item.shortcut && <kbd>{item.shortcut}</kbd>}
+      <span className="context-label">{typeof item.checked === 'boolean' && !trailingCheck && <Check size={13} aria-hidden="true" style={{ visibility: item.checked ? 'visible' : 'hidden', flex: 'none' }} />}{item.label}</span>
+      {trailingCheck && item.checked && <Check size={13} aria-hidden="true" className="context-trailing-check" style={{ flex: 'none' }} />}
+      {item.shortcut && <kbd>{item.shortcut}</kbd>}
     </button>
   }
   const byCommand = new Map(items.map(item => [item.command, item]))
@@ -654,6 +658,10 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           {commandRows(['mask-selection', 'ignore-underlying-mask'])}
           <div role="separator"/>
           {commandRows(['edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid'])}
+          {(byCommand.has('set-prototype-start') || byCommand.has('convert-to-hotspot') || byCommand.has('remove-prototype-links')) && <>
+            <div role="separator"/>
+            {commandRows(['set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links'])}
+          </>}
           {origin === 'layers' && layerTreeButtons && <><div role="separator" />{layerTreeButtons}</>}
           {origin !== 'canvas' && branchButton('layers')}
           {pagePicker(!byCommand.get('move-to-page') || !!byCommand.get('move-to-page')?.disabled)}

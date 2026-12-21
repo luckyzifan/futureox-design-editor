@@ -955,7 +955,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     mask.name = 'SVG mask'
     mask.fills = []
     mask.mask = true
-    const defPres = svgPresentation(definition, {}, classStyles)
+    const defPres = svgPresentation(definition, style, classStyles)
     const rawMaskType = (
       defPres.inline['mask-type'] ||
       defPres.fromStylesheet['mask-type'] ||
@@ -1013,10 +1013,56 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       visit(
         child,
         mask.children,
-        clipValue ? { fill: '#ffffff', stroke: 'none' } : style,
+        clipValue ? { fill: '#ffffff', stroke: 'none' } : defPres.style,
         depth + 1,
         parentFontSize,
       )
+    }
+    if (!clipValue && rawMaskType !== 'luminance' && rawMaskType !== 'alpha') {
+      const isPureOpaqueWhite = (color: string | undefined): boolean => {
+        if (!color) return false
+        const normalized = color.trim().toLowerCase().replace(/\s+/g, '')
+        return (
+          normalized === '#fff' ||
+          normalized === '#ffffff' ||
+          normalized === '#ffffffff' ||
+          normalized === 'white' ||
+          normalized === 'rgb(255,255,255)' ||
+          normalized === 'rgba(255,255,255,1)' ||
+          normalized === 'rgba(255,255,255,1.0)'
+        )
+      }
+      const isPureWhiteAlphaMaskSubtree = (ids: string[], guard = 0): boolean => {
+        if (!ids.length || guard > 32) return false
+        for (const childId of ids) {
+          const item = doc.nodes[childId]
+          if (!item || !item.visible || item.opacity !== 1) return false
+          if (item.blend !== 'normal' && item.blend !== 'pass-through') return false
+          if (item.mask || item.effects.length > 0 || item.strokes.some((s) => s.visible && s.width > 0 && s.paint.visible && s.paint.opacity > 0)) return false
+          const visibleFills = item.fills.filter((f) => f.visible && f.opacity > 0)
+          if (item.kind === 'group' && visibleFills.length === 0) {
+            if (!isPureWhiteAlphaMaskSubtree(item.children, guard + 1)) return false
+            continue
+          }
+          if (visibleFills.length === 0) return false
+          for (const fill of visibleFills) {
+            if (fill.kind !== 'solid' || fill.opacity !== 1 || fill.blend !== 'normal' || !isPureOpaqueWhite(fill.color)) {
+              return false
+            }
+          }
+          if (item.children.length > 0 && !isPureWhiteAlphaMaskSubtree(item.children, guard + 1)) {
+            return false
+          }
+        }
+        return true
+      }
+      // Official Sketch exports standard outline masks as `<mask fill="white">`.
+      // A mask whose entire subtree is pure opaque white with no strokes/effects
+      // has identical coverage under alpha and luminance evaluation, so keep it
+      // as an alpha mask to preserve lossless `.sketch` round-trip (#4626).
+      if (isPureWhiteAlphaMaskSubtree(mask.children)) {
+        mask.maskType = 'alpha'
+      }
     }
     const at = parent.indexOf(n.id)
     parent.splice(at, 1, wrapper.id)

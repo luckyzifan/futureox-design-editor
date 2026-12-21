@@ -117,6 +117,7 @@ export async function buildMultiSelectionExportFiles(
       jpegQuality: row.encoded === 'jpeg' ? rowOpts.jpegQuality : undefined,
       svgIncludeId: row.encoded === 'svg' ? rowOpts.svgIncludeId : undefined,
       svgOutlineText: row.encoded === 'svg' ? rowOpts.svgOutlineText : undefined,
+      svgSimplifyStroke: row.encoded === 'svg' ? rowOpts.svgSimplifyStroke : undefined,
     }
     const asset = await exportImage(doc, pageId, renderFormat, row.scale, colorOutput, options.signal, fitted, runOptions)
     let blob = asset.blob

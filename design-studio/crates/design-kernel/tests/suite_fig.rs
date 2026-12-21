@@ -97,3 +97,6 @@ mod fig_issues_4403_4404_4405;
 
 #[path = "issues_4368_4371.rs"]
 mod issues_4368_4371;
+
+#[path = "large_doc_io_limits_4624_4650.rs"]
+mod large_doc_io_limits_4624_4650;

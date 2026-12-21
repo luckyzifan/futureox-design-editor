@@ -12,6 +12,8 @@ import {
   worldMatrix,
   type ParentMap,
 } from '../geometry'
+import { pathNetwork } from '../path-network'
+import { activateDocumentFonts, kernelTextLayout } from '../kernel/picking'
 import { node, paint, type DesignDocument, type DesignNode, type Point } from '../model'
 
 export type FlattenEditableResult =
@@ -89,6 +91,28 @@ function implicitFilledFaces(net: NonNullable<DesignNode['network']>): string[][
   return faces
 }
 
+function textOutlineNetwork(doc: DesignDocument, source: DesignNode): NonNullable<DesignNode['network']> | null {
+  if (!source.text.trim().length) return null
+  activateDocumentFonts(doc)
+  const layout = kernelTextLayout(source)
+  const paths = layout.spans.map(span => span.path.trim()).filter(Boolean)
+  if (!paths.length) return null
+  const net = pathNetwork(paths.join(' '))
+  return net.vertices.length && net.edges.length ? net : null
+}
+
+function networkBounds(net: {
+  vertices: readonly Point[]
+  edges: readonly { c1?: Point; c2?: Point }[]
+}): { x: number; y: number; width: number; height: number } {
+  const pts: Point[] = [...net.vertices]
+  for (const edge of net.edges) {
+    if (edge.c1) pts.push(edge.c1)
+    if (edge.c2) pts.push(edge.c2)
+  }
+  return bounds(pts)
+}
+
 export function flattenEditableNetworks(
   doc: DesignDocument,
   sources: readonly string[],
@@ -101,6 +125,9 @@ export function flattenEditableNetworks(
   const networks = sources.map(id => {
     const source = doc.nodes[id]
     const net = (() => {
+      if (source.kind === 'text') {
+        return textOutlineNetwork(doc, source) ?? { vertices: [], edges: [], fillRule: 'nonzero' as const }
+      }
       try {
         return editableNetwork(source)
       } catch {
@@ -111,6 +138,7 @@ export function flattenEditableNetworks(
     const point = (p: { x: number; y: number }) => apply(matrix, p)
     const prefix = `${id}:`
     return {
+      isText: source.kind === 'text',
       vertices: net.vertices.map(vertex => ({ ...point(vertex), id: prefix + vertex.id })),
       edges: net.edges.map(edge => ({
         ...edge,
@@ -128,7 +156,8 @@ export function flattenEditableNetworks(
   if (!networks.every(net => net.vertices.length && net.edges.length)) {
     return { message: '没有可展平的形状' }
   }
-  const boxes = sources.map(id => {
+  const boxes = sources.map((id, idx) => {
+    if (networks[idx].isText) return networkBounds(networks[idx])
     const local = selectionLocalBounds(doc, id)
     const matrix = multiply(parentInverse, worldMatrix(doc, id, parents))
     return bounds(boxPoints(local).map(point => apply(matrix, point)))
@@ -187,10 +216,18 @@ export async function flattenMixedOperands(
   parents: ParentMap,
   runGeometry: (payload: { operation: NonNullable<DesignNode['booleanOperation']>; nodes: DesignNode[] }) => Promise<Point[][][]>,
 ): Promise<DesignNode[]> {
-  const leaf = (id: string): DesignNode => ({ ...doc.nodes[id], children: [], transform: worldMatrix(doc, id, parents) })
+  const leaf = (id: string): DesignNode | null => {
+    const src = doc.nodes[id]
+    if (src.kind === 'text') {
+      const net = textOutlineNetwork(doc, src)
+      if (!net) return null
+      return { ...src, kind: 'vector', network: net, children: [], transform: worldMatrix(doc, id, parents) }
+    }
+    return { ...src, children: [], transform: worldMatrix(doc, id, parents) }
+  }
   const operands = async (id: string): Promise<DesignNode[]> => {
     const n = doc.nodes[id]
-    if (!n || !n.visible || n.kind === 'text' || n.kind === 'slice' || n.instance || n.component) return []
+    if (!n || !n.visible || n.kind === 'slice' || n.instance || n.component) return []
     if (n.booleanOperation && n.children.length) {
       const parts: DesignNode[] = []
       for (const child of n.children) parts.push(...await operands(child))
@@ -202,11 +239,15 @@ export async function flattenMixedOperands(
     }
     if ((n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') && n.children.length) {
       const parts: DesignNode[] = []
-      if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) parts.push(leaf(id))
+      if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) {
+        const frameLeaf = leaf(id)
+        if (frameLeaf) parts.push(frameLeaf)
+      }
       for (const child of n.children) parts.push(...await operands(child))
       return parts
     }
-    return [leaf(id)]
+    const built = leaf(id)
+    return built ? [built] : []
   }
   const inputs: DesignNode[] = []
   for (const id of ordered) inputs.push(...await operands(id))
