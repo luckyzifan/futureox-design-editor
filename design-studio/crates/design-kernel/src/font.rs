@@ -2335,16 +2335,7 @@ impl Fonts {
             None => (style, node.text_runs.as_slice()),
         };
         let overflow_unbroken = self.uses_fallback_font_metrics(node);
-        let underline_styles: Option<std::collections::BTreeMap<usize, i64>> = node
-            .bindings
-            .get("sketchUnderlineStyles")
-            .and_then(|raw| serde_json::from_str::<std::collections::BTreeMap<String, i64>>(raw).ok())
-            .map(|map| {
-                map.into_iter()
-                    .filter_map(|(k, v)| k.parse::<usize>().ok().map(|idx| (idx, v)))
-                    .collect()
-            })
-            .filter(|map: &std::collections::BTreeMap<usize, i64>| !map.is_empty());
+        let underline_styles = crate::interop::sketch_underline_styles(node);
         let mut result = self.layout(
             &node.text,
             node.font_size,

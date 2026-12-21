@@ -63,7 +63,8 @@ fn sketch_archive(version: u32, layers: Value, extra_doc: Value) -> Vec<u8> {
         "name": "Page 1",
         "layers": layers
     });
-    let meta = json!({"version": version, "appVersion": if version >= 168 { "2026.4.2" } else { "99.1" }});
+    let meta =
+        json!({"version": version, "appVersion": if version >= 168 { "2026.4.2" } else { "99.1" }});
     write_sketch_zip(&[
         ("meta.json", serde_json::to_vec(&meta).unwrap()),
         ("document.json", serde_json::to_vec(&doc).unwrap()),
@@ -338,7 +339,11 @@ fn issue_4655_shapepath_corner_radius_open_path_fill_and_outline_mask_stroke_abo
     // Top-left corner (2, 2) must be white (cut off by r=30 fillet), top-right (97, 2) must be red (r=0)!
     let tl = px(&rgba, 100, 2, 2);
     let tr = px(&rgba, 100, 97, 2);
-    assert_eq!(tl, [255, 255, 255, 255], "rounded corner should not paint (2,2)");
+    assert_eq!(
+        tl,
+        [255, 255, 255, 255],
+        "rounded corner should not paint (2,2)"
+    );
     assert_eq!(tr, [255, 0, 0, 255], "sharp corner should paint (97,2)");
     // Unedited round-trip restores native 4-vertex points with cornerRadius intact.
     let re = export_sketch(&doc).unwrap();
@@ -481,7 +486,10 @@ fn issue_4656_stacking_order_zero_keeps_reverse_flow_aligned() {
     );
     let mut doc = import_sketch_report(&bytes).unwrap().document;
     let outer_layout = doc.nodes["OUTER"].layout.as_ref().unwrap();
-    assert!(outer_layout.reverse_flow, "stackingOrder=0 must set reverse_flow=true");
+    assert!(
+        outer_layout.reverse_flow,
+        "stackingOrder=0 must set reverse_flow=true"
+    );
     assert_eq!(
         outer_layout.stacking_order,
         Some(layout::StackingOrder::FirstOnTop)
@@ -967,7 +975,10 @@ fn issue_4658_text_gradient_fill_and_outside_border_rendering() {
         yellow >= yellow_baseline * 95 / 100 && yellow > 80,
         "outside border eroded yellow glyph interior: yellow={yellow}, baseline={yellow_baseline}, red_out={red_out}"
     );
-    assert!(red_out > 80, "outside border missing red stroke: yellow={yellow}, red_out={red_out}");
+    assert!(
+        red_out > 80,
+        "outside border missing red stroke: yellow={yellow}, red_out={red_out}"
+    );
 
     // Count gradient fill pixels (non-gray R/B) & green stroke pixels in bottom half (TXT-GRAD).
     let mut grad_fill = 0usize;
@@ -983,8 +994,14 @@ fn issue_4658_text_gradient_fill_and_outside_border_rendering() {
         }
     }
     eprintln!("TXT-GRAD: grad_fill={grad_fill}, green_stroke={green_stroke}");
-    assert!(grad_fill > 80, "text gradient fill lost (fell back to black): grad_fill={grad_fill}, green_stroke={green_stroke}");
-    assert!(green_stroke > 80, "text outside stroke lost: grad_fill={grad_fill}, green_stroke={green_stroke}");
+    assert!(
+        grad_fill > 80,
+        "text gradient fill lost (fell back to black): grad_fill={grad_fill}, green_stroke={green_stroke}"
+    );
+    assert!(
+        green_stroke > 80,
+        "text outside stroke lost: grad_fill={grad_fill}, green_stroke={green_stroke}"
+    );
 }
 
 #[test]
@@ -1038,7 +1055,9 @@ fn issue_4660_alpha_fade_gradient_vector_pdf_non_negative_bbox_and_fail_closed()
     // 1. Sketch 2026 colorInterpolation:0 encodes non-negative BBox luminosity SMask matching CPU.
     let doc = make_doc(true);
     let mut engine = Engine::new();
-    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
     let spec = PdfBookPageSpec {
         page_id: doc.pages[0].id.clone(),
         node_ids: vec!["AB-FADE".into()],
@@ -1069,7 +1088,14 @@ fn issue_4660_alpha_fade_gradient_vector_pdf_non_negative_bbox_and_fail_closed()
         let tmp_png = std::env::temp_dir().join("r8_fade_verify.png");
         std::fs::write(&tmp_pdf, &pdf_bytes).unwrap();
         let out = std::process::Command::new("/usr/bin/sips")
-            .args(["-s", "format", "png", tmp_pdf.to_str().unwrap(), "--out", tmp_png.to_str().unwrap()])
+            .args([
+                "-s",
+                "format",
+                "png",
+                tmp_pdf.to_str().unwrap(),
+                "--out",
+                tmp_png.to_str().unwrap(),
+            ])
             .output()
             .unwrap();
         assert!(out.status.success());
@@ -1087,21 +1113,29 @@ fn issue_4660_alpha_fade_gradient_vector_pdf_non_negative_bbox_and_fail_closed()
             for x in 0..120u32 {
                 let c = px(&cpu, 120, x, y);
                 let i = (y as usize * info.width as usize + x as usize) * stride;
-                let d = (c[0] as i32 - buf[i] as i32).abs()
+                let d = (c[0] as i32 - buf[i] as i32)
+                    .abs()
                     .max((c[1] as i32 - buf[i + 1] as i32).abs())
                     .max((c[2] as i32 - buf[i + 2] as i32).abs());
-                if d > 16 { over16 += 1; }
+                if d > 16 {
+                    over16 += 1;
+                }
             }
         }
         let _ = std::fs::remove_file(&tmp_pdf);
         let _ = std::fs::remove_file(&tmp_png);
-        assert_eq!(over16, 0, "Quartz rasterized vector PDF diverged by >16 on {over16} pixels");
+        assert_eq!(
+            over16, 0,
+            "Quartz rasterized vector PDF diverged by >16 on {over16} pixels"
+        );
     }
 
     // 2. Without explicit Sketch colorInterpolation, premultiplied multi-alpha ramp fails closed.
     let doc_premul = make_doc(false);
     let mut engine2 = Engine::new();
-    engine2.load_document(&serde_json::to_string(&doc_premul).unwrap()).unwrap();
+    engine2
+        .load_document(&serde_json::to_string(&doc_premul).unwrap())
+        .unwrap();
     let spec2 = PdfBookPageSpec {
         page_id: doc_premul.pages[0].id.clone(),
         node_ids: vec!["AB-FADE".into()],

@@ -2602,17 +2602,15 @@ pub(super) fn export_prepared_layer(
             value
         })
         .collect();
-    let layer_options = if node
-        .and_then(|n| sketch_binding(doc, n, "exportGroupContentsOnly"))
-        == Some("true")
-    {
-        1
-    } else {
-        node.and_then(|n| sketch_binding(doc, n, "sketchExportLayerOptions"))
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|&v| v <= 2)
-            .unwrap_or(0)
-    };
+    let layer_options =
+        if node.and_then(|n| sketch_binding(doc, n, "exportGroupContentsOnly")) == Some("true") {
+            1
+        } else {
+            node.and_then(|n| sketch_binding(doc, n, "sketchExportLayerOptions"))
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&v| v <= 2)
+                .unwrap_or(0)
+        };
     let included_layer_ids: Vec<String> = node
         .and_then(|n| sketch_binding(doc, n, "sketchExportIncludedLayerIds"))
         .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
@@ -2965,9 +2963,8 @@ pub(super) fn export_prepared_layer(
         // text layer has multiple distinct run colors and only solid fallback
         // fills (no gradient/image paint), keep `style.fills` empty so per-run
         // colors survive in Sketch (#4658).
-        let omit_multicolor_text_solid_fills = class == "text"
-            && n.fills.iter().all(|p| !p.visible || p.kind == "solid")
-            && {
+        let omit_multicolor_text_solid_fills =
+            class == "text" && n.fills.iter().all(|p| !p.visible || p.kind == "solid") && {
                 let mut distinct_run_colors = BTreeSet::new();
                 for run in &n.text_runs {
                     if let Some(c) = run.color.as_deref().filter(|c| !c.is_empty()) {

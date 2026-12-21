@@ -1722,11 +1722,23 @@ mod tests {
             let got = fx.glass.as_ref().expect(label);
             assert_eq!(got.material, expected.material, "{label}");
             assert_eq!(got.tint_color, expected.tint_color, "{label}");
-            assert!((got.light_angle - expected.light_angle).abs() < 1e-9, "{label}");
-            assert!((got.light_intensity - expected.light_intensity).abs() < 1e-9, "{label}");
+            assert!(
+                (got.light_angle - expected.light_angle).abs() < 1e-9,
+                "{label}"
+            );
+            assert!(
+                (got.light_intensity - expected.light_intensity).abs() < 1e-9,
+                "{label}"
+            );
             assert!((got.depth - expected.depth).abs() < 1e-9, "{label}");
-            assert!((got.refraction - expected.refraction).abs() < 1e-9, "{label}");
-            assert!((got.dispersion - expected.dispersion).abs() < 1e-9, "{label}");
+            assert!(
+                (got.refraction - expected.refraction).abs() < 1e-9,
+                "{label}"
+            );
+            assert!(
+                (got.dispersion - expected.dispersion).abs() < 1e-9,
+                "{label}"
+            );
         }
     }
 
@@ -1766,11 +1778,7 @@ mod tests {
 
             // Edit lightAngle and switch tinted -> clear; isProgressive & gradient must survive,
             // while stale tintColor / isTintedGlass must be removed cleanly.
-            let g_mut = doc
-                .nodes
-                .get_mut("GLASS-1")
-                .unwrap()
-                .effects[0]
+            let g_mut = doc.nodes.get_mut("GLASS-1").unwrap().effects[0]
                 .glass
                 .as_mut()
                 .unwrap();
@@ -1799,13 +1807,16 @@ mod tests {
 
     #[test]
     fn sketch_glass_rejects_malformed_material_tint_and_light_angle_fail_closed() {
-        let bad_material = json!({"_class": "blur", "isEnabled": true, "type": 4, "glassMaterial": "frosted"});
+        let bad_material =
+            json!({"_class": "blur", "isEnabled": true, "type": 4, "glassMaterial": "frosted"});
         assert!(sketch_glass(&bad_material, ColorSpace::Srgb).is_none());
 
-        let bad_tint = json!({"_class": "blur", "isEnabled": true, "type": 4, "tintColor": "not-a-color"});
+        let bad_tint =
+            json!({"_class": "blur", "isEnabled": true, "type": 4, "tintColor": "not-a-color"});
         assert!(sketch_glass(&bad_tint, ColorSpace::Srgb).is_none());
 
-        let bad_angle = json!({"_class": "blur", "isEnabled": true, "type": 4, "lightAngle": "diagonal"});
+        let bad_angle =
+            json!({"_class": "blur", "isEnabled": true, "type": 4, "lightAngle": "diagonal"});
         assert!(sketch_glass(&bad_angle, ColorSpace::Srgb).is_none());
 
         // Native Sketch 2026 tinted glass detected from isCustomGlass:false + valid tintColor

@@ -66,7 +66,8 @@ fn kernel_doc(net: Network) -> Document {
             name: "Page 1".into(),
             children: vec!["n1".into()],
             background: "#ffffff".into(),
-         variable_modes: Default::default() }],
+            variable_modes: Default::default(),
+        }],
         nodes: Default::default(),
         fonts: BTreeMap::new(),
         animations: Vec::new(),
@@ -91,7 +92,13 @@ fn native_sketch(points: Value) -> Vec<u8> {
     native_sketch_path(points, [0., 0., 100., 100.], true, 0., [false, false])
 }
 
-fn native_sketch_path(points: Value, frame: [f64; 4], closed: bool, rotation: f64, flip: [bool; 2]) -> Vec<u8> {
+fn native_sketch_path(
+    points: Value,
+    frame: [f64; 4],
+    closed: bool,
+    rotation: f64,
+    flip: [bool; 2],
+) -> Vec<u8> {
     let page_ref = "AAAAAAAA-0000-0000-0000-000000000001";
     let page = json!({
         "_class": "page", "name": "Page 1",
@@ -119,7 +126,10 @@ fn native_sketch_path(points: Value, frame: [f64; 4], closed: bool, rotation: f6
             }))
             .unwrap(),
         ),
-        (format!("pages/{page_ref}.json"), serde_json::to_vec(&page).unwrap()),
+        (
+            format!("pages/{page_ref}.json"),
+            serde_json::to_vec(&page).unwrap(),
+        ),
     ];
     let mut sink = std::io::Cursor::new(Vec::new());
     {
@@ -153,10 +163,7 @@ fn pt(v: &Value) -> (f64, f64) {
         let y = parts.next().unwrap().trim().parse().unwrap();
         (x, y)
     } else {
-        (
-            v["x"].as_f64().unwrap(),
-            v["y"].as_f64().unwrap(),
-        )
+        (v["x"].as_f64().unwrap(), v["y"].as_f64().unwrap())
     }
 }
 
@@ -213,7 +220,10 @@ fn import_explicit_active_handles_survive_none_straight_or_missing_edit_mode() {
     assert_eq!(net.vertices.len(), 4);
     assert_eq!(net.edges.len(), 4);
     // edge i takes c1 from point[i].curveFrom and c2 from point[i+1].curveTo
-    for (i, (x, y)) in [(0.3, 0.3), (1.3, 0.3), (1.3, 1.3), (0.2, 1.1)].into_iter().enumerate() {
+    for (i, (x, y)) in [(0.3, 0.3), (1.3, 0.3), (1.3, 1.3), (0.2, 1.1)]
+        .into_iter()
+        .enumerate()
+    {
         assert_pt(net.edges[i].c1, x, y, "explicit outgoing");
     }
     assert_pt(net.edges[0].c2, 0.7, -0.3, "missing-mode incoming");
@@ -260,7 +270,13 @@ fn inactive_flags_ignore_stale_coordinates_for_every_editing_mode() {
             {"_class":"curvePoint","point":"{1, 1}","curveFrom":"{90, 50}",
              "curveTo":"{-60, -80}","hasCurveFrom":false,"hasCurveTo":false,"curveMode":mode}
         ]));
-        assert!(node.network.unwrap().edges.iter().all(|edge| edge.c1.is_none() && edge.c2.is_none()));
+        assert!(
+            node.network
+                .unwrap()
+                .edges
+                .iter()
+                .all(|edge| edge.c1.is_none() && edge.c2.is_none())
+        );
     }
 }
 
@@ -285,23 +301,48 @@ fn split_circle_points() -> Value {
 #[test]
 fn real_117_split_circle_keeps_its_first_quadrant_round_under_nested_affine_placement() {
     for flip in [[false, false], [true, false], [false, true]] {
-        let doc = import_sketch_report(&native_sketch_path(split_circle_points(), [3.25, -4.5, 38., 38.], true, -37., flip)).unwrap().document;
-        let node = doc.nodes.values().find(|node| node.kind == "vector").unwrap();
+        let doc = import_sketch_report(&native_sketch_path(
+            split_circle_points(),
+            [3.25, -4.5, 38., 38.],
+            true,
+            -37.,
+            flip,
+        ))
+        .unwrap()
+        .document;
+        let node = doc
+            .nodes
+            .values()
+            .find(|node| node.kind == "vector")
+            .unwrap();
         let net = node.network.as_ref().unwrap();
-        assert_eq!(net.vertices.len(), 5); assert_eq!(net.edges.len(), 5);
-        assert_pt(net.edges[0].c1, 0.776142 * 38., 0., "active first circle tangent");
+        assert_eq!(net.vertices.len(), 5);
+        assert_eq!(net.edges.len(), 5);
+        assert_pt(
+            net.edges[0].c1,
+            0.776142 * 38.,
+            0.,
+            "active first circle tangent",
+        );
         assert!(net.edges[4].c2.is_none());
         let (_, stroke) = net.paths().unwrap();
-        for parent in [Transform::default(), Transform([1.6, 0.5, -0.25, 0.8, 23., -17.]),
-            Transform([-0.7, 0.2, 0.6, 1.9, -41., 16.])] {
+        for parent in [
+            Transform::default(),
+            Transform([1.6, 0.5, -0.25, 0.8, 23., -17.]),
+            Transform([-0.7, 0.2, 0.6, 1.9, -41., 16.]),
+        ] {
             let matrix = parent.concat(node.transform);
             let inverse = matrix.inverse().unwrap();
             let contours = stroke.flatten(matrix, 0.0001).unwrap();
             assert!(contours.iter().any(|contour| contour.closed));
-            let maximum = contours.iter().flat_map(|contour| &contour.points).map(|&point| {
-                let local = inverse.point(point);
-                ((local - Point::new(19., 19.)).length() - 19.).abs()
-            }).fold(0., f64::max);
+            let maximum = contours
+                .iter()
+                .flat_map(|contour| &contour.points)
+                .map(|&point| {
+                    let local = inverse.point(point);
+                    ((local - Point::new(19., 19.)).length() - 19.).abs()
+                })
+                .fold(0., f64::max);
             // The archived rounded cubic has <=0.006 px radial error at 38px.
             // Dropping its first c1 produces a measured 2.547 px inward defect.
             assert!(maximum < 0.006, "circle radial deviation {maximum}");
@@ -319,16 +360,42 @@ fn real_117_open_arc_keeps_active_endpoint_handles_and_open_topology() {
         {"_class":"curvePoint","point":"{1, 0.5}","curveFrom":"{1, 0.775892}",
          "curveTo":"{1, 0.224108}","curveMode":2,"hasCurveFrom":true,"hasCurveTo":true}
     ]);
-    let doc = import_sketch_report(&native_sketch_path(points, [0., 0., 68., 68.], false, -60., [true, false])).unwrap().document;
-    let node = doc.nodes.values().find(|node| node.kind == "vector").unwrap();
+    let doc = import_sketch_report(&native_sketch_path(
+        points,
+        [0., 0., 68., 68.],
+        false,
+        -60.,
+        [true, false],
+    ))
+    .unwrap()
+    .document;
+    let node = doc
+        .nodes
+        .values()
+        .find(|node| node.kind == "vector")
+        .unwrap();
     let net = node.network.as_ref().unwrap();
-    assert_eq!(net.vertices.len(), 3); assert_eq!(net.edges.len(), 2);
-    assert_pt(net.edges[0].c1, 0.244154 * 68., 0.052894 * 68., "open arc outgoing tangent");
-    assert_pt(net.edges[0].c2, 0.365966 * 68., 0., "open arc incoming tangent");
+    assert_eq!(net.vertices.len(), 3);
+    assert_eq!(net.edges.len(), 2);
+    assert_pt(
+        net.edges[0].c1,
+        0.244154 * 68.,
+        0.052894 * 68.,
+        "open arc outgoing tangent",
+    );
+    assert_pt(
+        net.edges[0].c2,
+        0.365966 * 68.,
+        0.,
+        "open arc incoming tangent",
+    );
     let (_, stroke) = net.paths().unwrap();
     let contours = stroke.flatten(node.transform, 0.0001).unwrap();
-    assert_eq!(contours.len(), 1); assert!(!contours[0].closed);
-    let expected = node.transform.point(Point::new(0.154324 * 68., 0.138924 * 68.));
+    assert_eq!(contours.len(), 1);
+    assert!(!contours[0].closed);
+    let expected = node
+        .transform
+        .point(Point::new(0.154324 * 68., 0.138924 * 68.));
     assert!((contours[0].points[0] - expected).length() < 1e-10);
 }
 
@@ -488,9 +555,16 @@ fn export_derives_curve_mode_from_handle_geometry() {
 fn export_keeps_explicit_independence_for_collinear_handles() {
     let mut net = ring(
         &[(0., 0.), (1., 0.), (1., 1.)],
-        &[(None, Some(Point::new(0.8, 0.))), (Some(Point::new(1.2, 0.)), None), (None, None)],
+        &[
+            (None, Some(Point::new(0.8, 0.))),
+            (Some(Point::new(1.2, 0.)), None),
+            (None, None),
+        ],
     );
-    net.curve_modes = Some(Box::new(BTreeMap::from([("v1".into(), CurveMode::Independent)])));
+    net.curve_modes = Some(Box::new(BTreeMap::from([(
+        "v1".into(),
+        CurveMode::Independent,
+    )])));
     let mut doc = kernel_doc(net);
     doc.schema_version = 28;
     let points = exported_shape_points(&doc);
@@ -524,7 +598,9 @@ fn native_document_round_trips_modes_handles_and_radii() {
         {"_class":"curvePoint","point":"{0, 1}","curveFrom":"{0.2, 1}",
          "curveTo":"{-0.1, 1}","hasCurveFrom":true,"hasCurveTo":true,
          "curveMode":3,"cornerRadius":0.0}
-    ]))).unwrap().document;
+    ])))
+    .unwrap()
+    .document;
     // Source bindings such as per-point radii live in admission metadata.
     // Export merges them; rebuilding a bare node would drop that contract.
     let points = exported_shape_points(&admitted);

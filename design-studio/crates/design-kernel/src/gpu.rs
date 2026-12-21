@@ -7072,25 +7072,43 @@ mod pose_area_warm_tests {
         ]);
         let png_1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
         let paints = [
-            ("linear", json!({"kind": "linear", "color": "#000000", "angle": 30, "stops": stops})),
-            ("radial", json!({"kind": "radial", "color": "#000000", "stops": stops})),
-            ("angular", json!({"kind": "angular", "color": "#000000", "angle": 20, "stops": stops})),
-            ("diamond", json!({"kind": "diamond", "color": "#000000", "angle": 10, "stops": stops})),
-            ("image", json!({"kind": "image", "color": "#000000", "image": png_1x1, "fit": "cover"})),
-            ("mesh", json!({
-                "kind": "mesh",
-                "color": "#000000",
-                "mesh": {
-                    "rows": 2,
-                    "columns": 2,
-                    "points": [
-                        {"x": 0.0, "y": 0.0, "color": "#ff0000"},
-                        {"x": 1.0, "y": 0.0, "color": "#00ff00"},
-                        {"x": 0.0, "y": 1.0, "color": "#0000ff"},
-                        {"x": 1.0, "y": 1.0, "color": "#ffff00"}
-                    ]
-                }
-            })),
+            (
+                "linear",
+                json!({"kind": "linear", "color": "#000000", "angle": 30, "stops": stops}),
+            ),
+            (
+                "radial",
+                json!({"kind": "radial", "color": "#000000", "stops": stops}),
+            ),
+            (
+                "angular",
+                json!({"kind": "angular", "color": "#000000", "angle": 20, "stops": stops}),
+            ),
+            (
+                "diamond",
+                json!({"kind": "diamond", "color": "#000000", "angle": 10, "stops": stops}),
+            ),
+            (
+                "image",
+                json!({"kind": "image", "color": "#000000", "image": png_1x1, "fit": "cover"}),
+            ),
+            (
+                "mesh",
+                json!({
+                    "kind": "mesh",
+                    "color": "#000000",
+                    "mesh": {
+                        "rows": 2,
+                        "columns": 2,
+                        "points": [
+                            {"x": 0.0, "y": 0.0, "color": "#ff0000"},
+                            {"x": 1.0, "y": 0.0, "color": "#00ff00"},
+                            {"x": 0.0, "y": 1.0, "color": "#0000ff"},
+                            {"x": 1.0, "y": 1.0, "color": "#ffff00"}
+                        ]
+                    }
+                }),
+            ),
         ];
         let request = json!({
             "pageId": "p", "width": 240, "height": 180, "transparent": true,
@@ -7107,8 +7125,14 @@ mod pose_area_warm_tests {
                 paint.paint_projection.is_some(),
                 "{kind}: GpuPaint must carry paint_projection"
             );
-            assert!(paint.gradient_plane.is_none(), "{kind}: gradient_plane must be cleared");
-            assert!(paint.fixed_gradient.is_none(), "{kind}: fixed_gradient must be cleared");
+            assert!(
+                paint.gradient_plane.is_none(),
+                "{kind}: gradient_plane must be cleared"
+            );
+            assert!(
+                paint.fixed_gradient.is_none(),
+                "{kind}: fixed_gradient must be cleared"
+            );
             assert!(!paint.figma_gradient && !paint.sketch_gradient);
 
             if matches!(kind, "linear" | "radial" | "angular" | "diamond") {

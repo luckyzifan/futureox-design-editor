@@ -2316,10 +2316,13 @@ pub(crate) fn resolve_roots_budgeted(
         .nodes
         .values()
         .filter(|n| {
-            n.component.as_ref().is_some_and(|c| !c.properties.is_empty())
-                || validated.sets.get(n.id.as_str()).is_some_and(|set| {
-                    !set.component_set_properties.is_empty()
-                })
+            n.component
+                .as_ref()
+                .is_some_and(|c| !c.properties.is_empty())
+                || validated
+                    .sets
+                    .get(n.id.as_str())
+                    .is_some_and(|set| !set.component_set_properties.is_empty())
         })
         .map(|n| n.id.as_str())
         .collect();

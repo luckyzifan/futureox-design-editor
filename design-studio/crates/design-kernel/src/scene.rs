@@ -2858,9 +2858,7 @@ impl Document {
         let declared_encoded_srgb = self.declared_encoded_srgb();
         let assets = self.design_system.as_ref().map(|s| &s.raster_assets);
         let mut seen_valid_uris: HashSet<&str> = HashSet::new();
-        if validate_assets
-            && let Some(assets) = assets
-        {
+        if validate_assets && let Some(assets) = assets {
             for (id, value) in assets {
                 let Some(key) = id.strip_prefix("fd-raster:") else {
                     return Err("Invalid raster reference".into());
@@ -4038,9 +4036,7 @@ impl Document {
                 if n.layout
                     .as_ref()
                     .is_some_and(|l| l.sketch_wrap_alignment.is_some())
-                    || n.fills
-                        .iter()
-                        .any(|p| p.kind == "mesh" || p.mesh.is_some())
+                    || n.fills.iter().any(|p| p.kind == "mesh" || p.mesh.is_some())
                     || n.strokes
                         .iter()
                         .any(|s| s.paint.kind == "mesh" || s.paint.mesh.is_some())
@@ -4280,9 +4276,7 @@ impl Document {
                         p.get("colorInterpolation").is_some_and(|v| !v.is_null())
                     };
                     if has_ci(&s.value)
-                        || s.value
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(has_ci))
+                        || s.value.as_array().is_some_and(|a| a.iter().any(has_ci))
                         || s.strokes
                             .iter()
                             .any(|st| st.paint.color_interpolation.is_some())
@@ -4294,9 +4288,7 @@ impl Document {
                             || p.get("mesh").is_some_and(|v| !v.is_null())
                     };
                     if has_mesh(&s.value)
-                        || s.value
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(has_mesh))
+                        || s.value.as_array().is_some_and(|a| a.iter().any(has_mesh))
                         || s.strokes
                             .iter()
                             .any(|st| st.paint.kind == "mesh" || st.paint.mesh.is_some())
@@ -4305,13 +4297,10 @@ impl Document {
                     }
                 }
                 if check42 {
-                    let has_spread = |p: &serde_json::Value| {
-                        p.get("spreadMethod").is_some_and(|v| !v.is_null())
-                    };
+                    let has_spread =
+                        |p: &serde_json::Value| p.get("spreadMethod").is_some_and(|v| !v.is_null());
                     if has_spread(&s.value)
-                        || s.value
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(has_spread))
+                        || s.value.as_array().is_some_and(|a| a.iter().any(has_spread))
                         || s.strokes.iter().any(|st| st.paint.spread_method.is_some())
                     {
                         flags |= S42_SPREAD;
@@ -4468,9 +4457,7 @@ impl Document {
             return Err("Individual stroke weights require document schema 38".into());
         }
         if flags & S38_FADE_OR_GRAD != 0 {
-            return Err(
-                "Sketch Fade and gradient interpolation require document schema 38".into(),
-            );
+            return Err("Sketch Fade and gradient interpolation require document schema 38".into());
         }
         if flags & S38_MESH_OR_BRUSH != 0 {
             return Err(
@@ -4903,8 +4890,14 @@ mod fused_schema_gate_tests {
         let mut linear = Paint::blank("linear");
         linear.spread_method = Some(GradientSpread::Reflect);
         linear.stops = vec![
-            Stop { offset: 0., color: "#000000".into() },
-            Stop { offset: 1., color: "#ffffff".into() },
+            Stop {
+                offset: 0.,
+                color: "#000000".into(),
+            },
+            Stop {
+                offset: 1.,
+                color: "#ffffff".into(),
+            },
         ];
         node.fills = vec![linear.clone()];
         let doc = single_node_doc(16, node);
@@ -4942,7 +4935,9 @@ mod fused_schema_gate_tests {
     fn duplicate_invalid_image_uri_still_fails_closed() {
         let mut n1 = crate::facet::sample_node("n1", "rectangle");
         let mut p = Paint::blank("image");
-        p.image = Some(std::sync::Arc::from("data:image/png;base64,NOT_VALID_PNG_DATA!!"));
+        p.image = Some(std::sync::Arc::from(
+            "data:image/png;base64,NOT_VALID_PNG_DATA!!",
+        ));
         n1.fills = vec![p.clone()];
         let mut doc = single_node_doc(20, n1);
         let mut n2 = crate::facet::sample_node("n2", "rectangle");

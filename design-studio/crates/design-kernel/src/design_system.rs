@@ -462,9 +462,7 @@ pub fn validate_collection_inheritance(system: &DesignSystem) -> Result<(), Stri
                     .get(var_id)
                     .ok_or("Missing overridden variable")?;
                 if !ancestors.contains(v.collection.as_str()) {
-                    return Err(
-                        "Overridden variable must belong to an ancestor collection".into(),
-                    );
+                    return Err("Overridden variable must belong to an ancestor collection".into());
                 }
                 for (mode, raw_val) in mode_map {
                     if !c.modes.contains(mode) {
@@ -624,7 +622,11 @@ pub fn create_extended_collection(
     name: String,
     modes: Option<Vec<String>>,
 ) -> Result<(), String> {
-    if id.is_empty() || system.collections.contains_key(&id) || name.trim().is_empty() || name.len() > 512 {
+    if id.is_empty()
+        || system.collections.contains_key(&id)
+        || name.trim().is_empty()
+        || name.len() > 512
+    {
         return Err("Invalid collection id or name".into());
     }
     let chain = collection_inheritance_chain(system, parent_id)?;

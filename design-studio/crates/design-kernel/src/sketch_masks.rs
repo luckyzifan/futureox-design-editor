@@ -846,7 +846,15 @@ mod r5_mask_interval_tests {
             let i = (y * 260 + x) * 4;
             [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
         };
-        assert_eq!(px(40, 40), [255, 0, 0, 255], "first masked rect must render red");
-        assert_eq!(px(200, 40), [0, 0, 255, 255], "second sibling masked rect must render blue");
+        assert_eq!(
+            px(40, 40),
+            [255, 0, 0, 255],
+            "first masked rect must render red"
+        );
+        assert_eq!(
+            px(200, 40),
+            [0, 0, 255, 255],
+            "second sibling masked rect must render blue"
+        );
     }
 }
