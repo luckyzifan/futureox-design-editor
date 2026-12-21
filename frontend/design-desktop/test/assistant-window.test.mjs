@@ -106,6 +106,16 @@ test('assistant snapshots carry bounded reasoning, tools, plan and undo state', 
   assert.deepEqual(childSent.at(-1), rich)
 })
 
+test('#4860 assistant snapshots carry a bounded appearance preference', async () => {
+  const { host, state, childSent, handlers, sender } = fixture()
+  const themed = { ...state, appearance: 'dark' }
+  assert.equal((await host.open(themed)).status, 'ok')
+  assert.deepEqual(handlers.get('design-assistant:read')(sender()), themed)
+  assert.equal(host.update({ ...themed, appearance: 'light' }).status, 'ok')
+  assert.equal(childSent.at(-1).appearance, 'light')
+  await assert.rejects(host.open({ ...state, appearance: 'blue' }), /Invalid assistant appearance/)
+})
+
 test('rich assistant payloads fail closed on unbounded or unknown fields', async () => {
   const { host, state } = fixture()
   const message = (tools, extra = {}) => ({ ...state, messages: [{ id: 'm1', role: 'assistant', text: 'x', tools, ...extra }] })

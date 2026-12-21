@@ -90,13 +90,19 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   }, [tab, uiMode, id])
   const [message, setMessage] = useState<InterfaceMessageKey | ''>(''), [wheelTemporary, setWheelTemporary] = useState(false)
   const [keyboardReset, setKeyboardReset] = useState(0)
+  const [nudgeFocus, setNudgeFocus] = useState(0)
   const nudgeGuard = useRef<(() => boolean) | null>(null)
   const registerNudgeGuard = useCallback((guard: (() => boolean) | null) => { nudgeGuard.current = guard }, [])
   close.current = onClose
+  useEffect(() => {
+    if (!nudgeFocus || section !== 'input') return
+    dialog.current?.querySelector<HTMLInputElement>('.nudge-settings input[aria-invalid="true"]')?.focus({ preventScroll: true })
+  }, [nudgeFocus, section])
   const dismiss = () => {
     if (busy || closing.current) return
     if (nudgeGuard.current && !nudgeGuard.current()) {
       setSection('input')
+      setNudgeFocus(value => value + 1)
       return
     }
     closing.current = true
@@ -190,9 +196,6 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
         event.stopPropagation()
         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
         if (event.key === 'Escape') {
-          // A nested search field consumes Escape itself (clear/blur); it must
-          // not close the whole settings dialog.
-          if ((event.target as Element | null)?.closest?.('.nomi-preset-search, .command-search-input')) return
           event.preventDefault(); if (!event.repeat) dismiss(); return
         }
         if (event.key !== 'Tab') return
