@@ -107,7 +107,7 @@ test('mixed style opacity draft retains units, original history and one undo in 
 })
 
 test('selection color labels change without rewriting authored color', async () => {
-  fixture(); await act(async () => root.render(<Panel kind="colors" />)); const before = editor.state.doc
+  fixture('rectangle', 2); await act(async () => root.render(<Panel kind="colors" />)); const before = editor.state.doc
   const field = input('选区颜色 1')
   expect(field).not.toBeNull()
   const beforeValue = field.value

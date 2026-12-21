@@ -32,6 +32,7 @@ import { growStickyNoteToText } from './sticky-note-sizing'
 import { ActionContextMenu } from './ActionContextMenu'
 import { dispatchEditorCommand } from './editor-commands'
 import { applyWholeTextStyle, baselineTextStylePatch, updateTextLayerTitle } from './text'
+import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
 
 const INSPECTOR_EDIT_TARGETS = '.properties-workspace, .properties-content, .inspector, .inspector-scroll, .text-style-panel, [data-property-section]'
 const TEXT_EDITOR_POPOVER_TARGETS = '.property-color-popover, .figma-font-popover, .figma-shared-style-popover'
@@ -365,6 +366,33 @@ export function CanvasTextEditor({
   } catch (e) {
     if (!error) queueMicrotask(() => setError(String(e)))
   }
+  const liveMeasuredWidth = (() => {
+    const s = previewDraft.sizing
+    if (previewDraft.textPath || s?.width !== 'hug' || !layout) return previewDraft.width
+    const min = s.minWidth ?? 0.01, max = s.maxWidth ?? 1e7
+    return Math.min(max, Math.max(min, Math.max(layout.width, 0.01)))
+  })()
+  const liveMeasuredHeight = (() => {
+    const s = previewDraft.sizing
+    if (previewDraft.textPath || s?.height !== 'hug' || !layout) return previewDraft.height
+    const min = s.minHeight ?? 0.01, max = s.maxHeight ?? 1e7
+    return Math.min(max, Math.max(min, Math.max(layout.height, 0.01)))
+  })()
+  useLayoutEffect(() => {
+    if (done.current || (isCurrent && !isCurrent())) return
+    if (previewDraft.sizing?.width !== 'hug' && previewDraft.sizing?.height !== 'hug') return
+    setLiveTextGeometry(editor, {
+      nodeId: node.id,
+      session: session.current,
+      page: editor.state.page,
+      documentId: document.id,
+      width: liveMeasuredWidth,
+      height: liveMeasuredHeight,
+    })
+  }, [editor, node.id, document.id, previewDraft.sizing?.width, previewDraft.sizing?.height, liveMeasuredWidth, liveMeasuredHeight, isCurrent])
+  useLayoutEffect(() => () => {
+    clearLiveTextGeometry(editor, node.id)
+  }, [editor, node.id])
   useEffect(() => {
     if (isCurrent && !isCurrent()) return
     input.current?.focus()
@@ -1214,13 +1242,13 @@ export function CanvasTextEditor({
           const field = input.current
           if (field) formatShortcut('u', field)
         }}>
-          U̲
+          <span className="rich-text-format-underline" aria-hidden="true">U</span>
         </button>
         <button type="button" title={tr('删除线')} aria-label={tr('删除线')} aria-pressed={strikeMixed ? 'mixed' : runStrikethrough} onClick={() => {
           const field = input.current
           if (field) formatShortcut('x', field)
         }}>
-          S̶
+          <span className="rich-text-format-strike" aria-hidden="true">S</span>
         </button>
         <button type="button" title={tr('粗体')} aria-label={tr('粗体')} aria-pressed={weightMixed ? 'mixed' : runWeight >= 600} onClick={() => {
           const field = input.current

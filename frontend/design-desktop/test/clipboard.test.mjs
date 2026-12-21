@@ -96,3 +96,43 @@ test('#3146 Sketch copy writes forma, SVG, 2x PNG, and text together while inter
  const back = await readDesignClipboard(clipboard, 64 * 1024)
  assert.deepEqual(back, { forma: '{"format":"forma-nodes","version":1}', text: 'Card' })
 })
+
+test('#4678 readDesignClipboard prefers structured Figma/Forma text/html over fallback image/svg+xml', async () => {
+ const figMeta = Buffer.from(JSON.stringify({ fileKey: 'k4678', pasteID: 7, dataType: 'scene' })).toString('base64')
+ const figBuf = Buffer.from('fig-kiwi\x0f\x00\x00\x00frame-nodes').toString('base64')
+ const figmaHtml = `<meta charset="utf-8"><span data-metadata="<!--(figmeta)${figMeta}(/figmeta)-->"></span><span data-buffer="<!--(figma)${figBuf}(/figma)-->"></span>`
+ const fallbackSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><rect width="100" height="40" fill="#0d99ff"/></svg>'
+
+ // Official Figma clipboard carrying BOTH image/svg+xml and text/html MUST keep structured Figma payload.
+ const bothFigmaAndSvg = new ClipboardItem({
+  'image/svg+xml': fallbackSvg,
+  'text/html': figmaHtml,
+  'text/plain': 'Card Frame',
+ })
+ assert.deepEqual(
+  await readDesignClipboard({ read: async () => [bothFigmaAndSvg] }, 64 * 1024),
+  { figma: figBuf, figmaMeta: figMeta },
+ )
+
+ // Structured data-forma-nodes HTML carrying image/svg+xml MUST keep forma payload.
+ const formaPayload = JSON.stringify({ format: 'forma-nodes', version: 1, roots: ['n1'] })
+ const formaHtml = `<div data-forma-nodes="${Buffer.from(formaPayload, 'utf8').toString('base64')}">Card</div>`
+ const bothFormaAndSvg = new ClipboardItem({
+  'image/svg+xml': fallbackSvg,
+  'text/html': formaHtml,
+ })
+ assert.deepEqual(
+  await readDesignClipboard({ read: async () => [bothFormaAndSvg] }, 64 * 1024),
+  { forma: formaPayload },
+ )
+
+ // Plain non-design HTML + image/svg+xml MUST still fall back cleanly to image/svg+xml.
+ const plainHtmlAndSvg = new ClipboardItem({
+  'text/html': '<div><p>Copied diagram</p></div>',
+  'image/svg+xml': fallbackSvg,
+ })
+ assert.deepEqual(
+  await readDesignClipboard({ read: async () => [plainHtmlAndSvg] }, 64 * 1024),
+  { svg: fallbackSvg },
+ )
+})

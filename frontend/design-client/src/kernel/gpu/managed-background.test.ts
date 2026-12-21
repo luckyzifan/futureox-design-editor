@@ -1,3 +1,4 @@
+import coverageRegistry from './coverage-pipelines.ts?raw'
 import { expect, test } from 'vitest'
 import vector from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import driverSource from './webgpu.ts?raw'
@@ -95,5 +96,9 @@ test('driver appends only under the same entry gate and changes only paint regis
   expect(driverSource).toContain("this.compositorEntries?.entry(entryPoint, constants)")
   expect(driverSource).toContain("fragment: { ...this.compositorStage(module, paintEntryPoint, this.managed ? { COMPOSITOR_MODE: 12 } : undefined), targets: [{ format: this.layerFormat }] }")
   expect(driverSource).toContain('if (this.managed) this.modePipelines.set(12, this.paintPipeline)')
-  expect(driverSource).toContain("fragment:{...this.compositorStage(module, mode===5?'maskExtrema':'fragment', mode===5?(this.compositorEntries?undefined:{}):{COMPOSITOR_MODE:mode}),targets:[{format:'r32float'}]}")
+  expect(driverSource).toContain('fragment: mode => mode === 5')
+  expect(driverSource).toContain("this.compositorStage(module, 'maskExtrema', this.compositorEntries ? undefined : {})")
+  expect(driverSource).toContain("this.compositorStage(module, 'fragment', { COMPOSITOR_MODE: mode })")
+  expect(coverageRegistry).toContain("const format = group === 'binary' ? 'rgba8unorm' : 'r32float'")
+  expect(coverageRegistry).toContain("fragment: { ...owner.fragment(mode), targets: [{ format }] }")
 })

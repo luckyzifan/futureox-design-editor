@@ -1,6 +1,7 @@
 import { readSvgEmbeddedFonts, EMBEDDED_FONT_WARNING } from './svg-font-embedding'
 import { readEditableSvgText, EDITABLE_TEXT_WARNING } from './svg-editable-text'
 import { graphemeBoundarySet } from './intl-text'
+import { localizedRuntimeError } from './runtime-error-i18n'
 import {
   blank,
   GRADIENT_SPREAD_SCHEMA,
@@ -319,7 +320,7 @@ export function svgTransform(value: string): Matrix {
         throw new Error(`不支持的 SVG 变换 ${match[1]}`)
     }
     result = multiply(result, m)
-    if (!result.every(Number.isFinite)) throw new Error('SVG 变换超出有限数值范围')
+    if (!result.every(Number.isFinite)) throw localizedRuntimeError('SVG 变换超出有限数值范围')
   }
   return result
 }
@@ -328,22 +329,22 @@ export type SvgXmlParser = (source: string) => { xml: Document; xmlError: boolea
 function stripSafeSvgDoctype(source: string): string {
   // Strictly forbid entity/DTD markup declarations to prevent XXE & Billion-Laughs.
   if (/<!(?:ENTITY|ELEMENT|ATTLIST|NOTATION)\b/i.test(source)) {
-    throw new Error('SVG 大小或声明不受支持')
+    throw localizedRuntimeError('SVG 大小或声明不受支持')
   }
   if (!/<!DOCTYPE\b/i.test(source)) return source
   const prolog =
     /^(\s*(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*)<!DOCTYPE\s+svg(?:\s+(?:PUBLIC\s+(?:"[^"<>\[\]]*"|'[^'<>\[\]]*')\s+(?:"[^"<>\[\]]*"|'[^'<>\[\]]*')|SYSTEM\s+(?:"[^"<>\[\]]*"|'[^'<>\[\]]*')))?\s*>/i
   const match = prolog.exec(source)
-  if (!match) throw new Error('SVG 大小或声明不受支持')
+  if (!match) throw localizedRuntimeError('SVG 大小或声明不受支持')
   const stripped = match[1] + source.slice(match[0].length)
-  if (/<!DOCTYPE\b/i.test(stripped)) throw new Error('SVG 大小或声明不受支持')
+  if (/<!DOCTYPE\b/i.test(stripped)) throw localizedRuntimeError('SVG 大小或声明不受支持')
   return stripped
 }
 
 export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDocument['fonts'], budget: {sourceChars:number;fontBytes:number;strictTree?:boolean} = {sourceChars:16 * 1024 * 1024,fontBytes:4 * 1024 * 1024}, xmlParser?: SvgXmlParser): ImportedDesign {
   if (!Number.isSafeInteger(budget.sourceChars) || budget.sourceChars < 1 || budget.sourceChars > 48 * 1024 * 1024 || !Number.isSafeInteger(budget.fontBytes) || budget.fontBytes < 1 || budget.fontBytes > 24 * 1024 * 1024 || (budget.sourceChars > 16 * 1024 * 1024 || budget.fontBytes > 4 * 1024 * 1024) && !budget.strictTree) throw new Error('Invalid SVG import budget')
   if (source.length > budget.sourceChars)
-    throw new Error('SVG 大小或声明不受支持')
+    throw localizedRuntimeError('SVG 大小或声明不受支持')
   source = stripSafeSvgDoctype(source)
   let xml: Document
   let xmlError = false
@@ -355,18 +356,18 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       xml = parsed.xml
       xmlError = parsed.xmlError
     } else {
-      throw new Error('SVG XML 解析器不可用')
+      throw localizedRuntimeError('SVG XML 格式无效，无法导入')
     }
   } catch {
-    throw new Error('SVG XML 格式无效，无法导入')
+    throw localizedRuntimeError('SVG XML 格式无效，无法导入')
   }
   const root = xml?.documentElement
   if (xmlError || !root || xml.getElementsByTagNameNS('*', 'parsererror').length)
-    throw new Error('SVG XML 格式无效，无法导入')
+    throw localizedRuntimeError('SVG XML 格式无效，无法导入')
   if (root.localName !== 'svg')
-    throw new Error('文件内容不是有效的 SVG 文档')
+    throw localizedRuntimeError('文件内容不是有效的 SVG 文档')
   if (Array.from(root.attributes).some((attribute) => /^on/i.test(attribute.name)))
-    throw new Error('SVG 事件脚本不能导入')
+    throw localizedRuntimeError('SVG 事件脚本不能导入')
   if (budget.strictTree) {
     const pending: Array<{element:Element;depth:number}> = [{element:root,depth:0}]; let count=0
     const supportedStyle = new Set([
@@ -954,7 +955,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     mask.name = 'SVG mask'
     mask.fills = []
     mask.mask = true
-    const defPres = svgPresentation(definition, {}, classStyles)
+    const defPres = svgPresentation(definition, style, classStyles)
     const rawMaskType = (
       defPres.inline['mask-type'] ||
       defPres.fromStylesheet['mask-type'] ||
@@ -1012,10 +1013,56 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       visit(
         child,
         mask.children,
-        clipValue ? { fill: '#ffffff', stroke: 'none' } : style,
+        clipValue ? { fill: '#ffffff', stroke: 'none' } : defPres.style,
         depth + 1,
         parentFontSize,
       )
+    }
+    if (!clipValue && rawMaskType !== 'luminance' && rawMaskType !== 'alpha') {
+      const isPureOpaqueWhite = (color: string | undefined): boolean => {
+        if (!color) return false
+        const normalized = color.trim().toLowerCase().replace(/\s+/g, '')
+        return (
+          normalized === '#fff' ||
+          normalized === '#ffffff' ||
+          normalized === '#ffffffff' ||
+          normalized === 'white' ||
+          normalized === 'rgb(255,255,255)' ||
+          normalized === 'rgba(255,255,255,1)' ||
+          normalized === 'rgba(255,255,255,1.0)'
+        )
+      }
+      const isPureWhiteAlphaMaskSubtree = (ids: string[], guard = 0): boolean => {
+        if (!ids.length || guard > 32) return false
+        for (const childId of ids) {
+          const item = doc.nodes[childId]
+          if (!item || !item.visible || item.opacity !== 1) return false
+          if (item.blend !== 'normal' && item.blend !== 'pass-through') return false
+          if (item.mask || item.effects.length > 0 || item.strokes.some((s) => s.visible && s.width > 0 && s.paint.visible && s.paint.opacity > 0)) return false
+          const visibleFills = item.fills.filter((f) => f.visible && f.opacity > 0)
+          if (item.kind === 'group' && visibleFills.length === 0) {
+            if (!isPureWhiteAlphaMaskSubtree(item.children, guard + 1)) return false
+            continue
+          }
+          if (visibleFills.length === 0) return false
+          for (const fill of visibleFills) {
+            if (fill.kind !== 'solid' || fill.opacity !== 1 || fill.blend !== 'normal' || !isPureOpaqueWhite(fill.color)) {
+              return false
+            }
+          }
+          if (item.children.length > 0 && !isPureWhiteAlphaMaskSubtree(item.children, guard + 1)) {
+            return false
+          }
+        }
+        return true
+      }
+      // Official Sketch exports standard outline masks as `<mask fill="white">`.
+      // A mask whose entire subtree is pure opaque white with no strokes/effects
+      // has identical coverage under alpha and luminance evaluation, so keep it
+      // as an alpha mask to preserve lossless `.sketch` round-trip (#4626).
+      if (isPureWhiteAlphaMaskSubtree(mask.children)) {
+        mask.maskType = 'alpha'
+      }
     }
     const at = parent.indexOf(n.id)
     parent.splice(at, 1, wrapper.id)

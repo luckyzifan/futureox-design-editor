@@ -117,6 +117,7 @@ export async function buildLayerDragExportFiles(
         jpegQuality: format === 'jpeg' ? rowOpts.jpegQuality : undefined,
         svgIncludeId: format === 'svg' ? rowOpts.svgIncludeId : undefined,
         svgOutlineText: format === 'svg' ? rowOpts.svgOutlineText : undefined,
+        svgSimplifyStroke: format === 'svg' ? rowOpts.svgSimplifyStroke : undefined,
       } : undefined)
       let blob = asset.blob
       if (customPng || customJpeg || customWebp) {

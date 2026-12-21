@@ -78,6 +78,7 @@ import {
   commitFolderExport,
   folderExportFailure,
   designCopyDefaultName,
+  exportFileByteLimit,
   inspectFolderExportTargets,
   normalizeSingleExportChoice,
   publishSingleExportFile,
@@ -1057,7 +1058,7 @@ register('set-interface-locale', async value => {
   return { status: 'ok' }
 }, false)
 const prototypeWindow = createPrototypeWindow({
-  session, BrowserWindow, ipcMain, shell, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
+  session, BrowserWindow, ipcMain, shell, nativeTheme, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
   root: rendererRoot, preload: path.join(here, 'prototype-preload.cjs'), mime: MIME,
 })
 const assistantWindow = createAssistantWindow({
@@ -1286,14 +1287,29 @@ register('pet-configure', mode => getPetHost().configure(mode), false)
 register('pet-event', event => petHost ? petHost.event(event) : { ok: true, accepted: false }, false)
 // Renderer appearance is presentation-only. The host validates it and owns
 // `nativeTheme.themeSource`; no renderer value can select another theme API.
+const appearanceState = () => ({
+  shouldUseDarkColors: nativeTheme?.shouldUseDarkColors === true,
+  themeSource: nativeTheme?.themeSource === 'light' || nativeTheme?.themeSource === 'dark' ? nativeTheme.themeSource : 'system',
+})
+const broadcastAppearance = () => {
+  const payload = appearanceState()
+  const targets = typeof BrowserWindow?.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : (window ? [window] : [])
+  for (const target of targets) {
+    if (target && !target.isDestroyed()) {
+      target.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
+      target.webContents?.send?.('design-desktop:appearance-updated', payload)
+    }
+  }
+  return payload
+}
+register('appearance-get', () => ({ status: 'ok', ...appearanceState() }), false)
 register('appearance-set', value => {
   if (value !== 'light' && value !== 'dark' && value !== 'system')
     return resultError({ code: 'INVALID' }, interfaceLocale)
   nativeTheme.themeSource = value
-  for (const target of BrowserWindow.getAllWindows()) {
-    if (!target.isDestroyed()) target.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
-  }
-  return { status: 'ok' }
+  const payload = broadcastAppearance()
+  rebuildApplicationMenu()
+  return { status: 'ok', ...payload }
 }, false)
 // Host-owned AC/battery state for render budgets. Only powerMonitor (trusted
 // main process) feeds it; the switch and the state never come from renderers.
@@ -1334,6 +1350,7 @@ const pluginHost = createDesktopPluginHost({
   getProfileRoot: () => sharedProfileRoot,
   getInterfaceLocale: () => interfaceLocale,
   getInterfaceMode: () => interfaceMode,
+  getTheme: () => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light'),
   isRendererReady: () => rendererReady,
   isClosingOrQuitting: () => closePending || quitRequested || shutdownComplete,
   isQuitRequested: () => quitRequested,
@@ -2499,13 +2516,18 @@ register('save-export-file', async value => {
   let safeName
   let safeBytes
   let safeFilters
+  let byteLimit = undefined
   try {
     safeName = sanitizeDefaultExportName(params.defaultName)
-    safeBytes = validateExportBytes(params.bytes)
+    byteLimit = exportFileByteLimit(safeName.ext, DOCUMENT_BYTE_LIMIT)
+    safeBytes = validateExportBytes(params.bytes, byteLimit)
     safeFilters = validateExportFilters(params.filters, safeName.ext, text.exportFileFilter)
   } catch (error) {
     if (error?.code === 'EXPORT_SAVE_REJECTED') {
-      return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message: text.exportSaveRejected }
+      const message = error.reason === 'size' && Number.isSafeInteger(byteLimit)
+        ? text.exportTooLargeForLimit(Math.max(1, Math.round(byteLimit / (1024 * 1024))))
+        : text.exportSaveRejected
+      return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message }
     }
     throw error
   }
@@ -2918,6 +2940,7 @@ async function buildWindow() {
       serveSourceBitmap,
       bitmapOwner: owner => largeDocuments.bitmapOwner(owner),
       recoveryDir: () => workspaceRoots.config(workspaceRoots.current).recoveryDir,
+      maxArchiveDownloadBytes: exportFileByteLimit('fig', DOCUMENT_BYTE_LIMIT),
       onProtocolFailure: () => { if (smoke) smokeProtocolFailures++ },
     })
     sessionConfigured = true
@@ -3229,6 +3252,7 @@ async function buildWindow() {
       figmaPropertyLabels,
       figmaReview,
       guidesLocked,
+      appearance: appearanceState().themeSource,
       sendCommand,
     })
     const menu = Menu.buildFromTemplate(buildApplicationMenuTemplate({
@@ -3396,7 +3420,7 @@ else {
       screen.on('display-removed', constrainWindow)
       screen.on('display-metrics-changed', constrainWindow)
       nativeTheme?.on?.('updated', () => {
-        if (window && !window.isDestroyed()) window.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
+        broadcastAppearance()
       })
       refreshWindowsJumpList()
       await createWindow()

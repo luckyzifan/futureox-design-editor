@@ -1,6 +1,7 @@
+import { sketchAlignment } from '../layout-properties'
 import { restoreSketchContainerFit } from '../sketch-container-sizing'
 import { allParents } from '../geometry'
-import { defaultLayout, defaultSizing, LAYOUT_GAP_LIMIT, node, type AutoLayout, type DesignDocument, type DesignNode } from '../model'
+import { defaultLayout, defaultSizing, LAYOUT_GAP_LIMIT, node, type AutoLayout, type DesignDocument, type DesignNode, type Sizing } from '../model'
 import { equalValue } from '../document-patch'
 import { indexSelection, assertUnlocked, assertStructuralParent, SelectionCommandError,
   prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, type SelectionGeometryState, type SelectionWrap } from './selection-command'
@@ -95,7 +96,7 @@ function childOrder(doc: DesignDocument, children: readonly string[], mode: Layo
   let i = 0
   return children.map(id => doc.nodes[id].visible && !doc.nodes[id].sizing?.absolute ? flow[i++] : id)
 }
-export interface LayoutAddPlan { pageId: string; target: string; wrapper?: DesignNode; wrap?: SelectionWrap; layout: AutoLayout; childOrder: string[]; changed: boolean }
+export interface LayoutAddPlan { pageId: string; target: string; wrapper?: DesignNode; wrap?: SelectionWrap; layout: AutoLayout; childOrder: string[]; changed: boolean; sketch?: boolean }
 export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], options: LayoutAddOptions, state: SelectionGeometryState, sketch = false): LayoutAddPlan {
   const index = layoutCommandAdmission(doc, ids); fresh(state)
   if (!['horizontal', 'vertical'].includes(options.mode) || (options.order !== undefined && !['scene', 'axis'].includes(options.order))) reject('invalid_params', 'Invalid layout mode or child order')
@@ -106,6 +107,10 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
   if (inplace && (options.id !== undefined || options.name !== undefined)) reject('invalid_params', 'id and name apply only to newly created wrappers')
   const layout = { ...defaultLayout(), ...(inplace ? target.layout : undefined), mode: options.mode }
   if (layout.mode !== 'horizontal' && layout.align === 'baseline') layout.align = 'start'
+  if (sketch) {
+    layout.justify = sketchAlignment(layout.justify) as AutoLayout['justify']
+    layout.align = sketchAlignment(layout.align) as AutoLayout['align']
+  }
   // Figma has no vertical Wrap; Sketch's vertical wrap semantics stay intact.
   if (!sketch && options.mode === 'vertical') {
     layout.wrap = false
@@ -126,7 +131,8 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
   }
   if (inplace) {
     const children = childOrder(doc, target.children, options.mode, options.order ?? 'scene')
-    return { pageId: index.pageId, target: target.id, layout, childOrder: children, changed: target.kind !== 'frame' || !equalValue(target.layout, layout) || !equalValue(target.children, children) }
+    const needsSketchTag = sketch && target.bindings?.sketchStack !== 'true'
+    return { pageId: index.pageId, target: target.id, layout, childOrder: children, changed: target.kind !== 'frame' || !equalValue(target.layout, layout) || !equalValue(target.children, children) || needsSketchTag, sketch }
   }
   const wrap = prepareSelectionWrap(doc, index.ids, state, index, { allowLayoutParent: true }), wrapper = node('frame', 0, 0, wrap.width, wrap.height)
   if (options.id !== undefined) {
@@ -137,7 +143,7 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
   if (options.name !== undefined && (!options.name.trim() || options.name.length > 200)) reject('invalid_params', 'Wrapper name must contain 1–200 characters')
   configureSelectionWrapper(wrapper, wrap); wrapper.name = options.name ?? '自动布局'
   wrapper.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
-  return { pageId: index.pageId, target: wrapper.id, wrapper, wrap, layout, childOrder: childOrder(doc, wrap.ids, options.mode, options.order ?? 'axis'), changed: true }
+  return { pageId: index.pageId, target: wrapper.id, wrapper, wrap, layout, childOrder: childOrder(doc, wrap.ids, options.mode, options.order ?? 'axis'), changed: true, sketch }
 }
 export function applyLayoutAdd(doc: DesignDocument, plan: LayoutAddPlan) {
   if (!plan.changed) return
@@ -145,9 +151,12 @@ export function applyLayoutAdd(doc: DesignDocument, plan: LayoutAddPlan) {
   const target = doc.nodes[plan.target]
   if (target.kind !== 'section') target.kind = 'frame'
   target.layout = plan.layout; target.children = [...plan.childOrder]
+  if (plan.sketch && (plan.layout.mode === 'horizontal' || plan.layout.mode === 'vertical')) {
+    target.bindings = { ...target.bindings, sketchStack: 'true' }
+  }
   restoreSketchContainerFit(doc, target)
 }
-export interface LayoutRemovePlan { pageId: string; ids: string[]; changedIds: string[] }
+export interface LayoutRemovePlan { pageId: string; ids: string[]; changedIds: string[]; sketch?: boolean }
 export function prepareLayoutRemove(doc: DesignDocument, ids: readonly string[], state: SelectionGeometryState, sketch = false): LayoutRemovePlan {
   const index = layoutCommandAdmission(doc, ids, 'remove')
   fresh(state)
@@ -161,7 +170,7 @@ export function prepareLayoutRemove(doc: DesignDocument, ids: readonly string[],
       if (s && (target.width < s.minWidth || target.width > s.maxWidth || target.height < s.minHeight || target.height > s.maxHeight)) reject('unsupported_layout_topology', 'Current geometry conflicts with min/max sizing constraints')
     }
   }
-  return { pageId: index.pageId, ids: [...ids], changedIds: ids.filter(id => active(doc.nodes[id])) }
+  return { pageId: index.pageId, ids: [...ids], changedIds: ids.filter(id => active(doc.nodes[id])), sketch }
 }
 export function applyLayoutRemove(doc: DesignDocument, plan: LayoutRemovePlan) {
   const parents = allParents(doc)
@@ -173,17 +182,25 @@ export function applyLayoutRemove(doc: DesignDocument, plan: LayoutRemovePlan) {
     // Drop them with the layout so validation and later resolution stay valid.
     if (n.bindings) {
       for (const path of Object.keys(n.bindings))
-        if (path === 'layout' || path.startsWith('layout.')) delete n.bindings[path]
+        if (path === 'layout' || path.startsWith('layout.') || path === 'sketchStack') delete n.bindings[path]
       if (!Object.keys(n.bindings).length) delete n.bindings
     }
     const parentId = parents.get(id)
-    const inActiveParent = !!parentId && !!doc.nodes[parentId] && active(doc.nodes[parentId])
+    const parent = parentId ? doc.nodes[parentId] : undefined
+    const inActiveParent = !!parent && active(parent)
+    // In Sketch, an unstacked non-graphic Frame legitimately hosts Relative children (#4620).
+    const inUnstackedFrame = !!parent && parent.kind === 'frame' && !parent.graphic && !inActiveParent
     const prev = n.sizing
+    const keepAxis = (mode: Sizing['width'] | undefined): Sizing['width'] => {
+      if (inActiveParent && (mode === 'fill' || mode === 'relative')) return mode
+      if (plan.sketch && inUnstackedFrame && mode === 'relative') return 'relative'
+      return 'fixed'
+    }
     n.sizing = {
       ...defaultSizing(),
       ...prev,
-      width: prev && inActiveParent && (prev.width === 'fill' || prev.width === 'relative') ? prev.width : 'fixed',
-      height: prev && inActiveParent && (prev.height === 'fill' || prev.height === 'relative') ? prev.height : 'fixed',
+      width: keepAxis(prev?.width),
+      height: keepAxis(prev?.height),
     }
     if (n.sizing.width !== 'relative') delete n.sizing.widthRatio
     if (n.sizing.height !== 'relative') delete n.sizing.heightRatio
@@ -197,9 +214,12 @@ export function applyLayoutRemove(doc: DesignDocument, plan: LayoutRemovePlan) {
         // Match native fit_axis: a near-zero axis coefficient skips resize.
         const widthAssigned = stretched && Math.abs(child.transform[0]) > 1e-9 && (layout.mode === 'vertical' || layout.mode === 'grid')
         const heightAssigned = stretched && Math.abs(child.transform[3]) > 1e-9 && (layout.mode === 'horizontal' || layout.mode === 'grid')
-        child.sizing = { ...sizing,
+        const nextChildSizing: Sizing = { ...sizing,
           width: sizing.width === 'fill' || (widthAssigned && sizing.width === 'hug') ? 'fixed' : sizing.width,
           height: sizing.height === 'fill' || (heightAssigned && sizing.height === 'hug') ? 'fixed' : sizing.height }
+        if (nextChildSizing.width !== 'relative') delete nextChildSizing.widthRatio
+        if (nextChildSizing.height !== 'relative') delete nextChildSizing.heightRatio
+        child.sizing = nextChildSizing
       }
       if (child.constraints) child.constraints = { ...child.constraints, referenceWidth: n.width, referenceHeight: n.height }
     }

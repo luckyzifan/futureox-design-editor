@@ -487,7 +487,7 @@ export function PaintEditor({
       {figma || inline ? <details className="paint-options">
         <summary>{paintOptionsLabel}</summary>{paintOptions}
       </details> : <div className="paint-options">{paintOptions}</div>}
-      {['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && (
+      {['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && !(figma && gradientPicker) && (
         <>
           {!figma && <label className="labeled-select">{locale === 'en' ? 'Interpolation' : '插值方法'}
             <AppSelect<'classic' | 'oklab' | 'oklch'>

@@ -984,9 +984,10 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       )
     }
     if (!p.panGestureActive) cancelPanDelivery()
-    if (atomicCanvas.current && presentation.current.setPanActive(!!p.panGestureActive))
+    if (atomicCanvas.current && presentation.current.setPanActive(!!p.panGestureActive)) {
       lastFrameSignature.current = ''
       lastSentFrame.current = null
+    }
     repaint.current()
   }, [
     props.items,

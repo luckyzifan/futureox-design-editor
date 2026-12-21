@@ -45,6 +45,7 @@ import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-styl
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
+import { getLiveTextGeometry, subscribeLiveTextGeometry } from './live-text-geometry'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
 import { clearWholeTextRunColor, setWholeTextFontSize, wholeTextRunValues } from './text'
@@ -71,7 +72,7 @@ import { LayoutPanel } from './LayoutPanel'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { hasClosedVectorPath, readVectorFillRule, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
-import { dispatchEditorCommand } from './editor-commands'
+import { convertFigmaContainerType, dispatchEditorCommand } from './editor-commands'
 import { desktopBridge } from './desktop'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
@@ -92,7 +93,7 @@ import {
 import { SketchPointControls } from './SketchPointControls'
 import { FigmaVectorPointControls } from './FigmaVectorPointControls'
 import { frameEdgeDisplayLocal, sketchFrameDistance, sketchFrameEdges, sketchNestedFramePins } from './sketch-frame-distance'
-import { memo, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, Palette, Crosshair } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
@@ -157,6 +158,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const shortcutProfile = useShortcutProfile()
   const shortcutProfileMode = useShortcutProfileMode()
   const { locale, tr } = usePropertyText()
+  const subscribeLiveText = useCallback(
+    (listener: () => void) => subscribeLiveTextGeometry(editor, listener),
+    [editor],
+  )
   const [context, setContext] = useState<{ x: number; y: number } | null>(null)
   const [rowContext, setRowContext] = useState<
     | { kind: 'paint'; field: StyleField; index: number; itemId: string; x: number; y: number }
@@ -192,6 +197,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       && liveGeometry.session === editor.sessionGeneration && liveGeometry.page === s.page
       && liveGeometry.documentId === s.doc.id
       ? liveGeometry.patches[activeNodeId] : undefined
+  })
+  const liveTextGeometry = useSyncExternalStore(subscribeLiveText, () => {
+    const live = getLiveTextGeometry(editor)
+    return activeNodeId && live && !editor.interactionActive
+      && live.session === editor.sessionGeneration && live.page === s.page
+      && live.documentId === s.doc.id && live.nodeId === activeNodeId
+      ? live : undefined
   })
   const editTargets = (targets: string[], fn: Parameters<Editor['updateProperties']>[1], label: string) =>
     editor.updateProperties(targets, (node, doc) => {
@@ -432,11 +444,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const autoLayoutLabel = tr(hasAutoLayout ? '移除自动布局' : '添加自动布局')
   const parents = editor.parentMap(s.doc)
   const layerLocked = isEffectivelyLocked(s.doc, n.id, parents)
-  const liveNode = livePatch ? {
+  const activeLive = livePatch ?? liveTextGeometry
+  const liveNode = activeLive ? {
     ...n,
-    ...(livePatch.transform ? { transform: livePatch.transform } : {}),
-    ...(livePatch.width !== undefined ? { width: livePatch.width } : {}),
-    ...(livePatch.height !== undefined ? { height: livePatch.height } : {}),
+    ...(activeLive.transform ? { transform: activeLive.transform } : {}),
+    ...(activeLive.width !== undefined ? { width: activeLive.width } : {}),
+    ...(activeLive.height !== undefined ? { height: activeLive.height } : {}),
   } : n
   const geometryDocument = liveNode === n ? s.doc : { ...s.doc, nodes: { ...s.doc.nodes, [n.id]: liveNode } }
   const sketchPropertyLock = uiMode === 'sketch' && layerLocked
@@ -558,9 +571,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const insideBooleanParent = booleanParent?.booleanOperation ? booleanParent : undefined
   const positionFixedByStack = constraintFlow && !n.sizing?.absolute
   const frameEdgeFields = frameEdges ? <fieldset className="geometry-frame-edges" disabled={positionFixedByStack}>
-    <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label="距画框右边" caption="右"
+    <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label={tr("距画框右边")} caption={locale === 'en' ? 'R' : '右'}
       value={frameEdges.right * units.parentX} onChange={value => writeFrameEdge('right', value)} />
-    <NumberField historyLabel="距画框下边" diagnosticFamily={2} unit="length" label="距画框下边" caption="下"
+    <NumberField historyLabel="距画框下边" diagnosticFamily={2} unit="length" label={tr("距画框下边")} caption={locale === 'en' ? 'B' : '下'}
       value={frameEdges.bottom * units.parentY} onChange={value => writeFrameEdge('bottom', value)} />
   </fieldset> : null
   const angleField = <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={tr("旋转 °")}
@@ -793,7 +806,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const canRepeat = !n.mask && n.kind !== 'slice'
   const extraLayerControls = <>
     <VectorBrushPanel editor={editor} node={n} />
-    {(n.pathOffset !== undefined || s.tool === 'offset-path') &&
+    {n.pathOffset !== undefined && s.tool !== 'offset-path' &&
       <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
     <BoardPanel editor={editor} node={n} />
     {(canRepeat || !!n.repeat) && <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
@@ -900,7 +913,29 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     <aside className="inspector" data-node-id={n.id} data-node-name={n.name} data-geometry-mode={uiMode} data-sketch-locked={sketchPropertyLock || undefined} aria-label={propertyOwnerLabel(n.name, locale)}>
       <div className={uiMode === 'figma' ? 'panel-tabs property-selection-context' : 'panel-tabs'}>
         {uiMode === 'figma' ? <div className="property-selection-title">
-          <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
+          {(n.kind === 'frame' || n.kind === 'group' || n.kind === 'section') &&
+            !n.component && !n.componentSet && !n.instance && !n.instanceOrigin && !n.booleanOperation && !dormant && !n.graphic ? (
+            <AppSelect<'frame' | 'group' | 'section'>
+              className="figma-container-type"
+              ariaLabel={locale === 'en' ? 'Container type' : '容器类型'}
+              triggerTestId="figma-container-type-select"
+              menuTestId="figma-container-type-menu"
+              disabled={s.busy || editor.interactionActive || layerLocked}
+              value={n.kind}
+              options={([['frame', '画框', 'Frame'], ['group', '编组', 'Group'], ['section', '分区', 'Section']] as const)
+                .map(([target, zh, en]) => ({
+                  value: target,
+                  label: locale === 'en' ? en : zh,
+                  disabled: !canChangeSketchContainer(s.doc, n, constraintParent, target),
+                }))}
+              onChange={next => {
+                if (next === n.kind) return
+                convertFigmaContainerType(editor, next)
+              }}
+            />
+          ) : (
+            <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
+          )}
         </div> : (n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') &&
           !n.component && !n.componentSet && !n.instance && !n.booleanOperation && !dormant ? (
           <AppSelect<string>
@@ -983,6 +1018,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll" onContextMenu={handleInspectorRowContextMenu}>
         <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
+        {n.kind !== 'slice' && s.tool === 'offset-path' &&
+          <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} activeTool />}
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {insideBooleanParent && (
           <div className="boolean-parent-banner" data-testid="boolean-parent-banner" data-parent-id={insideBooleanParent.id}>
@@ -1343,7 +1380,42 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   applyLabel="应用文字变量" boundPrefix={{ zh: '文字变量', en: 'Text variable' }} unbindLabel="解除文字变量"
                   searchLabel="搜索文字变量" filterLabel="文字变量集合" listLabel="文字变量" emptyLabel="没有匹配的文字变量" />
               </> : <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />}
-              {n.textPath&&<><NumberField historyLabel="沿路径偏移" diagnosticFamily={2} unit="number" label={tr("沿路径偏移")} value={n.textPath.offset} onChange={v=>update(n=>{n.textPath!.offset=v})}/><NumberField historyLabel="路径基线偏移" diagnosticFamily={2} unit="number" label={tr("路径基线偏移")} value={n.textPath.normal} onChange={v=>update(n=>{n.textPath!.normal=v})}/><label><input type="checkbox" checked={n.textPath.reverse} onChange={e=>update(n=>{n.textPath!.reverse=e.target.checked})}/>{tr("反向路径")}</label><button type="button" data-testid="detach-text-path" onClick={()=>update(target=>{delete target.textPath},'解除路径文本')}>{locale==='en'?'Remove from path':'从路径移除'}</button></>}
+              {n.textPath && (
+                <div className="text-path-controls" data-testid="text-path-controls">
+                  <NumberField
+                    historyLabel="沿路径偏移"
+                    diagnosticFamily={2}
+                    unit="number"
+                    label={tr("沿路径偏移")}
+                    value={n.textPath.offset}
+                    onChange={v => update(target => { if (target.textPath) target.textPath.offset = v })}
+                  />
+                  <NumberField
+                    historyLabel="路径基线偏移"
+                    diagnosticFamily={2}
+                    unit="number"
+                    label={tr("路径基线偏移")}
+                    value={n.textPath.normal}
+                    onChange={v => update(target => { if (target.textPath) target.textPath.normal = v })}
+                  />
+                  <label className="check-row text-path-reverse-row">
+                    <input
+                      type="checkbox"
+                      checked={n.textPath.reverse}
+                      onChange={e => update(target => { if (target.textPath) target.textPath.reverse = e.target.checked })}
+                    />
+                    <span>{tr("反向路径")}</span>
+                  </label>
+                  <button
+                    type="button"
+                    className="text-path-detach-btn"
+                    data-testid="detach-text-path"
+                    onClick={() => update(target => { delete target.textPath }, '解除路径文本')}
+                  >
+                    {tr("从路径移除")}
+                  </button>
+                </div>
+              )}
               {(() => {
                 // The size field reads the effective value across the runs
                 // (#4729); mixed run sizes use the Mixed presentation.
@@ -1406,28 +1478,30 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     update(target => { target.booleanOperation = op }, '切换布尔运算')
                   }}
                 >
-                  {booleanOperationLabel(op, locale)}
+                  {booleanOperationLabel(op, locale, uiMode)}
                 </button>
               ))}
             </div>
-            <AppSelect<NonNullable<DesignNode['booleanOperation']>>
-              ariaLabel={tr("布尔运算")}
-              minMenuWidth={180}
-              value={n.booleanOperation}
-              options={[
-                { value: 'compoundNonzero', label: tr("复合路径（非零绕组）") },
-                { value: 'compoundEvenodd', label: tr("复合路径（奇偶规则）") },
-                ...(['union', 'subtract', 'intersect', 'exclude'] as const).map((op) => ({
-                  value: op,
-                  label: booleanOperationLabel(op, locale),
-                })),
-              ]}
-              onChange={(value) =>
-                update((target) => {
-                  target.booleanOperation = value
-                })
-              }
-            />
+            {(uiMode !== 'sketch' || n.booleanOperation === 'compoundNonzero' || n.booleanOperation === 'compoundEvenodd') && (
+              <AppSelect<NonNullable<DesignNode['booleanOperation']>>
+                ariaLabel={tr("布尔运算")}
+                minMenuWidth={180}
+                value={n.booleanOperation}
+                options={[
+                  { value: 'compoundNonzero', label: tr("复合路径（非零绕组）") },
+                  { value: 'compoundEvenodd', label: tr("复合路径（奇偶规则）") },
+                  ...(['union', 'subtract', 'intersect', 'exclude'] as const).map((op) => ({
+                    value: op,
+                    label: booleanOperationLabel(op, locale, uiMode),
+                  })),
+                ]}
+                onChange={(value) =>
+                  update((target) => {
+                    target.booleanOperation = value
+                  })
+                }
+              />
+            )}
             {n.children.length > 0 && (
               <div className="boolean-children-list" data-testid="boolean-children-list">
                 <span className="boolean-children-label">{locale === 'en' ? `Operands (${n.children.length})` : `可逆子层 (${n.children.length})`}</span>

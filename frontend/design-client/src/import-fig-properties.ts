@@ -114,7 +114,7 @@ export function figExportSettings(value: unknown, allowAbsolute = false): {
     // that still alter output outside our supported export controls.
     incomplete ||= (item.useAbsoluteBounds !== undefined && typeof item.useAbsoluteBounds !== 'boolean') ||
       (!supportsLayerRasterRegion(format) && (item.useAbsoluteBounds === true || item.contentsOnly === false)) ||
-      item.svgSimplifyStroke === false || item.svgAnimated === true ||
+      item.svgAnimated === true ||
       item.svgForceStrokeMasks === true || item.svgDataName === true ||
       item.useBicubicSampler === true ||
       (item.colorProfile !== undefined && !['DOCUMENT', 'SRGB', 'DISPLAY_P3', 'DISPLAY_P3_V4'].includes(item.colorProfile))

@@ -95,7 +95,7 @@ Futureox Design 是面向界面排版、矢量绘制和本地设计文件的开�
 
 ## 快速开始
 
-准备 Git、[Rust 工具链](rust-toolchain.toml)、Bun 1.4+、Node.js 24+ 和 Python 3。
+准备 Git、[Rust 工具链](rust-toolchain.toml)、Bun 1.4+、Node.js 26+ 和 Python 3。
 
 原生构建还需平台编译工具。macOS 使用 Xcode Command Line Tools，Windows 使用 MSVC 和 Windows SDK，Linux 使用 GCC 或 Clang 及开发头文件。原生构建需要支持 C++17 的编译器，Zig 用于可选的交叉编译检查。
 

@@ -1,5 +1,6 @@
 import { documentCapacity, WASM_ADDRESS_BYTES } from './document-capacity'
 import { assertImportInputBytes } from './import-input-policy'
+import { localizedRuntimeError } from './runtime-error-i18n'
 import { Inflate } from 'fflate'
 
 /** One zip member still cannot inflate past this ceiling. Issue #1362's
@@ -31,7 +32,7 @@ export function isFigCanvasHeader(bytes: Uint8Array): boolean {
 /** Native `sketch::archive::total_bytes_for`: trusted memory, clamped to the
  * wasm32 address ceiling. Not a fixed 64 MiB product quota. */
 export function figArchiveBudget(memoryBytes = documentCapacity().memoryBytes) {
-  if (!Number.isSafeInteger(memoryBytes) || memoryBytes < 16) throw new Error('FIG 归档预算无效')
+  if (!Number.isSafeInteger(memoryBytes) || memoryBytes < 16) throw localizedRuntimeError('FIG 归档预算无效')
   const total = Math.min(WASM_ADDRESS_BYTES, Math.max(ARCHIVE_TOTAL_FLOOR, memoryBytes))
   return {
     total,
@@ -45,7 +46,7 @@ function budgetLabel(bytes: number) {
 }
 const RATIO_LIMIT = 200
 const SMALL_ENTRY = 4096
-const fail = (reason: string): never => { throw new Error(`无效 FIG 归档：${reason}`) }
+const fail = (reason: string): never => { throw localizedRuntimeError(`无效 FIG 归档：${reason}`) }
 // Slicing-by-8 CRC32 tables: the same polynomial and bit-exact result as the
 // byte-at-a-time loop, consuming eight input bytes per recurrence.
 const crcTables: Uint32Array[] = []

@@ -551,7 +551,15 @@ fn chinese_text_exports_cid_font_text_operators() {
     assert!(text.contains("/FontFile2"), "TrueType glyph outlines embed");
     assert!(text.contains("/CIDFontType2"));
     assert!(text.contains("/CIDToGIDMap/Identity"));
-    assert!(text.contains("/FontName/NotoSansSC"));
+    assert!(
+        text.contains("+NotoSansSC") && text.contains("/FontName/"),
+        "TrueType font embeds with deterministic 6-letter PDF subset tag"
+    );
+    assert!(
+        pdf.len() < 100_000,
+        "subsetted PDF must shrink from ~11 MB to < 100 KB, got {} bytes",
+        pdf.len()
+    );
     assert!(text.contains("/Font << /F0"), "page carries font resources");
     let content = content_stream(&pdf);
     assert!(content.contains("BT\n"), "{content:.300}");
@@ -1753,7 +1761,9 @@ fn pdf_export_reflects_leading_trim_hanging_punctuation_and_hanging_list() {
     );
     let plain_node: Node = serde_json::from_value(plain_n.clone()).unwrap();
     let trimmed_node: Node = serde_json::from_value(trimmed_n.clone()).unwrap();
-    let plain_layout = fonts.node_layout(&plain_node, Some(plain_node.width)).unwrap();
+    let plain_layout = fonts
+        .node_layout(&plain_node, Some(plain_node.width))
+        .unwrap();
     let trimmed_layout = fonts
         .node_layout(&trimmed_node, Some(trimmed_node.width))
         .unwrap();
@@ -1778,7 +1788,9 @@ fn pdf_export_reflects_leading_trim_hanging_punctuation_and_hanging_list() {
         json!({"textStyle": {"list": "bullet", "hangingList": true}}),
     );
     let list_node: Node = serde_json::from_value(list_n.clone()).unwrap();
-    let list_layout = fonts.node_layout(&list_node, Some(list_node.width)).unwrap();
+    let list_layout = fonts
+        .node_layout(&list_node, Some(list_node.width))
+        .unwrap();
     assert!(list_layout.list_markers[0].x < -1.0);
     assert!(list_layout.glyphs[0].x.abs() < 1e-6);
     let mut list_engine = Engine::new();
@@ -1923,7 +1935,9 @@ fn r5_4574_pdf_export_fill_rule_isolation_sibling_strokes_and_p3_image() {
         "pages": [{"id": "p", "name": "page", "children": ["box"], "background": "#ffffff"}],
         "nodes": { "box": stroke_box }
     });
-    stroke_engine.load_document(&stroke_doc.to_string()).unwrap();
+    stroke_engine
+        .load_document(&stroke_doc.to_string())
+        .unwrap();
     let stroke_pdf = stroke_engine.export_pdf_vector(&opts).unwrap();
     assert_xref_offsets(&stroke_pdf);
     let stroke_stream = content_stream(&stroke_pdf);
@@ -1934,5 +1948,149 @@ fn r5_4574_pdf_export_fill_rule_isolation_sibling_strokes_and_p3_image() {
     assert!(
         stroke_stream.contains("Do\n"),
         "gradient border form must still be emitted alongside sibling stroke:\n{stroke_stream}"
+    );
+}
+
+#[test]
+fn issue_4680_multipage_pdf_book_subsets_truetype_font_with_tounicode_and_widths() {
+    let mut engine = Engine::new();
+    engine.load_font(&kernel_font_bytes()).unwrap();
+    let frame = |id: &str, x: f64, children: Vec<&str>| {
+        json!({
+            "id": id,
+            "kind": "frame",
+            "name": id,
+            "width": 200.0,
+            "height": 120.0,
+            "transform": [1, 0, 0, 1, x, 0],
+            "fills": [{"kind": "solid", "color": "#ffffff"}],
+            "children": children
+        })
+    };
+    let label = |id: &str, text: &str| {
+        json!({
+            "id": id,
+            "kind": "text",
+            "text": text,
+            "fontSize": 16.0,
+            "width": 180.0,
+            "height": 28.0,
+            "transform": [1, 0, 0, 1, 10, 20],
+            "fills": [{"kind": "solid", "color": "#111111"}]
+        })
+    };
+    let doc = json!({
+        "schemaVersion": 20,
+        "id": "pdf-book-4680",
+        "name": "pdf-book-4680",
+        "pages": [{"id": "p1", "name": "Page 1", "background": "#ffffff", "children": ["f1", "f2", "f3", "f4"]}],
+        "nodes": {
+            "f1": frame("f1", 0.0, vec!["t1"]),
+            "f2": frame("f2", 240.0, vec!["t2"]),
+            "f3": frame("f3", 480.0, vec![]),
+            "f4": frame("f4", 720.0, vec![]),
+            "t1": label("t1", "Scale Me"),
+            "t2": label("t2", "Low Contrast")
+        }
+    });
+    engine.load_document(&doc.to_string()).unwrap();
+    let pages: Vec<crate::pdf_export::PdfBookPageSpec> =
+        [("f1", 0.0), ("f2", 240.0), ("f3", 480.0), ("f4", 720.0)]
+            .into_iter()
+            .map(|(id, origin_x)| crate::pdf_export::PdfBookPageSpec {
+                page_id: "p1".into(),
+                node_ids: vec![id.into()],
+                origin_x,
+                origin_y: 0.0,
+                width: 200.0,
+                height: 120.0,
+                background: Some("#ffffff".into()),
+                raster_png_data_uri: None,
+                world_to_page: None,
+            })
+            .collect();
+    let pdf = engine.export_pdf_vector_pages(&pages).unwrap();
+    let pdf_again = engine.export_pdf_vector_pages(&pages).unwrap();
+    assert_eq!(
+        pdf, pdf_again,
+        "subsetted PDF book output must be deterministic"
+    );
+    assert_xref_offsets(&pdf);
+    assert!(
+        pdf.len() < 100_000,
+        "4-page 2-word NotoSansSC PDF must shrink from ~11.27 MB to < 100 KB, got {} bytes",
+        pdf.len()
+    );
+
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("/Count 4"));
+    assert!(text.contains("/FontFile2"));
+    assert!(text.contains("+NotoSansSC"));
+
+    // Decompress the embedded FontFile2 stream and verify it parses as a valid
+    // TrueType font containing every glyph from BOTH page 1 and page 2.
+    let font_ref_marker = "/FontFile2 ";
+    let ref_pos = text.find(font_ref_marker).expect("FontFile2 ref");
+    let obj_num: usize = text[ref_pos + font_ref_marker.len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let obj_header = format!("{obj_num} 0 obj\n");
+    let obj_start = pdf
+        .windows(obj_header.len())
+        .position(|w| w == obj_header.as_bytes())
+        .expect("font file obj");
+    let stream_marker = b"stream\n";
+    let stream_start = obj_start
+        + pdf[obj_start..]
+            .windows(stream_marker.len())
+            .position(|w| w == stream_marker)
+            .expect("font stream")
+        + stream_marker.len();
+    let endstream_marker = b"\nendstream";
+    let stream_end = stream_start
+        + pdf[stream_start..]
+            .windows(endstream_marker.len())
+            .position(|w| w == endstream_marker)
+            .expect("font endstream");
+    let font_raw = miniz_oxide::inflate::decompress_to_vec_zlib(&pdf[stream_start..stream_end])
+        .expect("valid zlib FontFile2 stream");
+    let subset_face = ttf_parser::Face::parse(&font_raw, 0).expect("valid subsetted TrueType font");
+    let orig_bytes = kernel_font_bytes();
+    let orig_face = ttf_parser::Face::parse(&orig_bytes, 0).unwrap();
+    let widths = width_table(&pdf);
+    for ch in "ScaleMeLowContrast".chars() {
+        let gid = orig_face.glyph_index(ch).expect("orig glyph");
+        assert!(
+            widths.contains_key(&gid.0),
+            "multi-page /W table must include gid {} for '{ch}'",
+            gid.0
+        );
+        assert_eq!(
+            subset_face.glyph_hor_advance(gid),
+            orig_face.glyph_hor_advance(gid),
+            "subset advance must match original for '{ch}'"
+        );
+        assert_eq!(
+            subset_face.glyph_bounding_box(gid),
+            orig_face.glyph_bounding_box(gid),
+            "subset bbox must match original for '{ch}'"
+        );
+    }
+
+    // Round-trip via pdf_import to confirm text remains selectable/extractable.
+    let imported = crate::pdf_import::import_pdf(&pdf).expect("subsetted PDF imports cleanly");
+    let extracted_text: String = imported
+        .nodes
+        .values()
+        .filter(|n| n.kind == "text")
+        .map(|n| n.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        extracted_text.contains("Scale Me") && extracted_text.contains("Low Contrast"),
+        "ToUnicode CMap must preserve selectable/copyable text, got: {extracted_text:?}"
     );
 }

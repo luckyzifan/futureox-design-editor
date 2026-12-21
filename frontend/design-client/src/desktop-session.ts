@@ -1254,6 +1254,15 @@ export class DesktopSession {
     this.resetResidentCodec()
     return true
   }
+  /** Drop inactive cached workspace documents, previews and codec mirrors on
+   * explicit memory reclaim or host `over` memory pressure. */
+  reclaimInactiveMemory() {
+    if (this.disposed) return false
+    this.workspacePager.clear()
+    this.workspacePreviews.clear()
+    this.visitPreview = undefined
+    return this.releaseRetainedDocumentMemory()
+  }
   private async encode(document: DesignDocument) {
     return materializeDocumentJson(await this.encodeText(document))
   }

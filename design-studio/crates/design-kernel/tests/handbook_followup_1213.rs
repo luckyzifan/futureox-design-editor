@@ -492,8 +492,8 @@ fn fig_preserve3d_omits_ghost_perspective_and_layout_bounds_round_trip_2610_2612
     let child_json = &stack_json["layers"][0];
     assert_eq!(child_json["flexItem"]["_class"], "MSImmutableFlexItem");
     assert_eq!(child_json["flexItem"]["alignSelf"], 1);
-    assert_eq!(child_json["minSize"], json!({"width": 80.0}));
-    assert_eq!(child_json["maxSize"], json!({"width": 240.0}));
+    assert_eq!(child_json["minSize"], json!("{80, 0}"));
+    assert_eq!(child_json["maxSize"], json!("{240, 0}"));
 
     let sketch_reopened = import_sketch_report(&sketch_bytes).unwrap().document;
     let sketch_item = sketch_reopened

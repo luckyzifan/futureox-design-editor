@@ -3,7 +3,7 @@
 // The renderer receives bytes, never a filesystem path, and can never specify
 // or override the FFmpeg executable path.
 import { randomUUID } from 'node:crypto'
-import { execFile, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { accessSync, constants as fsConstants, statSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -98,12 +98,27 @@ function isAbsolutePlatformPath(candidate, platform) {
   return platform === 'win32' ? path.win32.isAbsolute(candidate) : path.posix.isAbsolute(candidate)
 }
 
+const ffmpegProbeCache = new Map()
 function defaultExecutableCheck(candidate, platform) {
+  let info
   try {
-    if (!statSync(candidate).isFile()) return false
+    info = statSync(candidate)
+    if (!info.isFile()) return false
     if (platform !== 'win32') accessSync(candidate, fsConstants.X_OK)
+  } catch {
+    return false
+  }
+  const stamp = `${info.size}:${info.mtimeMs}`
+  const cached = ffmpegProbeCache.get(candidate)
+  if (cached && cached.stamp === stamp) return cached.ok
+  try {
+    // Verify the resolved binary can actually launch (guards against wrong-arch,
+    // missing shared libraries, or quarantined executables on macOS/Linux).
+    execFileSync(candidate, ['-version'], { timeout: 2500, stdio: 'ignore', windowsHide: true })
+    ffmpegProbeCache.set(candidate, { stamp, ok: true })
     return true
   } catch {
+    ffmpegProbeCache.set(candidate, { stamp, ok: false })
     return false
   }
 }

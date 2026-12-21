@@ -291,7 +291,7 @@ test('#3553 Sketch multi-select export presets is an app listbox and applies the
   }
 })
 
-test('#3553 English Sketch export presets listbox keeps its copy and Figma layout keeps the control hidden', async () => {
+test('#3553 English export presets listbox keeps its copy in both Sketch and Figma layouts (#4645)', async () => {
   const founder = textNode('Founder', 0, 'center')
   const jemima = textNode('Jemima', 140, 'center')
   await mountInspector('sketch', 'en', [founder, jemima])
@@ -313,7 +313,7 @@ test('#3553 English Sketch export presets listbox keeps its copy and Figma layou
   host = undefined
 
   await mountInspector('figma', 'en', [founder, jemima])
-  expect(host!.querySelector('button[aria-label="Export presets for selection"]')).toBeNull()
+  expect(host!.querySelector('button[aria-label="Export presets for selection"]')).not.toBeNull()
   expect(host!.querySelector('select[aria-label="Export presets for selection"]')).toBeNull()
 })
 

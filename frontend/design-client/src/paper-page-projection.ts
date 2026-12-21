@@ -4,25 +4,27 @@ import type { DesignDocument, Page } from './model'
  * the owner of nodes, pages and prepared bytes. */
 export type PaperPageProjection = Readonly<{
   source: DesignDocument
-  pageId: string
-  page: Page
+  pages: readonly Page[]
   background: string
 }>
 
 const projections = new WeakMap<DesignDocument, PaperPageProjection>()
 
-export function registerPaperPageProjection(projected: DesignDocument, source: DesignDocument, page: Page, background: string) {
-  projections.set(projected, { source, pageId: page.id, page, background })
+export function registerPaperPageProjection(
+  projected: DesignDocument,
+  source: DesignDocument,
+  pages: readonly Page[],
+  background: string,
+) {
+  projections.set(projected, { source, pages, background })
 }
 
 export function paperPageProjection(document: DesignDocument): PaperPageProjection | undefined {
   return projections.get(document)
 }
 
-/** Derive the exact JSON for a paper projection from its authored prepared
- * JSON without serializing the full document again. The validated JSON is a
- * plain JSON.stringify output, so only the target page's background value
- * changes; any unexpected layout falls back to ordinary serialization. */
+/** Derive the exact JSON for a single-page paper projection from its authored
+ * prepared JSON without serializing the full document again. */
 export function projectPreparedPageBackground(json: string, page: Page, background: string): string | undefined {
   if (page.background === background) return json
   const pageJson = JSON.stringify(page)
@@ -33,4 +35,21 @@ export function projectPreparedPageBackground(json: string, page: Page, backgrou
   if (relative < 0 || pageJson.indexOf(oldField, relative + oldField.length) >= 0) return
   const at = start + relative
   return `${json.slice(0, at)}"background":${JSON.stringify(background)}${json.slice(at + oldField.length)}`
+}
+
+/** Derive the exact JSON for a whole-document paper projection by replacing
+ * only the top-level `"pages":[...]` array once instead of serializing the
+ * full document graph again. Fails closed (`undefined`) if `"pages":[...]`
+ * is not uniquely located. */
+export function projectPreparedPageBackgrounds(
+  json: string,
+  sourcePages: readonly Page[],
+  projectedPages: readonly Page[],
+): string | undefined {
+  if (sourcePages === projectedPages) return json
+  const oldPagesJson = `"pages":${JSON.stringify(sourcePages)}`
+  const start = json.indexOf(oldPagesJson)
+  if (start < 0 || json.indexOf(oldPagesJson, start + oldPagesJson.length) >= 0) return
+  const newPagesJson = `"pages":${JSON.stringify(projectedPages)}`
+  return `${json.slice(0, start)}${newPagesJson}${json.slice(start + oldPagesJson.length)}`
 }
