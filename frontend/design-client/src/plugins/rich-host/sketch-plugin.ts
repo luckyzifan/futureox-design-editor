@@ -999,6 +999,11 @@ function __createSketchRuntime(figma) {
       origClearTimeout(id)
       flushAndMaybeClose()
     }
+    // Keep immediates in the existing bounded Sketch timer/command lifetime.
+    globalThis.setImmediate = function (callback, ...args) {
+      return globalThis.setTimeout(callback, 0, ...args)
+    }
+    globalThis.clearImmediate = function (id) { globalThis.clearTimeout(id) }
   }
 
   async function hydrateSettings() {
