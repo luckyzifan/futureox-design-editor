@@ -620,7 +620,7 @@ fn resize(n: &mut Node, width: f64, height: f64) {
     // than adjusting only the first intrinsic measurement. Parent layout can
     // subsequently place the box explicitly; standalone text retains its
     // actual start/center/end anchor, also under rotation or shear.
-    let shift = if n.kind == "text" && s.width == SizeMode::Hug {
+    let shift = if n.kind == "text" && n.text_path.is_none() && s.width == SizeMode::Hug {
         (n.width - w) * text_anchor_factor(n)
     } else {
         0.
@@ -635,7 +635,7 @@ pub(crate) fn would_resize_noop(n: &Node, width: f64, height: f64) -> bool {
     let s = n.sizing_value();
     let w = width.clamp(s.min_width, s.max_width);
     let h = height.clamp(s.min_height, s.max_height);
-    let shift = if n.kind == "text" && s.width == SizeMode::Hug {
+    let shift = if n.kind == "text" && n.text_path.is_none() && s.width == SizeMode::Hug {
         (n.width - w) * text_anchor_factor(n)
     } else {
         0.
@@ -657,7 +657,10 @@ fn size_text_cached<F: TextMetrics>(
     cache: &mut std::collections::HashMap<(String, Option<u64>), (f64, f64)>,
 ) -> Result<bool, String> {
     let s = n.sizing_value();
-    if n.kind != "text" || (s.width != SizeMode::Hug && s.height != SizeMode::Hug) {
+    if n.kind != "text"
+        || n.text_path.is_some()
+        || (s.width != SizeMode::Hug && s.height != SizeMode::Hug)
+    {
         return Ok(false);
     }
     let measure_cached =

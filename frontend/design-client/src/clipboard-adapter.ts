@@ -6,7 +6,7 @@ export const MAX_CLIPBOARD_IMAGE_BYTES = 24 * 1024 * 1024
 export const CLIPBOARD_TEXT_PREFIX = 'FORMA-NODES-V1\n'
 export const CLIPBOARD_FORMA_TYPE = 'web application/x-forma-nodes-v1'
 const nativePngType = 'web application/x-forma-png-v1'
-const priority = [CLIPBOARD_FORMA_TYPE, 'application/x-forma-nodes-v1', nativePngType, 'image/svg+xml', 'text/html', 'image/png', 'image/jpeg', 'image/webp', 'text/plain'] as const
+const priority = [CLIPBOARD_FORMA_TYPE, 'application/x-forma-nodes-v1', nativePngType, 'text/html', 'image/svg+xml', 'image/png', 'image/jpeg', 'image/webp', 'text/plain'] as const
 const figmaBufferRe = /(?:<!--|&lt;!--)\(figma\)([A-Za-z0-9+/=\s]+?)(?:\(\/figma\))?(?:-->|--&gt;)/
 const figmaMetaRe = /(?:<!--|&lt;!--)\(figmeta\)([A-Za-z0-9+/=\s]+?)(?:\(\/figmeta\))?(?:-->|--&gt;)/
 const base64Re = /^[A-Za-z0-9+/]+={0,2}$/
@@ -53,7 +53,7 @@ export function extractInlineSvg(html: string) {
   return null
 }
 
-function extractHtmlClipboard(html: string): DesktopClipboard | { htmlPng: string } | null {
+function extractHtmlClipboard(html: string): DesktopClipboard | { htmlSvg: string } | { htmlPng: string } | null {
   const graph = /data-forma-nodes=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1]
   if (graph && graph.length % 4 !== 1 && base64Re.test(graph)) {
     const binary = atob(graph)
@@ -73,7 +73,7 @@ function extractHtmlClipboard(html: string): DesktopClipboard | { htmlPng: strin
     }
   }
   const svg = extractInlineSvg(html)
-  if (svg !== null) return { svg }
+  if (svg !== null) return { htmlSvg: svg }
   const png = /data-forma-png=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1]
   if (png && png.length % 4 !== 1 && base64Re.test(png)) return { htmlPng: png }
   return null
@@ -104,11 +104,15 @@ export async function readEditorClipboard(): Promise<DesktopClipboard | null> {
     try { items = await clipboard.read() }
     catch (error) { if (!unsupported(error)) throw error; return readTextOnly(clipboard) }
     if (items.length > 16) throw new Error('剪贴板项目过多')
+    let htmlSvg: string | undefined
     let htmlPng: string | undefined
     for (const mime of priority) {
+      if ((mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp' || mime === 'text/plain') && htmlSvg) {
+        return { svg: htmlSvg }
+      }
+      if (mime === 'text/plain' && htmlPng) return { image: `data:image/png;base64,${htmlPng}` }
       const item = items.find(item => item.types.includes(mime))
       if (!item) continue
-      if (mime === 'text/plain' && htmlPng) return { image: `data:image/png;base64,${htmlPng}` }
       const blob = await item.getType(mime)
       if (blob.size > MAX_CLIPBOARD_BYTES) throw new Error('剪贴板内容超过 32 MiB')
       // A MIME declaration must agree with the Blob; custom web types carry
@@ -125,6 +129,7 @@ export async function readEditorClipboard(): Promise<DesktopClipboard | null> {
       if (mime === 'text/html') {
         const extracted = extractHtmlClipboard(text)
         if (!extracted) continue
+        if ('htmlSvg' in extracted) { htmlSvg = extracted.htmlSvg; continue }
         if ('htmlPng' in extracted) { htmlPng = extracted.htmlPng; continue }
         return extracted
       }
@@ -132,6 +137,7 @@ export async function readEditorClipboard(): Promise<DesktopClipboard | null> {
       if (mime === 'text/plain') return { text }
       return { forma: text }
     }
+    if (htmlSvg) return { svg: htmlSvg }
     if (htmlPng) return { image: `data:image/png;base64,${htmlPng}` }
     // An available clipboard with no supported types must not revive a prior
     // internal copy. This differs deliberately from an unavailable API (null).

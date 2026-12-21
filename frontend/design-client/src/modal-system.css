@@ -2073,7 +2073,18 @@ fieldset.dialog-card > legend + * {
   color: var(--workspace-text, #1e1e1e);
   font-size: 11.5px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
+}
+
+.figma-font-import-plus {
+  flex: none;
+}
+
+.figma-font-import-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .figma-font-import-btn:hover:not(:disabled) {

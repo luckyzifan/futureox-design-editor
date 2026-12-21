@@ -1004,19 +1004,17 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const writeSeq = (clipboardWriteSequence.get(editor) ?? 0) + 1
       clipboardWriteSequence.set(editor, writeSeq)
       const writeClipboard = async () => {
-        let sketchAssets: { svg?: string; image?: string } = {}
-        if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-          const { renderSketchClipboardRepresentations } = await import('./clipboard-export')
-          sketchAssets = await renderSketchClipboardRepresentations(copyDoc, copyPage, copySelection)
-          if (command === 'cut' && !current()) throw new Error('复制期间选择已变化，原图层已保留')
-          // Keep combined clipboard payload under the 32 MiB host limit; internal `forma` always wins.
-          const encoder = new TextEncoder()
-          const baseBytes = encoder.encode(forma).byteLength + encoder.encode(plainText).byteLength
-          const svgBytes = sketchAssets.svg ? encoder.encode(sketchAssets.svg).byteLength : 0
-          const imgBytes = sketchAssets.image ? encoder.encode(sketchAssets.image).byteLength : 0
-          if (baseBytes + svgBytes + imgBytes > 30 * 1024 * 1024) {
-            sketchAssets = baseBytes + svgBytes <= 30 * 1024 * 1024 ? { svg: sketchAssets.svg } : {}
-          }
+        let externalAssets: { svg?: string; image?: string } = {}
+        const { renderSketchClipboardRepresentations } = await import('./clipboard-export')
+        externalAssets = await renderSketchClipboardRepresentations(copyDoc, copyPage, copySelection)
+        if (command === 'cut' && !current()) throw new Error('复制期间选择已变化，原图层已保留')
+        // Keep combined clipboard payload under the 32 MiB host limit; internal `forma` always wins.
+        const encoder = new TextEncoder()
+        const baseBytes = encoder.encode(forma).byteLength + encoder.encode(plainText).byteLength
+        const svgBytes = externalAssets.svg ? encoder.encode(externalAssets.svg).byteLength : 0
+        const imgBytes = externalAssets.image ? encoder.encode(externalAssets.image).byteLength : 0
+        if (baseBytes + svgBytes + imgBytes > 30 * 1024 * 1024) {
+          externalAssets = baseBytes + svgBytes <= 30 * 1024 * 1024 ? { svg: externalAssets.svg } : {}
         }
         // Drop a slow superseded copy instead of overwriting a newer clipboard write.
         if (clipboardWriteSequence.get(editor) !== writeSeq) return
@@ -1025,11 +1023,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           const result = await native.write({
             forma,
             text: plainText,
-            ...(sketchAssets.svg ? { svg: sketchAssets.svg } : {}),
-            ...(sketchAssets.image ? { image: sketchAssets.image } : {}),
+            ...(externalAssets.svg ? { svg: externalAssets.svg } : {}),
+            ...(externalAssets.image ? { image: externalAssets.image } : {}),
           })
           if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '复制已取消' : result.message)
-        } else await writeWebGraphClipboard(forma, sketchAssets.svg || sketchAssets.image ? { text: plainText, ...sketchAssets } : undefined)
+        } else await writeWebGraphClipboard(forma, externalAssets.svg || externalAssets.image ? { text: plainText, ...externalAssets } : undefined)
         if (clipboardWriteSequence.get(editor) === writeSeq) copiedPackets.set(editor, forma)
       }
       const pending = writeClipboard()
