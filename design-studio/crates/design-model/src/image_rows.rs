@@ -2,6 +2,18 @@
 //! Source dimensions/encoded length are not cache-capacity quotas. The upload
 //! destination still checks the actual device's dimensions and residency.
 use base64::Engine as _;
+
+/// Canonical padded image payloads decode in one SIMD pass; unusual padding
+/// or whitespace keeps the base64 crate's exact acceptance and error result.
+fn decode_image_base64(payload: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    if !payload.is_empty()
+        && let Some(bytes) =
+            futureox_design_native_accel::canonical_base64_decode(payload.as_bytes())
+    {
+        return Ok(bytes);
+    }
+    base64::engine::general_purpose::STANDARD.decode(payload)
+}
 use futureox_design_color::{
     blend::Pixel,
     color::{ColorSettings, ColorSpace},
@@ -106,9 +118,7 @@ impl Decoder {
         let data = uri
             .strip_prefix("data:image/png;base64,")
             .ok_or("Row decoding requires PNG")?;
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .map_err(|_| "Invalid image data")?;
+        let decoded = decode_image_base64(data).map_err(|_| "Invalid image data")?;
         crate::raster_import::admit_declared_bytes(
             crate::raster_import::RasterKind::Png,
             &decoded,
@@ -713,9 +723,7 @@ pub fn source_jpeg_srgb8(uri: &str) -> Result<Vec<u8>, String> {
     if uri.len() > 12 * 1024 * 1024 {
         return Err("Image exceeds 12 MB encoded limit".into());
     }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .map_err(|_| "Invalid image data")?;
+    let bytes = decode_image_base64(data).map_err(|_| "Invalid image data")?;
     crate::raster_import::admit_declared_bytes(crate::raster_import::RasterKind::Jpeg, &bytes)?;
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg);
     let mut limits = image::Limits::default();

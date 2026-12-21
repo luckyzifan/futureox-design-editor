@@ -143,15 +143,18 @@ impl<'a> Reader<'a> {
         Ok(f32::from_bits(bits.rotate_left(23)) as f64)
     }
     fn string(&mut self) -> Result<String, Error> {
-        let end = self.b[self.p..]
-            .iter()
-            .position(|&c| c == 0)
-            .map(|i| self.p + i)
+        let tail = self
+            .b
+            .get(self.p..)
             .ok_or_else(|| Error::Malformed("unterminated string".into()))?;
-        let s = String::from_utf8(self.b[self.p..end].to_vec())
+        let len = memchr::memchr(0, tail)
+            .ok_or_else(|| Error::Malformed("unterminated string".into()))?;
+        // SIMD UTF-8 validation (simdjson algorithm) plus one allocation, matching
+        // the previous `String::from_utf8(to_vec())` result and rejection set.
+        let s = simdutf8::basic::from_utf8(&tail[..len])
             .map_err(|_| Error::Malformed("bad utf8".into()))?;
-        self.p = end + 1;
-        Ok(s)
+        self.p += len + 1;
+        Ok(s.to_owned())
     }
 }
 

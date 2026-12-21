@@ -2,11 +2,35 @@
 //! representation, not a second scene model or a document-admission bypass.
 //! Offsets are UTF-8 byte offsets (u64), including on wasm32. Only selected
 //! fragments enter the ordinary typed scene/transaction implementation.
-use rustc_hash::FxHashMap;
+use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+use std::hash::BuildHasher;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
+
+/// Two independent random foldhash seeds produce a 128-bit duplicate-key
+/// fingerprint. Any collision can only reject a valid document (fail-closed),
+/// never admit a duplicate or corrupt index; it is never persisted.
+struct KeyFingerprint {
+    first: foldhash::quality::RandomState,
+    second: foldhash::quality::RandomState,
+}
+impl Default for KeyFingerprint {
+    fn default() -> Self {
+        Self {
+            first: foldhash::quality::RandomState::default(),
+            second: foldhash::quality::RandomState::default(),
+        }
+    }
+}
+impl KeyFingerprint {
+    #[inline]
+    fn of(&self, key: &str) -> u128 {
+        let first = self.first.hash_one(key);
+        let second = self.second.hash_one(key);
+        (u128::from(first) << 64) | u128::from(second)
+    }
+}
 
 /// Exact cross-process byte offsets, not a file-admission allowance. Native
 /// callers supply a storage-derived policy; fragments stay independently bounded.
@@ -101,8 +125,8 @@ struct ObjectFrame {
     /// lifetime of the frame, so it is derived once instead of per field.
     keep_keys: bool,
     common_keys: u64,
-    keys: HashSet<[u8; 32]>,
-    fragment_keys: BTreeSet<Box<str>>,
+    keys: HashSet<u128>,
+    fragment_keys: HashSet<Box<str>>,
     fragment_key_bytes: usize,
     field_bytes: usize,
     first: bool,
@@ -139,7 +163,8 @@ struct Scanner<R, F> {
     entries: usize,
     fragment_keys: Option<FragmentKeyBudget>,
     compact_keys: bool,
-    short_names: FxHashMap<String, u8>,
+    short_names: HashMap<String, u8>,
+    key_fingerprint: KeyFingerprint,
 }
 impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
     fn peek(&mut self) -> io::Result<Option<u8>> {
@@ -621,7 +646,7 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                                 keep_keys,
                                 common_keys: 0,
                                 keys: HashSet::new(),
-                                fragment_keys: BTreeSet::new(),
+                                fragment_keys: HashSet::new(),
                                 fragment_key_bytes: 0,
                                 field_bytes: 0,
                                 first: true,
@@ -721,18 +746,16 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                             } else {
                                 None
                             };
-                            let duplicate =
-                                if let Some(slot) = slot {
-                                    let bit = 1u64 << slot;
-                                    let present = object.common_keys & bit != 0;
-                                    object.common_keys |= bit;
-                                    present
-                                } else {
-                                    object.keys.try_reserve(1).map_err(io::Error::other)?;
-                                    !object.keys.insert(
-                                        futureox_design_native_accel::sha256_digest(key.as_bytes()),
-                                    )
-                                };
+                            let duplicate = if let Some(slot) = slot {
+                                let bit = 1u64 << slot;
+                                let present = object.common_keys & bit != 0;
+                                object.common_keys |= bit;
+                                present
+                            } else {
+                                let fingerprint = self.key_fingerprint.of(&key);
+                                object.keys.try_reserve(1).map_err(io::Error::other)?;
+                                !object.keys.insert(fingerprint)
+                            };
                             if duplicate {
                                 return Err(invalid("Duplicate indexed JSON object key"));
                             }
@@ -836,7 +859,8 @@ fn scan_at<R: Read, F: FnMut(usize, Entry) -> io::Result<()>>(
         entries: 0,
         fragment_keys: None,
         compact_keys: true,
-        short_names: FxHashMap::default(),
+        short_names: HashMap::new(),
+        key_fingerprint: KeyFingerprint::default(),
     };
     scanner.value(depth, None, true, "JSON", true, None)?;
     scanner.whitespace()?;
@@ -866,7 +890,8 @@ pub fn validate_fragment(bytes: &[u8]) -> io::Result<()> {
         sink: |_, _| Ok(()),
         entries: 0,
         compact_keys: false,
-        short_names: FxHashMap::default(),
+        short_names: HashMap::new(),
+        key_fingerprint: KeyFingerprint::default(),
         fragment_keys: Some(FragmentKeyBudget {
             limit: bytes.len(),
             bytes: 0,
@@ -1028,7 +1053,7 @@ impl Changes {
     /// Append only new, bounded additions to a host-owned source spool. Old
     /// snapshots retain offsets, not in-memory copies of all edited text.
     pub fn spill_to<T: Read + Write + Seek>(&mut self, file: &mut T) -> io::Result<Vec<Addition>> {
-        let mut written = FxHashMap::default();
+        let mut written = HashMap::new();
         let mut additions = Vec::new();
         if let Some(pieces) = &mut self.pieces {
             for piece in pieces {
@@ -1285,7 +1310,8 @@ mod tests {
                 entries: 0,
                 fragment_keys: None,
                 compact_keys,
-                short_names: FxHashMap::default(),
+                short_names: HashMap::new(),
+                key_fingerprint: KeyFingerprint::default(),
             };
             scanner.value(0, None, true, "JSON", true, None).unwrap();
             scanner.whitespace().unwrap();
@@ -1464,7 +1490,8 @@ mod tests {
                     entries: 0,
                     fragment_keys: None,
                     compact_keys: true,
-                    short_names: FxHashMap::default(),
+                    short_names: HashMap::new(),
+                    key_fingerprint: KeyFingerprint::default(),
                 };
                 let result = scanner
                     .value(0, None, true, "JSON", true, None)

@@ -2820,11 +2820,8 @@ fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
     if !crate::raster_import::has_embedded_image_prefix(uri) {
         return Err("Unsupported image URI".into());
     }
-    use base64::Engine as _;
     let (_, encoded) = uri.split_once(',').ok_or("Invalid image URI")?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|_| "Invalid image data")?;
+    let bytes = crate::data_uri::decode_base64_exact(encoded).map_err(|_| "Invalid image data")?;
     let stream = |dictionary: String, data: Vec<u8>| {
         let header = format!("<< {dictionary} /Length {} >>\nstream\n", data.len());
         let mut object = Vec::with_capacity(header.len() + data.len() + b"\nendstream".len());
