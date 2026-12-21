@@ -1,4 +1,5 @@
 import { allParents, type ParentMap } from './geometry'
+import { projectedNode } from './immutable-document'
 import { isEffectivelyLocked } from './layer-lock'
 import { layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
 import { container, type DesignDocument, type DesignNode } from './model'
@@ -11,7 +12,7 @@ export function orderedLayerRoots(doc: DesignDocument, page: string, selected: r
   const ids = new Set(selected), result: string[] = []
   const visit = (id: string) => {
     if (ids.has(id)) result.push(id)
-    for (const child of doc.nodes[id]?.children || []) visit(child)
+    for (const child of projectedNode(doc, id)?.children || []) visit(child)
   }
   doc.pages.find(p => p.id === page)?.children.forEach(visit)
   return result
@@ -31,7 +32,7 @@ export function pageMoveRoots(doc: DesignDocument, page: string, selected: reado
     const index = indexSelection(doc, selected, ordered, parents)
     if (index.pageId !== page || !index.ids.length) return
     for (const id of new Set(selected)) {
-      if (doc.nodes[id].instanceOrigin) return
+      if (projectedNode(doc, id).instanceOrigin) return
       assertStructuralParent(doc, parents.get(id)!, parents)
     }
     return index.ids
@@ -49,7 +50,7 @@ function subtreeNodes(doc: DesignDocument, roots: readonly string[]): DesignNode
     const id = stack.pop()!
     if (seen.has(id)) continue
     seen.add(id)
-    const node = doc.nodes[id]
+    const node = projectedNode(doc, id)
     if (!node) continue
     result.push(node)
     for (const child of node.children) stack.push(child)
@@ -65,7 +66,7 @@ function referencesComponent(doc: DesignDocument, componentId: string, targets: 
     if (targets.has(id)) return true
     if (seen.has(id)) continue
     seen.add(id)
-    const comp = doc.nodes[id]
+    const comp = projectedNode(doc, id)
     if (!comp) continue
     for (const node of subtreeNodes(doc, [id])) {
       if (node.instance?.componentId) stack.push(node.instance.componentId)
@@ -81,22 +82,24 @@ export function canReparentRoots(doc: DesignDocument, parent: string, roots: rea
   if (!roots.length) return false
   const rootNodes: DesignNode[] = []
   for (const id of roots) {
-    const node = doc.nodes[id]
+    const node = projectedNode(doc, id)
     if (!node || node.instanceOrigin) return false
     const oldParent = parents.get(id)
-    for (let at: string | undefined = oldParent; at && doc.nodes[at]; at = parents.get(at)) {
-      const ancestor = doc.nodes[at]
+    for (let at: string | undefined = oldParent; at; at = parents.get(at)) {
+      const ancestor = projectedNode(doc, at)
+      if (!ancestor) break
       if (ancestor.instance || ancestor.instanceOrigin) return false
     }
     rootNodes.push(node)
   }
-  const target = doc.nodes[parent]
+  const target = projectedNode(doc, parent)
   if (!target) return doc.pages.some(p => p.id === parent)
   if (!container(target)) return false
   const enclosingComponents = new Set<string>()
   let enclosingComponentSet = false
-  for (let at: string | undefined = parent; at && doc.nodes[at]; at = parents.get(at)) {
-    const ancestor = doc.nodes[at]
+  for (let at: string | undefined = parent; at; at = parents.get(at)) {
+    const ancestor = projectedNode(doc, at)
+    if (!ancestor) break
     if (ancestor.instance || ancestor.instanceOrigin) return false
     if (ancestor.component) enclosingComponents.add(at)
     if (ancestor.componentSet) enclosingComponentSet = true
@@ -127,17 +130,18 @@ export function layerDropPlan(doc: DesignDocument, page: string, dragged: readon
   parents ??= allParents(doc)
   // A locked layer, or a layer inside a locked parent, cannot be reparented.
   // Hide the drop line instead of accepting a drop the editor will discard.
-  if (dragged.some(id => doc.nodes[id] && isEffectivelyLocked(doc, id, parents))) return
+  if (dragged.some(id => projectedNode(doc, id) && isEffectivelyLocked(doc, id, parents))) return
   const selected = new Set(dragged)
-  if (target && (!doc.nodes[target] || selected.has(target))) return
+  if (target && (!projectedNode(doc, target) || selected.has(target))) return
   const parent = target ? position === 'inside' || position === 'first-child' ? target : parents.get(target) : page
-  if (!parent || (doc.nodes[parent] ? !container(doc.nodes[parent]) : parent !== page)) return
+  const parentNode = parent ? projectedNode(doc, parent) : undefined
+  if (!parent || (parentNode ? !container(parentNode) : parent !== page)) return
   for (let id: string | undefined = parent; id; id = parents.get(id))
-    if (selected.has(id) || doc.nodes[id]?.locked) return
+    if (selected.has(id) || projectedNode(doc, id)?.locked) return
   if (!canReparentRoots(doc, parent, dragged, parents)) return
-  const currentChildren = doc.nodes[parent]?.children || doc.pages.find(p => p.id === parent)?.children || []
+  const currentChildren = parentNode?.children || doc.pages.find(p => p.id === parent)?.children || []
   const siblings = currentChildren.filter(id => !selected.has(id))
-  const flow = layerFlowOrder(doc.nodes[parent], figmaFlow)
+  const flow = layerFlowOrder(parentNode, figmaFlow)
   let before: string | undefined
   if (!target) {
     before = flow ? undefined : siblings[0]
