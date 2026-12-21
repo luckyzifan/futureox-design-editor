@@ -122,50 +122,6 @@ export function clipSegmentToViewport(
   }
 }
 
-/** Sutherland–Hodgman float64 polygon clip for screen-space SVG polygons at high zoom. */
-export function clipPolygonToViewport(
-  points: readonly Point[],
-  width: number,
-  height: number,
-  pad = 32,
-): Point[] {
-  if (!points.length || !(width > 0) || !(height > 0)) return [...points]
-  const minX = -pad, maxX = width + pad, minY = -pad, maxY = height + pad
-  let poly = points.filter(p => Number.isFinite(p.x) && Number.isFinite(p.y))
-  if (poly.length < 2) return poly
-  const clip = (
-    input: Point[],
-    inside: (p: Point) => boolean,
-    intersect: (a: Point, b: Point) => Point,
-  ): Point[] => {
-    const out: Point[] = []
-    for (let i = 0; i < input.length; i++) {
-      const curr = input[i], prev = input[(i + input.length - 1) % input.length]
-      const cIn = inside(curr), pIn = inside(prev)
-      if (cIn) {
-        if (!pIn) out.push(intersect(prev, curr))
-        out.push(curr)
-      } else if (pIn) {
-        out.push(intersect(prev, curr))
-      }
-    }
-    return out
-  }
-  const ixX = (bound: number) => (a: Point, b: Point): Point => {
-    const t = (bound - a.x) / (b.x - a.x)
-    return { x: bound, y: a.y + (b.y - a.y) * t }
-  }
-  const ixY = (bound: number) => (a: Point, b: Point): Point => {
-    const t = (bound - a.y) / (b.y - a.y)
-    return { x: a.x + (b.x - a.x) * t, y: bound }
-  }
-  poly = clip(poly, p => p.x >= minX, ixX(minX))
-  poly = clip(poly, p => p.x <= maxX, ixX(maxX))
-  poly = clip(poly, p => p.y >= minY, ixY(minY))
-  poly = clip(poly, p => p.y <= maxY, ixY(maxY))
-  return poly
-}
-
 export function crispStrokeQuad(a: Point, b: Point, stroke: number): [Point, Point, Point, Point] | null {
   const dx = b.x - a.x, dy = b.y - a.y
   const length = Math.hypot(dx, dy)

@@ -640,7 +640,7 @@ describe('#2117 Workspace, Dark Mode, ⌘K, Minimap/Outlines, Dividers & AVIF', 
       await act(async () => root.render(<Harness />))
       expect(document.documentElement.getAttribute('data-figma-appearance')).toBe('dark')
       expect(document.documentElement.getAttribute('data-interface-scale')).toBe('1.25')
-      expect(document.querySelector<HTMLButtonElement>('[data-testid="sketchAppearance"]')?.textContent).toContain('深色')
+      expect(document.querySelector<HTMLButtonElement>('[data-testid="sketchAppearance"]')).toBeNull()
       expect(document.querySelector<HTMLButtonElement>('[data-testid="interface-scale-select"]')?.textContent).toContain('125%')
     } finally {
       await act(async () => root.unmount())

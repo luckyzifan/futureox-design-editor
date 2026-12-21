@@ -3,6 +3,7 @@ import type { DesignSystem, VariableCodeSyntax, VariableValue } from './design-s
 import { uid, type DesignDocument } from './model'
 import { validVariableCode, validVariableDescription } from './variable-editing'
 import { isPrototypeEasing } from './prototype'
+import { utf8ByteLength } from './shared/encoding'
 
 type TokenKind = 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing'
 type ModeToken = {
@@ -395,7 +396,7 @@ function tokenValue(system: DesignSystem, collectionId: string, token: ModeToken
     const color = dtcgColor(token.value) ?? token.value
     if (typeof color === 'string' && validColor(color, !!managed)) return color
   }
-  if (token.kind === 'string' && typeof token.value === 'string' && new TextEncoder().encode(token.value).length <= 100000) return token.value
+  if (token.kind === 'string' && typeof token.value === 'string' && utf8ByteLength(token.value) <= 100000) return token.value
   throw new Error(`变量「${token.name}」的值无效`)
 }
 

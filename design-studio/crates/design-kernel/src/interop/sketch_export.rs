@@ -156,10 +156,8 @@ impl ExportedImages {
             }
             return Ok(None);
         }
-        use sha2::Digest;
         let cache_key: Option<[u8; 32]> = if uri.len() >= 1024 {
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&sha2::Sha256::digest(uri.as_bytes()));
+            let key = futureox_design_native_accel::sha256_digest(uri.as_bytes());
             if let Some(hit) = self.uri_cache.get(&key) {
                 return Ok(Some(hit.clone()));
             }
@@ -1975,15 +1973,12 @@ pub(super) fn sketch_font_name(doc: &Document, font_id: &str, source_name: Optio
                 .filter(|name| !name.is_empty())
                 .map(str::to_owned)
                 .or_else(|| {
-                    use base64::Engine as _;
                     let data = resource
                         .data
                         .split_once(',')
                         .map(|(_, data)| data)
                         .unwrap_or(&resource.data);
-                    let bytes = base64::engine::general_purpose::STANDARD
-                        .decode(data)
-                        .ok()?;
+                    let bytes = crate::data_uri::decode_base64_exact(data).ok()?;
                     let face = ttf_parser::Face::parse(&bytes, resource.index).ok()?;
                     crate::font::face_name_value(&face, &[ttf_parser::name_id::POST_SCRIPT_NAME])
                 })
@@ -2037,9 +2032,7 @@ pub(super) fn sketch_font_descriptor(
         let Some(resource) = doc.fonts.get(font_id) else {
             return false;
         };
-        use base64::Engine as _;
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(resource.data.as_bytes())
-        else {
+        let Ok(bytes) = crate::data_uri::decode_base64_exact(&resource.data) else {
             return false;
         };
         let Ok(face) = ttf_parser::Face::parse(&bytes, resource.index) else {

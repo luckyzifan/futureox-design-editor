@@ -2,6 +2,18 @@
 //! Source dimensions/encoded length are not cache-capacity quotas. The upload
 //! destination still checks the actual device's dimensions and residency.
 use base64::Engine as _;
+
+/// Canonical padded image payloads decode in one SIMD pass; unusual padding
+/// or whitespace keeps the base64 crate's exact acceptance and error result.
+fn decode_image_base64(payload: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    if !payload.is_empty()
+        && let Some(bytes) =
+            futureox_design_native_accel::canonical_base64_decode(payload.as_bytes())
+    {
+        return Ok(bytes);
+    }
+    base64::engine::general_purpose::STANDARD.decode(payload)
+}
 use futureox_design_color::{
     blend::Pixel,
     color::{ColorSettings, ColorSpace},
@@ -106,9 +118,7 @@ impl Decoder {
         let data = uri
             .strip_prefix("data:image/png;base64,")
             .ok_or("Row decoding requires PNG")?;
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .map_err(|_| "Invalid image data")?;
+        let decoded = decode_image_base64(data).map_err(|_| "Invalid image data")?;
         crate::raster_import::admit_declared_bytes(
             crate::raster_import::RasterKind::Png,
             &decoded,
@@ -433,11 +443,14 @@ impl Decoder {
         let stride = self.width as usize * step;
         let left = x as usize * step;
         let right = (x + w) as usize * step;
+        self.rows_inflated = 0;
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact((right - left) * h as usize)
             .map_err(|e| e.to_string())?;
-        while self.row < self.height {
+        let end = y + h;
+        let last = if self.certified { end } else { self.height };
+        while self.row < last {
             let row = self
                 .reader
                 .next_row()
@@ -446,14 +459,19 @@ impl Decoder {
             if row.data().len() != stride {
                 return Err("Unexpected PNG row width".into());
             }
-            if self.row >= y && self.row < y + h {
+            if self.row >= y && self.row < end {
                 bytes.extend_from_slice(&row.data()[left..right])
             }
             self.row += 1;
         }
+        self.rows_inflated = self.row;
         // The trailing chunks are validated here, and a completed crop also
-        // certifies this exact source for later band reads.
-        self.certify()?;
+        // certifies this exact source for later band reads. A certified source
+        // already passed trailing validation for these exact bytes.
+        if !self.certified {
+            self.certify()?;
+        }
+        self.row = self.height;
         let pixels = self.convert(bytes, w, h)?;
         self.failed = false;
         Ok(pixels)
@@ -500,8 +518,14 @@ impl Decoder {
         for (yi, &y) in ys.iter().enumerate() {
             y_targets.entry(y).or_default().push(yi);
         }
+        self.rows_inflated = 0;
         let mut filled = 0usize;
-        while self.row < self.height {
+        let last = if self.certified {
+            ys.iter().copied().max().unwrap_or(0) + 1
+        } else {
+            self.height
+        };
+        while self.row < last {
             let row = self
                 .reader
                 .next_row()
@@ -524,10 +548,14 @@ impl Decoder {
             }
             self.row += 1;
         }
-        self.reader.finish().map_err(|e| e.to_string())?;
+        self.rows_inflated = self.row;
+        if !self.certified {
+            self.reader.finish().map_err(|e| e.to_string())?;
+        }
         if filled != gh {
             return Err("Incomplete PNG sparse grid".into());
         }
+        self.row = self.height;
         let pixels = self.convert(bytes, gw as u32, gh as u32)?;
         self.failed = false;
         Ok(pixels)
@@ -695,9 +723,7 @@ pub fn source_jpeg_srgb8(uri: &str) -> Result<Vec<u8>, String> {
     if uri.len() > 12 * 1024 * 1024 {
         return Err("Image exceeds 12 MB encoded limit".into());
     }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .map_err(|_| "Invalid image data")?;
+    let bytes = decode_image_base64(data).map_err(|_| "Invalid image data")?;
     crate::raster_import::admit_declared_bytes(crate::raster_import::RasterKind::Jpeg, &bytes)?;
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg);
     let mut limits = image::Limits::default();

@@ -22,6 +22,7 @@ import { unmatchedSourceFonts } from '../font-matching'
 import { applyWholeTextStyle } from '../text'
 import { font_faces_json } from '../generated/design-kernel/design_kernel'
 import { AutomationError, type AutomationContext, type AutomationExtension } from './types'
+import { utf8ByteLength } from '../shared/encoding'
 
 type Params = Record<string, unknown>
 type Variable = DesignSystem['variables'][string]
@@ -529,7 +530,7 @@ export function planFontImport(fonts: DesignDocument['fonts'], p: Params) {
   if (p.embeddingAllowed !== true) throw new Error('Explicit permission to embed these caller-provided font bytes is required')
   if (typeof p.data !== 'string' || p.data.length > Math.ceil(INLINE_FONT_BYTES / 3) * 4) throw new Error('Inline font import exceeds 20 MiB')
   const id = newId(fonts || {}, p.id)
-  if (id === 'default' || new TextEncoder().encode(id).length > 128) throw new Error('Invalid font resource ID')
+  if (id === 'default' || utf8ByteLength(id) > 128) throw new Error('Invalid font resource ID')
   if (Object.keys(fonts || {}).length >= 32) throw new Error('Document exceeds 32 fonts')
   const parsed = inspectFont(p.data, p.faceIndex ?? 0)
   if (parsed.decodedBytes > INLINE_FONT_BYTES) throw new Error('Inline font import exceeds 20 MiB')

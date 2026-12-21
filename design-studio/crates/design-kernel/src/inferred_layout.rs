@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 pub const LOOSE_SPACING: f64 = 200.;
 pub const DENSE_SPACING: f64 = 80.;
-pub const NARROW_CONTAINER: f64 = 400.;
 pub const LARGE_CONTAINER: f64 = 1000.;
 pub const PAD_CAP_LARGE: f64 = 180.;
 pub const PAD_CAP_SMALL: f64 = 80.;
@@ -296,7 +295,10 @@ struct BoxItem {
     h: f64,
 }
 
-fn projection_bands(items: &[BoxItem], vertical_cut: bool) -> Option<(Vec<Vec<BoxItem>>, Vec<f64>)> {
+fn projection_bands(
+    items: &[BoxItem],
+    vertical_cut: bool,
+) -> Option<(Vec<Vec<BoxItem>>, Vec<f64>)> {
     if items.len() < 2 {
         return None;
     }
@@ -307,7 +309,13 @@ fn projection_bands(items: &[BoxItem], vertical_cut: bool) -> Option<(Vec<Vec<Bo
         sorted.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
     }
     let pos = |it: &BoxItem| if vertical_cut { it.x } else { it.y };
-    let end = |it: &BoxItem| if vertical_cut { it.x + it.w } else { it.y + it.h };
+    let end = |it: &BoxItem| {
+        if vertical_cut {
+            it.x + it.w
+        } else {
+            it.y + it.h
+        }
+    };
 
     let mut groups: Vec<Vec<BoxItem>> = Vec::new();
     let mut group_ends: Vec<f64> = Vec::new();
@@ -365,8 +373,14 @@ fn partition_recursive(items: &[BoxItem], depth: usize) -> Option<InferredNode> 
     }
     let x0 = items.iter().map(|b| b.x).fold(f64::INFINITY, f64::min);
     let y0 = items.iter().map(|b| b.y).fold(f64::INFINITY, f64::min);
-    let x1 = items.iter().map(|b| b.x + b.w).fold(f64::NEG_INFINITY, f64::max);
-    let y1 = items.iter().map(|b| b.y + b.h).fold(f64::NEG_INFINITY, f64::max);
+    let x1 = items
+        .iter()
+        .map(|b| b.x + b.w)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let y1 = items
+        .iter()
+        .map(|b| b.y + b.h)
+        .fold(f64::NEG_INFINITY, f64::max);
     let bounds = [x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)];
 
     let h_bands = projection_bands(items, false); // horizontal bands => Vertical stack
@@ -405,7 +419,9 @@ fn partition_recursive(items: &[BoxItem], depth: usize) -> Option<InferredNode> 
     let mean_gap = if gaps.is_empty() {
         0.0
     } else {
-        (gaps.iter().sum::<f64>() / (gaps.len() as f64)).round().max(0.0)
+        (gaps.iter().sum::<f64>() / (gaps.len() as f64))
+            .round()
+            .max(0.0)
     };
     Some(InferredNode::Stack {
         direction,
@@ -537,7 +553,8 @@ mod tests {
             name: "P".into(),
             children: vec!["f".into()],
             background: "#ffffff".into(),
-         variable_modes: Default::default() });
+            variable_modes: Default::default(),
+        });
         doc
     }
 
@@ -625,7 +642,11 @@ mod tests {
             (0., 0., 320., 200.),
         );
         let r = infer(&doc, "f");
-        assert!(r.banner_children.is_empty(), "banner_children={:?}", r.banner_children);
+        assert!(
+            r.banner_children.is_empty(),
+            "banner_children={:?}",
+            r.banner_children
+        );
         assert_eq!(r.direction, InferredDirection::Vertical);
         assert!((r.gap.unwrap() - 12.).abs() < 1e-9, "gap {:?}", r.gap);
         assert_eq!(r.flow_order, vec!["c0", "c1", "c2"]);

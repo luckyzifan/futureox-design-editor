@@ -7,12 +7,6 @@
 use crate::ops::Op;
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 1;
-
-/// Feature flags mirror query-parameter negotiation on the sync channel;
-/// unknown flags must not break frame decoding.
-pub const FEATURES: [&str; 3] = ["op-batch", "lz4-frames", "binary-doc"];
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "messageType", rename_all = "camelCase")]
 pub enum Envelope {
@@ -139,15 +133,6 @@ pub fn decode_ops_frame(frame: &Frame) -> Result<(u64, Vec<Op>), FrameError> {
     Ok((revision, ops))
 }
 
-/// The control-plane text representation of a frame.
-pub fn envelope_json(envelope: &Envelope) -> String {
-    serde_json::to_string(envelope).expect("envelope serializes")
-}
-
-pub fn parse_envelope(json: &str) -> Result<Envelope, FrameError> {
-    serde_json::from_str(json).map_err(|e| FrameError::Json(e.to_string()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,11 +158,15 @@ mod tests {
 
     #[test]
     fn envelope_round_trips() {
-        let ping = envelope_json(&Envelope::Ping);
-        assert_eq!(parse_envelope(&ping).unwrap(), Envelope::Ping);
-        let ack = envelope_json(&Envelope::Ack);
+        let ping = serde_json::to_string(&Envelope::Ping).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Envelope>(&ping).unwrap(),
+            Envelope::Ping
+        );
+        let ack = serde_json::to_string(&Envelope::Ack).unwrap();
         assert_eq!(ack, r#"{"messageType":"ack"}"#);
-        let mutations = envelope_json(&Envelope::DenormalizedMutations { count: 3 });
+        let mutations =
+            serde_json::to_string(&Envelope::DenormalizedMutations { count: 3 }).unwrap();
         assert!(mutations.contains(r#""messageType":"denormalizedMutations""#));
     }
 
@@ -237,22 +226,24 @@ mod tests {
 
     #[test]
     fn livegraph_and_presence_envelopes_round_trip() {
-        let subscribe = envelope_json(&Envelope::Subscribe {
+        let subscribe = serde_json::to_string(&Envelope::Subscribe {
             view_name: "SubscribedLibrariesForFile".into(),
             view_hash: "f25ed3eceb85".into(),
-        });
+        })
+        .unwrap();
         assert_eq!(
-            parse_envelope(&subscribe).unwrap(),
+            serde_json::from_str::<Envelope>(&subscribe).unwrap(),
             Envelope::Subscribe {
                 view_name: "SubscribedLibrariesForFile".into(),
                 view_hash: "f25ed3eceb85".into()
             }
         );
-        let loaded = envelope_json(&Envelope::ViewLoaded {
+        let loaded = serde_json::to_string(&Envelope::ViewLoaded {
             view_name: "CurrentTeamCombinedPermissions".into(),
-        });
+        })
+        .unwrap();
         assert!(loaded.contains(r#""messageType":"viewLoaded""#));
-        let presence = envelope_json(&Envelope::Presence { session: 354 });
+        let presence = serde_json::to_string(&Envelope::Presence { session: 354 }).unwrap();
         assert!(presence.contains(r#""messageType":"presence""#));
     }
 

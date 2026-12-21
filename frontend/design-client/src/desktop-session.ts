@@ -63,7 +63,7 @@ export type DesktopStatus = {
   /** The canvas has edits that were not written back to `sourceName`. */
   sourceDirty?: boolean
 }
-type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'interactionActive' | 'sessionGeneration' | 'preservedViewSession' | 'requestInitialFit' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory' | 'forgetWorkspaceTabView' | 'setMutationRestriction'>>
+type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'interactionActive' | 'sessionGeneration' | 'preservedViewSession' | 'requestInitialFit' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory' | 'forgetWorkspaceTabView' | 'setMutationRestriction' | 'reclaimInactiveTabHistories' | 'subscribeEdits'>>
 // These backend responses prove this request was rejected, rather than leaving
 // an uncertain write. INVALID_REQUEST validation precedes commit/transaction
 // completion. A reported full disk, read-only/write failure, or failed upgrade
@@ -1187,6 +1187,9 @@ export class DesktopSession {
   private workspaceWritable?: boolean
   private workspaceWriteBlocked = false
   private unsubscribeFile?: () => void
+  private unsubscribeEdits?: () => void
+  private sourceCompareTimer?: ReturnType<typeof setTimeout>
+  private lastSourceEdit?: { id: string; version: number; kind: 'edit' | 'undo' | 'redo' }
   private readonly recoveryHandles = new Set<string>()
   private readonly unsubscribe: () => void
   private readonly unsubscribeDrafts: () => void
@@ -1211,6 +1214,9 @@ export class DesktopSession {
     this.currentVersion = editor.state.version
     this.pristineBlankGeneration = this.isDefaultBlank(this.currentDocument) ? 0 : null
     this.unsubscribe = editor.subscribe(() => this.observe())
+    this.unsubscribeEdits = editor.subscribeEdits?.(event => {
+      this.lastSourceEdit = { id: event.documentId, version: event.revision, kind: event.kind }
+    })
     this.unsubscribeFile = bridge.onFileAccess?.(access => this.noteFileAccess(access))
     this.hadPending = hasPendingEdits(editor)
     this.unsubscribeDrafts = subscribePendingEdits(editor, () => {
@@ -1252,7 +1258,14 @@ export class DesktopSession {
   releaseRetainedDocumentMemory() {
     if (this.disposed || this.active || this.workspacePending || this.workspaceDeltaPending) return false
     this.resetResidentCodec()
+    this.releaseInactiveTabMemory()
     return true
+  }
+  /** Release inactive tab WASM histories and full saved-source baselines. */
+  private releaseInactiveTabMemory() {
+    this.editor.reclaimInactiveTabHistories?.()
+    for (const id of [...this.sourceSavedText.keys()])
+      if (id !== this.currentDocument.id) this.sourceSavedText.delete(id)
   }
   /** Drop inactive cached workspace documents, previews and codec mirrors on
    * explicit memory reclaim or host `over` memory pressure. */
@@ -1261,7 +1274,10 @@ export class DesktopSession {
     this.workspacePager.clear()
     this.workspacePreviews.clear()
     this.visitPreview = undefined
-    return this.releaseRetainedDocumentMemory()
+    const released = this.releaseRetainedDocumentMemory()
+    if (!released) this.editor.reclaimInactiveTabHistories?.()
+    this.sourceSavedText.clear()
+    return released
   }
   private async encode(document: DesignDocument) {
     return materializeDocumentJson(await this.encodeText(document))
@@ -1320,6 +1336,20 @@ export class DesktopSession {
     return { get json() { return encoding.json }, encoding, generation, document }
   }
 
+  /** Coalesce source-baseline checks; forward edits keep the badge dirty and
+   * only an undo can return the authored bytes to the saved source. */
+  private scheduleSourceBaselineReconcile() {
+    if (this.disposed) return
+    if (this.sourceCompareTimer !== undefined) clearTimeout(this.sourceCompareTimer)
+    const documentId = this.currentDocument.id
+    this.sourceCompareTimer = setTimeout(() => {
+      this.sourceCompareTimer = undefined
+      if (this.disposed || this.currentDocument.id !== documentId) return
+      const last = this.lastSourceEdit, state = this.editor.state
+      if (last && last.id === documentId && last.version === state.version && last.kind !== 'undo') return
+      void this.reconcileSourceBaseline()
+    }, 40)
+  }
   private async reconcileSourceBaseline(existingSnapshot?: Awaited<ReturnType<DesktopSession['captureSnapshot']>>) {
     const docId = this.currentDocument.id
     const savedSource = this.sourceSavedText.get(docId)
@@ -1999,9 +2029,13 @@ export class DesktopSession {
     this.tabListeners.clear()
     cancelPendingOperations(this.editor)
     this.recoverySave.cancel()
+    if (this.sourceCompareTimer !== undefined) clearTimeout(this.sourceCompareTimer)
+    this.sourceCompareTimer = undefined
     this.unsubscribe()
     this.unsubscribeDrafts()
+    this.unsubscribeEdits?.()
     this.unsubscribeFile?.()
+    this.sourceSavedText.clear()
   }
 
   private observe() {
@@ -2027,7 +2061,7 @@ export class DesktopSession {
     this.publish()
     if (this.sourceBindings.has(this.currentDocument.id) && this.sourceSavedText.has(this.currentDocument.id) &&
         !this.editor.interactionActive && !hasPendingEdits(this.editor)) {
-      void this.reconcileSourceBaseline()
+      this.scheduleSourceBaselineReconcile()
     }
     if (this.started && !this.recoveryPaused && this.operation === 'idle') this.scheduleRecovery()
   }

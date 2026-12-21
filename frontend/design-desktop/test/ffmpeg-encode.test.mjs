@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, truncate, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
@@ -114,6 +114,53 @@ test('frame limits support up to 1800 frames and streaming encode pipes PNGs wit
   assert.equal(pipedBytes, png.length * many.length)
   assert.ok(spawnedArgs.includes('image2pipe'))
   assert.ok(spawnedArgs.includes('305'))
+})
+
+test('streaming encode settles and releases a backpressured stdin when ffmpeg closes', async () => {
+  let destroyed = false
+  const mockSpawn = () => {
+    const child = new EventEmitter()
+    child.stdin = new PassThrough()
+    child.stdin.write = () => false
+    child.stdin.destroy = () => { destroyed = true; return child.stdin }
+    child.stderr = new PassThrough()
+    child.kill = () => {}
+    setImmediate(() => child.emit('close', 0))
+    return child
+  }
+  await assert.rejects(
+    encodeVideoStreaming({
+      ffmpegPath: '/opt/homebrew/bin/ffmpeg',
+      format: 'mp4',
+      fps: 12,
+      frames: [png],
+      spawnProcess: mockSpawn,
+    }),
+    error => error.code === 'VIDEO_ENCODE_FAILED',
+  )
+  assert.equal(destroyed, true)
+})
+
+test('encode checks the output size before reading it into memory', async () => {
+  let sidecarCalled = false
+  await assert.rejects(
+    encodeVideoWithSidecar({
+      ffmpegPath: '/opt/futureox/ffmpeg',
+      format: 'mp4',
+      fps: 12,
+      frames: [png],
+      sidecar: {
+        async request(_method, params) {
+          sidecarCalled = true
+          await writeFile(params.outputPath, ftyp)
+          await truncate(params.outputPath, VIDEO_LIMITS.maxOutputBytes + 1)
+          return { bytes: ftyp.length, container: 'mp4' }
+        },
+      },
+    }),
+    error => error.code === 'VIDEO_ENCODE_FAILED',
+  )
+  assert.equal(sidecarCalled, true)
 })
 
 test('frame bytes must be bounded PNGs', () => {

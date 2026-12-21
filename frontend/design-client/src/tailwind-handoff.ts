@@ -1,8 +1,9 @@
 import { strToU8, zipSync } from 'fflate'
 import { desktopBridge } from './desktop'
 import { saveSingleExport } from './export-delivery'
-import { writeClipboardPlainText } from './html-handoff'
+import { writeClipboardPlainText } from './clipboard-plain-text'
 import { resolveCodeExportRegionScope, type CodeExportRegion } from './automation/export'
+import { escapeHtml } from './shared/format-helpers'
 import type { DesignDocument, DesignNode, Paint } from './model'
 
 export type TailwindExportOptions = Readonly<{
@@ -21,18 +22,6 @@ export type TailwindExportResult = Readonly<{
   truncated: boolean
   classesByNode: Readonly<Record<string, string>>
 }>
-
-const HTML_ESCAPE_MAP: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-}
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, ch => HTML_ESCAPE_MAP[ch] ?? ch)
-}
 
 function round(n: number): string {
   const r = Math.round(n * 100) / 100

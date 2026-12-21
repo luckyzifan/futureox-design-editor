@@ -1,6 +1,5 @@
 export const SURFACE_SCAN_STEPS: number
 export const SURFACE_SCAN_UNIQUE: number
-export const SurfaceMembership: Readonly<Record<string,number>>
 export const SurfaceAllocationSite: Readonly<Record<string,number>>
 export type SurfaceAllocationTag = Readonly<{site:number;role:number;mode:number}>
 export function surfaceAllocationRole(site:number):number

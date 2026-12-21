@@ -111,13 +111,16 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const snapGuidePosition=(position:number,axis:'x'|'y',zoom:number):number|null=>{
     if(!entries?.length||!Number.isFinite(position)||!Number.isFinite(zoom)||zoom<=0)return null
     let best:number|null=null,bestDistance=6/zoom
+    const horizontal=axis==='x'
     for(const entry of entries){
       const b=entry.bounds
-      const values=axis==='x'?[b.x,b.x+b.width/2,b.x+b.width]:[b.y,b.y+b.height/2,b.y+b.height]
-      for(const value of values){
-        const distance=Math.abs(value-position)
-        if(distance<=bestDistance){bestDistance=distance;best=value}
-      }
+      const start=horizontal?b.x:b.y,half=horizontal?b.x+b.width/2:b.y+b.height/2,end=horizontal?b.x+b.width:b.y+b.height
+      let distance=Math.abs(start-position)
+      if(distance<=bestDistance){bestDistance=distance;best=start}
+      distance=Math.abs(half-position)
+      if(distance<=bestDistance){bestDistance=distance;best=half}
+      distance=Math.abs(end-position)
+      if(distance<=bestDistance){bestDistance=distance;best=end}
     }
     return best
   }

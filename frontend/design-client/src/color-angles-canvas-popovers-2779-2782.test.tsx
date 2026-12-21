@@ -654,7 +654,7 @@ describe('#2780 Input fields & angle conventions', () => {
         </PendingEditContext.Provider>,
       )
     })
-    expect(mount.querySelector('input[aria-label="效果 1角度"]')).toBeTruthy()
+    expect(mount.querySelector('input[aria-label="效果 1 角度"]')).toBeTruthy()
     expect(mount.querySelector('input[aria-label="3D 旋转 X °"]')?.getAttribute('aria-invalid')).toBe('false')
 
     // 3. TextStylePanel line-height units + LayoutPanel maxWidth rounding + VectorBrushPanel localized labels

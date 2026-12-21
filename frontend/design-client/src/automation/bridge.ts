@@ -10,6 +10,7 @@ import { captureDesignPreview, PREVIEW_FORMATS, PREVIEW_LIMITS } from './export'
 import { captureRaster, rasterMethods, rasterParams, RASTER_LIMITS } from './raster'
 import { createBoundedFailureReporter } from '../bounded-error'
 import { recordLocalError } from '../local-diagnostics'
+import { utf8ByteLength } from '../shared/encoding'
 
 const MAX_MESSAGE_BYTES = 32 * 1024 * 1024
 const STANDARD_MESSAGE_BYTES = 8 * 1024 * 1024
@@ -131,7 +132,7 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
   const respond = async (requestId: string, result: unknown, allowLarge = false) => {
     if (disposed) return
     try {
-      if (new TextEncoder().encode(JSON.stringify({ requestId, result })).byteLength > (allowLarge ? MAX_MESSAGE_BYTES : STANDARD_MESSAGE_BYTES)) throw bridgeError(KERNEL_ERROR_CODES.FRAME_TOO_LARGE, 'Automation result exceeds the transport limit; request a smaller selection')
+      if (utf8ByteLength(JSON.stringify({ requestId, result })) > (allowLarge ? MAX_MESSAGE_BYTES : STANDARD_MESSAGE_BYTES)) throw bridgeError(KERNEL_ERROR_CODES.FRAME_TOO_LARGE, 'Automation result exceeds the transport limit; request a smaller selection')
       await transport.respond({ requestId, result })
     } catch (error) {
       if (disposed) return

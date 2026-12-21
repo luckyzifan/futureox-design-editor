@@ -2,7 +2,6 @@
 export const SURFACE_SCAN_STEPS = 4096
 export const SURFACE_SCAN_UNIQUE = 1024
 const MAX_BYTES = 17179869184
-export const SurfaceMembership = Object.freeze({ busy:1, free:2, used:4, coordinate:8, retired:16, interaction:32, image:64 })
 // Fixed acquire callsites; a tag describes the latest pool hand-out, not lifetime ownership.
 export const SurfaceAllocationSite = Object.freeze({ unknown:0, transparentZero:1, empty:2, painterExpand:3,
   painterCrop:4, passOutput:5, pathCoverage:6, nodeMask:7, boundedImageOutput:8,

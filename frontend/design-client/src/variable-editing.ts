@@ -5,6 +5,7 @@ import { cloneValue } from './draft'
 import { emptySystem, isMotionVariable, MOTION_VARIABLE_SCHEMA, variableValue, type DesignSystem, type VariableValue } from './design-system'
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { isPrototypeEasing, type PrototypeAction } from './prototype'
+import { utf8ByteLength } from './shared/encoding'
 
 export type Variable = DesignSystem['variables'][string]
 export type VariableKind = Variable['kind']
@@ -99,7 +100,7 @@ export const VARIABLE_PAGE_SIZE = 40
 export const MODE_PAGE_SIZE = 3
 const unsafe = new Set(['__proto__', 'constructor', 'prototype'])
 export function validVariableName(value: string) {
-  return !!value.trim() && new TextEncoder().encode(value).length <= 512 &&
+  return !!value.trim() && utf8ByteLength(value) <= 512 &&
     !unsafe.has(value) && !/[\u0000-\u001f\u007f]/.test(value)
 }
 function name(value: string) {
@@ -364,7 +365,7 @@ export function parseVariableLiteral(kind: VariableKind, value: string, managed 
   if (kind === 'easing') return value.trim()
   if (kind === 'boolean') { if (!['true', 'false'].includes(value)) throw new Error('布尔值必须为 true 或 false'); return value === 'true' }
   if (kind === 'color' && !validColor(value, managed)) throw new Error('请输入 #RRGGBB 或文档支持的 color() 颜色')
-  if (new TextEncoder().encode(value).length > 100000) throw new Error('文字超过 100000 字节')
+  if (utf8ByteLength(value) > 100000) throw new Error('文字超过 100000 字节')
   return value
 }
 export function setVariableCell(doc: DesignDocument, id: string, mode: string, value: VariableValue) {
@@ -406,10 +407,10 @@ export function bindingKindsForProperty(path: string): VariableKind[] {
 }
 export function validVariableDescription(value: string) {
   const text = value.replace(/\r\n/g, '\n')
-  return new TextEncoder().encode(text).length <= 4096 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)
+  return utf8ByteLength(text) <= 4096 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)
 }
 export function validVariableCode(value: string) {
-  return new TextEncoder().encode(value).length <= 256 && !/[\u0000-\u001f\u007f]/.test(value)
+  return utf8ByteLength(value) <= 256 && !/[\u0000-\u001f\u007f]/.test(value)
 }
 export function setVariableDescription(doc: DesignDocument, id: string, value: string) {
   const v = variable(doc, id), next = value.replace(/\r\n/g, '\n')

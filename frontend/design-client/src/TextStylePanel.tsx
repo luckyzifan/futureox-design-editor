@@ -16,7 +16,8 @@ import { AlignLeft, AlignCenter, AlignRight, AlignJustify } from 'lucide-react'
 import { FontManagementPanel } from './FontManagementPanel'
 import { applySelectionFont } from './font-management'
 import { commitPendingEdits, pendingEditsChanged, registerPendingEdit } from './pending-edits'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { ImportOwner, importStep } from './import-ownership'
 import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { splitFamilyAndStyle } from './font-family-groups'
@@ -163,7 +164,7 @@ export function TextStylePanel({
   const { locale, tr } = usePropertyText()
   // Match the Inspector's camera-independent, bounded preview cadence. A
   // direct full-state subscription would rebuild these controls on every pan.
-  const { doc } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const doc = useEditorPanelSlice(editor, panel => panel.doc, Object.is)
   const parents = editor.parentMap(doc)
   const units = propertyUnits(doc, node.id, parents)
   const styleDescription = styleUnitDescription(doc, [node.id], parents)

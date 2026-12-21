@@ -1460,10 +1460,8 @@ impl<'a> FigExporter<'a> {
     }
 
     fn register_image(&mut self, data_url: &str) -> Result<Vec<Value>, Error> {
-        use sha2::Digest;
         let cache_key = if data_url.len() >= 1024 {
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&sha2::Sha256::digest(data_url.as_bytes()));
+            let key = futureox_design_native_accel::sha256_digest(data_url.as_bytes());
             if let Some(&hash20) = self.image_hash_cache.get(&key) {
                 return Ok(hash20.iter().map(|&b| Value::from(b as u64)).collect());
             }
@@ -1485,14 +1483,12 @@ impl<'a> FigExporter<'a> {
         &mut self,
         brush: &crate::vector_brush::VectorBrush,
     ) -> Result<(u32, u32), Error> {
-        use sha2::Digest;
         let net_bytes = encode_network_blob(&brush.source, None)?;
-        let mut hasher = sha2::Sha256::new();
+        let mut hasher = futureox_design_native_accel::Sha256Stream::new();
         hasher.update(brush.mode.as_bytes());
-        hasher.update([0u8]);
+        hasher.update(&[0u8]);
         hasher.update(&net_bytes);
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&hasher.finalize());
+        let key = hasher.finalize();
         if let Some(&gid) = self.brush_guids.get(&key) {
             return Ok(gid);
         }
@@ -6280,16 +6276,17 @@ pub(crate) fn export_fig_owned(
     } else {
         doc
     };
-    finish_fig_owned(scoped, preview_font)
+    finish_fig_owned(scoped, preview_font, page_id.is_none())
 }
 
 fn finish_fig_owned(
     scoped: Document,
     preview_font: Option<&[u8]>,
+    needs_validation: bool,
 ) -> Result<(Vec<u8>, BTreeSet<String>, BTreeSet<String>), Error> {
     // Finish all authoritative fields and image bytes before handing the
     // disposable, scoped document to the navigation renderer.
-    let mut data = encode_canvas(&scoped)?;
+    let mut data = encode_canvas_checked(&scoped, needs_validation)?;
     export_checkpoint()?;
     let omitted_preset_formats = std::mem::take(&mut data.omitted_preset_formats);
     let fidelity_notes = std::mem::take(&mut data.fidelity_notes);
@@ -6411,7 +6408,7 @@ pub(crate) fn export_fig_relaxed_owned(
         doc
     };
     let discarded = compat::discard_fig_compat_features(&mut scoped);
-    let (bytes, omitted, mut notes) = finish_fig_owned(scoped, preview_font)?;
+    let (bytes, omitted, mut notes) = finish_fig_owned(scoped, preview_font, true)?;
     if discarded.contains("discarded-display-p3-compositing-space") {
         insert_fidelity_note(
             &mut notes,
@@ -6502,8 +6499,14 @@ fn export_checkpoint() -> Result<(), Error> {
 }
 
 fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
+    encode_canvas_checked(doc, true)
+}
+
+fn encode_canvas_checked(doc: &Document, needs_validation: bool) -> Result<FigFiles, Error> {
     export_checkpoint()?;
-    doc.validate().map_err(Error::Unsupported)?;
+    if needs_validation {
+        doc.validate().map_err(Error::Unsupported)?;
+    }
     let mut resolved;
     let doc = if doc.has_raster_assets() {
         resolved = doc.clone();

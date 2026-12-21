@@ -1,4 +1,4 @@
-import { allParents, inverse, scene, worldMatrix } from './geometry'
+import { inverse, scene, worldMatrix, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 import { prototypeFrameView } from './prototype'
 import { PROTOTYPE_SCROLL_BEHAVIOR_KEY } from './prototype-presentation'
@@ -33,6 +33,8 @@ export type StickySplit = {
   pageId: string
   layers: StickyLayer[]
   ids: Set<string>
+  /** Parent links for the isolated sticky document; reused across scroll frames. */
+  parents: ParentMap
 }
 
 /** One extra surface for every sticky subtree. Ancestors keep their transforms
@@ -56,6 +58,7 @@ export function prototypeStickySplit(doc: DesignDocument, baseMain: DesignDocume
   const base = prototypeFrameView(doc, root, true)
   const entries = scene(doc, base.pageId)
   const entryMap = new Map(entries.map(entry => [entry.id, entry]))
+  const parents: ParentMap = new Map(entries.map(entry => [entry.id, entry.parent]))
   const rootEntry = entryMap.get(root)
   if (!rootEntry) return null
   const mainNodes = { ...baseMain.nodes }
@@ -106,18 +109,23 @@ export function prototypeStickySplit(doc: DesignDocument, baseMain: DesignDocume
     pageId: base.pageId,
     layers,
     ids: allIds,
+    parents,
   }
 }
 
 export function offsetStickyDocument(split: StickySplit, scrollX: number, scrollY: number, axes: { x: boolean; y: boolean }): DesignDocument {
-  const nodes = { ...split.sticky.nodes }
-  const parents = allParents(split.sticky)
+  const deltas: Array<{ layer: StickyLayer; worldDx: number; worldDy: number }> = []
   for (const layer of split.layers) {
-    const node = nodes[layer.id]
-    if (!node) continue
     const worldDx = axes.x ? stickyCameraDelta(layer.naturalX, layer.maxX, scrollX) : 0
     const worldDy = axes.y ? stickyCameraDelta(layer.naturalY, layer.maxY, scrollY) : 0
-    if (!worldDx && !worldDy) continue
+    if (worldDx || worldDy) deltas.push({ layer, worldDx, worldDy })
+  }
+  if (!deltas.length) return split.sticky
+  const nodes = { ...split.sticky.nodes }
+  const parents = split.parents
+  for (const { layer, worldDx, worldDy } of deltas) {
+    const node = nodes[layer.id]
+    if (!node) continue
     // Sticky camera deltas are world-space. The transform translation is
     // parent-local, so a scaleY=2 ancestor must not move it twice as far.
     const parentId = parents.get(layer.id)

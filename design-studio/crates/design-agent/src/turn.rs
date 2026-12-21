@@ -71,6 +71,11 @@ pub async fn run_turn_with_privacy(
     use_local_rules: bool,
     privacy: &TurnPrivacy,
 ) -> Result<TurnOutcome, String> {
+    let switch_db = if provider.kind == ProviderKind::CcSwitch {
+        crate::ccswitch::default_db().await
+    } else {
+        std::path::PathBuf::new()
+    };
     run_turn_db_with_privacy(
         http,
         provider,
@@ -79,7 +84,7 @@ pub async fn run_turn_with_privacy(
         ctx,
         prior,
         cancel,
-        &crate::ccswitch::default_db().await,
+        &switch_db,
         use_local_rules,
         privacy,
     )

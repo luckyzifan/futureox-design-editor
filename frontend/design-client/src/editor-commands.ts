@@ -1,4 +1,4 @@
-import { requestSettingsSection } from './SettingsDialog'
+import { requestSettingsSection } from './settings-section'
 import { editableNetwork } from './editable-network'
 import { deleteSketchSelection, detachSketchSymbols } from './sketch-detach'
 import { autoLinkLabel } from './sketch-auto-link'
@@ -54,7 +54,6 @@ import { toggleSketchThumbnail } from './sketch-thumbnail'
 import { applyLastBatchRename, requestBatchRename } from './batch-rename-session'
 import {activateTool} from './tool-activation'
 import { armSketchShapePreset, clearSketchShapePreset, isSketchShapeToolPreset } from './sketch-shape-tool-presets'
-import { copySelectionAsset } from './clipboard-export'
 import { modalOwnsKeyboard, editableOwnsKeyboard } from './modal-keyboard'
 import { requestSketchSelectionReplacement, sketchReplaceCommands } from './sketch-replace-selection'
 import { requestSketchSymbolDialog } from './sketch-symbol'
@@ -1146,12 +1145,18 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     if (command === 'sketch-copy-css' || command === 'copy-as-css') {
       const mode = command === 'sketch-copy-css' ? 'sketch' : 'figma'
       if (interfacePreference.getSnapshot().uiMode === mode && editor.state.selection.length) {
+        const { copySelectionAsset } = await import('./clipboard-export')
         await copySelectionAsset(editor, 'css')
         action.result(ActionOutcome.observed)
       }
       return
     }
-    if (command === 'copy-as-png' || command === 'copy-as-svg' || command === 'copy-as-html') { await copySelectionAsset(editor, command === 'copy-as-png' ? 'png' : command === 'copy-as-svg' ? 'svg' : 'html'); action.result(ActionOutcome.observed); return }
+    if (command === 'copy-as-png' || command === 'copy-as-svg' || command === 'copy-as-html') {
+      const { copySelectionAsset } = await import('./clipboard-export')
+      await copySelectionAsset(editor, command === 'copy-as-png' ? 'png' : command === 'copy-as-svg' ? 'svg' : 'html')
+      action.result(ActionOutcome.observed)
+      return
+    }
     if (command === 'copy' || command === 'cut') {
       const forma = editor.exportClipboard(command === 'cut')
       if (!forma) return

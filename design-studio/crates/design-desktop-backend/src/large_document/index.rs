@@ -693,7 +693,7 @@ impl DiskIndex {
         if !plan.shifts.is_empty() {
             self.edits.try_reserve(plan.shifts.len()).map_err(issue)?;
             for (n, row) in self.entries.iter().enumerate() {
-                if n % 4096 == 0 {
+                if n.is_multiple_of(4096) {
                     check_cancel(cancel).map_err(issue)?;
                 }
                 for point in [

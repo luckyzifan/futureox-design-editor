@@ -926,7 +926,27 @@ extern "C" void futureox_cpp_simd_composite_over_normal_f32x4(
         vst1q_f32(dp, vaddq_f32(s, vmulq_f32(d, inv)));
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
-    for (size_t i = 0; i < pixel_count; ++i) {
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 one = _mm_set1_ps(1.0f);
+    size_t i = 0;
+    for (; i + 4 <= pixel_count; i += 4) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        __m128 sr = _mm_loadu_ps(sp), sg = _mm_loadu_ps(sp + 4), sb = _mm_loadu_ps(sp + 8), sa = _mm_loadu_ps(sp + 12);
+        _MM_TRANSPOSE4_PS(sr, sg, sb, sa);
+        __m128 dr = _mm_loadu_ps(dp), dg = _mm_loadu_ps(dp + 4), db = _mm_loadu_ps(dp + 8), da = _mm_loadu_ps(dp + 12);
+        _MM_TRANSPOSE4_PS(dr, dg, db, da);
+        const __m128 skip = _mm_cmple_ps(sa, zero);
+        const __m128 copy = _mm_or_ps(_mm_cmpeq_ps(sa, one), _mm_cmple_ps(da, zero));
+        const __m128 inv = _mm_sub_ps(one, sa);
+        __m128 orr = x86_select_ps(skip, dr, x86_select_ps(copy, sr, _mm_add_ps(sr, _mm_mul_ps(dr, inv))));
+        __m128 og = x86_select_ps(skip, dg, x86_select_ps(copy, sg, _mm_add_ps(sg, _mm_mul_ps(dg, inv))));
+        __m128 ob = x86_select_ps(skip, db, x86_select_ps(copy, sb, _mm_add_ps(sb, _mm_mul_ps(db, inv))));
+        __m128 oa = x86_select_ps(skip, da, x86_select_ps(copy, sa, _mm_add_ps(sa, _mm_mul_ps(da, inv))));
+        _MM_TRANSPOSE4_PS(orr, og, ob, oa);
+        _mm_storeu_ps(dp, orr); _mm_storeu_ps(dp + 4, og); _mm_storeu_ps(dp + 8, ob); _mm_storeu_ps(dp + 12, oa);
+    }
+    for (; i < pixel_count; ++i) {
         const float* sp = src_f32x4 + i * 4;
         float* dp = dst_f32x4 + i * 4;
         const float sa = sp[3];
@@ -1006,7 +1026,28 @@ extern "C" void futureox_cpp_simd_composite_over_normal_opacity_f32x4(
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
     const __m128 op_v = _mm_set1_ps(opacity);
-    for (size_t i = 0; i < pixel_count; ++i) {
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 one = _mm_set1_ps(1.0f);
+    size_t i = 0;
+    for (; i + 4 <= pixel_count; i += 4) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        __m128 sr = _mm_mul_ps(_mm_loadu_ps(sp), op_v), sg = _mm_mul_ps(_mm_loadu_ps(sp + 4), op_v);
+        __m128 sb = _mm_mul_ps(_mm_loadu_ps(sp + 8), op_v), sa = _mm_mul_ps(_mm_loadu_ps(sp + 12), op_v);
+        _MM_TRANSPOSE4_PS(sr, sg, sb, sa);
+        __m128 dr = _mm_loadu_ps(dp), dg = _mm_loadu_ps(dp + 4), db = _mm_loadu_ps(dp + 8), da = _mm_loadu_ps(dp + 12);
+        _MM_TRANSPOSE4_PS(dr, dg, db, da);
+        const __m128 skip = _mm_cmple_ps(sa, zero);
+        const __m128 copy = _mm_cmple_ps(da, zero);
+        const __m128 inv = _mm_sub_ps(one, sa);
+        __m128 orr = x86_select_ps(skip, dr, x86_select_ps(copy, sr, _mm_add_ps(sr, _mm_mul_ps(dr, inv))));
+        __m128 og = x86_select_ps(skip, dg, x86_select_ps(copy, sg, _mm_add_ps(sg, _mm_mul_ps(dg, inv))));
+        __m128 ob = x86_select_ps(skip, db, x86_select_ps(copy, sb, _mm_add_ps(sb, _mm_mul_ps(db, inv))));
+        __m128 oa = x86_select_ps(skip, da, x86_select_ps(copy, sa, _mm_add_ps(sa, _mm_mul_ps(da, inv))));
+        _MM_TRANSPOSE4_PS(orr, og, ob, oa);
+        _mm_storeu_ps(dp, orr); _mm_storeu_ps(dp + 4, og); _mm_storeu_ps(dp + 8, ob); _mm_storeu_ps(dp + 12, oa);
+    }
+    for (; i < pixel_count; ++i) {
         const float* sp = src_f32x4 + i * 4;
         float* dp = dst_f32x4 + i * 4;
         const __m128 s = _mm_mul_ps(_mm_loadu_ps(sp), op_v);
@@ -1094,7 +1135,31 @@ extern "C" void futureox_cpp_simd_composite_over_normal_masked_f32x4(
         vst1q_f32(dp, vaddq_f32(s, vmulq_f32(d, inv)));
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
-    for (size_t i = 0; i < pixel_count; ++i) {
+    const __m128 op_v = _mm_set1_ps(opacity);
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 one = _mm_set1_ps(1.0f);
+    size_t i = 0;
+    for (; i + 4 <= pixel_count; i += 4) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const __m128 alpha = _mm_mul_ps(op_v, _mm_loadu_ps(masks_f32 + i));
+        __m128 sr = _mm_loadu_ps(sp), sg = _mm_loadu_ps(sp + 4), sb = _mm_loadu_ps(sp + 8), sa = _mm_loadu_ps(sp + 12);
+        _MM_TRANSPOSE4_PS(sr, sg, sb, sa);
+        sr = _mm_mul_ps(sr, alpha); sg = _mm_mul_ps(sg, alpha);
+        sb = _mm_mul_ps(sb, alpha); sa = _mm_mul_ps(sa, alpha);
+        __m128 dr = _mm_loadu_ps(dp), dg = _mm_loadu_ps(dp + 4), db = _mm_loadu_ps(dp + 8), da = _mm_loadu_ps(dp + 12);
+        _MM_TRANSPOSE4_PS(dr, dg, db, da);
+        const __m128 skip = _mm_cmple_ps(sa, zero);
+        const __m128 copy = _mm_cmple_ps(da, zero);
+        const __m128 inv = _mm_sub_ps(one, sa);
+        __m128 orr = x86_select_ps(skip, dr, x86_select_ps(copy, sr, _mm_add_ps(sr, _mm_mul_ps(dr, inv))));
+        __m128 og = x86_select_ps(skip, dg, x86_select_ps(copy, sg, _mm_add_ps(sg, _mm_mul_ps(dg, inv))));
+        __m128 ob = x86_select_ps(skip, db, x86_select_ps(copy, sb, _mm_add_ps(sb, _mm_mul_ps(db, inv))));
+        __m128 oa = x86_select_ps(skip, da, x86_select_ps(copy, sa, _mm_add_ps(sa, _mm_mul_ps(da, inv))));
+        _MM_TRANSPOSE4_PS(orr, og, ob, oa);
+        _mm_storeu_ps(dp, orr); _mm_storeu_ps(dp + 4, og); _mm_storeu_ps(dp + 8, ob); _mm_storeu_ps(dp + 12, oa);
+    }
+    for (; i < pixel_count; ++i) {
         const float alpha = opacity * masks_f32[i];
         const float* sp = src_f32x4 + i * 4;
         float* dp = dst_f32x4 + i * 4;

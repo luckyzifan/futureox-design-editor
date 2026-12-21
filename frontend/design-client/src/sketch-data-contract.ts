@@ -1,5 +1,6 @@
 import type { SketchDataset } from './sketch-data'
 import { immutableDocument } from './immutable-document'
+import { utf8ByteLength } from './shared/encoding'
 
 export const SKETCH_DATA_CATALOG_BYTES = 64 * 1024 * 1024
 
@@ -17,16 +18,15 @@ export function validateSketchDataCatalog(input: unknown, schema: number): void 
   if (schema < 38 && Object.keys(input).length) return invalid()
   if (checkedCatalogs.has(input)) return
   let bytes = 0
-  const encoder = new TextEncoder()
   const count = (value: unknown): value is string => {
     if (typeof value !== 'string' || value.length > SKETCH_DATA_CATALOG_BYTES - bytes) return false
-    bytes += 16 + encoder.encode(value).byteLength
+    bytes += 16 + utf8ByteLength(value)
     return bytes <= SKETCH_DATA_CATALOG_BYTES
   }
   for (const [id, ds] of Object.entries(input)) {
     if (schema < 38 || !key(id) || id.startsWith('builtin-') || !record(ds) || ds.id !== id ||
       !Object.keys(ds).every(k => ['id','name','kind','items','fields','records'].includes(k)) ||
-      typeof ds.name !== 'string' || !ds.name || encoder.encode(ds.name).length > 1024 ||
+      typeof ds.name !== 'string' || !ds.name || utf8ByteLength(ds.name) > 1024 ||
       !['text', 'json', 'images'].includes(String(ds.kind)) || !Array.isArray(ds.items) ||
       !ds.items.length || ds.items.length > 5000 || !ds.items.every(count)) return invalid()
     if (ds.kind === 'images' && (ds.items.length > 128 || ds.items.some(s =>

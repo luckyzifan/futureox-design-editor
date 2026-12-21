@@ -7,9 +7,10 @@
 //! open-addressed linear-probing index (`table`) maintained with Knuth TAOCP
 //! Vol. 3 §6.4 Algorithm R backward-shift deletion (zero tombstones, zero
 //! key cloning, and zero key re-hashing on eviction or resize).
+use foldhash::quality::RandomState;
 use std::{
     borrow::Borrow,
-    collections::{VecDeque, hash_map::RandomState},
+    collections::VecDeque,
     hash::{BuildHasher, Hash},
     sync::{
         Arc,
@@ -58,7 +59,7 @@ pub struct ReadCache<K, V> {
 impl<K: Eq + Hash, V> ReadCache<K, V> {
     pub fn new(limit: usize, capacity: usize) -> Self {
         Self {
-            hasher: RandomState::new(),
+            hasher: RandomState::default(),
             table: Vec::new(),
             slots: Vec::new(),
             free: Vec::new(),

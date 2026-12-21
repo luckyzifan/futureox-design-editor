@@ -174,6 +174,27 @@ describe('disk dirtiness survives workspace tab switches', () => {
   })
 })
 
+describe('#4810 source baseline reconciliation', () => {
+  it('skips full baseline comparison on forward edits and debounces an undo back to saved bytes', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    await f.session.start()
+    await f.session.open()
+    const reconcile = vi.spyOn(f.session as unknown as { reconcileSourceBaseline: () => Promise<void> }, 'reconcileSourceBaseline')
+    f.rename('Forward edit')
+    expect(reconcile).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(80)
+    expect(reconcile).not.toHaveBeenCalled()
+    expect(f.session.sourceDirty).toBe(true)
+    f.editor.undo()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(reconcile).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(40)
+    expect(reconcile).toHaveBeenCalledTimes(1)
+    expect(f.session.sourceDirty).toBe(false)
+  })
+})
+
 describe('close and new confirm work that has no other destination', () => {
   it('cancels, then discards a dirty disk-bound tab without writing the source', async () => {
     const f = fixture('cancel')

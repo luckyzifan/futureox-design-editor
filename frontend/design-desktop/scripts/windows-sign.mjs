@@ -3,7 +3,7 @@
 // explicitly unsigned and nothing claims otherwise. Every signature this module
 // reports was verified with `signtool verify /pa`.
 import { isMainScript } from '../../../scripts/lib/invoked.mjs'
-import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -228,9 +228,4 @@ if (invoked) {
     console.error(`ERROR: ${error.message}`)
     process.exitCode = 1
   }
-}
-
-// Kept for callers that want to record the observation without the report file.
-export function writeSigningObservation(file, observation) {
-  writeFileSync(file, `${JSON.stringify(observation, null, 2)}\n`)
 }

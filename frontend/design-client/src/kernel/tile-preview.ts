@@ -4,8 +4,6 @@ import { presentationMatches, type ExactPresentation } from './presentation'
 import type { BackendPreference } from './gpu/types'
 import type { RasterTile } from './tile-cache'
 
-export const CAMERA_REFINE_IDLE_MS = 120
-
 /** A displayed bitmap may be resampled by at most this factor before it counts
  * as a certified frame of the requested camera. A larger jump stays on screen,
  * CSS-reprojected, until a closer image covers the viewport. */

@@ -1,4 +1,4 @@
-use crate::blend::{Pixel, Surface};
+use crate::blend::{BlendMode, Pixel, Surface};
 
 /// Blend a displaced texture result over its original surface with the
 /// authored effect blend mode. Normal mode is a bitwise no-op so untinted
@@ -24,19 +24,5 @@ pub(crate) fn blend_texture(
 
 /// Apply a premultiplied tint atop a material pixel while preserving alpha.
 pub(crate) fn tint_atop(pixel: Pixel, tint: Option<Pixel>) -> Pixel {
-    let Some(tint) = tint else {
-        return pixel;
-    };
-    let alpha = tint.0[3];
-    if alpha <= 0. || pixel.0[3] <= 0. {
-        return pixel;
-    }
-    let inverse = 1. - alpha;
-    let da = pixel.0[3];
-    Pixel([
-        tint.0[0] * da + pixel.0[0] * inverse,
-        tint.0[1] * da + pixel.0[1] * inverse,
-        tint.0[2] * da + pixel.0[2] * inverse,
-        da,
-    ])
+    tint.map_or(pixel, |tint| pixel.tint_atop(tint, BlendMode::Normal))
 }

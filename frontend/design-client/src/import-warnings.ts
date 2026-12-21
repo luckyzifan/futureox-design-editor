@@ -1,3 +1,4 @@
+import { utf8ByteLength } from './shared/encoding'
 export const FIG_WARNINGS_TRUNCATED = 'FIG compatibility warnings truncated; see droppedOccurrences.'
 export const FIG_WARNING_LIMITS = { count: 128, messageBytes: 1024, totalBytes: 32 * 1024 } as const
 export type ImportWarningSink = { add(message: string): unknown }
@@ -6,15 +7,15 @@ export type ImportWarningSink = { add(message: string): unknown }
  * beyond the budget count as dropped occurrences, never as silently cut text.
  * Reserve room for a single explicit truncation notice from the outset. */
 export function boundedImportWarnings() {
-  const messages: string[] = [], seen = new Set<string>(), encoder = new TextEncoder()
-  const reserve = encoder.encode(FIG_WARNINGS_TRUNCATED).length
+  const messages: string[] = [], seen = new Set<string>()
+  const reserve = utf8ByteLength(FIG_WARNINGS_TRUNCATED)
   let total = 0, dropped = 0
   const sink = {
     add(message: string) {
       if (seen.has(message)) return sink
       // UTF-16 length is a cheap lower bound before allocating encoded bytes.
       const size = message.length > FIG_WARNING_LIMITS.messageBytes
-        ? FIG_WARNING_LIMITS.messageBytes + 1 : encoder.encode(message).length
+        ? FIG_WARNING_LIMITS.messageBytes + 1 : utf8ByteLength(message)
       if (messages.length >= FIG_WARNING_LIMITS.count - 1 || size > FIG_WARNING_LIMITS.messageBytes ||
           total + size > FIG_WARNING_LIMITS.totalBytes - reserve) {
         dropped = Math.min(Number.MAX_SAFE_INTEGER, dropped + 1)

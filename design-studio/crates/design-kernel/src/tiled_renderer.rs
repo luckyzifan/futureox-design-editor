@@ -23,9 +23,6 @@ struct RasterisedTile {
 }
 type RasterisedTiles = Vec<RasterisedTile>;
 
-pub const CORE_TEXT_RENDERING: bool = true;
-pub const GPU_OVERLAY: bool = false;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RenderFeatureFlags {
     /// `rasterizeConcurrently` — tile rasterisation may run on worker
@@ -766,10 +763,6 @@ impl TiledRenderer {
         &self.telemetry
     }
 
-    pub fn telemetry_mut(&mut self) -> &mut RenderingTelemetry {
-        &mut self.telemetry
-    }
-
     pub fn surfaces(&self) -> &RasterSurfacePool {
         &self.surfaces
     }
@@ -792,10 +785,6 @@ impl TiledRenderer {
 
     pub fn set_clear_other_levels(&mut self, clear: bool) {
         self.clear_other_levels = clear;
-    }
-
-    pub fn set_force_sync_first_frame(&mut self, sync: bool) {
-        self.force_sync_first_frame = sync;
     }
 
     pub fn rasterisation_in_progress(&self) -> bool {

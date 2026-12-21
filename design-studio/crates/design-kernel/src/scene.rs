@@ -2857,6 +2857,13 @@ impl Document {
                 *counts.entry(uri.clone()).or_insert(0) += 1;
             }
         }
+        fn count_uri_str(counts: &mut HashMap<std::sync::Arc<str>, usize>, uri: &str) {
+            if let Some(count) = counts.get_mut(uri) {
+                *count += 1;
+            } else {
+                counts.insert(std::sync::Arc::from(uri), 1);
+            }
+        }
         fn count_json_paints(
             counts: &mut HashMap<std::sync::Arc<str>, usize>,
             value: &serde_json::Value,
@@ -2874,7 +2881,7 @@ impl Document {
                     && uri.len() >= 4096
                     && uri.starts_with("data:image/")
                 {
-                    *counts.entry(std::sync::Arc::from(uri)).or_insert(0) += 1;
+                    count_uri_str(counts, uri);
                 }
                 if let Some(paint_obj) = obj.get("paint").and_then(serde_json::Value::as_object)
                     && paint_obj.get("kind").and_then(serde_json::Value::as_str) == Some("image")
@@ -2885,7 +2892,7 @@ impl Document {
                     && uri.len() >= 4096
                     && uri.starts_with("data:image/")
                 {
-                    *counts.entry(std::sync::Arc::from(uri)).or_insert(0) += 1;
+                    count_uri_str(counts, uri);
                 }
             }
         }
@@ -2936,14 +2943,13 @@ impl Document {
         if repeated_bytes < REPEAT_THRESHOLD_BYTES {
             return;
         }
-        use sha2::Digest;
         let system = self.design_system.get_or_insert_with(Default::default);
         let mut uri_to_key: HashMap<std::sync::Arc<str>, std::sync::Arc<str>> = HashMap::new();
         for (uri, count) in counts {
             if count < 2 {
                 continue;
             }
-            let digest = sha2::Sha256::digest(uri.as_bytes());
+            let digest = futureox_design_native_accel::sha256_digest(uri.as_bytes());
             let mut uuid_bytes = [0u8; 16];
             uuid_bytes.copy_from_slice(&digest[..16]);
             uuid_bytes[6] = (uuid_bytes[6] & 0x0f) | 0x40;
@@ -3121,7 +3127,8 @@ impl Document {
     ) -> Result<(), String> {
         let declared_encoded_srgb = self.declared_encoded_srgb();
         let assets = self.design_system.as_ref().map(|s| &s.raster_assets);
-        let mut seen_valid_uris: HashSet<&str> = HashSet::new();
+        let mut seen_valid_uris: HashSet<&str, foldhash::quality::RandomState> =
+            HashSet::with_hasher(Default::default());
         if validate_assets && let Some(assets) = assets {
             for (id, value) in assets {
                 let Some(key) = id.strip_prefix("fd-raster:") else {
@@ -5092,8 +5099,6 @@ fn validate_embedded_image_uri(
     color_managed: bool,
     declared_encoded_srgb: bool,
 ) -> Result<(), String> {
-    use base64::Engine;
-    use sha2::Digest;
     if uri.starts_with("source-bitmap://") || uri.starts_with("design-app://app/source-image/") {
         return Ok(());
     }
@@ -5102,8 +5107,7 @@ fn validate_embedded_image_uri(
         return Err("Image exceeds 12 MB encoded limit".into());
     }
     let digest_key = if uri.len() >= 1024 {
-        let mut digest = [0u8; 32];
-        digest.copy_from_slice(&sha2::Sha256::digest(uri.as_bytes()));
+        let digest = futureox_design_native_accel::sha256_digest(uri.as_bytes());
         let key = (digest, color_managed, declared_encoded_srgb);
         if let Ok(guard) = VALIDATED_IMAGE_DIGESTS.lock()
             && guard.0.contains(&key)
@@ -5116,9 +5120,7 @@ fn validate_embedded_image_uri(
     };
     let kind = crate::raster_import::declared_kind(uri).ok_or("Unsupported image URI")?;
     let (_, b64) = uri.split_once(',').ok_or("Invalid image URI")?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(b64)
-        .map_err(|_| "Invalid image data")?;
+    let bytes = crate::data_uri::decode_base64_exact(b64).map_err(|_| "Invalid image data")?;
     if bytes.is_empty() {
         return Err("Invalid image data".into());
     }

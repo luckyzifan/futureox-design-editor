@@ -50,7 +50,7 @@ mod cuda {
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), target_arch = "aarch64"))]
+#[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
     fn futureox_cpp_simd_preview_q12_rgba8(rgba: *mut u8, pixel_count: usize);
 }
@@ -90,7 +90,7 @@ pub fn resolve(bytes: &mut [u8]) -> Result<(), &'static str> {
             return Err("CUDA preview was requested but is unavailable in this build");
         }
     }
-    #[cfg(all(not(target_arch = "wasm32"), target_arch = "aarch64"))]
+    #[cfg(not(target_arch = "wasm32"))]
     if bytes.len() >= 32 {
         // SAFETY: `bytes.len()` is a multiple of 4 and the native kernel writes
         // exactly `bytes.len() / 4` RGBA8 pixels in place without allocating.

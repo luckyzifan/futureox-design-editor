@@ -9,6 +9,7 @@ import {
 import { editableOwnsKeyboard, modalKeyDown, modalOwnsKeyboard } from './modal-keyboard'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
+import { formatBytesBinary } from './shared/format-helpers'
 
 /** Mirrors design-kernel memory.rs DEFAULT_GPU_MEMORY_LIMIT_BYTES; the
  * kernel breakdown carries its own limitBytes, which wins when present. */
@@ -51,19 +52,6 @@ function nativeRenderStats(): NativeRenderStats | undefined {
   return typeof host?.nativeRenderStats === 'function' ? host.nativeRenderStats.bind(host) : undefined
 }
 
-function formatBytes(value: number | undefined): string {
-  if (value === undefined || !Number.isFinite(value)) return '—'
-  if (value < 1024) return `${value} B`
-  const units = ['KiB', 'MiB', 'GiB']
-  let scaled = value
-  let unit = 'B'
-  for (const next of units) {
-    if (scaled < 1024) break
-    scaled /= 1024
-    unit = next
-  }
-  return `${scaled >= 100 ? scaled.toFixed(0) : scaled.toFixed(1)} ${unit}`
-}
 function formatShare(used: number | undefined, budget: number, english: boolean): string {
   if (used === undefined) return ''
   const percent = ((used / budget) * 100).toFixed(1)
@@ -133,11 +121,11 @@ function BreakdownTable({ breakdown }: { breakdown: KernelBreakdown }) {
         <Row
           key={bucket.label}
           label={bucket.label}
-          value={`${formatBytes(bucket.live)} / ${formatBytes(bucket.peak)}`}
+          value={`${formatBytesBinary(bucket.live)} / ${formatBytesBinary(bucket.peak)}`}
         />
       ))}
-      <Row label="合计" value={`${formatBytes(breakdown.totalBytes)} / ${formatBytes(breakdown.peakTotalBytes)}`} />
-      <Row label="策略上限" value={formatBytes(breakdown.limitBytes || KERNEL_POLICY_LIMIT_BYTES)} />
+      <Row label="合计" value={`${formatBytesBinary(breakdown.totalBytes)} / ${formatBytesBinary(breakdown.peakTotalBytes)}`} />
+      <Row label="策略上限" value={formatBytesBinary(breakdown.limitBytes || KERNEL_POLICY_LIMIT_BYTES)} />
       <Row label="释放事件 freeEvents" value={breakdown.freeEvents} />
       <Row label="准入拒绝 rejections" value={breakdown.rejections} />
       {breakdown.needsFree && <div style={dangerStyle}>{tr('needsFree：内核请求释放缓存数据')}</div>}
@@ -149,16 +137,16 @@ function DriverStatsTable({ stats }: { stats: GpuDriverMemoryStats }) {
   const { tr } = useProfessionalDialogText()
   return (
     <>
-      <Row label="纹理 texture（含显示驻留）" value={formatBytes(stats.textureBytes)} />
-      <Row label="显示驻留" value={formatBytes(stats.displayTextureBytes)} />
-      <Row label="瞬态 transient" value={formatBytes(stats.transientBytes)} />
-      <Row label="完成瞬态 finishTransient" value={formatBytes(stats.finishTransientBytes)} />
-      <Row label="帧暂存 frameScratch" value={formatBytes(stats.frameScratchBytes)} />
-      <Row label="暂存 scratch" value={formatBytes(stats.scratchBytes)} />
-      <Row label="顶点缓冲 vertex" value={formatBytes(stats.vertexBufferBytes)} />
-      <Row label="曲线缓冲 curve" value={formatBytes(stats.curveBufferBytes)} />
-      <Row label="实例缓冲 solid" value={formatBytes(stats.solidBufferBytes)} />
-      <Row label="Uniform 缓冲" value={formatBytes(stats.uniformBufferBytes)} />
+      <Row label="纹理 texture（含显示驻留）" value={formatBytesBinary(stats.textureBytes)} />
+      <Row label="显示驻留" value={formatBytesBinary(stats.displayTextureBytes)} />
+      <Row label="瞬态 transient" value={formatBytesBinary(stats.transientBytes)} />
+      <Row label="完成瞬态 finishTransient" value={formatBytesBinary(stats.finishTransientBytes)} />
+      <Row label="帧暂存 frameScratch" value={formatBytesBinary(stats.frameScratchBytes)} />
+      <Row label="暂存 scratch" value={formatBytesBinary(stats.scratchBytes)} />
+      <Row label="顶点缓冲 vertex" value={formatBytesBinary(stats.vertexBufferBytes)} />
+      <Row label="曲线缓冲 curve" value={formatBytesBinary(stats.curveBufferBytes)} />
+      <Row label="实例缓冲 solid" value={formatBytesBinary(stats.solidBufferBytes)} />
+      <Row label="Uniform 缓冲" value={formatBytesBinary(stats.uniformBufferBytes)} />
       {stats.deviceLost && <div style={dangerStyle}>{tr('GPU 设备已丢失')}</div>}
     </>
   )
@@ -270,9 +258,9 @@ export function GpuMemoryPanel() {
         </button>
       </div>
       <div style={noteStyle}>
-        {tr('工作集预算')} {formatBytes(workingBudget)} · {formatShortcutCombo('Mod+Alt+Shift+G', shortcutPlatform())} · {POLL_MS / 1000}s
+        {tr('工作集预算')} {formatBytesBinary(workingBudget)} · {formatShortcutCombo('Mod+Alt+Shift+G', shortcutPlatform())} · {POLL_MS / 1000}s
         <div>{tr('预算是本程序准入策略；WebGPU 不提供剩余显存查询。')}</div>
-        <div>{tr('交互驻留预算')} {formatBytes(snapshot?.rendererPolicy?.interactionBudgetBytes)}</div>
+        <div>{tr('交互驻留预算')} {formatBytesBinary(snapshot?.rendererPolicy?.interactionBudgetBytes)}</div>
       </div>
 
       <section style={sectionStyle}>
@@ -282,14 +270,14 @@ export function GpuMemoryPanel() {
           <>
             <Row
               label="工作纹理 working"
-              value={`${formatBytes(rendererSample.workingTextureBytes)}${workingBudget ? formatShare(rendererSample.workingTextureBytes, workingBudget, locale === 'en') : ''}`}
+              value={`${formatBytesBinary(rendererSample.workingTextureBytes)}${workingBudget ? formatShare(rendererSample.workingTextureBytes, workingBudget, locale === 'en') : ''}`}
             />
             <Row
               label="峰值纹理 peak"
-              value={formatBytes(rendererSample.peakTextureBytes)}
+              value={formatBytesBinary(rendererSample.peakTextureBytes)}
             />
-            <Row label="完成瞬态 finishTransient" value={formatBytes(rendererSample.finishTransientBytes)} />
-            <Row label="瓦片缓存 tileCache" value={formatBytes(rendererSample.tileCacheBytes)} />
+            <Row label="完成瞬态 finishTransient" value={formatBytesBinary(rendererSample.finishTransientBytes)} />
+            <Row label="瓦片缓存 tileCache" value={formatBytesBinary(rendererSample.tileCacheBytes)} />
           </>
         ) : (
           <div style={noteStyle}>{tr('尚无渲染结果。')}</div>

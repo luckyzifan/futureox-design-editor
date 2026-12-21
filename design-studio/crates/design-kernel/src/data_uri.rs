@@ -15,17 +15,27 @@ pub(crate) fn decode_base64(uri: &str) -> Option<(String, Vec<u8>)> {
     Some((mime, bytes))
 }
 
-/// Decode a base64 payload already split from its data-URI prefix.
-pub(crate) fn decode_base64_payload(payload: &str) -> Result<Vec<u8>, base64::DecodeError> {
-    let trimmed = payload.trim();
-    // Every canonical padded payload decodes identically in one SIMD pass.
-    // Invalid or padded-edge inputs keep the base64 crate's exact error type.
-    if !trimmed.is_empty()
-        && let Some(bytes) = canonical_base64_decode(trimmed.as_bytes())
+/// Decode a base64 payload without trimming whitespace. Canonical padded
+/// payloads take the existing SIMD decoder; every other input keeps the
+/// base64 crate's exact acceptance and error type.
+pub(crate) fn decode_base64_exact(payload: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    if !payload.is_empty()
+        && let Some(bytes) = canonical_base64_decode(payload.as_bytes())
     {
         return Ok(bytes);
     }
-    STANDARD.decode(trimmed)
+    STANDARD.decode(payload)
+}
+
+/// Decode a base64 payload already split from its data-URI prefix.
+pub(crate) fn decode_base64_payload(payload: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    let trimmed = payload.trim();
+    if trimmed.is_empty() {
+        return STANDARD.decode(trimmed);
+    }
+    // Every canonical padded payload decodes identically in one SIMD pass.
+    // Invalid or padded-edge inputs keep the base64 crate's exact error type.
+    decode_base64_exact(trimmed)
 }
 
 /// Build a canonical base64 data URI for `bytes`.
@@ -69,7 +79,10 @@ mod tests {
                 assert_eq!(actual, expected, "len={len} mime={mime:?}");
             }
         }
-        assert_eq!(encode_base64("图/片", &bytes[..7]), reference_encode("图/片", &bytes[..7]));
+        assert_eq!(
+            encode_base64("图/片", &bytes[..7]),
+            reference_encode("图/片", &bytes[..7])
+        );
     }
 
     #[test]
@@ -77,11 +90,24 @@ mod tests {
         let bytes: Vec<u8> = (0..=255u8).collect();
         for len in [0, 1, 2, 3, 4, 15, 16, 17, 23, 24, 25, 63, 64, 65] {
             let encoded = STANDARD.encode(&bytes[..len]);
-            assert_eq!(decode_base64_payload(&encoded).unwrap(), STANDARD.decode(&encoded).unwrap());
+            assert_eq!(
+                decode_base64_payload(&encoded).unwrap(),
+                STANDARD.decode(&encoded).unwrap()
+            );
             let padded = format!("  {encoded}\n");
             assert_eq!(decode_base64_payload(&padded).unwrap(), &bytes[..len]);
         }
-        for invalid in ["A", "AAA", "A===", "AA=A", "AB==", "ABC=", "##==", "éééé", "AAAA AAAA"] {
+        for invalid in [
+            "A",
+            "AAA",
+            "A===",
+            "AA=A",
+            "AB==",
+            "ABC=",
+            "##==",
+            "éééé",
+            "AAAA AAAA",
+        ] {
             let expected = STANDARD.decode(invalid);
             let actual = decode_base64_payload(invalid);
             match (expected, actual) {
@@ -90,9 +116,36 @@ mod tests {
                 (a, b) => panic!("invalid input mismatch for {invalid:?}: {a:?} vs {b:?}"),
             }
         }
-        assert_eq!(decode_base64("data:image/png;base64,AQID").unwrap(), ("image/png".into(), vec![1, 2, 3]));
-        assert_eq!(decode_base64("data:image/svg+xml;charset=utf-8, AQID ").unwrap().0, "image/svg+xml");
+        assert_eq!(
+            decode_base64("data:image/png;base64,AQID").unwrap(),
+            ("image/png".into(), vec![1, 2, 3])
+        );
+        assert_eq!(
+            decode_base64("data:image/svg+xml;charset=utf-8, AQID ")
+                .unwrap()
+                .0,
+            "image/svg+xml"
+        );
         assert!(decode_base64("image/png;base64,AQID").is_none());
         assert!(decode_base64("data:image/png;base64,!").is_none());
+        // The untrimmed helper preserves whitespace rejection exactly.
+        for input in [
+            "",
+            "AQID",
+            "AQID\n",
+            " AQID",
+            "AB==",
+            "AAA",
+            "##==",
+            "AAAA AAAA",
+        ] {
+            let expected = STANDARD.decode(input);
+            let actual = decode_base64_exact(input);
+            match (expected, actual) {
+                (Ok(a), Ok(b)) => assert_eq!(a, b, "input={input:?}"),
+                (Err(_), Err(_)) => {}
+                (a, b) => panic!("exact mismatch for {input:?}: {a:?} vs {b:?}"),
+            }
+        }
     }
 }

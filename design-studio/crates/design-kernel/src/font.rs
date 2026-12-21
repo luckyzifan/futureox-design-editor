@@ -1780,7 +1780,7 @@ impl Fonts {
     fn append_measure_stamp(&self, key: &mut Vec<u8>) {
         key.extend(self.resources_stamp);
     }
-    fn measure_key(
+    fn measure_key_into(
         &self,
         text: &str,
         size: f64,
@@ -1791,11 +1791,13 @@ impl Fonts {
         font_line_box: bool,
         max_height: Option<f64>,
         overflow_unbroken: bool,
-    ) -> Option<Vec<u8>> {
+        key: &mut Vec<u8>,
+    ) -> Option<()> {
         // Same bounded JSON identity the text-path cache uses, plus the font
         // bytes that shaping actually read. Paint, node id and outlines are
         // absent: this entry is a measurement, not a raster.
-        let mut key = serde_json::to_vec(&(
+        key.clear();
+        serde_json::to_writer(&mut *key, &(
             text,
             size.to_bits(),
             width.map(f64::to_bits),
@@ -1810,8 +1812,8 @@ impl Fonts {
         if key.len() > 65_536 {
             return None;
         }
-        self.append_measure_stamp(&mut key);
-        Some(key)
+        self.append_measure_stamp(key);
+        Some(())
     }
     fn cached_measure(&self, key: &[u8]) -> Result<Option<TextLayout>, String> {
         let hit = self
@@ -3226,39 +3228,30 @@ impl Fonts {
     ) -> Result<TextLayout, String> {
         // Only the measurement lane is memoised here. Geometry, SVG and span
         // output still build outlines through the separate glyph cache.
-        let key = if output == OutlineOutput::None {
-            self.measure_key(
-                text,
-                size,
-                style,
-                runs,
-                width,
-                text_path,
-                font_line_box,
-                max_height,
-                overflow_unbroken,
-            )
+        let cached = if output == OutlineOutput::None {
+            thread_local! {
+                static MEASURE_KEY_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+            }
+            MEASURE_KEY_SCRATCH.with(|cell| -> Result<Option<Result<TextLayout, Vec<u8>>>, String> {
+                let mut buf = cell.borrow_mut();
+                let out = self.measure_key_into(text, size, style, runs, width, text_path, font_line_box, max_height, overflow_unbroken, &mut buf)
+                    .map(|()| self.cached_measure(&buf)).transpose()?
+                    .map(|hit| hit.ok_or_else(|| buf.clone()));
+                if buf.capacity() > 65_536 {
+                    *buf = Vec::new();
+                }
+                Ok(out)
+            })?
         } else {
             None
         };
-        if let Some(key) = &key {
-            if let Some(hit) = self.cached_measure(key)? {
-                return Ok(hit);
-            }
-        }
-        let layout = self.layout_computed(
-            text,
-            size,
-            style,
-            runs,
-            width,
-            output,
-            text_path,
-            font_line_box,
-            max_height,
-            overflow_unbroken,
-            underline_styles,
-        )?;
+        let key = match cached {
+            Some(Ok(hit)) => return Ok(hit),
+            Some(Err(key)) => Some(key),
+            None => None,
+        };
+        let layout = self.layout_computed(text, size, style, runs, width, output, text_path,
+            font_line_box, max_height, overflow_unbroken, underline_styles)?;
         if let Some(key) = key {
             return self.remember_measure(key, layout);
         }

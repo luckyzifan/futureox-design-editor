@@ -1,6 +1,7 @@
 import { parsePluginManifest, type PluginEditorType, type PluginManifest } from './rich-host/manifest'
 import { isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
 import { isNativePluginManifest, parseNativePluginManifest } from './rich-host/native-plugin'
+import { utf8ByteLength } from '../shared/encoding'
 
 export type DeclaredPlugin = {
   grant: string
@@ -46,7 +47,7 @@ export function acceptedDeclaredPlugins(
       ? record.sketchResources.filter((file): file is string => typeof file === 'string')
       : undefined
     if (typeof grant !== 'string' || !grantPattern.test(grant) || seen.has(grant)) continue
-    if (typeof manifestText !== 'string' || new TextEncoder().encode(manifestText).byteLength > 64 * 1024) continue
+    if (typeof manifestText !== 'string' || utf8ByteLength(manifestText) > 64 * 1024) continue
     let raw: unknown
     try { raw = JSON.parse(manifestText) } catch { continue }
     if (isNativePluginManifest(raw)) {
@@ -102,8 +103,4 @@ export function acceptedDeclaredPlugins(
     })
   }
   return plugins
-}
-
-export function declaredPluginFiles(manifest: { main: string; ui?: string }) {
-  return manifest.ui ? [manifest.main, manifest.ui] : [manifest.main]
 }

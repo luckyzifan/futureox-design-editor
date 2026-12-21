@@ -1,6 +1,7 @@
 /** Closed, typed prototype expressions. No source code, coercion, I/O or recursion references. */
 import type { DesignDocument } from './model'
 import type { PrototypeAction } from './prototype'
+import { utf8ByteLength } from './shared/encoding'
 export type Scalar = string | number | boolean
 export type Expr =
   | { kind: 'literal'; value: Scalar }
@@ -12,7 +13,7 @@ export const LOGIC_LIMITS = {depth:16,nodes:256,steps:512,number:1e12,stringByte
 export function scalar(value:unknown):Scalar {
   if(typeof value==='boolean')return value
   if(typeof value==='number'&&Number.isFinite(value)&&Math.abs(value)<=LOGIC_LIMITS.number)return value
-  if(typeof value==='string'&&new TextEncoder().encode(value).length<=LOGIC_LIMITS.stringBytes)return value
+  if(typeof value==='string'&&utf8ByteLength(value)<=LOGIC_LIMITS.stringBytes)return value
   throw new Error('Prototype scalar exceeds finite number/string limits')
 }
 export type LogicBudget = {steps:number}

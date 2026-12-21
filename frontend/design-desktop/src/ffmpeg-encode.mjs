@@ -225,6 +225,24 @@ function outputMagicOk(container, bytes) {
   return head.includes(Buffer.from('ftyp'))
 }
 
+async function readBoundedVideoOutput(outputPath, format) {
+  let info
+  try {
+    info = await stat(outputPath)
+  } catch {
+    throw fail('VIDEO_ENCODE_FAILED', 'FFmpeg did not write a bounded MP4 or WebM file')
+  }
+  // Check the on-disk size before reading the whole file into memory.
+  if (!info.isFile() || info.size < 8 || info.size > VIDEO_LIMITS.maxOutputBytes) {
+    throw fail('VIDEO_ENCODE_FAILED', 'FFmpeg did not write a bounded MP4 or WebM file')
+  }
+  const bytes = await readFile(outputPath)
+  if (bytes.length < 8 || bytes.length > VIDEO_LIMITS.maxOutputBytes || !outputMagicOk(format, bytes)) {
+    throw fail('VIDEO_ENCODE_FAILED', 'FFmpeg did not write a bounded MP4 or WebM file')
+  }
+  return bytes
+}
+
 /**
  * Streams PNG frames into FFmpeg via `image2pipe` stdin with backpressure so
  * long clips (up to 1800 frames / 30s @ 60fps / 75s @ 24fps) encode without
@@ -275,10 +293,13 @@ export async function encodeVideoStreaming({
         windowsHide: true,
       })
       let settled = false
+      let wakeDrain = null
       const finish = (err) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        wakeDrain?.()
+        try { child.stdin?.destroy?.() } catch {}
         if (err) reject(err)
         else resolve()
       }
@@ -292,24 +313,45 @@ export async function encodeVideoStreaming({
         if (code === 0) finish(null)
         else finish(fail('VIDEO_ENCODE_FAILED', 'FFmpeg streaming encode failed'))
       })
+      const waitForDrain = () => new Promise((resolveDrain) => {
+        const stdin = child.stdin
+        if (settled || !stdin || stdin.destroyed || stdin.writableEnded) {
+          resolveDrain(false)
+          return
+        }
+        const cleanup = (ok) => {
+          stdin.off?.('drain', onDrain)
+          stdin.off?.('error', onError)
+          stdin.off?.('close', onClose)
+          child.off?.('close', onClose)
+          child.off?.('error', onError)
+          if (wakeDrain === wake) wakeDrain = null
+          resolveDrain(ok)
+        }
+        const onDrain = () => cleanup(true)
+        const onError = () => cleanup(false)
+        const onClose = () => cleanup(false)
+        const wake = () => cleanup(false)
+        wakeDrain = wake
+        stdin.once('drain', onDrain)
+        stdin.once('error', onError)
+        stdin.once('close', onClose)
+        child.once('close', onClose)
+        child.once('error', onError)
+      })
       void (async () => {
         try {
           for (const buf of buffers) {
             if (settled) return
-            if (!child.stdin.write(buf)) {
-              await new Promise((res) => child.stdin.once('drain', res))
-            }
+            if (!child.stdin.write(buf) && !(await waitForDrain())) return
           }
-          child.stdin.end()
+          if (!settled && !child.stdin.writableEnded) child.stdin.end()
         } catch {
           // Pipe closure will surface via child close/error.
         }
       })()
     })
-    const bytes = await readFile(outputPath)
-    if (bytes.length < 8 || bytes.length > VIDEO_LIMITS.maxOutputBytes || !outputMagicOk(format, bytes)) {
-      throw fail('VIDEO_ENCODE_FAILED', 'FFmpeg did not write a bounded MP4 or WebM file')
-    }
+    const bytes = await readBoundedVideoOutput(outputPath, format)
     return {
       status: 'ok',
       bytes,
@@ -362,10 +404,7 @@ export async function encodeVideoWithSidecar({ sidecar, ffmpegPath, format, fps,
       frameCount: buffers.length,
       ...(audioPath ? { audioPath } : {}),
     })
-    const bytes = await readFile(outputPath)
-    if (bytes.length < 8 || bytes.length > VIDEO_LIMITS.maxOutputBytes || !outputMagicOk(format, bytes)) {
-      throw fail('VIDEO_ENCODE_FAILED', 'FFmpeg did not write a bounded MP4 or WebM file')
-    }
+    const bytes = await readBoundedVideoOutput(outputPath, format)
     return {
       status: 'ok',
       bytes,

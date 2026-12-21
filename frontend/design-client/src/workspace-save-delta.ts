@@ -1,6 +1,7 @@
 import { documentPatch, equalValue } from './document-patch'
 import type { WorkspaceSaveDelta } from './desktop'
 import type { DesignDocument, DesignNode } from './model'
+import { utf8ByteLength } from './shared/encoding'
 
 const MAX_DELTA_NODES = 512
 const MAX_DELTA_JSON_CHARS = 192 * 1024
@@ -93,7 +94,7 @@ export function workspaceSaveDelta(before: DesignDocument, after: DesignDocument
   if (!hasChange) return delta
 
   const serialized = JSON.stringify(delta)
-  return serialized.length <= MAX_DELTA_JSON_CHARS && new TextEncoder().encode(serialized).byteLength <= 256 * 1024
+  return serialized.length <= MAX_DELTA_JSON_CHARS && utf8ByteLength(serialized) <= 256 * 1024
     ? delta
     : undefined
 }

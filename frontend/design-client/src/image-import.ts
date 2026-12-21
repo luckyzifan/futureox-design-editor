@@ -228,14 +228,7 @@ function decodeBase64Bytes(base64: string): Uint8Array | null {
   try {
     return base64ToBytes(base64)
   } catch {
-    try {
-      const binary = atob(base64)
-      const out = new Uint8Array(binary.length)
-      for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-      return out
-    } catch {
-      return null
-    }
+    return null
   }
 }
 

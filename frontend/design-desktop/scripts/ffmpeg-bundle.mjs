@@ -9,9 +9,7 @@ import path from 'node:path'
 import { sha256File } from './lib/hash-file.mjs'
 
 export function ffmpegVendorTriple(platform = process.platform, arch = process.arch) {
-  const osName = platform === 'win32' ? 'win32' : platform
-  const cpu = arch === 'x64' || arch === 'arm64' ? arch : arch
-  return `${osName}-${cpu}`
+  return `${platform}-${arch}`
 }
 
 export function ffmpegExecutableName(platform = process.platform) {

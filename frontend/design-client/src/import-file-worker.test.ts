@@ -205,11 +205,17 @@ test('Sketch library attach gives the owned worker the unread files', async () =
 
 test('a library admission failure does not adopt a document', async () => {
   installWorker()
-  const result = importSketchWithLibraries(new File([new Uint8Array([1])], 'project.sketch'), [new File([new Uint8Array([2])], 'library.sketch')], 'project')
+  const project = new File([new Uint8Array([1])], 'project.sketch')
+  const library = new File([new Uint8Array([2])], 'library.sketch')
+  const projectRead = vi.spyOn(project, 'arrayBuffer')
+  const libraryRead = vi.spyOn(library, 'arrayBuffer')
+  const result = importSketchWithLibraries(project, [library], 'project')
   const rejected = expect(result).rejects.toThrow('embedded symbol master')
   ImportWorker.instances[0].reply({ importStage: 233, error: 'unsupported lossless conversion: Sketch instance requires an embedded symbol master: MISSING。上游定义缺失' })
   await rejected
   expect(ImportWorker.instances[0].terminate).toHaveBeenCalledOnce()
+  expect(projectRead).not.toHaveBeenCalled()
+  expect(libraryRead).not.toHaveBeenCalled()
 })
 
 test('Sketch file selection reaches the shared importer and keeps its display name', async () => {
