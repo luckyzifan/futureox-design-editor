@@ -262,13 +262,9 @@ impl AreaProgram {
         even_odd: bool,
         samples: bool,
     ) -> Result<Self, String> {
-        Self::compile_crop_with(
-            &mut raster::RasterWorkspace::default(),
-            contours,
-            rect,
-            even_odd,
-            samples,
-        )
+        raster::RasterWorkspace::with_thread_local(|workspace| {
+            Self::compile_crop_with(workspace, contours, rect, even_odd, samples)
+        })
     }
 
     pub fn compile_crop_with(
@@ -299,12 +295,9 @@ impl AreaProgram {
         even_odd: bool,
     ) -> Result<Self, String> {
         let rect = clipped_rect(contours, limit)?;
-        Self::samples_at_rect_with(
-            &mut raster::RasterWorkspace::default(),
-            contours,
-            rect,
-            even_odd,
-        )
+        raster::RasterWorkspace::with_thread_local(|workspace| {
+            Self::samples_at_rect_with(workspace, contours, rect, even_odd)
+        })
     }
     #[cfg(test)]
     fn samples_at_rect(contours: &[Contour], rect: Rect, even_odd: bool) -> Result<Self, String> {
@@ -384,12 +377,9 @@ impl AreaProgram {
     }
     pub fn compile(contours: &[Contour], limit: Rect, even_odd: bool) -> Result<Self, String> {
         let rect = clipped_rect(contours, limit)?;
-        Self::area_at_rect_with(
-            &mut raster::RasterWorkspace::default(),
-            contours,
-            rect,
-            even_odd,
-        )
+        raster::RasterWorkspace::with_thread_local(|workspace| {
+            Self::area_at_rect_with(workspace, contours, rect, even_odd)
+        })
     }
     fn area_at_rect_with(
         workspace: &mut raster::RasterWorkspace,

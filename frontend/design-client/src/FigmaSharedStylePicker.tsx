@@ -10,6 +10,7 @@ import {
 } from './design-system'
 import { defaultTextStyle, uid, type DesignDocument, type DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
+import { inspectorDockLeft } from './ColorPickerPopover'
 import {
   applySharedStyleInDraft,
   compatibleSharedStyle as compatibleStyle,
@@ -206,7 +207,9 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
       const panel = popoverRef.current?.getBoundingClientRect()
       const w = panel?.width || 256
       const h = panel?.height || 240
-      const left = Math.max(8, Math.min((anchor?.right ?? 240) - w, window.innerWidth - w - 8))
+      const dockLeft = inspectorDockLeft(anchor?.left ?? 8, window.innerWidth)
+      const preferredLeft = dockLeft === undefined ? (anchor?.right ?? 240) - w : dockLeft - 8 - w
+      const left = Math.max(8, Math.min(preferredLeft, window.innerWidth - w - 8))
       const below = (anchor?.bottom ?? 40) + 6
       const top = below + h <= window.innerHeight - 8 ? below : Math.max(8, (anchor?.top ?? 40) - h - 6)
       setPos({ left, top })

@@ -448,6 +448,8 @@ export function mountRotationSource(host: HTMLElement, options: {
     ownedHint.className = 'canvas-rotation-hint'
     ownedHint.dataset.testid = 'rotation-feedback'
     ownedHint.setAttribute('role', 'status')
+    ownedHint.style.left = '0'
+    ownedHint.style.top = '0'
     ownedHint.style.display = 'none'
     root.append(ownedHint)
   }
@@ -498,8 +500,7 @@ export function mountRotationSource(host: HTMLElement, options: {
         else if (ownedHint) {
           const clamped = clampRotationHintPosition(screen, options.viewport)
           ownedHint.style.display = 'block'
-          ownedHint.style.left = `${clamped.x}px`
-          ownedHint.style.top = `${clamped.y}px`
+          ownedHint.style.transform = `translate3d(${clamped.x}px, ${clamped.y}px, 0)`
           ownedHint.textContent = formatRotationHint(degrees)
         }
       } else if (ownedHint) {
@@ -990,6 +991,8 @@ export function mountRotationComposite(host: HTMLElement, options: {
     ownedHint.className = 'canvas-rotation-hint'
     ownedHint.dataset.testid = 'rotation-feedback'
     ownedHint.setAttribute('role', 'status')
+    ownedHint.style.left = '0'
+    ownedHint.style.top = '0'
     ownedHint.style.display = 'none'
     root.append(ownedHint)
   }
@@ -1051,8 +1054,7 @@ export function mountRotationComposite(host: HTMLElement, options: {
         else if (ownedHint) {
           const clamped = clampRotationHintPosition(screen, options.viewport)
           ownedHint.style.display = 'block'
-          ownedHint.style.left = `${clamped.x}px`
-          ownedHint.style.top = `${clamped.y}px`
+          ownedHint.style.transform = `translate3d(${clamped.x}px, ${clamped.y}px, 0)`
           ownedHint.textContent = formatRotationHint(degrees)
         }
       } else if (ownedHint) {

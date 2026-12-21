@@ -56,7 +56,7 @@ export function SketchCanvasOverlay({ editor, source, frame, target, view, local
   const title = locale === 'en' ? 'Drag to position overlay' : '拖动调整覆盖层位置'
   return <div className="sketch-canvas-overlay" data-testid="sketch-overlay-preview" title={title}
     style={{
-      left: origin.x + (delta?.x ?? 0) * view.zoom, top: origin.y + (delta?.y ?? 0) * view.zoom,
+      left: 0, top: 0, transform: `translate3d(${origin.x + (delta?.x ?? 0) * view.zoom}px, ${origin.y + (delta?.y ?? 0) * view.zoom}px, 0)`,
       width: box.width * view.zoom, height: box.height * view.zoom,
     }}
     onPointerDown={event => {

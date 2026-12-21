@@ -170,7 +170,7 @@ impl RasterWorkspace {
             + self.active.capacity() * std::mem::size_of::<ActiveEdge>()
     }
 
-    pub(super) fn with_thread_local<R>(f: impl FnOnce(&mut Self) -> R) -> R {
+    pub(crate) fn with_thread_local<R>(f: impl FnOnce(&mut Self) -> R) -> R {
         thread_local! {
             static WORKSPACE: std::cell::RefCell<RasterWorkspace> =
                 std::cell::RefCell::new(RasterWorkspace::default());

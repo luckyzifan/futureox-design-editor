@@ -53,8 +53,8 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
   const valid = validMakeGridOptions(target, options)
   const added = options.rows * options.columns - cells.length
   const validation = !current ? label('选区已变化，请重新打开制作网格。', 'The selection changed. Reopen Make Grid.') : !valid
-    ? label(`请保留已有行列，输入非负间距。网格最多 ${MAX_GRID_CELLS} 格。`,
-      `Keep the existing rows and columns and enter nonnegative gaps. The grid can have up to ${MAX_GRID_CELLS} cells.`)
+    ? label(`请保留已有行列，输入有限间距。网格最多 ${MAX_GRID_CELLS} 格。`,
+      `Keep the existing rows and columns and enter finite gaps. The grid can have up to ${MAX_GRID_CELLS} cells.`)
     : failure
 
   useEffect(() => {
@@ -106,8 +106,8 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
           {([
             ['rows', label('行数', 'Rows'), existing.rows, '1'],
             ['columns', label('列数', 'Columns'), existing.columns, '1'],
-            ['gapX', label('水平间距', 'Horizontal gap'), 0, 'any'],
-            ['gapY', label('垂直间距', 'Vertical gap'), 0, 'any'],
+            ['gapX', label('水平间距', 'Horizontal gap'), -1e6, 'any'],
+            ['gapY', label('垂直间距', 'Vertical gap'), -1e6, 'any'],
           ] as const).map(([key, name, min, step]) => <label key={key} className="dialog-field"><span>{name}</span>
             <input ref={key === 'rows' ? first : undefined} type="number" min={min} step={step}
               style={{ width: '100%', textAlign: 'left' }}

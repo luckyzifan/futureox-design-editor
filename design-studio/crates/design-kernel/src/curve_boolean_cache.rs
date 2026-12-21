@@ -7,12 +7,12 @@ use crate::{
     path::{Command, Path},
     scene::Network,
 };
-use std::collections::HashMap;
+use foldhash::HashMap;
 use std::sync::Arc;
 
 enum Value {
-    Network(Network),
-    Geometry(crate::vector_geometry::VectorGeometry),
+    Network(Arc<Network>),
+    Geometry(Arc<crate::vector_geometry::VectorGeometry>),
 }
 
 struct Slot {
@@ -152,7 +152,7 @@ impl Cache {
         }
     }
 
-    pub fn get(&mut self, key: &[u64]) -> Option<Network> {
+    pub fn get(&mut self, key: &[u64]) -> Option<Arc<Network>> {
         let slot_idx = *self.index.get(key)?;
         if !matches!(
             self.slots[slot_idx].as_ref().map(|s| &s.value),
@@ -166,10 +166,13 @@ impl Cache {
             return None;
         };
         let _span = crate::drag_profile::Span::boolean_hit();
-        Some(value.clone())
+        Some(Arc::clone(value))
     }
 
-    pub fn get_geometry(&mut self, key: &[u64]) -> Option<crate::vector_geometry::VectorGeometry> {
+    pub fn get_geometry(
+        &mut self,
+        key: &[u64],
+    ) -> Option<Arc<crate::vector_geometry::VectorGeometry>> {
         let slot_idx = *self.index.get(key)?;
         if !matches!(
             self.slots[slot_idx].as_ref().map(|s| &s.value),
@@ -183,20 +186,20 @@ impl Cache {
             return None;
         };
         let _span = crate::drag_profile::Span::boolean_hit();
-        Some(value.clone())
+        Some(Arc::clone(value))
     }
 
     pub fn insert_geometry(
         &mut self,
         key: Vec<u64>,
-        value: &crate::vector_geometry::VectorGeometry,
+        value: Arc<crate::vector_geometry::VectorGeometry>,
     ) {
         let bytes = key.capacity() * 8
             + (value.fill.capacity() + value.stroke.as_ref().map_or(0, Vec::capacity))
                 * std::mem::size_of::<crate::vector_geometry::Curve>()
             + value.fill_rule.capacity()
             + 256;
-        self.admit(key, Value::Geometry(value.clone()), bytes);
+        self.admit(key, Value::Geometry(value), bytes);
     }
 
     fn admit(&mut self, key: Vec<u64>, value: Value, bytes: usize) {
@@ -234,7 +237,7 @@ impl Cache {
         self.push_front(slot_idx);
     }
 
-    pub fn insert(&mut self, key: Vec<u64>, value: &Network) {
+    pub fn insert(&mut self, key: Vec<u64>, value: Arc<Network>) {
         // Charge owned geometry and strings, not JSON length (short numbers
         // can serialize to fewer bytes than their in-memory representation).
         let geometry = value.vertices.len() * std::mem::size_of::<crate::scene::Vertex>()
@@ -257,7 +260,7 @@ impl Cache {
             })
             + value.fill_rule.len();
         let size = key.capacity() * 8 + geometry + 256;
-        self.admit(key, Value::Network(value.clone()), size);
+        self.admit(key, Value::Network(value), size);
     }
 }
 
@@ -287,20 +290,20 @@ mod tests {
     #[test]
     fn intrusive_lru_evicts_least_recently_used_and_preserves_touched_entries() {
         let mut cache = Cache::default();
-        let empty = Network {
+        let empty = Arc::new(Network {
             filled_faces: None,
             curve_modes: None,
             vertices: Vec::new(),
             edges: Vec::new(),
             fill_rule: "evenodd".into(),
-        };
+        });
         for i in 0..1024_u64 {
-            cache.insert(vec![i], &empty);
+            cache.insert(vec![i], Arc::clone(&empty));
         }
         // Touch oldest entry `0` so `1` becomes the LRU victim.
         assert!(cache.get(&[0]).is_some());
         assert_eq!(cache.hits, 1);
-        cache.insert(vec![9999], &empty);
+        cache.insert(vec![9999], Arc::clone(&empty));
         assert!(cache.get(&[0]).is_some());
         assert!(cache.get(&[1]).is_none());
         assert!(cache.get(&[9999]).is_some());

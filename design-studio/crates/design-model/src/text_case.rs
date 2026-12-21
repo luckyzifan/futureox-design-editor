@@ -30,91 +30,104 @@ pub fn display_text(text: &str, case: TextCase, runs: &[TextRun]) -> DisplayText
     let mut lowered = lower.as_deref().into_iter().flat_map(str::chars);
     // Title casing follows UAX #29 word boundaries across runs: contractions
     // ("don't", "don’t") and combining marks ("e\u{0301}cole") stay inside one
-    // word, and a style switch mid-word never mints a fresh capital.
-    for (_, word) in text.split_word_bound_indices() {
-        let mut seen_alnum = false;
-        for c in word.chars() {
-            while run < runs.len() && runs[run].end <= source {
-                run += 1;
-            }
-            let case = runs
-                .get(run)
-                .filter(|r| r.start <= source)
-                .and_then(|r| r.text_case)
-                .unwrap_or(case);
-            // The per-character lowercase count is the number of characters the
-            // original per-character lowering consumed from the whole-string
-            // lowercase mapping, including context-sensitive final sigma.
-            let lower_count = if needs_lower {
-                if c.is_ascii() {
-                    1
+    // word, and a style switch mid-word never mints a fresh capital. No other
+    // case consults word boundaries, so avoid Unicode segmentation unless a
+    // Title case can actually be selected.
+    let title = case == TextCase::Title
+        || runs.iter().any(|r| r.text_case == Some(TextCase::Title));
+    {
+        let mut process_word = |word: &str| {
+            let mut seen_alnum = false;
+            for c in word.chars() {
+                while run < runs.len() && runs[run].end <= source {
+                    run += 1;
+                }
+                let case = runs
+                    .get(run)
+                    .filter(|r| r.start <= source)
+                    .and_then(|r| r.text_case)
+                    .unwrap_or(case);
+                // The per-character lowercase count is the number of characters the
+                // original per-character lowering consumed from the whole-string
+                // lowercase mapping, including context-sensitive final sigma.
+                let lower_count = if needs_lower {
+                    if c.is_ascii() {
+                        1
+                    } else {
+                        c.to_lowercase().count()
+                    }
                 } else {
-                    c.to_lowercase().count()
-                }
-            } else {
-                0
-            };
-            let mut length = 0usize;
-            match case {
-                TextCase::Original | TextCase::SmallCaps | TextCase::SmallCapsForced => {
-                    output.push(c);
-                    length = c.len_utf16();
-                    for _ in 0..lower_count {
-                        lowered.next();
+                    0
+                };
+                let mut length = 0usize;
+                match case {
+                    TextCase::Original | TextCase::SmallCaps | TextCase::SmallCapsForced => {
+                        output.push(c);
+                        length = c.len_utf16();
+                        for _ in 0..lower_count {
+                            lowered.next();
+                        }
                     }
-                }
-                TextCase::Upper => {
-                    for upper in c.to_uppercase() {
-                        output.push(upper);
-                        length += upper.len_utf16();
+                    TextCase::Upper => {
+                        for upper in c.to_uppercase() {
+                            output.push(upper);
+                            length += upper.len_utf16();
+                        }
+                        for _ in 0..lower_count {
+                            lowered.next();
+                        }
                     }
-                    for _ in 0..lower_count {
-                        lowered.next();
+                    TextCase::Title if seen_alnum => {
+                        for _ in 0..lower_count {
+                            if let Some(lower) = lowered.next() {
+                                output.push(lower);
+                                length += lower.len_utf16();
+                            }
+                        }
                     }
-                }
-                TextCase::Title if seen_alnum => {
-                    for _ in 0..lower_count {
-                        if let Some(lower) = lowered.next() {
-                            output.push(lower);
-                            length += lower.len_utf16();
+                    TextCase::Lower => {
+                        for _ in 0..lower_count {
+                            if let Some(lower) = lowered.next() {
+                                output.push(lower);
+                                length += lower.len_utf16();
+                            }
+                        }
+                    }
+                    TextCase::Title if c.is_alphanumeric() => {
+                        for upper in c.to_uppercase() {
+                            output.push(upper);
+                            length += upper.len_utf16();
+                        }
+                        for _ in 0..lower_count {
+                            lowered.next();
+                        }
+                    }
+                    TextCase::Title => {
+                        output.push(c);
+                        length = c.len_utf16();
+                        for _ in 0..lower_count {
+                            lowered.next();
                         }
                     }
                 }
-                TextCase::Lower => {
-                    for _ in 0..lower_count {
-                        if let Some(lower) = lowered.next() {
-                            output.push(lower);
-                            length += lower.len_utf16();
-                        }
-                    }
+                if c.is_alphanumeric() {
+                    seen_alnum = true;
                 }
-                TextCase::Title if c.is_alphanumeric() => {
-                    for upper in c.to_uppercase() {
-                        output.push(upper);
-                        length += upper.len_utf16();
-                    }
-                    for _ in 0..lower_count {
-                        lowered.next();
-                    }
+                positions[source] = starts.len();
+                for _ in 0..length {
+                    starts.push(source);
+                    ends.push(source + c.len_utf16());
                 }
-                TextCase::Title => {
-                    output.push(c);
-                    length = c.len_utf16();
-                    for _ in 0..lower_count {
-                        lowered.next();
-                    }
-                }
+                source += c.len_utf16();
+                positions[source] = starts.len();
             }
-            if c.is_alphanumeric() {
-                seen_alnum = true;
+        };
+        if title {
+            for (_, word) in text.split_word_bound_indices() {
+                process_word(word);
             }
-            positions[source] = starts.len();
-            for _ in 0..length {
-                starts.push(source);
-                ends.push(source + c.len_utf16());
-            }
-            source += c.len_utf16();
-            positions[source] = starts.len();
+        } else {
+            process_word(text);
         }
     }
     starts.push(source);

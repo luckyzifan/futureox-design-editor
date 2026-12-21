@@ -31,6 +31,43 @@ int32_t futureox_asm_aarch64_rgba8_is_fully_opaque(const uint8_t *rgba, size_t b
 static const uint8_t FUTUREOX_B64_ENCODE_TABLE[65] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+#if defined(FUTUREOX_HAVE_SSE2)
+static inline unsigned futureox_scan_ctz32(uint32_t value) {
+#if defined(__GNUC__) || defined(__clang__)
+    return (unsigned)__builtin_ctz(value);
+#else
+    unsigned count = 0u;
+    while ((value & 1u) == 0u) {
+        value >>= 1u;
+        ++count;
+    }
+    return count;
+#endif
+}
+#endif
+
+#if defined(FUTUREOX_HAVE_NEON)
+static inline unsigned futureox_neon_first_nonzero_byte(uint8x16_t v) {
+#if defined(__GNUC__) || defined(__clang__)
+    const uint64_t lo = vgetq_lane_u64(vreinterpretq_u64_u8(v), 0);
+    if (lo != 0u) {
+        return (unsigned)__builtin_ctzll(lo) >> 3u;
+    }
+    const uint64_t hi = vgetq_lane_u64(vreinterpretq_u64_u8(v), 1);
+    return 8u + ((unsigned)__builtin_ctzll(hi) >> 3u);
+#else
+    uint8_t bytes[16];
+    vst1q_u8(bytes, v);
+    for (unsigned i = 0u; i < 16u; ++i) {
+        if (bytes[i] != 0u) {
+            return i;
+        }
+    }
+    return 16u;
+#endif
+}
+#endif
+
 #if defined(FUTUREOX_HAVE_NEON)
 /* 64-byte decode tables (index 0..127): 0..63 map to sextets, 0xFF invalid. */
 static const uint8_t FUTUREOX_B64_DECODE_LO[64] = {
@@ -123,7 +160,7 @@ static size_t json_plain_ascii_prefix_avx2(const uint8_t *buf, size_t len) {
         );
         int bad_mask = hi_mask | _mm256_movemask_epi8(_mm256_or_si256(ctrl, special));
         if (bad_mask != 0) {
-            break;
+            return i + futureox_scan_ctz32((uint32_t)bad_mask);
         }
         i += 32;
     }
@@ -145,8 +182,9 @@ static size_t json_whitespace_prefix_avx2(const uint8_t *buf, size_t len) {
         const __m256i ws = _mm256_or_si256(
             _mm256_or_si256(_mm256_cmpeq_epi8(chunk, v_space), _mm256_cmpeq_epi8(chunk, v_tab)),
             _mm256_or_si256(_mm256_cmpeq_epi8(chunk, v_lf), _mm256_cmpeq_epi8(chunk, v_cr)));
-        if (_mm256_movemask_epi8(ws) != -1) {
-            break;
+        const uint32_t ws_mask = (uint32_t)_mm256_movemask_epi8(ws);
+        if (ws_mask != 0xFFFFFFFFu) {
+            return i + futureox_scan_ctz32(~ws_mask);
         }
         i += 32;
     }
@@ -557,7 +595,7 @@ size_t futureox_simd_json_plain_ascii_prefix(const uint8_t *buf, size_t len) {
             vcltq_s8(vreinterpretq_s8_u8(chunk), v_min),
             vorrq_u8(vceqq_u8(chunk, v_quote), vceqq_u8(chunk, v_slash)));
         if (vmaxvq_u8(bad) != 0) {
-            break;
+            return i + futureox_neon_first_nonzero_byte(bad);
         }
         i += 16;
     }
@@ -598,8 +636,9 @@ size_t futureox_simd_json_plain_ascii_prefix(const uint8_t *buf, size_t len) {
         __m128i bad = _mm_or_si128(
             _mm_cmpgt_epi8(v_min, chunk),
             _mm_or_si128(_mm_cmpeq_epi8(chunk, v_quote), _mm_cmpeq_epi8(chunk, v_slash)));
-        if (_mm_movemask_epi8(bad) != 0) {
-            break;
+        const uint32_t bad_mask = (uint32_t)_mm_movemask_epi8(bad) & 0xFFFFu;
+        if (bad_mask != 0u) {
+            return i + futureox_scan_ctz32(bad_mask);
         }
         i += 16;
     }
@@ -646,7 +685,7 @@ size_t futureox_simd_json_whitespace_prefix(const uint8_t *buf, size_t len) {
             vorrq_u8(vceqq_u8(chunk, v_space), vceqq_u8(chunk, v_tab)),
             vorrq_u8(vceqq_u8(chunk, v_lf), vceqq_u8(chunk, v_cr)));
         if (vminvq_u8(ok) == 0) {
-            break;
+            return i + futureox_neon_first_nonzero_byte(vmvnq_u8(ok));
         }
         i += 16;
     }
@@ -665,8 +704,9 @@ size_t futureox_simd_json_whitespace_prefix(const uint8_t *buf, size_t len) {
         __m128i ok = _mm_or_si128(
             _mm_or_si128(_mm_cmpeq_epi8(chunk, v_space), _mm_cmpeq_epi8(chunk, v_tab)),
             _mm_or_si128(_mm_cmpeq_epi8(chunk, v_lf), _mm_cmpeq_epi8(chunk, v_cr)));
-        if (_mm_movemask_epi8(ok) != 0xFFFF) {
-            break;
+        const uint32_t ws_mask = (uint32_t)_mm_movemask_epi8(ok) & 0xFFFFu;
+        if (ws_mask != 0xFFFFu) {
+            return i + futureox_scan_ctz32((~ws_mask) & 0xFFFFu);
         }
         i += 16;
     }

@@ -330,3 +330,22 @@ test('arrangePatches: nested parent transforms keep world-space alignment', () =
   expect(entries.find((e) => e.id === child.id)!.bounds.x).toBe(60)
   expect(worldMatrix(doc, child.id)).toEqual([1, 0, 0, 1, 60, 75])
 })
+
+test('tidyOffsets keeps 0px hairlines out of rows they only touch and groups equal-y hairlines', () => {
+  const touch = [rect(0, 0, 100, 100), rect(0, 100, 100, 0)]
+  expect(tidyOffsets(touch)).toEqual([{ x: 0, y: 0 }, { x: 0, y: 0 }])
+  const inside = [rect(0, 0, 100, 100), rect(20, 50, 80, 0)]
+  expect(tidyOffsets(inside)).toEqual([{ x: 0, y: 0 }, { x: 0, y: 0 }])
+  const hairlines = [rect(0, 0, 100, 0), rect(200, 0, 100, 0)]
+  expect(tidyOffsets(hairlines)).toEqual([{ x: 0, y: 0 }, { x: 0, y: 0 }])
+})
+
+test('distributeOffsets orders equal-start rects by trailing edge independent of input order', () => {
+  const wide = rect(0, 0, 100, 10), narrow = rect(0, 0, 20, 10), far = rect(200, 0, 10, 10)
+  const forward = distributeOffsets([wide, narrow, far], 'x')!
+  const reversed = distributeOffsets([narrow, wide, far], 'x')!
+  expect({ wide: forward[0].x, narrow: forward[1].x, far: forward[2].x })
+    .toEqual({ wide: 60, narrow: 0, far: 0 })
+  expect({ wide: reversed[1].x, narrow: reversed[0].x, far: reversed[2].x })
+    .toEqual({ wide: 60, narrow: 0, far: 0 })
+})

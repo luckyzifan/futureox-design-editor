@@ -85,40 +85,66 @@ pub(crate) fn fig_collection_modes(record: &Value) -> FigCollectionModes {
 }
 
 pub(super) fn normalize_mask_runs(doc: &mut Document) -> Result<(), Error> {
-    let parents: Vec<_> = doc
-        .nodes
-        .keys()
-        .map(|id| (id.clone(), false))
-        .chain(doc.pages.iter().map(|page| (page.id.clone(), true)))
-        .collect();
-    for (id, page) in parents {
-        let children = if page {
-            doc.pages
+    struct Pending {
+        id: String,
+        page: bool,
+        children: Vec<String>,
+        indices: Vec<u32>,
+    }
+    let mut pending: Vec<Pending> = Vec::new();
+    {
+        let consider = |id: &str,
+                            page: bool,
+                            children: &[String],
+                            pending: &mut Vec<Pending>|
+         -> Result<(), Error> {
+            if children.is_empty()
+                || !children
+                    .iter()
+                    .any(|id| doc.nodes.get(id).is_some_and(|n| n.mask && n.visible))
+            {
+                return Ok(());
+            }
+            let flags: Vec<u8> = children
                 .iter()
-                .find(|page| page.id == id)
-                .unwrap()
-                .children
-                .clone()
-        } else {
-            doc.nodes[&id].children.clone()
+                .map(|id| {
+                    u8::from(
+                        doc.nodes
+                            .get(id)
+                            .is_some_and(|node| node.mask && node.visible),
+                    )
+                })
+                .collect();
+            let indices = crate::fig_geometry::mask_suffixes(&flags).map_err(Error::Malformed)?;
+            let Some(first) = indices.last() else {
+                return Ok(());
+            };
+            if !page && indices.len() == 1 && *first == 0 {
+                return Ok(());
+            }
+            pending.push(Pending {
+                id: id.to_owned(),
+                page,
+                children: children.to_vec(),
+                indices,
+            });
+            Ok(())
         };
-        let flags: Vec<u8> = children
-            .iter()
-            .map(|id| {
-                u8::from(
-                    doc.nodes
-                        .get(id)
-                        .is_some_and(|node| node.mask && node.visible),
-                )
-            })
-            .collect();
-        let indices = crate::fig_geometry::mask_suffixes(&flags).map_err(Error::Malformed)?;
-        let Some(first) = indices.last().map(|index| *index as usize) else {
-            continue;
-        };
-        if !page && indices.len() == 1 && first == 0 {
-            continue;
+        for (id, node) in &doc.nodes {
+            consider(id, false, &node.children, &mut pending)?;
         }
+        for page in &doc.pages {
+            consider(&page.id, true, &page.children, &mut pending)?;
+        }
+    }
+    for Pending {
+        id,
+        page,
+        children,
+        indices,
+    } in pending
+    {
+        let first = *indices.last().unwrap() as usize;
         if !page
             && (doc.nodes[&id].boolean_operation.is_some()
                 || doc.nodes[&id]
@@ -1147,12 +1173,13 @@ pub fn document_from_canvas_generated(
             }
         }
     }
-    let brush_targets: Vec<(String, Value)> = records
+    let brush_targets: Vec<&String> = records
         .iter()
         .filter(|(_, record)| record.get("strokeBrushGuid").is_some())
-        .map(|(id, record)| (id.clone(), record.clone()))
+        .map(|(id, _)| id)
         .collect();
-    for (id, record) in &brush_targets {
+    for id in brush_targets {
+        let record = &records[id];
         let brush_id = record.get("strokeBrushGuid").map(guid_string);
         let brush_pair = brush_id
             .as_ref()

@@ -566,31 +566,36 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     editor={editor} node={n} doc={s.doc} page={s.page} activeNodeId={activeNodeId} parents={parents}
     field={field} uiMode={uiMode} constraintParent={constraintParent} constraintFlow={constraintFlow} updateBounds={updateBounds} />
   const changeOrientation = locale === 'en' ? 'Change Orientation' : '更改方向'
-  const orientationWidth = sketchStyles && removeStacks ? selectionMetric(n, 'width', s.doc, units) : 0
-  const orientationHeight = sketchStyles && removeStacks ? selectionMetric(n, 'height', s.doc, units) : 0
+  const orientationWidth = selectionMetric(n, 'width', s.doc, units)
+  const orientationHeight = selectionMetric(n, 'height', s.doc, units)
+  const orientationButton = <button type="button" className="geometry-proportion geometry-orientation"
+    data-testid="geometry-change-orientation" aria-label={changeOrientation} title={changeOrientation}
+    disabled={layerLocked || !Number.isFinite(orientationWidth + orientationHeight) ||
+      orientationWidth <= 0 || orientationHeight <= 0 || orientationWidth === orientationHeight}
+    onClick={() => {
+      if (!commitPendingEdits(editor)) return
+      const document = editor.state.doc
+      updateBounds(node => {
+        const width = selectionMetric(node, 'width', document)
+        const height = selectionMetric(node, 'height', document)
+        if (!Number.isFinite(width + height) || width <= 0 || height <= 0 || width === height) return
+        const constrained = node.constrainProportions === true
+        if (constrained) node.constrainProportions = false
+        resizeNodeDimension(node, 'width', height, document)
+        resizeNodeDimension(node, 'height', width, document)
+        if (constrained) node.constrainProportions = true
+      }, '更改方向')
+    }}><RectangleHorizontal size={14} aria-hidden /></button>
   const proportion = sketchStyles && removeStacks
-    ? <button type="button" className="geometry-proportion" aria-label={changeOrientation} title={changeOrientation}
-      disabled={layerLocked || !Number.isFinite(orientationWidth + orientationHeight) ||
-        orientationWidth <= 0 || orientationHeight <= 0 || orientationWidth === orientationHeight}
-      onClick={() => {
-        if (!commitPendingEdits(editor)) return
-        const document = editor.state.doc
-        updateBounds(node => {
-          const width = selectionMetric(node, 'width', document)
-          const height = selectionMetric(node, 'height', document)
-          if (!Number.isFinite(width + height) || width <= 0 || height <= 0 || width === height) return
-          const constrained = node.constrainProportions === true
-          if (constrained) node.constrainProportions = false
-          resizeNodeDimension(node, 'width', height, document)
-          resizeNodeDimension(node, 'height', width, document)
-          if (constrained) node.constrainProportions = true
-        }, '更改方向')
-      }}><RectangleHorizontal size={14} aria-hidden /></button>
-    : <label className="geometry-proportion" title={tr("锁定宽高比")}>
-    <input type="checkbox" aria-label={tr("锁定宽高比")} checked={!!n.constrainProportions}
-      onChange={event => update(node => { node.constrainProportions = event.target.checked }, '锁定宽高比')} />
-    {sketchStyles ? (n.constrainProportions ? <LockKeyhole size={14} /> : <UnlockKeyhole size={14} />) : n.constrainProportions ? <Link2 size={14} aria-hidden /> : <Unlink2 size={14} aria-hidden />}
-  </label>
+    ? orientationButton
+    : <div className="geometry-proportion-pair">
+      <label className="geometry-proportion" title={tr("锁定宽高比")}>
+        <input type="checkbox" aria-label={tr("锁定宽高比")} checked={!!n.constrainProportions}
+          onChange={event => update(node => { node.constrainProportions = event.target.checked }, '锁定宽高比')} />
+        {sketchStyles ? (n.constrainProportions ? <LockKeyhole size={14} /> : <UnlockKeyhole size={14} />) : n.constrainProportions ? <Link2 size={14} aria-hidden /> : <Unlink2 size={14} aria-hidden />}
+      </label>
+      {!sketchStyles && n.kind === 'frame' && orientationButton}
+    </div>
   const primitiveShape = n.kind === 'polygon' || n.kind === 'star'
   const primitiveCount = primitiveShape && <NumberField historyLabel="顶点数量" diagnosticFamily={2} unit="number"
     label={uiMode === 'figma' && locale === 'en' ? 'Count' : tr('顶点数量')}
@@ -1189,7 +1194,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </>}
         {n.kind!=='slice' && <section data-property-section="appearance">
           <h3>{sketchStyles ? (locale === 'en' ? 'Style' : '样式') : tr("外观")}</h3>
-          <LayerVariableModes editor={editor} ids={ids} />
+          {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
           {uiMode === 'sketch' && ids.length === 1 && <SketchLayerStyle key={n.id} editor={editor} node={n} />}
           {(() => {
             const rawOpacityControl = (

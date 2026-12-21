@@ -8,6 +8,8 @@ export type SketchWorkspaceAction =
   | 'show-in-assets'
   | 'start-mcp-server'
   | 'stop-mcp-server'
+  | 'add-library'
+  | 'manage-libraries'
 
 const listeners = new WeakMap<Editor, (action: SketchWorkspaceAction) => void>()
 

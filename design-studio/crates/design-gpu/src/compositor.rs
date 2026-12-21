@@ -12,10 +12,8 @@ use futureox_design_kernel::{
     sketch_layer_gaussian::SketchLayerGaussian,
     texture_replay::{SourcePlan, TileOutcome, TilePlan as TextureTilePlan},
 };
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet, hash_map::Entry},
-};
+use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
+use std::{borrow::Cow, collections::hash_map::Entry};
 
 const BLENDS: [&str; 21] = [
     "normal",
@@ -3032,21 +3030,16 @@ impl<'c> Compositor<'_, '_, 'c> {
                         && child.fills[0].blend == "normal"
                 })
             {
-                let child_id = n.children[0].clone();
                 let opacity = n.opacity as f32;
                 let clip_group = n.clip;
-                let child = &scene.nodes[&child_id];
-                let paint = child.fills[0].clone();
-                let child_fill = child.fill.clone();
-                let group_fill = n.fill.clone();
+                let child = &scene.nodes[n.children[0].as_str()];
                 let child_rect = child.rect;
-                let child_node = child.clone();
                 for i in 0..4 {
-                    let child_mask = self.mask(&child_fill, i)?;
+                    let child_mask = self.mask(&child.fill, i)?;
                     let mut coverage = child_mask;
                     let mut owned = None;
                     if clip_group {
-                        let group_mask = self.mask(&group_fill, i)?;
+                        let group_mask = self.mask(&n.fill, i)?;
                         let next = self.combine(coverage, group_mask, child_rect, false)?;
                         owned = Some(next);
                         coverage = next;
@@ -3060,8 +3053,8 @@ impl<'c> Compositor<'_, '_, 'c> {
                         coverage = next;
                     }
                     targets[i] = self.paint_over_opacity(
-                        &child_node,
-                        &paint,
+                        child,
+                        &child.fills[0],
                         coverage,
                         targets[i],
                         i,

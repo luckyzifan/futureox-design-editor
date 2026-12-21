@@ -164,3 +164,48 @@ test('a tab opened from disk offers revert and source reveal without exposing a 
   await act(async () => { document.querySelector<HTMLButtonElement>('[data-menu-command="reveal-source"]')!.click() })
   expect(revealSource).toHaveBeenCalledWith(tabs[0].id)
 })
+
+
+test('#4862 close all tabs includes the right-clicked tab and is enabled with a single tab', async () => {
+  tabs = [
+    { id: editor.state.doc.id, name: 'Alpha', persisted: true },
+    { id: 'beta-document', name: 'Beta', persisted: true },
+    { id: 'gamma-document', name: 'Gamma', persisted: true },
+  ]
+  calls = []
+  await renderTabs(false)
+  const rows = () => [...document.querySelectorAll<HTMLElement>('.workspace-tab')]
+  await act(async () => { rows()[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 })) })
+  const closeAll = document.querySelector<HTMLButtonElement>('[data-menu-command="close-all-tabs"]')!
+  expect(closeAll.disabled).toBe(false)
+  await act(async () => { closeAll.click() })
+  await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve() })
+  expect(calls).toEqual([`close:${editor.state.doc.id}`, 'close:beta-document', 'close:gamma-document'])
+  expect(tabs).toEqual([])
+
+  tabs = [{ id: editor.state.doc.id, name: 'Alpha', persisted: true }]
+  calls = []
+  await act(async () => { root.render(<WorkspaceTabs session={session()} activeId={editor.state.doc.id} editor={editor} />) })
+  await act(async () => { rows()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 })) })
+  const singleCloseAll = document.querySelector<HTMLButtonElement>('[data-menu-command="close-all-tabs"]')!
+  expect(singleCloseAll.disabled).toBe(false)
+  await act(async () => { singleCloseAll.click() })
+  await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve() })
+  expect(calls).toEqual([`close:${editor.state.doc.id}`])
+  expect(tabs).toEqual([])
+})
+
+test('#4862 source reveal error names the platform file manager instead of hardcoding Finder', async () => {
+  const notify = vi.spyOn(editor, 'notify').mockImplementation(() => {})
+  for (const [platform, expected] of [['MacIntel', '无法在访达中显示源文件'], ['Win32', '无法在文件资源管理器中显示源文件'], ['Linux x86_64', '无法在文件管理器中显示源文件']] as const) {
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: platform })
+    tabs = [{ id: editor.state.doc.id, name: 'Alpha', persisted: true }]
+    const fake = session() as DesktopSession & { revealSource: (id: string) => Promise<boolean>; sourceNameFor: (id: string) => string | undefined }
+    Object.assign(fake, { revealSource: vi.fn(async () => false), sourceNameFor: () => 'Disk.fd' })
+    await act(async () => { root.render(<WorkspaceTabs session={fake} activeId={tabs[0].id} editor={editor} />) })
+    await act(async () => { document.querySelector<HTMLElement>('.workspace-tab')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 })) })
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-menu-command="reveal-source"]')!.click() })
+    await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve() })
+    expect(notify).toHaveBeenLastCalledWith(expected)
+  }
+})

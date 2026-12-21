@@ -87,7 +87,11 @@ test('Figma layout Return places a frame at the viewport center and one undo rem
   const target = host.querySelector<HTMLElement>('[data-testid="keyboard-placement-target"]')!
   expect(target).not.toBeNull()
   const { zoom, x, y } = editor.effectiveView()
-  const screen = [parseFloat(target.style.left), parseFloat(target.style.top)]
+  const place = /translate3d\(([-0-9.e]+)px, ([-0-9.e]+)px/.exec(target.style.transform)
+  expect(place).not.toBeNull()
+  expect(target.style.left).toBe('0px')
+  expect(target.style.top).toBe('0px')
+  const screen = [parseFloat(place![1]), parseFloat(place![2])]
   await act(async () => { pressEnter(host) })
   const page = editor.state.doc.pages[0]
   expect(page.children).toHaveLength(1)

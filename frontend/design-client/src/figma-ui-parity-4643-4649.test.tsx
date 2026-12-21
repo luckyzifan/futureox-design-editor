@@ -72,9 +72,13 @@ function blobText(blob: Blob): Promise<string> {
   })
 }
 
-function setSelectValue(select: HTMLSelectElement, value: string) {
-  select.value = value
-  select.dispatchEvent(new Event('change', { bubbles: true }))
+async function chooseAppSelect(label: string, value: string) {
+  const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+  expect(trigger, `${label} trigger`).not.toBeNull()
+  await act(async () => { trigger!.click() })
+  const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="${label}"] [role="option"][data-value="${value}"]`)
+  expect(option, `${label}=${value} option`).not.toBeNull()
+  await act(async () => { option!.click() })
 }
 
 beforeEach(() => {
@@ -503,32 +507,31 @@ describe('#4646 Prototype canvas interaction popover & panel layout', () => {
 
     await renderPopover()
     // Changing overlay animation from Dissolve -> Slide left MUST NOT delete transitionStyle or clobber durationMs!
-    const transitionSel = mount.querySelector<HTMLSelectElement>('select[aria-label="Transition"]')!
-    await act(async () => { setSelectValue(transitionSel, 'slide-left') })
+    await chooseAppSelect('Transition', 'slide-left')
     expect(ed.state.doc.prototype!.interactions[f1.id][0].actions[0].transitionStyle).toBe('slide-left')
     expect(ed.state.doc.prototype!.interactions[f1.id][0].actions[0].durationMs).toBe(420)
 
     // Inline editing of Trigger, Destination, Overlay Position, Easing, Duration, and Swap-with
     await renderPopover()
-    await act(async () => { setSelectValue(mount.querySelector<HTMLSelectElement>('select[aria-label="Trigger"]')!, 'hover') })
+    await chooseAppSelect('Trigger', 'hover')
     expect(ed.state.doc.prototype!.interactions[f1.id][0].trigger).toBe('hover')
 
     await renderPopover()
-    await act(async () => { setSelectValue(mount.querySelector<HTMLSelectElement>('select[aria-label="Destination"]')!, f3.id) })
+    await chooseAppSelect('Destination', f3.id)
     expect(ed.state.doc.prototype!.interactions[f1.id][0].actions[0].target).toBe(f3.id)
 
     await renderPopover()
-    await act(async () => { setSelectValue(mount.querySelector<HTMLSelectElement>('select[aria-label="Overlay position"]')!, 'bottom-center') })
+    await chooseAppSelect('Overlay position', 'bottom-center')
     expect(ed.state.doc.prototype!.interactions[f1.id][0].actions[0].overlayPosition?.origin).toBe('bottom-center')
 
     await renderPopover()
-    await act(async () => { setSelectValue(mount.querySelector<HTMLSelectElement>('select[aria-label="Easing"]')!, 'ease-in-out') })
+    await chooseAppSelect('Easing', 'ease-in-out')
     expect(ed.state.doc.prototype!.interactions[f1.id][0].actions[0].easingCurve).toBe('ease-in-out')
 
     await renderPopover()
-    await act(async () => { setSelectValue(mount.querySelector<HTMLSelectElement>('select[aria-label="Action"]')!, 'swap-with') })
+    await chooseAppSelect('Action', 'swap-with')
     await renderPopover()
-    await act(async () => { setSelectValue(mount.querySelector<HTMLSelectElement>('select[aria-label="Transition"]')!, 'push-left') })
+    await chooseAppSelect('Transition', 'push-left')
     expect(ed.state.doc.prototype!.interactions[f1.id][0].actions[0].kind).toBe('swap-with')
     expect(ed.state.doc.prototype!.interactions[f1.id][0].actions[0].transitionStyle).toBe('push-left')
   })

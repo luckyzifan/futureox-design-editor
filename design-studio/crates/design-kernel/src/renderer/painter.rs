@@ -748,13 +748,13 @@ impl Painter<'_> {
             let child_bounds = child_prepared.bounds.intersect(self.extent);
             let group_fill_path = n.clip.then(|| Arc::clone(&self.prepared[id].fill));
             let opacity = n.opacity as f32;
-            let child = self.doc.nodes[&child_id].clone();
+            let doc = self.doc;
+            let child = &doc.nodes[&child_id];
             let paint = child
                 .fills
                 .iter()
                 .find(|paint| paint.visible && paint.opacity > 0.)
-                .expect("opaque measured gradient")
-                .clone();
+                .expect("opaque measured gradient");
             let child_fill = self.rasterize_bundle(&child_fill_path, child_bounds, false)?;
             let group_fill = group_fill_path
                 .as_ref()
@@ -764,8 +764,8 @@ impl Painter<'_> {
                 self.sample = Some(sample);
                 self.post_byte_opacity = Some(opacity);
                 let painted = self.paint(
-                    &child,
-                    &paint,
+                    child,
+                    paint,
                     child_matrix,
                     &child_fill.plane(sample),
                     &mut targets[sample],

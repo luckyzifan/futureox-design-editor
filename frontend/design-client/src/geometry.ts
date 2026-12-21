@@ -358,22 +358,25 @@ export function contours(n: DesignNode): Point[][] {
       // parametric primitive; the projected path is only available with WASM.
     }
   }
-  return n.network
-    ? filledWalks(n.network).map((w) => walkPoints(n.network!, w))
-    : n.kind === 'line'
-      ? []
-      : [primitivePoints(n)]
+  if (!n.network) return n.kind === 'line' ? [] : [primitivePoints(n)]
+  const network = n.network, vertices = vertexIndex(network)
+  return filledWalks(network).map((w) => walkPoints(network, w, vertices))
 }
 /** Authored silhouette for hover chrome. Rounded rectangles, booleans and
  * corner-styled vectors use their authored contour; plain rectangles keep the
  * crisp pixel box because the outline renderer snaps those edges. */
 export function authoredContours(n: DesignNode): Point[][] {
   if (n.kind === 'line') return []
-  if (n.network) return filledWalks(n.network).map(w => walkPoints(n.network!, w))
+  if (n.network) {
+    const network = n.network
+    const vertices = vertexIndex(network)
+    return filledWalks(network).map(w => walkPoints(network, w, vertices))
+  }
   if (n.vectorGeometry || n.cornerStyle || n.cornerStyles) {
     try {
       const network = toNetwork(n)
-      return filledWalks(network).map(w => walkPoints(network, w))
+      const vertices = vertexIndex(network)
+      return filledWalks(network).map(w => walkPoints(network, w, vertices))
     } catch {
       // The kernel may not be ready; the caller falls back to the box outline.
       return []
@@ -381,8 +384,22 @@ export function authoredContours(n: DesignNode): Point[][] {
   }
   return [primitivePoints(n)]
 }
+/** Clone a plain vector network without structuredClone overhead. */
+export function cloneNetwork(network: Network): Network {
+  const copy: Network = { ...network }
+  copy.vertices = network.vertices.map(vertex => ({ ...vertex }))
+  copy.edges = network.edges.map(edge => {
+    const next = { ...edge }
+    if (edge.c1) next.c1 = { ...edge.c1 }
+    if (edge.c2) next.c2 = { ...edge.c2 }
+    return next
+  })
+  if (network.filledFaces) copy.filledFaces = network.filledFaces.map(face => face.slice())
+  if (network.curveModes) copy.curveModes = { ...network.curveModes }
+  return copy
+}
 export function toNetwork(n: DesignNode): Network {
-  if (n.network) return structuredClone(n.network)
+  if (n.network) return cloneNetwork(n.network)
   if (n.vectorGeometry) return kernelGeometryNetwork(n.vectorGeometry)
   if (n.cornerStyle || n.cornerStyles) return pathNetwork(shapeD(n))
   const ps = primitivePoints(n),
@@ -609,8 +626,13 @@ export type ParentMap = ReadonlyMap<string, string>
 const parentMaps = new WeakMap<DesignDocument, Map<string, string>>()
 function buildParents(d: DesignDocument): Map<string, string> {
   const map = new Map<string, string>()
-  d.pages.forEach((p) => p.children.forEach((c) => map.set(c, p.id)))
-  Object.values(d.nodes).forEach((n) => n.children.forEach((c) => map.set(c, n.id)))
+  for (const page of d.pages) for (const child of page.children) map.set(child, page.id)
+  const nodes = d.nodes
+  for (const id in nodes) {
+    if (!Object.hasOwn(nodes, id)) continue
+    const node = nodes[id]
+    for (const child of node.children) map.set(child, node.id)
+  }
   return map
 }
 function parentRoot(d: DesignDocument): DesignDocument {
@@ -641,9 +663,13 @@ export function allParents(d: DesignDocument): Map<string, string> {
 }
 export function lockedInHierarchy(doc: DesignDocument, id: string, parents: ParentMap): boolean {
   const visited = new Set<string>()
-  for (let current: string | undefined = id; current && projectedNode(doc,current); current = parents.get(current)) {
-    if (projectedNode(doc,current).locked || visited.has(current)) return true
+  let current: string | undefined = id
+  while (current) {
+    const node = projectedNode(doc, current)
+    if (!node) break
+    if (node.locked || visited.has(current)) return true
     visited.add(current)
+    current = parents.get(current)
   }
   return false
 }

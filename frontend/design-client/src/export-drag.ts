@@ -155,6 +155,9 @@ export async function buildPreviewDragExportFile(
     scale: number
     colorOutput?: import('./color').ColorOutput
     quality?: number
+    jpegMatteColor?: string
+    webpLossless?: boolean
+    webpQuality?: number
     saveForWeb?: boolean
     interlacePng?: boolean
     progressiveJpeg?: boolean
@@ -164,6 +167,9 @@ export async function buildPreviewDragExportFile(
   const format = options.format
   const rasterOpts = {
     jpegQuality: options.quality,
+    jpegMatteColor: options.jpegMatteColor,
+    webpLossless: options.webpLossless,
+    webpQuality: options.webpQuality,
     saveForWeb: options.saveForWeb,
     interlacePng: options.interlacePng,
     progressiveJpeg: options.progressiveJpeg,

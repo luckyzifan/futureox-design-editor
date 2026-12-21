@@ -29,13 +29,26 @@ function fixture() {
   cleanup = () => { act(() => root.unmount()); editor.dispose(); dom.window.close() }
   return { editor, callback, render, bar, thumb, event }
 }
+const translateX = (thumb: HTMLElement) => {
+  const match = /translate3d\(([-0-9.e]+)px/.exec(thumb.style.transform)
+  return parseFloat(match?.[1] ?? 'NaN')
+}
+const scaleX = (thumb: HTMLElement) => {
+  const match = /scaleX\(([-0-9.e]+)\)/.exec(thumb.style.transform)
+  return parseFloat(match?.[1] ?? 'NaN')
+}
 test('thumb range stays fixed while dragging and renderer receives held/released lifecycle', () => {
-  const f = fixture(), width = f.thumb.style.width, left = parseFloat(f.thumb.style.left)
+  const f = fixture(), scale = scaleX(f.thumb), offset = translateX(f.thumb)
+  expect(f.thumb.style.left).toBe('')
+  expect(f.thumb.style.top).toBe('')
+  expect(f.thumb.style.width).toBe('')
+  expect(f.thumb.style.height).toBe('')
+  expect(f.thumb.style.transform).toContain('translate3d(')
   f.event('pointerdown', 100, 7, f.thumb)
   expect(f.callback.mock.calls).toEqual([[true]])
   f.event('pointermove', 140); f.editor.flushPendingView(); f.render()
-  expect(f.thumb.style.width).toBe(width)
-  expect(parseFloat(f.thumb.style.left)).toBeCloseTo(left + 40)
+  expect(scaleX(f.thumb)).toBeCloseTo(scale)
+  expect(translateX(f.thumb)).toBeCloseTo(offset + 40)
   f.event('pointerup', 140, 99)
   expect(f.callback.mock.calls).toEqual([[true]])
   f.event('pointerup', 150)

@@ -6,6 +6,8 @@ export type PaperPageProjection = Readonly<{
   source: DesignDocument
   pages: readonly Page[]
   background: string
+  /** Display-only node projection (effects), not a prepared-JSON page swap. */
+  nodesProjected?: boolean
 }>
 
 const projections = new WeakMap<DesignDocument, PaperPageProjection>()
@@ -15,8 +17,9 @@ export function registerPaperPageProjection(
   source: DesignDocument,
   pages: readonly Page[],
   background: string,
+  nodesProjected = false,
 ) {
-  projections.set(projected, { source, pages, background })
+  projections.set(projected, { source, pages, background, ...(nodesProjected ? { nodesProjected: true } : {}) })
 }
 
 export function paperPageProjection(document: DesignDocument): PaperPageProjection | undefined {

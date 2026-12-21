@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+// Issue #4852: Figma Plugins menu exposes Run Last Plugin and Alt+Ctrl+P routes
+// to the remembered local plugin. Sketch keeps its existing Ctrl+Shift+R command.
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { buildAppMenuBarModel } from './app-menu-bar'
+import { registerChromeCommands, type ChromeCommand } from './chrome-commands'
+import { dispatchEditorShortcut } from './editor-shortcuts'
+import { Editor } from './engine'
+import { blank } from './model'
+import { clearLastPlugin, lastPluginLaunch, rememberLastPlugin } from './plugins/last-plugin'
+import { handleSketchPluginCommand } from './sketch-plugin-command-router'
+import { resolveShortcut, shortcutLabel, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
+
+beforeEach(() => {
+  localStorage.clear()
+  registerChromeCommands(undefined)
+})
+afterEach(() => {
+  clearLastPlugin()
+  localStorage.clear()
+  registerChromeCommands(undefined)
+  vi.restoreAllMocks()
+})
+
+const key = (value: string, code: string, modifiers: Partial<ShortcutKey> = {}): ShortcutKey => ({
+  key: value, code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false,
+  repeat: false, isComposing: false, defaultPrevented: false, ...modifiers,
+})
+
+function launchOptions(uiMode: 'figma' | 'sketch', editor: Editor) {
+  const state = {
+    setMenu: vi.fn(),
+    setPluginPanelView: vi.fn(),
+    setPluginLaunch: vi.fn(),
+    pluginLaunchToken: { current: 0 },
+    uiMode,
+    editor,
+    desktop: undefined,
+  }
+  return state
+}
+
+test('#4852 Figma app menu carries Run Last Plugin without changing Sketch', () => {
+  const figma = buildAppMenuBarModel('figma').find(menu => menu.id === 'plugins')!
+  expect(figma.items.filter(item => item.type === 'command').map(item => [item.command, item.label.en, item.label['zh-CN']])).toEqual([
+    ['plugins', 'Open plugin host…', '打开插件宿主…'],
+    ['figma-run-last-plugin', 'Run Last Plugin', '运行上一个插件'],
+  ])
+  const sketch = buildAppMenuBarModel('sketch').find(menu => menu.id === 'plugins')!
+  const sketchCommands = sketch.items.flatMap(item => item.type === 'command' ? [item.command] : [])
+  expect(sketchCommands).toContain('sketch-run-last-plugin')
+  expect(sketchCommands).not.toContain('figma-run-last-plugin')
+})
+
+test('#4852 Alt+Ctrl+P resolves to Figma Run Last Plugin on Windows/Linux and Option+Command+P on macOS', async () => {
+  for (const platform of ['windows', 'linux'] as const) {
+    const context: ShortcutContext = { profile: 'figma-like', platform, desktop: true, uiMode: 'figma' }
+    const chord = key('p', 'KeyP', { ctrlKey: true, altKey: true })
+    expect(resolveShortcut(chord, context)?.command).toBe('figma-run-last-plugin')
+    expect(shortcutLabel('figma-run-last-plugin', context)).toBe('Alt+Ctrl+P')
+  }
+  const mac: ShortcutContext = { profile: 'figma-like', platform: 'mac', desktop: true, uiMode: 'figma' }
+  expect(resolveShortcut(key('π', 'KeyP', { metaKey: true, altKey: true }), mac)?.command).toBe('figma-run-last-plugin')
+  expect(shortcutLabel('figma-run-last-plugin', mac)).toBe('⌥⌘P')
+
+  const sketch: ShortcutContext = { profile: 'sketch-like', platform: 'windows', desktop: true, uiMode: 'sketch' }
+  expect(resolveShortcut(key('p', 'KeyP', { ctrlKey: true, altKey: true }), sketch)?.command).toBe('sketch-show-prototyping')
+
+  const called: string[] = []
+  registerChromeCommands(new Proxy({}, {
+    get: (_target, property) => () => { called.push(String(property)); return true },
+  }) as Record<ChromeCommand, () => boolean>)
+  const editor = new Editor(blank('Run Last Plugin shortcut'))
+  try {
+    const windows: ShortcutContext = { profile: 'figma-like', platform: 'windows', desktop: true, uiMode: 'figma' }
+    const event = { ...key('p', 'KeyP', { ctrlKey: true, altKey: true }), target: null, preventDefault: vi.fn() }
+    expect(await dispatchEditorShortcut(editor, event, windows)).toBe(true)
+    expect(called).toEqual(['figma-run-last-plugin'])
+    expect(event.preventDefault).toHaveBeenCalled()
+  } finally { editor.dispose() }
+})
+
+test('#4852 Figma and Sketch Run Last Plugin launch the remembered local plugin only in their layout', () => {
+  const grant = '11111111-1111-4111-8111-111111111111'
+  rememberLastPlugin({ grant, pluginId: 'com.example.last', command: 'run' })
+  expect(lastPluginLaunch()).toEqual({ grant, pluginId: 'com.example.last', command: 'run' })
+  const editor = new Editor(blank('Run Last Plugin commands'))
+  try {
+    const figma = launchOptions('figma', editor)
+    expect(handleSketchPluginCommand('figma-run-last-plugin', figma)).toBe(true)
+    expect(figma.setMenu).toHaveBeenCalledWith(false)
+    expect(figma.setPluginPanelView).toHaveBeenCalledWith('plugins')
+    expect(figma.setPluginLaunch).toHaveBeenCalledWith({ grant, pluginId: 'com.example.last', command: 'run', token: 1 })
+    expect(figma.pluginLaunchToken.current).toBe(1)
+
+    const figmaWithSketchCommand = launchOptions('figma', editor)
+    expect(handleSketchPluginCommand('sketch-run-last-plugin', figmaWithSketchCommand)).toBe(true)
+    expect(figmaWithSketchCommand.setPluginLaunch).not.toHaveBeenCalled()
+
+    const sketchWithFigmaCommand = launchOptions('sketch', editor)
+    expect(handleSketchPluginCommand('figma-run-last-plugin', sketchWithFigmaCommand)).toBe(true)
+    expect(sketchWithFigmaCommand.setPluginLaunch).not.toHaveBeenCalled()
+
+    const sketch = launchOptions('sketch', editor)
+    expect(handleSketchPluginCommand('sketch-run-last-plugin', sketch)).toBe(true)
+    expect(sketch.setMenu).toHaveBeenCalledWith(false)
+    expect(sketch.setPluginPanelView).toHaveBeenCalledWith('plugins')
+    expect(sketch.setPluginLaunch).toHaveBeenCalledWith({ grant, pluginId: 'com.example.last', command: 'run', token: 1 })
+  } finally { editor.dispose() }
+})

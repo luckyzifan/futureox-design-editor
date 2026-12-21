@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { memo } from 'react'
 import { blurStopOffset, insertBlurStop } from './blur-settings'
 import type { canvasText } from './canvas-interface-messages'
 import {
@@ -46,7 +46,7 @@ function rotatedCursor(axis: 'x' | 'y', matrix: Matrix): string {
   return 'nesw-resize'
 }
 
-export function CanvasMaterialAndShapeHandlesSvg({
+export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndShapeHandlesSvg({
   showTransformHandles,
   showLineEndpoints,
   canTransform,
@@ -720,4 +720,4 @@ export function CanvasMaterialAndShapeHandlesSvg({
         })()}
     </>
   )
-}
+})

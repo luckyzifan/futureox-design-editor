@@ -161,16 +161,70 @@ export function geometrySnapCandidates(
 }
 
 const SNAP_SKIP_MARGIN = 2e-6
-/** Upper bound on candidates one node can emit, matching the legacy candidate
- * traversal count (finite filtering and dedupe only lower the real count). */
-function nodeSnapPotential(node: DesignNode): number {
-  let count = 5
-  if (node.network) count += node.network.vertices.length
-  if (node.vectorGeometry) {
-    count += commandPointCount(node.vectorGeometry.fill) + commandPointCount(node.vectorGeometry.stroke)
-    if (node.vectorGeometry.cornerSource?.network) count += node.vectorGeometry.cornerSource.network.vertices.length
+type LocalSnapPoint = { x: number; y: number; kind: GeometrySnapKind }
+type NodeSnapGeometry = {
+  points: LocalSnapPoint[]
+  /** Upper bound on emitted candidates, matching the legacy traversal count. */
+  potential: number
+  /** Local AABB of finite candidate points, or null when none are finite. */
+  bounds: [number, number, number, number] | null
+}
+type CachedNodeSnapGeometry = NodeSnapGeometry & {
+  width: number
+  height: number
+  network: DesignNode['network']
+  vectorGeometry: DesignNode['vectorGeometry']
+}
+const nodeSnapGeometryCache = new WeakMap<DesignNode, CachedNodeSnapGeometry>()
+
+/** Snapshot immutable node geometry once; preview edits replace only the
+ * dragged node object, so every other node keeps this candidate cache.
+ * Compare shallow geometry identity too, in case a caller mutates a node
+ * record in place between snaps. */
+function nodeSnapGeometry(node: DesignNode): NodeSnapGeometry {
+  const cached = nodeSnapGeometryCache.get(node)
+  if (cached && cached.width === node.width && cached.height === node.height &&
+      cached.network === node.network && cached.vectorGeometry === node.vectorGeometry) return cached
+  const points: LocalSnapPoint[] = []
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  const add = (x: number, y: number, kind: GeometrySnapKind) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    points.push({ x, y, kind })
+    if (x < minX) minX = x
+    if (y < minY) minY = y
+    if (x > maxX) maxX = x
+    if (y > maxY) maxY = y
   }
-  return count
+  add(0, 0, 'corner')
+  add(node.width, 0, 'corner')
+  add(node.width, node.height, 'corner')
+  add(0, node.height, 'corner')
+  add(node.width / 2, node.height / 2, 'center')
+  let potential = 5
+  if (node.network) {
+    potential += node.network.vertices.length
+    for (const vertex of node.network.vertices) add(vertex.x, vertex.y, 'vertex')
+  }
+  if (node.vectorGeometry) {
+    potential += commandPointCount(node.vectorGeometry.fill) + commandPointCount(node.vectorGeometry.stroke)
+    forEachCommandPoint(node.vectorGeometry.fill, (x, y) => add(x, y, 'vertex'))
+    forEachCommandPoint(node.vectorGeometry.stroke, (x, y) => add(x, y, 'vertex'))
+    if (node.vectorGeometry.cornerSource?.network) {
+      potential += node.vectorGeometry.cornerSource.network.vertices.length
+      for (const vertex of node.vectorGeometry.cornerSource.network.vertices) add(vertex.x, vertex.y, 'vertex')
+    }
+  }
+  const geometry: CachedNodeSnapGeometry = {
+    points,
+    potential,
+    bounds: points.length ? [minX, minY, maxX, maxY] : null,
+    width: node.width,
+    height: node.height,
+    network: node.network,
+    vectorGeometry: node.vectorGeometry,
+  }
+  nodeSnapGeometryCache.set(node, geometry)
+  return geometry
 }
 
 type SnapStackEntry = MatrixStackEntry & {
@@ -215,7 +269,10 @@ export function nearestGeometrySnap(options: GeometrySnapOptions): GeometrySnap 
     const x = matrix[0] * px + matrix[2] * py + matrix[4]
     const y = matrix[1] * px + matrix[3] * py + matrix[5]
     if (!Number.isFinite(x) || !Number.isFinite(y)) return
-    const distance = Math.hypot(x - point.x, y - point.y)
+    const dx = x - point.x
+    const dy = y - point.y
+    if (Math.abs(dx) > nearLimit || Math.abs(dy) > nearLimit) return
+    const distance = Math.hypot(dx, dy)
     if (distance > nearLimit) return
     const key = `${x.toFixed(6)},${y.toFixed(6)}`
     if (seen.has(key)) return
@@ -237,7 +294,8 @@ export function nearestGeometrySnap(options: GeometrySnapOptions): GeometrySnap 
     if (id === excludeId) continue
     const node = doc.nodes[id]
     if (!node || !node.visible) continue
-    potential += nodeSnapPotential(node)
+    const geometry = nodeSnapGeometry(node)
+    potential += geometry.potential
     if (potential > limit) return cappedNearest()
     if (entry.countOnly) {
       for (const child of node.children) stack.push({
@@ -254,18 +312,33 @@ export function nearestGeometrySnap(options: GeometrySnapOptions): GeometrySnap 
     }
     const matrix = resolved.matrix
     const hops = resolved.hops
-    const w = node.width, h = node.height
-    push(matrix, 0, 0, 'corner')
-    push(matrix, w, 0, 'corner')
-    push(matrix, w, h, 'corner')
-    push(matrix, 0, h, 'corner')
-    push(matrix, w / 2, h / 2, 'center')
-    if (node.network) for (const vertex of node.network.vertices) push(matrix, vertex.x, vertex.y, 'vertex')
-    if (node.vectorGeometry) {
-      forEachCommandPoint(node.vectorGeometry.fill, (x, y) => push(matrix, x, y, 'vertex'))
-      forEachCommandPoint(node.vectorGeometry.stroke, (x, y) => push(matrix, x, y, 'vertex'))
-      if (node.vectorGeometry.cornerSource?.network)
-        for (const vertex of node.vectorGeometry.cornerSource.network.vertices) push(matrix, vertex.x, vertex.y, 'vertex')
+    let culled = false
+    if (geometry.bounds) {
+      const [minX, minY, maxX, maxY] = geometry.bounds
+      let wx0 = Infinity, wy0 = Infinity, wx1 = -Infinity, wy1 = -Infinity
+      let finite = true
+      for (const [px, py] of [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]) {
+        const wx = matrix[0] * px + matrix[2] * py + matrix[4]
+        const wy = matrix[1] * px + matrix[3] * py + matrix[5]
+        if (!Number.isFinite(wx) || !Number.isFinite(wy)) { finite = false; break }
+        if (wx < wx0) wx0 = wx
+        if (wy < wy0) wy0 = wy
+        if (wx > wx1) wx1 = wx
+        if (wy > wy1) wy1 = wy
+      }
+      const extX = Math.max(Math.abs(minX), Math.abs(maxX))
+      const extY = Math.max(Math.abs(minY), Math.abs(maxY))
+      const magnitude = Math.max(1, Math.abs(matrix[0]) * extX, Math.abs(matrix[1]) * extX,
+        Math.abs(matrix[2]) * extY, Math.abs(matrix[3]) * extY, Math.abs(matrix[4]), Math.abs(matrix[5]),
+        Math.abs(point.x), Math.abs(point.y))
+      const margin = nearLimit + magnitude * 1e-12
+      culled = finite && (
+        point.x < wx0 - margin || point.x > wx1 + margin ||
+        point.y < wy0 - margin || point.y > wy1 + margin
+      )
+    }
+    if (!culled) {
+      for (const candidate of geometry.points) push(matrix, candidate.x, candidate.y, candidate.kind)
     }
     for (const child of node.children) stack.push({
       id: child, parentId: id, parentMatrix: matrix, parentHops: hops, countOnly: false,
