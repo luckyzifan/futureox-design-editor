@@ -32,7 +32,7 @@ import { useSketchLibraryWorkspace } from './SketchLibraryWorkspace'
 import { sketchComponentCategories, type SketchComponentCategory, type SketchComponentsViewMode } from './sketch-component-categories'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { vectorEditChrome } from './figma-vector-edit'
-import { figmaDevMode, resetFigmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
+import { figmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
 import type { DevSyntax } from './dev-handoff'
 import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
 const DevInspector = lazy(() => import('./DevInspector').then(m => ({ default: m.DevInspector })))
@@ -252,7 +252,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const workspaceCanvas = useRef<HTMLDivElement>(null)
   const previewCanvas = source?.canvas ?? workspaceCanvas
   const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations, figmaEnhancedContrast, figmaScreenReader } = useInterfacePreferences()
-  const figmaDev = useFigmaDevMode() && uiMode === 'figma'
+  const figmaDev = useFigmaDevMode()
   const [devSyntax, setDevSyntax] = useState<DevSyntax>('css')
   const germanFigmaKeyboard = uiMode === 'figma' && figmaKeyboardLayout === 'de-qwertz'
   const { Layers: WorkspaceLayers, FileMenu: WorkspaceFileMenu } = workspaceLayoutHosts[uiMode]
@@ -1390,9 +1390,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (uiMode !== 'sketch') {
       if (s.sketchWire) editor.set({ sketchWire: false })
     } else if (sketchHotspotArmed || s.sketchWire) setSketchPropertiesTab('prototype')
-    // Dev Mode is a Figma canvas view. Leaving Figma must not keep dev-mode
-    // chrome (which hides Sketch prototype wires) active in the Sketch layout.
-    if (uiMode !== 'figma') resetFigmaDevMode()
+    // Dev Mode inspection is available in both layouts; Sketch keeps its
+    // native Design/Prototype tabs while the Design tab hosts the inspector.
   }, [editor, uiMode, sketchHotspotArmed, s.sketchWire])
   const switchSketchProperties = (next: 'design' | 'prototype') => {
     if (!commitPendingEdits(editor)) return false
@@ -1599,7 +1598,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (panel === 'variables') { setShowTools('variables') }
       else if (panel === 'history') { setHistoryCreateMilestone(false); setShowHistory(true) }
       else if (panel === 'export') { setShowExport(true) }
-      else if (panel === 'dev-mode') { if (uiMode === 'figma') setFigmaDevMode(!figmaDevMode()) }
+      else if (panel === 'dev-mode') setFigmaDevMode(!figmaDevMode())
       else if (panel === 'toggle-ui') {
         if (uiMode === 'figma') setUiHidden(v => !v)
         else setUiMinimized(v => !v)
@@ -2652,9 +2651,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
       }
       else if (name === 'toggle-dev-mode') {
-        if (uiMode === 'figma' && !modalOwnsKeyboard(document.activeElement) && !shortcutTargetOwnsKeyboard(document.activeElement)) {
-          setFigmaDevMode(!figmaDevMode())
-        }
+        if (!modalOwnsKeyboard(document.activeElement) && !shortcutTargetOwnsKeyboard(document.activeElement)) setFigmaDevMode(!figmaDevMode())
       }
       else if (name === 'sketch-focus-layers' || name === 'sketch-find-layer' || name === 'sketch-reveal-layer' || name === 'sketch-collapse-layers') {
         if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement)) sketchLayersAction.current?.(name)
@@ -3503,7 +3500,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       data-ui-mode={uiMode}
       data-enhanced-contrast={figmaEnhancedContrast ? 'true' : undefined}
       data-screen-reader-mode={figmaScreenReader ? 'true' : undefined}
-      data-dev-mode={uiMode === 'figma' ? (figmaDev ? 'on' : 'off') : undefined}
+      data-dev-mode={figmaDev ? 'on' : 'off'}
       data-cpu-only={desktop?.renderPolicy?.cpuOnly || renderExecutionPolicy.cpuOnly ? 'true' : undefined}
       data-sketch-assets={sketchComponentsVisible ? '' : undefined}
       data-document-chooser={documentChooserActive || undefined}
@@ -4285,7 +4282,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <PropertiesWorkspace {...propertyHost} inactive={variablesExpanded}
           tab={uiMode === 'figma' ? propertiesTab : sketchPropertiesTab}
           onTab={uiMode === 'figma' ? setPropertiesTab : sourceBrowsing ? undefined : switchSketchProperties}
-          titles={panelText} inspect={uiMode === 'figma' && figmaDev ? (locale === 'en' ? 'Inspect' : '检查') : undefined}
+          titles={panelText} inspect={figmaDev ? (locale === 'en' ? 'Inspect' : '检查') : undefined}
           zoom={uiMode === 'figma' && figmaZoomDocked ? figmaZoom : undefined}
           actions={uiMode === 'figma' && figmaInspectorDocked ? <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</> : undefined}
           documentView={uiMode === 'sketch' && sketchDocumentInspector}
