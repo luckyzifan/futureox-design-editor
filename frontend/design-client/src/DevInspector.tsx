@@ -30,6 +30,7 @@ import { propertyUnits } from './property-units'
 import { convertDevLength, DEV_UNITS, devUnitPreference, useDevUnit, type DevUnit } from './ruler-units'
 import { getNumberFormat } from './intl-text'
 import { useInterfacePreferences } from './interface-preference'
+import { defaultReviewAuthor } from './review-export'
 
 const DEV_INSPECTOR_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ maximumFractionDigits: 3 })
 
@@ -312,7 +313,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
         position: { x: 0, y: 0 },
         kind: 'annotation',
         resolved: false,
-        messages: [{ id: uid(), author: '本机用户', text: trimmed, createdAt: Date.now() }],
+        messages: [{ id: uid(), author: defaultReviewAuthor(en ? 'en' : 'zh-CN'), text: trimmed, createdAt: Date.now() }],
         ...(category ? { category } : {}),
         ...(properties.length ? { properties } : {}),
       })
@@ -328,7 +329,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
     if (!trimmed || trimmed.length > 10000) return
     const result = editor.change('回复标注', doc => {
       doc.reviews?.find(r => r.id === reviewId)?.messages.push({
-        id: uid(), author: '本机用户', text: trimmed, createdAt: Date.now(),
+        id: uid(), author: defaultReviewAuthor(en ? 'en' : 'zh-CN'), text: trimmed, createdAt: Date.now(),
       })
     })
     if (result.status !== 'rejected') {

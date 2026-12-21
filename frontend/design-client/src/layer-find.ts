@@ -110,6 +110,46 @@ export function layerFindTextSpans(text: string, query: string, matchCase: boole
   return pattern ? spansFromPattern(text, pattern) : []
 }
 
+export type LayerFindExcerptSegment = { text: string; hit: boolean }
+
+/**
+ * One-line excerpt of a text layer around the first match with the keyword
+ * spans marked, so same-named results are distinguishable in the hit list.
+ * Whitespace runs collapse because the excerpt renders on a single row.
+ * Returns undefined when the text has no match (name matches keep the plain row).
+ */
+export function layerFindTextExcerpt(
+  text: string,
+  query: string,
+  matchCase: boolean,
+  wholeWords: boolean,
+  max = 120,
+): LayerFindExcerptSegment[] | undefined {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  if (!flat) return undefined
+  const spans = layerFindTextSpans(flat, query, matchCase, wholeWords)
+  if (!spans.length) return undefined
+  const overflow = flat.length - max
+  const start = overflow > 0
+    ? Math.min(Math.max(0, spans[0][0] - Math.floor((max - (spans[0][1] - spans[0][0])) / 2)), overflow)
+    : 0
+  const end = overflow > 0 ? start + max : flat.length
+  const segments: LayerFindExcerptSegment[] = []
+  if (start > 0) segments.push({ text: '…', hit: false })
+  let cursor = start
+  for (const [from, to] of spans) {
+    if (to <= start) continue
+    if (from >= end) break
+    const hitStart = Math.max(from, start), hitEnd = Math.min(to, end)
+    if (hitStart > cursor) segments.push({ text: flat.slice(cursor, hitStart), hit: false })
+    segments.push({ text: flat.slice(hitStart, hitEnd), hit: true })
+    cursor = hitEnd
+  }
+  if (cursor < end) segments.push({ text: flat.slice(cursor, end), hit: false })
+  if (end < flat.length) segments.push({ text: '…', hit: false })
+  return segments
+}
+
 function hiddenPageIds(doc: DesignDocument): Set<string> {
   const hidden = new Set(internalPageIds(doc))
   for (const library of Object.values(doc.designSystem?.libraries || {}))

@@ -942,6 +942,17 @@
 .editor-shell[data-ui-mode="figma"] .selection-color-select {
   flex-shrink: 0;
 }
+/* A linked shared style keeps its swatch and its full value; the detach
+   action stays a compact icon instead of a wide text button (#4721). */
+.editor-shell[data-ui-mode="figma"] .selection-color-row .linked-color-swatch {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+}
+.editor-shell[data-ui-mode="figma"] .selection-color-row .selection-color-convert {
+  flex-shrink: 0;
+}
 .editor-shell[data-ui-mode="figma"] .selection-color-row input.color-readout {
   flex: 1 1 96px;
   width: auto;
@@ -1104,7 +1115,9 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  max-width: 112px;
+  /* The 112px cap left about 45px for the name and cut a nine-letter style
+     name ("Rectangl…", #4721); the wider cap still yields to narrow rows. */
+  max-width: 150px;
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--workspace-selected);

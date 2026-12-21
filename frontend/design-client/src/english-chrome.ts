@@ -868,6 +868,7 @@ const phrases: Record<string, string> = {
   "导入模式": "Import mode",
   "导入模式 JSON": "Import mode JSON",
   "导入变量模式": "Import variable mode",
+  "新增变量模式": "Add variable mode",
   "详情": "Details",
   "变量详情": "Variable details",
   "描述": "Description",
