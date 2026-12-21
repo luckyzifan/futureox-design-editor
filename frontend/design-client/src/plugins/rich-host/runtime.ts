@@ -16,6 +16,7 @@ import {
 import type { PluginDocumentChanges } from './document-changes'
 import type { PluginEditorEvent } from './ui-document'
 import type { SketchProcessRunner } from './sketch-process'
+import { bytesToBase64 } from '../../shared/encoding'
 
 const CLOSED_PREFIX = '__futureox_plugin_closed__:'
 const PROMPT_SUSPEND_TOKEN = '__futureox_prompt_suspend__'
@@ -62,6 +63,13 @@ function errorFromGuest(message: string): Error {
   const match = /^([a-z0-9_]+): ([\s\S]*)$/i.exec(message)
   if (match) return new PluginApiError(match[1], match[2])
   return new PluginApiError('plugin_error', message)
+}
+
+function guestBinaryError(error: unknown): Error {
+  if (error instanceof PluginClosed) return new Error(CLOSED_PREFIX + error.message)
+  if (error instanceof PluginPromptSuspend) return new Error(PROMPT_SUSPEND_TOKEN)
+  if (error instanceof PluginApiError) return new Error(`${error.code}: ${error.message}`)
+  return error instanceof Error ? error : new Error(String(error))
 }
 
 export type PluginHooks = {
@@ -230,6 +238,32 @@ export class PluginController {
         })
         // A handle that outlives its write aborts QuickJS when the runtime is freed.
         try { context.setProp(context.global, '__host', host) } finally { host.dispose() }
+        const binaryEncode = context.newFunction('__hostBinaryEncode', handle => {
+          try {
+            const buffer = context.getArrayBuffer(handle)
+            try { return context.newString(session.base64EncodeBytes(buffer.value)) } finally { buffer.dispose() }
+          } catch (error) { throw guestBinaryError(error) }
+        })
+        try { context.setProp(context.global, '__hostBinaryEncode', binaryEncode) } finally { binaryEncode.dispose() }
+        const binaryDecode = context.newFunction('__hostBinaryDecode', textHandle => {
+          try {
+            const bytes = session.base64DecodeText(context.getString(textHandle))
+            const buffer = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+              ? bytes.buffer
+              : bytes.slice().buffer
+            return context.newArrayBuffer(buffer)
+          } catch (error) { throw guestBinaryError(error) }
+        })
+        try { context.setProp(context.global, '__hostBinaryDecode', binaryDecode) } finally { binaryDecode.dispose() }
+        const binaryImage = context.newFunction('__hostBinaryImage', handle => {
+          try {
+            const buffer = context.getArrayBuffer(handle)
+            let bytes: Uint8Array
+            try { bytes = buffer.value.slice() } finally { buffer.dispose() }
+            return context.newString(session.createImageBytes(bytes))
+          } catch (error) { throw guestBinaryError(error) }
+        })
+        try { context.setProp(context.global, '__hostBinaryImage', binaryImage) } finally { binaryImage.dispose() }
         const html = context.newString(bundle.ui ?? '')
         try { context.setProp(context.global, '__html__', html) } finally { html.dispose() }
         if (bundle.uiFiles) {
@@ -882,15 +916,6 @@ export class PluginController {
 
 const MAX_FETCH_BODY_BYTES = 1024 * 1024
 const MAX_FETCH_REDIRECTS = 5
-
-function bytesToBase64(bytes: Uint8Array): string {
-  const chunks: string[] = []
-  const step = 0x8000
-  for (let i = 0; i < bytes.byteLength; i += step) {
-    chunks.push(String.fromCharCode(...bytes.subarray(i, Math.min(i + step, bytes.byteLength))))
-  }
-  return btoa(chunks.join(''))
-}
 
 function packHostBinaryMessage(value: unknown, seen = new Set<unknown>(), depth = 0): unknown {
   if (depth > 32) throw new PluginApiError('invalid_value', 'Plugin UI message exceeds nesting depth')

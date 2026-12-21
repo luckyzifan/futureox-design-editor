@@ -121,6 +121,18 @@ export function moveHomeEntries(organization: HomeOrganization, ids: readonly st
   return { ...organization, membership }
 }
 
+/** Remove star and folder metadata for designs that were permanently deleted. */
+export function removeHomeEntries(organization: HomeOrganization, ids: readonly string[]): HomeOrganization {
+  if (!ids.length) return organization
+  const removed = new Set(ids)
+  const membership: Record<string, string> = {}
+  for (const [file, folder] of Object.entries(organization.membership)) if (!removed.has(file)) membership[file] = folder
+  const starred = organization.starred.filter(id => !removed.has(id))
+  if (starred.length === organization.starred.length && Object.keys(membership).length === Object.keys(organization.membership).length)
+    return organization
+  return { ...organization, membership, starred }
+}
+
 export function toggleHomeStar(organization: HomeOrganization, id: string): HomeOrganization {
   const clean = cleanId(id)
   if (!clean) return organization

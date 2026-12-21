@@ -21,3 +21,22 @@
 .shape-builder-canvas-hud button:disabled{opacity:.45;cursor:default}
 .shape-builder-canvas-hud [role="alert"]{color:#dc2626;font-weight:500}
 .shape-builder-canvas-warnings{display:flex;flex-wrap:wrap;gap:6px;color:#b45309;font-size:11px}
+/* Dark appearance (#4861): both Figma and Sketch use readable dark HUD controls and badges. */
+:root[data-sketch-appearance="dark"] .shape-builder-canvas-hud{border-color:#424247}
+:root[data-sketch-appearance="dark"] .shape-builder-canvas-hud [data-badge]{background:#12263a;color:#bfdbfe}
+:root[data-sketch-appearance="dark"] .shape-builder-canvas-hud [data-badge="erase"]{background:#3b1619;color:#fca5a5}
+:root[data-sketch-appearance="dark"] .shape-builder-canvas-hud button{background:#2e2e30;color:#ededee;border-color:#424247}
+:root[data-sketch-appearance="dark"] .shape-builder-canvas-hud button:hover:not(:disabled){background:#3a3a3e;color:#ffffff}
+:root[data-sketch-appearance="dark"] .shape-builder-canvas-hud button[data-primary="true"]{background:#2563eb;border-color:#2563eb;color:#fff}
+:root[data-sketch-appearance="dark"] .shape-builder-canvas-hud button[data-primary="true"]:hover:not(:disabled){background:#1d4ed8;border-color:#1d4ed8;color:#fff}
+:root[data-sketch-appearance="dark"] .shape-builder-canvas-hud [role="alert"]{color:#fca5a5}
+:root[data-sketch-appearance="dark"] .shape-builder-canvas-warnings{color:#fde68a}
+:root[data-figma-appearance="dark"] .shape-builder-canvas-hud{border-color:#424247}
+:root[data-figma-appearance="dark"] .shape-builder-canvas-hud [data-badge]{background:#12263a;color:#bfdbfe}
+:root[data-figma-appearance="dark"] .shape-builder-canvas-hud [data-badge="erase"]{background:#3b1619;color:#fca5a5}
+:root[data-figma-appearance="dark"] .shape-builder-canvas-hud button{background:#2e2e30;color:#ededee;border-color:#424247}
+:root[data-figma-appearance="dark"] .shape-builder-canvas-hud button:hover:not(:disabled){background:#3a3a3e;color:#ffffff}
+:root[data-figma-appearance="dark"] .shape-builder-canvas-hud button[data-primary="true"]{background:#2563eb;border-color:#2563eb;color:#fff}
+:root[data-figma-appearance="dark"] .shape-builder-canvas-hud button[data-primary="true"]:hover:not(:disabled){background:#1d4ed8;border-color:#1d4ed8;color:#fff}
+:root[data-figma-appearance="dark"] .shape-builder-canvas-hud [role="alert"]{color:#fca5a5}
+:root[data-figma-appearance="dark"] .shape-builder-canvas-warnings{color:#fde68a}

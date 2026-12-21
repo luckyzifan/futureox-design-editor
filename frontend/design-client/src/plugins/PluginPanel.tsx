@@ -1437,7 +1437,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   if (!open) return null
   return (
     <div ref={backdrop} className="plugin-panel-backdrop">
-      <section className="plugin-panel" role="dialog" aria-modal="false" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => {
+      <section className="plugin-panel" role="dialog" aria-modal="true" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => {
         if (event.key === 'Escape' && promptState && !event.nativeEvent.isComposing) {
           event.preventDefault()
           event.stopPropagation()

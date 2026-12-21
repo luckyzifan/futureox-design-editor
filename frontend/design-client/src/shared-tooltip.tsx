@@ -63,8 +63,58 @@ function tooltipText(element: HTMLElement): string {
 }
 
 type Hint = { anchor: HTMLElement; text: string }
+type TooltipRect = { left: number; top: number; right: number; bottom: number; width: number; height: number }
 
 const delayMs = 420
+const TOOLTIP_GAP = 8
+export const TOOLTIP_OBSTACLES = '.import-notice, .source-compatibility-card'
+
+/** Place a non-interactive tooltip near its anchor without covering a visible
+ * import compatibility banner. Returns null when no viewport-safe position
+ * avoids every banner (the caller hides the tooltip instead of obscuring it). */
+export function sharedTooltipPosition(input: {
+  anchor: TooltipRect
+  bubbleWidth: number
+  bubbleHeight: number
+  viewportWidth: number
+  viewportHeight: number
+  obstacles?: readonly TooltipRect[]
+}): { left: number; top: number } | null {
+  const { anchor, bubbleWidth: width, bubbleHeight: height, viewportWidth, viewportHeight } = input
+  const gap = TOOLTIP_GAP
+  const clampLeft = (value: number) => Math.max(gap, Math.min(value, Math.max(gap, viewportWidth - width - gap)))
+  const clampTop = (value: number) => Math.max(gap, Math.min(value, Math.max(gap, viewportHeight - height - gap)))
+  const left = clampLeft(anchor.left + (anchor.width - width) / 2)
+  const preferredTop = anchor.top - height - gap
+  const top = clampTop(preferredTop >= gap ? preferredTop : anchor.bottom + gap)
+  const obstacles = (input.obstacles ?? []).filter(rect => rect.width > 0 && rect.height > 0)
+  if (!obstacles.length) return { left, top }
+  const intersects = (candidateLeft: number, candidateTop: number) =>
+    obstacles.some(rect => candidateLeft < rect.right && candidateLeft + width > rect.left &&
+      candidateTop < rect.bottom && candidateTop + height > rect.top)
+  const fits = (candidateLeft: number, candidateTop: number) =>
+    candidateLeft >= gap && candidateTop >= gap &&
+    candidateLeft + width <= viewportWidth - gap && candidateTop + height <= viewportHeight - gap
+  const accept = (candidateLeft: number, candidateTop: number) =>
+    fits(candidateLeft, candidateTop) && !intersects(candidateLeft, candidateTop)
+  if (accept(left, top)) return { left, top }
+  const candidates = obstacles.flatMap(rect => [
+    { left, top: rect.bottom + gap },
+    { left, top: rect.top - height - gap },
+    { left: rect.right + gap, top },
+    { left: rect.left - width - gap, top },
+  ])
+  for (const candidate of candidates) {
+    if (accept(candidate.left, candidate.top)) return candidate
+  }
+  // Clamp alternatives into the viewport before giving up; this covers a
+  // banner near the right edge where its right-side slot is off-screen.
+  for (const candidate of candidates) {
+    const clamped = { left: clampLeft(candidate.left), top: clampTop(candidate.top) }
+    if (accept(clamped.left, clamped.top)) return clamped
+  }
+  return null
+}
 
 /** One document-level tooltip host for native `title` chrome and any
  * `data-tooltip` control outside the design toolbar. It owns the native title
@@ -77,7 +127,7 @@ export function SharedTooltipHost() {
   const [hint, setHint] = useState<Hint | null>(null)
   const hintRef = useRef<Hint | null>(null)
   hintRef.current = hint
-  const [position, setPosition] = useState({ left: 8, top: 8 })
+  const [position, setPosition] = useState<{ left: number; top: number; hidden?: boolean }>({ left: 8, top: 8 })
   const tooltip = useRef<HTMLDivElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const candidate = useRef<HTMLElement | null>(null)
@@ -234,16 +284,27 @@ export function SharedTooltipHost() {
       const box = anchor.getBoundingClientRect(), bubble = tooltip.current.getBoundingClientRect()
       const viewportW = window.innerWidth || 1024
       const viewportH = window.innerHeight || 768
-      const left = Math.max(8, Math.min(box.left + (box.width - bubble.width) / 2, Math.max(8, viewportW - bubble.width - 8)))
-      const preferredTop = box.top - bubble.height - 8
-      const rawTop = preferredTop >= 8 ? preferredTop : box.bottom + 8
-      const top = Math.max(8, Math.min(rawTop, Math.max(8, viewportH - bubble.height - 8)))
-      setPosition(old => old.left === left && old.top === top ? old : { left, top })
+      const obstacles = [...document.querySelectorAll<HTMLElement>(TOOLTIP_OBSTACLES)]
+        .map(element => element.getBoundingClientRect())
+      const next = sharedTooltipPosition({
+        anchor: box, bubbleWidth: bubble.width, bubbleHeight: bubble.height,
+        viewportWidth: viewportW, viewportHeight: viewportH, obstacles,
+      })
+      setPosition(old => {
+        if (!next) return old.hidden ? old : { ...old, hidden: true }
+        if (!old.hidden && old.left === next.left && old.top === next.top) return old
+        return { left: next.left, top: next.top }
+      })
     }
     place()
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
+    const mutationObserver = typeof MutationObserver === 'function'
+      ? new MutationObserver(() => place())
+      : null
+    mutationObserver?.observe(document.body, { childList: true, subtree: true })
     return () => {
+      mutationObserver?.disconnect()
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
       const remaining = (anchor.getAttribute('aria-describedby') || '').split(/\s+/).filter(value => value && value !== id)
@@ -253,8 +314,11 @@ export function SharedTooltipHost() {
   }, [hint, id])
 
   if (!hint || typeof document === 'undefined') return null
+  const tooltipStyle = position.hidden
+    ? { left: position.left, top: position.top, visibility: 'hidden' as const }
+    : { left: position.left, top: position.top }
   return createPortal(
-    <TooltipBubble id={id} text={hint.text} className="toolbar-tooltip" bubbleRef={tooltip} style={position} />,
+    <TooltipBubble id={id} text={hint.text} className="toolbar-tooltip" bubbleRef={tooltip} style={tooltipStyle} />,
     document.body,
   )
 }

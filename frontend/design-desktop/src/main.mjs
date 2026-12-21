@@ -1691,12 +1691,12 @@ register('workspace-purge', async (value) => {
 }, 'workspace')
 register('workspace-empty-trash', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
-  return { status: 'ok', ...await backend.request('workspace.emptyTrash', {}) }
+  return { status: 'ok', ...await backend.request('workspace.emptyTrash', { sessionId: localSessionId }) }
 }, 'workspace')
 register('workspace-revisions', async (value) => {
-  const r = record(value, ['id', 'beforeRevision'])
-  workspaceIdentity(r.id)
+  const r = record(value, ['id', 'beforeRevision', 'milestonesOnly']); workspaceIdentity(r.id)
   if (r.beforeRevision !== undefined) workspaceRevision(r.beforeRevision)
+  if (r.milestonesOnly !== undefined && typeof r.milestonesOnly !== 'boolean') throw new Error('Invalid revision milestone filter')
   return { status: 'ok', ...await backend.request('workspace.revisions', r) }
 }, false)
 register('workspace-restore', async (value) => {
