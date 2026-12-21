@@ -109,8 +109,8 @@
     border: 0;
     border-radius: 22px;
     padding: 0 4px;
-    background: rgb(255 255 255 / 74%);
-    backdrop-filter: saturate(180%) blur(18px);
+    background: rgb(255 255 255 / 92%);
+    backdrop-filter: none;
     box-shadow: inset 0 1px 0 #ffffffd9, inset 0 0 0 1px #ffffff8a, 0 0 0 1px rgb(0 0 0 / 12%), 0 2px 9px #14141f12;
   }
   .sketch-window-tools .tool-group:empty { display: none; }
@@ -603,11 +603,14 @@
 .editor-shell .sketch-selection-color-previews span { flex: 0 0 13px; height: 13px; border-radius: 50%; border: 1px solid var(--workspace-border); }
 .editor-shell .sketch-selection-color-settings { position: relative; }
 .editor-shell .sketch-selection-color-settings summary { display: flex; align-items: center; cursor: pointer; list-style: none; }
-.editor-shell .sketch-selection-color-settings label {
+.editor-shell .sketch-selection-color-settings-menu {
   position: absolute; z-index: 10; right: 0; top: calc(100% + 4px); padding: 7px 8px;
-  display: flex; align-items: center; gap: 6px; white-space: nowrap;
+  display: flex; flex-direction: column; gap: 4px;
   background: var(--workspace-panel); border: 1px solid var(--workspace-border); border-radius: 7px;
   box-shadow: var(--workspace-shadow);
+}
+.editor-shell .sketch-selection-color-settings-menu label {
+  display: flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer;
 }
 .editor-shell .sketch-selection-colors-show-all {
   padding: 4px 0; border: 0; background: transparent; color: var(--workspace-accent); cursor: pointer;
@@ -764,7 +767,7 @@
     .editor-header .sketch-window-zoom .pixel-preview-badge,
     .sketch-prototype-actions, .editor-header .sketch-asset-switch,
     .editor-header .sketch-workspace-switch .ui-mode-switch {
-      background: #1a1a1ac4; color: var(--sketch-ink); backdrop-filter: saturate(150%) blur(18px);
+      background: #1a1a1ae6; color: var(--sketch-ink); backdrop-filter: none;
       box-shadow: inset 0 1px 0 #ffffff1f, inset 0 0 0 1px #ffffff24, 0 2px 8px #0003;
     }
     .editor-header .sketch-window-zoom .pixel-preview-badge {
@@ -888,15 +891,17 @@
     .figma-font-import-btn { background: #2e2e30 !important; color: #ededee; border-color: #424247 !important; }
     .figma-font-status { color: #a8a8b0; }
   }
-  .shape-builder-canvas-hud button { background: #2e2e30; color: #ededee; border-color: #424247; }
-  .shape-builder-canvas-hud button:hover:not(:disabled) { background: #3a3a3e; color: #ffffff; }
   .canvas-context-menu[data-ui-mode="sketch"] button:not(:disabled):is(:focus-visible,:hover,[aria-expanded=true]) {
     background-color: var(--menu-accent); color: white;
   }
   /* Error banners inside every modal/portal share the dark semantic palette.
      The light #fef3f2 background with #ededee text measured 1.08:1. */
   :is(.remote-modal, .design-tools, .plugin-panel, .frame-preset-panel, .batch-rename-dialog,
-      .shape-builder-dialog, .modal-backdrop, .settings-dialog, .dialog, .modal-card, [role=dialog]) [role="alert"] {
+      .shape-builder-dialog, .specification-editor, .check-designs-panel, .nomi-settings-modal,
+      .modal-backdrop, .settings-backdrop, .feature-backdrop, .plugin-panel-backdrop,
+      .batch-rename-backdrop, .shape-builder-backdrop, .frame-preset-backdrop,
+      .specification-backdrop, .check-designs-backdrop, .nomi-settings-backdrop,
+      .settings-dialog, .dialog, .modal-card, [role=dialog]) [role="alert"] {
     background: #3b1619; border-color: #7f2a2f; color: #ffb4b4;
   }
   .properties-tab-buttons > [role=tab][aria-selected=true] {
@@ -968,10 +973,14 @@
   }
   .sketch-selection-color-settings { position: relative; }
   .sketch-selection-color-settings summary { display: flex; align-items: center; cursor: pointer; list-style: none; }
-  .sketch-selection-color-settings label {
+  .sketch-selection-color-settings-menu {
     position: absolute; z-index: 10; right: 0; top: calc(100% + 4px); padding: 7px 8px;
-    display: flex; align-items: center; gap: 6px; white-space: nowrap;
+    display: flex; flex-direction: column; gap: 4px;
     background: var(--workspace-panel); border: 1px solid var(--workspace-border); border-radius: 7px;
+    box-shadow: var(--workspace-shadow);
+  }
+  .sketch-selection-color-settings-menu label {
+    display: flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer;
   }
   .sketch-selection-colors-show-all {
     padding: 4px 0; border: 0; background: transparent; color: var(--workspace-accent); cursor: pointer;
@@ -1427,4 +1436,147 @@
    inspector row, like the layout-grid editor (#3269). */
 .editor-shell[data-ui-mode="sketch"] .inspector .sketch-tint-fields.field-grid {
   grid-template-columns: minmax(0, 1fr);
+}
+
+/* #4804: the default 262px Sketch inspector must contain the gradient fill
+   card instead of letting a wide angle row expand the style grid past the
+   right edge (which clipped 100%, blur/interpolation arrows and ↻90°). */
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-style-row {
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-style-details:not([hidden]) {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-style-details > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-style-details .labeled-select {
+  min-width: 0;
+  max-width: 100%;
+  gap: 6px;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-style-details .labeled-select select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-color-row {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-color-row .paint-hex {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-color-row .paint-opacity-trigger {
+  flex: none;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .field-grid {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .field-grid > * {
+  min-width: 0;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor > .labeled-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor > .labeled-select .app-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .angle-field-row {
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .angle-field-row > .number-field {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline: 5px;
+  gap: 3px;
+  overflow: hidden;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .angle-field-row > .number-field > .number-scrub {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .angle-field-row > .number-field input {
+  width: 0;
+  min-width: 18px;
+  flex: 1 1 18px;
+  padding-inline: 1px;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .paint-editor .angle-field-row > button {
+  flex: 0 0 auto;
+  min-width: 0;
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+/* #4804: stop rows keep the swatch, compact readout (hex + alpha %) and
+   eyedropper on one line even for wide-gamut values. */
+.editor-shell[data-ui-mode="sketch"] .inspector .stop-row {
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .stop-row .color-input {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .stop-row .color-input > * {
+  flex: none;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .stop-row .color-input > .color-swatch-trigger {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .stop-row .color-input > .color-readout {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* #4805: Sketch noise and texture controls stay inside the narrow card. */
+.editor-shell[data-ui-mode="sketch"] .inspector .noise-effect-controls {
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .noise-effect-controls > * {
+  min-width: 0;
+  max-width: 100%;
 }

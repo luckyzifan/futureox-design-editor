@@ -249,7 +249,7 @@ pub(crate) fn import_fonts(
         let digest = data
             .pointer("/sha1/_data")
             .and_then(Value::as_str)
-            .and_then(|s| STANDARD.decode(s).ok());
+            .and_then(|s| crate::data_uri::decode_base64_exact(s).ok());
         if (data["_class"] == "MSJSONOriginalDataReference" || data.get("sha1").is_some())
             && digest.as_deref() != Some(&hash[..])
         {

@@ -439,8 +439,12 @@ export async function sequentialViewport(this: GpuRendererHost, scene: GpuScene,
     }
     let frame: Surface | undefined
     try {
-    const candidates = new Set(Object.values(scene.nodes).filter(n => intersect(n.rect, output).w &&
-      intersect(n.rect, output).h && n.effects.some(effect => effect.visible)).map(n => n.id))
+    const candidates = new Set<string>()
+    for (const n of Object.values(scene.nodes)) {
+      if (!n.effects.some(effect => effect.visible)) continue
+      const region = intersect(n.rect, output)
+      if (region.w && region.h) candidates.add(n.id)
+    }
     const preparedImages = new Set<string>()
     // A node ID is not a range proof. Bind admission to this driver's actual
     // immutable level-zero uploads, just as the material source path does.

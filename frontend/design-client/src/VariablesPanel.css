@@ -25,13 +25,13 @@
 .variables-panel .variables-search input { flex: 1; min-width: 100px; max-width: none; margin-left: 0; }
 .variables-panel .variables-search span, .variables-panel small { color: var(--variables-muted); }
 .variables-panel .variables-table-scroll { overflow: auto; border: 1px solid var(--workspace-border, #ddd); border-radius: 6px; }
-.variables-panel .variables-table { border-collapse: collapse; width: 100%; text-align: left; min-width: 440px; }
-.variables-panel .variables-table th, .variables-panel .variables-table td { padding: 7px; vertical-align: top; border-bottom: 1px solid var(--workspace-border, #ddd); min-width: 130px; }
-.variables-panel .variables-table th:last-child, .variables-panel .variables-table td:last-child { min-width: 54px; width: 54px; }
+.variables-panel .variables-table { border-collapse: collapse; width: 100%; text-align: left; min-width: 420px; }
+.variables-panel .variables-table th, .variables-panel .variables-table td { padding: 6px; vertical-align: top; border-bottom: 1px solid var(--workspace-border, #ddd); min-width: 104px; }
+.variables-panel .variables-table th:last-child, .variables-panel .variables-table td:last-child { min-width: 64px; width: 64px; }
 .variables-panel .variables-table td:last-child button { white-space: nowrap; }
 .variables-panel .variables-table th { font-weight: 500; background: var(--workspace-bg, #f7f8fa); }
 .variables-panel .variables-table input, .variables-panel .variables-table select { width: 100%; min-width: 0; max-width: none; box-sizing: border-box; margin: 0 0 5px; }
-.variables-panel .variables-table td:first-child { min-width: 160px; }
+.variables-panel .variables-table td:first-child { min-width: 136px; }
 .variables-panel .variables-table td:first-child small { display: block; }
 .variables-panel .variables-scopes { margin-top: 4px; }
 .variables-panel .variables-scopes summary { cursor: pointer; color: var(--variables-muted); }
@@ -150,7 +150,8 @@
 }
 .variables-panel .variables-row-picker[aria-pressed=true] { color: var(--workspace-accent); }
 .variables-workspace button.variables-size-toggle { display: grid; place-items: center; }
-.variables-workspace .variables-layout { grid-template-columns: 192px minmax(0, 1fr); }
+/* 160px leaves the default 720px floating window enough room for the collection table, including two mode columns and the trailing manage column. */
+.variables-workspace .variables-layout { grid-template-columns: 160px minmax(0, 1fr); }
 .variables-workspace .variables-collection-title > button { flex: none; }
 .variables-workspace :is(button, input, select) {
   min-height: 30px;

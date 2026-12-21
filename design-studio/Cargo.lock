@@ -659,7 +659,6 @@ name = "futureox-design-desktop-backend"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "flate2",
  "fs2",
  "futureox-design-foundation",
  "futureox-design-gpu",
@@ -689,12 +688,14 @@ dependencies = [
  "futureox-design-foundation",
  "futureox-design-runtime",
  "libdeflater",
+ "memchr",
  "miniz_oxide 0.9.1",
  "plist",
  "ruzstd",
  "serde",
  "serde_json",
  "sha1",
+ "simdutf8",
  "unicode-segmentation",
  "zip",
 ]
@@ -863,10 +864,12 @@ name = "futureox-design-runtime"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "foldhash",
  "futureox-design-foundation",
  "futureox-design-native-accel",
  "png",
  "rayon",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "sysinfo",

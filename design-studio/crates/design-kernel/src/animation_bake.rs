@@ -37,8 +37,7 @@ const BAKE_CONFLICT_KIND: u32 = 2;
 const BAKE_CONFLICT_TAG: &str = "bake";
 /// The engine's exact conflict message
 /// (`FGSmartAnimateTransitionBake.cpp:189`).
-const BAKE_CONFLICT_MESSAGE: &str =
-    "A bake in flight already uses the start or destination frame";
+const BAKE_CONFLICT_MESSAGE: &str = "A bake in flight already uses the start or destination frame";
 
 /// Lock a registry/cache mutex, recovering a poisoned lock deliberately: the
 /// guarded state is a plain set whose mutations are panic-safe, and letting
@@ -46,7 +45,9 @@ const BAKE_CONFLICT_MESSAGE: &str =
 /// populated forever (rejecting every overlapping bake). The original panic
 /// is not hidden — it already unwound the caller that caused it.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// A frame reference participating in a bake: node id plus edit generation.
@@ -433,14 +434,6 @@ impl SaBakeContext {
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// A context whose cache holds at most `capacity` plans.
-    pub fn with_cache_capacity(capacity: usize) -> Self {
-        SaBakeContext {
-            registry: SaBakeRegistry::new(),
-            cache: SaPlanCache::new(capacity),
-        }
-    }
 }
 
 /// Sampling state of a live session: the snapshot the plan was baked from
@@ -451,6 +444,7 @@ struct SaBakedSample {
     from: String,
     to: String,
     plan: SaBakedPlan,
+    validation: std::sync::OnceLock<Result<(), String>>,
 }
 
 /// One-bake-many-samples session over a [`SaBakeContext`]: the stateful core
@@ -508,12 +502,22 @@ impl SaBakeSession {
         revision: u64,
     ) -> Result<(), BakeConflict> {
         self.baked = None;
-        let plan = PlanTree::bake(old_doc, new_doc, old_root, new_root, &self.context, revision)?;
+        let plan = PlanTree::bake(
+            old_doc,
+            new_doc,
+            old_root,
+            new_root,
+            &self.context,
+            revision,
+        )?;
+        let mut snapshot = new_doc.clone();
+        snapshot.nodes.share();
         self.baked = Some(SaBakedSample {
-            document: new_doc.clone(),
+            document: snapshot,
             from: old_root.to_string(),
             to: new_root.to_string(),
             plan,
+            validation: std::sync::OnceLock::new(),
         });
         Ok(())
     }
@@ -526,7 +530,11 @@ impl SaBakeSession {
             .baked
             .as_ref()
             .ok_or_else(|| "No baked animation plan; call bake first".to_string())?;
-        PlanTree::sample_document_with_plan(
+        baked
+            .validation
+            .get_or_init(|| baked.document.validate())
+            .clone()?;
+        PlanTree::sample_document_with_plan_prevalidated(
             &baked.document,
             &baked.from,
             &baked.to,

@@ -36,6 +36,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "填充不透明度 %": "Fill opacity %",
   "填充不透明度": "Fill opacity",
   "不透明度 %": "Opacity %",
+  "染色不透明度 %": "Tint opacity %",
   "不透明度": "Opacity",
   "填充混合模式": "Fill blend mode",
   "填充选项": "Fill options",
@@ -108,6 +109,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "圆弧扫过 °": "Arc sweep °",
   "圆环内径 %": "Inner diameter %",
   "裁剪超出内容": "Clip content",
+  "调整大小时调整内容": "Adjust content on resize",
   "外观": "Appearance",
   "透明度 %": "Opacity %",
   "混合模式": "Blend mode",
@@ -657,6 +659,18 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "新建本地颜色样式": "New local color style",
   "颜色样式名称": "Color style name",
   "创建颜色样式": "Create color style",
+  "新建本地颜色变量": "New local color variable",
+  "颜色变量名称": "Color variable name",
+  "创建颜色变量": "Create color variable",
+  "颜色变量从本文件读取": "Color variables are read from this file",
+  "外部组件库变量为只读": "Library variables are read-only",
+  "自适应颜色变量": "Adaptive color variable",
+  "浅色与深色": "Light and Dark",
+  "浅色": "Light",
+  "深色": "Dark",
+  "浅色值": "Light value",
+  "深色值": "Dark value",
+  "设为自适应颜色（浅色 / 深色）": "Make Adaptive (Light / Dark)",
   "本文件颜色": "Colors in this file",
   "此页还没有纯色": "This page has no solid colors yet",
   "饱和度与亮度": "Saturation and brightness",
@@ -680,6 +694,9 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "无法读取视频原始数据": "The original video data could not be read",
   "变量填色尚未提供": "Variable paints are not available in this editor",
   "本地颜色变量": "Local color variables",
+  "导入组件库…": "Import Library…",
+  "管理组件库…": "Manage Libraries…",
+  "选择组件库文件": "Choose a library file",
   "选择颜色变量": "Choose a color variable",
   "此文件还没有颜色变量": "This file has no color variables yet",
   "去掉填充": "Remove fill",
@@ -1047,7 +1064,8 @@ export function propertyLayerCount(count: number, locale: InterfaceLocale) { ret
 /** Source labels here are generated UI metadata, never authored node/font text. */
 export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index: number, suffix: string, locale: InterfaceLocale, uiMode: UiMode = 'figma') {
   const titles = { fills: '填充', strokes: uiMode === 'sketch' ? '边框' : '描边', effects: '效果' }
-  if (locale !== 'en') return `${titles[field]} ${index + 1}${suffix}`
+  const detailSuffix = suffix.trim()
+  if (locale !== 'en') return detailSuffix ? `${titles[field]} ${index + 1} ${detailSuffix}` : `${titles[field]} ${index + 1}`
   const details: Record<string, string> = {
     '颜色': 'color', '不透明度 %': 'opacity %', '混合模式': 'blend mode', '渐变角度': 'gradient angle',
     '图片适配': 'image fit', '粗细': 'width', '四边': 'sides', '上边粗细': 'top width', '右边粗细': 'right width', '下边粗细': 'bottom width', '左边粗细': 'left width', '位置': 'position', '端点': 'cap', '连接': 'join',
@@ -1057,8 +1075,8 @@ export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index
     '角度': 'angle',
     '纹理宽': 'texture width', '纹理高': 'texture height',
   }
-  const stop = /^色标 (\d+)$/.exec(suffix), offset = /^色标位置 (\d+) %$/.exec(suffix)
-  const detail = stop ? `color stop ${stop[1]}` : offset ? `color stop ${offset[1]} position %` : details[suffix] ?? translateProperty(suffix, locale, uiMode)
+  const stop = /^色标 (\d+)$/.exec(detailSuffix), offset = /^色标位置 (\d+) %$/.exec(detailSuffix)
+  const detail = stop ? `color stop ${stop[1]}` : offset ? `color stop ${offset[1]} position %` : details[detailSuffix] ?? translateProperty(detailSuffix, locale, uiMode)
   return `${translateProperty(titles[field], locale, uiMode)} ${index + 1}${detail ? ` ${detail}` : ''}`
 }
 

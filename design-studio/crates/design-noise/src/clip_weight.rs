@@ -16,9 +16,7 @@ use std::sync::OnceLock;
 
 pub const ALPHA_COUNT: u32 = 4081;
 pub const TRIANGLE_ENTRIES: usize = 8_329_321;
-pub const RESIDUAL_BITS: u32 = 4;
 pub const RESIDUAL_MIN: i32 = -5;
-pub const RESIDUAL_MAX: i32 = 4;
 pub const BASELINE_BYTES: usize = 16_324;
 pub const RESIDUAL_BYTES: usize = 4_164_661;
 pub const TOTAL_BYTES: usize = BASELINE_BYTES + RESIDUAL_BYTES;

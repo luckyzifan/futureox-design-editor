@@ -15,7 +15,7 @@ import { specificationText } from './specifications'
 import { homeTemplates } from './home-templates'
 import {
   createHomeFolder, defaultHomeSortDirection, deleteHomeFolder, homeFileFormat, homeUsesFinderReveal,
-  loadHomeOrganization, moveHomeEntries, nextHomeSelection, saveHomeOrganization, toggleHomeStar,
+  loadHomeOrganization, moveHomeEntries, nextHomeSelection, removeHomeEntries, saveHomeOrganization, toggleHomeStar,
   visibleHomeEntries, type HomeOrganization, type HomeSection, type HomeSortDirection, type HomeSortKey,
 } from './home-organization'
 import { isSafeHomeThumbnail, isSupportedHomeDropFile, useLocalHomeMeta } from './local-home-meta'
@@ -91,14 +91,14 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const [menu,setMenu]=useState<{id:string;anchor:'cursor'|'button';x:number;y:number}|null>(null)
  const [renaming,setRenaming]=useState<{id:string;name:string}|null>(null)
  const [folderDraft,setFolderDraft]=useState<string|null>(null)
- const [confirmTrash,setConfirmTrash]=useState<{kind:'empty'}|{kind:'purge';id:string}|null>(null)
+ const [confirmTrash,setConfirmTrash]=useState<{kind:'empty'}|{kind:'purge';id:string}|{kind:'purge-selected';ids:string[]}|null>(null)
  const folderCommit=useRef(false)
  const confirmTrashReturn=useRef<HTMLElement|null>(null)
  const [previews,setPreviews]=useState<Record<string,string>>({})
  const root=useRef<HTMLElement>(null),search=useRef<HTMLInputElement>(null),alive=useRef(false),ticket=useRef(0),operation=useRef(false)
  const latest=useRef(source),composing=useRef(false),sectionRef=useRef(section),anchor=useRef<string|null>(null),shift=useRef(false)
  const entryMenu=useRef<HTMLDivElement>(null),entryMenuTrigger=useRef<HTMLButtonElement|null>(null)
- const previewAttempts=useRef(new Map<string,number>()),previewSeen=useRef(new Set<string>())
+ const previewSettled=useRef(new Set<string>())
  latest.current=source
  sectionRef.current=section
  const knownStatus = (value: string) => {
@@ -295,13 +295,11 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const previewKey=ordered.slice(0,PREVIEW_LIMIT).map(entry=>`${entry.id}:${entry.revision}`).join('|')
  const entryKeySignature=entries.map(entry=>`${entry.id}:${entry.revision}`).join('|')
  useEffect(()=>{
-  // Retain preview URLs and retry counters only for entries still present in
+  // Retain preview URLs and settled markers only for entries still present in
   // the active listing; versioned revisions from long sessions cannot accumulate.
   const live=new Set(entries.map(entry=>`${entry.id}:${entry.revision}`))
-  if(previewAttempts.current.size>live.size)
-   for(const key of previewAttempts.current.keys())if(!live.has(key))previewAttempts.current.delete(key)
-  if(previewSeen.current.size>live.size)
-   for(const key of previewSeen.current)if(!live.has(key))previewSeen.current.delete(key)
+  if(previewSettled.current.size>live.size)
+   for(const key of previewSettled.current)if(!live.has(key))previewSettled.current.delete(key)
   setPreviews(current=>{
    const keys=Object.keys(current)
    if(!keys.some(key=>!live.has(key)))return current
@@ -313,31 +311,30 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  useEffect(()=>{
   // Thumbnails read full workspace documents and render CPU PNGs; never start
   // that work while kernel/editor startup is still on the first-frame path.
-  if(!ready||!latest.current.preview||section==='templates'||section==='libraries')return
+  // Trashed designs cannot be peeked/opened for previews, so skip them instead
+  // of retrying SQLite forever. Each other entry is attempted at most once and
+  // a failure is marked settled rather than polled on a timer.
+  if(!ready||!latest.current.preview||section==='templates'||section==='libraries'||section==='trash')return
   let cancelled=false
-  const entries=ordered.slice(0,PREVIEW_LIMIT)
-  const settled=()=>entries.every(entry=>{
-   const key=`${entry.id}:${entry.revision}`
-   return previewSeen.current.has(key)||(previewAttempts.current.get(key)||0)>=8
-  })
-  const pump=async()=>{
-   const preview=latest.current.preview
-   if(!preview||cancelled)return
-   for(const entry of entries){
-    if(cancelled)return
-    const key=`${entry.id}:${entry.revision}`
-    if(previewSeen.current.has(key)||(previewAttempts.current.get(key)||0)>=8)continue
-    previewAttempts.current.set(key,(previewAttempts.current.get(key)||0)+1)
-    const url=await preview(entry).catch(()=>undefined)
-    if(cancelled||!url)continue
-    previewSeen.current.add(key)
-    if(alive.current)setPreviews(current=>({...current,[key]:url}))
-   }
-   if(!cancelled&&settled())clearInterval(interval)
-  }
-  const timer=setTimeout(()=>{void pump()},300)
-  const interval=setInterval(()=>{void pump()},2000)
-  return()=>{cancelled=true;clearTimeout(timer);clearInterval(interval)}
+  const candidates=ordered.slice(0,PREVIEW_LIMIT).filter(entry=>!entry.deleted)
+   .filter(entry=>!previewSettled.current.has(`${entry.id}:${entry.revision}`))
+  if(!candidates.length)return
+  const timer=setTimeout(()=>{
+   void (async()=>{
+    const preview=latest.current.preview
+    if(!preview||cancelled)return
+    for(const entry of candidates){
+     if(cancelled)return
+     const key=`${entry.id}:${entry.revision}`
+     if(previewSettled.current.has(key))continue
+     const url=await preview(entry).catch(()=>undefined)
+     if(cancelled)return
+     previewSettled.current.add(key)
+     if(url&&alive.current)setPreviews(current=>({...current,[key]:url}))
+    }
+   })()
+  },300)
+  return()=>{cancelled=true;clearTimeout(timer)}
  },[ready,previewKey,section])
  function chooseSort(next:HomeSortKey){setSort(next);setDirection(defaultHomeSortDirection(next));setMenu(null)}
  function startNewFolder(){folderCommit.current=false;setFolderDraft('')}
@@ -367,8 +364,9 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const showFiles=fileSections.includes(section)||(section==='projects'&&!!folderId)
  const showSearch=showFiles||section==='templates'||section==='libraries'
  const activeFolder=organization.folders.find(folder=>folder.id===folderId)
- const filteredTemplates=homeTemplates.filter(template=>template.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())||text[templateLabel(template.id)].toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
- const filteredLibraries=libraries.filter(library=>library.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+ const searchNeedle=query.trim().toLocaleLowerCase()
+ const filteredTemplates=homeTemplates.filter(template=>template.name.toLocaleLowerCase().includes(searchNeedle)||text[templateLabel(template.id)].toLocaleLowerCase().includes(searchNeedle))
+ const filteredLibraries=libraries.filter(library=>library.name.toLocaleLowerCase().includes(searchNeedle))
  async function trashIds(ids:string[],restore:boolean):Promise<boolean|'handled'>{
   const op=restore?latest.current.ops?.restore:latest.current.ops?.trash
   const targets=ids.filter(id=>orderedIds.includes(id))
@@ -423,7 +421,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    </nav>
    <p>{text.localIdentityNote}</p>
   </aside>
-  <div className="local-home-content"><header><div><h1>{sectionTitle[section]}</h1><p>{section==='recent'?savedWhere:section==='projects'?text.homeProjectsNote:section==='templates'?text.homeTemplatesNote:section==='libraries'?text.homeLibrariesNote:section==='drafts'?text.homeEmptyDrafts:savedWhere}</p></div><button type="button" disabled={disabled} title={continueLabel} onClick={continueEditing}><span>{continueLabel}</span></button></header>
+  <div className="local-home-content"><header><div><h1>{sectionTitle[section]}</h1><p>{section==='recent'?savedWhere:section==='projects'?text.homeProjectsNote:section==='templates'?text.homeTemplatesNote:section==='libraries'?text.homeLibrariesNote:section==='drafts'?text.homeEmptyDrafts:section==='trash'?text.homeTrashNote:savedWhere}</p></div><button type="button" disabled={disabled} title={continueLabel} onClick={continueEditing}><span>{continueLabel}</span></button></header>
    {layoutEntry && <div className="local-home-layout-choice">
     <span>{locale === 'en' ? 'Workspace layout' : '工作区布局'}</span>
     <UiModeSwitch disabled={busy || working} />
@@ -438,22 +436,43 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     <button type="button" data-testid="home-empty-trash" disabled={disabled||!deletedEntries.length||!source.ops?.emptyTrash}
       onClick={event=>{confirmTrashReturn.current=event.currentTarget;setConfirmTrash({kind:'empty'})}}>{locale==='en'?'Empty trash':'清空废纸篓'}</button>
    </div>}
-   {confirmTrash&&<HomeTrashConfirm kind={confirmTrash.kind} locale={locale} returnFocus={confirmTrashReturn.current}
+   {confirmTrash&&<HomeTrashConfirm kind={confirmTrash.kind} count={confirmTrash.kind==='purge-selected'?confirmTrash.ids.length:undefined} locale={locale} returnFocus={confirmTrashReturn.current}
      onCancel={()=>setConfirmTrash(null)} onConfirm={()=>{
       const choice=confirmTrash
       setConfirmTrash(null)
       void operate(async()=>{
         if(choice.kind==='empty'){
+          const purgedIds=deletedEntries.filter(entry=>entry.deleted).map(entry=>entry.id)
           const result=await latest.current.ops?.emptyTrash?.()
           if(!result)return false
-          if(result.purged>0)setNotice(locale==='en'
+          if(result.purged>0){
+           if(purgedIds.length){setSelected(current=>current.filter(id=>!purgedIds.includes(id)));commitOrganization(removeHomeEntries(organization,purgedIds))}
+           setNotice(locale==='en'
             ? `${result.purged} designs permanently deleted${result.reclaimedBytes>0?` · ${Math.round(result.reclaimedBytes/1024)} KB reclaimed`:''}`
             : `已永久删除 ${result.purged} 个设计${result.reclaimedBytes>0?` · 回收 ${Math.round(result.reclaimedBytes/1024)} KB`:''}`)
+          }
           return result.purged>0
+        }
+        if(choice.kind==='purge-selected'){
+          const targets=deletedEntries.filter(entry=>entry.deleted&&choice.ids.includes(entry.id))
+          if(!targets.length)return false
+          const purged:string[]=[]
+          for(const entry of targets){
+           const ok=await latest.current.ops?.purge?.(entry.id,entry.revision)
+           if(!ok){
+            if(purged.length){setSelected(current=>current.filter(id=>!purged.includes(id)));commitOrganization(removeHomeEntries(organization,purged))}
+            return false
+           }
+           purged.push(entry.id)
+          }
+          if(purged.length){setSelected(current=>current.filter(id=>!purged.includes(id)));commitOrganization(removeHomeEntries(organization,purged))}
+          return purged.length>0
         }
         const entry=deletedEntries.find(item=>item.id===choice.id)
         if(!entry)return false
-        return !!(await latest.current.ops?.purge?.(entry.id,entry.revision))
+        const ok=!!(await latest.current.ops?.purge?.(entry.id,entry.revision))
+        if(ok){setSelected(current=>current.filter(id=>id!==entry.id));commitOrganization(removeHomeEntries(organization,[entry.id]))}
+        return ok
       })
      }}/>}
    {(error||importError)&&<p role="alert" className="local-home-error">{shown(error||importError||'')}</p>}{notice&&<p role="status">{shown(notice)}</p>}
@@ -466,7 +485,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     {organization.folders.map(folder=><div className="local-home-folder" key={folder.id}><button type="button" onClick={()=>openFolder(folder.id)}><Folder size={16}/>{folder.name}</button><button type="button" aria-label={`${text.homeDeleteFolder} · ${folder.name}`} onClick={()=>commitOrganization(deleteHomeFolder(organization,folder.id))}>{text.homeDeleteFolder}</button></div>)}
     {!organization.folders.length&&<p className="local-home-empty">{text.homeEmptyProjects}</p>}
    </div>}
-   {showFiles&&visibleSelected.length>0&&<div className="local-home-batch" role="toolbar" aria-label={text.homeBatchActions}><span>{locale==='en'?`${visibleSelected.length} selected`:`已选 ${visibleSelected.length}`}</span>{section==='trash'?<button type="button" disabled={disabled||!source.ops?.restore} onClick={()=>void operate(()=>trashIds(visibleSelected,true))}>{text.homeBatchRestore}</button>:<button type="button" disabled={disabled||!source.ops?.trash} onClick={()=>void operate(()=>trashIds(visibleSelected,false))}>{text.homeBatchTrash}</button>}{section!=='trash'&&organization.folders.length>0&&<select aria-label={text.homeMoveToFolder} defaultValue="" disabled={disabled} onChange={e=>{const value=e.target.value;e.currentTarget.value='';if(!value)return;commitOrganization(moveHomeEntries(organization,visibleSelected,value==='drafts'?null:value));setSelected([])}}><option value="">{text.homeMoveToFolder}</option><option value="drafts">{text.homeRemoveFromFolder}</option>{organization.folders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}</div>}
+   {showFiles&&visibleSelected.length>0&&<div className="local-home-batch" role="toolbar" aria-label={text.homeBatchActions}><span>{locale==='en'?`${visibleSelected.length} selected`:`已选 ${visibleSelected.length}`}</span>{section==='trash'?<><button type="button" disabled={disabled||!source.ops?.restore} onClick={()=>void operate(()=>trashIds(visibleSelected,true))}>{text.homeBatchRestore}</button>{source.ops?.purge&&<button type="button" className="local-home-batch-delete" disabled={disabled} onClick={event=>{confirmTrashReturn.current=event.currentTarget;setConfirmTrash({kind:'purge-selected',ids:[...visibleSelected]})}}>{text.homeBatchPurge}</button>}</>:<button type="button" disabled={disabled||!source.ops?.trash} onClick={()=>void operate(()=>trashIds(visibleSelected,false))}>{text.homeBatchTrash}</button>}{section!=='trash'&&organization.folders.length>0&&<select aria-label={text.homeMoveToFolder} defaultValue="" disabled={disabled} onChange={e=>{const value=e.target.value;e.currentTarget.value='';if(!value)return;commitOrganization(moveHomeEntries(organization,visibleSelected,value==='drafts'?null:value));setSelected([])}}><option value="">{text.homeMoveToFolder}</option><option value="drafts">{text.homeRemoveFromFolder}</option>{organization.folders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}</div>}
    {showFiles&&activeFolder&&<p className="local-home-folder-path"><button type="button" onClick={()=>openFolder(null)}>{text.homeAllFolders}</button><span>{activeFolder.name}</span></p>}
    {showFiles&&listReady&&(loading&&!entries.length&&section!=='trash'?(ready&&<p className="activity-line" role="status">{shown("正在读取本机设计…")}<span className="activity-track" aria-hidden="true"><i/></span></p>):<div className={`local-home-files ${layout}`} aria-label={text.recentDesignList}>{ordered.map(entry=>{
     const when = formatLocalTimestamp(entry.updatedAt, locale)
@@ -500,7 +519,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
       onBlur={()=>{shift.current=false}}
       onChange={()=>{const range=shift.current;shift.current=false;toggleSelected(entry.id,range)}}/>
     {editing ? <div className="local-home-file">{card}</div> :
-      <button type="button" className="local-home-file" aria-current={current||undefined} disabled={disabled||entry.deleted} onClick={e=>{if(e.metaKey||e.ctrlKey||e.shiftKey){e.preventDefault();toggleSelected(entry.id,e.shiftKey);return}if(!entry.deleted)void run(()=>latest.current.open(entry.id))}}
+      <button type="button" className="local-home-file" aria-current={current||undefined} disabled={disabled} onClick={e=>{if(e.metaKey||e.ctrlKey||e.shiftKey||entry.deleted){e.preventDefault();toggleSelected(entry.id,e.shiftKey);return}void run(()=>latest.current.open(entry.id))}}
         onAuxClick={e=>{if(e.button!==1||disabled||entry.deleted)return;e.preventDefault();void run(()=>latest.current.open(entry.id))}}>{card}</button>}
     {!disabled&&<button type="button" className="local-home-entry-menu" aria-label={`${text.designEntryActions} · ${entry.name}`} aria-haspopup="menu" aria-expanded={menu?.id===entry.id}
       onClick={e=>{if(menu?.id===entry.id&&menu.anchor==='button')dismissEntryMenu(true);else openEntryMenu(entry.id,'button',0,0,e.currentTarget)}}><MoreVertical size={16}/></button>}
@@ -524,7 +543,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      {!entry.deleted&&organization.folders.map(folder=><button key={folder.id} type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);commitOrganization(moveHomeEntries(organization,[entry.id],folder.id))}}>{text.homeMoveToFolder} · {folder.name}</button>)}
      {!entry.deleted&&organization.membership[entry.id]&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);commitOrganization(moveHomeEntries(organization,[entry.id],null))}}>{text.homeRemoveFromFolder}</button>}
      {ops?.exportFile&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(()=>ops.exportFile!(entry.id,entry.revision))}}>{text.homeExportEntry}</button>}
-     {ops?.reveal&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(async()=>{const ok=await ops.reveal!(entry.id);if(ok)setNotice(revealDone);return ok})}}>{revealLabel}</button>}
+     {ops?.reveal&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(async()=>{const ok=await ops.reveal!(entry.id);if(ok)setNotice(revealDone);return ok})}}>{revealLabel}</button>}
      {entry.deleted&&ops?.restore&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(async()=>{const ok=await ops.restore!(entry.id,entry.revision);if(ok)setSelected(current=>current.filter(id=>id!==entry.id));return ok})}}>{text.homeRestoreEntry}</button>}
      {entry.deleted&&ops?.purge&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);confirmTrashReturn.current=entryMenuTrigger.current;setConfirmTrash({kind:'purge',id:entry.id})}}>{locale==='en'?'Delete permanently':'永久删除'}</button>}
      {!entry.deleted&&ops?.trash&&<button type="button" role="menuitem" tabIndex={-1} disabled={current} title={current?text.trashCurrentDesignHint:undefined} aria-description={current?text.trashCurrentDesignHint:undefined}
@@ -543,10 +562,11 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  </section>
 }
 
-function HomeTrashConfirm({kind,locale,returnFocus,onCancel,onConfirm}:{
- kind:'empty'|'purge';locale:'zh-CN'|'en';returnFocus:HTMLElement|null;onCancel:()=>void;onConfirm:()=>void
+function HomeTrashConfirm({kind,count,locale,returnFocus,onCancel,onConfirm}:{
+ kind:'empty'|'purge'|'purge-selected';count?:number;locale:'zh-CN'|'en';returnFocus:HTMLElement|null;onCancel:()=>void;onConfirm:()=>void
 }) {
  const dialog=useRef<HTMLElement>(null),cancel=useRef<HTMLButtonElement>(null),title=useId(),body=useId()
+ const en=locale==='en'
  // Reuses the shared modal ownership contract: the Home chrome becomes inert,
  // Tab stays inside the alert, Escape cancels instead of resuming the editor,
  // and focus returns to the opener when the confirmation closes.
@@ -559,13 +579,15 @@ function HomeTrashConfirm({kind,locale,returnFocus,onCancel,onConfirm}:{
   <section ref={dialog} className="remote-modal dialog-compact-alert" role="alertdialog" aria-modal="true"
    aria-labelledby={title} aria-describedby={body} tabIndex={-1}
    onKeyDown={event=>modalKeyDown(event,onCancel)}>
-   <h2 id={title}>{locale==='en'?'Confirm permanent deletion':'确认永久删除'}</h2>
+   <h2 id={title}>{en?'Confirm permanent deletion':'确认永久删除'}</h2>
    <p id={body}>{kind==='empty'
-    ? (locale==='en'?'Permanently delete every item in the trash? This cannot be undone.':'永久删除回收站中的全部设计？此操作无法撤销。')
-    : (locale==='en'?'Permanently delete this design and its history? This cannot be undone.':'永久删除该设计及其历史记录？此操作无法撤销。')}</p>
+    ? (en?'Permanently delete every item in the trash? This cannot be undone.':'永久删除回收站中的全部设计？此操作无法撤销。')
+    : kind==='purge-selected'
+    ? (en?`Permanently delete ${count??0} selected ${(count??0)===1?'design':'designs'} and their history? This cannot be undone.`:`永久删除所选的 ${count??0} 个设计及其历史记录？此操作无法撤销。`)
+    : (en?'Permanently delete this design and its history? This cannot be undone.':'永久删除该设计及其历史记录？此操作无法撤销。')}</p>
    <div className="remote-actions">
-    <button ref={cancel} type="button" onClick={onCancel}>{locale==='en'?'Cancel':'取消'}</button>
-    <button type="button" className="danger" data-testid="home-confirm-purge" onClick={onConfirm}>{locale==='en'?'Delete permanently':'永久删除'}</button>
+    <button ref={cancel} type="button" onClick={onCancel}>{en?'Cancel':'取消'}</button>
+    <button type="button" className="danger" data-testid="home-confirm-purge" onClick={onConfirm}>{en?'Delete permanently':'永久删除'}</button>
    </div>
   </section>
  </div>,document.body)

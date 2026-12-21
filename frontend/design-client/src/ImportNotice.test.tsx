@@ -102,6 +102,53 @@ test('routine internal format diagnostics stay quiet while actionable warnings r
   expect(actionableImportWarnings([...routine, ...actionable])).toEqual(actionable)
 })
 
+test('#4819 unsupported_feature import notes translate to friendly text and truncated notices show droppedOccurrences', async () => {
+  const codeLayer = 'FIG document: unsupported_feature: figma_code_layer (2 layer(s) imported as non-executable placeholders; Figma Code Layers are not executed)'
+  const shaderFill = 'FIG document: unsupported_feature: figma_shader_fill (3 paint(s) omitted; Figma Shader Fills are not executed or flattened to solid)'
+  const future = 'unsupported_feature: future_widget (4 items)'
+  for (const message of [codeLayer, shaderFill, 'unsupported_feature:figma_shader_fill']) {
+    const zh = importWarningText(message, 'zh-CN')
+    const en = importWarningText(message, 'en')
+    expect(zh).toMatch(/[\u4e00-\u9fff]/)
+    expect(zh).not.toContain('unsupported_feature')
+    expect(zh).not.toContain('figma_')
+    expect(en).not.toMatch(/[\u4e00-\u9fff]/)
+    expect(en).not.toContain('unsupported_feature')
+    expect(en).not.toContain('figma_')
+  }
+  expect(importWarningText(codeLayer, 'zh-CN')).toContain('代码图层')
+  expect(importWarningText(codeLayer, 'zh-CN')).toContain('2')
+  expect(importWarningText(shaderFill, 'zh-CN')).toContain('着色器填充')
+  expect(importWarningText(shaderFill, 'zh-CN')).toContain('3')
+  expect(importWarningText(future, 'zh-CN')).not.toContain('future_widget')
+  expect(importWarningText(future, 'en')).not.toContain('future_widget')
+
+  const truncated = 'FIG compatibility warnings truncated; see droppedOccurrences.'
+  expect(importWarningText(truncated, 'zh-CN', 42)).toContain('42')
+  expect(importWarningText(truncated, 'en', 42)).toContain('42')
+  expect(importWarningText(truncated, 'en')).not.toContain('droppedOccurrences')
+
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  await act(async () => {
+    interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+    root!.render(<ImportNotice warnings={[codeLayer, shaderFill, truncated]} droppedOccurrences={7} onClose={() => {}} />)
+  })
+  expect(host.textContent).toContain('代码图层')
+  expect(host.textContent).toContain('着色器填充')
+  expect(host.textContent).toContain('7')
+  expect(host.textContent).not.toContain('unsupported_feature')
+  await act(async () => {
+    interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+    root!.render(<ImportNotice warnings={[codeLayer, shaderFill, truncated]} droppedOccurrences={7} onClose={() => {}} />)
+  })
+  expect(host.textContent).toContain('Figma Code Layers')
+  expect(host.textContent).toContain('7')
+  expect(host.textContent).not.toMatch(/[\u4e00-\u9fff]/)
+  expect(host.textContent).not.toContain('droppedOccurrences')
+})
+
 test('importWarningText localizes all raw Sketch kernel diagnostic slugs in zh-CN and en (#2310)', async () => {
   const rawKernelNotices = [
     'Sketch: layout-grid-color-not-in-sketch-document',

@@ -1,3 +1,4 @@
+import { base64ToBytes, bytesToDataUrl } from './shared/encoding'
 import type { Editor } from './engine'
 import { multiply, translate } from './geometry'
 import { imageNaturalSize } from './image-crop'
@@ -53,10 +54,7 @@ function decodeBase64Bytes(dataUri: string): Uint8Array | null {
   const header = dataUri.slice(0, comma)
   if (!/;base64$/i.test(header)) return null
   try {
-    const raw = atob(dataUri.slice(comma + 1))
-    const bytes = new Uint8Array(raw.length)
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
-    return bytes
+    return base64ToBytes(dataUri.slice(comma + 1))
   } catch {
     return null
   }
@@ -559,11 +557,7 @@ export function encodeRgbaToPngBytes(rgba: Uint8ClampedArray, width: number, hei
 }
 
 export function bytesToPngDataUrl(bytes: Uint8Array): string {
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 32768) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
-  }
-  return `data:image/png;base64,${btoa(binary)}`
+  return bytesToDataUrl(bytes, 'image/png')
 }
 
 export function encodeRgbaToPngDataUrl(rgba: Uint8ClampedArray, width: number, height: number): string {

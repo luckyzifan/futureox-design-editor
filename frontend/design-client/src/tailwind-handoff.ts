@@ -1,9 +1,26 @@
 import { strToU8, zipSync } from 'fflate'
 import { desktopBridge } from './desktop'
 import { saveSingleExport } from './export-delivery'
-import { writeClipboardPlainText } from './html-handoff'
+import { writeClipboardPlainText } from './clipboard-plain-text'
 import { resolveCodeExportRegionScope, type CodeExportRegion } from './automation/export'
-import type { DesignDocument, DesignNode, Paint } from './model'
+import { escapeHtml } from './shared/format-helpers'
+import { cssLinearGradient } from './automation/css-gradient'
+import { shapeD } from './geometry'
+import type { AutoLayout, DesignDocument, DesignNode, Effect, Paint, TextRun } from './model'
+import {
+  twBoundVariable,
+  twColorUtility,
+  twCornerClass,
+  twFontSizeClass,
+  twFontWeightClass,
+  twFormatCssColor,
+  twLineHeightClass,
+  twParseColor,
+  twRadiusClass,
+  twRound,
+  twSpacingClass,
+  twTextDecoration,
+} from './tailwind-code-utils'
 
 export type TailwindExportOptions = Readonly<{
   pageId?: string
@@ -22,18 +39,9 @@ export type TailwindExportResult = Readonly<{
   classesByNode: Readonly<Record<string, string>>
 }>
 
-const HTML_ESCAPE_MAP: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
+function escapeAttr(text: string): string {
+  return escapeHtml(text).replace(/\n/g, ' ')
 }
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, ch => HTML_ESCAPE_MAP[ch] ?? ch)
-}
-
 function round(n: number): string {
   const r = Math.round(n * 100) / 100
   return Object.is(r, -0) ? '0' : String(r)
@@ -64,31 +72,30 @@ const SPACING_SCALE = new Map<number, string>([
 ])
 
 function twSpacing(prefix: string, px: number): string {
+  if (!Number.isFinite(px)) return `${prefix}-[0px]`
   const abs = Math.abs(px)
-  const neg = px < 0 ? '-' : ''
   const scale = SPACING_SCALE.get(abs)
-  if (scale !== undefined) return `${neg}${prefix}-${scale}`
-  return `${neg}${prefix}-[${round(abs)}px]`
+  if (px < 0) {
+    // Tailwind's negative arbitrary bracket form is valid CSS and avoids the
+    // ambiguous `-gap-*` style selector that has no CSS equivalent.
+    if (scale !== undefined) return `-${prefix}-${scale}`
+    return `${prefix}-[-${round(abs)}px]`
+  }
+  if (scale !== undefined) return `${prefix}-${scale}`
+  return `${prefix}-[${round(abs)}px]`
 }
 
 function twRadius(radii: readonly number[], width: number, height: number): string | null {
   const [tl = 0, tr = tl, br = tl, bl = tl] = radii
   if (tl <= 0 && tr <= 0 && br <= 0 && bl <= 0) return null
   const uniform = tl === tr && tr === br && br === bl
-  if (uniform) {
-    if (tl >= Math.min(width, height) / 2 && Math.min(width, height) > 0) return 'rounded-full'
-    const map: Record<number, string> = { 2: 'rounded-xs', 4: 'rounded-sm', 6: 'rounded-md', 8: 'rounded-lg', 12: 'rounded-xl', 16: 'rounded-2xl', 24: 'rounded-3xl' }
-    return map[tl] ?? `rounded-[${round(tl)}px]`
-  }
-  return `rounded-[${round(tl)}px_${round(tr)}px_${round(br)}px_${round(bl)}px]`
-}
-
-function twColorUtility(prefix: string, color: string, opacity = 1): string {
-  const clean = color.trim().replace(/\s+/g, '_')
-  const alpha = Math.max(0, Math.min(1, opacity))
-  // Tailwind v4 opacity modifiers live outside the arbitrary value brackets.
-  if (alpha < 1 && /^#[0-9a-f]{6}$/i.test(clean)) return `${prefix}-[${clean}]/${Math.round(alpha * 100)}`
-  return `${prefix}-[${clean}]`
+  if (uniform) return twRadiusClass(tl, width, height) ?? null
+  const parts: string[] = []
+  if (tl > 0) parts.push(twCornerClass('tl', tl))
+  if (tr > 0) parts.push(twCornerClass('tr', tr))
+  if (br > 0) parts.push(twCornerClass('br', br))
+  if (bl > 0) parts.push(twCornerClass('bl', bl))
+  return parts.join(' ')
 }
 
 function twTransformClasses(transform: readonly number[]): string[] {
@@ -115,6 +122,10 @@ function twTransformClasses(transform: readonly number[]): string[] {
   return classes
 }
 
+function visibleFills(node: DesignNode): Paint[] {
+  return (node.fills ?? []).filter(paint => paint.visible && paint.opacity > 0)
+}
+
 function primarySolidPaint(paints: readonly Paint[]): Paint | undefined {
   for (let i = paints.length - 1; i >= 0; i--) {
     const p = paints[i]
@@ -123,30 +134,13 @@ function primarySolidPaint(paints: readonly Paint[]): Paint | undefined {
   return undefined
 }
 
-function primaryLinearGradient(paints: readonly Paint[]): Paint | undefined {
-  for (let i = paints.length - 1; i >= 0; i--) {
-    const p = paints[i]
-    if (p.visible && p.opacity > 0 && p.kind === 'linear' && p.stops.length >= 2) return p
-  }
-  return undefined
-}
-
-function twFontWeight(weight: number): string {
-  if (weight >= 900) return 'font-black'
-  if (weight >= 800) return 'font-extrabold'
-  if (weight >= 700) return 'font-bold'
-  if (weight >= 600) return 'font-semibold'
-  if (weight >= 500) return 'font-medium'
-  if (weight >= 400) return 'font-normal'
-  if (weight >= 300) return 'font-light'
-  return 'font-thin'
-}
-
 function twAlignItems(align?: string): string | null {
   switch (align) {
     case 'start': return 'items-start'
-    case 'center': return 'items-center'
-    case 'end': return 'items-end'
+    case 'center':
+    case 'unsafe-center': return 'items-center'
+    case 'end':
+    case 'unsafe-end': return 'items-end'
     case 'stretch': return 'items-stretch'
     case 'baseline': return 'items-baseline'
     default: return null
@@ -156,11 +150,42 @@ function twAlignItems(align?: string): string | null {
 function twJustify(justify?: string): string | null {
   switch (justify) {
     case 'start': return 'justify-start'
-    case 'center': return 'justify-center'
-    case 'end': return 'justify-end'
+    case 'center':
+    case 'unsafe-center': return 'justify-center'
+    case 'end':
+    case 'unsafe-end': return 'justify-end'
     case 'space-between': return 'justify-between'
     case 'space-around': return 'justify-around'
     case 'space-evenly': return 'justify-evenly'
+    default: return null
+  }
+}
+
+function twAlignContent(layout: AutoLayout): string | null {
+  const value: string | undefined = layout.alignContent ?? layout.sketchWrapAlignment
+    ?? (layout.wrap && (layout.align === 'unsafe-center' || layout.align === 'unsafe-end') ? layout.align : undefined)
+  switch (value) {
+    case 'start': return 'content-start'
+    case 'center':
+    case 'unsafe-center': return 'content-center'
+    case 'end':
+    case 'unsafe-end': return 'content-end'
+    case 'space-between': return 'content-between'
+    case 'space-around': return 'content-around'
+    case 'space-evenly': return 'content-evenly'
+    case 'stretch': return 'content-stretch'
+    default: return null
+  }
+}
+
+function twAlignSelf(value: string | null | undefined): string | null {
+  switch (value) {
+    case 'start': return 'self-start'
+    case 'center':
+    case 'unsafe-center': return 'self-center'
+    case 'end':
+    case 'unsafe-end': return 'self-end'
+    case 'stretch': return 'self-stretch'
     default: return null
   }
 }
@@ -179,10 +204,231 @@ function semanticTag(node: DesignNode, isRoot: boolean): string {
 
 type TailwindParentMode = 'none' | 'horizontal' | 'vertical' | 'grid' | null
 
+function gradientCss(paint: Paint, node: DesignNode): string | undefined {
+  if (!paint.stops || paint.stops.length < 2) return undefined
+  const stops = [...paint.stops]
+    .sort((left, right) => left.offset - right.offset)
+    .map(stop => `${twFormatCssColor(stop.color, paint.opacity)}_${twRound(stop.offset * 100, 1)}%`)
+    .join(',')
+  if (paint.kind === 'linear') {
+    const stopObjects = [...paint.stops]
+      .sort((left, right) => left.offset - right.offset)
+      .map(stop => ({ offset: stop.offset, color: twFormatCssColor(stop.color, paint.opacity) }))
+    if (paint.transform) {
+      const transformed = cssLinearGradient(node.width, node.height, paint.angle, paint.transform, stopObjects, paint.colorInterpolation)
+      if (transformed) return transformed.replace(/\s+/g, '_')
+    }
+    // Kernel angles use 0deg = +X; CSS linear-gradient uses 0deg = up, so a
+    // clockwise +90deg rotation lands the default vertical kernel paint on
+    // CSS 180deg (top-to-bottom).
+    const cssAngle = twRound(((((paint.angle ?? 180) + 90) % 360) + 360) % 360, 1)
+    const interpolation = paint.colorInterpolation && paint.colorInterpolation !== 'rgb' ? `_in_${paint.colorInterpolation}` : ''
+    return `linear-gradient(${cssAngle}deg${interpolation},${stops})`
+  }
+  if (paint.kind === 'radial') return `radial-gradient(circle,${stops})`
+  if (paint.kind === 'angular' || paint.kind === 'diamond') {
+    const cssAngle = twRound(((((paint.angle ?? 0) + 90) % 360) + 360) % 360, 1)
+    return paint.kind === 'angular'
+      ? `conic-gradient(from_${cssAngle}deg,${stops})`
+      : `radial-gradient(circle,${stops})`
+  }
+  if (paint.kind === 'mesh' && paint.mesh?.points?.length) {
+    const layers = paint.mesh.points.slice(0, 64).map(point => {
+      const x = twRound(Math.max(0, Math.min(1, point.x)) * 100, 1)
+      const y = twRound(Math.max(0, Math.min(1, point.y)) * 100, 1)
+      const color = twFormatCssColor(point.color, paint.opacity * (point.opacity ?? 1))
+      return `radial-gradient(circle_at_${x}%_${y}%,${color}_0%,transparent_68%)`
+    })
+    return layers.join(',')
+  }
+  return undefined
+}
+
+function gradientClass(paint: Paint, node: DesignNode): string | undefined {
+  const css = gradientCss(paint, node)
+  return css ? `bg-[${css}]` : undefined
+}
+
+function imageClasses(paint: Paint): string[] {
+  if (paint.kind !== 'image' || !paint.image) return []
+  const source = paint.image.trim()
+  if (!/^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i.test(source) &&
+      !/^https?:\/\/[^\s"'()<>]+$/i.test(source)) return []
+  const fit = paint.fit === 'contain' ? 'bg-contain' : paint.fit === 'stretch' ? 'bg-[length:100%_100%]' : 'bg-cover'
+  return [`bg-[url('${source.replace(/'/g, '%27')}')]`, fit, 'bg-center', 'bg-no-repeat']
+}
+
+function paintBackgroundClasses(paint: Paint, node: DesignNode): string[] {
+  if (paint.kind === 'solid' && paint.color) return [twColorUtility('bg', paint.color, paint.opacity)]
+  if (paint.kind === 'image') return imageClasses(paint)
+  const grad = gradientClass(paint, node)
+  if (grad) return [grad]
+  return []
+}
+
+function tailwindFillClasses(node: DesignNode, document?: DesignDocument): string[] {
+  const classes: string[] = []
+  const bound = twBoundVariable(document, node, 'fills.0.color')
+  const prefix = node.kind === 'text' ? 'text' : 'bg'
+  if (bound.syntax) {
+    classes.push(twColorUtility(prefix, bound.syntax, 1))
+    if (bound.dark) classes.push(`dark:${twColorUtility(prefix, bound.dark, 1)}`)
+    return classes
+  }
+  const darkClass = bound.dark ? `dark:${twColorUtility(prefix, bound.dark, 1)}` : undefined
+  const fills = visibleFills(node)
+  if (!fills.length) {
+    if (darkClass) classes.push(darkClass)
+    return classes
+  }
+  if (node.kind === 'text') {
+    const top = fills[fills.length - 1]
+    if (top.kind === 'solid' && top.color) {
+      classes.push(twColorUtility('text', top.color, top.opacity))
+    } else if (['linear', 'radial', 'angular', 'diamond', 'mesh'].includes(top.kind)) {
+      const grad = gradientClass(top, node)
+      if (grad) classes.push(grad, 'bg-clip-text', 'text-transparent')
+    }
+    if (darkClass) classes.push(darkClass)
+    return classes
+  }
+  if (fills.length === 1) classes.push(...paintBackgroundClasses(fills[0], node))
+  else {
+    // Multiple fills stack bottom-to-top in the document and top-to-bottom in CSS
+    // background-image. Solid fills become synthetic gradients so they can join
+    // the same comma-separated Tailwind arbitrary background list.
+    const layers = [...fills].reverse().flatMap(paint => {
+      if (paint.kind === 'solid' && paint.color) {
+        const color = twFormatCssColor(paint.color, paint.opacity)
+        return [`linear-gradient(${color},${color})`]
+      }
+      if (paint.kind === 'image') {
+        return paint.image && /^data:image\/|^https?:/i.test(paint.image) ? [`url('${paint.image.replace(/'/g, '%27')}')`] : []
+      }
+      const css = gradientCss(paint, node)
+      return css ? [css] : []
+    })
+    if (layers.length) classes.push(`bg-[image:${layers.join(',')}]`)
+  }
+  if (darkClass) classes.push(darkClass)
+  return classes
+}
+
+function tailwindTextClasses(node: DesignNode, document: DesignDocument | undefined, unit: string): string[] {
+  const classes: string[] = []
+  const ts = node.textStyle
+  const fontId = ts?.fontId ?? 'default'
+  const family = document?.fonts?.[fontId]?.family
+  if (family) classes.push(`font-[family-name:${family.replace(/\s+/g, '_').replace(/['"\\]/g, '')}]`)
+  classes.push(twFontSizeClass(node.fontSize, unit))
+  if (ts?.weight !== undefined) classes.push(twFontWeightClass(ts.weight))
+  if (ts?.italic) classes.push('italic')
+  const leading = twLineHeightClass(ts?.lineHeight ?? 0, ts?.lineHeightPixels, unit)
+  if (leading) classes.push(leading)
+  if (ts?.letterSpacing) classes.push(`tracking-[${round(ts.letterSpacing)}${unit === 'px' ? 'px' : unit}]`)
+  if (ts?.align === 'center') classes.push('text-center')
+  else if (ts?.align === 'end') classes.push('text-right')
+  else if (ts?.align === 'justify') classes.push('text-justify')
+  if (ts?.textCase === 'upper') classes.push('uppercase')
+  else if (ts?.textCase === 'lower') classes.push('lowercase')
+  else if (ts?.textCase === 'title') classes.push('capitalize')
+  if (ts?.truncation === 'ending') classes.push(ts.maxLines && ts.maxLines > 1 ? `line-clamp-${ts.maxLines}` : 'truncate')
+  const decoration = twTextDecoration(node)
+  if (decoration.underline && decoration.lineThrough) classes.push('[text-decoration-line:underline_line-through]')
+  else if (decoration.underline) classes.push('underline')
+  else if (decoration.lineThrough) classes.push('line-through')
+  return classes
+}
+
+function tailwindGapClasses(layout: AutoLayout, node: DesignNode): string[] {
+  const classes: string[] = []
+  const gap = layout.gap ?? 0
+  const lineGap = layout.lineGap ?? 0
+  if (layout.mode === 'grid') {
+    const cols = layout.gridColumns?.length
+      ? `grid-cols-[${layout.gridColumns.map(track => track.mode === 'hug' ? 'auto' : track.mode === 'flex' ? `${round(track.value)}fr` : `${round(track.value)}px`).join('_')}]`
+      : `grid-cols-${Math.max(1, Math.min(12, layout.columns || 1))}`
+    classes.push(cols)
+    if (layout.gridRows?.length) {
+      classes.push(`grid-rows-[${layout.gridRows.map(track => track.mode === 'hug' ? 'auto' : track.mode === 'flex' ? `${round(track.value)}fr` : `${round(track.value)}px`).join('_')}]`)
+    }
+    if (gap < 0 || lineGap < 0) {
+      classes.push('gap-x-0', 'gap-y-0')
+    } else if (lineGap > 0 && lineGap !== gap) {
+      classes.push(twSpacing('gap-x', gap), twSpacing('gap-y', lineGap))
+    } else if (gap > 0) {
+      classes.push(twSpacing('gap', gap))
+    }
+    return classes
+  }
+  const horizontal = layout.mode === 'horizontal'
+  if (gap < 0) {
+    classes.push(horizontal ? `-space-x-[${round(Math.abs(gap))}px]` : `-space-y-[${round(Math.abs(gap))}px]`)
+  } else if (gap > 0) {
+    classes.push(twSpacing('gap', gap))
+  }
+  if (layout.wrap && lineGap > 0 && lineGap !== gap) {
+    if (lineGap < 0) classes.push(horizontal ? `-space-y-[${round(Math.abs(lineGap))}px]` : `-space-x-[${round(Math.abs(lineGap))}px]`)
+    else classes.push(horizontal ? twSpacing('gap-y', lineGap) : twSpacing('gap-x', lineGap))
+  } else if (layout.wrap && lineGap < 0) {
+    classes.push(horizontal ? `-space-y-[${round(Math.abs(lineGap))}px]` : `-space-x-[${round(Math.abs(lineGap))}px]`)
+  }
+  return classes
+}
+
+function tailwindShadowClasses(effects: readonly Effect[]): string[] {
+  const shadowParts: string[] = []
+  for (const fx of effects) {
+    if (fx.kind !== 'shadow' && fx.kind !== 'inner-shadow') continue
+    const inset = fx.kind === 'inner-shadow' ? 'inset_' : ''
+    const color = twFormatCssColor(fx.color || '#000000', fx.opacity).replace(/\s+/g, '_')
+    shadowParts.push(`${inset}${round(fx.x)}px_${round(fx.y)}px_${round(fx.radius)}px_${round(fx.spread)}px_${color}`)
+  }
+  return shadowParts.length ? [`shadow-[${shadowParts.join(',')}]`] : []
+}
+
+function twTextRunHtml(node: DesignNode, document?: DesignDocument, unit = 'px'): string {
+  const runs = node.textRuns
+  if (!runs?.length) return escapeHtml(node.text)
+  const text = node.text
+  const valid = runs
+    .filter(run => run.end > run.start && run.start >= 0 && run.end <= text.length)
+    .sort((left, right) => left.start - right.start)
+  if (!valid.length) return escapeHtml(node.text)
+  const cuts = [...new Set([0, text.length, ...valid.flatMap(run => [run.start, run.end])])].sort((a, b) => a - b)
+  return cuts.slice(0, -1).map((start, index) => {
+    const end = cuts[index + 1]
+    const run = Object.assign({}, ...valid.filter(item => item.start <= start && item.end >= end)) as Partial<TextRun>
+    const classes: string[] = []
+    if (run.color) classes.push(twColorUtility('text', run.color, 1))
+    if (run.fontSize !== undefined) classes.push(twFontSizeClass(run.fontSize, unit))
+    if (run.weight !== undefined) classes.push(twFontWeightClass(run.weight))
+    if (run.italic) classes.push('italic')
+    if (run.underline) classes.push('underline')
+    if (run.strikethrough) classes.push('line-through')
+    if (run.letterSpacing !== undefined && run.letterSpacing !== 0) classes.push(`tracking-[${round(run.letterSpacing)}px]`)
+    if (run.lineHeight !== undefined) classes.push(`leading-[${twRound(run.lineHeight, 3)}]`)
+    if (run.fontId) {
+      const family = document?.fonts?.[run.fontId]?.family
+      if (family) classes.push(`font-[family-name:${family.replace(/\s+/g, '_').replace(/['"\\]/g, '')}]`)
+    }
+    if (run.textCase === 'upper') classes.push('uppercase')
+    else if (run.textCase === 'lower') classes.push('lowercase')
+    else if (run.textCase === 'title') classes.push('capitalize')
+    const content = escapeHtml(text.slice(start, end))
+    const link = run.link && /^(?:https?:|mailto:)/i.test(run.link) ? run.link : undefined
+    const classAttr = classes.length ? ` class="${escapeAttr(classes.join(' '))}"` : ''
+    return link
+      ? `<a${classAttr} href="${escapeAttr(link)}" rel="noopener noreferrer">${content}</a>`
+      : `<span${classAttr}>${content}</span>`
+  }).join('')
+}
+
 export function tailwindClassesForNode(
   node: DesignNode,
   positioned: boolean,
   parentMode: TailwindParentMode = null,
+  document?: DesignDocument,
 ): string {
   const classes: string[] = []
   const layout = node.layout
@@ -191,8 +437,8 @@ export function tailwindClassesForNode(
     classes.push('absolute')
     const tx = node.transform[4] ?? 0
     const ty = node.transform[5] ?? 0
-    if (tx !== 0) classes.push(twSpacing('left', tx))
-    if (ty !== 0) classes.push(twSpacing('top', ty))
+    if (tx !== 0) classes.push(`left-[${round(tx)}px]`)
+    if (ty !== 0) classes.push(`top-[${round(ty)}px]`)
   } else if (node.children.length > 0 && (!layout || layout.mode === 'none')) {
     classes.push('relative')
   }
@@ -200,27 +446,58 @@ export function tailwindClassesForNode(
   // Sizing: flex-1 follows the parent's main axis only, so a width Fill child
   // in a vertical flex-col stays w-full instead of fighting height layout.
   const sizing = node.sizing
+  const widthToken = twBoundVariable(document, node, 'width')
+  const heightToken = twBoundVariable(document, node, 'height')
   if (sizing?.width === 'fill') {
     classes.push('w-full')
     if (!positioned && parentMode === 'horizontal') classes.push('flex-1')
   } else if (sizing?.width === 'hug') classes.push('w-fit')
-  else if (node.width > 0) classes.push(`w-[${round(node.width)}px]`)
+  else if (sizing?.width === 'relative' && sizing.widthRatio) classes.push(`w-[${round(sizing.widthRatio * 100)}%]`)
+  else if (widthToken.syntax) {
+    classes.push(twColorUtility('w', widthToken.syntax, 1).replace(/^w-\[color:/, 'w-[length:'))
+    if (widthToken.dark) classes.push(`dark:${twColorUtility('w', widthToken.dark, 1).replace(/^w-\[color:/, 'w-[length:')}`)
+  } else if (node.width > 0) classes.push(`w-[${round(node.width)}px]`)
 
   if (sizing?.height === 'fill') {
     classes.push('h-full')
     if (!positioned && parentMode === 'vertical') classes.push('flex-1')
   } else if (sizing?.height === 'hug') classes.push('h-fit')
-  else if (node.height > 0 && node.kind !== 'text') classes.push(`h-[${round(node.height)}px]`)
+  else if (sizing?.height === 'relative' && sizing.heightRatio) classes.push(`h-[${round(sizing.heightRatio * 100)}%]`)
+  else if (heightToken.syntax) {
+    classes.push(twColorUtility('h', heightToken.syntax, 1).replace(/^h-\[color:/, 'h-[length:'))
+  } else if (node.height > 0 && node.kind !== 'text') classes.push(`h-[${round(node.height)}px]`)
+
+  if (sizing) {
+    if (sizing.minWidth > 0.01) classes.push(twSpacing('min-w', sizing.minWidth))
+    if (sizing.maxWidth > 0 && sizing.maxWidth < 1e6) classes.push(twSpacing('max-w', sizing.maxWidth))
+    if (sizing.minHeight > 0.01) classes.push(twSpacing('min-h', sizing.minHeight))
+    if (sizing.maxHeight > 0 && sizing.maxHeight < 1e6) classes.push(twSpacing('max-h', sizing.maxHeight))
+    const alignSelf = twAlignSelf(sizing.alignSelf)
+    if (alignSelf) classes.push(alignSelf)
+    const justifySelf = twAlignSelf(sizing.justifySelf)
+    if (justifySelf) classes.push(justifySelf.replace('self-', 'justify-self-'))
+    if (parentMode === 'grid') {
+      if (sizing.columnSpan > 1) classes.push(`col-span-${Math.min(12, Math.round(sizing.columnSpan))}`)
+      if (sizing.rowSpan > 1) classes.push(`row-span-${Math.min(12, Math.round(sizing.rowSpan))}`)
+      if (sizing.columnStart && sizing.columnStart > 0) classes.push(`col-start-${Math.round(sizing.columnStart)}`)
+      if (sizing.rowStart && sizing.rowStart > 0) classes.push(`row-start-${Math.round(sizing.rowStart)}`)
+    }
+  }
 
   // Auto-layout Flex / Grid
   if (layout && layout.mode !== 'none') {
     if (layout.mode === 'grid') {
-      classes.push('grid', `grid-cols-${Math.max(1, Math.min(12, layout.columns || 1))}`)
+      classes.push('grid')
+      classes.push(...tailwindGapClasses(layout, node))
     } else {
-      classes.push('flex', layout.mode === 'vertical' ? 'flex-col' : 'flex-row')
+      classes.push('flex')
+      if (layout.mode === 'vertical') classes.push(layout.reverseFlow ? 'flex-col-reverse' : 'flex-col')
+      else classes.push(layout.reverseFlow ? 'flex-row-reverse' : 'flex-row')
+      classes.push(...tailwindGapClasses(layout, node))
       if (layout.wrap) classes.push('flex-wrap')
+      const alignContent = twAlignContent(layout)
+      if (alignContent) classes.push(alignContent)
     }
-    if (layout.gap > 0) classes.push(twSpacing('gap', layout.gap))
     const [pt = 0, pr = 0, pb = 0, pl = 0] = layout.padding ?? [0, 0, 0, 0]
     if (pt === pr && pr === pb && pb === pl) {
       if (pt > 0) classes.push(twSpacing('p', pt))
@@ -243,33 +520,34 @@ export function tailwindClassesForNode(
 
   // Paints
   if (node.kind === 'text') {
-    const solid = primarySolidPaint(node.fills)
-    if (solid) classes.push(twColorUtility('text', solid.color, solid.opacity))
-    const ts = node.textStyle
-    classes.push(`text-[${round(node.fontSize)}px]`, twFontWeight(ts?.weight ?? 400))
-    if (ts?.italic) classes.push('italic')
-    if (ts && ts.lineHeight > 0) classes.push(`leading-[${round(ts.lineHeight)}]`)
-    if (ts && ts.letterSpacing !== 0) classes.push(`tracking-[${round(ts.letterSpacing)}px]`)
-    if (ts?.align === 'center') classes.push('text-center')
-    else if (ts?.align === 'end') classes.push('text-right')
-    else if (ts?.align === 'justify') classes.push('text-justify')
+    classes.push(...tailwindFillClasses(node, document))
+    classes.push(...tailwindTextClasses(node, document, 'px'))
   } else {
-    const grad = primaryLinearGradient(node.fills)
-    const solid = primarySolidPaint(node.fills)
-    if (grad) {
-      const stops = grad.stops.map(s => `${s.color.trim().replace(/\s+/g, '_')}_${Math.round(s.offset * 100)}%`).join(',')
-      classes.push(`bg-[linear-gradient(${round(grad.angle)}deg,${stops})]`)
-    } else if (solid) {
-      classes.push(twColorUtility('bg', solid.color, solid.opacity))
-    }
+    classes.push(...tailwindFillClasses(node, document))
   }
 
-  // Borders
-  const visibleStroke = node.strokes.find(s => s.visible && s.paint.visible && s.width > 0)
+  // Borders / Strokes
+  const visibleStrokes = node.strokes.filter(stroke => stroke.visible && stroke.paint.visible && stroke.width > 0)
+  const visibleStroke = visibleStrokes[0]
   if (visibleStroke) {
-    classes.push(visibleStroke.width === 1 ? 'border' : `border-[${round(visibleStroke.width)}px]`)
-    classes.push(twColorUtility('border', visibleStroke.paint.color, visibleStroke.paint.opacity))
+    const weights = node.strokeWeights ?? visibleStroke.sideWeights
+    if (weights && weights.some(value => value > 0)) {
+      const sides = ['t', 'r', 'b', 'l'] as const
+      weights.forEach((width, index) => {
+        if (width > 0) classes.push(`border-${sides[index]}-[${round(width)}px]`)
+      })
+    } else {
+      classes.push(visibleStroke.width === 1 ? 'border' : `border-[${round(visibleStroke.width)}px]`)
+    }
+    const strokeToken = twBoundVariable(document, node, 'strokes.0.paint.color')
+    if (strokeToken.syntax) {
+      classes.push(twColorUtility('border', strokeToken.syntax, 1))
+      if (strokeToken.dark) classes.push(`dark:${twColorUtility('border', strokeToken.dark, 1)}`)
+    } else {
+      classes.push(twColorUtility('border', visibleStroke.paint.color, visibleStroke.paint.opacity))
+    }
     if (visibleStroke.dash.trim()) classes.push('border-dashed')
+    if (visibleStroke.align === 'outside') classes.push('box-content')
   }
 
   // Corner radii
@@ -284,25 +562,91 @@ export function tailwindClassesForNode(
   if (node.opacity < 1) {
     classes.push(`opacity-${Math.round(Math.max(0, Math.min(1, node.opacity)) * 100)}`)
   }
-  for (const fx of node.effects) {
-    if (!fx.visible) continue
-    if (fx.kind === 'shadow' || fx.kind === 'inner-shadow') {
-      const inset = fx.kind === 'inner-shadow' ? 'inset_' : ''
-      const color = fx.color.trim().replace(/\s+/g, '_')
-      classes.push(
-        `shadow-[${inset}${round(fx.x)}px_${round(fx.y)}px_${round(fx.radius)}px_${round(fx.spread)}px_${color}]`,
-      )
-    } else if ((fx.kind === 'blur' || fx.kind === 'gaussian-blur') && fx.radius > 0) {
+  const visibleEffects = node.effects.filter(fx => fx.visible)
+  classes.push(...tailwindShadowClasses(visibleEffects))
+  for (const fx of visibleEffects) {
+    if ((fx.kind === 'blur' || fx.kind === 'gaussian-blur') && fx.radius > 0) {
       classes.push(`blur-[${round(fx.radius)}px]`)
     } else if ((fx.kind === 'background-blur' || fx.kind === 'glass') && fx.radius > 0) {
       classes.push(`backdrop-blur-[${round(fx.radius)}px]`)
+    }
+  }
+  if (node.sketchFade?.enabled) {
+    const fade = node.sketchFade
+    const stops = fade.stops.map(stop => `rgba(0,0,0,${round(1 - Math.max(0, Math.min(1, stop.alpha)))})_${round(stop.position * 100)}%`).join(',')
+    if (fade.radial) classes.push(`[mask-image:radial-gradient(circle,${stops})]`)
+    else {
+      const dx = fade.to[0] - fade.from[0]
+      const dy = fade.to[1] - fade.from[1]
+      const angle = twRound(((((Math.atan2(dx, -dy) * 180) / Math.PI) % 360) + 360) % 360, 1)
+      classes.push(`[mask-image:linear-gradient(${angle}deg,${stops})]`)
     }
   }
 
   // Rotation / flip from the 2D affine matrix (including 180deg and mirrors).
   classes.push(...twTransformClasses(node.transform))
 
-  return classes.join(' ')
+  return classes.filter(Boolean).join(' ')
+}
+
+function safePathD(node: DesignNode, fill: boolean): string | undefined {
+  try {
+    const d = shapeD(node, fill)
+    if (d && d.trim()) return d
+  } catch (error) {
+    // Kernel geometry may be unavailable in lightweight previews; fall back to
+    // the authored network or parametric outline below.
+    void error
+  }
+  if (node.network || node.vectorGeometry || node.cornerStyle || node.cornerStyles) {
+    try {
+      const fallback = { ...node, vectorGeometry: undefined, cornerStyle: undefined, cornerStyles: undefined }
+      const d = shapeD(fallback, fill)
+      if (d && d.trim()) return d
+    } catch (error) {
+      // Fall through to the generic silhouette.
+      void error
+    }
+  }
+  return undefined
+}
+
+function vectorSvgHtml(node: DesignNode, document?: DesignDocument): string | undefined {
+  const vectorLike = node.kind === 'vector' || node.kind === 'polygon' || node.kind === 'star' || node.kind === 'line' ||
+    !!node.network || !!node.vectorGeometry || !!node.booleanOperation || !!node.arc
+  if (!vectorLike) return undefined
+  const w = Math.max(0, twRound(node.width))
+  const h = Math.max(0, twRound(node.height))
+  const svgW = Math.max(1, w)
+  const svgH = Math.max(1, h)
+  const fillPaint = primarySolidPaint(visibleFills(node))
+  const fill = fillPaint?.color && twParseColor(fillPaint.color)
+    ? `${twFormatCssColor(fillPaint.color, fillPaint.opacity ?? 1)}`
+    : 'currentColor'
+  const strokePaint = node.strokes.find(stroke => stroke.visible && stroke.paint.visible && stroke.width > 0)
+  const stroke = strokePaint
+    ? `${twFormatCssColor(strokePaint.paint.color, strokePaint.paint.opacity)}`
+    : 'none'
+  const strokeWidth = strokePaint ? round(strokePaint.width) : undefined
+  const paths: string[] = []
+  if (node.booleanOperation && node.children.length) {
+    for (const childId of node.children) {
+      const child = document?.nodes[childId]
+      if (!child || child.mask) continue
+      const d = safePathD(child, false) ?? safePathD(child, true)
+      if (d) paths.push(`<path d="${escapeAttr(d)}" />`)
+    }
+  }
+  const d = safePathD(node, false) ?? safePathD(node, true)
+  if (d) paths.unshift(`<path d="${escapeAttr(d)}" />`)
+  if (!paths.length) paths.push(`<rect x="0" y="0" width="${svgW}" height="${svgH}" rx="0" />`)
+  const attrs = [
+    `fill="${escapeAttr(fill)}"`,
+    `stroke="${escapeAttr(stroke)}"`,
+    strokeWidth !== undefined ? `stroke-width="${strokeWidth}"` : '',
+    strokePaint?.dash?.trim() ? `stroke-dasharray="${escapeAttr(strokePaint.dash)}"` : '',
+  ].filter(Boolean).join(' ')
+  return `<svg class="absolute inset-0 h-full w-full overflow-visible vector-shape" viewBox="0 0 ${svgW} ${svgH}" preserveAspectRatio="none" aria-hidden="true" focusable="false" ${attrs}>${paths.join('')}</svg>`
 }
 
 /**
@@ -343,8 +687,10 @@ export function exportDesignTailwindHtml(
       return ''
     }
     count += 1
-    const positioned = !isRoot && (!parentHasFlow || Boolean(node.sizing?.absolute))
-    const cls = tailwindClassesForNode(node, positioned, positioned ? null : parentMode)
+    const rootTranslated = (node.transform[4] ?? 0) !== 0 || (node.transform[5] ?? 0) !== 0
+    const rootPositioned = isRoot && (Boolean(regionScope) || roots.length > 1 || rootTranslated)
+    const positioned = rootPositioned || (!isRoot && (!parentHasFlow || Boolean(node.sizing?.absolute)))
+    const cls = tailwindClassesForNode(node, positioned, positioned ? null : parentMode, doc)
     classesByNode[node.id] = cls
     const tag = semanticTag(node, isRoot)
     const indent = '  '.repeat(depth)
@@ -352,7 +698,8 @@ export function exportDesignTailwindHtml(
     const classAttr = cls ? ` class="${escapeHtml(cls)}"` : ''
 
     if (node.kind === 'text') {
-      return `${indent}<${tag}${labelAttr}${classAttr}>${escapeHtml(node.text)}</${tag}>`
+      const content = twTextRunHtml(node, doc, 'px')
+      return `${indent}<${tag}${labelAttr}${classAttr}>${content}</${tag}>`
     }
 
     const layoutMode = node.layout && node.layout.mode !== 'none' ? node.layout.mode : null
@@ -365,6 +712,8 @@ export function exportDesignTailwindHtml(
       .map(childId => renderNode(childId, depth + 1, hasFlow, false, layoutMode))
       .filter(Boolean)
 
+    const vectorHtml = renderedChildren.length === 0 ? vectorSvgHtml(node, doc) : undefined
+    if (vectorHtml) return `${indent}<${tag}${labelAttr}${classAttr}>${vectorHtml}</${tag}>`
     if (renderedChildren.length === 0) {
       return `${indent}<${tag}${labelAttr}${classAttr}></${tag}>`
     }

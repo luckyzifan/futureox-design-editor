@@ -1780,7 +1780,7 @@ impl Fonts {
     fn append_measure_stamp(&self, key: &mut Vec<u8>) {
         key.extend(self.resources_stamp);
     }
-    fn measure_key(
+    fn measure_key_into(
         &self,
         text: &str,
         size: f64,
@@ -1791,11 +1791,13 @@ impl Fonts {
         font_line_box: bool,
         max_height: Option<f64>,
         overflow_unbroken: bool,
-    ) -> Option<Vec<u8>> {
+        key: &mut Vec<u8>,
+    ) -> Option<()> {
         // Same bounded JSON identity the text-path cache uses, plus the font
         // bytes that shaping actually read. Paint, node id and outlines are
         // absent: this entry is a measurement, not a raster.
-        let mut key = serde_json::to_vec(&(
+        key.clear();
+        serde_json::to_writer(&mut *key, &(
             text,
             size.to_bits(),
             width.map(f64::to_bits),
@@ -1810,8 +1812,8 @@ impl Fonts {
         if key.len() > 65_536 {
             return None;
         }
-        self.append_measure_stamp(&mut key);
-        Some(key)
+        self.append_measure_stamp(key);
+        Some(())
     }
     fn cached_measure(&self, key: &[u8]) -> Result<Option<TextLayout>, String> {
         let hit = self
@@ -2171,36 +2173,40 @@ impl Fonts {
         if !self.local_source_fonts || self.local.faces.is_empty() {
             return None;
         }
-        let source = self
-            .source_names
-            .get(&node.id)
-            .cloned()
-            .or_else(|| SketchSourceNames::from_bindings(&node.bindings))?;
-        let mut styled = style.clone();
+        let fallback_source;
+        let source = match self.source_names.get(&node.id) {
+            Some(source) => source,
+            None => { fallback_source = SketchSourceNames::from_bindings(&node.bindings)?; &fallback_source }
+        };
+        let mut styled: Option<TextStyle> = None;
         let mut changed = false;
         let mut had_unresolved = false;
         if style.font_id == "default"
             && let Some(name) = source.style.as_deref()
         {
             if let Some(id) = self.local_face_id(name) {
-                styled.font_id = id.to_owned();
+                styled.get_or_insert_with(|| style.clone()).font_id = id.to_owned();
                 changed = true;
             } else if let Some(primary) = self.local.sketch_system_fallbacks.first() {
-                styled.font_id = primary.clone();
-                styled.weight = 400.;
+                let target = styled.get_or_insert_with(|| style.clone());
+                target.font_id = primary.clone();
+                target.weight = 400.;
                 had_unresolved = true;
                 changed = true;
             }
         }
         for name in &source.fallbacks {
-            if styled.fallbacks.len() >= 16 {
+            if styled.as_ref().map_or(style.fallbacks.len(), |s| s.fallbacks.len()) >= 16 {
                 break;
             }
-            if let Some(id) = self.local_face_id(name)
-                && !styled.fallbacks.iter().any(|font| font == id)
-            {
-                styled.fallbacks.push(id.to_owned());
-                changed = true;
+            if let Some(id) = self.local_face_id(name) {
+                let present = styled.as_ref().map_or(style.fallbacks.as_slice(), |s| s.fallbacks.as_slice())
+                    .iter()
+                    .any(|font| font == id);
+                if !present {
+                    styled.get_or_insert_with(|| style.clone()).fallbacks.push(id.to_owned());
+                    changed = true;
+                }
             }
         }
         let mut resolved_runs = None;
@@ -2227,28 +2233,26 @@ impl Fonts {
         }
         if had_unresolved {
             for fb in &self.local.sketch_system_fallbacks {
-                if styled.fallbacks.len() >= 16 {
-                    break;
-                }
-                if styled.font_id != *fb && !styled.fallbacks.iter().any(|font| font == fb) {
-                    styled.fallbacks.push(fb.clone());
+                let target = styled.get_or_insert_with(|| style.clone()); if target.fallbacks.len() >= 16 { break; }
+                if target.font_id != *fb && !target.fallbacks.iter().any(|font| font == fb) {
+                    target.fallbacks.push(fb.clone());
                     changed = true;
                 }
             }
         }
-        changed.then(|| (styled, resolved_runs.unwrap_or_else(|| runs.to_vec())))
+        changed.then(|| (styled.unwrap_or_else(|| style.clone()), resolved_runs.unwrap_or_else(|| runs.to_vec())))
     }
     fn host_outline_token(&self, node: &Node) -> String {
         if !self.local_source_fonts || self.local.faces.is_empty() {
             return String::new();
         }
-        let Some(source) = self
-            .source_names
-            .get(&node.id)
-            .cloned()
-            .or_else(|| SketchSourceNames::from_bindings(&node.bindings))
-        else {
-            return String::new();
+        let fallback_source;
+        let source = match self.source_names.get(&node.id) {
+            Some(source) => source,
+            None => {
+                let Some(source) = SketchSourceNames::from_bindings(&node.bindings) else { return String::new(); };
+                fallback_source = source; &fallback_source
+            }
         };
         let fallback_tag = if self.local.sketch_system_fallbacks.is_empty() {
             String::new()
@@ -2290,14 +2294,15 @@ impl Fonts {
                 return true;
             }
         }
-        let Some(source) = self
-            .source_names
-            .get(&node.id)
-            .cloned()
-            .or_else(|| SketchSourceNames::from_bindings(&node.bindings))
-            .or_else(|| crate::fig::weight::WeightSlots::retained_source_names(node))
-        else {
-            return false;
+        let fallback_source;
+        let source = match self.source_names.get(&node.id) {
+            Some(source) => source,
+            None => {
+                let Some(source) = SketchSourceNames::from_bindings(&node.bindings)
+                    .or_else(|| crate::fig::weight::WeightSlots::retained_source_names(node)) else { return false; };
+                fallback_source = source;
+                &fallback_source
+            }
         };
         let unresolved = |name: &str| self.local_face_id(name).is_none();
         if base_id == "default" && source.style.as_deref().is_some_and(|name| unresolved(name)) {
@@ -3226,39 +3231,30 @@ impl Fonts {
     ) -> Result<TextLayout, String> {
         // Only the measurement lane is memoised here. Geometry, SVG and span
         // output still build outlines through the separate glyph cache.
-        let key = if output == OutlineOutput::None {
-            self.measure_key(
-                text,
-                size,
-                style,
-                runs,
-                width,
-                text_path,
-                font_line_box,
-                max_height,
-                overflow_unbroken,
-            )
+        let cached = if output == OutlineOutput::None {
+            thread_local! {
+                static MEASURE_KEY_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+            }
+            MEASURE_KEY_SCRATCH.with(|cell| -> Result<Option<Result<TextLayout, Vec<u8>>>, String> {
+                let mut buf = cell.borrow_mut();
+                let out = self.measure_key_into(text, size, style, runs, width, text_path, font_line_box, max_height, overflow_unbroken, &mut buf)
+                    .map(|()| self.cached_measure(&buf)).transpose()?
+                    .map(|hit| hit.ok_or_else(|| buf.clone()));
+                if buf.capacity() > 65_536 {
+                    *buf = Vec::new();
+                }
+                Ok(out)
+            })?
         } else {
             None
         };
-        if let Some(key) = &key {
-            if let Some(hit) = self.cached_measure(key)? {
-                return Ok(hit);
-            }
-        }
-        let layout = self.layout_computed(
-            text,
-            size,
-            style,
-            runs,
-            width,
-            output,
-            text_path,
-            font_line_box,
-            max_height,
-            overflow_unbroken,
-            underline_styles,
-        )?;
+        let key = match cached {
+            Some(Ok(hit)) => return Ok(hit),
+            Some(Err(key)) => Some(key),
+            None => None,
+        };
+        let layout = self.layout_computed(text, size, style, runs, width, output, text_path,
+            font_line_box, max_height, overflow_unbroken, underline_styles)?;
         if let Some(key) = key {
             return self.remember_measure(key, layout);
         }

@@ -359,7 +359,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try {
       const context = await handle
       if (!context || sequence !== discoverySequence.current || handle !== discovery.current) return
-      const found = context.suggest(key, query, values)
+      const found = await context.suggest(key, query, values)
+      if (sequence !== discoverySequence.current || handle !== discovery.current) return
       setParamChoices({ key, items: found.suggestions, error: found.error?.slice(0, 512) ?? null })
     } catch {
       if (sequence === discoverySequence.current) setParamChoices(null)
@@ -1394,7 +1395,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   if (!open) return null
   return (
     <div ref={backdrop} className="plugin-panel-backdrop">
-      <section className="plugin-panel" role="dialog" aria-modal="false" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => modalKeyDown(event, onClose)}>
+      <section className="plugin-panel" role="dialog" aria-modal="true" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => modalKeyDown(event, onClose)}>
         <header>
           <div className="dialog-header-title">
             <h2 id="plugin-panel-title">{text.title}</h2>

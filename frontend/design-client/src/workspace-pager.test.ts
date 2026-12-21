@@ -1,3 +1,4 @@
+import { deflateSync } from 'fflate'
 import { describe, expect, test } from 'vitest'
 import { WorkspacePager, type WorkspacePageEntry } from './workspace-pager'
 
@@ -128,5 +129,41 @@ describe('WorkspacePager (Linux-style two-tier RAM + compressed Zswap)', () => {
     pager.clear()
     expect(pager.ramBytes).toBe(0)
     expect(pager.swapBytes).toBe(0)
+  })
+
+  test('page-out compresses through a worker when available and restores the pending swap', async () => {
+    const prior = (globalThis as { Worker?: unknown }).Worker
+    class FakeWorker {
+      onmessage: ((event: { data: { id: string; bytes?: Uint8Array } }) => void) | null = null
+      onerror: ((event: unknown) => void) | null = null
+      onmessageerror: (() => void) | null = null
+      terminate() {}
+      postMessage(message: { id: string; utf8: Uint8Array }) {
+        queueMicrotask(() => {
+          const bytes = deflateSync(new Uint8Array(message.utf8), { level: 1 })
+          this.onmessage?.({ data: { id: message.id, bytes } })
+        })
+      }
+    }
+    ;(globalThis as { Worker?: unknown }).Worker = FakeWorker
+    try {
+      const json = '{"nodes":' + JSON.stringify('y'.repeat(4096)) + '}'
+      const pager = new WorkspacePager<string>({
+        ramMaxEntries: 1, ramMaxBytes: 1024 * 1024, swapMaxEntries: 4, swapMaxBytes: 512 * 1024,
+      })
+      pager.put('a', makeEntry('a', json, 1))
+      pager.put('b', makeEntry('b', json, 1))
+      expect(pager.stats().swapEntries).toBe(1)
+      expect(pager.stats().swapBytes).toBe(0)
+      const restored = pager.get('a', 1)
+      expect(restored).toBeDefined()
+      expect((await restored?.snapshot.read())?.json).toBe(json)
+      await Promise.resolve()
+      expect(pager.stats().swapBytes).toBeGreaterThan(0)
+      expect(pager.stats().swapBytes).toBeLessThan(json.length / 4)
+    } finally {
+      if (prior === undefined) delete (globalThis as { Worker?: unknown }).Worker
+      else (globalThis as { Worker?: unknown }).Worker = prior
+    }
   })
 })

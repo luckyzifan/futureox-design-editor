@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { BackgroundLocalSave } from './background-local-save'
+import { AUTOSAVE_RETRY_BASE_MS, BufferedAutosave } from './buffered-autosave'
 import { Editor } from './engine'
 import { LocalConflictError } from './local-store'
 import { blank, node, uid } from './model'
@@ -28,36 +29,43 @@ describe('BackgroundLocalSave concurrency & worker failure recovery', () => {
     vi.unstubAllGlobals()
   })
 
-  test('rejects concurrent overlapping save(), recovers cleanly after worker error/onmessageerror, and rejects invalid receipts', async () => {
+  test('coalesces concurrent duplicate saves, queues distinct ones, recovers cleanly after worker error/onmessageerror, and rejects invalid receipts', async () => {
     vi.stubGlobal('Worker', FakeSaveWorker as unknown as typeof Worker)
     const saver = new BackgroundLocalSave()
     const doc = blank('save-concurrency')
 
-    // Concurrent second save rejects immediately without spawning a second worker
+    // Concurrent duplicate saves coalesce onto one worker write instead of rejecting
     const first = saver.save(doc, 0)
-    await expect(saver.save(doc, 0)).rejects.toThrow('本地保存正在进行')
+    const duplicate = saver.save(doc, 0)
+    const nextRevision = saver.save(doc, 1)
     expect(FakeSaveWorker.instances).toHaveLength(1)
 
-    // Complete first save cleanly
+    // Complete first save cleanly; both duplicate callers share its receipt
     const w1 = FakeSaveWorker.instances[0]
+    expect(w1.posted).toHaveLength(1)
     w1.onmessage?.({ data: { documentId: doc.id, revision: 1, updatedAt: 1000 } } as MessageEvent)
-    const saved = await first
+    const [saved, coalesced] = await Promise.all([first, duplicate])
     expect(saved.revision).toBe(1)
+    expect(coalesced.revision).toBe(1)
+    // The queued next revision now runs on the same healthy worker
+    expect(w1.posted).toHaveLength(2)
+    w1.onmessage?.({ data: { documentId: doc.id, revision: 2, updatedAt: 1500 } } as MessageEvent)
+    expect((await nextRevision).revision).toBe(2)
 
     // Worker conflict reply surfaces LocalConflictError without terminating healthy worker
-    const conflictReq = saver.save(doc, 1)
+    const conflictReq = saver.save(doc, 2)
     w1.onmessage?.({ data: { error: 'conflict', conflict: true } } as MessageEvent)
     await expect(conflictReq).rejects.toBeInstanceOf(LocalConflictError)
     expect(w1.terminated).toBe(false)
 
     // Invalid receipt (wrong documentId / stale revision) terminates worker and fails closed
-    const badReceipt = saver.save(doc, 1)
-    w1.onmessage?.({ data: { documentId: 'wrong-id', revision: 2, updatedAt: 2000 } } as MessageEvent)
+    const badReceipt = saver.save(doc, 2)
+    w1.onmessage?.({ data: { documentId: 'wrong-id', revision: 3, updatedAt: 2000 } } as MessageEvent)
     await expect(badReceipt).rejects.toThrow('本地保存回执无效')
     expect(w1.terminated).toBe(true)
 
     // Next save spawns a fresh worker; onerror terminates and fails cleanly
-    const errorReq = saver.save(doc, 1)
+    const errorReq = saver.save(doc, 2)
     expect(FakeSaveWorker.instances).toHaveLength(2)
     const w2 = FakeSaveWorker.instances[1]
     w2.onerror?.({ preventDefault() {} } as ErrorEvent)
@@ -65,18 +73,58 @@ describe('BackgroundLocalSave concurrency & worker failure recovery', () => {
     expect(w2.terminated).toBe(true)
 
     // onmessageerror terminates and fails cleanly
-    const decodeErr = saver.save(doc, 1)
+    const decodeErr = saver.save(doc, 2)
     const w3 = FakeSaveWorker.instances[2]
     w3.onmessageerror?.()
     await expect(decodeErr).rejects.toThrow('无法读取本地保存回执')
     expect(w3.terminated).toBe(true)
 
-    // dispose() mid-save aborts pending save and terminates worker
-    const midDispose = saver.save(doc, 1)
-    const w4 = FakeSaveWorker.instances[3]
+    // dispose() mid-save aborts pending save and queued work, then terminates worker
+    const w3b = FakeSaveWorker.instances[2]
+    const midDispose = saver.save(doc, 2)
+    const queued = saver.save(doc, 3)
     saver.dispose()
     await expect(midDispose).rejects.toThrow('本地保存已取消')
-    expect(w4.terminated).toBe(true)
+    await expect(queued).rejects.toThrow('本地保存已取消')
+    expect(w3b.terminated).toBe(true)
+  })
+
+  test('autosave retries transient failures with exponential backoff and stops after cancel', async () => {
+    vi.useFakeTimers()
+    try {
+      let attempts = 0
+      const errors: unknown[] = []
+      const save = vi.fn(async () => {
+        attempts += 1
+        if (attempts < 3) throw new Error('temporary disk lock')
+      })
+      const autosave = new BufferedAutosave(save, error => errors.push(error), () => true)
+      autosave.schedule(0)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(errors).toHaveLength(1)
+      // First retry waits 500 ms; second waits 1000 ms.
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_RETRY_BASE_MS)
+      expect(save).toHaveBeenCalledTimes(2)
+      expect(errors).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_RETRY_BASE_MS * 2)
+      expect(save).toHaveBeenCalledTimes(3)
+      expect(errors).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_RETRY_BASE_MS * 8)
+      expect(save).toHaveBeenCalledTimes(3)
+
+      let cancelledAttempts = 0
+      const cancelledSave = vi.fn(async () => { cancelledAttempts += 1; throw new Error('offline') })
+      const cancelled = new BufferedAutosave(cancelledSave, () => {}, () => true)
+      cancelled.schedule(0)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(cancelledAttempts).toBe(1)
+      cancelled.cancel()
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_RETRY_BASE_MS * 8)
+      expect(cancelledAttempts).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

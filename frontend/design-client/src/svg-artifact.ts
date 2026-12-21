@@ -8,16 +8,16 @@ import { validateSvgOptions, svgFileBytes, type SvgExportOptions } from './expor
 import { readKernelAsset } from './kernel/initialization'
 import { EMBEDDED_FONT_WARNING, inspectSvgFont } from './svg-font-embedding'
 import { EDITABLE_TEXT_WARNING } from './svg-editable-text'
+import { bytesToBase64, utf8ByteLength } from './shared/encoding'
 
 export const SVG_ARTIFACT_LIMITS = Object.freeze({ fontBytes: 24 * 1024 * 1024, bytes: 64 * 1024 * 1024, estimatedTransientBytes: 256 * 1024 * 1024 })
 const HAN_TEXT = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/
-const base64 = (bytes: Uint8Array) => { let binary = ''; for (let at=0;at<bytes.length;at+=8192) binary += String.fromCharCode(...bytes.subarray(at,at+8192)); return btoa(binary) }
 // Compare in base64 quanta without constructing a second whole font string.
 function matchesFontBytes(data: string, bytes: Uint8Array) {
   if (data.length !== Math.ceil(bytes.length / 3) * 4) return false
   const step = 12 * 1024
   for (let offset = 0; offset < bytes.length; offset += step) {
-    const encoded = base64(bytes.subarray(offset, offset + step))
+    const encoded = bytesToBase64(bytes.subarray(offset, offset + step))
     if (!data.startsWith(encoded, offset / 3 * 4)) return false
   }
   return true
@@ -58,7 +58,7 @@ export async function createSvgArtifact(document: DesignDocument, pageId: string
       // or a different face needs it; never infer identity from a family name.
       if (hasExplicitDefault || second || only?.index !== 0 || !matchesFontBytes(only.data, bytes)) {
         if (bytes.length > SVG_ARTIFACT_LIMITS.fontBytes - decodedFontBytes) throw new Error('SVG artifact fonts exceed 24 MiB including bundled default')
-        const data=base64(bytes)
+        const data=bytesToBase64(bytes)
         inspectSvgFont(data,0,SVG_ARTIFACT_LIMITS.fontBytes)
         decodedFontBytes += bytes.length
         fonts.__svg_bundled_default={family:'Noto Sans SC',data,index:0}
@@ -76,7 +76,7 @@ export async function createSvgArtifact(document: DesignDocument, pageId: string
   try { result=svgSource(doc,pageId,target,options.scale,options.precision,options.textMode,options.fontMode,options.fontEmbeddingAllowed,SVG_ARTIFACT_LIMITS.fontBytes,embeddedFonts) }
   finally { if (doc !== document) kernelLayout(document) }
   if (result.issues.length) throw new Error(`SVG cannot preserve effects: ${result.issues.join(', ')}`)
-  const sourceBytes=new TextEncoder().encode(result.source).byteLength
+  const sourceBytes=utf8ByteLength(result.source)
   if (sourceBytes > SVG_ARTIFACT_LIMITS.bytes || estimatedFontWorkingBytes + sourceBytes*2 > SVG_ARTIFACT_LIMITS.estimatedTransientBytes) throw new Error('SVG artifact exceeds byte or working-memory budget')
   signal.throwIfAborted()
   const bytes=svgFileBytes(result.source,options.compression)

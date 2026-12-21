@@ -23,20 +23,6 @@ export function paperPageProjection(document: DesignDocument): PaperPageProjecti
   return projections.get(document)
 }
 
-/** Derive the exact JSON for a single-page paper projection from its authored
- * prepared JSON without serializing the full document again. */
-export function projectPreparedPageBackground(json: string, page: Page, background: string): string | undefined {
-  if (page.background === background) return json
-  const pageJson = JSON.stringify(page)
-  const start = json.indexOf(pageJson)
-  if (start < 0 || json.indexOf(pageJson, start + pageJson.length) >= 0) return
-  const oldField = `"background":${JSON.stringify(page.background)}`
-  const relative = pageJson.indexOf(oldField)
-  if (relative < 0 || pageJson.indexOf(oldField, relative + oldField.length) >= 0) return
-  const at = start + relative
-  return `${json.slice(0, at)}"background":${JSON.stringify(background)}${json.slice(at + oldField.length)}`
-}
-
 /** Derive the exact JSON for a whole-document paper projection by replacing
  * only the top-level `"pages":[...]` array once instead of serializing the
  * full document graph again. Fails closed (`undefined`) if `"pages":[...]`

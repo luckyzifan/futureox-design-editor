@@ -55,7 +55,7 @@ async function mountStylePanel(editor: Editor, nodes: Parameters<typeof MultiSty
   const mount = document.getElementById('root')!, root = createRoot(mount)
   await act(async () => root.render(<PendingEditContext.Provider value={editor}><MultiStylePanel editor={editor} nodes={nodes} field="fills" /></PendingEditContext.Provider>))
   return {
-    field: mount.querySelector<HTMLInputElement>('input[aria-label="填充 1颜色"]')!,
+    field: mount.querySelector<HTMLInputElement>('input[aria-label="填充 1 颜色"]')!,
     async enter(field: HTMLInputElement, value: string) {
       await act(async () => { field.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value); field.dispatchEvent(new Event('input', { bubbles: true })) })
       await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
@@ -81,6 +81,32 @@ function componentHarness() {
   const internals = (React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE
   return { render(fn: () => any) { cursor = 0; const old = internals.H; internals.H = hooks; try { return fn() } finally { internals.H = old } } }
 }
+
+test('#4827 trashed documents do not expose the history restore bypass', async () => {
+  const trashed = { id: 'deleted-document', name: '已删设计', revision: 2, hash: 'hash', updatedAt: 1, deleted: true }
+  const session = {
+    listWorkspace: vi.fn(async () => ({ status: 'ok', documents: [trashed] })),
+    listRevisions: vi.fn(async () => ({ status: 'ok', revisions: [trashed], hasMore: false })),
+  } as unknown as DesktopSession
+  const harness = componentHarness(), render = () => harness.render(() => WorkspaceLibrary({ session, onClose() {} }))
+  const buttonByText = (label: string) => {
+    const visit = (tree: any): any => {
+      if (!tree || typeof tree !== 'object') return
+      if (tree.type === 'button' && textContent(tree) === label) return tree
+      for (const child of [tree.props?.children].flat(Infinity)) {
+        const found = visit(child)
+        if (found) return found
+      }
+    }
+    return visit(render())
+  }
+  await vi.waitFor(() => expect(buttonByText('回收站')).toBeDefined())
+  await act(async () => { buttonByText('刷新').props.onClick(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve() })
+  await act(async () => { buttonByText('回收站').props.onClick() })
+  await vi.waitFor(() => expect(buttonByText('恢复')).toBeDefined())
+  expect(buttonByText('历史版本')).toBeUndefined()
+  expect(session.listRevisions).not.toHaveBeenCalled()
+})
 
 test('document history loads older pages without hiding the current versions', async () => {
   const current = { id: 'local-document', name: '历史设计', revision: 1002, hash: 'hash', updatedAt: 1, deleted: false }

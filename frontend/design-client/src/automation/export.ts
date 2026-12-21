@@ -23,8 +23,9 @@ import {
 import { individualStrokeWeights } from '../stroke-profile'
 import { createScssColorSession } from './scss-export'
 import { cssLinearGradient, cssRadialGradient } from './css-gradient'
-import { base64ToBytes, bytesToBase64 } from '../shared/encoding'
+import { base64ToBytes, bytesToBase64, utf8ByteLength } from '../shared/encoding'
 import { svgColorWithAlphaParser } from '../svg-color'
+import { twTextDecoration } from '../tailwind-code-utils'
 
 export type CodeExportOptions = Pick<ContextOptions, 'pageId' | 'nodeIds'> & {
   maxNodes?: number; syntax?: 'css' | 'scss'
@@ -87,8 +88,8 @@ function stableJson(value: unknown): string {
 }
 export function exportNativeDocument(document: DesignDocument) {
   const content = stableJson(document)
-  const bytes = new TextEncoder().encode(content).byteLength
-  if (new TextEncoder().encode(JSON.stringify(content)).byteLength > EXPORT_LIMITS.nativeBytes) throw new AutomationError('invalid_params', 'Native document exceeds the 32 MiB automation transfer budget (64 KiB reserved); use the existing native file export')
+  const bytes = utf8ByteLength(content)
+  if (utf8ByteLength(JSON.stringify(content)) > EXPORT_LIMITS.nativeBytes) throw new AutomationError('invalid_params', 'Native document exceeds the 32 MiB automation transfer budget (64 KiB reserved); use the existing native file export')
   return { format: 'futureox.design-document.v1', nativeFormat: 'native-json', encoding: 'utf8', mimeType: 'application/json', filename: 'design.json', content, bytes, schemaVersion: document.schemaVersion, lossless: true }
 }
 export function exportBinaryDocument(document: DesignDocument) {
@@ -125,7 +126,7 @@ export function decodeNativeImportDocument(params: Record<string, unknown>): unk
     if (params.base64 !== undefined || (params.content === undefined) === (params.document === undefined)) throw new AutomationError('invalid_params', 'Provide exactly one of content or document for native-json')
     if (params.content !== undefined && typeof params.content !== 'string') throw new AutomationError('invalid_params', 'content must be native JSON text')
     const encoded = params.content as string | undefined ?? JSON.stringify(params.document)
-    if (!encoded || new TextEncoder().encode(encoded).byteLength > EXPORT_LIMITS.nativeBytes) throw new AutomationError('invalid_params', 'Import exceeds the 32 MiB transfer budget (64 KiB reserved)')
+    if (!encoded || utf8ByteLength(encoded) > EXPORT_LIMITS.nativeBytes) throw new AutomationError('invalid_params', 'Import exceeds the 32 MiB transfer budget (64 KiB reserved)')
     try { value = parseDocumentJson(encoded) } catch { throw new AutomationError('invalid_params', 'Import is not valid JSON') }
   }
   assertSafeImportTree(value)
@@ -580,6 +581,49 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
         : cssRadialGradient(scssStops, paint.transform, paint.colorInterpolation)
       return pair(css, scss ?? css)
     }
+    if (paint.kind === 'angular') {
+      if (paint.stops.length > 64) { warn('GRADIENT_LIMIT', 'Gradient with more than 64 stops was omitted.', nodeId); return {} }
+      warn('GRADIENT_APPROXIMATION', 'CSS conic-gradient approximates the angular gradient; gradient transforms are not applied.', nodeId)
+      const stopsFor = (percentToken?: string) => [...paint.stops]
+        .sort((left, right) => left.offset - right.offset)
+        .flatMap(stop => {
+          const color = safeColor(stop.color, nodeId)
+          return color ? `${paintOpacityColor(color, paint.opacity, percentToken)} ${number(stop.offset * 100)}%` : []
+        })
+      const stops = stopsFor()
+      if (!stops.length) return {}
+      const cssAngle = number((((paint.angle + 90) % 360) + 360) % 360)
+      const css = `conic-gradient(from ${cssAngle}deg,${stops.join(',')})`
+      if (!percent) return pair(css)
+      const scss = `conic-gradient(from ${cssAngle}deg,${stopsFor(percent).join(',')})`
+      return pair(css, scss)
+    }
+    if (paint.kind === 'diamond') {
+      if (paint.stops.length > 64) { warn('GRADIENT_LIMIT', 'Gradient with more than 64 stops was omitted.', nodeId); return {} }
+      warn('GRADIENT_APPROXIMATION', 'CSS has no diamond gradient; a radial gradient approximates its center-out falloff.', nodeId)
+      const stops = [...paint.stops]
+        .sort((left, right) => left.offset - right.offset)
+        .flatMap(stop => {
+          const color = safeColor(stop.color, nodeId)
+          return color ? `${paintOpacityColor(color, paint.opacity)} ${number(stop.offset * 100)}%` : []
+        })
+      if (!stops.length) return {}
+      return pair(`radial-gradient(circle,${stops.join(',')})`)
+    }
+    if (paint.kind === 'mesh') {
+      if (!paint.mesh?.points?.length) return {}
+      warn('GRADIENT_APPROXIMATION', 'Mesh gradients are approximated with layered radial CSS gradients.', nodeId)
+      const layers = paint.mesh.points.slice(0, 64).flatMap(point => {
+        const color = safeColor(point.color, nodeId)
+        if (!color) return []
+        const x = number(Math.max(0, Math.min(1, point.x)) * 100)
+        const y = number(Math.max(0, Math.min(1, point.y)) * 100)
+        return [`radial-gradient(circle at ${x}% ${y}%,${paintOpacityColor(color, paint.opacity * (point.opacity ?? 1))} 0%,transparent 68%)`]
+      })
+      if (!layers.length) return {}
+      const image = layers.join(',')
+      return pair(image, image)
+    }
     warn('UNSUPPORTED_GRADIENT', `${paint.kind} gradients are not supported in semantic HTML export.`, nodeId)
     return {}
   }
@@ -816,6 +860,13 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       const transform = bindNumbers && node ? textTransform(style.textCase, node.id) : textTransformCss(style.textCase)
       parts.push({ css: transform, scss: transform })
     }
+    if (node) {
+      const decoration = twTextDecoration(node)
+      if (decoration.underline || decoration.lineThrough) {
+        const value = `text-decoration:${[decoration.underline && 'underline', decoration.lineThrough && 'line-through'].filter(Boolean).join(' ')}`
+        parts.push({ css: value, scss: value })
+      }
+    }
     return parts
   }
   const cssGridTrack = (track: GridTrack) => {
@@ -1013,13 +1064,24 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     }
     if (n.kind === 'text') {
       // Text paints stack bottom-to-top: the topmost opaque solid fill is the
-      // visible ink; a 0% transparent upper layer must not hide it.
+      // visible ink; a gradient top fill is painted into the glyphs through
+      // background-clip:text instead of being dropped.
       const color = [...fills].reverse().find(item => item.paint.kind === 'solid' && item.paint.opacity > 0)
+      const gradientFill = [...fills].reverse().find(item => ['linear', 'radial', 'angular', 'diamond', 'mesh'].includes(item.paint.kind))
       if (color) {
         const safe = paintCss(color.paint, n.id, n.width, n.height, `fills.${color.index}.color`)
         if (safe.css) declPair(`color:${safe.css}`, `color:${safe.scss ?? safe.css}`)
+      } else if (gradientFill) {
+        const safe = paintCss(gradientFill.paint, n.id, n.width, n.height, `fills.${gradientFill.index}.color`)
+        if (safe.css) {
+          declPair(`background-image:${safe.css}`, `background-image:${safe.scss ?? safe.css}`)
+          declPair('-webkit-background-clip:text', '-webkit-background-clip:text')
+          declPair('background-clip:text', 'background-clip:text')
+          declPair('-webkit-text-fill-color:transparent', '-webkit-text-fill-color:transparent')
+          declPair('color:transparent', 'color:transparent')
+        }
       }
-      if (fills.length > 1 || fills.some(item => item.paint.kind !== 'solid')) warn('TEXT_PAINTS', 'Text export uses one solid fill; additional text paints are omitted.', n.id)
+      if (fills.length > 1 || fills.some(item => item.paint.kind !== 'solid')) warn('TEXT_PAINTS', 'Text export uses one solid or gradient fill; additional text paints are omitted.', n.id)
     } else if (!svgPainted || keepBoxPaint) {
       const layers = fills.flatMap(item => {
         const value = paintCss(item.paint, n.id, n.width, n.height, `fills.${item.index}.color`)
@@ -1188,9 +1250,31 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       if (scssSession) scssDeclarations.push('display:none')
     }
     if (collect && rootSet.has(n.id)) {
-      if (n.sketchFade?.enabled) warn('UNSUPPORTED_EFFECT','CSS attributes omit Sketch Fade.',n.id)
+      const attributeDeclarations = [...declarations]
+      if (n.sketchFade?.enabled) {
+        const fade = n.sketchFade
+        const clamp = (value: number) => Math.max(0, Math.min(1, value))
+        const stops = fade.stops.map(stop => `rgba(0,0,0,${number(clamp(stop.alpha))}) ${number(stop.position * 100)}%`).join(',')
+        const mask = fade.radial
+          ? `radial-gradient(circle at ${number(fade.from[0] * 100)}% ${number(fade.from[1] * 100)}%,${stops})`
+          : (() => {
+              const dx = fade.to[0] - fade.from[0]
+              const dy = fade.to[1] - fade.from[1]
+              const angle = number(((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360)
+              return `linear-gradient(${angle}deg,${stops})`
+            })()
+        attributeDeclarations.push(`mask-image:${mask}`, `-webkit-mask-image:${mask}`)
+        warn('EFFECT_APPROXIMATION', 'Sketch Fade is approximated with a CSS mask gradient; native ramps may differ.', n.id)
+      }
+      for (const fx of n.effects.filter(effect => effect.visible && effect.gradientBlur &&
+          (effect.kind === 'blur' || effect.kind === 'gaussian-blur' || effect.kind === 'background-blur'))) {
+        const blur = Math.max(0, fx.radius)
+        const property = fx.kind === 'background-blur' ? 'backdrop-filter' : 'filter'
+        attributeDeclarations.push(`${property}:blur(${px(blur)})`)
+        warn('EFFECT_APPROXIMATION', 'Gradient blur is approximated with a uniform CSS blur in copied attributes.', n.id)
+      }
       if (n.textRuns?.length) warn('TEXT_RUNS','CSS attributes omit individually styled text runs.',n.id)
-      collect(n, declarations, border)
+      collect(n, attributeDeclarations, border)
     }
     pushRule(`${selector}{${declarations.join(';')}}`, scssSession ? `${selector}{${scssDeclarations.join(';')}}` : undefined, n.id)
   }
@@ -1256,7 +1340,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   const scssResult = scssSession?.render(rules.map(rule => ({ scss: rule.scss, nodeId: rule.nodeId })), entries)
   if (scssResult) for (const warning of scssResult.warnings) warn(warning.code, warning.message, warning.nodeId)
   const result = { format: 'futureox.design-code.v1', language: 'html-css', html, css, ...(scssResult ? { scss: scssResult.scss } : {}), nodeIdMap, assets, warnings, fidelity: 'approximate', sourceDocumentId: document.id, pageId: page.id, bounds: { x: sceneOrigin.x, y: sceneOrigin.y, width: sceneWidth, height: sceneHeight } }
-  if (new TextEncoder().encode(JSON.stringify(result)).byteLength > EXPORT_LIMITS.bytes) throw new AutomationError('invalid_params', 'Code export exceeds 8 MiB; select a smaller subtree')
+  if (utf8ByteLength(JSON.stringify(result)) > EXPORT_LIMITS.bytes) throw new AutomationError('invalid_params', 'Code export exceeds 8 MiB; select a smaller subtree')
   return result
 }
 
@@ -1331,6 +1415,51 @@ export function sketchCssAttributes(document:DesignDocument,pageId:string,nodeId
       lines.push(declaration.replace(/^([a-z-]+):/, '$1: ') + ';')
     }
     if (border) lines.push(border.replace('border:', 'border: ') + ';')
+    // Multiple strokes cannot share one CSS border; keep additional strokes as
+    // inset/outer ring shadows so the copied attributes retain every stroke.
+    const visibleStrokes = node.strokes.filter(item => item.visible && item.paint.visible && item.width > 0)
+    if (visibleStrokes.length > 1) {
+      const extra = visibleStrokes.slice(1).map(item => {
+        const color = cssColor(item.paint.color) ?? item.paint.color.trim().replace(/\s+/g, ' ')
+        const ringColor = item.paint.opacity < 1
+          ? `color-mix(in srgb, ${color} ${number(Math.max(0, Math.min(1, item.paint.opacity)) * 100)}%, transparent)`
+          : color
+        return `${item.align === 'outside' ? '' : 'inset '}0 0 0 ${px(item.width)} ${ringColor}`
+      })
+      const shadowIndex = lines.findIndex(line => line.startsWith('box-shadow:'))
+      if (shadowIndex >= 0) {
+        lines[shadowIndex] = lines[shadowIndex].replace(/;\s*$/, `, ${extra.join(', ')};`)
+      } else {
+        lines.push(`box-shadow: ${extra.join(', ')};`)
+      }
+    }
+    // Replace resolved paint literals with bound WEB code syntax so copied CSS
+    // keeps variable references instead of baking the active mode value.
+    const replacements: { literal: string; token: string }[] = []
+    for (const [path, variableId] of Object.entries(node.bindings ?? {})) {
+      const variable = document.designSystem?.variables[variableId]
+      const token = variable?.codeSyntax?.WEB
+      if (!token) continue
+      const fillMatch = /^fills\.(\d+)\.color$/.exec(path)
+      const strokeMatch = /^strokes\.(\d+)\.paint\.color$/.exec(path)
+      const paint = fillMatch ? node.fills[Number(fillMatch[1])] : strokeMatch ? node.strokes[Number(strokeMatch[1])]?.paint : undefined
+      if (paint?.color) {
+        replacements.push({ literal: paint.color.trim(), token })
+        const normalized = cssColor(paint.color)
+        if (normalized && normalized !== paint.color.trim()) replacements.push({ literal: normalized, token })
+      }
+    }
+    if (replacements.length) {
+      for (let index = 0; index < lines.length; index++) {
+        let line = lines[index]
+        for (const { literal, token } of replacements) {
+          if (!literal) continue
+          const escaped = literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+          line = line.replace(new RegExp(escaped, 'gi'), token)
+        }
+        lines[index] = line
+      }
+    }
     if (node.kind === 'ellipse') lines.push('border-radius: 50%;')
     else if (node.radii.some(v=>v>0)) {
       const radii = node.radii.every(n=>n===node.radii[0]) ? [node.radii[0]] : node.radii
@@ -1373,10 +1502,10 @@ export function exportDesignSvg(document: DesignDocument, input: CodeExportOptio
   let result: ReturnType<typeof svgSource>
   try { result = svgSource(resolved, selected.page.id, target, svgOptions.scale, svgOptions.precision, svgOptions.textMode, svgOptions.fontMode, svgOptions.fontEmbeddingAllowed) } catch (error) { throw new AutomationError('invalid_params', String(error)) }
   if (result.issues.length) throw new AutomationError('unsupported_fidelity', 'SVG cannot faithfully represent this scope; use preview.capture or native document export', { issues: result.issues })
-  if (new TextEncoder().encode(result.source).byteLength > EXPORT_LIMITS.bytes) throw new AutomationError('response_limit', 'SVG exceeds 8 MiB')
+  if (utf8ByteLength(result.source) > EXPORT_LIMITS.bytes) throw new AutomationError('response_limit', 'SVG exceeds 8 MiB')
   const payload = svgOptions.compression === 'gzip' ? { filename: 'design.svgz', encoding: 'base64', base64: bytesToBase64(svgFileBytes(result.source, 'gzip')) } : { filename: 'design.svg', encoding: 'utf8', content: result.source }
   const output = { format: 'futureox.design-vector.v1', mimeType: 'image/svg+xml', ...payload, options: svgOptions, precisionLossy: svgOptions.precision !== undefined, bounds: result.box, sourceNodeIds: selected.roots, warnings: [...(svgOptions.textMode === 'editable' ? [{ code: 'SVG_EDITABLE_TEXT', message: svgOptions.fontMode === 'embed' ? EMBEDDED_FONT_WARNING : EDITABLE_TEXT_WARNING }] : []), ...(svgOptions.precision === undefined ? [] : [{ code: 'SVG_PRECISION_LOSS', message: 'Opt-in decimal rounding changes geometry and may merge nearby points; this is not lossless native export.' }]), { code: 'SVG_NODE_MAPPING', message: 'Source root IDs identify this export scope. Native SVG path and definition IDs are internal and are not a DOM editing API.' }] }
-  if (new TextEncoder().encode(JSON.stringify(output)).byteLength > EXPORT_LIMITS.bytes) throw new AutomationError('response_limit', 'SVG response exceeds 8 MiB including encoding and metadata')
+  if (utf8ByteLength(JSON.stringify(output)) > EXPORT_LIMITS.bytes) throw new AutomationError('response_limit', 'SVG response exceeds 8 MiB including encoding and metadata')
   return output
 }
 
@@ -1458,7 +1587,7 @@ export async function captureDesignPreview(document: DesignDocument, options: Pr
       ? 'Bitmap PDF from the product CPU export. Its embedded raster represents the selected design content.'
       : 'Product CPU raster export of design content. Does not capture app chrome, selection overlays or the displayed GPU canvas; GPU/display pixel equivalence is not asserted.' }] as DesignAutomationWarning[],
   }
-  if (new TextEncoder().encode(JSON.stringify(preview)).byteLength > PREVIEW_LIMITS.responseBytes - PREVIEW_LIMITS.envelopeBytes) throw new AutomationError('response_limit', 'Preview metadata and encoded pixels exceed the transport budget; lower scale or narrow the selection')
+  if (utf8ByteLength(JSON.stringify(preview)) > PREVIEW_LIMITS.responseBytes - PREVIEW_LIMITS.envelopeBytes) throw new AutomationError('response_limit', 'Preview metadata and encoded pixels exceed the transport budget; lower scale or narrow the selection')
   options.signal?.throwIfAborted()
   return preview
 }

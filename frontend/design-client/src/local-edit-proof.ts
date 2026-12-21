@@ -29,6 +29,7 @@ function dependencies(document: DesignDocument): DependencyIndex {
   rememberIndex(document, index)
   return index
 }
+const EMPTY_KEYS: readonly string[] = []
 const INERT_METADATA_BINDING_KEYS = new Set([
   'sketchSourceFonts',
   'sketchTextVerticalAlignment',
@@ -90,8 +91,8 @@ export function hasInertSettledReferences(
     return false
   }
   const activeBindings = hasActiveBindings(n.bindings)
-  const styleKeys = Object.keys(n.styleRefs || {})
-  const modeKeys = Object.keys(n.variableModes || {})
+  const styleKeys = n.styleRefs ? Object.keys(n.styleRefs) : EMPTY_KEYS
+  const modeKeys = n.variableModes ? Object.keys(n.variableModes) : EMPTY_KEYS
   if (!activeBindings && !styleKeys.length && !modeKeys.length) return true
   const ds = doc.designSystem
   if (!ds) return false
@@ -167,12 +168,20 @@ function hasStructuralReferences(n: DesignNode): boolean {
     n.booleanOperation || n.repeat)
 }
 function solidRecolor(before: Paint[], after: Paint[]): boolean {
-  return before.length === after.length && before.every((paint, i) => {
-    const next = after[i]
-    return paint.kind === 'solid' && next?.kind === 'solid' &&
-      [...new Set([...Object.keys(paint), ...Object.keys(next)])].every(key =>
-        key === 'color' || key === 'opacity' || Object.is(paint[key as keyof Paint], next[key as keyof Paint]))
-  })
+  if (before.length !== after.length) return false
+  for (let i = 0; i < before.length; i++) {
+    const paint = before[i], next = after[i]
+    if (paint.kind !== 'solid' || next?.kind !== 'solid') return false
+    for (const key in paint) {
+      if (!Object.hasOwn(paint, key)) continue
+      if (key !== 'color' && key !== 'opacity' && !Object.is(paint[key as keyof Paint], next[key as keyof Paint])) return false
+    }
+    for (const key in next) {
+      if (!Object.hasOwn(next, key) || Object.hasOwn(paint, key)) continue
+      if (key !== 'color' && key !== 'opacity' && !Object.is(paint[key as keyof Paint], next[key as keyof Paint])) return false
+    }
+  }
+  return true
 }
 export type LocalEditProof = Readonly<{ ids: readonly string[]; translation: boolean }>
 const proofs = new WeakMap<DesignDocument, { before: WeakRef<DesignDocument>; proof: LocalEditProof }>()
@@ -225,16 +234,19 @@ export function proveLocalEdit(before: DesignDocument, after: DesignDocument): L
       childOrderChanged = true
     }
     const nodeChangedFields = new Set<string>()
-    for (const field of new Set([...Object.keys(old), ...Object.keys(next)])) {
+    const oldKeys = Object.keys(old), fields = oldKeys.slice()
+    for (const key of Object.keys(next)) if (!Object.hasOwn(old, key)) fields.push(key)
+    for (const field of fields) {
       if (Object.is(old[field as keyof DesignNode], next[field as keyof DesignNode])) continue
       nodeChangedFields.add(field)
       if (field === 'children' && childOrderChanged) continue
       if (childOrderChanged) return
-      if (['name', 'locked', 'opacity', 'blend'].includes(field)) continue
+      if (field === 'name' || field === 'locked' || field === 'opacity' || field === 'blend') continue
       if (field === 'fills' && old.kind !== 'text' && solidRecolor(old.fills, next.fills)) continue
       if (field === 'transform' && !next.children.length && next.transform.length === 6 &&
         next.transform.every(v => Number.isFinite(v) && Math.abs(v) <= 1e7) &&
-        next.transform.slice(0, 4).every((v, i) => Object.is(v, old.transform[i]))) {
+        Object.is(next.transform[0], old.transform[0]) && Object.is(next.transform[1], old.transform[1]) &&
+        Object.is(next.transform[2], old.transform[2]) && Object.is(next.transform[3], old.transform[3])) {
         translation = true
         continue
       }

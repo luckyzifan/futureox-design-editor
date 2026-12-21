@@ -1,4 +1,4 @@
-import { sketchOverlay, setSketchFlowOverlay } from './sketch-overlay'
+import { sketchOverlay, setSketchFlowOverlay, setSketchOverlay } from './sketch-overlay'
 import { isSketchVisibility } from './sketch-visibility'
 import { SKETCH_AUTO_LINK } from './sketch-auto-link'
 import { realPages } from './fig-document'
@@ -115,6 +115,12 @@ export function sketchWireSources(editor: Editor) {
   return editor.topSelection()
 }
 
+export function ensureSketchOverlayTarget(doc: DesignDocument, action: PrototypeAction | undefined) {
+  if (action?.kind !== 'overlay' || !action.target) return
+  const target = doc.nodes[action.target]
+  if (target?.kind === 'frame' && !sketchOverlay(doc, target)) setSketchOverlay(doc, target.id, 0)
+}
+
 export const sketchNavigationIndex = (event: Interaction | undefined) =>
   event?.actions.findIndex(action => action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back') ?? -1
 
@@ -193,6 +199,7 @@ export function setSketchNavigation(doc: DesignDocument, ids: readonly string[],
     }
     if (index < 0) event.actions.push(next)
     else event.actions[index] = next
+    ensureSketchOverlayTarget(doc, next)
     if (!prototype.startNode && !prototype.flows?.length) {
       const frame = outerPrototypeFrame(doc, id)
       if (frame && !sketchOverlay(doc, doc.nodes[frame])) prototype.startNode = frame

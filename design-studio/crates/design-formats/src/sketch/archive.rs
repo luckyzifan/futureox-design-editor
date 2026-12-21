@@ -150,19 +150,21 @@ pub fn find_zip_eocd(bytes: &[u8]) -> Option<usize> {
     }
     let start = bytes.len().saturating_sub(22 + u16::MAX as usize);
     let end_limit = bytes.len() - 22;
-    (start..=end_limit).rev().find(|&at| {
-        bytes.get(at..at + 4) == Some(b"PK\x05\x06")
-            && at + 22 + u16::from_le_bytes([bytes[at + 20], bytes[at + 21]]) as usize
-                == bytes.len()
-    })
+    memchr::memmem::rfind_iter(&bytes[start..=end_limit + 3], b"PK\x05\x06")
+        .map(|at| start + at)
+        .find(|&at| {
+            at <= end_limit
+                && at + 22 + u16::from_le_bytes([bytes[at + 20], bytes[at + 21]]) as usize
+                    == bytes.len()
+        })
 }
 
 pub fn has_zip64_pre_eocd(bytes: &[u8], eocd: Option<usize>) -> bool {
     let limit = eocd.unwrap_or(bytes.len());
     let window_start = limit.saturating_sub(4096);
-    bytes[window_start..limit]
-        .windows(4)
-        .any(|sig| sig == b"PK\x06\x06" || sig == b"PK\x06\x07")
+    let window = &bytes[window_start..limit];
+    memchr::memmem::find(window, b"PK\x06\x06").is_some()
+        || memchr::memmem::find(window, b"PK\x06\x07").is_some()
 }
 
 fn malformed_zip64() -> Error {

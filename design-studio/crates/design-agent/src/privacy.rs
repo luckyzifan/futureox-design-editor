@@ -237,15 +237,6 @@ fn shannon_entropy(s: &str) -> f64 {
     entropy
 }
 
-/// Aligns a byte index upward to the nearest valid UTF-8 char boundary (`<= text.len()`).
-fn ceil_char_boundary(text: &str, idx: usize) -> usize {
-    let mut i = idx.min(text.len());
-    while i < text.len() && !text.is_char_boundary(i) {
-        i += 1;
-    }
-    i
-}
-
 /// Cheap single-pass prefilter for every literal handled by `find_prefix_spans`.
 /// Returns `true` only when a trigger may be present; false negatives are not
 /// allowed, false positives just run the full scanner as before.
@@ -357,7 +348,7 @@ fn find_prefix_spans(text: &str, spans: &mut Vec<Span>) {
                     .find("-----")
                     .map(|k| after_end_prefix + k + 5)
                     .unwrap_or_else(|| {
-                        ceil_char_boundary(text, end_marker_start.saturating_add(32))
+                        text.ceil_char_boundary(end_marker_start.saturating_add(32))
                     });
                 spans.push(Span {
                     start,

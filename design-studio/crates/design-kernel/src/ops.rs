@@ -1,10 +1,9 @@
-//! Operation log for collaborative edits.
+//! Typed document operations and their inverses.
 //!
-//! Ops are the unit of editing, transport and undo: every op knows how to
-//! apply itself to a node store and how to invert itself against the state
-//! it produced, so undo is op replay rather than snapshot diffing.
+//! `GraphApi` journals snapshots and uses each op's inverse for index bookkeeping;
+//! `dirty_region` uses op targets to narrow damage. Ops are pure data so the
+//! same values cross the WASM boundary without hidden owner state.
 use crate::facet::{self, Facet, FacetKind};
-use crate::handles::{Arena, Handle};
 use crate::scene::Node;
 use crate::snapshot::NodeStore;
 use serde::{Deserialize, Serialize};
@@ -79,19 +78,6 @@ pub enum EditSource {
     Onboarding,
     Autosave,
     Ai,
-}
-
-impl EditSource {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            EditSource::System => "system",
-            EditSource::User => "user",
-            EditSource::Plugin => "plugin",
-            EditSource::Onboarding => "onboarding",
-            EditSource::Autosave => "autosave",
-            EditSource::Ai => "ai",
-        }
-    }
 }
 
 /// Transaction options one op batch carries through the edit-scope
@@ -427,131 +413,10 @@ fn parent_and_index(store: &NodeStore, id: &str) -> Option<(String, usize)> {
     None
 }
 
-/// Undo/redo over ops with automatic inversion, driven by the same
-/// `NodeStore` the snapshot layer shares.
-struct Batch {
-    original: Vec<Op>,
-    inverses: Vec<Op>,
-    /// Provenance of the edit this batch represents (undo grouping/audit).
-    source: EditSource,
-}
-
-pub struct OpLog {
-    store: NodeStore,
-    undo: Vec<Batch>,
-    redo: Vec<Batch>,
-    /// Scope of the most recent successful commit, including
-    /// ignore-undo-redo commits that never entered the undo stack.
-    last_scope: Option<EditScope>,
-    /// Scratch arena so op inversion can hand out temporary handles without
-    /// new allocations per call.
-    scratch: Arena<()>,
-}
-
-impl OpLog {
-    pub fn new(store: NodeStore) -> Self {
-        OpLog {
-            store,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            last_scope: None,
-            scratch: Arena::default(),
-        }
-    }
-
-    pub fn store(&self) -> &NodeStore {
-        &self.store
-    }
-
-    /// Back-compatible entry point: a plain user edit that participates in
-    /// undo. Equivalent to `apply_scoped(ops, EditScope::default())`.
-    pub fn apply(&mut self, ops: Vec<Op>) -> Result<(), OpError> {
-        self.apply_scoped(ops, EditScope::default())
-    }
-
-    /// Apply one batch under an explicit edit scope. `ignore_undo_redo`
-    /// batches take effect without creating an undo entry, but like every
-    /// commit they invalidate the redo chain captured against earlier states.
-    pub fn apply_scoped(&mut self, ops: Vec<Op>, scope: EditScope) -> Result<(), OpError> {
-        let mut inverses = Vec::with_capacity(ops.len());
-        let mut staged = self.store.clone();
-        for op in &ops {
-            inverses.push(op.invert_against(&staged)?);
-            op.apply(&mut staged)?;
-        }
-        self.store = staged;
-        self.last_scope = Some(scope);
-        self.redo.clear();
-        if !scope.ignore_undo_redo {
-            inverses.reverse();
-            self.undo.push(Batch {
-                original: ops,
-                inverses,
-                source: scope.source,
-            });
-        }
-        Ok(())
-    }
-
-    /// Undo replays inverses; redo replays the originals against the state
-    /// the undo restored.
-    pub fn undo(&mut self) -> Result<bool, OpError> {
-        let Some(batch) = self.undo.pop() else {
-            return Ok(false);
-        };
-        for op in &batch.inverses {
-            op.apply(&mut self.store)?;
-        }
-        self.redo.push(batch);
-        Ok(true)
-    }
-
-    pub fn redo(&mut self) -> Result<bool, OpError> {
-        let Some(batch) = self.redo.pop() else {
-            return Ok(false);
-        };
-        for op in &batch.original {
-            op.apply(&mut self.store)?;
-        }
-        self.undo.push(batch);
-        Ok(true)
-    }
-
-    pub fn undo_depth(&self) -> usize {
-        self.undo.len()
-    }
-
-    pub fn redo_depth(&self) -> usize {
-        self.redo.len()
-    }
-
-    /// Provenance of every undo entry, oldest first: which source class
-    /// produced each batch ("who did this batch" for the audit face).
-    pub fn undo_sources(&self) -> Vec<EditSource> {
-        self.undo.iter().map(|batch| batch.source).collect()
-    }
-
-    /// Provenance of every redo entry, oldest first. Sources travel with the
-    /// batch through undo/redo, so redo grouping survives round trips.
-    pub fn redo_sources(&self) -> Vec<EditSource> {
-        self.redo.iter().map(|batch| batch.source).collect()
-    }
-
-    /// Scope of the most recent successful commit, including
-    /// ignore-undo-redo commits that are absent from the undo stack.
-    pub fn last_commit_scope(&self) -> Option<EditScope> {
-        self.last_scope
-    }
-
-    pub fn scratch(&mut self) -> Handle {
-        self.scratch.alloc(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::facet::sample_node;
+    use crate::facet::{Facet, sample_node};
 
     fn store() -> NodeStore {
         let mut store = NodeStore::new();
@@ -563,10 +428,19 @@ mod tests {
         store
     }
 
+    fn apply_all(store: &mut NodeStore, ops: &[Op]) -> Vec<Op> {
+        let mut inverses = Vec::with_capacity(ops.len());
+        for op in ops {
+            inverses.push(op.invert_against(store).unwrap());
+            op.apply(store).unwrap();
+        }
+        inverses
+    }
+
     #[test]
     fn op_inversion_reverts_every_kind() {
-        let mut log = OpLog::new(store());
-        log.apply(vec![
+        let mut store = store();
+        let ops = [
             Op::SetName {
                 id: "f1".into(),
                 name: "Renamed".into(),
@@ -580,54 +454,61 @@ mod tests {
                 id: "f2".into(),
                 matrix: [2., 0., 0., 2., 5., 6.],
             },
-        ])
-        .unwrap();
-        assert_eq!(log.store().get("f1").unwrap().name, "Renamed");
-        assert!((log.store().get("f1").unwrap().width - 320.).abs() < 1e-9);
-        log.undo().unwrap();
-        assert_eq!(log.store().get("f1").unwrap().name, "");
-        assert!((log.store().get("f1").unwrap().width - 100.).abs() < 1e-9);
+        ];
+        let inverses = apply_all(&mut store, &ops);
+        assert_eq!(store.get("f1").unwrap().name, "Renamed");
+        assert!((store.get("f1").unwrap().width - 320.).abs() < 1e-9);
+        for inverse in inverses.iter().rev() {
+            inverse.apply(&mut store).unwrap();
+        }
+        assert_eq!(store.get("f1").unwrap().name, "");
+        assert!((store.get("f1").unwrap().width - 100.).abs() < 1e-9);
         assert_eq!(
-            log.store().get("f2").unwrap().transform.0,
+            store.get("f2").unwrap().transform.0,
             [1., 0., 0., 1., 0., 0.]
         );
-        log.redo().unwrap();
-        assert_eq!(log.store().get("f1").unwrap().name, "Renamed");
+        assert!(apply_all(&mut store, &ops).len() == ops.len());
+        assert_eq!(store.get("f1").unwrap().name, "Renamed");
     }
 
     #[test]
     fn insert_remove_round_trip() {
-        let mut log = OpLog::new(store());
-        let child = sample_node("c1", "rect");
-        log.apply(vec![Op::InsertNode {
+        let mut store = store();
+        let insert = Op::InsertNode {
             parent: "p1".into(),
             index: 1,
-            node: Box::new(child),
-        }])
-        .unwrap();
-        assert_eq!(
-            log.store().get("p1").unwrap().children,
-            vec!["f1", "c1", "f2"]
-        );
-        log.undo().unwrap();
-        assert_eq!(log.store().get("p1").unwrap().children, vec!["f1", "f2"]);
-        assert!(log.store().get("c1").is_none());
+            node: Box::new(sample_node("c1", "rect")),
+        };
+        let inverse = apply_all(&mut store, std::slice::from_ref(&insert))
+            .pop()
+            .unwrap();
+        assert_eq!(store.get("p1").unwrap().children, vec!["f1", "c1", "f2"]);
+        inverse.apply(&mut store).unwrap();
+        assert_eq!(store.get("p1").unwrap().children, vec!["f1", "f2"]);
+        assert!(store.get("c1").is_none());
+        insert.apply(&mut store).unwrap();
+        let remove = Op::RemoveNode { id: "c1".into() };
+        let restore = remove.invert_against(&store).unwrap();
+        remove.apply(&mut store).unwrap();
+        assert!(store.get("c1").is_none());
+        restore.apply(&mut store).unwrap();
+        assert_eq!(store.get("p1").unwrap().children, vec!["f1", "c1", "f2"]);
     }
 
     #[test]
     fn unknown_node_is_rejected() {
-        let mut log = OpLog::new(store());
-        let result = log.apply(vec![Op::SetName {
+        let mut store = store();
+        let result = Op::SetName {
             id: "ghost".into(),
             name: "x".into(),
-        }]);
-        assert!(result.is_err());
-        assert_eq!(log.undo_depth(), 0, "failed batch must not pollute history");
+        }
+        .apply(&mut store);
+        assert!(matches!(result, Err(OpError::UnknownNode(_))));
     }
 
     #[test]
     fn facet_op_inverts_to_previous_projection() {
-        let mut log = OpLog::new(store());
+        let mut store = store();
         let op = Op::ApplyFacet {
             id: "f1".into(),
             kind: "stack".into(),
@@ -638,10 +519,12 @@ mod tests {
                 padding: [2.; 4],
             },
         };
-        log.apply(vec![op]).unwrap();
-        assert!(log.store().get("f1").unwrap().layout.is_some());
-        log.undo().unwrap();
-        assert!(log.store().get("f1").unwrap().layout.is_none());
+        let inverse = apply_all(&mut store, std::slice::from_ref(&op))
+            .pop()
+            .unwrap();
+        assert!(store.get("f1").unwrap().layout.is_some());
+        inverse.apply(&mut store).unwrap();
+        assert!(store.get("f1").unwrap().layout.is_none());
     }
 
     #[test]
@@ -661,108 +544,27 @@ mod tests {
             );
             let parsed: EditSource = serde_json::from_str(&format!("\"{wire}\"")).unwrap();
             assert_eq!(parsed, value);
-            assert_eq!(value.as_str(), wire);
         }
         // Unknown classes fail closed instead of silently becoming user.
         assert!(serde_json::from_str::<EditSource>("\"typo\"").is_err());
     }
 
     #[test]
-    fn default_submission_is_a_user_edit_for_old_documents() {
-        let mut log = OpLog::new(store());
-        log.apply(vec![Op::SetName {
-            id: "f1".into(),
-            name: "legacy".into(),
-        }])
-        .unwrap();
-        assert_eq!(log.undo_sources(), vec![EditSource::User]);
-        assert_eq!(
-            log.last_commit_scope(),
-            Some(EditScope {
-                source: EditSource::User,
-                ignore_undo_redo: false,
-                write_in_readonly: false
-            })
-        );
-        // A default scope also deserializes from `{}`.
+    fn default_scope_deserializes_from_empty_object() {
         assert_eq!(
             serde_json::from_str::<EditScope>("{}").unwrap(),
             EditScope::default()
         );
-    }
-
-    #[test]
-    fn ignore_undo_redo_batch_takes_effect_without_an_undo_entry() {
-        let mut log = OpLog::new(store());
-        log.apply(vec![Op::SetName {
-            id: "f1".into(),
-            name: "visible".into(),
-        }])
-        .unwrap();
-        log.undo().unwrap();
-        assert_eq!(log.redo_depth(), 1);
-        log.apply_scoped(
-            vec![Op::SetName {
-                id: "f1".into(),
-                name: "silent".into(),
-            }],
-            EditScope {
-                source: EditSource::System,
-                ignore_undo_redo: true,
-                write_in_readonly: false,
-            },
-        )
-        .unwrap();
-        assert_eq!(log.store().get("f1").unwrap().name, "silent");
         assert_eq!(
-            log.undo_depth(),
-            0,
-            "ignored batch must not enter the undo stack"
-        );
-        assert_eq!(
-            log.redo_depth(),
-            0,
-            "document moved on, redo entries are stale"
-        );
-        let scope = log.last_commit_scope().unwrap();
-        assert!(scope.ignore_undo_redo && scope.source == EditSource::System);
-    }
-
-    #[test]
-    fn batch_sources_are_queryable_and_travel_through_undo_redo() {
-        let mut log = OpLog::new(store());
-        for (name, source) in [
-            ("a", EditSource::User),
-            ("b", EditSource::Ai),
-            ("c", EditSource::Plugin),
-        ] {
-            log.apply_scoped(
-                vec![Op::SetName {
-                    id: "f1".into(),
-                    name: name.into(),
-                }],
-                EditScope::from_source(source),
-            )
-            .unwrap();
-        }
-        assert_eq!(
-            log.undo_sources(),
-            vec![EditSource::User, EditSource::Ai, EditSource::Plugin]
-        );
-        log.undo().unwrap();
-        assert_eq!(log.undo_sources(), vec![EditSource::User, EditSource::Ai]);
-        assert_eq!(log.redo_sources(), vec![EditSource::Plugin]);
-        log.redo().unwrap();
-        assert_eq!(
-            log.undo_sources(),
-            vec![EditSource::User, EditSource::Ai, EditSource::Plugin]
+            EditScope::from_source(EditSource::Ai).source,
+            EditSource::Ai
         );
     }
 
     #[test]
     fn content_update_preserves_parent_links_and_rejects_structure() {
-        let mut log = OpLog::new(store());
-        let before = log.store().clone();
+        let mut store = store();
+        let before = store.clone();
         let parent = before.arc_ptr("p1").unwrap();
         let sibling = before.arc_ptr("f2").unwrap();
         let mut next = sample_node("f1", "frame");
@@ -770,57 +572,54 @@ mod tests {
         next.opacity = 0.25;
         next.font_size = 12.5;
         next.text = "authored".into();
-        log.apply(vec![Op::UpdateNodeContent {
+        let update = Op::UpdateNodeContent {
             id: "f1".into(),
             node: Box::new(next),
-        }])
-        .unwrap();
-        assert_eq!(log.store().get("f1").unwrap().name, "Filled");
-        assert_eq!(log.store().get("f1").unwrap().opacity, 0.25);
-        assert_eq!(log.store().get("f1").unwrap().font_size, 12.5);
-        assert_eq!(log.store().get("p1").unwrap().children, vec!["f1", "f2"]);
-        assert_eq!(log.store().arc_ptr("p1").unwrap(), parent);
-        assert_eq!(log.store().arc_ptr("f2").unwrap(), sibling);
-        assert!(before.shares_node_ids(log.store()));
-        assert_eq!(log.undo_depth(), 1);
-        log.undo().unwrap();
-        assert_eq!(log.store().get("f1").unwrap().name, "");
-        assert_eq!(log.store().get("f1").unwrap().opacity, 1.);
-        assert_eq!(log.store().arc_ptr("p1").unwrap(), parent);
-        log.redo().unwrap();
-        assert_eq!(log.store().get("f1").unwrap().name, "Filled");
+        };
+        let inverse = apply_all(&mut store, std::slice::from_ref(&update))
+            .pop()
+            .unwrap();
+        assert_eq!(store.get("f1").unwrap().name, "Filled");
+        assert_eq!(store.get("f1").unwrap().opacity, 0.25);
+        assert_eq!(store.get("f1").unwrap().font_size, 12.5);
+        assert_eq!(store.get("p1").unwrap().children, vec!["f1", "f2"]);
+        assert_eq!(store.arc_ptr("p1").unwrap(), parent);
+        assert_eq!(store.arc_ptr("f2").unwrap(), sibling);
+        inverse.apply(&mut store).unwrap();
+        assert_eq!(store.get("f1").unwrap().name, "");
+        assert_eq!(store.get("f1").unwrap().opacity, 1.);
 
+        let named = Op::SetName {
+            id: "f2".into(),
+            name: "must-not-stick".into(),
+        };
+        let named_inverse = named.invert_against(&store).unwrap();
+        named.apply(&mut store).unwrap();
         let mut moved = sample_node("f1", "frame");
         moved.children = vec!["f2".into()];
-        let rejected = log.apply(vec![
-            Op::SetName {
-                id: "f2".into(),
-                name: "must-not-stick".into(),
-            },
-            Op::UpdateNodeContent {
-                id: "f1".into(),
-                node: Box::new(moved),
-            },
-        ]);
+        let rejected = Op::UpdateNodeContent {
+            id: "f1".into(),
+            node: Box::new(moved),
+        }
+        .apply(&mut store);
         assert!(matches!(rejected, Err(OpError::ContentStructure(_))));
-        assert_eq!(log.store().get("f2").unwrap().name, "");
-        assert_eq!(log.undo_depth(), 1);
-        assert_eq!(log.store().arc_ptr("p1").unwrap(), parent);
-
         let mut renamed = sample_node("other", "frame");
         renamed.children = vec![];
-        let identity = log.apply(vec![Op::UpdateNodeContent {
+        let identity = Op::UpdateNodeContent {
             id: "f1".into(),
             node: Box::new(renamed),
-        }]);
+        }
+        .apply(&mut store);
         assert!(matches!(identity, Err(OpError::ContentIdentity(_))));
-        let missing = log.apply(vec![Op::UpdateNodeContent {
+        let missing = Op::UpdateNodeContent {
             id: "ghost".into(),
             node: Box::new(sample_node("ghost", "frame")),
-        }]);
+        }
+        .apply(&mut store);
         assert!(matches!(missing, Err(OpError::UnknownNode(_))));
-        assert_eq!(log.store().get("f1").unwrap().name, "Filled");
-        assert!(log.store().get("ghost").is_none());
+        assert!(store.get("ghost").is_none());
+        named_inverse.apply(&mut store).unwrap();
+        assert_eq!(store.get("f2").unwrap().name, "");
     }
 
     #[test]

@@ -17,7 +17,6 @@ export const DEFAULT_MEMORY_SAMPLE_INTERVAL_MS = 60_000
 export const MIN_MEMORY_SIGNAL_COOLDOWN_MS = 30_000
 export const MAX_MEMORY_SIGNAL_COOLDOWN_MS = 900_000
 export const DEFAULT_MEMORY_SIGNAL_COOLDOWN_MS = 120_000
-export const MEMORY_PRESSURE_LEVELS = Object.freeze(['elevated', 'over'])
 
 export function selectMemoryGovernorPolicy({ documentMemoryBytes, configured, total, available, constrained } = {}) {
   if (!Number.isSafeInteger(documentMemoryBytes) || documentMemoryBytes < MIB || documentMemoryBytes > MAX_DOCUMENT_MEMORY_BYTES)

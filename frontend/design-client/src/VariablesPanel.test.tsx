@@ -110,7 +110,7 @@ test('keyboard duplication reveals the copy on its sorted variable page', async 
 
  test('collection and typed variable controls commit atomic changes and UI edits survive binary disk reopen', async () => {
   const e = editor(); await act(async () => root.render(<VariablesPanel editor={e} />))
-  type(label('集合名称'), 'Tokens'); click(button('新建集合')); click(button('+ number'))
+  type(label('集合名称'), 'Tokens'); click(button('新建集合')); click(button('+ 数值'))
   const id = Object.keys(e.state.doc.designSystem!.variables)[0], cid = Object.keys(e.state.doc.designSystem!.collections)[0]
   finish('变量名称', 'Spacing/base')
   const before = e.state.doc, version = e.state.version
@@ -123,7 +123,7 @@ test('keyboard duplication reveals the copy on its sorted variable page', async 
   click(button('重做')); expect(label('Spacing/base Dark').value).toBe('1.23456789012345')
   finish('重命名集合', 'Saved tokens'); finish('重命名模式 Dark', 'Night')
   expect(e.state.doc.designSystem!.collections[cid].modes).toEqual(['Light', 'Night'])
-  click(button('+ boolean'))
+  click(button('+ 布尔'))
   choose('新boolean变量 Light', 'false')
   const booleanId = Object.keys(e.state.doc.designSystem!.variables).find(key => key !== id)!
   expect(e.state.doc.designSystem!.variables[booleanId].values.Light).toBe(false)
@@ -158,7 +158,13 @@ test('alias-to-value UI uses the inactive column and rejects a cycle without cha
 // DesignTools loads its variables panel on first use (the module is imported
 // here). Mount first, then let that load land inside a second act.
 /** Let a panel load that an action started land inside act. */
-const settle = () => act(async () => { for (let i = 0; i < 40; i++) await Promise.resolve() })
+const settle = () => act(async () => {
+  for (let i = 0; i < 40; i++) {
+    await Promise.resolve()
+    if (mount.querySelector('[aria-label="Spacing/0000 Light"]')) break
+    if (i >= 4) await new Promise(resolve => setTimeout(resolve, 10))
+  }
+})
 async function mountTools(element: ReactElement) {
   await act(async () => { root.render(element) })
   await settle()

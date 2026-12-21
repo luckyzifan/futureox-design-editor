@@ -137,8 +137,7 @@ fn interpolate_text_node(node: &mut Node, old: &Node, new: &Node, t: f64) {
             mixed.weight =
                 mix_finite(f64::from(a.weight), f64::from(b.weight), t, 1., 1000.) as f32;
             mixed.line_height = mix_finite(a.line_height, b.line_height, t, 0.1, 10.);
-            mixed.letter_spacing =
-                mix_finite(a.letter_spacing, b.letter_spacing, t, -1000., 1000.);
+            mixed.letter_spacing = mix_finite(a.letter_spacing, b.letter_spacing, t, -1000., 1000.);
             mixed.paragraph_spacing =
                 mix_finite(a.paragraph_spacing, b.paragraph_spacing, t, 0., 10000.);
             mixed.paragraph_indent =
@@ -153,16 +152,20 @@ fn interpolate_text_node(node: &mut Node, old: &Node, new: &Node, t: f64) {
         }
     }
     if !old.text_runs.is_empty() && old.text_runs.len() == new.text_runs.len() {
-        let matches = old.text_runs.iter().zip(new.text_runs.iter()).all(|(a, b)| {
-            let (mut a_discrete, mut b_discrete) = (a.clone(), b.clone());
-            for run in [&mut a_discrete, &mut b_discrete] {
-                run.font_size = None;
-                run.weight = None;
-                run.letter_spacing = None;
-                run.line_height = None;
-            }
-            a_discrete == b_discrete
-        });
+        let matches = old
+            .text_runs
+            .iter()
+            .zip(new.text_runs.iter())
+            .all(|(a, b)| {
+                let (mut a_discrete, mut b_discrete) = (a.clone(), b.clone());
+                for run in [&mut a_discrete, &mut b_discrete] {
+                    run.font_size = None;
+                    run.weight = None;
+                    run.letter_spacing = None;
+                    run.line_height = None;
+                }
+                a_discrete == b_discrete
+            });
         if matches {
             let mut mixed: Vec<_> = new.text_runs.iter().cloned().collect();
             for ((a, b), out) in old
@@ -290,7 +293,30 @@ impl PlanTree {
         progress: f64,
         plan: &PlanTree,
     ) -> Result<Document, String> {
-        doc.validate()?;
+        Self::sample_document_with_plan_validated(doc, from, to, progress, plan, true)
+    }
+
+    pub(crate) fn sample_document_with_plan_prevalidated(
+        doc: &Document,
+        from: &str,
+        to: &str,
+        progress: f64,
+        plan: &PlanTree,
+    ) -> Result<Document, String> {
+        Self::sample_document_with_plan_validated(doc, from, to, progress, plan, false)
+    }
+
+    fn sample_document_with_plan_validated(
+        doc: &Document,
+        from: &str,
+        to: &str,
+        progress: f64,
+        plan: &PlanTree,
+        validate_source: bool,
+    ) -> Result<Document, String> {
+        if validate_source {
+            doc.validate()?;
+        }
         // This is eased position, not clock time. Underdamped springs and
         // cubic curves can overshoot; only bounded paint properties clamp.
         if !progress.is_finite() || !(-10. ..=10.).contains(&progress) {
@@ -303,22 +329,15 @@ impl PlanTree {
             return Ok(output);
         }
         output.animations.clear();
-        fn retire_to_target(output: &mut Document, id: &str, parent: &str, t: f64) {
-            for n in output.nodes.values_mut() {
-                n.children.retain(|child| child != id);
-            }
-            for page in &mut output.pages {
-                page.children.retain(|child| child != id);
-            }
-            output
-                .nodes
-                .get_mut(parent)
-                .unwrap()
-                .children
-                .push(id.into());
-            output.nodes.get_mut(id).unwrap().opacity *= (1. - t).clamp(0., 1.);
-        }
-        fn sample(plan: &PlanNode, doc: &Document, output: &mut Document, t: f64, parent: &str) {
+        let mut retired: Vec<(String, String, f64)> = Vec::new();
+        fn sample(
+            plan: &PlanNode,
+            doc: &Document,
+            output: &mut Document,
+            t: f64,
+            parent: &str,
+            retired: &mut Vec<(String, String, f64)>,
+        ) {
             let Some(id) = &plan.scene_node_id else {
                 return;
             };
@@ -349,13 +368,7 @@ impl PlanTree {
                         styled_old.effects = b.effects.clone();
                         styled_old.network = b.network.clone();
                         styled_old.vector_geometry = b.vector_geometry.clone();
-                        crate::animation::interpolate(
-                            &styled_old,
-                            &b,
-                            t,
-                            0.0,
-                            doc.color_management,
-                        )
+                        crate::animation::interpolate(&styled_old, &b, t, 0.0, doc.color_management)
                     };
                     let node = output.nodes.get_mut(id).unwrap();
                     pose.apply(node);
@@ -363,45 +376,100 @@ impl PlanTree {
                         interpolate_text_node(node, old, new, t);
                     }
                     for child in &plan.children {
-                        sample(child, doc, output, t, id);
+                        sample(child, doc, output, t, id, retired);
                     }
                 } else {
                     output.nodes.get_mut(id).unwrap().opacity = new.opacity * t.clamp(0., 1.);
                     if old.id != new.id {
-                        retire_to_target(output, &old.id, parent, t);
+                        retired.push((old.id.clone(), parent.to_owned(), t));
                     }
                     for child in &plan.children {
-                        sample(child, doc, output, t, id);
+                        sample(child, doc, output, t, id, retired);
                     }
                 }
             } else if plan.old_canvas_transform.is_some() {
                 // Reparent the old unmatched subtree into the transient target;
                 // the source frame is hidden by the preview isolation layer.
-                retire_to_target(output, id, parent, t);
+                retired.push((id.clone(), parent.to_owned(), t));
             } else if let Some(n) = output.nodes.get_mut(id) {
                 n.opacity *= t.clamp(0., 1.);
             }
         }
         for child in &plan.root.children {
-            sample(child, doc, &mut output, progress, to);
+            sample(child, doc, &mut output, progress, to, &mut retired);
+        }
+        if !retired.is_empty() {
+            // Apply every reparent with one pass over the node/page tables
+            // instead of one full scan per unmatched layer.
+            let retired_ids: std::collections::HashSet<&str> =
+                retired.iter().map(|(id, _, _)| id.as_str()).collect();
+            // Touch only rows that actually contain a retired child so a shared
+            // node table stays copy-on-write instead of cloning every node.
+            let parents: Vec<String> = output
+                .nodes
+                .iter()
+                .filter(|(_, n)| {
+                    n.children
+                        .iter()
+                        .any(|child| retired_ids.contains(child.as_str()))
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in parents {
+                if let Some(n) = output.nodes.get_mut(&id) {
+                    n.children
+                        .retain(|child| !retired_ids.contains(child.as_str()));
+                }
+            }
+            for page in &mut output.pages {
+                page.children
+                    .retain(|child| !retired_ids.contains(child.as_str()));
+            }
+            drop(retired_ids);
+            for (id, parent, t) in retired {
+                output
+                    .nodes
+                    .get_mut(&parent)
+                    .unwrap()
+                    .children
+                    .push(id.clone());
+                output.nodes.get_mut(&id).unwrap().opacity *= (1. - t).clamp(0., 1.);
+            }
         }
         // Frame placement in the editor is not an animation travel distance.
         let root = output.nodes.get_mut(to).unwrap();
-        root.width = (old_root.width + (new_root.width - old_root.width) * progress).clamp(0.01, 1e7);
-        root.height = (old_root.height + (new_root.height - old_root.height) * progress).clamp(0.01, 1e7);
+        root.width =
+            (old_root.width + (new_root.width - old_root.width) * progress).clamp(0.01, 1e7);
+        root.height =
+            (old_root.height + (new_root.height - old_root.height) * progress).clamp(0.01, 1e7);
         // Solved child transforms are authoritative during the transition.
         // Normalize non-text Hug sizing to Fixed whenever auto layout is cleared
         // so unrelated Hug auto-layout frames elsewhere in the document stay valid.
-        for n in output.nodes.values_mut() {
-            n.layout = None;
-            if n.kind != "text"
-                && let Some(sizing) = n.sizing.as_mut()
-            {
-                if sizing.width == crate::layout::SizeMode::Hug {
-                    sizing.width = crate::layout::SizeMode::Fixed;
-                }
-                if sizing.height == crate::layout::SizeMode::Hug {
-                    sizing.height = crate::layout::SizeMode::Fixed;
+        let normalized: Vec<String> = output
+            .nodes
+            .iter()
+            .filter(|(_, n)| {
+                n.layout.is_some()
+                    || (n.kind != "text"
+                        && n.sizing.as_ref().is_some_and(|sizing| {
+                            sizing.width == crate::layout::SizeMode::Hug
+                                || sizing.height == crate::layout::SizeMode::Hug
+                        }))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in normalized {
+            if let Some(n) = output.nodes.get_mut(&id) {
+                n.layout = None;
+                if n.kind != "text"
+                    && let Some(sizing) = n.sizing.as_mut()
+                {
+                    if sizing.width == crate::layout::SizeMode::Hug {
+                        sizing.width = crate::layout::SizeMode::Fixed;
+                    }
+                    if sizing.height == crate::layout::SizeMode::Hug {
+                        sizing.height = crate::layout::SizeMode::Fixed;
+                    }
                 }
             }
         }
@@ -459,7 +527,9 @@ impl PlanTree {
             if !remaining.contains_key(id) {
                 continue;
             }
-            let Some(node) = new_doc.nodes.get(id) else { continue };
+            let Some(node) = new_doc.nodes.get(id) else {
+                continue;
+            };
             if node.name.is_empty() {
                 continue;
             }
@@ -470,7 +540,9 @@ impl PlanTree {
         }
         let mut name_matched = Vec::new();
         for (key, old_indexes) in &old_groups {
-            let Some(news) = new_groups.get(key) else { continue };
+            let Some(news) = new_groups.get(key) else {
+                continue;
+            };
             for (old_index, new_id) in old_indexes.iter().zip(news.iter()) {
                 remaining.remove(new_id);
                 name_matched.push((*old_index, new_id.clone()));
@@ -642,7 +714,8 @@ mod tests {
             name: "P".into(),
             children: vec!["old".into(), "new".into()],
             background: "#ffffff".into(),
-         variable_modes: Default::default() });
+            variable_modes: Default::default(),
+        });
         // new snapshot: shared jumps+2x (magic move), incoming present
         let mut new_doc = doc.clone();
         if let Some(n) = new_doc.nodes.get_mut("shared") {
@@ -765,11 +838,16 @@ mod tests {
         new.children = vec!["c".into(), "d".into(), "blob".into()];
         doc.nodes.insert("old".into(), old);
         doc.nodes.insert("new".into(), new);
-        doc.nodes.insert("a".into(), named("a", "rectangle", "Card", 0., 0.));
-        doc.nodes.insert("b".into(), named("b", "rectangle", "Card", 0., 100.));
-        doc.nodes.insert("c".into(), named("c", "rectangle", "Card", 0., 80.));
-        doc.nodes.insert("d".into(), named("d", "rectangle", "Card", 0., 20.));
-        doc.nodes.insert("shape".into(), named("shape", "rectangle", "Badge", 4., 4.));
+        doc.nodes
+            .insert("a".into(), named("a", "rectangle", "Card", 0., 0.));
+        doc.nodes
+            .insert("b".into(), named("b", "rectangle", "Card", 0., 100.));
+        doc.nodes
+            .insert("c".into(), named("c", "rectangle", "Card", 0., 80.));
+        doc.nodes
+            .insert("d".into(), named("d", "rectangle", "Card", 0., 20.));
+        doc.nodes
+            .insert("shape".into(), named("shape", "rectangle", "Badge", 4., 4.));
         let mut blob = sample_node("blob", "ellipse");
         blob.name = "Badge".into();
         blob.transform = Transform([1., 0., 0., 1., 4., 40.]);
@@ -780,13 +858,23 @@ mod tests {
             name: "P".into(),
             children: vec!["old".into(), "new".into()],
             background: "#ffffff".into(),
-         variable_modes: Default::default() });
+            variable_modes: Default::default(),
+        });
         let mid = PlanTree::sample_document(&doc, "old", "new", 0.5).unwrap();
-        assert!((mid.nodes["c"].transform.0[5] - 40.).abs() < 1e-9, "first Card");
-        assert!((mid.nodes["d"].transform.0[5] - 60.).abs() < 1e-9, "second Card");
+        assert!(
+            (mid.nodes["c"].transform.0[5] - 40.).abs() < 1e-9,
+            "first Card"
+        );
+        assert!(
+            (mid.nodes["d"].transform.0[5] - 60.).abs() < 1e-9,
+            "second Card"
+        );
         assert!((mid.nodes["c"].opacity - 1.).abs() < 1e-9);
         assert!((mid.nodes["blob"].transform.0[5] - 40.).abs() < 1e-9);
-        assert!((mid.nodes["blob"].opacity - 0.5).abs() < 1e-9, "different kinds dissolve");
+        assert!(
+            (mid.nodes["blob"].opacity - 0.5).abs() < 1e-9,
+            "different kinds dissolve"
+        );
     }
 
     #[test]
@@ -869,4 +957,3 @@ mod tests {
         assert_eq!(sizing.height, crate::layout::SizeMode::Fixed);
     }
 }
-

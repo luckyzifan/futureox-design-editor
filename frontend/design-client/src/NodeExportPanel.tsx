@@ -84,8 +84,8 @@ import {
   transcodePngBlob,
 } from './export-transcode'
 import { buildLayerDragExportFiles, deliverExportDrag } from './export-drag'
-import { copyDesignHtml, exportDesignHtmlZip } from './html-handoff'
 import { presentExportError } from './export-error-text'
+import { EXPORT_PREVIEW_DEBOUNCE_MS } from './export-preview-debounce'
 import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
 import { breakOpenPageMaskChain } from './shape-creation'
@@ -205,17 +205,14 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const vector = hasVectorPreset || !!p3Svg || extendedPreview && node.exportSettings?.some(s=>s.format==='svg')
   const blocked = busy || (explicit && !selected) || (!!vector && !!colorNotice) || (svgMode!=='none' && !approximate)
   const release=()=>{for(const url of urls.current)URL.revokeObjectURL(url);urls.current=[]}
-  useEffect(()=>{mounted.current=true;const manager=owner.current;manager.activate(editor);return()=>{mounted.current=false;manager.dispose();release()}},[editor,node.id])
+  const revokeLive=()=>{
+    if(livePreviewUrl.current){URL.revokeObjectURL(livePreviewUrl.current);livePreviewUrl.current=null}
+  }
+  useEffect(()=>{mounted.current=true;const manager=owner.current;manager.activate(editor);return()=>{mounted.current=false;manager.dispose();release();revokeLive()}},[editor,node.id])
   useEffect(()=>{setEncoding(explicit?'':'srgb')},[node.id,explicit])
   useEffect(()=>{release();setPreviews([]);setMessage('')},[node,editor.state.doc,editor.state.page,approximate,selectedSampling,selected,figmaMode])
   useEffect(()=>{setOpenOptionsId(null)},[node.id,figmaMode])
   useEffect(() => {
-    const revokeLive = () => {
-      if (livePreviewUrl.current) {
-        URL.revokeObjectURL(livePreviewUrl.current)
-        livePreviewUrl.current = null
-      }
-    }
     if (!showLivePreview || !hasSettings) {
       revokeLive()
       setLivePreview(null)
@@ -240,66 +237,78 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       setLivePreview(null)
       return
     }
-    const controller = new AbortController()
     let active = true
-    void (async () => {
-      try {
-        const { exportImage, layerExportTarget, rasterExportBounds } = await import('./export')
-        const format = layerExportEncoder(setting.format, figmaMode)
-        const row = readLayerExportOptions(editor.state.doc, node, firstIndex)
-        const target = (!row.contentsOnly || row.useAbsoluteBounds)
-          ? layerExportTarget(editor.state.doc, editor.state.page, node, firstIndex)
-          : layerPresetTarget(editor.state.doc, node, setting, figmaMode)
-        const box = rasterExportBounds(editor.state.doc, editor.state.page, target, format)
-        const scale = sketchExportScale(size, box)
-        const out = layerPreviewCaptionSize(editor.state.doc, node, target, box, scale)
-        const outW = out.width, outH = out.height
-        const previewScale = Math.max(0.05, Math.min(scale, 240 / Math.max(1, Math.max(box.width, box.height))))
-        const previewMode: 'png' | 'jpeg' | 'webp' | 'svg' =
-          format === 'svg' ? 'svg' : format === 'jpeg' ? 'jpeg' : format === 'webp' ? 'webp' : 'png'
-        const rowEnc = row.colorProfile === 'SRGB' ? 'srgb' : row.colorProfile === 'DISPLAY_P3' ? 'display-p3' : selected
-        const colorOutput = layerExportColorOutput(editor.state.doc, node.id, rowEnc)
-        const effectiveJpegQuality = figmaMode ? jpegQuality : row.jpegQuality
-        const rasterOpts = {
-          jpegQuality: effectiveJpegQuality,
-          jpegMatteColor,
-          webpLossless,
-          webpQuality,
-          saveForWeb: row.saveForWeb,
-          interlacePng: row.interlacePng,
-          progressiveJpeg: row.progressiveJpeg,
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let controller: AbortController | undefined
+    timer = setTimeout(() => {
+      if (!active) return
+      controller = new AbortController()
+      const { signal } = controller
+      void (async () => {
+        try {
+          const { exportImage, layerExportTarget, rasterExportBounds } = await import('./export')
+          if (!active || signal.aborted) return
+          const format = layerExportEncoder(setting.format, figmaMode)
+          const row = readLayerExportOptions(editor.state.doc, node, firstIndex)
+          const target = (!row.contentsOnly || row.useAbsoluteBounds)
+            ? layerExportTarget(editor.state.doc, editor.state.page, node, firstIndex)
+            : layerPresetTarget(editor.state.doc, node, setting, figmaMode)
+          const box = rasterExportBounds(editor.state.doc, editor.state.page, target, format)
+          const scale = sketchExportScale(size, box)
+          const out = layerPreviewCaptionSize(editor.state.doc, node, target, box, scale)
+          const outW = out.width, outH = out.height
+          const previewScale = Math.max(0.05, Math.min(scale, 240 / Math.max(1, Math.max(box.width, box.height))))
+          const previewMode: 'png' | 'jpeg' | 'webp' | 'svg' =
+            format === 'svg' ? 'svg' : format === 'jpeg' ? 'jpeg' : format === 'webp' ? 'webp' : 'png'
+          const rowEnc = row.colorProfile === 'SRGB' ? 'srgb' : row.colorProfile === 'DISPLAY_P3' ? 'display-p3' : selected
+          const colorOutput = layerExportColorOutput(editor.state.doc, node.id, rowEnc)
+          const effectiveJpegQuality = figmaMode ? jpegQuality : row.jpegQuality
+          const rasterOpts = {
+            jpegQuality: effectiveJpegQuality,
+            jpegMatteColor,
+            webpLossless,
+            webpQuality,
+            saveForWeb: row.saveForWeb,
+            interlacePng: row.interlacePng,
+            progressiveJpeg: row.progressiveJpeg,
+          }
+          const customJpeg = previewMode === 'jpeg' && needsCustomJpegTranscode(rasterOpts)
+          const customWebp = previewMode === 'webp' && needsLossyWebpTranscode(rasterOpts)
+          const renderFormat = customJpeg || customWebp ? 'png' : previewMode
+          const runOptions = {
+            jpegQuality: previewMode === 'jpeg' ? effectiveJpegQuality : undefined,
+            svgIncludeId: previewMode === 'svg' ? row.svgIncludeId : undefined,
+            svgOutlineText: previewMode === 'svg' ? row.svgOutlineText : undefined,
+            svgSimplifyStroke: previewMode === 'svg' ? row.svgSimplifyStroke : undefined,
+          }
+          const rawAsset = await exportImage(editor.state.doc, editor.state.page, renderFormat, previewScale, colorOutput, signal, target, runOptions)
+          if (!active || signal.aborted) return
+          let blob = rawAsset.blob
+          if (customJpeg || customWebp) {
+            const transcoded = await transcodePngBlob(rawAsset.blob, previewMode === 'jpeg' ? 'jpeg' : 'webp', previewScale, {
+              ...rasterOpts,
+              colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+            })
+            blob = transcoded.blob
+          }
+          if (!active || signal.aborted) return
+          revokeLive()
+          const url = URL.createObjectURL(blob)
+          livePreviewUrl.current = url
+          setLivePreview({ url, width: outW, height: outH, label: `${outW} × ${outH}` })
+        } catch {
+          if (active) {
+            revokeLive()
+            setLivePreview(null)
+          }
         }
-        const customJpeg = previewMode === 'jpeg' && needsCustomJpegTranscode(rasterOpts)
-        const customWebp = previewMode === 'webp' && needsLossyWebpTranscode(rasterOpts)
-        const renderFormat = customJpeg || customWebp ? 'png' : previewMode
-        const runOptions = {
-          jpegQuality: previewMode === 'jpeg' ? effectiveJpegQuality : undefined,
-          svgIncludeId: previewMode === 'svg' ? row.svgIncludeId : undefined,
-          svgOutlineText: previewMode === 'svg' ? row.svgOutlineText : undefined,
-          svgSimplifyStroke: previewMode === 'svg' ? row.svgSimplifyStroke : undefined,
-        }
-        const rawAsset = await exportImage(editor.state.doc, editor.state.page, renderFormat, previewScale, colorOutput, controller.signal, target, runOptions)
-        let blob = rawAsset.blob
-        if (customJpeg || customWebp) {
-          const transcoded = await transcodePngBlob(rawAsset.blob, previewMode === 'jpeg' ? 'jpeg' : 'webp', previewScale, {
-            ...rasterOpts,
-            colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
-          })
-          blob = transcoded.blob
-        }
-        if (!active || controller.signal.aborted) return
-        revokeLive()
-        const url = URL.createObjectURL(blob)
-        livePreviewUrl.current = url
-        setLivePreview({ url, width: outW, height: outH, label: `${outW} × ${outH}` })
-      } catch {
-        if (active) setLivePreview(null)
-      }
-    })()
+      })()
+    }, EXPORT_PREVIEW_DEBOUNCE_MS)
     return () => {
       active = false
-      controller.abort()
-      revokeLive()
+      if (timer !== undefined) clearTimeout(timer)
+      controller?.abort()
+      if (!mounted.current) revokeLive()
     }
   }, [showLivePreview, hasSettings, node, editor.state.doc, editor.state.page, selected, figmaMode, jpegQuality, jpegMatteColor, webpLossless, webpQuality])
   const exportLocked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
@@ -1111,6 +1120,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           style={{ flex: 1 }}
           onClick={() => void (async () => {
             try {
+              const { copyDesignHtml } = await import('./html-handoff')
               await copyDesignHtml(editor.state.doc, { pageId: editor.state.page, nodeIds: [node.id] })
               setMessage(en ? 'Copied HTML + CSS (approximate layout)' : '已复制 HTML + CSS（近似语义布局）')
             } catch (error) {
@@ -1127,6 +1137,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           style={{ flex: 1 }}
           onClick={() => void (async () => {
             try {
+              const { exportDesignHtmlZip } = await import('./html-handoff')
               const out = await exportDesignHtmlZip(editor.state.doc, node.name || 'layer', { pageId: editor.state.page, nodeIds: [node.id] })
               if (out.status === 'cancelled') setMessage(en ? 'Export cancelled' : '已取消导出')
               else {

@@ -719,13 +719,17 @@ pub(crate) fn resolved_leaf_pose_damage(
         return None;
     }
     let contains = |ancestor: &str, child: &str| {
-        if ancestor == child || parents.ancestors(child).any(|p| p == ancestor) {
-            return true;
+        let mut root = child;
+        let mut found = ancestor == child;
+        for parent in parents.ancestors(child) {
+            root = parent;
+            found |= parent == ancestor;
         }
-        let root = parents.ancestors(child).last().unwrap_or(child);
-        doc.pages
-            .iter()
-            .any(|p| p.id == ancestor && p.children.iter().any(|id| id == root))
+        found
+            || doc
+                .pages
+                .iter()
+                .any(|p| p.id == ancestor && p.children.iter().any(|id| id == root))
     };
     for (id, node) in &doc.nodes {
         if node.effects.iter().any(|e| e.visible && e.kind == "noise") {
@@ -1227,7 +1231,7 @@ pub(crate) fn displaced_child_permutation_ids(a: &[String], b: &[String]) -> Opt
     if a.len() != b.len() || a.len() < 2 {
         return None;
     }
-    let mut pos_in_b = std::collections::HashMap::with_capacity(b.len());
+    let mut pos_in_b = rustc_hash::FxHashMap::with_capacity_and_hasher(b.len(), Default::default());
     for (i, id) in b.iter().enumerate() {
         pos_in_b.insert(id.as_str(), i);
     }

@@ -24,7 +24,7 @@ import type { Editor } from './engine'
 import { type DesignNode, type NodeBlend, type TextStyle, blendModes } from './model'
 import { applyWholeTextStyle, setWholeTextFontSize } from './text'
 import { commonValue, resizeNodeDimension, selectionMetric, setNodePosition, type SelectionMetric } from './selection-properties'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import { clampAnchoredMenu } from './anchored-menu'
@@ -106,7 +106,7 @@ function SharedTextFontControl({ editor, nodes }: { editor: Editor; nodes: Desig
  * scan below does not rebuild the list once per selected layer per render. */
 const ROUNDED_RADIUS_KINDS: ReadonlySet<string> = new Set(['rectangle', 'frame', 'section'])
 
-export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
+export const MultiSelectionInspector = memo(function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
   const { locale, tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
@@ -475,7 +475,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       <section data-property-section="appearance">
         <h3>{tr('外观')}</h3>
         <fieldset className="sketch-locked-fieldset" disabled={sketch && (anyLocked || sketchLocked)}>
-        <LayerVariableModes editor={editor} ids={ids} />
+        {!sketch && <LayerVariableModes editor={editor} ids={ids} />}
         <div className={sketch ? undefined : 'multi-appearance-row'}>
           {metricField('opacity', '透明度 %')}
           {roundedLayers && <MixedNumberField label={tr('圆角')} caption="⌜" historyLabel="圆角" unit="length" diagnosticFamily={2}
@@ -632,4 +632,4 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </fieldset>
     </div>
   </aside>
-}
+})

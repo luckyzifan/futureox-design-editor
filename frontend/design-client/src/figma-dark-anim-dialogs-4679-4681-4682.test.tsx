@@ -290,12 +290,12 @@ describe('#4679 Figma Dark Mode Contrast, System Theme Sync & Discoverable Appea
     await act(async () => { lightOption?.click() })
     expect(interfacePreference.getSnapshot().sketchAppearance).toBe('light')
 
-    // Existing Canvas aids tab remains backwards-compatible.
+    // Appearance is no longer duplicated on the Canvas aids tab.
     const canvasTab = [...document.body.querySelectorAll<HTMLButtonElement>('.settings-dialog [role="tab"]')]
       .find(btn => btn.textContent === 'Canvas aids')
     expect(canvasTab).not.toBeNull()
     await act(async () => { canvasTab?.click() })
-    expect(document.body.querySelector('[data-testid="sketchAppearance"]')).not.toBeNull()
+    expect(document.body.querySelector('[data-testid="sketchAppearance"]')).toBeNull()
   })
 })
 

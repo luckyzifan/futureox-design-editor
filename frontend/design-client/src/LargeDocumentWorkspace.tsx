@@ -1084,7 +1084,8 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const browsing=overview||!!opening&&!active
   const currentPageEntry=pages.find(([id])=>id===activeSourcePage)
   const pageMaterialRows=materialRows.filter(item=>!activeSourcePage||item.pageId===activeSourcePage)
-  const filteredMaterialRows=pageMaterialRows.filter(item=>`${item.name} ${item.pageName}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+  const searchNeedle=query.trim().toLocaleLowerCase()
+  const filteredMaterialRows=pageMaterialRows.filter(item=>`${item.name} ${item.pageName}`.toLocaleLowerCase().includes(searchNeedle))
   const nativeNavigation=<section className="source-board-navigation" data-ui-mode={uiMode} data-preview-cache={opening?.cacheHit} data-thumbnail-renders={opening?.rendered} data-detail-roots={nativeSnapshot?.roots??0} data-preview-count={opening?.images.size} data-preview-complete={!!opening && opening.finished && opening.images.size===opening.items.length} data-active-source-page={activeSourcePage} data-listing="true" data-has-canvas={!overview} aria-label={tr('页面与画板')}>
     {pages.length>0&&<div className="source-pages-section">
       <div className="source-pages-heading"><span>{tr('页面')}</span><small>{pages.length}</small></div>

@@ -5,7 +5,7 @@ import type { Editor } from './engine'
 import { commitExportEdits } from './export-ownership'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
-import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
+import { bytesToDataUrl, readBlobBytes, utf8ByteLength } from './shared/encoding'
 import { AppSelect, type AppSelectOption } from './AppSelect'
 import {
   buildPrintableHtmlDocument,
@@ -270,7 +270,7 @@ export function PrintDialog({
         setPreviews(rendered)
         report(0.85)
         const html = buildPrintableHtmlDocument(rendered, setup, s.doc.name)
-        if (new TextEncoder().encode(html).byteLength > PRINT_HTML_BYTE_LIMIT) {
+        if (utf8ByteLength(html) > PRINT_HTML_BYTE_LIMIT) {
           throw new Error(tx(
             '打印内容超过 32 MiB 上限。请缩小打印范围或降低缩放比例后重试。',
             'Printable content exceeds the 32 MiB limit. Reduce the print scope or scale and try again.',

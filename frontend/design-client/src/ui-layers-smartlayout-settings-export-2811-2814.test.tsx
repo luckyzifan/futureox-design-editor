@@ -136,6 +136,7 @@ test('#2811.1 Layers virtual scroll commits rename draft & clears renamingLayer 
   await act(async () => {
     listEl.scrollTop = 4000
     listEl.dispatchEvent(new Event('scroll', { bubbles: true }))
+    await new Promise(resolve => requestAnimationFrame(resolve))
   })
   // Draft must be saved, renamingLayer cleared (not blocking drag-and-drop), and scrolling back must not resurrect input.
   expect(editor.state.doc.nodes[firstId].name).toBe('Unsaved Dirty Draft')
@@ -143,6 +144,7 @@ test('#2811.1 Layers virtual scroll commits rename draft & clears renamingLayer 
   await act(async () => {
     listEl.scrollTop = 0
     listEl.dispatchEvent(new Event('scroll', { bubbles: true }))
+    await new Promise(resolve => requestAnimationFrame(resolve))
   })
   expect(mount.querySelector('.layer-rename input')).toBeNull()
   expect(mount.querySelector(`[data-testid="layer-${firstId}"]`)?.textContent).toContain('Unsaved Dirty Draft')
@@ -642,7 +644,7 @@ test('#2813.3 VariablesWorkspace & VariablesPanel: Esc hierarchy, visible/focuse
   // Sketch English mode creates "Color" (not "新color变量") and English collection reference text.
   interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
   await act(async () => root.render(<VariablesPanel editor={editor} />))
-  const addColorBtn = [...mount.querySelectorAll<HTMLButtonElement>('.variables-add button')].find(b => b.textContent === '+ color')!
+  const addColorBtn = [...mount.querySelectorAll<HTMLButtonElement>('.variables-add button')].find(b => b.textContent === '+ Color')!
   await act(async () => { addColorBtn.click() })
   const createdVarNames = Object.values(editor.state.doc.designSystem!.variables).map(v => v.name)
   expect(createdVarNames.some(n => n.includes('新color变量'))).toBe(false)

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { blank, node, paint, validateDocument } from './model'
+import { blank, effect, node, paint, stroke, validateDocument } from './model'
 import {
   createClip,
   moveTrackKeyframeTime,
@@ -118,8 +118,9 @@ describe('issue #4448 export pivots and SMIL roundtrip', () => {
     const track = clip.tracks[0]
     const base = rotatedPose(rect, 0)
     const rotated = rotatedPose(rect, 180)
+    const hold: Easing = { kind: 'hold' }
     const keys: Keyframe[] = [
-      { timeMs: 0, value: base, easing: linear },
+      { timeMs: 0, value: base, easing: hold },
       { timeMs: 1000, value: rotated, easing: linear },
     ]
     track.keyframes = keys
@@ -145,18 +146,149 @@ describe('issue #4448 export pivots and SMIL roundtrip', () => {
     const position = withPosition.lottie.layers[0].ks.p
     expect(position.a).toBe(1)
     if (position.a === 1) {
-      expect(position.k[0].s[0]).toBeCloseTo(70, 4)
-      expect(position.k[0].s[1]).toBeCloseTo(80, 4)
+      // World centers are shifted by the composition origin offset so negative bounds fit [0..w].
+      expect(position.k[0].s[0]).toBeCloseTo(150, 4)
+      expect(position.k[0].s[1]).toBeCloseTo(120, 4)
       const last = position.k[position.k.length - 1].s
-      expect(last[0]).toBeCloseTo(-30, 4)
-      expect(last[1]).toBeCloseTo(0, 4)
+      expect(last[0]).toBeCloseTo(50, 4)
+      expect(last[1]).toBeCloseTo(40, 4)
     }
+    expect(withPosition.lottie.w).toBe(200)
+    expect(withPosition.lottie.h).toBe(160)
   })
 
   test('CSS export declares the zero transform origin used by pose matrices', () => {
     const { doc, clip } = fixture()
     const css = exportAnimationCss(doc, clip)
     expect(css.css).toContain('transform-origin: 0 0')
+  })
+
+  test('CSS export samples independent property sub-tracks and preserves shadow/border alpha', () => {
+    const { doc, rect, clip } = fixture()
+    rect.strokes = [stroke('#ff0000', 2)]
+    rect.strokes[0].paint.opacity = 0.5
+    rect.effects = [{ ...effect('shadow'), color: '#000000', opacity: 0.25, x: 2, y: 4, radius: 8, spread: 0, visible: true }]
+    const track = clip.tracks[0]
+    // Whole-pose keys stay constant; only the property channels animate.
+    track.keyframes = [
+      { timeMs: 0, value: pose(rect), easing: linear },
+      { timeMs: 1000, value: pose(rect), easing: linear },
+    ]
+    delete track.authoredKeyframes
+    track.properties = {
+      position: [
+        { timeMs: 0, value: { x: 20, y: 40 }, easing: linear },
+        { timeMs: 400, value: { x: 180, y: 40 }, easing: linear },
+      ],
+      opacity: [
+        { timeMs: 200, value: 1, easing: linear },
+        { timeMs: 500, value: 0.2, easing: linear },
+      ],
+    }
+    const result = exportAnimationCss(doc, clip)
+    const stop = (pct: string) => {
+      const match = new RegExp(`(?:^|\\n)  ${pct}% \\{([\\s\\S]*?)\\n  \\}`).exec(result.css)
+      return match?.[1] ?? ''
+    }
+    expect(stop('20')).toContain('translate(100px, 40px)')
+    expect(stop('20')).toContain('opacity: 1;')
+    expect(stop('40')).toContain('translate(180px, 40px)')
+    expect(stop('40')).toContain('opacity: 0.467;')
+    expect(stop('50')).toContain('opacity: 0.2;')
+    expect(result.css).toContain('border: 2px solid rgba(255, 0, 0, 0.5)')
+    expect(result.css).toContain('box-shadow: 2px 4px 8px 0px rgba(0, 0, 0, 0.25)')
+    expect(result.warnings.some((w) => w.includes('per-property tracks were merged'))).toBe(true)
+  })
+
+  test('Lottie export computes the whole-timeline composition envelope, offsets negative bounds, and reverses layer Z order', () => {
+    const doc = blank('Issue 4866 Lottie envelope')
+    const mover = node('rectangle', 20, 30, 60, 40)
+    mover.name = 'Mover'
+    mover.fills = [paint('#2563eb')]
+    const bottom = node('rectangle', -100, -40, 60, 40)
+    bottom.name = 'Bottom'
+    bottom.fills = [paint('#111111')]
+    const top = node('rectangle', 0, 0, 50, 50)
+    top.name = 'Top'
+    top.fills = [paint('#ffffff')]
+    doc.nodes[mover.id] = mover
+    doc.nodes[bottom.id] = bottom
+    doc.nodes[top.id] = top
+    doc.pages[0].children = [mover.id, bottom.id, top.id]
+    const clip = createClip(doc, doc.pages[0].id, [mover.id], false)
+    clip.durationMs = 1000
+    const track = clip.tracks[0]
+    const start = pose(mover)
+    const end = pose(mover)
+    end.transform = [1, 0, 0, 1, 420, 30]
+    track.keyframes = [
+      { timeMs: 0, value: start, easing: linear },
+      { timeMs: 1000, value: end, easing: linear },
+    ]
+    delete track.authoredKeyframes
+
+    const moved = exportAnimationLottieJson(doc, clip, { fps: 60 })
+    expect(moved.lottie.w).toBe(480)
+    expect(moved.lottie.h).toBe(70)
+    const movedP = moved.lottie.layers[0].ks.p
+    if (movedP.a === 1) {
+      const last = movedP.k[movedP.k.length - 1].s
+      expect(last[0]).toBeCloseTo(450, 4)
+      expect(last[1]).toBeCloseTo(50, 4)
+    } else {
+      throw new Error('expected animated Lottie position')
+    }
+
+    const negativeClip = createClip(doc, doc.pages[0].id, [bottom.id], false)
+    negativeClip.durationMs = 1000
+    const negative = exportAnimationLottieJson(doc, negativeClip, { fps: 60 })
+    expect(negative.lottie.w).toBe(60)
+    expect(negative.lottie.h).toBe(40)
+    const negativeP = negative.lottie.layers[0].ks.p
+    expect(negativeP.a).toBe(0)
+    if (negativeP.a === 0 && Array.isArray(negativeP.k)) expect(negativeP.k).toEqual([30, 20, 0])
+    else throw new Error('expected constant Lottie position')
+
+    const zOrderClip = createClip(doc, doc.pages[0].id, [bottom.id], false)
+    zOrderClip.tracks.push(createClip(doc, doc.pages[0].id, [top.id], false).tracks[0])
+    const ordered = exportAnimationLottieJson(doc, zOrderClip, { fps: 60 })
+    expect(ordered.lottie.layers.map((layer) => layer.nm)).toEqual(['Top', 'Bottom'])
+  })
+
+  test('Lottie export resolves nested layers to world transforms', () => {
+    const doc = blank('Issue 4866 Lottie nested')
+    const parent = node('frame', 0, 0, 300, 300)
+    parent.name = 'Parent'
+    parent.transform = [0, 1, -1, 0, 100, 50]
+    const child = node('rectangle', 0, 0, 40, 30)
+    child.name = 'Child'
+    child.transform = [1, 0, 0, 1, 10, 20]
+    child.fills = [paint('#2563eb')]
+    parent.children = [child.id]
+    doc.nodes[parent.id] = parent
+    doc.nodes[child.id] = child
+    doc.pages[0].children = [parent.id]
+    const clip = createClip(doc, doc.pages[0].id, [child.id], false)
+    clip.durationMs = 1000
+
+    const result = exportAnimationLottieJson(doc, clip, { fps: 60 })
+    const layer = result.lottie.layers[0]
+    const p = layer.ks.p
+    expect(p.a).toBe(0)
+    if (p.a === 0 && Array.isArray(p.k)) {
+      expect(p.k[0]).toBeCloseTo(65, 4)
+      expect(p.k[1]).toBeCloseTo(80, 4)
+    } else throw new Error('expected constant Lottie position')
+    const r = layer.ks.r
+    expect(r.a).toBe(0)
+    if (r.a === 0 && typeof r.k === 'number') expect(r.k).toBeCloseTo(90, 4)
+    else throw new Error('expected constant Lottie rotation')
+    const s = layer.ks.s
+    expect(s.a).toBe(0)
+    if (s.a === 0 && Array.isArray(s.k)) expect(s.k).toEqual([100, 100, 100])
+    else throw new Error('expected constant Lottie scale')
+    expect(result.lottie.w).toBe(80)
+    expect(result.lottie.h).toBe(100)
   })
 
   test('SMIL alternate mirrors keyframes, preserves property key times, and clamps keySplines', () => {

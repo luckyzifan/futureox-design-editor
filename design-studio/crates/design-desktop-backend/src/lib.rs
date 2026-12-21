@@ -12,16 +12,7 @@ pub mod catalog;
 mod font_collection;
 pub mod fonts;
 
-/// Lowercase hex for a digest; sha2 0.11 dropped LowerHex on Array outputs.
-pub(crate) fn digest_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
+pub(crate) use futureox_design_foundation::hex::encode_lower as digest_hex;
 
 mod file_session;
 mod large_document;
@@ -80,11 +71,7 @@ impl BackendError {
     pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
         let mut message = message.into();
         if message.len() > 4096 {
-            let mut end = 4096;
-            while !message.is_char_boundary(end) {
-                end -= 1;
-            }
-            message.truncate(end);
+            message.truncate(message.floor_char_boundary(4096));
             message.push('…');
         }
         Self { code, message }
@@ -507,16 +494,7 @@ pub(crate) fn valid_document_node_id(value: &str) -> bool {
 }
 
 pub(crate) fn validate_parsed_document(document: &Document) -> Result<()> {
-    fn uuid(value: &str) -> bool {
-        value.len() == 36
-            && value.bytes().enumerate().all(|(index, byte)| {
-                if [8, 13, 18, 23].contains(&index) {
-                    byte == b'-'
-                } else {
-                    byte.is_ascii_hexdigit()
-                }
-            })
-    }
+    use futureox_design_foundation::id::is_uuid_shaped as uuid;
     let mut pages = std::collections::HashSet::new();
     if !uuid(&document.id)
         || document.nodes.keys().any(|id| !valid_document_node_id(id))
@@ -698,7 +676,6 @@ pub(crate) fn exact_json_value_len(
     Ok(len)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn count_bounded_json(
     value: &impl Serialize,
     limit: usize,
@@ -796,41 +773,47 @@ pub(crate) fn bounded_json_hash(
     Ok((writer.len, digest_hex(&writer.hasher.finalize()[..])))
 }
 
+struct BoundedWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+impl BoundedWriter {
+    fn new(limit: usize, capacity: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(capacity),
+            limit,
+            exceeded: false,
+        }
+    }
+}
+impl Write for BoundedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() > self.limit.saturating_sub(self.bytes.len()) {
+            self.exceeded = true;
+            return Err(std::io::Error::other("JSON byte limit exceeded"));
+        }
+        if self.bytes.capacity().saturating_sub(self.bytes.len()) < buf.len() {
+            let target_extra = self.bytes.len().max(16 * 1024).max(buf.len());
+            let clamped_extra = target_extra.min(self.limit.saturating_sub(self.bytes.len()));
+            self.bytes
+                .try_reserve(clamped_extra)
+                .map_err(|_| std::io::Error::other("Document allocation failed"))?;
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 pub(crate) fn bounded_json(
     value: &impl Serialize,
     limit: usize,
     code: &'static str,
 ) -> Result<Vec<u8>> {
-    struct LimitedWriter {
-        bytes: Vec<u8>,
-        limit: usize,
-        exceeded: bool,
-    }
-    impl Write for LimitedWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            if buf.len() > self.limit.saturating_sub(self.bytes.len()) {
-                self.exceeded = true;
-                return Err(std::io::Error::other("JSON byte limit exceeded"));
-            }
-            if self.bytes.capacity().saturating_sub(self.bytes.len()) < buf.len() {
-                let target_extra = self.bytes.len().max(16 * 1024).max(buf.len());
-                let clamped_extra = target_extra.min(self.limit.saturating_sub(self.bytes.len()));
-                self.bytes
-                    .try_reserve(clamped_extra)
-                    .map_err(|_| std::io::Error::other("Document allocation failed"))?;
-            }
-            self.bytes.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut writer = LimitedWriter {
-        bytes: Vec::new(),
-        limit,
-        exceeded: false,
-    };
+    let mut writer = BoundedWriter::new(limit, 0);
     let ser_res = {
         let mut buffered = std::io::BufWriter::with_capacity(16 * 1024, &mut writer);
         serde_json::to_writer(&mut buffered, value)
@@ -863,36 +846,7 @@ pub(crate) fn bounded_json_framed_with_hash(
     if prefix.len() > limit {
         return Err(BackendError::new(code, "JSON byte limit exceeded"));
     }
-    struct FramedWriter {
-        bytes: Vec<u8>,
-        limit: usize,
-        exceeded: bool,
-    }
-    impl Write for FramedWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            if buf.len() > self.limit.saturating_sub(self.bytes.len()) {
-                self.exceeded = true;
-                return Err(std::io::Error::other("JSON byte limit exceeded"));
-            }
-            if self.bytes.capacity().saturating_sub(self.bytes.len()) < buf.len() {
-                let target_extra = self.bytes.len().max(16 * 1024).max(buf.len());
-                let clamped_extra = target_extra.min(self.limit.saturating_sub(self.bytes.len()));
-                self.bytes
-                    .try_reserve(clamped_extra)
-                    .map_err(|_| std::io::Error::other("Document allocation failed"))?;
-            }
-            self.bytes.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut writer = FramedWriter {
-        bytes: Vec::with_capacity(prefix.len().min(limit)),
-        limit,
-        exceeded: false,
-    };
+    let mut writer = BoundedWriter::new(limit, prefix.len().min(limit));
     writer.bytes.extend_from_slice(prefix);
     let embedded_start = writer.bytes.len();
     let ser_res = {
@@ -970,13 +924,22 @@ mod lock_safety_tests {
         })
         .join();
 
-        assert_eq!(backend.file_write_gate(&path).unwrap_err().code, "INTERNAL_ERROR");
-        assert_eq!(backend.poll_file(&path).unwrap_err().code, "INTERNAL_ERROR");
         assert_eq!(
-            backend.note_file_saved(&path, &"0".repeat(64)).unwrap_err().code,
+            backend.file_write_gate(&path).unwrap_err().code,
             "INTERNAL_ERROR"
         );
-        assert_eq!(backend.release_file(&path).unwrap_err().code, "INTERNAL_ERROR");
+        assert_eq!(backend.poll_file(&path).unwrap_err().code, "INTERNAL_ERROR");
+        assert_eq!(
+            backend
+                .note_file_saved(&path, &"0".repeat(64))
+                .unwrap_err()
+                .code,
+            "INTERNAL_ERROR"
+        );
+        assert_eq!(
+            backend.release_file(&path).unwrap_err().code,
+            "INTERNAL_ERROR"
+        );
         assert_eq!(backend.open(&path).unwrap_err().code, "INTERNAL_ERROR");
         let _ = std::fs::remove_dir_all(&root);
     }

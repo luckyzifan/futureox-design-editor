@@ -314,6 +314,41 @@ impl Pose {
             }
         }
     }
+    /// Consume an owned sampled pose instead of cloning its paint/stroke/effect
+    /// vectors into the target node (hot per-track path during animation).
+    fn apply_owned(self, n: &mut Node) {
+        n.transform = self.transform;
+        n.width = self.width;
+        n.height = self.height;
+        n.opacity = self.opacity;
+        n.radii = self.radii;
+        n.smoothing = self.smoothing;
+        n.arc = self.arc;
+        n.corner_radius = self.corner_radius;
+        n.fills = self.fills;
+        n.strokes = self.strokes;
+        n.effects = self.effects;
+        n.network = self.network;
+        n.vector_geometry = self.vector_geometry;
+        if let Some(gap) = self.layout_gap
+            && let Some(layout) = n.layout.as_mut()
+            && layout.mode != crate::layout::Flow::None
+        {
+            layout.gap = gap;
+        }
+        if let Some(sp) = self.spatial {
+            match n.spatial.as_mut() {
+                Some(existing) => existing.pose = Some(sp),
+                None => {
+                    n.spatial = Some(Box::new(crate::spatial::SpatialEffects {
+                        pose: Some(sp),
+                        perspective: None,
+                        preserve3d: false,
+                    }));
+                }
+            }
+        }
+    }
     fn validate(
         &self,
         base: &Node,
@@ -454,9 +489,15 @@ impl Pose {
                 return Err("Invalid animated effect".into());
             }
         }
-        let mut probe = base.clone();
-        self.apply(&mut probe);
-        probe.validate_strokes()?;
+        if self.strokes.iter().any(|s| !s.width_profile.is_empty()) {
+            let mut probe = base.clone();
+            self.apply(&mut probe);
+            probe.validate_strokes()?;
+        } else {
+            for stroke in &self.strokes {
+                crate::stroke::validate(stroke)?;
+            }
+        }
         if let Some(geometry) = &self.vector_geometry {
             if self.kind != "vector" || self.network.is_some() {
                 return Err("Invalid animated vector representation".into());
@@ -589,8 +630,17 @@ impl MotionPath {
             (x, y, dx, dy)
         };
 
+        if u <= 0. {
+            let (x, y, dx, dy) = eval_cubic(0, 0.);
+            return Some((
+                clamp_finite(x, -1e7, 1e7),
+                clamp_finite(y, -1e7, 1e7),
+                dy.atan2(dx),
+            ));
+        }
         let total_samples = seg_count * STEPS_PER_SEG;
-        let mut lengths = Vec::with_capacity(total_samples + 1);
+        // Typical motion paths fit inline; long paths spill directly to the exact heap capacity.
+        let mut lengths = smallvec::SmallVec::<[f64; 256]>::with_capacity(total_samples + 1);
         lengths.push(0.0f64);
         let mut prev_x = self.points[0].x;
         let mut prev_y = self.points[0].y;
@@ -652,7 +702,9 @@ impl MotionBlur {
             || !(0. ..=360.).contains(&self.shutter_angle)
             || !(2..=8).contains(&self.samples)
         {
-            return Err("Invalid motion blur settings (shutterAngle 0..=360, samples 2..=8)".into());
+            return Err(
+                "Invalid motion blur settings (shutterAngle 0..=360, samples 2..=8)".into(),
+            );
         }
         Ok(())
     }
@@ -878,12 +930,12 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             .iter()
             .find(|p| p.id == clip.page_id)
             .ok_or("Animation page is missing")?;
-        let mut descendants = HashSet::new();
-        let mut pending = page.children.clone();
+        let mut descendants: HashSet<&str> = HashSet::new();
+        let mut pending: Vec<&str> = page.children.iter().map(String::as_str).collect();
         while let Some(id) = pending.pop() {
-            if descendants.insert(id.clone()) {
-                let node = doc.nodes.get(&id).ok_or("Animation layer is missing")?;
-                pending.extend(node.children.clone());
+            if descendants.insert(id) {
+                let node = doc.nodes.get(id).ok_or("Animation layer is missing")?;
+                pending.extend(node.children.iter().map(String::as_str));
             }
         }
         if let Some(motion) = &clip.motion {
@@ -902,7 +954,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             }
             let mut trimmed = HashSet::new();
             for track in &motion.path_trims {
-                if !descendants.contains(&track.node_id) || !trimmed.insert(&track.node_id) {
+                if !descendants.contains(track.node_id.as_str())
+                    || !trimmed.insert(track.node_id.as_str())
+                {
                     return Err("Invalid or duplicate path trim target".into());
                 }
                 total += track.validate(
@@ -918,9 +972,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             }
             let mut styled = HashSet::new();
             for track in &motion.text_animations {
-                if !descendants.contains(&track.node_id)
+                if !descendants.contains(track.node_id.as_str())
                     || doc.nodes[&track.node_id].kind != "text"
-                    || !styled.insert(&track.node_id)
+                    || !styled.insert(track.node_id.as_str())
                 {
                     return Err("Invalid or duplicate text animation target".into());
                 }
@@ -940,8 +994,8 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 .nodes
                 .get(&track.node_id)
                 .ok_or("Animation target is missing")?;
-            if !descendants.contains(&track.node_id)
-                || !targets.insert(&track.node_id)
+            if !descendants.contains(track.node_id.as_str())
+                || !targets.insert(track.node_id.as_str())
                 || track.rotation_turns.unsigned_abs() > 16
                 || track.keyframes.is_empty()
                 || track.keyframes.len() > 256
@@ -956,7 +1010,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 return Err("Animation keyframe budget exceeded".into());
             }
             let mut previous = None;
-            for key in &track.keyframes {
+            for (key_index, key) in track.keyframes.iter().enumerate() {
                 if !key.time_ms.is_finite()
                     || key.time_ms < 0.
                     || key.time_ms > clip.duration_ms
@@ -977,7 +1031,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                         return Err("Animated vector budget exceeded".into());
                     }
                 }
-                if !compatible(&track.keyframes[0].value, &key.value) {
+                if key_index > 0 && !compatible(&track.keyframes[0].value, &key.value) {
                     return Err("Keyframes require matching paint, effect and vector topology; reflection changes need separate layers".into());
                 }
             }
@@ -1166,21 +1220,39 @@ pub(crate) fn interpolate(
     if t == 1. {
         return b.clone();
     }
-    let mut out = a.clone();
-    out.width = clamp_finite(mix(a.width, b.width, t), 0.01, 1e7);
-    out.height = clamp_finite(mix(a.height, b.height, t), 0.01, 1e7);
-    out.transform = transform_around_pivot(
-        a.transform,
-        b.transform,
-        t,
-        turns,
-        [a.width * 0.5, a.height * 0.5],
-        [b.width * 0.5, b.height * 0.5],
-        [out.width * 0.5, out.height * 0.5],
-    );
-    out.opacity = clamp_finite(mix(a.opacity, b.opacity, t), 0., 1.);
-    out.smoothing = clamp_finite(mix(a.smoothing, b.smoothing, t), 0., 1.);
-    out.corner_radius = clamp_finite(mix(a.corner_radius, b.corner_radius, t), 0., 1e7);
+    let width = clamp_finite(mix(a.width, b.width, t), 0.01, 1e7);
+    let height = clamp_finite(mix(a.height, b.height, t), 0.01, 1e7);
+    let mut out = Pose {
+        kind: a.kind.clone(),
+        transform: transform_around_pivot(
+            a.transform,
+            b.transform,
+            t,
+            turns,
+            [a.width * 0.5, a.height * 0.5],
+            [b.width * 0.5, b.height * 0.5],
+            [width * 0.5, height * 0.5],
+        ),
+        width,
+        height,
+        opacity: clamp_finite(mix(a.opacity, b.opacity, t), 0., 1.),
+        radii: a.radii,
+        smoothing: clamp_finite(mix(a.smoothing, b.smoothing, t), 0., 1.),
+        arc: a.arc,
+        corner_radius: clamp_finite(mix(a.corner_radius, b.corner_radius, t), 0., 1e7),
+        fills: a
+            .fills
+            .iter()
+            .zip(&b.fills)
+            .map(|(a, b)| paint(a, b, t, settings))
+            .collect(),
+        strokes: a.strokes.clone(),
+        effects: a.effects.clone(),
+        network: a.network.clone(),
+        vector_geometry: a.vector_geometry.clone(),
+        layout_gap: a.layout_gap,
+        spatial: a.spatial.clone(),
+    };
     if a.arc.is_some() || b.arc.is_some() {
         let full = crate::scene::EllipseArc {
             start_angle: 0.,
@@ -1200,12 +1272,6 @@ pub(crate) fn interpolate(
         });
     }
     out.radii = std::array::from_fn(|i| clamp_finite(mix(a.radii[i], b.radii[i], t), 0., 1e7));
-    out.fills = a
-        .fills
-        .iter()
-        .zip(&b.fills)
-        .map(|(a, b)| paint(a, b, t, settings))
-        .collect();
     for ((s, a), b) in out.strokes.iter_mut().zip(&a.strokes).zip(&b.strokes) {
         s.width = clamp_finite(mix(a.width, b.width, t), 0., 4096.);
         s.dash_offset = clamp_finite(mix(a.dash_offset, b.dash_offset, t), -1e7, 1e7);
@@ -1453,7 +1519,7 @@ pub(crate) fn sample_validated(
             .get_mut(&track.node_id)
             .ok_or("Animation target disappeared")?;
         value.validate(node, doc.color_management, doc.schema_version)?;
-        value.apply(node);
+        value.apply_owned(node);
     }
     // Item spacing is part of the frame pose. Reflow the animated stacks so
     // Hug sizing and flow children (including tracked nodes) follow the
@@ -1594,7 +1660,13 @@ mod ae_motion_tests {
             },
         )
         .unwrap();
-        let sp = mid.nodes["n1"].spatial.as_ref().unwrap().pose.as_ref().unwrap();
+        let sp = mid.nodes["n1"]
+            .spatial
+            .as_ref()
+            .unwrap()
+            .pose
+            .as_ref()
+            .unwrap();
         assert!((sp.rotate_x - 20.0).abs() < 1e-6);
         assert!((sp.rotate_y - -30.0).abs() < 1e-6);
         assert!((sp.rotate_z - 45.0).abs() < 1e-6);
@@ -1678,7 +1750,10 @@ mod ae_motion_tests {
         assert!((m[4] - 100.0).abs() < 0.5, "expected x ~ 100, got {}", m[4]);
         assert!((m[5] - 150.0).abs() < 0.5, "expected y ~ 150, got {}", m[5]);
         let angle_mid = m[1].atan2(m[0]).to_degrees();
-        assert!(angle_mid.abs() < 2.0, "expected tangent ~ 0 deg, got {angle_mid}");
+        assert!(
+            angle_mid.abs() < 2.0,
+            "expected tangent ~ 0 deg, got {angle_mid}"
+        );
 
         let (early, _) = sample(
             &doc,
@@ -1690,10 +1765,18 @@ mod ae_motion_tests {
         .unwrap();
         let em = early.nodes["n1"].transform.0;
         let angle_early = em[1].atan2(em[0]).to_degrees();
-        assert!(angle_early > 45.0, "expected steep upward tangent early, got {angle_early}");
+        assert!(
+            angle_early > 45.0,
+            "expected steep upward tangent early, got {angle_early}"
+        );
 
         // Reject malformed path with fewer than 2 points.
-        doc.animations[0].tracks[0].motion_path.as_mut().unwrap().points.pop();
+        doc.animations[0].tracks[0]
+            .motion_path
+            .as_mut()
+            .unwrap()
+            .points
+            .pop();
         assert!(validate(&doc).is_err());
     }
 

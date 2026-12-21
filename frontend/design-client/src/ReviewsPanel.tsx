@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
 import { translateProfessional, useProfessionalDialogText } from './professional-dialog-messages'
@@ -52,7 +53,7 @@ import { apply, inverse, worldMatrix } from './geometry'
 import { worldToScreen, type CanvasCamera } from './canvas-camera'
 import { commitPendingEdits, registerPendingEdit, pendingEditsChanged } from './pending-edits'
 import { download } from './persistence'
-import { filename } from './export'
+import { filename } from './export-names'
 import {
   defaultReviewAuthor,
   exportReviewsToCsv,
@@ -134,7 +135,13 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     figmaResolved,
   } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
-  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
+  const s = useEditorPanelSlice(editor, panel => ({
+      doc: panel.doc,
+      page: panel.page,
+      tool: panel.tool,
+      commentDraft: panel.commentDraft,
+      commentSelection: panel.commentSelection,
+    })),
     [text, setText] = useState(''),
     [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'resolved'>('open'),
     [kindFilter, setKindFilter] = useState<'all' | 'comment' | 'annotation'>('all'),

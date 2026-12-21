@@ -49,6 +49,7 @@ import { createSketchHostSupport } from './sketch-host'
 import { handleSketchSessionVariable } from './sketch-session-variables'
 import type { SketchProcessRunner } from './sketch-process'
 import { unpackHostBinaryMessage } from './plugin-binary-message'
+import { decodePluginBase64, encodePluginBase64 } from './plugin-base64'
 import { matchSystemFont, parseFontStyle, styleName } from './system-font-style'
 import { figmaType, supportsBackgrounds } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
@@ -89,7 +90,7 @@ import { handleSketchPathHostOp } from './sketch-path-compat'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { applyFigmaMaskAssignment, figmaMaskType } from './figma-masks'
 import { transformWriteMirrorsStaged } from './figma-plugin-staged-transform'
-import { fillBindingWrites, variableBindPath, attachFillBindings } from './figma-variable-bind'
+import { fillBindingWrites, variableBindPath, attachFillBindings, colorVariableAlphas } from './figma-variable-bind'
 type Assignment = { key: string; value: unknown }
 type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
 type Command =
@@ -426,6 +427,26 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (options.isModeCurrent && !options.isModeCurrent())
       throw new PluginApiError('editor_mode_changed', 'The editor mode changed while the plugin was running')
   }
+  function assertCallable() {
+    if (closed) throw new PluginClosed(closeMessage)
+    if (suspendedPrompt) throw new PluginPromptSuspend()
+    failIfReplaced()
+  }
+  function enterHostCall(op: string) {
+    assertCallable()
+    calls += 1
+    if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
+    if (IRREVERSIBLE_REPLAY_OPS.has(op)) irreversibleSideEffect = true
+  }
+  function admitImageBytes(bytes: Uint8Array, base64: string): string {
+    const hash = imageContentId(bytes)
+    const mime = imageMime(bytes)
+    if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp')
+      throw new PluginApiError('unsupported_api', 'createImage accepts PNG, JPEG, or WebP. The document does not admit a GIF data URL.')
+    images.set(hash, { mime, bytes, base64 })
+    imageUrls.set(dataUrlForImage(mime, base64), hash)
+    return hash
+  }
   function requireDesignWrite() {
     if (mode === 'inspect' || mode === 'codegen')
       throw new PluginApiError('permission_denied', 'Dev inspection and codegen plugins cannot edit the design')
@@ -517,7 +538,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     // invalid write throws immediately and never poisons commands[].
     const current = workingForValidation(id)
     const candidate = cloneWorking(current)
-    applyAssignment(candidate, { key, value }, {}, id, true)
+    applyAssignment(candidate, { key, value }, {}, id, true, null, commands)
     // A fills write carries paint-level variable bindings on the paints (#4723).
     // They are validated before anything is queued, like the setter above, so an
     // invalid alias throws immediately and never poisons commands[].
@@ -877,7 +898,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     patch: Record<string, unknown>,
     nodeId?: string,
     _dryRun = false,
-    parentLayoutMode: AutoLayout['mode'] | null = null,
+    parentLayoutMode: AutoLayout['mode'] | null = null, variableCommands?: Command[],
   ) {
     const { key, value } = assignment
     if (key === 'name') patch.name = shortText(value, 'name', 200)
@@ -902,7 +923,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (!blend) throw new PluginApiError('unsupported_api', `Blend mode ${String(value)} is not available`)
       patch.blend = blend
     } else if (key === 'fills') {
-      working.fills = mapNodeFills(value, images, nodeId, working.fills, figmaDocumentColorSpace(editor.authoredDocument))
+      working.fills = mapNodeFills(value, images, nodeId, working.fills, figmaDocumentColorSpace(editor.authoredDocument), variableId => colorVariableAlphas(editor.authoredDocument, variableCommands ?? commands, variableId, nodeId, figmaDocumentColorSpace(editor.authoredDocument)), nodeId ? editor.authoredDocument.nodes[nodeId]?.bindings : undefined)
       patch.fills = working.fills
     } else if (key === SKETCH_FILL_ENABLED_KEY) {
       applySketchFillEnabledAssignment(working, value, patch)
@@ -1242,9 +1263,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (key === 'width') patch.width = working.width
     if (key === 'height') patch.height = working.height
   }
-  function compileAssignments(working: Working, assignments: Assignment[], nodeId?: string, parentLayoutMode: AutoLayout['mode'] | null = null) {
+  function compileAssignments(working: Working, assignments: Assignment[], nodeId?: string, parentLayoutMode: AutoLayout['mode'] | null = null, variableCommands?: Command[]) {
     const patch: Record<string, unknown> = {}
-    for (const assignment of assignments) applyAssignment(working, assignment, patch, nodeId, false, parentLayoutMode)
+    for (const assignment of assignments) applyAssignment(working, assignment, patch, nodeId, false, parentLayoutMode, variableCommands)
     return patch
   }
   function compile(
@@ -1278,7 +1299,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             ]
           : command.assignments
         parentById.set(command.id, page)
-        const patch = compileAssignments(working, listAssignments, command.id, parentLayoutModeOf(command.id))
+        const patch = compileAssignments(working, listAssignments, command.id, parentLayoutModeOf(command.id), list)
         if (command.kind === 'vector') patch.network = { vertices: [], edges: [], fillRule: 'nonzero' }
         synthetic.set(command.id, working); childOrder.create(command.id, page)
         ops.push({
@@ -1306,7 +1327,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
       } else if (command.type === 'update') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
-        const patch = compileAssignments(working, command.assignments, command.id, parentLayoutModeOf(command.id))
+        const patch = compileAssignments(working, command.assignments, command.id, parentLayoutModeOf(command.id), list)
         synthetic.set(command.id, working)
         const currentParent = parentById.get(command.id)
         if (
@@ -2192,18 +2213,29 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       return request
     },
     limits: hostLimits,
+    base64EncodeBytes(bytes: Uint8Array): string {
+      assertCallable()
+      if (bytes.byteLength > hostLimits.base64Bytes) throw new PluginApiError('plugin_limit', 'base64Encode input is too large')
+      return encodePluginBase64(bytes)
+    },
+    base64DecodeText(text: string): Uint8Array {
+      assertCallable()
+      if (text.length > hostLimits.base64Chars) throw new PluginApiError('plugin_limit', 'base64Decode input is too large')
+      return decodePluginBase64(text)
+    },
+    createImageBytes(bytes: Uint8Array): string {
+      enterHostCall('imageCreate')
+      if (!bytes.length) throw new PluginApiError('invalid_value', 'createImage expects image bytes')
+      if (bytes.length > hostLimits.imageBytes) throw new PluginApiError('plugin_limit', `Plugin images are limited to ${Math.round(hostLimits.imageBytes / 1024)} KiB`)
+      return admitImageBytes(bytes, encodePluginBase64(bytes))
+    },
     matchSystemFont,
     reuseImportedSystemFont,
     hasDocumentFamily: (family: string) => resolveFamilyDoc(family) !== null,
     importSystemFont,
     captureRasterExport,
     call(op: string, payload: unknown): unknown {
-      if (closed) throw new PluginClosed(closeMessage)
-      if (suspendedPrompt) throw new PluginPromptSuspend()
-      failIfReplaced()
-      calls += 1
-      if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
-      if (IRREVERSIBLE_REPLAY_OPS.has(op)) irreversibleSideEffect = true
+      enterHostCall(op)
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
       if (op === 'sketchFormatDate') {
         if (!formatSketchDate) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
@@ -3422,13 +3454,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         const bytes = new Uint8Array(binary.length)
         for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-        const hash = imageContentId(bytes)
-        const mime = imageMime(bytes)
-        if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp')
-          throw new PluginApiError('unsupported_api', 'createImage accepts PNG, JPEG, or WebP. The document does not admit a GIF data URL.')
-        images.set(hash, { mime, bytes, base64 })
-        imageUrls.set(dataUrlForImage(mime, base64), hash)
-        return { hash }
+        return { hash: admitImageBytes(bytes, base64) }
       }
       if (op === 'imageFind' || op === 'imageBytes' || op === 'imageSize') {
         const hash = shortText(body.hash, 'hash', 80)

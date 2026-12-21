@@ -1358,9 +1358,6 @@ impl Engine {
     pub fn image_data(&mut self, uri: &str) -> Result<Arc<Surface>, String> {
         self.images.image(uri)
     }
-    pub fn image_at_level(&mut self, uri: &str, level: u32) -> Result<Arc<Surface>, String> {
-        self.images.image_at(uri, level)
-    }
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn image_at_selected_level(
         &mut self,
@@ -1413,8 +1410,6 @@ impl Engine {
     pub fn image_mips(&self) -> bool {
         self.images.mips_enabled()
     }
-    /// Compatibility hook: normal display no longer memoises quality loss.
-    pub fn clear_degraded_scopes(&mut self) {}
     pub fn load_document(&mut self, json: &str) -> Result<(), String> {
         self.admit_document_json(json, true).map(|_| ())
     }
@@ -3791,8 +3786,11 @@ impl Engine {
         // payload allocations. Derived snapshots and packet preparation can
         // then recognize a retained image without copying/hash-scanning it at
         // every camera. This changes no serialized value or resource grant.
-        let mut image_owners =
-            std::collections::HashMap::<std::sync::Arc<str>, std::sync::Arc<str>>::new();
+        let mut image_owners = std::collections::HashMap::<
+            std::sync::Arc<str>,
+            std::sync::Arc<str>,
+            foldhash::quality::RandomState,
+        >::with_hasher(foldhash::quality::RandomState::default());
         if local_nodes.is_none() {
             for n in doc.nodes.values_mut() {
                 n.compact_storage();
@@ -4142,7 +4140,9 @@ impl Engine {
                     .zip(sampled.nodes.get(id))
                     .is_some_and(|(a, b)| a.same_geometry(b))
             });
-            crate::curve_boolean::resolve_with_fonts(&mut sampled, &self.fonts)?;
+            if crate::curve_boolean::has_boolean_operations(&sampled) {
+                crate::curve_boolean::resolve_with_fonts(&mut sampled, &self.fonts)?;
+            }
             crate::repeat::resolve(&mut sampled)?;
             crate::vector_brush::resolve_layers(&mut sampled)?;
             crate::connectors::resolve_labels(&mut sampled, Some(&self.fonts))?;
@@ -8665,7 +8665,7 @@ mod image_payload_owner_tests;
 fn integer_page_root_device_shift(
     source: &Document,
     transforms: &std::collections::BTreeMap<String, Transform>,
-    page_roots: &HashSet<String>,
+    page_roots: &HashSet<String, foldhash::quality::RandomState>,
     zoom: Option<f64>,
 ) -> Option<(i32, i32)> {
     let zoom = zoom.filter(|zoom| zoom.is_finite() && *zoom > 0.)?;

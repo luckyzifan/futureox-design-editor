@@ -54,7 +54,8 @@ pub struct EncodeReceipt {
     pub container: VideoContainer,
 }
 
-pub fn encode_png_sequence(
+#[cfg(test)]
+fn encode_png_sequence(
     request: &EncodePngSequence<'_>,
     cancel: &AtomicBool,
 ) -> Result<EncodeReceipt, String> {
@@ -138,13 +139,17 @@ pub fn encode_png_sequence_with_audio(
     })
 }
 
-/// Fixed argv after the executable. Exposed so tests can see that a path is one
-/// argument and that the codec flags are not a shell string.
-pub fn encode_plan(request: &EncodePngSequence<'_>) -> Result<EncodePlan, String> {
+/// Fixed argv after the executable (test-visible so a path stays one argument
+/// and the codec flags are not a shell string).
+#[cfg(test)]
+fn encode_plan(request: &EncodePngSequence<'_>) -> Result<EncodePlan, String> {
     encode_plan_with_audio(request, None)
 }
 
-fn encode_plan_with_audio(request: &EncodePngSequence<'_>, audio: Option<&Path>) -> Result<EncodePlan, String> {
+fn encode_plan_with_audio(
+    request: &EncodePngSequence<'_>,
+    audio: Option<&Path>,
+) -> Result<EncodePlan, String> {
     if request.timeout < Duration::from_millis(1) || request.timeout > MAX_TIMEOUT {
         return Err("invalid encode timeout".into());
     }
@@ -192,26 +197,41 @@ fn encode_plan_with_audio(request: &EncodePngSequence<'_>, audio: Option<&Path>)
     }
     let pattern = sequence_pattern(&frames_dir)?;
     let output_text = path_text(&output)?;
-    let audio = audio.map(|path| {
-        let path = require_absolute_file(path, "mixed audio")?;
-        if path.parent() != Some(output_parent.as_path()) || path.file_name().and_then(|name| name.to_str()) != Some("mixed.wav") {
-            return Err("Mixed audio must be a host-staged wave file".into());
-        }
-        let bytes = fs::metadata(&path).map_err(|_| "Mixed audio is missing")?.len();
-        if bytes > 4 * 1024 * 1024 {
-            return Err("Mixed audio exceeds its byte budget".into());
-        }
-        let header = read_prefix(&path, 44)?;
-        let samples = u32::try_from(bytes.saturating_sub(44)).map_err(|_| "Invalid audio length")?;
-        if header.len() != 44 || &header[0..4] != b"RIFF" || &header[8..16] != b"WAVEfmt "
-            || header[16..36] != [16, 0, 0, 0, 1, 0, 2, 0, 128, 187, 0, 0, 0, 238, 2, 0, 4, 0, 16, 0]
-            || &header[36..40] != b"data" || header[4..8] != (samples + 36).to_le_bytes()
-            || header[40..44] != samples.to_le_bytes() || samples == 0 || !samples.is_multiple_of(4)
-        {
-            return Err("Mixed audio must be canonical stereo PCM wave data".into());
-        }
-        path_text(&path)
-    }).transpose()?;
+    let audio = audio
+        .map(|path| {
+            let path = require_absolute_file(path, "mixed audio")?;
+            if path.parent() != Some(output_parent.as_path())
+                || path.file_name().and_then(|name| name.to_str()) != Some("mixed.wav")
+            {
+                return Err("Mixed audio must be a host-staged wave file".into());
+            }
+            let bytes = fs::metadata(&path)
+                .map_err(|_| "Mixed audio is missing")?
+                .len();
+            if bytes > 4 * 1024 * 1024 {
+                return Err("Mixed audio exceeds its byte budget".into());
+            }
+            let header = read_prefix(&path, 44)?;
+            let samples =
+                u32::try_from(bytes.saturating_sub(44)).map_err(|_| "Invalid audio length")?;
+            if header.len() != 44
+                || &header[0..4] != b"RIFF"
+                || &header[8..16] != b"WAVEfmt "
+                || header[16..36]
+                    != [
+                        16, 0, 0, 0, 1, 0, 2, 0, 128, 187, 0, 0, 0, 238, 2, 0, 4, 0, 16, 0,
+                    ]
+                || &header[36..40] != b"data"
+                || header[4..8] != (samples + 36).to_le_bytes()
+                || header[40..44] != samples.to_le_bytes()
+                || samples == 0
+                || !samples.is_multiple_of(4)
+            {
+                return Err("Mixed audio must be canonical stereo PCM wave data".into());
+            }
+            path_text(&path)
+        })
+        .transpose()?;
     let mut args = vec![
         "-y".into(),
         "-hide_banner".into(),
@@ -225,8 +245,16 @@ fn encode_plan_with_audio(request: &EncodePngSequence<'_>, audio: Option<&Path>)
         pattern,
     ];
     if let Some(path) = &audio {
-        args.extend(["-f".into(), "wav".into(), "-i".into(), path.clone(),
-            "-map".into(), "0:v:0".into(), "-map".into(), "1:a:0".into()]);
+        args.extend([
+            "-f".into(),
+            "wav".into(),
+            "-i".into(),
+            path.clone(),
+            "-map".into(),
+            "0:v:0".into(),
+            "-map".into(),
+            "1:a:0".into(),
+        ]);
     }
     args.extend([
         "-frames:v".into(),
@@ -264,10 +292,17 @@ fn encode_plan_with_audio(request: &EncodePngSequence<'_>, audio: Option<&Path>)
         ]),
     }
     if audio.is_some() {
-        args.extend(["-c:a".into(), match request.container {
-            VideoContainer::Mp4 => "aac",
-            VideoContainer::Webm => "libopus",
-        }.into(), "-b:a".into(), "128k".into(), "-shortest".into()]);
+        args.extend([
+            "-c:a".into(),
+            match request.container {
+                VideoContainer::Mp4 => "aac",
+                VideoContainer::Webm => "libopus",
+            }
+            .into(),
+            "-b:a".into(),
+            "128k".into(),
+            "-shortest".into(),
+        ]);
     } else {
         args.push("-an".into());
     }
@@ -740,7 +775,9 @@ esac
         })
         .unwrap();
         assert!(
-            plan.args.iter().any(|arg| arg == "scale=ceil(iw/2)*2:ceil(ih/2)*2"),
+            plan.args
+                .iter()
+                .any(|arg| arg == "scale=ceil(iw/2)*2:ceil(ih/2)*2"),
             "expected scale filter without black padding: {:?}",
             plan.args
         );

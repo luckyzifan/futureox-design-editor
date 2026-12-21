@@ -1,5 +1,5 @@
 import { desktopBridge, type DesktopClipboard } from './desktop'
-import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
+import { base64ToBytes, bytesToDataUrl, readBlobBytes, utf8ByteLength } from './shared/encoding'
 
 export const MAX_CLIPBOARD_BYTES = 32 * 1024 * 1024
 export const MAX_CLIPBOARD_IMAGE_BYTES = 24 * 1024 * 1024
@@ -56,10 +56,7 @@ export function extractInlineSvg(html: string) {
 function extractHtmlClipboard(html: string): DesktopClipboard | { htmlSvg: string } | { htmlPng: string } | null {
   const graph = /data-forma-nodes=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1]
   if (graph && graph.length % 4 !== 1 && base64Re.test(graph)) {
-    const binary = atob(graph)
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-    return { forma: new TextDecoder().decode(bytes) }
+    return { forma: new TextDecoder().decode(base64ToBytes(graph)) }
   }
   const bufferMatch = figmaBufferRe.exec(html)
   if (bufferMatch) {
@@ -80,7 +77,7 @@ function extractHtmlClipboard(html: string): DesktopClipboard | { htmlSvg: strin
 }
 
 export function assertClipboardSize(value: string) {
-  if (new TextEncoder().encode(value).byteLength > MAX_CLIPBOARD_BYTES) throw new Error('剪贴板内容超过 32 MiB')
+  if (utf8ByteLength(value) > MAX_CLIPBOARD_BYTES) throw new Error('剪贴板内容超过 32 MiB')
 }
 function unsupported(error: unknown) { return error instanceof Error && error.name === 'NotSupportedError' }
 async function imageDataUrl(blob: Blob, mime: string) {
@@ -175,10 +172,7 @@ export async function writeWebGraphClipboard(
     }
     if (extra?.image && /^data:image\/png;base64,/.test(extra.image)) {
       const b64 = extra.image.slice('data:image/png;base64,'.length)
-      const binary = atob(b64)
-      const bytes = new Uint8Array(binary.length)
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-      items['image/png'] = new Blob([bytes], { type: 'image/png' })
+      items['image/png'] = new Blob([base64ToBytes(b64)], { type: 'image/png' })
     }
     try {
       await clipboard.write([new ClipboardItem(items)])

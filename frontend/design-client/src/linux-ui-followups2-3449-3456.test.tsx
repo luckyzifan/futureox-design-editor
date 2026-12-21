@@ -108,7 +108,7 @@ test('#3450 zh-CN assistant note keeps 密钥 wording and the English catalog se
     .some(item => item.textContent === translateProfessional(expected, 'en'))).toBe(true)
 })
 
-test('#3454 画布辅助 界面语言 / 外观 / 界面缩放 use in-app listboxes', async () => {
+test('#3454 画布辅助 界面语言 / 画布 / 界面缩放 use in-app listboxes without duplicate Appearance', async () => {
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
   const editor = makeEditor()
   await mount(<SettingsDialog editor={editor} initialSection="canvas" onClose={() => {}} />)
@@ -120,25 +120,13 @@ test('#3454 画布辅助 界面语言 / 外观 / 界面缩放 use in-app listbox
   expect(language.getAttribute('role')).toBe('combobox')
   expect(language.getAttribute('aria-label')).toBe('界面语言')
   expect(language.textContent).toContain('简体中文')
-  const appearance = panel.querySelector<HTMLButtonElement>('[data-testid="sketchAppearance"]')!
-  expect(appearance.getAttribute('role')).toBe('combobox')
-  expect(appearance.getAttribute('aria-label')).toBe('外观')
-  expect(appearance.textContent).toContain('系统默认')
+  // Appearance is owned by the primary tab; the Canvas aids tab must not repeat it.
+  expect(panel.querySelector('[data-testid="sketchAppearance"]')).toBeNull()
+  expect(panel.textContent).not.toContain('外观')
   const scale = panel.querySelector<HTMLButtonElement>('[data-testid="interface-scale-select"]')!
   expect(scale.getAttribute('role')).toBe('combobox')
   expect(scale.getAttribute('aria-label')).toBe('界面缩放')
   expect(scale.textContent).toContain('100%')
-
-  await act(async () => { appearance.click() })
-  const appearanceMenu = dialog.querySelector<HTMLElement>('[data-testid="sketchAppearance-menu"]')!
-  expect(appearanceMenu.getAttribute('role')).toBe('listbox')
-  expect(appearanceMenu.className).toContain('app-select-menu')
-  expect(appearanceMenu.closest('[role="dialog"]')).toBe(dialog)
-  expect([...appearanceMenu.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.textContent))
-    .toEqual(['系统默认', '浅色', '深色'])
-  await act(async () => { appearanceMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="dark"]')!.click() })
-  expect(interfacePreference.getSnapshot().sketchAppearance).toBe('dark')
-  expect(appearance.textContent).toContain('深色')
 
   await act(async () => { scale.click() })
   const scaleMenu = dialog.querySelector<HTMLElement>('[data-testid="interface-scale-menu"]')!

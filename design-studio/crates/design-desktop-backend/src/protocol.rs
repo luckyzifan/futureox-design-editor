@@ -41,6 +41,11 @@ fn parse_params<T: DeserializeOwned>(params: &RawValue) -> Result<T> {
         .map_err(|e| BackendError::new("INVALID_REQUEST", format!("Invalid parameters: {e}")))
 }
 
+fn parse_borrowed_params<'a, T: Deserialize<'a>>(params: &'a RawValue) -> Result<T> {
+    serde_json::from_str(params.get())
+        .map_err(|e| BackendError::new("INVALID_REQUEST", format!("Invalid parameters: {e}")))
+}
+
 fn output(value: impl Serialize) -> Result<Value> {
     serde_json::to_value(value).map_err(|e| BackendError::new("INTERNAL_ERROR", e.to_string()))
 }
@@ -511,9 +516,17 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
         "workspace.emptyTrash" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct EmptyTrash {}
-            parse_params::<EmptyTrash>(params)?;
-            output(backend.workspace()?.empty_trash().await?)
+            struct EmptyTrash {
+                #[serde(default)]
+                session_id: Option<String>,
+            }
+            let request = parse_params::<EmptyTrash>(params)?;
+            output(
+                backend
+                    .workspace()?
+                    .empty_trash_with_session(request.session_id.as_deref())
+                    .await?,
+            )
         }
         "workspace.revisions" => {
             #[derive(Deserialize)]
@@ -521,11 +534,17 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
             struct Revisions {
                 id: String,
                 before_revision: Option<i64>,
+                #[serde(default)]
+                milestones_only: bool,
             }
             let request = parse_params::<Revisions>(params)?;
             backend
                 .workspace()?
-                .revisions(&request.id, request.before_revision)
+                .revisions_filtered(
+                    &request.id,
+                    request.before_revision,
+                    request.milestones_only,
+                )
                 .await
         }
         "workspace.restore" => {
@@ -716,10 +735,13 @@ fn dispatch(
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct SaveParams {
+    struct SaveParams<'a> {
         path: PathBuf,
         directory_id: Option<String>,
-        document: Box<RawValue>,
+        // Borrow the raw document span from the request frame instead of
+        // copying the whole document into a second Box<RawValue>.
+        #[serde(borrow)]
+        document: &'a RawValue,
         // Value rather than Option makes an omitted baseline an invalid request.
         expected_hash: Value,
     }
@@ -878,7 +900,7 @@ fn dispatch(
             Ok(result)
         }
         "save" => {
-            let request = parse_params::<SaveParams>(params)?;
+            let request = parse_borrowed_params::<SaveParams<'_>>(params)?;
             if !request.expected_hash.is_null() && !request.expected_hash.is_string() {
                 return Err(BackendError::new(
                     "INVALID_REQUEST",
@@ -889,7 +911,7 @@ fn dispatch(
             backend.file_write_gate(&request.path)?;
             let mut saved = crate::storage::save_raw_guarded(
                 &request.path,
-                &request.document,
+                request.document,
                 request.expected_hash.as_str(),
                 || check_directory(backend, request.directory_id.as_deref(), &request.path),
             )?;
@@ -1252,6 +1274,40 @@ mod tests {
         let allowed = handle_sqlite_request(&backend, label, &cancel).await;
         assert!(allowed.error.is_none(), "{:?}", allowed.error);
         assert_eq!(allowed.result.unwrap()["isMilestone"], true);
+        let trash = sqlite_request(
+            "workspace.trash",
+            json!({"id": id, "expectedRevision": 2, "mutationId": "trash-for-empty", "deleted": true, "sessionId": writer}),
+        );
+        let trashed = handle_sqlite_request(&backend, trash, &cancel).await;
+        assert!(trashed.error.is_none(), "{:?}", trashed.error);
+        let empty_denied = handle_sqlite_request(
+            &backend,
+            sqlite_request("workspace.emptyTrash", json!({})),
+            &cancel,
+        )
+        .await;
+        assert_eq!(empty_denied.error.unwrap().code, "WORKSPACE_LOCKED");
+        let empty_observer = handle_sqlite_request(
+            &backend,
+            sqlite_request("workspace.emptyTrash", json!({"sessionId": observer})),
+            &cancel,
+        )
+        .await;
+        assert_eq!(empty_observer.error.unwrap().code, "WORKSPACE_LOCKED");
+        let empty_allowed = handle_sqlite_request(
+            &backend,
+            sqlite_request("workspace.emptyTrash", json!({"sessionId": writer})),
+            &cancel,
+        )
+        .await;
+        assert!(empty_allowed.error.is_none(), "{:?}", empty_allowed.error);
+        assert_eq!(
+            empty_allowed.result.unwrap()["documents"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         backend.close_stores().await;
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
@@ -1390,7 +1446,11 @@ mod newline_scan_tests {
                 if newline < len {
                     bytes[newline] = b'\n';
                 }
-                assert_eq!(find_newline(&bytes), scalar(&bytes), "len={len} newline={newline}");
+                assert_eq!(
+                    find_newline(&bytes),
+                    scalar(&bytes),
+                    "len={len} newline={newline}"
+                );
             }
         }
         let mut seed = 0x1234_5678u32;
@@ -1403,7 +1463,11 @@ mod newline_scan_tests {
                 seed ^= seed << 5;
                 bytes.push(alphabet[seed as usize % alphabet.len()]);
             }
-            assert_eq!(find_newline(&bytes), scalar(&bytes), "adversarial len={len}");
+            assert_eq!(
+                find_newline(&bytes),
+                scalar(&bytes),
+                "adversarial len={len}"
+            );
         }
     }
 }

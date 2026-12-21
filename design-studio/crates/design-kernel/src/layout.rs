@@ -659,10 +659,12 @@ pub(crate) fn would_resize_noop(n: &Node, width: f64, height: f64) -> bool {
 // Resolve the width constraint before deriving a wrapping text node's Hug height.
 // Keep the clamped intrinsic width: a wrapped line can be narrower than its box
 // or overflow it when a single shaped cluster cannot fit.
+type TextMeasureCache =
+    rustc_hash::FxHashMap<String, rustc_hash::FxHashMap<Option<u64>, (f64, f64)>>;
 fn size_text_cached<F: TextMetrics>(
     n: &mut Node,
     fonts: &F,
-    cache: &mut std::collections::HashMap<(String, Option<u64>), (f64, f64)>,
+    cache: &mut TextMeasureCache,
 ) -> Result<bool, String> {
     let s = n.sizing_value();
     if n.kind != "text"
@@ -671,20 +673,22 @@ fn size_text_cached<F: TextMetrics>(
     {
         return Ok(false);
     }
-    let measure_cached =
-        |node: &Node,
-         constraint: Option<f64>,
-         cache: &mut std::collections::HashMap<(String, Option<u64>), (f64, f64)>|
-         -> Result<(f64, f64), String> {
-            let key = (node.id.clone(), constraint.map(f64::to_bits));
-            if let Some(&dims) = cache.get(&key) {
-                return Ok(dims);
-            }
-            let measured = fonts.measure_text(node, constraint)?;
-            let dims = (measured.width, measured.height);
-            cache.insert(key, dims);
-            Ok(dims)
-        };
+    let measure_cached = |node: &Node,
+                          constraint: Option<f64>,
+                          cache: &mut TextMeasureCache|
+     -> Result<(f64, f64), String> {
+        let bits = constraint.map(f64::to_bits);
+        if let Some(dims) = cache
+            .get(node.id.as_str())
+            .and_then(|entries| entries.get(&bits))
+        {
+            return Ok(*dims);
+        }
+        let measured = fonts.measure_text(node, constraint)?;
+        let dims = (measured.width, measured.height);
+        cache.entry(node.id.clone()).or_default().insert(bits, dims);
+        Ok(dims)
+    };
     let vertical = n
         .text_style
         .as_ref()
@@ -2534,7 +2538,10 @@ pub(crate) fn reflow_animated_stacks<F: TextMetrics>(
         return Ok(());
     }
     let ordered: Vec<String> = {
-        let mut parent = std::collections::HashMap::<&str, &str>::with_capacity(doc.nodes.len());
+        let mut parent = rustc_hash::FxHashMap::<&str, &str>::with_capacity_and_hasher(
+            doc.nodes.len(),
+            Default::default(),
+        );
         for (id, node) in &doc.nodes {
             for child in &node.children {
                 parent.insert(child.as_str(), id.as_str());
@@ -2797,7 +2804,7 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     }
     let retains_text_box =
         |id: &String, n: &Node| source_text_boxes.get(id) == Some(&(n.width, n.height));
-    let mut text_measure_cache = std::collections::HashMap::new();
+    let mut text_measure_cache = rustc_hash::FxHashMap::default();
     let mut constrained_text_sizes = BTreeMap::new();
     let needs_text_size = |id: &String, n: &Node| -> bool {
         n.kind == "text"
@@ -2856,23 +2863,16 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
                 let n = doc.nodes.get_mut(id).expect("ordered node");
                 size_text_cached(n, fonts, &mut text_measure_cache)?;
             }
-            if let Some(l) = doc.nodes[id].layout.clone() {
+            if doc.nodes[id]
+                .layout
+                .as_ref()
+                .is_some_and(|l| l.mode != Flow::None)
+            {
+                let l = doc.nodes[id].layout.clone().expect("active layout");
                 match l.mode {
-                    Flow::None => {
-                        if reflow_smart
-                            && !independently_resized_symbol_instance(
-                                doc,
-                                id,
-                                &smart_layout,
-                                &smart_reflowed,
-                            )
-                            && smart_layout.reflow(doc, id)
-                        {
-                            smart_reflowed.insert(id.clone());
-                        }
-                    }
                     Flow::Horizontal | Flow::Vertical => flex(doc, id, &l, Some(fonts))?,
                     Flow::Grid => grid(doc, id, &l)?,
+                    Flow::None => {}
                 }
             } else if reflow_smart
                 && !independently_resized_symbol_instance(doc, id, &smart_layout, &smart_reflowed)

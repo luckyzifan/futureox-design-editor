@@ -113,20 +113,43 @@ function listDirectories(directory) {
   return readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name)
 }
 
-export function ffmpegResolution({ vendorDir = VENDOR_DIR, platform = process.platform, arch = process.arch } = {}) {
-  const sourcePath = path.join(vendorDir, 'source.json')
-  if (!existsSync(sourcePath) && platform === 'darwin') {
-    const triple = `darwin-${arch}`
+export function ffmpegResolution({ vendorDir, platform = process.platform, arch = process.arch } = {}) {
+  const triple = `${platform}-${arch}`
+  // The committed source.json pins the Windows x64 archive. Without an
+  // explicit vendorDir, macOS/Linux hosts must resolve their own host binary
+  // instead of reporting the Windows executable as their default.
+  if (!vendorDir && platform !== 'win32') {
+    const directory = path.join(desktop, 'vendor/ffmpeg', triple)
+    if (platform === 'darwin') {
+      return {
+        triple,
+        binary: 'ffmpeg',
+        present: existsSync(path.join(directory, 'ffmpeg')),
+        standardHostPaths: ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'],
+        instruction: 'install Homebrew ffmpeg (`brew install ffmpeg`) or set trusted host env FUTUREOX_FFMPEG_PATH',
+      }
+    }
     return {
       triple,
       binary: 'ffmpeg',
-      present: existsSync(path.join(vendorDir, 'ffmpeg')),
+      present: existsSync(path.join(directory, 'ffmpeg')),
+      standardHostPaths: ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg'],
+      instruction: 'install ffmpeg from your package manager or set trusted host env FUTUREOX_FFMPEG_PATH',
+    }
+  }
+  const resolvedVendorDir = vendorDir ?? VENDOR_DIR
+  const sourcePath = path.join(resolvedVendorDir, 'source.json')
+  if (!existsSync(sourcePath) && platform === 'darwin') {
+    return {
+      triple,
+      binary: 'ffmpeg',
+      present: existsSync(path.join(resolvedVendorDir, 'ffmpeg')),
       standardHostPaths: ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'],
       instruction: 'install Homebrew ffmpeg (`brew install ffmpeg`) or set trusted host env FUTUREOX_FFMPEG_PATH',
     }
   }
   const source = readFfmpegSource(sourcePath)
-  const state = ffmpegState({ vendorDir })
+  const state = ffmpegState({ vendorDir: resolvedVendorDir })
   return {
     version: source.version,
     url: source.url,

@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useState } from 'react'
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { screenToWorld, type CanvasCamera } from './canvas-camera'
 import { SPACING_RED } from './canvas-measurements'
 import { hitPrototypeHead, jumpToNode, prototypeArrowPoints, type prototypeLinks } from './canvas-navigation'
@@ -184,6 +184,15 @@ export function CanvasVectorAndPenSvg({
 }) {
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
   const [hoveredControl, setHoveredControl] = useState<string | null>(null)
+  const selectedVertices = state.editingVertices?.length
+    ? state.editingVertices
+    : state.editingVertex
+      ? [state.editingVertex]
+      : null
+  const selectedVertexSet = useMemo(
+    () => new Set(selectedVertices ?? []),
+    [state.editingVertices, state.editingVertex],
+  )
   useEffect(() => {
     setHoveredEdgeId(null)
     setHoveredControl(null)
@@ -306,19 +315,16 @@ export function CanvasVectorAndPenSvg({
               />
               {(['c1', 'c2'] as const).map((control) => {
                 const anchorId = control === 'c1' ? edge.from : edge.to
-                const selectedVertices = state.editingVertices?.length
-                  ? state.editingVertices
-                  : state.editingVertex
-                    ? [state.editingVertex]
-                    : null
-                if (selectedVertices && !selectedVertices.includes(anchorId) && !(uiMode === 'sketch' && measureAlt))
+                if (selectedVertexSet.size > 0 && !selectedVertexSet.has(anchorId) && !(uiMode === 'sketch' && measureAlt))
                   return null
-                const p = edge[control],
-                  v = vectorNode.network!.vertices.find((v) => v.id === anchorId)!
+                const p = edge[control]
+                if (!p) return null
+                const v = vectorVertices?.get(anchorId)
+                  ?? vectorNode.network!.vertices.find((vertex) => vertex.id === anchorId)
+                if (!v) return null
                 const controlKey = `${edge.id}:${control}`
                 const controlHovered = hoveredControl === controlKey
                 return (
-                  p && (
                     <g key={control}>
                       <line x1={v.x} y1={v.y} x2={p.x} y2={p.y} stroke={controlHovered ? selectionColor : '#99ceff'} strokeWidth={(controlHovered ? 1.5 : 1) / zoom} />
                       <circle
@@ -339,7 +345,6 @@ export function CanvasVectorAndPenSvg({
                         }}
                       />
                     </g>
-                  )
                 )
               })}
             </React.Fragment>
@@ -349,7 +354,7 @@ export function CanvasVectorAndPenSvg({
             const mode = explicitCurveMode(vectorNode.network!, v.id)
             const degree = vectorDegrees?.get(v.id) ?? 0
             const accent = selectionColor
-            const isSelected = Boolean(state.editingVertices?.includes(v.id) || state.editingVertex === v.id)
+            const isSelected = selectedVertexSet.has(v.id)
             const isHovered = vectorAnchorHover === v.id
             const half = (isHovered ? 5 : 4) / zoom
             return (

@@ -6,7 +6,13 @@ import { GUEST_NUMERIC_COLLATION } from './guest-numeric-collation'
 export const PLUGIN_PRELUDE = String.raw`
 ${GUEST_NUMERIC_COLLATION}${GUEST_CONSOLE_FORMAT}
 const __bridge = globalThis.__host
+const __binaryEncode = typeof globalThis.__hostBinaryEncode === 'function' ? globalThis.__hostBinaryEncode : null
+const __binaryDecode = typeof globalThis.__hostBinaryDecode === 'function' ? globalThis.__hostBinaryDecode : null
+const __binaryImage = typeof globalThis.__hostBinaryImage === 'function' ? globalThis.__hostBinaryImage : null
 try { delete globalThis.__host } catch (error) {}
+try { delete globalThis.__hostBinaryEncode } catch (error) { void error }
+try { delete globalThis.__hostBinaryDecode } catch (error) { void error }
+try { delete globalThis.__hostBinaryImage } catch (error) { void error }
 const DEFAULT_FIND_LIMIT = 10000
 function currentFindLimit() {
   const hostLimit = typeof __pluginMeta !== 'undefined' && __pluginMeta && __pluginMeta.limits && __pluginMeta.limits.findNodes
@@ -771,8 +777,13 @@ function booleanOp(operation, nodes, parent, index) {
 const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 const B64_LUT = new Int16Array(128).fill(-1)
 for (let i = 0; i < B64_CHARS.length; i++) B64_LUT[B64_CHARS.charCodeAt(i)] = i
+function exactBytesBuffer(view) {
+  if (view.buffer instanceof ArrayBuffer && view.byteOffset === 0 && view.byteLength === view.buffer.byteLength) return view.buffer
+  return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength)
+}
 function base64EncodeLocal(data) {
   if (!data || typeof data.length !== 'number') return ''
+  if (__binaryEncode && data instanceof Uint8Array) return __binaryEncode(exactBytesBuffer(data))
   const len = data.length
   const parts = []
   for (let i = 0; i < len; i += 3) {
@@ -792,6 +803,7 @@ function base64EncodeLocal(data) {
 function base64DecodeLocal(input) {
   const text = String(input)
   if (text.length === 0) return new Uint8Array(0)
+  if (__binaryDecode) return new Uint8Array(__binaryDecode(text))
   if (text.length % 4 !== 0) throw new Error('invalid_value: base64Decode expects base64 text')
   let padding = 0
   if (text.charCodeAt(text.length - 1) === 61) padding++
@@ -1321,6 +1333,7 @@ const rawFigma = {
   },
   createImage: function (data) {
     if (!data || typeof data.length !== 'number') throw new Error('invalid_value: createImage expects bytes')
+    if (__binaryImage && data instanceof Uint8Array) return imageObject(__binaryImage(exactBytesBuffer(data)))
     return imageObject(host('imageCreate', { base64: figma.base64Encode(data) }).hash)
   },
   createImageAsync: async function (url) {
@@ -1382,10 +1395,26 @@ const rawFigma = {
       const id = variable && typeof variable === 'object' && typeof variable.id === 'string' ? variable.id : ''
       const info = id ? host('variableRead', { id: id }) : null
       if (!info) throw new Error('not_found: Variable alias target does not exist')
-      const withValues = host('variableRead', { id: id, includeValues: true })
-      const values = withValues && withValues.valuesByMode ? withValues.valuesByMode : {}
-      const mode = host('collectionRead', { id: info.collectionId })
-      const resolved = values[mode ? mode.defaultModeId : Object.keys(values)[0]]
+      let currentInfo = info
+      let currentId = info.id
+      let resolved
+      let found = false
+      for (let depth = 0; depth < 16; depth++) {
+        const withValues = host('variableRead', { id: currentId, includeValues: true })
+        const values = withValues && withValues.valuesByMode ? withValues.valuesByMode : {}
+        const mode = host('collectionRead', { id: currentInfo.collectionId })
+        const value = values[mode ? mode.defaultModeId : Object.keys(values)[0]]
+        if (value && typeof value === 'object' && value.type === 'VARIABLE_ALIAS' && typeof value.id === 'string') {
+          currentId = value.id
+          currentInfo = host('variableRead', { id: currentId })
+          if (!currentInfo) throw new Error('not_found: Variable alias target does not exist')
+          continue
+        }
+        resolved = value
+        found = true
+        break
+      }
+      if (!found) throw new Error('invalid_value: Variable alias chain is too deep or cyclic')
       if (field === 'color') {
         if (!resolved || typeof resolved !== 'object' || [resolved.r, resolved.g, resolved.b].some(channel => typeof channel !== 'number'))
           throw new Error('invalid_value: setBoundVariableForPaint color requires a color variable')
@@ -1536,14 +1565,23 @@ globalThis.__deliverPluginParameterInput = function (key, query, parameters) {
     setLoadingMessage: function (message) { out.loadingMessage = String(message ?? '') },
   }
   const event = { key: String(key), query: String(query ?? ''), parameters: parameters || {}, result: result }
+  const pending = []
   for (let i = 0; i < entries.length; i++) {
-    entries[i].callback(event)
-    if (entries[i].once) {
-      const at = parameterListeners.indexOf(entries[i])
+    const entry = entries[i]
+    if (entry.once) {
+      const at = parameterListeners.indexOf(entry)
       if (at >= 0) parameterListeners.splice(at, 1)
     }
+    const ret = entry.callback(event)
+    if (ret && typeof ret.then === 'function') pending.push(ret)
   }
-  return JSON.stringify(out)
+  if (!pending.length) return JSON.stringify(out)
+  return Promise.all(pending).then(function () {
+    return JSON.stringify(out)
+  }, function (error) {
+    out.suggestions = []
+    throw error
+  })
 }
 const promptWaiters = {}
 globalThis.__sketchPromptInput = function (message, options) {

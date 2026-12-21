@@ -5,6 +5,7 @@ import { serializeDocumentJson } from './document-compact-json'
 import type { AnimationClip } from './animation'
 import type { DesignDocument } from './model'
 import { createAnimationBakeSession, kernelBakeRevision } from './kernel/bake-session'
+import { clamp } from './shared/format-helpers'
 
 // ---------------------------------------------------------------------------
 // 1. Gate ladder
@@ -46,7 +47,6 @@ export type PlaybackGateDeps = {
   bakeSource?: AnimationBakeSource
 }
 
-const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
 const clamp01 = (v: number) => (Number.isFinite(v) ? clamp(v, 0, 1) : 0)
 
 export function clipHasMotion(clip: AnimationClip): boolean {
@@ -646,7 +646,19 @@ export function startOrchestratedPlayback(
   const stats = deps.stats ?? createPlaybackOrchestrationStats()
   stats.gateAttempts += 1
   const bakeSource = deps.bakeSource ?? createKernelClipBakeSource(deps.isKernelReady ?? (() => false))
-  const gate = resolvePlaybackTrack(doc, input, { ...deps, bakeSource })
+  let cachedBake: KernelBakeHandle | null | undefined
+  let bakedOnce = false
+  const gateSource: AnimationBakeSource = {
+    available: () => bakeSource.available(),
+    bake(sourceDoc, clipId, pageId) {
+      if (!bakedOnce) {
+        bakedOnce = true
+        cachedBake = bakeSource.bake(sourceDoc, clipId, pageId)
+      }
+      return cachedBake ?? null
+    },
+  }
+  const gate = resolvePlaybackTrack(doc, input, { ...deps, bakeSource: gateSource })
   const buildPlayback = (dirtyNodeIds: readonly string[]) => {
     const clip = doc.animations?.find((c) => c.id === input.clipId)
     return clip
@@ -667,7 +679,7 @@ export function startOrchestratedPlayback(
   }
   let bake: KernelBakeHandle | null = null
   if (gate.outcome === 'activated') {
-    bake = bakeSource.bake(doc, input.clipId, input.pageId)
+    bake = cachedBake ?? null
     if (!bake) {
       // The source went unavailable between the availability check and the
       // bake; degrade to legacy rather than play without a handle.

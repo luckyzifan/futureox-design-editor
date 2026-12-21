@@ -231,6 +231,24 @@ test('gradient endpoints drag in a flipped rotated nest, stay in sync, and undo 
   expect(editor.state.doc.nodes[shape.id].effects[0].gradientBlur).toEqual(before.nodes[shape.id].effects[0].gradientBlur)
 })
 
+test('Sketch glass hides the canvas light angle handle for its isotropic optical model', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const shape = node('rectangle', 12, 8, 120, 80)
+  shape.radii = [6, 6, 6, 6]
+  const glass = effect('glass')
+  glass.sketchBackdrop = true
+  glass.glass!.material = 'clear'
+  shape.effects = [glass]
+  await show([shape], [shape.id])
+  await act(async () => editor.select([shape.id]))
+  const hovered = apply(worldMatrix(editor.state.doc, shape.id), { x: shape.width / 2, y: shape.height / 2 })
+  const hoveredScreen = screen(hovered)
+  await act(async () => pointer('pointermove', hoveredScreen.x, hoveredScreen.y))
+  await flush()
+  expect(mount.querySelector('[data-testid="glass-light-handle"]')).toBeNull()
+  expect(mount.querySelector('[data-testid="glass-light-ray"]')).toBeNull()
+})
+
 test('zoom focus follows the same pose at another zoom, and Esc or pointer cancel ends cleanly', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
   const { flip, turn, shape, other } = posedRectangle()

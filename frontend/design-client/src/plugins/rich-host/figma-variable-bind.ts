@@ -1,3 +1,6 @@
+import { effectiveVariableModesForNode } from '../../design-system'
+import type { DesignDocument } from '../../model'
+import { hexToFigmaColor, type FigmaColorSpace } from './colors'
 import { PluginApiError } from './errors'
 
 /** Guest figma field names map onto these kernel binding paths. */
@@ -69,6 +72,121 @@ export function fillBindingWrites(fills: unknown[], currentBindings: Record<stri
     if (FILL_BINDING_PATH.test(path) && !kept.has(path)) writes.push({ path, variableId: null })
   }
   return writes
+}
+
+export type ColorVariableAlphas = { defaultAlpha: number; effectiveAlpha: number }
+
+type OverlayVariable = { collectionId: string; kind: string; values: Record<string, unknown> }
+type OverlayCollection = { modes: string[]; defaultMode: string }
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+function aliasId(value: unknown): string | undefined {
+  const alias = record(value)
+  if (!alias) return undefined
+  if (alias.type === 'VARIABLE_ALIAS' && typeof alias.id === 'string') return alias.id
+  if (typeof alias.alias === 'string') return alias.alias
+  return undefined
+}
+
+function pendingVariable(document: DesignDocument, pending: readonly unknown[] | undefined, variableId: string): OverlayVariable | undefined {
+  const authored = document.designSystem?.variables?.[variableId]
+  let found: OverlayVariable | undefined = authored
+    ? { collectionId: authored.collection, kind: authored.kind, values: { ...authored.values } }
+    : undefined
+  for (const raw of pending ?? []) {
+    const cmd = record(raw)
+    if (!cmd) continue
+    if (cmd.type === 'variableCreate' && cmd.id === variableId && typeof cmd.collectionId === 'string' && typeof cmd.kind === 'string') {
+      found = { collectionId: cmd.collectionId, kind: cmd.kind, values: { ...(record(cmd.values) ?? {}) } }
+    } else if (cmd.type === 'collectionRenameMode' && found && cmd.id === found.collectionId && typeof cmd.mode === 'string' && typeof cmd.name === 'string') {
+      if (Object.hasOwn(found.values, cmd.mode)) {
+        found.values[cmd.name] = found.values[cmd.mode]
+        delete found.values[cmd.mode]
+      }
+    } else if (cmd.type === 'variableSet' && found && cmd.id === variableId && typeof cmd.mode === 'string') {
+      found.values[cmd.mode] = cmd.value
+    }
+  }
+  return found
+}
+
+function pendingCollection(document: DesignDocument, pending: readonly unknown[] | undefined, collectionId: string): OverlayCollection | undefined {
+  const authored = document.designSystem?.collections?.[collectionId]
+  let found: OverlayCollection | undefined = authored
+    ? { modes: [...authored.modes], defaultMode: authored.defaultMode }
+    : undefined
+  for (const raw of pending ?? []) {
+    const cmd = record(raw)
+    if (!cmd || cmd.id !== collectionId) continue
+    if (cmd.type === 'collectionCreate') {
+      const modes = Array.isArray(cmd.modes) ? cmd.modes.filter((mode): mode is string => typeof mode === 'string') : []
+      found = { modes: modes.length ? modes : ['Mode 1'], defaultMode: modes[0] ?? 'Mode 1' }
+    } else if (!found) continue
+    else if (cmd.type === 'collectionAddMode' && typeof cmd.mode === 'string') {
+      if (!found.modes.includes(cmd.mode)) found.modes.push(cmd.mode)
+    } else if (cmd.type === 'collectionRenameMode' && typeof cmd.mode === 'string' && typeof cmd.name === 'string') {
+      const index = found.modes.indexOf(cmd.mode)
+      if (index >= 0) found.modes[index] = cmd.name
+      if (found.defaultMode === cmd.mode) found.defaultMode = cmd.name
+    } else if (cmd.type === 'collectionRemoveMode' && typeof cmd.mode === 'string') {
+      found.modes = found.modes.filter(mode => mode !== cmd.mode)
+    }
+  }
+  return found
+}
+
+function colorAlpha(value: unknown, colorSpace: FigmaColorSpace): number | undefined {
+  if (typeof value === 'string') {
+    const alpha = hexToFigmaColor(value, colorSpace).a ?? 1
+    return Math.min(1, Math.max(0, alpha))
+  }
+  const raw = record(value)
+  if (raw && typeof raw.r === 'number' && typeof raw.g === 'number' && typeof raw.b === 'number') {
+    const alpha = typeof raw.a === 'number' && Number.isFinite(raw.a) ? raw.a : 1
+    return Math.min(1, Math.max(0, alpha))
+  }
+  return undefined
+}
+
+function variableAlpha(
+  document: DesignDocument,
+  pending: readonly unknown[] | undefined,
+  variableId: string,
+  modes: Record<string, string>,
+  colorSpace: FigmaColorSpace,
+  depth = 0,
+): number | undefined {
+  if (depth >= 16) return undefined
+  const variable = pendingVariable(document, pending, variableId)
+  if (!variable || variable.kind !== 'color') return undefined
+  const collection = pendingCollection(document, pending, variable.collectionId)
+  if (!collection) return undefined
+  const selected = modes[variable.collectionId]
+  const mode = selected && collection.modes.includes(selected) ? selected : collection.defaultMode
+  const value = variable.values[mode] ?? variable.values[collection.defaultMode] ?? Object.values(variable.values)[0]
+  const alias = aliasId(value)
+  if (alias) return variableAlpha(document, pending, alias, modes, colorSpace, depth + 1)
+  return colorAlpha(value, colorSpace)
+}
+
+/** Resolve a color variable's alpha in its default mode and at the node's effective modes.
+ * Pending plugin commands are applied as an overlay so variables created earlier in the
+ * same plugin turn serialize with the correct alpha. */
+export function colorVariableAlphas(
+  document: DesignDocument,
+  pending: readonly unknown[] | undefined,
+  variableId: string,
+  nodeId: string | undefined,
+  colorSpace: FigmaColorSpace,
+): ColorVariableAlphas | undefined {
+  const defaultAlpha = variableAlpha(document, pending, variableId, {}, colorSpace)
+  if (defaultAlpha === undefined) return undefined
+  const modes = nodeId && document.nodes[nodeId] ? effectiveVariableModesForNode(document, nodeId) : {}
+  const effectiveAlpha = variableAlpha(document, pending, variableId, modes, colorSpace)
+  return effectiveAlpha === undefined ? undefined : { defaultAlpha, effectiveAlpha }
 }
 
 /** Exposes official paint-level `boundVariables` on mapped fills so a plugin

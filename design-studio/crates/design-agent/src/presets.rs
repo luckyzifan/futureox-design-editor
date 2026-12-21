@@ -6,9 +6,10 @@
 //! protocol/quirk metadata; saved providers remain fully editable entities.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::providers::Wire;
 
@@ -98,19 +99,38 @@ pub struct ProviderPreset {
 pub const PRESETS_CHECKED_AT: &str = "2026-10-21";
 
 fn urls(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-    pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect()
 }
 
 fn s(values: &[&str]) -> Vec<String> {
     values.iter().map(|v| (*v).to_string()).collect()
 }
 
-fn model(id: &str, ctx: Option<u64>, max_output: Option<u64>, reasoning: bool, vision: bool) -> PresetModel {
-    PresetModel { id: id.to_string(), ctx, max_output, reasoning, vision, tool_calling: true }
+fn model(
+    id: &str,
+    ctx: Option<u64>,
+    max_output: Option<u64>,
+    reasoning: bool,
+    vision: bool,
+) -> PresetModel {
+    PresetModel {
+        id: id.to_string(),
+        ctx,
+        max_output,
+        reasoning,
+        vision,
+        tool_calling: true,
+    }
 }
 
-pub fn provider_presets() -> Vec<ProviderPreset> {
-    vec![
+/// The catalog is immutable preset metadata; build it once per process and
+/// share the slice with every list/find/probe caller.
+pub fn provider_presets() -> &'static [ProviderPreset] {
+    static PRESETS: OnceLock<Vec<ProviderPreset>> = OnceLock::new();
+    PRESETS.get_or_init(|| vec![
         ProviderPreset {
             id: "custom".into(),
             name: "自定义配置".into(),
@@ -757,11 +777,11 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
             model_meta: vec![],
             quirks: None,
         },
-    ]
+    ]).as_slice()
 }
 
-pub fn find_preset(id: &str) -> Option<ProviderPreset> {
-    provider_presets().into_iter().find(|preset| preset.id == id)
+pub fn find_preset(id: &str) -> Option<&'static ProviderPreset> {
+    provider_presets().iter().find(|preset| preset.id == id)
 }
 
 #[cfg(test)]
@@ -771,18 +791,72 @@ mod tests {
     #[test]
     fn presets_cover_all_nomi_vendors_platforms_and_coding_plans() {
         let list = provider_presets();
-        assert!(list.len() >= 21, "expected >= 21 presets, got {}", list.len());
+        assert!(
+            list.len() >= 21,
+            "expected >= 21 presets, got {}",
+            list.len()
+        );
         for expected in [
-            "custom", "openai", "anthropic", "gemini", "deepseek", "kimi", "zhipu", "qwen",
-            "zhipu-coding", "qwen-coding", "kimi-coding", "minimax-coding", "volcengine-coding",
-            "doubao", "minimax", "xai", "openrouter", "siliconflow", "amux", "ollama", "lmstudio",
+            "custom",
+            "openai",
+            "anthropic",
+            "gemini",
+            "deepseek",
+            "kimi",
+            "zhipu",
+            "qwen",
+            "zhipu-coding",
+            "qwen-coding",
+            "kimi-coding",
+            "minimax-coding",
+            "volcengine-coding",
+            "doubao",
+            "minimax",
+            "xai",
+            "openrouter",
+            "siliconflow",
+            "amux",
+            "ollama",
+            "lmstudio",
         ] {
-            assert!(list.iter().any(|p| p.id == expected), "missing preset {expected}");
+            assert!(
+                list.iter().any(|p| p.id == expected),
+                "missing preset {expected}"
+            );
         }
         let coding_plans: Vec<_> = list.iter().filter(|p| p.coding_plan).collect();
         assert!(coding_plans.len() >= 5);
-        assert!(find_preset("deepseek").unwrap().quirks.unwrap().reasoning_passback);
-        assert!(find_preset("kimi").unwrap().quirks.unwrap().drop_params.contains(&"temperature".to_string()));
-        assert_eq!(find_preset("zhipu-coding").unwrap().quirks.unwrap().max_tools, Some(128));
+        assert!(
+            find_preset("deepseek")
+                .unwrap()
+                .quirks
+                .as_ref()
+                .unwrap()
+                .reasoning_passback
+        );
+        assert!(
+            find_preset("kimi")
+                .unwrap()
+                .quirks
+                .as_ref()
+                .unwrap()
+                .drop_params
+                .contains(&"temperature".to_string())
+        );
+        assert_eq!(
+            find_preset("zhipu-coding")
+                .unwrap()
+                .quirks
+                .as_ref()
+                .unwrap()
+                .max_tools,
+            Some(128)
+        );
+        assert!(std::ptr::eq(provider_presets(), provider_presets()));
+        let listed = provider_presets()
+            .iter()
+            .find(|preset| preset.id == "deepseek")
+            .unwrap();
+        assert!(std::ptr::eq(find_preset("deepseek").unwrap(), listed));
     }
 }

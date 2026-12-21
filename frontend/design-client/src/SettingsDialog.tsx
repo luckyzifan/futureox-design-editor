@@ -7,6 +7,7 @@ import { InterfaceSettings } from './AdaptivePanels'
 import { interfacePreference, useInterfacePreferences, validSketchGuideColor, type InterfacePreferences, type SketchAppearance } from './interface-preference'
 import { LocalDiagnosticsPanel } from './LocalDiagnosticsPanel'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { modalPopoverOwnsNode, modalTabStops } from './modal-keyboard'
@@ -22,19 +23,13 @@ import { validRenderMemoryTier } from './kernel/page-memory-policy'
 import { AgentSettings } from './design-ai/AgentSettings'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { exportPresetsPreference } from './export-presets'
+import { SketchLibrariesManager } from './SketchLibrariesManager'
 import { ColorInput } from './ColorInput'
 import { AppSelect } from './AppSelect'
+import { requestSettingsSection, subscribeSettingsSection, type SettingsSection } from './settings-section'
 import './settings-dialog.css'
 
-export type SettingsSection = 'input' | 'canvas' | 'layers' | 'accessibility' | 'exports' | 'saving' | 'agent' | 'diagnostics'
-const settingsSectionListeners = new Set<(section: SettingsSection) => void>()
-export function requestSettingsSection(section: SettingsSection) {
-  for (const listener of settingsSectionListeners) listener(section)
-}
-export function subscribeSettingsSection(listener: (section: SettingsSection) => void): () => void {
-  settingsSectionListeners.add(listener)
-  return () => { settingsSectionListeners.delete(listener) }
-}
+export { requestSettingsSection, subscribeSettingsSection, type SettingsSection }
 const commonSections: { id: SettingsSection; label: InterfaceMessageKey }[] = [
   { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'accessibility', label: 'accessibilityTab' }, { id: 'exports', label: 'exportsTab' }, { id: 'saving', label: 'savingTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
 ]
@@ -63,9 +58,22 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     figmaKeepToolSelected, figmaRightClickDragToPan,
     sketchAnimateZoom, sketchZoomSelection, sketchZoomBack, sketchInvertScroll, sketchGuideColor } = useInterfacePreferences()
   const sections: typeof commonSections = uiMode === 'sketch'
-    ? [...commonSections.slice(0, 2), { id: 'layers', label: 'layersTab' }, ...commonSections.slice(2)]
+    ? [
+        ...commonSections.slice(0, 2),
+        { id: 'layers', label: 'layersTab' },
+        { id: 'libraries', label: 'librariesTab' },
+        ...commonSections.slice(2),
+      ]
     : [...commonSections]
-  const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  const state = useEditorPanelSlice(editor, panel => ({
+    scrollWheelZoom: panel.scrollWheelZoom,
+    snap: panel.snap,
+    snapPixels: panel.snapPixels,
+    pixelGrid: panel.pixelGrid,
+    rulers: panel.rulers,
+    checkerboard: panel.checkerboard,
+    grid: panel.grid,
+  }))
   const persistence = useSettingsPersistence()
   const layerPreferences = useSketchLayerPreferences()
   const memoryTier = useRenderMemoryTier()
@@ -259,27 +267,29 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   checked={figmaEnhancedContrast}
                   onChange={event => { setMessage(''); interfacePreference.set({ figmaEnhancedContrast: event.target.checked }) }}
                 />
-                <span>{locale === 'en' ? 'Enhanced contrast for the Figma UI' : '为界面启用增强对比度'}</span>
+                <span>{locale === 'en' ? 'Enhanced contrast' : '为界面启用增强对比度'}</span>
               </label>
               <p className="settings-help">
                 {locale === 'en'
                   ? 'Increase contrast for panel borders, muted labels, and keyboard focus outlines across the editor.'
                   : '提高面板边框、弱化文字标签以及键盘焦点轮廓的对比度。'}
               </p>
-              <label className="settings-toggle">
-                <input
-                  type="checkbox"
-                  data-testid="a11y-ignore-text-shortcuts"
-                  checked={figmaIgnoreTextShortcuts}
-                  onChange={event => { setMessage(''); interfacePreference.set({ figmaIgnoreTextShortcuts: event.target.checked }) }}
-                />
-                <span>{locale === 'en' ? 'Ignore Figma-specific shortcuts in text fields' : '在文本字段中忽略 Figma 专用快捷键'}</span>
-              </label>
-              <p className="settings-help">
-                {locale === 'en'
-                  ? 'Disable Figma-specific typography shortcuts while editing text so system and assistive shortcuts take priority.'
-                  : '编辑文字时禁用 Figma 专用排版快捷键，优先保留系统与辅助工具快捷键。'}
-              </p>
+              {uiMode === 'figma' && <>
+                <label className="settings-toggle">
+                  <input
+                    type="checkbox"
+                    data-testid="a11y-ignore-text-shortcuts"
+                    checked={figmaIgnoreTextShortcuts}
+                    onChange={event => { setMessage(''); interfacePreference.set({ figmaIgnoreTextShortcuts: event.target.checked }) }}
+                  />
+                  <span>{locale === 'en' ? 'Ignore Figma-specific shortcuts in text fields' : '在文本字段中忽略 Figma 专用快捷键'}</span>
+                </label>
+                <p className="settings-help">
+                  {locale === 'en'
+                    ? 'Disable Figma-specific typography shortcuts while editing text so system and assistive shortcuts take priority.'
+                    : '编辑文字时禁用 Figma 专用排版快捷键，优先保留系统与辅助工具快捷键。'}
+                </p>
+              </>}
             </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-input`} aria-labelledby={`${id}-tab-input`} hidden={section !== 'input'}>
@@ -430,6 +440,12 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                 : `作用于 ${platform === 'mac' ? '⌘D' : 'Ctrl+D'} 等复制命令；偏移采用原生的 10pt 步长。`}</p>
             </div>
             {(!interfacePersistence || sketchPersistence === 'session-only') && <p role="status">{text.temporary}</p>}
+          </section>}
+          {uiMode === 'sketch' && <section role="tabpanel" id={`${id}-panel-libraries`} aria-labelledby={`${id}-tab-libraries`} hidden={section !== 'libraries'} data-testid="libraries-settings-panel">
+            <div className="settings-card">
+              <h3>{text.librariesTab}</h3>
+              <SketchLibrariesManager editor={editor} compact />
+            </div>
           </section>}
           <section role="tabpanel" id={`${id}-panel-canvas`} aria-labelledby={`${id}-tab-canvas`} hidden={section !== 'canvas'}>
             <InterfaceSettings />

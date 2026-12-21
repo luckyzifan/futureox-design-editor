@@ -5,14 +5,14 @@ import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
 import { MotionPathControls } from './MotionPathControls'
+import { EasingControls } from './EasingControls'
+export { EasingControls } from './EasingControls'
 import { useModalOwnership } from './modal-keyboard'
 import { MotionTextControls } from './MotionTextControls'
 import { MotionAudioControls } from './MotionAudioControls'
 import { mixMotionAudio, useMotionAudio } from './motion-audio'
 import {
   ANIMATION_PROPERTY_CHANNELS,
-  CUBIC_BEZIER_PRESETS,
-  SPRING_PRESETS,
   TIMELINE_MAX_ZOOM,
   TIMELINE_MIN_ZOOM,
   accumulateRgbaFrames,
@@ -22,6 +22,7 @@ import {
   createClip,
   duplicateKeyframeAt,
   easeInOut,
+  lastKeyframeAtOrBefore,
   motionBlurSubframeTimes,
   movePropertyKeyframeTime,
   moveTrackKeyframeTime,
@@ -30,13 +31,12 @@ import {
   recordPropertyKeyframe,
   removePropertyKeyframeAt,
   removeTrackKeyframeAt,
-  sampleEasingCurvePoints,
   sampleTrackNumericGraph,
+  sameEasing,
   semanticTrackKeyframes,
   scaleClipDuration,
   setKeyframeEasing,
   setTrackEasing,
-  spring,
   timelineRatio,
   timelineTickLabel,
   timelineTickStepMs,
@@ -46,7 +46,6 @@ import {
   type AnimationSample,
   type AnimationTrack,
   type Easing,
-  type NamedEasing,
   type NumericGraphChannel,
 } from './animation'
 import { animationPreviewOwner, animationSampleIsValid, type AnimationPreviewOwner } from './animation-preview'
@@ -104,359 +103,6 @@ const PROPERTY_CHANNEL_LABELS: Record<AnimationPropertyChannel, string> = {
   fills: '填充',
   strokes: '描边',
   effects: '效果',
-}
-
-const CURVE_W = 180
-const CURVE_H = 120
-const CURVE_PAD_X = 20
-const CURVE_PAD_Y = 24
-const PLOT_W = CURVE_W - CURVE_PAD_X * 2
-const PLOT_H = CURVE_H - CURVE_PAD_Y * 2
-
-export function EasingControls({
-  value,
-  onChange,
-  durationMs = 1000,
-}: {
-  value: Easing
-  onChange: (value: Easing) => void
-  durationMs?: number
-}) {
-  const { tr } = useProfessionalDialogText()
-  const { uiMode } = useInterfacePreferences()
-  const svgRef = useRef<SVGSVGElement>(null)
-  const [draggingHandle, setDraggingHandle] = useState<'p1' | 'p2' | null>(null)
-
-  const curvePoints = useMemo(
-    () => sampleEasingCurvePoints(value, value.kind === 'spring' ? 64 : 48, durationMs),
-    [value, durationMs],
-  )
-
-  const { yMin, yMax } = useMemo(() => {
-    let min = 0
-    let max = 1
-    for (const pt of curvePoints) {
-      if (pt.y < min) min = pt.y
-      if (pt.y > max) max = pt.y
-    }
-    if (value.kind === 'cubic') {
-      min = Math.min(min, value.y1, value.y2)
-      max = Math.max(max, value.y1, value.y2)
-    }
-    const lo = Math.min(-0.2, Math.floor(min * 5) / 5)
-    const hi = Math.max(1.2, Math.ceil(max * 5) / 5)
-    return { yMin: lo, yMax: hi }
-  }, [curvePoints, value])
-
-  const toSvgX = (t: number) => CURVE_PAD_X + t * PLOT_W
-  const toSvgY = (y: number) => {
-    const span = Math.max(0.001, yMax - yMin)
-    return CURVE_PAD_Y + ((yMax - y) / span) * PLOT_H
-  }
-  const fromClientPoint = (clientX: number, clientY: number) => {
-    const rect = svgRef.current?.getBoundingClientRect()
-    const width = rect && rect.width > 0 ? rect.width : CURVE_W
-    const height = rect && rect.height > 0 ? rect.height : CURVE_H
-    const left = rect ? rect.left : 0
-    const top = rect ? rect.top : 0
-    const localX = ((clientX - left) / width) * CURVE_W
-    const localY = ((clientY - top) / height) * CURVE_H
-    const x = Math.round(Math.min(1, Math.max(0, (localX - CURVE_PAD_X) / PLOT_W)) * 100) / 100
-    const span = Math.max(0.001, yMax - yMin)
-    const rawY = yMax - ((localY - CURVE_PAD_Y) / PLOT_H) * span
-    const y = Math.round(Math.min(3, Math.max(-2, rawY)) * 100) / 100
-    return { x, y }
-  }
-
-  const updateHandle = (handle: 'p1' | 'p2', x: number, y: number) => {
-    if (value.kind !== 'cubic') return
-    if (handle === 'p1') onChange({ ...value, x1: x, y1: y })
-    else onChange({ ...value, x2: x, y2: y })
-  }
-
-  const pathD = useMemo(() => {
-    if (value.kind === 'cubic') {
-      return `M ${toSvgX(0).toFixed(2)} ${toSvgY(0).toFixed(2)} C ${toSvgX(value.x1).toFixed(2)} ${toSvgY(value.y1).toFixed(2)}, ${toSvgX(value.x2).toFixed(2)} ${toSvgY(value.y2).toFixed(2)}, ${toSvgX(1).toFixed(2)} ${toSvgY(1).toFixed(2)}`
-    }
-    return curvePoints
-      .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${toSvgX(pt.t).toFixed(2)} ${toSvgY(pt.y).toFixed(2)}`)
-      .join(' ')
-  }, [curvePoints, value, yMin, yMax])
-
-  const field = (key: string, label: string, v: number, min: number, max: number) => (
-    <label key={key}>
-      {label}
-      <input
-        type="number"
-        aria-label={label}
-        value={v}
-        min={min}
-        max={max}
-        step="any"
-        onChange={(e) => {
-          const n = e.currentTarget.valueAsNumber
-          if (Number.isFinite(n)) onChange({ ...value, [key]: n } as Easing)
-        }}
-      />
-    </label>
-  )
-
-  return (
-    <div className="animation-easing animation-easing-editor">
-      <div className="animation-curve-card">
-        <svg
-          ref={svgRef}
-          className="animation-curve-svg"
-          data-testid="easing-curve-svg"
-          viewBox={`0 0 ${CURVE_W} ${CURVE_H}`}
-          role="img"
-          aria-label={value.kind === 'spring' ? tr('弹簧曲线模拟') : tr('缓动曲线')}
-          onPointerMove={(e) => {
-            if (!draggingHandle || value.kind !== 'cubic') return
-            const { x, y } = fromClientPoint(e.clientX, e.clientY)
-            updateHandle(draggingHandle, x, y)
-          }}
-          onPointerUp={() => setDraggingHandle(null)}
-          onPointerCancel={() => setDraggingHandle(null)}
-        >
-          {/* Plot box [0..1] x [0..1] */}
-          <rect
-            x={toSvgX(0)}
-            y={toSvgY(1)}
-            width={PLOT_W}
-            height={toSvgY(0) - toSvgY(1)}
-            fill="none"
-            stroke="#e5e7eb"
-            strokeWidth="1"
-          />
-          <line
-            x1={toSvgX(0)}
-            y1={toSvgY(0)}
-            x2={toSvgX(1)}
-            y2={toSvgY(1)}
-            stroke="#d1d5db"
-            strokeDasharray="3 3"
-            strokeWidth="1"
-          />
-          <line
-            x1={toSvgX(0)}
-            y1={toSvgY(1)}
-            x2={toSvgX(1)}
-            y2={toSvgY(1)}
-            stroke="#cbd5e1"
-            strokeDasharray="2 2"
-            strokeWidth="1"
-          />
-          {value.kind === 'cubic' && (
-            <>
-              <line
-                x1={toSvgX(0)}
-                y1={toSvgY(0)}
-                x2={toSvgX(value.x1)}
-                y2={toSvgY(value.y1)}
-                stroke="#94a3b8"
-                strokeWidth="1.25"
-              />
-              <line
-                x1={toSvgX(1)}
-                y1={toSvgY(1)}
-                x2={toSvgX(value.x2)}
-                y2={toSvgY(value.y2)}
-                stroke="#94a3b8"
-                strokeWidth="1.25"
-              />
-            </>
-          )}
-          <path
-            d={pathD}
-            fill="none"
-            stroke="#2563eb"
-            strokeWidth="2"
-            data-testid="easing-curve-path"
-          />
-          <circle cx={toSvgX(0)} cy={toSvgY(0)} r="3" fill="#475569" />
-          <circle cx={toSvgX(1)} cy={toSvgY(1)} r="3" fill="#475569" />
-          {value.kind === 'cubic' && (
-            <>
-              <circle
-                cx={toSvgX(value.x1)}
-                cy={toSvgY(value.y1)}
-                r="5.5"
-                fill="#ffffff"
-                stroke="#2563eb"
-                strokeWidth="2"
-                className="animation-curve-handle"
-                data-testid="easing-handle-p1"
-                role="slider"
-                tabIndex={0}
-                aria-label={tr('控制点 P1')}
-                aria-valuetext={`${value.x1}, ${value.y1}`}
-                onPointerDown={(e) => {
-                  e.stopPropagation?.()
-                  e.currentTarget.setPointerCapture?.(e.pointerId)
-                  setDraggingHandle('p1')
-                }}
-                onPointerMove={(e) => {
-                  if (draggingHandle !== 'p1') return
-                  const { x, y } = fromClientPoint(e.clientX, e.clientY)
-                  updateHandle('p1', x, y)
-                }}
-                onPointerUp={() => setDraggingHandle(null)}
-                onPointerCancel={() => setDraggingHandle(null)}
-                onKeyDown={(e) => {
-                  const step = e.shiftKey ? 0.01 : 0.05
-                  if (e.key === 'ArrowLeft') { e.preventDefault(); updateHandle('p1', Math.max(0, Math.round((value.x1 - step) * 100) / 100), value.y1) }
-                  else if (e.key === 'ArrowRight') { e.preventDefault(); updateHandle('p1', Math.min(1, Math.round((value.x1 + step) * 100) / 100), value.y1) }
-                  else if (e.key === 'ArrowUp') { e.preventDefault(); updateHandle('p1', value.x1, Math.min(3, Math.round((value.y1 + step) * 100) / 100)) }
-                  else if (e.key === 'ArrowDown') { e.preventDefault(); updateHandle('p1', value.x1, Math.max(-2, Math.round((value.y1 - step) * 100) / 100)) }
-                }}
-              />
-              <circle
-                cx={toSvgX(value.x2)}
-                cy={toSvgY(value.y2)}
-                r="5.5"
-                fill="#ffffff"
-                stroke="#0f766e"
-                strokeWidth="2"
-                className="animation-curve-handle"
-                data-testid="easing-handle-p2"
-                role="slider"
-                tabIndex={0}
-                aria-label={tr('控制点 P2')}
-                aria-valuetext={`${value.x2}, ${value.y2}`}
-                onPointerDown={(e) => {
-                  e.stopPropagation?.()
-                  e.currentTarget.setPointerCapture?.(e.pointerId)
-                  setDraggingHandle('p2')
-                }}
-                onPointerMove={(e) => {
-                  if (draggingHandle !== 'p2') return
-                  const { x, y } = fromClientPoint(e.clientX, e.clientY)
-                  updateHandle('p2', x, y)
-                }}
-                onPointerUp={() => setDraggingHandle(null)}
-                onPointerCancel={() => setDraggingHandle(null)}
-                onKeyDown={(e) => {
-                  const step = e.shiftKey ? 0.01 : 0.05
-                  if (e.key === 'ArrowLeft') { e.preventDefault(); updateHandle('p2', Math.max(0, Math.round((value.x2 - step) * 100) / 100), value.y2) }
-                  else if (e.key === 'ArrowRight') { e.preventDefault(); updateHandle('p2', Math.min(1, Math.round((value.x2 + step) * 100) / 100), value.y2) }
-                  else if (e.key === 'ArrowUp') { e.preventDefault(); updateHandle('p2', value.x2, Math.min(3, Math.round((value.y2 + step) * 100) / 100)) }
-                  else if (e.key === 'ArrowDown') { e.preventDefault(); updateHandle('p2', value.x2, Math.max(-2, Math.round((value.y2 - step) * 100) / 100)) }
-                }}
-              />
-            </>
-          )}
-        </svg>
-        {value.kind === 'cubic' && (
-          <div className="animation-curve-presets" data-testid="cubic-presets">
-            {CUBIC_BEZIER_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() =>
-                  onChange({
-                    kind: 'cubic',
-                    x1: preset.x1,
-                    y1: preset.y1,
-                    x2: preset.x2,
-                    y2: preset.y2,
-                  })
-                }
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-        )}
-        {value.kind === 'spring' && (
-          <div className="animation-curve-presets" data-testid="spring-presets">
-            {SPRING_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() =>
-                  onChange({
-                    kind: 'spring',
-                    mass: preset.mass,
-                    stiffness: preset.stiffness,
-                    damping: preset.damping,
-                    velocity: preset.velocity,
-                  })
-                }
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="animation-easing-fields">
-        <label>
-          {tr('缓动')}
-          <select
-            aria-label={tr('动画缓动')}
-            value={value.kind === 'named' ? `named:${value.name}` : value.kind}
-            onChange={(e) => {
-              const v = e.target.value
-              if (v.startsWith('named:')) {
-                onChange({ kind: 'named', name: v.slice(6) as NamedEasing })
-              } else if (v === 'cubic') {
-                onChange(structuredClone(easeInOut))
-              } else if (v === 'spring') {
-                onChange(structuredClone(spring))
-              } else {
-                onChange({ kind: v as 'linear' | 'hold' })
-              }
-            }}
-          >
-            <option value="linear">{tr('线性')}</option>
-            <option value="cubic">{tr('贝塞尔')}</option>
-            <option value="spring">{tr('弹簧')}</option>
-            <option value="hold">{tr('保持到下一帧')}</option>
-            <optgroup label={uiMode === 'sketch' ? tr('缓动预设') : tr('Figma 缓动预设')}>
-              <option value="named:ease-in-sine">{tr('Sine 入')}</option>
-              <option value="named:ease-out-sine">{tr('Sine 出')}</option>
-              <option value="named:ease-in-out-sine">{tr('Sine 入出')}</option>
-              <option value="named:ease-in-quad">{tr('Quad 入')}</option>
-              <option value="named:ease-out-quad">{tr('Quad 出')}</option>
-              <option value="named:ease-in-out-quad">{tr('Quad 入出')}</option>
-              <option value="named:ease-in-cubic">{tr('Cubic 入')}</option>
-              <option value="named:ease-out-cubic">{tr('Cubic 出')}</option>
-              <option value="named:ease-in-out-cubic">{tr('Cubic 入出')}</option>
-              <option value="named:ease-in-quart">{tr('Quart 入')}</option>
-              <option value="named:ease-out-quart">{tr('Quart 出')}</option>
-              <option value="named:ease-in-out-quart">{tr('Quart 入出')}</option>
-              <option value="named:ease-in-quint">{tr('Quint 入')}</option>
-              <option value="named:ease-out-quint">{tr('Quint 出')}</option>
-              <option value="named:ease-in-out-quint">{tr('Quint 入出')}</option>
-              <option value="named:ease-in-expo">{tr('Expo 入')}</option>
-              <option value="named:ease-out-expo">{tr('Expo 出')}</option>
-              <option value="named:ease-in-out-expo">{tr('Expo 入出')}</option>
-              <option value="named:ease-in-circ">{tr('Circ 入')}</option>
-              <option value="named:ease-out-circ">{tr('Circ 出')}</option>
-              <option value="named:ease-in-out-circ">{tr('Circ 入出')}</option>
-            </optgroup>
-          </select>
-        </label>
-        {value.kind === 'cubic' && (
-          <>
-            {field('x1', tr('控制点 X1'), value.x1, 0, 1)}
-            {field('y1', tr('控制点 Y1'), value.y1, -10, 10)}
-            {field('x2', tr('控制点 X2'), value.x2, 0, 1)}
-            {field('y2', tr('控制点 Y2'), value.y2, -10, 10)}
-          </>
-        )}
-        {value.kind === 'spring' && (
-          <>
-            {field('mass', tr('质量'), value.mass, 0.0001, 1000)}
-            {field('stiffness', tr('刚度'), value.stiffness, 0.01, 1e6)}
-            {field('damping', tr('阻尼'), value.damping, 0, 1e5)}
-            {field('velocity', tr('初速度'), value.velocity, -10000, 10000)}
-          </>
-        )}
-      </div>
-    </div>
-  )
 }
 
 const easingGlyphs: Record<Easing['kind'], string> = {
@@ -767,6 +413,7 @@ export function Timeline({
 
   const activeGraphTrack =
     clip.tracks.find((t) => t.nodeId === selectedKey?.nodeId) ?? clip.tracks[0]
+  const docNodes = editor.snapshot().doc.nodes
 
   return (
     <div className="animation-timeline">
@@ -925,12 +572,10 @@ export function Timeline({
             </div>
           </div>
           {clip.tracks.map((track) => {
-            const nodeName = editor.snapshot().doc.nodes[track.nodeId]?.name || tr('图层')
+            const nodeName = docNodes[track.nodeId]?.name || tr('图层')
             const semanticKeyframes = semanticTrackKeyframes(track)
             const visibleKeyframes = semanticKeyframes.map((keyframe, index) => ({ keyframe, index }))
-            const active =
-              visibleKeyframes.filter(({ keyframe }) => keyframe.timeMs <= time).at(-1)?.keyframe ||
-              visibleKeyframes[0]?.keyframe
+            const active = lastKeyframeAtOrBefore(semanticKeyframes, time) || semanticKeyframes[0]
             const kind = active?.easing.kind || 'linear'
             const hasPropertyChannels = Boolean(
               track.properties &&
@@ -1838,6 +1483,7 @@ export function AnimationPreview({
       const blob = new Blob([payload], { type: mime })
       const name = motionFileName(clip.name, format)
       await saveMotionExportBlob(blob, name, mime, ext, payload)
+      if (exportClient.current !== client) return
       setAsset({ url: URL.createObjectURL(blob), name })
       setError('')
     } catch (e) {
@@ -2273,29 +1919,20 @@ export function AnimationPanel({
   const selectedNode = s.selection[0]
 
   useEffect(() => {
+    const syncEasing = (source: Easing) => setEasing(prev => (sameEasing(prev, source) ? prev : structuredClone(source)))
     if (selectedKey && clip) {
       const track = clip.tracks.find((t) => t.nodeId === selectedKey.nodeId)
       if (track) {
-        if (selectedKey.channel) {
-          const pk = track.properties?.[selectedKey.channel]?.find(
-            (k) => k.timeMs === selectedKey.timeMs,
-          )
-          if (pk) {
-            setEasing(structuredClone(pk.easing))
-            return
-          }
-        } else {
-          const kf = semanticTrackKeyframes(track).find((k) => k.timeMs === selectedKey.timeMs)
-          if (kf) {
-            setEasing(structuredClone(kf.easing))
-            return
-          }
-        }
+        const hit = selectedKey.channel
+          ? track.properties?.[selectedKey.channel]?.find((k) => k.timeMs === selectedKey.timeMs)
+          : semanticTrackKeyframes(track).find((k) => k.timeMs === selectedKey.timeMs)
+        if (hit) { syncEasing(hit.easing); return }
       }
     }
     const track = clip?.tracks.find((t) => t.nodeId === selectedNode) || clip?.tracks[0]
-    const key = track && (semanticTrackKeyframes(track).filter((k) => k.timeMs <= time).at(-1) || semanticTrackKeyframes(track)[0])
-    if (key) setEasing(structuredClone(key.easing))
+    const keys = track ? semanticTrackKeyframes(track) : []
+    const key = lastKeyframeAtOrBefore(keys, time) || keys[0]
+    if (key) syncEasing(key.easing)
   }, [clip?.id, selectedKey, selectedNode, time])
 
   const activeKeyframeTarget = useMemo<SelectedKeyframe | null>(() => {

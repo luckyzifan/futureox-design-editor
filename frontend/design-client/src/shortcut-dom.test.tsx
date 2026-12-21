@@ -115,6 +115,56 @@ test('context Escape restores focus and cross-window layout/profile changes upda
 })
 
 
+test('#4819 keyboard settings list allows per-command rebinding with live conflict validation', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Linux x86_64' })
+  interfacePreference.set({ uiMode: 'figma', locale: 'en' })
+  shortcutPreference.set('figma-like')
+  await act(async () => root.render(<KeyboardProfileSettings />))
+  const list = mount.querySelector<HTMLElement>('[data-testid="keyboard-shortcut-list"]')!
+  expect(list.querySelectorAll('[data-shortcut-command]').length).toBeGreaterThan(20)
+  expect(mount.textContent).not.toMatch(/browser/i)
+  const edit = mount.querySelector<HTMLButtonElement>('[data-testid="shortcut-edit-duplicate"]')!
+  const row = edit.closest<HTMLElement>('[data-shortcut-command="duplicate"]')!
+  expect(row.textContent).toContain('Duplicate')
+  await act(async () => edit.click())
+  await act(async () => {
+    edit.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', ctrlKey: true, bubbles: true, cancelable: true }))
+  })
+  expect(row.querySelector('[role="alert"]')?.textContent).toContain('Group')
+  expect(interfacePreference.getSnapshot().shortcutOverrides.duplicate).toBeUndefined()
+  await act(async () => {
+    edit.dispatchEvent(new KeyboardEvent('keydown', { key: '9', code: 'Digit9', ctrlKey: true, altKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+  })
+  expect(interfacePreference.getSnapshot().shortcutOverrides.duplicate).toBe('Mod+Alt+Shift+9')
+  expect(row.textContent).toContain('Ctrl+Alt+Shift+9')
+  const reset = mount.querySelector<HTMLButtonElement>('[data-testid="shortcut-reset-duplicate"]')!
+  expect(reset).not.toBeNull()
+  await act(async () => reset.click())
+  expect(interfacePreference.getSnapshot().shortcutOverrides.duplicate).toBeUndefined()
+})
+
+test('#4825 Sketch command bar recorder UI accepts extra-modifier chords and punctuation without browser copy', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN', sketchCommandBar: 'Mod+K' })
+  shortcutPreference.set('sketch-like')
+  await act(async () => root.render(<KeyboardProfileSettings />))
+  expect(mount.textContent).not.toContain('浏览器')
+  expect(mount.textContent).not.toContain('browser')
+  const input = mount.querySelector<HTMLInputElement>('[data-testid="sketch-command-key"]')!
+  const record = async (init: KeyboardEventInit) => {
+    await act(async () => { input.focus() })
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }))
+    })
+  }
+  await record({ key: 'w', code: 'KeyW', metaKey: true, ctrlKey: true })
+  expect(interfacePreference.getSnapshot().sketchCommandBar).toBe('Mod+Ctrl+W')
+  await record({ key: 's', code: 'KeyS', metaKey: true, altKey: true })
+  expect(interfacePreference.getSnapshot().sketchCommandBar).toBe('Mod+Alt+S')
+  await record({ key: '/', code: 'Slash', metaKey: true })
+  expect(interfacePreference.getSnapshot().sketchCommandBar).toBe('Mod+/')
+})
+
 test('native command entry cannot mutate through text controls or modal dialogs', async () => {
   const before = editor.state.doc, originalTool = editor.state.tool
   for (const kind of ['input', 'textarea', 'div']) {

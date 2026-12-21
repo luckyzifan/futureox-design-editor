@@ -1,7 +1,7 @@
 //! Private SQLite encoding. References live in a versioned envelope and are
 //! interpreted only at schema-known asset leaves, never in arbitrary user text.
 use crate::digest_hex;
-use crate::{BackendError, Result, bounded_json, count_bounded_json, document_byte_limit};
+use crate::{BackendError, Result, bounded_json, document_byte_limit, exact_json_value_len};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Row, SqliteConnection};
@@ -80,30 +80,7 @@ pub fn asset_hash(kind: Kind, value: &[u8]) -> String {
     digest_hex(&digest.finalize()[..])
 }
 fn base64(value: &str) -> bool {
-    if value.is_empty() || !value.len().is_multiple_of(4) {
-        return false;
-    }
-    let bytes = value.as_bytes();
-    let padding = bytes.iter().rev().take_while(|byte| **byte == b'=').count();
-    if padding > 2 {
-        return false;
-    }
-    let numeric = |byte: u8| match byte {
-        b'A'..=b'Z' => Some(byte - b'A'),
-        b'a'..=b'z' => Some(byte - b'a' + 26),
-        b'0'..=b'9' => Some(byte - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    };
-    if !bytes[..bytes.len() - padding]
-        .iter()
-        .all(|byte| numeric(*byte).is_some())
-    {
-        return false;
-    }
-    let last = numeric(bytes[bytes.len() - padding - 1]).unwrap_or(0);
-    padding == 0 || (padding == 1 && last & 3 == 0) || (padding == 2 && last & 15 == 0)
+    futureox_design_kernel::native_accel::canonical_base64_decoded_len(value.as_bytes()).is_some()
 }
 fn valid_resource(kind: Kind, value: &str) -> bool {
     match kind {
@@ -298,10 +275,6 @@ pub fn encode(document: &Value) -> Result<Encoded> {
         futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
     )?;
     Ok(Encoded { bytes, assets })
-}
-#[allow(dead_code)]
-pub fn encode_owned(document: Value) -> Result<Encoded> {
-    encode_owned_with_known(document, &BTreeMap::new(), |_| false)
 }
 pub fn encode_owned_with_known(
     document: Value,
@@ -556,19 +529,6 @@ pub async fn checked_asset(
     }
     Ok(value)
 }
-#[allow(dead_code)]
-pub async fn decode(
-    connection: &mut SqliteConnection,
-    bytes: &[u8],
-    encoding: i64,
-    id: &str,
-    revision: i64,
-) -> Result<Value> {
-    decode_with_verified_assets(connection, bytes, encoding, id, revision)
-        .await
-        .map(|(doc, _)| doc)
-}
-
 pub async fn decode_with_verified_assets(
     connection: &mut SqliteConnection,
     bytes: &[u8],
@@ -630,16 +590,19 @@ async fn decode_inner(
     if envelope.format != "forma-workspace-snapshot" || envelope.version != 2 {
         return Err(corrupt("Workspace snapshot envelope version is invalid"));
     }
-    let allowed = resource_paths(&envelope.document);
+    let allowed = (!envelope.resources.is_empty()).then(|| resource_paths(&envelope.document));
     let mut pointers = BTreeSet::new();
     let mut expected_assets: BTreeMap<String, (Kind, usize)> = BTreeMap::new();
-    let mut expanded = count_bounded_json(
+    let mut expanded = exact_json_value_len(
         &envelope.document,
         document_byte_limit(),
         "WORKSPACE_CORRUPT",
     )?;
     for reference in &envelope.resources {
-        if allowed.get(&reference.pointer) != Some(&reference.kind)
+        if allowed
+            .as_ref()
+            .and_then(|allowed| allowed.get(&reference.pointer))
+            != Some(&reference.kind)
             || !pointers.insert(&reference.pointer)
             || envelope.document.pointer(&reference.pointer) != Some(&Value::Null)
             || reference.hash.len() != 64

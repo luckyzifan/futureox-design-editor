@@ -1,4 +1,4 @@
-import { Orbit, Scan, LayoutGrid, List, Paintbrush, Plus, Search, SquarePen, Type } from 'lucide-react'
+import { Orbit, Scan, LayoutGrid, LibraryBig, List, Paintbrush, Plus, Search, SquarePen, Type } from 'lucide-react'
 import { reconcilePaintRowBindings } from './paint-row-clipboard'
 import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { formatAriaKeyShortcuts, formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
@@ -25,6 +25,8 @@ import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { clearWholeTextRunColor } from './text'
 import { copyDesignHtml } from './html-handoff'
+import { importSketchLibraryFile } from './sketch-library-operations'
+import { translateProfessional } from './professional-dialog-messages'
 
 function pageContainingNode(doc: DesignDocument, nodeId: string): string | undefined {
   for (const page of doc.pages) {
@@ -39,23 +41,8 @@ function pageContainingNode(doc: DesignDocument, nodeId: string): string | undef
   return doc.pages[0]?.id
 }
 
-function SwatchIcon({ size }: {size:number}) {
-  return <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5">
-    <path d="M4 1.5H10A8.5 8.5 0 1 1 1.5 10V4Q1.5 1.5 4 1.5Z M15.7 10A5.7 5.7 0 0 1 12.8 15" strokeLinecap="round"/>
-    <circle cx="10" cy="15.7" r=".75" fill="currentColor" stroke="none"/>
-  </svg>
-}
-
-export const sketchComponentCategories = [
-  ['symbols', '组件', Orbit],
-  ['text', '文本样式', Type],
-  ['layer', '图层样式', Paintbrush],
-  ['color', '颜色变量', SwatchIcon],
-  ['frames', '画框模板', Scan],
-  ['graphics', '图形模板', SquarePen],
-] as const
-export type SketchComponentCategory = typeof sketchComponentCategories[number][0]
-export type SketchComponentsViewMode = 'list' | 'grid'
+import { sketchComponentCategories, type SketchComponentCategory, type SketchComponentsViewMode } from './sketch-component-categories'
+export { sketchComponentCategories, type SketchComponentCategory, type SketchComponentsViewMode }
 
 const noopSubscribe = () => () => {}
 
@@ -164,7 +151,7 @@ function symbolCount(doc: DesignDocument) {
   return count
 }
 
-export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, viewMode: controlledViewMode, onViewMode, searchField, onInsert, onReturnToCanvas, commandRef, initialAssetId }: {
+export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, viewMode: controlledViewMode, onViewMode, searchField, onInsert, onReturnToCanvas, onManageLibraries, commandRef, initialAssetId }: {
   commandRef?: AssetCommandRef
   document: DesignDocument
   editor?: Editor
@@ -176,6 +163,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   onInsert: (id: string) => void
   initialAssetId?: string
   onReturnToCanvas?: () => void
+  onManageLibraries?: () => void
 }) {
   const { tr, locale } = usePropertyText()
   const en = locale === 'en'
@@ -202,6 +190,8 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   const colorFormRef = useRef<HTMLFormElement>(null)
   const newColorButtonRef = useRef<HTMLButtonElement>(null)
   const [handoffNotice, setHandoffNotice] = useState('')
+  const libraryFileRef = useRef<HTMLInputElement>(null)
+  const [libraryBusy, setLibraryBusy] = useState(false)
 
   useEffect(() => {
     if (!creatingColor) return
@@ -412,6 +402,32 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         })}
       </div>
       <div className="sketch-components-controls">
+        <input ref={libraryFileRef} hidden type="file" accept=".sketch,.fdlib,.fig,.fd"
+          aria-label={tr('选择组件库文件')} data-testid="sketch-assets-library-input"
+          onChange={async event => {
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            if (!file || !activeEditor) return
+            setLibraryBusy(true)
+            try {
+              const result = await importSketchLibraryFile(activeEditor, file, locale)
+              setHandoffNotice(translateProfessional(result.updated ? '组件库已更新' : '组件库已导入', locale))
+            } catch (reason) {
+              setHandoffNotice(translateProfessional(reason instanceof Error ? reason.message : String(reason), locale))
+            } finally {
+              setLibraryBusy(false)
+            }
+          }} />
+        <button type="button" className="sketch-components-library-import" disabled={!activeEditor || libraryBusy}
+          title={tr('导入组件库…')} aria-label={tr('导入组件库…')}
+          onClick={() => libraryFileRef.current?.click()}>
+          <LibraryBig size={17} aria-hidden="true" /><span>{tr('导入组件库…')}</span>
+        </button>
+        <button type="button" className="sketch-components-library-manage"
+          title={tr('管理组件库…')} aria-label={tr('管理组件库…')}
+          onClick={() => onManageLibraries?.()}>
+          {tr('管理组件库…')}
+        </button>
         {category === 'color' && activeEditor && (
           <button ref={newColorButtonRef} type="button" className="asset-new" title={en ? 'New Color Variable' : '新建颜色变量'} aria-expanded={creatingColor}
             aria-label={en ? 'New Color Variable' : '新建颜色变量'} onClick={openCreateColor}>
@@ -499,6 +515,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
           {category === 'symbols' && <button type="button" aria-label={(en ? 'Copy HTML ' : '复制 HTML ') + item.name}
             onClick={() => void (async () => {
               try {
+                const { copyDesignHtml } = await import('./html-handoff')
                 await copyDesignHtml(document, { pageId: pageContainingNode(document, item.id), nodeIds: [item.id] })
                 setHandoffNotice(en ? `Copied HTML for ${item.name}` : `已复制组件「${item.name}」的 HTML + CSS`)
               } catch (error) {

@@ -11,6 +11,8 @@ import { allowsColorPresentation, effectiveBackend, canvasSamplingProfile } from
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { flushSync } from 'react-dom'
 import type { DesignDocument } from '../model'
+import type { Editor } from '../engine'
+import { useLiveAnimationClipId, useLiveAnimationSample } from '../live-animation-preview'
 import {
   KernelClient,
   backendPreference,
@@ -120,6 +122,9 @@ export type SurfaceProps = {
   presentationEpoch?: number
   maxPixelRatio?: number
   animation?: KernelOptions['animation']
+  /** External live-preview source; the active surface subscribes directly so
+   * 60-120Hz playback samples never re-render the hosting App or panels. */
+  animationSource?: Editor
   rasterProfile?: KernelOptions['rasterProfile']
   document: DesignDocument
   pageId: string
@@ -154,6 +159,8 @@ export function ReferenceSurface(
     fallbackFrom?: BackendPreference
   },
 ) {
+  const sourceAnimation = useLiveAnimationSample(props.animationSource)
+  if (sourceAnimation && sourceAnimation !== props.animation) props = { ...props, animation: sourceAnimation }
   const capability = useDisplayCapability()
   const { locale } = useInterfacePreferences()
   const devicePixelRatio = useDevicePixelRatio()
@@ -883,6 +890,12 @@ export function KernelSurface(props: SurfaceProps) {
   }>()
   const dpr = useDevicePixelRatio()
   const capability = useDisplayCapability()
+  const externalClipId = useLiveAnimationClipId(props.animationSource)
+  const animation = useMemo(
+    () => props.animation ?? (externalClipId ? { clipId: externalClipId, timeMs: 0 } : undefined),
+    [props.animation, externalClipId],
+  )
+  if (animation && animation !== props.animation) props = { ...props, animation }
   const directReference = effectiveBackend(renderExecutionPolicy, backend) === 'cpu' ||
     !!props.animation || !!props.pixelPreview || !!props.transparent
   const target = fallback || directReference ? 'cpu' : 'gpu'
