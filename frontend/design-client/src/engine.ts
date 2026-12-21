@@ -28,6 +28,7 @@ import { restoreCanvasDropSizing } from './layout-sizing'
 import { uprightTransformPatches } from './text-transform'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
+import { layerExpanded } from './layer-tree'
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
@@ -646,7 +647,75 @@ export class Editor {
   private pageViewsScope = ''
   private readonly pageSelections = new Map<string, string[]>()
   private pageSelectionsScope = ''
+  private readonly layerDisclosures = new Map<string, Record<UiMode, Map<string, boolean>>>()
+  private readonly layerDisclosureListeners = new Set<() => void>()
   private currentPageViewsScope(docId = this.state.doc.id) { return `${this.sessionEpoch}:${docId}` }
+  private layerDisclosureStore(docId = this.state.doc.id) {
+    let store = this.layerDisclosures.get(docId)
+    if (!store) {
+      store = { figma: new Map<string, boolean>(), sketch: new Map<string, boolean>() }
+      this.layerDisclosures.set(docId, store)
+      while (this.layerDisclosures.size > 16) {
+        const oldest = this.layerDisclosures.keys().next().value
+        if (oldest !== undefined) this.layerDisclosures.delete(oldest)
+      }
+    }
+    return store
+  }
+  layerDisclosureOverrides(uiMode: UiMode = 'figma'): ReadonlyMap<string, boolean> {
+    const doc = this.state.doc
+    const raw = this.layerDisclosures.get(doc.id)?.[uiMode]
+    if (!raw || !raw.size) return new Map()
+    const pruned = new Map<string, boolean>()
+    for (const [id, expanded] of raw) {
+      if (doc.nodes[id]) pruned.set(id, expanded)
+    }
+    return pruned
+  }
+  isLayerExpanded(id: string, uiMode: UiMode = 'figma'): boolean {
+    const doc = this.state.doc
+    const target = doc.nodes[id]
+    if (!target) return false
+    const overrides = this.layerDisclosures.get(doc.id)?.[uiMode] ?? new Map<string, boolean>()
+    let depth = 0
+    const parents = this.parentMap(doc)
+    for (let cur = parents.get(id); cur && doc.nodes[cur]; cur = parents.get(cur)) depth++
+    return layerExpanded(target, depth, { rootFramesOpen: uiMode === 'sketch', overrides })
+  }
+  setLayerExpanded(id: string, expanded: boolean, uiMode: UiMode = 'figma'): void {
+    const doc = this.state.doc
+    if (!doc.nodes[id]) return
+    const map = this.layerDisclosureStore(doc.id)[uiMode]
+    if (map.get(id) === expanded) return
+    map.set(id, expanded)
+    for (const listener of this.layerDisclosureListeners) listener()
+  }
+  syncLayerDisclosures(byLayout: Record<UiMode, ReadonlyMap<string, boolean>>): void {
+    const doc = this.state.doc
+    const store = this.layerDisclosureStore(doc.id)
+    let changed = false
+    for (const mode of ['figma', 'sketch'] as const) {
+      const incoming = byLayout[mode]
+      const current = store[mode]
+      let same = incoming.size === current.size
+      if (same) {
+        for (const [id, value] of incoming) {
+          if (current.get(id) !== value) { same = false; break }
+        }
+      }
+      if (!same) {
+        store[mode] = new Map(incoming)
+        changed = true
+      }
+    }
+    if (changed) {
+      for (const listener of this.layerDisclosureListeners) listener()
+    }
+  }
+  subscribeLayerDisclosures(listener: () => void): () => void {
+    this.layerDisclosureListeners.add(listener)
+    return () => { this.layerDisclosureListeners.delete(listener) }
+  }
   /** Session-scoped per-page camera (Figma parity). Returns a defensive copy. */
   pageView(pageId: string): View | undefined {
     if (this.pageViewsScope !== this.currentPageViewsScope() || !this.state.doc.pages.some(p => p.id === pageId)) return undefined
@@ -2412,6 +2481,7 @@ export class Editor {
     this.restoredCamera = !!saved || !!tabView
     this.operationDiagnostics.endSession()
     this.diagnosticOperation = null
+    if (doc.id === this.state.doc.id) this.layerDisclosures.delete(doc.id)
     this.sessionEpoch++
     this.repeatedDuplicate = null
     const adoptedSession = this.sessionEpoch, adoptedVersion = this.state.version + 1
@@ -5297,12 +5367,14 @@ export class Editor {
     closeCanvasActions(this)
     this.operationDiagnostics.close()
     this.diagnosticOperation = null
+    this.layerDisclosures.clear()
     this.sessionEpoch++
     this.geometryJob?.cancel()
     this.discardPendingView()
     this.listeners.clear()
     this.cameraListeners.clear()
     this.editListeners.clear()
+    this.layerDisclosureListeners.clear()
     this.liveRotation = null
     this.liveRotationListeners.clear()
     this.liveGeometry = null

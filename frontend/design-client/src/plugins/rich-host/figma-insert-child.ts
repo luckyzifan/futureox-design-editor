@@ -112,6 +112,7 @@ export function appendInsertChildMove(
   command: { id: string; parentId: string; index?: number; indexMode?: 'insertChild' | 'final' },
   kindOf: (id: string) => Kind | undefined,
   order: FigmaChildOrder,
+  preserveWorldOverride?: boolean,
 ): void {
   const oldParentId = parentById.get(command.id)
   const owners = new Map<string, string>()
@@ -127,7 +128,8 @@ export function appendInsertChildMove(
     resolved === undefined
       ? { id: command.id, parentId: command.parentId }
       : { id: command.id, parentId: command.parentId, index: resolved },
-    kindOf)
+    kindOf,
+    preserveWorldOverride)
   for (let i = opStart; i < ops.length; i++) {
     const ids = ops[i].method === 'node.delete' ? (ops[i].params?.ids as string[] | undefined) : undefined
     if (ids) for (const deletedId of ids) order.remove(deletedId, owners.get(deletedId))

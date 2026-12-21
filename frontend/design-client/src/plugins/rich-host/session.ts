@@ -74,7 +74,12 @@ import { figmaPluginCloneExtension, runPluginCloneOp } from './figma-clone'
 import { availableFontEntries } from './figma-font-catalog'
 import { replaceTextStyleFont, stripRunFontOverrides, textNodeFontName } from './figma-text-fonts'
 import { handleFigmaTextHostOp } from './figma-text-host'
-import { toFigmaExportSettings } from './figma-export-settings'
+import {
+  figmaPluginExportSettingsExtension,
+  parseFigmaExportSettings,
+  toFigmaExportSettings,
+  type ParsedFigmaExportRow,
+} from './figma-export-settings'
 import { resolvePageInsert } from './figma-page-order'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { SKETCH_FILL_ENABLED_KEY, applySketchFillEnabledAssignment, handleSketchFillHostOp } from './sketch-fills'
@@ -86,6 +91,7 @@ type Command =
   | { type: 'sketchSection'; id: string; parentId: string; name: string; box: { x: number; y: number; width: number; height: number }; childTransforms: Map<string, Matrix> }
   | { type: 'create'; id: string; kind: Kind; assignments: Assignment[]; sketchOrdinary?: true }
   | { type: 'update'; id: string; assignments: Assignment[] }
+  | { type: 'exportSettings'; id: string; rows: ParsedFigmaExportRow[] }
   | { type: 'sketchTextSpacing'; id: string; mode: ReturnType<typeof requireSketchTextSpacing> }
   | { type: 'sketchMask'; params: Record<string, unknown> }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
@@ -205,7 +211,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const amendLastForMutation = () => undoGroupTail
   const noteMutationCommitted = (receipt: CommittedEditReceipt | undefined) => { undoGroupTail = receipt }
   const api = createEditorDesignAutomation(editor, undefined, [
-    pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension,
+    pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
     ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
   ], {
     amendLast: amendLastForMutation,
@@ -281,6 +287,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const pageSelections = new Map<string, string[]>()
   const committedStrokePrefs = new Map<string, StrokeStylePrefs>()
   const modeAliases = new Map<string, Map<string, string>>()
+  const pendingExpanded = new Map<string, boolean>()
+  const flushedGroupPrecompensated = new Set<string>()
   function textSegmentHelpers(node: DesignNode): TextSegmentHelpers {
     const colorSpace = figmaDocumentColorSpace(stagedView().document)
     return {
@@ -925,11 +933,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     else if (key === 'innerRadius') patch.innerRadius = finite(value, 'innerRadius', 0, 1)
     else if (
       key === 'layoutMode' || key === 'itemSpacing' || key === 'paddingTop' || key === 'paddingRight' ||
-      key === 'paddingBottom' || key === 'paddingLeft' || key === 'primaryAxisAlignItems' || key === 'counterAxisAlignItems' ||
+      key === 'paddingBottom' || key === 'paddingLeft' || key === 'horizontalPadding' || key === 'verticalPadding' ||
+      key === 'primaryAxisAlignItems' || key === 'counterAxisAlignItems' ||
       key === 'gridColumnCount' || key === 'gridRowCount' || key === 'gridColumns' || key === 'gridRows'
     ) {
+      if ((key === 'horizontalPadding' || key === 'verticalPadding') && working.kind !== 'frame') {
+        throw new PluginApiError('invalid_kind', `${key} is only available on frames`)
+      }
       if (!working.layout) {
-        if (key !== 'layoutMode') throw new PluginApiError('invalid_value', 'Set layoutMode before other auto-layout properties')
+        if (key !== 'layoutMode' && key !== 'horizontalPadding' && key !== 'verticalPadding') {
+          throw new PluginApiError('invalid_value', 'Set layoutMode before other auto-layout properties')
+        }
         working.layout = defaultLayout()
       }
       if (key === 'layoutMode') {
@@ -977,6 +991,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       else if (key === 'paddingRight') working.layout.padding[1] = finite(value, key, 0, 1e5)
       else if (key === 'paddingBottom') working.layout.padding[2] = finite(value, key, 0, 1e5)
       else if (key === 'paddingLeft') working.layout.padding[3] = finite(value, key, 0, 1e5)
+      else if (key === 'horizontalPadding') {
+        const p = finite(value, key, 0, 1e5)
+        working.layout.padding[1] = p
+        working.layout.padding[3] = p
+      } else if (key === 'verticalPadding') {
+        const p = finite(value, key, 0, 1e5)
+        working.layout.padding[0] = p
+        working.layout.padding[2] = p
+      }
       else if (key === 'primaryAxisAlignItems') {
         const modes: Record<string, AutoLayout['justify']> = {
           MIN: 'start', CENTER: 'center', MAX: 'end',
@@ -1083,7 +1106,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     for (const assignment of assignments) applyAssignment(working, assignment, patch, nodeId, false, parentLayoutMode)
     return patch
   }
-  function compile(list: Command[], pageId: string, selections: Map<string, string[]> = new Map(pageSelections)): AutomationOp[] {
+  function compile(
+    list: Command[],
+    pageId: string,
+    selections: Map<string, string[]> = new Map(pageSelections),
+    groupPositionPrecompensated: Set<string> = new Set(flushedGroupPrecompensated),
+  ): AutomationOp[] {
     const ops: AutomationOp[] = []
     const synthetic = new Map<string, Working>()
     const parentById = collectParents(editor.authoredDocument)
@@ -1135,7 +1163,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
         const patch = compileAssignments(working, command.assignments, command.id, parentLayoutModeOf(command.id))
         synthetic.set(command.id, working)
+        const currentParent = parentById.get(command.id)
+        if (
+          currentParent &&
+          kindOf(currentParent) === 'group' &&
+          command.assignments.some(a => a.key === 'x' || a.key === 'y' || a.key === 'relativeTransform')
+        ) {
+          groupPositionPrecompensated.add(command.id)
+        }
         if (Object.keys(patch).length) ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
+      } else if (command.type === 'exportSettings') {
+        ops.push({ method: 'plugin.figma.setExportSettings', params: { id: command.id, rows: command.rows } })
       } else if (command.type === 'rescaleGeometry') {
         synthetic.set(command.id, cloneWorking(command.working))
         ops.push({ method: 'node.update', params: { ids: [command.id], patch: command.patch } })
@@ -1181,6 +1219,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
       } else if (command.type === 'remove') {
+        groupPositionPrecompensated.delete(command.id)
         const owners = new Map<string, string>()
         for (let cur: string | undefined = command.id; cur; cur = parentById.get(cur)) {
           const owner = parentById.get(cur)
@@ -1192,7 +1231,19 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           const ids = ops[i].method === 'node.delete' ? (ops[i].params?.ids as string[] | undefined) : undefined
           if (ids) for (const deletedId of ids) childOrder.remove(deletedId, owners.get(deletedId))
         }
-      } else if (command.type === 'move') appendInsertChildMove(ops, editor.authoredDocument, parentById, groupRemaining, command, kindOf, childOrder)
+      } else if (command.type === 'move') {
+        const precompensated = groupPositionPrecompensated.delete(command.id)
+        appendInsertChildMove(
+          ops,
+          editor.authoredDocument,
+          parentById,
+          groupRemaining,
+          command,
+          kindOf,
+          childOrder,
+          precompensated ? false : undefined,
+        )
+      }
       else if (command.type === 'selection') {
         if (command.pageId && command.pageId !== page) selections.set(command.pageId, [...command.ids])
         else ops.push({ method: 'selection.set', params: { ids: command.ids } })
@@ -1235,17 +1286,25 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return ops
   }
   function flushQueued() {
-    if (flushing || (!commands.length && !pluginStoreDirty)) return
+    if (flushing || (!commands.length && !pluginStoreDirty && !pendingExpanded.size)) return
     flushing = true
     const list = commands.splice(0)
     const dirty = pluginStoreDirty
     const pending = [...pendingFonts.values()]
     const nextPageSelections = new Map(pageSelections)
+    const nextPrecompensated = new Set(flushedGroupPrecompensated)
     try {
       const ops: AutomationOp[] = pending.map(font => ({ method: 'font.import', params: font.params }))
-      ops.push(...compile(list, editor.state.page, nextPageSelections))
+      ops.push(...compile(list, editor.state.page, nextPageSelections, nextPrecompensated))
       if (dirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
       if (ops.length) batch(ops)
+      flushedGroupPrecompensated.clear()
+      for (const id of nextPrecompensated) flushedGroupPrecompensated.add(id)
+      if (pendingExpanded.size) {
+        const expandedUiMode = options.sketchCompatibility ? 'sketch' : 'figma'
+        for (const [id, expanded] of pendingExpanded) editor.setLayerExpanded(id, expanded, expandedUiMode)
+        pendingExpanded.clear()
+      }
       pageSelections.clear()
       for (const [pageId, selected] of nextPageSelections) pageSelections.set(pageId, selected)
       if (dirty && pluginDataEmpty(pluginStore)) pluginStore = {}
@@ -1263,6 +1322,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       dropPendingFontState(pending.map(font => font.id))
       // Never re-queue a failed batch onto commands[]; clear transient preview so
       // subsequent valid writes in a try/catch block can proceed cleanly.
+      pendingExpanded.clear()
       pluginStoreDirty = false
       workingPreview.clear()
       markCommandsDirty()
@@ -1388,8 +1448,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       : legacyGridStyle
         ? legacyGridStyle.layoutGrids
         : documentLayoutGridsToFigma(rawLayoutGrids, figmaDocumentColorSpace(doc))
+    const expandedUiMode = options.sketchCompatibility ? 'sketch' : 'figma'
+    const isContainer = type === 'FRAME' || type === 'GROUP' || type === 'SECTION' || type === 'COMPONENT' || type === 'COMPONENT_SET' || type === 'INSTANCE' || type === 'BOOLEAN_OPERATION'
+    const expanded = isContainer
+      ? (pendingExpanded.has(id) ? pendingExpanded.get(id)! : editor.isLayerExpanded(id, expandedUiMode))
+      : undefined
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
+      ...(expanded !== undefined ? { expanded } : {}),
       ...(options.sketchCompatibility && type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true'
         ? { sketchOrdinaryGroup: true } : {}),
       ...(type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE'
@@ -1423,6 +1489,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       gridRows: layout?.mode === 'grid' ? toFigmaGridTracks(layout.gridRows) : [],
       itemSpacing: layout && layout.mode !== 'none' ? layout.gap : 0,
       paddingTop: layout?.padding[0] ?? 0, paddingRight: layout?.padding[1] ?? 0, paddingBottom: layout?.padding[2] ?? 0, paddingLeft: layout?.padding[3] ?? 0,
+      horizontalPadding: layout?.padding[3] ?? 0, verticalPadding: layout?.padding[0] ?? 0,
       primaryAxisAlignItems: align(layout?.justify, 'MIN'),
       counterAxisAlignItems: layout?.align === 'baseline' ? 'BASELINE' : align(layout?.align, 'MIN'),
       layoutSizingHorizontal: (sizing?.width || 'fixed').toUpperCase(),
@@ -1860,6 +1927,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       dropPendingFontState(droppedFonts)
       if (undoGroupTail) editor.rollbackCommittedEdit(undoGroupTail)
       undoGroupTail = undefined
+      pendingExpanded.clear()
+      flushedGroupPrecompensated.clear()
       pluginStoreDirty = false
       workingPreview.clear()
       markCommandsDirty()
@@ -2442,6 +2511,38 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         return { id }
       }
+      if (op === 'setExportSettings') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        workingForValidation(id)
+        const rows = parseFigmaExportSettings(body.exportSettings)
+        ensureRoom()
+        const command: Command = { type: 'exportSettings', id, rows }
+        try {
+          api.preview(compile([...commands, command], editor.state.page))
+        } catch (error) {
+          if (error instanceof AutomationError) throw new PluginApiError(error.code, error.message)
+          throw error
+        }
+        commands.push(command)
+        markCommandsDirty()
+        return null
+      }
+      if (op === 'setExpanded') {
+        const id = shortText(body.id, 'id', 80)
+        const expanded = boolean(body.expanded, 'expanded')
+        const target = stagedView().document.nodes[id]
+        if (!target) throw new PluginApiError('not_found', 'Node does not exist')
+        const type = figmaType(target)
+        if (
+          type !== 'FRAME' && type !== 'GROUP' && type !== 'SECTION' &&
+          type !== 'COMPONENT' && type !== 'COMPONENT_SET' && type !== 'INSTANCE' && type !== 'BOOLEAN_OPERATION'
+        ) {
+          throw new PluginApiError('unsupported_api', `expanded is not available on ${type}`)
+        }
+        pendingExpanded.set(id, expanded)
+        return null
+      }
       if (op === 'patch') {
         const id = shortText(body.id, 'id', 80)
         const props = record(body.props, 'props')
@@ -2715,6 +2816,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const id = shortText(body.id, 'id', 80)
         commands.push({ type: 'remove', id })
         workingPreview.delete(id)
+        pendingExpanded.delete(id)
         markCommandsDirty()
         return null
       }
