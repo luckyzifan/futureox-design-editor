@@ -302,7 +302,15 @@ function parseFigmaEntry(titleRaw, lines) {
       homepage, communityUrl, downloadable: Boolean(repo),
     }),
     internal: { id, source: 'figma', title, description, githubRepo: repo ?? null },
+    sourceUrl,
   }
+}
+
+function figmaCommunityPluginId(value) {
+  if (!value) return undefined
+  const url = new URL(value)
+  if (!['figma.com', 'www.figma.com'].includes(url.hostname) || url.port) return undefined
+  return /^\/(?:community|c)\/plugin\/(\d+)(?:\/|$)/i.exec(url.pathname)?.[1]
 }
 
 export function parseFigmaPluginCatalog(markdown, _source) {
@@ -322,6 +330,7 @@ export function parseFigmaPluginCatalog(markdown, _source) {
   }
   const items = []
   const lookup = new Map()
+  const communityIds = new Map()
   let truncated = false
   for (let index = 0; index < headings.length; index++) {
     const heading = headings[index]
@@ -332,7 +341,23 @@ export function parseFigmaPluginCatalog(markdown, _source) {
       entryLines.push(section[cursor])
     }
     const parsed = parseFigmaEntry(heading.title, entryLines)
-    if (!parsed || lookup.has(parsed.item.id)) continue
+    if (!parsed) continue
+    const { item, internal, sourceUrl } = parsed
+    const repoId = item.id
+    const communityId = figmaCommunityPluginId(item.communityUrl)
+    const listed = communityIds.get(repoId)
+    if (lookup.has(repoId)) {
+      if (!listed || !communityId || listed.has(communityId)) continue
+      // The installer downloads the whole repository, not an individual package.
+      item.id = internal.id = catalogId('figma', `community:${communityId}`)
+      if (lookup.has(item.id)) continue
+      item.homepage = sourceUrl
+      item.downloadable = false
+      internal.githubRepo = null
+      listed.add(communityId)
+    } else if (internal.githubRepo && communityId) {
+      communityIds.set(repoId, new Set([communityId]))
+    }
     if (items.length >= PLUGIN_CATALOG_MAX_ITEMS) { truncated = true; break }
     items.push(parsed.item)
     lookup.set(parsed.item.id, parsed.internal)

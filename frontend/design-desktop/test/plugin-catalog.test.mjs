@@ -283,6 +283,41 @@ test('pure catalog parsers bound public metadata and keep download links interna
   assert.throws(() => parseFigmaPluginCatalog('# Not a catalog'), error => error.code === 'PLUGIN_CATALOG_INVALID')
 })
 
+test('Figma catalog lists distinct Community plugins from one repository without routing the sibling to its archive', async () => {
+  const source = 'https://github.com/demo-owner/figma-demo/tree/main/packages'
+  const section = (title, packageName, communityPath) => [
+    `#### ${title}`,
+    '',
+    `[SOURCE CODE](${source}/${packageName}) · [PLUGIN](https://www.figma.com/${communityPath})`,
+    '',
+  ].join('\n')
+  const primary = section('Main plugin', 'main-plugin', 'community/plugin/101/main-plugin')
+  const sibling = section('Sibling plugin', 'sibling-plugin', 'community/plugin/102/sibling-plugin')
+  const duplicate = section('Sibling alias', 'sibling-plugin', 'c/plugin/102/sibling-alias')
+  const catalogMarkdown = `## Plugins\n${[primary, sibling, duplicate].join('\n')}`
+  const primaryOnly = parseFigmaPluginCatalog(`## Plugins\n${primary}`).items[0]
+  await withTempRoot(async root => {
+    const network = makeNetwork(input => {
+      assert.equal(input.url, FIGMA_URL)
+      return Buffer.from(catalogMarkdown)
+    })
+    const catalog = createPluginCatalog({ profileRoot: root, network })
+    const { items } = await catalog.list({ source: 'figma' })
+    assert.equal(items.length, 2)
+    assert.deepEqual(items[0], primaryOnly)
+    assert.equal(items[0].downloadable, true)
+    assert.notEqual(items[1].id, items[0].id)
+    assert.equal(items[1].title, 'Sibling plugin')
+    assert.equal(items[1].homepage, `${source}/sibling-plugin`)
+    assert.equal(items[1].downloadable, false)
+    await assert.rejects(
+      catalog.install({ source: 'figma', id: items[1].id }),
+      { code: 'PLUGIN_CATALOG_UNAVAILABLE' },
+    )
+    assert.equal(network.calls.length, 1)
+  })
+})
+
 test('catalog list uses fixed sources, caches for five minutes, dedupes concurrent loads and truncates', async () => {
   await withTempRoot(async (root) => {
     let clock = 1_700_000_000_000
