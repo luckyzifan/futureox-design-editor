@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES } from '../src/document-capacity.mjs'
 import { buildSketchMenus, buildTrailingMenus } from '../src/application-menu.mjs'
 import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from '../src/deep-link.mjs'
-import { LOCAL_PEER_LIFECYCLE_CHANNEL, requestPeerChildrenQuit } from '../src/local-peer-lifecycle.mjs'
+import { LOCAL_PEER_LIFECYCLE_CHANNEL, mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizePeerMergeDocuments } from '../src/local-peer-lifecycle.mjs'
 import { createLocalWindowProfile, seedLocalWindowProfile } from '../src/local-window-profile.mjs'
 
 async function startDesktopHost({ platform = 'darwin', argvExtra = [], prepare } = {}) {
@@ -447,5 +447,102 @@ test('#2643.5: Help -> Run Command… (Cmd+K) and Sketch Arrange -> Group/Group 
       // #2815: Sketch File -> Command Bar owns CmdOrCtrl+K; Help -> Run Command… omits the duplicate binding.
       assert.equal(runCommand.accelerator, undefined, 'sketch Help -> Run Command… must not duplicate CmdOrCtrl+K')
     }
+  }
+})
+
+
+test('#4862 merge lifecycle messages reject malformed tab descriptors and timeouts abort without closing', async () => {
+  const docA = '10000000-0000-4000-8000-000000000001'
+  const docB = '10000000-0000-4000-8000-000000000002'
+  assert.deepEqual(sanitizePeerMergeDocuments([{ id: docA, name: '  Alpha  ' }, { id: docA, name: 'Duplicate' }]), [{ id: docA, name: 'Alpha' }])
+  assert.equal(sanitizePeerMergeDocuments([{ id: 'not-a-uuid', name: 'Bad' }]), null)
+  assert.equal(sanitizePeerMergeDocuments([{ id: docA, name: 'A', path: '/secret' }]), null)
+  assert.equal(sanitizePeerMergeDocuments([{ id: docA, name: '\u0000' }]), null)
+  assert.deepEqual(parsePeerLifecycleMessage({
+    channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: 'merge-response', requestId: 'req-1', ok: true,
+    documents: [{ id: docA, name: 'Alpha' }, { id: docB, name: 'Beta' }],
+  }), {
+    channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: 'merge-response', requestId: 'req-1', ok: true,
+    documents: [{ id: docA, name: 'Alpha' }, { id: docB, name: 'Beta' }],
+  })
+  assert.equal(parsePeerLifecycleMessage({
+    channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: 'merge-response', requestId: 'req-1', ok: true, documents: [{ id: 'bad', name: 'A' }],
+  }), null)
+
+  const child = () => Object.assign(new EventEmitter(), {
+    exitCode: null, signalCode: null, connected: true, sent: [],
+    send(msg, cb) { this.sent.push(msg); cb?.() },
+  })
+  const a = child(), b = child()
+  const result = await mergePeerWindows([a, b], { requestId: 'req-timeout', timeoutMs: 10 })
+  assert.deepEqual(result, { ok: false, cancelled: false, timedOut: true, asked: 2 })
+  assert.ok(a.sent.some(m => m.type === 'merge-abort' && m.requestId === 'req-timeout'))
+  assert.ok(b.sent.some(m => m.type === 'merge-abort' && m.requestId === 'req-timeout'))
+  assert.equal(a.sent.some(m => m.type === 'merge-commit'), false)
+})
+
+test('#4862 Window menu detach/merge commands are wired and live merge moves peer tabs atomically', async () => {
+  const commands = []
+  const trailing = buildTrailingMenus({
+    platform: 'darwin',
+    figmaMenu: true,
+    sketchMenu: false,
+    viewMenu: { label: 'View', submenu: [] },
+    localPlugins: [],
+    launchDeclaredPlugin: () => {},
+    automationMenu: { label: 'Automation', submenu: [] },
+    sendCommand: command => commands.push(command),
+  })
+  const windowMenu = trailing.find(menu => menu.role === 'windowMenu')
+  assert.ok(windowMenu)
+  windowMenu.submenu.find(item => item.label === 'Move Tab to New Window').click()
+  windowMenu.submenu.find(item => item.label === 'Merge All Windows').click()
+  assert.deepEqual(commands, ['detach-tab-window', 'merge-all-windows'])
+
+  const state = await startDesktopHost({ platform: 'darwin' })
+  try {
+    assert.deepEqual(await state.invoke('merge-all-windows'), { status: 'ok', documents: [] })
+
+    const docA = '10000000-0000-4000-8000-000000000001'
+    const docB = '10000000-0000-4000-8000-000000000002'
+    assert.equal((await state.invoke('live-new-window', { id: docA })).status, 'ok')
+    assert.equal((await state.invoke('live-new-window', { id: docB })).status, 'ok')
+    const [a, b] = state.children
+
+    const mergedTask = state.invoke('merge-all-windows')
+    await state.waitFor(() => a.sent.some(m => m.type === 'merge-request') && b.sent.some(m => m.type === 'merge-request'))
+    const requestId = a.sent.find(m => m.type === 'merge-request').requestId
+    assert.equal(b.sent.find(m => m.type === 'merge-request').requestId, requestId)
+
+    // One peer ready is not enough: nothing closes or commits until every peer replies.
+    a.emit('message', { channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: 'merge-response', requestId, ok: true, documents: [{ id: docA, name: 'Alpha' }] })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(a.sent.some(m => m.type === 'merge-commit'), false)
+    assert.equal(b.sent.some(m => m.type === 'merge-commit'), false)
+
+    b.emit('message', { channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: 'merge-response', requestId, ok: true, documents: [{ id: docB, name: 'Beta' }] })
+    assert.deepEqual(await mergedTask, { status: 'ok', documents: [{ id: docA, name: 'Alpha' }, { id: docB, name: 'Beta' }] })
+    assert.ok(a.sent.some(m => m.type === 'merge-commit' && m.requestId === requestId))
+    assert.ok(b.sent.some(m => m.type === 'merge-commit' && m.requestId === requestId))
+    assert.equal(a.sent.some(m => m.type === 'merge-abort'), false)
+
+    for (const child of [a, b]) {
+      child.exitCode = 0
+      child.connected = false
+      child.emit('exit', 0)
+    }
+
+    assert.equal((await state.invoke('live-new-window', { id: docA })).status, 'ok')
+    assert.equal((await state.invoke('live-new-window', { id: docB })).status, 'ok')
+    const c = state.children[2], d = state.children[3]
+    const cancelledTask = state.invoke('merge-all-windows')
+    await state.waitFor(() => c.sent.some(m => m.type === 'merge-request') && d.sent.some(m => m.type === 'merge-request'))
+    const cancelledRequestId = c.sent.find(m => m.type === 'merge-request').requestId
+    c.emit('message', { channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: 'merge-response', requestId: cancelledRequestId, ok: false })
+    assert.deepEqual(await cancelledTask, { status: 'cancelled' })
+    assert.ok(d.sent.some(m => m.type === 'merge-abort' && m.requestId === cancelledRequestId))
+    assert.equal(d.sent.some(m => m.type === 'merge-commit'), false)
+  } finally {
+    await state.dispose()
   }
 })

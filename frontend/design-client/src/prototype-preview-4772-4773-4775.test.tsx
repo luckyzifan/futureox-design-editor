@@ -239,13 +239,14 @@ describe('#4772 prototype preview options, mode identity and device frame', () =
     expect(css).toContain('.prototype-device-shell[data-device-orientation="landscape"] .prototype-device-camera')
 
     // The frame surface is clipped to the authored frame rect (340x420) and
-    // centered inside the 852x393 device viewport (left 256, top -13 at zoom 1).
+    // centered inside the 852x393 device viewport; a frame taller than the
+    // screen clamps its top-left origin to 0 instead of clipping authored content.
     const surface = mount!.querySelector<HTMLElement>('[data-testid="mock-kernel-surface"]')!
     expect(surface.dataset.width).toBe('340')
     expect(surface.dataset.height).toBe('420')
     const holder = surface.closest<HTMLElement>('[style*="left: 256px"]')
     expect(holder).not.toBeNull()
-    expect(holder!.style.top).toBe('-13px')
+    expect(holder!.style.top).toBe('0px')
     expect(surfaces.at(-1)?.document).not.toBeNull()
     const rendered = surfaces.at(-1)?.document as DesignDocument
     expect(rendered.nodes[neighbor.id]?.visible).toBe(false)
@@ -369,6 +370,9 @@ describe('#4775 standalone Sketch preview live edits and options chrome', () => 
     })
     expect(back().disabled).toBe(false)
     expect(document.title).toContain('Screen B')
+    await vi.waitFor(() => {
+      expect(mount!.querySelector<HTMLButtonElement>(`.prototype-hotspot[data-prototype-owner="${openOverlay.id}"]`)?.disabled).toBe(false)
+    })
     await act(async () => {
       mount!.querySelector<HTMLButtonElement>(`.prototype-hotspot[data-prototype-owner="${openOverlay.id}"]`)!.click()
     })

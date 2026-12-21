@@ -2424,7 +2424,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     !filterGesture && !editor.interactionActive && gpuPreviewAvailable
   const checkPreview = checkVisual?.base === state.doc ? checkVisual.preview : undefined
   const surfaceDocument = checkPreview ?? (!immediateSurface && (editPreviewSupported || filterGesture) && refineScope ? refineDocument : renderedDocument)
-  const displayedSurface = useMemo(() => paperDocument(surfaceDocument, state.page, paper), [surfaceDocument, state.page, paper])
+  const displayedSurface = useMemo(() => paperDocument(surfaceDocument, state.page, paper), [surfaceDocument, state.page, paper, uiMode])
   preflightSurfaceEligible.current = !paper && !checkPreview && !textEdit && !drawingPreview && !utility.preview && !filterGesture &&
     (!editPreviewSupported || gpuPreviewAvailable)
   const refineOverview = snapshots.refineOverview(displayedSurface, state.page)

@@ -58,6 +58,12 @@ function revealWorkspaceError(platform: ReturnType<typeof shortcutPlatform>, en:
   return en ? 'Could not show the workspace in File Manager' : '无法在文件管理器中显示工作副本'
 }
 
+function revealSourceError(platform: ReturnType<typeof shortcutPlatform>, en: boolean) {
+  if (platform === 'mac') return en ? 'Could not show the source file in Finder' : '无法在访达中显示源文件'
+  if (platform === 'windows') return en ? 'Could not show the source file in File Explorer' : '无法在文件资源管理器中显示源文件'
+  return en ? 'Could not show the source file in File Manager' : '无法在文件管理器中显示源文件'
+}
+
 export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOpenNewTab, newDocumentTab, onActivateDocument }: {
   session: DesktopSession; activeId: string; sidebar?: boolean; editor?: Editor; onOpenNewTab?: () => void
   newDocumentTab?: { selected: boolean; select: () => void; close: () => void }
@@ -382,19 +388,16 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
       }
     } finally { setBusy(false) }
   }
-  async function closeAllTabs(id: string) {
+  async function closeAllTabs() {
     setMenu(null)
     if (busy) return
-    if (session.tabsSnapshot().length < 2) return
-    if (id !== activeId) {
-      const switched = await activateDocument(id)
-      if (!switched) return
-    }
     const all = session.tabsSnapshot()
+    if (!all.length) return
     setBusy(true)
     try {
+      // Close every open tab, including the right-clicked one. A real session
+      // falls back to a fresh blank document after the final tab closes.
       for (const tab of all) {
-        if (session.tabsSnapshot().length < 2) break
         if (!await closeTabWithHistory(tab)) break
       }
     } finally { setBusy(false) }
@@ -419,7 +422,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   async function revealSource(id: string) {
     setMenu(null)
     const revealed = await open(() => session.revealSource(id))
-    if (revealed === false) editor?.notify(en ? 'Could not show the source file' : '无法在访达中显示源文件')
+    if (revealed === false) editor?.notify(revealSourceError(shortcutPlatform(), en))
   }
   async function revertToSaved(id: string) {
     setMenu(null)
@@ -572,8 +575,8 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
         onClick={() => void closeTabsToRight(menuTab.id)}>
         {sidebar ? (en ? 'Close documents below' : '关闭下方文档') : (en ? 'Close tabs to the right' : '关闭右侧标签')}
       </button>
-      <button type="button" role="menuitem" data-menu-command="close-all-tabs" disabled={busy || shown.length < 2}
-        onClick={() => void closeAllTabs(menuTab.id)}>{sidebar ? (en ? 'Close all documents' : '关闭全部文档') : (en ? 'Close all tabs' : '关闭全部标签')}</button>
+      <button type="button" role="menuitem" data-menu-command="close-all-tabs" disabled={busy || shown.length < 1}
+        onClick={() => void closeAllTabs()}>{sidebar ? (en ? 'Close all documents' : '关闭全部文档') : (en ? 'Close all tabs' : '关闭全部标签')}</button>
       {closedTabs.length > 0 && <button type="button" role="menuitem" data-menu-command="reopen-closed-tab" disabled={busy}
         onClick={() => { setMenu(null); void reopenClosedTab() }}>{en ? 'Reopen closed tab' : '重新打开已关闭标签页'}</button>}
       <button type="button" role="menuitem" data-menu-command="rename-tab"

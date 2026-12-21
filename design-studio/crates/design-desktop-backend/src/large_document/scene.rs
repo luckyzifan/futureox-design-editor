@@ -2,7 +2,7 @@
 //! conversion windows and ordinary live-scene admission are independent bounds.
 use super::*;
 use futureox_design_kernel::{capacity, fidelity::RasterProfile, interop, scene::Document};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 pub(super) struct Scene {
     pub key: String,
@@ -1050,6 +1050,7 @@ pub(super) fn commit_nodes(
     }
     let mut scene = s.scene.take().unwrap();
     let baseline = scene.document.clone();
+    let mut authored_changed = false;
     let result = (|| {
         if !request.request_id.as_deref().is_some_and(identity) {
             return Err(issue("Missing source edit identity"));
@@ -1093,6 +1094,7 @@ pub(super) fn commit_nodes(
             };
             scene.key = key;
             scene.document = candidate;
+            authored_changed = scene.document != baseline;
             return Ok(receipt);
         }
         // Keep the established node-only message. Color edits additionally
@@ -1174,30 +1176,43 @@ pub(super) fn commit_nodes(
         } else {
             BTreeMap::new()
         };
+        let ordinal_lookup = (updates.len() > 1 || variant_edit).then(|| {
+            let mut lookup: HashMap<String, Vec<usize>> = HashMap::new();
+            for (index, entry) in s.parts[p].index.entries.iter().enumerate() {
+                lookup
+                    .entry(entry.id.to_ascii_lowercase())
+                    .or_default()
+                    .push(index);
+            }
+            lookup
+        });
         let mut sets = std::collections::BTreeSet::new();
         for (id, edit) in &updates {
             let old = baseline
                 .nodes
                 .get(id)
                 .ok_or_else(|| issue("New layers require a local subtree editing session"))?;
-            let mut value = serde_json::to_value(old).map_err(issue)?;
-            for (key, next) in &edit.patch {
-                if projection::equal(value.get(key), Some(next)) {
-                    continue;
+            let mut node: futureox_design_kernel::scene::Node = if edit.patch.is_empty() {
+                old.clone()
+            } else {
+                let mut value = serde_json::to_value(old).map_err(issue)?;
+                for (key, next) in &edit.patch {
+                    if projection::equal(value.get(key), Some(next)) {
+                        continue;
+                    }
+                    if !matches!(
+                        key.as_str(),
+                        "children" | "instance" | "component" | "componentSet"
+                    ) && !futureox_design_kernel::components::FIELDS.contains(&key.as_str())
+                    {
+                        return Err(issue(format!(
+                            "Source field {key} requires a dedicated structural transaction",
+                        )));
+                    }
+                    value[key] = next.clone();
                 }
-                if !matches!(
-                    key.as_str(),
-                    "children" | "instance" | "component" | "componentSet"
-                ) && !futureox_design_kernel::components::FIELDS.contains(&key.as_str())
-                {
-                    return Err(issue(format!(
-                        "Source field {key} requires a dedicated structural transaction",
-                    )));
-                }
-                value[key] = next.clone();
-            }
-            let mut node: futureox_design_kernel::scene::Node =
-                serde_json::from_value(value).map_err(issue)?;
+                serde_json::from_value(value).map_err(issue)?
+            };
             if let Some([sx, sy]) = edit.geometry_scale {
                 if ![sx, sy].iter().all(|s| s.is_finite() && *s > 0.)
                     || sx != node.width / old.width
@@ -1250,17 +1265,28 @@ pub(super) fn commit_nodes(
                     "Keep the source hierarchy and component links unchanged in this page session; property edits remain available",
                 ));
             }
-            let found = s.parts[p]
-                .index
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| entry.id.eq_ignore_ascii_case(id))
-                .map(|(n, _)| n)
-                .collect::<Vec<_>>();
-            if found.len() != 1 {
-                return Err(issue("Edit this dependency in its original source page"));
-            }
+            let ordinal = if let Some(lookup) = &ordinal_lookup {
+                let found = lookup
+                    .get(&id.to_ascii_lowercase())
+                    .map_or(&[][..], Vec::as_slice);
+                if found.len() != 1 {
+                    return Err(issue("Edit this dependency in its original source page"));
+                }
+                found[0]
+            } else {
+                let found = s.parts[p]
+                    .index
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| entry.id.eq_ignore_ascii_case(id))
+                    .map(|(n, _)| n)
+                    .collect::<Vec<_>>();
+                if found.len() != 1 {
+                    return Err(issue("Edit this dependency in its original source page"));
+                }
+                found[0]
+            };
             if old.children != node.children
                 && (old.instance.is_some()
                     || !matches!(old.kind.as_str(), "group" | "frame" | "section"))
@@ -1287,12 +1313,13 @@ pub(super) fn commit_nodes(
                     hierarchy.insert(id.clone(), (before, after));
                 }
             }
-            source_nodes.push((id.clone(), found[0]));
+            source_nodes.push((id.clone(), ordinal));
             scene.document.nodes.insert(id.clone(), node);
         }
         promote_schema_version(&mut scene.document);
         scene.document.validate().map_err(issue)?;
         let has_authored_changes = scene.document != baseline;
+        authored_changed = has_authored_changes;
         if !has_authored_changes {
             let mut result = status(s);
             result["key"] = json!(scene.key);
@@ -1343,17 +1370,28 @@ pub(super) fn commit_nodes(
                     .map_err(issue)?;
                 for (id, values) in records {
                     if recorded.insert(id.clone()) {
-                        let matches: Vec<_> = s.parts[p]
-                            .index
-                            .entries
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, e)| e.id.eq_ignore_ascii_case(&id))
-                            .collect();
-                        if matches.len() != 1 {
-                            return Err(issue("Ambiguous source variant identity"));
-                        }
-                        source_nodes.push((id.clone(), matches[0].0));
+                        let ordinal = if let Some(lookup) = &ordinal_lookup {
+                            let found = lookup
+                                .get(&id.to_ascii_lowercase())
+                                .map_or(&[][..], Vec::as_slice);
+                            if found.len() != 1 {
+                                return Err(issue("Ambiguous source variant identity"));
+                            }
+                            found[0]
+                        } else {
+                            let matches: Vec<_> = s.parts[p]
+                                .index
+                                .entries
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, e)| e.id.eq_ignore_ascii_case(&id))
+                                .collect();
+                            if matches.len() != 1 {
+                                return Err(issue("Ambiguous source variant identity"));
+                            }
+                            matches[0].0
+                        };
+                        source_nodes.push((id.clone(), ordinal));
                     }
                     if variant_changes.insert(id, values).is_some() {
                         return Err(issue("Overlapping variant edits"));
@@ -1613,7 +1651,7 @@ pub(super) fn commit_nodes(
         scene.revision = s.revision;
         // Only successful edits invalidate the initial chunk DTO. Rejections
         // preserve the exact scene/read state as well as source/revision/history.
-        if scene.document != baseline {
+        if authored_changed {
             scene.bytes = 0;
         }
     }

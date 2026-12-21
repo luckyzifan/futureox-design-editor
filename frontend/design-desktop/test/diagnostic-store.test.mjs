@@ -92,6 +92,18 @@ test('CPU: errors during initial read merge with prior records, hostile error ge
  assert.equal(classifyDiagnostic(new Proxy({}, {get(){throw Error('hostile')}})),'OPERATION_FAILED')
  assert.equal(classifyDiagnostic({name:'__proto__'}),'OPERATION_FAILED')
 })
+test('#4860 clear empties records, dropped count and persisted storage', async()=>{
+ const values=new Map()
+ const adapter=browserDiagnosticAdapter(()=>({getItem:key=>values.get(key)??null,setItem:(key,value)=>{values.set(key,value)}}))
+ const store=createDiagnosticStore({...opts,adapter});await store.ready
+ store.record({component:'workspace',code:'STORAGE_ERROR'})
+ await store.flush();assert.equal(store.snapshot().records.length,1)
+ store.clear();assert.equal(store.snapshot().records.length,0);assert.equal(store.snapshot().dropped,0)
+ await store.flush()
+ const reload=createDiagnosticStore({...opts,adapter});await reload.ready
+ assert.equal(reload.snapshot().records.length,0);assert.equal(reload.snapshot().dropped,0)
+})
+
 test('CPU: concurrent diagnostic file writes use unique temp files without ENOENT or leftover .tmp (#2635)', async t => {
  const dir = await mkdtemp(path.join(tmpdir(), 'design-diagnostics-concurrent-'))
  t.after(() => rm(dir, { recursive: true, force: true }))
