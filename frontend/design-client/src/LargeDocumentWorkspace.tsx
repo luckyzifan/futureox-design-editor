@@ -806,7 +806,8 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     schedule()
     return()=>{buffer.cancel();off();offActivity();offDrafts()}
   },[editor,bridge,active,busy,error])
-  useEffect(()=>{const release=registerPendingEdit(parentEditor,{dirty:()=>true,commit:()=>false});pendingEditsChanged(parentEditor);return release},[parentEditor])
+  const suspendingParentEdit=useRef(false)
+  useEffect(()=>{const release=registerPendingEdit(parentEditor,{dirty:()=>!suspendingParentEdit.current,commit:()=>false});pendingEditsChanged(parentEditor);return release},[parentEditor])
   const saveSource = () => afterAutosave(save, true)
   const leave=()=>afterAutosave(async()=>{await save();if(statusRef.current)admitted(await bridge.close(request()));onExit()},true)
   const exportFile=()=>afterAutosave(async()=>{await save();const result=await bridge.export(request());if(result.status==='cancelled')return;const next=admitted(result);updateStatus(next);setNotice(`完整文件已导出：${next.displayName}`)})
@@ -854,7 +855,10 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
         void desktop.acknowledgeClose?.({requestId,state:'saving'}).catch(()=>{})
         await save()
         if(onPrepareWindowClose){
-          const approved=await onPrepareWindowClose(requestId)
+          suspendingParentEdit.current=true;pendingEditsChanged(parentEditor)
+          let approved=false
+          try{approved=await onPrepareWindowClose(requestId)}
+          finally{if(!approved){suspendingParentEdit.current=false;pendingEditsChanged(parentEditor)}}
           if(!approved){handedOff=true;return}
         }
         if(statusRef.current)admitted(await bridge.close(request()))
@@ -865,7 +869,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       if(!handedOff)await rejectClose()
     })
     return()=>{off?.();close?.();window.removeEventListener('keydown',key)}
-  },[editor,bridge,onExit,onWindowClose,onPrepareWindowClose])
+  },[editor,parentEditor,bridge,onExit,onWindowClose,onPrepareWindowClose])
   const history=(kind:'undo'|'redo')=>run(async()=>{
     await save();requireCleanCanvas()
     const next=admitted(await bridge[kind](request()))
