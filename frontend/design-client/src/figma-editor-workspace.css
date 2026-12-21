@@ -1307,10 +1307,13 @@
   cursor: pointer;
 }
 .figma-shared-style-row-actions {
-  display: inline-flex;
+  display: none;
   align-items: center;
   gap: 2px;
   flex: none;
+}
+.figma-shared-style-row:is(:hover, :focus-within) > .figma-shared-style-row-actions {
+  display: inline-flex;
 }
 .figma-shared-style-row-actions button,
 .figma-shared-style-rename button {
