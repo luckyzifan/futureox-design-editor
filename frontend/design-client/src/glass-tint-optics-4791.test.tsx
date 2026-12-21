@@ -88,6 +88,7 @@ function openGlassPopover(host: HTMLElement) {
     showPopover: { configurable: true, value: () => { open = true; popover.dispatchEvent(new Event('toggle')) } },
     hidePopover: { configurable: true, value: () => { open = false; popover.dispatchEvent(new Event('toggle')) } },
   })
+  trigger.getBoundingClientRect = () => ({ left: 100, top: 100, right: 124, bottom: 124, width: 24, height: 24, x: 100, y: 100, toJSON() {} } as DOMRect)
   act(() => { trigger.click() })
 }
 
