@@ -1,6 +1,7 @@
 import type { CanvasProps } from './canvas-props'
 import { prototypeCanvasInteractions, removePrototypeCanvasAction } from './prototype'
 import { useLazyRef } from './use-lazy-ref'
+import { isLiveAnimationActive } from './live-animation-preview'
 import { isEffectivelyLocked } from './layer-lock'
 import { blurStopOffset } from './blur-settings'
 import { documentNodeCount as countDocumentNodes } from './document-node-count'
@@ -73,6 +74,7 @@ import { CanvasOverview } from './CanvasOverview'
 import { CanvasScrollbars } from './CanvasScrollbars'
 import { supportsEditPreview } from './edit-preview'
 import { editableFrameCrop, frameCropPatches, resizeGestureAxes } from './selection-properties'
+import { sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-frame-resize'
 import { fillFlowAxis } from './layout-sizing'
 import { selectionGesturePatches } from './selection-transform'
 import { cancelToolActivation } from './tool-activation'
@@ -94,7 +96,7 @@ import { useUtilityTools, translateVertices, type BoardPlacement } from './utili
 import { boardObjects, boardTextEntryTarget, nextStickyNoteBounds, stickyNoteRootForText } from './board-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
-import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
+import { getShortcutProfile, isShortcutProfileExplicit, useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { shortcutReferenceChord } from './shortcut-reference-chord'
 import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from './shortcut-reference-session'
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
@@ -222,6 +224,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const view = cameraFreeFlag ? editor.state.view : (shell.state as EditorState).view
   const state = cameraFreeFlag ? { ...shell.state, view } as EditorState : shell.state
   const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder, figmaMaskOutlines } = useInterfacePreferences()
+  const shortcutProfile = useShortcutProfile(), shortcutProfileMode = useShortcutProfileMode()
+  const outlineExitKey = shortcutLabel('toggle-outlines', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' })
   const { paper } = useSketchAppearance()
   const hideSelection = uiMode === 'sketch' && !sketchOutlines
   const componentDrag = useSyncExternalStore(subscribeComponentDrag, componentDragSnapshot, componentDragSnapshot)
@@ -1727,13 +1731,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     return null
   }, [presentationScopeMatches, editPreviewVisible, presented, state.doc, state.page, displayView, size.width, size.height, editor.sessionGeneration, sourceTransitionActive])
-  // Exact displayed ownership changes as frames arrive. Figma can defer
-  // building the corresponding hit-test scene until an interaction needs it.
-  const displayedScene = snapshots.displayedScene(displayedSnapshot?.document, displayedSnapshot?.pageId, uiMode !== 'figma')
-  const eagerDisplayedIndex = uiMode !== 'figma' ? displayedScene?.index ?? null : null
+  // Exact displayed ownership changes as frames arrive. Both layouts defer
+  // building the corresponding hit-test scene/index until an interaction needs
+  // it, so presenting a Sketch frame does not synchronously index the page.
+  const displayedScene = snapshots.displayedScene(displayedSnapshot?.document, displayedSnapshot?.pageId, false)
   const getDisplayedScene = () => displayedScene ?? (displayedSnapshot
     ? snapshots.displayedScene(displayedSnapshot.document, displayedSnapshot.pageId) : null)
-  const getDisplayedIndex = () => eagerDisplayedIndex ?? getDisplayedScene()?.index ?? null
+  const getDisplayedIndex = () => getDisplayedScene()?.index ?? null
   const hitOutline = (point: Point, deep = false, eligible?: (node: DesignNode) => boolean, includeLocked = false) =>
     hitOutlineTarget(outlineScene, point, displayViewRef.current.zoom, editor.state.selection,
       editor.parentMap(), deep, eligible, includeLocked)
@@ -1876,7 +1880,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }, hoverRefreshDelayMs(currentPowerSnapshot(), currentTileSchedulePolicy().displayFrequencyHz))
       return () => clearTimeout(timer)
     } else refreshHover.current()
-  }, [editor, view, presented, eagerDisplayedIndex, displayedSnapshot?.document, textEdit, state.tool, measureKeys.deep, figmaHandHoverSuspended, devInspect])
+  }, [editor, view, presented, displayedSnapshot?.document, textEdit, state.tool, measureKeys.deep, figmaHandHoverSuspended, devInspect])
   // A camera-free pan commit does not render, so it suspends navigation hover
   // from the camera publication itself and keeps the view the layout effect
   // compares against current. That effect picks the pointer again once the
@@ -3744,7 +3748,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !selectionFeedback.readOnly &&
         (!kind || kind === 'resize' || kind === 'rotate') && s.selection.length === 1 && displayedSnapshot) {
       const id = s.selection[0], document = displayedSnapshot.document
-      const node = document.nodes[id], entry = displayedScene?.entry(id)
+      const node = document.nodes[id], entry = getDisplayedScene()?.entry(id)
       if (entry && node && ['line', 'arrow', 'vector'].includes(node.kind) &&
           node.strokes.some(stroke => stroke.visible && stroke.paint.visible && stroke.width > 0)) {
         const corners = selectionMemberCorners(document, id, entry.matrix)
@@ -3805,7 +3809,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // Sample stretch ink on the fitted guide while the pointer is down.
       // Tape's noise effect and managed pixels still need the kernel.
       const localPreview = !s.doc.colorManagement && !s.pixelPreview && !outlines && !animation &&
-        tool !== 'washi-tape'
+        !isLiveAnimationActive(editor) && tool !== 'washi-tape'
       pencil.current = {
         actionToken: actionTrace.begin(CanvasAction.create, ActionSource.pointer, { routeSupported: true, geometrySupported: false }),
         actionRevision: s.version, input, map, id: uid(), settings, tool, uiMode, localPreview,
@@ -5141,8 +5145,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       placeGestureFollow(d, transform, pointerScreen, d.rotationDegrees)
     const parents = d.kind === 'move' && d.sourceParents || editor.parentMap()
     const basePatches = selectionGesturePatches(d, transform, editor.state.doc, parents, e)
+    const contentFrameNode = !cropFrame && d.kind === 'resize' && d.ids.length === 1 && d.sourceDocument
+      ? d.sourceDocument.nodes[d.ids[0]] : undefined
+    const contentFrame = uiMode === 'sketch' && d.sourceDocument && contentFrameNode?.kind === 'frame' &&
+      !contentFrameNode.graphic && !sketchFrameAdjustsContent(d.sourceDocument, contentFrameNode) ? contentFrameNode.id : undefined
     const patches = cropFrame && d.sourceDocument
-      ? frameCropPatches(d.sourceDocument, cropFrame, basePatches[cropFrame]) : basePatches
+      ? frameCropPatches(d.sourceDocument, cropFrame, basePatches[cropFrame])
+      : contentFrame && d.sourceDocument && basePatches[contentFrame]
+        ? sketchFrameContentPatches(d.sourceDocument, contentFrame, basePatches[contentFrame]) ?? basePatches
+        : basePatches
     if (d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale' || d.kind === 'rotate') {
       // K scale previews through the matrix on the canvas, but panels read the
       // baked root transform and factor-scaled box that the release will commit.
@@ -6720,7 +6731,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         grid={state.grid && !hidePanChrome && uiMode !== 'sketch'}
         checkerboard={state.checkerboard}
         pixelPreview={state.pixelPreview}
-        animation={animation}
+        animation={animation} animationSource={editor}
       />)}
       {selectedMaterialBox && (openingSource||nativeSource) && <div aria-hidden="true" className="source-selected-material" style={{
         position:'absolute',pointerEvents:'none',boxSizing:'border-box',zIndex:3,outline:`1px solid ${selectionColor}`,
@@ -6748,7 +6759,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             type="button"
             onClick={() => editor.set({ outlines: false })}
           >
-            {locale === 'en' ? 'Exit (Shift+O)' : '退出 (Shift+O)'}
+            {locale === 'en' ? 'Exit' : '退出'}{outlineExitKey ? ` (${outlineExitKey})` : ''}
           </button>
         </div>
       )}

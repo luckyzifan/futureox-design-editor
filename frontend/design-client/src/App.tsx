@@ -219,7 +219,7 @@ import {
 import type { LayerDisclosures } from './Layers'
 const AnimationPanel = lazy(() => import('./AnimationPanel').then(m => ({ default: m.AnimationPanel })))
 import type { AnimationSample } from './animation'
-import { liveAnimationSampleForState, type AnimationPreviewOwner } from './animation-preview'
+import { publishLiveAnimationSample } from './live-animation-preview'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 const ExportFramesPdfDialog = lazy(() => import('./ExportFramesPdfDialog').then(m => ({ default: m.ExportFramesPdfDialog })))
 const SketchDataDialog = lazy(() => import('./SketchDataDialog').then(m => ({ default: m.SketchDataDialog })))
@@ -386,8 +386,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [exportEntry, setExportEntry] = useState<'merged' | 'assets' | 'selection-presets' | 'page'>('merged')
   const [showSketchData, setShowSketchData] = useState(false)
   const [showAnimation, setShowAnimation] = useState(false)
-  const [liveAnimation, setLiveAnimation] = useState<AnimationSample | null>(null)
-  const liveAnimationOwner = useRef<AnimationPreviewOwner | null>(null)
   const [desktop] = useState(desktopBridge)
   const appMenuBarVisible = desktop?.platform === 'linux'
   const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
@@ -1317,7 +1315,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         a.snapPixels === b.snapPixels &&
         a.grid === b.grid &&
         a.rulers === b.rulers &&
-        a.showOverview === b.showOverview &&
+        a.showOverview === b.showOverview && a.pixelPreview === b.pixelPreview &&
         a.sketchSmartLayoutPaused === b.sketchSmartLayoutPaused
       )) &&
       (!(figmaDraw && !figmaDev) || (
@@ -1329,28 +1327,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     [uiMode, figmaDev, figmaDraw],
   )
   const handleLiveAnimationSample = useCallback((sample: AnimationSample | null) => {
-    if (sample) {
-      const state = editor.state
-      liveAnimationOwner.current = {
-        document: state.doc,
-        documentId: state.doc.id,
-        page: state.page,
-        session: editor.sessionGeneration,
-        revision: state.version,
-        clipId: sample.clipId,
-      }
-    } else {
-      liveAnimationOwner.current = null
-    }
-    setLiveAnimation(sample)
+    publishLiveAnimationSample(editor, sample)
   }, [editor])
-  const activeLiveAnimation = liveAnimationSampleForState(s.doc, s.page, editor.sessionGeneration, s.version, liveAnimation, liveAnimationOwner.current)
-  useEffect(() => {
-    if (liveAnimation && !activeLiveAnimation) {
-      liveAnimationOwner.current = null
-      setLiveAnimation(null)
-    }
-  }, [liveAnimation, activeLiveAnimation])
   // Pending page choices belong to one editor session, even across same-id reloads.
   useLayoutEffect(() => {
     setPendingTiffImports(previous => previous.length ? [] : previous)
@@ -1553,12 +1531,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const extra = sketchDynamicOptions ? JSON.parse(sketchDynamicOptions) : {}
     void desktop.setSketchViewOptions({ librarySwap, libraryEdit, selection: sketchOutlines, highlight: sketchHighlights,
       guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, prototyping: sketchPrototyping, commandBar: sketchCommandBar,
-      grid: s.grid, rulers: !!s.rulers, layout: sketchLayoutVisibility, minimap: !!s.showOverview,
+      grid: s.grid, rulers: !!s.rulers, layout: sketchLayoutVisibility, minimap: !!s.showOverview, pixelPreview: s.pixelPreview > 0,
       frameOrder: sketchFrameOrder, renameFormat: !!lastBatchRenameFormat(editor), ...extra }).then(result => {
       if (current && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (current) editor.notify(String(error)) })
     return () => { current = false }
-  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit, s.grid, s.rulers, sketchLayoutVisibility, s.showOverview, renameFormatRevision, sketchDynamicOptions])
+  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit, s.grid, s.rulers, sketchLayoutVisibility, s.showOverview, s.pixelPreview, renameFormatRevision, sketchDynamicOptions])
   const [sketchInitialAssetId, setSketchInitialAssetId] = useState<string | undefined>(undefined)
   useEffect(() => {
     if (uiMode !== 'sketch') return
@@ -4131,7 +4109,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showTools&&<Suspense fallback={null}><DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}
         onPresent={startNode => setShowPrototype({ kind: 'present', startNode })} /></Suspense>}
       {uiMode === 'figma' && showPrototype && <ErrorBoundary variant="panel" label="原型预览" onClose={() => setShowPrototype(false)}>
-        <DeferredPanel key={`${showPrototype.kind}:${showPrototype.startNode || ''}:${s.doc.id}`}
+        <DeferredPanel key={`${showPrototype.startNode || ''}:${s.doc.id}`}
         load={loadPrototypePlayer} locale={locale} component="prototype-player" fallback={null}
         panelProps={{ inline: showPrototype.kind === 'inline', inlineCanvas: previewCanvas,
           presentation: showPrototype.kind !== 'inline', document: s.doc, pageId: s.page,
@@ -4262,7 +4240,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {importReport?.documentId === s.doc.id && <Suspense fallback={null}><ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} /></Suspense>}
           <HomeCanvasGate home={showHome}><Suspense fallback={null}><MemoizedCanvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} compactChrome loading={!ready||!!source&&!source.ready}
             fitInitialSession={homeOpenedSession}
-            animation={showAnimation ? activeLiveAnimation ?? undefined : undefined}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onEditSpecification={openSpecification} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed} inspectorVisible={!chromeCollapsed && showInspector} checkVisual={checkVisual}
@@ -4363,7 +4340,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         setSketchMode(null)
         window.setTimeout(() => file.current?.click(), 0)
       }} />}
-      {showAnimation && <ErrorBoundary variant="panel" label="动画面板" onClose={() => { setLiveAnimation(null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { setLiveAnimation(null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
+      {showAnimation && <ErrorBoundary variant="panel" label="动画面板" onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
       {pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>
         <Suspense fallback={null}>
           <WidgetCatalog desktop={desktop} onOpenPlugins={() => setPluginPanelView('plugins')} onRunWidget={grant => { setPluginLaunch(prev => ({ grant, token: (prev?.token ?? 0) + 1 })); setPluginPanelView('plugins') }} onClose={() => setPluginPanelView(null)} />

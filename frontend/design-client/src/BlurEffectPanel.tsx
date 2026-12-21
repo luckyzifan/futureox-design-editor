@@ -177,6 +177,7 @@ export function BlurEffectPanel({
     {fillNotice}
     <div ref={popup} id={id} popover="manual" className="glass-settings-popover blur-settings-popover"
       role="dialog" aria-label={settings} hidden={!open}>
+      {open && <>
       <div className="glass-settings-header">
         <strong>{name}</strong>
         <button type="button" aria-label={tr('关闭')} onClick={() => close(true)}><X size={15} /></button>
@@ -317,6 +318,7 @@ export function BlurEffectPanel({
             draft.colorControls = { ...(draft.colorControls ?? defaultColorControls()), saturation: value }
           })} />}
       </div>
+      </>}
     </div>
   </div>
 }

@@ -65,6 +65,19 @@ export function fieldStepDelta(unit: NumericUnit, step: number, shiftKey: boolea
   }
   return shiftKey ? step * 10 : step
 }
+// A state object is immutable per publication, so every mounted field shares
+// one target serialization for it instead of re-running JSON.stringify on render.
+const fieldTargets = new WeakMap<object, string>()
+function fieldTarget(editor: { state: { doc: { id: string }; page: string; selection: readonly string[] } }) {
+  const state = editor.state
+  let target = fieldTargets.get(state)
+  if (target === undefined) {
+    target = JSON.stringify([state.doc.id, state.page, state.selection])
+    fieldTargets.set(state, target)
+  }
+  return target
+}
+
 export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, displayText, testId, onSubmit, onCancel }: {
   label: string
   value: number
@@ -124,7 +137,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   const draft = useRef(String(value)), original = useRef(value), session = useRef(editor?.sessionGeneration)
   // A retained field belongs to the target at first input, not its mount session.
   // Locale changes do not alter this identity; equal values on another target do.
-  const target = () => editor ? JSON.stringify([editor.state.doc.id, editor.state.page, editor.state.selection]) : ''
+  const target = () => editor ? fieldTarget(editor) : ''
   const renderedSession = editor?.sessionGeneration, renderedTarget = target()
   const draftRevision = useRef(0), committingValue = useRef<number | null>(null)
   const draftTarget = useRef(renderedTarget)
@@ -244,19 +257,24 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     if (typeof document !== 'undefined' && document.pointerLockElement && typeof document.exitPointerLock === 'function') {
       try { document.exitPointerLock() } catch { /* Hosts without pointer lock fall back to capture. */ }
     }
-    if (!owner) return
-    if (owner.session !== undefined && editor && editor.sessionGeneration !== owner.session) return
+    if (!owner) { if (!range.current) releaseGestureListeners(); return }
+    if (owner.session !== undefined && editor && editor.sessionGeneration !== owner.session) {
+      if (!range.current) releaseGestureListeners()
+      return
+    }
     if (cancel) {
       if (editor && editor.sessionGeneration === owner.session) editor.cancel()
       draft.current = String(owner.base); dirty.current = false
       if (input.current) input.current.value = shown(owner.base)
     } else if (editor && editor.sessionGeneration === owner.session) editor.commit()
+    if (!range.current) releaseGestureListeners()
   }
   const startScrub = (event: { button: number; isPrimary: boolean; pointerId: number; clientX: number; altKey: boolean; shiftKey: boolean; currentTarget: HTMLElement; preventDefault(): void; stopPropagation(): void }) => {
     if (disabled || event.button !== 0 || !event.isPrimary || composing.current || !finish() || editor?.interactionActive) return false
     event.preventDefault(); event.stopPropagation()
     trackScrubModifiers(event)
     scrub.current = { pointer: event.pointerId, x: event.clientX, base: original.current, session: editor?.sessionGeneration, delta: 0 }
+    ensureGestureListeners()
     editor?.begin(`调整 ${historyLabel}`)
     diagnostic.event(InputPhase.scrub)
     const target = event.currentTarget
@@ -268,8 +286,11 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   const finishRange = (cancel: boolean) => {
     const owner = range.current
     range.current = null
-    if (!owner) return
-    if (owner.session !== undefined && editor && editor.sessionGeneration !== owner.session) return
+    if (!owner) { if (!scrub.current) releaseGestureListeners(); return }
+    if (owner.session !== undefined && editor && editor.sessionGeneration !== owner.session) {
+      if (!scrub.current) releaseGestureListeners()
+      return
+    }
     if (cancel) {
       if (editor && editor.sessionGeneration === owner.session) editor.cancel()
       else if (owner.last !== undefined && owner.last !== owner.base) onChange(owner.base)
@@ -285,6 +306,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       }
       if (editor && editor.sessionGeneration === owner.session) editor.commit()
     }
+    if (!scrub.current) releaseGestureListeners()
   }
   const applyScrubRef = useRef(applyScrub)
   applyScrubRef.current = applyScrub
@@ -292,7 +314,12 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   stopScrubRef.current = stopScrub
   const stopRangeRef = useRef(finishRange)
   stopRangeRef.current = finishRange
-  useEffect(() => {
+  // Global capture listeners exist only while a scrub or range drag is live;
+  // an idle field (the common case in a wide inspector) owns none.
+  const gestureListeners = useRef<(() => void) | null>(null)
+  const ensureGestureListeners = () => {
+    if (gestureListeners.current) return
+    if (typeof window === 'undefined' || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return
     const cancel = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || (!scrub.current && !range.current)) return
       event.preventDefault(); event.stopPropagation()
@@ -332,7 +359,6 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       // the lock mid-gesture is the cancel signal.
       if (scrub.current && !document.pointerLockElement) stopScrubRef.current(true)
     }
-    if (typeof window === 'undefined' || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
     window.addEventListener('keydown', cancel, true)
     document.addEventListener('pointermove', move, true)
     document.addEventListener('pointerup', up, true)
@@ -342,7 +368,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     window.addEventListener('pointercancel', rangeCancel, true)
     document.addEventListener('pointerup', rangeUp, true)
     document.addEventListener('pointercancel', rangeCancel, true)
-    return () => {
+    gestureListeners.current = () => {
       window.removeEventListener('keydown', cancel, true)
       document.removeEventListener('pointermove', move, true)
       document.removeEventListener('pointerup', up, true)
@@ -352,9 +378,14 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       window.removeEventListener('pointercancel', rangeCancel, true)
       document.removeEventListener('pointerup', rangeUp, true)
       document.removeEventListener('pointercancel', rangeCancel, true)
+      gestureListeners.current = null
     }
-  }, [])
-  useEffect(() => () => { stopScrub(true); stopRangeRef.current(true) }, [editor])
+  }
+  const releaseGestureListeners = (force = false) => {
+    if (!force && (scrub.current || range.current)) return
+    gestureListeners.current?.()
+  }
+  useEffect(() => () => { stopScrub(true); stopRangeRef.current(true); releaseGestureListeners(true) }, [editor])
   const commit = useRef(finish); commit.current = finish
   useEffect(() => editor ? registerPendingEdit(editor, {
     dirty: () => dirty.current || composing.current,
@@ -474,6 +505,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
         if (disabled || event.button !== 0 || !event.isPrimary || editor?.interactionActive || editor?.state.busy || !finish()) { event.preventDefault(); return }
         event.stopPropagation()
         range.current = { pointer: event.pointerId, base: value, session: editor?.sessionGeneration, last: value }
+        ensureGestureListeners()
         editor?.begin(`调整 ${historyLabel}`)
         event.currentTarget.setPointerCapture?.(event.pointerId)
       }}

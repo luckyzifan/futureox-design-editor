@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { Search } from 'lucide-react'
 import type { Editor } from './engine'
 import { useInterfacePreferences, useInterfaceText } from './interface-preference'
@@ -20,7 +21,12 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const text = useInterfaceText()
   const { locale } = useInterfacePreferences()
   const en = locale === 'en'
-  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const s = useEditorPanelSlice(editor, panel => ({
+    doc: panel.doc,
+    page: panel.page,
+    selection: panel.selection,
+    busy: panel.busy,
+  }))
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
@@ -201,9 +207,9 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       <label><input type="checkbox" checked={wholeWords} onChange={() => setWholeWords(value => !value)} />{text.findWholeWords}</label>
     </div>}
     {mode === 'replace' && <div className="layer-find-nav" data-find-actions>
-      <button type="button" data-find-action="replace" disabled={!trimmed || !selectedEditable || editor.state.busy || editor.interactionActive}
+      <button type="button" data-find-action="replace" disabled={!trimmed || !selectedEditable || s.busy || editor.interactionActive}
         onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('one')}>{text.findReplaceOne}</button>
-      <button type="button" data-find-action="replace-all" disabled={!trimmed || editableCount === 0 || editor.state.busy || editor.interactionActive}
+      <button type="button" data-find-action="replace-all" disabled={!trimmed || editableCount === 0 || s.busy || editor.interactionActive}
         onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('all')}>{text.findReplaceAll}</button>
     </div>}
     {mode === 'replace' && (replaceNotice || (trimmed && selectedResult && !selectedEditable) || (trimmed && results.length > 0 && editableCount === 0)) && (

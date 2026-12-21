@@ -43,7 +43,18 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
   const [settingsAnchor, setSettingsAnchor] = useState<{ top: number; right: number } | null>(null)
   const [sort, setSort] = useState<'frequency' | 'hue' | 'path'>('frequency')
   const settingsRef = useRef<HTMLDetailsElement>(null)
-  const sliderDragRef = useRef<{ rowKey: string; startSlider: number; baseline: Map<string, number> } | null>(null)
+  const sliderDragRef = useRef<{
+    rowKey: string; startSlider: number; baseline: Map<string, number>
+    pointerId: number; session: number
+  } | null>(null)
+  const finishSliderDrag = (cancel: boolean) => {
+    const active = sliderDragRef.current
+    if (!active) return
+    sliderDragRef.current = null
+    if (active.session !== editor.sessionGeneration) return
+    if (cancel) editor.cancel()
+    else editor.commit()
+  }
   const clearHover = () => {
     if (editor.state.sketchColorHover) editor.set({ sketchColorHover: undefined })
   }
@@ -233,15 +244,31 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
             step={1}
             value={Math.round((typeof opacity === 'number' ? opacity : (avgOpacity ?? 0.5)) * 100)}
             onPointerDown={event => {
+              if (event.button !== 0 || editor.state.busy || editor.interactionActive) return
+              if (!commitPendingEdits(editor)) return
               const currentSlider = Number(event.currentTarget.value)
+              const baseline = captureSelectionColorOpacities(doc, editableGroup, includeGradients)
+              editor.begin('调整选区颜色相对不透明度')
+              if (!editor.interactionActive) return
               sliderDragRef.current = {
-                rowKey,
-                startSlider: currentSlider,
-                baseline: captureSelectionColorOpacities(doc, editableGroup, includeGradients),
+                rowKey, startSlider: currentSlider, baseline,
+                pointerId: event.pointerId, session: editor.sessionGeneration,
               }
+              event.currentTarget.setPointerCapture?.(event.pointerId)
             }}
-            onPointerUp={() => { sliderDragRef.current = null }}
-            onBlur={() => { sliderDragRef.current = null }}
+            onPointerUp={event => {
+              if (sliderDragRef.current?.rowKey === rowKey && sliderDragRef.current.pointerId === event.pointerId)
+                finishSliderDrag(false)
+            }}
+            onPointerCancel={event => {
+              if (sliderDragRef.current?.rowKey === rowKey && sliderDragRef.current.pointerId === event.pointerId)
+                finishSliderDrag(true)
+            }}
+            onLostPointerCapture={event => {
+              if (sliderDragRef.current?.rowKey === rowKey && sliderDragRef.current.pointerId === event.pointerId)
+                finishSliderDrag(true)
+            }}
+            onBlur={() => { if (sliderDragRef.current?.rowKey === rowKey) finishSliderDrag(false) }}
             onChange={event => {
               if (!editableIds.length) return
               const nextVal = Number(event.currentTarget.value)
@@ -249,9 +276,6 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
               const baseline = activeDrag?.baseline ?? captureSelectionColorOpacities(doc, editableGroup, includeGradients)
               const startSlider = activeDrag?.startSlider ?? Math.round((typeof opacity === 'number' ? opacity : (avgOpacity ?? 0.5)) * 100)
               const delta = (nextVal - startSlider) / 100
-              if (!activeDrag) {
-                sliderDragRef.current = { rowKey, startSlider, baseline }
-              }
               editor.updateProperties(
                 editableIds,
                 node => shiftSelectionColorOpacity(node, editableGroup, delta, baseline, includeGradients),

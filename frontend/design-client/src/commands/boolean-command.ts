@@ -1,5 +1,6 @@
 import { cloneValue } from '../draft'
-import { node, type DesignDocument, type DesignNode } from '../model'
+import { interfacePreference, type InterfaceLocale } from '../interface-preference'
+import { localizedGeneratedName, node, type DesignDocument, type DesignNode } from '../model'
 import { indexSelection, assertUnlocked, assertStructuralParent, lowestCommonParent, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, SelectionCommandError, type SelectionGeometryState, type SelectionWrap } from './selection-command'
 
@@ -11,10 +12,23 @@ export type BooleanAdmissionPolicy = 'existing-fill' | 'verified-fill'
 export interface BooleanCreateOptions { operation: NonNullable<DesignNode['booleanOperation']>; id?: string; name?: string }
 export interface BooleanCreatePlan { wrap: SelectionWrap; wrapper: DesignNode; policy: BooleanAdmissionPolicy; styleSourceId: string }
 const reject = (code: string, message: string): never => { throw new SelectionCommandError(code, message) }
-const booleanNames = { union: '联集', subtract: '减去', intersect: '交集', exclude: '排除',
-  compoundNonzero: '形状结合', compoundEvenodd: '形状结合' } as const
-export function booleanOperationLabel(operation: NonNullable<DesignNode['booleanOperation']>) {
-  return booleanNames[operation]
+type BooleanOperation = NonNullable<DesignNode['booleanOperation']>
+const booleanNames: Readonly<Record<BooleanOperation, readonly [zh: string, en: string]>> = Object.freeze({
+  union: ['联集', 'Union'],
+  subtract: ['减去', 'Subtract'],
+  intersect: ['交集', 'Intersect'],
+  exclude: ['排除', 'Exclude'],
+  compoundNonzero: ['形状结合', 'Combined Shape'],
+  compoundEvenodd: ['形状结合', 'Combined Shape'],
+})
+export function booleanOperationLabel(operation: BooleanOperation, locale: InterfaceLocale = interfacePreference.getSnapshot().locale) {
+  const names = booleanNames[operation]
+  return localizedGeneratedName(locale, names[0], names[1])
+}
+function booleanLayerName(operation: BooleanOperation, locale: InterfaceLocale, uiMode: 'figma' | 'sketch') {
+  return uiMode === 'sketch'
+    ? localizedGeneratedName(locale, '形状结合', 'Combined Shape')
+    : booleanOperationLabel(operation, locale)
 }
 function commonAdmission(doc: DesignDocument, ids: readonly string[]) {
   if (ids.length < 2 || ids.length > 64 || new Set(ids).size !== ids.length)
@@ -79,7 +93,8 @@ export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[]
   if (Object.hasOwn(doc.nodes, wrapper.id) || doc.pages.some(p => p.id === wrapper.id)) reject('duplicate_id', 'Boolean identifier already exists')
   if (options.name !== undefined && (!options.name.trim() || options.name.length > 200)) reject('invalid_params', 'Boolean name must contain 1–200 characters')
   configureSelectionWrapper(wrapper, wrap)
-  wrapper.name = options.name ?? booleanNames[options.operation]
+  const { locale, uiMode } = interfacePreference.getSnapshot()
+  wrapper.name = options.name ?? booleanLayerName(options.operation, locale, uiMode)
   wrapper.booleanOperation = options.operation; wrapper.blend = 'normal'
   // Scene children are bottom-to-top. Figma semantics: only subtract takes the
   // bottom base style; union/intersect/exclude inherit the front-most operand.

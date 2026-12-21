@@ -51,4 +51,24 @@ export function useNativeEditorMenu(editor: Editor, desktop: DesktopBridge | und
       document.removeEventListener('focusout', afterFocus)
     }
   }, [editor, desktop, mode, ownsCommands, canvasReady, textReady])
+  useLayoutEffect(() => {
+    const setPixelPreview = desktop?.setPixelPreview
+    if (!ownsCommands || !setPixelPreview) return
+    let disposed = false
+    let sent: boolean | undefined
+    const publish = () => {
+      if (disposed) return
+      const active = editor.state.pixelPreview > 0
+      if (sent === active) return
+      sent = active
+      const retry = () => { if (sent === active) sent = undefined }
+      void setPixelPreview(active).then(result => { if (result.status !== 'ok') retry() }, retry)
+    }
+    const unsubscribe = editor.subscribe(publish)
+    publish()
+    return () => {
+      disposed = true
+      unsubscribe()
+    }
+  }, [editor, desktop, ownsCommands])
 }

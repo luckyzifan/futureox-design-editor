@@ -292,18 +292,18 @@ test.each(['figma', 'sketch'] as const)('#3552 %s multi-selection fill-row blend
   const container = host!
   await render(<LiveMultiStylePanel editor={editor} field="fills" />)
 
-  expect(container.querySelector('select[aria-label="填充 1混合模式"]')).toBeNull()
+  expect(container.querySelector('select[aria-label="填充 1 混合模式"]')).toBeNull()
   const trigger = [...container.querySelectorAll<HTMLButtonElement>('label.labeled-select button')]
-    .find(button => button.getAttribute('aria-label') === '填充 1混合模式')!
+    .find(button => button.getAttribute('aria-label') === '填充 1 混合模式')!
   expect(trigger).not.toBeNull()
   expect(trigger.classList.contains('app-select-trigger')).toBe(true)
   expect(trigger.getAttribute('role')).toBe('combobox')
   expect(trigger.getAttribute('aria-haspopup')).toBe('listbox')
-  expect(trigger.closest('label')!.querySelector('span')!.textContent).toBe('填充 1混合模式')
+  expect(trigger.closest('label')!.querySelector('span')!.textContent).toBe('填充 1 混合模式')
   expect(trigger.querySelector('.app-select-label')!.textContent).toBe('混合')
 
   await act(async () => { trigger.click() })
-  const menu = menuByLabel('填充 1混合模式')!
+  const menu = menuByLabel('填充 1 混合模式')!
   expect(menu).not.toBeNull()
   const mixedOptions = optionRows(menu)
   expect(mixedOptions.map(option => option.value)).toEqual(['', ...blendModes])
@@ -313,12 +313,12 @@ test.each(['figma', 'sketch'] as const)('#3552 %s multi-selection fill-row blend
   await act(async () => {
     menu.querySelector<HTMLButtonElement>('[role="option"][data-value="multiply"]')!.click()
   })
-  expect(menuByLabel('填充 1混合模式')).toBeNull()
+  expect(menuByLabel('填充 1 混合模式')).toBeNull()
   expect(editor.state.doc.nodes[a.id].fills[0].blend).toBe('multiply')
   expect(editor.state.doc.nodes[b.id].fills[0].blend).toBe('multiply')
   expect(trigger.querySelector('.app-select-label')!.textContent).toBe('正片叠底')
 
-  await dismissChecks(trigger, '填充 1混合模式', '正片叠底', () => [editor!.state.doc.nodes[a.id].fills[0].blend, editor!.state.doc.nodes[b.id].fills[0].blend])
+  await dismissChecks(trigger, '填充 1 混合模式', '正片叠底', () => [editor!.state.doc.nodes[a.id].fills[0].blend, editor!.state.doc.nodes[b.id].fills[0].blend])
 
   // English locale keeps localized label copy and option labels.
   await act(async () => { interfacePreference.set({ locale: 'en', uiMode }) })

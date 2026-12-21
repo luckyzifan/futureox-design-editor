@@ -12,6 +12,7 @@ import { Editor } from './engine'
 import { blank, node, paint, stroke, validateDocument } from './model'
 import { defaultColorSettings } from './color'
 import { parsePickerColor } from './color-field'
+import * as colorField from './color-field'
 import { PendingEditContext } from './pending-edit-context'
 import { dispatchEditorCommand } from './editor-commands'
 import { ownedPropertyPreviewTarget } from './property-preview'
@@ -97,6 +98,23 @@ test('Figma solid fill previews immediately and closing writes one undoable edit
   expect(editor.authoredDocument).toEqual(base)
   expect(editor.canUndo).toBe(false)
 })
+test('#4810 live color drags keep the authored contrast backdrop and frozen panel snapshot', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  const backdrop = vi.spyOn(colorField, 'effectiveContrastBackgroundRgb')
+  await open()
+  const initial = backdrop.mock.calls.length
+  expect(initial).toBeGreaterThan(0)
+  const panelBefore = editor.panelSnapshot()
+  await type(field('填充颜色值'), '#abcdef')
+  await type(field('填充不透明度 %'), '25')
+  expect(editor.state.doc.nodes[id].fills[0]).toMatchObject({ color: '#abcdef', opacity: .25 })
+  expect(backdrop.mock.calls.length).toBe(initial)
+  expect(editor.panelSnapshot()).toBe(panelBefore)
+  await click(button('应用'))
+  expect(editor.panelSnapshot()).not.toBe(panelBefore)
+  expect(editor.panelSnapshot().doc.nodes[id].fills[0]).toMatchObject({ color: '#abcdef', opacity: .25 })
+})
+
 test('Figma picker binds an existing color variable to the exact fill as one undoable edit', async () => {
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   const doc = structuredClone(editor.authoredDocument)

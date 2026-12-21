@@ -51,8 +51,8 @@ float compactSample(ivec2 pixel,uint index,uint width){
   if(x<span/stride){hi=mid;}else if(x>=span%stride){lo=mid+1u;}else{return 1.;}}
  return 0.;
 }
-float sampleCoverage(ivec2 pixel,uint index){
- vec4 header=cvFetch(0u);vec2 offset=sampleOffset(index);
+float sampleCoverageWithHeader(ivec2 pixel,uint index,vec4 header){
+ vec2 offset=sampleOffset(index);
  if(header.x==5.){return compactSample(pixel,index,uint(header.z));}
  if(header.x==4.){
   if(sampleInside(pixel.x,offset.x,cvFetch(1u),3u)&&sampleInside(pixel.y,offset.y,cvFetch(2u),5u)){return 1.;}return 0.;
@@ -65,6 +65,9 @@ float sampleCoverage(ivec2 pixel,uint index){
   if(sampleInside(pixel.x,offset.x,range,at+1u)){return 1.;}
  }
  return 0.;
+}
+float sampleCoverage(ivec2 pixel,uint index){
+ return sampleCoverageWithHeader(pixel,index,cvFetch(0u));
 }
 // Analytic continuous interval-program coverage. Requires coverage64.wgsl,
 // sample-coverage.wgsl, and exact binary32 addRN.
@@ -83,8 +86,8 @@ float areaCoverage(ivec2 pixel){
  vec4 header=cvFetch(0u);
  if(header.x==2.){return 0.;}
  if(header.x==3.||header.x==4.||header.x==5.){
-  int selected=cvSampleIndex();if(selected>0){return sampleCoverage(pixel,uint(selected-1));}
-  float sum=0.;for(uint i=0u;i<4u;i=i+1u){sum=sum+sampleCoverage(pixel,i);}
+  int selected=cvSampleIndex();if(selected>0){return sampleCoverageWithHeader(pixel,uint(selected-1),header);}
+  float sum=0.;for(uint i=0u;i<4u;i=i+1u){sum=sum+sampleCoverageWithHeader(pixel,i,header);}
   return sum*0.25;
  }
  if(header.x==1.){

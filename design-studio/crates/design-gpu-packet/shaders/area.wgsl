@@ -15,8 +15,8 @@ fn areaCoverage(pixel:vec2<i32>)->f32{
  let header:vec4<f32>=cvFetch(0u);
  if(header.x==2.){return 0.;}
  if(header.x==3.||header.x==4.||header.x==5.){
-  let selected:i32=cvSampleIndex();if(selected>0){return sampleCoverage(pixel,u32(selected-1));}
-  var sum:f32=0.;for(var i:u32=0u;i<4u;i=i+1u){sum=sum+sampleCoverage(pixel,i);}
+  let selected:i32=cvSampleIndex();if(selected>0){return sampleCoverageWithHeader(pixel,u32(selected-1),header);}
+  var sum:f32=0.;for(var i:u32=0u;i<4u;i=i+1u){sum=sum+sampleCoverageWithHeader(pixel,i,header);}
   return sum*0.25;
  }
  if(header.x==1.){
