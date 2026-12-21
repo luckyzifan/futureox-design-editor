@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, ChevronUp, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { AppSelect } from './AppSelect'
-import { BlurEffectPanel } from './BlurEffectPanel'
+import { LiveBlurEffectPanel } from './inspector-live-controls'
 import { canAddSketchEffect, degToRad, isMotionZoomBlur, isSketchProgressiveBlur, radToDeg, switchSketchBlurKind } from './blur-settings'
 import { ColorInput } from './ColorInput'
 import type { Editor } from './engine'
@@ -75,6 +75,7 @@ export function SketchStyleSections({
   editor,
   node: n,
   doc,
+  pageId,
   update,
   removeStacks,
   units,
@@ -93,6 +94,7 @@ export function SketchStyleSections({
   editor: Editor
   node: DesignNode
   doc: DesignDocument
+  pageId?: string
   update: (fn: (node: DesignNode, document: DesignDocument) => void, label?: string) => void
   removeStacks: boolean
   units: PropertyUnits
@@ -660,8 +662,14 @@ export function SketchStyleSections({
                 </label>
               )}
               {nativeBlurSettings(fx.kind) || usesSketchRamp(fx) || fx.kind === 'blur' ? (
-                <BlurEffectPanel
+                <LiveBlurEffectPanel
                   key={`sketch:${fx.id}`}
+                  editor={editor}
+                  activeNodeId={n.id}
+                  page={pageId ?? editor.state.page}
+                  documentId={doc.id}
+                  effectId={fx.id}
+                  readout={blurReadout?.effectId === fx.id ? blurReadout : undefined}
                   effect={fx}
                   layer={n}
                   label={blurLabel(fx.kind)}
@@ -674,7 +682,6 @@ export function SketchStyleSections({
                   openOnCreate={fx.id === blurToOpen}
                   onOpened={() => setBlurToOpen(null)}
                   editing={blurEffectIndex === index}
-                  readout={blurReadout?.effectId === fx.id ? blurReadout : undefined}
                   onEdit={onEditBlur && (enable => onEditBlur(enable ? index : null))}
                   onChange={(label, apply) => update((target, document) => {
                     const current = target.effects.find(item => item.id === fx.id)

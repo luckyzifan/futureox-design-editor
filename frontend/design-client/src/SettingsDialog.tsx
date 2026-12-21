@@ -7,6 +7,7 @@ import { InterfaceSettings } from './AdaptivePanels'
 import { interfacePreference, useInterfacePreferences, validSketchGuideColor, type InterfacePreferences, type SketchAppearance } from './interface-preference'
 import { LocalDiagnosticsPanel } from './LocalDiagnosticsPanel'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { modalPopoverOwnsNode, modalTabStops } from './modal-keyboard'
@@ -65,7 +66,15 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const sections: typeof commonSections = uiMode === 'sketch'
     ? [...commonSections.slice(0, 2), { id: 'layers', label: 'layersTab' }, ...commonSections.slice(2)]
     : [...commonSections]
-  const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  const state = useEditorPanelSlice(editor, panel => ({
+    scrollWheelZoom: panel.scrollWheelZoom,
+    snap: panel.snap,
+    snapPixels: panel.snapPixels,
+    pixelGrid: panel.pixelGrid,
+    rulers: panel.rulers,
+    checkerboard: panel.checkerboard,
+    grid: panel.grid,
+  }))
   const persistence = useSettingsPersistence()
   const layerPreferences = useSketchLayerPreferences()
   const memoryTier = useRenderMemoryTier()

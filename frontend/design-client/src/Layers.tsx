@@ -16,7 +16,7 @@ import { ActionContextMenu } from './ActionContextMenu'
 import { PageList, type PageLinkResolver } from './PageList'
 import { usePageNameDialog } from './PageNameDialog'
 import { AssetsPanel } from './AssetsPanel'
-import { memo, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
 import {
   ChevronsDownUp, List, ListFilter,
   ArrowRight as ArrowRightGlyph,
@@ -842,7 +842,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     return () => observer.disconnect()
   }, [findOpen])
   const [requestPageName, pageNameDialog] = usePageNameDialog()
-  async function renameIntendedPage(pageId: string) {
+  const renameIntendedPage = useCallback(async (pageId: string) => {
     if (devMode) return
     const session = editor.sessionGeneration, documentId = editor.state.doc.id, currentPage = editor.state.page
     const target = editor.state.doc.pages.find((page) => page.id === pageId)
@@ -872,7 +872,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         intended.name = name.trim()
       })
     } finally { unsubscribe() }
-  }
+  }, [devMode, editor, renderSession, requestPageName, s.doc.id])
   // A session owns one cache; unmount/editor replacement releases it.
   const rowCache = useMemo(() => new LayerRowsCache(), [editor, renderSession])
   const layerQuery = search

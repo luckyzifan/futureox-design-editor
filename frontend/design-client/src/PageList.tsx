@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { usePanelSnapshot } from './deferred-panel-release'
+import { usePanelSnapshotSlice } from './deferred-panel-release'
 import type { Page } from './model'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { createPortal } from 'react-dom'
@@ -51,7 +51,17 @@ export const PageList = memo(function PageList({ editor, onRename, layerDropPage
   pageLink?: PageLinkResolver
   onCopyPageLink?: (id: string) => void | Promise<void>
 }) {
-  const state = usePanelSnapshot(editor)
+  const state = usePanelSnapshotSlice(
+    editor,
+    panel => ({ doc: panel.doc, page: panel.page }),
+    (prev, next) =>
+      prev.page === next.page &&
+      prev.doc.id === next.doc.id &&
+      prev.doc.pages === next.doc.pages &&
+      prev.doc.designSystem?.libraries === next.doc.designSystem?.libraries &&
+      prev.doc.designSystem?.sketchContainers?.figDocument === next.doc.designSystem?.sketchContainers?.figDocument &&
+      prev.doc.designSystem?.sketchContainers?.sketchAuxiliaryPages === next.doc.designSystem?.sketchContainers?.sketchAuxiliaryPages,
+  )
   const doc = state.doc
   const figDocument = doc.designSystem?.sketchContainers?.figDocument
   const auxiliaryPages = doc.designSystem?.sketchContainers?.sketchAuxiliaryPages
