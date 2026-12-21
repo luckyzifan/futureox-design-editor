@@ -1,4 +1,5 @@
 import type { Editor } from './engine'
+import { allParents } from './geometry'
 import { applyWholeTextStyle } from './text'
 import { defaultLayout, defaultSizing, type AutoLayout, type DesignDocument, type DesignNode, type Sizing } from './model'
 import { setLayoutProperties } from './layout-properties'
@@ -85,4 +86,56 @@ export function fillFlowAxis(editor: Editor, id: string, parentId: string, axis:
     if (notice) notices.push(notice)
   }, '修改响应式尺寸')
   notifySizingFixed(editor, notices[0])
+}
+
+function fixedSizing(sizing: DesignNode['sizing']): Sizing {
+  const next: Sizing = { ...(sizing ?? defaultSizing()) }
+  if (next.width === 'fill' || next.width === 'relative') {
+    next.width = 'fixed'
+    delete next.widthRatio
+  }
+  if (next.height === 'fill' || next.height === 'relative') {
+    next.height = 'fixed'
+    delete next.heightRatio
+  }
+  next.absolute = false
+  return next
+}
+
+function absoluteSizing(sizing: DesignNode['sizing']): Sizing {
+  return { ...fixedSizing(sizing), absolute: true }
+}
+
+/** Restore temporarily parked flow sizing only where the destination parent
+ * can consume it. A free canvas parent requires fixed dimensions, while an
+ * absolute drop inside an auto-layout parent pins fixed axes plus `absolute`. */
+export function restoreCanvasDropSizing(
+  doc: DesignDocument,
+  restore: ReadonlyMap<string, DesignNode['sizing']>,
+  placed: readonly string[],
+  absolute: boolean,
+) {
+  const absoluteIds = absolute ? new Set(placed) : undefined
+  const parents = allParents(doc)
+  for (const id of new Set([...restore.keys(), ...(absoluteIds ?? [])])) {
+    const node = doc.nodes[id]
+    if (!node) continue
+    const parent = doc.nodes[parents.get(id) ?? '']
+    const hasLayout = !!parent?.layout && parent.layout.mode !== 'none'
+    const saved = restore.get(id)
+    if (!hasLayout) {
+      if (!restore.has(id)) continue
+      if (saved) node.sizing = fixedSizing(saved)
+      else delete node.sizing
+      continue
+    }
+    if (absoluteIds?.has(id)) {
+      node.sizing = absoluteSizing(saved ?? node.sizing)
+      continue
+    }
+    if (restore.has(id)) {
+      if (saved) node.sizing = { ...saved }
+      else delete node.sizing
+    }
+  }
 }
