@@ -2922,6 +2922,9 @@ impl<'c> Compositor<'_, '_, 'c> {
             if !scene.float_compositing
                 && n.opacity == 1.
                 && n.blend == "normal"
+                && n.tint.is_none()
+                && n.tints.is_empty()
+                && self.inherited_tints.is_empty()
                 && n.fills
                     .first()
                     .is_some_and(|p| p.opacity == 1. && p.kind != "image" && !p.figma_gradient)
@@ -2963,6 +2966,8 @@ impl<'c> Compositor<'_, '_, 'c> {
                 && !n.mask
                 && n.mask_id.is_none()
                 && n.tint.is_none()
+                && n.tints.is_empty()
+                && self.inherited_tints.is_empty()
                 && n.children.is_empty()
                 && n.effects.is_empty()
                 && n.strokes.is_empty()
@@ -2998,6 +3003,8 @@ impl<'c> Compositor<'_, '_, 'c> {
                 && n.mask_id.is_none()
                 && !n.mask
                 && n.tint.is_none()
+                && n.tints.is_empty()
+                && self.inherited_tints.is_empty()
                 && n.fills.is_empty()
                 && n.strokes.is_empty()
                 && n.effects.is_empty()

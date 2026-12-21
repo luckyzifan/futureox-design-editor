@@ -203,7 +203,7 @@ pub(super) fn attach_sketch_libraries_with(
         &mut style_ids,
         &mut referenced_styles,
     );
-    let mut masters: BTreeMap<String, LibraryMaster> = BTreeMap::new();
+    let mut masters: BTreeMap<String, Option<LibraryMaster>> = BTreeMap::new();
     // None records two different definitions for one ID. It blocks only a
     // reference that still needs a library copy; unused collisions do not.
     let mut styles: BTreeMap<String, Option<LibraryStyle>> = BTreeMap::new();
@@ -308,8 +308,14 @@ pub(super) fn attach_sketch_libraries_with(
         if defined.contains(&symbol) {
             continue;
         }
-        let Some(master) = masters.get(&symbol).cloned() else {
-            continue;
+        let master = match masters.get(&symbol) {
+            Some(Some(master)) => master.clone(),
+            Some(None) => {
+                return Err(Error::Unsupported(format!(
+                    "ambiguous Sketch library symbol {symbol}。多个本地库以不同内容定义了同一个 symbolID，不会按名称挑选。"
+                )));
+            }
+            None => continue,
         };
         linked += 1;
         if linked > 512 {
@@ -545,6 +551,13 @@ fn collect_one_layer(
     needed: &mut BTreeSet<String>,
     referenced: &mut BTreeSet<String>,
 ) {
+    if let Some(id) = layer
+        .get("sharedStyleID")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    {
+        referenced.insert(id.to_ascii_uppercase());
+    }
     match layer.get("_class").and_then(Value::as_str) {
         Some("symbolMaster") => {
             if let Some(id) = layer
@@ -605,7 +618,7 @@ fn remember_library_master(
     source_library: usize,
     document_id: &str,
     name: &str,
-    masters: &mut BTreeMap<String, LibraryMaster>,
+    masters: &mut BTreeMap<String, Option<LibraryMaster>>,
 ) -> Result<()> {
     let Some(symbol) = master
         .get("symbolID")
@@ -615,22 +628,23 @@ fn remember_library_master(
         return Ok(());
     };
     let key = symbol.to_ascii_uppercase();
-    if let Some(previous) = masters.get(&key)
-        && previous.master != *master
-    {
-        return Err(Error::Unsupported(format!(
-            "ambiguous Sketch library symbol {symbol}。多个本地库以不同内容定义了同一个 symbolID，不会按名称挑选。"
-        )));
+    match masters.get(&key) {
+        Some(Some(previous)) if previous.master != *master => {
+            masters.insert(key, None);
+        }
+        Some(None) => {}
+        _ => {
+            masters.insert(
+                key,
+                Some(LibraryMaster {
+                    source_library,
+                    document_id: document_id.to_owned(),
+                    name: name.to_owned(),
+                    master: master.clone(),
+                }),
+            );
+        }
     }
-    masters.insert(
-        key,
-        LibraryMaster {
-            source_library,
-            document_id: document_id.to_owned(),
-            name: name.to_owned(),
-            master: master.clone(),
-        },
-    );
     Ok(())
 }
 
@@ -639,7 +653,7 @@ fn index_library_masters(
     source_library: usize,
     document_id: &str,
     name: &str,
-    masters: &mut BTreeMap<String, LibraryMaster>,
+    masters: &mut BTreeMap<String, Option<LibraryMaster>>,
 ) -> Result<()> {
     let Some(layers) = layers.and_then(Value::as_array) else {
         return Ok(());

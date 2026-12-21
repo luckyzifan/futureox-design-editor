@@ -3218,8 +3218,19 @@ export class Editor {
   }
   swapInstance(id: string, target: string, keepSize?:boolean) {
     const {uiMode,locale}=interfacePreference.getSnapshot()
-    return this.change('替换组件实例', (d) => Components.swapInstance(d, id, target,
-      uiMode==='sketch' ? locale : undefined, uiMode==='sketch' ? keepSize : undefined))
+    return this.change('替换组件实例', (d) => {
+      if (uiMode === 'sketch') {
+        const node = d.nodes[id]
+        const owner = node?.instanceOrigin ? d.nodes[node.instanceOrigin.owner] : undefined
+        const source = owner?.instance ? d.nodes[owner.instance.componentId] : undefined
+        const sourceChild = node?.instanceOrigin ? Components.instanceDescendantSource(d, id) : undefined
+        if (source && sourceChild && sketchSourceDisabledFields(d, source, sourceChild.id).has('symbolID')) {
+          throw new Error(locale === 'en' ? 'This symbol override is disabled' : '此嵌套组件已禁用覆写')
+        }
+      }
+      Components.swapInstance(d, id, target,
+        uiMode==='sketch' ? locale : undefined, uiMode==='sketch' ? keepSize : undefined)
+    })
   }
   declareComponentSlot(targetId: string, name: string) {
     this.change('声明内容插槽', d => { ComponentSlots.declareSlot(d, targetId, name) })
@@ -3258,9 +3269,21 @@ export class Editor {
     )
   }
   setSketchTextOverride(childId: string, value: string, options?: { explicitBlank?: boolean }) {
+    const { uiMode, locale } = interfacePreference.getSnapshot()
     this.change(
       !options?.explicitBlank && value === '' ? '重置实例文字覆写' : '覆盖实例文字',
-      (d) => Components.applySketchTextOverride(d, childId, value, options),
+      (d) => {
+        if (uiMode === 'sketch') {
+          const child = d.nodes[childId]
+          const owner = child?.instanceOrigin ? d.nodes[child.instanceOrigin.owner] : undefined
+          const source = owner?.instance ? d.nodes[owner.instance.componentId] : undefined
+          const sourceChild = child?.instanceOrigin ? Components.instanceDescendantSource(d, childId) : undefined
+          if (source && sourceChild && sketchSourceDisabledFields(d, source, sourceChild.id).has('stringValue')) {
+            throw new Error(locale === 'en' ? 'This text override is disabled' : '此文本已禁用覆写')
+          }
+        }
+        Components.applySketchTextOverride(d, childId, value, options)
+      },
     )
   }
   addVariant(id = this.state.selection[0]) {

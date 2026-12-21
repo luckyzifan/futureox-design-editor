@@ -1841,7 +1841,15 @@ fn constrain_transparent_group_members(
     handled_any
 }
 
-fn independently_resized_symbol_instance(doc: &Document, id: &str) -> bool {
+fn independently_resized_symbol_instance(
+    doc: &Document,
+    id: &str,
+    smart_layout: &crate::sketch_smart_layout::SmartLayoutCache,
+    smart_reflowed: &std::collections::HashSet<String>,
+) -> bool {
+    if smart_reflowed.contains(id) {
+        return false;
+    }
     let Some(node) = doc.nodes.get(id) else {
         return false;
     };
@@ -1851,13 +1859,45 @@ fn independently_resized_symbol_instance(doc: &Document, id: &str) -> bool {
     let Some(master) = doc.nodes.get(&instance.component_id) else {
         return false;
     };
-    (node.width - master.width).abs() > 1e-6 || (node.height - master.height).abs() > 1e-6
+    let size_differs = (node.width - master.width).abs() > 1e-6
+        || (node.height - master.height).abs() > 1e-6;
+    if !size_differs {
+        return false;
+    }
+    // A Smart Layout symbol instance whose cross-axis matches master and whose
+    // children differ from baseline via instance overrides (or already-reflowed
+    // .sketch import) is owned by Smart Layout unless the user explicitly
+    // overrode the root box size (#4567).
+    if smart_layout.has_model(node)
+        && let Some(axis) = smart_layout.active_axis(id)
+    {
+        let cross_differs = if axis == 0 {
+            (node.height - master.height).abs() > 1e-6
+        } else {
+            (node.width - master.width).abs() > 1e-6
+        };
+        let explicit_root_size = instance
+            .overrides
+            .get("$root")
+            .is_some_and(|f| f.contains_key("width") || f.contains_key("height"));
+        let has_child_overrides = instance.overrides.keys().any(|k| k != "$root")
+            || !instance.property_values.is_empty();
+        if !cross_differs
+            && !explicit_root_size
+            && has_child_overrides
+            && smart_layout.children_changed(doc, id)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn constrain(
     doc: &mut Document,
     parent: &str,
     smart_layout: &crate::sketch_smart_layout::SmartLayoutCache,
+    smart_reflowed: &std::collections::HashSet<String>,
 ) {
     let p = &doc.nodes[parent];
     if p.children.is_empty() {
@@ -1874,14 +1914,16 @@ fn constrain(
     // Legacy resize masks on those children must not fight the reflow when a
     // hidden sibling shrinks the group. A resized symbol instance has already
     // materialized its placement box, so its own resize rules still apply.
-    if smart_layout.has_model(p) && !independently_resized_symbol_instance(doc, parent) {
+    let independently_resized =
+        independently_resized_symbol_instance(doc, parent, smart_layout, smart_reflowed);
+    if smart_layout.has_model(p) && !independently_resized {
         return;
     }
     let flow = p.layout.as_ref().is_some_and(|l| l.mode != Flow::None);
     let parent_is_frame = p.kind == "frame";
     let use_master_source = crate::interop::sketch_responsive_instance(doc, p)
         || p.instance_origin.is_some()
-        || independently_resized_symbol_instance(doc, parent);
+        || independently_resized;
     let children = p.children.clone();
     for id in children {
         if graphic {
@@ -2451,9 +2493,10 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     } else {
         state(doc)
     };
+    let mut smart_reflowed = std::collections::HashSet::<String>::new();
     for _ in 0..68 {
         for id in ordered.iter().rev() {
-            constrain(doc, id, &smart_layout)
+            constrain(doc, id, &smart_layout, &smart_reflowed)
         }
         for id in &ordered {
             if let Some(&(width, height)) = constrained_text_sizes.get(id) {
@@ -2470,19 +2513,30 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
             if let Some(l) = doc.nodes[id].layout.clone() {
                 match l.mode {
                     Flow::None => {
-                        if reflow_smart && !independently_resized_symbol_instance(doc, id) {
-                            smart_layout.reflow(doc, id);
+                        if reflow_smart
+                            && !independently_resized_symbol_instance(
+                                doc,
+                                id,
+                                &smart_layout,
+                                &smart_reflowed,
+                            )
+                            && smart_layout.reflow(doc, id)
+                        {
+                            smart_reflowed.insert(id.clone());
                         }
                     }
                     Flow::Horizontal | Flow::Vertical => flex(doc, id, &l, Some(fonts))?,
                     Flow::Grid => grid(doc, id, &l)?,
                 }
-            } else if reflow_smart && !independently_resized_symbol_instance(doc, id) {
+            } else if reflow_smart
+                && !independently_resized_symbol_instance(doc, id, &smart_layout, &smart_reflowed)
+                && smart_layout.reflow(doc, id)
+            {
                 // Archived Sketch Smart Layout groups keep their own one-axis
                 // reflow; an explicit stack above always wins. A resized
                 // symbol instance keeps its placement frame instead of
                 // replaying the master's intrinsic baseline.
-                smart_layout.reflow(doc, id);
+                smart_reflowed.insert(id.clone());
             }
         }
         let mut converged = true;
