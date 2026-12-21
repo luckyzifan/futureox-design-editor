@@ -4131,7 +4131,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}
         onPresent={startNode => setShowPrototype({ kind: 'present', startNode })} />}
       {uiMode === 'figma' && showPrototype && <ErrorBoundary variant="panel" label="原型预览" onClose={() => setShowPrototype(false)}>
-        <DeferredPanel key={`${showPrototype.kind}:${showPrototype.startNode || ''}:${s.doc.id}`}
+        <DeferredPanel key={`${showPrototype.startNode || ''}:${s.doc.id}`}
         load={loadPrototypePlayer} locale={locale} component="prototype-player" fallback={null}
         panelProps={{ inline: showPrototype.kind === 'inline', inlineCanvas: previewCanvas,
           presentation: showPrototype.kind !== 'inline', document: s.doc, pageId: s.page,
