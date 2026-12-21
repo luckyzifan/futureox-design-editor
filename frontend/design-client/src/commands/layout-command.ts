@@ -147,7 +147,12 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
 }
 export function applyLayoutAdd(doc: DesignDocument, plan: LayoutAddPlan) {
   if (!plan.changed) return
-  if (plan.wrapper && plan.wrap) applySelectionWrap(doc, plan.wrap, plan.wrapper)
+  if (plan.wrapper && plan.wrap) {
+    // The wrapper becomes an auto-layout frame immediately; children moving
+    // into it keep their flow sizing instead of being frozen as free layers.
+    plan.wrapper.layout = plan.layout
+    applySelectionWrap(doc, plan.wrap, plan.wrapper)
+  }
   const target = doc.nodes[plan.target]
   if (target.kind !== 'section') target.kind = 'frame'
   target.layout = plan.layout; target.children = [...plan.childOrder]

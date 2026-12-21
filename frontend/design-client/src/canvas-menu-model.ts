@@ -6,6 +6,7 @@ import { canvasCommandLabel, canvasText } from './canvas-interface-messages'
 import type { Editor } from './engine'
 import type { EditorCommand } from './editor-commands'
 import { container, type DesignNode, type Point } from './model'
+import { strokeHasInk } from './stroke-ink'
 import { realPages } from './fig-document'
 import { formatShortcutCombo, shortcutLabel, shortcutLabels, shortcutPlatform, type ShortcutAction, type ShortcutContext } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
@@ -162,7 +163,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     if (nodes.length) items.push({ command: 'outline-stroke', label: '轮廓化', group: 'geometry', disabled: !canSketchConvertToOutlines(editor) })
   } else if (nodes.length &&
              nodes.every((n) => !n.instanceOrigin && n.kind !== 'slice' && (n.kind === 'text' ? n.text.trim().length > 0 : (!n.component && !n.instance && !n.componentSet))) &&
-             nodes.some((n) => (n.kind === 'text' && n.text.trim().length > 0) || n.strokes.some((stroke) => stroke.visible && stroke.width > 0)))
+             nodes.some((n) => (n.kind === 'text' && n.text.trim().length > 0) || n.strokes.some((stroke) => strokeHasInk(n, stroke))))
     items.push({ command: 'outline-stroke', label: '轮廓化描边', group: 'geometry', disabled: !mutable })
   const singleMask = nodes.length === 1 &&
     !nodes[0].instanceOrigin && (nodes[0].visible || nodes[0].mask)
