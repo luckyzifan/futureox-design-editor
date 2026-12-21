@@ -1059,12 +1059,14 @@ main {
 }
 /* Stroke inspector controls are app-owned listboxes (#3516 #3517 #3520 #3521 #3558). */
 .stroke-advanced-fields > .app-select,
+.stroke-advanced-fields > label > .app-select,
 .stroke-marker-fields > label > .app-select,
 .stroke-profile > label > .app-select {
   width: 100%;
   min-width: 0;
 }
 .stroke-advanced-fields > .app-select > .app-select-trigger,
+.stroke-advanced-fields > label > .app-select > .app-select-trigger,
 .stroke-marker-fields > label > .app-select > .app-select-trigger,
 .stroke-profile > label > .app-select > .app-select-trigger {
   width: 100%;
@@ -1074,6 +1076,7 @@ main {
   border-radius: 8px;
   font-size: 11px;
 }
+.stroke-advanced-fields > label,
 .stroke-marker-fields > label {
   display: flex;
   align-items: center;
@@ -2453,7 +2456,9 @@ footer button {
 .effect-fields .number-field input { min-width: 0; }
 .effect-fill-notice { margin: 8px 0; padding: 8px; border-radius: 6px; background: var(--workspace-field); }
 .effect-fill-notice p { margin: 0 0 6px; }
-.effect-fill-notice .paint-opacity-trigger { text-align: left; }
+/* #4718: the caption-length trigger kept its 64px readout minimum while the
+   English button text ran 81px wide, painting it past the card's accent edge. */
+.effect-fill-notice .paint-opacity-trigger { text-align: left; min-width: max-content; max-width: 100%; }
 .page-search { margin-bottom:4px; }
 
 .number-scrub { cursor:ew-resize; touch-action:none; user-select:none; }
@@ -2474,7 +2479,9 @@ footer button {
 .node-export-panel .section-title h3 { flex: none; white-space: nowrap; }
 .node-export-title-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex: 1 1 auto; min-width: 0; }
 .node-export-title-actions select { flex: 1 1 0; min-width: 0; max-width: 100%; }
-.node-export-title-actions .menu-select-trigger { flex: 1 1 0; min-width: 0; max-width: 100%; }
+/* #4718: squeezed behind Manage/＋ the presets trigger collapsed below its own
+   caption; keep room for "Presets…"/"预设…" and clip longer preset names. */
+.node-export-title-actions .menu-select-trigger { flex: 1 1 0; min-width: 80px; max-width: 100%; overflow: hidden; }
 .node-export-title-actions > button { flex: none; white-space: nowrap; }
 .node-export-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
 .node-export-setting > .number-field { flex: 1 1 96px; min-width: 0; }
@@ -3395,6 +3402,12 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .prototype-interaction-fields select, .prototype-interaction-fields input { width: 100%; min-width: 0; height: 24px; padding: 0 6px; font-size: 11px; box-sizing: border-box; }
 .prototype-interaction-actions { display: flex; justify-content: flex-end; }
 .ellipse-arc-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 8px 0; }
+/* #4718: three equal arc columns left ~27px for the value, clipping a full
+   -360~360 sweep to "-30". Reclaim the scrub padding, gap and unit margin and
+   drop the input a font step so the signed degrees stay complete. */
+.properties-content .ellipse-arc-fields .number-field { gap: 3px; padding-left: 3px; }
+.properties-content .ellipse-arc-fields .number-field input { font-size: 11px; padding-inline: 1px; }
+.properties-content .ellipse-arc-fields .number-field > .number-unit { margin-right: 2px; }
 .multi-appearance-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 5px; margin: 8px 0; }
 /* #4390: the default narrow inspector must show a full 6-digit hex value and
    the opacity field without squeezing the readout into an ellipsis. */

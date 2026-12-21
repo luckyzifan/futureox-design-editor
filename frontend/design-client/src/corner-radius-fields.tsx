@@ -83,7 +83,10 @@ export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDesc
         {toggleBtn}
       </div>
       {independent && <div className="field-grid figma-independent-corners">
-        {radii.map((radius, index) => renderCorner(radius, index))}
+        {/* The grid reads visually (top-left, top-right, bottom-left,
+            bottom-right) while radii are stored clockwise, so the bottom row
+            swaps indices onto their canvas quadrants. */}
+        {[0, 1, 3, 2].map(index => renderCorner(radii[index], index))}
       </div>}
     </>
   }
