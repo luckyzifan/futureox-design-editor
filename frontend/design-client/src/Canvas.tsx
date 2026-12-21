@@ -95,6 +95,7 @@ import { boardObjects, boardTextEntryTarget, nextStickyNoteBounds, stickyNoteRoo
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
+import { shortcutReferenceChord } from './shortcut-reference-chord'
 import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from './shortcut-reference-session'
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
 import { requestCommandSearch } from './command-search-session'
@@ -2748,10 +2749,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       if (e.key === 'Escape' && !e.repeat && !drag.current && gradientCanvasEdit()) endGradientCanvasEdit()
-      if (shortcut?.command === 'open-shortcut-reference') {
-        void dispatchEditorShortcut(editor, e, shortcutContext)
-        return
-      }
+      if (shortcutReferenceChord(editor, e, shortcut, shortcutContext)) return
       if (shortcut?.command === 'select-parent') {
         // This is selection navigation. A live pen or vector edit owns input
         // and must not be committed just by pressing Backslash.

@@ -3912,6 +3912,17 @@ html[data-reduced-motion=true] .animation-modal * {
   height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11px;
   border: 1px solid var(--workspace-border, #d4d4d4); background: var(--workspace-field, #f5f5f5);
 }
+/* With rulers on, the top canvas overlays start below the 20px ruler, and the
+   outlines banner and the selected-guide bar stack instead of overlapping
+   head-on (#4719). The ruler layer only mounts while rulers are shown, and
+   Sketch offsets these overlays under its own window toolbar separately. */
+.editor-shell[data-ui-mode="figma"] .canvas:has(.canvas-guide-layer) .canvas-outlines-banner { top: 32px; }
+.editor-shell[data-ui-mode="figma"] .canvas:has(.canvas-guide-layer) .guide-properties { top: 48px; }
+.editor-shell[data-ui-mode="figma"] .canvas:has(.canvas-outlines-banner) .guide-properties { top: 52px; }
+.editor-shell[data-ui-mode="figma"] .canvas:has(.canvas-outlines-banner):has(.canvas-guide-layer) .guide-properties { top: 72px; }
+/* The ruler menu's disabled entries sit on the dark menu in light mode too;
+   keep them dimmed but readable instead of melting into the background (#4719). */
+.canvas-context-menu.guide-ruler-menu button:disabled { color: #ffffffb3; }
 .prototype-inline-field { display: grid; gap: 3px; font-size: 11px; color: var(--workspace-muted); }
 .prototype-export-actions { display: inline-flex; flex-wrap: nowrap; gap: 6px; align-items: center; }
 .prototype-export-actions button { white-space: nowrap; }

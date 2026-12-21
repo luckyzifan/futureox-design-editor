@@ -2572,8 +2572,8 @@ export function PrototypePlayer({
               )}
             </div>
             <div className="prototype-header-group prototype-header-right">
-              <button type="button" className="prototype-icon-btn prototype-text-btn prototype-narrow-hide" data-testid="prototype-zoom-fit" aria-pressed={figmaScaleMode === 'fit'} onClick={() => setFigmaScaleMode('fit')}>{locale === 'en' ? 'Fit' : '适应'}</button>
-              <button type="button" className="prototype-icon-btn prototype-text-btn prototype-narrow-hide" data-testid="prototype-zoom-actual" aria-pressed={figmaScaleMode === 'actual'} onClick={() => setFigmaScaleMode('actual')}>100%</button>
+              {/* Fit and 100% live in the options menu alone (plus their
+                  keyboard chords); separate buttons duplicated it (#4719). */}
               {figmaOptionsPopover}
               <button
                 type="button"
