@@ -17,6 +17,37 @@ export const editorMenuCommands = Object.freeze([
 const editorMenuIds = new Map(editorMenuCommands.map(command =>
   [command === 'sketch-copy-css' ? command : `editor-${command}`, command]))
 
+const CJK_DETAIL_RE = /[\u3400-\u9fff]/
+
+/** Edit-menu history labels shared by the full template builder and the
+ * in-place `set-edit-history` update. Keeping one formatter guarantees the
+ * native macOS menu never diverges between a full rebuild and field mutation. */
+export function editHistoryMenuLabels(interfaceLocale, editHistory) {
+  const english = interfaceLocale === 'en'
+  const label = (baseEn, baseZh, detail) => {
+    if (detail && !(english && CJK_DETAIL_RE.test(detail))) return `${english ? baseEn : baseZh} ${detail}`
+    return english ? baseEn : baseZh
+  }
+  return Object.freeze({
+    undo: label('Undo', '撤销', editHistory?.undoLabel),
+    redo: label('Redo', '重做', editHistory?.redoLabel),
+  })
+}
+
+/** Update the already-indexed undo/redo native MenuItem labels without
+ * rebuilding the application menu. Returns false when the indexed items are
+ * absent (for example before the first window builds the menu), so the host
+ * can fall back to a full rebuild. */
+export function applyEditHistoryMenuLabels(editorMenuItems, interfaceLocale, editHistory) {
+  const undo = editorMenuItems.find(entry => entry.command === 'undo')?.item
+  const redo = editorMenuItems.find(entry => entry.command === 'redo')?.item
+  if (!undo || !redo) return false
+  const labels = editHistoryMenuLabels(interfaceLocale, editHistory)
+  if (undo.label !== labels.undo) undo.label = labels.undo
+  if (redo.label !== labels.redo) redo.label = labels.redo
+  return true
+}
+
 export function indexEditorMenuItems(menu) {
   const found = []
   const visit = items => {

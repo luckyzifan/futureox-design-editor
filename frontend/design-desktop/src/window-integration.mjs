@@ -71,6 +71,23 @@ export function syncRepresentedFilename(targetWindow, filePath, platform) {
   return next
 }
 
+let cachedMacDockIcon
+
+/** Apply host-owned macOS Dock artwork. Packaged apps already embed the
+ * multi-resolution `.icns`, so only unpackaged development sessions substitute
+ * Electron's default Dock tile. The 512 px downscale is cached across window
+ * rebuilds to avoid repeating the synchronous decode/resize. */
+export function applyMacDockIcon(brandIcon, { platform = process.platform, isPackaged = false, app, nativeImage } = {}) {
+  if (platform !== 'darwin' || isPackaged || !brandIcon || typeof nativeImage?.createFromPath !== 'function') return null
+  if (!cachedMacDockIcon || cachedMacDockIcon.path !== brandIcon) {
+    const source = nativeImage.createFromPath(brandIcon)
+    if (!source || (typeof source.isEmpty === 'function' && source.isEmpty())) return null
+    cachedMacDockIcon = { path: brandIcon, image: source.resize({ width: 512, height: 512 }) }
+  }
+  app?.dock?.setIcon?.(cachedMacDockIcon.image)
+  return cachedMacDockIcon.image
+}
+
 /** Host-owned validation for BrowserWindow.setProgressBar.
  * Accepts -1 (clear) or a finite ratio in [0, 1]. Fails closed on anything else. */
 export function normalizeWindowProgress(value) {

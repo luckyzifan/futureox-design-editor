@@ -32,6 +32,26 @@ unsafe extern "C" {
     ) -> i32;
     fn futureox_os_page_size() -> usize;
     fn futureox_host_perf_core_count() -> usize;
+    #[cfg(target_os = "macos")]
+    fn futureox_host_available_memory_bytes() -> u64;
+}
+
+/// Reclaimable free + inactive physical memory on macOS via a direct Mach
+/// `host_statistics64` query. Matches `/usr/bin/vm_stat` accounting without
+/// spawning a subprocess at native process startup. Returns `None` when the
+/// kernel query fails or on other targets.
+#[inline]
+pub fn host_available_memory_bytes() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: Read-only Mach VM statistics query with no pointer arguments.
+        let bytes = unsafe { futureox_host_available_memory_bytes() };
+        (bytes > 0).then_some(bytes)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
 }
 
 /// Virtual memory page granularity in bytes (65536 on `wasm32`).
@@ -172,6 +192,16 @@ mod tests {
     use std::fs::OpenOptions;
     use std::io::{Read, Seek, SeekFrom};
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn host_available_memory_matches_platform_support() {
+        if cfg!(target_os = "macos") {
+            let bytes = host_available_memory_bytes().expect("Mach VM statistics are readable");
+            assert!(bytes > 0);
+        } else {
+            assert_eq!(host_available_memory_bytes(), None);
+        }
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

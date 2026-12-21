@@ -37,7 +37,7 @@ fn source_storage_scope()->bool {
     #[cfg(target_arch="wasm32")] {false}
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(test)]
 fn parse_macos_available_memory(info: &str) -> Option<u64> {
     let header = info.lines().next()?;
     let page_bytes = header.split_once("page size of ")?.1.split_once(" bytes")?.0
@@ -52,12 +52,10 @@ fn parse_macos_available_memory(info: &str) -> Option<u64> {
 
 #[cfg(target_os = "macos")]
 fn macos_available_memory_bytes() -> Option<u64> {
-    // The kernel forbids unsafe code. Query the fixed OS utility once at process
-    // startup without a shell, arguments from a document, or PATH resolution.
-    let output = std::process::Command::new("/usr/bin/vm_stat")
-        .env("LC_ALL", "C").output().ok()?;
-    if !output.status.success() || output.stdout.len() > 16 * 1024 { return None; }
-    parse_macos_available_memory(std::str::from_utf8(&output.stdout).ok()?)
+    // Query Mach VM statistics in-process through the audited native-accel C
+    // bridge; this crate stays `#![forbid(unsafe_code)]` and process startup
+    // avoids spawning `/usr/bin/vm_stat`.
+    futureox_design_native_accel::host_available_memory_bytes()
 }
 
 #[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -196,6 +194,27 @@ mod tests {
         if std::env::var_os("CORE_DOCUMENT_MEMORY_BYTES").is_none() {
             assert!((REPRESENTATION_RESERVE..=WASM_ADDRESS_BYTES).contains(&memory_budget_bytes()));
         }
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_native_available_memory_matches_vm_stat_accounting() {
+        let native = macos_available_memory_bytes().expect("Mach memory statistics");
+        assert!(native > 0);
+        let output = std::process::Command::new("/usr/bin/vm_stat")
+            .env("LC_ALL", "C")
+            .output()
+            .expect("vm_stat oracle");
+        assert!(output.status.success());
+        let oracle = parse_macos_available_memory(
+            std::str::from_utf8(&output.stdout).expect("utf-8 vm_stat"),
+        )
+        .expect("vm_stat accounting");
+        let difference = native.abs_diff(oracle);
+        let allowance = oracle / 4 + 64 * 1024 * 1024;
+        assert!(
+            difference <= allowance,
+            "native {native} vs vm_stat {oracle} (difference {difference})"
+        );
     }
     #[test]
     fn resource_allowance_has_exact_boundary_and_explains_its_source() {
