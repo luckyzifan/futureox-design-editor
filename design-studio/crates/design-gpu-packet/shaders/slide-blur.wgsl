@@ -142,13 +142,16 @@ fn slideBox(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
 
 // 16x16 2D workgroup shared-memory coalesced box blur (`radius <= 56`).
 // All 256 invocations cooperatively load the `16 x (16 + 2 * radius)` source
-// apron once into bank-conflict-padded `var<workgroup>` SRAM (`16 * 132 * 4B`
-// = 8,448 bytes, safely within WebGPU's 16 KiB minimum limit), then compute
-// all 256 output texels in parallel with 0-ULP byte parity against `slideBox`.
+// apron once into `var<workgroup>` SRAM (`16 * 128 * 4B` = 8,192 bytes, plus
+// 1,024 bytes for block sums, safely within WebGPU's 16 KiB minimum limit),
+// then compute all 256 output texels in parallel with 0-ULP byte parity
+// against `slideBox`. The 128-tap stride is the exact maximum apron width;
+// keeping each workgroup array at or below 8 KiB also avoids Metal/Naga's
+// >8 KiB single-array threadgroup memory slowdown.
 const TILED_MAX_RADIUS: i32 = 56;
-const TILED_STRIDE: u32 = 132u;
+const TILED_STRIDE: u32 = 128u;
 
-var<workgroup> shared_rgba8: array<u32, 2112>;
+var<workgroup> shared_rgba8: array<u32, 2048>;
 var<workgroup> shared_block_sums: array<vec2<u32>, 128>;
 
 fn pack_rgba8_u32(v: vec4<u32>) -> u32 {
@@ -192,50 +195,47 @@ fn loadSlideTile(group: vec3<u32>, local_id: vec3<u32>) {
   let var_origin = select(origin.y, origin.x, horizontal) + 0.5;
 
   let lx = local_id.x;
-  let ly = local_id.y;
-  let flat_lane = ly * 16u + lx;
+  let line_slot = local_id.y;
   let apron_len = u32(16 + 2 * radius);
-  let total_samples = 16u * apron_len;
   let tile_fixed_base = select(group.x * 16u, group.y * 16u, horizontal);
   let tile_var_start = i32(select(group.y * 16u, group.x * 16u, horizontal)) - radius;
   let lines_limit = select(width, height, horizontal);
 
-  var idx = flat_lane;
-  loop {
-    if (idx >= total_samples) {
-      break;
+  // One thread owns one tile line, so line bounds, clamping and the fixed-axis
+  // texel are independent of the tap. Striding taps by 16 covers every
+  // (line_slot, tap_slot) pair exactly once without runtime div/mod.
+  let fixed_clamp_lo = select(clamp_lo.x, clamp_lo.y, horizontal);
+  let fixed_clamp_hi = select(clamp_hi.x, clamp_hi.y, horizontal);
+  let fixed_src_origin = select(src_origin.x, src_origin.y, horizontal);
+  let line = tile_fixed_base + line_slot;
+  var fixed_texel = 0;
+  var fixed_valid = false;
+  if (line < lines_limit) {
+    var fixed_q = fixed_origin + (f32(line) + 0.5);
+    if (clamp_edges) {
+      fixed_q = clamp(fixed_q, fixed_clamp_lo, fixed_clamp_hi);
     }
-    let line_slot = idx / apron_len;
-    let tap_slot = idx % apron_len;
-    let line = tile_fixed_base + line_slot;
+    fixed_texel = i32(floor(fixed_q - fixed_src_origin));
+    fixed_valid = fixed_texel >= 0 && fixed_texel < fixed_limit;
+  }
+  let line_base = line_slot * TILED_STRIDE;
+  for (var tap_slot = lx; tap_slot < apron_len; tap_slot = tap_slot + 16u) {
     var packed = 0u;
-    if (line < lines_limit) {
-      var fixed_q = fixed_origin + (f32(line) + 0.5);
-      if (clamp_edges) {
-        fixed_q = clamp(
-          fixed_q,
-          select(clamp_lo.x, clamp_lo.y, horizontal),
-          select(clamp_hi.x, clamp_hi.y, horizontal),
-        );
-      }
-      let fixed_texel = i32(floor(fixed_q - select(src_origin.x, src_origin.y, horizontal)));
-      if (fixed_texel >= 0 && fixed_texel < fixed_limit) {
-        let var_coord = tile_var_start + i32(tap_slot);
-        let rgba = blur_tap_1d(
-          var_origin + f32(var_coord),
-          var_src_origin,
-          var_clamp_lo,
-          var_clamp_hi,
-          var_limit,
-          fixed_texel,
-          horizontal,
-          clamp_edges,
-        );
-        packed = pack_rgba8_u32(rgba);
-      }
+    if (fixed_valid) {
+      let var_coord = tile_var_start + i32(tap_slot);
+      let rgba = blur_tap_1d(
+        var_origin + f32(var_coord),
+        var_src_origin,
+        var_clamp_lo,
+        var_clamp_hi,
+        var_limit,
+        fixed_texel,
+        horizontal,
+        clamp_edges,
+      );
+      packed = pack_rgba8_u32(rgba);
     }
-    shared_rgba8[line_slot * TILED_STRIDE + tap_slot] = packed;
-    idx = idx + 256u;
+    shared_rgba8[line_base + tap_slot] = packed;
   }
 
   workgroupBarrier();
