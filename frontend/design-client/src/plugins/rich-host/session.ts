@@ -81,6 +81,7 @@ import {
   type ParsedFigmaExportRow,
 } from './figma-export-settings'
 import { resolvePageInsert } from './figma-page-order'
+import { listSketchSourceOverrides, sketchSourceOverrideExtension, sketchSourceOverrideParams } from './sketch-source-override-plugin'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { SKETCH_FILL_ENABLED_KEY, applySketchFillEnabledAssignment, handleSketchFillHostOp } from './sketch-fills'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
@@ -93,6 +94,7 @@ type Command =
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'exportSettings'; id: string; rows: ParsedFigmaExportRow[] }
   | { type: 'sketchTextSpacing'; id: string; mode: ReturnType<typeof requireSketchTextSpacing> }
+  | { type: 'sketchSourceOverride'; params: ReturnType<typeof sketchSourceOverrideParams> }
   | { type: 'sketchMask'; params: Record<string, unknown> }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'constraintGeometry'; id: string; patch: GroupFitPatch }
@@ -217,7 +219,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
-    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
   ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
@@ -1188,6 +1190,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         working.textStyle = sketchTextSpacingStyle(working, command.mode) ?? null
         synthetic.set(command.id, working)
         ops.push({ method: 'plugin.sketch.textSpacing', params: { id: command.id, mode: command.mode } })
+      } else if (command.type === 'sketchSourceOverride') {
+        ops.push({ method: sketchSourceOverrideExtension.name, params: command.params })
       } else if (command.type === 'sketchMask') {
         ops.push({ method: 'plugin.sketch.setMask', params: command.params })
       } else if (command.type === 'sketchFitGeometry') {
@@ -2689,6 +2693,23 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         write: (id, key, value) => write(id, key, value),
       })
       if (sketchFill.handled) return sketchFill.value
+      if (op === 'listSketchSourceOverrides' || op === 'writeSketchSourceOverrideEditable') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        if (op === 'listSketchSourceOverrides') {
+          return listSketchSourceOverrides(stagedView().document, shortText(body.id, 'Symbol Source id', 80))
+        }
+        requireDesignWrite()
+        const params = sketchSourceOverrideParams(body)
+        const current = listSketchSourceOverrides(stagedView().document, params.id).find(row => row.id === params.overrideId)
+        if (current?.editable === params.editable) return null
+        if (commands.length >= PLUGIN_LIMITS.batchOps)
+          throw new PluginApiError('plugin_limit', 'Sketch override edits exceed the plugin edit batch limit')
+        const command: Command = { type: 'sketchSourceOverride', params }
+        api.preview(compile([...commands, command], editor.state.page))
+        commands.push(command)
+        markCommandsDirty()
+        return null
+      }
       if (op === 'readSketchTextFragments') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)
