@@ -47,6 +47,24 @@ import { VectorBrushPanel } from './VectorBrushPanel'
 ensureDom()
 
 describe('Remaining Figma/Sketch Feature Gaps Iteration', () => {
+  it('#4485 color-managed mesh resize keeps inserted vertices picker-editable', async () => {
+    const { parsePickerColor } = await import('./color-field')
+    const mesh = defaultMeshGradient(3, 3)
+    mesh.points = mesh.points.map((point, index) => ({ ...point, color: index % 2 === 0 ? '#ff0000' : '#0000ff' }))
+    const resized = resizeMeshGradient(mesh, 4, 3, defaultColorSettings())
+    expect(resized.points).toHaveLength(12)
+    const inserted = resized.points.filter((point, index) => {
+      const row = Math.floor(index / 3)
+      return row === 1 || row === 2
+    })
+    expect(inserted).toHaveLength(6)
+    for (const point of inserted) {
+      expect(point.color).not.toContain('srgb-linear')
+      expect(parsePickerColor(point.color)).not.toBeNull()
+      expect(parsePickerColor(point.color)?.editable).toBe(true)
+    }
+  })
+
   it('resizes an authored warped HDR mesh with the document color space', () => {
     const mesh = defaultMeshGradient(2, 2)
     mesh.points[0] = { x: -0.1, y: 0.2, color: 'color(srgb-linear 2 1 0.25)', opacity: 0.75 }

@@ -6756,6 +6756,9 @@ impl Engine {
                     {
                         add_entry(sc, true)?;
                     }
+                    if let Some(tint) = e.glass.as_ref().and_then(|g| g.tint_color()) {
+                        add_entry(tint, true)?;
+                    }
                 }
             }
         }

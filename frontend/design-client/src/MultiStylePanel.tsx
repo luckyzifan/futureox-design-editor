@@ -109,6 +109,10 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
           return
         }
         const changed = setStyleValue(item, path, nextVal)
+        if (changed && field === 'effects' && path === 'amount' && typeof nextVal === 'number') {
+          const current = item as Effect
+          if (current.kind === 'noise' && current.noise) current.noise.density = Math.max(0, Math.min(1, nextVal))
+        }
         if (changed && field === 'fills') clearWholeTextRunColor(n)
         if (changed && field === 'strokes' && path === 'width' && slot.index === 0 && typeof nextVal === 'number')
           syncSingleSideStrokeWeight(n, nextVal)
@@ -146,6 +150,10 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                 return
               }
               const changed = setStyleValue(item, path, nextVal)
+              if (changed && field === 'effects' && path === 'amount' && typeof nextVal === 'number') {
+                const current = item as Effect
+                if (current.kind === 'noise' && current.noise) current.noise.density = Math.max(0, Math.min(1, nextVal))
+              }
               if (changed && field === 'fills') clearWholeTextRunColor(n)
               if (changed && field === 'strokes' && path === 'width' && slot.index === 0)
                 syncSingleSideStrokeWeight(n, nextVal)

@@ -293,6 +293,7 @@ export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb')
         noiseParams.seed = effectValue.seed
       }
       made.noise = noiseParams
+      made.amount = density
       return made
     }
     if (effectValue.type === 'TEXTURE') {

@@ -793,7 +793,12 @@ export function SketchStyleSections({
                         step={0.05}
                         onChange={value => update(target => {
                           const current = target.effects.find(item => item.id === fx.id)
-                          if (current) current.amount = value
+                          if (current) {
+                            current.amount = value
+                            if (current.kind === 'noise' && current.noise) {
+                              current.noise.density = Math.max(0, Math.min(1, value))
+                            }
+                          }
                         })}
                       />
                       <UnitNumberField

@@ -289,6 +289,7 @@ pub fn recipe(
         || node.effects.iter().filter(|e| e.visible).count() != 1
         || !effect.visible
         || effect.kind != "texture"
+        || effect.effective_blend() != "normal"
         || effect.opacity != 1.
         || !size([node.width, node.height])
     {
