@@ -5001,13 +5001,17 @@ input[type="checkbox"][role="switch"]:disabled {
   outline-offset: 2px;
 }
 
+:root[data-enhanced-contrast="true"],
 .editor-shell[data-enhanced-contrast="true"] {
   --workspace-border: #5a606c;
   --workspace-muted: #2f343d;
   --workspace-text: #0b0d12;
   --workspace-accent: #0057c2;
   --rail-line: #5a606c;
+  --chrome-line: #5a606c;
+  --border: #5a606c;
 }
+:root[data-enhanced-contrast="true"] :is(button, input, select, textarea, summary, [tabindex]):focus-visible,
 .editor-shell[data-enhanced-contrast="true"] :is(button, input, select, textarea, summary, [tabindex]):focus-visible {
   outline: 2.5px solid var(--workspace-accent, #0057c2);
   outline-offset: 2px;

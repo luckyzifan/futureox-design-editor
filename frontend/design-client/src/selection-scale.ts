@@ -196,6 +196,13 @@ function bakedStyle(n: DesignNode, factor: number): Partial<DesignNode> {
       maxHeight: max(sizing.maxHeight, minHeight),
     }
   }
+  if (n.constraints) {
+    patch.constraints = {
+      ...n.constraints,
+      ...(n.constraints.referenceWidth != null ? { referenceWidth: clamp(n.constraints.referenceWidth * factor, 0.01, 1e7) } : {}),
+      ...(n.constraints.referenceHeight != null ? { referenceHeight: clamp(n.constraints.referenceHeight * factor, 0.01, 1e7) } : {}),
+    }
+  }
   if (n.strokes.length) patch.strokes = n.strokes.map(stroke => ({
     ...stroke, width: clamp(stroke.width * factor, 0, 10000),
     ...(stroke.paint.tile ? { paint: { ...stroke.paint, tile: scaleTile(stroke.paint.tile, factor) } } : {}),
@@ -306,12 +313,15 @@ function scaledInstanceSubtree(doc: DesignDocument, n: DesignNode, factor: numbe
       const base = overriddenNode(child, local[key], rootScoped, owned)
       const fields = scaledOverrideFields(base, factor)
       overrides[key] = { ...(owned ?? {}), ...fields }
-      if (!child.instance) continue
-      const nestedLocal = { ...qualify(child.instance.overrides, key), ...local }
-      const swap: string | undefined = typeof owned?.swapComponent === 'string' ? owned.swapComponent
-        : typeof rootScoped?.swapComponent === 'string' ? rootScoped.swapComponent : undefined
-      const target = swap ?? child.instance.componentId
-      if (doc.nodes[target]?.component) visit(target, `${key}/`, nestedLocal, depth + 1)
+      if (child.instance) {
+        const nestedLocal = { ...qualify(child.instance.overrides, key), ...local }
+        const swap: string | undefined = typeof owned?.swapComponent === 'string' ? owned.swapComponent
+          : typeof rootScoped?.swapComponent === 'string' ? rootScoped.swapComponent : undefined
+        const target = swap ?? child.instance.componentId
+        if (doc.nodes[target]?.component) visit(target, `${key}/`, nestedLocal, depth + 1)
+      } else if (child.children.length > 0) {
+        visit(child.id, prefix, local, depth + 1)
+      }
     }
   }
   visit(template.id, '', {}, 0)

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useRef, useState } from 'react'
 import type { Editor } from './engine'
 import { extractTiffPages, type ExtractedTiffPage, type RasterAdmissionColorSettings, type TiffPageInfo } from './image-import'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { node, paint, type Point } from './model'
 
 export type MultiPageTiffImportRequest = {
@@ -82,18 +83,9 @@ export function TiffPagePickerDialog({
   const [importAs, setImportAs] = useState<TiffImportMode>('layers')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) {
-        event.preventDefault()
-        event.stopPropagation()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [busy, onClose])
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const confirmRef = useRef<HTMLButtonElement>(null)
+  useModalOwnership(dialogRef, confirmRef)
 
   const toggle = (index: number) => {
     setSelected(prev => (prev.includes(index) ? prev.filter(i => i !== index) : [...prev, index].sort((a, b) => a - b)))
@@ -130,11 +122,14 @@ export function TiffPagePickerDialog({
   return (
     <div className="dialog-backdrop" role="presentation" onPointerDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={en ? 'Select TIFF pages to import' : '选择要导入的 TIFF 页面'}
         className="dialog-card tiff-page-picker-dialog"
         data-testid="tiff-page-picker-dialog"
+        tabIndex={-1}
+        onKeyDown={event => modalKeyDown(event, () => { if (!busy) onClose() })}
         style={{ width: 420, maxWidth: '92vw', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}
       >
         <h3 style={{ margin: 0 }}>
@@ -191,6 +186,7 @@ export function TiffPagePickerDialog({
             {en ? 'Cancel' : '取消'}
           </button>
           <button
+            ref={confirmRef}
             type="button"
             className="dialog-btn primary"
             data-testid="tiff-page-picker-confirm"

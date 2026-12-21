@@ -28,6 +28,17 @@ import { restoreCanvasDropSizing } from './layout-sizing'
 import { uprightTransformPatches } from './text-transform'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
+
+/** Authoritative check matching Rust `individual_stroke::stroke_has_ink`. */
+export function strokeHasInk(target: Pick<DesignNode, 'kind' | 'network' | 'strokeWeights'>, s: DesignNode['strokes'][number]): boolean {
+  if (!s.visible) return false
+  const supportsSides = (target.kind === 'rectangle' || target.kind === 'frame' || target.kind === 'section') && !target.network
+  if (supportsSides) {
+    const weights = s.sideWeights ?? target.strokeWeights
+    if (weights) return weights.some(w => w > 0)
+  }
+  return s.width > 0
+}
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
@@ -5055,7 +5066,7 @@ export class Editor {
     const outlineStyles = ids.flatMap((id) => {
       const node = d.nodes[id]
       const strokes = node.strokes
-        .filter((s) => s.visible && s.width > 0)
+        .filter((s) => strokeHasInk(node, s))
         .map((s) => ({ node, paint: s.paint }))
       if (strokes.length || !node.vectorBrush) return strokes
       const paint = node.fills.find((fill) => fill.visible)
@@ -5111,7 +5122,9 @@ export class Editor {
         }
         for (const [index, contours] of results.entries()) {
           if (!contours.length) continue
-          const { node: source, paint } = outlineStyles[index]
+          const style = outlineStyles[index]
+          if (!style) continue
+          const { node: source, paint } = style
           // Bake the contour in source-local space so its original transform
           // still scales/rotates effects after conversion.
           const toLocal = inverse(worldMatrix(d, source.id, parents))
@@ -5128,10 +5141,12 @@ export class Editor {
           outline.transform = multiply(source.transform, outline.transform)
           parts.get(source.id)!.push(outline)
         }
+        const outlinedSourceIds = new Set(outlineStyles.map((s) => s.node.id))
         const roots = new Map<string, DesignNode[]>()
         const additions: DesignNode[] = []
         for (const id of ids) {
           const source = d.nodes[id], children = parts.get(id)!
+          if (!children.length && !outlinedSourceIds.has(id)) continue
           if (children.length > 1 || (children.length && source.effects.some((e) => e.visible))) {
             // Effects sample the original shape, not the union of outlined
             // strokes. Keep its exact primitive/path on the paint-free wrapper.
@@ -5176,16 +5191,22 @@ export class Editor {
             roots.set(id, children)
           }
         }
+        if (!roots.size) {
+          this.notify('所选图层没有可轮廓化的描边')
+          return
+        }
         this.change('矢量几何运算', (next) => {
           const remove = (id: string) => {
             for (const child of next.nodes[id]?.children || []) remove(child)
             delete next.nodes[id]
           }
           for (const id of ids) {
+            const replacement = roots.get(id)
+            if (!replacement) continue
             const nodeParent = parents.get(id)!
             const list = next.nodes[nodeParent]?.children || next.pages.find((p) => p.id === nodeParent)!.children
             const at = list.indexOf(id)
-            if (at >= 0) list.splice(at, 1, ...roots.get(id)!.map((n) => n.id))
+            if (at >= 0) list.splice(at, 1, ...replacement.map((n) => n.id))
             remove(id)
           }
           for (const n of additions) next.nodes[n.id] = n

@@ -1807,32 +1807,116 @@ fn constrain_transparent_group_members(
         handled_any = true;
         let [legacy_x, legacy_y] =
             crate::interop::sketch_resize_axes(doc, child_ref, use_master_source);
+        let rigid_frame = rigid_pin_frame(doc, child_ref);
         let horizontal = ConstraintOpcode::from_anchor(0, c.horizontal);
         let vertical = ConstraintOpcode::from_anchor(1, c.vertical);
         let ref_w = c.reference_width.unwrap_or(frame_w);
         let ref_h = c.reference_height.unwrap_or(frame_h);
         let n = doc.nodes.get_mut(child_id).unwrap();
-        let (fx, nw) = constrained_axis(
-            next_ox + n.transform.0[4],
-            n.width,
-            ref_w,
-            frame_w,
-            horizontal,
-            legacy_x,
-            None,
-        );
-        let (fy, nh) = constrained_axis(
-            next_oy + n.transform.0[5],
-            n.height,
-            ref_h,
-            frame_h,
-            vertical,
-            legacy_y,
-            None,
-        );
-        n.transform.0[4] = fx - next_ox;
-        n.transform.0[5] = fy - next_oy;
-        resize(n, nw, nh);
+        if is_quarter_turn(n.transform) {
+            let [_, b, c_m, _, tx, ty] = n.transform.0;
+            let min_x = next_ox + tx + (c_m * n.height).min(0.);
+            let min_y = next_oy + ty + (b * n.width).min(0.);
+            let visual_w = c_m.abs() * n.height;
+            let visual_h = b.abs() * n.width;
+            let (nx, new_visual_w) =
+                constrained_axis(min_x, visual_w, ref_w, frame_w, horizontal, legacy_x, None);
+            let (ny, new_visual_h) =
+                constrained_axis(min_y, visual_h, ref_h, frame_h, vertical, legacy_y, None);
+            let moved = (nx - min_x).abs() > 1e-6
+                || (ny - min_y).abs() > 1e-6
+                || (new_visual_w - visual_w).abs() > 1e-6
+                || (new_visual_h - visual_h).abs() > 1e-6;
+            if moved {
+                let nw = (new_visual_h / b.abs()).max(0.01);
+                let nh = (new_visual_w / c_m.abs()).max(0.01);
+                resize(n, nw, nh);
+                n.transform.0[4] = (nx - next_ox) - (c_m * n.height).min(0.);
+                n.transform.0[5] = (ny - next_oy) - (b * n.width).min(0.);
+                if n.bindings.contains_key("sketchSourceTransform")
+                    && let Some((frame, rotation, flip)) =
+                        crate::sketch::geometry::frame_placement(n.transform, n.width, n.height)
+                {
+                    n.bindings.insert(
+                        "sketchSourceTransform".into(),
+                        serde_json::json!({
+                            "frame": frame,
+                            "rotation": rotation,
+                            "flip": flip,
+                            "matrix": n.transform.0,
+                        })
+                        .to_string(),
+                    );
+                }
+            }
+        } else if let Some((frame, rotation, flip)) = rigid_frame {
+            let (fx, nw) = constrained_axis(
+                next_ox + frame[0],
+                frame[2],
+                ref_w,
+                frame_w,
+                horizontal,
+                legacy_x,
+                None,
+            );
+            let (fy, nh) = constrained_axis(
+                next_oy + frame[1],
+                frame[3],
+                ref_h,
+                frame_h,
+                vertical,
+                legacy_y,
+                None,
+            );
+            let local_x = fx - next_ox;
+            let local_y = fy - next_oy;
+            let moved = (local_x - frame[0]).abs() > 1e-6
+                || (local_y - frame[1]).abs() > 1e-6
+                || (nw - frame[2]).abs() > 1e-6
+                || (nh - frame[3]).abs() > 1e-6;
+            if moved {
+                resize(n, nw, nh);
+                n.transform = crate::sketch::geometry::layer_transform(
+                    [local_x, local_y, n.width, n.height],
+                    rotation,
+                    flip,
+                );
+                if n.bindings.contains_key("sketchSourceTransform") {
+                    n.bindings.insert(
+                        "sketchSourceTransform".into(),
+                        serde_json::json!({
+                            "frame": [local_x, local_y, n.width, n.height],
+                            "rotation": rotation,
+                            "flip": flip,
+                            "matrix": n.transform.0,
+                        })
+                        .to_string(),
+                    );
+                }
+            }
+        } else {
+            let (fx, nw) = constrained_axis(
+                next_ox + n.transform.0[4],
+                n.width,
+                ref_w,
+                frame_w,
+                horizontal,
+                legacy_x,
+                None,
+            );
+            let (fy, nh) = constrained_axis(
+                next_oy + n.transform.0[5],
+                n.height,
+                ref_h,
+                frame_h,
+                vertical,
+                legacy_y,
+                None,
+            );
+            n.transform.0[4] = fx - next_ox;
+            n.transform.0[5] = fy - next_oy;
+            resize(n, nw, nh);
+        }
         let mut updated = c;
         updated.reference_width = Some(frame_w);
         updated.reference_height = Some(frame_h);
@@ -2091,17 +2175,17 @@ fn constrain(
                         || (nw - frame[2]).abs() > 1e-6
                         || (nh - frame[3]).abs() > 1e-6;
                     if moved {
+                        resize(n, nw, nh);
                         n.transform = crate::sketch::geometry::layer_transform(
-                            [x, y, nw, nh],
+                            [x, y, n.width, n.height],
                             rotation,
                             flip,
                         );
-                        resize(n, nw, nh);
                         if n.bindings.contains_key("sketchSourceTransform") {
                             n.bindings.insert(
                                 "sketchSourceTransform".into(),
                                 serde_json::json!({
-                                    "frame": [x, y, nw, nh],
+                                    "frame": [x, y, n.width, n.height],
                                     "rotation": rotation,
                                     "flip": flip,
                                     "matrix": n.transform.0,
@@ -3041,5 +3125,51 @@ mod grid_read_scope_tests {
         }))
         .unwrap();
         assert!(bad_justify.validate().is_err());
+    }
+
+    #[test]
+    fn r5_4585_flipped_min_width_child_clamps_before_transform_and_group_member_supports_flip() {
+        // 1. Horizontally flipped child with minWidth=80 in a frame shrinking 200 -> 140
+        //    must stay visually pinned at left=20 (tx=100, visualMinX=20) instead of teleporting to -20.
+        let mut doc: Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 16,
+            "id": "r5-flip-minw",
+            "name": "Flip MinW",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["frame"]}],
+            "nodes": {
+                "frame": {
+                    "id": "frame", "kind": "frame", "width": 140., "height": 100.,
+                    "children": ["child", "grp"]
+                },
+                "child": {
+                    "id": "child", "kind": "rectangle", "width": 100., "height": 40.,
+                    "transform": [-1., 0., 0., 1., 120., 20.],
+                    "sizing": {"width": "fixed", "height": "fixed", "minWidth": 80., "maxWidth": 1e7, "minHeight": 0.01, "maxHeight": 1e7},
+                    "constraints": {"horizontal": "stretch", "vertical": "start", "referenceWidth": 200., "referenceHeight": 100.}
+                },
+                "grp": {
+                    "id": "grp", "kind": "group", "width": 100., "height": 40.,
+                    "transform": [1., 0., 0., 1., 10., 50.],
+                    "children": ["gchild"]
+                },
+                "gchild": {
+                    "id": "gchild", "kind": "rectangle", "width": 100., "height": 40.,
+                    "transform": [-1., 0., 0., 1., 110., 0.],
+                    "sizing": {"width": "fixed", "height": "fixed", "minWidth": 80., "maxWidth": 1e7, "minHeight": 0.01, "maxHeight": 1e7},
+                    "constraints": {"horizontal": "stretch", "vertical": "start", "referenceWidth": 200., "referenceHeight": 100., "frameScoped": true}
+                }
+            }
+        }))
+        .unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+        let child = &doc.nodes["child"];
+        assert!((child.width - 80.).abs() < 1e-6, "minWidth must clamp child.width to 80");
+        let visual_min_x = child.transform.0[4] + (child.transform.0[0] * child.width).min(0.);
+        assert!((visual_min_x - 20.).abs() < 1e-4, "flipped child must stay visually pinned at x=20, got {visual_min_x}");
+
+        let gchild = &doc.nodes["gchild"];
+        assert!((gchild.width - 80.).abs() < 1e-6, "group member minWidth must clamp to 80");
+        let g_visual_min_x = 10. + gchild.transform.0[4] + (gchild.transform.0[0] * gchild.width).min(0.);
+        assert!((g_visual_min_x - 20.).abs() < 1e-4, "flipped group member must stay visually pinned at x=20, got {g_visual_min_x}");
     }
 }

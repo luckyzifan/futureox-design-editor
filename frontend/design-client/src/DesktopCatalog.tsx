@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FolderOpen, RefreshCw } from 'lucide-react'
 import { FileMark } from './chrome-icons'
-import { modalKeyDown } from './modal-keyboard'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { CatalogDirectory, CatalogFile, CatalogProject, DesktopBridge, DesktopResult } from './desktop'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
@@ -63,11 +63,7 @@ export function DesktopCatalog({ bridge, onOpen, onClose, disabled = false, susp
     setScanned((old) => ({ ...old, [directory.id]: directory.directoryHandle! }))
     setNotice(result.truncated ? '目录扫描已达到上限，仅显示部分设计文件。' : `扫描完成：${result.files.length} 个设计文件`)
   }
-  useLayoutEffect(() => {
-    const previous = document.activeElement, dialog = panel.current
-    close.current?.focus()
-    return () => { if (dialog?.contains(document.activeElement) && previous instanceof HTMLElement && previous.isConnected) previous.focus() }
-  }, [])
+  useModalOwnership(panel, close, undefined, !suspended)
   useEffect(() => {
     mounted.current = true
     void run(refresh)
