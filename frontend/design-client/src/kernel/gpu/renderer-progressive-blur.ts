@@ -5,7 +5,27 @@ import { guardedPixelWindow } from './effect-region'
 import { progressiveBackdropAxes, progressiveGaussianAnchors } from './progressive-backdrop-order'
 import type {Surface, GpuRendererHost } from './renderer-surface-math'
 import { sceneScale as scale } from './scene-index'
-import type { GpuNode } from './types'
+import type { GpuNode, Rect } from './types'
+const frozenJson = new WeakMap<object, string>()
+function cachedJson(value: object | undefined): string {
+  if (!value || typeof value !== 'object' || !Object.isFrozen(value)) return JSON.stringify(value)
+  let json = frozenJson.get(value)
+  if (json === undefined) {
+    json = JSON.stringify(value)
+    frozenJson.set(value, json)
+  }
+  return json
+}
+const guardedWindowJson = new WeakMap<object, string>()
+function guardedWindowJsonFor(rect: Rect): string {
+  if (!Object.isFrozen(rect)) return JSON.stringify(guardedPixelWindow(rect))
+  let json = guardedWindowJson.get(rect)
+  if (json === undefined) {
+    json = JSON.stringify(guardedPixelWindow(rect))
+    guardedWindowJson.set(rect, json)
+  }
+  return json
+}
 export async function sketchBlurRamp(this: GpuRendererHost, 
     input: Surface,
     node: GpuNode,
@@ -17,12 +37,13 @@ export async function sketchBlurRamp(this: GpuRendererHost,
     if (!Number.isFinite(sigma) || sigma < 0 || sigma > 512) throw Error('Sketch progressive blur sigma must be in [0,512]')
     if (sigma === 0 || input.texture.transparentZero) return input
     const field = sketch_blur_ramp_uniforms(
-      JSON.stringify(guardedPixelWindow(input.rect)), new Float64Array(matrix), JSON.stringify(effect.gradientBlur),
+      guardedWindowJsonFor(input.rect), new Float64Array(matrix), cachedJson(effect.gradientBlur),
     )
     const axisAlignedBackdrop = clampEdges && matrix[1] === 0 && matrix[2] === 0
     const [a, b, c, d, x, y] = matrix
     const preservesSharp = axisAlignedBackdrop || !clampEdges && node.sharpLinearLayer && b === 0 && c === 0 &&
-      a > 0 && d > 0 && [x, y, x + a * node.size[0], y + d * node.size[1]].every(Number.isInteger)
+      a > 0 && d > 0 && Number.isInteger(x) && Number.isInteger(y) &&
+      Number.isInteger(x + a * node.size[0]) && Number.isInteger(y + d * node.size[1])
     const schedule = sketch_blur_radial_plate_schedule(field, sigma, clampEdges, Boolean(preservesSharp))
     if (schedule.length >= 3) {
       let accum = input
@@ -120,7 +141,7 @@ export async function gradientBlur(this: GpuRendererHost, sharp:Surface, blurred
     // actual origin, including the fractional offset of a backdrop.
     const bounds = fx.kind === 'background-blur' ? guardedPixelWindow(sharp.rect) : sharp.rect
     const values = gradient_blur_composite_uniforms(
-      JSON.stringify(bounds), new Float64Array(n.matrix), JSON.stringify(fx.gradientBlur),
+      cachedJson(bounds), new Float64Array(n.matrix), cachedJson(fx.gradientBlur),
     )
     return this.run(46, sharp.rect, [sharp, blurred], u => {
       u.set(values.subarray(0, 4), 36)
@@ -146,7 +167,7 @@ export function variableTentBackdrop(this: GpuRendererHost, background: Surface,
     const ramp = fx.gradientBlur!
     const factor = scale(n.matrix)
     const values = gradient_blur_composite_uniforms(
-      JSON.stringify(guardedPixelWindow(background.rect)), new Float64Array(n.matrix), JSON.stringify(ramp),
+      guardedWindowJsonFor(background.rect), new Float64Array(n.matrix), cachedJson(ramp),
     )
     const r0 = fx.radius * ramp.startCount * factor
     const r1 = fx.radius * ramp.endCount * factor
@@ -183,7 +204,7 @@ export async function floatBackdropEndpoints(this: GpuRendererHost, source: Surf
         if (this.surfaceNeedsAdmission(source.rect)) await this.reclaimForSurface(source.rect)
         this.checkFrameCurrent()
         const field = gradient_blur_composite_uniforms(
-          JSON.stringify(guardedPixelWindow(source.rect)), new Float64Array(n.matrix), JSON.stringify(ramp),
+          guardedWindowJsonFor(source.rect), new Float64Array(n.matrix), cachedJson(ramp),
         )
         output = this.run(46, source.rect, [start, end], u => {
           u.set(field.subarray(0, 3), 36)
@@ -206,7 +227,7 @@ export async function analyticGaussianBackdrop(this: GpuRendererHost, source: Su
         startSigma < 0 || startSigma > 512 || endSigma < 0 || endSigma > 512)
       throw Error('Progressive background blur sigma must be in [0, 512]')
     const values = gradient_blur_composite_uniforms(
-      JSON.stringify(guardedPixelWindow(source.rect)), new Float64Array(n.matrix), JSON.stringify(ramp),
+      guardedWindowJsonFor(source.rect), new Float64Array(n.matrix), cachedJson(ramp),
     )
     if (startSigma === endSigma || (values[0] === 0 && values[1] === 0)) {
       let blurred: Surface | undefined

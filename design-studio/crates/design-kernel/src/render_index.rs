@@ -145,9 +145,9 @@ pub(crate) struct RenderIndex {
     pub(crate) has_noise: bool,
     pub(crate) has_glass_backdrop: bool,
     pub(crate) background_blurs: Vec<String>,
-    pub(crate) page_of_root: HashMap<String, String>,
+    pub(crate) page_of_root: HashMap<String, String, FoldRandomState>,
     pub(crate) simple_page_tree: bool,
-    pub(crate) page_roots: HashSet<String>,
+    pub(crate) page_roots: HashSet<String, FoldRandomState>,
 }
 const MASK_STARTS: u8 = 1;
 const MASK_ACTIVE: u8 = 2;
@@ -338,8 +338,10 @@ impl RenderIndex {
         }
 
         let total_page_children: usize = document.pages.iter().map(|p| p.children.len()).sum();
-        let mut page_of_root = HashMap::with_capacity(total_page_children);
-        let mut page_roots = HashSet::with_capacity(total_page_children);
+        let mut page_of_root =
+            HashMap::with_capacity_and_hasher(total_page_children, FoldRandomState::default());
+        let mut page_roots =
+            HashSet::with_capacity_and_hasher(total_page_children, FoldRandomState::default());
         let mut simple_page_tree = true;
         for page in &document.pages {
             if ordinals.contains_key(page.id.as_str()) {
