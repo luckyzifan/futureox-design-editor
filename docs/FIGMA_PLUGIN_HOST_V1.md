@@ -127,7 +127,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.ui.on` | partial | Only the message event is accepted. |
 | `figma.ui.resize` | supported | Updates the host frame size. It does not reflow the document. |
 | `figma.loadFontAsync` | partial | Document families and Noto Sans SC weights (including Italic/Oblique styles) resolve immediately; on desktop other families load from the system catalog through font.import admission and missing or restricted fonts reject. Italic/oblique styles match italic catalog faces when installed and apply italic text runs; network fonts are not fetched. |
-| `figma.listAvailableFontsAsync` | partial | Lists built-in weight styles and document families. It does not scan the operating system. |
+| `figma.listAvailableFontsAsync` | partial | Lists built-in weight styles, document families, and the host desktop font catalog (bounded to 4,096 deduplicated family/style entries). It never reads font bytes or fetches network fonts. |
 | `SceneNode.id` | supported | Document UUID. |
 | `SceneNode.name` | supported | At most 200 characters. |
 | `SceneNode.type` | supported | RECTANGLE, ELLIPSE, FRAME, SECTION, GROUP, POLYGON, STAR, LINE, VECTOR, TEXT, SLICE, COMPONENT, COMPONENT_SET, INSTANCE, BOOLEAN_OPERATION, or PAGE. |
@@ -180,7 +180,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `FrameNode.layoutSizingVertical` | partial | FIXED, HUG, or FILL. |
 | `TextNode.characters` | supported | Replaces the whole string. Existing text runs are cleared. |
 | `TextNode.fontSize` | supported | Document units, 1 to 4096. Not a screen pixel size. |
-| `TextNode.fontName` | partial | Noto Sans SC styles map to weights of the built-in face. Other families must already be in the document. Italic throws. |
+| `TextNode.fontName` | partial | Whole-node reads return the effective run font, or figma.mixed when ranges differ; range getters/setters share the same resolution and a whole-node setter clears run font overrides. Noto Sans SC styles (including Italic/Oblique) map to weights and italic runs. Other families resolve after loadFontAsync has embedded them (desktop catalog) or when the document already carries them. |
 | `TextNode.textAlignHorizontal` | partial | LEFT, CENTER, RIGHT, or JUSTIFIED. JUSTIFIED requires the document schema that already accepts justify. |
 | `TextNode.textAlignVertical` | partial | TOP, CENTER, or BOTTOM. |
 | `TextNode.lineHeight` | partial | PERCENT, PIXELS, or AUTO. Stored as a unitless multiplier from 0.1 to 10. PIXELS divides by the node font size. |
@@ -194,7 +194,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.appendChild` | supported | Preserves world position. |
 | `SceneNode.insertChild` | supported | Index is the final sibling index. |
 | `SceneNode.remove` | supported | Deletes the subtree. |
-| `SceneNode.clone` | partial | Clones the node graph in the same parent at the exact source coordinates and name, leaving the selection unchanged. A ComponentNode clone stays an independent COMPONENT definition instead of becoming a linked instance; an InstanceNode clone stays linked to its main component. |
+| `SceneNode.clone` | partial | Clones the node graph in the same parent at the exact source coordinates and name, leaving the selection unchanged. A ComponentNode clone stays an independent COMPONENT definition instead of becoming a linked instance; an InstanceNode clone stays linked to its main component. The Sketch adapter keeps editor duplicate semantics for Layer.duplicate(). |
 | `SceneNode.findAll` | partial | Walks at most 10,000 nodes by default (host-narrowable via `limits.findNodes`) and throws a structured `plugin_limit` error on overflow. |
 | `SceneNode.findOne` | partial | Same host-configurable walk limit (default 10,000) as `findAll`. |
 | `ComponentNode.createInstance` | supported | Local component only. No team library. |
