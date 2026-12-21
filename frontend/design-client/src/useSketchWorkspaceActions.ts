@@ -19,6 +19,8 @@ import { bindSketchSymbolDialog, sketchSymbolSelection } from './sketch-symbol'
 import { bindTypographyInspector } from './sketch-typography'
 import { bindSketchWorkspaceActions } from './sketch-workspace-actions'
 import { openTypefaceSelect } from './typeface-shortcut'
+import { openSketchLibraryFilePicker } from './sketch-library-operations'
+import { requestSettingsSection } from './settings-section'
 
 export type UseSketchWorkspaceActionsParams = {
   editor: Editor
@@ -258,8 +260,10 @@ export function useSketchWorkspaceActions({
       else if (action === 'show-in-assets') showSelectedInAssetsView()
       else if (action === 'start-mcp-server') handleSketchMcpServer('start')
       else if (action === 'stop-mcp-server') handleSketchMcpServer('stop')
+      else if (action === 'add-library') openSketchLibraryFilePicker(editor, locale)
+      else if (action === 'manage-libraries') requestSettingsSection('libraries')
     })
-  }, [editor, handleSketchMcpServer, openSketchAgentsSession, openSketchAgentsToggle, openSketchInsertion, showSelectedInAssetsView, uiMode])
+  }, [editor, handleSketchMcpServer, locale, openSketchAgentsSession, openSketchAgentsToggle, openSketchInsertion, showSelectedInAssetsView, uiMode])
 
   return {
     canUseSketchSelectionCommand,

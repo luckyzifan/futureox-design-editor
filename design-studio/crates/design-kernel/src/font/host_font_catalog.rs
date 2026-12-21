@@ -1287,13 +1287,6 @@ impl Fonts {
 /// Never strips an explicit non-regular style token such as `Italic` or `Bold`,
 /// so `ABeeZee-Italic` never aliases onto an upright `ABeeZee-Regular` face.
 fn versioned_source_font_alias_keys(name: &str) -> Vec<String> {
-    let tokens: Vec<&str> = name
-        .split(['-', '_', ' ', '\u{00a0}'])
-        .filter(|token| !token.is_empty())
-        .collect();
-    if tokens.len() < 2 {
-        return Vec::new();
-    }
     let is_numeric_tag = |token: &str| {
         let mut has_digit = false;
         for ch in token.chars() {
@@ -1305,11 +1298,35 @@ fn versioned_source_font_alias_keys(name: &str) -> Vec<String> {
         }
         has_digit
     };
-    let last_lower = tokens[tokens.len() - 1].to_ascii_lowercase();
-    let is_regular_suffix = matches!(
-        last_lower.as_str(),
-        "regular" | "normal" | "book" | "roman" | "plain"
-    );
+    // Most source names (plain family or PostScript names without versioned
+    // numeric tokens/regular suffix) have no aliases; reject them without
+    // allocating the token Vec/lowercase strings.
+    let mut token_count = 0usize;
+    let mut last_token = "";
+    let mut any_numeric = false;
+    for token in name
+        .split(['-', '_', ' ', '\u{00a0}'])
+        .filter(|token| !token.is_empty())
+    {
+        if token_count > 0 && is_numeric_tag(token) {
+            any_numeric = true;
+        }
+        token_count += 1;
+        last_token = token;
+    }
+    if token_count < 2 {
+        return Vec::new();
+    }
+    let is_regular_suffix = ["regular", "normal", "book", "roman", "plain"]
+        .iter()
+        .any(|suffix| last_token.eq_ignore_ascii_case(suffix));
+    if !any_numeric && !is_regular_suffix {
+        return Vec::new();
+    }
+    let tokens: Vec<&str> = name
+        .split(['-', '_', ' ', '\u{00a0}'])
+        .filter(|token| !token.is_empty())
+        .collect();
     let mut non_numeric: Vec<&str> = Vec::with_capacity(tokens.len());
     let mut had_numeric = false;
     for (idx, &token) in tokens.iter().enumerate() {

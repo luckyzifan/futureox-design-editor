@@ -133,7 +133,7 @@ export interface WorkspaceBridge {
   purge?(request: { id: string; expectedRevision: number; mutationId: string }): Promise<DesktopResult<WorkspaceDocument>>
   /** Permanently deletes every trashed document and VACUUMs the local store. */
   emptyTrash?(): Promise<DesktopResult<{ documents: WorkspaceDocument[]; reclaimedBytes?: number; bytesBefore?: number; bytesAfter?: number }>>
-  revisions(request: { id: string; beforeRevision?: number }): Promise<DesktopResult<{ revisions: WorkspaceDocument[]; hasMore?: boolean; nextBeforeRevision?: number }>>
+  revisions(request: { id: string; beforeRevision?: number; milestonesOnly?: boolean }): Promise<DesktopResult<{ revisions: WorkspaceDocument[]; hasMore?: boolean; nextBeforeRevision?: number }>>
   restore(request: { id: string; revision: number; expectedRevision: number; mutationId: string }): Promise<DesktopResult<WorkspaceOpened>>
   labelRevision?(request: { id: string; revision: number; title: string; note?: string }): Promise<DesktopResult<{ id: string; revision: number; milestoneTitle?: string; milestoneNote?: string | null; isMilestone: boolean }>>
   createMilestone?(request: { documentJson: string; expectedRevision: number | null; mutationId: string; title: string; note?: string }): Promise<DesktopResult<WorkspaceDocument>>
@@ -380,6 +380,7 @@ export type DesktopEditorMenuState = {
   sketchPathAction?: import('./sketch-path-commands').SketchPathAction
   enabled: Record<'undo' | 'redo' | 'copy' | 'cut' | 'delete' | 'group' | 'ungroup' |
     'detach-instance' | 'sketch-detach-all-contents' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-css' |
+    'copy-as-html' | 'copy-as-tailwind' | 'copy-as-swiftui' | 'copy-as-compose' |
     'copy-properties' | 'sketch-copy-css' | 'split-vector', boolean>
 }
 export type DesktopPrintPageSize = 'A4' | 'A3' | 'Letter' | 'Legal' | 'Tabloid' | { width: number; height: number }

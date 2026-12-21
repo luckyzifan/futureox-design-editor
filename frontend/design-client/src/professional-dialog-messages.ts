@@ -284,7 +284,7 @@ export function useProfessionalDialogText() {
   }
   return { locale, tr }
 }
-const diffFieldLabels = ['名称', '文本内容', '位置 / 变换', '宽度', '高度', '填充', '描边', '效果', '不透明度', '字号', '文字样式', '子图层顺序', '所属容器 / 顺序', '图层', '页面', '页面顺序', '字体资源']
+const diffFieldLabels = ['名称', '文本内容', '位置 / 变换', '宽度', '高度', '填充', '描边', '效果', '不透明度', '字号', '文字样式', '子图层顺序', '所属容器 / 顺序', '图层', '页面', '页面顺序', '字体资源', '设计系统', '变量', '样式', '集合', '组件库', '启用模式', '值', '模式', '默认模式', '类型', '说明', '别名', '绑定', '样式引用', '覆盖', '继承集合', '图层映射', '组件', '代码语法', '作用域', '顺序', '旋转', '缩放']
 export function translateChangeKind(label: string, locale: InterfaceLocale) {
   if (locale !== 'en') return label
   if (label === '删除') return 'Deleted'
@@ -297,7 +297,8 @@ export function translateDiffField(field: string, locale: InterfaceLocale) {
   for (const label of diffFieldLabels) {
     if (field.startsWith(`${label}.`)) return `${translateProfessional(label, locale)}${field.slice(label.length)}`
   }
-  return field
+  if (!field.includes('.')) return field
+  return field.split('.').map(part => catalogValue(part) ?? part).join('.')
 }
 export function translateGeneratedDiffValue(field: string, value: string | undefined, locale: InterfaceLocale) {
   if (locale !== 'en' || value === undefined || field === '名称' || field.startsWith('文本')) return value

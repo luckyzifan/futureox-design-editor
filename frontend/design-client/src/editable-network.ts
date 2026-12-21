@@ -1,5 +1,5 @@
 import type { DesignNode, Network } from './model'
-import { toNetwork } from './geometry'
+import { cloneNetwork, toNetwork } from './geometry'
 import { kernelSvgPaths, kernelGeometryNetwork } from './kernel/picking'
 import { pathNetwork } from './path-network'
 import { cornerAnchorNetwork } from './vector-point-corners'
@@ -31,7 +31,7 @@ function weldContourSeams(network: Network): Network {
 /** A detached editing overlay. Calling this never converts the document node.
  * Stable primitive vertex IDs keep pointer/handle ownership across rerenders. */
 export function editableNetwork(source: DesignNode, sketch = false): Network {
-  if (source.network) return structuredClone(source.network)
+  if (source.network) return cloneNetwork(source.network)
   if (source.vectorGeometry) return kernelGeometryNetwork(source.vectorGeometry)
   const vertexId = (index: number) => `${source.id}:edit:v${index}`
   const edgeId = (index: number) => `${source.id}:edit:e${index}`
@@ -87,7 +87,7 @@ export function editablePointNetwork(source: DesignNode, sketch = false): Networ
  * transaction. Enter/Esc, selection and a motionless pointer must not call it. */
 export function materializeEditableNetwork(source: DesignNode, edited: Network): DesignNode {
   const result = structuredClone(source)
-  applyEditableNetwork(result, structuredClone(edited))
+  applyEditableNetwork(result, cloneNetwork(edited))
   return result
 }
 

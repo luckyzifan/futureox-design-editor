@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import {
   createHomeFolder, deleteHomeFolder, homeFileFormat, loadHomeOrganization, moveHomeEntries,
-  parseHomeOrganization, renameHomeFolder, restoreHomeFolder, saveHomeOrganization, toggleHomeStar, visibleHomeEntries,
+  parseHomeOrganization, removeHomeEntries, renameHomeFolder, restoreHomeFolder, saveHomeOrganization, toggleHomeStar, visibleHomeEntries,
 } from './home-organization'
 
 const designs = [
@@ -41,7 +41,6 @@ test('drafts are unfiled designs, stars do not move them, and format follows the
   expect(homeFileFormat('未命名设计')).toBe('fd')
 })
 
-
 test('folder rename validates names and delete undo restores only unprotected memberships', () => {
   let organization = createHomeFolder({ folders: [], membership: {}, starred: [] }, 'Client', 'folder-1')
   organization = renameHomeFolder(organization, 'folder-1', '  Archive  ')
@@ -54,4 +53,15 @@ test('folder rename validates names and delete undo restores only unprotected me
   expect(restored.folders).toEqual([{ id: 'folder-1', name: 'Archive' }])
   expect(restored.membership).toEqual({ b: 'other', a: 'folder-1' })
   expect(restoreHomeFolder(restored, { id: 'folder-1', name: 'Archive' }, { a: 'folder-1' })).toBe(restored)
+})
+
+test('permanently deleted designs drop star and folder metadata without touching other entries', () => {
+  let organization = createHomeFolder({ folders: [], membership: {}, starred: [] }, 'Client', 'folder-1')
+  organization = moveHomeEntries(organization, ['a', 'b'], 'folder-1')
+  organization = toggleHomeStar(organization, 'a')
+  organization = toggleHomeStar(organization, 'b')
+  const next = removeHomeEntries(organization, ['a'])
+  expect(next.membership).toEqual({ b: 'folder-1' })
+  expect(next.starred).toEqual(['b'])
+  expect(removeHomeEntries(next, ['missing'])).toBe(next)
 })

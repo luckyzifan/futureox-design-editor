@@ -1,6 +1,6 @@
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
 import type { DesignDocument, DesignNode, Matrix } from './model'
-import { produceNodeTransformsDraft, producePoseDocument as produceBoundedPose } from './document-patch'
+import { produceNodeTransformsDraft } from './document-patch'
 import { freezeOwnedDocument, immutableDocument, hasProjectedNode, projectedNode } from './immutable-document'
 
 type PoseSource = { before:WeakRef<DesignDocument>; transforms:Readonly<Record<string,Matrix>> }
@@ -57,7 +57,7 @@ export function producePoseDocument(before: DesignDocument, patches: Readonly<Re
     }
   }
   const owned = immutableDocument(base) && Object.keys(combined).length <= movePreviewPoseLimit(import.meta.env?.VITE_DESIGN_WIDE_MOVE_PREVIEW)
-    ? produceBoundedPose(base,Object.fromEntries(Object.entries(combined).map(([id,transform])=>[id,{transform}])),true)
+    ? produceNodeTransformsDraft(base, combined)
     : undefined
   const doc = owned ?? produceNodeTransformsDraft(base, combined)
   if (doc !== base && immutableDocument(base) && (immutableDocument(doc) || freezeOwnedDocument(doc))) {

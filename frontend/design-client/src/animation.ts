@@ -428,13 +428,80 @@ function lerpColor(a: string, b: string, t: number): string {
   return alpha === 255 ? `#${ch(0)}${ch(1)}${ch(2)}` : `#${ch(0)}${ch(1)}${ch(2)}${alpha.toString(16).padStart(2, '0')}`
 }
 
+type PaintValue = DesignNode['fills'][number]
+type StrokeValue = DesignNode['strokes'][number]
+type EffectValue = DesignNode['effects'][number]
+
+function clonePaintValue(paint: PaintValue): PaintValue {
+  const out = { ...paint }
+  if (paint.transform) out.transform = [...paint.transform] as typeof paint.transform
+  if (paint.stops) out.stops = paint.stops.map((stop) => ({ ...stop }))
+  if (paint.videoSettings) out.videoSettings = cloneValue(paint.videoSettings)
+  if (paint.adjust) out.adjust = cloneValue(paint.adjust)
+  if (paint.tile) out.tile = cloneValue(paint.tile)
+  if (paint.mesh) out.mesh = cloneValue(paint.mesh)
+  return out
+}
+
+function cloneStrokeValue(stroke: StrokeValue): StrokeValue {
+  const out = { ...stroke, paint: clonePaintValue(stroke.paint) }
+  if (stroke.sideWeights) out.sideWeights = [...stroke.sideWeights] as typeof stroke.sideWeights
+  if (stroke.widthProfile) out.widthProfile = stroke.widthProfile.map((point) => ({ ...point }))
+  return out
+}
+
+function cloneEffectValue(effect: EffectValue): EffectValue {
+  const out = { ...effect }
+  if (effect.zoomBlur) out.zoomBlur = cloneValue(effect.zoomBlur)
+  if (effect.motionZoomOrigin) out.motionZoomOrigin = [...effect.motionZoomOrigin] as typeof effect.motionZoomOrigin
+  if (effect.colorControls) out.colorControls = { ...effect.colorControls }
+  if (effect.glass) out.glass = { ...effect.glass }
+  if (effect.texture) {
+    out.texture = { ...effect.texture, noiseSize: [...effect.texture.noiseSize] as [number, number] }
+  }
+  if (effect.noise) {
+    out.noise = { ...effect.noise, noiseSize: [...effect.noise.noiseSize] as [number, number] }
+  }
+  if (effect.gradientBlur) out.gradientBlur = cloneValue(effect.gradientBlur)
+  if (effect.inactiveGradientBlur) out.inactiveGradientBlur = cloneValue(effect.inactiveGradientBlur)
+  return out
+}
+
+function clonePaints(paints: DesignNode['fills']): DesignNode['fills'] {
+  return paints.map(clonePaintValue)
+}
+
+function cloneStrokes(strokes: DesignNode['strokes']): DesignNode['strokes'] {
+  return strokes.map(cloneStrokeValue)
+}
+
+function cloneEffects(effects: DesignNode['effects']): DesignNode['effects'] {
+  return effects.map(cloneEffectValue)
+}
+
+function clonePoseValue(pose: Pose): Pose {
+  const out: Pose = {
+    ...pose,
+    transform: [...pose.transform] as Matrix,
+    radii: [...pose.radii] as [number, number, number, number],
+    fills: clonePaints(pose.fills),
+    strokes: cloneStrokes(pose.strokes),
+    effects: cloneEffects(pose.effects),
+  }
+  if (pose.network) out.network = cloneValue(pose.network)
+  if (pose.vectorGeometry) out.vectorGeometry = cloneValue(pose.vectorGeometry)
+  if (pose.arc) out.arc = { ...pose.arc }
+  if (pose.spatial) out.spatial = cloneValue(pose.spatial)
+  return out
+}
+
 function interpolatePaints(a: DesignNode['fills'], b: DesignNode['fills'], t: number): DesignNode['fills'] {
-  if (a.length !== b.length) return cloneValue(t < 0.5 ? a : b)
+  if (a.length !== b.length) return clonePaints(t < 0.5 ? a : b)
   return a.map((pa, i) => {
     const pb = b[i]
-    if (pa.kind !== pb.kind) return cloneValue(t < 0.5 ? pa : pb)
+    if (pa.kind !== pb.kind) return clonePaintValue(t < 0.5 ? pa : pb)
     return {
-      ...cloneValue(pa),
+      ...clonePaintValue(pa),
       color: lerpColor(pa.color, pb.color, t),
       opacity: Math.min(1, Math.max(0, lerpNumber(pa.opacity, pb.opacity, t))),
       angle: lerpNumber(pa.angle, pb.angle, t),
@@ -444,17 +511,17 @@ function interpolatePaints(a: DesignNode['fills'], b: DesignNode['fills'], t: nu
               offset: Math.min(1, Math.max(0, lerpNumber(sa.offset, pb.stops[si].offset, t))),
               color: lerpColor(sa.color, pb.stops[si].color, t),
             }))
-          : cloneValue(t < 0.5 ? pa.stops : pb.stops),
+          : (t < 0.5 ? pa.stops : pb.stops).map((stop) => ({ ...stop })),
     }
   })
 }
 
 function interpolateStrokes(a: DesignNode['strokes'], b: DesignNode['strokes'], t: number): DesignNode['strokes'] {
-  if (a.length !== b.length) return cloneValue(t < 0.5 ? a : b)
+  if (a.length !== b.length) return cloneStrokes(t < 0.5 ? a : b)
   return a.map((sa, i) => {
     const sb = b[i]
     return {
-      ...cloneValue(sa),
+      ...cloneStrokeValue(sa),
       width: Math.max(0, lerpNumber(sa.width, sb.width, t)),
       paint: interpolatePaints([sa.paint], [sb.paint], t)[0],
     }
@@ -462,12 +529,12 @@ function interpolateStrokes(a: DesignNode['strokes'], b: DesignNode['strokes'], 
 }
 
 function interpolateEffects(a: DesignNode['effects'], b: DesignNode['effects'], t: number): DesignNode['effects'] {
-  if (a.length !== b.length) return cloneValue(t < 0.5 ? a : b)
+  if (a.length !== b.length) return cloneEffects(t < 0.5 ? a : b)
   return a.map((ea, i) => {
     const eb = b[i]
-    if (ea.kind !== eb.kind) return cloneValue(t < 0.5 ? ea : eb)
+    if (ea.kind !== eb.kind) return cloneEffectValue(t < 0.5 ? ea : eb)
     return {
-      ...cloneValue(ea),
+      ...cloneEffectValue(ea),
       color: lerpColor(ea.color, eb.color, t),
       x: lerpNumber(ea.x, eb.x, t),
       y: lerpNumber(ea.y, eb.y, t),
@@ -803,9 +870,9 @@ export function applySampledPoseToNode(node: DesignNode, sampled: Pose): DesignN
     opacity: sampled.opacity,
     radii: [...sampled.radii] as [number, number, number, number],
     smoothing: sampled.smoothing,
-    fills: cloneValue(sampled.fills),
-    strokes: cloneValue(sampled.strokes),
-    effects: cloneValue(sampled.effects),
+    fills: clonePaints(sampled.fills),
+    strokes: cloneStrokes(sampled.strokes),
+    effects: cloneEffects(sampled.effects),
     ...(sampled.network ? { network: cloneValue(sampled.network) } : {}),
     ...(sampled.vectorGeometry ? { vectorGeometry: cloneValue(sampled.vectorGeometry) } : {}),
     ...(sampled.arc ? { arc: cloneValue(sampled.arc) } : {}),
@@ -838,21 +905,27 @@ function interpolatePose(a: Pose, b: Pose, t: number, rotationTurns = 0): Pose {
     rotationDeg: pa.rotationDeg + deltaRot * t,
     skewX: lerpNumber(pa.skewX, pb.skewX, t),
   })
-  const base = cloneValue(t < 0.5 ? a : b)
-  base.transform = transform
-  base.width = Math.max(0.01, lerpNumber(a.width, b.width, t))
-  base.height = Math.max(0.01, lerpNumber(a.height, b.height, t))
-  base.opacity = Math.min(1, Math.max(0, lerpNumber(a.opacity, b.opacity, t)))
-  base.radii = [0, 1, 2, 3].map((i) => Math.max(0, lerpNumber(a.radii[i], b.radii[i], t))) as [
-    number,
-    number,
-    number,
-    number,
-  ]
-  base.smoothing = Math.min(1, Math.max(0, lerpNumber(a.smoothing, b.smoothing, t)))
-  base.fills = interpolatePaints(a.fills, b.fills, t)
-  base.strokes = interpolateStrokes(a.strokes, b.strokes, t)
-  base.effects = interpolateEffects(a.effects, b.effects, t)
+  const source = t < 0.5 ? a : b
+  const base: Pose = {
+    ...source,
+    transform,
+    width: Math.max(0.01, lerpNumber(a.width, b.width, t)),
+    height: Math.max(0.01, lerpNumber(a.height, b.height, t)),
+    opacity: Math.min(1, Math.max(0, lerpNumber(a.opacity, b.opacity, t))),
+    radii: [0, 1, 2, 3].map((i) => Math.max(0, lerpNumber(a.radii[i], b.radii[i], t))) as [
+      number,
+      number,
+      number,
+      number,
+    ],
+    smoothing: Math.min(1, Math.max(0, lerpNumber(a.smoothing, b.smoothing, t))),
+    fills: interpolatePaints(a.fills, b.fills, t),
+    strokes: interpolateStrokes(a.strokes, b.strokes, t),
+    effects: interpolateEffects(a.effects, b.effects, t),
+  }
+  if (source.network) base.network = cloneValue(source.network)
+  if (source.vectorGeometry) base.vectorGeometry = cloneValue(source.vectorGeometry)
+  if (source.arc) base.arc = { ...source.arc }
   if (a.layoutGap !== undefined && b.layoutGap !== undefined) {
     base.layoutGap = lerpNumber(a.layoutGap, b.layoutGap, t)
   }
@@ -893,11 +966,11 @@ function sampleKeyframesPoseWithProgress(
 ): { pose: Pose; pathProgress: number } {
   if (!keyframes.length) throw new Error('动画轨道缺少关键帧')
   if (keyframes.length === 1 || timeMs <= keyframes[0].timeMs) {
-    return { pose: cloneValue(keyframes[0].value), pathProgress: 0 }
+    return { pose: clonePoseValue(keyframes[0].value), pathProgress: 0 }
   }
   const last = keyframes[keyframes.length - 1]
   if (timeMs >= last.timeMs) {
-    return { pose: cloneValue(last.value), pathProgress: 1 }
+    return { pose: clonePoseValue(last.value), pathProgress: 1 }
   }
   const firstMs = keyframes[0].timeMs
   const totalSpan = last.timeMs - firstMs
@@ -905,7 +978,7 @@ function sampleKeyframesPoseWithProgress(
   const a = keyframes[i]
   const b = keyframes[i + 1]
   const span = b.timeMs - a.timeMs
-  if (span <= 0) return { pose: cloneValue(a.value), pathProgress: totalSpan > 0 ? (a.timeMs - firstMs) / totalSpan : 0 }
+  if (span <= 0) return { pose: clonePoseValue(a.value), pathProgress: totalSpan > 0 ? (a.timeMs - firstMs) / totalSpan : 0 }
   const progress = (timeMs - a.timeMs) / span
   const eased = sampleEasing(a.easing, progress, span)
   const pathProgress = totalSpan > 0 ? clampFinite(((a.timeMs + eased * span) - firstMs) / totalSpan, 0, 1) : 0
@@ -967,7 +1040,7 @@ export function sampleTrackPose(track: AnimationTrack, timeMs: number): Pose {
       if (sampled !== undefined) applyPropertyValue(result, channel, sampled as never)
     }
   }
-  if (track.motionPath && validateMotionPath(track.motionPath)) {
+  if (track.motionPath) {
     const pathSample = sampleMotionPath(track.motionPath, pathProgress)
     if (pathSample) {
       if (track.motionPath.orientToPath) {
@@ -1037,29 +1110,39 @@ export function syncTrackCompositeKeyframes(track: AnimationTrack, durationMs: n
   // staggered channels or a non-linear channel split by another channel's anchor).
   const bakedTimes = new Set<number>(anchors)
   const segmentEasings = new Map<number, Easing>()
+  // Anchors are sorted, so each channel's keyframe cursor advances at most once
+  // through the whole sweep instead of rescanning from index 0 per interval.
+  const channelLists = activeChannels.flatMap((ch) => {
+    const list = track.properties?.[ch]
+    return list ? [{ ch, list, cursor: 0 }] : []
+  })
+  let authoredCursor = 0
   for (let i = 0; i < anchors.length - 1; i++) {
     const t0 = anchors[i]
     const t1 = anchors[i + 1]
     const span = t1 - t0
     if (span <= 0) continue
     const spanningChannels: Array<{ ch: AnimationPropertyChannel; easing: Easing; exact: boolean }> = []
-    for (const ch of activeChannels) {
-      const list = track.properties?.[ch]
-      if (!list) continue
-      for (let j = 0; j < list.length - 1; j++) {
-        if (list[j].timeMs <= t0 && list[j + 1].timeMs >= t1) {
-          spanningChannels.push({
-            ch,
-            easing: list[j].easing,
-            exact: list[j].timeMs === t0 && list[j + 1].timeMs === t1,
-          })
-          break
-        }
+    for (const channel of channelLists) {
+      const { ch, list } = channel
+      if (list.length < 2) continue
+      while (channel.cursor + 1 < list.length && list[channel.cursor + 1].timeMs <= t0) channel.cursor++
+      const j = channel.cursor
+      if (j + 1 < list.length && list[j].timeMs <= t0 && list[j + 1].timeMs >= t1) {
+        spanningChannels.push({
+          ch,
+          easing: list[j].easing,
+          exact: list[j].timeMs === t0 && list[j + 1].timeMs === t1,
+        })
       }
     }
-    const authoredSpan = baseKeys.find(
-      (k, idx) => idx < baseKeys.length - 1 && k.timeMs <= t0 && baseKeys[idx + 1].timeMs >= t1,
-    )
+    while (authoredCursor + 1 < baseKeys.length && baseKeys[authoredCursor + 1].timeMs <= t0) authoredCursor++
+    const authoredSpan =
+      authoredCursor + 1 < baseKeys.length &&
+      baseKeys[authoredCursor].timeMs <= t0 &&
+      baseKeys[authoredCursor + 1].timeMs >= t1
+        ? baseKeys[authoredCursor]
+        : undefined
     const exactSingle =
       spanningChannels.length === 1 &&
       spanningChannels[0].exact &&

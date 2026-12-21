@@ -578,3 +578,61 @@ test('#4862 card action menu z-index clears the macOS drag strip and disables dr
  expect(menuRule![1]).toContain('-webkit-app-region: no-drag')
  expect(css).toMatch(/\.local-home-batch \.app-select > \.app-select-trigger \{[^}]*border: 1px solid var\(--workspace-border\)/)
 })
+
+test('#4827 trash cards stay selectable, hide reveal, show trash copy, and batch purge cleans organization metadata', async () => {
+ const purged: string[] = []
+ const entryOps = {
+  ...ops(),
+  restore: vi.fn(async () => true),
+  purge: vi.fn(async (id: string, revision: number) => { purged.push(`${id}:${revision}`); return true }),
+  emptyTrash: vi.fn(async () => ({ purged: 1, reclaimedBytes: 0 })),
+  reveal: vi.fn(async () => true),
+ }
+ source = { ...source, ops: entryOps, listDeleted: vi.fn(async () => [records[2]]) }
+ localStorage.setItem('futureox.home.organization.v1', JSON.stringify({
+  folders: [{ id: 'folder-1', name: 'Client' }], membership: { c: 'folder-1' }, starred: ['c', 'a'],
+ }))
+ await render()
+ await act(async () => button('回收站').click())
+ await act(async () => { await Promise.resolve(); await Promise.resolve() })
+ expect(document.querySelector('.local-home-content header p')?.textContent).toContain('回收站中的设计可恢复')
+ await act(async () => entryMenu('Trashed').click())
+ expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).not.toContain('在访达中显示')
+ await act(async () => home()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+ const card = document.querySelector<HTMLButtonElement>('.local-home-file')!
+ expect(card.disabled).toBe(false)
+ await act(async () => card.click())
+ expect(document.querySelector<HTMLInputElement>('[aria-label="选择 Trashed"]')!.checked).toBe(true)
+ const batch = document.querySelector<HTMLElement>('.local-home-batch')!
+ expect(batch.textContent).toContain('永久删除')
+ const batchPurge = [...batch.querySelectorAll('button')].find(item => item.textContent === '永久删除')!
+ await act(async () => batchPurge.click())
+ expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('1 个设计')
+ await act(async () => {
+  document.querySelector<HTMLButtonElement>('[data-testid="home-confirm-purge"]')!.click()
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
+ })
+ expect(purged).toEqual(['c:2'])
+ const organization = JSON.parse(localStorage.getItem('futureox.home.organization.v1')!)
+ expect(organization.membership).toEqual({})
+ expect(organization.starred).toEqual(['a'])
+})
+
+test('#4827 trash thumbnails never poll deleted entries and failed previews settle once', async () => {
+ vi.useFakeTimers()
+ try {
+  const preview = vi.fn(async () => undefined)
+  source = { ...source, preview, listDeleted: vi.fn(async () => [records[2]]) }
+  await render()
+  await act(async () => button('回收站').click())
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+  expect(preview).not.toHaveBeenCalled()
+  await act(async () => button('最近').click())
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+  expect(preview).toHaveBeenCalledTimes(2)
+  await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+  expect(preview).toHaveBeenCalledTimes(2)
+ } finally {
+  vi.useRealTimers()
+ }
+})

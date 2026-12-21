@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { CornerUpLeft, BookOpen } from 'lucide-react'
 import { jumpToNode } from './canvas-navigation'
 import { desktopBridge } from './desktop'
@@ -12,13 +12,20 @@ import { uid, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { bindLibraryActions, librarySource, registerLibrarySource, type LinkedAsset } from './sketch-library-links'
 import type { SketchComponentCategory as Category } from './SketchComponentsView'
+import {
+  applyRegisteredSketchLibraries,
+  clearSketchLibraryWorkingId,
+  setSketchLibraryWorkingId,
+  sketchLibraryRegistryRevision,
+  subscribeSketchLibraryRegistry,
+} from './sketch-library-registry'
 
 type Origin = Pick<Editor['state'], 'page' | 'selection' | 'view'> & {
   id: string
   category?: Category
   asset?: string
 }
-type Trail = { origin: Origin; current: string; library?: { id: string; digest: string; file: File } }
+type Trail = { origin: Origin; current: string; library?: { id: string; digest: string; file?: File } }
 type Props = {
   editor: Editor
   session?: DesktopSession | null
@@ -70,6 +77,17 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
   const [trail, setTrail] = useState<Trail>()
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
+  const registryRevision = useSyncExternalStore(
+    subscribeSketchLibraryRegistry,
+    sketchLibraryRegistryRevision,
+    () => 0,
+  )
+  const documentId = editor.authoredDocument.id
+  const sessionGeneration = editor.sessionGeneration
+  useEffect(() => {
+    if (uiMode !== 'sketch' || !ready()) return
+    applyRegisteredSketchLibraries(editor)
+  }, [editor, uiMode, ready, registryRevision, documentId, sessionGeneration])
   const active = uiMode === 'sketch' && trail?.current === editor.state.doc.id ? trail : undefined
   const canStart = () => !lock.current && ready() && commitPendingEdits(editor)
   const location = (asset?: string): Origin => {
@@ -106,14 +124,41 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
     const base = editor.authoredDocument
     const library = base.designSystem?.libraries[link.library]
     const source = librarySource(editor, link.library)
-    if (!session?.supportsWorkspace || !library || !source || active?.library) return
+    if (!library || active?.library) return
+    if (!session?.supportsWorkspace) {
+      editor.notify(
+        en ? 'Editing a library requires the local desktop workspace.' : '编辑组件库需要本机桌面工作区。',
+        { key: 'sketchLibraryWorkspaceUnavailable' },
+      )
+      return
+    }
+    const sourceFile = source?.file
+    if (!source || (!sourceFile && !source.workingId)) {
+      editor.notify(
+        en ? 'The library source file is not available. Locate the .sketch file first.' : '组件库来源文件不可用，请先重新定位 .sketch 库文件。',
+        { key: 'sketchLibrarySourceUnavailable' },
+      )
+      return
+    }
     void task(async request => {
       const origin = location(category ? link.id : undefined)
-      if (source.workingId) {
-        if (!(await session.openWorkspace(source.workingId))) return
-      } else {
+      let workingId = source.workingId
+      if (workingId) {
+        const opened = await session.openWorkspace(workingId)
+        if (!opened) {
+          clearSketchLibraryWorkingId(link.library, library.digest)
+          workingId = undefined
+          if (!sourceFile) {
+            throw Error(en ? 'The library working copy is missing. Locate the .sketch source file again.' : '组件库工作副本已失效，请重新定位来源文件。')
+          }
+        }
+      }
+      if (!workingId) {
+        if (!sourceFile) {
+          throw Error(en ? 'The library working copy is missing. Locate the .sketch source file again.' : '组件库工作副本已失效，请重新定位来源文件。')
+        }
         const { document } = await importStep(request, () =>
-          importFileInWorker(source.file, library.name, 'sketch-library', request.signal),
+          importFileInWorker(sourceFile, library.name, 'sketch-library', request.signal),
         )
         const candidate = await importStep(request, () => prepareSketchLibrary(document, base))
         if (
@@ -123,15 +168,15 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
           base !== editor.authoredDocument
         )
           throw Error(en ? 'The source changed. Install it again.' : '来源组件库已更改，请重新安装。')
-        const workingId = uid()
+        workingId = uid()
         if (!(await open({ ...document, id: workingId }, request))) return
-        source.workingId = workingId
+        setSketchLibraryWorkingId(link.library, library.digest, workingId)
       }
-      if (!request.isLatest() || editor.authoredDocument.id !== source.workingId) return
+      if (!request.isLatest() || editor.authoredDocument.id !== workingId) return
       setTrail({
         origin,
-        current: source.workingId,
-        library: { id: link.library, digest: library.digest, file: source.file },
+        current: workingId,
+        library: { id: link.library, digest: library.digest, ...(sourceFile ? { file: sourceFile } : {}) },
       })
       if (link.remote && editor.authoredDocument.nodes[link.remote]) {
         show()
@@ -174,10 +219,12 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
         editor.authoredDocument === doc &&
         interfacePreference.getSnapshot().uiMode === 'sketch'
       // A File obtained from the picker becomes unreadable when replaced.
-      await importStep(request, () => lib.file.slice(0, 1).arrayBuffer())
+      const sourceFile = lib.file
+      if (sourceFile) await importStep(request, () => sourceFile.slice(0, 1).arrayBuffer())
       const bytes = await importStep(request, () => exportSketchInWorker({ ...doc, id: lib.id }, request.signal))
       if (bytes.byteLength > 32 * 1024 * 1024) throw Error(en ? 'The library exceeds 32 MB' : '组件库超过 32 MB')
-      const file = new File([new Uint8Array(bytes).buffer], lib.file.name, { type: 'application/zip' })
+      const fileName = lib.file?.name ?? `${doc.name || 'Library'}.sketch`
+      const file = new File([new Uint8Array(bytes).buffer], fileName, { type: 'application/zip' })
       const loaded = await importStep(request, () =>
         importFileInWorker(file, doc.name, 'sketch-library', request.signal),
       )
@@ -200,7 +247,7 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
         return
       const result = editor.change('更新组件库', draft => installLibrary(draft, release))
       if (result.status === 'rejected') throw Error(result.message)
-      registerLibrarySource(editor, lib.id, file, active.current)
+      registerLibrarySource(editor, lib.id, file, active.current, release)
       restore(active.origin)
       setTrail(undefined)
       editor.notify(en ? 'Library saved and updated' : '组件库已存储并更新')

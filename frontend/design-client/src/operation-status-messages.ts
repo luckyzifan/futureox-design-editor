@@ -9,6 +9,9 @@ export type OperationStatus =
   | { key: 'imageImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed' | 'detachTabWindowOpenFailed' | 'detachTabWindowFailed' | 'mergeWindowsFailed'; error: string }
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
   | { key: 'emptyClipboard' }
+  | { key: 'codeCopied'; format: 'tailwind' | 'swiftui' | 'compose' }
+  | { key: 'sketchLibrarySourceUnavailable' | 'sketchLibraryWorkspaceUnavailable' | 'sketchLibraryImported' | 'sketchLibraryUpdated' }
+  | { key: 'sketchLibraryImportFailed' | 'sketchLibraryUninstallFailed'; error?: string }
   | { key: 'sizingSetToFixed'; axis: 'width' | 'height'; layerName: string }
   | { key: 'pdfFramesExported'; delivered: string; output: 'book' | 'separate'; count: number; rasterCount: number; rasterScale: number }
 export type MessagePresentation = Readonly<{ raw: string; status: OperationStatus }>
@@ -18,6 +21,13 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
   const status = presentation.status
   switch (status?.key) {
     case 'emptyClipboard': return 'The clipboard has no layers, images, or text to paste'
+    case 'codeCopied': return `Copied ${status.format === 'tailwind' ? 'Tailwind CSS HTML' : status.format === 'swiftui' ? 'SwiftUI code' : 'Jetpack Compose code'}.`
+    case 'sketchLibrarySourceUnavailable': return 'The library source file is not available. Relocate the .sketch file first.'
+    case 'sketchLibraryWorkspaceUnavailable': return 'Editing a library requires the local desktop workspace.'
+    case 'sketchLibraryImported': return 'Library imported'
+    case 'sketchLibraryUpdated': return 'Library updated'
+    case 'sketchLibraryImportFailed': return status.error ? `Library import failed: ${status.error}` : 'Library import failed'
+    case 'sketchLibraryUninstallFailed': return status.error ? `Library uninstall failed: ${status.error}` : 'Library uninstall failed'
     case 'sizingSetToFixed': return `${status.axis === 'width' ? 'Width' : 'Height'} set to Fixed for ${status.layerName}`
     case 'pdfFramesExported': {
       const countText = status.output === 'book'
