@@ -5,8 +5,9 @@ import { setSketchAnimation, setSketchTrigger, sketchPrototypeLabels } from './s
 import { SketchScrollControls } from './SketchScrollControls'
 import { autoLinkLabel, isSketchAutoLink } from './sketch-auto-link'
 import { sketchVisibility, setSketchVisibility, type SketchVisibility } from './sketch-visibility'
-import { canConvertToHotspot, canSetPrototypeStart, convertSelectionToHotspot, setSketchStart, setSketchNavigation, sketchFrameTargets,
+import { canConvertToHotspot, canSetPrototypeStart, convertSelectionToHotspot, ensureSketchOverlayTarget, setSketchStart, setSketchNavigation, sketchFrameTargets,
   sketchPrimaryInteraction as primaryInteraction, sketchNavigationIndex as navigationIndex, sketchWireSources } from './sketch-prototype-actions'
+import { outerPrototypeFrame } from './prototype-flows'
 import './sketch-prototyping.css'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
@@ -129,6 +130,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const delayLabel = english ? 'Delay (ms)' : '延迟（毫秒）'
   const maintainScrollLabel = english ? 'Maintain scroll position after click' : '点击后保持滚动位置'
   const fixedLabel = english ? 'Fix position when scrolling' : '滚动时保持固定'
+  const topLevelFrame = layer.kind === 'frame' && outerPrototypeFrame(doc, layer.id, editor.parentMap(doc)) === layer.id
   const addLabel = english ? 'Add interaction' : '新增交互'
   const removeLabel = english ? 'Remove interaction' : '移除交互'
   const event = primaryInteraction(doc.prototype?.interactions[layer.id], layer.id)
@@ -274,13 +276,14 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     <label hidden={target === automatic || floating && (!action?.target || !!destination)}>{openAsLabel}<select aria-label={openAsLabel} value={action?.kind === 'overlay' ? 'overlay' : 'navigate'}
       disabled={!action?.target} onChange={change => {
         const kind = change.currentTarget.value as 'navigate' | 'overlay'
-        update('修改交互打开方式', (_draft, event) => {
+        update('修改交互打开方式', (draft, event) => {
           const action = navigationAction(event)
           if (!action?.target || action.kind === 'back' || kind === action.kind) return
           action.kind = kind
           if (kind === 'overlay') {
             delete action.transitionStyle
             delete action.transitionShouldSmartAnimate
+            ensureSketchOverlayTarget(draft, action)
           } else {
             delete action.overlayPosition
             action.transitionStyle = 'none'
@@ -369,12 +372,48 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         update('修改交互动画', (_draft, event) => {
           const action = navigationAction(event)
           if (!action) return
-          if (!next) delete action.easingCurve
-          else action.easingCurve = next as PrototypeEasing
+          if (!next) {
+            delete action.easingCurve
+            delete action.springPreset
+            delete action.springParams
+          } else {
+            action.easingCurve = next as PrototypeEasing
+            if (next === 'spring' || next.endsWith('-spring')) {
+              action.springPreset = 'custom'
+              action.springParams ??= { mass: 1, stiffness: 170, damping: 18 }
+            } else {
+              delete action.springPreset
+              delete action.springParams
+            }
+          }
         })
       }}>
       {easings.map(item => <option key={item.value || 'default'} value={item.value}>{english ? item.en : item.zh}</option>)}
     </select></label>
+    {action && action.kind === 'navigate' && (action.easingCurve === 'spring' || action.easingCurve?.endsWith('-spring')) &&
+      <div className="sketch-spring-editor" data-testid="sketch-spring-editor">
+        {(['mass', 'stiffness', 'damping'] as const).map(field => {
+          const defaults = { mass: 1, stiffness: 170, damping: 18 }
+          const params = action.springParams ?? defaults
+          const bounds = field === 'mass' ? { min: 0.01, max: 100, step: 0.1 }
+            : field === 'stiffness' ? { min: 1, max: 10000, step: 10 } : { min: 0.1, max: 1000, step: 1 }
+          const label = field === 'mass' ? (english ? 'Mass' : '质量')
+            : field === 'stiffness' ? (english ? 'Stiffness' : '刚度') : (english ? 'Damping' : '阻尼')
+          return <label key={field}>{label}<DraftInput key={`${layer.id}-${field}`} editor={editor} type="number" aria-label={label}
+            min={bounds.min} max={bounds.max} step={bounds.step} value={String(params[field])}
+            validate={raw => { const value = Number(raw); return raw.trim() !== '' && Number.isFinite(value) && value >= bounds.min && value <= bounds.max }}
+            onCommit={raw => {
+              const value = Number(raw)
+              if (!Number.isFinite(value) || value < bounds.min || value > bounds.max) return
+              update('修改交互动画', (_draft, event) => {
+                const current = navigationAction(event)
+                if (!current) return
+                current.springPreset = 'custom'
+                current.springParams = { ...(current.springParams ?? defaults), [field]: value }
+              })
+            }} /></label>
+        })}
+      </div>}
     </>}
     <header className="sketch-interaction-header">
       <h3>{english ? 'Visibility' : '可见性'}</h3>
@@ -471,7 +510,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         })
       }} /></label>
     </>}
-    <label>{fixedLabel}<input type="checkbox" role="switch" aria-label={fixedLabel} disabled={layer.locked}
+    {!topLevelFrame && <label>{fixedLabel}<input type="checkbox" role="switch" aria-label={fixedLabel} disabled={layer.locked}
       checked={layer.fixedToViewport === true} onChange={change => {
         const pinned = change.currentTarget.checked
         update('设置滚动固定', draft => {
@@ -479,7 +518,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
           if (!node || node.locked) return
           assignFixedToViewport(node, pinned)
         })
-      }} /></label>
+      }} /></label>}
     {destination && <>
       <h3>{english ? 'Target Overlay' : '目标覆盖层'}</h3>
       {showOverlay && overlayButton(target, layer.id, linkOptions?.settings ?? destination.settings)}

@@ -267,7 +267,7 @@ describe('Issue #1508 — Figma Individual Strokes end-to-end fidelity', () => {
 
     // Multi-selection editing via MultiStylePanel
     await act(async () => { editor!.select([first.id, second.id]) })
-    const multiSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="描边 1四边"]')
+    const multiSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="描边 1 四边"]')
     expect(multiSelect).not.toBeNull()
     await act(async () => {
       multiSelect!.value = 'top'

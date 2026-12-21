@@ -501,3 +501,46 @@ test('#4442 Figma NodeExportPanel exposes a single quality control that matches 
   await vi.waitFor(() => expect(exportImage).toHaveBeenCalledTimes(1))
   expect(exportImage.mock.calls[0][7]).toMatchObject({ jpegQuality: 25 })
 })
+
+test('#4810 ExportLivePreview debounces rapid document changes into one export', async () => {
+  interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+  const { editor: current, doc } = basicEditor('Live debounce')
+  const exportSpy = vi.spyOn(exportApi, 'exportImage').mockResolvedValue({
+    name: 'preview.png',
+    blob: new Blob([Uint8Array.from([1, 2, 3])], { type: 'image/png' }),
+    width: 80,
+    height: 60,
+  })
+  const priorWorker = (globalThis as { Worker?: unknown }).Worker
+  const priorReader = (globalThis as { FileReader?: unknown }).FileReader
+  ;(globalThis as { Worker?: unknown }).Worker = class {}
+  ;(globalThis as { FileReader?: unknown }).FileReader = class {
+    result: string | null = null
+    onload: (() => void) | null = null
+    abort() {}
+    readAsDataURL() { this.result = 'data:image/png;base64,AA=='; this.onload?.() }
+  }
+  try {
+    const render = (documentVersion = doc) => (
+      <ExportLivePreview doc={documentVersion} pageId={documentVersion.pages[0].id}
+        target={{ kind: 'page', padding: 0 }} scale={1} format="png" label={(_zh, en) => en} />
+    )
+    await mount(render())
+    for (let index = 0; index < 8; index++) {
+      await act(async () => {
+        current.change('Preview edit', draft => { draft.name = `Live ${index}` })
+        root!.render(render(current.state.doc))
+        await new Promise(resolve => setTimeout(resolve, 10))
+      })
+    }
+    expect(exportSpy).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(exportSpy).toHaveBeenCalledTimes(1), { timeout: 1500 })
+    await new Promise(resolve => setTimeout(resolve, 220))
+    expect(exportSpy).toHaveBeenCalledTimes(1)
+  } finally {
+    if (priorWorker === undefined) delete (globalThis as { Worker?: unknown }).Worker
+    else (globalThis as { Worker?: unknown }).Worker = priorWorker
+    if (priorReader === undefined) delete (globalThis as { FileReader?: unknown }).FileReader
+    else (globalThis as { FileReader?: unknown }).FileReader = priorReader
+  }
+})

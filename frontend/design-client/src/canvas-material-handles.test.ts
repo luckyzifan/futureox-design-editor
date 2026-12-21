@@ -44,6 +44,8 @@ test('glass light angle 0 points down and the drag inverts it', () => {
   const lens = node('rectangle', 0, 0, 40, 20)
   lens.effects = [effect('glass')]
   expect(firstGlass(lens)?.angle).toBe(45)
+  lens.effects[0].glass!.material = 'clear'
+  expect(firstGlass(lens)).toBeNull()
   lens.effects[0].visible = false
   expect(firstGlass(lens)).toBeNull()
 })

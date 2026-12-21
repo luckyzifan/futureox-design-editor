@@ -191,9 +191,10 @@ export function InterfaceSettings() {
       />
     </label>
     <p className="settings-help">{text.languageHelp}</p>
-    {(['sketchAppearance', ...(preferences.uiMode === 'sketch' ? ['sketchCanvas'] as const : [])] as const).map(setting => {
-      const ui = setting === 'sketchAppearance', en = preferences.locale === 'en'
-      const name = ui ? (en ? 'Appearance' : '外观') : (en ? 'Canvas' : '画布')
+    {/* Appearance lives once in Settings' primary tab; Canvas remains here for Sketch surfaces. */}
+    {(preferences.uiMode === 'sketch' ? ['sketchCanvas'] as const : []).map(setting => {
+      const en = preferences.locale === 'en'
+      const name = en ? 'Canvas' : '画布'
       return <label key={setting}>{name}
         <AppSelect<SketchAppearance>
           value={preferences[setting]}
@@ -201,7 +202,7 @@ export function InterfaceSettings() {
           triggerTestId={setting}
           menuTestId={`${setting}-menu`}
           options={[
-            { value: 'system', label: ui ? (en ? 'System Default' : '系统默认') : (en ? 'Sketch Default' : 'Sketch 默认') },
+            { value: 'system', label: en ? 'Sketch Default' : 'Sketch 默认' },
             { value: 'light', label: en ? 'Light' : '浅色' },
             { value: 'dark', label: en ? 'Dark' : '深色' },
           ]}

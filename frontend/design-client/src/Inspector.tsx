@@ -76,6 +76,7 @@ import { FramePresetPanel } from './FramePresetPanel'
 import { addSpatialEffect, PreserveDepthControl, SpatialEffectRow, type SpatialKind } from './SpatialEffectsPanel'
 import { frameSizePresetGate } from './frame-presets'
 import { canFitFrameContents, editableFrameCrop, figmaPositionOffset, frameCropPatches, resizeNodeDimension, selectionMetric, setNodePosition } from './selection-properties'
+import { setSketchFrameAdjustsContent, sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-frame-resize'
 import { canSizeToFill } from './sketch-sizing-commands'
 import {
   canReduceImageSize,
@@ -488,7 +489,19 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     (constraintParent?.kind === 'group' && canAutoPinChild(constraintParent, n))))
   const updateBounds = (edit: (node: DesignNode) => void, label?: string) => {
     const source = editor.state.doc
-    if (s.frameCrop !== n.id || editableFrameCrop(editor) !== n.id) { update(edit, label); return }
+    const adjustingSketchFrame = sketchStyles && n.kind === 'frame' && !n.graphic && !sketchFrameAdjustsContent(s.doc, n)
+    if (s.frameCrop !== n.id || editableFrameCrop(editor) !== n.id) {
+      if (!adjustingSketchFrame) { update(edit, label); return }
+      editor.updateProperties(ids, (node, draft) => {
+        edit(node)
+        const patches = sketchFrameContentPatches(source, node.id, { transform: node.transform, width: node.width, height: node.height, sizing: node.sizing })
+        if (!patches) return
+        for (const [patchId, patch] of Object.entries(patches)) {
+          if (patchId !== node.id && draft.nodes[patchId]) Object.assign(draft.nodes[patchId], patch)
+        }
+      }, label ?? '调整画框尺寸')
+      return
+    }
     editor.updateProperties(ids, (node, draft) => {
       edit(node)
       const { transform, width, height, sizing } = node
@@ -622,6 +635,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       <input type="checkbox" checked={n.clip} onChange={event => update(node => { node.clip = event.target.checked })} />
       {tr("裁剪超出内容")}
     </label>}
+    {sketchStyles && n.kind === 'frame' && !n.graphic &&
+      <label className="check-row geometry-adjust-content">
+        <input type="checkbox" aria-label={tr('调整大小时调整内容')} checked={sketchFrameAdjustsContent(s.doc, n)}
+          disabled={layerLocked || !!n.instance || !!n.instanceOrigin}
+          onChange={event => update((node, doc) => setSketchFrameAdjustsContent(doc, node, event.target.checked), '调整大小时调整内容')} />
+        {tr('调整大小时调整内容')}
+      </label>}
   </>
   const fieldName = (field: StyleField) => uiMode === 'sketch' && field === 'strokes' ? '边框' : stackNames[field]
   const clearStack = (field: StyleField) => {

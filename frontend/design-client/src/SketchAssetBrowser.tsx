@@ -28,6 +28,7 @@ import {
 } from './sketch-assets'
 
 export type AssetCommandRef = RefObject<((command: string) => boolean) | null>
+const ASSET_RENDER_BATCH = 48
 
 export function SketchAssetBrowser({
   editor,
@@ -70,6 +71,8 @@ export function SketchAssetBrowser({
   const folderName = useRef<HTMLInputElement>(null)
   const dragged = useRef<{ snapshot: DesignDocument; items: Asset[] } | null>(null)
   const [folder, setFolder] = useState('')
+  const [renderLimit, setRenderLimit] = useState(ASSET_RENDER_BATCH)
+  const pendingFocus = useRef<string | null>(null)
   const [expanded, setExpanded] = useState(new Set<string>())
   const [renaming, setRenaming] = useState<string>()
   const [selected, setSelected] = useState<string[]>(() => (initialAssetId && items.some(a => a.id === initialAssetId) ? [initialAssetId] : []))
@@ -100,6 +103,29 @@ export function SketchAssetBrowser({
     return [...groups].sort(([a], [b]) => collator.compare(a, b))
   }, [parent, items, needle])
   const visible = sections.flatMap(([, rows]) => rows)
+  const renderedCount = Math.min(visible.length, Math.max(ASSET_RENDER_BATCH, renderLimit))
+  const renderedSections: [string, Asset[]][] = []
+  {
+    let remaining = renderedCount
+    for (const [path, rows] of sections) {
+      if (remaining <= 0) break
+      const renderedRows = rows.slice(0, remaining)
+      remaining -= renderedRows.length
+      if (renderedRows.length) renderedSections.push([path, renderedRows])
+    }
+  }
+  useEffect(() => {
+    setRenderLimit(ASSET_RENDER_BATCH)
+    pendingFocus.current = null
+  }, [parent, needle, category])
+  useLayoutEffect(() => {
+    const id = pendingFocus.current
+    if (!id) return
+    const card = list.current?.querySelector<HTMLButtonElement>(`[data-asset-id="${id}"]`)
+    if (!card) return
+    pendingFocus.current = null
+    card.focus()
+  }, [renderedCount])
   const selectedIds = new Set(selected)
   const targets = visible.filter(a => selectedIds.has(a.id))
   const canEdit = (rows: Asset[]) =>
@@ -397,6 +423,12 @@ export function SketchAssetBrowser({
         onClick={e => {
           if (!(e.target as HTMLElement).closest('li')) clear()
         }}
+        onScroll={event => {
+          const el = event.currentTarget
+          if (renderedCount >= visible.length) return
+          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 160)
+            setRenderLimit(count => Math.min(visible.length, Math.max(ASSET_RENDER_BATCH, count) + ASSET_RENDER_BATCH))
+        }}
         onKeyDown={e => {
           if (
             e.metaKey ||
@@ -407,13 +439,16 @@ export function SketchAssetBrowser({
           )
             return
           const cards = [...list.current!.querySelectorAll<HTMLButtonElement>('.asset-select')]
-          const current = cards.indexOf(globalThis.document.activeElement as HTMLButtonElement)
+          const active = globalThis.document.activeElement as HTMLButtonElement | null
+          const current = cards.indexOf(active as HTMLButtonElement)
+          const logical = visible.findIndex(item => item.id === active?.dataset.assetId)
+          const fromIndex = current >= 0 ? current : logical
           let next =
-            e.key === 'Home' || current < 0
-              ? 0
-              : e.key === 'End'
-                ? cards.length - 1
-                : current + (['ArrowLeft', 'ArrowUp'].includes(e.key) ? -1 : 1)
+            e.key === 'End'
+              ? visible.length - 1
+              : e.key === 'Home' || fromIndex < 0
+                ? 0
+                : fromIndex + (['ArrowLeft', 'ArrowUp'].includes(e.key) ? -1 : 1)
           if (current >= 0 && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
             const from = cards[current].getBoundingClientRect()
             const candidates = cards
@@ -424,16 +459,20 @@ export function SketchAssetBrowser({
                   Math.abs(a.rect.top - from.top) - Math.abs(b.rect.top - from.top) ||
                   Math.abs(a.rect.left - from.left) - Math.abs(b.rect.left - from.left),
               )
-            next = candidates[0]?.index ?? current
+            next = candidates[0]?.index ?? (e.key === 'ArrowDown' && visible.length > cards.length ? current + 1 : current)
           }
-          next = Math.max(0, Math.min(cards.length - 1, next))
+          next = Math.max(0, Math.min(visible.length - 1, next))
           e.preventDefault()
           choose(visible[next], e.shiftKey)
-          cards[next].focus()
+          if (cards[next]) cards[next].focus()
+          else {
+            pendingFocus.current = visible[next].id
+            setRenderLimit(limit => Math.max(limit, next + 1))
+          }
         }}
       >
         {!visible.length && <p className="muted">{empty}</p>}
-        {sections.map(([path, rows]) => (
+        {renderedSections.map(([path, rows]) => (
           <section key={path}>
             {path && <h3>{path}</h3>}
             <ul>
@@ -443,6 +482,7 @@ export function SketchAssetBrowser({
                   <li key={item.id}>
                     <button
                       className="asset-select"
+                      data-asset-id={item.id}
                       type="button"
                       aria-label={item.name}
                       aria-pressed={selectedIds.has(item.id)}
@@ -481,6 +521,7 @@ export function SketchAssetBrowser({
             </ul>
           </section>
         ))}
+        {renderedCount < visible.length && <div className="asset-list-sentinel" aria-hidden="true" />}
       </div>
       <SketchAssetInspector
         key={JSON.stringify(targets.map(a => a.id))}

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { WorkspaceAutomationHost, WORKSPACE_AUTOMATION_METHODS } from '../src/workspace-automation.mjs'
 import { LocalAutomationBridge, registerAutomationBridge } from '../src/automation-bridge.mjs'
@@ -286,4 +287,48 @@ test('history facade paginates all 1001 backend revisions in 100-row pages witho
     beforeRevision = page.nextBeforeRevision
   } while (beforeRevision)
   assert.deepEqual(collected, all.map(row => row.revision))
+})
+
+test('importCopy serializes its params once per call and persisted fingerprints stay byte-identical', async t => {
+  const nativeStringify = JSON.stringify
+  // Oracle: the pre-optimization fingerprint envelope, kept verbatim.
+  const fingerprintReference = (methodName, params, request) => createHash('sha256')
+    .update(nativeStringify({ method: methodName, params, documentId: request.documentId, session: request.session, expectedRevision: request.expectedRevision }))
+    .digest('hex')
+  const bigContent = JSON.stringify({ design: { nodes: ['中文“引号”\\ \u0001😀'.repeat(32)] }, padding: 'p'.repeat(1024 * 1024) })
+  let committed
+  const f = await fixture({ workspace: 'write', settings: 'write' }, {
+    storage: async (method, params) => {
+      if (method === 'workspace.commit') { committed = params.document; return { id: params.document.id, name: 'copy', revision: 1, updatedAt: 2, hash: 'c'.repeat(64), deleted: false } }
+      if (method === 'workspace.open') return { id: params.id, name: 'copy', revision: 1, updatedAt: 2, hash: 'c'.repeat(64), deleted: false, document: committed }
+      throw new Error(`Unexpected storage method ${method}`)
+    },
+    dispatch: async payload => {
+      const { method, params } = payload.hostOperation
+      if (method === 'inspect') return { documentId: payload.documentId, session: payload.session, revision: f.state.revision, storageRevision: f.state.storageRevision, dirty: f.state.dirty, busy: false, pendingEdits: false, interactionActive: false }
+      if (method === 'workspace.importCopy') return { format: 'native-json', id: params.newDocumentId, documentJson: JSON.stringify({ id: params.newDocumentId }) }
+      if (method === 'settings.update') return { settingsRevision: 1, values: { snap: !!params.patch.snap, shortcutProfile: params.patch.shortcutProfile }, persistence: 'available' }
+      if (method === 'workspace.save') return { id: f.state.documentId, name: 'saved', revision: 3, updatedAt: 3 }
+      throw new Error(`Unexpected host method ${method}`)
+    },
+  })
+  const request = { method: 'workspace.importCopy', params: { rootHandle: f.grant.rootHandle, format: 'native-json', content: bigContent, mutationId: 'fp-import' }, documentId: f.state.documentId, session: f.state.session, expectedRevision: f.state.revision }
+  const payload = { kind: 'execute', sessionId: 'owner-one', scope: 'read', documentId: request.documentId, session: request.session, deadline: Date.now() + 10000, request }
+  let observed = 0
+  JSON.stringify = value => { if (value !== null && typeof value === 'object' && (value.content === bigContent || value.params?.content === bigContent)) observed++; return nativeStringify(value) }
+  try { await f.host.execute(payload, new AbortController().signal) } finally { JSON.stringify = nativeStringify }
+  // Before the single-serialization change the large params envelope was
+  // stringified twice per call: once for the size gate, once for the fingerprint.
+  assert.equal(observed, 1)
+  assert.equal(f.grant.receipts.get('fp-import').fingerprint, fingerprintReference('workspace.importCopy', request.params, request))
+  // A params object mutated between calls in the same session must never read a stale fingerprint.
+  await rejects(f.host.execute({ ...payload, request: { ...request, params: { ...request.params, content: '{"changed":true}' } } }, new AbortController().signal), 'MUTATION_CONFLICT')
+  // Nested-object params (settings patch) keep identical fingerprint bytes.
+  const settings = { method: 'settings.update', params: { rootHandle: f.grant.rootHandle, patch: { snap: false, shortcutProfile: 'sketch-like' }, expectedSettingsRevision: 0, mutationId: 'fp-settings' }, documentId: f.state.documentId, session: f.state.session, expectedRevision: f.state.revision }
+  await f.host.execute({ ...payload, request: settings }, new AbortController().signal)
+  assert.equal(f.grant.receipts.get('fp-settings').fingerprint, fingerprintReference('settings.update', settings.params, settings))
+  // Request members omitted by JSON.stringify stay omitted in the envelope bytes.
+  const bare = { method: 'workspace.save', params: { rootHandle: f.grant.rootHandle, expectedStorageRevision: 2, mutationId: 'fp-omit' }, expectedRevision: f.state.revision }
+  await f.host.execute({ kind: 'execute', sessionId: 'owner-one', scope: 'read', deadline: Date.now() + 10000, request: bare }, new AbortController().signal)
+  assert.equal(f.grant.receipts.get('fp-omit').fingerprint, fingerprintReference('workspace.save', bare.params, bare))
 })

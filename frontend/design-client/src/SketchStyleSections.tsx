@@ -30,6 +30,7 @@ import { filterEffectRows, reconcilePaintRowBindings, removeEffectRow, removePai
 import { StylePropertyRow, useSketchStyleReorder } from './StylePropertyRow'
 import { clearWholeTextRunColor } from './text'
 import { UnitNumberField } from './UnitNumberField'
+import { noiseSettings, patchNoiseSettings } from './effect-noise'
 
 const SKETCH_BLUR_ADD_KINDS = ['gaussian-blur', 'motion-blur', 'background-blur', 'glass'] as const
 type SketchBlurType = 'gaussian-blur' | 'motion-blur' | 'zoom-blur' | 'background-blur'
@@ -282,9 +283,14 @@ export function SketchStyleSections({
         <ColorInput
           label={tr('阴影颜色')}
           value={fx.color}
-          onChange={color => update(target => {
+          opacity={fx.opacity}
+          onChange={(color, nextOpacity) => update(target => {
             const current = target.effects.find(item => item.id === fx.id)
-            if (current) current.color = color
+            if (!current) return
+            current.color = color
+            if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) {
+              current.opacity = Math.max(0, Math.min(1, nextOpacity))
+            }
           })}
         />
         <label className="labeled-select">
@@ -757,6 +763,7 @@ export function SketchStyleSections({
           const ntGroupIds = noiseAndTexture.map(entry => entry.fx.id)
           return noiseAndTexture.map(({ fx, index }, ordinal) => {
             const kindLabel = fx.kind === 'noise' ? tr('噪声') : tr('纹理')
+            const noise = fx.kind === 'noise' ? noiseSettings(fx) : undefined
             return (
               <StylePropertyRow
                 key={fx.id}
@@ -766,44 +773,153 @@ export function SketchStyleSections({
                 check={effectCheck(fx, kindLabel, ordinal + 1)}
                 actions={effectRowActions(index, true, kindLabel, ordinal + 1, ntGroupIds)}
               >
-                <div className="field-grid effect-fields">
-                  {fx.texture ? (
-                    <UnitNumberField
-                      unitDescription={styleDescription}
-                      historyLabel="位移半径"
-                      unit="length"
-                      diagnosticFamily={2}
-                      unitScale={units.style}
-                      label={tr('位移半径')}
-                      value={fx.radius}
-                      min={0}
-                      max={1000}
-                      step={1}
-                      onChange={value => update(target => {
-                        const current = target.effects.find(item => item.id === fx.id)
-                        if (current) current.radius = value
-                      })}
-                    />
-                  ) : (
-                    <>
+                {fx.kind === 'noise' && noise ? (
+                  <>
+                    <div className="field-grid effect-fields">
                       <UnitNumberField
-                        historyLabel="颗粒密度"
-                        unit="number"
+                        historyLabel="强度 %"
+                        unit="percent"
                         diagnosticFamily={2}
                         unitScale={1}
-                        label={tr('颗粒密度')}
-                        value={fx.amount}
+                        label={tr('强度 %')}
+                        value={fx.opacity * 100}
                         min={0}
-                        max={1000}
-                        step={0.05}
+                        max={100}
+                        step={1}
                         onChange={value => update(target => {
                           const current = target.effects.find(item => item.id === fx.id)
-                          if (current) {
-                            current.amount = value
-                            if (current.kind === 'noise' && current.noise) {
-                              current.noise.density = Math.max(0, Math.min(1, value))
-                            }
-                          }
+                          if (current) current.opacity = value / 100
+                        })}
+                      />
+                    </div>
+                    <div className="noise-effect-controls" data-testid="noise-effect-controls">
+                      <label className="labeled-select">
+                        <span>{en ? 'Noise type' : '噪点模式'}</span>
+                        <select
+                          aria-label={en ? 'Noise type' : '噪点模式'}
+                          value={noise.mode}
+                          onChange={event => {
+                            const mode = event.currentTarget.value as 'monotone' | 'duotone' | 'multitone'
+                            update(target => {
+                              const current = target.effects.find(item => item.id === fx.id)
+                              if (!current) return
+                              patchNoiseSettings(current, values => {
+                                values.mode = mode
+                                if (mode === 'duotone' && !values.secondaryColor) values.secondaryColor = '#ffffff'
+                                else if (mode !== 'duotone') delete values.secondaryColor
+                              })
+                            }, '修改噪点模式')
+                          }}
+                        >
+                          <option value="monotone">{en ? 'Mono' : '单色'}</option>
+                          <option value="duotone">{en ? 'Duo' : '双色'}</option>
+                          <option value="multitone">{en ? 'Multi' : '多色'}</option>
+                        </select>
+                      </label>
+                      <div className="field-grid effect-fields">
+                        <UnitNumberField
+                          historyLabel="颗粒密度"
+                          unit="number"
+                          diagnosticFamily={2}
+                          unitScale={1}
+                          label={tr('颗粒密度')}
+                          value={noise.density}
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          onChange={value => update(target => {
+                            const current = target.effects.find(item => item.id === fx.id)
+                            if (current) patchNoiseSettings(current, values => { values.density = value })
+                          }, '修改颗粒密度')}
+                        />
+                        <NumberField
+                          historyLabel="噪点种子"
+                          unit="number"
+                          diagnosticFamily={2}
+                          label={en ? 'Seed' : '随机种子'}
+                          value={noise.seed ?? 1}
+                          min={0}
+                          max={1_000_000}
+                          step={1}
+                          onChange={value => update(target => {
+                            const current = target.effects.find(item => item.id === fx.id)
+                            if (current) patchNoiseSettings(current, values => { values.seed = Math.max(0, Math.round(value)) })
+                          }, '修改噪点种子')}
+                        />
+                        {([0, 1] as const).map(axis => (
+                          <UnitNumberField
+                            key={axis}
+                            historyLabel={axis === 0 ? '噪点尺寸 X' : '噪点尺寸 Y'}
+                            unit="length"
+                            diagnosticFamily={2}
+                            unitScale={axis === 0 ? units.x : units.y}
+                            label={en ? (axis === 0 ? 'Noise size X' : 'Noise size Y') : (axis === 0 ? '噪点尺寸 X' : '噪点尺寸 Y')}
+                            value={noise.noiseSize[axis]}
+                            min={0.1}
+                            max={1000}
+                            step={0.5}
+                            onChange={value => update(target => {
+                              const current = target.effects.find(item => item.id === fx.id)
+                              if (current) patchNoiseSettings(current, values => { values.noiseSize[axis] = value })
+                            }, axis === 0 ? '修改噪点尺寸 X' : '修改噪点尺寸 Y')}
+                          />
+                        ))}
+                      </div>
+                      {noise.mode !== 'multitone' && (
+                        <ColorInput
+                          label={en ? 'Noise color' : '噪点主色'}
+                          value={fx.color}
+                          onChange={color => update(target => {
+                            const current = target.effects.find(item => item.id === fx.id)
+                            if (current) current.color = color
+                          }, '修改噪点颜色')}
+                        />
+                      )}
+                      {noise.mode === 'duotone' && (
+                        <ColorInput
+                          label={en ? 'Secondary noise color' : '噪点辅色'}
+                          value={noise.secondaryColor ?? '#ffffff'}
+                          onChange={color => update(target => {
+                            const current = target.effects.find(item => item.id === fx.id)
+                            if (current) patchNoiseSettings(current, values => { values.secondaryColor = color })
+                          }, '修改噪点辅色')}
+                        />
+                      )}
+                    </div>
+                    <label className="labeled-select">
+                      {tr('混合模式')}
+                      <select
+                        aria-label={tr('效果混合模式')}
+                        data-testid="effect-blend-select"
+                        value={fx.blend ?? 'normal'}
+                        onChange={event => update(target => {
+                          const current = target.effects.find(item => item.id === fx.id)
+                          if (current) current.blend = event.target.value as Blend
+                        }, '修改效果混合模式')}
+                      >
+                        {blendModes.map(mode => (
+                          <option key={mode} value={mode}>{blendModeLabel(mode, locale)}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                ) : fx.texture ? (
+                  <>
+                    <div className="field-grid effect-fields">
+                      <UnitNumberField
+                        unitDescription={styleDescription}
+                        historyLabel="位移半径"
+                        unit="length"
+                        diagnosticFamily={2}
+                        unitScale={units.style}
+                        label={tr('位移半径')}
+                        value={fx.radius}
+                        min={0}
+                        max={1000}
+                        step={1}
+                        onChange={value => update(target => {
+                          const current = target.effects.find(item => item.id === fx.id)
+                          if (current) current.radius = value
                         })}
                       />
                       <UnitNumberField
@@ -821,21 +937,17 @@ export function SketchStyleSections({
                           if (current) current.opacity = value / 100
                         })}
                       />
-                    </>
-                  )}
-                </div>
-                {fx.texture && (
-                  <>
+                    </div>
                     <label className="labeled-select">
                       {tr('纹理样式')}
                       <select
                         aria-label={tr('纹理样式')}
                         value={fx.texture.noise ?? 'figma'}
                         onChange={event => {
-                          const noise = event.target.value as 'figma' | 'gabor' | 'perlin'
+                          const noiseStyle = event.target.value as 'figma' | 'gabor' | 'perlin'
                           update(target => {
                             const t = target.effects.find(item => item.id === fx.id)?.texture
-                            if (t) t.noise = noise
+                            if (t) t.noise = noiseStyle
                           })
                         }}
                       >
@@ -880,8 +992,24 @@ export function SketchStyleSections({
                       />
                       {tr('裁剪到形状')}
                     </label>
+                    <label className="labeled-select">
+                      {tr('混合模式')}
+                      <select
+                        aria-label={tr('效果混合模式')}
+                        data-testid="effect-blend-select"
+                        value={fx.blend ?? 'normal'}
+                        onChange={event => update(target => {
+                          const current = target.effects.find(item => item.id === fx.id)
+                          if (current) current.blend = event.target.value as Blend
+                        }, '修改效果混合模式')}
+                      >
+                        {blendModes.map(mode => (
+                          <option key={mode} value={mode}>{blendModeLabel(mode, locale)}</option>
+                        ))}
+                      </select>
+                    </label>
                   </>
-                )}
+                ) : null}
               </StylePropertyRow>
             )
           })
