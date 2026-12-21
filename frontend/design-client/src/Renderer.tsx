@@ -389,8 +389,8 @@ function isOpenStrokePath(n: DesignNode, fillD: string): boolean {
   if (n.vectorBrush) return false
   return !fillD || !/[Zz]/.test(fillD)
 }
-export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, textMode, nativeRect, nativeCircle, rectBorder, layer = 'all' }: {
-  n: DesignNode; fonts?: DesignDocument['fonts']; textMode?: 'outlines' | 'editable'; nativeRect?: boolean; nativeCircle?: boolean; rectBorder?: Stroke; layer?: 'all' | 'fills' | 'strokes'
+export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, textMode, nativeRect, nativeCircle, rectBorder, simplifyStroke = true, layer = 'all' }: {
+  n: DesignNode; fonts?: DesignDocument['fonts']; textMode?: 'outlines' | 'editable'; nativeRect?: boolean; nativeCircle?: boolean; rectBorder?: Stroke; simplifyStroke?: boolean; layer?: 'all' | 'fills' | 'strokes'
 }) {
   const fillD = shapeD(n, true),
     strokeD = shapeD(n),
@@ -414,7 +414,7 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
   // width profile of its open guide path, not of the generated closed brush
   // outline, so expanding it would validate the guide profile against the
   // wrong closed contour (#3306).
-  const outlineStroke = (s: Stroke) => s.visible && s !== rectBorder && (hasIndividualStroke(s) || !!(s.widthProfile?.length || s.centerDashes || (s.startMarker && s.startMarker !== 'none') || (s.endMarker && s.endMarker !== 'none')))
+  const outlineStroke = (s: Stroke) => s.visible && s !== rectBorder && ((simplifyStroke === false && s.width > 0) || hasIndividualStroke(s) || !!(s.widthProfile?.length || s.centerDashes || (s.startMarker && s.startMarker !== 'none') || (s.endMarker && s.endMarker !== 'none')))
   const expanded = n.strokes.some(outlineStroke) ? kernelStrokePaths(n) : null
   const radius = nativeRect ? Math.min(n.radii[0], n.width/2, n.height/2) : 0
   const shape = (props: React.SVGAttributes<SVGElement>, key: string) =>
@@ -461,11 +461,15 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
         .filter((s) => s.visible)
         .map((s, i) => {
           const effectiveAlign = openPath ? 'center' : s.align
-          return outlineStroke(s) ? (
-            expanded?.[n.strokes.indexOf(s)] ? (
+          const strokeIndex = n.strokes.indexOf(s)
+          const expandedPath = expanded?.[strokeIndex]
+          const forcedOutline = simplifyStroke === false && s.width > 0 && s !== rectBorder
+          const useOutline = outlineStroke(s) && (Boolean(expandedPath) || !forcedOutline)
+          return useOutline ? (
+            expandedPath ? (
               <path
                 key={s.id}
-                d={expanded[n.strokes.indexOf(s)]}
+                d={expandedPath}
                 fill={color(s.paint, `stroke-${n.id}-${i}`)}
                 fillOpacity={s.paint.opacity}
                 fillRule="nonzero"
@@ -497,12 +501,12 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
     </>
   )
 })
-type Props = { doc: DesignDocument; pageId: string; viewport?: Bounds; exportViewport?: Bounds; exporting?: boolean; retainedNodeId?: string; textMode?: 'outlines' | 'editable'; svgRamps?:CompatibleRamps; transparentPageBackground?: boolean; markExportLayers?: boolean }
-export function Scene({ doc, pageId, viewport, exportViewport, exporting = false, retainedNodeId, textMode = 'outlines',svgRamps, transparentPageBackground = false, markExportLayers = false }: Props) {
+type Props = { doc: DesignDocument; pageId: string; viewport?: Bounds; exportViewport?: Bounds; exporting?: boolean; retainedNodeId?: string; textMode?: 'outlines' | 'editable'; simplifyStroke?: boolean; svgRamps?:CompatibleRamps; transparentPageBackground?: boolean; markExportLayers?: boolean }
+export function Scene({ doc, pageId, viewport, exportViewport, exporting = false, retainedNodeId, textMode = 'outlines', simplifyStroke = true, svgRamps, transparentPageBackground = false, markExportLayers = false }: Props) {
   const expanded = useMemo(() => expandRepeats(doc), [doc])
   doc = useMemo(() => sketchMaskScene(expanded), [expanded])
   const page = doc.pages.find((p) => p.id === pageId)!
-  const definitions = useRef(new Map<string, {node:DesignNode; children:string; mask:DesignNode|undefined; fonts:DesignDocument['fonts']; textMode: 'outlines' | 'editable'; element:React.ReactNode}>())
+  const definitions = useRef(new Map<string, {node:DesignNode; children:string; mask:DesignNode|undefined; fonts:DesignDocument['fonts']; textMode: 'outlines' | 'editable'; simplifyStroke: boolean; element:React.ReactNode}>())
   const parents = useMemo(() => allParents(doc), [doc])
   const retainedBranches = useMemo(() => {
     const ids = new Set<string>()
@@ -622,7 +626,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
           // Sketch enables centerDashes even for an empty dash pattern.
           // Expanding that solid stroke would move the gradient to the
           // larger ink bounds. Keep the authored path and editable stroke.
-          const rectBorder = exporting && !doc.colorManagement &&
+          const rectBorder = exporting && simplifyStroke !== false && !doc.colorManagement &&
             (svgRamps?.has(`stroke-${id}-0`) || doc.designSystem?.sketchContainers?.sketchDocumentColorSpace === 1)
             ? n.strokes.find(s=>s.visible && plainGradientBorder(n,s)) : undefined
           // Sketch exports these as rounded rectangles. In Chromium a
@@ -641,7 +645,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
             !n.mask && !n.spatial && !n.sketchFade?.enabled && !n.effects.some(e => e.visible) &&
             !ancestors.some(parent => { const owner = doc.nodes[parent]; return owner && (owner.mask || maskChild(doc, owner)) }) &&
             n.fills.every(p => !p.visible || p.kind === 'solid') &&
-            n.strokes.every(s => !s.visible || (s.align === 'center' && s.paint.kind === 'solid' &&
+            n.strokes.every(s => !s.visible || (simplifyStroke !== false && s.align === 'center' && s.paint.kind === 'solid' &&
               !s.dash?.length && !s.widthProfile?.length && !individualStrokeWeights(n, s) && !s.centerDashes &&
               (!s.startMarker || s.startMarker === 'none') && (!s.endMarker || s.endMarker === 'none')))
           const background = backdropEffect(n.effects)
@@ -676,7 +680,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
             ? Math.max(32, n.width, n.height, ...outsideStrokes.map(s => Math.max(0, s.width) * Math.max(4, s.miterLimit ?? 4) + 32))
             : 0
           const splitContainerStrokes = !n.booleanOperation && n.children.length > 0 && n.strokes.some(s => s.visible)
-          if (!background && !fadeBox && !maskBox && !filterBox && !nativeRect && !nativeCircle && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
+          if (!background && !fadeBox && !maskBox && !filterBox && !nativeRect && !nativeCircle && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode && old.simplifyStroke === simplifyStroke) return old.element
           const element = (
             <React.Fragment key={id}>
               {fadeBox && <FadeMask n={n} box={fadeBox} />}
@@ -769,11 +773,11 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 </>
               )}
               <g id={`surface-${id}`}>
-                <SvgShapeSurface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} nativeCircle={nativeCircle} rectBorder={rectBorder} layer={splitContainerStrokes ? 'fills' : 'all'} />
+                <SvgShapeSurface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} nativeCircle={nativeCircle} rectBorder={rectBorder} simplifyStroke={simplifyStroke} layer={splitContainerStrokes ? 'fills' : 'all'} />
               </g>
               {splitContainerStrokes && (
                 <g id={`surface-strokes-${id}`}>
-                  <SvgShapeSurface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} nativeCircle={nativeCircle} rectBorder={rectBorder} layer="strokes" />
+                  <SvgShapeSurface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} nativeCircle={nativeCircle} rectBorder={rectBorder} simplifyStroke={simplifyStroke} layer="strokes" />
                 </g>
               )}
               <g
@@ -814,7 +818,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
             </React.Fragment>
           )
           if (nativeCircle) definitions.current.delete(id)
-          else definitions.current.set(id, {node:n,children,mask,fonts:doc.fonts,textMode,element})
+          else definitions.current.set(id, {node:n,children,mask,fonts:doc.fonts,textMode,simplifyStroke,element})
           return element
         })}
       </defs>

@@ -238,91 +238,160 @@ describe('#3601 #3602 Sketch asset view resource source and thumbnail size', () 
 })
 
 describe('#3603 #3605 Sketch and Figma inspector boolean operation picker', () => {
-  for (const uiMode of ['sketch', 'figma'] as const) {
-    test(`#${uiMode === 'sketch' ? '3603' : '3605'} ${uiMode} boolean operation is an app listbox without native select`, async () => {
-      interfacePreference.set({ locale: 'zh-CN', uiMode })
-      const doc = blank('Boolean picker')
-      doc.schemaVersion = 4
-      const a = node('rectangle', 0, 0, 80, 80)
-      const b = node('ellipse', 30, 30, 80, 80)
-      doc.nodes[a.id] = a
-      doc.nodes[b.id] = b
-      doc.pages[0].children = [a.id, b.id]
-      const editor = makeEditor(doc)
-      editor.select([a.id, b.id])
-      dispatchEditorCommand(editor, 'boolean-union')
-      const booleanId = editor.state.selection[0]
-      expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('union')
+  test('#3603 #4662 sketch boolean uses single segmented strip with Sketch terminology and app listbox for compound paths', async () => {
+    interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch' })
+    const doc = blank('Boolean picker')
+    doc.schemaVersion = 4
+    const a = node('rectangle', 0, 0, 80, 80)
+    const b = node('ellipse', 30, 30, 80, 80)
+    doc.nodes[a.id] = a
+    doc.nodes[b.id] = b
+    doc.pages[0].children = [a.id, b.id]
+    const editor = makeEditor(doc)
+    editor.select([a.id, b.id])
+    dispatchEditorCommand(editor, 'boolean-union')
+    const booleanId = editor.state.selection[0]
+    expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('union')
 
-      await act(async () => { root!.render(<Inspector editor={editor} />) })
-      const section = host!.querySelector<HTMLElement>('[data-testid="boolean-inspector-section"]')!
-      expect(section).not.toBeNull()
-      expect(section.querySelectorAll('select')).toHaveLength(0)
-      const trigger = section.querySelector<HTMLButtonElement>('button[aria-label="布尔运算"]')!
-      expect(trigger).not.toBeNull()
-      expect(trigger.getAttribute('role')).toBe('combobox')
-      expect(trigger.textContent).toContain('联集')
+    await act(async () => { root!.render(<Inspector editor={editor} />) })
+    const section = host!.querySelector<HTMLElement>('[data-testid="boolean-inspector-section"]')!
+    expect(section).not.toBeNull()
+    expect(section.querySelectorAll('select')).toHaveLength(0)
+    // Standard 4 boolean operations in Sketch show ONLY the segmented strip (no duplicate AppSelect below).
+    expect(section.querySelector('button[role="combobox"]')).toBeNull()
+    const stripButtons = [...section.querySelectorAll<HTMLButtonElement>('.boolean-op-strip button')]
+    expect(stripButtons.map(btn => [btn.dataset.booleanOp, btn.textContent])).toEqual([
+      ['union', '合并'],
+      ['subtract', '减去'],
+      ['intersect', '交集'],
+      ['exclude', '差集'],
+    ])
+    expect(stripButtons[0].getAttribute('aria-pressed')).toBe('true')
+    await act(async () => { stripButtons[1].click() })
+    expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('subtract')
+    expect(section.dataset.booleanOperation).toBe('subtract')
 
-      await openTrigger(trigger)
-      const menu = listbox('布尔运算')!
-      expect(menu).not.toBeNull()
-      expect(menu.classList.contains('app-select-menu')).toBe(true)
-      const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-      expect(options.map(option => [option.dataset.value, option.textContent])).toEqual([
-        ['compoundNonzero', '复合路径（非零绕组）'],
-        ['compoundEvenodd', '复合路径（奇偶规则）'],
-        ['union', '联集'],
-        ['subtract', '减去'],
-        ['intersect', '相交'],
-        ['exclude', '排除'],
-      ])
-      expect(options[2].getAttribute('aria-selected')).toBe('true')
-
-      // Repeat-trigger dismissal closes the list without changing the operation.
-      await openTrigger(trigger)
-      expect(listbox('布尔运算')).toBeNull()
-      expect(trigger.textContent).toContain('联集')
-      expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('union')
-
-      // Escape closes only the list, not the inspector or the current value.
-      await openTrigger(trigger)
-      await pressEscape(trigger)
-      expect(listbox('布尔运算')).toBeNull()
-      expect(trigger.getAttribute('aria-expanded')).toBe('false')
-      expect(trigger.textContent).toContain('联集')
-      expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('union')
-
-      await openTrigger(trigger)
-      await act(async () => {
-        listbox('布尔运算')!.querySelector<HTMLButtonElement>('[data-value="subtract"]')!.click()
-      })
-      expect(listbox('布尔运算')).toBeNull()
-      expect(trigger.textContent).toContain('减去')
-      expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('subtract')
-      expect(section.dataset.booleanOperation).toBe('subtract')
-
-      await openTrigger(trigger)
-      await act(async () => {
-        listbox('布尔运算')!.querySelector<HTMLButtonElement>('[data-value="compoundEvenodd"]')!.click()
-      })
-      expect(trigger.textContent).toContain('复合路径（奇偶规则）')
-      expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('compoundEvenodd')
-
-      await act(async () => interfacePreference.set({ locale: 'en', uiMode }))
-      const enTrigger = section.querySelector<HTMLButtonElement>('button[aria-label="Boolean operation"]')!
-      expect(enTrigger).not.toBeNull()
-      expect(enTrigger.textContent).toContain('Compound path (even-odd)')
-      await openTrigger(enTrigger)
-      const enOptions = [...listbox('Boolean operation')!.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-      expect(enOptions.map(option => [option.dataset.value, option.textContent])).toEqual([
-        ['compoundNonzero', 'Compound path (nonzero winding)'],
-        ['compoundEvenodd', 'Compound path (even-odd)'],
-        ['union', 'Union'],
-        ['subtract', 'Subtract'],
-        ['intersect', 'Intersect'],
-        ['exclude', 'Exclude'],
-      ])
-      await pressEscape(enTrigger)
+    // Compound paths still surface the AppSelect listbox (without native <select>) with Sketch labels.
+    await act(async () => {
+      editor.change('复合路径', draft => { draft.nodes[booleanId].booleanOperation = 'compoundEvenodd' })
     })
-  }
+    const trigger = section.querySelector<HTMLButtonElement>('button[aria-label="布尔运算"]')!
+    expect(trigger).not.toBeNull()
+    expect(trigger.getAttribute('role')).toBe('combobox')
+    expect(trigger.textContent).toContain('复合路径（奇偶规则）')
+    await openTrigger(trigger)
+    const options = [...listbox('布尔运算')!.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    expect(options.map(option => [option.dataset.value, option.textContent])).toEqual([
+      ['compoundNonzero', '复合路径（非零绕组）'],
+      ['compoundEvenodd', '复合路径（奇偶规则）'],
+      ['union', '合并'],
+      ['subtract', '减去'],
+      ['intersect', '交集'],
+      ['exclude', '差集'],
+    ])
+    await pressEscape(trigger)
+
+    await act(async () => interfacePreference.set({ locale: 'en', uiMode: 'sketch' }))
+    const enTrigger = section.querySelector<HTMLButtonElement>('button[aria-label="Boolean operation"]')!
+    expect(enTrigger).not.toBeNull()
+    expect(enTrigger.textContent).toContain('Compound path (even-odd)')
+    await openTrigger(enTrigger)
+    const enOptions = [...listbox('Boolean operation')!.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    expect(enOptions.map(option => [option.dataset.value, option.textContent])).toEqual([
+      ['compoundNonzero', 'Compound path (nonzero winding)'],
+      ['compoundEvenodd', 'Compound path (even-odd)'],
+      ['union', 'Union'],
+      ['subtract', 'Subtract'],
+      ['intersect', 'Intersect'],
+      ['exclude', 'Exclude'],
+    ])
+    await pressEscape(enTrigger)
+  })
+
+  test('#3605 figma boolean operation is an app listbox without native select', async () => {
+    const uiMode = 'figma' as const
+    interfacePreference.set({ locale: 'zh-CN', uiMode })
+    const doc = blank('Boolean picker')
+    doc.schemaVersion = 4
+    const a = node('rectangle', 0, 0, 80, 80)
+    const b = node('ellipse', 30, 30, 80, 80)
+    doc.nodes[a.id] = a
+    doc.nodes[b.id] = b
+    doc.pages[0].children = [a.id, b.id]
+    const editor = makeEditor(doc)
+    editor.select([a.id, b.id])
+    dispatchEditorCommand(editor, 'boolean-union')
+    const booleanId = editor.state.selection[0]
+    expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('union')
+
+    await act(async () => { root!.render(<Inspector editor={editor} />) })
+    const section = host!.querySelector<HTMLElement>('[data-testid="boolean-inspector-section"]')!
+    expect(section).not.toBeNull()
+    expect(section.querySelectorAll('select')).toHaveLength(0)
+    const trigger = section.querySelector<HTMLButtonElement>('button[aria-label="布尔运算"]')!
+    expect(trigger).not.toBeNull()
+    expect(trigger.getAttribute('role')).toBe('combobox')
+    expect(trigger.textContent).toContain('联集')
+
+    await openTrigger(trigger)
+    const menu = listbox('布尔运算')!
+    expect(menu).not.toBeNull()
+    expect(menu.classList.contains('app-select-menu')).toBe(true)
+    const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    expect(options.map(option => [option.dataset.value, option.textContent])).toEqual([
+      ['compoundNonzero', '复合路径（非零绕组）'],
+      ['compoundEvenodd', '复合路径（奇偶规则）'],
+      ['union', '联集'],
+      ['subtract', '减去'],
+      ['intersect', '相交'],
+      ['exclude', '排除'],
+    ])
+    expect(options[2].getAttribute('aria-selected')).toBe('true')
+
+    // Repeat-trigger dismissal closes the list without changing the operation.
+    await openTrigger(trigger)
+    expect(listbox('布尔运算')).toBeNull()
+    expect(trigger.textContent).toContain('联集')
+    expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('union')
+
+    // Escape closes only the list, not the inspector or the current value.
+    await openTrigger(trigger)
+    await pressEscape(trigger)
+    expect(listbox('布尔运算')).toBeNull()
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(trigger.textContent).toContain('联集')
+    expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('union')
+
+    await openTrigger(trigger)
+    await act(async () => {
+      listbox('布尔运算')!.querySelector<HTMLButtonElement>('[data-value="subtract"]')!.click()
+    })
+    expect(listbox('布尔运算')).toBeNull()
+    expect(trigger.textContent).toContain('减去')
+    expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('subtract')
+    expect(section.dataset.booleanOperation).toBe('subtract')
+
+    await openTrigger(trigger)
+    await act(async () => {
+      listbox('布尔运算')!.querySelector<HTMLButtonElement>('[data-value="compoundEvenodd"]')!.click()
+    })
+    expect(trigger.textContent).toContain('复合路径（奇偶规则）')
+    expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('compoundEvenodd')
+
+    await act(async () => interfacePreference.set({ locale: 'en', uiMode }))
+    const enTrigger = section.querySelector<HTMLButtonElement>('button[aria-label="Boolean operation"]')!
+    expect(enTrigger).not.toBeNull()
+    expect(enTrigger.textContent).toContain('Compound path (even-odd)')
+    await openTrigger(enTrigger)
+    const enOptions = [...listbox('Boolean operation')!.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    expect(enOptions.map(option => [option.dataset.value, option.textContent])).toEqual([
+      ['compoundNonzero', 'Compound path (nonzero winding)'],
+      ['compoundEvenodd', 'Compound path (even-odd)'],
+      ['union', 'Union'],
+      ['subtract', 'Subtract'],
+      ['intersect', 'Intersect'],
+      ['exclude', 'Exclude'],
+    ])
+    await pressEscape(enTrigger)
+  })
 })

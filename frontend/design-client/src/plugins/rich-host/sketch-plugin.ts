@@ -775,6 +775,46 @@ function __createSketchRuntime(figma) {
     alloc: __unsupportedOpenPanel,
   })
   globalThis.nil = null
+  const SVG_NAMED_COLORS = {
+    transparent: { r: 0, g: 0, b: 0, a: 0 },
+    black: { r: 0, g: 0, b: 0, a: 1 },
+    white: { r: 1, g: 1, b: 1, a: 1 },
+    red: { r: 1, g: 0, b: 0, a: 1 },
+    green: { r: 0, g: 128 / 255, b: 0, a: 1 },
+    lime: { r: 0, g: 1, b: 0, a: 1 },
+    blue: { r: 0, g: 0, b: 1, a: 1 },
+    yellow: { r: 1, g: 1, b: 0, a: 1 },
+    cyan: { r: 0, g: 1, b: 1, a: 1 },
+    magenta: { r: 1, g: 0, b: 1, a: 1 },
+    gray: { r: 128 / 255, g: 128 / 255, b: 128 / 255, a: 1 },
+    grey: { r: 128 / 255, g: 128 / 255, b: 128 / 255, a: 1 },
+    orange: { r: 1, g: 165 / 255, b: 0, a: 1 },
+    purple: { r: 128 / 255, g: 0, b: 128 / 255, a: 1 },
+  }
+  function parseSketchSvgColor(input) {
+    if (typeof input !== 'string') return null
+    const raw = input.trim()
+    if (!raw) return null
+    const lower = raw.toLowerCase()
+    if (Object.prototype.hasOwnProperty.call(SVG_NAMED_COLORS, lower)) {
+      const c = SVG_NAMED_COLORS[lower]
+      return { r: c.r, g: c.g, b: c.b, a: c.a }
+    }
+    const hex = raw.replace(/^#/, '')
+    if (/^[0-9a-fA-F]{3}$/.test(hex) || /^[0-9a-fA-F]{4}$/.test(hex) || /^[0-9a-fA-F]{6}$/.test(hex) || /^[0-9a-fA-F]{8}$/.test(hex)) {
+      return parseSketchColor(raw)
+    }
+    const rgbMatch = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:\.\d+)?|\.\d+))?\s*\)$/i.exec(raw)
+    if (rgbMatch) {
+      return {
+        r: Math.max(0, Math.min(1, Number(rgbMatch[1]) / 255)),
+        g: Math.max(0, Math.min(1, Number(rgbMatch[2]) / 255)),
+        b: Math.max(0, Math.min(1, Number(rgbMatch[3]) / 255)),
+        a: rgbMatch[4] === undefined ? 1 : Math.max(0, Math.min(1, Number(rgbMatch[4]))),
+      }
+    }
+    return null
+  }
   function __makeMSColor(r, g, b, a) {
     const cr = Math.max(0, Math.min(1, Number(r || 0)))
     const cg = Math.max(0, Math.min(1, Number(g || 0)))
@@ -786,11 +826,33 @@ function __createSketchRuntime(figma) {
       green: function () { return cg },
       blue: function () { return cb },
       alpha: function () { return ca },
+      newMutableCounterpart: function () { return __makeMSColor(cr, cg, cb, ca) },
+      immutableModelObject: function () { return __makeMSColor(cr, cg, cb, ca) },
+      fuzzyIsEqual: function (other) {
+        if (!other || typeof other !== 'object') return false
+        const or = typeof other.red === 'function' ? Number(other.red()) : Number(other.r)
+        const og = typeof other.green === 'function' ? Number(other.green()) : Number(other.g)
+        const ob = typeof other.blue === 'function' ? Number(other.blue()) : Number(other.b)
+        const oa = typeof other.alpha === 'function' ? Number(other.alpha()) : (typeof other.a === 'number' ? Number(other.a) : 1)
+        if (!Number.isFinite(or) || !Number.isFinite(og) || !Number.isFinite(ob) || !Number.isFinite(oa)) return false
+        return Math.abs(cr - or) < 0.01 && Math.abs(cg - og) < 0.01 && Math.abs(cb - ob) < 0.01 && Math.abs(ca - oa) < 0.01
+      },
     }
+  }
+  function __msColorWithSVGString(value) {
+    const parsed = parseSketchSvgColor(value)
+    if (!parsed) throw new Error('invalid_value: Invalid Sketch SVG color string "' + String(value) + '"')
+    return __makeMSColor(parsed.r, parsed.g, parsed.b, parsed.a)
   }
   globalThis.MSColor = Object.freeze({
     colorWithRed_green_blue_alpha: function (r, g, b, a) { return __makeMSColor(r, g, b, a) },
     colorWithRGBA: function (r, g, b, a) { return __makeMSColor(r, g, b, a) },
+    colorWithSVGString: __msColorWithSVGString,
+  })
+  globalThis.MSImmutableColor = Object.freeze({
+    colorWithRed_green_blue_alpha: function (r, g, b, a) { return __makeMSColor(r, g, b, a) },
+    colorWithRGBA: function (r, g, b, a) { return __makeMSColor(r, g, b, a) },
+    colorWithSVGString: __msColorWithSVGString,
   })
   globalThis.MSDefaultStyle = Object.freeze({
     defaultStyle: function () {
@@ -871,16 +933,21 @@ function __createSketchRuntime(figma) {
   const pendingSettingWrites = []
   const SETTING_PREFIX = 'sketchSetting:'
   let pendingPrompts = 0
+  const activeTimeouts = new Set()
   let onDrain = null
   let onDrainReject = null
   let drainError = null
 
   function hasPendingWork() {
-    return keepAliveCount > 0 || pendingPrompts > 0
+    return keepAliveCount > 0 || pendingPrompts > 0 || activeTimeouts.size > 0
   }
 
   function isPluginClosedError(error) {
     return String(error && error.message || error).indexOf('__futureox_plugin_closed__') >= 0
+  }
+
+  function isPromptSuspendError(error) {
+    return String(error && error.message || error).indexOf('__futureox_prompt_suspend__') >= 0
   }
 
   function flushAndMaybeClose(error) {
@@ -896,8 +963,39 @@ function __createSketchRuntime(figma) {
       if (failure !== null) { if (fail) fail(failure) }
       else if (cb) cb()
     }
-    if (!writes.length) { settle(); return }
+    if (!writes.length) { Promise.resolve().then(settle); return }
     Promise.all(writes).then(settle, settle)
+  }
+
+  // Track one-shot timers (including skpm/core-js setImmediate -> setTimeout(fn, 0)
+  // used by async/await Sketch bundles) so Sketch commands do not close prematurely.
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  if (typeof origSetTimeout === 'function' && typeof origClearTimeout === 'function') {
+    globalThis.setTimeout = function (callback, delay) {
+      if (typeof callback !== 'function') throw new Error('invalid_value: Plugin timers require a function')
+      const extra = Array.prototype.slice.call(arguments, 2)
+      let timerId
+      const wrapped = function () {
+        activeTimeouts.delete(timerId)
+        try {
+          return callback.apply(undefined, extra)
+        } catch (error) {
+          if (!isPluginClosedError(error) && !isPromptSuspendError(error)) flushAndMaybeClose(error)
+          throw error
+        } finally {
+          flushAndMaybeClose()
+        }
+      }
+      timerId = origSetTimeout(wrapped, delay)
+      activeTimeouts.add(timerId)
+      return timerId
+    }
+    globalThis.clearTimeout = function (id) {
+      activeTimeouts.delete(Number(id))
+      origClearTimeout(id)
+      flushAndMaybeClose()
+    }
   }
 
   async function hydrateSettings() {
@@ -1437,6 +1535,15 @@ function __createSketchRuntime(figma) {
       set hasClippingMask(value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
       setHasClippingMask: function (value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
       isClippingMask: function () { return host('readSketchMask', { id: node.id }).masksSiblings },
+      parentPage: function () {
+        let cur = node
+        let guard = 0
+        while (cur && guard++ < 64) {
+          if (cur.type === 'PAGE') return legacyLayer(cur)
+          cur = cur.parent
+        }
+        return null
+      },
     }
   }
 
@@ -1566,6 +1673,19 @@ function __createSketchRuntime(figma) {
       },
       duplicate: function () { return wrapLayer(node.clone()) },
       remove: function () { node.remove(); return this },
+      getAllInstances: function () {
+        if (node.type !== 'COMPONENT') return []
+        const out = []
+        const pages = figma.root.children || []
+        for (let i = 0; i < pages.length; i++) {
+          const instances = pages[i].findAllWithCriteria({ types: ['INSTANCE'] })
+          for (let j = 0; j < instances.length; j++) {
+            const inst = instances[j]
+            if (inst && inst.mainComponent && inst.mainComponent.id === node.id) out.push(wrapLayer(inst))
+          }
+        }
+        return out
+      },
     }
     selectionLayerNodes.set(layer, node)
     return layer
@@ -1720,6 +1840,76 @@ function __createSketchRuntime(figma) {
       set: function (_t, prop, value) {
         if (prop === 'x') { node.x = Number(value); return true }
         if (prop === 'y') { node.y = Number(value); return true }
+        if (prop === 'width') { node.resize(Math.max(0.01, Number(value)), node.height); return true }
+        if (prop === 'height') { node.resize(node.width, Math.max(0.01, Number(value))); return true }
+        return true
+      },
+    })
+    return proxy
+  }
+  function makeLegacyAbsoluteRect(node) {
+    function readAbs() {
+      const box = node.absoluteBoundingBox
+      if (box && typeof box.x === 'number' && typeof box.y === 'number') {
+        return { x: box.x, y: box.y, width: box.width, height: box.height }
+      }
+      return {
+        x: typeof node.x === 'number' ? node.x : 0,
+        y: typeof node.y === 'number' ? node.y : 0,
+        width: typeof node.width === 'number' ? node.width : 0,
+        height: typeof node.height === 'number' ? node.height : 0,
+      }
+    }
+    function setAbsX(value) {
+      const next = Number(value)
+      if (!Number.isFinite(next)) throw new Error('invalid_value: absoluteRect.rulerX must be a finite number')
+      const parent = node.parent
+      if (!parent || parent.type === 'PAGE' || parent.type === 'DOCUMENT') {
+        node.x = next
+      } else {
+        const cur = readAbs()
+        node.x = Number(node.x || 0) + (next - cur.x)
+      }
+    }
+    function setAbsY(value) {
+      const next = Number(value)
+      if (!Number.isFinite(next)) throw new Error('invalid_value: absoluteRect.rulerY must be a finite number')
+      const parent = node.parent
+      if (!parent || parent.type === 'PAGE' || parent.type === 'DOCUMENT') {
+        node.y = next
+      } else {
+        const cur = readAbs()
+        node.y = Number(node.y || 0) + (next - cur.y)
+      }
+    }
+    const methods = {
+      setRulerX: function (v) { setAbsX(v); return proxy },
+      setRulerY: function (v) { setAbsY(v); return proxy },
+      setX: function (v) { setAbsX(v); return proxy },
+      setY: function (v) { setAbsY(v); return proxy },
+      setWidth: function (v) { node.resize(Math.max(0.01, Number(v)), node.height); return proxy },
+      setHeight: function (v) { node.resize(node.width, Math.max(0.01, Number(v))); return proxy },
+      minX: function () { return readAbs().x },
+      midX: function () { const r = readAbs(); return r.x + r.width / 2 },
+      maxX: function () { const r = readAbs(); return r.x + r.width },
+      minY: function () { return readAbs().y },
+      midY: function () { const r = readAbs(); return r.y + r.height / 2 },
+      maxY: function () { const r = readAbs(); return r.y + r.height },
+      origin: function () { const r = readAbs(); return { x: r.x, y: r.y } },
+      size: function () { const r = readAbs(); return { width: r.width, height: r.height } },
+    }
+    const proxy = new Proxy({}, {
+      get: function (_t, prop) {
+        if (prop in methods) return methods[prop]
+        if (prop === 'rulerX' || prop === 'x') return function () { return readAbs().x }
+        if (prop === 'rulerY' || prop === 'y') return function () { return readAbs().y }
+        if (prop === 'width') return function () { return readAbs().width }
+        if (prop === 'height') return function () { return readAbs().height }
+        return undefined
+      },
+      set: function (_t, prop, value) {
+        if (prop === 'rulerX' || prop === 'x') { setAbsX(value); return true }
+        if (prop === 'rulerY' || prop === 'y') { setAbsY(value); return true }
         if (prop === 'width') { node.resize(Math.max(0.01, Number(value)), node.height); return true }
         if (prop === 'height') { node.resize(node.width, Math.max(0.01, Number(value))); return true }
         return true
@@ -1909,6 +2099,7 @@ function __createSketchRuntime(figma) {
     if (!target || !target.id || target.removed) {
       throw new Error('invalid_value: Layer is not a live scene node')
     }
+    detachedLegacyNodes.delete(target.id)
     if (target.id === parentNode.id) {
       throw new Error('invalid_value: Cannot move a layer into itself')
     }
@@ -1973,6 +2164,19 @@ function __createSketchRuntime(figma) {
     return obj
   }
 
+  // Sketch legacy removeFromParent() detaches a layer without destroying it so
+  // callers can re-insert it via insertLayer_atIndex / addLayer in the same run.
+  // Any layer still detached when the command finishes is removed before close.
+  const detachedLegacyNodes = new Map()
+  function flushDetachedLegacyNodes() {
+    if (!detachedLegacyNodes.size) return
+    const pending = Array.from(detachedLegacyNodes.values())
+    detachedLegacyNodes.clear()
+    for (let i = 0; i < pending.length; i++) {
+      if (pending[i] && !pending[i].removed) pending[i].remove()
+    }
+  }
+
   function legacyLayer(node) {
     if (!node) return null
     if (legacyLayerCache.has(node.id)) return legacyLayerCache.get(node.id)
@@ -2027,13 +2231,14 @@ function __createSketchRuntime(figma) {
         })
       },
       parentGroup: function () {
+        if (detachedLegacyNodes.has(node.id)) return null
         const p = node.parent
         if (!p || p.type === 'DOCUMENT') return null
         return legacyLayer(p)
       },
       layers: function () {
         if (!virtualChildOrder.has(node.id)) {
-          return legacyList((Array.isArray(node.children) ? node.children : []).map(legacyLayer))
+          return legacyList((Array.isArray(node.children) ? node.children : []).filter(function (c) { return !detachedLegacyNodes.has(c.id) }).map(legacyLayer))
         }
         const entries = syncVirtualChildren(node)
         const realById = new Map()
@@ -2044,16 +2249,21 @@ function __createSketchRuntime(figma) {
           if (entries[i].transient) out.push(entries[i].layer)
           else {
             const childNode = realById.get(entries[i].id)
-            if (childNode) out.push(legacyLayer(childNode))
+            if (childNode && !detachedLegacyNodes.has(childNode.id)) out.push(legacyLayer(childNode))
           }
         }
         return legacyList(out)
       },
       cachedArtboards: function () {
-        if (node.type !== 'PAGE') return []
-        return (node.children || []).filter(function (c) { return sketchTypeOf(c) === 'Artboard' }).map(legacyLayer)
+        if (node.type !== 'PAGE') return legacyList([])
+        return legacyList((node.children || []).filter(function (c) { return !detachedLegacyNodes.has(c.id) && sketchTypeOf(c) === 'Artboard' }).map(legacyLayer))
+      },
+      artboards: function () {
+        if (node.type !== 'PAGE') return legacyList([])
+        return legacyList((node.children || []).filter(function (c) { return !detachedLegacyNodes.has(c.id) && sketchTypeOf(c) === 'Artboard' }).map(legacyLayer))
       },
       frame: function () { return makeLegacyLiveFrame(node) },
+      absoluteRect: function () { return makeLegacyAbsoluteRect(node) },
       frameForTransforms: function () {
         const x = typeof node.x === 'number' ? node.x : 0
         const y = typeof node.y === 'number' ? node.y : 0
@@ -2074,11 +2284,20 @@ function __createSketchRuntime(figma) {
         if (!child || child.__transient) return
         const target = child._figmaNode || child
         if (target && typeof node.insertChild === 'function') {
-          const children = Array.isArray(node.children) ? node.children : []
-          const requested = Math.max(0, Math.min(children.length, Number(index || 0)))
-          const current = children.findIndex(function (item) { return item && item.id === target.id })
-          const desired = current >= 0 ? Math.min(requested, Math.max(0, children.length - 1)) : requested
-          const slot = current >= 0 && desired > current ? desired + 1 : desired
+          detachedLegacyNodes.delete(target.id)
+          const allChildren = Array.isArray(node.children) ? node.children : []
+          const attachedOthers = allChildren.filter(function (item) {
+            return item && item.id !== target.id && !detachedLegacyNodes.has(item.id)
+          })
+          const requested = Math.max(0, Math.min(attachedOthers.length, Math.trunc(Number(index || 0))))
+          let slot
+          if (requested >= attachedOthers.length) {
+            slot = allChildren.length
+          } else {
+            const anchorId = attachedOthers[requested].id
+            slot = allChildren.findIndex(function (item) { return item && item.id === anchorId })
+            if (slot < 0) slot = allChildren.length
+          }
           node.insertChild(slot, target)
         }
       },
@@ -2121,14 +2340,23 @@ function __createSketchRuntime(figma) {
       addLayer: function (child) {
         if (!child || child.__transient) return
         const target = child._figmaNode || child
-        if (target && typeof node.appendChild === 'function') node.appendChild(target)
+        if (target && typeof node.appendChild === 'function') {
+          detachedLegacyNodes.delete(target.id)
+          node.appendChild(target)
+        }
       },
       addLayers: function (children) {
         const list = __sketchToArray(children)
         for (let i = 0; i < list.length; i++) obj.addLayer(list[i])
       },
-      removeFromParent: function () { node.remove() },
-      remove: function () { node.remove() },
+      removeFromParent: function () {
+        if (!node || node.type === 'PAGE' || node.type === 'DOCUMENT' || node.removed) return
+        detachedLegacyNodes.set(node.id, node)
+      },
+      remove: function () {
+        detachedLegacyNodes.delete(node.id)
+        node.remove()
+      },
       layerDidEndResize: function () {
         if (node.type !== 'PAGE' && node.type !== 'SECTION' && sketchTypeOf(node) === 'Group') {
           try { host('fitSketchGroup', { id: node.id }) } catch (_e) {}
@@ -2303,6 +2531,14 @@ function __createSketchRuntime(figma) {
     return legacyList((figma.currentPage.selection || []).map(legacyLayer))
   }
 
+  function makeCanvasView() {
+    return {
+      get zoomValue() { return figma.viewport.zoom },
+      set zoomValue(value) { host('sketchCanvasZoom', { zoom: value }) },
+      setZoomValue: function (value) { host('sketchCanvasZoom', { zoom: value }) },
+    }
+  }
+
   function makeDocument() {
     return {
       _figmaNode: figma.root,
@@ -2311,10 +2547,13 @@ function __createSketchRuntime(figma) {
       hash: function () { return figma.root.id || 'local-document' },
       showMessage: function (message) { figma.notify(String(message == null ? '' : message)); return true },
       reloadInspector: function () {},
+      canvasView: makeCanvasView,
       currentPage: function () { return legacyLayer(figma.currentPage) },
       get sketchObject() {
         return {
           reloadInspector: function () {},
+          canvasView: makeCanvasView,
+          pages: function () { return legacyList((figma.root.children || []).map(legacyLayer)) },
           actionsController: function () {
             return {
               actionForID: function (actionId) {
@@ -2384,6 +2623,20 @@ function __createSketchRuntime(figma) {
       get sharedLayerStyles() { return [] },
       get sharedTextStyles() { return [] },
     }
+  }
+
+  // Command context.document represents Sketch's legacy MSDocument where pages()
+  // is a callable NSArray getter, while modern Document.pages remains a plain Array.
+  function makeContextDocument() {
+    const doc = makeDocument()
+    Object.defineProperty(doc, 'pages', {
+      configurable: true,
+      enumerable: true,
+      value: function () {
+        return legacyList((figma.root.children || []).map(legacyLayer))
+      },
+    })
+    return doc
   }
 
   function attachCommon(node, opts) {
@@ -2632,13 +2885,38 @@ function __createSketchRuntime(figma) {
     getInputFromUser: function (msg, opts, cb) {
       const callback = typeof opts === 'function' ? opts : cb
       const options = opts && typeof opts === 'object' ? opts : {}
+      const message = String(msg ?? '')
+      let syncResult = null
+      try {
+        syncResult = host('promptInputSync', { message: message, options: options })
+      } catch (error) {
+        if (isPromptSuspendError(error)) throw error
+        if (typeof callback === 'function') { callback(error, undefined); return undefined }
+        throw error
+      }
+      if (syncResult && syncResult.resolved) {
+        const outcome = syncResult.outcome
+        if (outcome && outcome.ok) {
+          if (typeof callback === 'function') {
+            callback(null, outcome.value)
+            return undefined
+          }
+          return Promise.resolve(outcome.value)
+        }
+        const err = new Error(((outcome && outcome.code) || 'user_cancelled') + ': ' + ((outcome && outcome.message) || 'User cancelled input prompt'))
+        if (typeof callback === 'function') {
+          callback(err, undefined)
+          return undefined
+        }
+        return Promise.reject(err)
+      }
       if (typeof globalThis.__sketchPromptInput !== 'function') {
         const err = new Error('ui_input_unavailable: Interactive UI.getInputFromUser prompt is not available in this host')
         if (typeof callback === 'function') { callback(err, undefined); return undefined }
         throw err
       }
       pendingPrompts += 1
-      return globalThis.__sketchPromptInput(String(msg ?? ''), options).then(function (value) {
+      return globalThis.__sketchPromptInput(message, options).then(function (value) {
         pendingPrompts = Math.max(0, pendingPrompts - 1)
         if (typeof callback === 'function') {
           try { callback(null, value) }
@@ -2814,6 +3092,10 @@ function __createSketchRuntime(figma) {
   const Document = {
     getSelectedDocument: makeDocument,
     getDocuments: function () { return [makeDocument()] },
+    fromNative: function (nativeObj) {
+      if (!nativeObj || nativeObj.type === 'Document') return makeDocument()
+      return dom.fromNative(nativeObj)
+    },
   }
 
   const dom = {
@@ -2899,6 +3181,8 @@ function __createSketchRuntime(figma) {
     ui: UI,
     settings: Settings,
     async: Async,
+    makeContextDocument: makeContextDocument,
+    flushDetachedLegacyNodes: flushDetachedLegacyNodes,
     legacySelection: legacySelection,
     makeNSString: __cocoaBridge.makeNSString,
     hydrateSettings: hydrateSettings,
@@ -3082,7 +3366,7 @@ ${SKETCH_RUNTIME_SHIM}
       }
     }
   }
-  const __doc = __rt.dom.getSelectedDocument()
+  const __doc = __rt.makeContextDocument()
   const __actionContext = (function () {
     const raw = typeof __pluginMeta === 'object' && __pluginMeta && __pluginMeta.actionContext && typeof __pluginMeta.actionContext === 'object'
       ? Object.assign({}, __pluginMeta.actionContext) : null
@@ -3164,6 +3448,7 @@ ${SKETCH_RUNTIME_SHIM}
     await __ret
   }
   await __rt.waitUntilDone()
+  __rt.flushDetachedLegacyNodes()
   figma.closePlugin()
 })().catch(function(error) {
   throw error

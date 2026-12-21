@@ -201,20 +201,25 @@ test('#3283 Figma inline solid paint rows span the inspector and show complete s
 test('#3283/#3287 rendered Figma inspector keeps wide-gamut paint and selection values complete', async () => {
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
   const doc = blank('3283 wide gamut')
+  const frame = node('frame', 0, 0, 200, 140)
+  frame.fills = []
   const shape = node('rectangle', 20, 30, 100, 60)
   shape.fills = [paint('color(srgb 1 0.541 0.282 / 0.8)')]
   const border = stroke('#8291A9')
   border.paint.color = 'color(srgb 1 0.541 0.282 / 0.8)'
   border.paint.opacity = 0.5308
   shape.strokes = [border]
+  frame.children = [shape.id]
+  doc.nodes[frame.id] = frame
   doc.nodes[shape.id] = shape
-  doc.pages[0].children = [shape.id]
+  doc.pages[0].children = [frame.id]
   editor = new Editor(doc)
   editor.select([shape.id])
   const element = mount()
   await act(async () => { root!.render(<Inspector editor={editor!} />) })
   expect(element.querySelector<HTMLInputElement>('.paint-inline-color')?.value).toBe('1 0.541 0.282')
   expect(element.querySelector<HTMLInputElement>('input[aria-label="描边不透明度"]')?.value).toBe('53.08')
+  await act(async () => { editor!.select([frame.id]) })
   const selectionReadout = [...element.querySelectorAll<HTMLInputElement>('.selection-color-row input.color-readout')]
     .find(input => input.value === '1 0.541 0.282')
   expect(selectionReadout).toBeDefined()

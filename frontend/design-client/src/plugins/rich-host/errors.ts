@@ -24,6 +24,15 @@ export class PluginClosed extends Error {
   }
 }
 
+/** Internal sentinel thrown when a synchronous Sketch prompt suspends the current pass for replay. */
+export class PluginPromptSuspend extends Error {
+  readonly code = 'prompt_suspend'
+  constructor() {
+    super('prompt_suspend')
+    this.name = 'PluginPromptSuspend'
+  }
+}
+
 /** Explain a malformed legacy package without parsing it permissively. */
 export function invalidPluginManifestJson(path: string): PluginApiError {
   const sketch = /(?:^|\/)Contents\/Sketch\/manifest\.json$/.test(path)

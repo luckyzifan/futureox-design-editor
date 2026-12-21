@@ -291,7 +291,10 @@ export function CanvasSceneAnnotationsSvg({
                     style={{ cursor: entry.locked ? 'default' : state.tool === 'hand' || spaceHeld ? 'grab' : 'default' }}
                     x={(label.offset.x - 6) / zoom}
                     y={(label.offset.y - 14) / zoom}
-                    width={(Math.max(label.text.length, 1) * 11 + 12) / zoom}
+                    width={Math.min(
+                      Math.max(18 / zoom, state.doc.nodes[entry.id]?.width ?? Infinity),
+                      (Math.max(label.text.length, 1) * 7.5 + 12) / zoom,
+                    )}
                     height={18 / zoom}
                     rx={4 / zoom}
                     fill={label.chip}

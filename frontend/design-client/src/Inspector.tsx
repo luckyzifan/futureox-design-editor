@@ -70,7 +70,7 @@ import { LayoutPanel } from './LayoutPanel'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { hasClosedVectorPath, readVectorFillRule, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
-import { dispatchEditorCommand } from './editor-commands'
+import { convertFigmaContainerType, dispatchEditorCommand } from './editor-commands'
 import { desktopBridge } from './desktop'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
@@ -557,9 +557,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const insideBooleanParent = booleanParent?.booleanOperation ? booleanParent : undefined
   const positionFixedByStack = constraintFlow && !n.sizing?.absolute
   const frameEdgeFields = frameEdges ? <fieldset className="geometry-frame-edges" disabled={positionFixedByStack}>
-    <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label="距画框右边" caption="右"
+    <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label={tr("距画框右边")} caption={locale === 'en' ? 'R' : '右'}
       value={frameEdges.right * units.parentX} onChange={value => writeFrameEdge('right', value)} />
-    <NumberField historyLabel="距画框下边" diagnosticFamily={2} unit="length" label="距画框下边" caption="下"
+    <NumberField historyLabel="距画框下边" diagnosticFamily={2} unit="length" label={tr("距画框下边")} caption={locale === 'en' ? 'B' : '下'}
       value={frameEdges.bottom * units.parentY} onChange={value => writeFrameEdge('bottom', value)} />
   </fieldset> : null
   const angleField = <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={tr("旋转 °")}
@@ -899,7 +899,29 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     <aside className="inspector" data-node-id={n.id} data-node-name={n.name} data-geometry-mode={uiMode} data-sketch-locked={sketchPropertyLock || undefined} aria-label={propertyOwnerLabel(n.name, locale)}>
       <div className={uiMode === 'figma' ? 'panel-tabs property-selection-context' : 'panel-tabs'}>
         {uiMode === 'figma' ? <div className="property-selection-title">
-          <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
+          {(n.kind === 'frame' || n.kind === 'group' || n.kind === 'section') &&
+            !n.component && !n.componentSet && !n.instance && !n.instanceOrigin && !n.booleanOperation && !dormant && !n.graphic ? (
+            <AppSelect<'frame' | 'group' | 'section'>
+              className="figma-container-type"
+              ariaLabel={locale === 'en' ? 'Container type' : '容器类型'}
+              triggerTestId="figma-container-type-select"
+              menuTestId="figma-container-type-menu"
+              disabled={s.busy || editor.interactionActive || layerLocked}
+              value={n.kind}
+              options={([['frame', '画框', 'Frame'], ['group', '编组', 'Group'], ['section', '分区', 'Section']] as const)
+                .map(([target, zh, en]) => ({
+                  value: target,
+                  label: locale === 'en' ? en : zh,
+                  disabled: !canChangeSketchContainer(s.doc, n, constraintParent, target),
+                }))}
+              onChange={next => {
+                if (next === n.kind) return
+                convertFigmaContainerType(editor, next)
+              }}
+            />
+          ) : (
+            <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
+          )}
         </div> : (n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') &&
           !n.component && !n.componentSet && !n.instance && !n.booleanOperation && !dormant ? (
           <AppSelect<string>
@@ -1401,28 +1423,30 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     update(target => { target.booleanOperation = op }, '切换布尔运算')
                   }}
                 >
-                  {booleanOperationLabel(op, locale)}
+                  {booleanOperationLabel(op, locale, uiMode)}
                 </button>
               ))}
             </div>
-            <AppSelect<NonNullable<DesignNode['booleanOperation']>>
-              ariaLabel={tr("布尔运算")}
-              minMenuWidth={180}
-              value={n.booleanOperation}
-              options={[
-                { value: 'compoundNonzero', label: tr("复合路径（非零绕组）") },
-                { value: 'compoundEvenodd', label: tr("复合路径（奇偶规则）") },
-                ...(['union', 'subtract', 'intersect', 'exclude'] as const).map((op) => ({
-                  value: op,
-                  label: booleanOperationLabel(op, locale),
-                })),
-              ]}
-              onChange={(value) =>
-                update((target) => {
-                  target.booleanOperation = value
-                })
-              }
-            />
+            {(uiMode !== 'sketch' || n.booleanOperation === 'compoundNonzero' || n.booleanOperation === 'compoundEvenodd') && (
+              <AppSelect<NonNullable<DesignNode['booleanOperation']>>
+                ariaLabel={tr("布尔运算")}
+                minMenuWidth={180}
+                value={n.booleanOperation}
+                options={[
+                  { value: 'compoundNonzero', label: tr("复合路径（非零绕组）") },
+                  { value: 'compoundEvenodd', label: tr("复合路径（奇偶规则）") },
+                  ...(['union', 'subtract', 'intersect', 'exclude'] as const).map((op) => ({
+                    value: op,
+                    label: booleanOperationLabel(op, locale, uiMode),
+                  })),
+                ]}
+                onChange={(value) =>
+                  update((target) => {
+                    target.booleanOperation = value
+                  })
+                }
+              />
+            )}
             {n.children.length > 0 && (
               <div className="boolean-children-list" data-testid="boolean-children-list">
                 <span className="boolean-children-label">{locale === 'en' ? `Operands (${n.children.length})` : `可逆子层 (${n.children.length})`}</span>

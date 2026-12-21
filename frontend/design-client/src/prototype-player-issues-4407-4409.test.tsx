@@ -214,7 +214,7 @@ describe('#4409 canvas wires and interaction popup', () => {
     expect(editor.state.doc.prototype!.interactions[srcId][0].actions[0].transitionStyle).toBeUndefined()
   })
 
-  test('popup labels after-delay and while-hovering and never writes overlay.transitionStyle', async () => {
+  test('popup labels after-delay and while-hovering and preserves overlay.transitionStyle (#4646)', async () => {
     const { doc, dst } = popupDoc('after-delay', { kind: 'overlay' })
     const editor = makeEditor(doc)
     const srcId = Object.keys(doc.prototype!.interactions)[0]
@@ -232,8 +232,8 @@ describe('#4409 canvas wires and interaction popup', () => {
       overlaySelect.value = 'dissolve'
       overlaySelect.dispatchEvent(new Event('change', { bubbles: true }))
     })
-    expect(editor.state.doc.prototype!.interactions[srcId][0].actions[0].transitionStyle).toBeUndefined()
-    expect(editor.state.doc.prototype!.interactions[srcId][0].actions[0].durationMs).toBe(300)
+    expect(editor.state.doc.prototype!.interactions[srcId][0].actions[0].transitionStyle).toBe('dissolve')
+    expect(editor.state.doc.prototype!.interactions[srcId][0].actions[0].durationMs).toBeUndefined()
     await act(async () => { root.unmount() })
     root = createRoot(host)
     const hoverDoc = popupDoc('while-hovering', { kind: 'navigate', target: dst.id })
