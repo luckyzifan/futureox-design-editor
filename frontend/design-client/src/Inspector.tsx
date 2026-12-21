@@ -792,7 +792,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const canRepeat = !n.mask && n.kind !== 'slice'
   const extraLayerControls = <>
     <VectorBrushPanel editor={editor} node={n} />
-    {(n.pathOffset !== undefined || s.tool === 'offset-path') &&
+    {n.pathOffset !== undefined && s.tool !== 'offset-path' &&
       <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
     <BoardPanel editor={editor} node={n} />
     {(canRepeat || !!n.repeat) && <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
@@ -1004,6 +1004,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll" onContextMenu={handleInspectorRowContextMenu}>
         <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
+        {n.kind !== 'slice' && s.tool === 'offset-path' &&
+          <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} activeTool />}
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {insideBooleanParent && (
           <div className="boolean-parent-banner" data-testid="boolean-parent-banner" data-parent-id={insideBooleanParent.id}>

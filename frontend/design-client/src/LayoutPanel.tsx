@@ -256,7 +256,7 @@ export function LayoutPanel({
           </label>
           {axisRelativeEditable && existingRelative &&
             <NumberField historyLabel={ratioLabel} unit="percent" diagnosticFamily={axis === 'width' ? 3 : 4}
-              label={tr(ratioLabel)} caption={uiMode === 'figma' ? (axis === 'width' ? 'W%' : 'H%') : undefined}
+              label={tr(ratioLabel)} caption={axis === 'width' ? 'W' : 'H'}
               value={(sizing[ratioKey] ?? 1) * 100} min={0} max={10000}
               onChange={value => updateSize({ [ratioKey]: value / 100 })} />}
         </Fragment>

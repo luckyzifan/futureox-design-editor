@@ -204,6 +204,25 @@
 /* #2712: the standalone Sketch player follows the sketch appearance
    preference. Only the player chrome changes; the authored frame paints and
    contrast are untouched. */
+:root[data-sketch-appearance="dark"][data-prototype-window="true"] {
+  --workspace-canvas: #191919;
+  --workspace-panel: #242426;
+  --workspace-text: #ededee;
+  --workspace-muted: #a6a6ac;
+  --workspace-border: #333337;
+  --workspace-field: #303034;
+  --workspace-hover: #38383b;
+  --workspace-selected: #292949;
+  --workspace-accent: #8283ff;
+  --workspace-surface: #242426;
+  --workspace-surface-subtle: #303034;
+  --workspace-bg: #242426;
+  --workspace-ink: #ededee;
+  --workspace-text-muted: #a6a6ac;
+  --workspace-control: #303034;
+  background: #191919;
+  color: #ededee;
+}
 :root[data-sketch-appearance="dark"] {
   color-scheme: dark;
   .prototype-native .prototype-player { background: #191919; color: #ededee; }
@@ -215,11 +234,13 @@
     background: #303034; color: #ededee;
   }
   .prototype-native header button:not(.app-select-trigger),
-  .prototype-native .prototype-window-settings summary {
+  .prototype-native .prototype-window-settings summary,
+  .prototype-native .prototype-window-more summary {
     color: #d9d9de;
   }
   .prototype-native header button:not(.app-select-trigger):hover:not(:disabled),
-  .prototype-native .prototype-window-settings summary:hover {
+  .prototype-native .prototype-window-settings summary:hover,
+  .prototype-native .prototype-window-more summary:hover {
     background: #38383b;
   }
   .prototype-native .prototype-window-settings[open] > div {
