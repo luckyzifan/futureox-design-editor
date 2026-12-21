@@ -1327,15 +1327,33 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // The hidden Sketch mask becomes an active FIG outline; vector endpoint
   // arrowheads remain native FIG vertex strokeCap styles (#2865).
   //
-  // #3598 originally involved a schema-only change. The newer export also
-  // retains anchor constraints, paragraph metrics and a Gaussian blur tag.
+  // #3598 re-pinned a schema-only move. The fingerprint moved again after
+  // 94feab0af when #4366 made every layer with proportionsConstrained also
+  // write targetAspectRatio (198 layers here, each equal to its layer size)
+  // and later schema work (#4381, #4391, #4403, #4407, #4624) grew the
+  // embedded schema from 5402 to 6201 deflated bytes. The decoded message is
+  // identical apart from those 198 aspect-ratio fields, and all 575 blobs
+  // stayed byte-identical. Pin the schema, message payload and blobs
+  // separately so a future move identifies which layer drifted.
   const canvas = figArchive(bytes)['canvas.fig']
   expect(createHash('sha256').update(canvas).digest('hex'))
-    .toBe('d9ba22ba7286663b06647ee9417529196f2958bc12491333f704a0f67d053e53')
+    .toBe('62eedb3d88fe52421f01de2cc31468844a5e011ff0f38410c5c605e563df42f7')
   const schemaLength = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
+  expect(schemaLength).toBe(6201)
+  expect(createHash('sha256').update(canvas.slice(16, 16 + schemaLength)).digest('hex'))
+    .toBe('b552857790a5c45ae4ba2bbb5d44866194c4656c273e1343abdd2d2cfc530be4')
   expect(createHash('sha256').update(canvas.slice(16 + schemaLength)).digest('hex'))
-    .toBe('cad2b9b8c0e6d988e8e131dd974c1bce4195f53a39e82a7e4c250c7018ed8832')
+    .toBe('9f2e1715371a00b6bcc523ad2818bb35fe7ebd7436a4109e6c176e093828c991')
   const message = decodeFig(bytes).data
+  const constrained = message.nodeChanges.filter((n: { proportionsConstrained?: boolean }) =>
+    n.proportionsConstrained === true)
+  const targetAspects = message.nodeChanges.filter((n: { targetAspectRatio?: unknown }) =>
+    n.targetAspectRatio !== undefined)
+  expect(constrained).toHaveLength(198)
+  expect(targetAspects).toEqual(constrained)
+  for (const n of targetAspects as { targetAspectRatio: { value: unknown }; size: unknown }[]) {
+    expect(n.targetAspectRatio).toEqual({ value: n.size })
+  }
   const blobs = (message.blobs as { bytes?: Uint8Array }[]).map(b => Uint8Array.from(b.bytes ?? []))
   const blobHash = () => blobs.reduce((hash, b) => hash.update(b), createHash('sha256')).digest('hex')
   expect(blobHash()).toBe('8deaa67719aed742dec4f8eb8535843506e6112795dc8f0d170642b65d2cced6')
