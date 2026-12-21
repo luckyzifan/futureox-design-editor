@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
+import { dispatchEditorCommand } from './editor-commands'
+import { interfacePreference } from './interface-preference'
 import { blank, node, paint, effect, stroke } from './model'
 import { geometry_json } from './generated/design-kernel/design_kernel'
 
@@ -239,4 +241,41 @@ test('outlining a live Boolean bakes geometry and removes operand descendants at
   expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('union')
   expect(editor.state.doc.nodes[a.id]).toBeDefined()
   expect(editor.state.doc.nodes[b.id]).toBeDefined()
+})
+
+test('#4732 English locale names generated fill and outline layers without renaming sources', async () => {
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+  try {
+    const { editor, a } = fixture(true)
+    a.name = 'Rectangle'
+    await editor.geometry('outline')
+    const group = editor.state.doc.nodes[editor.state.doc.pages[0].children[0]]
+    expect(group.name).toBe('Rectangle')
+    expect(group.children.map(id => editor.state.doc.nodes[id].name))
+      .toEqual(['Rectangle / Fill', 'Rectangle / Outline'])
+
+    const doc = blank('Container outline')
+    const frame = node('frame', 0, 0, 60, 40)
+    frame.name = 'Card Frame'
+    frame.fills = []
+    frame.strokes = [stroke('#111827', 2)]
+    doc.nodes[frame.id] = frame
+    doc.pages[0].children = [frame.id]
+    const containerEditor = new Editor(doc)
+    Object.assign(containerEditor, {
+      runGeometry: async (payload: unknown) => JSON.parse(geometry_json(JSON.stringify(payload))),
+    })
+    containerEditor.select([frame.id])
+    await dispatchEditorCommand(containerEditor, 'outline-stroke')
+    expect(containerEditor.state.selection).toHaveLength(1)
+    const outline = containerEditor.state.doc.nodes[containerEditor.state.selection[0]]
+    expect(outline.kind).toBe('vector')
+    expect(outline.name).toBe('Card Frame / Outline')
+    expect(containerEditor.state.doc.nodes[frame.id].name).toBe('Card Frame')
+    containerEditor.dispose()
+    editor.dispose()
+  } finally {
+    interfacePreference.set({ locale: previous.locale, uiMode: previous.uiMode })
+  }
 })

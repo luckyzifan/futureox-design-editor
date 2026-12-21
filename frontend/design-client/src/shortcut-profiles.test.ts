@@ -213,6 +213,27 @@ describe('bounded keyboard presets', () => {
     expect(drawEntries.find(item => item.id === 'set-tool-brush')?.shortcut).toBe('B')
     expect(drawEntries.find(item => item.id === 'set-tool-code-block')?.shortcut).toBeUndefined()
   })
+  test('#4732 Figma vector edit keeps the latched shortcut context through Pen so B selects Paint bucket', async () => {
+    const design: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma' }
+    const { editor } = fixture()
+    const before = editor.state.doc
+    editor.set({ tool: 'vector' })
+    expect(editor.state.vectorEditLatched).toBe(true)
+    expect(await dispatchEditorShortcut(editor, key('p'), design)).toBe(true)
+    expect(editor.state.tool).toBe('pen')
+    expect(editor.state.vectorEditLatched).toBe(true)
+    expect(await dispatchEditorShortcut(editor, key('b'), design)).toBe(true)
+    expect(editor.state.tool).toBe('paint-bucket')
+    expect(editor.state.vectorEditLatched).toBe(true)
+    expect(editor.state.doc).toBe(before)
+    expect(editor.canUndo).toBe(false)
+    // Outside a latched vector session Pen stays a normal drawing tool.
+    editor.set({ tool: 'select' })
+    expect(editor.state.vectorEditLatched).toBe(false)
+    editor.set({ tool: 'pen' })
+    expect(editor.state.vectorEditLatched).toBe(false)
+    expect(resolveShortcut(key('b'), design)?.command).toBe('set-tool-code-block')
+  })
   test('#4491 Figma vector edit maps B to the paint bucket', async () => {
     const design: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma' }
     const vector: ShortcutContext = { ...design, vectorEdit: true }

@@ -24,7 +24,7 @@ export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, contex
   const contextual: ShortcutContext = {
     ...context,
     ...(context.vectorEdit === undefined && context.uiMode === 'figma' &&
-      vectorEditShortcutActive(state.tool, state.editingVertex, state.editingVertices) ? { vectorEdit: true } : {}),
+      vectorEditShortcutActive(state.tool, state.editingVertex, state.editingVertices, state.vectorEditLatched) ? { vectorEdit: true } : {}),
     ...(context.figjam === undefined && context.uiMode !== 'sketch' && context.profile === 'figma-like'
       ? { figjam: boardShortcutContext(state.tool, state.selection, state.doc) } : {}),
   }

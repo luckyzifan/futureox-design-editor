@@ -2183,9 +2183,10 @@
 }
 .figma-line-height-cell > .menu-select-trigger {
   flex: 0 0 auto;
-  min-width: 66px;
+  min-width: 76px;
   height: 28px;
   padding-inline: 6px;
+  gap: 4px;
 }
 .figma-line-height-cell > .number-field {
   flex: 1;
