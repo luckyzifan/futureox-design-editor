@@ -1,4 +1,5 @@
 import type {Bounds,DesignDocument,Matrix,Point} from './model'
+import { resourceLimits } from './resource-budget'
 import {allParents,scene,unionBounds,multiply,inverse,worldMatrix,translate,type SceneEntry} from './geometry'
 export type SmartTrack={ids:string[];bounds:Bounds}
 export type SmartSelection={ids:string[];boxes:Record<string,Bounds>;x:SmartTrack[];y:SmartTrack[];gapX:number;gapY:number;unevenAxis?:'x'|'y';gapsX?:number[];gapsY?:number[];allowUnevenLine?:boolean}
@@ -85,7 +86,7 @@ function sketchLineSelection(ids: string[], boxes: Record<string, Bounds>): Smar
  * children as freely positioned objects. No retained inference in the file. */
 export function smartSelection(doc:DesignDocument,page:string,ids:string[],publishedEntries?:readonly SceneEntry[],
   allowUnevenLine = false):SmartSelection|null{
-  if(ids.length<2||ids.length>256)return null
+  if(ids.length<2||ids.length>resourceLimits().maxSmartSelectionLayers)return null
   const selected = new Set(ids)
   const entries = (publishedEntries ?? scene(doc,page)).filter(entry => selected.has(entry.id))
   if (entries.length !== ids.length || entries.some(entry => {
@@ -129,7 +130,7 @@ export function smartSelectionForLayer(doc: DesignDocument, page: string, id: st
   const layout = doc.nodes[current.parent]?.layout
   if (layout && layout.mode !== 'none') return null
   const siblings = entries.filter(entry => entry.parent === current.parent)
-  if (siblings.length < 3 || siblings.length > 256) return null
+  if (siblings.length < 3 || siblings.length > resourceLimits().maxSmartSelectionLayers) return null
 
   const models = new Map<string, SmartSelection>()
   for (const axis of ['x', 'y'] as const) {

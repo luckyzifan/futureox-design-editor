@@ -957,7 +957,7 @@ pub struct SketchBlurRamp {
 impl SketchBlurRamp {
     fn validate(&self) -> bool {
         (0. ..=1e6).contains(&self.ellipse)
-            && (2..=MAX_BLUR_STOPS).contains(&self.stops.len())
+            && (2..=crate::capacity::gradient_stops_limit()).contains(&self.stops.len())
             && self.stops.iter().all(|stop| {
                 (0. ..=1.).contains(&stop.offset) && (0. ..=1.).contains(&stop.strength)
             })
@@ -2698,7 +2698,7 @@ impl Node {
                 false,
             ),
             "star" | "polygon" => {
-                let count = self.points.clamp(3, 128) * if self.kind == "star" { 2 } else { 1 };
+                let count = self.points.clamp(3, crate::capacity::shape_points_limit()) * if self.kind == "star" { 2 } else { 1 };
                 let ps = (0..count)
                     .map(|i| {
                         let a = i as f64 * std::f64::consts::TAU / count as f64
@@ -3279,7 +3279,7 @@ impl Document {
                 if self.schema_version < 12 || n.kind != "frame" {
                     return Err("Layout grids require a schema 12 frame".into());
                 }
-                if n.layout_grids.len() > MAX_LAYOUT_GRIDS
+                if n.layout_grids.len() > crate::capacity::layout_grids_limit()
                     || (n.layout_grid.is_some() && !n.layout_grids.is_empty())
                 {
                     return Err("Invalid layout grid list".into());
@@ -3489,7 +3489,7 @@ impl Document {
                         t.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) || t.inverse().is_err()
                     })
                     || !matches!(paint.fit.as_str(), "cover" | "contain" | "stretch")
-                    || paint.stops.len() > MAX_GRADIENT_STOPS
+                    || paint.stops.len() > crate::capacity::gradient_stops_limit()
                 {
                     return Err(format!(
                         "Invalid paint parameters (kind={}, opacity={}, stops={}, transformInvertible={})",
@@ -3689,11 +3689,11 @@ impl Document {
                 || !(0. ..=1.).contains(&n.smoothing)
                 || !n.inner_radius.is_finite()
                 || !(0. ..=1.).contains(&n.inner_radius)
-                || n.points > 128
+                || n.points > crate::capacity::shape_points_limit()
                 || (matches!(n.kind.as_str(), "polygon" | "star") && n.points < 3)
-                || n.fills.len() > 16
-                || n.strokes.len() > 16
-                || n.effects.len() > 16
+                || n.fills.len() > crate::capacity::paint_stack_limit()
+                || n.strokes.len() > crate::capacity::paint_stack_limit()
+                || n.effects.len() > crate::capacity::paint_stack_limit()
             {
                 return Err("Invalid scene node".into());
             }
@@ -4876,7 +4876,7 @@ impl Document {
         if self.schema_version < 1
             || self.name.trim().is_empty()
             || self.name.encode_utf16().count() > 200
-            || self.fonts.len() > 32
+            || self.fonts.len() > crate::capacity::document_font_count_limit()
         {
             return Err("Document limits exceeded".into());
         }
@@ -4941,12 +4941,10 @@ impl Document {
     }
 }
 
-pub(crate) const MAX_FIG_EMBEDDED_IMAGE_URI_BYTES: usize = 12 * 1024 * 1024;
-
 /// Host-owned encoded data-URI ceiling for document-validated and decoded PNG
 /// fills. Sketch archives admit raw image entries up to the shared archive limit
 /// (host `memory_budget / 8`) and `image_rows` streams PNG rows without a whole
-/// float allocation, while `.fig` import retains `MAX_FIG_EMBEDDED_IMAGE_URI_BYTES`.
+/// float allocation, while `.fig` import retains the memory-derived ceiling.
 pub(crate) fn embedded_image_uri_limit(uri: &str) -> usize {
     if uri.starts_with("data:image/png;base64,") {
         let entry = usize::try_from(futureox_design_formats::sketch::archive::max_entry_bytes())
@@ -4954,19 +4952,18 @@ pub(crate) fn embedded_image_uri_limit(uri: &str) -> usize {
         "data:image/png;base64,"
             .len()
             .saturating_add(entry.saturating_div(3).saturating_add(1).saturating_mul(4))
-            .max(MAX_FIG_EMBEDDED_IMAGE_URI_BYTES)
+            .max(crate::capacity::fig_image_data_uri_limit())
     } else {
-        MAX_FIG_EMBEDDED_IMAGE_URI_BYTES
+        crate::capacity::fig_image_data_uri_limit()
     }
 }
 
 /// Strict embedded raster byte validation used at `.fig` import boundaries and
 /// by `Document::validate` for non-stub payloads. Inspects headers only (no full
-/// pixel decode), rejecting unsupported formats, oversized encoded
-/// images, corrupt/truncated headers, oversized dimensions (>8192 or >16M px),
-/// and 16-bit/float bitmaps unless the document is color-managed. An explicit
-/// encoded-sRGB declaration additionally admits only integer 16-bit SDR PNGs;
-/// HDR-tagged, float and non-PNG sources still require management.
+/// pixel decode), rejecting unsupported formats, corrupt/truncated headers,
+/// encoded/dimension/pixel budgets beyond trusted memory limits, and
+/// 16-bit/float bitmaps unless the document is color-managed. An explicit
+/// encoded-sRGB declaration additionally admits only integer 16-bit SDR PNGs.
 pub(crate) fn validate_embedded_image_bytes(
     bytes: &[u8],
     color_managed: bool,
@@ -4976,7 +4973,7 @@ pub(crate) fn validate_embedded_image_bytes(
         bytes,
         color_managed,
         declared_encoded_srgb,
-        MAX_FIG_EMBEDDED_IMAGE_URI_BYTES,
+        crate::capacity::fig_image_data_uri_limit(),
     )
 }
 
@@ -5006,10 +5003,11 @@ pub(crate) fn validate_embedded_image_bytes_with_limit(
     // decoding still enforce their own host-owned budgets.
     let streamed =
         declared_encoded_srgb && !color_managed && mime == "image/png" && bytes.get(28) == Some(&0);
+    let max_dim = crate::capacity::fig_image_dimension_limit();
     let mut limits = image::Limits::default();
     if !streamed {
-        limits.max_image_width = Some(8192);
-        limits.max_image_height = Some(8192);
+        limits.max_image_width = Some(max_dim);
+        limits.max_image_height = Some(max_dim);
     }
     limits.max_alloc = Some((320 * 1024 * 1024).min(crate::capacity::memory_budget_bytes()));
     reader.limits(limits);
@@ -5017,14 +5015,16 @@ pub(crate) fn validate_embedded_image_bytes_with_limit(
         .into_decoder()
         .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
     let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || (!streamed && (width > 8192 || height > 8192)) {
+    if width == 0 || height == 0 || (!streamed && (width > max_dim || height > max_dim)) {
         return Err("Image exceeds maximum supported dimensions".into());
     }
     if streamed {
         if u64::from(width) * 16 > crate::capacity::memory_budget_bytes() / 8 {
             return Err("PNG scanline exceeds the available working memory".into());
         }
-    } else if u64::from(width).saturating_mul(u64::from(height)) > 16_777_216 {
+    } else if u64::from(width).saturating_mul(u64::from(height))
+        > crate::capacity::fig_image_pixels_limit()
+    {
         return Err("Image exceeds maximum supported pixel budget".into());
     }
     let color_type = decoder.color_type();

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { unzipSync } from 'fflate'
 import { afterEach, expect, test, vi } from 'vitest'
-import { ALL_ASSETS_BUDGET_REASON, ALL_ASSETS_CANCEL_REASON, ALL_ASSETS_CONFLICT_REASON, planAllAssets } from './all-assets-plan'
+import { ALL_ASSETS_BUDGET_REASON, ALL_ASSETS_CANCEL_REASON, ALL_ASSETS_CONFLICT_REASON, ALL_ASSETS_PIXEL_BUDGET, planAllAssets } from './all-assets-plan'
 import { allAssetsManifest, allAssetsStatusText, allAssetsZip, encodeAllAssetTask, mergeAllAssetRuns, runAllAssets, sha256Hex, type AllAssetEncoder } from './all-assets-run'
 import { defaultColorSettings } from './color'
 import type { KernelOptions } from './kernel/client'
@@ -219,16 +219,18 @@ test('name collisions, the pixel budget, cancellation, failure and retry stay pe
   expect(allAssetsStatusText(cancelled, true)).toContain('not delivered 2')
   expect(cancelled.items[1].message).toBe(ALL_ASSETS_CANCEL_REASON)
 
-  const hugeA = node('rectangle', 0, 0, 3000, 3000)
-  const hugeB = node('rectangle', 0, 0, 3000, 3000)
-  hugeA.exportSettings = [{ id: 'a', format: 'png', scale: 2, suffix: '@a' }]
-  hugeB.exportSettings = [{ id: 'b', format: 'png', scale: 2, suffix: '@b' }]
+  const hugeCount = Math.ceil(ALL_ASSETS_PIXEL_BUDGET / 36_000_000) + 1
   const budgetDoc = blank('budget')
   budgetDoc.schemaVersion = 10
-  budgetDoc.nodes = { [hugeA.id]: hugeA, [hugeB.id]: hugeB }
-  budgetDoc.pages[0].children = [hugeA.id, hugeB.id]
+  for (let index = 0; index < hugeCount; index++) {
+    const huge = node('rectangle', 0, 0, 3000, 3000)
+    huge.exportSettings = [{ id: `huge-${index}`, format: 'png', scale: 2, suffix: `@huge-${index}` }]
+    budgetDoc.nodes[huge.id] = huge
+    budgetDoc.pages[0].children.push(huge.id)
+  }
   const budgetPlan = planAllAssets(budgetDoc, { scope: 'page', pageId: budgetDoc.pages[0].id, revision: 1 })
-  expect(budgetPlan.tasks.reduce((sum, task) => sum + task.pixelCount, 0)).toBeGreaterThan(64_000_000)
+  expect(budgetPlan.tasks.every(task => task.executable)).toBe(true)
+  expect(budgetPlan.tasks.reduce((sum, task) => sum + task.pixelCount, 0)).toBeGreaterThan(ALL_ASSETS_PIXEL_BUDGET)
   let budgetCalls = 0
   const blocked = await runAllAssets({
     document: budgetDoc,
@@ -240,7 +242,7 @@ test('name collisions, the pixel budget, cancellation, failure and retry stay pe
   expect(budgetCalls).toBe(0)
   expect(blocked.complete).toBe(false)
   expect(blocked.items.every(item => item.status === 'blocked' && item.message === ALL_ASSETS_BUDGET_REASON)).toBe(true)
-  expect(allAssetsStatusText(blocked, false)).toContain('未交付 2')
+  expect(allAssetsStatusText(blocked, false)).toContain(`未交付 ${hugeCount}`)
 })
 
 test('wide-gamut presets fail individually and do not clip the batch into a success', async () => {

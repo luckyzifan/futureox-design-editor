@@ -76,7 +76,7 @@ describe('production rich clipboard adapter', () => {
   it('bounds bytes before reading or allocating a payload, and checks MIME consistency', async () => {
     const payload = { size: MAX_CLIPBOARD_BYTES + 1, type: 'text/plain', text: vi.fn(), arrayBuffer: vi.fn() } as unknown as Blob
     browser({ read: async () => [item({ 'text/plain': payload })] })
-    await expect(readEditorClipboard()).rejects.toThrow('32 MiB'); expect(payload.text).not.toHaveBeenCalled()
+    await expect(readEditorClipboard()).rejects.toThrow(`${Math.round(MAX_CLIPBOARD_BYTES / 1024 / 1024)} MiB`); expect(payload.text).not.toHaveBeenCalled()
     browser({ read: async () => [item({ 'image/png': text('bad', 'image/jpeg') })] })
     await expect(readEditorClipboard()).rejects.toThrow('MIME')
     browser({ read: async () => Array.from({ length: 17 }, () => item({})) })

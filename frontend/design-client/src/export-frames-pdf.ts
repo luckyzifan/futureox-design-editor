@@ -1,4 +1,5 @@
 import { exportRasterBatch, filename } from './export'
+import { resourceLimits } from './resource-budget'
 import { bytesToDataUrl } from './shared/encoding'
 import { pdfVectorIssues, rotatedFrameViewport } from './export-metadata'
 import { realPages } from './fig-document'
@@ -41,8 +42,9 @@ export interface ExportablePdfFrame {
 export type FramePdfBlock = 'bounds' | 'extended-srgb' | 'linear-hdr' | 'inspection'
 export type FramePdfQuality = 'high' | 'medium' | 'low'
 export const FRAME_PDF_SCALES: Readonly<Record<FramePdfQuality, number>> = { high: 2, medium: 1.5, low: 1 }
-export const MAX_PDF_BOOK_FRAMES = 512
-export const MAX_PDF_BOOK_BYTES = 64 * 1024 * 1024
+const pdfBookLimits = resourceLimits()
+export const MAX_PDF_BOOK_FRAMES = pdfBookLimits.maxPdfBookFrames
+export const MAX_PDF_BOOK_BYTES = pdfBookLimits.maxPdfBookBytes
 const MAX_PDF_SIDE_POINTS = 14400
 
 function frameBlock(width: number, height: number, issues: readonly string[]): FramePdfBlock | undefined {

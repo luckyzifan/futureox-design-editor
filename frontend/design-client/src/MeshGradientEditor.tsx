@@ -5,6 +5,7 @@ import { PendingEditContext } from './pending-edit-context'
 import {
   createMeshPreset,
   defaultMeshGradient,
+  MAX_MESH_AXIS,
   meshCssPreviewBackground,
   resizeMeshGradient,
   type MeshGradient,
@@ -315,7 +316,7 @@ export function MeshGradientEditor({
           label={tr('网格行数')}
           value={mesh.rows}
           min={2}
-          max={8}
+          max={MAX_MESH_AXIS}
           step={1}
           onChange={rows => {
             setSelectedIndex(0)
@@ -327,7 +328,7 @@ export function MeshGradientEditor({
           label={tr('网格列数')}
           value={mesh.columns}
           min={2}
-          max={8}
+          max={MAX_MESH_AXIS}
           step={1}
           onChange={columns => {
             setSelectedIndex(0)

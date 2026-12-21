@@ -6,6 +6,7 @@ import { blank, node } from '../model'
 import { attachDesktopAutomation, type DesktopAutomationRequest, type DesktopAutomationTransport, type BridgeDependencies } from './bridge'
 import type { AutomationResponse } from './types'
 import type { captureDesignPreview } from './export'
+import { RASTER_LIMITS } from './raster'
 const cleanups: Array<() => void> = []
 afterEach(() => { cleanups.splice(0).reverse().forEach(fn => fn()); vi.restoreAllMocks() })
 function fixture(capturePreview?: typeof captureDesignPreview, host?: BridgeDependencies['host'], captureRaster?: BridgeDependencies['captureRaster'], captureSvgArtifact?: BridgeDependencies['captureSvgArtifact'], exportFiles?: BridgeDependencies['exportFiles']) {
@@ -300,10 +301,11 @@ describe('raster deadlines and bounded retention', () => {
   })
   it('preflights artifact count, expires handles, and cannot use foreign/expired bytes', async () => {
     const capture = vi.fn(async () => rasterResult()), f = fixture(undefined, undefined, capture)
+    const artifactLimit = RASTER_LIMITS.artifacts
     const first = await f.call('raster.export') as any
-    for (let i = 1; i < 32; i++) expect(await f.call('raster.export')).toMatchObject({ ok: true })
+    for (let i = 1; i < artifactLimit; i++) expect(await f.call('raster.export')).toMatchObject({ ok: true })
     expect(await f.call('raster.export')).toMatchObject({ ok: false, error: { code: 'ARTIFACT_LIMIT' } })
-    expect(capture).toHaveBeenCalledTimes(32)
+    expect(capture).toHaveBeenCalledTimes(artifactLimit)
     const now = Date.now(); vi.spyOn(Date, 'now').mockReturnValue(now + 300001)
     expect(await f.call('raster.read', { artifactId: first.result.files[0].artifactId })).toMatchObject({ ok: false, error: { code: 'ARTIFACT_NOT_FOUND' } })
     expect(await f.call('raster.export')).toMatchObject({ ok: true })

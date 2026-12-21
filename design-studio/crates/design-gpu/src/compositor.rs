@@ -2401,7 +2401,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         } else if kind == 3 && p.sketch_cover_fill_footprint {
             u[186] = -1.;
         }
-        if p.stops.len() > futureox_design_kernel::scene::MAX_GRADIENT_STOPS {
+        if p.stops.len() > futureox_design_kernel::capacity::gradient_stops_limit() {
             return Err("Gradient stop budget exceeded".into());
         }
         let fit = ["cover", "contain", "stretch"]
@@ -2628,7 +2628,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         {
             let mut stops: Vec<_> = p.stops.iter().collect();
             stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-            if stops.len() > futureox_design_kernel::scene::MAX_GRADIENT_STOPS {
+            if stops.len() > futureox_design_kernel::capacity::gradient_stops_limit() {
                 return Err("Gradient stop budget exceeded".into());
             }
             let mut values = vec![0f32; stops.len() * 8];

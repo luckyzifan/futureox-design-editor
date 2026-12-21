@@ -1,4 +1,5 @@
 import { pruneAnimations } from './animation'
+import { resourceLimits } from './resource-budget'
 import { cloneValue } from './draft'
 import { immutableDocument } from './immutable-document'
 import { svgEmbeddedFonts } from './svg-font-embedding'
@@ -1149,7 +1150,7 @@ export type LayerExportRunOptions = {
   svgSimplifyStroke?: boolean
 }
 
-export const MAX_RASTER_BATCH_PIXELS = 64e6
+export const MAX_RASTER_BATCH_PIXELS = resourceLimits().maxRasterBatchPixels
 
 export type ExportSession = {
   exportImage: (
@@ -1381,7 +1382,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       return kernelExportPlan(box, scale)
     })
     if (plans.reduce((pixels, plan) => pixels + plan.width * plan.height, 0) > MAX_RASTER_BATCH_PIXELS)
-      throw new Error('批量导出总尺寸超过 6400 万像素，请拆分批次')
+      throw new Error(`批量导出总尺寸超过 ${MAX_RASTER_BATCH_PIXELS} 像素，请拆分批次`)
     // Read the authored policy before repeat or material projection can
     // remove the selected ID. Composite selections keep their full bounds.
     const layer = target.kind === 'selection' && target.nodeIds.length === 1 ? authored.nodes[target.nodeIds[0]] : undefined

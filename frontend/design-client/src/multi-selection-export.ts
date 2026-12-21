@@ -19,6 +19,7 @@ import {
   transcodePngBlob,
 } from './export-transcode'
 import type { DesignDocument, ExportSetting } from './model'
+import { resourceLimits } from './resource-budget'
 
 export type MultiSelectionExportFile = { name: string; blob: Blob }
 
@@ -37,7 +38,7 @@ type Row = {
   isVector: boolean
 }
 
-const MAX_BATCH_PIXELS = 64_000_000
+const MAX_BATCH_PIXELS = resourceLimits().maxRasterBatchPixels
 
 /** Build every export file for the selected layers' presets, honoring each
  * row's format, scale, suffix, and raster options. All validation happens

@@ -4,12 +4,14 @@ import { configureIsolatedSession } from '../src/isolated-session.mjs'
 import { exportFileByteLimit, MAX_ARCHIVE_EXPORT_FILE_BYTES, MAX_EXPORT_FILE_BYTES } from '../src/export-save.mjs'
 import { desktopText } from '../src/native-locale.mjs'
 
-test('#4650 exportFileByteLimit admits large .fig/.sketch archives up to 512 MiB while keeping 64 MiB for ordinary assets', () => {
-  assert.equal(exportFileByteLimit('fig', 512 * 1024 * 1024), MAX_ARCHIVE_EXPORT_FILE_BYTES)
-  assert.equal(exportFileByteLimit('sketch', 512 * 1024 * 1024), MAX_ARCHIVE_EXPORT_FILE_BYTES)
-  assert.equal(exportFileByteLimit('fig', 256 * 1024 * 1024), 256 * 1024 * 1024)
-  assert.equal(exportFileByteLimit('png', 512 * 1024 * 1024), MAX_EXPORT_FILE_BYTES)
-  assert.equal(exportFileByteLimit('svg', 512 * 1024 * 1024), MAX_EXPORT_FILE_BYTES)
+test('#4650 exportFileByteLimit derives archive and ordinary asset limits from the trusted host budget', () => {
+  assert.equal(exportFileByteLimit('fig', MAX_ARCHIVE_EXPORT_FILE_BYTES + 1), MAX_ARCHIVE_EXPORT_FILE_BYTES)
+  assert.equal(exportFileByteLimit('sketch', MAX_ARCHIVE_EXPORT_FILE_BYTES + 1), MAX_ARCHIVE_EXPORT_FILE_BYTES)
+  assert.equal(exportFileByteLimit('fig', 1024), MAX_ARCHIVE_EXPORT_FILE_BYTES)
+  assert.equal(exportFileByteLimit('png', MAX_ARCHIVE_EXPORT_FILE_BYTES + 1), MAX_EXPORT_FILE_BYTES)
+  assert.equal(exportFileByteLimit('svg', MAX_ARCHIVE_EXPORT_FILE_BYTES + 1), MAX_EXPORT_FILE_BYTES)
+  assert.ok(MAX_ARCHIVE_EXPORT_FILE_BYTES >= 512 * 1024 * 1024)
+  assert.ok(MAX_EXPORT_FILE_BYTES >= 64 * 1024 * 1024)
 })
 
 function makeIsolatedHarness({ locale = 'en', maxArchiveDownloadBytes } = {}) {

@@ -32,7 +32,7 @@ impl Fade {
         self.from.iter().chain(&self.to).all(|v| v.abs() <= 1000.)
             && (self.to[0] - self.from[0]).hypot(self.to[1] - self.from[1]) > 1e-6
             && (self.ellipse == 0. || (1e-4..=1e4).contains(&self.ellipse))
-            && (2..=crate::scene::MAX_GRADIENT_STOPS).contains(&self.stops.len())
+            && (2..=crate::capacity::gradient_stops_limit()).contains(&self.stops.len())
             && self
                 .stops
                 .iter()
@@ -46,7 +46,7 @@ impl Fade {
     pub(crate) fn read(context: &Value) -> Option<Box<Self>> {
         let g = &context["gradient"];
         let stops = g["stops"].as_array()?;
-        if !(2..=crate::scene::MAX_GRADIENT_STOPS).contains(&stops.len()) {
+        if !(2..=crate::capacity::gradient_stops_limit()).contains(&stops.len()) {
             return None;
         }
         let fade = Self {

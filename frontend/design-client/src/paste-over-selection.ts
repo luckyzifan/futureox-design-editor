@@ -10,8 +10,9 @@ import { importClipboardDependencies, importDefinitions, insertInstance, remapRe
 import { remapDesignDependencies } from './design-system'
 import type { ShortcutProfile } from './shortcut-profiles'
 import { utf8ByteLength } from './shared/encoding'
+import { resourceLimits } from './resource-budget'
 
-const MAX_BYTES = 32 * 1024 * 1024, MAX_TARGETS = 64
+const MAX_BYTES = resourceLimits().maxClipboardPacketBytes, MAX_TARGETS = resourceLimits().maxBatchPasteRoots
 export function planPasteOverSelection(before: DesignDocument, pageId: string, selection: readonly string[], serialized: string, profile: ShortcutProfile) {
   try { return buildPlan(before, pageId, selection, serialized, profile) }
   finally { activateDocumentFonts(before) }
@@ -19,7 +20,7 @@ export function planPasteOverSelection(before: DesignDocument, pageId: string, s
 function buildPlan(before: DesignDocument, pageId: string, selection: readonly string[], serialized: string, _profile: ShortcutProfile) {
   const parents = allParents(before), unique = [...new Set(selection)]
   if (!unique.length) throw Error('请选择覆盖粘贴的目标图层')
-  if (unique.length > MAX_TARGETS) throw Error('一次覆盖粘贴最多支持 64 个目标')
+  if (unique.length > MAX_TARGETS) throw Error(`一次覆盖粘贴最多支持 ${MAX_TARGETS} 个目标`)
   for (const id of unique) {
     const path = interactivePath(before, pageId, id, false, parents)
     if (!path.length) throw Error('粘贴目标包含隐藏、锁定或无效图层')
@@ -27,9 +28,9 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
   }
   const targets = unique.filter(id => !interactivePath(before, pageId, id, false, parents).slice(0, -1).some(parent => unique.includes(parent)))
   // Figma paste-over expands to every outer selected target, as Sketch does.
-  if (targets.length > MAX_TARGETS) throw Error('一次覆盖粘贴最多支持 64 个目标')
+  if (targets.length > MAX_TARGETS) throw Error(`一次覆盖粘贴最多支持 ${MAX_TARGETS} 个目标`)
   const bytes = utf8ByteLength(serialized)
-  if (bytes * targets.length > MAX_BYTES) throw Error('覆盖粘贴展开内容超过 32 MiB，请减少目标或剪贴板内容')
+  if (bytes * targets.length > MAX_BYTES) throw Error(`覆盖粘贴展开内容超过 ${Math.round(MAX_BYTES / 1024 / 1024)} MiB，请减少目标或剪贴板内容`)
   const value = JSON.parse(serialized)
   if (value?.format !== 'forma-nodes' || value.version !== 1 || !Array.isArray(value.roots) || !value.roots.length || value.roots.some((id: unknown) => typeof id !== 'string')) throw Error('不支持的图层剪贴板')
   const source = prepareDocumentForEditing(value.document), roots = [...new Set(value.roots as string[])]

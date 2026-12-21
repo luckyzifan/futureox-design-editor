@@ -20,7 +20,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const MAX_FONT_BYTES: usize = 20 * 1024 * 1024;
+pub fn max_font_bytes() -> usize {
+    futureox_design_runtime::capacity::document_font_bytes_limit()
+}
 #[derive(Clone, Copy)]
 struct Limits {
     entries: usize,
@@ -148,7 +150,7 @@ struct ScanState {
 
 /// Cache format version. Bump when `CachedFile` or `Font` changes shape; an
 /// older or newer version is ignored and rebuilt instead of misread.
-const FONT_CACHE_VERSION: u32 = 1;
+const FONT_CACHE_VERSION: u32 = 2;
 const FONT_CACHE_MAX_ENTRIES: usize = 4096;
 /// Bound on the on-disk cache. Font metadata for a few thousand faces fits
 /// comfortably; a larger result is not written rather than truncated silently.
@@ -921,7 +923,7 @@ impl FontCatalog {
         let limit = if grant.collection {
             font_collection::MAX_COLLECTION_BYTES
         } else {
-            MAX_FONT_BYTES
+            max_font_bytes()
         };
         let bytes = storage::read_bounded(&grant.path, limit).map_err(|_| stale())?;
         // Cached grants written by pre-fix x86 SHA-NI builds carry the legacy
@@ -1189,7 +1191,7 @@ impl ScanSession {
         let read_limit = if ["ttc", "otc"].contains(&extension) {
             font_collection::MAX_COLLECTION_BYTES
         } else {
-            MAX_FONT_BYTES
+            max_font_bytes()
         };
         if file_len > read_limit as u64 {
             self.output.skipped_too_large += 1;
@@ -1550,7 +1552,7 @@ mod tests {
         fs::write(f.0.join("invalid.otf"), b"not a font").unwrap();
         fs::File::create(f.0.join("oversized.ttf"))
             .unwrap()
-            .set_len(MAX_FONT_BYTES as u64 + 1)
+            .set_len(max_font_bytes() as u64 + 1)
             .unwrap();
         let result = FontCatalog::for_directories(vec![f.0.clone()])
             .list()
@@ -2153,7 +2155,7 @@ mod tests {
             assert_eq!(listed.fonts.len(), 1, "case {index}");
             let rebuilt: serde_json::Value =
                 serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
-            assert_eq!(rebuilt["version"], 1);
+            assert_eq!(rebuilt["version"], 2);
             assert_eq!(rebuilt["platform"], std::env::consts::OS);
         }
     }

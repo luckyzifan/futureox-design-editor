@@ -1,6 +1,12 @@
 use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
+fn max_host_fonts() -> usize { crate::capacity::host_font_count_limit() }
+fn max_host_font_bytes() -> usize { crate::capacity::host_font_bytes_limit() }
+fn max_host_font_total_bytes() -> usize { crate::capacity::host_font_total_bytes_limit() }
+fn max_platform_fonts() -> usize { crate::capacity::platform_font_count_limit() }
+fn max_platform_families() -> usize { crate::capacity::platform_family_limit() }
+fn max_platform_payload_bytes() -> usize { crate::capacity::platform_font_payload_limit() }
 
 impl Fonts {
     /// Enable locally owned UI glyphs for the native desktop rendering lanes.
@@ -128,8 +134,8 @@ impl Fonts {
         data: &[u8],
         index: u32,
     ) -> Result<String, String> {
-        if data.len() > MAX_HOST_FONT_BYTES {
-            return Err("Host font file exceeds 20 MiB".into());
+        if data.len() > max_host_font_bytes() {
+            return Err(format!("Host font file exceeds {} MiB", max_host_font_bytes() / (1024 * 1024)));
         }
         let face = ttf_parser::Face::parse(data, index)
             .map_err(|_| format!("Font face {index} missing from host font"))?;
@@ -148,10 +154,10 @@ impl Fonts {
     pub fn install_local_fonts_json(&mut self, json: &str) -> Result<usize, String> {
         let inputs: Vec<LocalFontInput> =
             serde_json::from_str(json).map_err(|_| "Invalid local font payload")?;
-        if inputs.len() > MAX_HOST_FONTS + MAX_PLATFORM_FONTS {
+        if inputs.len() > max_host_fonts() + max_platform_fonts() {
             return Err(format!(
                 "At most {} host fonts are supported",
-                MAX_HOST_FONTS + MAX_PLATFORM_FONTS
+                max_host_fonts() + max_platform_fonts()
             ));
         }
         // A face whose file an earlier payload entry carried shares the
@@ -193,8 +199,8 @@ impl Fonts {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(input.data.as_bytes())
                     .map_err(|_| "Invalid host font base64")?;
-                if bytes.len() > MAX_HOST_FONT_BYTES {
-                    return Err("Host font file exceeds 20 MiB".into());
+                if bytes.len() > max_host_font_bytes() {
+                    return Err(format!("Host font file exceeds {} MiB", max_host_font_bytes() / (1024 * 1024)));
                 }
                 let face = ttf_parser::Face::parse(&bytes, input.index)
                     .map_err(|_| format!("Font face {} missing from host font", input.index))?;
@@ -277,15 +283,15 @@ impl Fonts {
         let digest = futureox_design_native_accel::sha256_digest(bytes.as_slice());
         let id = host_font_id(digest, index);
         if !self.local.faces.contains_key(&id) {
-            if self.document_face_count() >= MAX_HOST_FONTS {
-                return Err(format!("At most {MAX_HOST_FONTS} host fonts are supported"));
+            if self.document_face_count() >= max_host_fonts() {
+                return Err(format!("At most {} host fonts are supported", max_host_fonts()));
             }
             let total = self
                 .local
                 .total_bytes
                 .checked_add(bytes.len())
                 .ok_or_else(|| "Host font budget overflow".to_string())?;
-            if total > MAX_HOST_FONT_TOTAL_BYTES {
+            if total > max_host_font_total_bytes() {
                 return Err("Host fonts exceed their total byte budget".into());
             }
             self.local.total_bytes = total;
@@ -347,15 +353,15 @@ impl Fonts {
             self.refresh_resources_stamp();
             return Ok(id);
         }
-        if self.document_face_count() >= MAX_HOST_FONTS {
-            return Err(format!("At most {MAX_HOST_FONTS} host fonts are supported"));
+        if self.document_face_count() >= max_host_fonts() {
+            return Err(format!("At most {} host fonts are supported", max_host_fonts()));
         }
         let total = self
             .local
             .total_bytes
             .checked_add(bytes.len())
             .ok_or_else(|| "Host font budget overflow".to_string())?;
-        if total > MAX_HOST_FONT_TOTAL_BYTES {
+        if total > max_host_font_total_bytes() {
             return Err("Host fonts exceed their total byte budget".into());
         }
         for key in keys {
@@ -384,9 +390,10 @@ impl Fonts {
         if !self.local.faces.contains_key(&id) {
             // Platform fallbacks have their own face and payload budget and
             // must not consume the document-font slots.
-            if self.local.platform_fallbacks.len() >= MAX_PLATFORM_FONTS {
+            if self.local.platform_fallbacks.len() >= max_platform_fonts() {
                 return Err(format!(
-                    "At most {MAX_PLATFORM_FONTS} platform fallback fonts are supported"
+                    "At most {} platform fallback fonts are supported",
+                    max_platform_fonts()
                 ));
             }
             // Sibling faces of one file (TTC Regular+Bold, shared payload
@@ -405,7 +412,7 @@ impl Fonts {
                         .platform_bytes
                         .checked_add(bytes.len())
                         .ok_or_else(|| "Platform font budget overflow".to_string())?;
-                    if platform_total > MAX_PLATFORM_PAYLOAD_BYTES {
+                    if platform_total > max_platform_payload_bytes() {
                         return Err("Platform fallback fonts exceed their total byte budget".into());
                     }
                     self.local.platform_bytes = platform_total;
@@ -567,7 +574,7 @@ impl Fonts {
     /// `load_local_fonts` so a WASM renderer installs the same runtime faces
     /// the native lane used. Switching documents produces a new payload.
     pub(crate) fn host_font_payload_json(&self) -> String {
-        const MAX_PAYLOAD_BYTES: usize = 24 * 1024 * 1024;
+        let payload_limit = max_host_font_total_bytes();
         if !self.local_source_fonts {
             return "[]".into();
         }
@@ -579,7 +586,7 @@ impl Fonts {
         let mut seen = BTreeSet::new();
         let mut total = 0usize;
         for name in &names {
-            if entries.len() >= MAX_HOST_FONTS || name.is_empty() || name.chars().count() > 200 {
+            if entries.len() >= max_host_fonts() || name.is_empty() || name.chars().count() > 200 {
                 continue;
             }
             let Some(id) = self.local_face_id(name).map(str::to_owned) else {
@@ -591,7 +598,7 @@ impl Fonts {
             let Some(face) = self.local.faces.get(&id) else {
                 continue;
             };
-            if total + face.bytes.len() > MAX_PAYLOAD_BYTES {
+            if total + face.bytes.len() > payload_limit {
                 continue;
             }
             let Ok(parsed) = ttf_parser::Face::parse(&face.bytes, face.index) else {
@@ -623,13 +630,13 @@ impl Fonts {
         }
         if !self.retained_source_font_names().is_empty() {
             for id in &self.local.sketch_system_fallbacks {
-                if entries.len() >= MAX_HOST_FONTS || !seen.insert(id.clone()) {
+                if entries.len() >= max_host_fonts() || !seen.insert(id.clone()) {
                     continue;
                 }
                 let Some(face) = self.local.faces.get(id) else {
                     continue;
                 };
-                if total + face.bytes.len() > MAX_PAYLOAD_BYTES {
+                if total + face.bytes.len() > payload_limit {
                     continue;
                 }
                 let Ok(parsed) = ttf_parser::Face::parse(&face.bytes, face.index) else {
@@ -673,7 +680,7 @@ impl Fonts {
     /// is session-scoped: the renderer installs it once and
     /// `install_local_fonts_json` keeps it across document payloads.
     pub(crate) fn host_platform_font_payload_json(&self) -> PlatformFontPayload {
-        self.host_platform_font_payload_json_within(MAX_PLATFORM_PAYLOAD_BYTES)
+        self.host_platform_font_payload_json_within(max_platform_payload_bytes())
     }
     pub(super) fn host_platform_font_payload_json_within(
         &self,
@@ -704,12 +711,12 @@ impl Fonts {
             // A sibling of a carried file adds no bytes; a sibling of a
             // dropped file must drop too or its reference would dangle.
             let shared = carried_files.contains(&face.digest);
-            if entries.len() >= MAX_PLATFORM_FONTS {
+            if entries.len() >= max_platform_fonts() {
                 report.dropped += 1;
                 continue;
             }
             if !shared
-                && (face.bytes.len() > MAX_HOST_FONT_BYTES || total + face.bytes.len() > limit)
+                && (face.bytes.len() > max_host_font_bytes() || total + face.bytes.len() > limit)
             {
                 report.dropped += 1;
                 dropped_files.insert(face.digest);
@@ -808,7 +815,7 @@ impl Fonts {
         let Ok(spec): Result<PlatformFallbackSpec, _> = serde_json::from_str(spec) else {
             return 0;
         };
-        if spec.families.is_empty() || spec.families.len() > MAX_PLATFORM_FAMILIES {
+        if spec.families.is_empty() || spec.families.len() > max_platform_families() {
             return 0;
         }
         let dir_key = |dir: &PathBuf| {
@@ -987,7 +994,7 @@ impl Fonts {
         // the read budget allows the stem pass and the name-table pass of the
         // same session to touch the same large collections again.
         let read_budget = if platform_fallback {
-            2 * MAX_PLATFORM_PAYLOAD_BYTES
+            2 * max_platform_payload_bytes()
         } else {
             64 * 1024 * 1024
         };
@@ -1005,9 +1012,9 @@ impl Fonts {
             // fallback faces never consume the document-font slots, and vice
             // versa.
             let (installed, limit) = if platform_fallback {
-                (self.local.platform_fallbacks.len(), MAX_PLATFORM_FONTS)
+                (self.local.platform_fallbacks.len(), max_platform_fonts())
             } else {
-                (self.document_face_count(), MAX_HOST_FONTS)
+                (self.document_face_count(), max_host_fonts())
             };
             if installed + best.len() >= limit && !best.contains_key(&name) {
                 continue;
@@ -1021,13 +1028,13 @@ impl Fonts {
                 let Ok(metadata) = std::fs::metadata(&path) else {
                     continue;
                 };
-                if !metadata.is_file() || metadata.len() > MAX_HOST_FONT_BYTES as u64 {
+                if !metadata.is_file() || metadata.len() > max_host_font_bytes() as u64 {
                     continue;
                 }
                 let Ok(bytes) = std::fs::read(&path) else {
                     continue;
                 };
-                if bytes.len() > MAX_HOST_FONT_BYTES || read_bytes + bytes.len() > read_budget {
+                if bytes.len() > max_host_font_bytes() || read_bytes + bytes.len() > read_budget {
                     continue;
                 }
                 read_bytes += bytes.len();
@@ -1142,8 +1149,9 @@ impl Fonts {
         &self,
         resources: &BTreeMap<String, FontResource>,
     ) -> Result<Self, String> {
-        if resources.len() > 32 {
-            return Err("Document exceeds 32 fonts".into());
+        let font_count_limit = crate::capacity::document_font_count_limit();
+        if resources.len() > font_count_limit {
+            return Err(format!("Document exceeds {font_count_limit} fonts"));
         }
         if resources.is_empty() && self.named.is_empty() {
             return Ok(self.clone());
@@ -1208,14 +1216,15 @@ impl Fonts {
                     reused
                 } else {
                     unchanged = false;
-                    if resource.data.len() > 28 * 1024 * 1024 {
-                        return Err("Font resource exceeds 20 MB decoded budget".into());
+                    let font_bytes_limit = crate::capacity::document_font_bytes_limit();
+                    if resource.data.len() > crate::capacity::base64_input_limit(font_bytes_limit) {
+                        return Err(format!("Font resource exceeds {} MB decoded budget", font_bytes_limit / (1024 * 1024)));
                     }
                     let bytes = base64::engine::general_purpose::STANDARD
                         .decode(resource.data.as_bytes())
                         .map_err(|_| "Invalid font base64")?;
-                    if bytes.len() > 20 * 1024 * 1024 {
-                        return Err("Font resource exceeds 20 MB".into());
+                    if bytes.len() > font_bytes_limit {
+                        return Err(format!("Font resource exceeds {} MB", font_bytes_limit / (1024 * 1024)));
                     }
                     // Validate the exact face the index selects: a collection with
                     // a stale index must fail at install, not on first glyph.
@@ -1241,8 +1250,9 @@ impl Fonts {
             } else {
                 0
             };
-            if total > 24 * 1024 * 1024 {
-                return Err("Document font resources exceed 24 MB".into());
+            let total_limit = crate::capacity::document_font_total_bytes_limit();
+            if total > total_limit {
+                return Err(format!("Document font resources exceed {} MB", total_limit / (1024 * 1024)));
             }
             next.named.insert(id.clone(), font);
         }
@@ -1370,13 +1380,13 @@ fn pick_regular_system_fallback(
             let Ok(meta) = std::fs::metadata(&path) else {
                 continue;
             };
-            if !meta.is_file() || meta.len() > MAX_HOST_FONT_BYTES as u64 {
+            if !meta.is_file() || meta.len() > max_host_font_bytes() as u64 {
                 continue;
             }
             let Ok(bytes) = std::fs::read(&path) else {
                 continue;
             };
-            if bytes.len() > MAX_HOST_FONT_BYTES {
+            if bytes.len() > max_host_font_bytes() {
                 continue;
             }
             let data = Arc::new(bytes);

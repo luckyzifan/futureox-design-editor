@@ -38,6 +38,7 @@ import { defaultTextStyle, type DesignDocument } from './model'
 import { applyWholeTextStyle } from './text'
 import { commitPendingEdits } from './pending-edits'
 import { propertyStatusText, usePropertyText, type PropertyStatus } from './property-interface-messages'
+import { resourceLimits } from './resource-budget'
 import { base64ToBytes, sha256HexBytes } from './shared/encoding'
 import { browserFontResource, nativeFontResource } from './SystemFontPicker'
 import {
@@ -173,8 +174,9 @@ export async function resolveFontStyleResource(
         if (isStaleDesktopFontError(result)) invalidateDesktopHostFontCache(native)
         throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
       }
-      if (result.data.length > Math.ceil((20 * 1024 * 1024) / 3) * 4) {
-        throw new Error('字体资源超过 20 MiB')
+      const limitMiB = Math.round(resourceLimits().maxDocumentFontBytes / 1024 / 1024)
+      if (result.data.length > Math.ceil(resourceLimits().maxDocumentFontBytes / 3) * 4) {
+        throw new Error(`字体资源超过 ${limitMiB} MiB`)
       }
       resource = nativeFontResource(result)
     }
@@ -532,8 +534,9 @@ export function FigmaFontPicker({
           }
           nativeCatalogCache.set(native, result.fonts)
           bumpCatalogEpoch()
-          const zhExtra = `${result.truncated ? '；已达到本机返回上限' : ''}${result.skippedCollections ? `；跳过 ${result.skippedCollections} 个不可读取合集` : ''}${result.skippedTooLarge ? `；跳过 ${result.skippedTooLarge} 个超过 20 MiB 上限的字体` : ''}`
-          const enExtra = `${result.truncated ? '; native limit reached' : ''}${result.skippedCollections ? `; skipped ${result.skippedCollections} collections` : ''}${result.skippedTooLarge ? `; skipped ${result.skippedTooLarge} fonts exceeding 20 MiB` : ''}`
+          const limitMiB = Math.round(resourceLimits().maxDocumentFontBytes / 1024 / 1024)
+          const zhExtra = `${result.truncated ? '；已达到本机返回上限' : ''}${result.skippedCollections ? `；跳过 ${result.skippedCollections} 个不可读取合集` : ''}${result.skippedTooLarge ? `；跳过 ${result.skippedTooLarge} 个超过 ${limitMiB} MiB 上限的字体` : ''}`
+          const enExtra = `${result.truncated ? '; native limit reached' : ''}${result.skippedCollections ? `; skipped ${result.skippedCollections} collections` : ''}${result.skippedTooLarge ? `; skipped ${result.skippedTooLarge} fonts exceeding ${limitMiB} MiB` : ''}`
           setStatus({
             zh: `已就绪 ${result.fonts.length} 款本机字体${zhExtra}`,
             en: `${result.fonts.length} local fonts ready${enExtra}`,

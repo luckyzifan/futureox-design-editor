@@ -9,8 +9,10 @@ import { readKernelAsset } from './kernel/initialization'
 import { EMBEDDED_FONT_WARNING, inspectSvgFont } from './svg-font-embedding'
 import { EDITABLE_TEXT_WARNING } from './svg-editable-text'
 import { bytesToBase64, utf8ByteLength } from './shared/encoding'
+import { resourceLimits } from './resource-budget'
 
-export const SVG_ARTIFACT_LIMITS = Object.freeze({ fontBytes: 24 * 1024 * 1024, bytes: 64 * 1024 * 1024, estimatedTransientBytes: 256 * 1024 * 1024 })
+const svgLimits = resourceLimits()
+export const SVG_ARTIFACT_LIMITS = Object.freeze({ fontBytes: svgLimits.maxDocumentFontTotalBytes, bytes: svgLimits.maxExportFileBytes, estimatedTransientBytes: Math.max(256 * 1024 * 1024, Math.floor(svgLimits.memoryBytes / 4)) })
 const HAN_TEXT = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/
 // Compare in base64 quanta without constructing a second whole font string.
 function matchesFontBytes(data: string, bytes: Uint8Array) {
@@ -45,7 +47,7 @@ export async function createSvgArtifact(document: DesignDocument, pageId: string
       const font=doc.fonts?.[id]
       if (!font) throw new Error(`Cannot embed unavailable local font: ${id}`)
       decodedFontBytes += inspectSvgFont(font.data,font.index,SVG_ARTIFACT_LIMITS.fontBytes).bytes
-      if (decodedFontBytes > SVG_ARTIFACT_LIMITS.fontBytes) throw new Error('SVG artifact fonts exceed 24 MiB')
+      if (decodedFontBytes > SVG_ARTIFACT_LIMITS.fontBytes) throw new Error(`SVG artifact fonts exceed ${Math.round(SVG_ARTIFACT_LIMITS.fontBytes / 1024 / 1024)} MiB`)
       fonts[id]=font
     }
     if (used.has('default')) {
@@ -57,14 +59,14 @@ export async function createSvgArtifact(document: DesignDocument, pageId: string
       // automatic fallback. Keep the fallback entry when it is explicitly used
       // or a different face needs it; never infer identity from a family name.
       if (hasExplicitDefault || second || only?.index !== 0 || !matchesFontBytes(only.data, bytes)) {
-        if (bytes.length > SVG_ARTIFACT_LIMITS.fontBytes - decodedFontBytes) throw new Error('SVG artifact fonts exceed 24 MiB including bundled default')
+        if (bytes.length > SVG_ARTIFACT_LIMITS.fontBytes - decodedFontBytes) throw new Error(`SVG artifact fonts exceed ${Math.round(SVG_ARTIFACT_LIMITS.fontBytes / 1024 / 1024)} MiB including bundled default`)
         const data=bytesToBase64(bytes)
         inspectSvgFont(data,0,SVG_ARTIFACT_LIMITS.fontBytes)
         decodedFontBytes += bytes.length
         fonts.__svg_bundled_default={family:'Noto Sans SC',data,index:0}
       }
     }
-    if (Object.keys(fonts).length > 32) throw new Error('SVG artifact exceeds 32 fonts including bundled default')
+    if (Object.keys(fonts).length > svgLimits.maxDocumentFonts) throw new Error(`SVG artifact exceeds ${svgLimits.maxDocumentFonts} fonts including bundled default`)
     embeddedFonts=fonts
   }
   // Bound multiple live string copies conservatively: source font bytes, base64
@@ -80,7 +82,7 @@ export async function createSvgArtifact(document: DesignDocument, pageId: string
   if (sourceBytes > SVG_ARTIFACT_LIMITS.bytes || estimatedFontWorkingBytes + sourceBytes*2 > SVG_ARTIFACT_LIMITS.estimatedTransientBytes) throw new Error('SVG artifact exceeds byte or working-memory budget')
   signal.throwIfAborted()
   const bytes=svgFileBytes(result.source,options.compression)
-  if (bytes.length > SVG_ARTIFACT_LIMITS.bytes) throw new Error('SVG artifact exceeds 64 MiB')
+  if (bytes.length > SVG_ARTIFACT_LIMITS.bytes) throw new Error(`SVG artifact exceeds ${Math.round(SVG_ARTIFACT_LIMITS.bytes / 1024 / 1024)} MiB`)
   signal.throwIfAborted()
   return {blob:new Blob([new Uint8Array(bytes).buffer],{type:'image/svg+xml'}),name:options.compression === 'gzip' ? 'design.svgz' : 'design.svg',bounds:result.box,options,decodedFontBytes,sourceBytes,estimatedFontWorkingBytes,warnings:options.textMode === 'editable' ? [{code:'SVG_EDITABLE_TEXT',message:options.fontMode === 'embed' ? EMBEDDED_FONT_WARNING : EDITABLE_TEXT_WARNING}] : []}
 }

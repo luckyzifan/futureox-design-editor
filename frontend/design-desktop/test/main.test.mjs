@@ -1,5 +1,6 @@
 import { editorMenuCommands } from '../src/application-menu.mjs'
 import { DOCUMENT_MEMORY_BYTES, DOCUMENT_BYTE_LIMIT } from '../src/document-capacity.mjs'
+import { hostResourceLimits } from '../src/resource-budget.mjs'
 import { SQLITE_OFFTHREAD_BYTES } from '../src/workspace-sqlite-worker-host.mjs'
 import { desktopText } from '../src/native-locale.mjs'
 import test from 'node:test'
@@ -3019,7 +3020,7 @@ test('pick-import-files (#3412 #3430) uses localized host dialog filters and ret
     assert.equal(linked.status, 'error')
     assert.equal(linked.code, 'INVALID_PATH')
 
-    response = { canceled: false, filePaths: Array.from({ length: 33 }, () => ttfPath) }
+    response = { canceled: false, filePaths: Array.from({ length: hostResourceLimits().maxDocumentFonts + 1 }, () => ttfPath) }
     const tooMany = await state.invoke('pick-import-files', { kind: 'fonts' })
     assert.equal(tooMany.status, 'error')
     assert.equal(tooMany.code, 'IMPORT_COUNT_LIMIT')

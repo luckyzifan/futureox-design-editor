@@ -15,6 +15,7 @@ import {
 import { pathNetwork } from '../path-network'
 import { activateDocumentFonts, kernelTextLayout } from '../kernel/picking'
 import { node, paint, type DesignDocument, type DesignNode, type Point } from '../model'
+import { resourceLimits } from '../resource-budget'
 
 export type FlattenEditableResult =
   | { vector: DesignNode }
@@ -231,7 +232,7 @@ export async function flattenMixedOperands(
     if (n.booleanOperation && n.children.length) {
       const parts: DesignNode[] = []
       for (const child of n.children) parts.push(...await operands(child))
-      if (parts.length > 64) throw new Error('一次最多展平 64 个形状')
+      if (parts.length > resourceLimits().maxShapeBuilderSources) throw new Error(`一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状`)
       if (parts.length <= 1) return parts
       const results = await runGeometry({ operation: n.booleanOperation, nodes: parts })
       const rings = results[0] || []

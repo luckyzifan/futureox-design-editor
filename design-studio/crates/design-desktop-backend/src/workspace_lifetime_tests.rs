@@ -371,7 +371,7 @@ async fn delta_cache_keeps_multiple_documents_and_lru_evicts_within_budget() {
         assert_eq!(cache.entries.len(), 2);
         assert_eq!(cache.misses, 2);
         assert_eq!(cache.hits, 0);
-        assert!(cache.bytes > 0 && cache.bytes <= MAX_DELTA_HEAD_CACHE_BYTES);
+        assert!(cache.bytes > 0 && cache.bytes <= crate::workspace::delta_head_cache_limit_bytes());
     }
     store
         .commit_delta(ID, saved_a.revision, "delta-a-2", delta("A2"))
@@ -386,7 +386,7 @@ async fn delta_cache_keeps_multiple_documents_and_lru_evicts_within_budget() {
         assert_eq!(cache.hits, 2, "both alternating documents reuse their base");
         assert_eq!(cache.misses, 2);
         assert_eq!(cache.entries.len(), 2);
-        assert!(cache.bytes <= MAX_DELTA_HEAD_CACHE_BYTES);
+        assert!(cache.bytes <= crate::workspace::delta_head_cache_limit_bytes());
     }
     assert_eq!(store.read(ID, None).await.unwrap().document["name"], "A2");
     assert_eq!(store.read(id_b, None).await.unwrap().document["name"], "B2");

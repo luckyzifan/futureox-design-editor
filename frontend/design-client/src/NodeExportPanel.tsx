@@ -2,6 +2,7 @@ import { TriangleAlert } from 'lucide-react'
 import { svgGradientOption } from './svg-perceptual'
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { desktopPet } from './desktop-pet'
+import { resourceLimits } from './resource-budget'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { MenuSelect } from './MenuSelect'
 import { AppSelect } from './AppSelect'
@@ -402,8 +403,8 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           ? 0 : Math.ceil(box.width * scale) * Math.ceil(box.height * scale)
         return { setting, format, target, box, size, scale, pixels }
       })
-      let remaining = 64_000_000 - batch.reduce((total, item) => total + item.pixels, 0)
-      if (remaining < 0) throw new Error('批量导出总尺寸超过 6400 万像素，请拆分设置')
+      let remaining = resourceLimits().maxRasterBatchPixels - batch.reduce((total, item) => total + item.pixels, 0)
+      if (remaining < 0) throw new Error(`批量导出总尺寸超过 ${resourceLimits().maxRasterBatchPixels} 像素，请拆分设置`)
       const next:Preview[]=[]
       let webpFallback = false
       for (const [settingIndex, {setting, format, target, box, size, scale, pixels}] of batch.entries()) {
@@ -564,7 +565,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           </button>
         )}
         <button type="button" aria-label={removeFormats ? (en ? 'Remove all export settings' : '移除全部导出设置') : tr('添加图层导出设置')}
-          disabled={busy || exportLocked || (removeFormats ? !hasSettings : (node.exportSettings?.length ?? 0) >= 16)}
+          disabled={busy || exportLocked || (removeFormats ? !hasSettings : (node.exportSettings?.length ?? 0) >= resourceLimits().maxNodeExportSettings)}
           onClick={() => {
             if (!commitPendingEdits(editor)) return
             if (removeFormats) editor.updateProperties([node.id],
@@ -716,7 +717,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       const scaleFieldControl = <NumberField key={displaySize.unit} label={indexed('导出倍率', 'Export scale', i)}
         caption={en ? 'Size' : '尺寸'} unitDescription="2x, 100w, 300h"
         disabled={busy || scaleLocked || exportLocked}
-        value={displaySize.value} min={.001} max={16384} formatValue={value => value + displaySize.unit}
+        value={displaySize.value} min={.001} max={resourceLimits().maxExportSide} formatValue={value => value + displaySize.unit}
         onChange={value => { if (!scaleLocked) changeSize({ ...displaySize, value: displaySize.unit === 'x' ? Math.min(value, 128) : Math.max(1, Math.round(value)) }) }}
         resolveInput={(text, original) => {
           const normalized = text.trim().toLowerCase()

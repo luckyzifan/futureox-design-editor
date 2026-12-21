@@ -3,6 +3,8 @@ import { graphemeBoundaryChecker } from './intl-text'
 import { validOpenTypeFeature } from './opentype-features'
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure, documentCapacity } from './document-capacity'
+import { resourceLimits } from './resource-budget'
+const limits = resourceLimits()
 import { immutableDocument } from './immutable-document'
 import { validSharedCorners } from './sketch-shared-corners'
 import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema42Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
@@ -25,13 +27,13 @@ import { isLocalVideoData } from './local-video-fill'
 import { defaultMeshGradient, validMeshGradient, type MeshGradient } from './mesh-gradient'
 import { localizedRuntimeError } from './runtime-error-i18n'
 export { defaultMeshGradient, validMeshGradient, type MeshGradient, type MeshPoint } from './mesh-gradient'
-export const MAX_GRADIENT_STOPS = 64
+export const MAX_GRADIENT_STOPS = limits.maxGradientStops
 export type Point = { x: number; y: number }
 export type Matrix = [number, number, number, number, number, number]
 export type Bounds = { x: number; y: number; width: number; height: number }
 export type RulerGuide = {id:string;axis:'x'|'y';position:number}
-export const MAX_SHAPE_POINTS = 128
-export const MAX_TEXT_CODE_UNITS = 100_000
+export const MAX_SHAPE_POINTS = limits.maxShapePoints
+export const MAX_TEXT_CODE_UNITS = limits.maxTextCodeUnits
 export type Kind =
   | 'slice'
   | 'frame'
@@ -273,7 +275,7 @@ export function validZoomBlur(value:unknown):value is ZoomBlur {
   return Object.keys(value).every(k=>['amount','center'].includes(k)) && Number.isFinite(z.amount) && z.amount>=0 && z.amount<=1000 &&
     Array.isArray(z.center) && z.center.length===2 && z.center.every(v=>Number.isFinite(v)&&Math.abs(v)<=1e6)
 }
-export const MAX_BLUR_STOPS = 64
+export const MAX_BLUR_STOPS = limits.maxBlurStops
 export type BlurStop = { offset: number; strength: number }
 export type SketchBlurRamp = { shape: 'linear' | 'radial'; ellipse: number; stops: BlurStop[] }
 export type GradientBlur = {
@@ -601,7 +603,7 @@ export type Constraints = {
   frameScoped?: boolean
 }
 /** A missing alignment keeps the original stretched grid. Count 0 means Auto. */
-export const MAX_LAYOUT_GRIDS = 16
+export const MAX_LAYOUT_GRIDS = limits.maxLayoutGrids
 export type LayoutGrid = {
   axis: 'column' | 'row' | 'uniform'
   count: number
@@ -1466,7 +1468,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   validateMotionTracks(d)
   if (d.fonts !== undefined && !validatedFontCatalogues.has(d.fonts)) {
     if (!isObject(d.fonts) ||
-      Object.keys(d.fonts).length > 32 ||
+      Object.keys(d.fonts).length > limits.maxDocumentFonts ||
       Object.entries(d.fonts).some(
         ([id, font]) =>
           id === 'default' ||
@@ -1479,7 +1481,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           font.family.length > 200 ||
           !wellFormed(font.family) ||
           typeof font.data !== 'string' ||
-          font.data.length > 28 * 1024 * 1024 ||
+          font.data.length > Math.ceil(limits.maxDocumentFontBytes / 3) * 4 ||
           !/^[A-Za-z0-9+/]*={0,2}$/.test(font.data),
       )) throw new Error('字体资源无效或超过限制')
     if (immutableDocument(d.fonts)) validatedFontCatalogues.add(d.fonts)
@@ -1602,7 +1604,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       (p.videoSettings.trimEnd === undefined || finite(p.videoSettings.trimEnd, 0, 86400)) &&
       (p.videoSettings.trimStart === undefined || p.videoSettings.trimEnd === undefined || p.videoSettings.trimEnd >= p.videoSettings.trimStart) &&
       (p.videoSettings.posterTime === undefined || finite(p.videoSettings.posterTime, 0, 86400))))
-  const paints = (list: Paint[]) => Array.isArray(list) && list.length <= 16 && list.every(validPaint)
+  const paints = (list: Paint[]) => Array.isArray(list) && list.length <= limits.maxFillsPerLayer && list.every(validPaint)
   const defaultStyle = defaultTextStyle()
   function validateText(n: DesignNode) {
     const style = n?.textStyle === undefined ? defaultStyle : { ...defaultStyle, ...n.textStyle }
@@ -1798,7 +1800,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     }
     if (n?.exportSettings !== undefined) {
       const settings = n.exportSettings
-      if (!Array.isArray(settings) || settings.length > 16 || new Set(settings.map(s => s?.id)).size !== settings.length || settings.some(s =>
+      if (!Array.isArray(settings) || settings.length > limits.maxNodeExportSettings || new Set(settings.map(s => s?.id)).size !== settings.length || settings.some(s =>
         !s || typeof s.id !== 'string' || !s.id || !wellFormed(s.id) || new TextEncoder().encode(s.id).length > 128 || !['png','svg','jpeg','jpg','webp','avif','pdf','pdf-vector','tiff','heic','eps'].includes(s.format) ||
         !finite(s.scale,0,128) || typeof s.suffix !== 'string' || !wellFormed(s.suffix) || s.suffix.length>80 || exportSuffixHasForbiddenCharacters(s.suffix) ||
         (s.includeBoundingBox !== undefined && typeof s.includeBoundingBox !== 'boolean'))) throw new Error('图层导出设置无效')
@@ -1848,11 +1850,11 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       (!container(n) && !n.booleanOperation && n.children.length) ||
       !paints(n.fills) ||
       !Array.isArray(n.strokes) ||
-      n.strokes.length > 16 ||
+      n.strokes.length > limits.maxStrokesPerLayer ||
       !n.strokes.every((s) => validStroke(s) && validPaint(s.paint)) ||
       !validProfiles(n) ||
       !Array.isArray(n.effects) ||
-      n.effects.length > 16 ||
+      n.effects.length > limits.maxEffectsPerLayer ||
       !n.effects.every(
         (e) =>
           [

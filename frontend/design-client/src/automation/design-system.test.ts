@@ -7,6 +7,7 @@ import { applyDesignSystemOperation, designSystemExtensions, validateDesignSyste
 import { Editor } from '../engine'
 import { createDesignAutomation } from './core'
 import { readFileSync } from 'node:fs'
+import { resourceLimits } from '../resource-budget'
 
 // Original minimal test-only SFNT generated with FontBuilder; no OS font access.
 const testFont = 'AAEAAAAKAIAAAwAgT1MvMmUdmiEAAAEoAAAAYGNtYXAGO07YAAABlAAAAERnbHlm1FbUUgAAAeQAAABoaGVhZC8xsWIAAACsAAAANmhoZWEEgAKMAAAA5AAAACRobXR4AlgAAAAAAYgAAAAKbG9jYQBOADQAAAHYAAAACm1heHAABgAGAAABCAAAACBuYW1l6XaEXgAAAkwAAAFHcG9zdEGRzTYAAAOUAAAANQABAAAAAQAAY20Tj18PPPUAAQPoAAAAAOb7tuMAAAAA5vu24wBkAAABwgK8AAAAAwACAAAAAAAAAAEAAAMg/zgAAAJYAAAA+gFeAAEAAAAAAAAAAAAAAAAAAAABAAEAAAAEAAQAAQAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwJYAZAABQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACABCAAAAAAAAAAAAAAAPz8/PwAAAEFOLQMg/zgAAAMgAMgAAAAAAAAAAAAAAAAAAAAgAAACWAAAAAAAAAAAAAAAAAACAAAAAwAAABQAAwABAAAAFAAEADAAAAAIAAgAAgAAAEEGJ04t//8AAABBBidOLf///8D527HWAAEAAAAAAAAAAAAAAA0AGgAnADQAAAABAGQAAAHCArwAAwAAMyERIWQBXv6iArwAAAEAZAAAAcICvAADAAAzIREhZAFe/qICvAAAAQBkAAABwgK8AAMAADMhESFkAV7+ogK8AAABAGQAAAHCArwAAwAAMyERIWQBXv6iArwAAAAACgB+AAEAAAAAAAEADwAAAAEAAAAAAAIABwAPAAEAAAAAAAMAFgAWAAEAAAAAAAQAFwAsAAEAAAAAAAYAFgAWAAMAAQQJAAEAHgBDAAMAAQQJAAIADgBhAAMAAQQJAAMALABvAAMAAQQJAAQALgCbAAMAAQQJAAYALABvQXV0b21hdGlvbiBUZXN0UmVndWxhckF1dG9tYXRpb25UZXN0LVJlZ3VsYXJBdXRvbWF0aW9uIFRlc3QgUmVndWxhcgBBAHUAdABvAG0AYQB0AGkAbwBuACAAVABlAHMAdABSAGUAZwB1AGwAYQByAEEAdQB0AG8AbQBhAHQAaQBvAG4AVABlAHMAdAAtAFIAZQBnAHUAbABhAHIAQQB1AHQAbwBtAGEAdABpAG8AbgAgAFQAZQBzAHQAIABSAGUAZwB1AGwAYQByAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAkAQIBAwZhcmFiaWMDY2prAAAA'
@@ -445,10 +446,17 @@ describe('document font metadata', () => {
       const applied = call('text.set', { ids: [text.id], text: '字体测试117', textStyle: { fontId: 'cjk', weight: 700, letterSpacing: 0.5 } })
       expect(applied.ok, JSON.stringify(applied)).toBe(true)
       expect(editor.state.doc.nodes[text.id].text).toBe('字体测试117')
-      const before = editor.state.doc, duplicate = call('font.import', { id: 'over-budget', data, embeddingAllowed: true })
-      expect(duplicate.ok).toBe(false)
-      if (!duplicate.ok) expect(duplicate.error.message).toContain('24 MiB')
-      expect(editor.state.doc).toBe(before)
+      const documentLimit = resourceLimits().maxDocumentFontTotalBytes
+      const decodedBytes = Math.floor(data.length * 3 / 4)
+      const before = editor.state.doc, duplicate = call('font.import', { id: 'second-weight', data, embeddingAllowed: true })
+      if (decodedBytes * 2 <= documentLimit) {
+        expect(duplicate.ok, JSON.stringify(duplicate)).toBe(true)
+        expect(editor.state.doc.fonts?.['second-weight']?.data).toBe(data)
+      } else {
+        expect(duplicate.ok).toBe(false)
+        if (!duplicate.ok) expect(duplicate.error.message).toContain(`${Math.round(documentLimit / 1024 / 1024)} MiB`)
+        expect(editor.state.doc).toBe(before)
+      }
     } finally { editor.dispose() }
   }, 180_000)
   it('lists embedded resources and requested weights without returning font bytes', () => {

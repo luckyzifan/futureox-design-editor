@@ -85,7 +85,7 @@ fn decode_font(data: &str) -> Option<Vec<u8>> {
         .map(|(_, payload)| payload)
         .unwrap_or(data);
     let bytes = STANDARD.decode(data).ok()?;
-    if bytes.len() > 20 * 1024 * 1024 {
+    if bytes.len() > crate::capacity::document_font_bytes_limit() {
         return None;
     }
     Some(bytes)
@@ -226,7 +226,7 @@ fn install_cut(document: &mut Document, cut: Cut) -> Option<PinnedFace> {
         return None;
     }
     let id = format!("{sha}-0");
-    if document.fonts.contains_key(&id) || document.fonts.len() >= 32 {
+    if document.fonts.contains_key(&id) || document.fonts.len() >= crate::capacity::document_font_count_limit() {
         return None;
     }
     let family = face_family(bytes, 0).unwrap_or_else(|| "ABeeZee".into());

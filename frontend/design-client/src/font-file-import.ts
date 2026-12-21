@@ -8,9 +8,13 @@ import type { DesignDocument } from './model'
 import { translateProperty } from './property-interface-messages'
 import { bytesToBase64 as encodeBase64, digestToHex } from './shared/encoding'
 
+import { resourceLimits } from './resource-budget'
+
 export const FONT_IMPORT_ACCEPT = '.ttf,.otf,.ttc,.otc,.woff,.woff2'
-export const MAX_IMPORT_FONT_BYTES = 20 * 1024 * 1024
-export const MAX_DOCUMENT_FONT_RESOURCES = 32
+const fontLimits = resourceLimits()
+export const MAX_IMPORT_FONT_BYTES = fontLimits.maxDocumentFontBytes
+export const MAX_DOCUMENT_FONT_RESOURCES = fontLimits.maxDocumentFonts
+export const MAX_IMPORT_FONT_TOTAL_BYTES = fontLimits.maxDocumentFontTotalBytes
 
 export type FontUploadFile = {
   name?: string
@@ -75,7 +79,7 @@ export async function parseFontFileBytes(
   request?: ImportRequest,
 ): Promise<ImportedFontFace[]> {
   if (bytes.byteLength > MAX_IMPORT_FONT_BYTES) {
-    throw new Error(translateProperty('字体文件超过 20 MB', locale))
+    throw new Error(translateProperty(`字体文件超过 ${Math.round(MAX_IMPORT_FONT_BYTES / 1024 / 1024)} MB`, locale))
   }
   if (isWoffContainer(bytes)) {
     // Fail closed with an actionable message instead of the raw English
@@ -89,7 +93,7 @@ export async function parseFontFileBytes(
   } catch (error) {
     // Preserve the localized budget message, localize parser failures.
     const message = error instanceof Error ? error.message : String(error)
-    if (/exceeds 20 MiB/i.test(message)) throw new Error(translateProperty('字体文件超过 20 MB', locale))
+    if (/exceeds 20 MiB|decoded byte budget|trusted font budget/i.test(message)) throw new Error(translateProperty(`字体文件超过 ${Math.round(MAX_IMPORT_FONT_BYTES / 1024 / 1024)} MB`, locale))
     if (/collection exceeds 256 faces/i.test(message)) throw new Error(translateProperty('字体集合超过 256 个字形切面', locale))
     throw new Error(translateProperty('无法解析字体文件', locale))
   }
@@ -153,7 +157,7 @@ export async function parseImportedFontFiles(
   if (list.length === 0) return []
   for (const file of list) {
     if (file.size > MAX_IMPORT_FONT_BYTES) {
-      throw new Error(translateProperty('字体文件超过 20 MB', locale))
+      throw new Error(translateProperty(`字体文件超过 ${Math.round(MAX_IMPORT_FONT_BYTES / 1024 / 1024)} MB`, locale))
     }
   }
   const seen = new Map<string, ImportedFontFace>()
@@ -206,17 +210,20 @@ export function boundedBatchFacesForDocument(
   const accepted: ImportedFontFace[] = []
   let skippedCap = 0
   let count = existingIds.size
+  let totalBytes = Object.values(existingFonts ?? {}).reduce((sum, font) => sum + Math.floor((font.data?.length ?? 0) * 3 / 4), 0)
   for (const face of ordered) {
     if (existingIds.has(face.id)) {
       accepted.push(face)
       continue
     }
-    if (count >= MAX_DOCUMENT_FONT_RESOURCES) {
+    const decodedBytes = Math.floor((face.resource.data?.length ?? 0) * 3 / 4)
+    if (count >= MAX_DOCUMENT_FONT_RESOURCES || totalBytes + decodedBytes > MAX_IMPORT_FONT_TOTAL_BYTES) {
       skippedCap++
       continue
     }
     existingIds.add(face.id)
     count++
+    totalBytes += decodedBytes
     accepted.push(face)
   }
   return { accepted, skippedCap }
@@ -255,7 +262,7 @@ export function installAndApplyImportedFonts(
     primaryCandidate.id,
   )
   if (accepted.length === 0) {
-    throw new Error(translateProperty('字体资源超过 32 项', locale))
+    throw new Error(translateProperty(`字体资源超过 ${MAX_DOCUMENT_FONT_RESOURCES} 项`, locale))
   }
   const primary = accepted.find((f) => f.id === primaryCandidate.id) ?? accepted[0]!
   const families = [...new Set(accepted.map((f) => f.familyName))]

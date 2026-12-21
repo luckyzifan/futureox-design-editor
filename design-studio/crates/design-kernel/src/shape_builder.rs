@@ -1522,8 +1522,11 @@ fn push_unique_warning(warnings: &mut Vec<String>, message: &str) {
 pub fn partition_detailed(
     nodes: &[Node],
 ) -> Result<(Vec<Region>, Vec<String>, BTreeMap<String, [u32; 2]>), String> {
-    if nodes.is_empty() || nodes.len() > MAX_SOURCE_SHAPES {
-        return Err("Shape Builder requires 1–64 shapes".into());
+    if nodes.is_empty() || nodes.len() > crate::capacity::shape_builder_sources_limit() {
+        return Err(format!(
+            "Shape Builder requires 1–{} shapes",
+            crate::capacity::shape_builder_sources_limit()
+        ));
     }
     let mut warnings = Vec::new();
     let mut image_sizes = BTreeMap::new();
@@ -1706,9 +1709,10 @@ pub fn partition_detailed(
     if closed_operands.is_empty() {
         return Err("Shape Builder input has no closed filled region".into());
     }
-    if total_edges > MAX_SOURCE_SEGMENTS {
+    let source_segment_limit = crate::capacity::shape_builder_segments_limit();
+    if total_edges > source_segment_limit {
         return Err(format!(
-            "Shape Builder exceeds {MAX_SOURCE_SEGMENTS} source segments"
+            "Shape Builder exceeds {source_segment_limit} source segments"
         ));
     }
 
@@ -1804,8 +1808,9 @@ pub fn partition_detailed(
     });
 
     let mut ordered_masks: Vec<(Vec<u32>, Vec<u32>)> = masks.into_inner().into_iter().collect();
-    if ordered_masks.len() > MAX_REGIONS {
-        return Err(format!("Shape Builder exceeds {MAX_REGIONS} regions"));
+    let region_limit = crate::capacity::shape_builder_regions_limit();
+    if ordered_masks.len() > region_limit {
+        return Err(format!("Shape Builder exceeds {region_limit} regions"));
     }
 
     let mask_label = |painted: &[u32]| -> (Option<u128>, String) {
@@ -1861,7 +1866,7 @@ pub fn partition_detailed(
 
         for paths in components(paths) {
             output_edges += paths.iter().map(|p| p.1.len()).sum::<usize>();
-            if regions.len() >= MAX_REGIONS || output_edges > MAX_OUTPUT_SEGMENTS {
+            if regions.len() >= region_limit || output_edges > crate::capacity::shape_builder_segments_limit() {
                 return Err("Shape Builder region output budget exceeded".into());
             }
             let component = {

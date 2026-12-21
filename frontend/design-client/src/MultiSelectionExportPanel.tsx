@@ -12,6 +12,7 @@ import { exportLeafName } from './export-names'
 import { desktopPet } from './desktop-pet'
 import { applyExportPresetToNode, useExportPresets } from './export-presets'
 import { buildMultiSelectionExportFiles } from './multi-selection-export'
+import { resourceLimits } from './resource-budget'
 import {
   applySketchExportPreset,
   clearSketchExportFormats,
@@ -233,13 +234,13 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
         aria-label={removeStacks ? (en ? 'Remove all export settings from selection' : '移除所选图层的全部导出设置')
           : (en ? 'Add export setting to selection' : '为所选图层添加导出设置')}
         disabled={removeStacks ? !currentNodes.some(node => node.exportSettings?.length)
-          : !currentNodes.some(node => (node.exportSettings?.length ?? 0) < 16)}
+          : !currentNodes.some(node => (node.exportSettings?.length ?? 0) < resourceLimits().maxNodeExportSettings)}
         onClick={() => {
           if (!commitPendingEdits(editor)) return
           editor.updateProperties(ids, (node, document) => {
             if (removeStacks) { clearSketchExportFormats(document, node); return }
             node.exportSettings ??= []
-            if (node.exportSettings.length < 16) node.exportSettings.push(nextLayerExportSetting(document, node))
+            if (node.exportSettings.length < resourceLimits().maxNodeExportSettings) node.exportSettings.push(nextLayerExportSetting(document, node))
           }, removeStacks ? '移除全部导出设置' : '添加图层导出设置')
         }}
       >{removeStacks ? '−' : '＋'}</button>

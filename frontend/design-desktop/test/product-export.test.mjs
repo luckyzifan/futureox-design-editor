@@ -7,6 +7,9 @@ import path from 'node:path'
 import { desktopText } from '../src/native-locale.mjs'
 import {
   exportDialogName,
+  HTML_ZIP_BYTE_LIMIT,
+  MAX_ASSET_ZIP_ENTRIES,
+  MAX_PDF_SET_FILES,
   normalizeExportChoice,
   publishPdfSet,
   publishAssetExportFolder,
@@ -94,7 +97,7 @@ test('HTML ZIP admission accepts only the fixed design bundle', () => {
   assert.equal(reason(() => validateProductExport('html-zip', productZip({ extra: [['assets/fake.png', Buffer.from('not-a-png')]] }))), 'bundle')
   assert.equal(reason(() => validateProductExport('html-zip', productZip({ html: '<!doctype html><script>bad()</script>' }))), 'bundle')
   assert.equal(reason(() => validateProductExport('html-zip', productZip({ css: '.design-scene{} @import "https://evil.example/a.css";' }))), 'bundle')
-  const bomb = makeZip(productEntries(), { declaredSize: new Map([['index.html', 9 * 1024 * 1024]]) })
+  const bomb = makeZip(productEntries(), { declaredSize: new Map([['index.html', HTML_ZIP_BYTE_LIMIT + 1]]) })
   assert.equal(reason(() => validateProductExport('html-zip', bomb)), 'size')
   assert.equal(reason(() => validateProductExport('html-zip', Buffer.concat([Buffer.from([0]), productZip()]))), 'layout')
   assert.equal(reason(() => validateProductExport('html-zip', Buffer.concat([productZip(), Buffer.from([0])]))), 'eocd')
@@ -158,11 +161,20 @@ test('nested asset archives and native folders preserve distinct paths and exist
   // Different filenames under case-variant folders do not collide (#2660).
   const mixedCaseDirs = bundle(['Icons/home.png', 'icons/settings.png'])
   assert.deepEqual(validateProductExport('assets-zip', mixedCaseDirs), mixedCaseDirs)
-  // 503 asset files (+ manifest.json = 504 entries) succeed within the synchronized 2000-asset cap (#2660).
+  // The host-derived asset cap admits the legacy 503/2001 batches; an over-limit
+  // manifest fails closed without materializing that many archive entries.
   const batch503 = bundle(Array.from({ length: 503 }, (_, index) => `icons/item-${index}.png`))
   assert.deepEqual(validateProductExport('assets-zip', batch503), batch503)
   const batch2001 = bundle(Array.from({ length: 2001 }, (_, index) => `icons/item-${index}.png`))
-  assert.equal(reason(() => validateProductExport('assets-zip', batch2001)), 'entries')
+  assert.deepEqual(validateProductExport('assets-zip', batch2001), batch2001)
+  const tooManyItems = Array.from({ length: MAX_ASSET_ZIP_ENTRIES }, (_, index) => ({
+    path: `icons/item-${index}.png`, format: 'png', status: 'delivered', bytes: PNG.length, sha256,
+  }))
+  const overManifest = makeZip([
+    ['manifest.json', Buffer.from(JSON.stringify({ kind: 'futureox-all-assets', version: 1, items: tooManyItems }))],
+    ['icons/item-0.png', PNG],
+  ], { method: 0 })
+  assert.equal(reason(() => validateProductExport('assets-zip', overManifest)), 'bundle')
   const root = await mkdtemp(path.join(tmpdir(), 'product-asset-folder-'))
   try {
     const sibling = path.join(root, 'sentinel.txt')
@@ -226,7 +238,7 @@ test('frame PDF sets validate every name, container, and entry before publishing
   assert.equal(reason(() => validatePdfSet([entry('../one.pdf')])), 'name')
   assert.equal(reason(() => validatePdfSet([entry('NUL.pdf')])), 'name')
   assert.equal(reason(() => validatePdfSet([entry('one.pdf'), entry('two.pdf', PNG)])), 'container')
-  assert.equal(reason(() => validatePdfSet(Array(513).fill(entry('one.pdf')))), 'entries')
+  assert.equal(reason(() => validatePdfSet(Array(MAX_PDF_SET_FILES + 1).fill(entry('one.pdf')))), 'entries')
   assert.equal(reason(() => validatePdfSet(Array(1))), 'name')
   const root = await mkdtemp(path.join(tmpdir(), 'product-pdf-set-'))
   try {

@@ -6,7 +6,7 @@ import {guardPurePlanner} from './clipboard-invariants'
 import {emptySystem} from './design-system'
 guardPurePlanner()
 import {PROPERTY_PREFIX} from './property-clipboard'
-import {captureNodeGraph,serializeNodePacket,parsePortablePacket,planNodePaste,serializePropertyPacket,parsePropertyPacket,planPropertyPaste,MAX_PACKET_BYTES} from './clipboard-core'
+import {captureNodeGraph,serializeNodePacket,parsePortablePacket,planNodePaste,serializePropertyPacket,parsePropertyPacket,planPropertyPaste,MAX_PACKET_BYTES,MAX_NODE_ROOTS,MAX_PROPERTY_TARGETS} from './clipboard-core'
 function fixture(){const document=blank(),a=node('rectangle',10,20,30,40);document.nodes[a.id]=a;document.pages[0].children=[a.id];return {document,a}}
 afterEach(()=>vi.unstubAllGlobals())
 test('export closure excludes unrelated text, page and font; capture is detached',()=>{
@@ -31,7 +31,7 @@ test('reject cyclic ownership, duplicate roots, deep unknown fields and bytes be
  const {document,a}=fixture(),packet=JSON.parse(serializeNodePacket(document,[a.id]))
  packet.roots.push(a.id);expect(()=>parsePortablePacket(JSON.stringify(packet))).toThrow();packet.roots.pop()
  packet.document.nodes[a.id].children=[a.id];expect(()=>parsePortablePacket(JSON.stringify(packet))).toThrow()
- expect(()=>parsePortablePacket(' '.repeat(MAX_PACKET_BYTES+1))).toThrow(/32 MiB/)
+ expect(()=>parsePortablePacket(' '.repeat(MAX_PACKET_BYTES+1))).toThrow(/Clipboard packet exceeds/)
  expect(()=>parsePortablePacket('{"extra":'+ '['.repeat(257)+'0'+']'.repeat(257)+'}')).toThrow(/deep/)
 })
 test('property carrier rejects hidden text, prototypes, animation and extra dictionaries',()=>{
@@ -76,13 +76,13 @@ test('matching document ID does not resolve a source variable to target contents
  expect(binding).not.toBe('brand');expect(plan.candidate.designSystem!.variables[binding].values.Light).toBe('#abcdef');expect(target.designSystem!.variables.brand.values.Light).toBe('#000000')
 })
 test('actual style payload multiplied across distinct targets fails before applying',()=>{
- const source=fixture();source.a.fills=[{...paint('#ffffff'),kind:'image',image:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ'+'A'.repeat(1024*1024)}]
+ const source=fixture();source.a.fills=[{...paint('#ffffff'),kind:'image',image:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ'+'A'.repeat(1024*1024+256*1024)}]
  const packet=serializePropertyPacket(source.document,[source.a.id]),target=blank(),targets:string[]=[]
- for(let i=0;i<33;i++){const n=node('rectangle',i,0,1,1);target.nodes[n.id]=n;target.pages[0].children.push(n.id);targets.push(n.id)}
+ for(let i=0;i<MAX_PROPERTY_TARGETS;i++){const n=node('rectangle',i,0,1,1);target.nodes[n.id]=n;target.pages[0].children.push(n.id);targets.push(n.id)}
  const before=JSON.stringify(target);expect(()=>planPropertyPaste(target,packet,targets)).toThrow(/expansion/);expect(JSON.stringify(target)).toBe(before)
 })
 test('packet byte budget counts UTF-8 rather than UTF-16 character length',()=>{
- expect(()=>parsePortablePacket('中'.repeat(Math.floor(MAX_PACKET_BYTES/3)+1))).toThrow(/32 MiB/)
+ expect(()=>parsePortablePacket('中'.repeat(Math.floor(MAX_PACKET_BYTES/3)+1))).toThrow(/Clipboard packet exceeds/)
 })
 
 test('scene order wins over caller ID order; unrelated document metadata is rejected',()=>{
@@ -104,9 +104,9 @@ test('matching document ID cannot bind an imported style to different target sty
 })
 
 test('portable root budget rejects before document/dependency validation or planning',()=>{
- const packet=JSON.stringify({format:'forma-nodes',version:1,roots:Array.from({length:65},()=>crypto.randomUUID()),document:{fonts:{untrusted:'not admitted'}}})
- expect(()=>parsePortablePacket(packet)).toThrow(/at most 64 roots/)
- const target=blank(),before=JSON.stringify(target);expect(()=>planNodePaste(target,packet,{pageId:target.pages[0].id,mode:'inPlace'})).toThrow(/at most 64 roots/);expect(JSON.stringify(target)).toBe(before)
+ const packet=JSON.stringify({format:'forma-nodes',version:1,roots:Array.from({length:MAX_NODE_ROOTS+1},()=>crypto.randomUUID()),document:{fonts:{untrusted:'not admitted'}}})
+ expect(()=>parsePortablePacket(packet)).toThrow(`at most ${MAX_NODE_ROOTS} roots`)
+ const target=blank(),before=JSON.stringify(target);expect(()=>planNodePaste(target,packet,{pageId:target.pages[0].id,mode:'inPlace'})).toThrow(`at most ${MAX_NODE_ROOTS} roots`);expect(JSON.stringify(target)).toBe(before)
 })
 
 

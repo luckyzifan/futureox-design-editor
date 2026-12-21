@@ -24,17 +24,20 @@ mod reserve;
 mod write_lock;
 
 pub(crate) mod blocks;
+mod capacity;
 mod incremental;
 mod node_ranges;
+pub(crate) use capacity::{delta_head_cache_limit_bytes, document_limit_for_available, heads_cache_limit_bytes, retention_policy_for_available, retention_valid_for_available, volume_available};
 pub const SCHEMA_VERSION: i64 = 9;
 pub const COMPATIBLE_SCHEMA_VERSION: i64 = 8;
 pub const MAX_DOCUMENTS: i64 = 10_000;
-/// Host-owned default retention cap for automatic (non-milestone) revisions per document.
+/// Host-owned baseline retention floors; actual limits scale with the backing
+/// volume's available space, never with document metadata or caller requests.
 pub const MAX_AUTO_REVISIONS: i64 = 50;
-/// Host-owned upper bound for named milestone revisions preserved per document.
 pub const MAX_MILESTONE_REVISIONS: i64 = 100;
-const MAX_AUTO_REVISIONS_CEILING: i64 = 1_000;
-const MAX_MILESTONE_REVISIONS_CEILING: i64 = 500;
+pub(crate) const MAX_AUTO_REVISIONS_CEILING: i64 = 10_000;
+pub(crate) const MAX_MILESTONE_REVISIONS_CEILING: i64 = 5_000;
+pub(crate) const MAX_DOCUMENTS_CEILING: i64 = 1_000_000;
 const MAX_REVISION: i64 = 9_007_199_254_740_991;
 const HISTORY_PAGE: i64 = 1000;
 const FIRST_REVISIONS: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,m.title AS milestone_title,m.note AS milestone_note FROM revisions r LEFT JOIN revision_milestones m ON m.document_id=r.document_id AND m.revision=r.revision WHERE r.document_id=? ORDER BY r.revision DESC LIMIT ?";
@@ -50,28 +53,18 @@ pub struct RetentionPolicy {
 
 impl Default for RetentionPolicy {
     fn default() -> Self {
-        Self {
-            max_auto_revisions: MAX_AUTO_REVISIONS,
-            max_milestone_revisions: MAX_MILESTONE_REVISIONS,
-        }
+        Self { max_auto_revisions: MAX_AUTO_REVISIONS, max_milestone_revisions: MAX_MILESTONE_REVISIONS }
     }
 }
 
 impl RetentionPolicy {
     pub fn validate(self) -> Result<Self> {
-        if !(1..=MAX_AUTO_REVISIONS_CEILING).contains(&self.max_auto_revisions)
-            || !(1..=MAX_MILESTONE_REVISIONS_CEILING).contains(&self.max_milestone_revisions)
-        {
-            return Err(invalid("Invalid workspace revision retention policy"));
-        }
-        Ok(self)
+        retention_valid_for_available(self, u64::MAX).then_some(self).ok_or_else(|| invalid("Invalid workspace revision retention policy"))
+    }
+    fn validate_for_available(self, available: u64) -> Result<Self> {
+        retention_valid_for_available(self, available).then_some(self).ok_or_else(|| invalid("Invalid workspace revision retention policy"))
     }
 }
-// Optional, store-local metadata only. Never retain document snapshot BLOBs.
-const MAX_HEADS_CACHE_BYTES: usize = 4 * 1024 * 1024;
-// Single-slot active delta base cache; validated against live SQLite head metadata
-// before reuse and cleared on full commit, trash, restore, or close.
-const MAX_DELTA_HEAD_CACHE_BYTES: usize = 128 * 1024 * 1024;
 /// Live local window presence expires after this long without an observe poll.
 const PRESENCE_TTL_MS: i64 = 15_000;
 /// Unchanged idle polls coalesce their durable heartbeat inside this interval.
@@ -272,16 +265,15 @@ pub(crate) fn journal_unavailable() -> BackendError {
         "This location cannot provide the write-ahead journal the local document library requires. Move the library to a local disk and reopen it.",
     )
 }
-/// Read-side performance pragmas applied to every pooled connection. A bounded
-/// 256 MiB memory map lets SQLite serve hot pages without a read syscall per
-/// page, a 32 MiB page cache keeps multi-project B-tree and overflow pages
-/// resident across tab switches, and an in-memory temp store keeps sort/scratch
-/// work off disk. None of these change durability: `synchronous=FULL` and the
-/// WAL remain authoritative.
+/// Read-side performance pragmas applied to every pooled connection. The mmap
+/// and page-cache bounds derive from trusted memory; an in-memory temp store
+/// keeps sort/scratch work off disk. `synchronous=FULL` and WAL remain authoritative.
 async fn performance_pragmas(
     connection: &mut sqlx::SqliteConnection,
 ) -> std::result::Result<(), sqlx::Error> {
-    sqlx::query("PRAGMA mmap_size=268435456")
+    let mmap = futureox_design_kernel::capacity::sqlite_mmap_limit();
+    let cache_kib = futureox_design_kernel::capacity::sqlite_cache_limit() / 1024;
+    sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA mmap_size={mmap}")))
         .execute(&mut *connection)
         .await?;
     sqlx::query("PRAGMA temp_store=MEMORY")
@@ -290,7 +282,7 @@ async fn performance_pragmas(
     // Best-effort page cache enlargement: `PRAGMA cache_size` touches the pager
     // and can return SQLITE_READONLY on a 0o555 WAL directory, which must be
     // surfaced by schema/write queries rather than timing out in `after_connect`.
-    let _ = sqlx::query("PRAGMA cache_size=-32768")
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA cache_size=-{cache_kib}")))
         .execute(&mut *connection)
         .await;
     Ok(())
@@ -746,6 +738,8 @@ pub struct WorkspaceStore {
     read_only: bool,
     reserve: Mutex<Option<fs::File>>,
     retention: Mutex<RetentionPolicy>,
+    disk_available: u64,
+    document_limit: i64,
 }
 
 #[derive(Default)]
@@ -994,6 +988,7 @@ impl WorkspaceStore {
                 return Err(error);
             }
         };
+        let disk_available = volume_available(path);
         Ok(Self {
             pool: AsyncMutex::new(pool),
             database: path.to_path_buf(),
@@ -1002,7 +997,9 @@ impl WorkspaceStore {
             schema_version,
             read_only: false,
             reserve: Mutex::new(None),
-            retention: Mutex::new(RetentionPolicy::default()),
+            retention: Mutex::new(retention_policy_for_available(disk_available)),
+            disk_available,
+            document_limit: document_limit_for_available(disk_available),
         })
     }
     async fn open_immutable(path: &Path, options: SqliteConnectOptions) -> Result<Self> {
@@ -1053,6 +1050,7 @@ impl WorkspaceStore {
                 "Workspace upgrade did not finish; the previous schema and documents are unchanged. Free space and reopen to retry the upgrade.",
             ));
         }
+        let disk_available = volume_available(path);
         Ok(Self {
             pool: AsyncMutex::new(pool),
             database: path.to_path_buf(),
@@ -1061,7 +1059,9 @@ impl WorkspaceStore {
             schema_version: version,
             read_only: true,
             reserve: Mutex::new(None),
-            retention: Mutex::new(RetentionPolicy::default()),
+            retention: Mutex::new(retention_policy_for_available(disk_available)),
+            disk_available,
+            document_limit: document_limit_for_available(disk_available),
         })
     }
     async fn inspect(pool: &SqlitePool) -> Result<i64> {
@@ -1511,8 +1511,9 @@ impl WorkspaceStore {
         let hash = hash(&bytes);
         let response = (hash != view_hash).then(|| documents["documents"].take());
         let retained_bytes = HeadsSnapshot::retained_bytes(&entries, &hash);
+        let heads_limit = heads_cache_limit_bytes();
         let snapshot = retained_bytes
-            .filter(|bytes| *bytes <= MAX_HEADS_CACHE_BYTES)
+            .filter(|bytes| *bytes <= heads_limit)
             .map(|_| {
                 Arc::new(HeadsSnapshot {
                     entries,
@@ -1530,7 +1531,7 @@ impl WorkspaceStore {
                 cache.work.hash_calls += 1;
                 cache.work.serialized_bytes += bytes.len();
                 cache.work.cache_bytes = retained_bytes
-                    .filter(|bytes| *bytes <= MAX_HEADS_CACHE_BYTES)
+                    .filter(|bytes| *bytes <= heads_limit)
                     .unwrap_or(0);
             }
             let retired = std::mem::replace(&mut cache.snapshot, snapshot);
@@ -1626,7 +1627,7 @@ impl WorkspaceStore {
     }
     /// Configure host-owned revision retention bounds for this workspace store.
     pub fn set_retention_policy(&self, policy: RetentionPolicy) -> Result<()> {
-        let validated = policy.validate()?;
+        let validated = policy.validate_for_available(self.disk_available)?;
         let mut slot = self
             .retention
             .lock()
@@ -1780,6 +1781,7 @@ impl WorkspaceStore {
         mutation: &str,
         request_hash: &str,
         verified_assets: &BTreeSet<(String, AssetKind)>,
+        document_limit: i64,
     ) -> Result<Entry> {
         let StagedRevision {
             id,
@@ -1808,7 +1810,7 @@ impl WorkspaceStore {
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(db)?;
-            if count >= MAX_DOCUMENTS {
+            if count >= document_limit {
                 return Err(BackendError::new(
                     "WORKSPACE_FULL",
                     "Local document capacity reached; existing documents retained",
@@ -2115,12 +2117,13 @@ impl WorkspaceStore {
             verified_assets,
             pointer_assets: next_pointers,
         };
-        if let Some((bytes, head)) = head.fit(MAX_DELTA_HEAD_CACHE_BYTES).await {
+        let delta_limit = delta_head_cache_limit_bytes();
+        if let Some((bytes, head)) = head.fit(delta_limit).await {
             self.delta_head.lock().await.insert(
                 committed.id.clone(),
                 bytes,
                 head,
-                MAX_DELTA_HEAD_CACHE_BYTES,
+                delta_limit,
             );
         }
         Ok(committed)
@@ -2157,6 +2160,7 @@ impl WorkspaceStore {
             mutation,
             request_hash,
             verified_assets,
+            self.document_limit,
         )
         .await?;
         Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy())
@@ -2337,6 +2341,7 @@ impl WorkspaceStore {
             mutation,
             &request_hash,
             &verified_assets,
+            self.document_limit,
         )
         .await?;
         sqlx::query(
@@ -2424,6 +2429,7 @@ impl WorkspaceStore {
             mutation,
             &request_hash,
             &verified_assets,
+            self.document_limit,
         )
         .await?;
         tx.commit().await.map_err(db)?;
@@ -2477,6 +2483,7 @@ impl WorkspaceStore {
             mutation,
             &request_hash,
             &verified_assets,
+            self.document_limit,
         )
         .await?;
         Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy())
@@ -2640,6 +2647,7 @@ impl WorkspaceStore {
             mutation,
             &request_hash,
             &verified_assets,
+            self.document_limit,
         )
         .await?;
         Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy())

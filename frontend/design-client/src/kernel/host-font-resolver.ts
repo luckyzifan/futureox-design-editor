@@ -6,13 +6,16 @@ export type HostFontSource = (
   document?: DesignDocument,
 ) => Promise<Uint8Array | string | null | undefined> | Uint8Array | string | null | undefined
 
-const MAX_HOST_FONT_BYTES = 20 * 1024 * 1024
-const MAX_HOST_FONT_PAYLOAD_BYTES = 24 * 1024 * 1024
-const MAX_HOST_FONTS = 16
-const MAX_WIRE_HOST_FONT_BYTES = 48 * 1024 * 1024
-// A native host transfers up to 92 MiB of platform faces; their base64 JSON
-// (~123 MiB) must stay inside the preparation frame's 128 MiB binary bound.
-const MAX_WIRE_PLATFORM_FONT_BYTES = 128 * 1024 * 1024
+import { resourceLimits } from '../resource-budget'
+
+const hostFontLimits = resourceLimits()
+const MAX_HOST_FONT_BYTES = hostFontLimits.maxHostFontBytes
+const MAX_HOST_FONT_PAYLOAD_BYTES = hostFontLimits.maxHostFontPayloadBytes
+const MAX_HOST_FONTS = hostFontLimits.maxHostFonts
+const MAX_WIRE_HOST_FONT_BYTES = hostFontLimits.maxHostFontWireBytes
+// A native host transfers platform faces derived from the same memory budget;
+// their base64 JSON must stay inside the derived preparation frame bound.
+const MAX_WIRE_PLATFORM_FONT_BYTES = hostFontLimits.maxPlatformFontWireBytes
 
 type RawSourceNames = {
   style?: unknown

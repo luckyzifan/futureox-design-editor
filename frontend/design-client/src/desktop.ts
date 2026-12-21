@@ -616,6 +616,7 @@ export interface DesktopBridge {
   }
   readonly plugins?: PluginBridge
   readonly documentCapacity?: Readonly<{ memoryBytes: number }>
+  readonly resourceBudget?: Readonly<{ memoryBytes?: number; diskAvailableBytes?: number; diskTotalBytes?: number }>
   readonly renderPolicy: Readonly<{
     cpuOnly: boolean
     /** Host launch configuration for HDR/float display payloads. Defaults off;

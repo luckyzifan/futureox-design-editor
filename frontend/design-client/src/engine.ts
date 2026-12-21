@@ -1,4 +1,4 @@
-import { freehandRecipe } from './freehand-placement'
+import { freehandRecipe } from './freehand-placement'; import { resourceLimits } from './resource-budget'
 import { serializeDocumentJson } from './document-compact-json'
 import { pointNetworkPatch } from './vector-point-corners'
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
@@ -4044,7 +4044,7 @@ export class Editor {
       this.clipboard.document.id === this.state.doc.id
   }
   importClipboard(source: string) {
-    if (new TextEncoder().encode(source).byteLength > 32 * 1024 * 1024) throw new Error('剪贴板超过 32 MiB')
+    if (new TextEncoder().encode(source).byteLength > resourceLimits().maxClipboardPacketBytes) throw new Error(`剪贴板超过 ${Math.round(resourceLimits().maxClipboardPacketBytes / 1024 / 1024)} MiB`)
     const value = JSON.parse(source)
     if (value?.format !== 'forma-nodes' || value.version !== 1 || !Array.isArray(value.roots) ||
         !value.roots.length || value.roots.some((id: unknown) => typeof id !== 'string')) throw new Error('不支持的图层剪贴板')
@@ -4994,8 +4994,8 @@ export class Editor {
       operation = only.booleanOperation
       only.children.forEach(child => shapeLeaves(child, sources, new Set()))
     } else ordered.forEach(id => shapeLeaves(id, sources, new Set()))
-    if (!sources.length || sources.length > 64) {
-      this.notify(sources.length > 64 ? '一次最多展平 64 个形状' : '没有可展平的形状')
+    if (!sources.length || sources.length > resourceLimits().maxShapeBuilderSources) {
+      this.notify(sources.length > resourceLimits().maxShapeBuilderSources ? `一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状` : '没有可展平的形状')
       return
     }
     const named = doc.nodes[ordered[ordered.length - 1]]
@@ -5032,8 +5032,8 @@ export class Editor {
       if (mixed || nestedSingle) {
         const inputs = await flattenMixedOperands(doc, ordered, parents, payload => this.runGeometry(payload))
         if (!current()) return
-        if (!inputs.length || inputs.length > 64) {
-          this.notify(inputs.length > 64 ? '一次最多展平 64 个形状' : '没有可展平的形状')
+        if (!inputs.length || inputs.length > resourceLimits().maxShapeBuilderSources) {
+          this.notify(inputs.length > resourceLimits().maxShapeBuilderSources ? `一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状` : '没有可展平的形状')
           return
         }
         results = await this.runGeometry({ operation: 'union', nodes: inputs })

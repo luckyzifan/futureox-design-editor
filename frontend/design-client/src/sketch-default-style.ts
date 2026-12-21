@@ -1,13 +1,14 @@
 import { cloneValue } from './draft'
 import type { DesignNode, Effect, Paint, Stroke } from './model'
+import { resourceLimits } from './resource-budget'
 
 /** Host-owned Sketch "Set as Default Style" preference. It never comes from
  * document content or an imported layer, and it is bounded before it can be
  * applied to a new shape. */
 export const SKETCH_DEFAULT_STYLE_KEY = 'forma.sketch-default-style.v1'
 export const FIGMA_DEFAULT_STYLE_KEY = 'forma.figma-default-style.v1'
-export const MAX_DEFAULT_STYLE_PAINTS = 16
-export const MAX_DEFAULT_STYLE_EFFECTS = 16
+export const MAX_DEFAULT_STYLE_PAINTS = resourceLimits().maxFillsPerLayer
+export const MAX_DEFAULT_STYLE_EFFECTS = resourceLimits().maxEffectsPerLayer
 export const MAX_DEFAULT_STYLE_BYTES = 64 * 1024
 
 export type SketchDefaultStyle = Readonly<{

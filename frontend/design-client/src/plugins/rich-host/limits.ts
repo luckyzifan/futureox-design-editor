@@ -1,3 +1,6 @@
+import { resourceLimits } from '../../resource-budget'
+
+const pluginResourceLimits = resourceLimits()
 export const PLUGIN_LIMITS = {
   mainBytes: 2 * 1024 * 1024,
   typeSourceBytes: 256 * 1024,
@@ -22,18 +25,18 @@ export const PLUGIN_LIMITS = {
   messageBytes: 4 * 1024 * 1024,
   payloadBytes: 1_000_000,
   /** Bounded host-owned cap for binary-carrying plugin RPCs (createImage / base64). */
-  binaryPayloadBytes: 12 * 1024 * 1024 + 65_536,
-  /** Host-owned single-image byte ceiling for figma.createImage / createImageAsync (8 MiB raw). */
-  imageBytes: 8 * 1024 * 1024,
-  /** Corresponding base64 character cap for 8 MiB raw image bytes. */
-  imageBase64Chars: 4 * Math.ceil((8 * 1024 * 1024) / 3),
-  /** Host-owned exportAsync raster base64 transport cap (12 MiB base64 chars, ~9 MiB raw). */
-  exportBase64Chars: 12 * 1024 * 1024,
+  binaryPayloadBytes: 4 * Math.ceil(pluginResourceLimits.maxPluginImageBytes / 3) + 65_536,
+  /** Host-owned single-image byte ceiling for figma.createImage / createImageAsync. */
+  imageBytes: pluginResourceLimits.maxPluginImageBytes,
+  /** Corresponding base64 character cap for the derived image byte ceiling. */
+  imageBase64Chars: 4 * Math.ceil(pluginResourceLimits.maxPluginImageBytes / 3),
+  /** Host-owned exportAsync raster base64 transport cap. */
+  exportBase64Chars: pluginResourceLimits.maxPluginImageBytes + Math.ceil(pluginResourceLimits.maxPluginImageBytes / 3),
   /** Host-owned cap for figma.base64Encode / base64Decode (aligned with image/export budgets). */
-  base64Bytes: 8 * 1024 * 1024,
-  base64Chars: 12 * 1024 * 1024,
-  /** Host-owned fetch response cap for main-script fetch / createImageAsync (8 MiB). */
-  fetchResponseBytes: 8 * 1024 * 1024,
+  base64Bytes: pluginResourceLimits.maxPluginImageBytes,
+  base64Chars: pluginResourceLimits.maxPluginImageBytes + Math.ceil(pluginResourceLimits.maxPluginImageBytes / 3),
+  /** Host-owned fetch response cap for main-script fetch / createImageAsync. */
+  fetchResponseBytes: pluginResourceLimits.maxPluginImageBytes,
   gridStyles: 256,
   logLines: 80,
   logChars: 240,
@@ -47,9 +50,9 @@ export const PLUGIN_LIMITS = {
   codegenSections: 20,
   codegenCodeChars: 200_000,
   codegenRefreshRounds: 8,
-  zipBytes: 16 * 1024 * 1024,
+  zipBytes: pluginResourceLimits.maxPluginZipBytes,
   zipEntries: 4096,
-  zipUncompressedBytes: 16 * 1024 * 1024,
+  zipUncompressedBytes: pluginResourceLimits.maxPluginZipBytes,
 } as const
 
 export type PluginHostLimitOverrides = {

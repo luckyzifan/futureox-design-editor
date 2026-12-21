@@ -1,5 +1,6 @@
 import { cloneValue } from '../draft'
 import { interfacePreference, type InterfaceLocale } from '../interface-preference'
+import { resourceLimits } from '../resource-budget'
 import { localizedGeneratedName, node, type DesignDocument, type DesignNode } from '../model'
 import { indexSelection, assertUnlocked, assertStructuralParent, lowestCommonParent, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, SelectionCommandError, type SelectionGeometryState, type SelectionWrap } from './selection-command'
@@ -31,8 +32,9 @@ function booleanLayerName(operation: BooleanOperation, locale: InterfaceLocale, 
     : booleanOperationLabel(operation, locale)
 }
 function commonAdmission(doc: DesignDocument, ids: readonly string[]) {
-  if (ids.length < 2 || ids.length > 64 || new Set(ids).size !== ids.length)
-    reject('invalid_params', 'Live boolean creation requires 2–64 unique operands')
+  const maxOperands = resourceLimits().maxBooleanOperands
+  if (ids.length < 2 || ids.length > maxOperands || new Set(ids).size !== ids.length)
+    reject('invalid_params', `Live boolean creation requires 2–${maxOperands} unique operands`)
   const index = indexSelection(doc, ids)
   if (index.ids.length !== ids.length) reject('invalid_params', 'Select distinct operands, not an operand and its descendant')
   let count = 0

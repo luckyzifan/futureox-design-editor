@@ -7,13 +7,14 @@ import { sketchTargetIsCurrent } from './editor-preview-channel'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import type { DesignDocument, Point } from './model'
+import { resourceLimits } from './resource-budget'
 
 /** Native Sketch 2025.1.3 Layer > Path > Rotate Copies asks for a copy count
  * and rotates copies around a center point. The sheet default is 6 copies,
  * producing 7 layers including the original, so the step is 360 / 7. The
  * built-in tool exposes a draggable center; this command uses the selection's
  * world-bounds center and keeps the original unrotated. */
-export const MAX_ROTATE_COPIES = 64
+export const MAX_ROTATE_COPIES = resourceLimits().maxBooleanOperands
 export const DEFAULT_ROTATE_COPIES = 6
 
 export type SketchRotateCopiesTarget = {

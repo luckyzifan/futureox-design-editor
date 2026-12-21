@@ -3971,7 +3971,7 @@ impl<'a> Importer<'a> {
                 // Only valid absolute sizes are executable by the export planner.
                 let absolute = matches!(f["visibleScaleType"].as_u64(), Some(1 | 2))
                     && f["absoluteSize"].as_f64().is_some_and(|v| {
-                        (1. ..=f64::from(crate::export::MAX_SIDE)).contains(&v) && v.fract() == 0.
+                        (1. ..=f64::from(crate::export::max_side())).contains(&v) && v.fract() == 0.
                     });
                 if format == "eps" || scale == 0. && !absolute {
                     import_lossy

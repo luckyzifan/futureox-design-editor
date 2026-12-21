@@ -3,15 +3,23 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 // Sandboxed preload cannot import local host modules. Accept only the host's
 // canonical numeric argument, with the same launch bounds as the pure parser.
+const gpuBudgetMaxPrefix = '--core-gpu-budget-max-mib='
+const gpuBudgetMaxArguments = process.argv.filter(value => value.startsWith(gpuBudgetMaxPrefix))
+let gpuBudgetMaxMiB = 4096
+if (gpuBudgetMaxArguments.length) {
+  const rawMax = gpuBudgetMaxArguments.length === 1 ? gpuBudgetMaxArguments[0].slice(gpuBudgetMaxPrefix.length) : ''
+  gpuBudgetMaxMiB = Number(rawMax)
+  if (gpuBudgetMaxArguments.length !== 1 || !/^[1-9][0-9]*$/.test(rawMax) || !Number.isSafeInteger(gpuBudgetMaxMiB) || gpuBudgetMaxMiB < 256 || gpuBudgetMaxMiB > 65536) throw new TypeError('Invalid trusted GPU budget ceiling')
+}
 const gpuBudgetPrefix = '--core-gpu-working-budget-mib='
 const gpuBudgetArguments = process.argv.filter(value => value === '--core-gpu-working-budget-mib' || value.startsWith(gpuBudgetPrefix))
 let gpuWorkingBudgetMiB
 if (gpuBudgetArguments.length) {
   const raw = gpuBudgetArguments[0].slice(gpuBudgetPrefix.length)
-  const invalid = () => new TypeError('--core-gpu-working-budget-mib must occur once with a decimal integer from 256 to 4096 MiB')
+  const invalid = () => new TypeError(`--core-gpu-working-budget-mib must occur once with a decimal integer from 256 to ${gpuBudgetMaxMiB} MiB`)
   if (gpuBudgetArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw)) throw invalid()
   gpuWorkingBudgetMiB = Number(raw)
-  if (!Number.isSafeInteger(gpuWorkingBudgetMiB) || String(gpuWorkingBudgetMiB) !== raw || gpuWorkingBudgetMiB < 256 || gpuWorkingBudgetMiB > 4096) throw invalid()
+  if (!Number.isSafeInteger(gpuWorkingBudgetMiB) || String(gpuWorkingBudgetMiB) !== raw || gpuWorkingBudgetMiB < 256 || gpuWorkingBudgetMiB > gpuBudgetMaxMiB) throw invalid()
 }
 // This can only lower the default pool ceiling. It never enables the pool.
 const workerPrefix = '--core-cpu-tile-workers='
@@ -96,6 +104,23 @@ if (documentBudgetArguments.length) {
   documentMemoryBytes = Number(raw)
   if (documentBudgetArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(documentMemoryBytes) || documentMemoryBytes < 1024 * 1024 || documentMemoryBytes > 4 * 1024 ** 3)
     throw new TypeError('Invalid trusted document memory policy')
+}
+const diskAvailablePrefix = '--core-host-disk-available-bytes='
+const diskTotalPrefix = '--core-host-disk-total-bytes='
+const diskAvailableArguments = process.argv.filter(value => value.startsWith(diskAvailablePrefix))
+const diskTotalArguments = process.argv.filter(value => value.startsWith(diskTotalPrefix))
+let hostDiskBudget
+if (diskAvailableArguments.length || diskTotalArguments.length) {
+  if (diskAvailableArguments.length !== 1 || diskTotalArguments.length !== 1)
+    throw new TypeError('Invalid trusted host disk budget')
+  const available = Number(diskAvailableArguments[0].slice(diskAvailablePrefix.length))
+  const total = Number(diskTotalArguments[0].slice(diskTotalPrefix.length))
+  const rawAvailable = diskAvailableArguments[0].slice(diskAvailablePrefix.length)
+  const rawTotal = diskTotalArguments[0].slice(diskTotalPrefix.length)
+  if (!/^[1-9][0-9]*$/.test(rawAvailable) || !/^[1-9][0-9]*$/.test(rawTotal) ||
+      !Number.isSafeInteger(available) || !Number.isSafeInteger(total) || available <= 0 || total < available)
+    throw new TypeError('Invalid trusted host disk budget')
+  hostDiskBudget = Object.freeze({ availableBytes: available, totalBytes: total })
 }
 const localePrefix = '--core-interface-locale='
 const localeArguments = process.argv.filter(value => value.startsWith(localePrefix))
@@ -297,6 +322,11 @@ contextBridge.exposeInMainWorld(
       search: value => invoke('design-knowledge-search', value),
     }),
     ...(documentMemoryBytes === undefined ? {} : { documentCapacity: Object.freeze({ memoryBytes: documentMemoryBytes }) }),
+    ...(hostDiskBudget === undefined ? {} : { resourceBudget: Object.freeze({
+      ...(documentMemoryBytes === undefined ? {} : { memoryBytes: documentMemoryBytes }),
+      diskAvailableBytes: hostDiskBudget.availableBytes,
+      diskTotalBytes: hostDiskBudget.totalBytes,
+    }) }),
     // Aggregate process-memory pressure from the trusted host governor. The
     // payload carries a level only; no process identifiers or byte detail.
     memory: Object.freeze({

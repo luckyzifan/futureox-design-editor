@@ -1,5 +1,8 @@
 import type { ColorSettings } from './color'
 import { resize_mesh_gradient_json } from './generated/design-kernel/design_kernel'
+import { resourceLimits } from './resource-budget'
+
+export const MAX_MESH_AXIS = resourceLimits().maxMeshAxis
 
 export type MeshPoint = {
   x: number
@@ -73,9 +76,9 @@ export function validMeshGradient(
     !Number.isInteger(m.rows) ||
     !Number.isInteger(m.columns) ||
     m.rows < 2 ||
-    m.rows > 8 ||
+    m.rows > MAX_MESH_AXIS ||
     m.columns < 2 ||
-    m.columns > 8 ||
+    m.columns > MAX_MESH_AXIS ||
     !Array.isArray(m.points) ||
     m.points.length !== m.rows * m.columns
   ) {
@@ -111,8 +114,8 @@ export function resizeMeshGradient(
   nextColumns: number,
   settings?: ColorSettings,
 ): MeshGradient {
-  const rows = Math.max(2, Math.min(8, Math.round(nextRows)))
-  const columns = Math.max(2, Math.min(8, Math.round(nextColumns)))
+  const rows = Math.max(2, Math.min(MAX_MESH_AXIS, Math.round(nextRows)))
+  const columns = Math.max(2, Math.min(MAX_MESH_AXIS, Math.round(nextColumns)))
   if (rows === mesh.rows && columns === mesh.columns) return mesh
   return JSON.parse(resize_mesh_gradient_json(JSON.stringify(mesh), rows, columns, JSON.stringify(settings)))
 }

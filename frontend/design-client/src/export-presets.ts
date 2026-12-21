@@ -11,11 +11,13 @@ import {
   type DesignNode,
   type ExportSetting,
 } from './model'
+import { resourceLimits } from './resource-budget'
 
 export const EXPORT_PRESETS_STORAGE_KEY = 'forma.custom-export-presets.v1'
-export const MAX_EXPORT_PRESETS = 32
-export const MAX_ITEMS_PER_PRESET = 16
-export const MAX_EXPORT_PRESETS_BYTES = 64 * 1024
+const presetLimits = resourceLimits()
+export const MAX_EXPORT_PRESETS = presetLimits.maxExportPresets
+export const MAX_ITEMS_PER_PRESET = presetLimits.maxExportPresetItems
+export const MAX_EXPORT_PRESETS_BYTES = presetLimits.maxExportPresetsBytes
 
 export const EXPORT_PRESET_FORMATS = [
   'png',

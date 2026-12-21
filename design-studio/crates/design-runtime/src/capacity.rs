@@ -208,6 +208,165 @@ pub fn scene_path_limit() -> usize {
         2_000_000
     }
 }
+
+const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
+fn scaled(base: u64, divisor: u64, cap: u64) -> u64 {
+    (memory_budget_bytes() / divisor).clamp(base, cap)
+}
+fn scaled_usize(base: u64, divisor: u64, cap: u64) -> usize {
+    usize::try_from(scaled(base, divisor, cap)).unwrap_or(usize::MAX)
+}
+/// Product limits derive from the same pinned host memory allowance as
+/// document admission. Floors match the conservative 512 MiB host policy;
+/// ceilings are anti-abuse safety guards that scale only with trusted memory.
+pub fn document_font_count_limit() -> usize {
+    scaled_usize(32, 32 * MIB, 512)
+}
+pub fn document_font_bytes_limit() -> usize {
+    scaled_usize(20 * MIB, 24, 256 * MIB)
+}
+pub fn document_font_total_bytes_limit() -> usize {
+    scaled_usize(24 * MIB, 32, 1024 * MIB)
+}
+pub fn host_font_count_limit() -> usize {
+    scaled_usize(16, 64 * MIB, 256)
+}
+pub fn host_font_bytes_limit() -> usize {
+    document_font_bytes_limit()
+}
+pub fn host_font_total_bytes_limit() -> usize {
+    scaled_usize(64 * MIB, 8, 1024 * MIB)
+}
+pub fn platform_font_count_limit() -> usize {
+    scaled_usize(40, 32 * MIB, 512)
+}
+pub fn platform_family_limit() -> usize {
+    scaled_usize(24, 32 * MIB, 256)
+}
+pub fn platform_font_payload_limit() -> usize {
+    scaled_usize(92 * MIB, 16, 1024 * MIB)
+}
+pub fn paint_stack_limit() -> usize {
+    scaled_usize(16, 32 * MIB, 512)
+}
+pub fn variable_mode_limit() -> usize {
+    scaled_usize(32, 40 * MIB, 512)
+}
+pub fn gradient_stops_limit() -> usize {
+    scaled_usize(64, 16 * MIB, 1024)
+}
+pub fn layout_grids_limit() -> usize {
+    scaled_usize(16, 128 * MIB, 128)
+}
+pub fn shape_points_limit() -> usize {
+    scaled_usize(128, 16 * MIB, 2048)
+}
+pub fn text_code_units_limit() -> usize {
+    scaled(100_000, 4096, 2_000_000) as usize
+}
+pub fn smart_selection_limit() -> usize {
+    scaled_usize(256, 2 * MIB, 8192)
+}
+pub fn live_selection_limit() -> usize {
+    scaled_usize(64, 8 * MIB, 2048)
+}
+pub fn shape_builder_sources_limit() -> usize {
+    scaled_usize(64, 8 * MIB, 2048)
+}
+pub fn shape_builder_segments_limit() -> usize {
+    scaled_usize(16_384, 32 * 1024, 2_000_000)
+}
+pub fn shape_builder_regions_limit() -> usize {
+    scaled_usize(512, MIB, 32_768)
+}
+pub fn mesh_axis_limit() -> usize {
+    let value = (memory_budget_bytes() / (8 * MIB)) as f64;
+    (value.sqrt() as usize).clamp(8, 32)
+}
+pub fn mesh_bake_dimension_limit() -> u32 {
+    scaled(2048, 512 * 1024, 8192) as u32
+}
+pub fn mesh_data_uri_limit() -> usize {
+    scaled_usize(12 * MIB, 32, 512 * MIB)
+}
+pub fn fig_image_data_uri_limit() -> usize {
+    scaled_usize(12 * MIB, 32, 64 * MIB)
+}
+pub fn fig_image_dimension_limit() -> u32 {
+    let scaled = (8192.0
+        * (memory_budget_bytes() as f64 / (512.0 * MIB as f64)).sqrt()) as u32;
+    scaled.clamp(8192, 32_768)
+}
+pub fn fig_image_pixels_limit() -> u64 {
+    scaled(16_777_216, 16, 268_435_456)
+}
+pub fn pdf_import_node_limit() -> u64 {
+    scaled(40_000, 32 * 1024, 2_000_000)
+}
+pub fn pdf_import_font_limit() -> usize {
+    scaled_usize(31, 64 * MIB, 512)
+}
+pub fn pdf_import_font_bytes_limit() -> usize {
+    document_font_bytes_limit()
+}
+pub fn pdf_import_total_font_bytes_limit() -> usize {
+    scaled_usize(22 * MIB, 32, 1024 * MIB)
+}
+pub fn pdf_import_dct_limit() -> usize {
+    scaled_usize(9 * MIB, 64, 512 * MIB)
+}
+pub fn export_max_side() -> u32 {
+    scaled(16_384, 128 * 1024, 65_536) as u32
+}
+pub fn export_max_pixels() -> u64 {
+    scaled(64_000_000, 16, 1_000_000_000)
+}
+pub fn ffmpeg_frame_limit() -> u32 {
+    scaled(300, 8 * MIB, 20_000) as u32
+}
+pub fn ffmpeg_frame_bytes_limit() -> u64 {
+    scaled(8 * MIB, 32, 512 * MIB)
+}
+pub fn ffmpeg_output_bytes_limit() -> u64 {
+    scaled(64 * MIB, 4, 4 * GIB)
+}
+pub fn plugin_image_limit() -> usize {
+    scaled_usize(8 * MIB, 32, 512 * MIB)
+}
+pub fn plugin_zip_limit() -> usize {
+    scaled_usize(16 * MIB, 32, 1024 * MIB)
+}
+pub fn gpu_scene_nodes_limit() -> usize {
+    scaled_usize(20_000, 128 * 1024, 2_000_000)
+}
+pub fn gpu_cache_tiles_limit() -> usize {
+    scaled_usize(512, MIB, 16_384)
+}
+pub fn gpu_commands_limit() -> usize {
+    scaled_usize(262_144, 16 * 1024, 4_000_000)
+}
+pub fn sketch_history_entries_limit() -> usize {
+    scaled_usize(32, 64 * MIB, 512)
+}
+pub fn sketch_history_bytes_limit() -> usize {
+    scaled_usize(64 * MIB, 8, 1024 * MIB)
+}
+pub fn sqlite_mmap_limit() -> u64 {
+    scaled(256 * MIB, 8, 2 * GIB)
+}
+pub fn sqlite_cache_limit() -> u64 {
+    scaled(32 * MIB, 32, 512 * MIB)
+}
+pub fn heads_cache_limit() -> usize {
+    scaled_usize(4 * MIB, 128, 64 * MIB)
+}
+pub fn delta_head_cache_limit() -> usize {
+    scaled_usize(128 * MIB, 8, 1024 * MIB)
+}
+pub fn base64_input_limit(decoded_bytes: usize) -> usize {
+    decoded_bytes.div_ceil(3).saturating_mul(4)
+}
 pub fn native_source_storage() -> bool {
     source_storage_scope()
 }
@@ -390,6 +549,59 @@ mod tests {
             document_byte_limit(),
             (expected / REPRESENTATION_RESERVE) as usize
         );
+    }
+
+    #[test]
+    fn fig_image_limits_follow_memory_budget() {
+        let memory = memory_budget_bytes();
+        let dimension = (8192.0 * (memory as f64 / (512.0 * MIB as f64)).sqrt()) as u32;
+        assert_eq!(
+            fig_image_dimension_limit(),
+            dimension.clamp(8192, 32_768)
+        );
+        assert_eq!(
+            fig_image_pixels_limit(),
+            (memory / 16).clamp(16_777_216, 268_435_456)
+        );
+        assert_eq!(
+            fig_image_data_uri_limit(),
+            ((memory / 32) as usize).clamp(12 * MIB as usize, 64 * MIB as usize)
+        );
+    }
+
+    #[test]
+    fn product_limits_scale_with_pinned_memory_in_child_processes() {
+        const CHILD: &str = "CAPACITY_LIMIT_CHILD";
+        const TEST: &str = "capacity::tests::product_limits_scale_with_pinned_memory_in_child_processes";
+        if std::env::var_os(CHILD).is_none() {
+            for (memory, paint, gradient, pixels, fonts, tiles) in [
+                (512u64 * 1024 * 1024, 16usize, 64usize, 64_000_000u64, 31usize, 512usize),
+                (4u64 * 1024 * 1024 * 1024, 128, 256, 256 * 1024 * 1024, 64, 4096),
+            ] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(CHILD, "1")
+                    .env("CORE_DOCUMENT_MEMORY_BYTES", memory.to_string())
+                    .env("CAPACITY_LIMIT_PAINT", paint.to_string())
+                    .env("CAPACITY_LIMIT_GRADIENT", gradient.to_string())
+                    .env("CAPACITY_LIMIT_PIXELS", pixels.to_string())
+                    .env("CAPACITY_LIMIT_FONTS", fonts.to_string())
+                    .env("CAPACITY_LIMIT_TILES", tiles.to_string())
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            }
+            return;
+        }
+        let read = |name: &str| std::env::var(name).unwrap().parse::<u64>().unwrap();
+        assert_eq!(paint_stack_limit() as u64, read("CAPACITY_LIMIT_PAINT"));
+        assert_eq!(gradient_stops_limit() as u64, read("CAPACITY_LIMIT_GRADIENT"));
+        assert_eq!(export_max_pixels(), read("CAPACITY_LIMIT_PIXELS"));
+        assert_eq!(pdf_import_font_limit() as u64, read("CAPACITY_LIMIT_FONTS"));
+        assert_eq!(gpu_cache_tiles_limit() as u64, read("CAPACITY_LIMIT_TILES"));
+        assert!(document_font_total_bytes_limit() >= 24 * 1024 * 1024);
+        assert!(check_document_bytes(document_byte_limit()).is_ok());
+        assert!(check_document_bytes(document_byte_limit() + 1).is_err());
     }
 
     #[cfg(target_os = "windows")]

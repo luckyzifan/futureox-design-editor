@@ -113,7 +113,7 @@ pub(crate) fn load_session(
     // This is a strategy threshold, never a file admission limit. Keep enough
     // space for two undo states before choosing the in-memory tree.
     let window = (futureox_design_kernel::capacity::memory_budget_bytes() / 16)
-        .min(futureox_design_kernel::sketch::MAX_HISTORY_BYTES as u64 / 3);
+        .min(futureox_design_kernel::sketch::max_history_bytes() as u64 / 3);
     if initial.len() > window {
         return indexed();
     }

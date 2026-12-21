@@ -131,7 +131,7 @@ pub(crate) fn validate_node_with_color(
     if let Some(style) = &node.text_style {
         style.validate()?;
     }
-    if node.text.encode_utf16().count() > 100000 || node.text_runs.len() > 4096 {
+    if node.text.encode_utf16().count() > crate::capacity::text_code_units_limit() || node.text_runs.len() > 4096 {
         return Err("Text budget exceeded".into());
     }
     if node.text_runs.is_empty() {

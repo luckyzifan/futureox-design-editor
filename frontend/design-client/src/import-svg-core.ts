@@ -2,6 +2,7 @@ import { readSvgEmbeddedFonts, EMBEDDED_FONT_WARNING } from './svg-font-embeddin
 import { readEditableSvgText, EDITABLE_TEXT_WARNING } from './svg-editable-text'
 import { graphemeBoundarySet } from './intl-text'
 import { localizedRuntimeError } from './runtime-error-i18n'
+import { resourceLimits } from './resource-budget'
 import {
   blank,
   GRADIENT_SPREAD_SCHEMA,
@@ -344,7 +345,8 @@ function stripSafeSvgDoctype(source: string): string {
 }
 
 export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDocument['fonts'], budget: {sourceChars:number;fontBytes:number;strictTree?:boolean} = {sourceChars:16 * 1024 * 1024,fontBytes:4 * 1024 * 1024}, xmlParser?: SvgXmlParser): ImportedDesign {
-  if (!Number.isSafeInteger(budget.sourceChars) || budget.sourceChars < 1 || budget.sourceChars > 48 * 1024 * 1024 || !Number.isSafeInteger(budget.fontBytes) || budget.fontBytes < 1 || budget.fontBytes > 24 * 1024 * 1024 || (budget.sourceChars > 16 * 1024 * 1024 || budget.fontBytes > 4 * 1024 * 1024) && !budget.strictTree) throw new Error('Invalid SVG import budget')
+  const svgImportLimits = resourceLimits()
+  if (!Number.isSafeInteger(budget.sourceChars) || budget.sourceChars < 1 || budget.sourceChars > svgImportLimits.maxExportFileBytes || !Number.isSafeInteger(budget.fontBytes) || budget.fontBytes < 1 || budget.fontBytes > svgImportLimits.maxDocumentFontTotalBytes || (budget.sourceChars > 16 * 1024 * 1024 || budget.fontBytes > 4 * 1024 * 1024) && !budget.strictTree) throw new Error('Invalid SVG import budget')
   if (source.length > budget.sourceChars)
     throw localizedRuntimeError('SVG 大小或声明不受支持')
   source = stripSafeSvgDoctype(source)
@@ -404,7 +406,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         }
         if (/url\(/i.test(attribute.value) && !/^url\(#[^\s)]+\)$/.test(attribute.value.trim()) && attribute.name !== 'data-text-model') throw new Error('SVG artifact external or complex URL is forbidden')
       }
-      for (const child of Array.from(element.children)) pending.push({element:child,depth:depth+1})
+      for (let child = element.firstElementChild; child; child = child.nextElementSibling) pending.push({element:child,depth:depth+1})
     }
   }
   // Definitions are not painted during traversal, but must not conceal scripts.

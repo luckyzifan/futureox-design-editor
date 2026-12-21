@@ -13,10 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const MAX_FRAMES: u32 = 300;
 pub const MAX_FPS: u32 = 60;
-pub const MAX_FRAME_BYTES: u64 = 8 * 1024 * 1024;
-pub const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+pub fn max_frames() -> u32 { super::capacity::ffmpeg_frame_limit() }
+pub fn max_frame_bytes() -> u64 { super::capacity::ffmpeg_frame_bytes_limit() }
+pub fn max_output_bytes() -> u64 { super::capacity::ffmpeg_output_bytes_limit() }
 const MAX_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -126,8 +126,9 @@ pub fn encode_png_sequence_with_audio(
     }
     let meta =
         fs::metadata(&plan.output).map_err(|_| "ffmpeg produced no output file".to_string())?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_OUTPUT_BYTES {
-        return Err("encoded video is empty or larger than 64 MiB".into());
+    let output_limit = max_output_bytes();
+    if !meta.is_file() || meta.len() == 0 || meta.len() > output_limit {
+        return Err(format!("encoded video is empty or larger than {} MiB", output_limit / (1024 * 1024)));
     }
     let prefix = read_prefix(&plan.output, 64)?;
     if !output_magic_ok(request.container, &prefix) {
@@ -156,8 +157,9 @@ fn encode_plan_with_audio(
     if request.fps < 1 || request.fps > MAX_FPS {
         return Err("frame rate must be from 1 to 60".into());
     }
-    if request.frame_count < 1 || request.frame_count > MAX_FRAMES {
-        return Err("frame count must be from 1 to 300".into());
+    let frame_limit = max_frames();
+    if request.frame_count < 1 || request.frame_count > frame_limit {
+        return Err(format!("frame count must be from 1 to {frame_limit}"));
     }
     let extension = request.container.extension();
     let output_name = request
@@ -177,7 +179,7 @@ fn encode_plan_with_audio(
         if !meta.file_type().is_file() {
             return Err(format!("frame {index} is not a regular file"));
         }
-        if meta.len() < 8 || meta.len() > MAX_FRAME_BYTES {
+        if meta.len() < 8 || meta.len() > max_frame_bytes() {
             return Err(format!("frame {index} is outside the PNG size bound"));
         }
         let prefix = read_prefix(&frame, 8)?;

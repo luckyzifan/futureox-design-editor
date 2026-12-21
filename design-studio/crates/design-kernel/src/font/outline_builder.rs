@@ -1,7 +1,7 @@
 use super::{Command, Path, Point};
 
 pub(super) fn check_font(data: &[u8]) -> Result<(), String> {
-    if data.len() > 32 * 1024 * 1024 || ttf_parser::Face::parse(data, 0).is_err() {
+    if data.len() > crate::capacity::document_font_bytes_limit() * 2 || ttf_parser::Face::parse(data, 0).is_err() {
         Err("Unsupported or oversized font".into())
     } else {
         Ok(())
