@@ -114,16 +114,24 @@ export function appendInsertChildMove(
   order: FigmaChildOrder,
 ): void {
   const oldParentId = parentById.get(command.id)
-  const oldOwner = oldParentId ? parentById.get(oldParentId) : undefined
+  const owners = new Map<string, string>()
+  for (let cur = oldParentId; cur; cur = parentById.get(cur)) {
+    const owner = parentById.get(cur)
+    if (owner) owners.set(cur, owner)
+  }
   const resolved = command.indexMode === 'final'
     ? order.moveFinal(command.id, oldParentId, command.parentId, command.index)
     : order.move(command.id, oldParentId, command.parentId, command.index)
-  const removedGroup = appendPluginMoveOps(ops, doc, parentById, groupRemaining,
+  const opStart = ops.length
+  appendPluginMoveOps(ops, doc, parentById, groupRemaining,
     resolved === undefined
       ? { id: command.id, parentId: command.parentId }
       : { id: command.id, parentId: command.parentId, index: resolved },
     kindOf)
-  if (removedGroup) order.remove(removedGroup, oldOwner)
+  for (let i = opStart; i < ops.length; i++) {
+    const ids = ops[i].method === 'node.delete' ? (ops[i].params?.ids as string[] | undefined) : undefined
+    if (ids) for (const deletedId of ids) order.remove(deletedId, owners.get(deletedId))
+  }
 }
 
 function collectParents(doc: DesignDocument): Map<string, string> {
@@ -183,13 +191,23 @@ export function resolveQueuedInsertChild(
       if (command.indexMode === 'final') order.moveFinal(command.id, oldParentId, command.parentId, command.index)
       else order.move(command.id, oldParentId, command.parentId, command.index)
       parents.set(command.id, command.parentId)
-      if (oldParentId && oldParentId !== command.parentId && doc.nodes[oldParentId]?.kind === 'group' && order.children(oldParentId)?.length === 0) {
-        order.remove(oldParentId, parents.get(oldParentId))
-        parents.delete(oldParentId)
+      let emptied = oldParentId && oldParentId !== command.parentId ? oldParentId : undefined
+      while (emptied && doc.nodes[emptied]?.kind === 'group' && order.children(emptied)?.length === 0) {
+        const owner = parents.get(emptied)
+        order.remove(emptied, owner)
+        parents.delete(emptied)
+        emptied = owner
       }
     } else if (command.type === 'remove' && typeof command.id === 'string') {
-      order.remove(command.id, parents.get(command.id))
+      let emptied = parents.get(command.id)
+      order.remove(command.id, emptied)
       parents.delete(command.id)
+      while (emptied && doc.nodes[emptied]?.kind === 'group' && order.children(emptied)?.length === 0) {
+        const owner = parents.get(emptied)
+        order.remove(emptied, owner)
+        parents.delete(emptied)
+        emptied = owner
+      }
     }
   }
   return order.resolve(id, parentId, index)

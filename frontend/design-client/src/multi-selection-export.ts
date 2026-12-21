@@ -121,7 +121,10 @@ export async function buildMultiSelectionExportFiles(
     const asset = await exportImage(doc, pageId, renderFormat, row.scale, colorOutput, options.signal, fitted, runOptions)
     let blob = asset.blob
     if (customPng || customJpeg || customWebp) {
-      blob = (await transcodePngBlob(blob, row.encoded as 'png' | 'jpeg' | 'webp', row.scale, rasterOpts)).blob
+      blob = (await transcodePngBlob(blob, row.encoded as 'png' | 'jpeg' | 'webp', row.scale, {
+        ...rasterOpts,
+        colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+      })).blob
     }
     if (asset.width && asset.height) remaining = Math.max(0, remaining - asset.width * asset.height)
     const affixMode = readSketchExportAffixMode(doc, node, row.index)

@@ -2728,3 +2728,35 @@ it.each(['rename', 'delete', 'undo-redo', 'explicit', 'uninterrupted'] as const)
     }
   },
 )
+
+it('keeps a zero-height local plugin panel alive without relaxing size bounds (#4545)', async () => {
+  const current = editor()
+  const panels: Array<{ width: number; height: number; visible: boolean }> = []
+  const messages: unknown[] = []
+  const run = await openPlugin(current, bundle('Collapsed local panel', `
+    figma.showUI(__html__, { width: 70, height: 0 });
+    figma.ui.postMessage("collapsed");
+    figma.ui.resize(0, 0);
+    for (const dimensions of [[0, 10], [-1, 0], [70, -1], [70, NaN], [Infinity, 0], [70, 10001]]) {
+      try { figma.ui.resize(...dimensions); figma.ui.postMessage("invalid accepted"); }
+      catch (_) { figma.ui.postMessage("rejected"); }
+    }
+    figma.ui.onmessage = () => {
+      figma.ui.resize(380, 200);
+      figma.ui.show();
+      figma.ui.postMessage("restored");
+    };
+  `, '<!doctype html><p>Collapsed working UI</p>'), {
+    onUi: panel => panels.push(panel),
+    onPostMessage: message => messages.push(message),
+  })
+  try {
+    expect(run.ui?.height).toBe(0)
+    expect(messages).toEqual(['collapsed', ...Array(6).fill('rejected')])
+    expect(panels.map(p => [p.width, p.height])).toEqual([[80, 0], [80, 0]])
+    await run.deliver({})
+    expect(run.ui).toMatchObject({ width: 380, height: 200, visible: true })
+    expect(messages.at(-1)).toBe('restored')
+    expect(current.canUndo).toBe(false)
+  } finally { run.close() }
+})
