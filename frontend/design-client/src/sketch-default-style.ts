@@ -5,6 +5,7 @@ import type { DesignNode, Effect, Paint, Stroke } from './model'
  * document content or an imported layer, and it is bounded before it can be
  * applied to a new shape. */
 export const SKETCH_DEFAULT_STYLE_KEY = 'forma.sketch-default-style.v1'
+export const FIGMA_DEFAULT_STYLE_KEY = 'forma.figma-default-style.v1'
 export const MAX_DEFAULT_STYLE_PAINTS = 16
 export const MAX_DEFAULT_STYLE_EFFECTS = 16
 export const MAX_DEFAULT_STYLE_BYTES = 64 * 1024
@@ -140,3 +141,55 @@ export function applySketchDefaultStyle(node: DesignNode): boolean {
 }
 
 export const EMPTY_SKETCH_DEFAULT_STYLE = empty
+
+let figmaSnapshot: SketchDefaultStyle | null = null
+let figmaLoaded = false
+function loadFigma() {
+  if (figmaLoaded) return
+  figmaLoaded = true
+  try {
+    const raw = storage()?.getItem(FIGMA_DEFAULT_STYLE_KEY)
+    figmaSnapshot = raw ? bounded(JSON.parse(raw)) : null
+  } catch { figmaSnapshot = null }
+}
+export const figmaDefaultStyle = {
+  getSnapshot(): SketchDefaultStyle | null {
+    loadFigma()
+    return figmaSnapshot
+  },
+  capture(node: DesignNode): boolean {
+    if (node.fills.length > MAX_DEFAULT_STYLE_PAINTS || node.strokes.length > MAX_DEFAULT_STYLE_PAINTS ||
+        node.effects.length > MAX_DEFAULT_STYLE_EFFECTS) return false
+    const next = bounded({
+      fills: cloneValue(node.fills), strokes: cloneValue(node.strokes), effects: cloneValue(node.effects),
+      radii: [...node.radii], cornerStyle: node.cornerStyle, cornerStyles: node.cornerStyles ? cloneValue(node.cornerStyles) : undefined,
+      smoothing: node.smoothing,
+    })
+    if (!next) return false
+    const serialized = JSON.stringify(next)
+    if (serialized.length > MAX_DEFAULT_STYLE_BYTES) return false
+    figmaLoaded = true
+    figmaSnapshot = next
+    try { storage()?.setItem(FIGMA_DEFAULT_STYLE_KEY, serialized) } catch { /* session-only */ }
+    return true
+  },
+  clear() {
+    figmaSnapshot = null
+    figmaLoaded = true
+    try { storage()?.removeItem(FIGMA_DEFAULT_STYLE_KEY) } catch { /* session-only */ }
+  },
+}
+export function applyFigmaDefaultStyle(node: DesignNode): boolean {
+  const style = figmaDefaultStyle.getSnapshot()
+  if (!style) return false
+  node.fills = cloneValue(style.fills) as Paint[]
+  node.strokes = cloneValue(style.strokes) as Stroke[]
+  node.effects = cloneValue(style.effects) as Effect[]
+  node.radii = [...style.radii] as [number, number, number, number]
+  if (style.cornerStyle) node.cornerStyle = style.cornerStyle
+  else delete node.cornerStyle
+  if (style.cornerStyles) node.cornerStyles = cloneValue(style.cornerStyles)
+  else delete node.cornerStyles
+  node.smoothing = style.smoothing
+  return true
+}

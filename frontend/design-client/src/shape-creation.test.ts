@@ -177,15 +177,18 @@ test('a nearly vertical line keeps its authored fractional endpoints', () => {
   expect(result.node.network!.vertices[1].y).toBe(300)
 })
 
-test('repeatable tools stay armed; text, select, table and code block hand back selection', () => {
-  for (const tool of ['rectangle', 'ellipse', 'polygon', 'frame', 'sticky', 'shape-whiteboard-square']) expect(creationToolStaysArmed(tool)).toBe(true)
+test('repeatable tools follow Figma Keep Tool Selected preference; whiteboard/freehand stay armed and text/table/code block hand back selection', () => {
+  // #4643: official Figma defaults Keep Tool Selected After Use to OFF, so
+  // single-use shape/frame/section tools return to Move unless opted in.
+  for (const tool of ['rectangle', 'ellipse', 'polygon', 'frame', 'section']) {
+    expect(creationToolStaysArmed(tool, 'figma', false)).toBe(false)
+    expect(creationToolStaysArmed(tool, 'figma', true)).toBe(true)
+    expect(creationToolStaysArmed(tool, 'sketch', true)).toBe(false)
+  }
+  for (const tool of ['sticky', 'shape-whiteboard-square']) expect(creationToolStaysArmed(tool)).toBe(true)
   // #3114: composite text containers commit once, so a later cell click edits
   // instead of stacking a second board (negative control: sticky stays armed).
   for (const tool of ['table', 'code-block']) expect(creationToolStaysArmed(tool)).toBe(false)
-  for (const tool of ['frame', 'section']) {
-    expect(creationToolStaysArmed(tool, 'sketch')).toBe(false)
-    expect(creationToolStaysArmed(tool, 'figma')).toBe(true)
-  }
   expect(creationToolStaysArmed('slice', 'figma')).toBe(false)
   expect(creationToolStaysArmed('slice', 'sketch')).toBe(false)
   expect(createShapeSeed('slice').exportSettings?.[0]).toMatchObject({ format: 'png', scale: 1, suffix: '' })

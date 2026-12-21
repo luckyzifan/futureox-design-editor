@@ -13,7 +13,7 @@ use futureox_design_kernel::math::Point;
 use futureox_design_kernel::scene::Document;
 use futureox_design_kernel::sketch::geometry::layer_transform;
 use futureox_design_kernel::{Engine, RenderOptions, View};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::Write;
 
 const W: usize = 512;
@@ -786,8 +786,8 @@ fn measure_issue_177_cpu_against_independent_gaussian() {
     for (name, exported, rotation) in &exports {
         if name.starts_with("inner-") {
             assert_eq!(
-                exported, "shadows=[] inner=[innerShadow]",
-                "{name} must export the native innerShadow class, got {exported}"
+                exported, "shadows=[shadow] inner=[innerShadow]",
+                "{name} must dual-write innerShadow in innerShadows[] and shadows[] for Sketch 2026 (#4653), got {exported}"
             );
             let cell = cells().into_iter().find(|cell| cell.name == *name).unwrap();
             let again = import_sketch_report(&export_sketch(&import_cell(&cell)).unwrap())
@@ -945,7 +945,10 @@ fn sketch_import_marks_only_outer_shadows_as_layer_space() {
     );
     let effect = &shape(&outer).effects[0];
     assert_eq!(effect.kind, "shadow");
-    assert!(effect.sketch_shadow_offset, "Sketch outer shadows follow their layer");
+    assert!(
+        effect.sketch_shadow_offset,
+        "Sketch outer shadows follow their layer"
+    );
     let inner = import_cell(
         &cells()
             .into_iter()
@@ -1054,7 +1057,11 @@ fn issue_177_matrix_edit_undo_reopen_and_scaled_exports() {
         println!(
             "MATRIX\t{}\tpublished-params\tencoded-srgb-source-over\t{}\t{order}\t{}\tnative=NOT_RUN\tgpu=NOT_RUN\texports={}",
             cell.name,
-            if cell.exact_coverage { "binary-exact" } else { "area-supersampled" },
+            if cell.exact_coverage {
+                "binary-exact"
+            } else {
+                "area-supersampled"
+            },
             exported_classes(&reopened),
             exports.join(","),
         );
@@ -1113,7 +1120,7 @@ fn inner_shadow_edit_undo_reopen_and_scaled_export_keep_the_effect() {
     assert_eq!(shape(&reopened).effects[0].kind, "inner-shadow");
     assert_eq!(
         exported_classes(&reopened),
-        "shadows=[] inner=[innerShadow]"
+        "shadows=[shadow] inner=[innerShadow]"
     );
 
     let bare = import_cell(
@@ -1473,14 +1480,16 @@ fn outer_then_inner_matches_the_independent_gaussian() {
     let doc = import_cell(&cell);
     assert_eq!(
         exported_classes(&doc),
-        "shadows=[shadow] inner=[innerShadow]"
+        "shadows=[shadow,shadow] inner=[innerShadow]"
     );
     assert_eq!(shape(&doc).effects[0].kind, "shadow");
     assert_eq!(shape(&doc).effects[1].kind, "inner-shadow");
     let pixels = render(&doc, RasterProfile::Analytic).unwrap();
     let reference = oracle(&cell);
     let (over, mae, max) = score(&pixels, &reference);
-    println!("ORDER\touter-then-inner\tover={over:.4}\tmae={mae:.4}\tmax={max}\tnative=NOT_RUN\tgpu=NOT_RUN");
+    println!(
+        "ORDER\touter-then-inner\tover={over:.4}\tmae={mae:.4}\tmax={max}\tnative=NOT_RUN\tgpu=NOT_RUN"
+    );
     assert!(
         over <= 1.,
         "outer-then-inner left the independent Gaussian screen: over={over:.4}% mae={mae:.4} max={max}"
@@ -1494,7 +1503,6 @@ fn outer_then_inner_matches_the_independent_gaussian() {
         "the inner shadow was dropped after the outer shadow"
     );
 }
-
 
 fn band_matches_frame(doc: &Document, label: &str) {
     let options = render_options(doc, 256, 256, 1., false);
@@ -1558,26 +1566,38 @@ fn stacked_shadow_display_band_matches_the_analytic_frame() {
         layer_opacity: 1.,
         rotation: 0.,
         stroke: false,
-        shadows: vec![shadow("shadow", 48., 0., 10., 0., [0., 0., 0.], PROBE_ALPHA)],
-        inner: vec![shadow("innerShadow", 2., 2., 2., 0., [0., 0., 0.], PROBE_ALPHA)],
+        shadows: vec![shadow(
+            "shadow",
+            48.,
+            0.,
+            10.,
+            0.,
+            [0., 0., 0.],
+            PROBE_ALPHA,
+        )],
+        inner: vec![shadow(
+            "innerShadow",
+            2.,
+            2.,
+            2.,
+            0.,
+            [0., 0., 0.],
+            PROBE_ALPHA,
+        )],
         exact_coverage: true,
     };
     band_matches_frame(&import_cell(&wide_then_tight), "wide-then-tight");
     band_matches_frame(&import_cell(&outer_and_inner), "outer-and-inner");
     // The published equal stack stays on the historical pad. Its bands
     // already matched; this only checks the widened chain did not drop it.
-    let equal = cells().into_iter().find(|cell| cell.name == "drop-multiple").unwrap();
+    let equal = cells()
+        .into_iter()
+        .find(|cell| cell.name == "drop-multiple")
+        .unwrap();
     band_matches_frame(&import_cell(&equal), "drop-multiple");
 }
 
-fn render_shifted(
-    doc: &Document,
-    width: u32,
-    height: u32,
-    zoom: f64,
-    x: f64,
-    y: f64,
-) -> Vec<u8> {
+fn render_shifted(doc: &Document, width: u32, height: u32, zoom: f64, x: f64, y: f64) -> Vec<u8> {
     let mut options = render_options(doc, width, height, zoom, false);
     options.view.x = x;
     options.view.y = y;

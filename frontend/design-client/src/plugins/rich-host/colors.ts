@@ -11,7 +11,11 @@ function channel(value: unknown, name: string): number {
 }
 
 function unitChannel(value: unknown, name: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)
+  if (typeof value !== 'number' || !Number.isFinite(value))
+    throw new PluginApiError('invalid_value', `${name} must be a number from 0 to 1`)
+  if (value < 0 && value >= -1e-9) return 0
+  if (value > 1 && value <= 1 + 1e-9) return 1
+  if (value < 0 || value > 1)
     throw new PluginApiError('invalid_value', `${name} must be a number from 0 to 1`)
   return value
 }

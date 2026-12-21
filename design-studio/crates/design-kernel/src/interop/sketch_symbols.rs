@@ -2181,6 +2181,15 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
             // Exported compatibility paths use the kernel's pixel-coordinate
             // encoding; never scale an already admitted document a second time.
             node.bindings.remove("sketchNormalizedCoordinates");
+            if let Some(raw) = node.bindings.get("sketchSourceRoundedPath")
+                && let Ok(mut saved) = serde_json::from_str::<Value>(raw)
+                && let Some(obj) = saved.as_object_mut()
+                && let Ok(sig) = serde_json::to_string(&*network)
+            {
+                obj.insert("network".into(), Value::String(sig));
+                node.bindings
+                    .insert("sketchSourceRoundedPath".into(), saved.to_string());
+            }
         }
         if node
             .network
@@ -2502,7 +2511,14 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
             if key.starts_with("sketch")
                 || key == crate::fig::weight::KEY
                 || key == crate::fig_prototype::FIG_OVERLAY_FRAME_SETTINGS
-                || matches!(key.as_str(), "symbolID" | "instanceOf" | "interopLimited")
+                || matches!(
+                    key.as_str(),
+                    "symbolID"
+                        | "instanceOf"
+                        | "interopLimited"
+                        | "exportGroupContentsOnly"
+                        | "sliceBackgroundColor"
+                )
             {
                 bindings.insert(key.clone(), value.clone());
                 false

@@ -1664,6 +1664,8 @@ pub struct GpuNode {
     pub direct_partial_gradient: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sharp_linear_layer: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub separate_outer_shadows: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sketch_zoom_sampling: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4252,6 +4254,7 @@ impl Compiler<'_> {
                 direct_partial_gradient: rgba8
                     && crate::figma_gradient::direct_partial_leaf(n, matrix, self.profile),
                 sharp_linear_layer: crate::sketch_progressive_blur::sharp_linear_layer(n),
+                separate_outer_shadows: n.separates_translucent_container_shadow(),
                 sketch_zoom_sampling: n.effects.iter().any(|e| e.visible && e.zoom_blur.is_some())
                     && crate::zoom_blur::sketch_sampling(self.doc, n),
                 sketch_motion_output: (self.profile == crate::fidelity::RasterProfile::Analytic)
@@ -7069,25 +7072,43 @@ mod pose_area_warm_tests {
         ]);
         let png_1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
         let paints = [
-            ("linear", json!({"kind": "linear", "color": "#000000", "angle": 30, "stops": stops})),
-            ("radial", json!({"kind": "radial", "color": "#000000", "stops": stops})),
-            ("angular", json!({"kind": "angular", "color": "#000000", "angle": 20, "stops": stops})),
-            ("diamond", json!({"kind": "diamond", "color": "#000000", "angle": 10, "stops": stops})),
-            ("image", json!({"kind": "image", "color": "#000000", "image": png_1x1, "fit": "cover"})),
-            ("mesh", json!({
-                "kind": "mesh",
-                "color": "#000000",
-                "mesh": {
-                    "rows": 2,
-                    "columns": 2,
-                    "points": [
-                        {"x": 0.0, "y": 0.0, "color": "#ff0000"},
-                        {"x": 1.0, "y": 0.0, "color": "#00ff00"},
-                        {"x": 0.0, "y": 1.0, "color": "#0000ff"},
-                        {"x": 1.0, "y": 1.0, "color": "#ffff00"}
-                    ]
-                }
-            })),
+            (
+                "linear",
+                json!({"kind": "linear", "color": "#000000", "angle": 30, "stops": stops}),
+            ),
+            (
+                "radial",
+                json!({"kind": "radial", "color": "#000000", "stops": stops}),
+            ),
+            (
+                "angular",
+                json!({"kind": "angular", "color": "#000000", "angle": 20, "stops": stops}),
+            ),
+            (
+                "diamond",
+                json!({"kind": "diamond", "color": "#000000", "angle": 10, "stops": stops}),
+            ),
+            (
+                "image",
+                json!({"kind": "image", "color": "#000000", "image": png_1x1, "fit": "cover"}),
+            ),
+            (
+                "mesh",
+                json!({
+                    "kind": "mesh",
+                    "color": "#000000",
+                    "mesh": {
+                        "rows": 2,
+                        "columns": 2,
+                        "points": [
+                            {"x": 0.0, "y": 0.0, "color": "#ff0000"},
+                            {"x": 1.0, "y": 0.0, "color": "#00ff00"},
+                            {"x": 0.0, "y": 1.0, "color": "#0000ff"},
+                            {"x": 1.0, "y": 1.0, "color": "#ffff00"}
+                        ]
+                    }
+                }),
+            ),
         ];
         let request = json!({
             "pageId": "p", "width": 240, "height": 180, "transparent": true,
@@ -7104,8 +7125,14 @@ mod pose_area_warm_tests {
                 paint.paint_projection.is_some(),
                 "{kind}: GpuPaint must carry paint_projection"
             );
-            assert!(paint.gradient_plane.is_none(), "{kind}: gradient_plane must be cleared");
-            assert!(paint.fixed_gradient.is_none(), "{kind}: fixed_gradient must be cleared");
+            assert!(
+                paint.gradient_plane.is_none(),
+                "{kind}: gradient_plane must be cleared"
+            );
+            assert!(
+                paint.fixed_gradient.is_none(),
+                "{kind}: fixed_gradient must be cleared"
+            );
             assert!(!paint.figma_gradient && !paint.sketch_gradient);
 
             if matches!(kind, "linear" | "radial" | "angular" | "diamond") {

@@ -589,6 +589,7 @@ try {
   assert.ok(png2x && png2x.width === 440 && png2x.height === 280)
 
   const figOut = path.join(exportsDir, 'regression.fig')
+  await armNativeSaveDialog(figOut)
   await armDownloadCapture(app, '.fig', figOut)
   await page.locator('button.brand').first().click()
   await page.getByRole('menuitem', { name: /^(导出 Figma（原生 \.fig）|Export Figma \(native \.fig\))$/i }).click()
@@ -599,6 +600,7 @@ try {
   await page.locator('.ui-mode-switch').getByRole('button', { name: 'Sketch', exact: true }).click()
   await expect.poll(async () => (await readEditorState(page))?.uiMode).toBe('sketch')
   const sketchOut = path.join(exportsDir, 'regression.sketch')
+  await armNativeSaveDialog(sketchOut)
   await armDownloadCapture(app, '.sketch', sketchOut)
   await page.locator('button.brand').first().click()
   await page.getByRole('menuitem', { name: /^(导出 Sketch（兼容格式）|Export Sketch \(compatibility\))$/i }).click()

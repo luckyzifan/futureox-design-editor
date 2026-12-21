@@ -1314,14 +1314,13 @@ impl Effect {
     }
     pub fn sketch_backdrop_sigma(&self, scale: f64) -> f64 {
         let sigma = self.radius * scale;
-        // Sketch's frosted glass uses the authored radius as sigma. Its
-        // ordinary background blur still uses the wider uniform kernel.
+        // Official Sketch 2026.4.2 uses the authored radius directly as the
+        // Gaussian sigma for both frosted glass and uniform background blur
+        // (#4626). Progressive ramps keep their tuned octave-matched scale.
         if self.sketch_ramp().is_some() {
             sigma * std::f64::consts::SQRT_2 * 0.75
-        } else if self.kind == "glass" {
-            sigma
         } else {
-            sigma * std::f64::consts::SQRT_2
+            sigma
         }
     }
 
@@ -1621,6 +1620,17 @@ impl Node {
         if self.paints_text() || effect.kind != "shadow" {
             return false;
         }
+        // Sketch renders an outer shadow on a translucent container/symbol
+        // instance behind the translucent composite without knocking out the
+        // shadow interior (#4657). Explicit Figma `showShadowBehindNode: false`
+        // and non-Sketch shadows (`!effect.shadow_knockout`) stay unchanged.
+        if self.opacity < 1.
+            && !self.render_children().is_empty()
+            && effect.shadow_knockout
+            && effect.show_shadow_behind_node.is_none()
+        {
+            return false;
+        }
         effect.shadow_knockout
             || (effect.show_shadow_behind_node == Some(false) && self.has_visible_fill())
     }
@@ -1630,6 +1640,40 @@ impl Node {
 
     pub(crate) fn has_blended_outer_shadow(&self) -> bool {
         has_blended_outer_shadow(self.mask, &self.effects)
+    }
+
+    /// Sketch translucent containers/symbol instances with a Sketch outer shadow
+    /// draw that shadow behind the translucent layer rather than compositing
+    /// opaque children over the shadow before applying layer opacity (#4657).
+    pub(crate) fn separates_translucent_container_shadow(&self) -> bool {
+        if self.mask || self.opacity >= 1. || self.render_children().is_empty() {
+            return false;
+        }
+        let mut saw_sketch_shadow = false;
+        let mut saw_any = false;
+        for fx in &self.effects {
+            if !fx.visible {
+                continue;
+            }
+            if fx.kind == "shadow" {
+                saw_any = true;
+                if fx.shadow_knockout && fx.show_shadow_behind_node.is_none() {
+                    saw_sketch_shadow = true;
+                }
+            } else if saw_any
+                && matches!(
+                    fx.kind.as_str(),
+                    "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"
+                )
+            {
+                return false;
+            }
+        }
+        saw_sketch_shadow
+    }
+
+    pub(crate) fn separates_outer_shadows(&self) -> bool {
+        self.has_blended_outer_shadow() || self.separates_translucent_container_shadow()
     }
 
     fn paints_text(&self) -> bool {
@@ -2580,7 +2624,44 @@ impl Node {
             return Ok(LocalPaths::Uniform(path));
         }
         if let Some(g) = &self.network {
-            let (fill, stroke) = g.paths()?;
+            let (mut fill, stroke) = g.paths()?;
+            // Sketch and SVG implicitly close open paths when filling while
+            // keeping strokes open along the authored segments (#4655).
+            if fill.commands.is_empty()
+                && self.kind != "line"
+                && !stroke.commands.is_empty()
+                && self.fills.iter().any(|p| p.visible && p.opacity > 0.)
+            {
+                let mut closed = Vec::with_capacity(stroke.commands.len() + 4);
+                for subpath in stroke
+                    .commands
+                    .chunk_by(|_, next| !matches!(next, crate::path::Command::Move(_)))
+                {
+                    if subpath.len() < 2 {
+                        continue;
+                    }
+                    let has_area = subpath.len() >= 3
+                        || subpath.iter().any(|cmd| {
+                            matches!(
+                                cmd,
+                                crate::path::Command::Quad(..)
+                                    | crate::path::Command::Cubic(..)
+                                    | crate::path::Command::Arc { .. }
+                                    | crate::path::Command::SmoothCorner(..)
+                            )
+                        });
+                    if !has_area {
+                        continue;
+                    }
+                    closed.extend(subpath.iter().cloned());
+                    if !matches!(subpath.last(), Some(crate::path::Command::Close)) {
+                        closed.push(crate::path::Command::Close);
+                    }
+                }
+                if !closed.is_empty() {
+                    fill.commands = closed;
+                }
+            }
             return Ok(LocalPaths::Owned(Box::new((fill, stroke))));
         }
         if let Some(geometry) = &self.vector_geometry {
@@ -2663,6 +2744,49 @@ impl Document {
         if system.raster_assets.is_empty() {
             return Ok(());
         }
+        let table = system.raster_assets.clone();
+        let resolve = |uri: &str| -> Result<std::sync::Arc<str>, String> {
+            table
+                .get(uri)
+                .cloned()
+                .ok_or_else(|| "Unknown embedded raster".to_string())
+        };
+        let resolve_paint_json = |value: &mut serde_json::Value| -> Result<(), String> {
+            let Some(arr) = value.as_array_mut() else {
+                return Ok(());
+            };
+            for item in arr {
+                let Some(obj) = item.as_object_mut() else {
+                    continue;
+                };
+                if let Some(uri) = obj
+                    .get("image")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| s.starts_with("fd-raster:"))
+                {
+                    let resolved = resolve(uri)?;
+                    obj.insert(
+                        "image".into(),
+                        serde_json::Value::String(resolved.to_string()),
+                    );
+                }
+                if let Some(paint_obj) = obj
+                    .get_mut("paint")
+                    .and_then(serde_json::Value::as_object_mut)
+                    && let Some(uri) = paint_obj
+                        .get("image")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| s.starts_with("fd-raster:"))
+                {
+                    let resolved = resolve(uri)?;
+                    paint_obj.insert(
+                        "image".into(),
+                        serde_json::Value::String(resolved.to_string()),
+                    );
+                }
+            }
+            Ok(())
+        };
         for node in self.nodes.values_mut() {
             for paint in node
                 .fills
@@ -2674,17 +2798,225 @@ impl Document {
                     .as_deref()
                     .filter(|s| s.starts_with("fd-raster:"))
                 {
-                    paint.image = Some(
-                        system
-                            .raster_assets
-                            .get(uri)
-                            .ok_or("Unknown embedded raster")?
-                            .clone(),
-                    );
+                    paint.image = Some(resolve(uri)?);
+                }
+            }
+            if let Some(instance) = node.instance.as_mut() {
+                for fields in instance.overrides.values_mut() {
+                    if let Some(fills) = fields.get_mut("fills") {
+                        resolve_paint_json(fills)?;
+                    }
+                    if let Some(strokes) = fields.get_mut("strokes") {
+                        resolve_paint_json(strokes)?;
+                    }
+                }
+            }
+        }
+        if let Some(system) = self.design_system.as_mut() {
+            for style in system.styles.values_mut() {
+                if style.kind == "paint" {
+                    resolve_paint_json(&mut style.value)?;
+                }
+                for stroke in &mut style.strokes {
+                    if let Some(uri) = stroke
+                        .paint
+                        .image
+                        .as_deref()
+                        .filter(|s| s.starts_with("fd-raster:"))
+                    {
+                        stroke.paint.image = Some(resolve(uri)?);
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Deduplicate repeated embedded image data URIs into `designSystem.rasterAssets`
+    /// (`fd-raster:<uuid>`) when repeated bytes reach 8 MiB, matching the frontend
+    /// `shareImportedRasters` threshold so small documents retain their exact inline
+    /// representation while large multi-bitmap documents avoid 2x-3x JSON bloat.
+    pub(crate) fn share_repeated_rasters(&mut self) {
+        const REPEAT_THRESHOLD_BYTES: usize = 8 * 1024 * 1024;
+        let mut counts: HashMap<std::sync::Arc<str>, usize> = HashMap::new();
+        fn count_uri(counts: &mut HashMap<std::sync::Arc<str>, usize>, uri: &std::sync::Arc<str>) {
+            if uri.len() >= 4096 && uri.starts_with("data:image/") {
+                *counts.entry(uri.clone()).or_insert(0) += 1;
+            }
+        }
+        fn count_json_paints(
+            counts: &mut HashMap<std::sync::Arc<str>, usize>,
+            value: &serde_json::Value,
+        ) {
+            let Some(arr) = value.as_array() else {
+                return;
+            };
+            for item in arr {
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
+                if obj.get("kind").and_then(serde_json::Value::as_str) == Some("image")
+                    && obj.get("video").is_none_or(serde_json::Value::is_null)
+                    && let Some(uri) = obj.get("image").and_then(serde_json::Value::as_str)
+                    && uri.len() >= 4096
+                    && uri.starts_with("data:image/")
+                {
+                    *counts.entry(std::sync::Arc::from(uri)).or_insert(0) += 1;
+                }
+                if let Some(paint_obj) = obj.get("paint").and_then(serde_json::Value::as_object)
+                    && paint_obj.get("kind").and_then(serde_json::Value::as_str) == Some("image")
+                    && paint_obj
+                        .get("video")
+                        .is_none_or(serde_json::Value::is_null)
+                    && let Some(uri) = paint_obj.get("image").and_then(serde_json::Value::as_str)
+                    && uri.len() >= 4096
+                    && uri.starts_with("data:image/")
+                {
+                    *counts.entry(std::sync::Arc::from(uri)).or_insert(0) += 1;
+                }
+            }
+        }
+        for node in self.nodes.values() {
+            for paint in node
+                .fills
+                .iter()
+                .chain(node.strokes.iter().map(|s| &s.paint))
+            {
+                if paint.kind == "image"
+                    && paint.video.is_none()
+                    && let Some(uri) = &paint.image
+                {
+                    count_uri(&mut counts, uri);
+                }
+            }
+            if let Some(instance) = &node.instance {
+                for fields in instance.overrides.values() {
+                    if let Some(fills) = fields.get("fills") {
+                        count_json_paints(&mut counts, fills);
+                    }
+                    if let Some(strokes) = fields.get("strokes") {
+                        count_json_paints(&mut counts, strokes);
+                    }
+                }
+            }
+        }
+        if let Some(system) = &self.design_system {
+            for style in system.styles.values() {
+                if style.kind == "paint" {
+                    count_json_paints(&mut counts, &style.value);
+                }
+                for stroke in &style.strokes {
+                    if stroke.paint.kind == "image"
+                        && stroke.paint.video.is_none()
+                        && let Some(uri) = &stroke.paint.image
+                    {
+                        count_uri(&mut counts, uri);
+                    }
+                }
+            }
+        }
+        let repeated_bytes: usize = counts
+            .iter()
+            .filter(|(_, count)| **count > 1)
+            .map(|(uri, count)| uri.len().saturating_mul(count - 1))
+            .sum();
+        if repeated_bytes < REPEAT_THRESHOLD_BYTES {
+            return;
+        }
+        use sha2::Digest;
+        let system = self.design_system.get_or_insert_with(Default::default);
+        let mut uri_to_key: HashMap<std::sync::Arc<str>, std::sync::Arc<str>> = HashMap::new();
+        for (uri, count) in counts {
+            if count < 2 {
+                continue;
+            }
+            let digest = sha2::Sha256::digest(uri.as_bytes());
+            let mut uuid_bytes = [0u8; 16];
+            uuid_bytes.copy_from_slice(&digest[..16]);
+            uuid_bytes[6] = (uuid_bytes[6] & 0x0f) | 0x40;
+            uuid_bytes[8] = (uuid_bytes[8] & 0x3f) | 0x80;
+            let hex = futureox_design_foundation::hex::encode_lower(&uuid_bytes);
+            let key = format!(
+                "fd-raster:{}-{}-{}-{}-{}",
+                &hex[0..8],
+                &hex[8..12],
+                &hex[12..16],
+                &hex[16..20],
+                &hex[20..32]
+            );
+            system.raster_assets.insert(key.clone(), uri.clone());
+            uri_to_key.insert(uri, std::sync::Arc::from(key));
+        }
+        let replace_json_paints = |value: &mut serde_json::Value| {
+            let Some(arr) = value.as_array_mut() else {
+                return;
+            };
+            for item in arr {
+                let Some(obj) = item.as_object_mut() else {
+                    continue;
+                };
+                if obj.get("kind").and_then(serde_json::Value::as_str) == Some("image")
+                    && obj.get("video").is_none_or(serde_json::Value::is_null)
+                    && let Some(uri) = obj.get("image").and_then(serde_json::Value::as_str)
+                    && let Some(key) = uri_to_key.get(uri)
+                {
+                    obj.insert("image".into(), serde_json::Value::String(key.to_string()));
+                }
+                if let Some(paint_obj) = obj
+                    .get_mut("paint")
+                    .and_then(serde_json::Value::as_object_mut)
+                    && paint_obj.get("kind").and_then(serde_json::Value::as_str) == Some("image")
+                    && paint_obj
+                        .get("video")
+                        .is_none_or(serde_json::Value::is_null)
+                    && let Some(uri) = paint_obj.get("image").and_then(serde_json::Value::as_str)
+                    && let Some(key) = uri_to_key.get(uri)
+                {
+                    paint_obj.insert("image".into(), serde_json::Value::String(key.to_string()));
+                }
+            }
+        };
+        for node in self.nodes.values_mut() {
+            for paint in node
+                .fills
+                .iter_mut()
+                .chain(node.strokes.iter_mut().map(|s| &mut s.paint))
+            {
+                if paint.kind == "image"
+                    && paint.video.is_none()
+                    && let Some(uri) = paint.image.as_deref()
+                    && let Some(key) = uri_to_key.get(uri)
+                {
+                    paint.image = Some(key.clone());
+                }
+            }
+            if let Some(instance) = node.instance.as_mut() {
+                for fields in instance.overrides.values_mut() {
+                    if let Some(fills) = fields.get_mut("fills") {
+                        replace_json_paints(fills);
+                    }
+                    if let Some(strokes) = fields.get_mut("strokes") {
+                        replace_json_paints(strokes);
+                    }
+                }
+            }
+        }
+        if let Some(system) = self.design_system.as_mut() {
+            for style in system.styles.values_mut() {
+                if style.kind == "paint" {
+                    replace_json_paints(&mut style.value);
+                }
+                for stroke in &mut style.strokes {
+                    if stroke.paint.kind == "image"
+                        && stroke.paint.video.is_none()
+                        && let Some(uri) = stroke.paint.image.as_deref()
+                        && let Some(key) = uri_to_key.get(uri)
+                    {
+                        stroke.paint.image = Some(key.clone());
+                    }
+                }
+            }
+        }
     }
 
     pub fn declared_encoded_srgb(&self) -> bool {
@@ -2777,9 +3109,7 @@ impl Document {
         let declared_encoded_srgb = self.declared_encoded_srgb();
         let assets = self.design_system.as_ref().map(|s| &s.raster_assets);
         let mut seen_valid_uris: HashSet<&str> = HashSet::new();
-        if validate_assets
-            && let Some(assets) = assets
-        {
+        if validate_assets && let Some(assets) = assets {
             for (id, value) in assets {
                 let Some(key) = id.strip_prefix("fd-raster:") else {
                     return Err("Invalid raster reference".into());
@@ -3957,9 +4287,7 @@ impl Document {
                 if n.layout
                     .as_ref()
                     .is_some_and(|l| l.sketch_wrap_alignment.is_some())
-                    || n.fills
-                        .iter()
-                        .any(|p| p.kind == "mesh" || p.mesh.is_some())
+                    || n.fills.iter().any(|p| p.kind == "mesh" || p.mesh.is_some())
                     || n.strokes
                         .iter()
                         .any(|s| s.paint.kind == "mesh" || s.paint.mesh.is_some())
@@ -4199,9 +4527,7 @@ impl Document {
                         p.get("colorInterpolation").is_some_and(|v| !v.is_null())
                     };
                     if has_ci(&s.value)
-                        || s.value
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(has_ci))
+                        || s.value.as_array().is_some_and(|a| a.iter().any(has_ci))
                         || s.strokes
                             .iter()
                             .any(|st| st.paint.color_interpolation.is_some())
@@ -4213,9 +4539,7 @@ impl Document {
                             || p.get("mesh").is_some_and(|v| !v.is_null())
                     };
                     if has_mesh(&s.value)
-                        || s.value
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(has_mesh))
+                        || s.value.as_array().is_some_and(|a| a.iter().any(has_mesh))
                         || s.strokes
                             .iter()
                             .any(|st| st.paint.kind == "mesh" || st.paint.mesh.is_some())
@@ -4224,13 +4548,10 @@ impl Document {
                     }
                 }
                 if check42 {
-                    let has_spread = |p: &serde_json::Value| {
-                        p.get("spreadMethod").is_some_and(|v| !v.is_null())
-                    };
+                    let has_spread =
+                        |p: &serde_json::Value| p.get("spreadMethod").is_some_and(|v| !v.is_null());
                     if has_spread(&s.value)
-                        || s.value
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(has_spread))
+                        || s.value.as_array().is_some_and(|a| a.iter().any(has_spread))
                         || s.strokes.iter().any(|st| st.paint.spread_method.is_some())
                     {
                         flags |= S42_SPREAD;
@@ -4387,9 +4708,7 @@ impl Document {
             return Err("Individual stroke weights require document schema 38".into());
         }
         if flags & S38_FADE_OR_GRAD != 0 {
-            return Err(
-                "Sketch Fade and gradient interpolation require document schema 38".into(),
-            );
+            return Err("Sketch Fade and gradient interpolation require document schema 38".into());
         }
         if flags & S38_MESH_OR_BRUSH != 0 {
             return Err(
@@ -4739,12 +5058,29 @@ pub(crate) fn validate_embedded_image_bytes_with_limit(
     Ok(mime)
 }
 
+// Content-free bounded digest cache of already-admitted embedded image URIs.
+// Keyed by full SHA-256 of the URI bytes + validation flags so repeat validations
+// of large multi-image documents avoid re-decoding 50+ MiB of Base64 & headers.
+const MAX_VALIDATED_IMAGE_DIGESTS: usize = 512;
+static VALIDATED_IMAGE_DIGESTS: std::sync::LazyLock<
+    std::sync::Mutex<(
+        std::collections::HashSet<([u8; 32], bool, bool)>,
+        std::collections::VecDeque<([u8; 32], bool, bool)>,
+    )>,
+> = std::sync::LazyLock::new(|| {
+    std::sync::Mutex::new((
+        std::collections::HashSet::with_capacity(MAX_VALIDATED_IMAGE_DIGESTS),
+        std::collections::VecDeque::with_capacity(MAX_VALIDATED_IMAGE_DIGESTS),
+    ))
+});
+
 fn validate_embedded_image_uri(
     uri: &str,
     color_managed: bool,
     declared_encoded_srgb: bool,
 ) -> Result<(), String> {
     use base64::Engine;
+    use sha2::Digest;
     if uri.starts_with("source-bitmap://") || uri.starts_with("design-app://app/source-image/") {
         return Ok(());
     }
@@ -4752,6 +5088,19 @@ fn validate_embedded_image_uri(
     if uri.len() > max_encoded_bytes {
         return Err("Image exceeds 12 MB encoded limit".into());
     }
+    let digest_key = if uri.len() >= 1024 {
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(&sha2::Sha256::digest(uri.as_bytes()));
+        let key = (digest, color_managed, declared_encoded_srgb);
+        if let Ok(guard) = VALIDATED_IMAGE_DIGESTS.lock()
+            && guard.0.contains(&key)
+        {
+            return Ok(());
+        }
+        Some(key)
+    } else {
+        None
+    };
     let kind = crate::raster_import::declared_kind(uri).ok_or("Unsupported image URI")?;
     let (_, b64) = uri.split_once(',').ok_or("Invalid image URI")?;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -4772,6 +5121,17 @@ fn validate_embedded_image_uri(
         declared_encoded_srgb,
         max_encoded_bytes,
     )?;
+    if let Some(key) = digest_key
+        && let Ok(mut guard) = VALIDATED_IMAGE_DIGESTS.lock()
+        && guard.0.insert(key)
+    {
+        guard.1.push_back(key);
+        while guard.1.len() > MAX_VALIDATED_IMAGE_DIGESTS {
+            if let Some(old) = guard.1.pop_front() {
+                guard.0.remove(&old);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -4822,8 +5182,14 @@ mod fused_schema_gate_tests {
         let mut linear = Paint::blank("linear");
         linear.spread_method = Some(GradientSpread::Reflect);
         linear.stops = vec![
-            Stop { offset: 0., color: "#000000".into() },
-            Stop { offset: 1., color: "#ffffff".into() },
+            Stop {
+                offset: 0.,
+                color: "#000000".into(),
+            },
+            Stop {
+                offset: 1.,
+                color: "#ffffff".into(),
+            },
         ];
         node.fills = vec![linear.clone()];
         let doc = single_node_doc(16, node);
@@ -4861,7 +5227,9 @@ mod fused_schema_gate_tests {
     fn duplicate_invalid_image_uri_still_fails_closed() {
         let mut n1 = crate::facet::sample_node("n1", "rectangle");
         let mut p = Paint::blank("image");
-        p.image = Some(std::sync::Arc::from("data:image/png;base64,NOT_VALID_PNG_DATA!!"));
+        p.image = Some(std::sync::Arc::from(
+            "data:image/png;base64,NOT_VALID_PNG_DATA!!",
+        ));
         n1.fills = vec![p.clone()];
         let mut doc = single_node_doc(20, n1);
         let mut n2 = crate::facet::sample_node("n2", "rectangle");

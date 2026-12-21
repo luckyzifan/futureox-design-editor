@@ -83,9 +83,10 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
       splitOpacity: sketch && !sketchSelectionColorsCombineOpacity,
       splitVariableOpacity: sketch,
     })
-    // Sketch shows the section for one container with colors inside it, or
-    // for several layers. One plain layer edits its own colors in its style list.
-    if (sketch && selection.length === 1) {
+    // Both Figma and Sketch show the section for a container with descendant
+    // colors, or for several layers. One plain leaf layer edits its own colors
+    // directly in Fill/Stroke (#4649).
+    if (selection.length === 1) {
       const only = doc.nodes[selection[0]]
       if (!only?.children.length || !colors.some(group => group.uses.some(use => use.id !== only.id)))
         return colors.filter(group => group.variable)
@@ -112,7 +113,8 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
   const expanded = sketchSelectionColorsExpanded ?? (!sketchSelectionColorsAutoCollapse || !capped)
   const showAll = showAllFor === selection
   const shown = capped && !showAll ? groups.slice(0, 15) : groups
-  return <section aria-label={tr("选区颜色")}><h3>{tr("选区颜色")}<small>{groups.length}</small>
+  const headingLabel = en ? 'Selection colors' : '选区颜色'
+  return <section aria-label={headingLabel}><h3 className="selection-colors-header"><span className="selection-colors-title">{headingLabel}</span><small className="selection-colors-count">{groups.length}</small>
       <span className="sketch-color-options">
         <span className="sketch-selection-sort" title={en ? 'Sort colors' : '颜色排序'}>
           <ListFilter size={14} aria-hidden />

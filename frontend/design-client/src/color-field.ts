@@ -1,5 +1,7 @@
 import { validColor } from './color'
 import { CSS_NAMED_COLORS } from './css-color-names'
+import { scene } from './geometry'
+import type { DesignDocument, Paint } from './model'
 
 /** sRGB field math for the color popover and the eyedropper readout.
  * Document colors stay `#rrggbb` or authored CSS. These helpers only format
@@ -658,11 +660,20 @@ export function contrastRatio(foreground: readonly [number, number, number], bac
   )
 }
 
+export type ContrastGradeToken = 'aaa' | 'aa' | 'aa-large' | 'fail'
+
 export function contrastGrade(ratio: number) {
   if (ratio >= 7) return 'AAA'
   if (ratio >= 4.5) return 'AA'
   if (ratio >= 3) return 'AA 大字'
   return '不足'
+}
+
+export function contrastGradeToken(ratio: number): ContrastGradeToken {
+  if (ratio >= 7) return 'aaa'
+  if (ratio >= 4.5) return 'aa'
+  if (ratio >= 3) return 'aa-large'
+  return 'fail'
 }
 
 function srgbOf(parsed: PickerColor): [number, number, number] {
@@ -673,6 +684,103 @@ function srgbOf(parsed: PickerColor): [number, number, number] {
 export function pageBackgroundRgb(background: string, documentSpace?: string) {
   const parsed = documentPickerColor(background, documentSpace)
   return parsed?.editable ? srgbOf(parsed) : null
+}
+
+function paintSampleRgb(paint: Paint, documentSpace?: string): { rgb: [number, number, number]; alpha: number } | null {
+  if (!paint.visible || paint.opacity <= 0) return null
+  if (paint.kind === 'solid') {
+    const parsed = documentPickerColor(paint.color, documentSpace)
+    if (!parsed?.editable) return null
+    const alpha = Math.max(0, Math.min(1, (parsed.alpha ?? 1) * paint.opacity))
+    return alpha > 0.001 ? { rgb: srgbOf(parsed), alpha } : null
+  }
+  if ((paint.kind === 'linear' || paint.kind === 'radial' || paint.kind === 'angular' || paint.kind === 'diamond') && paint.stops?.length) {
+    let r = 0, g = 0, b = 0, a = 0, count = 0
+    for (const stop of paint.stops) {
+      const parsed = documentPickerColor(stop.color, documentSpace)
+      if (!parsed?.editable) continue
+      const rgb = srgbOf(parsed)
+      r += rgb[0]; g += rgb[1]; b += rgb[2]; a += parsed.alpha ?? 1; count++
+    }
+    if (!count) return null
+    const alpha = Math.max(0, Math.min(1, (a / count) * paint.opacity))
+    return alpha > 0.001 ? { rgb: [r / count, g / count, b / count], alpha } : null
+  }
+  return null
+}
+
+/** Composite the effective visual backdrop behind `targetNodeId` along the
+ * painter's order stack (page background -> covering ancestors/underlying
+ * layers -> lower fills on the same node), returning whether an actual layer
+ * backdrop contributed so WCAG contrast matches on-canvas contrast (#4648). */
+export function effectiveContrastBackgroundRgb(
+  doc: DesignDocument | undefined,
+  pageId: string | undefined,
+  targetNodeId?: string,
+  fillIndex?: number,
+  documentSpace?: string,
+): { rgb: [number, number, number]; againstLayer: boolean } | null {
+  if (!doc || !pageId) return null
+  const page = doc.pages.find(item => item.id === pageId)
+  const base = pageBackgroundRgb(page?.background ?? '', documentSpace)
+  if (!base) return null
+  if (!targetNodeId || !doc.nodes[targetNodeId]) return { rgb: base, againstLayer: false }
+  const entries = scene(doc, pageId)
+  const targetIdx = entries.findIndex(entry => entry.id === targetNodeId)
+  if (targetIdx < 0) return { rgb: base, againstLayer: false }
+  const targetEntry = entries[targetIdx]
+  const cx = targetEntry.bounds.x + targetEntry.bounds.width / 2
+  const cy = targetEntry.bounds.y + targetEntry.bounds.height / 2
+  const entryById = new Map(entries.map(entry => [entry.id, entry]))
+  let bg: [number, number, number] = [base[0], base[1], base[2]]
+  let againstLayer = false
+  const composite = (paint: Paint, layerOpacity: number) => {
+    const sample = paintSampleRgb(paint, documentSpace)
+    if (!sample) return
+    const alpha = Math.max(0, Math.min(1, sample.alpha * layerOpacity))
+    if (alpha <= 0.001) return
+    bg = [
+      sample.rgb[0] * alpha + bg[0] * (1 - alpha),
+      sample.rgb[1] * alpha + bg[1] * (1 - alpha),
+      sample.rgb[2] * alpha + bg[2] * (1 - alpha),
+    ]
+    againstLayer = true
+  }
+  const containsCenter = (b: { x: number; y: number; width: number; height: number }) =>
+    b.width > 0 && b.height > 0 && cx >= b.x && cx <= b.x + b.width && cy >= b.y && cy <= b.y + b.height
+  for (let i = 0; i < targetIdx; i++) {
+    const entry = entries[i]
+    if (entry.hidden) continue
+    const node = doc.nodes[entry.id]
+    if (!node || !node.visible || node.opacity <= 0 || node.kind === 'slice') continue
+    if (!node.fills.length || !containsCenter(entry.bounds)) continue
+    const clippedOut = entry.ancestors.some(ancestorId => {
+      const ancestor = doc.nodes[ancestorId]
+      if (!ancestor?.clip) return false
+      const ancestorEntry = entryById.get(ancestorId)
+      return ancestorEntry ? !containsCenter(ancestorEntry.bounds) : false
+    })
+    if (clippedOut) continue
+    let effectiveOpacity = node.opacity
+    for (const ancestorId of entry.ancestors) {
+      effectiveOpacity *= doc.nodes[ancestorId]?.opacity ?? 1
+    }
+    if (effectiveOpacity <= 0.001) continue
+    for (const fill of node.fills) composite(fill, effectiveOpacity)
+  }
+  if (fillIndex !== undefined && fillIndex > 0) {
+    const targetNode = doc.nodes[targetNodeId]
+    if (targetNode) {
+      let effectiveOpacity = targetNode.opacity
+      for (const ancestorId of targetEntry.ancestors) {
+        effectiveOpacity *= doc.nodes[ancestorId]?.opacity ?? 1
+      }
+      for (let i = 0; i < Math.min(fillIndex, targetNode.fills.length); i++) {
+        composite(targetNode.fills[i], effectiveOpacity)
+      }
+    }
+  }
+  return { rgb: bg, againstLayer }
 }
 
 export function contrastAgainst(parsed: PickerColor, background: readonly [number, number, number]) {
@@ -708,7 +816,7 @@ export function contrastAgainst(parsed: PickerColor, background: readonly [numbe
   const backgroundLuminance = srgbLuminance(background[0], background[1], background[2])
   const lighter = Math.max(luminance, backgroundLuminance), darker = Math.min(luminance, backgroundLuminance)
   const ratio = (lighter + 0.05) / (darker + 0.05)
-  return { ratio, grade: contrastGrade(ratio) }
+  return { ratio, grade: contrastGrade(ratio), gradeToken: contrastGradeToken(ratio) }
 }
 
 function displayP3Luminance(r: number, g: number, b: number) {

@@ -6,8 +6,6 @@ use crate::sketch::geometry::{boolean_operation as boolean_from_code, layer_tran
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(not(target_arch = "wasm32"))]
-use std::io::Read;
 #[path = "archive.rs"]
 mod archive;
 use archive::*;
@@ -29,6 +27,13 @@ mod shared_corners;
 #[path = "sketch_identities.rs"]
 mod sketch_identities;
 use sketch_identities::{SketchIdentities, native_id, original_id};
+#[path = "sketch_path_fillet.rs"]
+mod sketch_path_fillet;
+use sketch_path_fillet::fillet_sketch_shape_path;
+#[cfg(not(target_arch = "wasm32"))]
+use sketch_path_fillet::import_fig_via_converter;
+#[cfg(all(test, unix))]
+use sketch_path_fillet::import_fig_via_converter_at;
 #[path = "sketch_text_path.rs"]
 mod sketch_text_path;
 #[path = "start_points.rs"]
@@ -1047,72 +1052,91 @@ impl<'a> Importer<'a> {
         skip_legacy_group_blur: bool,
     ) -> Vec<Effect> {
         let mut out = Vec::new();
-        let mut push_shadow = |parts: Option<&Vec<Value>>, inner: bool| {
-            if let Some(parts) = parts {
-                let ordered: Vec<&Value> = if inner {
-                    parts.iter().collect()
-                } else {
-                    parts.iter().rev().collect()
-                };
-                for part in ordered {
-                    let (ctx_opacity, ctx_blend) = blend_of(part);
-                    let color_val = part.get("color");
-                    let color_alpha_val = color_val.map(color_alpha).unwrap_or(1.);
-                    let effective_opacity = (color_alpha_val * ctx_opacity).clamp(0., 1.);
-                    let color = match color_val {
-                        Some(c) if self.color_space == ColorSpace::DisplayP3 => {
+        let mut push_shadow = |parts: Vec<&Value>, inner: bool| {
+            let ordered: Vec<&Value> = if inner {
+                parts
+            } else {
+                parts.into_iter().rev().collect()
+            };
+            for part in ordered {
+                let (ctx_opacity, ctx_blend) = blend_of(part);
+                let color_val = part.get("color");
+                let color_alpha_val = color_val.map(color_alpha).unwrap_or(1.);
+                let effective_opacity = (color_alpha_val * ctx_opacity).clamp(0., 1.);
+                let color = match color_val {
+                    Some(c) if self.color_space == ColorSpace::DisplayP3 => {
+                        sketch_css_color(c, self.color_space, 1.)
+                    }
+                    Some(c) => {
+                        let resolved = adaptable_resolved(c);
+                        let channels = ["red", "green", "blue"].map(|k| f64_at(resolved, k));
+                        if channels.into_iter().all(|v| {
+                            (0. ..=1.).contains(&v)
+                                && (v - (255. * v).round() / 255.).abs() <= 1e-15
+                        }) {
+                            color_hex(c)
+                        } else {
                             sketch_css_color(c, self.color_space, 1.)
                         }
-                        Some(c) => {
-                            let resolved = adaptable_resolved(c);
-                            let channels = ["red", "green", "blue"].map(|k| f64_at(resolved, k));
-                            if channels.into_iter().all(|v| {
-                                (0. ..=1.).contains(&v)
-                                    && (v - (255. * v).round() / 255.).abs() <= 1e-15
-                            }) {
-                                color_hex(c)
-                            } else {
-                                sketch_css_color(c, self.color_space, 1.)
-                            }
-                        }
-                        None => "#000000".into(),
-                    };
-                    let blend = if crate::blend::valid_mode(&ctx_blend) {
-                        ctx_blend
-                    } else {
-                        "normal".into()
-                    };
-                    out.push(Effect {
-                        id: String::new(),
-                        kind: if inner { "inner-shadow" } else { "shadow" }.into(),
-                        visible: bool_at(part, "isEnabled"),
-                        radius: f64_at(part, "blurRadius"),
-                        x: f64_at(part, "offsetX"),
-                        y: f64_at(part, "offsetY"),
-                        spread: f64_at(part, "spread"),
-                        color,
-                        opacity: effective_opacity,
-                        blend,
-                        amount: 0.,
-                        glass: None,
-                        texture: None,
-                        noise: None,
-                        gradient_blur: None,
-                        inactive_gradient_blur: None,
-                        show_shadow_behind_node: None,
-                        shadow_knockout: !inner,
-                        sketch_shadow_offset: !inner,
-                        sketch_backdrop: false,
-                        color_controls: None,
-                        zoom_blur: None,
-                        motion_angle: 0.,
-                        motion_zoom_origin: None,
-                    });
-                }
+                    }
+                    None => "#000000".into(),
+                };
+                let blend = if crate::blend::valid_mode(&ctx_blend) {
+                    ctx_blend
+                } else {
+                    "normal".into()
+                };
+                out.push(Effect {
+                    id: String::new(),
+                    kind: if inner { "inner-shadow" } else { "shadow" }.into(),
+                    visible: bool_at(part, "isEnabled"),
+                    radius: f64_at(part, "blurRadius"),
+                    x: f64_at(part, "offsetX"),
+                    y: f64_at(part, "offsetY"),
+                    spread: f64_at(part, "spread"),
+                    color,
+                    opacity: effective_opacity,
+                    blend,
+                    amount: 0.,
+                    glass: None,
+                    texture: None,
+                    noise: None,
+                    gradient_blur: None,
+                    inactive_gradient_blur: None,
+                    show_shadow_behind_node: None,
+                    shadow_knockout: !inner,
+                    sketch_shadow_offset: !inner,
+                    sketch_backdrop: false,
+                    color_controls: None,
+                    zoom_blur: None,
+                    motion_angle: 0.,
+                    motion_zoom_origin: None,
+                });
             }
         };
-        push_shadow(style.get("shadows").and_then(Value::as_array), false);
-        push_shadow(style.get("innerShadows").and_then(Value::as_array), true);
+        // Sketch 2026 stores inner shadows inside `style.shadows[]` marked with
+        // `isInnerShadow: true` (or `_class: "innerShadow"`), while older Sketch
+        // stores them in `style.innerShadows[]`. Partition modern `shadows[]`
+        // and prefer inline inner shadows when dual-written (#4653).
+        let mut outer_shadows = Vec::new();
+        let mut inline_inner_shadows = Vec::new();
+        if let Some(parts) = style.get("shadows").and_then(Value::as_array) {
+            for part in parts {
+                let is_inner = bool_at(part, "isInnerShadow")
+                    || part.get("_class").and_then(Value::as_str) == Some("innerShadow");
+                if is_inner {
+                    inline_inner_shadows.push(part);
+                } else {
+                    outer_shadows.push(part);
+                }
+            }
+        }
+        push_shadow(outer_shadows, false);
+        if !inline_inner_shadows.is_empty() {
+            push_shadow(inline_inner_shadows, true);
+        } else if let Some(parts) = style.get("innerShadows").and_then(Value::as_array) {
+            push_shadow(parts.iter().collect(), true);
+        }
         for blur in sketch_blurs(style)
             .into_iter()
             .filter(|_| !skip_legacy_group_blur)
@@ -1564,6 +1588,30 @@ impl<'a> Importer<'a> {
                 );
             }
             node.strokes = borders.into_iter().map(|(_, stroke)| stroke).collect();
+            {
+                let options = style.get("borderOptions").unwrap_or(&Value::Null);
+                let raw_start = style
+                    .get("startMarkerType")
+                    .and_then(Value::as_i64)
+                    .or_else(|| options.get("startMarkerType").and_then(Value::as_i64));
+                let raw_end = style
+                    .get("endMarkerType")
+                    .and_then(Value::as_i64)
+                    .or_else(|| options.get("endMarkerType").and_then(Value::as_i64));
+                if matches!(raw_start, Some(4 | 6)) || matches!(raw_end, Some(4 | 6)) {
+                    let mut saved = Map::new();
+                    if let Some(code @ (4 | 6)) = raw_start {
+                        saved.insert("start".into(), json!(code));
+                    }
+                    if let Some(code @ (4 | 6)) = raw_end {
+                        saved.insert("end".into(), json!(code));
+                    }
+                    node.bindings.insert(
+                        "sketchSourceMarkerTypes".into(),
+                        Value::Object(saved).to_string(),
+                    );
+                }
+            }
             stroke_model_restored = restore_stroke_model(layer, style, &mut node.strokes);
             let inactive_group_blur = legacy_sketch_group_blur(layer, style);
             node.effects = self.effects(
@@ -1870,10 +1918,15 @@ impl<'a> Importer<'a> {
                     f64_at(layer, "leftPadding"),
                 ],
                 wrap,
-                // Sketch 2025 stores the modern Stack's first item last in
-                // its layer array. Keep that array for painting and masking.
-                reverse_flow: stacking_order.is_none()
-                    && layer.get("groupBehavior").and_then(Value::as_i64).is_some(),
+                // Sketch 2025/2026 stores the modern Stack's first item last in
+                // its layer array when stackingOrder is omitted or FirstOnTop (0).
+                // Keep reverse_flow aligned with stackingOrder so consumers that
+                // inspect reverse_flow directly stay consistent with reverses_flow() (#4656).
+                reverse_flow: match stacking_order {
+                    Some(crate::layout::StackingOrder::FirstOnTop) => true,
+                    Some(crate::layout::StackingOrder::LastOnTop) => false,
+                    None => layer.get("groupBehavior").and_then(Value::as_i64).is_some(),
+                },
                 borders_affect_layout: bool_at(group_layout, "bordersAffectLayout"),
                 stacking_order,
                 justify: justify(f64_at(group_layout, "justifyContent") as i64),
@@ -2193,16 +2246,40 @@ impl<'a> Importer<'a> {
                     if !curve_modes.is_empty() {
                         network.curve_modes = Some(Box::new(curve_modes));
                     }
+                    let is_open = sketch_bool(path_field("isClosed")) == Some(false);
+                    let mut corners_modeled = false;
+                    if any_corner_radius
+                        && !is_open
+                        && node.width > 1e-6
+                        && node.height > 1e-6
+                        && points.len() >= 3
+                        && let Some(filleted) = fillet_sketch_shape_path(
+                            &network,
+                            &corner_radii,
+                            [node.width, node.height],
+                            node.smoothing,
+                        )
+                    {
+                        if let Ok(raw_points) = serde_json::to_string(points)
+                            && let Ok(sig) = serde_json::to_string(&filleted)
+                        {
+                            node.bindings.insert(
+                                "sketchSourceRoundedPath".into(),
+                                json!({"points": raw_points, "network": sig}).to_string(),
+                            );
+                        }
+                        network = filleted;
+                        corners_modeled = true;
+                    }
                     node.network = Some((network).into());
                     if any_corner_radius {
-                        // Per-point corner radii have no kernel home; they
-                        // ride bindings verbatim and the degradation is
-                        // reported, not silently dropped.
                         node.bindings.insert(
                             "sketchPointCornerRadii".into(),
                             serde_json::to_string(&corner_radii).unwrap_or_default(),
                         );
-                        import_lossy.push("shapepath-point-corner-radius-not-modeled".into());
+                        if !corners_modeled {
+                            import_lossy.push("shapepath-point-corner-radius-not-modeled".into());
+                        }
                     }
                 }
             }
@@ -2351,7 +2428,9 @@ impl<'a> Importer<'a> {
                         &mut import_lossy,
                         &mut self.opentype_receipt_bytes,
                     );
-                    for run in runs {
+                    let mut underline_styles = Map::new();
+                    let mut run_line_spacings = Map::new();
+                    for (run_idx, run) in runs.iter().enumerate() {
                         let a = run.get("attributes").unwrap_or(&Value::Null);
                         let start =
                             run.get("location").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -2394,8 +2473,22 @@ impl<'a> Importer<'a> {
                             .and_then(|f| f.get("name"))
                             .and_then(Value::as_str)
                             .map(str::to_string);
-                        let underline =
-                            a.get("underlineStyle").and_then(Value::as_i64).unwrap_or(0) > 0;
+                        let underline_code =
+                            a.get("underlineStyle").and_then(Value::as_i64).unwrap_or(0);
+                        let underline = underline_code > 0;
+                        if underline_code > 1 {
+                            underline_styles.insert(run_idx.to_string(), json!(underline_code));
+                        }
+                        if let Some(para) = a
+                            .get("paragraphStyle")
+                            .or_else(|| a.get("textStyleBasicParagraphStyle"))
+                            && let Some(ls) = para
+                                .get("lineSpacing")
+                                .and_then(Value::as_f64)
+                                .filter(|v| v.is_finite() && *v > 0. && *v <= 10_000.)
+                        {
+                            run_line_spacings.insert(run_idx.to_string(), json!(ls));
+                        }
                         let strikethrough = a
                             .get("strikethroughStyle")
                             .and_then(Value::as_i64)
@@ -2602,6 +2695,18 @@ impl<'a> Importer<'a> {
                             }
                         }
                     }
+                    if !underline_styles.is_empty() {
+                        node.bindings.insert(
+                            "sketchUnderlineStyles".into(),
+                            Value::Object(underline_styles).to_string(),
+                        );
+                    }
+                    if !run_line_spacings.is_empty() {
+                        node.bindings.insert(
+                            "sketchParagraphLineSpacing".into(),
+                            Value::Object(run_line_spacings).to_string(),
+                        );
+                    }
                     // Normalize imported Sketch attributedString runs onto valid,
                     // non-overlapping UTF-16 grapheme boundaries so real-world Sketch
                     // files with zero-length runs, trailing overflow, or mid-cluster
@@ -2745,6 +2850,15 @@ impl<'a> Importer<'a> {
                             .and_then(Value::as_f64)
                             .unwrap_or(0.)
                             .clamp(0., 10_000.);
+                        if let Some(ls) = para
+                            .get("lineSpacing")
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite() && *v > 0. && *v <= 10_000.)
+                        {
+                            node.bindings
+                                .entry("sketchParagraphLineSpacing".into())
+                                .or_insert_with(|| json!({"default": ls}).to_string());
+                        }
                     }
                     if let Some(kerning) = encoded
                         .get("kerning")
@@ -3019,8 +3133,17 @@ impl<'a> Importer<'a> {
                 import_layout_grid(&mut node, layer, &mut import_lossy);
             }
             "symbolInstance" => {
-                for paint in &mut node.fills {
-                    paint.id = SKETCH_INSTANCE_TINT.into();
+                // Legacy pre-Ghent Sketch archives use symbolInstance.style.fills
+                // as a subtree tint overlay. Modern Sketch 2025/2026 (Ghent)
+                // paints symbolInstance.style.fills as a container background
+                // behind instance children (#4657).
+                if !self.ghent_symbols {
+                    for paint in &mut node.fills {
+                        paint.id = SKETCH_INSTANCE_TINT.into();
+                    }
+                } else if !node.fills.is_empty() {
+                    node.bindings
+                        .insert("sketchGhentInstanceFill".into(), "true".into());
                 }
                 if let Some(symbol_id) = layer.get("symbolID").and_then(Value::as_str) {
                     node.bindings.insert("instanceOf".into(), symbol_id.into());
@@ -3235,7 +3358,11 @@ impl<'a> Importer<'a> {
                     node.bindings.insert("sketchRawLayer".into(), raw);
                 }
             }
-            _ => {}
+            _ => {
+                if modern_frame {
+                    import_layout_grid(&mut node, layer, &mut import_lossy);
+                }
+            }
         }
 
         // P0-4 remaining color slots, collected read-only so the class arms
@@ -3554,6 +3681,9 @@ impl<'a> Importer<'a> {
                             node.sizing.get_or_insert_with(Default::default).absolute = ignore;
                             understood = true;
                         }
+                        if value.get("preserveSpaceWhenHidden").is_some() {
+                            understood = true;
+                        }
                         if let Some(align_code) = value.get("alignSelf").and_then(Value::as_u64) {
                             use crate::layout::Align;
                             let mapped = match align_code {
@@ -3583,6 +3713,7 @@ impl<'a> Importer<'a> {
                                         | "ignoreLayout"
                                         | "preserveSpaceWhenHidden"
                                         | "alignSelf"
+                                        | "version"
                                 )
                             }) {
                                 import_lossy
@@ -3831,6 +3962,10 @@ impl<'a> Importer<'a> {
         {
             node.bindings
                 .insert("sketchExportLayerOptions".into(), layer_options.to_string());
+            if layer_options == 1 {
+                node.bindings
+                    .insert("exportGroupContentsOnly".into(), "true".into());
+            }
         }
         if let Some(included) = layer
             .pointer("/exportOptions/includedLayerIds")
@@ -4031,6 +4166,14 @@ impl<'a> Importer<'a> {
         }
         store_sketch_layer_flags(&mut node, layer);
         if node.kind == "slice" {
+            if bool_at(layer, "hasBackgroundColor")
+                && let Some(bg) = layer.get("backgroundColor")
+            {
+                node.bindings
+                    .insert("sliceBackgroundColor".into(), color_hex(bg));
+                node.bindings
+                    .insert("sketchSliceBackgroundColorRaw".into(), bg.to_string());
+            }
             node.fills.clear();
             node.strokes.clear();
             node.effects.clear();
@@ -4237,154 +4380,6 @@ pub fn import_fig_report(bytes: &[u8]) -> Result<FigImportReport> {
             }
         }
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn fig2sketch_path() -> Option<std::path::PathBuf> {
-    if let Ok(path) = std::env::var("FIG2SKETCH_BIN") {
-        return Some(std::path::PathBuf::from(path));
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Some(std::path::PathBuf::from(DEFAULT_FIG2SKETCH))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        // Windows/Linux hosts ship the converter next to the application binary;
-        // a hardcoded Sketch.app path would silently point at a directory that
-        // cannot exist on these platforms.
-        let name = if cfg!(windows) {
-            "fig2sketch.exe"
-        } else {
-            "fig2sketch"
-        };
-        let candidate = std::env::current_exe().ok()?.parent()?.join(name);
-        candidate.is_file().then_some(candidate)
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn import_fig_via_converter(bytes: &[u8]) -> Result<SketchImportReport> {
-    let helper = fig2sketch_path().ok_or_else(|| {
-        Error::Fig2Sketch(
-            "converter not found; set FIG2SKETCH_BIN to the fig2sketch executable".into(),
-        )
-    })?;
-    import_fig_via_converter_at(bytes, &helper)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn run_fig2sketch(
-    helper: &std::path::Path,
-    input: &std::path::Path,
-    output: &std::path::Path,
-) -> Result<()> {
-    let mut command = std::process::Command::new(helper);
-    command
-        .arg(input)
-        .arg(output)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|error| Error::Fig2Sketch(error.to_string()))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| Error::Fig2Sketch("converter stderr is unavailable".into()))?;
-    let reader = std::thread::spawn(move || {
-        let mut stderr = stderr;
-        let mut bytes = Vec::new();
-        let mut chunk = [0u8; 512];
-        while bytes.len() < 4096 {
-            match stderr.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
-                Err(_) => break,
-            }
-        }
-        bytes
-    });
-    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
-    let started = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() > TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
-                return Err(Error::Fig2Sketch("converter timed out after 300 s".into()));
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(40)),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = reader.join();
-                return Err(Error::Fig2Sketch(format!("converter wait failed: {error}")));
-            }
-        }
-    };
-    let stderr = reader.join().unwrap_or_default();
-    if !status.success() {
-        return Err(Error::Fig2Sketch(format!(
-            "exit {:?}: {}",
-            status.code(),
-            String::from_utf8_lossy(&stderr)
-                .chars()
-                .take(400)
-                .collect::<String>()
-        )));
-    }
-    Ok(())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn import_fig_via_converter_at(
-    bytes: &[u8],
-    helper: &std::path::Path,
-) -> Result<SketchImportReport> {
-    if !helper.exists() {
-        return Err(Error::Fig2Sketch(format!(
-            "converter not found at {} (set FIG2SKETCH_BIN)",
-            helper.display()
-        )));
-    }
-    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| Error::Io(e.to_string()))?
-        .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("fxdk-fig-{}-{now}-{sequence}", std::process::id()));
-    std::fs::create_dir(&dir).map_err(|e| Error::Io(e.to_string()))?;
-    struct OwnedDirectory(std::path::PathBuf);
-    impl Drop for OwnedDirectory {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup = OwnedDirectory(dir.clone());
-    let input = dir.join("input.fig");
-    let output = dir.join("output.sketch");
-    std::fs::write(&input, bytes).map_err(|e| Error::Io(e.to_string()))?;
-    run_fig2sketch(helper, &input, &output)?;
-    let size = std::fs::metadata(&output)
-        .map_err(|e| Error::Fig2Sketch(format!("no output file: {e}")))?
-        .len();
-    if size > archive_limits().input as u64 {
-        return Err(archive_limit("converted FIG input bytes"));
-    }
-    let sketch_bytes = std::fs::read(&output)
-        .map_err(|e| Error::Fig2Sketch(format!("cannot read converter output: {e}")))?;
-    import_sketch_report(&sketch_bytes)
 }
 
 #[cfg(test)]

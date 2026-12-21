@@ -106,3 +106,11 @@ export function assertDocumentStructure(nodes: number, pages: number) {
   if (pages > policy.pageCount || nodes > policy.nodeCount)
     throw new Error(`DOCUMENT_RESOURCE_LIMIT: document structure exceeds this session's memory allowance (${policy.nodeCount} nodes, ${policy.pageCount} pages; ${policy.source})`)
 }
+/** Mirror design-desktop/src/document-capacity.mjs: decide when to route a
+ * local `.json` / `.sketch` file to the disk-backed LargeDocument source lane
+ * before a single in-memory import string dominates renderer memory. */
+export function useFileBackedSource(extension: string, size: number, allowance = documentCapacity().documentBytes): boolean {
+  if (extension === '.json') return size > allowance
+  if (extension !== '.sketch') return false
+  return size * 2 + Math.ceil(size / 3) * 8 > allowance
+}

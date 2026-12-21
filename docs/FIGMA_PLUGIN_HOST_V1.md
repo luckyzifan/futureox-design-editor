@@ -111,7 +111,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `DocumentNode.documentColorProfile` | supported | Read-only LEGACY, SRGB, or DISPLAY_P3 profile derived from the local document color management configuration. Writes throw unsupported_api; managed spaces outside the Figma enum fail closed. |
 | `figma.notify` | supported | Shows the editor status line and the plugin log. No toast UI. |
 | `figma.closePlugin` | supported | Flushes pending edits, then stops the script. The message is returned to the host. |
-| `figma.showUI` | partial | Accepts __html__, a manifest page from __uiFiles__, or an HTML string up to 512 KiB. The desktop panel opens a sandboxed window. themeColors is ignored. |
+| `figma.showUI` | partial | Accepts __html__, a manifest page from __uiFiles__, or an HTML string up to 512 KiB. The desktop panel opens a sandboxed window and injects standard --figma-color-* theme tokens when themeColors is true. |
 | `figma.ui.show` | supported | Shows the plugin iframe after hide or showUI({ visible: false }). |
 | `figma.ui.hide` | supported | Hides the iframe. The plugin keeps running. |
 | `figma.ui.close` | partial | Hides the iframe. The plugin keeps running until closePlugin. show() can open it again. |
@@ -261,6 +261,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.createPaintStyle` | partial | Creates a local paint style. name, description and paints can be set. No cloud library or style key. |
 | `figma.createTextStyle` | partial | Creates a local text style. name, description, fontName, fontSize, lineHeight, letterSpacing, textCase, textDecoration, and paragraph spacing can be set. |
 | `figma.createEffectStyle` | partial | Creates a local effect style. name, description and effects can be set. No cloud library. |
+| `figma.getSelectionColors` | supported | Collects deduplicated visible fill/stroke paints and referenced local paint styles across the current selection and its descendants, bounded by the host findNodes limit. |
 | `figma.getLocalPaintStyles` | partial | Lists local paint styles. Remote library styles are absent. |
 | `figma.getLocalTextStyles` | partial | Lists local text styles with each style's persisted or referenced `fontSize` instead of a hardcoded 16. |
 | `figma.getLocalEffectStyles` | partial | Lists local effect styles. |

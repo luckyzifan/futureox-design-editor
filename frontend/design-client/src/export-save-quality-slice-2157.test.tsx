@@ -197,11 +197,16 @@ test('NodeExportPanel removes static JPEG/WebP disclaimers, exposes quality/matt
     expect(document.body.textContent).not.toContain('JPEG 使用质量 100，透明区域填充为白色。')
     expect(document.body.textContent).not.toContain('WebP 使用无损编码。')
 
-    // Quality + matte controls exist for JPEG preset
+    // Quality + matte controls exist for JPEG preset in Figma mode
     expect(document.querySelector('input[aria-label="图层 JPEG 质量"]')).toBeTruthy()
     expect(document.querySelector('button[aria-label="图层 JPEG 底色"]')).toBeTruthy()
+    // #4645: Sketch-only slice checkboxes stay hidden in Figma mode
+    expect(document.querySelector('input[aria-label="仅导出组内内容"]')).toBeNull()
 
-    // Slice "Export group contents only" and "Background color" exist and persist into document metadata
+    // In Sketch mode, slice "Export group contents only" and "Background color" persist into document metadata
+    await act(async () => {
+      root.render(<NodeExportPanel editor={editor} node={editor.state.doc.nodes[slice.id]} figmaMode={false} />)
+    })
     const groupOnly = document.querySelector<HTMLInputElement>('input[aria-label="仅导出组内内容"]')!
     expect(groupOnly).toBeTruthy()
     expect(groupOnly.disabled).toBe(false)
