@@ -651,3 +651,149 @@ fn frame_scoped_group_members_scale_against_the_enclosing_frame() {
     close(d.nodes["r"].width, 200.0);
     close(d.nodes["r"].transform.0[4], 400.0);
 }
+
+#[test]
+fn aspect_locked_fill_child_reflows_its_cross_axis_and_parent_hug_height() {
+    let mut p = parent(240., 124., "vertical");
+    p["layout"]["padding"] = json!([10, 16, 10, 16]);
+    p["layout"]["gap"] = json!(0);
+    p["sizing"] = json!({"width": "fixed", "height": "hug"});
+    let mut child = shape("r", 208., 104.);
+    child["sizing"] = json!({"width": "fill", "height": "fixed"});
+    child["constrainProportions"] = json!(true);
+    child["targetAspectRatio"] = json!([100., 50.]);
+    let mut d = doc(p, vec![child]);
+    d.schema_version = 7;
+    solve(&mut d);
+    close(d.nodes["r"].width, 208.);
+    close(d.nodes["r"].height, 104.);
+    close(d.nodes["p"].height, 124.);
+
+    d.nodes.get_mut("p").unwrap().width = 320.;
+    solve(&mut d);
+    close(d.nodes["r"].width, 288.);
+    close(d.nodes["r"].height, 144.);
+    close(d.nodes["p"].height, 164.);
+    let settled = d.clone();
+    solve(&mut d);
+    assert_eq!(d, settled);
+}
+
+#[test]
+fn aspect_locked_grid_fill_child_preserves_ratio_and_fill_siblings_do_not_lock() {
+    let mut p = parent(210., 300., "grid");
+    p["layout"]["columns"] = json!(1);
+    p["layout"]["padding"] = json!([0, 0, 0, 0]);
+    p["layout"]["gap"] = json!(0);
+    p["layout"]["lineGap"] = json!(0);
+    let mut child = shape("r", 105., 50.);
+    child["sizing"] = json!({"width": "fill", "height": "fixed"});
+    child["constrainProportions"] = json!(true);
+    child["targetAspectRatio"] = json!([200., 100.]);
+    let mut d = doc(p, vec![child]);
+    d.schema_version = 7;
+    solve(&mut d);
+    close(d.nodes["r"].width, 210.);
+    close(d.nodes["r"].height, 105.);
+
+    // Both axes Fill stay independent; the solver owns both dimensions.
+    let mut p = parent(210., 300., "grid");
+    p["layout"]["columns"] = json!(1);
+    p["layout"]["padding"] = json!([0, 0, 0, 0]);
+    p["layout"]["gap"] = json!(0);
+    p["layout"]["lineGap"] = json!(0);
+    p["layout"]["fillRows"] = json!(true);
+    let mut child = shape("r", 105., 50.);
+    child["sizing"] = json!({"width": "fill", "height": "fill"});
+    child["constrainProportions"] = json!(true);
+    child["targetAspectRatio"] = json!([200., 100.]);
+    let mut d = doc(p, vec![child]);
+    d.schema_version = 7;
+    solve(&mut d);
+    close(d.nodes["r"].width, 210.);
+    close(d.nodes["r"].height, 300.);
+}
+
+#[test]
+fn quarter_turned_fill_child_resizes_the_local_axis_contributing_to_the_parent_axis() {
+    for transform in [[0., -1., 1., 0., 40., 100.], [0., 1., -1., 0., 40., 100.]] {
+        let mut p = parent(300., 120., "horizontal");
+        p["layout"]["padding"] = json!([20, 40, 20, 40]);
+        p["layout"]["gap"] = json!(80);
+        p["layout"]["align"] = json!("center");
+        p["sizing"] = json!({"width": "fixed", "height": "hug"});
+        let mut rotated = shape("r", 80., 40.);
+        rotated["transform"] = json!(transform);
+        rotated["sizing"] = json!({"width": "fill"});
+        let sibling = shape("s", 60., 60.);
+        let mut d = doc(p, vec![rotated, sibling]);
+        solve(&mut d);
+        close(d.nodes["r"].width, 80.);
+        close(d.nodes["r"].height, 80.);
+        close(d.nodes["s"].transform.0[4], 200.);
+
+        d.nodes.get_mut("p").unwrap().width = 360.;
+        solve(&mut d);
+        close(d.nodes["r"].width, 80.);
+        close(d.nodes["r"].height, 140.);
+        close(d.nodes["s"].transform.0[4], 260.);
+        let settled = d.clone();
+        solve(&mut d);
+        assert_eq!(d, settled);
+    }
+}
+
+#[test]
+fn empty_hug_auto_layout_frame_keeps_implicit_size_until_flow_children_exist() {
+    for mode in ["horizontal", "vertical", "grid"] {
+        let mut p = parent(240., 140., mode);
+        p["layout"]["padding"] = json!([10, 10, 10, 10]);
+        p["sizing"] = json!({"width": "hug", "height": "hug"});
+        let mut hidden = shape("hidden", 30., 20.);
+        hidden["visible"] = json!(false);
+        let mut absolute = shape("absolute", 30., 20.);
+        absolute["sizing"] = json!({"absolute": true});
+        let mut d = doc(p, vec![hidden, absolute]);
+        solve(&mut d);
+        close(d.nodes["p"].width, 240.);
+        close(d.nodes["p"].height, 140.);
+
+        // A participating flow child resumes ordinary Hug measurement.
+        let mut visible = shape("visible", 30., 20.);
+        visible["transform"] = json!([1, 0, 0, 1, 0, 0]);
+        let serialized: Value = serde_json::to_value(&visible).unwrap();
+        d.nodes
+            .insert("visible".into(), serde_json::from_value(serialized).unwrap());
+        d.nodes.get_mut("p").unwrap().children.push("visible".into());
+        solve(&mut d);
+        assert!(d.nodes["p"].width < 240. || d.nodes["p"].height < 140.);
+    }
+}
+
+#[test]
+fn wrap_multiline_safe_center_and_end_align_the_whole_line_group() {
+    for (align, first_line, second_line) in [
+        ("center", 50., 120.),
+        ("end", 90., 160.),
+    ] {
+        let mut p = parent(240., 220., "horizontal");
+        p["layout"]["padding"] = json!([10, 10, 10, 10]);
+        p["layout"]["gap"] = json!(12);
+        p["layout"]["lineGap"] = json!(10);
+        p["layout"]["wrap"] = json!(true);
+        p["layout"]["align"] = json!(align);
+        let children = vec![
+            shape("a", 100., 40.),
+            shape("b", 100., 60.),
+            shape("c", 100., 50.),
+        ];
+        let mut d = doc(p, children);
+        solve(&mut d);
+        close(d.nodes["b"].transform.0[5], first_line);
+        close(d.nodes["c"].transform.0[5], second_line);
+        if align == "center" {
+            // Center alignment still centers the shorter child inside its line.
+            close(d.nodes["a"].transform.0[5], first_line + 10.);
+        }
+    }
+}

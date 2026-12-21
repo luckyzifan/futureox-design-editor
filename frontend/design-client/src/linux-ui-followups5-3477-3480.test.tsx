@@ -12,6 +12,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import postcss from 'postcss'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { interfacePreference } from './interface-preference'
+import { AppSelect } from './AppSelect'
 import { RoutingPrivacySection } from './design-ai/SettingsSections'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -169,6 +170,47 @@ test('#3478 #3480 permission mode menu is at least as wide as its trigger and op
     'white-space': 'normal',
     'overflow-wrap': 'anywhere',
   })
+})
+
+test('#4490 body-portaled AppSelect accounts for interface scale when fitting the viewport', async () => {
+  const original = HTMLElement.prototype.getBoundingClientRect
+  const widthDescriptor = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+  const heightDescriptor = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+  const scrollDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight')
+  document.documentElement.setAttribute('data-interface-scale', '1.5')
+  document.documentElement.style.setProperty('--workspace-ui-scale', '1.5')
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+    configurable: true,
+    get(this: HTMLElement) { return this.classList.contains('app-select-menu') ? 560 : 0 },
+  })
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.getAttribute('role') === 'combobox' && this.getAttribute('aria-label') === '混合模式') return domRect(1256, 120, 148, 30)
+    return original.call(this)
+  })
+  try {
+    await render(<AppSelect ariaLabel="混合模式" value="v0" onChange={() => {}}
+      options={Array.from({ length: 20 }, (_, index) => ({ value: `v${index}`, label: `Option ${index}` }))} />)
+    const trigger = mount!.querySelector<HTMLButtonElement>('button[aria-label="混合模式"]')!
+    await act(async () => { trigger.click() })
+    const menu = document.body.querySelector<HTMLElement>('[role="listbox"][aria-label="混合模式"]')!
+    expect(menu.parentElement).toBe(document.body)
+    const left = Number.parseFloat(menu.style.left), top = Number.parseFloat(menu.style.top)
+    const width = Number.parseFloat(menu.style.width), maxHeight = Number.parseFloat(menu.style.maxHeight)
+    expect(width * 1.5).toBeGreaterThanOrEqual(240)
+    expect(left + width * 1.5).toBeLessThanOrEqual(1440 - 8)
+    expect(top + maxHeight * 1.5).toBeLessThanOrEqual(900 - 8)
+    expect(left).toBeGreaterThanOrEqual(8)
+    expect(top).toBeGreaterThanOrEqual(8)
+  } finally {
+    document.documentElement.removeAttribute('data-interface-scale')
+    document.documentElement.style.removeProperty('--workspace-ui-scale')
+    if (widthDescriptor) Object.defineProperty(window, 'innerWidth', widthDescriptor)
+    if (heightDescriptor) Object.defineProperty(window, 'innerHeight', heightDescriptor)
+    if (scrollDescriptor) Object.defineProperty(Element.prototype, 'scrollHeight', scrollDescriptor)
+    else delete (HTMLElement.prototype as unknown as { scrollHeight?: unknown }).scrollHeight
+  }
 })
 
 test('#3478 #3480 menu width still follows a narrow trigger instead of defaulting to 160px', async () => {

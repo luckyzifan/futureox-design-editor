@@ -403,7 +403,7 @@ export type PrototypePendingLink = {
   openInNewTab: boolean
   serial: number
 }
-export type SketchOverlayMotion = { style: PrototypeTransitionStyle; duration: number; easing?: PrototypeEasing; serial: number }
+export type SketchOverlayMotion = { style: PrototypeTransitionStyle; duration: number; easing?: PrototypeEasing; springParams?: SpringParams; serial: number }
 export type PrototypeState = {
   sketch?: true
   /** Self-visibility must preserve a hit region in the Sketch player. */
@@ -412,7 +412,7 @@ export type PrototypeState = {
   eventCount?: number
   current: string
   history: string[]
-  historyTransitions?: {style?: PrototypeTransitionStyle; duration: number; easing?: PrototypeEasing}[]
+  historyTransitions?: {style?: PrototypeTransitionStyle; duration: number; easing?: PrototypeEasing; springParams?: SpringParams}[]
   overlays: string[]
   values: Record<string, string | number | boolean>
   /** Collection mode active when each `values` entry was written. Without it,
@@ -1060,6 +1060,26 @@ function resolveNodeInstanceOwnerKey(doc: DesignDocument, nodeId: string, parent
   return undefined
 }
 
+/** Instance owner key for a hotspot, including rematerialized nested instances. */
+export function prototypeNodeOwnerKey(doc: DesignDocument, nodeId: string, parents = parentMapOf(doc)): string | undefined {
+  return resolveNodeInstanceOwnerKey(doc, nodeId, parents)
+}
+
+/** Resolve an instance owner key (`ownerId` or `ownerId::originKey`) back to a
+ * live instance node, so maintained triggers survive variant rematerialization. */
+export function prototypeOwnerNodeId(doc: DesignDocument, ownerKey: string | undefined): string | undefined {
+  if (!ownerKey) return undefined
+  const sep = ownerKey.indexOf('::')
+  if (sep === -1) return doc.nodes[ownerKey] ? ownerKey : undefined
+  const ownerId = ownerKey.slice(0, sep)
+  const originKey = ownerKey.slice(sep + 2)
+  if (!ownerId || !originKey) return undefined
+  for (const [nodeId, node] of Object.entries(doc.nodes)) {
+    if (node.instance && node.instanceOrigin?.owner === ownerId && node.instanceOrigin.key === originKey) return nodeId
+  }
+  return undefined
+}
+
 function resolveChangeToTargetInstance(
   doc: DesignDocument,
   triggeredId: string,
@@ -1283,12 +1303,14 @@ export function endPrototypeMaintainedTrigger(
     }
     if (!remainingActions.length) continue
     // If a variant rematerialization replaced the original child node `key`,
-    // dispatch the revert against the current hotspot `id` (or the owning instance root).
+    // dispatch the revert against the current hotspot `id` or the live owning
+    // instance root (including nested `ownerId::originKey` keys).
+    const ownerNodeId = prototypeOwnerNodeId(liveDoc, entry.ownerKey)
     const execId = liveDoc.nodes[key]
       ? key
       : liveDoc.nodes[id]
         ? id
-        : (entry.ownerKey && liveDoc.nodes[entry.ownerKey] ? entry.ownerKey : key)
+        : ownerNodeId ?? (entry.ownerKey && liveDoc.nodes[entry.ownerKey] ? entry.ownerKey : key)
     actionsToRun.push({ execId, actions: remainingActions })
   }
   for (const { execId, actions } of actionsToRun) {
@@ -1372,6 +1394,7 @@ export function prototypeEvent(
       next.transition = undefined
       next.transitionMs = 0
       next.transitionEasing = undefined
+      next.transitionSpringParams = undefined
       next.transitionStyle = undefined
       next.transitionTarget = undefined
       next.transitionFrom = undefined
@@ -1385,20 +1408,24 @@ export function prototypeEvent(
     const execute = (actions: PrototypeAction[]) => { for (const authored of actions) {
       tick(budget)
       const read = (id: string) => {
-        // Runtime assignments are the authoritative value for expressions: an
-        // unscoped SET_VARIABLE is a session override even after a later mode
-        // switch (Figma counters keep incrementing across modes).
+        // Resolve expressions against the active collection mode. An unscoped
+        // SET_VARIABLE records the mode it was written in; switching modes
+        // must read that mode's own value instead of the stale override.
+        const system = prototypeDocument(doc, next).designSystem
+        if (!system) throw new Error('条件变量不存在')
+        const variable = system.variables[id]
+        const activeMode = variable
+          ? (next.activeModes?.[variable.collection] ?? system.activeModes[variable.collection] ??
+            system.collections[variable.collection]?.defaultMode)
+          : undefined
         const direct = next.values[id]
-        if (direct !== undefined) return direct
-        const modes = next.modeValues?.[id]
-        if (modes) {
-          const system = prototypeDocument(doc, next).designSystem
-          const variable = system?.variables[id]
-          const mode = variable && (next.activeModes?.[variable.collection] ?? system!.activeModes[variable.collection] ??
-            system!.collections[variable.collection].defaultMode)
-          if (mode && modes[mode] !== undefined) return modes[mode]
+        if (direct !== undefined) {
+          const writtenMode = next.valueModes?.[id]
+          if (writtenMode === undefined || writtenMode === activeMode) return direct
         }
-        return variableValue(prototypeDocument(doc, next).designSystem!, id)
+        const modes = next.modeValues?.[id]
+        if (activeMode && modes?.[activeMode] !== undefined) return modes[activeMode]
+        return variableValue(system, id)
       }
       if (authored.kind === 'if') {
         if (authored.mediaAction || authored.mediaSkipByAmount !== undefined || authored.mediaSkipToTime !== undefined) {
@@ -1428,6 +1455,7 @@ export function prototypeEvent(
         const motion = resolvePrototypeMotion(a, typeof authoredDuration === 'number' ? authoredDuration : undefined, authoredEasing)
         next.transitionMs = motion.durationMs
         next.transitionEasing = motion.easing
+        next.transitionSpringParams = a.springParams ?? (a.springPreset && a.springPreset !== 'custom' ? SPRING_PRESETS[a.springPreset] : undefined)
       }
       const findAncestorSection = (nodeId: string): string | undefined => {
         for (const [candidateId, candidate] of Object.entries(doc.nodes)) {
@@ -1466,7 +1494,6 @@ export function prototypeEvent(
         next.changeToTransition = undefined
         next.transitionStyle = style
         next.transitionTarget = 'screen'
-        next.transitionSpringParams = a.springParams ?? (a.springPreset && a.springPreset !== 'custom' ? SPRING_PRESETS[a.springPreset] : undefined)
         next.transitionSerial = (next.transitionSerial ?? 0) + 1
         if (style === 'none') next.transitionMs = 0
         next.transitionFallback = undefined
@@ -1507,7 +1534,9 @@ export function prototypeEvent(
         ;(next.overlayPositions ??= []).push({ origin: 'center', padding: 0, background: false,
           ...(next.sketch && { sketchSource: id, sketchHold: hold, toggle, motion: {
             style: a.transitionStyle ?? 'dissolve', duration: next.transitionMs,
-            easing: next.transitionEasing, serial: next.eventCount ?? 0,
+            easing: next.transitionEasing,
+            ...(next.transitionSpringParams ? { springParams: next.transitionSpringParams } : {}),
+            serial: next.eventCount ?? 0,
           } }),
         })
       }
@@ -1581,7 +1610,7 @@ export function prototypeEvent(
           }
           if (next.history.length >= 256) throw new Error('Prototype navigation history budget exceeded')
           while ((next.historyTransitions ??= []).length < next.history.length) next.historyTransitions.push({duration:0})
-          next.historyTransitions.push({style:a.transitionStyle,duration:next.transitionMs,easing:next.transitionEasing})
+          next.historyTransitions.push({style:a.transitionStyle,duration:next.transitionMs,easing:next.transitionEasing,springParams:next.transitionSpringParams})
           next.history.push(next.current)
           navigate(a.target!)
           // #3153: `while-hovering` and `while-pressing` return to the original frame when the gesture ends.
@@ -1618,6 +1647,8 @@ export function prototypeEvent(
             if (previous && a.easingCurve === undefined) next.transitionEasing=previous.easing
             // Back is a return, not a fresh screen: keep the prior scroll.
             navigate(target,a.transitionStyle ?? (previous?.style ? reverse[previous.style] : undefined), true)
+            if (previous && a.springParams === undefined && a.springPreset === undefined)
+              next.transitionSpringParams = previous.springParams
           }
           next.overlays = []
           next.overlayPositions = []
@@ -1634,7 +1665,8 @@ export function prototypeEvent(
           const overlayDuration = overlayStyle === 'none' ? 0 : next.transitionMs
           const serial = (next.transitionSerial ?? 0) + 1
           const motion: SketchOverlayMotion | undefined = overlayDuration > 0 && overlayStyle !== 'none'
-            ? { style: overlayStyle, duration: overlayDuration, easing: next.transitionEasing, serial }
+            ? { style: overlayStyle, duration: overlayDuration, easing: next.transitionEasing,
+              ...(next.transitionSpringParams ? { springParams: next.transitionSpringParams } : {}), serial }
             : undefined
           const triggerRoot = next.overlays.at(-1) ?? next.current
           const triggerAnchor = boundsRelativeToFrame(initialLiveDoc, id, triggerRoot) ??
@@ -1676,7 +1708,8 @@ export function prototypeEvent(
           const overlayDuration = !overlayStyle || overlayStyle === 'none' ? 0 : next.transitionMs
           const serial = (next.transitionSerial ?? 0) + 1
           const motion: SketchOverlayMotion | undefined = overlayDuration > 0 && overlayStyle && overlayStyle !== 'none'
-            ? { style: overlayStyle, duration: overlayDuration, easing: next.transitionEasing, serial }
+            ? { style: overlayStyle, duration: overlayDuration, easing: next.transitionEasing,
+              ...(next.transitionSpringParams ? { springParams: next.transitionSpringParams } : {}), serial }
             : undefined
           const withMotion = (base: NonNullable<PrototypeState['overlayPositions']>[number]) =>
             base
@@ -1816,6 +1849,12 @@ export function prototypeEvent(
             if (!doc.designSystem!.collections[v.collection].modes.includes(mode)) throw new Error('原型变量模式不存在')
             const modes = (next.modeValues ??= {})
             ;(modes[target] ??= {})[mode] = a.value
+            // An explicit mode write must win over an earlier unscoped override
+            // recorded for that same mode.
+            if (next.valueModes?.[target] === mode && next.values[target] !== undefined) {
+              delete next.values[target]
+              delete next.valueModes[target]
+            }
           } else {
             // Remember the mode that was active for this write. A later mode
             // switch must show that mode's own value, not re-apply this one.

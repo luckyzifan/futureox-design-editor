@@ -239,7 +239,6 @@ function blockFor(css: string, marker: string) {
   throw new Error(`Unclosed block at ${marker}`)
 }
 const FADED_IMAGE = 'data:image/png;base64,iVBORw0KGgo='
-const ESCAPED_IMAGE = 'url("data\\3a image\\2f png\\3b base64\\2c iVBORw0KGgo\\3d ")'
 
 describe('CSS export of paint, stroke, flow, text, and blur', () => {
   it('fades only the image fill and leaves the node, stroke, and other fill alone', () => {
@@ -263,15 +262,16 @@ describe('CSS export of paint, stroke, flow, text, and blur', () => {
     // Chromium and WebKit fade one layer only through the prefixed
     // three-argument form. No tested engine parses the unprefixed one, and
     // declarations that use it alone are dropped.
+    const imageUrl = `url("${result.assets[0].path}")`
     const exact = blockFor(result.css, '@supports (')
     expect(exact).toContain(`@supports (background-image:-webkit-cross-fade(url(a.png),url(b.png),0%)){#design-node-1{`)
-    expect(exact).toContain(`-webkit-cross-fade(${ESCAPED_IMAGE},linear-gradient(transparent,transparent),75%),linear-gradient(#00ff00,#00ff00)`)
+    expect(exact).toContain(`-webkit-cross-fade(${imageUrl},linear-gradient(transparent,transparent),75%),linear-gradient(#00ff00,#00ff00)`)
     expect(exact).not.toMatch(/(^|[^-])cross-fade\(/)
     expect(exact).toContain('background-size:contain,auto;background-position:center;background-repeat:no-repeat')
     const fallback = blockFor(result.css, '@supports not (')
     expect(fallback).toContain('.design-fallback-fill{display:block;position:absolute;inset:0;z-index:-1;border-radius:inherit;pointer-events:none}')
     expect(result.css).toContain('.design-node-1-fill-0{background-image:linear-gradient(#00ff00,#00ff00)}')
-    expect(result.css).toContain(`.design-node-1-fill-1{background-image:${ESCAPED_IMAGE};background-size:contain;background-position:center;background-repeat:no-repeat;opacity:25%}`)
+    expect(result.css).toContain(`.design-node-1-fill-1{background-image:${imageUrl};background-size:contain;background-position:center;background-repeat:no-repeat;opacity:25%}`)
     expect(result.html).toContain('class="design-fallback-fill design-node-1-fill-0" aria-hidden="true"></span><span class="design-fallback-fill design-node-1-fill-1"')
     expect(ruleFor(result.css, '#design-node-1::before')).toContain('border:4px solid #ff0000')
     expect(result.warnings.some(warning => warning.code === 'PAINT_COMPOSITING' && warning.nodeId === frame.id)).toBe(true)
@@ -297,8 +297,9 @@ describe('CSS export of paint, stroke, flow, text, and blur', () => {
     // Nothing stays on the node itself: both fills sit in boxes of their own.
     expect(ruleFor(result.css, '#design-node-1')).not.toContain('background-image')
     const veil = 'background-image:linear-gradient(color-mix(in srgb, #ff0000 50%, transparent),color-mix(in srgb, #ff0000 50%, transparent))'
-    expect(blockFor(result.css, '@supports (')).toContain(`${veil},-webkit-cross-fade(${ESCAPED_IMAGE},linear-gradient(transparent,transparent),75%)`)
-    expect(result.css).toContain(`.design-node-1-fill-0{background-image:${ESCAPED_IMAGE};background-size:100% 100%;background-position:center;background-repeat:no-repeat;opacity:25%}`)
+    const imageUrl = `url("${result.assets[0].path}")`
+    expect(blockFor(result.css, '@supports (')).toContain(`${veil},-webkit-cross-fade(${imageUrl},linear-gradient(transparent,transparent),75%)`)
+    expect(result.css).toContain(`.design-node-1-fill-0{background-image:${imageUrl};background-size:100% 100%;background-position:center;background-repeat:no-repeat;opacity:25%}`)
     expect(result.css).toContain(`.design-node-1-fill-1{${veil}}`)
     const fills = result.html.match(/class="design-fallback-fill design-node-1-fill-\d"/g)
     expect(fills).toEqual(['class="design-fallback-fill design-node-1-fill-0"', 'class="design-fallback-fill design-node-1-fill-1"'])

@@ -195,6 +195,11 @@ test('native RAW line height survives FIG import and export as a multiplier', ()
   }
 })
 
+test('prototyping.fig keeps the selected filename instead of Figma generic Untitled metadata', () => {
+  const imported = importFig(publicFig('prototyping'), 'prototyping')
+  expect(imported.document.name).toBe('prototyping')
+})
+
 test('legacy FIG Auto accepts a rounded intrinsic line from a real archive', () => {
   const imported = importFig(publicFig('prototyping'))
   const names = new Set(['Scroll', 'No scroll', 'Both directions'])

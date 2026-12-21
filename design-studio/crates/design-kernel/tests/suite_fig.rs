@@ -91,3 +91,6 @@ mod fig_export_component_scale_3747;
 
 #[path = "fig_prototype_roundtrip_4408.rs"]
 mod fig_prototype_roundtrip_4408;
+
+#[path = "issues_4368_4371.rs"]
+mod issues_4368_4371;

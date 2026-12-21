@@ -11,8 +11,10 @@ import {
   prototypeEvent,
   prototypeFixedViews,
   prototypeFrameView,
+  prototypeNodeOwnerKey,
+  prototypeOwnerNodeId,
   type Interaction,
-  type PrototypeMediaRuntime, type SketchOverlayMotion,
+  type PrototypeMediaRuntime,
 } from './prototype'
 import {
   ChevronDown,
@@ -31,6 +33,10 @@ import {
 } from 'lucide-react'
 import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
 import { layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
+import { Overlay } from './PrototypeOverlay'
+import { SketchFramePicker } from './PrototypeSketchFramePicker'
+import { computeEffectiveLayerOpacity, computeVideoLocalClipPath, PrototypeVideoLayer } from './PrototypeVideoLayer'
+import { applyScrollHistoryTransition, type PrototypeScrollOffset } from './prototype-history-scroll'
 import { AppSelect } from './AppSelect'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchPreviewFrames } from './sketch-prototype-actions'
@@ -40,7 +46,6 @@ import { uid, type Bounds, type DesignDocument, type DesignNode } from './model'
 import { KernelSurface } from './kernel/Surface'
 import { KernelClient } from './kernel/client'
 import { desktopBridge } from './desktop'
-import { isLocalVideoData, localVideoObjectUrl } from './local-video-fill'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import {
   encodeDesktopFrames,
@@ -85,12 +90,10 @@ import {
   orderedPageFrames,
   orderedSteppablePreviewFrames,
   scaleDeviceMetrics,
-  shouldUseTransparentOverlay,
   type FigmaScaleMode,
 } from './prototype-preview-layout'
 import { framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
-import { computeEffectiveLayerOpacity, computeVideoLocalClipPath, Overlay, PrototypeVideoLayer, StillFrame } from './PrototypePlayerLayers'
 import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
 import { useInterfacePreferences } from './interface-preference'
@@ -131,6 +134,18 @@ function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDoc
   return { document: { ...settled, nodes, pages }, fromRootId }
 }
 
+type PressedElementRecord = {
+  element: HTMLElement
+  rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }
+  clickInteractions: Interaction[]
+  ownerKey?: string
+  suppressClick?: boolean
+}
+type HoveredElementRecord = { element: HTMLElement; rect: PressedElementRecord['rect']; ownerKey?: string }
+function elementRect(element: HTMLElement): PressedElementRecord['rect'] {
+  const rect = element.getBoundingClientRect()
+  return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height }
+}
 function isDesignDescendant(parents: ReadonlyMap<string, string>, candidateId: string, ancestorId: string): boolean {
   let at = parents.get(candidateId)
   while (at) {
@@ -138,66 +153,6 @@ function isDesignDescendant(parents: ReadonlyMap<string, string>, candidateId: s
     at = parents.get(at)
   }
   return false
-}
-
-type SketchFrameGroups = ReturnType<typeof sketchPreviewFrames>
-
-/** Sketch's preview frame menu keeps the current page directly selectable and
- * nests every other page under one "Other pages" disclosure. A native select
- * cannot express that second level, so this disclosure menu owns the picker. */
-function SketchFramePicker({ picker, current, locale, className, onSelect }: {
-  picker: SketchFrameGroups
-  current: string
-  locale: 'zh-CN' | 'en'
-  className?: string
-  onSelect: (id: string) => void
-}) {
-  const root = useRef<HTMLDetailsElement>(null)
-  const en = locale === 'en'
-  const currentPage = picker.pages[0]
-  const otherPages = picker.pages.slice(1)
-  const label = en ? 'Preview frame' : '预览画框'
-  const frame = picker.pages.flatMap(group => group.frames).find(node => node.id === current)
-  const choose = (id: string) => {
-    const details = root.current
-    details?.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(nested => { nested.open = false })
-    if (details) details.open = false
-    const more = details?.closest<HTMLDetailsElement>('.prototype-window-more')
-    if (more) more.open = false
-    onSelect(id)
-  }
-  const item = (node: DesignNode) => (
-    <button key={node.id} type="button" role="menuitem" data-frame-id={node.id}
-      aria-current={node.id === current ? 'true' : undefined}
-      className={node.id === current ? 'is-current' : undefined}
-      onClick={() => choose(node.id)}><span>{node.name || node.id}</span></button>
-  )
-  return <details ref={root} className={`prototype-frame-picker${className ? ` ${className}` : ''}`}
-    data-testid="prototype-frame-picker" data-current={current}>
-    <summary aria-label={label} title={label}>
-      <span>{frame?.name || current}</span><ChevronDown size={13} aria-hidden="true" />
-    </summary>
-    <div className="prototype-frame-picker-menu" role="menu" aria-label={label}>
-      {!!picker.starts.length && <div className="prototype-frame-picker-group" role="group" aria-label={en ? 'Start Points' : '起点'}>
-        <span className="prototype-frame-picker-heading">{en ? 'Start Points' : '起点'}</span>
-        {picker.starts.map(item)}
-      </div>}
-      {!!currentPage?.frames.length && <div className="prototype-frame-picker-group" role="group"
-        aria-label={en ? `Current Page · ${currentPage.page.name}` : `当前页 · ${currentPage.page.name}`}>
-        <span className="prototype-frame-picker-heading">{en ? 'Current Page' : '当前页'} · {currentPage.page.name}</span>
-        {currentPage.frames.map(item)}
-      </div>}
-      {!!otherPages.length && <details className="prototype-frame-picker-pages"
-        onPointerEnter={event => { if (event.currentTarget instanceof HTMLDetailsElement) event.currentTarget.open = true }}>
-        <summary aria-haspopup="menu">{en ? 'Other Pages' : '其他页面'}</summary>
-        {otherPages.map(group => <details key={group.page.id} className="prototype-frame-picker-page"
-          onPointerEnter={event => { if (event.currentTarget instanceof HTMLDetailsElement) event.currentTarget.open = true }}>
-          <summary>{group.page.name}</summary>
-          {group.frames.map(item)}
-        </details>)}
-      </details>}
-    </div>
-  </details>
 }
 
 export function PrototypePlayer({
@@ -452,7 +407,6 @@ export function PrototypePlayer({
     progress: number
     velocity: number
     started: boolean
-    revertCancel?: () => void
   } | null>(null)
   const dragScrubbingRef = useRef(false)
   dragScrubbingRef.current = dragScrubActive
@@ -532,7 +486,7 @@ export function PrototypePlayer({
       if (!bakeTarget || !bakeTargetJson || progress >= 1) return { document: settled, error: '' }
       // Time remains [0,1]; eased position may overshoot. The kernel clamps
       // opacity and dimensions independently, preserving spring movement.
-      const eased = prototypeEase(state.transitionEasing, progress)
+      const eased = prototypeEase(state.transitionEasing, progress, state.transitionSpringParams)
       const parsed = parseDocumentJson(bakeSession
         ? bakeSession.sample_json(eased)
         : animation_plan_sample_json(bakeTargetJson, bakeTarget.from, bakeTarget.to, eased)) as DesignDocument
@@ -543,7 +497,7 @@ export function PrototypePlayer({
       return { document, error: '' }
     }
     catch { return { document: settled, error: '' } }
-  }, [settled, bakeTarget, bakeTargetJson, progress, bakeSession, state.transitionEasing])
+  }, [settled, bakeTarget, bakeTargetJson, progress, bakeSession, state.transitionEasing, state.transitionSpringParams])
   const [nestedOffsets, setNestedOffsets] = useState<Record<string, { x: number; y: number }>>({})
   // Nested overflow frames scroll in both preview flavours. Figma and Sketch
   // share the same prototype document model; only chrome differs.
@@ -731,8 +685,10 @@ export function PrototypePlayer({
   const entryTable = useMemo(() => new Map(entries.map(item => [item.id, item])), [entries])
   const nestedEntries = nested.ranges.size ? entryTable : undefined
   const touchPoint = useRef<{ id: number; x: number; y: number } | null>(null)
-  const activeHoveredRef = useRef<Set<string>>(new Set())
-  const activePressedRef = useRef<Map<string, HTMLElement>>(new Map())
+  const activeHoveredRef = useRef<Map<string, HoveredElementRecord>>(new Map())
+  const activePressedRef = useRef<Map<string, PressedElementRecord>>(new Map())
+  const suppressSyntheticClickRef = useRef<{ id: string; ownerKey?: string } | null>(null)
+  const suppressClickIdRef = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
     if (state.navigation && !state.navigation.preserveScroll) setNestedOffsets({})
     touchPoint.current = null
@@ -822,7 +778,19 @@ export function PrototypePlayer({
     }
     return undefined
   }, [settled, beforeChangeDoc, state.transitionFrom, state.changeToTransition, current, scrollX, scrollY])
-  const previousScroll = useRef({ left: 0, top: 0 })
+  const scrollHistoryRef = useRef<PrototypeScrollOffset[]>([])
+  const scrollSnapshotRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 })
+  const prevNavStateRef = useRef(state)
+  const dragRevertCancelRef = useRef<(() => void) | null>(null)
+  const cancelDragRevert = () => {
+    dragRevertCancelRef.current?.()
+    dragRevertCancelRef.current = null
+  }
+  const captureScrollSnapshot = () => {
+    const host = scroll.current
+    if (host) scrollSnapshotRef.current = { left: host.scrollLeft, top: host.scrollTop }
+    return scrollSnapshotRef.current
+  }
   const pointer = useRef<{ gesture: PrototypeGesture | null; suppressClick: boolean }>({ gesture: null, suppressClick: false })
   // Timers and delayed overlays resume after awaits. They must reduce the
   // latest published state, not the render that scheduled them.
@@ -835,7 +803,8 @@ export function PrototypePlayer({
       const currentState = stateRef.current
       const next = reduce(currentState)
       if (next === currentState) return
-      previousScroll.current = { left: scroll.current?.scrollLeft ?? 0, top: scroll.current?.scrollTop ?? 0 }
+      captureScrollSnapshot()
+      cancelDragRevert()
       // Remember the rendered anchor when the opening link belongs to
       // an overlay which the same interaction removes.
       if (sketch) for (const position of next.overlayPositions ?? []) {
@@ -848,6 +817,7 @@ export function PrototypePlayer({
       setError(String(e))
     }
   }
+  useEffect(() => () => cancelDragRevert(), [])
   const firedMediaHitsRef = useRef<Map<string, Set<number>>>(new Map())
   const lastMediaTimeRef = useRef<Map<string, number>>(new Map())
 
@@ -863,7 +833,7 @@ export function PrototypePlayer({
   const finishDragScrub = (commit: boolean) => {
     const scrub = dragScrubRef.current
     if (!scrub) return
-    scrub.revertCancel?.()
+    cancelDragRevert()
     dragScrubRef.current = null
     setDragScrubActive(false)
     dragScrubbingRef.current = false
@@ -889,17 +859,22 @@ export function PrototypePlayer({
         return
       }
       const revertMs = Math.max(120, Math.round((scrub.targetState.transitionMs || 280) * Math.max(0.4, startP)))
-      const cancel = startTransitionClock(revertMs, (t) => {
+      let cancel: () => void = () => {}
+      cancel = startTransitionClock(revertMs, (t) => {
+        // A newer navigation cancels the rebound so this stale clock can never
+        // pull the preview back to the pre-drag frame.
+        if (dragRevertCancelRef.current !== cancel) return
         const eased = prototypeEase('spring', t)
         const nextP = Math.max(0, startP * (1 - eased))
         setProgress(nextP)
         if (t >= 1) {
+          dragRevertCancelRef.current = null
           stateRef.current = scrub.sourceState
           setState(scrub.sourceState)
           setProgress(1)
         }
       })
-      void cancel
+      dragRevertCancelRef.current = cancel
     }
   }
 
@@ -976,19 +951,37 @@ export function PrototypePlayer({
         const commit = shouldCommitDragScrub(scrub.progress, effectiveVelocity)
         finishDragScrub(commit)
         pointer.current = { gesture: null, suppressClick: true }
+        suppressClickIdRef.current = event.id
         publish(current => endPrototypeMaintainedTrigger(settledRef.current, current, event.id, 'while-pressing'))
         return
       }
       dragScrubRef.current = null
     }
+    const pressedRecord = event.type === 'up' ? activePressedRef.current.get(event.id) : undefined
+    const draggedBeforeUp = !!pointer.current.gesture?.dragged
     const next = applyPrototypePointer(pointer.current.gesture, pointer.current.suppressClick, event)
     pointer.current = { gesture: next.gesture, suppressClick: next.suppressClick }
     if (!next.cues.length) return
+    const synthesizeClick = event.type === 'up' && !!pressedRecord && !draggedBeforeUp &&
+      !pressedRecord.element.isConnected && !pressedRecord.suppressClick && pressedRecord.clickInteractions.length > 0
     publish(current => {
       for (const cue of next.cues) {
         if (cue.phase === 'end') {
           current = endPrototypeMaintainedTrigger(settledRef.current, current, cue.id, cue.trigger as 'while-hovering' | 'while-pressing')
         } else current = prototypeEvent(settledRef.current, current, cue.id, cue.trigger)
+      }
+      if (synthesizeClick && pressedRecord) {
+        // A variant switch during the press remounts the hotspot, so the
+        // browser never dispatches click on the removed element. Replay the
+        // captured click interaction against the live owning instance.
+        const execId = prototypeOwnerNodeId(settledRef.current, pressedRecord.ownerKey) ?? event.id
+        for (const clickInteraction of pressedRecord.clickInteractions) {
+          current = prototypeEvent(settledRef.current, current, execId, 'click', clickInteraction)
+        }
+        suppressSyntheticClickRef.current = { id: event.id, ownerKey: pressedRecord.ownerKey }
+        setTimeout(() => {
+          if (suppressSyntheticClickRef.current?.id === event.id) suppressSyntheticClickRef.current = null
+        }, 0)
       }
       return current
     })
@@ -1001,27 +994,52 @@ export function PrototypePlayer({
   // hotspot or a variant switch remounts the button before release, finish
   // `while-pressing` (and outside `while-hovering`) so Hover never deadlocks.
   useEffect(() => {
+    const releaseDetachedHover = (event: globalThis.PointerEvent) => {
+      const targetOwner = (event.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-prototype-owner]')?.dataset.prototypeOwner
+      const targetKey = targetOwner ? prototypeNodeOwnerKey(settledRef.current, targetOwner) : undefined
+      for (const [hoveredId, record] of [...activeHoveredRef.current.entries()]) {
+        if (record.element.isConnected) continue
+        const hasBox = record.rect.width > 0 && record.rect.height > 0
+        const insideRect = hasBox && event.clientX >= record.rect.left && event.clientX <= record.rect.right &&
+          event.clientY >= record.rect.top && event.clientY <= record.rect.bottom
+        const sameOwner = !!targetOwner && (targetOwner === hoveredId || isDesignDescendant(parentsRef.current, targetOwner, hoveredId) ||
+          (!!targetKey && targetKey === record.ownerKey))
+        if (hasBox ? insideRect : sameOwner) continue
+        activeHoveredRef.current.delete(hoveredId)
+        runPointerRef.current({ type: 'leave', id: hoveredId })
+      }
+    }
     const trackDragMove = (event: globalThis.PointerEvent) => {
+      releaseDetachedHover(event)
       const scrub = dragScrubRef.current
       if (!scrub || !scrub.started) return
       runPointerRef.current({ type: 'move', id: scrub.hotspotId, x: event.clientX, y: event.clientY })
     }
     const releaseStrayPress = (event: globalThis.PointerEvent) => {
+      releaseDetachedHover(event)
       if (dragScrubRef.current) {
         runPointerRef.current({ type: 'up', id: dragScrubRef.current.hotspotId })
       }
       if (activePressedRef.current.size === 0) return
       const pending = [...activePressedRef.current.entries()]
-      activePressedRef.current.clear()
       const targetOwner = (event.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-prototype-owner]')?.dataset.prototypeOwner
-      for (const [pressedId, buttonEl] of pending) {
-        runPointerRef.current({ type: 'up', id: pressedId })
-        const stillInsideByDom = !!targetOwner && (targetOwner === pressedId || isDesignDescendant(parentsRef.current, targetOwner, pressedId))
-        const rect = buttonEl.isConnected ? buttonEl.getBoundingClientRect() : null
-        const hasBox = !!rect && rect.width > 0 && rect.height > 0
-        const insideRect = hasBox && event.clientX >= rect!.left && event.clientX <= rect!.right &&
-          event.clientY >= rect!.top && event.clientY <= rect!.bottom
+      const targetKey = targetOwner ? prototypeNodeOwnerKey(settledRef.current, targetOwner) : undefined
+      for (const [pressedId, record] of pending) {
+        const pressedIdPresent = !!settledRef.current.nodes[pressedId]
+        const sameOwner = !!targetOwner && (targetOwner === pressedId ||
+          isDesignDescendant(parentsRef.current, targetOwner, pressedId) ||
+          (!!targetKey && !!record.ownerKey && targetKey === record.ownerKey))
+        const stillInsideByDom = !!targetOwner && (targetOwner === pressedId || sameOwner)
+        const rect = record.element.isConnected ? elementRect(record.element) : record.rect
+        const hasBox = rect.width > 0 && rect.height > 0
+        const insideRect = hasBox && event.clientX >= rect.left && event.clientX <= rect.right &&
+          event.clientY >= rect.top && event.clientY <= rect.bottom
         const outside = hasBox ? !insideRect : !stillInsideByDom
+        if (event.type === 'pointercancel') record.suppressClick = true
+        else if (hasBox && !insideRect) record.suppressClick = true
+        else if (!hasBox && targetOwner && targetOwner !== pressedId && !sameOwner && !pressedIdPresent) record.suppressClick = true
+        runPointerRef.current({ type: 'up', id: pressedId })
+        activePressedRef.current.delete(pressedId)
         if (outside && (activeHoveredRef.current.has(pressedId) || !!stateRef.current.maintainedInteractions?.[pressedId]?.some(m => m.trigger === 'while-hovering'))) {
           activeHoveredRef.current.delete(pressedId)
           runPointerRef.current({ type: 'leave', id: pressedId })
@@ -1149,7 +1167,11 @@ export function PrototypePlayer({
   const hotspotEvents = (id: string) => ({
     onPointerEnter: (event: PointerEvent<HTMLButtonElement>) => {
       if (event.currentTarget.disabled) return
-      activeHoveredRef.current.add(id)
+      activeHoveredRef.current.set(id, {
+        element: event.currentTarget,
+        rect: elementRect(event.currentTarget),
+        ownerKey: prototypeNodeOwnerKey(settledRef.current, id),
+      })
       runPointer({ type: 'enter', id })
     },
     onPointerLeave: (event: PointerEvent<HTMLButtonElement>) => {
@@ -1159,7 +1181,7 @@ export function PrototypePlayer({
       if (relatedOwner && relatedOwner !== id && isDesignDescendant(parentsRef.current, relatedOwner, id)) return
       activeHoveredRef.current.delete(id)
       runPointer({ type: 'leave', id })
-      for (const hoveredId of [...activeHoveredRef.current]) {
+      for (const hoveredId of activeHoveredRef.current.keys()) {
         if (hoveredId === relatedOwner) continue
         if (relatedOwner && isDesignDescendant(parentsRef.current, relatedOwner, hoveredId)) continue
         if (isDesignDescendant(parentsRef.current, id, hoveredId)) {
@@ -1170,7 +1192,16 @@ export function PrototypePlayer({
     },
     onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
       if (event.currentTarget.disabled) return
-      activePressedRef.current.set(id, event.currentTarget)
+      suppressSyntheticClickRef.current = null
+      suppressClickIdRef.current = undefined
+      cancelDragRevert()
+      const interactions = effectivePrototypeInteractions(settledRef.current, id)
+      activePressedRef.current.set(id, {
+        element: event.currentTarget,
+        rect: elementRect(event.currentTarget),
+        clickInteractions: interactions.filter(interaction => interaction.trigger === 'click'),
+        ownerKey: prototypeNodeOwnerKey(settledRef.current, id),
+      })
       event.currentTarget.setPointerCapture?.(event.pointerId)
       runPointer({ type: 'down', id, x: event.clientX, y: event.clientY })
     },
@@ -1179,8 +1210,8 @@ export function PrototypePlayer({
       runPointer({ type: 'move', id, x: event.clientX, y: event.clientY })
     },
     onPointerUp: (event: PointerEvent<HTMLButtonElement>) => {
-      activePressedRef.current.delete(id)
       runPointer({ type: 'up', id })
+      activePressedRef.current.delete(id)
       const rect = event.currentTarget.getBoundingClientRect()
       if (rect.width > 0 && rect.height > 0 &&
           (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) {
@@ -1191,16 +1222,33 @@ export function PrototypePlayer({
       }
     },
     onPointerCancel: () => {
+      const record = activePressedRef.current.get(id)
+      if (record) record.suppressClick = true
       activePressedRef.current.delete(id)
       runPointer({ type: 'up', id })
     },
-    onClick: () => runPointer({ type: 'click', id }),
+    onClick: () => {
+      if (pointer.current.suppressClick && suppressClickIdRef.current && suppressClickIdRef.current !== id) {
+        pointer.current.suppressClick = false
+        suppressClickIdRef.current = undefined
+      }
+      const suppressed = suppressSyntheticClickRef.current
+      if (suppressed && (suppressed.id === id ||
+          (!!suppressed.ownerKey && prototypeNodeOwnerKey(settledRef.current, id) === suppressed.ownerKey))) {
+        suppressSyntheticClickRef.current = null
+        return
+      }
+      runPointer({ type: 'click', id })
+    },
   })
   const dispatchRef = useRef<(id: string, trigger: Interaction['trigger'], only?: Interaction) => void>(() => {})
   const dispatch = (id: string, trigger: Interaction['trigger'], only?: Interaction) => {
     try {
-      previousScroll.current = { left: scroll.current?.scrollLeft ?? 0, top: scroll.current?.scrollTop ?? 0 }
-      setState(prototypeEvent(settledRef.current, stateRef.current, id, trigger, only))
+      captureScrollSnapshot()
+      const previous = stateRef.current
+      const next = prototypeEvent(settledRef.current, previous, id, trigger, only)
+      if (next !== previous) cancelDragRevert()
+      setState(next)
       setError('')
     } catch (e) {
       setError(String(e))
@@ -1208,12 +1256,21 @@ export function PrototypePlayer({
   }
   dispatchRef.current = dispatch
   useLayoutEffect(() => {
+    const previous = prevNavStateRef.current
+    prevNavStateRef.current = state
     if (!state.navigation) return
-    const point = state.navigation.preserveScroll ? previousScroll.current : { left: 0, top: 0 }
+    const result = applyScrollHistoryTransition(scrollHistoryRef.current, previous, state, scrollSnapshotRef.current)
+    scrollHistoryRef.current = result.stack
+    const point = result.scroll
     const element = scroll.current
-    if (!element) return
+    if (!element) {
+      scrollSnapshotRef.current = point
+      return
+    }
     element.scrollTo({ left: scrollX ? point.left : 0, top: scrollY || overflow === undefined ? point.top : 0, behavior: 'instant' })
-    setScrollPosition({ left: element.scrollLeft, top: element.scrollTop })
+    const applied = { left: element.scrollLeft, top: element.scrollTop }
+    scrollSnapshotRef.current = applied
+    setScrollPosition(applied)
   }, [state.navigation?.serial, overflow, scrollX, scrollY])
   useEffect(() => {
     const timers: number[] = []
@@ -1262,7 +1319,7 @@ export function PrototypePlayer({
             })
           } else {
             const stopClock = startTransitionClock(state.transitionMs, t => {
-              const eased = prototypeEase(state.transitionEasing, t)
+              const eased = prototypeEase(state.transitionEasing, t, state.transitionSpringParams)
               setNestedOffsets(prev => {
                 const next = { ...prev }
                 for (const [ancId, move] of nestedTargets) {
@@ -1391,7 +1448,7 @@ export function PrototypePlayer({
       const frames: Uint8Array[] = []
       for (const timeMs of times) {
         const progress = Math.min(1, timeMs / Math.max(1, state.transitionMs))
-        const eased = prototypeEase(state.transitionEasing, progress)
+        const eased = prototypeEase(state.transitionEasing, progress, state.transitionSpringParams)
         const sampled = parseDocumentJson(animation_plan_sample_json(exportJson, exportFrom, exportTo, eased)) as DesignDocument
         const view = prototypeFrameView(sampled, exportTo)
         const rendered = await client.render(view.document, {
@@ -1425,9 +1482,14 @@ export function PrototypePlayer({
     // arbitrary frame keeps the current flow.
     if (!keepFlow && pageFlows.some(flow => flow.startNode === id)) setFlowStart(id)
     const next = presentation ? presentationFrame(snapshot.current, startPage, id) ?? id : id
+    cancelDragRevert()
+    const nextState = initialPrototype(snapshot.current, next, startPage, sketch)
+    scrollHistoryRef.current = []
+    scrollSnapshotRef.current = { left: 0, top: 0 }
+    prevNavStateRef.current = nextState
     setNestedOffsets({})
     setVideoAsset(null)
-    setState(initialPrototype(snapshot.current, next, startPage, sketch))
+    setState(nextState)
     setRestartEpoch(epoch => epoch + 1)
     setError('')
     scroll.current?.scrollTo(0, 0)
@@ -1445,6 +1507,8 @@ export function PrototypePlayer({
       ? presentationFrame(snapshot.current, startPage, target.id) ?? target.id
       : target.id
     const fresh = initialPrototype(snapshot.current, next, startPage, sketch)
+    cancelDragRevert()
+    captureScrollSnapshot()
     setNestedOffsets({})
     setVideoAsset(null)
     setState({
@@ -1996,7 +2060,11 @@ export function PrototypePlayer({
           data-overflow={overflow ?? 'legacy'}
           data-zoom-percent={String(zoomPercent)}
           tabIndex={scrollX || scrollY ? 0 : undefined}
-          onScroll={event => setScrollPosition({ left: event.currentTarget.scrollLeft, top: event.currentTarget.scrollTop })}
+          onScroll={event => {
+            const position = { left: event.currentTarget.scrollLeft, top: event.currentTarget.scrollTop }
+            scrollSnapshotRef.current = position
+            setScrollPosition(position)
+          }}
           style={{
             overflowX: scrollX || contentWidth > width ? 'auto' : 'hidden',
             overflowY: scrollY || overflow === undefined && contentHeight > height || contentHeight > height ? 'auto' : 'hidden',
@@ -2808,3 +2876,16 @@ export function PrototypePlayer({
     </div>
   )
 }
+
+const StillFrame = memo(function StillFrame({ document, pageId, width, height, x, y, zoom, animation }: {
+  document: DesignDocument
+  pageId: string
+  width: number
+  height: number
+  x: number
+  y: number
+  zoom: number
+  animation?: AnimationSample | null
+}) {
+  return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} suppressLoadingPlaceholder animation={animation ?? undefined} />
+})

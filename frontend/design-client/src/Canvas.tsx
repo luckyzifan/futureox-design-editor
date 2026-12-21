@@ -33,10 +33,10 @@ import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type Sp
 import { kernelSpatialDocument, kernelSpatialPivotPlane, kernelSpatialSelectionCorners } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
 import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
-import { selectionPivotWorld } from './selection-pivot'
+import { normalizedPivotPoint, selectionPivotWorld, selectionRotationFrame } from './selection-pivot'
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-commands'
-
+import { devUnitPreference, useDevUnit } from './ruler-units'
 import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, measurementHoverTarget, readoutAtPoint, spacingInteraction, SPACING_RED, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
 import { localMeasurementSpace } from './canvas-measurement-space'
 import { nearestGeometrySnap } from './snap-to-geometry'
@@ -218,7 +218,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const componentDrag = useSyncExternalStore(subscribeComponentDrag, componentDragSnapshot, componentDragSnapshot)
   const componentSelection = componentChromeSelection(uiMode, state.selection.map(id => state.doc.nodes[id]))
   const selectionColor = componentSelection ? COMPONENT_PURPLE : selectionStroke(uiMode)
-  const devMode = useFigmaDevMode()
+  const devMode = useFigmaDevMode(), devUnit = useDevUnit()
   const devInspect = devMode && uiMode === 'figma'
   useEffect(() => {
     if (editor.state.alignmentReference && editor.state.selection.length < 2)
@@ -1924,11 +1924,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const frame = selectionPivotFrame()
     return apply(frame.basis, { x: frame.box.x + frame.box.width * origin.point.x, y: frame.box.y + frame.box.height * origin.point.y })
   }
-  const originFromWorld = (p: Point) => {
-    const frame = selectionPivotFrame()
-    const local = apply(inverse(frame.basis), p)
-    return { x: (local.x - frame.box.x) / Math.max(frame.box.width, 1e-10), y: (local.y - frame.box.y) / Math.max(frame.box.height, 1e-10) }
-  }
+  const originFromWorld = (p: Point) => normalizedPivotPoint(selectionPivotFrame(), p)
   /** A dragged rotation origin snaps to the nine selection anchors. */
   const PIVOT_SNAP_PX = 6
   const snappedPivotPoint = (p: Point, zoomLevel: number) => {
@@ -1997,14 +1993,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const measurementTarget = interaction?.kind === 'layers' ? interaction.id : null
   let directMeasurement: { lines: Measurement[]; pills: SpacingPill[] } | null = null
   if (interaction?.kind === 'guide' && guideChrome.hover) {
-    directMeasurement = diagramFromLines(measureGuideSpacing(selectionBox, guideChrome.hover), zoom)
+    directMeasurement = diagramFromLines(measureGuideSpacing(selectionBox, guideChrome.hover), zoom, devUnit)
   } else if (interaction?.kind === 'guide-positions' && guideChrome.selected && guideChrome.hover) {
-    directMeasurement = { lines: [], pills: guidePositionReadout([guideChrome.selected.label, guideChrome.hover.label], guideChrome.hover.at) }
+    directMeasurement = { lines: [], pills: guidePositionReadout([guideChrome.selected.label, guideChrome.hover.label], guideChrome.hover.at, devUnit) }
   } else if (interaction?.kind === 'anchors' && vectorFrom && vectorTo && vectorId) {
     const matrix = worldMatrix(state.doc, vectorId)
-    directMeasurement = diagramFromLines(measureAnchors(apply(matrix, vectorFrom), apply(matrix, vectorTo)), zoom)
+    directMeasurement = diagramFromLines(measureAnchors(apply(matrix, vectorFrom), apply(matrix, vectorTo)), zoom, devUnit)
   } else if (interaction?.kind === 'anchor-place' && vectorFrom && cursor && vectorId) {
-    directMeasurement = anchorPlacementBox(apply(worldMatrix(state.doc, vectorId), vectorFrom), vectorPlacementPoint(cursor))
+    directMeasurement = anchorPlacementBox(apply(worldMatrix(state.doc, vectorId), vectorFrom), vectorPlacementPoint(cursor), devUnit)
   }
   const measurementEntry = measurementTarget ? getDisplayedScene()?.entry(measurementTarget) : undefined
   const measurementDocument = displayedSnapshot?.document
@@ -2204,10 +2200,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     selectionCorners:spatialOutline ?? selectionChromeCorners,selectionBox:selectionChromeBox,measurementSelectionBounds:measurementSpace?.selection ?? selectionMeasurementBounds,
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&(measurementSpace||measurementBounds)?{id:measurementTarget,bounds:measurementSpace?.target ?? measurementBounds!}:null,
     measurementTransform:measurementSpace?.transform,
-    directMeasurement, zoom, uiMode, activeGesture, gestureKind: liveTransformKind, alignmentReference: state.alignmentReference,
+    directMeasurement, zoom, uiMode, devUnit, activeGesture, gestureKind: liveTransformKind, alignmentReference: state.alignmentReference,
     sceneEntries: entries,
   }, selectionMembers), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,selectionMembers,
-    measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionChromeCorners,selectionChromeBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
+    measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionChromeCorners,selectionChromeBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,devUnit,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
   const sizePillTextBounds = useMemo(() => showSelectionChrome
     ? selectionSizePillTextBounds(state.doc, entries, selected.map(entry => entry.id))
     : [], [showSelectionChrome, state.doc, entries, selected])
@@ -2643,7 +2639,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       if ((e.key === ' ' || e.code === 'Space') && !e.repeat && !e.metaKey && !e.ctrlKey && !e.shiftKey && cursorPoint.current) {
         const readout = measureReadoutRef.current
-        const text = readoutAtPoint(readout.lines, readout.pills, cursorPoint.current, readout.zoom)
+        const text = readoutAtPoint(readout.lines, readout.pills, cursorPoint.current, readout.zoom, undefined, devUnitPreference.getSnapshot())
         // Option+Space enters or switches keyboard selection. It repeats a
         // value only after pick select is already active.
         if (text && (!e.altKey || keyboardBox.current?.mode === 'pick')) {
@@ -3129,11 +3125,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           (shortcutContext.platform === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
           (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
         e.preventDefault()
-        if (editor.state.busy || editor.interactionActive || !editor.topSelection().length ||
+        if (editor.state.busy || (editor.interactionActive && !nudge.active) || !editor.topSelection().length ||
             !['select', 'scale'].includes(editor.state.tool)) return
         const feedback = canvasLayerFeedback(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap())
         if (feedback.readOnly || editor.selectionSplitsLocked() ||
-            editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section') || !commitPendingEdits(editor)) return
+            editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section') || (!nudge.active && !commitPendingEdits(editor))) return
         const box = editor.selectionBounds()
         if (!box) return
         const center = selectionPivotWorld(editor) ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
@@ -4167,11 +4163,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   function resizeArgs(d: Drag, e: { shiftKey: boolean; ctrlKey: boolean; altKey: boolean }, p: Point): Parameters<typeof resizeInBasis> | null {
     if (d.kind !== 'resize' && d.kind !== 'scale') return null
     const snapPixels = d.kind !== 'scale' && editor.state.snapPixels
+    const constrained = d.ids.length > 0 && d.ids.every(id => !!editor.state.doc.nodes[id]?.constrainProportions)
     if (d.basis && d.localBox) {
-      const n = editor.state.doc.nodes[d.ids[0]]
-      if (!n) return null
+      if (d.ids.length === 1 && !editor.state.doc.nodes[d.ids[0]]) return null
       return [d.basis, d.localBox, d.start, p, d.handle || 0,
-        d.kind === 'scale' || (!e.ctrlKey && ((d.ids.length === 1 && !!n.constrainProportions) || e.shiftKey)),
+        d.kind === 'scale' || (!e.ctrlKey && (constrained || e.shiftKey)),
         e.altKey,
         // Control suspends object snap and the aspect lock. Layer and frame
         // pixel snapping still follows the preference.
@@ -4179,7 +4175,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     return [[1, 0, 0, 1, d.box.x, d.box.y], { x: 0, y: 0, width: d.box.width, height: d.box.height },
       d.start, p, d.handle || 0,
-      d.kind === 'scale' || (e.shiftKey && !e.ctrlKey), e.altKey,
+      d.kind === 'scale' || (!e.ctrlKey && (constrained || e.shiftKey)), e.altKey,
       snapPixels, undefined, d.view.zoom]
   }
   /** Screen-space direction of the handle a resize gesture grabbed. Local
@@ -5252,7 +5248,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     const placement = d.kind==='move'&&!d.cropFrame?{ids:d.ids,point:d.movePlacementPoint ?? p,
       force:!d.moveFromAnywhere&&deepSelectChord(e,shortcutPlatform()),preserveParent:space.current,
-      allowOversize:uiMode==='figma'&&!d.duplicating}:undefined
+      allowOversize:uiMode==='figma'}:undefined
     const movePreview=placement?editor.canvasMovePreview(patches,placement,uiMode==='figma'):undefined
     const retainsParents = !placement || movePreview!.retainsParents
     const deferReparent = isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_DEFER_DRAG_REPARENT') &&
@@ -5707,10 +5703,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       if(d.kind==='move'||d.kind==='rotate')gpuMove.current?.releaseInput?.(d.kind)
       const releaseWorld = screenToWorld(d.view, release)
-      if (d.kind === 'move' && d.duplicating) editor.finishMoveDuplication(releaseWorld)
       const notice = d.kind === 'move' ? editor.finishCanvasMove(d.movePlacementPoint ?? releaseWorld,
         !d.moveFromAnywhere && deepSelectChord(e, shortcutPlatform()), shortcutPlatform() === 'mac' && e.ctrlKey, space.current,
-        uiMode === 'figma' && !d.duplicating) : undefined
+        uiMode === 'figma') : undefined
       const commitResult = editor.commit()
       committedPointerEdit = commitResult?.status === 'committed'
       gestureFollow.current?.waitFor(editor.state.doc)
@@ -5727,7 +5722,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (paint?.stops[d.materialStop]) setGradientKeyboardTarget({ nodeId: d.node.id, paintId: paint.id,
           index: d.materialStop, session: d.session, page: d.page, revision: editor.state.version })
       }
-      if(d.kind==='rotate'&&d.rotationCenter)setOrigin(originFromWorld(d.rotationCenter))
+      if(d.kind==='rotate'&&d.rotationCenter)setOrigin(normalizedPivotPoint(selectionRotationFrame(editor.state.doc, editor.state.page, editor.topSelection(), editor.parentMap()), d.rotationCenter))
       if (notice) editor.notify(notice)
       if (d.kind === 'move' && d.duplicating && d.ids.every(id => editor.state.doc.nodes[id]))
         editor.rememberDuplication(commitResult, d.ids, new Map(d.ids.map(id => [id, d.matrices[id]])))

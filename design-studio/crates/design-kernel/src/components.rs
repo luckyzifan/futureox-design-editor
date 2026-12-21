@@ -372,6 +372,7 @@ pub const FIELDS: &[&str] = &[
     "arc",
     "cornerRadius",
     "constrainProportions",
+    "targetAspectRatio",
     "exportSettings",
     "layoutGrids",
     "fixedToViewport",
@@ -698,6 +699,17 @@ fn validate_instance<'a>(
                 })
             {
                 return Err("Invalid individual stroke weights override".into());
+            }
+            if field == "targetAspectRatio"
+                && !value.is_null()
+                && value.as_array().is_none_or(|ratio| {
+                    ratio.len() != 2
+                        || ratio
+                            .iter()
+                            .any(|v| v.as_f64().is_none_or(|v| !v.is_finite() || v <= 0.))
+                })
+            {
+                return Err("Invalid target aspect ratio override".into());
             }
             #[cfg(not(feature = "heic-decode"))]
             if matches!(field.as_str(), "fills" | "strokes")
@@ -1210,6 +1222,9 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
             }
             "constrainProportions" => {
                 n.constrain_proportions = bool::deserialize(v).map_err(err)?;
+            }
+            "targetAspectRatio" => {
+                n.target_aspect_ratio = Option::<[f64; 2]>::deserialize(v).map_err(err)?;
             }
             "exportSettings" => {
                 n.export_settings =
@@ -1868,6 +1883,9 @@ impl Builder<'_> {
                 }
             }
             n.constrain_proportions = placement.constrain_proportions;
+            if !root_overrides.is_some_and(|f| f.contains_key("targetAspectRatio")) {
+                n.target_aspect_ratio = placement.target_aspect_ratio;
+            }
         }
         let visible = if placement.bindings.is_empty()
             && placement.style_refs.is_empty()

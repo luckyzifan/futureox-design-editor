@@ -5,6 +5,7 @@ import { hasSchemaExtras, isPrototypeEasing, normalizeSafePrototypeUrl, type Int
 import type { DeviceFramePresetId } from './prototype-device'
 import { writePrototypeDevicePreset } from './prototype-presentation'
 import type { Expr } from './prototype-logic'
+import { prototypeInteractionNeedsSchema38 } from './schema-features'
 
 /** Desktop FIG import. Mirrors `fig_prototype::install_fig_prototype`: named
  * `prototypeStartingPoint` / `flowStartingPoints` become flows, and playable
@@ -308,6 +309,7 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
     if (flows.length) schemaFloor = Math.max(schemaFloor, 35)
     for (const events of Object.values(interactions)) {
       for (const event of events) {
+        if (prototypeInteractionNeedsSchema38(event)) schemaFloor = Math.max(schemaFloor, 38)
         if (['drag', 'key', 'mouse-down', 'mouse-up', 'while-hovering', 'while-pressing'].includes(event.trigger) || event.key || event.endActions?.length) {
           schemaFloor = Math.max(schemaFloor, 37)
         }
