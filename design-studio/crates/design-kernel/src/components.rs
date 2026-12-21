@@ -1866,8 +1866,18 @@ impl Builder<'_> {
             "sketchIncludeBackgroundInInstance",
         ) == Some("false")
         {
-            n.fills
-                .retain(|paint| paint.id != crate::interop::SKETCH_SYMBOL_BACKGROUND);
+            if crate::interop::sketch_binding(self.source, template, "sketchSymbolBackground")
+                == Some("true")
+            {
+                n.fills
+                    .retain(|paint| paint.id != crate::interop::SKETCH_SYMBOL_BACKGROUND);
+            } else if !root_overrides.is_some_and(|f| f.contains_key("fills")) {
+                // Sketch 2026 stores symbolMaster backgrounds directly in
+                // style.fills (with hasBackgroundColor omitted/null); exclude
+                // those master background fills on instances when
+                // includeBackgroundColorInInstance is false (#4657).
+                n.fills.clear();
+            }
         }
         if crate::interop::sketch_binding(self.source, placement, "instanceOf").is_some() {
             if !root_overrides.is_some_and(|f| f.contains_key("fills")) {
@@ -1882,9 +1892,11 @@ impl Builder<'_> {
                         crate::interop::SKETCH_SYMBOL_BACKGROUND
                             | crate::interop::SKETCH_MASTER_STYLE_FILL
                     ) {
-                        let mut tint = paint.clone();
-                        tint.id = crate::interop::SKETCH_INSTANCE_TINT.into();
-                        n.fills.push(tint);
+                        // Legacy Sketch symbolInstance style.fills carry the
+                        // SKETCH_INSTANCE_TINT id and tint descendants; modern
+                        // Ghent (Sketch 2025/2026) symbolInstance style.fills
+                        // are container background fills painted behind children (#4657).
+                        n.fills.push(paint.clone());
                     }
                 }
             }

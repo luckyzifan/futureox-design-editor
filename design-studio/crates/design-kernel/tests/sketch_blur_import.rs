@@ -247,10 +247,10 @@ fn native_uniform_blur_reads_within_the_shape_and_matches_the_wide_step_response
     let document = interop::import_sketch_source_window(&files).unwrap().document;
     let pixels = render(&document);
     let red = |x: usize| i16::from(pixels[(24 * 64 + x) * 4]);
-    // On the same native step/radius, blur already brightens the left edge
-    // of the capture well before the transition. The old radius-8 tent
-    // leaves this pixel close to the 5% foreground fill (red=13).
-    assert!(red(16) >= 95 && red(16) <= 120, "capture left edge: {}", red(16));
+    // On the same native step/radius, Sketch 2026 uniform backdrop blur uses
+    // sigma = radius (CIGaussianBlur), brightening the left edge well above
+    // the old radius-8 tent (red=13) without the former sqrt(2) over-blur (#4626).
+    assert!(red(16) >= 60 && red(16) <= 75, "capture left edge: {}", red(16));
     assert_eq!(red(15), 0);
     assert_eq!(red(48), 255);
     assert_eq!(exported_blur(&document)["radius"], radius);

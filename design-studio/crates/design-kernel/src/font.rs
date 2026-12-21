@@ -1201,7 +1201,15 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
         })
         .collect();
     for (id, explicit_rich) in ids {
-        let original = doc.nodes[&id].clone();
+        let mut original = doc.nodes[&id].clone();
+        if !original.bindings.contains_key("sketchUnderlineStyles")
+            && let Some(raw) =
+                crate::interop::sketch_binding(doc, &original, "sketchUnderlineStyles")
+        {
+            original
+                .bindings
+                .insert("sketchUnderlineStyles".into(), raw.to_owned());
+        }
         if let Some(crate::animation::MotionNodeSample::Text(sample)) =
             original.motion_sample.as_deref()
         {
@@ -1387,7 +1395,17 @@ fn materialize_text_spans(
         } else {
             n.transform = crate::math::Transform([1., 0., 0., 1., dx, dy]);
             n.derived_path = Some(outline);
-            if let Some(color) = color {
+            // Sketch text layers with a gradient or image fill in `style.fills`
+            // still carry an attributed solid fallback color per run. Preserve
+            // non-solid fills so text gradient/image fills are not overwritten
+            // by the fallback solid color (#4658).
+            let has_non_solid_fill = original
+                .fills
+                .iter()
+                .any(|p| p.visible && p.opacity > 0. && p.kind != "solid");
+            if let Some(color) = color
+                && !has_non_solid_fill
+            {
                 n.fills = vec![crate::scene::Paint {
                     color,
                     ..crate::scene::Paint::blank("solid")
@@ -2090,6 +2108,7 @@ impl Fonts {
                 false,
                 None,
                 false,
+                None,
             )?
             .path)
     }
@@ -2105,6 +2124,7 @@ impl Fonts {
             false,
             None,
             false,
+            None,
         )?;
         Ok((l.width.max(0.01), l.height))
     }
@@ -2315,6 +2335,16 @@ impl Fonts {
             None => (style, node.text_runs.as_slice()),
         };
         let overflow_unbroken = self.uses_fallback_font_metrics(node);
+        let underline_styles: Option<std::collections::BTreeMap<usize, i64>> = node
+            .bindings
+            .get("sketchUnderlineStyles")
+            .and_then(|raw| serde_json::from_str::<std::collections::BTreeMap<String, i64>>(raw).ok())
+            .map(|map| {
+                map.into_iter()
+                    .filter_map(|(k, v)| k.parse::<usize>().ok().map(|idx| (idx, v)))
+                    .collect()
+            })
+            .filter(|map: &std::collections::BTreeMap<usize, i64>| !map.is_empty());
         let mut result = self.layout(
             &node.text,
             node.font_size,
@@ -2326,6 +2356,7 @@ impl Fonts {
             sketch_font_line_box(style),
             text_truncation_limit(node),
             overflow_unbroken,
+            underline_styles.as_ref(),
         )?;
         if style.writing_mode == "horizontal" && node.text_path.is_none() {
             let offset = (node.height - result.height).max(0.)
@@ -2399,6 +2430,7 @@ impl Fonts {
             sketch_font_line_box(style),
             None,
             self.uses_fallback_font_metrics(node),
+            None,
         )
     }
     pub fn node_path(&self, node: &Node) -> Result<Path, String> {
@@ -2489,6 +2521,7 @@ impl Fonts {
                         text_truncation_limit(node).map(f64::to_bits),
                         host_faces,
                         overflow_unbroken,
+                        node.bindings.get("sketchUnderlineStyles"),
                     ),
                 )
                 .map_err(|e| e.to_string())?;
@@ -3198,6 +3231,7 @@ impl Fonts {
         font_line_box: bool,
         max_height: Option<f64>,
         overflow_unbroken: bool,
+        underline_styles: Option<&std::collections::BTreeMap<usize, i64>>,
     ) -> Result<TextLayout, String> {
         // Only the measurement lane is memoised here. Geometry, SVG and span
         // output still build outlines through the separate glyph cache.
@@ -3232,6 +3266,7 @@ impl Fonts {
             font_line_box,
             max_height,
             overflow_unbroken,
+            underline_styles,
         )?;
         if let Some(key) = key {
             return self.remember_measure(key, layout);
@@ -3251,6 +3286,7 @@ impl Fonts {
         font_line_box: bool,
         max_height: Option<f64>,
         overflow_unbroken: bool,
+        underline_styles: Option<&std::collections::BTreeMap<usize, i64>>,
     ) -> Result<TextLayout, String> {
         if style.text_case == TextCase::Original
             && runs
@@ -3268,6 +3304,7 @@ impl Fonts {
                 font_line_box,
                 max_height,
                 overflow_unbroken,
+                underline_styles,
             );
         }
         let display = crate::text_case::display_text(text, style.text_case, runs);
@@ -3282,6 +3319,7 @@ impl Fonts {
             font_line_box,
             max_height,
             overflow_unbroken,
+            underline_styles,
         )?;
         for glyph in &mut result.glyphs {
             glyph.cluster = display.starts[glyph.cluster];
@@ -3310,6 +3348,7 @@ impl Fonts {
         font_line_box: bool,
         max_height: Option<f64>,
         overflow_unbroken: bool,
+        underline_styles: Option<&std::collections::BTreeMap<usize, i64>>,
     ) -> Result<TextLayout, String> {
         style.validate()?;
         if !size.is_finite() || size <= 0. || size > 4096. || text.len() > 400000 {
@@ -4695,18 +4734,38 @@ impl Fonts {
                     (glyph.y - glyph.size * 0.3, legacy_h)
                 };
                 let x = glyph.x;
-                outline.commands.extend(
-                    Path::polygon(
-                        &[
-                            Point::new(x, y),
-                            Point::new(x + glyph.advance, y),
-                            Point::new(x + glyph.advance, y + h),
-                            Point::new(x, y + h),
-                        ],
-                        true,
-                    )
-                    .commands,
-                );
+                let run_index = runs
+                    .partition_point(|r| r.start <= glyph.cluster)
+                    .checked_sub(1)
+                    .filter(|&i| runs[i].start <= glyph.cluster && glyph.cluster < runs[i].end);
+                let is_double_underline = underline
+                    && underline_styles.is_some_and(|styles| {
+                        run_index
+                            .and_then(|idx| styles.get(&idx).copied())
+                            .or_else(|| styles.get(&0).copied())
+                            == Some(9)
+                    });
+                let mut push_bar = |bar_y: f64| {
+                    outline.commands.extend(
+                        Path::polygon(
+                            &[
+                                Point::new(x, bar_y),
+                                Point::new(x + glyph.advance, bar_y),
+                                Point::new(x + glyph.advance, bar_y + h),
+                                Point::new(x, bar_y + h),
+                            ],
+                            true,
+                        )
+                        .commands,
+                    );
+                };
+                if is_double_underline {
+                    let gap = (h * 1.4).max(1.0);
+                    push_bar(y);
+                    push_bar(y + h + gap);
+                } else {
+                    push_bar(y);
+                }
             }
             if let (Some(baseline), Some(binding)) = (&baseline, text_path) {
                 let (raw_along, normal_offset, cancel_x, cancel_y) =

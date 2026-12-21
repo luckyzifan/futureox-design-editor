@@ -268,7 +268,7 @@ fn disabled_style_parts_keep_order_visibility_and_blend_on_reopen() {
     let doc=import_sketch(&sketch_zip(document_json(vec![]),page_json(vec![layer]))).unwrap();
     for doc in [&doc,&import_sketch(&export_sketch(&doc).unwrap()).unwrap()] {
         let n=&doc.nodes["LAYER-1"];assert_eq!(n.fills.len(),2);assert!(!n.fills[0].visible);assert!(n.fills[1].visible);
-        assert_eq!(n.fills[0].blend,"linear-burn");assert_eq!(n.fills[1].blend,"linear-dodge");
+        assert_eq!(n.fills[0].blend,"plus-darker");assert_eq!(n.fills[1].blend,"plus-lighter");
         assert_eq!(n.strokes.len(),1);assert!(!n.strokes[0].visible);assert_eq!(n.effects.len(),1);assert!(!n.effects[0].visible);
     }
 }

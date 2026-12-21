@@ -786,8 +786,8 @@ fn measure_issue_177_cpu_against_independent_gaussian() {
     for (name, exported, rotation) in &exports {
         if name.starts_with("inner-") {
             assert_eq!(
-                exported, "shadows=[] inner=[innerShadow]",
-                "{name} must export the native innerShadow class, got {exported}"
+                exported, "shadows=[shadow] inner=[innerShadow]",
+                "{name} must dual-write innerShadow in innerShadows[] and shadows[] for Sketch 2026 (#4653), got {exported}"
             );
             let cell = cells().into_iter().find(|cell| cell.name == *name).unwrap();
             let again = import_sketch_report(&export_sketch(&import_cell(&cell)).unwrap())
@@ -1113,7 +1113,7 @@ fn inner_shadow_edit_undo_reopen_and_scaled_export_keep_the_effect() {
     assert_eq!(shape(&reopened).effects[0].kind, "inner-shadow");
     assert_eq!(
         exported_classes(&reopened),
-        "shadows=[] inner=[innerShadow]"
+        "shadows=[shadow] inner=[innerShadow]"
     );
 
     let bare = import_cell(
@@ -1473,7 +1473,7 @@ fn outer_then_inner_matches_the_independent_gaussian() {
     let doc = import_cell(&cell);
     assert_eq!(
         exported_classes(&doc),
-        "shadows=[shadow] inner=[innerShadow]"
+        "shadows=[shadow,shadow] inner=[innerShadow]"
     );
     assert_eq!(shape(&doc).effects[0].kind, "shadow");
     assert_eq!(shape(&doc).effects[1].kind, "inner-shadow");

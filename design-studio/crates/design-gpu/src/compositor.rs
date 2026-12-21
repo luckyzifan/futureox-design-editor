@@ -1248,7 +1248,8 @@ impl<'c> Compositor<'_, '_, 'c> {
         }
         self.inherited_tints.truncate(tint_depth);
         let sc = n.matrix.max_scale();
-        let separate_outer_shadows = has_blended_outer_shadow(n.mask, &n.effects);
+        let separate_outer_shadows =
+            n.separate_outer_shadows || has_blended_outer_shadow(n.mask, &n.effects);
         let mut under_shadows: Vec<(Surface, String)> = Vec::new();
         let shares_shadow_basis = separate_outer_shadows
             || n.effects
@@ -4664,7 +4665,8 @@ impl<'c> Compositor<'_, '_, 'c> {
         coverage: &mut Option<Vec<Surface>>,
     ) -> Result<(Vec<Surface>, Vec<(Vec<Surface>, String)>), String> {
         let sc = n.matrix.max_scale();
-        let separate_outer_shadows = has_blended_outer_shadow(n.mask, &n.effects);
+        let separate_outer_shadows =
+            n.separate_outer_shadows || has_blended_outer_shadow(n.mask, &n.effects);
         let mut under_shadows: Vec<(Vec<Surface>, String)> = Vec::new();
         let shares_shadow_basis = separate_outer_shadows
             || n.effects

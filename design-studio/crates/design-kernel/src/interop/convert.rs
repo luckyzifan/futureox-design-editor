@@ -1040,72 +1040,91 @@ impl<'a> Importer<'a> {
         skip_legacy_group_blur: bool,
     ) -> Vec<Effect> {
         let mut out = Vec::new();
-        let mut push_shadow = |parts: Option<&Vec<Value>>, inner: bool| {
-            if let Some(parts) = parts {
-                let ordered: Vec<&Value> = if inner {
-                    parts.iter().collect()
-                } else {
-                    parts.iter().rev().collect()
-                };
-                for part in ordered {
-                    let (ctx_opacity, ctx_blend) = blend_of(part);
-                    let color_val = part.get("color");
-                    let color_alpha_val = color_val.map(color_alpha).unwrap_or(1.);
-                    let effective_opacity = (color_alpha_val * ctx_opacity).clamp(0., 1.);
-                    let color = match color_val {
-                        Some(c) if self.color_space == ColorSpace::DisplayP3 => {
+        let mut push_shadow = |parts: Vec<&Value>, inner: bool| {
+            let ordered: Vec<&Value> = if inner {
+                parts
+            } else {
+                parts.into_iter().rev().collect()
+            };
+            for part in ordered {
+                let (ctx_opacity, ctx_blend) = blend_of(part);
+                let color_val = part.get("color");
+                let color_alpha_val = color_val.map(color_alpha).unwrap_or(1.);
+                let effective_opacity = (color_alpha_val * ctx_opacity).clamp(0., 1.);
+                let color = match color_val {
+                    Some(c) if self.color_space == ColorSpace::DisplayP3 => {
+                        sketch_css_color(c, self.color_space, 1.)
+                    }
+                    Some(c) => {
+                        let resolved = adaptable_resolved(c);
+                        let channels = ["red", "green", "blue"].map(|k| f64_at(resolved, k));
+                        if channels.into_iter().all(|v| {
+                            (0. ..=1.).contains(&v)
+                                && (v - (255. * v).round() / 255.).abs() <= 1e-15
+                        }) {
+                            color_hex(c)
+                        } else {
                             sketch_css_color(c, self.color_space, 1.)
                         }
-                        Some(c) => {
-                            let resolved = adaptable_resolved(c);
-                            let channels = ["red", "green", "blue"].map(|k| f64_at(resolved, k));
-                            if channels.into_iter().all(|v| {
-                                (0. ..=1.).contains(&v)
-                                    && (v - (255. * v).round() / 255.).abs() <= 1e-15
-                            }) {
-                                color_hex(c)
-                            } else {
-                                sketch_css_color(c, self.color_space, 1.)
-                            }
-                        }
-                        None => "#000000".into(),
-                    };
-                    let blend = if crate::blend::valid_mode(&ctx_blend) {
-                        ctx_blend
-                    } else {
-                        "normal".into()
-                    };
-                    out.push(Effect {
-                        id: String::new(),
-                        kind: if inner { "inner-shadow" } else { "shadow" }.into(),
-                        visible: bool_at(part, "isEnabled"),
-                        radius: f64_at(part, "blurRadius"),
-                        x: f64_at(part, "offsetX"),
-                        y: f64_at(part, "offsetY"),
-                        spread: f64_at(part, "spread"),
-                        color,
-                        opacity: effective_opacity,
-                        blend,
-                        amount: 0.,
-                        glass: None,
-                        texture: None,
-                        noise: None,
-                        gradient_blur: None,
-                        inactive_gradient_blur: None,
-                        show_shadow_behind_node: None,
-                        shadow_knockout: !inner,
-                        sketch_shadow_offset: !inner,
-                        sketch_backdrop: false,
-                        color_controls: None,
-                        zoom_blur: None,
-                        motion_angle: 0.,
-                        motion_zoom_origin: None,
-                    });
-                }
+                    }
+                    None => "#000000".into(),
+                };
+                let blend = if crate::blend::valid_mode(&ctx_blend) {
+                    ctx_blend
+                } else {
+                    "normal".into()
+                };
+                out.push(Effect {
+                    id: String::new(),
+                    kind: if inner { "inner-shadow" } else { "shadow" }.into(),
+                    visible: bool_at(part, "isEnabled"),
+                    radius: f64_at(part, "blurRadius"),
+                    x: f64_at(part, "offsetX"),
+                    y: f64_at(part, "offsetY"),
+                    spread: f64_at(part, "spread"),
+                    color,
+                    opacity: effective_opacity,
+                    blend,
+                    amount: 0.,
+                    glass: None,
+                    texture: None,
+                    noise: None,
+                    gradient_blur: None,
+                    inactive_gradient_blur: None,
+                    show_shadow_behind_node: None,
+                    shadow_knockout: !inner,
+                    sketch_shadow_offset: !inner,
+                    sketch_backdrop: false,
+                    color_controls: None,
+                    zoom_blur: None,
+                    motion_angle: 0.,
+                    motion_zoom_origin: None,
+                });
             }
         };
-        push_shadow(style.get("shadows").and_then(Value::as_array), false);
-        push_shadow(style.get("innerShadows").and_then(Value::as_array), true);
+        // Sketch 2026 stores inner shadows inside `style.shadows[]` marked with
+        // `isInnerShadow: true` (or `_class: "innerShadow"`), while older Sketch
+        // stores them in `style.innerShadows[]`. Partition modern `shadows[]`
+        // and prefer inline inner shadows when dual-written (#4653).
+        let mut outer_shadows = Vec::new();
+        let mut inline_inner_shadows = Vec::new();
+        if let Some(parts) = style.get("shadows").and_then(Value::as_array) {
+            for part in parts {
+                let is_inner = bool_at(part, "isInnerShadow")
+                    || part.get("_class").and_then(Value::as_str) == Some("innerShadow");
+                if is_inner {
+                    inline_inner_shadows.push(part);
+                } else {
+                    outer_shadows.push(part);
+                }
+            }
+        }
+        push_shadow(outer_shadows, false);
+        if !inline_inner_shadows.is_empty() {
+            push_shadow(inline_inner_shadows, true);
+        } else if let Some(parts) = style.get("innerShadows").and_then(Value::as_array) {
+            push_shadow(parts.iter().collect(), true);
+        }
         for blur in sketch_blurs(style)
             .into_iter()
             .filter(|_| !skip_legacy_group_blur)
@@ -1557,6 +1576,30 @@ impl<'a> Importer<'a> {
                 );
             }
             node.strokes = borders.into_iter().map(|(_, stroke)| stroke).collect();
+            {
+                let options = style.get("borderOptions").unwrap_or(&Value::Null);
+                let raw_start = style
+                    .get("startMarkerType")
+                    .and_then(Value::as_i64)
+                    .or_else(|| options.get("startMarkerType").and_then(Value::as_i64));
+                let raw_end = style
+                    .get("endMarkerType")
+                    .and_then(Value::as_i64)
+                    .or_else(|| options.get("endMarkerType").and_then(Value::as_i64));
+                if matches!(raw_start, Some(4 | 6)) || matches!(raw_end, Some(4 | 6)) {
+                    let mut saved = Map::new();
+                    if let Some(code @ (4 | 6)) = raw_start {
+                        saved.insert("start".into(), json!(code));
+                    }
+                    if let Some(code @ (4 | 6)) = raw_end {
+                        saved.insert("end".into(), json!(code));
+                    }
+                    node.bindings.insert(
+                        "sketchSourceMarkerTypes".into(),
+                        Value::Object(saved).to_string(),
+                    );
+                }
+            }
             stroke_model_restored = restore_stroke_model(layer, style, &mut node.strokes);
             let inactive_group_blur = legacy_sketch_group_blur(layer, style);
             node.effects = self.effects(
@@ -1863,10 +1906,15 @@ impl<'a> Importer<'a> {
                     f64_at(layer, "leftPadding"),
                 ],
                 wrap,
-                // Sketch 2025 stores the modern Stack's first item last in
-                // its layer array. Keep that array for painting and masking.
-                reverse_flow: stacking_order.is_none()
-                    && layer.get("groupBehavior").and_then(Value::as_i64).is_some(),
+                // Sketch 2025/2026 stores the modern Stack's first item last in
+                // its layer array when stackingOrder is omitted or FirstOnTop (0).
+                // Keep reverse_flow aligned with stackingOrder so consumers that
+                // inspect reverse_flow directly stay consistent with reverses_flow() (#4656).
+                reverse_flow: match stacking_order {
+                    Some(crate::layout::StackingOrder::FirstOnTop) => true,
+                    Some(crate::layout::StackingOrder::LastOnTop) => false,
+                    None => layer.get("groupBehavior").and_then(Value::as_i64).is_some(),
+                },
                 borders_affect_layout: bool_at(group_layout, "bordersAffectLayout"),
                 stacking_order,
                 justify: justify(f64_at(group_layout, "justifyContent") as i64),
@@ -2186,16 +2234,40 @@ impl<'a> Importer<'a> {
                     if !curve_modes.is_empty() {
                         network.curve_modes = Some(Box::new(curve_modes));
                     }
+                    let is_open = sketch_bool(path_field("isClosed")) == Some(false);
+                    let mut corners_modeled = false;
+                    if any_corner_radius
+                        && !is_open
+                        && node.width > 1e-6
+                        && node.height > 1e-6
+                        && points.len() >= 3
+                        && let Some(filleted) = fillet_sketch_shape_path(
+                            &network,
+                            &corner_radii,
+                            [node.width, node.height],
+                            node.smoothing,
+                        )
+                    {
+                        if let Ok(raw_points) = serde_json::to_string(points)
+                            && let Ok(sig) = serde_json::to_string(&filleted)
+                        {
+                            node.bindings.insert(
+                                "sketchSourceRoundedPath".into(),
+                                json!({"points": raw_points, "network": sig}).to_string(),
+                            );
+                        }
+                        network = filleted;
+                        corners_modeled = true;
+                    }
                     node.network = Some((network).into());
                     if any_corner_radius {
-                        // Per-point corner radii have no kernel home; they
-                        // ride bindings verbatim and the degradation is
-                        // reported, not silently dropped.
                         node.bindings.insert(
                             "sketchPointCornerRadii".into(),
                             serde_json::to_string(&corner_radii).unwrap_or_default(),
                         );
-                        import_lossy.push("shapepath-point-corner-radius-not-modeled".into());
+                        if !corners_modeled {
+                            import_lossy.push("shapepath-point-corner-radius-not-modeled".into());
+                        }
                     }
                 }
             }
@@ -2345,7 +2417,9 @@ impl<'a> Importer<'a> {
                         &mut import_lossy,
                         &mut self.opentype_receipt_bytes,
                     );
-                    for run in runs {
+                    let mut underline_styles = Map::new();
+                    let mut run_line_spacings = Map::new();
+                    for (run_idx, run) in runs.iter().enumerate() {
                         let a = run.get("attributes").unwrap_or(&Value::Null);
                         let start =
                             run.get("location").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -2388,8 +2462,22 @@ impl<'a> Importer<'a> {
                             .and_then(|f| f.get("name"))
                             .and_then(Value::as_str)
                             .map(str::to_string);
-                        let underline =
-                            a.get("underlineStyle").and_then(Value::as_i64).unwrap_or(0) > 0;
+                        let underline_code =
+                            a.get("underlineStyle").and_then(Value::as_i64).unwrap_or(0);
+                        let underline = underline_code > 0;
+                        if underline_code > 1 {
+                            underline_styles.insert(run_idx.to_string(), json!(underline_code));
+                        }
+                        if let Some(para) = a
+                            .get("paragraphStyle")
+                            .or_else(|| a.get("textStyleBasicParagraphStyle"))
+                            && let Some(ls) = para
+                                .get("lineSpacing")
+                                .and_then(Value::as_f64)
+                                .filter(|v| v.is_finite() && *v > 0. && *v <= 10_000.)
+                        {
+                            run_line_spacings.insert(run_idx.to_string(), json!(ls));
+                        }
                         let strikethrough = a
                             .get("strikethroughStyle")
                             .and_then(Value::as_i64)
@@ -2596,6 +2684,18 @@ impl<'a> Importer<'a> {
                             }
                         }
                     }
+                    if !underline_styles.is_empty() {
+                        node.bindings.insert(
+                            "sketchUnderlineStyles".into(),
+                            Value::Object(underline_styles).to_string(),
+                        );
+                    }
+                    if !run_line_spacings.is_empty() {
+                        node.bindings.insert(
+                            "sketchParagraphLineSpacing".into(),
+                            Value::Object(run_line_spacings).to_string(),
+                        );
+                    }
                     // Normalize imported Sketch attributedString runs onto valid,
                     // non-overlapping UTF-16 grapheme boundaries so real-world Sketch
                     // files with zero-length runs, trailing overflow, or mid-cluster
@@ -2739,6 +2839,15 @@ impl<'a> Importer<'a> {
                             .and_then(Value::as_f64)
                             .unwrap_or(0.)
                             .clamp(0., 10_000.);
+                        if let Some(ls) = para
+                            .get("lineSpacing")
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite() && *v > 0. && *v <= 10_000.)
+                        {
+                            node.bindings
+                                .entry("sketchParagraphLineSpacing".into())
+                                .or_insert_with(|| json!({"default": ls}).to_string());
+                        }
                     }
                     if let Some(kerning) = encoded
                         .get("kerning")
@@ -3025,8 +3134,17 @@ impl<'a> Importer<'a> {
                 import_layout_grid(&mut node, layer, &mut import_lossy);
             }
             "symbolInstance" => {
-                for paint in &mut node.fills {
-                    paint.id = SKETCH_INSTANCE_TINT.into();
+                // Legacy pre-Ghent Sketch archives use symbolInstance.style.fills
+                // as a subtree tint overlay. Modern Sketch 2025/2026 (Ghent)
+                // paints symbolInstance.style.fills as a container background
+                // behind instance children (#4657).
+                if !self.ghent_symbols {
+                    for paint in &mut node.fills {
+                        paint.id = SKETCH_INSTANCE_TINT.into();
+                    }
+                } else if !node.fills.is_empty() {
+                    node.bindings
+                        .insert("sketchGhentInstanceFill".into(), "true".into());
                 }
                 if let Some(symbol_id) = layer.get("symbolID").and_then(Value::as_str) {
                     node.bindings.insert("instanceOf".into(), symbol_id.into());
@@ -3242,7 +3360,11 @@ impl<'a> Importer<'a> {
                     node.bindings.insert("sketchRawLayer".into(), raw);
                 }
             }
-            _ => {}
+            _ => {
+                if modern_frame {
+                    import_layout_grid(&mut node, layer, &mut import_lossy);
+                }
+            }
         }
 
         // P0-4 remaining color slots, collected read-only so the class arms
@@ -3561,6 +3683,9 @@ impl<'a> Importer<'a> {
                             node.sizing.get_or_insert_with(Default::default).absolute = ignore;
                             understood = true;
                         }
+                        if value.get("preserveSpaceWhenHidden").is_some() {
+                            understood = true;
+                        }
                         if let Some(align_code) = value.get("alignSelf").and_then(Value::as_u64) {
                             use crate::layout::Align;
                             let mapped = match align_code {
@@ -3590,6 +3715,7 @@ impl<'a> Importer<'a> {
                                         | "ignoreLayout"
                                         | "preserveSpaceWhenHidden"
                                         | "alignSelf"
+                                        | "version"
                                 )
                             }) {
                                 import_lossy
@@ -3838,6 +3964,10 @@ impl<'a> Importer<'a> {
         {
             node.bindings
                 .insert("sketchExportLayerOptions".into(), layer_options.to_string());
+            if layer_options == 1 {
+                node.bindings
+                    .insert("exportGroupContentsOnly".into(), "true".into());
+            }
         }
         if let Some(included) = layer
             .pointer("/exportOptions/includedLayerIds")
@@ -4038,6 +4168,14 @@ impl<'a> Importer<'a> {
         }
         store_sketch_layer_flags(&mut node, layer);
         if node.kind == "slice" {
+            if bool_at(layer, "hasBackgroundColor")
+                && let Some(bg) = layer.get("backgroundColor")
+            {
+                node.bindings
+                    .insert("sliceBackgroundColor".into(), color_hex(bg));
+                node.bindings
+                    .insert("sketchSliceBackgroundColorRaw".into(), bg.to_string());
+            }
             node.fills.clear();
             node.strokes.clear();
             node.effects.clear();
@@ -4392,6 +4530,205 @@ fn import_fig_via_converter_at(
     let sketch_bytes = std::fs::read(&output)
         .map_err(|e| Error::Fig2Sketch(format!("cannot read converter output: {e}")))?;
     import_sketch_report(&sketch_bytes)
+}
+
+/// Model per-vertex `cornerRadius` (and smooth corners) on closed Sketch
+/// `shapePath` layers by filleting straight corners in node-local pixel space
+/// and mapping the resulting cubic Bezier contour back to normalized coordinates
+/// (#4655). Preserves curved edges verbatim on mixed paths.
+fn fillet_sketch_shape_path(
+    network: &crate::scene::Network,
+    corner_radii: &[f64],
+    size: [f64; 2],
+    smoothing: f64,
+) -> Option<crate::scene::Network> {
+    let n = network.vertices.len();
+    if n < 3
+        || corner_radii.len() != n
+        || network.edges.len() != n
+        || size[0] <= 1e-6
+        || size[1] <= 1e-6
+        || !smoothing.is_finite()
+    {
+        return None;
+    }
+    let (w, h) = (size[0], size[1]);
+    let smoothing = smoothing.clamp(0., 1.);
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let edge = &network.edges[i];
+        if edge.from != network.vertices[i].id || edge.to != network.vertices[next].id {
+            return None;
+        }
+    }
+    let to_px = |x: f64, y: f64| crate::math::Point::new(x * w, y * h);
+    let to_norm = |p: crate::math::Point| crate::math::Point::new(p.x / w, p.y / h);
+
+    // Output segments: (start_norm, c1_norm, c2_norm) where each edge goes to
+    // the next segment's start_norm.
+    let mut segs: Vec<(
+        crate::math::Point,
+        Option<crate::math::Point>,
+        Option<crate::math::Point>,
+    )> = Vec::with_capacity(n * 3);
+    let mut filleted_any = false;
+    let is_straight_edge = |idx: usize| network.edges[idx].c1.is_none() && network.edges[idx].c2.is_none();
+
+    for i in 0..n {
+        let prev = (i + n - 1) % n;
+        let next = (i + 1) % n;
+        let r = corner_radii[i];
+        let at_norm = crate::math::Point::new(network.vertices[i].x, network.vertices[i].y);
+        let outgoing = &network.edges[i];
+        if !r.is_finite() || r <= 1e-6 || !is_straight_edge(prev) || !is_straight_edge(i) {
+            segs.push((at_norm, outgoing.c1, outgoing.c2));
+            continue;
+        }
+        let at = to_px(network.vertices[i].x, network.vertices[i].y);
+        let before = to_px(network.vertices[prev].x, network.vertices[prev].y);
+        let after = to_px(network.vertices[next].x, network.vertices[next].y);
+        let l1 = (before.x - at.x).hypot(before.y - at.y);
+        let l2 = (after.x - at.x).hypot(after.y - at.y);
+        if l1 <= 1e-9 || l2 <= 1e-9 {
+            segs.push((at_norm, outgoing.c1, outgoing.c2));
+            continue;
+        }
+        let u = crate::math::Point::new((before.x - at.x) / l1, (before.y - at.y) / l1);
+        let v = crate::math::Point::new((after.x - at.x) / l2, (after.y - at.y) / l2);
+        let cross = u.x * v.y - u.y * v.x;
+        let half = (u.x * v.x + u.y * v.y).clamp(-1., 1.).acos() / 2.;
+        let bisector = (u.x + v.x).hypot(u.y + v.y);
+        if !half.is_finite() || half.sin() < 1e-12 || bisector < 1e-12 || cross.abs() < 1e-12 {
+            segs.push((at_norm, outgoing.c1, outgoing.c2));
+            continue;
+        }
+        let spread = 1. + smoothing;
+        // Clamp each half-edge only when the neighbor vertex also has a fillet;
+        // otherwise an unrounded neighbor lets this corner consume the full edge.
+        let max_prev = if corner_radii[prev] > 1e-6 && is_straight_edge((prev + n - 1) % n) {
+            l1 * 0.5
+        } else {
+            l1
+        };
+        let max_next = if corner_radii[next] > 1e-6 && is_straight_edge((next + 1) % n) {
+            l2 * 0.5
+        } else {
+            l2
+        };
+        let distance = (r * spread / half.tan()).min(max_prev).min(max_next);
+        if !distance.is_finite() || distance <= 1e-9 {
+            segs.push((at_norm, outgoing.c1, outgoing.c2));
+            continue;
+        }
+        let eff_r = distance * half.tan() / spread;
+        let entry = crate::math::Point::new(at.x + u.x * distance, at.y + u.y * distance);
+        let exit = crate::math::Point::new(at.x + v.x * distance, at.y + v.y * distance);
+        let reach = eff_r * spread / half.sin();
+        let center = crate::math::Point::new(
+            at.x + (u.x + v.x) / bisector * reach,
+            at.y + (u.y + v.y) / bisector * reach,
+        );
+        let sweep = -(std::f64::consts::PI - 2. * half).copysign(cross);
+        if smoothing > 0. || sweep.abs() <= std::f64::consts::FRAC_PI_2 + 1e-6 {
+            let k = (4. / 3.) * (sweep.abs() / 4.).tan() * eff_r * spread;
+            let sign = sweep.signum();
+            let unit_tan = |p: crate::math::Point| {
+                let dx = p.x - center.x;
+                let dy = p.y - center.y;
+                let tx = -dy * sign;
+                let ty = dx * sign;
+                let len = tx.hypot(ty).max(1e-12);
+                crate::math::Point::new(tx / len * k, ty / len * k)
+            };
+            let tin = unit_tan(entry);
+            let tout = unit_tan(exit);
+            let c1 = crate::math::Point::new(entry.x + tin.x, entry.y + tin.y);
+            let c2 = crate::math::Point::new(exit.x - tout.x, exit.y - tout.y);
+            segs.push((to_norm(entry), Some(to_norm(c1)), Some(to_norm(c2))));
+            segs.push((to_norm(exit), None, None));
+        } else {
+            // Split circular fillet > 90° into two equal cubic Bezier arcs so
+            // radial accuracy stays sub-pixel on acute corners.
+            let start_ang = (entry.y - center.y).atan2(entry.x - center.x);
+            let half_sweep = sweep * 0.5;
+            let mid_ang = start_ang + half_sweep;
+            let mid = crate::math::Point::new(
+                center.x + eff_r * mid_ang.cos(),
+                center.y + eff_r * mid_ang.sin(),
+            );
+            let k = (4. / 3.) * (half_sweep.abs() / 4.).tan() * eff_r;
+            let sign = sweep.signum();
+            let unit_tan = |p: crate::math::Point| {
+                let dx = p.x - center.x;
+                let dy = p.y - center.y;
+                let tx = -dy * sign;
+                let ty = dx * sign;
+                let len = tx.hypot(ty).max(1e-12);
+                crate::math::Point::new(tx / len * k, ty / len * k)
+            };
+            let t0 = unit_tan(entry);
+            let tm = unit_tan(mid);
+            let t1 = unit_tan(exit);
+            let c1a = crate::math::Point::new(entry.x + t0.x, entry.y + t0.y);
+            let c2a = crate::math::Point::new(mid.x - tm.x, mid.y - tm.y);
+            let c1b = crate::math::Point::new(mid.x + tm.x, mid.y + tm.y);
+            let c2b = crate::math::Point::new(exit.x - t1.x, exit.y - t1.y);
+            segs.push((to_norm(entry), Some(to_norm(c1a)), Some(to_norm(c2a))));
+            segs.push((to_norm(mid), Some(to_norm(c1b)), Some(to_norm(c2b))));
+            segs.push((to_norm(exit), None, None));
+        }
+        filleted_any = true;
+    }
+
+    if !filleted_any {
+        return None;
+    }
+    // Collapse degenerate zero-length straight segments (e.g. touching pill arcs).
+    let mut cleaned: Vec<(
+        crate::math::Point,
+        Option<crate::math::Point>,
+        Option<crate::math::Point>,
+    )> = Vec::with_capacity(segs.len());
+    let total = segs.len();
+    for i in 0..total {
+        let (p, c1, c2) = segs[i];
+        let next_p = segs[(i + 1) % total].0;
+        if c1.is_none() && c2.is_none() && (next_p.x - p.x).hypot(next_p.y - p.y) < 1e-9 {
+            continue;
+        }
+        cleaned.push((p, c1, c2));
+    }
+    if cleaned.len() < 3 {
+        return None;
+    }
+    let m = cleaned.len();
+    let vertices = cleaned
+        .iter()
+        .enumerate()
+        .map(|(i, (p, _, _))| crate::scene::Vertex {
+            id: format!("v{i}"),
+            x: p.x,
+            y: p.y,
+        })
+        .collect();
+    let edges = cleaned
+        .iter()
+        .enumerate()
+        .map(|(i, (_, c1, c2))| crate::scene::Edge {
+            id: format!("e{i}"),
+            from: format!("v{i}"),
+            to: format!("v{}", (i + 1) % m),
+            c1: *c1,
+            c2: *c2,
+        })
+        .collect();
+    Some(crate::scene::Network {
+        vertices,
+        edges,
+        filled_faces: None,
+        curve_modes: None,
+        fill_rule: network.fill_rule.clone(),
+    })
 }
 
 #[cfg(test)]

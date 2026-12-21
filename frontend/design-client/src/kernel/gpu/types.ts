@@ -134,6 +134,7 @@ export type GpuNode = {
   inverse: Matrix
   size: [number, number]
   sharpLinearLayer?: boolean
+  separateOuterShadows?: boolean
   sketchZoomSampling?: boolean
   sketchMotionOutput?: Rect
   sketchLayerGaussian?: {

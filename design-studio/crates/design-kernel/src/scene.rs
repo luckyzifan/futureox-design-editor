@@ -1314,14 +1314,13 @@ impl Effect {
     }
     pub fn sketch_backdrop_sigma(&self, scale: f64) -> f64 {
         let sigma = self.radius * scale;
-        // Sketch's frosted glass uses the authored radius as sigma. Its
-        // ordinary background blur still uses the wider uniform kernel.
+        // Official Sketch 2026.4.2 uses the authored radius directly as the
+        // Gaussian sigma for both frosted glass and uniform background blur
+        // (#4626). Progressive ramps keep their tuned octave-matched scale.
         if self.sketch_ramp().is_some() {
             sigma * std::f64::consts::SQRT_2 * 0.75
-        } else if self.kind == "glass" {
-            sigma
         } else {
-            sigma * std::f64::consts::SQRT_2
+            sigma
         }
     }
 
@@ -1621,6 +1620,17 @@ impl Node {
         if self.paints_text() || effect.kind != "shadow" {
             return false;
         }
+        // Sketch renders an outer shadow on a translucent container/symbol
+        // instance behind the translucent composite without knocking out the
+        // shadow interior (#4657). Explicit Figma `showShadowBehindNode: false`
+        // and non-Sketch shadows (`!effect.shadow_knockout`) stay unchanged.
+        if self.opacity < 1.
+            && !self.render_children().is_empty()
+            && effect.shadow_knockout
+            && effect.show_shadow_behind_node.is_none()
+        {
+            return false;
+        }
         effect.shadow_knockout
             || (effect.show_shadow_behind_node == Some(false) && self.has_visible_fill())
     }
@@ -1630,6 +1640,40 @@ impl Node {
 
     pub(crate) fn has_blended_outer_shadow(&self) -> bool {
         has_blended_outer_shadow(self.mask, &self.effects)
+    }
+
+    /// Sketch translucent containers/symbol instances with a Sketch outer shadow
+    /// draw that shadow behind the translucent layer rather than compositing
+    /// opaque children over the shadow before applying layer opacity (#4657).
+    pub(crate) fn separates_translucent_container_shadow(&self) -> bool {
+        if self.mask || self.opacity >= 1. || self.render_children().is_empty() {
+            return false;
+        }
+        let mut saw_sketch_shadow = false;
+        let mut saw_any = false;
+        for fx in &self.effects {
+            if !fx.visible {
+                continue;
+            }
+            if fx.kind == "shadow" {
+                saw_any = true;
+                if fx.shadow_knockout && fx.show_shadow_behind_node.is_none() {
+                    saw_sketch_shadow = true;
+                }
+            } else if saw_any
+                && matches!(
+                    fx.kind.as_str(),
+                    "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"
+                )
+            {
+                return false;
+            }
+        }
+        saw_sketch_shadow
+    }
+
+    pub(crate) fn separates_outer_shadows(&self) -> bool {
+        self.has_blended_outer_shadow() || self.separates_translucent_container_shadow()
     }
 
     fn paints_text(&self) -> bool {
@@ -2580,7 +2624,44 @@ impl Node {
             return Ok(LocalPaths::Uniform(path));
         }
         if let Some(g) = &self.network {
-            let (fill, stroke) = g.paths()?;
+            let (mut fill, stroke) = g.paths()?;
+            // Sketch and SVG implicitly close open paths when filling while
+            // keeping strokes open along the authored segments (#4655).
+            if fill.commands.is_empty()
+                && self.kind != "line"
+                && !stroke.commands.is_empty()
+                && self.fills.iter().any(|p| p.visible && p.opacity > 0.)
+            {
+                let mut closed = Vec::with_capacity(stroke.commands.len() + 4);
+                for subpath in stroke
+                    .commands
+                    .chunk_by(|_, next| !matches!(next, crate::path::Command::Move(_)))
+                {
+                    if subpath.len() < 2 {
+                        continue;
+                    }
+                    let has_area = subpath.len() >= 3
+                        || subpath.iter().any(|cmd| {
+                            matches!(
+                                cmd,
+                                crate::path::Command::Quad(..)
+                                    | crate::path::Command::Cubic(..)
+                                    | crate::path::Command::Arc { .. }
+                                    | crate::path::Command::SmoothCorner(..)
+                            )
+                        });
+                    if !has_area {
+                        continue;
+                    }
+                    closed.extend(subpath.iter().cloned());
+                    if !matches!(subpath.last(), Some(crate::path::Command::Close)) {
+                        closed.push(crate::path::Command::Close);
+                    }
+                }
+                if !closed.is_empty() {
+                    fill.commands = closed;
+                }
+            }
             return Ok(LocalPaths::Owned(Box::new((fill, stroke))));
         }
         if let Some(geometry) = &self.vector_geometry {

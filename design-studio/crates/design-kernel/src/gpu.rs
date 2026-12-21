@@ -1664,6 +1664,8 @@ pub struct GpuNode {
     pub direct_partial_gradient: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sharp_linear_layer: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub separate_outer_shadows: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sketch_zoom_sampling: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4252,6 +4254,7 @@ impl Compiler<'_> {
                 direct_partial_gradient: rgba8
                     && crate::figma_gradient::direct_partial_leaf(n, matrix, self.profile),
                 sharp_linear_layer: crate::sketch_progressive_blur::sharp_linear_layer(n),
+                separate_outer_shadows: n.separates_translucent_container_shadow(),
                 sketch_zoom_sampling: n.effects.iter().any(|e| e.visible && e.zoom_blur.is_some())
                     && crate::zoom_blur::sketch_sampling(self.doc, n),
                 sketch_motion_output: (self.profile == crate::fidelity::RasterProfile::Analytic)

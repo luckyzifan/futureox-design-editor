@@ -399,15 +399,24 @@ fn import_corner_radius_rides_bindings_with_lossy_note() {
     )
     .unwrap();
     assert_eq!(radii, vec![2.0, 0.0, 0.5]);
-    // The kernel has no per-vertex radius slot; the degradation must be
-    // reported, not silently dropped.
-    let lossy = node
-        .bindings
-        .get("sketchImportLossy")
-        .expect("import lossy note");
+    // Closed straight-corner shapePath vertex radii are now filleted into
+    // cubic curves with a lossless source-points receipt (#4655), so no lossy
+    // degradation note is emitted on closed polygons.
     assert!(
-        lossy.contains("corner-radius"),
-        "corner radius degradation must be reported, got {lossy}"
+        node.bindings.contains_key("sketchSourceRoundedPath"),
+        "closed rounded shapePath should preserve source points receipt"
+    );
+    let net = node.network.as_ref().expect("filleted network");
+    assert!(
+        net.edges.iter().any(|e| e.c1.is_some() || e.c2.is_some()),
+        "closed rounded shapePath should produce curved corner fillets"
+    );
+    assert!(
+        !node
+            .bindings
+            .get("sketchImportLossy")
+            .is_some_and(|lossy| lossy.contains("corner-radius")),
+        "modeled closed shapePath corners should not emit lossy note"
     );
 }
 
