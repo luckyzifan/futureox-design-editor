@@ -189,6 +189,7 @@ export function BoardPanel({ editor, node }: { editor: Editor; node: DesignNode 
   const board = node.board
   if (!board && !node.connector) return null
   if (node.connector && !board) return <ConnectorInspector editor={editor} node={node} />
+  const locked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
   const text = node.children.map((id) => editor.state.doc.nodes[id]).find((n) => n?.kind === 'text')
   const defaultTitle = board && board.kind in boardToolNames && node.name === boardToolNames[board.kind as BoardTool]
     ? boardToolLabel(board.kind as BoardTool, locale)
@@ -207,7 +208,9 @@ export function BoardPanel({ editor, node }: { editor: Editor; node: DesignNode 
                   value={board.rows || 3}
                   min={1}
                   max={50}
+                  disabled={locked}
                   onChange={(v) => {
+                    if (locked) return
                     try {
                       resizeTable(editor, node.id, v, board.columns || 3, locale)
                     } catch (e) {
@@ -220,7 +223,9 @@ export function BoardPanel({ editor, node }: { editor: Editor; node: DesignNode 
                   value={board.columns || 3}
                   min={1}
                   max={30}
+                  disabled={locked}
                   onChange={(v) => {
+                    if (locked) return
                     try {
                       resizeTable(editor, node.id, board.rows || 3, v, locale)
                     } catch (e) {
@@ -233,7 +238,9 @@ export function BoardPanel({ editor, node }: { editor: Editor; node: DesignNode 
                 <button
                   type="button"
                   data-testid="table-add-row"
+                  disabled={locked}
                   onClick={() => {
+                    if (locked) return
                     try { resizeTable(editor, node.id, (board.rows || 3) + 1, board.columns || 3, locale) }
                     catch (e) { editor.notify(String(e)) }
                   }}
@@ -243,7 +250,9 @@ export function BoardPanel({ editor, node }: { editor: Editor; node: DesignNode 
                 <button
                   type="button"
                   data-testid="table-add-column"
+                  disabled={locked}
                   onClick={() => {
+                    if (locked) return
                     try { resizeTable(editor, node.id, board.rows || 3, (board.columns || 3) + 1, locale) }
                     catch (e) { editor.notify(String(e)) }
                   }}
@@ -253,10 +262,10 @@ export function BoardPanel({ editor, node }: { editor: Editor; node: DesignNode 
               </div>
             </>
           )}
-          {board.kind === 'code-block' && <label>{tr('代码语言')}<select aria-label={tr('代码语言')} value={board.language || 'plain'} onChange={event => editor.updateProperties([node.id], n => { n.board!.language = event.target.value }, '设置代码语言')}>
+          {board.kind === 'code-block' && <label>{tr('代码语言')}<select aria-label={tr('代码语言')} disabled={locked} value={board.language || 'plain'} onChange={event => { if (locked) return; editor.updateProperties([node.id], n => { n.board!.language = event.target.value }, '设置代码语言') }}>
             {['plain', 'javascript', 'typescript', 'rust', 'python', 'json'].map(l => <option key={l} value={l}>{l}</option>)}
           </select></label>}
-          {text && <TextInput key={text.id} node={text} editor={editor} />}
+          {text && !locked && <TextInput key={text.id} node={text} editor={editor} />}
         </section>
       )}
     </>

@@ -95,6 +95,49 @@ export function captureNodeGraph(source:DesignDocument,nodeIds:string[]){
     return { nodes, roots, document: source }
 }
 
+export function remapCopiedConnector(
+  n: DesignNode,
+  sourceDoc: DesignDocument,
+  includedIds: ReadonlySet<string>,
+  nodeIdMap?: ReadonlyMap<string, string>,
+  delta?: Point,
+) {
+  const conn = n.connector
+  if (!conn) return
+  const dx = delta?.x ?? 0
+  const dy = delta?.y ?? 0
+  for (const side of ['from', 'to'] as const) {
+    const ep = conn[side]
+    if (ep.nodeId) {
+      if (includedIds.has(ep.nodeId)) {
+        ep.nodeId = nodeIdMap?.get(ep.nodeId) ?? ep.nodeId
+        if (ep.point && (dx !== 0 || dy !== 0)) {
+          ep.point = { x: ep.point.x + dx, y: ep.point.y + dy }
+        }
+      } else {
+        const target = sourceDoc.nodes[ep.nodeId]
+        let resolved = ep.point ? { x: ep.point.x, y: ep.point.y } : { x: n.transform[4], y: n.transform[5] }
+        if (target && ep.anchor) {
+          resolved = apply(worldMatrix(sourceDoc, ep.nodeId), {
+            x: target.width * ep.anchor.x,
+            y: target.height * ep.anchor.y,
+          })
+        } else if (target) {
+          resolved = apply(worldMatrix(sourceDoc, ep.nodeId), {
+            x: target.width * 0.5,
+            y: target.height * 0.5,
+          })
+        }
+        ep.point = { x: resolved.x + dx, y: resolved.y + dy }
+        delete ep.nodeId
+        delete ep.anchor
+      }
+    } else if (ep.point && (dx !== 0 || dy !== 0)) {
+      ep.point = { x: ep.point.x + dx, y: ep.point.y + dy }
+    }
+  }
+}
+
 export function selectedDocument(
   source: DesignDocument, nodeIds: string[], name: string, rootLimit = 1000,
   remappedSources?: Map<string, string>,
@@ -104,6 +147,7 @@ export function selectedDocument(
   const semantics=captureClipboardSemantics(content.document,Object.values(content.nodes),content.roots,{external:true})
   const document=blank(name);document.schemaVersion=source.schemaVersion
   document.colorManagement=cloneValue(source.colorManagement);document.rasterProfile=source.rasterProfile
+  const includedIds=new Set(Object.keys(content.nodes))
   const mapping=new Map(Object.keys(content.nodes).map(id=>[id,id]))
   const dependencies=Components.importClipboardDependencies(document,content.document,clipboardDependencyNodes(Object.values(content.nodes),semantics),mapping)
   if (remappedSources) {
@@ -113,6 +157,7 @@ export function selectedDocument(
   }
   for(const [id,original]of Object.entries(content.nodes)){
     const n=cloneValue(original);Components.remapReferences(n,dependencies.nodeIds,content.document);remapDesignDependencies(n,dependencies.designSystem)
+    remapCopiedConnector(n, content.document, includedIds, dependencies.nodeIds)
     copySketchOrdinaryGroupBinding(content.document, original, document, n);document.nodes[id]=n
   }
   document.pages[0].children=[...content.roots]
@@ -188,10 +233,12 @@ export function planNodePaste(snapshot:DesignDocument,serialized:string,options:
     candidate.nodes[created].transform=multiply(translate(delta.x,delta.y),source.transform)
     sanitizeCandidate();validateDocument(candidate);bounded(JSON.stringify(candidate));return {candidate,createdRoots:[created],selection:[created],nativeAdmissionRequired:true}
   }
+  const includedIds=new Set(Object.keys(content.nodes))
   const mapping=new Map(Object.keys(content.nodes).map(id=>[id,uid()]))
   const dependencies=Components.importClipboardDependencies(candidate,content.document,clipboardDependencyNodes(Object.values(content.nodes),semantics),mapping)
   for(const [id,source]of Object.entries(content.nodes)){
     const n=cloneValue(source);Components.remapReferences(n,dependencies.nodeIds,content.document);remapDesignDependencies(n,dependencies.designSystem)
+    remapCopiedConnector(n, content.document, includedIds, mapping, delta)
     if(n.instanceOrigin&&source.instanceOrigin)n.instanceOrigin.owner=mapping.get(source.instanceOrigin.owner)||n.instanceOrigin.owner
     n.id=mapping.get(id)!;n.children=n.children.map(child=>mapping.get(child)!)
     if(content.roots.includes(id))n.transform=multiply(translate(delta.x,delta.y),n.transform)

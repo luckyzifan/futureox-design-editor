@@ -24,7 +24,7 @@ export function needsMaskIntervals(
     if (!node) continue
     if (startsExplicitMaskChain(node)) return true
     if (isActiveSiblingMask(node)) {
-      if (isPage || (!firstActive && index > 0)) return true
+      if (isPage || index > 0) return true
       firstActive = true
     } else if (firstActive && index > 0 && node.maskChain === 'break') {
       return true

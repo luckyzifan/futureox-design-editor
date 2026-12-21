@@ -17,7 +17,7 @@ import { sketchMaskScene } from './render-outline-mask'
 import { svgTileExpressible } from './svg-image-tile'
 import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, intersectBounds, inverse, multiply, translate, worldMatrix, type SceneEntry } from './geometry'
 import { individualStrokeWeights } from './stroke-profile'
-import { maskChild, container, isIdentityImageAdjust, node as createDesignNode, paint as createPaint, type DesignDocument, type DesignNode, type Bounds, type Matrix, type Paint } from './model'
+import { maskChild, container, isIdentityImageAdjust, node as createDesignNode, paint as createPaint, stroke as createStroke, defaultTextStyle, type DesignDocument, type DesignNode, type Bounds, type Matrix, type Paint } from './model'
 import { KernelClient } from './kernel/client'
 import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, readLayerExportOptions, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, sliceExportTarget, supportsLayerRasterRegion, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
@@ -868,6 +868,110 @@ export async function exportVisualSvg(doc: DesignDocument, pageId: string, scale
   )
   return { name: `${doc.name}-visual.svg`, blob: new Blob([source], { type: 'image/svg+xml' }) }
 }
+function pointAlongConnectorNetwork(n: DesignNode, tRaw: number): { x: number; y: number } {
+  const t = Math.max(0, Math.min(1, Number.isFinite(tRaw) ? tRaw : 0.5))
+  const net = n.network
+  if (!net || !net.vertices.length || !net.edges.length) {
+    return { x: n.width * 0.5, y: n.height * 0.5 }
+  }
+  const byId = new Map(net.vertices.map(v => [v.id, v]))
+  const segments: Array<{ ax: number; ay: number; bx: number; by: number; len: number }> = []
+  let total = 0
+  for (const edge of net.edges) {
+    const a = byId.get(edge.from)
+    const b = byId.get(edge.to)
+    if (!a || !b) continue
+    const len = Math.hypot(b.x - a.x, b.y - a.y)
+    segments.push({ ax: a.x, ay: a.y, bx: b.x, by: b.y, len })
+    total += len
+  }
+  if (!segments.length || total <= 1e-6) return { x: n.width * 0.5, y: n.height * 0.5 }
+  let remaining = total * t
+  for (const seg of segments) {
+    if (remaining <= seg.len || seg === segments[segments.length - 1]) {
+      const f = seg.len > 1e-6 ? Math.max(0, Math.min(1, remaining / seg.len)) : 0.5
+      return { x: seg.ax + (seg.bx - seg.ax) * f, y: seg.ay + (seg.by - seg.ay) * f }
+    }
+    remaining -= seg.len
+  }
+  return { x: n.width * 0.5, y: n.height * 0.5 }
+}
+
+function expandConnectorLabelsForSvg(doc: DesignDocument): DesignDocument {
+  const connectors = Object.values(doc.nodes).filter(n => {
+    if (!n.connector) return false
+    const trimmed = (n.text || '').trim()
+    return trimmed.length > 0 && trimmed !== '双击编辑文字'
+  })
+  if (!connectors.length) return doc
+  const nodes: Record<string, DesignNode> = { ...doc.nodes }
+  for (const source of connectors) {
+    const conn = source.connector!
+    const bgId = `connector-label-svg:${source.id}:bg`
+    const textId = `connector-label-svg:${source.id}:text`
+    if (nodes[bgId] || nodes[textId]) continue
+    const world = worldMatrix(doc, source.id)
+    const det = world[0] * world[3] - world[1] * world[2]
+    let flipX = 1
+    let flipY = 1
+    if (det < -1e-9) {
+      const xNeg = world[0] < -1e-9 || (Math.abs(world[0]) <= 1e-9 && world[1] < 0)
+      const yNeg = world[3] < -1e-9 || (Math.abs(world[3]) <= 1e-9 && world[2] < 0)
+      if (xNeg && !yNeg) flipX = -1
+      else if (yNeg && !xNeg) flipY = -1
+      else flipX = -1
+    }
+    const anchor = pointAlongConnectorNetwork(source, conn.labelPosition ?? 0.5)
+    const fontSize = Number.isFinite(source.fontSize) && source.fontSize >= 6 && source.fontSize <= 256 ? source.fontSize : 14
+    const lines = source.text.split('\n')
+    const maxChars = Math.max(1, ...lines.map(l => [...l].length))
+    let textW = Math.ceil(Math.max(12, maxChars * fontSize * 0.62))
+    let textH = Math.ceil(Math.max(fontSize * 1.2, lines.length * fontSize * 1.35))
+    try {
+      const probe = createDesignNode('text', 0, 0, Math.max(200, textW * 2), Math.max(40, textH * 2))
+      probe.text = source.text
+      probe.fontSize = fontSize
+      probe.textStyle = { ...defaultTextStyle(), align: 'center', verticalAlign: 'center', wrap: false }
+      const layout = kernelTextLayout(probe)
+      if (layout && Number.isFinite(layout.width) && layout.width > 0 && Number.isFinite(layout.height) && layout.height > 0) {
+        textW = Math.ceil(Math.max(12, layout.width))
+        textH = Math.ceil(Math.max(fontSize * 1.2, layout.height))
+      }
+    } catch { /* fallback estimate */ }
+    const pillW = textW + 16
+    const pillH = textH + 8
+    const showBg = conn.labelBackground ?? true
+    const extraChildren: string[] = []
+    if (showBg) {
+      const bg = createDesignNode('rectangle', 0, 0, pillW, pillH)
+      bg.id = bgId
+      bg.name = `${source.name} label background`
+      bg.transform = [flipX, 0, 0, flipY, anchor.x - flipX * pillW * 0.5, anchor.y - flipY * pillH * 0.5]
+      bg.radii = [6, 6, 6, 6]
+      bg.fills = [createPaint('#ffffff')]
+      const borderColor = source.strokes.find(s => s.visible && s.paint.kind === 'solid' && s.paint.color)?.paint.color || '#d4d4d4'
+      const border = createStroke(borderColor, 1)
+      border.paint.opacity = 0.45
+      bg.strokes = [border]
+      nodes[bgId] = bg
+      extraChildren.push(bgId)
+    }
+    const textNode = createDesignNode('text', 0, 0, textW, textH)
+    textNode.id = textId
+    textNode.name = `${source.name} label`
+    textNode.transform = [flipX, 0, 0, flipY, anchor.x - flipX * textW * 0.5, anchor.y - flipY * textH * 0.5]
+    textNode.text = source.text
+    textNode.fontSize = fontSize
+    textNode.textStyle = { ...defaultTextStyle(), align: 'center', verticalAlign: 'center', wrap: false }
+    textNode.fills = [createPaint('#1e1e1e')]
+    textNode.strokes = []
+    nodes[textId] = textNode
+    extraChildren.push(textId)
+    nodes[source.id] = { ...source, children: [...source.children, ...extraChildren] }
+  }
+  return { ...doc, nodes }
+}
+
 function svgSourceFromAuthored(
   authored: DesignDocument,
   pageId: string,
@@ -891,6 +995,7 @@ function svgSourceFromAuthored(
     !!authored.nodes[target.nodeIds[0]] && sketchTrimsExport(authored, authored.nodes[target.nodeIds[0]])
   let doc: DesignDocument
   ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
+  doc = expandConnectorLabelsForSvg(doc)
   const axes = exportAxes(doc, pageId, target)
   if (axes?.transform) doc = projectExportAxes(doc, pageId, axes.transform)
   let b = axes?.transform && target.kind !== 'slice' ? axes.bounds : targetBoundsWithCache(doc, pageId, target, sessionScenes)

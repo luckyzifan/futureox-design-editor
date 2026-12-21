@@ -12,7 +12,7 @@
 .shape-builder-canvas-overlay{position:absolute;inset:0;z-index:6;pointer-events:none}
 .shape-builder-canvas-svg{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;pointer-events:auto;cursor:crosshair}
 .shape-builder-canvas-svg[data-erase="true"]{cursor:not-allowed}
-.shape-builder-canvas-svg[data-panning="true"]{pointer-events:none}
+.shape-builder-canvas-svg[data-panning="true"],.shape-builder-canvas-svg[data-inactive="true"]{pointer-events:none}
 .shape-builder-canvas-hud{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:7;pointer-events:auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px;max-width:min(760px,calc(100% - 32px));padding:6px 12px;border-radius:10px;background:var(--workspace-panel,#fffffffa);color:var(--workspace-text,#1e293b);border:1px solid #cbd5e1;box-shadow:0 8px 24px #0f172a1f;font-size:12px}
 .shape-builder-canvas-hud [data-badge]{padding:2px 7px;border-radius:999px;font-weight:600;background:#dbeafe;color:#1d4ed8}
 .shape-builder-canvas-hud [data-badge="erase"]{background:#ffe4e6;color:#be123c}

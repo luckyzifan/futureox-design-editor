@@ -82,6 +82,7 @@ import { hasInvalidMotionPathTrim } from './motion-tracks'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
+import { remapCopiedConnector } from './clipboard-core'
 import { editableNetwork } from './editable-network'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, SKETCH_PENCIL_COLOR, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
@@ -118,6 +119,7 @@ import {
   kernelBounds,
   kernelHitWorld,
   kernelFillWorld,
+  kernelStrokeContours,
   kernelLayout,
   kernelPrepareVectorOffset,
   pageLimitedEditIds,
@@ -291,7 +293,7 @@ export type View = { x: number; y: number; zoom: number }
 export type PickSnapshot = { document: DesignDocument; pageId: string }
 export type EditorState = {
   commentSelection?: string
-  commentDraft?: {position:Point;nodeId?:string;kind:'comment'|'annotation'}
+  commentDraft?: {position:Point;nodeId?:string;pageId?:string;kind:'comment'|'annotation'}
   doc: DesignDocument
   page: string
   selection: string[]
@@ -2680,13 +2682,32 @@ export class Editor {
       const breakAt = parent.children.findIndex((child, index) =>
         index > maskAt && rendered.nodes[child]?.maskChain === 'break')
       const maskedByParent = breakAt < 0 || at < breakAt
+      const hitMaskGeometry = () => {
+        if (legacyShape(mask)) {
+          return pointInContours(apply(inverse(matrixFor(mask.id)), p), contours(mask))
+        }
+        const maskMatrix = matrixFor(mask.id)
+        const hasVisibleFill = mask.fills.some(f => f.visible && f.opacity > 0)
+        const hasVisibleStroke = mask.strokes.some(s => s.visible && s.width > 0 && s.paint.visible && s.paint.opacity > 0)
+        const shapeMask = mask.maskType === 'shape'
+        const bareOutline = mask.maskType === 'outline' && !hasVisibleFill && !hasVisibleStroke
+        const testFill = shapeMask || bareOutline || hasVisibleFill || (!hasVisibleStroke && mask.children.length > 0)
+        const testStroke = !shapeMask && hasVisibleStroke
+        if (testFill && kernelFillWorld(mask, p, maskMatrix, viewZoom)) return true
+        if (testStroke) {
+          const strokeContours = kernelStrokeContours(mask)
+          if (strokeContours.length) {
+            const localPt = apply(inverse(maskMatrix), p)
+            if (strokeContours.some(group => pointInContours(localPt, group))) return true
+          }
+        }
+        return false
+      }
       const result =
         maskedByParent &&
         ((!outline && mask.opacity <= 0) ||
           (!outline && isEmptyLeafAlphaMask(mask)) ||
-          (legacyShape(mask)
-            ? !pointInContours(apply(inverse(matrixFor(mask.id)), p), contours(mask))
-            : !kernelFillWorld(mask, p, matrixFor(mask.id), viewZoom)))
+          !hitMaskGeometry())
       excludedMask.set(id, result)
       return result
     }
@@ -3883,12 +3904,14 @@ export class Editor {
     document.schemaVersion = content.document.schemaVersion
     document.colorManagement = cloneValue(content.document.colorManagement)
     document.rasterProfile = content.document.rasterProfile
+    const includedIds = new Set(Object.keys(content.nodes))
     const ids = new Map(Object.keys(content.nodes).map(id => [id, id]))
     const dependencies = Components.importClipboardDependencies(document, content.document, clipboardDependencyNodes(Object.values(content.nodes), semantics), ids)
     for (const [id, original] of Object.entries(content.nodes)) {
       const n = cloneValue(original)
       Components.remapReferences(n, dependencies.nodeIds, content.document)
       remapDesignDependencies(n, dependencies.designSystem)
+      remapCopiedConnector(n, content.document, includedIds, dependencies.nodeIds)
       for (const key of sketchInheritedCopyBindings) {
         const binding = readSketchNodeBinding(content.document, original, key)
         if (binding !== undefined) setSketchNodeBinding(document, n, key, binding)
@@ -4249,6 +4272,7 @@ export class Editor {
       if (!inPlace && !position) this.duplicateOffset += 10
       return
     }
+    const includedIds = new Set(Object.keys(content.nodes))
     const ids = new Map(Object.keys(content.nodes).map((id) => [id, uid()]))
     const roots = content.roots.map((id) => ids.get(id)!)
     const pastedSelection: string[] = []
@@ -4265,6 +4289,7 @@ export class Editor {
           const n = cloneValue(source)
           Components.remapReferences(n, dependencies.nodeIds, content.document)
           remapDesignDependencies(n, dependencies.designSystem)
+          remapCopiedConnector(n, content.document, includedIds, ids, delta)
           if (n.instanceOrigin && source.instanceOrigin)
             n.instanceOrigin.owner = ids.get(source.instanceOrigin.owner) || n.instanceOrigin.owner
           n.id = ids.get(id)!
