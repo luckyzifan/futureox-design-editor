@@ -370,6 +370,9 @@ describe('#4775 standalone Sketch preview live edits and options chrome', () => 
     })
     expect(back().disabled).toBe(false)
     expect(document.title).toContain('Screen B')
+    await vi.waitFor(() => {
+      expect(mount!.querySelector<HTMLButtonElement>(`.prototype-hotspot[data-prototype-owner="${openOverlay.id}"]`)?.disabled).toBe(false)
+    })
     await act(async () => {
       mount!.querySelector<HTMLButtonElement>(`.prototype-hotspot[data-prototype-owner="${openOverlay.id}"]`)!.click()
     })
