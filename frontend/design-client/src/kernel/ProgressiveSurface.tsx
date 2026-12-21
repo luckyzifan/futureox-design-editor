@@ -1191,7 +1191,8 @@ export function ProgressiveSurfaceImpl(
     }
   }).current
   useEffect(() => {
-    client.current = takeWarmImportCanvas(props.navigationInputOwner, doc.id) ?? new KernelClient()
+    client.current = takeWarmImportCanvas(props.navigationInputOwner, doc.id) ??
+      new KernelClient({ gpuContention: props.gpuFallbackOnBusy ? 'fallback' : 'queue' })
     previewDevice.current = { client: client.current }
     navigationIntentOwner.reset(client.current)
     setRasterClient(client.current)
@@ -1216,7 +1217,7 @@ export function ProgressiveSurfaceImpl(
       pageResidency.clear()
       documentResidency.clear()
     }
-  }, [owner, lodSnapshots, damageHandler, navigationIntentOwner, nativeNavigationHandoff])
+  }, [owner, lodSnapshots, damageHandler, navigationIntentOwner, nativeNavigationHandoff, props.gpuFallbackOnBusy])
   useEffect(() => {
     if (!props.releaseRetainedSource) return
     const timer = window.setTimeout(() => client.current?.releaseRetainedDocument(), RETAINED_DOCUMENT_RELEASE_MS)
@@ -4892,6 +4893,7 @@ export const ProgressiveSurface = memo(ProgressiveSurfaceImpl, (prev, next) =>
   prev.onFallback === next.onFallback &&
   prev.onRenderFailure === next.onRenderFailure &&
   prev.navigationInputOwner === next.navigationInputOwner &&
+  prev.gpuFallbackOnBusy === next.gpuFallbackOnBusy &&
   prev.commandCamera === next.commandCamera &&
   prev.panGestureActive === next.panGestureActive &&
   prev.livePanCamera === next.livePanCamera &&

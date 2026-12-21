@@ -54,6 +54,7 @@ import { commitPendingEdits, registerPendingEdit, pendingEditsChanged } from './
 import { download } from './persistence'
 import { filename } from './export'
 import {
+  defaultReviewAuthor,
   exportReviewsToCsv,
   exportReviewsToMarkdown,
   formatReviewTimestamp,
@@ -75,13 +76,14 @@ function saveLocalReview(
   optionsOrAuthor?: string | { category?: AnnotationCategory | ReviewCategory; properties?: string[]; pinnedProperties?: string[]; authorName?: string },
 ): boolean {
   const options = typeof optionsOrAuthor === 'string' ? { authorName: optionsOrAuthor } : optionsOrAuthor
-  const authorName = options?.authorName ?? loadReviewAuthorName()
+  const locale = interfacePreference.getSnapshot().locale
+  const authorName = options?.authorName ?? loadReviewAuthorName(locale)
   const trimmed = text.trim()
   if (!trimmed || trimmed.length > 10000) return false
   const state = editor.state
   const draft = state.commentDraft
   const current = state.doc.reviews?.find((review) => review.id === state.commentSelection)
-  const author = authorName.trim().slice(0, 200) || '本机用户'
+  const author = authorName.trim().slice(0, 200) || defaultReviewAuthor(locale)
   const message = { id: uid(), author, text: trimmed, createdAt: Date.now() }
   if (draft) {
     const id = uid()
@@ -138,7 +140,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     [kindFilter, setKindFilter] = useState<'all' | 'comment' | 'annotation'>('all'),
     [pageScope, setPageScope] = useState<'current' | 'all'>('current'),
     [searchQuery, setSearchQuery] = useState(''),
-    [authorName, setAuthorName] = useState(() => loadReviewAuthorName()),
+    [authorName, setAuthorName] = useState(() => loadReviewAuthorName(locale)),
     [editingMessageId, setEditingMessageId] = useState<string | null>(null),
     [editText, setEditText] = useState(''),
     [editedMap, setEditedMap] = useState<Record<string, number>>(() => loadReviewEditedMap())
@@ -316,7 +318,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
             aria-label={tx('本地评论作者名', 'Local comment author name')}
             value={authorName}
             onChange={e => setAuthorName(e.target.value)}
-            onBlur={() => setAuthorName(saveReviewAuthorName(authorName))}
+            onBlur={() => setAuthorName(saveReviewAuthorName(authorName, locale))}
             style={{ flex: 1, minWidth: 0 }}
           />
         </label>
@@ -327,11 +329,12 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
           value={searchQuery}
           onChange={e => setSearchQuery(e.target.value)}
         />
-        <div role="group" aria-label={tx('状态筛选', 'Status filter')} style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+        <div role="group" aria-label={tx('状态筛选', 'Status filter')} className="review-filter-row">
           {(['all', 'open', 'resolved'] as const).map(status => (
             <button
               key={status}
               type="button"
+              className="review-filter"
               aria-pressed={statusFilter === status}
               onClick={() => {
                 if (status === 'open') {
@@ -346,19 +349,23 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
             </button>
           ))}
         </div>
-        <div role="group" aria-label={tx('类型与页面范围', 'Kind and page scope')} style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+        <div role="group" aria-label={tx('类型筛选', 'Kind filter')} className="review-filter-row">
           {(['all', 'comment', 'annotation'] as const).map(kind => (
             <button
               key={kind}
               type="button"
+              className="review-filter"
               aria-pressed={kindFilter === kind}
               onClick={() => setKindFilter(kind)}
             >
               {kind === 'all' ? tx('全部类型', 'All types') : kind === 'comment' ? tx('评论', 'Comments') : tx('标注', 'Annotations')}
             </button>
           ))}
+        </div>
+        <div role="group" aria-label={tx('页面范围', 'Page scope')} className="review-filter-row">
           <button
             type="button"
+            className="review-filter"
             aria-pressed={pageScope === 'current'}
             onClick={() => setPageScope('current')}
           >
@@ -366,13 +373,14 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
           </button>
           <button
             type="button"
+            className="review-filter"
             aria-pressed={pageScope === 'all'}
             onClick={() => setPageScope('all')}
           >
             {tx('全部页面', 'All pages')}
           </button>
         </div>
-        <label>
+        <label className="review-show-resolved">
           <input type="checkbox" checked={resolved} onChange={(e) => setResolved(e.target.checked)} />
           {tr('显示已解决')}
         </label>

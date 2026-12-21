@@ -317,9 +317,107 @@ function insertIndexRanked(current: readonly string[], finalRanks: ReadonlyMap<s
   return index
 }
 
+/** Children lists at least this long count the entries ops take instead of
+ * splicing; a shorter list keeps the splice scan, which already costs less. */
+const COUNTED_REORDER_CHILDREN = 512
+/** Sources counted one by one before a Fenwick tree is built. */
+const COUNTED_REORDER_SOURCES = 8
+/** Entries the sources may be scanned for, as a multiple of the list, before
+ * the list is indexed by id: a few long scans cost less than an index, and
+ * more of them cost more. */
+const SCANNED_REORDER_ENTRIES = 4
+
 /** Decompose a same-set children permutation into reorder ops; null when the
- * sets differ (insert/remove splices or a replace pair handle those). */
+ * sets differ (insert/remove splices or a replace pair handle those).
+ *
+ * A settled position is never disturbed again: each later op takes an entry
+ * from index >= k and inserts it at k. The unsettled suffix therefore only
+ * loses entries and keeps the `current` order, so the source of `final[k]` is
+ * its rank among the still-unsettled entries. The scan below finds that rank
+ * with `indexOf` and then splices the list twice per op, which is what makes
+ * a scattered or reversed list O(k^2). A long list never splices: it counts
+ * the entries ops took and only indexes the ids once looking for them by
+ * scanning has cost as much, so a single move costs what the scan costs and
+ * a scattered list is O(k log k), with the same op sequence. */
 function reorderOps(parent: string, current: readonly string[], final: readonly string[]): Op[] | null {
+  const n = current.length
+  if (n < COUNTED_REORDER_CHILDREN) return scanReorderOps(parent, current, final)
+  if (n !== final.length) return null
+  let k = 0
+  while (k < n && current[k] === final[k]) k++
+  if (k === n) return []
+  const ops: Op[] = [], moved: number[] = []
+  // `head` is the first unsettled entry and `next` the first entry an op took
+  // at or after it, so a run of entries that settle in place is one tight
+  // comparison each. `gone` marks the taken entries and `taken` counts them
+  // below any index.
+  const gone = new Uint8Array(n)
+  let taken: Int32Array | undefined
+  let head = k, next = n, top = 1
+  while (top * 2 <= n) top *= 2
+  // Ids are unique, so a scan from `head` finds a source's only position and
+  // skips nothing: a position ops already took is a repeated id. The index
+  // replaces the scan once its walk is longer than an index costs to build;
+  // it also proves the ids unique.
+  let origin: Map<string, number> | undefined, scanned = 0
+  // The first entry an op took at or after `from`, or `n`.
+  const firstTaken = (from: number): number => {
+    if (!taken) {
+      let best = n
+      for (let s = 0; s < moved.length; s++) if (moved[s] >= from && moved[s] < best) best = moved[s]
+      return best
+    }
+    let at = 0, want = 1
+    for (let p = from; p > 0; p -= p & -p) want += taken[p]
+    for (let bit = top; bit > 0; bit >>= 1) {
+      const p = at + bit
+      if (p <= n && taken[p] < want) { at = p; want -= taken[at] }
+    }
+    return at
+  }
+  while (k < n) {
+    while (k < n && head < next && current[head] === final[k]) { head++; k++ }
+    if (k === n) break
+    if (head === next) { next = firstTaken(++head); continue }
+    const x = final[k]
+    let i: number
+    if (origin) i = origin.get(x) ?? -1
+    else {
+      i = current.indexOf(x, head)
+      if (i >= 0 && (scanned += i - head) > n * SCANNED_REORDER_ENTRIES) {
+        origin = new Map<string, number>()
+        for (let s = 0; s < n; s++) origin.set(current[s], s)
+        if (origin.size !== n) return null
+      }
+    }
+    // A settled entry never reappears, so an id behind `head`, gone or
+    // unknown is a mismatch.
+    if (i < 0 || i < head || gone[i]) return null
+    // Between `head` and `i`, only the entries earlier ops took are settled.
+    let rank = i - head
+    if (taken) {
+      for (let p = i; p > 0; p -= p & -p) rank -= taken[p]
+      for (let p = head; p > 0; p -= p & -p) rank += taken[p]
+    } else for (let s = 0; s < moved.length; s++) if (moved[s] >= head && moved[s] < i) rank--
+    ops.push({ type: 'reorderChild', parent, from: k + rank, to: k })
+    gone[i] = 1
+    if (taken) for (let p = i + 1; p <= n; p += p & -p) taken[p]++
+    else if (moved.push(i) === COUNTED_REORDER_SOURCES) {
+      taken = new Int32Array(n + 1)
+      for (let s = 0; s < moved.length; s++) taken[moved[s] + 1] = 1
+      for (let p = 1; p <= n; p++) { const up = p + (p & -p); if (up <= n) taken[up] += taken[p] }
+    }
+    if (i < next) next = i
+    k++
+  }
+  // Without an index the ids are proved unique the way the scan proves them.
+  if (!origin && new Set(current).size !== n) return null
+  return ops
+}
+
+/** The splice-based decomposition for short lists, and the reference the
+ * counting above is held to. */
+function scanReorderOps(parent: string, current: readonly string[], final: readonly string[]): Op[] | null {
   if (current.length !== final.length || new Set(current).size !== current.length) return null
   const list = [...current]
   const ops: Op[] = []

@@ -243,6 +243,29 @@ test('ruler origin drag & double-click reset work in both Figma and Sketch modes
   }
 })
 
+test('Sketch vertical ruler ticks align with the canvas guide y coordinate (#4739)', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const editor = makeEditor(false)
+  editor.set({ rulers: true })
+  editor.change('add horizontal guide', doc => {
+    doc.pages[0].guides = [{ id: 'guide-y', axis: 'y', position: 100 }]
+  })
+  const skewedView = { x: 30, y: 40, zoom: 2 }
+  await act(async () => {
+    root.render(<CanvasGuides editor={editor} view={skewedView} size={size} intercept={() => false} />)
+  })
+  const guideLine = host.querySelector<SVGLineElement>('[data-testid="ruler-guide"] line')!
+  const guideY = Number(guideLine.getAttribute('y1'))
+  expect(guideY).toBe(100 * skewedView.zoom + skewedView.y)
+  const tick = [...host.querySelectorAll<HTMLSpanElement>('[data-testid="vertical-ruler"] span')]
+    .find(element => element.textContent === '100')!
+  expect(tick).toBeDefined()
+  // The vertical ruler keeps the canvas y=0 origin (CSS clips the toolbar band),
+  // so its tick top matches the horizontal guide screen coordinate exactly.
+  expect(Number.parseFloat(tick.style.top)).toBe(guideY)
+  expect(tick.style.top).toBe(`${guideLine.getAttribute('y1')}px`)
+})
+
 test('dragging from a ruler creates guides while a non-selection drawing tool is active', async () => {
   const editor = makeEditor(false)
   editor.set({ rulers: true, tool: 'rectangle' })

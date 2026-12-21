@@ -32,6 +32,13 @@ function retainAltScrub() {
     }
   }
 }
+// Chromium/Electron report pointer-lock refusal as a rejected Promise instead
+// of a synchronous throw; handle both shapes so the already-captured pointer
+// stays the scrub mechanism without an unhandled rejection.
+function requestPointerLockQuietly(element: EventTarget | null) {
+  const lockable = element as HTMLElement & { requestPointerLock?: () => unknown }
+  try { return Promise.resolve(lockable.requestPointerLock?.()).catch(() => undefined) } catch { return undefined }
+}
 export function CalculatedDimension({ label, value }: { label: 'W' | 'H'; value: number | undefined }) {
   const { tr } = usePropertyText()
   return <label className="number-field calculated-dimension"><span>{label}</span>
@@ -254,8 +261,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     diagnostic.event(InputPhase.scrub)
     const target = event.currentTarget
     target.setPointerCapture?.(event.pointerId)
-    const lockable = target as HTMLElement & { requestPointerLock?: () => unknown }
-    try { lockable.requestPointerLock?.() } catch { /* Capture remains the fallback. */ }
+    requestPointerLockQuietly(target)
     return true
   }
   const stopScrub = (cancel: boolean) => finishScrub(cancel)

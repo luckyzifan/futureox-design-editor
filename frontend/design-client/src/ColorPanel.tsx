@@ -181,7 +181,9 @@ export function ColorPanel({
         <div className="dialog-body">
           {tab === 'fonts' ? (
             <div role="tabpanel" id="document-settings-fonts-panel" aria-labelledby="document-settings-fonts-tab">
-              <FontManagementPanel editor={editor} ids={[]} />
+              {/* No ids prop: follow the live editor selection so Apply to
+                  selected text counts the selected text layers (#4727). */}
+              <FontManagementPanel editor={editor} />
             </div>
           ) : !settings ? (
             <div className="dialog-card">
