@@ -1317,7 +1317,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         a.snapPixels === b.snapPixels &&
         a.grid === b.grid &&
         a.rulers === b.rulers &&
-        a.showOverview === b.showOverview &&
+        a.showOverview === b.showOverview && a.pixelPreview === b.pixelPreview &&
         a.sketchSmartLayoutPaused === b.sketchSmartLayoutPaused
       )) &&
       (!(figmaDraw && !figmaDev) || (
@@ -1553,12 +1553,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const extra = sketchDynamicOptions ? JSON.parse(sketchDynamicOptions) : {}
     void desktop.setSketchViewOptions({ librarySwap, libraryEdit, selection: sketchOutlines, highlight: sketchHighlights,
       guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, prototyping: sketchPrototyping, commandBar: sketchCommandBar,
-      grid: s.grid, rulers: !!s.rulers, layout: sketchLayoutVisibility, minimap: !!s.showOverview,
+      grid: s.grid, rulers: !!s.rulers, layout: sketchLayoutVisibility, minimap: !!s.showOverview, pixelPreview: s.pixelPreview > 0,
       frameOrder: sketchFrameOrder, renameFormat: !!lastBatchRenameFormat(editor), ...extra }).then(result => {
       if (current && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (current) editor.notify(String(error)) })
     return () => { current = false }
-  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit, s.grid, s.rulers, sketchLayoutVisibility, s.showOverview, renameFormatRevision, sketchDynamicOptions])
+  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit, s.grid, s.rulers, sketchLayoutVisibility, s.showOverview, s.pixelPreview, renameFormatRevision, sketchDynamicOptions])
   const [sketchInitialAssetId, setSketchInitialAssetId] = useState<string | undefined>(undefined)
   useEffect(() => {
     if (uiMode !== 'sketch') return
