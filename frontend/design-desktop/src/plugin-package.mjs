@@ -444,13 +444,15 @@ export async function scanDeclaredPlugins(root, options = {}) {
           root: folderReal,
         })
       } else {
+        const uiFiles = manifest.uiFiles
+          ? [...new Set(Object.values(manifest.uiFiles))]
+          : manifest.ui ? [manifest.ui] : []
         if (options.watchFolders) {
-          for (const file of [manifest.main, ...Object.values(manifest.uiFiles ?? (manifest.ui ? { main: manifest.ui } : {}))]) {
+          for (const file of [manifest.main, ...uiFiles]) {
             await watchSourceParent(folderReal, file, options.watchFolders, file === manifest.main)
           }
         }
         await probePluginEntry(folderReal, manifest.main)
-        const uiFiles = manifest.uiFiles ? Object.values(manifest.uiFiles) : manifest.ui ? [manifest.ui] : []
         let remaining = PLUGIN_UI_BYTES
         for (const ui of uiFiles) {
           remaining -= (await probePluginUiEntry(folderReal, ui)).stat.size

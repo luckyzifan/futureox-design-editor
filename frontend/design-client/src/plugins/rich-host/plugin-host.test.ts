@@ -17,7 +17,7 @@ import { imageContentId } from './images'
 import { PLUGIN_LIMITS } from './limits'
 import { pluginBundleFromFiles } from './load-folder'
 import { pluginBundleFromZip } from './load-zip'
-import { parsePluginManifest, type PluginBundle } from './manifest'
+import { assertPluginBundle, parsePluginManifest, type PluginBundle } from './manifest'
 import { PLUGIN_DATA_NAMESPACE } from './plugin-data'
 import { openPlugin } from './runtime'
 import { buildSketchPluginBundle } from './sketch-plugin'
@@ -833,6 +833,61 @@ describe('Figma plugin host', () => {
       'a.html': strToU8('测'.repeat(100_000)),
       'b.html': strToU8('测'.repeat(100_000)),
     }))).toThrow(/too large/)
+  })
+
+  it('counts a shared UI file referenced by multiple editor keys only once against the 512 KiB budget (#4608)', async () => {
+    const manifest = {
+      name: 'Tolgee Shared UI',
+      id: 'tolgee.shared.ui',
+      api: '1.0.0',
+      main: 'code.js',
+      editorType: ['figma', 'dev'],
+      capabilities: ['inspect'],
+      ui: { figma: 'ui.html', dev: './ui.html' },
+    }
+    const uiSource = '<p>' + 'a'.repeat(520_130 - 7) + '</p>'
+    expect(Buffer.byteLength(uiSource, 'utf8')).toBe(520_130)
+    const entries = {
+      'Tolgee/manifest.json': JSON.stringify(manifest),
+      'Tolgee/code.js': 'figma.showUI(__uiFiles__[figma.editorType])',
+      'Tolgee/ui.html': uiSource,
+    }
+    const folder = await pluginBundleFromFiles(Object.entries(entries).map(([filePath, source]) => ({
+      name: filePath.split('/').at(-1)!,
+      webkitRelativePath: filePath,
+      size: Buffer.byteLength(source),
+      text: async () => source,
+    })))
+    const archive = pluginBundleFromZip(zipSync(Object.fromEntries(
+      Object.entries(entries).map(([filePath, source]) => [filePath, strToU8(source)]),
+    )))
+    for (const loaded of [folder, archive]) {
+      const current = editor()
+      const figmaRun = await openPlugin(current, loaded, { mode: 'default' })
+      expect(figmaRun.ui?.html).toBe(uiSource)
+      figmaRun.close()
+      const devRun = await openPlugin(current, loaded, { mode: 'inspect' })
+      expect(devRun.ui?.html).toBe(uiSource)
+      devRun.close()
+    }
+    const parsed = parsePluginManifest(manifest)
+    expect(() => assertPluginBundle({
+      manifest: parsed,
+      main: 'figma.closePlugin()',
+      ui: null,
+      uiFiles: { figma: 'a'.repeat(400_000), dev: 'b'.repeat(400_000) },
+    })).toThrow(/sharing a path must match/)
+    expect(() => pluginBundleFromZip(zipSync({
+      'manifest.json': strToU8(JSON.stringify({ ...manifest, ui: { figma: 'ui.html', dev: 'ui.html', extra: 'extra.html' } })),
+      'code.js': strToU8('figma.closePlugin()'),
+      'ui.html': strToU8(uiSource),
+      'extra.html': strToU8('x'.repeat(5_000)),
+    }))).toThrow(/too large|limit/)
+    expect(() => pluginBundleFromZip(zipSync({
+      'manifest.json': strToU8(JSON.stringify(manifest)),
+      'code.js': strToU8('figma.closePlugin()'),
+      'ui.html': strToU8('x'.repeat(512 * 1024 + 1)),
+    }))).toThrow(/too large|limit/)
   })
 
   it('normalizes safe numeric ids and reserves generated ids for installed folders', () => {

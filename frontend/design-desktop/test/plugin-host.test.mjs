@@ -242,6 +242,48 @@ test('desktop scan admits named UI and requires every declared page within its s
   }
 })
 
+test('desktop scan counts a shared named UI file only once against PLUGIN_UI_BYTES (#4608)', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-shared-ui-'))
+  const sharedHtml = '<p>' + 'a'.repeat(520_130 - 7) + '</p>'
+  assert.equal(Buffer.byteLength(sharedHtml, 'utf8'), 520_130)
+  const sharedManifest = {
+    name: 'Tolgee Shared UI',
+    id: 'tolgee.shared.ui',
+    api: '1.0.0',
+    main: 'code.js',
+    editorType: ['figma', 'dev'],
+    ui: { figma: 'ui.html', dev: './ui.html' },
+  }
+  try {
+    await writePlugin(path.join(root, 'shared-ok'), sharedManifest, {
+      'code.js': 'figma.showUI(__uiFiles__[figma.editorType])',
+      'ui.html': sharedHtml,
+    })
+    await writePlugin(path.join(root, 'shared-over-limit'), { ...sharedManifest, id: 'tolgee.over.limit' }, {
+      'code.js': 'figma.closePlugin()',
+      'ui.html': 'x'.repeat(PLUGIN_UI_BYTES + 1),
+    })
+    await writePlugin(path.join(root, 'shared-plus-extra-over'), {
+      ...sharedManifest,
+      id: 'tolgee.plus.extra',
+      ui: { figma: 'ui.html', dev: 'ui.html', extra: 'extra.html' },
+    }, {
+      'code.js': 'figma.closePlugin()',
+      'ui.html': sharedHtml,
+      'extra.html': 'x'.repeat(5_000),
+    })
+    const scanned = await scanDeclaredPlugins(root)
+    assert.deepEqual(scanned.plugins.map(plugin => plugin.id), ['tolgee.shared.ui'])
+    assert.equal(scanned.skipped, 2)
+    const host = createPluginDirectoryHost()
+    const [enabled] = host.enableDeclared(scanned.plugins)
+    const loaded = await host.read(enabled.grant, ['ui.html'])
+    assert.equal(loaded.files['ui.html'], sharedHtml)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('desktop scan validates declared main, UI and Sketch files from metadata without reading content', async t => {
   if (process.platform === 'win32' || process.getuid?.() === 0) {
     t.skip('POSIX non-root file permissions required')
