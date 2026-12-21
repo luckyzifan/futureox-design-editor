@@ -5567,6 +5567,28 @@ html[data-reduced-motion="true"] :is(
   background: var(--badge-danger-bg);
   color: var(--badge-danger-fg);
 }
+/* Blocked Fill/Stroke edit feedback floats above the color row and wraps to
+   the full message instead of clipping inside the single-line value slot. */
+.color-input-alert {
+  position: fixed;
+  z-index: 3200;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(232px, calc(100vw - 16px));
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 6px;
+  background: var(--badge-danger-bg);
+  color: var(--badge-danger-fg);
+  box-shadow: 0 6px 18px #00000026;
+  font-size: 10.5px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  pointer-events: none;
+  text-align: start;
+}
 .shape-builder-canvas-warnings,
 .sketch-edit-variants-grid td[role="status"] {
   color: var(--badge-warn-fg);

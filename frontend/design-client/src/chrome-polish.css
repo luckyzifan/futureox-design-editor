@@ -761,7 +761,13 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   background: var(--workspace-panel);
   color: var(--workspace-text);
 }
-.dev-inspector > :is(p, section) { margin: 0; padding: 12px; }
+.dev-inspector > :is(p, section, .dev-unit-bar) { margin: 0; padding: 12px; }
+.dev-inspector > .dev-unit-bar {
+  display: flex;
+  align-items: center;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--workspace-border);
+}
 .dev-inspector section { border-bottom: 1px solid var(--workspace-border); }
 .dev-inspector h3 { margin: 0 0 8px; font-size: 13px; overflow-wrap: anywhere; }
 .annotation-pin-selector { display: flex; flex-wrap: wrap; gap: 4px 10px; }

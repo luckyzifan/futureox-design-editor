@@ -436,7 +436,7 @@ describe('Issue #2800: ColorPickerPopover & FigmaFontPicker popovers', () => {
         <StrokeProfilePanel editor={editor} n={editor.state.doc.nodes[pathNode.id]} index={0} update={() => {}} />
       </PendingEditContext.Provider>,
     )
-    expect(mount!.textContent).toContain('Position 1')
+    expect(mount!.textContent).toContain('Pos 1 (%)')
     expect(mount!.textContent).not.toContain('(%)%')
     expect(mount!.textContent).not.toContain('%%')
 
