@@ -1797,20 +1797,17 @@ impl Fonts {
         // bytes that shaping actually read. Paint, node id and outlines are
         // absent: this entry is a measurement, not a raster.
         key.clear();
-        serde_json::to_writer(
-            &mut *key,
-            &(
-                text,
-                size.to_bits(),
-                width.map(f64::to_bits),
-                style,
-                runs,
-                text_path,
-                font_line_box,
-                max_height.map(f64::to_bits),
-                overflow_unbroken,
-            ),
-        )
+        serde_json::to_writer(&mut *key, &(
+            text,
+            size.to_bits(),
+            width.map(f64::to_bits),
+            style,
+            runs,
+            text_path,
+            font_line_box,
+            max_height.map(f64::to_bits),
+            overflow_unbroken,
+        ))
         .ok()?;
         if key.len() > 65_536 {
             return None;
@@ -3235,31 +3232,16 @@ impl Fonts {
             thread_local! {
                 static MEASURE_KEY_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
             }
-            MEASURE_KEY_SCRATCH.with(
-                |cell| -> Result<Option<Result<TextLayout, Vec<u8>>>, String> {
-                    let mut buf = cell.borrow_mut();
-                    let out = self
-                        .measure_key_into(
-                            text,
-                            size,
-                            style,
-                            runs,
-                            width,
-                            text_path,
-                            font_line_box,
-                            max_height,
-                            overflow_unbroken,
-                            &mut buf,
-                        )
-                        .map(|()| self.cached_measure(&buf))
-                        .transpose()?
-                        .map(|hit| hit.ok_or_else(|| buf.clone()));
-                    if buf.capacity() > 65_536 {
-                        *buf = Vec::new();
-                    }
-                    Ok(out)
-                },
-            )?
+            MEASURE_KEY_SCRATCH.with(|cell| -> Result<Option<Result<TextLayout, Vec<u8>>>, String> {
+                let mut buf = cell.borrow_mut();
+                let out = self.measure_key_into(text, size, style, runs, width, text_path, font_line_box, max_height, overflow_unbroken, &mut buf)
+                    .map(|()| self.cached_measure(&buf)).transpose()?
+                    .map(|hit| hit.ok_or_else(|| buf.clone()));
+                if buf.capacity() > 65_536 {
+                    *buf = Vec::new();
+                }
+                Ok(out)
+            })?
         } else {
             None
         };
@@ -3268,19 +3250,8 @@ impl Fonts {
             Some(Err(key)) => Some(key),
             None => None,
         };
-        let layout = self.layout_computed(
-            text,
-            size,
-            style,
-            runs,
-            width,
-            output,
-            text_path,
-            font_line_box,
-            max_height,
-            overflow_unbroken,
-            underline_styles,
-        )?;
+        let layout = self.layout_computed(text, size, style, runs, width, output, text_path,
+            font_line_box, max_height, overflow_unbroken, underline_styles)?;
         if let Some(key) = key {
             return self.remember_measure(key, layout);
         }

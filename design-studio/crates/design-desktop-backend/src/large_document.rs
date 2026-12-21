@@ -1087,24 +1087,15 @@ impl Sessions {
         // BUSY against each other; mutations and layout writes stay exclusive.
         if matches!(method, "large.status" | "large.children" | "large.read") {
             let slot = self.current.try_read().map_err(|_| busy_read())?;
-            let s = slot
-                .as_ref()
-                .ok_or_else(|| issue("No large document is open"))?;
+            let s = slot.as_ref().ok_or_else(|| issue("No large document is open"))?;
             validate_dispatch(s, method, &request, cancel)?;
             return match method {
                 "large.status" => Ok(status(s)),
                 "large.children" => children(s, request),
                 "large.read" => {
                     let (part, node) = location(s, request.key.as_deref())?;
-                    let (text, omitted) = self.fragments.lock().map_err(issue)?.read(
-                        s,
-                        request.key.as_deref().unwrap(),
-                        part,
-                        node,
-                    )?;
-                    Ok(
-                        json!({"owner":s.owner,"revision":s.revision,"key":request.key,"json":text,"hash":crate::hash(text.as_bytes()),"omittedFields":omitted}),
-                    )
+                    let (text, omitted) = self.fragments.lock().map_err(issue)?.read(s, request.key.as_deref().unwrap(), part, node)?;
+                    Ok(json!({"owner":s.owner,"revision":s.revision,"key":request.key,"json":text,"hash":crate::hash(text.as_bytes()),"omittedFields":omitted}))
                 }
                 _ => unreachable!(),
             };
@@ -1114,9 +1105,7 @@ impl Sessions {
         } else {
             self.current.write().map_err(issue)?
         };
-        let s = slot
-            .as_mut()
-            .ok_or_else(|| issue("No large document is open"))?;
+        let s = slot.as_mut().ok_or_else(|| issue("No large document is open"))?;
         validate_dispatch(s, method, &request, cancel)?;
         if matches!(
             method,
@@ -1206,20 +1195,10 @@ impl Sessions {
     }
 }
 fn busy_read() -> BackendError {
-    BackendError::new(
-        "BUSY",
-        "Large source mutation is in progress; retry this read",
-    )
+    BackendError::new("BUSY", "Large source mutation is in progress; retry this read")
 }
-fn validate_dispatch(
-    s: &Session,
-    method: &str,
-    request: &Request,
-    cancel: &AtomicBool,
-) -> Result<()> {
-    if s.owner != request.owner
-        || method != "large.status" && s.revision != request.expected_revision
-    {
+fn validate_dispatch(s: &Session, method: &str, request: &Request, cancel: &AtomicBool) -> Result<()> {
+    if s.owner != request.owner || method != "large.status" && s.revision != request.expected_revision {
         return Err(issue("Stale or foreign large document revision"));
     }
     check_cancel(cancel).map_err(issue)
@@ -1450,19 +1429,11 @@ fn apply(s: &mut Session, request: Request, cancel: &AtomicBool) -> Result<Value
     }
     let mut index = adjusted_index(s, p, &next.changes[p], &edits, cancel)?;
     let mut renamed = false;
-    if let Some(name) = new
-        .get("name")
-        .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
-    {
+    if let Some(name) = new.get("name").and_then(|v| serde_json::from_str::<String>(v.get()).ok()) {
         let name: String = name.chars().take(160).collect();
-        if index.entries[n].name != name {
-            index.entries[n].name = name;
-            renamed = true;
-        }
+        if index.entries[n].name != name { index.entries[n].name = name; renamed = true; }
     }
-    if renamed {
-        index.refresh_navigation();
-    }
+    if renamed { index.refresh_navigation(); }
     commit(
         s,
         next,
@@ -3117,8 +3088,7 @@ mod tests {
         let status = f.open(path);
         let directory = f
             .sessions
-            .current
-            .write()
+            .current.write()
             .unwrap()
             .as_ref()
             .unwrap()
