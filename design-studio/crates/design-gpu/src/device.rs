@@ -201,38 +201,10 @@ enum ComposePipelines {
     },
 }
 
+#[cfg(any(windows, test))]
+mod dx12_compiler;
 #[cfg(windows)]
-fn compiler_from_env() -> (wgpu::Dx12Compiler, &'static str) {
-    let raw = std::env::var("FUTUREOX_DX12_COMPILER").unwrap_or_default();
-    let value = raw.trim();
-    match value.to_ascii_lowercase().as_str() {
-        "auto" => (wgpu::Dx12Compiler::Auto, "auto"),
-        "static" | "static-dxc" => {
-            if cfg!(feature = "static-dxc") {
-                (wgpu::Dx12Compiler::StaticDxc, "static-dxc")
-            } else {
-                // wgpu panics if StaticDxc is selected without the feature.
-                (wgpu::Dx12Compiler::Fxc, "fxc")
-            }
-        }
-        "dxc" => (
-            wgpu::Dx12Compiler::DynamicDxc {
-                dxc_path: "dxcompiler.dll".into(),
-            },
-            "dynamic-dxc",
-        ),
-        "fxc" => (wgpu::Dx12Compiler::Fxc, "fxc"),
-        other if other.starts_with("dxc:") => (
-            wgpu::Dx12Compiler::DynamicDxc {
-                dxc_path: raw[raw.find(':').map_or(0, |i| i + 1)..].to_owned(),
-            },
-            "dynamic-dxc",
-        ),
-        // The all-mode program is pathological for DXC as well. FXC is the
-        // deterministic Windows default; hosts opt into DXC explicitly.
-        _ => (wgpu::Dx12Compiler::Fxc, "fxc"),
-    }
-}
+use dx12_compiler::compiler_from_env;
 
 /// Opt-in switches follow the DX12 compiler convention: anything that is not
 /// an explicit true token keeps the documented default (off), and the host

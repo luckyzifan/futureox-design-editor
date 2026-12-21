@@ -1497,6 +1497,7 @@ export class Editor {
       let detached = false
       const d = certifiedPose ?? (local ? authored : produceDocumentDraft(authored, (draft) => {
         draft.schemaVersion = Math.max(2, draft.schemaVersion) as 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
+        if (draft.schemaVersion < 4 && featureNodesOf(authored).some(n => Object.keys(n.bindings || {}).length > 0)) draft.schemaVersion = 4
         if (draft.schemaVersion < 15 && hasSchema15Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = 15
         if(draft.schemaVersion < 16 && featureNodesOf(authored).some(n=>n.vectorGeometry ||
           n.booleanOperation === 'compoundEvenodd' || n.booleanOperation === 'compoundNonzero'))draft.schemaVersion=16

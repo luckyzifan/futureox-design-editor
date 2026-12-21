@@ -19,6 +19,3 @@ mod runtime_lifecycle;
 
 #[path = "workspace_assets.rs"]
 mod workspace_assets;
-
-#[path = "workspace_open_bench.rs"]
-mod workspace_open_bench;

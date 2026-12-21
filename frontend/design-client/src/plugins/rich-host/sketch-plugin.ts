@@ -1,8 +1,11 @@
+import { SKETCH_RECTANGLE_SOURCE, SKETCH_SCALE_SOURCE } from './sketch-geometry-runtime'
 import { PluginApiError } from './errors'
 import { PLUGIN_LIMITS } from './limits'
 import { detectCocoaScriptObjCSyntax } from './sketch-syntax'
 import type { PluginBundle, PluginCommand, PluginManifest } from './manifest'
 import { expandSketchCocoaImports } from './sketch-cocoa-imports'
+import { SKETCH_EVENTS_SHIM } from './sketch-events'
+import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
 
 type SketchCommandSpec = {
   identifier: string
@@ -927,6 +930,7 @@ function __createSketchRuntime(figma) {
   const appSettings = Object.create(null)
   const sketchArtboardIds = Object.create(null)
   const selectionLayerNodes = new WeakMap()
+  const coordinatePageNodes = new WeakMap()
   const frameProxies = new WeakMap()
   const pendingSettingWrites = []
   const SETTING_PREFIX = 'sketchSetting:'
@@ -1183,75 +1187,7 @@ function __createSketchRuntime(figma) {
     })
   }
 
-  function Rectangle(x, y, width, height) {
-    if (x && typeof x === 'object') {
-      this.x = typeof x.x === 'number' ? x.x : 0
-      this.y = typeof x.y === 'number' ? x.y : 0
-      this.width = typeof x.width === 'number' ? x.width : 100
-      this.height = typeof x.height === 'number' ? x.height : 100
-    } else {
-      this.x = typeof x === 'number' ? x : 0
-      this.y = typeof y === 'number' ? y : 0
-      this.width = typeof width === 'number' ? width : 100
-      this.height = typeof height === 'number' ? height : 100
-    }
-  }
-  Rectangle.prototype.offset = function (dx, dy) {
-    this.x += dx
-    this.y += dy
-    return this
-  }
-  Rectangle.prototype.scale = function (sx, sy) {
-    this.width *= sx
-    this.height *= sy === undefined ? sx : sy
-    return this
-  }
-
-  function applyFrame(node, frame) {
-    if (!frame || typeof frame !== 'object') return
-    if (typeof frame.x === 'number') node.x = frame.x
-    if (typeof frame.y === 'number') node.y = frame.y
-    const w = typeof frame.width === 'number' ? Math.max(0.01, frame.width) : node.width
-    const h = typeof frame.height === 'number' ? Math.max(0.01, frame.height) : node.height
-    if (typeof frame.width === 'number' || typeof frame.height === 'number') {
-      node.resize(w, h)
-    }
-  }
-
-  function makeFrameProxy(node) {
-    const cached = frameProxies.get(node)
-    if (cached) return cached
-    let frame
-    frame = new Proxy(new Rectangle(node.x, node.y, node.width, node.height), {
-      get: function (_t, prop) {
-        if (prop === 'x') return node.x
-        if (prop === 'y') return node.y
-        if (prop === 'width') return node.width
-        if (prop === 'height') return node.height
-        if (prop === 'offset') return function (dx, dy) {
-          node.x = node.x + dx
-          node.y = node.y + dy
-          return frame
-        }
-        if (prop === 'scale') return function (sx, sy) {
-          node.resize(Math.max(0.01, node.width * sx), Math.max(0.01, node.height * (sy === undefined ? sx : sy)))
-          return frame
-        }
-        return undefined
-      },
-      set: function (_t, prop, value) {
-        if (prop === 'x') { node.x = Number(value); return true }
-        if (prop === 'y') { node.y = Number(value); return true }
-        if (prop === 'width') { node.resize(Math.max(0.01, Number(value)), node.height); return true }
-        if (prop === 'height') { node.resize(node.width, Math.max(0.01, Number(value))); return true }
-        return true
-      },
-    })
-    frameProxies.set(node, frame)
-    return frame
-  }
-
-  function applyStyleObject(node, styleObj) {
+${SKETCH_RECTANGLE_SOURCE}  function applyStyleObject(node, styleObj) {
     if (!styleObj || typeof styleObj !== 'object') return
     if (typeof styleObj.opacity === 'number') node.opacity = Math.max(0, Math.min(1, styleObj.opacity))
     if (Array.isArray(styleObj.fills)) {
@@ -1386,108 +1322,7 @@ function __createSketchRuntime(figma) {
     bottomright: [1, 1],
   }
 
-  function normalizeScaleOrigin(raw) {
-    if (raw === undefined) return { x: 0, y: 0 }
-    if (typeof raw !== 'string') {
-      throw new Error('invalid_value: Layer.scale origin must be a ScaleOrigin or string')
-    }
-    const key = raw.replace(/[\s_-]+/g, '').toLowerCase()
-    const axes = SCALE_ORIGIN_AXES[key]
-    if (!axes) throw new Error('invalid_value: Unknown Layer.scale origin "' + raw + '"')
-    return { x: axes[0], y: axes[1] }
-  }
-
-  function collectSketchScalePlan(node, factor, isRoot, origin, depth, plan) {
-    if (!node || depth > 64) throw new Error('invalid_value: Layer hierarchy is too deep to scale')
-    const rt = node.relativeTransform
-    let a = 1, b = 0, c = 0, d = 1, tx = Number(node.x), ty = Number(node.y)
-    if (
-      Array.isArray(rt) && rt.length >= 2 &&
-      Array.isArray(rt[0]) && Array.isArray(rt[1]) &&
-      rt[0].length >= 3 && rt[1].length >= 3
-    ) {
-      a = Number(rt[0][0]); c = Number(rt[0][1]); tx = Number(rt[0][2])
-      b = Number(rt[1][0]); d = Number(rt[1][1]); ty = Number(rt[1][2])
-    }
-    const width = Number(node.width)
-    const height = Number(node.height)
-    if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || !Number.isFinite(d) ||
-        !Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(width) || !Number.isFinite(height)) {
-      throw new Error('invalid_value: Layer geometry is not finite')
-    }
-    const newWidth = Math.max(0.01, width * factor)
-    const newHeight = Math.max(0.01, height * factor)
-    let newTx = tx
-    let newTy = ty
-    if (isRoot) {
-      const localX = origin.x * width
-      const localY = origin.y * height
-      newTx = tx - (factor - 1) * (a * localX + c * localY)
-      newTy = ty - (factor - 1) * (b * localX + d * localY)
-    } else {
-      newTx = tx * factor
-      newTy = ty * factor
-    }
-    if (!Number.isFinite(newWidth) || !Number.isFinite(newHeight) || !Number.isFinite(newTx) || !Number.isFinite(newTy) ||
-        newWidth > 1e7 || newHeight > 1e7 || newTx < -1e7 || newTx > 1e7 || newTy < -1e7 || newTy > 1e7) {
-      throw new Error('invalid_value: Layer.scale result is outside supported bounds')
-    }
-    const entry = { node: node, x: newTx, y: newTy, width: newWidth, height: newHeight }
-    const strokes = node.strokes
-    if (Array.isArray(strokes) && strokes.length > 0) {
-      const weight = Number(node.strokeWeight)
-      if (Number.isFinite(weight)) {
-        const scaledWeight = weight * factor
-        if (!Number.isFinite(scaledWeight) || scaledWeight < 0 || scaledWeight > 10000) {
-          throw new Error('invalid_value: Layer.scale stroke thickness is outside supported bounds')
-        }
-        entry.strokeWeight = scaledWeight
-      }
-    }
-    const radii = [node.topLeftRadius, node.topRightRadius, node.bottomRightRadius, node.bottomLeftRadius].map(Number)
-    if (radii.some(function (value) { return Number.isFinite(value) && value > 0 })) {
-      const scaledRadii = radii.map(function (value) { return Number.isFinite(value) ? value * factor : 0 })
-      if (scaledRadii.some(function (value) { return !Number.isFinite(value) || value < 0 || value > 1e7 })) {
-        throw new Error('invalid_value: Layer.scale corner radii are outside supported bounds')
-      }
-      entry.radii = scaledRadii
-    }
-    if (node.type === 'TEXT') {
-      const size = Number(node.fontSize)
-      if (Number.isFinite(size) && size > 0) {
-        const scaledSize = size * factor
-        if (!Number.isFinite(scaledSize) || scaledSize < 1 || scaledSize > 4096) {
-          throw new Error('invalid_value: Layer.scale font size is outside supported bounds')
-        }
-        entry.fontSize = scaledSize
-      }
-    }
-    plan.push(entry)
-    const children = Array.isArray(node.children) ? node.children : []
-    for (let i = 0; i < children.length; i++) {
-      collectSketchScalePlan(children[i], factor, false, origin, depth + 1, plan)
-    }
-  }
-
-  function applySketchScalePlan(plan) {
-    for (let i = 0; i < plan.length; i++) {
-      const item = plan[i]
-      const target = item.node
-      target.resize(item.width, item.height)
-      target.x = item.x
-      target.y = item.y
-      if (item.strokeWeight !== undefined) target.strokeWeight = item.strokeWeight
-      if (item.fontSize !== undefined) target.fontSize = item.fontSize
-      if (item.radii !== undefined) {
-        target.topLeftRadius = item.radii[0]
-        target.topRightRadius = item.radii[1]
-        target.bottomRightRadius = item.radii[2]
-        target.bottomLeftRadius = item.radii[3]
-      }
-    }
-  }
-
-  function sketchTypeOf(node) {
+${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     if (!node) return 'Layer'
     if (node.type === 'PAGE') return 'Page'
     if (node.type === 'TEXT') return 'Text'
@@ -1546,7 +1381,7 @@ function __createSketchRuntime(figma) {
   }
 
   function wrapPage(pageNode) {
-    return {
+    const layer = {
       _figmaNode: pageNode,
       get id() { return pageNode.id },
       get type() { return 'Page' },
@@ -1560,18 +1395,33 @@ function __createSketchRuntime(figma) {
       get selected() { return figma.currentPage.id === pageNode.id },
       set selected(v) { if (v) figma.currentPage = pageNode },
     }
+    coordinatePageNodes.set(layer, pageNode)
+    return layer
   }
 
   function wrapLayer(node) {
     if (!node) return null
     if (node.type === 'PAGE') return wrapPage(node)
+    const readLocalTextStyle = function () {
+      if (node.type !== 'TEXT') return undefined
+      return host('readSketchTextSharedStyle', { id: node.id }) || undefined
+    }
     const layer = {
       _figmaNode: node,
       get id() { return node.id },
       get type() { return sketchTypeOf(node) },
       get isSection() { return node.type === 'SECTION' },
       get name() { return node.name },
-      set name(v) { node.name = String(v) },
+      set name(v) {
+        if (node.type === 'INSTANCE' && v === undefined) throw new Error('invalid_value: Sketch symbol instance name must be defined')
+        node.name = String(v)
+      },
+      get master() {
+        if (node.type !== 'INSTANCE') return undefined
+        const reference = node.mainComponent
+        const master = reference && figma.getNodeById(reference.id)
+        return master && master.type === 'COMPONENT' ? wrapLayer(master) : undefined
+      },
       get hidden() { return !node.visible },
       set hidden(v) { node.visible = !v },
       get locked() { return !!node.locked },
@@ -1603,6 +1453,11 @@ function __createSketchRuntime(figma) {
       set frame(v) { applyFrame(node, v) },
       get style() { return makeStyleProxy(node) },
       set style(v) { applyStyleObject(node, v) },
+      get sharedStyleId() { return readLocalTextStyle()?.id },
+      get sharedStyle() {
+        const info = readLocalTextStyle()
+        return info ? Object.freeze(info) : undefined
+      },
       get sketchObject() { return makeLayerSketchObject(node) },
       get parent() { return node.parent ? wrapLayer(node.parent) : null },
       set parent(p) {
@@ -1645,6 +1500,19 @@ function __createSketchRuntime(figma) {
         }
       },
       get symbolId() { return node.type === 'COMPONENT' ? node.id : node.mainComponent ? node.mainComponent.id : undefined },
+      get overrides() {
+        if (node.type !== 'COMPONENT') return undefined
+        return host('listSketchSourceOverrides', { id: node.id }).map(function (row) {
+          return {
+            id: row.id, path: row.path, property: row.property,
+            get editable() { return row.editable },
+            set editable(value) {
+              host('writeSketchSourceOverrideEditable', { id: node.id, overrideId: row.id, editable: value })
+              row.editable = value
+            },
+          }
+        })
+      },
       getLibrary: function () { return undefined },
       createNewInstance: function () {
         if (node.type !== 'COMPONENT') throw new Error('createNewInstance requires a SymbolMaster')
@@ -1746,6 +1614,14 @@ function __createSketchRuntime(figma) {
       return list[index]
     }
     Object.defineProperties(list, {
+      __sketchClass: { value: 'NSArray' },
+      isKindOfClass: {
+        value: function (cls) {
+          const target = __cocoaBridge.classNameOf(cls)
+          return target === 'NSArray' || target === 'NSMutableArray' || target === 'NSObject'
+        },
+      },
+      isMemberOfClass: { value: function (cls) { return __cocoaBridge.classNameOf(cls) === 'NSArray' } },
       count: { value: function () { return list.length } },
       firstObject: { value: function () { return list[0] || null } },
       lastObject: { value: function () { return list[list.length - 1] || null } },
@@ -1763,9 +1639,24 @@ function __createSketchRuntime(figma) {
       objectEnumerator: {
         value: function () {
           let index = 0
-          return { nextObject: function () { return index < list.length ? list[index++] : null } }
+          return {
+            nextObject: function () { return index < list.length ? list[index++] : null },
+            allObjects: function () { return legacyList(list.slice(index)) },
+          }
         },
       },
+      reverseObjectEnumerator: {
+        value: function () {
+          const rev = list.slice().reverse()
+          let index = 0
+          return {
+            nextObject: function () { return index < rev.length ? rev[index++] : null },
+            allObjects: function () { return legacyList(rev.slice(index)) },
+          }
+        },
+      },
+      valueForKeyPath: { value: function (keyPath) { return __cocoaBridge.listValueForKeyPath(list, keyPath) } },
+      filteredArrayUsingPredicate: { value: function (predicate) { return __cocoaBridge.filterListByPredicate(list, predicate) } },
     })
     return list
   }
@@ -2169,11 +2060,62 @@ function __createSketchRuntime(figma) {
         const target = typeof cls === 'string' ? cls : cls.__sketchClass
         return target === name
       },
+      isKindOfClass: function (cls) {
+        const target = __cocoaBridge.classNameOf(cls)
+        if (!target) return false
+        const name = legacyClassName(node)
+        if (target === name || target === 'NSObject' || target === 'MSLayer') return true
+        if (name === 'MSSymbolMaster') return target === 'MSArtboardGroup' || target === 'MSLayerGroup'
+        if (name === 'MSArtboardGroup' || name === 'MSPage') return target === 'MSLayerGroup'
+        if (name === 'MSShapePathLayer') return target === 'MSShapeGroup'
+        return false
+      },
+      duplicate: function () {
+        if (node.type === 'PAGE' || node.type === 'DOCUMENT' || typeof node.clone !== 'function') {
+          throw new Error('unsupported_api: duplicate() requires a scene layer')
+        }
+        const cloned = node.clone()
+        const parent = node.parent
+        if (parent && typeof parent.insertChild === 'function' && Array.isArray(parent.children)) {
+          const idx = parent.children.findIndex(function (child) { return child && child.id === node.id })
+          if (idx >= 0) parent.insertChild(idx + 1, cloned)
+        }
+        return legacyLayer(cloned)
+      },
+      copy: function () {
+        if (node.type === 'PAGE' || node.type === 'DOCUMENT' || typeof node.clone !== 'function') {
+          throw new Error('unsupported_api: copy() requires a scene layer')
+        }
+        return legacyLayer(node.clone())
+      },
+      rect: function () {
+        return __cocoaBridge.makeRectValue({
+          x: typeof node.x === 'number' ? node.x : 0,
+          y: typeof node.y === 'number' ? node.y : 0,
+          width: typeof node.width === 'number' ? node.width : 0,
+          height: typeof node.height === 'number' ? node.height : 0,
+        })
+      },
       parentGroup: function () {
         if (detachedLegacyNodes.has(node.id)) return null
         const p = node.parent
         if (!p || p.type === 'DOCUMENT') return null
         return legacyLayer(p)
+      },
+      // Legacy Sketch children() visits all descendants; layers() stays shallow.
+      children: function () {
+        const pending = obj.layers().reverse()
+        const seen = new Set([obj])
+        const descendants = []
+        while (pending.length) {
+          const layer = pending.pop()
+          if (seen.has(layer)) continue
+          seen.add(layer)
+          descendants.push(layer)
+          const nested = layer.layers()
+          for (let i = nested.length - 1; i >= 0; i--) pending.push(nested[i])
+        }
+        return legacyList(descendants)
       },
       layers: function () {
         if (!virtualChildOrder.has(node.id)) {
@@ -2244,6 +2186,31 @@ function __createSketchRuntime(figma) {
         const list = __sketchToArray(layers)
         for (let i = 0; i < list.length; i++) moveOrInsertLayerBefore(node, list[i], beforeLayer)
       },
+      insertLayers_afterLayer: function (layers, afterLayer) {
+        const list = __sketchToArray(layers)
+        if (!list.length) return
+        const entries = syncVirtualChildren(node)
+        const afterIdx = findVirtualEntryIndex(entries, afterLayer)
+        if (afterIdx < 0) {
+          throw new Error('invalid_value: afterLayer is not a child of target parent')
+        }
+        const movingIds = new Set(list.map(function (item) {
+          if (!item) return ''
+          if (item.__transient) return 't:' + item.__transientId
+          const raw = item._figmaNode || item
+          return raw && raw.id ? 'n:' + raw.id : ''
+        }))
+        let anchor = null
+        for (let i = afterIdx + 1; i < entries.length; i++) {
+          const entry = entries[i]
+          const key = entry.transient ? 't:' + entry.id : 'n:' + entry.id
+          if (!movingIds.has(key)) {
+            anchor = entry.transient ? entry.layer : legacyLayer(figma.getNodeById(entry.id))
+            break
+          }
+        }
+        for (let i = 0; i < list.length; i++) moveOrInsertLayerBefore(node, list[i], anchor)
+      },
       insertLayer_beforeLayer: function (child, beforeLayer) {
         moveOrInsertLayerBefore(node, child, beforeLayer)
       },
@@ -2272,6 +2239,11 @@ function __createSketchRuntime(figma) {
         node.remove()
       },
       layerDidEndResize: function () {
+        if (node.type !== 'PAGE' && node.type !== 'SECTION' && sketchTypeOf(node) === 'Group') {
+          try { host('fitSketchGroup', { id: node.id }) } catch (_e) {}
+        }
+      },
+      fixGeometryWithOptions: function () {
         if (node.type !== 'PAGE' && node.type !== 'SECTION' && sketchTypeOf(node) === 'Group') {
           try { host('fitSketchGroup', { id: node.id }) } catch (_e) {}
         }
@@ -2327,6 +2299,20 @@ function __createSketchRuntime(figma) {
         node.fills = [{ type: 'SOLID', visible: true, opacity: rgba.a, color: { r: rgba.r, g: rgba.g, b: rgba.b } }]
       },
     })
+    if (node.type === 'PAGE') {
+      obj.deselectAllLayers = function () {
+        if (figma.currentPage.id === node.id) figma.currentPage.selection = []
+      }
+      obj.exportableLayers = function () {
+        const ids = host('readSketchExportableLayers', { id: node.id })
+        return legacyList(ids.map(function (id) { return figma.getNodeById(id) }).filter(Boolean).map(legacyLayer))
+      }
+      obj.selectedLayers = function () {
+        return { layers: function () {
+          return figma.currentPage.id === node.id ? legacySelection() : legacyList([])
+        } }
+      }
+    }
     legacyLayerCache.set(node.id, obj)
     return obj
   }
@@ -2485,6 +2471,9 @@ function __createSketchRuntime(figma) {
       get selectedPage() { return wrapPage(figma.currentPage) },
       set selectedPage(p) { if (p && p._figmaNode) figma.currentPage = p._figmaNode },
       get selectedLayers() { return makeSelection(figma.currentPage) },
+      set selectedLayers(value) {
+        makeSelection(figma.currentPage).layers = Array.isArray(value) ? value : value && value.layers
+      },
       askForUserInput_initialValue: function () {
         throw new Error('unsupported_api: Document.askForUserInput_initialValue is a synchronous CocoaScript prompt; use sketch/ui UI.getInputFromUser in this host')
       },
@@ -2784,6 +2773,9 @@ function __createSketchRuntime(figma) {
   }
 
   const UI = {
+    getStringFromUser: function () {
+      throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable; use UI.getInputFromUser')
+    },
     INPUT_TYPE: { string: 'string', selection: 'selection' },
     message: function (msg) { figma.notify(String(msg ?? '')) },
     alert: function (title, msg) {
@@ -3060,15 +3052,27 @@ function __createSketchRuntime(figma) {
     find: findLayers,
     export: exportLayers,
     getLibraries: function () { return [] },
-    getStringFromUser: function () {
-      throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable; use UI.getInputFromUser')
-    },
+    getStringFromUser: UI.getStringFromUser,
     version: { sketch: '101.0', api: '1.0.0' },
   })
   // Legacy Sketch API 1.x property (context.api().selectedDocument), used by
   // released plugins such as Groupie (#4249). Defined as a getter so every read
   // sees the current active document facade.
   Object.defineProperty(sketch, 'selectedDocument', { enumerable: true, get: makeDocument })
+
+  const __cocoaBridge = __installSketchCocoaBridge({
+    host: host,
+    textOf: function (value) {
+      if (value && typeof value === 'object' && typeof value.__sketchText === 'string') return value.__sketchText
+      return String(value == null ? '' : value)
+    },
+    toArray: __sketchToArray,
+    makeClassToken: __makeClassToken,
+    makeList: legacyList,
+    getCurrentDocument: makeDocument,
+    getLegacySelection: legacySelection,
+    createFiber: Async.createFiber,
+  })
 
   return {
     sketch: sketch,
@@ -3079,6 +3083,7 @@ function __createSketchRuntime(figma) {
     makeContextDocument: makeContextDocument,
     flushDetachedLegacyNodes: flushDetachedLegacyNodes,
     legacySelection: legacySelection,
+    makeNSString: __cocoaBridge.makeNSString,
     hydrateSettings: hydrateSettings,
     waitUntilDone: function () {
       return new Promise(function (resolve, reject) {
@@ -3168,18 +3173,23 @@ export function buildSketchPluginBundle(
 
   const supplier = parsed.commands[0].supplierActions
   const commandsJson = JSON.stringify(parsed.commands)
-  const main = `${SKETCH_RUNTIME_SHIM}
+  const main = `${SKETCH_EVENTS_SHIM}
+${SKETCH_COCOA_BRIDGE_SHIM}
+${SKETCH_RUNTIME_SHIM}
 (async function() {
   const __rt = __createSketchRuntime(figma)
   await __rt.hydrateSettings()
   const __childProcess = __createSketchChildProcess(host)
   const __fs = __createSketchFs(host)
+  const __events = __createSketchEvents()
   const __builtins = Object.assign(Object.create(null), {
     'sketch': __rt.sketch,
     'sketch/dom': __rt.dom,
     'sketch/ui': __rt.ui,
     'sketch/settings': __rt.settings,
     'sketch/async': __rt.async,
+    'events': __events,
+    'node:events': __events,
     'util': __createSketchUtil(),
     'path': __createSketchPath(),
     '@skpm/child_process': __childProcess,
@@ -3273,9 +3283,15 @@ export function buildSketchPluginBundle(
     return raw
   })()
   const __legacyCommandValue = function(value) {
-    const method = function() { return value }
-    method.toString = function() { return value }
-    method.valueOf = function() { return value }
+    const boxed = __rt.makeNSString(value)
+    const method = function() { return boxed }
+    method.toString = function() { return String(value) }
+    method.valueOf = function() { return String(value) }
+    method[Symbol.toPrimitive] = function() { return String(value) }
+    method.UTF8String = function() { return boxed.UTF8String() }
+    method.isKindOfClass = function(cls) { return boxed.isKindOfClass(cls) }
+    method.isMemberOfClass = function(cls) { return boxed.isMemberOfClass(cls) }
+    method.isEqualToString = function(other) { return boxed.isEqualToString(other) }
     return method
   }
   const __context = {

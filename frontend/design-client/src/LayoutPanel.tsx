@@ -114,7 +114,8 @@ export function LayoutPanel({
   const legacySmartLayout = uiMode === 'sketch' && ids.length === 1 && !active && !n.graphic
     ? readSketchSmartLayout(editor.state.doc, n) : undefined
   const existingGridInSketch = !allowsGrid && layout.mode === 'grid'
-  const frameRelativeItem = uiMode === 'sketch' && isUnstackedFrame(parent)
+  const unstackedFrameParent = isUnstackedFrame(parent)
+  const frameRelativeItem = uiMode === 'sketch' && unstackedFrameParent
   const relativeItem = frameRelativeItem || (!sizing.absolute &&
     (parent?.layout?.mode === 'horizontal' || parent?.layout?.mode === 'vertical'))
   const sketchMode = uiMode === 'sketch'
@@ -166,7 +167,7 @@ export function LayoutPanel({
       const frame = doc.nodes[parents.get(target.id) || '']
       if (!isUnstackedFrame(frame)) return
       const ratio = target[axis] / frame[axis]
-      if (!(ratio >= 0 && ratio <= 1)) return
+      if (!(ratio >= 0 && ratio <= 100)) return
       const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
       target.sizing = { ...defaultSizing(), ...target.sizing, [axis]: 'relative', [ratioKey]: ratio }
     }, '修改响应式尺寸')
@@ -224,22 +225,26 @@ export function LayoutPanel({
   const minMaxUnavailable = sketchMode && sizing.width === 'fixed' && sizing.height === 'fixed' &&
     sizing.minWidth === 0.01 && sizing.minHeight === 0.01 && sizing.maxWidth === 1e7 && sizing.maxHeight === 1e7
   const sizingControls = !parent?.graphic && <>
-      {(n.kind !== 'text' || (!!geometry && (flow || (sketchMode && frameRelativeItem)))) && <>
+      {(n.kind !== 'text' || (!!geometry && (flow || (sketchMode && frameRelativeItem) || (unstackedFrameParent && (sizing.width === 'relative' || sizing.height === 'relative'))))) && <>
       {sketchMode && !embedded && <h4>{tr("响应式尺寸")}</h4>}
       <div className={uiMode === 'figma' ? 'field-grid figma-sizing-modes' : 'sketch-sizing-modes'}>
       {(['width', 'height'] as const).map(axis => {
         const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
         const modeLabel = axis === 'width' ? '宽度模式' : '高度模式'
         const ratioLabel = axis === 'width' ? '相对宽度 %' : '相对高度 %'
+        const existingRelative = sizing[axis] === 'relative'
+        // Keep an already-relative unstacked-frame child editable in Figma mode
+        // without adding a Sketch-only Relative option to plain Figma frames (#4621).
+        const axisRelativeEditable = relativeItem || (existingRelative && unstackedFrameParent)
         const frameRatio = n[axis] / (parent?.[axis] ?? 0)
-        const relativeDisabled = !relativeItem || (frameRelativeItem && sizing[axis] !== 'relative'
-          && !(frameRatio > 0 && frameRatio <= 1))
+        const relativeDisabled = !axisRelativeEditable || (frameRelativeItem && !existingRelative
+          && !(frameRatio > 0 && frameRatio <= 100))
         const modeOptions: MenuSelectOption<Sizing['width']>[] = [
           { value: 'fixed', label: sketchMode && locale !== "en" ? "已固定" : tr("固定") },
           { value: 'hug', label: sketchMode ? (locale === 'en' ? 'Fit' : '适应') : tr("内容自适应"), disabled: !active && n.kind !== 'text' },
           { value: 'fill', label: sketchMode ? (locale === 'en' ? 'Fill' : '填充') : tr("填满容器"), disabled: !flow || sizing.absolute },
         ]
-        if (uiMode === 'sketch' && relativeItem || sizing[axis] === 'relative') {
+        if (uiMode === 'sketch' && relativeItem || existingRelative) {
           modeOptions.push({ value: 'relative', label: tr('相对尺寸 (%)'), disabled: relativeDisabled })
         }
         return <Fragment key={axis}>
@@ -249,10 +254,10 @@ export function LayoutPanel({
               else updateSize(mode === 'relative' ? { [axis]: mode, [ratioKey]: sizing[ratioKey] ?? 1 } : { [axis]: mode })
             }} />
           </label>
-          {relativeItem && sizing[axis] === 'relative' &&
+          {axisRelativeEditable && existingRelative &&
             <NumberField historyLabel={ratioLabel} unit="percent" diagnosticFamily={axis === 'width' ? 3 : 4}
               label={tr(ratioLabel)} caption={axis === 'width' ? 'W' : 'H'}
-              value={(sizing[ratioKey] ?? 1) * 100} min={0} max={100}
+              value={(sizing[ratioKey] ?? 1) * 100} min={0} max={10000}
               onChange={value => updateSize({ [ratioKey]: value / 100 })} />}
         </Fragment>
       })}
