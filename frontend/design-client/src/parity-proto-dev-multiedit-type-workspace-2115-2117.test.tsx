@@ -8,7 +8,7 @@ import { Editor } from './engine'
 import { initialPrototype, prototypeEase, prototypeEvent, SPRING_PRESETS } from './prototype'
 import { generateDevCode } from './dev-codegen'
 import { DevInspector } from './DevInspector'
-import { ReviewsPanel, formatPinnedPropertyValue } from './ReviewsPanel'
+import { CommentDraftComposer, ReviewsPanel, formatPinnedPropertyValue } from './ReviewsPanel'
 import { DesignTools } from './DesignTools'
 import { arrangePatches } from './align-engine'
 import { applyMultiEditText, isMultiFrameSelection, multiFrameLocalTransform, multiFramePasteTargets } from './multi-edit'
@@ -375,6 +375,75 @@ describe('#2115 Prototyping & Dev Mode parity', () => {
       expect(document.querySelector('[data-testid="annotation-chip-cornerRadius"]')?.textContent).toContain('8px')
     } finally {
       await act(async () => root.unmount())
+      editor.dispose()
+      dom.window.close()
+    }
+  })
+
+  test('ReviewsPanel keeps empty pinned properties, localizes labels, and syncs resolved filtering with canvas pins', async () => {
+    const dom = setupDom()
+    interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN', figmaResolved: false, figmaComments: true, figmaAnnotations: true })
+    const doc = blank('Reviews')
+    doc.schemaVersion = 39
+    const rect = mk('rectangle', { name: 'CTA', width: 144, height: 48, radii: [8, 8, 8, 8] })
+    doc.pages[0].children = [rect.id]
+    doc.nodes[rect.id] = rect
+    const pageId = doc.pages[0].id
+    doc.reviews = [
+      {
+        id: 'ann-1', pageId, nodeId: rect.id, position: { x: 10, y: 10 }, kind: 'annotation',
+        category: 'development', properties: ['width', 'height'], pinnedProperties: ['width'], resolved: false,
+        messages: [{ id: 'm-1', author: 'Designer', text: 'Open note', createdAt: 1 }],
+      },
+      {
+        id: 'ann-2', pageId, nodeId: rect.id, position: { x: 20, y: 20 }, kind: 'annotation',
+        category: 'development', resolved: true,
+        messages: [{ id: 'm-2', author: 'Designer', text: 'Resolved note', createdAt: 2 }],
+      },
+    ]
+    validateDocument(doc)
+    const editor = new Editor(doc)
+    editor.set({ commentSelection: 'ann-1' })
+    const root = createRoot(document.getElementById('root')!)
+    const composerHost = document.createElement('div')
+    document.body.append(composerHost)
+    const composerRoot = createRoot(composerHost)
+    try {
+      await act(async () => { root.render(<ReviewsPanel editor={editor} />) })
+      expect(document.querySelector('[data-testid="annotation-chip-width"]')?.textContent).toBe('宽度: 144px')
+      expect(document.querySelector('[data-testid="annotation-chip-cornerRadius"]')).toBeNull()
+      const widthToggle = document.querySelector<HTMLInputElement>('[data-testid="annotation-pin-width"]')!
+      expect(widthToggle.checked).toBe(true)
+      await act(async () => { widthToggle.click() })
+      expect(editor.state.doc.reviews![0].pinnedProperties).toEqual([])
+      expect(document.querySelector('[data-testid="annotation-pin-chips"]')).toBeNull()
+      expect(document.querySelector<HTMLInputElement>('[data-testid="annotation-pin-height"]')!.checked).toBe(false)
+
+      const resolvedButton = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '已解决')!
+      await act(async () => { resolvedButton.click() })
+      expect(interfacePreference.getSnapshot().figmaResolved).toBe(true)
+      const resolvedThreads = [...document.querySelectorAll('.review-thread')]
+      expect(resolvedThreads).toHaveLength(1)
+      expect(resolvedThreads[0].textContent).toContain('Resolved note')
+      const showResolved = [...document.querySelectorAll<HTMLLabelElement>('label')]
+        .find(label => label.textContent?.includes('显示已解决'))!.querySelector('input')!
+      await act(async () => { showResolved.click() })
+      expect(interfacePreference.getSnapshot().figmaResolved).toBe(false)
+      const visibleThreads = [...document.querySelectorAll('.review-thread')]
+      expect(visibleThreads).toHaveLength(1)
+      expect(visibleThreads[0].textContent).toContain('Open note')
+
+      editor.set({ tool: 'annotate', commentSelection: undefined })
+      await act(async () => {
+        composerRoot.render(<CommentDraftComposer editor={editor} draft={{ position: { x: 50, y: 50 }, nodeId: rect.id, kind: 'annotation' }} view={{ x: 0, y: 0, zoom: 1 }} viewport={{ width: 800, height: 600 }} />)
+      })
+      const labels = [...composerHost.querySelectorAll('.annotation-pin-selector label')].map(label => label.textContent?.trim())
+      expect(labels).toContain('宽度')
+      expect(labels).toContain('圆角')
+      expect(labels).not.toContain('cornerRadius')
+    } finally {
+      await act(async () => { composerRoot.unmount(); root.unmount() })
+      composerHost.remove()
       editor.dispose()
       dom.window.close()
     }

@@ -315,11 +315,14 @@ fn unique_extending_in_map<'a>(
     base_collection: &str,
     selections: &BTreeMap<String, String>,
 ) -> Option<&'a str> {
-    if selections.contains_key(base_collection) {
-        return None;
-    }
+    // Document active_modes always carries every collection (including the
+    // base). An extended collection only participates there when its active
+    // mode is an explicit non-default selection; a layer that selects the base
+    // collection explicitly still blocks inheritance in ModeSelection for
+    // Modes.
+    let base_selected = selections.contains_key(base_collection);
     let mut candidates: Vec<(&'a str, Vec<&'a str>)> = Vec::new();
-    for key in selections.keys() {
+    for (key, selected_mode) in selections {
         if key == base_collection {
             continue;
         }
@@ -327,6 +330,9 @@ fn unique_extending_in_map<'a>(
             continue;
         };
         if col.extends_collection_id.is_none() {
+            continue;
+        }
+        if base_selected && selected_mode == &col.default_mode {
             continue;
         }
         if let Ok(chain) = collection_inheritance_chain(system, col_key.as_str())
@@ -383,13 +389,13 @@ impl ModeSelection for Modes {
     ) -> Option<&'a str> {
         let mut scope = self.0.as_deref();
         while let Some(current) = scope {
-            if current.selections.contains_key(base_collection) {
-                return None;
-            }
             if let Some(child) =
                 unique_extending_in_map(system, base_collection, &current.selections)
             {
                 return Some(child);
+            }
+            if current.selections.contains_key(base_collection) {
+                return None;
             }
             scope = current.parent.0.as_deref();
         }
@@ -546,7 +552,9 @@ fn value_ref_in_with_collection<'a>(
             if chain.contains(&v_col) {
                 ctx_col
             } else {
-                v_col
+                modes
+                    .extending_collection_for(system, v_col)
+                    .unwrap_or(v_col)
             }
         } else {
             modes
@@ -1248,7 +1256,8 @@ fn style_binding_allowed(style_kind: &str, path: &str) -> bool {
         }
         "text" => matches!(
             path,
-            "fontSize"
+            "opacity"
+                | "fontSize"
                 | "textStyle.fontId"
                 | "textStyle.weight"
                 | "textStyle.lineHeight"
@@ -1798,7 +1807,12 @@ fn apply_typed_binding(
             return Ok(());
         }
         "cornerRadius" => {
-            n.corner_radius = parse_f64(val)?;
+            let radius = parse_f64(val)?;
+            if matches!(n.kind.as_str(), "rectangle" | "frame" | "section" | "slice") {
+                n.radii = [radius; 4];
+            } else {
+                n.corner_radius = radius;
+            }
             return Ok(());
         }
         "text" => {
@@ -2065,7 +2079,147 @@ pub(crate) fn resolve_node(
     overridden: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
     let mut cache = ParsedStyleCache::default();
-    resolve_node_with_cache(system, n, modes, overridden, &mut cache, true)
+    resolve_node_with_cache(system, n, modes, &overridden, &overridden, &mut cache, true)
+}
+
+/// Exact leaf paths explicitly changed by a component override map, relative
+/// to the node before overrides are applied. Compound overrides keep unrelated
+/// variable bindings live (for example overriding fill opacity must not freeze
+/// a bound fill color), while structural changes block the whole field.
+pub(crate) fn override_binding_mask(
+    n: &Node,
+    fields: &BTreeMap<String, Value>,
+    system: Option<&DesignSystem>,
+    _modes: &Modes,
+) -> BTreeSet<String> {
+    fn diff(base: &Value, next: &Value, path: &str, out: &mut BTreeSet<String>) {
+        match (base, next) {
+            (Value::Object(base), Value::Object(next)) => {
+                for (key, value) in next {
+                    let child = format!("{path}.{key}");
+                    match base.get(key) {
+                        Some(base_value) => diff(base_value, value, &child, out),
+                        None => {
+                            out.insert(child);
+                        }
+                    }
+                }
+            }
+            (Value::Array(base), Value::Array(next)) => {
+                if base.len() != next.len() {
+                    out.insert(path.to_owned());
+                } else {
+                    for (index, (base_value, value)) in base.iter().zip(next).enumerate() {
+                        diff(base_value, value, &format!("{path}.{index}"), out);
+                    }
+                }
+            }
+            _ => {
+                if base != next {
+                    out.insert(path.to_owned());
+                }
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    for (key, value) in fields {
+        let base = match key.as_str() {
+            "fills" => serde_json::to_value(&n.fills).ok(),
+            "strokes" => serde_json::to_value(&n.strokes).ok(),
+            "effects" => serde_json::to_value(&n.effects).ok(),
+            "layout" => serde_json::to_value(&n.layout).ok(),
+            "textStyle" => serde_json::to_value(&n.text_style).ok(),
+            "sizing" => serde_json::to_value(&n.sizing).ok(),
+            "radii" => serde_json::to_value(&n.radii).ok(),
+            "strokeWeights" => serde_json::to_value(&n.stroke_weights).ok(),
+            "textRuns" => serde_json::to_value(&n.text_runs).ok(),
+            "bindings" | "styleRefs" | "variableModes" | "swapComponent" | "propertyValues" => {
+                continue;
+            }
+            _ => {
+                out.insert(key.clone());
+                continue;
+            }
+        };
+        match base {
+            Some(base) => diff(&base, value, key, &mut out),
+            None => {
+                out.insert(key.clone());
+            }
+        }
+    }
+    if let Some(system) = system {
+        let override_bindings = match fields.get("bindings") {
+            Some(value) => serde_json::from_value::<BTreeMap<String, String>>(value.clone()).ok(),
+            None => None,
+        };
+        let bindings = override_bindings.as_ref().unwrap_or(&n.bindings);
+        let stale: Vec<String> = out
+            .iter()
+            .filter(|path| {
+                let Some(var_id) = bindings.get(*path) else {
+                    return false;
+                };
+                let Some(override_value) = override_leaf_value(fields, path) else {
+                    return false;
+                };
+                let Some(variable) = system.variables.get(var_id) else {
+                    return false;
+                };
+                let Some(collection) = system.collections.get(&variable.collection) else {
+                    return false;
+                };
+                collection.modes.iter().any(|mode| {
+                    let mut selection = BTreeMap::new();
+                    selection.insert(variable.collection.clone(), mode.clone());
+                    value_in_with_collection(
+                        system,
+                        Some(variable.collection.as_str()),
+                        var_id,
+                        &selection,
+                    )
+                    .is_ok_and(|resolved| &resolved == override_value)
+                })
+            })
+            .cloned()
+            .collect();
+        for path in stale {
+            out.remove(&path);
+        }
+    }
+    out
+}
+
+fn override_leaf_value<'a>(fields: &'a BTreeMap<String, Value>, path: &str) -> Option<&'a Value> {
+    let mut parts = path.split('.');
+    let mut current = fields.get(parts.next()?)?;
+    for part in parts {
+        if let Ok(index) = part.parse::<usize>() {
+            current = current.get(index)?;
+        } else {
+            current = current.get(part)?;
+        }
+    }
+    Some(current)
+}
+
+pub(crate) fn apply_component_override_binding(
+    system: Option<&DesignSystem>,
+    modes: &Modes,
+    path: &str,
+    id: &str,
+    values: &mut BTreeMap<String, Value>,
+) -> Result<bool, String> {
+    let Some(property) = path.strip_prefix("componentOverrides.") else {
+        return Ok(false);
+    };
+    let s = system.ok_or("Bindings require a design system")?;
+    let variable = s.variables.get(id).ok_or("Missing bound variable")?;
+    if !binding_accepts(path, &variable.kind) {
+        return Err("Variable/property type mismatch".into());
+    }
+    values.insert(property.to_owned(), value_ref_in(s, id, modes)?.clone());
+    Ok(true)
 }
 
 pub(crate) fn resolve_node_with_cache(
@@ -2073,6 +2227,7 @@ pub(crate) fn resolve_node_with_cache(
     n: &mut Node,
     modes: &Modes,
     overridden: impl Fn(&str) -> bool,
+    binding_overridden: impl Fn(&str) -> bool,
     cache: &mut ParsedStyleCache,
     validate_refs: bool,
 ) -> Result<(), String> {
@@ -2117,7 +2272,7 @@ pub(crate) fn resolve_node_with_cache(
     let field_overridden = |field: &str| {
         let mut current = Some(field);
         while let Some(path) = current {
-            if overridden(path) {
+            if binding_overridden(path) {
                 return true;
             }
             current = path.rfind('.').map(|at| &path[..at]);
@@ -2163,6 +2318,7 @@ pub(crate) fn resolve_node_with_cache(
                             n.strokes.push(default_stroke_with_paint(paint.clone()));
                         }
                     }
+                    n.strokes.truncate(paints.len());
                     // Remap fill-style variable bindings (`fills.<i>.<rest>`) onto the
                     // corresponding stroke paint slots (`strokes.<i>.paint.<rest>`).
                     for (path, var_id) in &shared.bindings {
@@ -2305,7 +2461,9 @@ pub(crate) fn resolve_node_with_cache(
                                 && !shared.effects.is_empty()
                                 && !overridden("effects"))
                     }
-                    "textStyle" => path == "fontSize" || path.starts_with("textStyle."),
+                    "textStyle" => {
+                        path == "opacity" || path == "fontSize" || path.starts_with("textStyle.")
+                    }
                     "effects" => path.starts_with("effects."),
                     _ => false,
                 };
@@ -2345,7 +2503,7 @@ pub(crate) fn resolve_node_with_cache(
             .iter()
             .filter(|(field, _)| field.starts_with("strokeWeights."))
         {
-            if !overridden("strokeWeights") {
+            if !field_overridden(field) {
                 let resolved = value_ref_in(s, id, modes)?;
                 let Some(weight) = resolved
                     .as_f64()
@@ -2552,6 +2710,12 @@ pub(crate) fn resolve_authored(doc: &mut Document) -> Result<(), String> {
             n,
             modes,
             |field| placement && field != "visible",
+            |field| {
+                placement
+                    && field != "visible"
+                    && field != "componentOverrides"
+                    && !field.starts_with("componentOverrides.")
+            },
             &mut style_cache,
             false,
         )?;

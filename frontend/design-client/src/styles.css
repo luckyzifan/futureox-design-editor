@@ -2738,7 +2738,7 @@ footer button {
 .layout-guide-row .layout-guide-trigger[aria-expanded="true"] { background: var(--workspace-selected); color: var(--workspace-accent); }
 .layout-guide-trigger svg { flex: none; }
 .layout-guide-trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.layout-guide-popover { position: fixed; inset: auto; margin: 0; padding: 10px; width: min(246px, calc(100vw - 16px));
+.layout-guide-popover { position: fixed; inset: auto; z-index: 900; margin: 0; padding: 10px; width: min(246px, calc(100vw - 16px));
   max-height: calc(100dvh - 16px); overflow: auto; border: 1px solid var(--workspace-border); border-radius: 8px;
   background: var(--workspace-panel); color: var(--workspace-text); box-shadow: 0 6px 24px #18233026; }
 .layout-guide-popover-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
@@ -5314,11 +5314,11 @@ summary:focus-visible, .nomi-model-popover-search input:focus-visible {
 }
 
 /* Readable light-mode secondary text and placeholders in the inspector. */
-:root:not([data-sketch-appearance="dark"]) .editor-shell .properties-content .inspector :is(.muted, small, .labeled-select, .field-hint) {
+:root:not([data-sketch-appearance="dark"]):not([data-figma-appearance="dark"]) .editor-shell .properties-content .inspector :is(.muted, small, .labeled-select, .field-hint) {
   color: #5f6673;
 }
-:root:not([data-sketch-appearance="dark"]) .editor-shell .properties-content .inspector input::placeholder,
-:root:not([data-sketch-appearance="dark"]) .editor-shell .properties-content .inspector textarea::placeholder {
+:root:not([data-sketch-appearance="dark"]):not([data-figma-appearance="dark"]) .editor-shell .properties-content .inspector input::placeholder,
+:root:not([data-sketch-appearance="dark"]):not([data-figma-appearance="dark"]) .editor-shell .properties-content .inspector textarea::placeholder {
   color: #6b7280;
   opacity: 1;
 }

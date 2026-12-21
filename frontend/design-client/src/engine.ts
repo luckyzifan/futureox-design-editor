@@ -13,7 +13,7 @@ import { selectionErrorNotice } from './selection-error-messages'
 import { prepareBooleanCreate, applyBooleanCreate, booleanOperationLabel } from './commands/boolean-command'
 import { flattenEditableNetworks, flattenMixedOperands } from './commands/flatten-command'
 import { pastePlacementOffset } from './paste-placement'
-import { applyDuplication, prepareDuplication, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
+import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
 import { sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
@@ -24,6 +24,7 @@ import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { SelectionCommandError, containerContentBounds, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { frameCropPatches } from './selection-properties'
+import { restoreCanvasDropSizing } from './layout-sizing'
 import { uprightTransformPatches } from './text-transform'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
@@ -56,7 +57,7 @@ import { zoomAt } from './canvas-camera'
 import {
   type AutoLayout, type ComponentProperty, type DesignDocument, type DesignNode, type Kind, type Matrix, type Network, type Point,
   blank, container, copyName, defaultLayout, defaultSizing, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
-  hasImageAdjusts, hasLayerExports, hasLocalTools, hasLocalVariableModes, hasPatternTiles, hasRulerGuides, hasSchema12FrameProperties,
+  hasAnimatedSpatialPose, hasImageAdjusts, hasLayerExports, hasLocalTools, hasLocalVariableModes, hasPatternTiles, hasRulerGuides, hasSchema12FrameProperties,
   hasSchema17Features, hasSchema18Features, hasSchema19Features, hasSchema20Features, hasSchema21Features, hasSchema22Features,
   hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node,
   PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validateDocument,
@@ -66,7 +67,7 @@ import { canActivatePage, canDeletePage, firstRealPageId, pageCountWithoutDivide
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
 import { prepareSelectionScaleBake } from './selection-scale'
-import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
+import { autoLayoutInsertionParent, canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { appendDocument } from './append-document'
@@ -1309,9 +1310,9 @@ export class Editor {
     this.undoStack = result.undoDepth ? this.undoStack.slice(-result.undoDepth) : []
     this.redoStack = []
     const repeat = this.repeatedDuplicate
-    this.repeatedDuplicate = repeat && repeat.document === h.doc && repeat.session === this.sessionGeneration &&
-      repeat.revision === this.state.version && canContinueDuplication(h.doc, result.document, repeat)
-      ? { ...repeat, document: result.document, revision: this.state.version + 1 } : null
+    const continued = repeat && repeat.document === h.doc && repeat.session === this.sessionGeneration && repeat.revision === this.state.version
+      ? continueDuplication(h.doc, result.document, repeat) : null
+    this.repeatedDuplicate = repeat && continued ? { ...repeat, ...continued, document: result.document, revision: this.state.version + 1 } : null
     return result
   }
   /** Scene queries are synchronous. Reject an invalid spatial publication
@@ -1423,7 +1424,7 @@ export class Editor {
         if(draft.schemaVersion < 21 && hasSchema21Features(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=21
         if(draft.schemaVersion < 22 && hasSchema22Features(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=22
         if(draft.schemaVersion < 23 && featureNodesOf(authored).some(n => n.graphic)) draft.schemaVersion = 23
-        if(draft.schemaVersion < 24 && featureNodesOf(authored).some(n => n.spatial)) draft.schemaVersion = 24
+        if(draft.schemaVersion < 24 && (featureNodesOf(authored).some(n => n.spatial) || hasAnimatedSpatialPose(draft))) draft.schemaVersion = 24
         if(draft.schemaVersion < 25 && featureNodesOf(authored).some(n => n.spatial?.preserve3d)) draft.schemaVersion = 25
         if(draft.schemaVersion < 26 && featureNodesOf(authored).some(n => n.sketchLayerStyleOverridden)) draft.schemaVersion = 26
         if(draft.schemaVersion < 27 && hasSchema27Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = 27
@@ -1461,7 +1462,7 @@ export class Editor {
         // Later schemas carry other features and keep their declaration.
         if (draft.schemaVersion === 24 || draft.schemaVersion === 25) {
           const spatial = Object.values(draft.nodes).map(n => n.spatial).filter((s): s is NonNullable<typeof s> => !!s)
-          if (!spatial.length) draft.schemaVersion = 23
+          if (!spatial.length && !hasAnimatedSpatialPose(draft)) draft.schemaVersion = 23
           else if (draft.schemaVersion === 25 && !spatial.some(s => s.preserve3d)) draft.schemaVersion = 24
         }
         draft.rasterProfile ??= before.doc.rasterProfile || (draft.colorManagement ? 'figma' : 'analytic')
@@ -2148,8 +2149,11 @@ export class Editor {
         const editIdentity = { documentId: committed.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
         const committedPage = this.state.page
         const result = { status: 'committed' as const, revision: editIdentity.revision }
-        this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: committed.document, pageId: committedPage,
-          selection: Object.freeze([...this.state.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
+        const receipt = Object.freeze({ ...editIdentity, document: committed.document, pageId: committedPage,
+          selection: Object.freeze([...this.state.selection]), canUndo: this.canUndo, canRedo: this.canRedo })
+        this.committedEditReceipts.set(result, receipt)
+        const entry = this.undoStack.at(-1)
+        if (entry) this.amendableHistoryEntries.set(receipt, entry)
         const notificationFailure = measureCpuStage(CpuStage.commitPublish, () => this.publishCommittedRelease({ doc: committed.document, version: editIdentity.revision, message: before.label }))
         if (operation !== null) this.operationDiagnostics.finish(operation, 'committed', editIdentity.session, editIdentity.revision, committed.document, committedPage)
         this.publishEdit('edit', before.label, 'user', editIdentity)
@@ -2269,6 +2273,36 @@ export class Editor {
       receipt.document !== this.state.doc || receipt.session !== this.sessionGeneration ||
       receipt.revision !== this.state.version) return false
     return this.rollbackHistoryEntry(latest)
+  }
+  /** Atomically roll back this exact consecutive tail of committed entries
+   * without adding an undo step or leaving redo entries behind. */
+  rollbackCommittedEdits(receipts: readonly CommittedEditReceipt[]): boolean {
+    if (!receipts.length || !this.historyCore) return false
+    const entries = this.undoStack.slice(-receipts.length)
+    const last = receipts[receipts.length - 1]
+    if (entries.length !== receipts.length || !last ||
+        last.document !== this.state.doc || last.session !== this.sessionGeneration || last.revision !== this.state.version ||
+        receipts.some((receipt, index) => this.amendableHistoryEntries.get(receipt) !== entries[index] ||
+          receipt.session !== this.sessionGeneration)) return false
+    let rolled: ReturnType<typeof this.historyCore.rollbackLast> = null
+    for (let index = 0; index < receipts.length; index++) {
+      rolled = this.historyCore.rollbackLast(this.historyCore.revision)
+      if (!rolled) return false
+    }
+    if (!rolled) return false
+    this.undoStack.splice(this.undoStack.length - receipts.length)
+    this.redoStack = []
+    this.repeatedDuplicate = null
+    activateDocumentFonts(rolled.document); retirePoseDocument(rolled.document); renewComponentResolution(rolled.document)
+    const editIdentity = { documentId: rolled.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
+    const notificationFailure = this.publishCommittedState({
+      page: entries[0].page, selection: [...entries[0].selection], doc: rolled.document, tool: this.state.tool,
+      commentSelection: undefined, commentDraft: undefined, editingVertex: null, editingVertices: [],
+      version: editIdentity.revision, message: '',
+    })
+    this.publishEdit('undo', entries[entries.length - 1].label, 'user', editIdentity)
+    if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
+    return true
   }
   /** Cancel an untouched newly created layer without recording a delete step. */
   rollbackCreatedLayer(id: string): boolean {
@@ -2417,9 +2451,9 @@ export class Editor {
       this.redoStack = cachedHistory.redo
       this.historyCore = cachedHistory.core
     } else {
+      if (!restoreHistory) { const stale = this.tabHistories.get(doc.id); if (stale) { this.tabHistories.delete(doc.id); if (stale.core !== this.historyCore) stale.core.free() } }
       if (this.historyCore && this.historyCore !== cachedCore) this.historyCore.free()
-      this.undoStack = []
-      this.redoStack = []
+      this.undoStack = []; this.redoStack = []
       this.historyCore = null
     }
     this.transaction = null
@@ -2656,7 +2690,7 @@ export class Editor {
       excludedMask.set(id, result)
       return result
     }
-    let hovered: SceneEntry | undefined, hoverOwner: string | undefined
+    let hovered: SceneEntry | undefined, hoverOwner: string | undefined, frameFallback: SceneEntry | undefined
     const owner = (entry: SceneEntry) => entry.ancestors.find(id => d.nodes[id].kind === 'frame') ||
       (d.nodes[entry.id].kind === 'frame' ? entry.id :
         entry.ancestors.find(id => d.nodes[id].kind === 'section') || entry.ancestors[0] || entry.id)
@@ -2686,22 +2720,19 @@ export class Editor {
         if (ancestor && rendered.nodes[ancestor]) continue
       }
       let onTarget = kernelHitWorld(n, p, e.matrix, viewZoom)
-      if (!onTarget && shallowMaskGroup && n.mask &&
-          (n.opacity <= 0 || isEmptyLeafAlphaMask(n))) {
-        // An unlocked empty-alpha mask has no visible fill/stroke to hit, yet
-        // its mask group must stay reselectable from the canvas after a
-        // deselection. Fall back to its oriented box, keeping locked fixtures
-        // and mask-chain layers on their existing contracts.
-        onTarget = pointInContours(p, [boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
-          .map(point => apply(e.matrix, point))])
+      const localBoxHit = () => pointInContours(p, [boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(e.matrix, point))])
+      if (!onTarget && n.kind === 'frame' && !n.fills.some(paint => paint.visible) && !n.strokes.some(stroke => stroke.visible) && !n.network && !n.vectorGeometry && n.radii.every(radius => radius === 0) && n.smoothing === 0 && localBoxHit()) {
+        frameFallback ??= e
+        continue
       }
+      if (!onTarget && shallowMaskGroup && n.mask && (n.opacity <= 0 || isEmptyLeafAlphaMask(n))) onTarget = localBoxHit()
       if (!onTarget) continue
       if (priority === 'smallest') { hovered = e; hoverOwner ??= owner(e); continue }
       if (deep) return repeatSourceId(d, e.id)
       const candidate = shallowSelectionHit(d, this.state.selection, e.id, [...e.ancestors, e.id], parents)
       return repeatSourceId(d, live(candidate) ? candidate : e.id)
     }
-    return hovered ? repeatSourceId(d, hovered.id) : null
+    return hovered ? repeatSourceId(d, hovered.id) : frameFallback ? repeatSourceId(d, frameFallback.id) : null
   }
   add(
     kind: Kind,
@@ -2760,7 +2791,7 @@ export class Editor {
     }
     return this.change(label, doc => {
       const target = doc.nodes[id]
-      if (target.kind !== 'vector') Object.assign(target, pointNetworkPatch(target, network))
+      if (target.kind !== 'vector' || target.vectorGeometry) Object.assign(target, pointNetworkPatch(target, network))
       else target.network = network
       after?.(doc, target)
     },
@@ -3169,7 +3200,7 @@ export class Editor {
     const v = this.state.view,
       p = position || { x: (160 - v.x) / v.zoom, y: (140 - v.y) / v.zoom }
     this.change('插入组件实例', (d) => {
-      id = Components.insertInstance(d, componentId, this.state.page, p, parent)
+      id = Components.insertInstance(d, componentId, this.state.page, p, parent ?? autoLayoutInsertionParent(d, this.state.page, p, position ? undefined : this.state.selection))
       if (interfacePreference.getSnapshot().uiMode === 'sketch') {
         const set = Components.family(d, componentId)
         if (set) d.nodes[id].name = set.name
@@ -3530,12 +3561,9 @@ export class Editor {
         }, [plan.wrapper.id])
       }
       const section = kind === 'section'
-      if (section && uiMode !== 'sketch') return
       const plan = prepareSelectionWrap(base, this.state.selection, { fresh: true }, undefined, { stack: options.stack, section })
-      if (!section && uiMode === 'sketch' && plan.ids.some(id => base.nodes[id].kind === 'section'))
-        throw new SelectionCommandError('invalid_parent', 'Sections must be on a page or inside another section')
       if (section) {
-        const padding = SKETCH_SECTION_PADDING
+        const padding = uiMode === 'sketch' ? SKETCH_SECTION_PADDING : 0
         plan.transform = multiply(plan.transform, translate(-padding, -padding))
         plan.width += 2 * padding
         plan.height += 2 * padding
@@ -4223,6 +4251,7 @@ export class Editor {
     }
     const ids = new Map(Object.keys(content.nodes).map((id) => [id, uid()]))
     const roots = content.roots.map((id) => ids.get(id)!)
+    const pastedSelection: string[] = []
     this.change(
       '粘贴图层',
       (d) => {
@@ -4256,8 +4285,9 @@ export class Editor {
         page.children.push(...roots)
         const basis = placeIn && d.nodes[placeIn] ? inverse(worldMatrix(d, placeIn)) : undefined
         const wrapAnimatedRoots = !!basis && basis.some((value, i) => value !== identity()[i])
-        applyClipboardSemantics(d, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem,
+        const pastedRoots = applyClipboardSemantics(d, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem,
           semantics, this.state.page, delta, { internal, wrapAnimatedRoots })
+        pastedSelection.push(...(content.selection ?? content.roots).map(id => pastedRoots.get(id) ?? ids.get(id) ?? id))
         const placed = page.children.filter(id => !existing.has(id))
         if (placeIn && basis && placed.length && !placed.includes(placeIn)) {
           page.children = page.children.filter(id => !placed.includes(id))
@@ -4271,7 +4301,7 @@ export class Editor {
         }
         if (nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, roots)
       },
-      content.selection?.map(id => ids.get(id)!) || roots,
+      pastedSelection,
     )
     if (!inPlace && !position) this.duplicateOffset += 10
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
@@ -4588,10 +4618,7 @@ export class Editor {
       transaction.copy.roots.some(id => doc.nodes[id]) ? transaction.copy : undefined
     if (copy || restore.size || (absolute && placed.length)) this.change('完成图层放置', draft=> {
       if (copy) numberFigmaSiblingCopies(draft, copy.originals, copy.roots)
-      for (const [id,sizing] of restore) if (draft.nodes[id]) {
-        if (sizing) draft.nodes[id].sizing=cloneValue(sizing);else delete draft.nodes[id].sizing
-      }
-      if (absolute) for (const id of placed) draft.nodes[id].sizing={...defaultSizing(),...draft.nodes[id].sizing,absolute:true}
+      restoreCanvasDropSizing(draft, restore, placed, absolute)
     })
     transaction.previewBase = this.state.doc
     transaction.flow = undefined
@@ -4605,12 +4632,7 @@ export class Editor {
   finishMoveDuplication(point: Point) {
     const transaction = this.transaction, copy = transaction?.copy
     if (!transaction || !copy?.flowSizing.size) return
-    const document = produceDraft(this.state.doc, draft => {
-      for (const [id, sizing] of copy.flowSizing) {
-        if (sizing) draft.nodes[id].sizing = cloneValue(sizing)
-        else delete draft.nodes[id].sizing
-      }
-    })
+    const document = produceDraft(this.state.doc, draft => restoreCanvasDropSizing(draft, copy.flowSizing, copy.roots, false))
     transaction.previewBase = kernelLayout(document)
     this.set({ doc: transaction.previewBase })
     for (const id of [...copy.flowSizing.keys()].reverse()) {

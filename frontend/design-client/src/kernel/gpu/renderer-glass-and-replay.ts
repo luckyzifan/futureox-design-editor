@@ -9,6 +9,15 @@ import {containsRect, type Surface, type GpuRendererHost } from './renderer-surf
 import { sceneScale as scale } from './scene-index'
 import { PREFIX_SCRATCH_BYTES } from './texture-prefix'
 import { intersect, parameters, rect, type BackdropRegion, type BoxRegion, type GlassCaptureTile, type GpuNode, type Rect, type Texture, type TextureReplayPlan, type TextureReplayTile, type TextureSourcePlan } from './types'
+/** Premultiplied working-space glass tint for uniform slot 15 (floats 60..63).
+ * Clear glass and effects without a tint upload zeros and keep pixels exact. */
+function glassTintUniforms(host: GpuRendererHost, fx: Effect): [number, number, number, number] {
+  const glass = fx.glass
+  if (!glass || glass.material === 'clear' || !glass.tintColor) return [0, 0, 0, 0]
+  const colour = host.color(glass.tintColor) as number[]
+  const alpha = host.alpha(glass.tintColor) as number
+  return [colour[0] * alpha, colour[1] * alpha, colour[2] * alpha, alpha]
+}
 export function glass(this: GpuRendererHost, 
     backdrop: Surface,
     mask: Surface,
@@ -18,6 +27,7 @@ export function glass(this: GpuRendererHost,
     sample = -1,
   ) {
     const resolvedGlass = evaluatedGlass(fx)
+    const glassTint = glassTintUniforms(this, fx)
     if (n.glassShape && resolvedGlass) {
       const region = n.rect
       const upload = this.driver.uploadParameters
@@ -89,6 +99,7 @@ export function glass(this: GpuRendererHost,
         u.set(offset, 44)
         u[46] = 3
         u[47] = 8
+        u.set(glassTint, 60)
         if(axes){u[48]=3;u.set(axes,52)}
       })
       // The geometry field is consumed by the pass above (or by capturedGlass
@@ -118,6 +129,7 @@ export function glass(this: GpuRendererHost,
         u.set(values.subarray(0, 3), 36)
         u.set(values.subarray(4, Math.min(values.length, 10)), 40)
       }
+      u.set(glassTint, 60)
     })
     this.release(field)
     return out
@@ -130,6 +142,7 @@ export function sparseGlass(this: GpuRendererHost, backdrop:Surface,mask:Surface
     const interior=intersect(draw,plan.interior)
     const pieces=[...rectangleBorder(draw,interior),interior].filter(r=>r.w>0&&r.h>0)
     const offset=sample<0?[0,0]:[[-.125,-.375],[.375,-.125],[-.375,.125],[.125,.375]][sample]
+    const glassTint = glassTintUniforms(this, fx)
     for(const piece of pieces) {
       const constant=piece===interior,fieldBounds=intersect(piece,fieldRegion)
       let field:Surface|undefined
@@ -137,7 +150,7 @@ export function sparseGlass(this: GpuRendererHost, backdrop:Surface,mask:Surface
         ()=>glass_geometry_field(JSON.stringify(fieldBounds),new Float64Array(n.matrix),JSON.stringify(n.glassShape),JSON.stringify(fx),sample,false,JSON.stringify(region)),this.driver.uploadParameters!)
       const u=parameters(region,backdrop.rect,field?.rect||fieldRegion,mask.rect)
       u[16]=34;u[39]=unmasked?1:0;u[40]=glass_material_uniforms(JSON.stringify(fx),scale(n.matrix))[4]
-      u.set(offset,44);u[46]=3;u[47]=8
+      u.set(offset,44);u[46]=3;u[47]=8;u.set(glassTint,60)
       if(!field){u[48]=2;u.set(constant?plan.value:[0,0,0,0],52)}
       this.driver.pass(out.texture,u,[backdrop.texture,field?.texture||mask.texture,mask.texture],
         {x:piece.x-region.x,y:piece.y-region.y,w:piece.w,h:piece.h})
@@ -404,6 +417,7 @@ export function capturedGlass(this: GpuRendererHost,
     )
     const out = this.empty(n.rect)
     const dispersion = glass_material_uniforms(JSON.stringify(fx), scale(n.matrix))[4]
+    const glassTint = glassTintUniforms(this, fx)
     for (const { region, plan, filter } of tiles) {
       const captureRect = rect(0, 0, plan.side, plan.side)
       const source = this.empty(captureRect)
@@ -447,6 +461,7 @@ export function capturedGlass(this: GpuRendererHost,
       u[40] = dispersion
       u[46] = 3
       u[47] = 8
+      u.set(glassTint, 60)
       u.set([1, ...plan.origin, plan.density], 48)
       // Driver regions address the destination texture, whereas tile regions
       // and the optical geometry field use global device coordinates.

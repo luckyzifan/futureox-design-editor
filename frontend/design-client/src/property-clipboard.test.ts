@@ -1,5 +1,6 @@
 import {expect,test,vi,afterEach} from 'vitest'
 import {blank,node,paint,stroke,defaultLayout,defaultTextStyle,validateDocument,uid} from './model'
+import {defaultColorSettings} from './color'
 import {copyProperties,pasteProperties,readProperties} from './property-clipboard'
 import {Editor} from './engine'
 import {dispatchEditorCommand} from './editor-commands'
@@ -152,4 +153,36 @@ test('async property paste rejects stale selection and leaves locked layers unch
  expect(e.state.doc).toBe(before);expect(e.state.message).toContain('已变化')
  e.update([b.id],{locked:true});e.select([b.id]);vi.stubGlobal('window',{coreDesktop:{version:1,clipboard:{read:async()=>({status:'ok',text:packet})}}})
  const locked=e.state.doc;await dispatchEditorCommand(e,'paste-properties');expect(e.state.doc).toBe(locked);e.dispose()
+})
+
+
+test('#4487 P3 style/variable dependencies downgrade on unmanaged paste',()=>{
+ const source=blank('P3 deps'),a=node('rectangle',0,0,20,20)
+ source.schemaVersion=6;source.rasterProfile='figma'
+ source.colorManagement={...defaultColorSettings(),documentSpace:'display-p3',compositingSpace:'display-p3'}
+ source.designSystem=emptySystem()
+ source.designSystem.collections.colors={name:'Colors',modes:['Light'],defaultMode:'Light'}
+ source.designSystem.variables.brand={name:'Brand',kind:'color',collection:'colors',values:{Light:'color(display-p3 1 0 0)'}}
+ source.designSystem.styles.brand={name:'Brand',kind:'paint',value:[{...paint('#ffffff'),color:'color(display-p3 0 1 0)'}]}
+ a.bindings={'fills.0.color':'brand'};a.styleRefs={fills:'brand'}
+ source.nodes[a.id]=a;source.pages[0].children=[a.id]
+ const packet=readProperties(copyProperties(source,a.id,'fills'))
+ const target=blank(),b=node('rectangle',10,10,20,20);target.nodes[b.id]=b;target.pages[0].children=[b.id]
+ pasteProperties(target,[b.id],packet)
+ const variableId=target.nodes[b.id].bindings!['fills.0.color'];const styleId=target.nodes[b.id].styleRefs!.fills
+ expect(target.designSystem!.variables[variableId].values.Light).toBe('#ff0000')
+ expect((target.designSystem!.styles[styleId].value as any)[0].color).toBe('#00ff00')
+ expect(()=>validateDocument(target)).not.toThrow()
+})
+test('#4487 P3 property paste into an unmanaged document downgrades colors and validates',()=>{
+ const source=blank('P3 property'),a=node('rectangle',0,0,20,20)
+ source.schemaVersion=3;source.rasterProfile='figma'
+ source.colorManagement={...defaultColorSettings(),documentSpace:'display-p3',compositingSpace:'display-p3'}
+ a.fills=[{...paint('#ffffff'),color:'color(display-p3 1 0 0)'}]
+ source.nodes[a.id]=a;source.pages[0].children=[a.id]
+ const packet=readProperties(copyProperties(source,a.id,'fills'))
+ const target=blank(),b=node('rectangle',10,10,20,20);target.nodes[b.id]=b;target.pages[0].children=[b.id]
+ pasteProperties(target,[b.id],packet)
+ expect(target.nodes[b.id].fills[0].color).toBe('#ff0000')
+ expect(()=>validateDocument(target)).not.toThrow()
 })

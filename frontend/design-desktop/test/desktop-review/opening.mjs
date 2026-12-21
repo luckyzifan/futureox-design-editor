@@ -113,7 +113,7 @@ export async function workspaceOpening(window, mode) {
     if (mode === 'Figma') await page.locator('.workspace-tab-new').first().click()
     else {
       await page.locator('button.brand').first().click()
-      await page.getByRole('button', { name: /^(本机首页|Local home)$/ }).click()
+      await page.getByRole('menuitem', { name: /^(本机首页|Local home)$/ }).click()
     }
   }
   const activate = async (action, name, cold) => {

@@ -372,11 +372,13 @@ export function layoutHandles(doc:DesignDocument,id:string):LayoutHandle[]{
   for(const axis of ['x','y'] as const){
     const length=axis==='x'?'width':'height',cross=axis==='x'?'y':'x',crossLength=axis==='x'?'height':'width',sorted=[...children].sort((a,b)=>a.bounds[axis]-b.bounds[axis])
     for(let i=0;i<sorted.length;i++){
-      const a=sorted[i].bounds,aEnd=a[axis]+a[length]
+      const a=sorted[i].bounds
       let b:Bounds|undefined
       for(let j=i+1;j<sorted.length;j++){
         const c=sorted[j].bounds
-        if(c[axis]>=aEnd-.01&&Math.min(a[cross]+a[crossLength],c[cross]+c[crossLength])>Math.max(a[cross],c[cross])+.01){b=c;break}
+        // Negative gaps overlap adjacent children; the next child still starts
+        // after the current one instead of waiting past the current end edge.
+        if(c[axis]>=a[axis]+.01&&Math.min(a[cross]+a[crossLength],c[cross]+c[crossLength])>Math.max(a[cross],c[cross])+.01){b=c;break}
       }
       if(!b)continue
       const main=l.mode==='grid'?axis==='x':axis===(l.mode==='horizontal'?'x':'y')

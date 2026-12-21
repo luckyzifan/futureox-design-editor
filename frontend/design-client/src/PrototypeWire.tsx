@@ -103,9 +103,14 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
   const targets = useMemo(() => {
     if (!source) return []
     const parents = editor.parentMap(doc)
-    return entries.filter(entry => entry.id !== source.id && !entry.hidden &&
-      doc.nodes[entry.id]?.kind === 'frame' && !doc.nodes[entry.id].instanceOrigin &&
-      outerPrototypeFrame(doc, entry.id, parents) === entry.id)
+    return entries.filter(entry => {
+      if (entry.id === source.id || entry.hidden) return false
+      const node = doc.nodes[entry.id]
+      if (!node || node.instanceOrigin || node.kind === 'slice') return false
+      if (node.kind === 'section') return true
+      if (node.component) return true
+      return node.kind === 'frame' && outerPrototypeFrame(doc, entry.id, parents) === entry.id
+    })
   }, [doc, editor, entries, source?.id])
   const clear = () => { press.current = null; setPreview(null) }
   useEffect(() => {
@@ -181,8 +186,14 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
     editor.change('连接原型画框', draft => {
       const prototype = draft.prototype ??= { interactions: {} }
       const existingList = prototype.interactions[linkSourceId] ??= []
-      if (existingList.some(event => event.trigger === 'click' && !event.condition &&
-        event.actions.some(act => act.kind === 'navigate' && act.target === target))) return
+      const click = existingList.find(event => event.trigger === 'click' && !event.condition &&
+        event.actions.some(act => act.kind === 'navigate'))
+      const navigate = click?.actions.find(act => act.kind === 'navigate')
+      if (navigate) {
+        if (navigate.target === target) return
+        navigate.target = target
+        return
+      }
       const start = outerPrototypeFrame(draft, linkSourceId)
       if (start && !draft.nodes[start].locked && prototypeFlowsOnPage(draft, page).length === 0)
         addPrototypeFlow(draft, page, start)

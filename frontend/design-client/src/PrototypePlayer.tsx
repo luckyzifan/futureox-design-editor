@@ -11,8 +11,10 @@ import {
   prototypeEvent,
   prototypeFixedViews,
   prototypeFrameView,
+  prototypeNodeOwnerKey,
+  prototypeOwnerNodeId,
   type Interaction,
-  type PrototypeMediaRuntime, type SketchOverlayMotion,
+  type PrototypeMediaRuntime,
 } from './prototype'
 import {
   ChevronDown,
@@ -31,7 +33,10 @@ import {
 } from 'lucide-react'
 import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
 import { layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
-import { TransparentOverlay } from './TransparentOverlay'
+import { Overlay } from './PrototypeOverlay'
+import { SketchFramePicker } from './PrototypeSketchFramePicker'
+import { computeEffectiveLayerOpacity, computeVideoLocalClipPath, PrototypeVideoLayer } from './PrototypeVideoLayer'
+import { applyScrollHistoryTransition, type PrototypeScrollOffset } from './prototype-history-scroll'
 import { AppSelect } from './AppSelect'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchPreviewFrames } from './sketch-prototype-actions'
@@ -41,7 +46,6 @@ import { uid, type Bounds, type DesignDocument, type DesignNode } from './model'
 import { KernelSurface } from './kernel/Surface'
 import { KernelClient } from './kernel/client'
 import { desktopBridge } from './desktop'
-import { isLocalVideoData, localVideoObjectUrl } from './local-video-fill'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import {
   encodeDesktopFrames,
@@ -86,7 +90,6 @@ import {
   orderedPageFrames,
   orderedSteppablePreviewFrames,
   scaleDeviceMetrics,
-  shouldUseTransparentOverlay,
   type FigmaScaleMode,
 } from './prototype-preview-layout'
 import { framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
@@ -131,6 +134,18 @@ function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDoc
   return { document: { ...settled, nodes, pages }, fromRootId }
 }
 
+type PressedElementRecord = {
+  element: HTMLElement
+  rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }
+  clickInteractions: Interaction[]
+  ownerKey?: string
+  suppressClick?: boolean
+}
+type HoveredElementRecord = { element: HTMLElement; rect: PressedElementRecord['rect']; ownerKey?: string }
+function elementRect(element: HTMLElement): PressedElementRecord['rect'] {
+  const rect = element.getBoundingClientRect()
+  return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height }
+}
 function isDesignDescendant(parents: ReadonlyMap<string, string>, candidateId: string, ancestorId: string): boolean {
   let at = parents.get(candidateId)
   while (at) {
@@ -138,138 +153,6 @@ function isDesignDescendant(parents: ReadonlyMap<string, string>, candidateId: s
     at = parents.get(at)
   }
   return false
-}
-
-function computeEffectiveLayerOpacity(
-  doc: DesignDocument,
-  entry: SceneEntry,
-  rootId: string,
-  fillOpacity: number,
-): number {
-  const node = doc.nodes[entry.id]
-  let opacity = (Number.isFinite(fillOpacity) ? fillOpacity : 1) * (node && Number.isFinite(node.opacity) ? node.opacity : 1)
-  const rootIndex = entry.ancestors.indexOf(rootId)
-  const start = rootIndex >= 0 ? rootIndex + 1 : 0
-  for (let i = start; i < entry.ancestors.length; i++) {
-    const ancestor = doc.nodes[entry.ancestors[i]]
-    if (ancestor && Number.isFinite(ancestor.opacity)) opacity *= ancestor.opacity
-  }
-  return Math.max(0, Math.min(1, opacity))
-}
-
-/** Intersect the video node's transformed box against every clipping ancestor
- * inside `rootId` and return a CSS `clip-path` polygon in the video node's local space. */
-function computeVideoLocalClipPath(
-  doc: DesignDocument,
-  table: ReadonlyMap<string, SceneEntry>,
-  entry: SceneEntry,
-  rootId: string,
-  nestedRanges?: ReadonlyMap<string, unknown>,
-): string | undefined {
-  const node = doc.nodes[entry.id]
-  if (!node) return undefined
-  const rootIndex = entry.ancestors.indexOf(rootId)
-  const start = rootIndex >= 0 ? rootIndex + 1 : 0
-  let polygon: Array<{ x: number; y: number }> | undefined
-  for (let i = start; i < entry.ancestors.length; i++) {
-    const ancId = entry.ancestors[i]
-    const anc = doc.nodes[ancId]
-    const ancEntry = table.get(ancId)
-    if (!anc || !ancEntry || (!anc.clip && !nestedRanges?.has(ancId))) continue
-    const m = entry.matrix
-    polygon ??= [
-      apply(m, { x: 0, y: 0 }),
-      apply(m, { x: node.width, y: 0 }),
-      apply(m, { x: node.width, y: node.height }),
-      apply(m, { x: 0, y: node.height }),
-    ]
-    const invAnc = inverse(ancEntry.matrix)
-    for (const distance of [
-      (p: { x: number; y: number }) => p.x,
-      (p: { x: number; y: number }) => anc.width - p.x,
-      (p: { x: number; y: number }) => p.y,
-      (p: { x: number; y: number }) => anc.height - p.y,
-    ]) {
-      const kept: Array<{ x: number; y: number }> = []
-      for (let k = 0; k < polygon.length; k++) {
-        const a = polygon[k], b = polygon[(k + 1) % polygon.length]
-        const da = distance(apply(invAnc, a)), db = distance(apply(invAnc, b))
-        if (da >= 0) kept.push(a)
-        if ((da >= 0) !== (db >= 0)) {
-          const t = da / (da - db)
-          kept.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
-        }
-      }
-      polygon = kept
-      if (!polygon.length) return 'inset(100%)'
-    }
-  }
-  if (!polygon) return undefined
-  const invLocal = inverse(entry.matrix)
-  return 'polygon(' + polygon.map(p => {
-    const local = apply(invLocal, p)
-    return `${local.x}px ${local.y}px`
-  }).join(',') + ')'
-}
-
-type SketchFrameGroups = ReturnType<typeof sketchPreviewFrames>
-
-/** Sketch's preview frame menu keeps the current page directly selectable and
- * nests every other page under one "Other pages" disclosure. A native select
- * cannot express that second level, so this disclosure menu owns the picker. */
-function SketchFramePicker({ picker, current, locale, className, onSelect }: {
-  picker: SketchFrameGroups
-  current: string
-  locale: 'zh-CN' | 'en'
-  className?: string
-  onSelect: (id: string) => void
-}) {
-  const root = useRef<HTMLDetailsElement>(null)
-  const en = locale === 'en'
-  const currentPage = picker.pages[0]
-  const otherPages = picker.pages.slice(1)
-  const label = en ? 'Preview frame' : '预览画框'
-  const frame = picker.pages.flatMap(group => group.frames).find(node => node.id === current)
-  const choose = (id: string) => {
-    const details = root.current
-    details?.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(nested => { nested.open = false })
-    if (details) details.open = false
-    const more = details?.closest<HTMLDetailsElement>('.prototype-window-more')
-    if (more) more.open = false
-    onSelect(id)
-  }
-  const item = (node: DesignNode) => (
-    <button key={node.id} type="button" role="menuitem" data-frame-id={node.id}
-      aria-current={node.id === current ? 'true' : undefined}
-      className={node.id === current ? 'is-current' : undefined}
-      onClick={() => choose(node.id)}><span>{node.name || node.id}</span></button>
-  )
-  return <details ref={root} className={`prototype-frame-picker${className ? ` ${className}` : ''}`}
-    data-testid="prototype-frame-picker" data-current={current}>
-    <summary aria-label={label} title={label}>
-      <span>{frame?.name || current}</span><ChevronDown size={13} aria-hidden="true" />
-    </summary>
-    <div className="prototype-frame-picker-menu" role="menu" aria-label={label}>
-      {!!picker.starts.length && <div className="prototype-frame-picker-group" role="group" aria-label={en ? 'Start Points' : '起点'}>
-        <span className="prototype-frame-picker-heading">{en ? 'Start Points' : '起点'}</span>
-        {picker.starts.map(item)}
-      </div>}
-      {!!currentPage?.frames.length && <div className="prototype-frame-picker-group" role="group"
-        aria-label={en ? `Current Page · ${currentPage.page.name}` : `当前页 · ${currentPage.page.name}`}>
-        <span className="prototype-frame-picker-heading">{en ? 'Current Page' : '当前页'} · {currentPage.page.name}</span>
-        {currentPage.frames.map(item)}
-      </div>}
-      {!!otherPages.length && <details className="prototype-frame-picker-pages"
-        onPointerEnter={event => { if (event.currentTarget instanceof HTMLDetailsElement) event.currentTarget.open = true }}>
-        <summary aria-haspopup="menu">{en ? 'Other Pages' : '其他页面'}</summary>
-        {otherPages.map(group => <details key={group.page.id} className="prototype-frame-picker-page"
-          onPointerEnter={event => { if (event.currentTarget instanceof HTMLDetailsElement) event.currentTarget.open = true }}>
-          <summary>{group.page.name}</summary>
-          {group.frames.map(item)}
-        </details>)}
-      </details>}
-    </div>
-  </details>
 }
 
 export function PrototypePlayer({
@@ -433,6 +316,7 @@ export function PrototypePlayer({
     }
   }, [sketch, native, inline, hideToolbar, showSidebar])
   const [state, setState] = useState(() => initialPrototype(liveDocument, openingStart, startPage, sketch)),
+    [restartEpoch, setRestartEpoch] = useState(0),
     [flowStart, setFlowStart] = useState(openingStart),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
@@ -523,7 +407,6 @@ export function PrototypePlayer({
     progress: number
     velocity: number
     started: boolean
-    revertCancel?: () => void
   } | null>(null)
   const dragScrubbingRef = useRef(false)
   dragScrubbingRef.current = dragScrubActive
@@ -603,7 +486,7 @@ export function PrototypePlayer({
       if (!bakeTarget || !bakeTargetJson || progress >= 1) return { document: settled, error: '' }
       // Time remains [0,1]; eased position may overshoot. The kernel clamps
       // opacity and dimensions independently, preserving spring movement.
-      const eased = prototypeEase(state.transitionEasing, progress)
+      const eased = prototypeEase(state.transitionEasing, progress, state.transitionSpringParams)
       const parsed = parseDocumentJson(bakeSession
         ? bakeSession.sample_json(eased)
         : animation_plan_sample_json(bakeTargetJson, bakeTarget.from, bakeTarget.to, eased)) as DesignDocument
@@ -614,7 +497,7 @@ export function PrototypePlayer({
       return { document, error: '' }
     }
     catch { return { document: settled, error: '' } }
-  }, [settled, bakeTarget, bakeTargetJson, progress, bakeSession, state.transitionEasing])
+  }, [settled, bakeTarget, bakeTargetJson, progress, bakeSession, state.transitionEasing, state.transitionSpringParams])
   const [nestedOffsets, setNestedOffsets] = useState<Record<string, { x: number; y: number }>>({})
   // Nested overflow frames scroll in both preview flavours. Figma and Sketch
   // share the same prototype document model; only chrome differs.
@@ -754,11 +637,13 @@ export function PrototypePlayer({
     ? Math.max(140, inlineSize.height - 56 - devicePadH)
     : Math.max(120, viewport.height - devicePadH)
   const fitWidth = viewport.width / Math.max(1, screen.width)
+  const previewFrameWidth = device.id === 'none' ? frame.width : device.width
+  const previewFrameHeight = device.id === 'none' ? frame.height : device.height
   const figmaMetrics = sketch
     ? null
     : computeFigmaPreviewMetrics({
-        frameWidth: frame.width,
-        frameHeight: frame.height,
+        frameWidth: previewFrameWidth,
+        frameHeight: previewFrameHeight,
         stageWidth: figmaStageW,
         stageHeight: figmaStageH,
         scaleMode: responsive && inline ? 'actual' : figmaScaleMode,
@@ -800,8 +685,10 @@ export function PrototypePlayer({
   const entryTable = useMemo(() => new Map(entries.map(item => [item.id, item])), [entries])
   const nestedEntries = nested.ranges.size ? entryTable : undefined
   const touchPoint = useRef<{ id: number; x: number; y: number } | null>(null)
-  const activeHoveredRef = useRef<Set<string>>(new Set())
-  const activePressedRef = useRef<Map<string, HTMLElement>>(new Map())
+  const activeHoveredRef = useRef<Map<string, HoveredElementRecord>>(new Map())
+  const activePressedRef = useRef<Map<string, PressedElementRecord>>(new Map())
+  const suppressSyntheticClickRef = useRef<{ id: string; ownerKey?: string } | null>(null)
+  const suppressClickIdRef = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
     if (state.navigation && !state.navigation.preserveScroll) setNestedOffsets({})
     touchPoint.current = null
@@ -867,13 +754,18 @@ export function PrototypePlayer({
     return `${x}%,${y}%`
   }
   const dir = transitionDir(state.transitionStyle)
-  const isOutOnly = !!state.transitionStyle && (state.transitionStyle.startsWith('move-out-') || state.transitionStyle.startsWith('slide-out-'))
-  const isPush = !!state.transitionStyle?.startsWith('push-')
+  const style = state.transitionStyle ?? ''
+  const isSlideIn = style.startsWith('slide-') && !style.startsWith('slide-out-')
+  const isMoveIn = style.startsWith('move-in-')
+  const isOutOnly = style.startsWith('move-out-') || style.startsWith('slide-out-')
+  const isPush = style.startsWith('push-')
+  // Slide-in names its origin edge; move-in and push name the motion direction.
   const slideOffset = animateBaseScreen && directionalTransition && progress < 1 && !isOutOnly
-    ? dirVec(dir, 1 - slideProgress)
+    ? (isSlideIn ? dirVec(dir, 1 - slideProgress)
+      : (isMoveIn || isPush) ? dirVec(dir, slideProgress - 1) : '0%,0%')
     : '0%,0%'
   const previousOffset = animateBaseScreen && directionalTransition && progress < 1 && (isOutOnly || isPush)
-    ? dirVec(dir, isPush ? -slideProgress : slideProgress)
+    ? dirVec(dir, slideProgress)
     : '0%,0%'
   const previous = useMemo(()=> {
     if (state.transitionFrom && settled.nodes[state.transitionFrom]) {
@@ -886,7 +778,19 @@ export function PrototypePlayer({
     }
     return undefined
   }, [settled, beforeChangeDoc, state.transitionFrom, state.changeToTransition, current, scrollX, scrollY])
-  const previousScroll = useRef({ left: 0, top: 0 })
+  const scrollHistoryRef = useRef<PrototypeScrollOffset[]>([])
+  const scrollSnapshotRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 })
+  const prevNavStateRef = useRef(state)
+  const dragRevertCancelRef = useRef<(() => void) | null>(null)
+  const cancelDragRevert = () => {
+    dragRevertCancelRef.current?.()
+    dragRevertCancelRef.current = null
+  }
+  const captureScrollSnapshot = () => {
+    const host = scroll.current
+    if (host) scrollSnapshotRef.current = { left: host.scrollLeft, top: host.scrollTop }
+    return scrollSnapshotRef.current
+  }
   const pointer = useRef<{ gesture: PrototypeGesture | null; suppressClick: boolean }>({ gesture: null, suppressClick: false })
   // Timers and delayed overlays resume after awaits. They must reduce the
   // latest published state, not the render that scheduled them.
@@ -899,7 +803,8 @@ export function PrototypePlayer({
       const currentState = stateRef.current
       const next = reduce(currentState)
       if (next === currentState) return
-      previousScroll.current = { left: scroll.current?.scrollLeft ?? 0, top: scroll.current?.scrollTop ?? 0 }
+      captureScrollSnapshot()
+      cancelDragRevert()
       // Remember the rendered anchor when the opening link belongs to
       // an overlay which the same interaction removes.
       if (sketch) for (const position of next.overlayPositions ?? []) {
@@ -912,6 +817,7 @@ export function PrototypePlayer({
       setError(String(e))
     }
   }
+  useEffect(() => () => cancelDragRevert(), [])
   const firedMediaHitsRef = useRef<Map<string, Set<number>>>(new Map())
   const lastMediaTimeRef = useRef<Map<string, number>>(new Map())
 
@@ -927,7 +833,7 @@ export function PrototypePlayer({
   const finishDragScrub = (commit: boolean) => {
     const scrub = dragScrubRef.current
     if (!scrub) return
-    scrub.revertCancel?.()
+    cancelDragRevert()
     dragScrubRef.current = null
     setDragScrubActive(false)
     dragScrubbingRef.current = false
@@ -953,17 +859,22 @@ export function PrototypePlayer({
         return
       }
       const revertMs = Math.max(120, Math.round((scrub.targetState.transitionMs || 280) * Math.max(0.4, startP)))
-      const cancel = startTransitionClock(revertMs, (t) => {
+      let cancel: () => void = () => {}
+      cancel = startTransitionClock(revertMs, (t) => {
+        // A newer navigation cancels the rebound so this stale clock can never
+        // pull the preview back to the pre-drag frame.
+        if (dragRevertCancelRef.current !== cancel) return
         const eased = prototypeEase('spring', t)
         const nextP = Math.max(0, startP * (1 - eased))
         setProgress(nextP)
         if (t >= 1) {
+          dragRevertCancelRef.current = null
           stateRef.current = scrub.sourceState
           setState(scrub.sourceState)
           setProgress(1)
         }
       })
-      void cancel
+      dragRevertCancelRef.current = cancel
     }
   }
 
@@ -1040,19 +951,37 @@ export function PrototypePlayer({
         const commit = shouldCommitDragScrub(scrub.progress, effectiveVelocity)
         finishDragScrub(commit)
         pointer.current = { gesture: null, suppressClick: true }
+        suppressClickIdRef.current = event.id
         publish(current => endPrototypeMaintainedTrigger(settledRef.current, current, event.id, 'while-pressing'))
         return
       }
       dragScrubRef.current = null
     }
+    const pressedRecord = event.type === 'up' ? activePressedRef.current.get(event.id) : undefined
+    const draggedBeforeUp = !!pointer.current.gesture?.dragged
     const next = applyPrototypePointer(pointer.current.gesture, pointer.current.suppressClick, event)
     pointer.current = { gesture: next.gesture, suppressClick: next.suppressClick }
     if (!next.cues.length) return
+    const synthesizeClick = event.type === 'up' && !!pressedRecord && !draggedBeforeUp &&
+      !pressedRecord.element.isConnected && !pressedRecord.suppressClick && pressedRecord.clickInteractions.length > 0
     publish(current => {
       for (const cue of next.cues) {
         if (cue.phase === 'end') {
           current = endPrototypeMaintainedTrigger(settledRef.current, current, cue.id, cue.trigger as 'while-hovering' | 'while-pressing')
         } else current = prototypeEvent(settledRef.current, current, cue.id, cue.trigger)
+      }
+      if (synthesizeClick && pressedRecord) {
+        // A variant switch during the press remounts the hotspot, so the
+        // browser never dispatches click on the removed element. Replay the
+        // captured click interaction against the live owning instance.
+        const execId = prototypeOwnerNodeId(settledRef.current, pressedRecord.ownerKey) ?? event.id
+        for (const clickInteraction of pressedRecord.clickInteractions) {
+          current = prototypeEvent(settledRef.current, current, execId, 'click', clickInteraction)
+        }
+        suppressSyntheticClickRef.current = { id: event.id, ownerKey: pressedRecord.ownerKey }
+        setTimeout(() => {
+          if (suppressSyntheticClickRef.current?.id === event.id) suppressSyntheticClickRef.current = null
+        }, 0)
       }
       return current
     })
@@ -1065,27 +994,52 @@ export function PrototypePlayer({
   // hotspot or a variant switch remounts the button before release, finish
   // `while-pressing` (and outside `while-hovering`) so Hover never deadlocks.
   useEffect(() => {
+    const releaseDetachedHover = (event: globalThis.PointerEvent) => {
+      const targetOwner = (event.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-prototype-owner]')?.dataset.prototypeOwner
+      const targetKey = targetOwner ? prototypeNodeOwnerKey(settledRef.current, targetOwner) : undefined
+      for (const [hoveredId, record] of [...activeHoveredRef.current.entries()]) {
+        if (record.element.isConnected) continue
+        const hasBox = record.rect.width > 0 && record.rect.height > 0
+        const insideRect = hasBox && event.clientX >= record.rect.left && event.clientX <= record.rect.right &&
+          event.clientY >= record.rect.top && event.clientY <= record.rect.bottom
+        const sameOwner = !!targetOwner && (targetOwner === hoveredId || isDesignDescendant(parentsRef.current, targetOwner, hoveredId) ||
+          (!!targetKey && targetKey === record.ownerKey))
+        if (hasBox ? insideRect : sameOwner) continue
+        activeHoveredRef.current.delete(hoveredId)
+        runPointerRef.current({ type: 'leave', id: hoveredId })
+      }
+    }
     const trackDragMove = (event: globalThis.PointerEvent) => {
+      releaseDetachedHover(event)
       const scrub = dragScrubRef.current
       if (!scrub || !scrub.started) return
       runPointerRef.current({ type: 'move', id: scrub.hotspotId, x: event.clientX, y: event.clientY })
     }
     const releaseStrayPress = (event: globalThis.PointerEvent) => {
+      releaseDetachedHover(event)
       if (dragScrubRef.current) {
         runPointerRef.current({ type: 'up', id: dragScrubRef.current.hotspotId })
       }
       if (activePressedRef.current.size === 0) return
       const pending = [...activePressedRef.current.entries()]
-      activePressedRef.current.clear()
       const targetOwner = (event.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-prototype-owner]')?.dataset.prototypeOwner
-      for (const [pressedId, buttonEl] of pending) {
-        runPointerRef.current({ type: 'up', id: pressedId })
-        const stillInsideByDom = !!targetOwner && (targetOwner === pressedId || isDesignDescendant(parentsRef.current, targetOwner, pressedId))
-        const rect = buttonEl.isConnected ? buttonEl.getBoundingClientRect() : null
-        const hasBox = !!rect && rect.width > 0 && rect.height > 0
-        const insideRect = hasBox && event.clientX >= rect!.left && event.clientX <= rect!.right &&
-          event.clientY >= rect!.top && event.clientY <= rect!.bottom
+      const targetKey = targetOwner ? prototypeNodeOwnerKey(settledRef.current, targetOwner) : undefined
+      for (const [pressedId, record] of pending) {
+        const pressedIdPresent = !!settledRef.current.nodes[pressedId]
+        const sameOwner = !!targetOwner && (targetOwner === pressedId ||
+          isDesignDescendant(parentsRef.current, targetOwner, pressedId) ||
+          (!!targetKey && !!record.ownerKey && targetKey === record.ownerKey))
+        const stillInsideByDom = !!targetOwner && (targetOwner === pressedId || sameOwner)
+        const rect = record.element.isConnected ? elementRect(record.element) : record.rect
+        const hasBox = rect.width > 0 && rect.height > 0
+        const insideRect = hasBox && event.clientX >= rect.left && event.clientX <= rect.right &&
+          event.clientY >= rect.top && event.clientY <= rect.bottom
         const outside = hasBox ? !insideRect : !stillInsideByDom
+        if (event.type === 'pointercancel') record.suppressClick = true
+        else if (hasBox && !insideRect) record.suppressClick = true
+        else if (!hasBox && targetOwner && targetOwner !== pressedId && !sameOwner && !pressedIdPresent) record.suppressClick = true
+        runPointerRef.current({ type: 'up', id: pressedId })
+        activePressedRef.current.delete(pressedId)
         if (outside && (activeHoveredRef.current.has(pressedId) || !!stateRef.current.maintainedInteractions?.[pressedId]?.some(m => m.trigger === 'while-hovering'))) {
           activeHoveredRef.current.delete(pressedId)
           runPointerRef.current({ type: 'leave', id: pressedId })
@@ -1213,7 +1167,11 @@ export function PrototypePlayer({
   const hotspotEvents = (id: string) => ({
     onPointerEnter: (event: PointerEvent<HTMLButtonElement>) => {
       if (event.currentTarget.disabled) return
-      activeHoveredRef.current.add(id)
+      activeHoveredRef.current.set(id, {
+        element: event.currentTarget,
+        rect: elementRect(event.currentTarget),
+        ownerKey: prototypeNodeOwnerKey(settledRef.current, id),
+      })
       runPointer({ type: 'enter', id })
     },
     onPointerLeave: (event: PointerEvent<HTMLButtonElement>) => {
@@ -1223,7 +1181,7 @@ export function PrototypePlayer({
       if (relatedOwner && relatedOwner !== id && isDesignDescendant(parentsRef.current, relatedOwner, id)) return
       activeHoveredRef.current.delete(id)
       runPointer({ type: 'leave', id })
-      for (const hoveredId of [...activeHoveredRef.current]) {
+      for (const hoveredId of activeHoveredRef.current.keys()) {
         if (hoveredId === relatedOwner) continue
         if (relatedOwner && isDesignDescendant(parentsRef.current, relatedOwner, hoveredId)) continue
         if (isDesignDescendant(parentsRef.current, id, hoveredId)) {
@@ -1234,7 +1192,16 @@ export function PrototypePlayer({
     },
     onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
       if (event.currentTarget.disabled) return
-      activePressedRef.current.set(id, event.currentTarget)
+      suppressSyntheticClickRef.current = null
+      suppressClickIdRef.current = undefined
+      cancelDragRevert()
+      const interactions = effectivePrototypeInteractions(settledRef.current, id)
+      activePressedRef.current.set(id, {
+        element: event.currentTarget,
+        rect: elementRect(event.currentTarget),
+        clickInteractions: interactions.filter(interaction => interaction.trigger === 'click'),
+        ownerKey: prototypeNodeOwnerKey(settledRef.current, id),
+      })
       event.currentTarget.setPointerCapture?.(event.pointerId)
       runPointer({ type: 'down', id, x: event.clientX, y: event.clientY })
     },
@@ -1243,8 +1210,8 @@ export function PrototypePlayer({
       runPointer({ type: 'move', id, x: event.clientX, y: event.clientY })
     },
     onPointerUp: (event: PointerEvent<HTMLButtonElement>) => {
-      activePressedRef.current.delete(id)
       runPointer({ type: 'up', id })
+      activePressedRef.current.delete(id)
       const rect = event.currentTarget.getBoundingClientRect()
       if (rect.width > 0 && rect.height > 0 &&
           (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) {
@@ -1255,16 +1222,33 @@ export function PrototypePlayer({
       }
     },
     onPointerCancel: () => {
+      const record = activePressedRef.current.get(id)
+      if (record) record.suppressClick = true
       activePressedRef.current.delete(id)
       runPointer({ type: 'up', id })
     },
-    onClick: () => runPointer({ type: 'click', id }),
+    onClick: () => {
+      if (pointer.current.suppressClick && suppressClickIdRef.current && suppressClickIdRef.current !== id) {
+        pointer.current.suppressClick = false
+        suppressClickIdRef.current = undefined
+      }
+      const suppressed = suppressSyntheticClickRef.current
+      if (suppressed && (suppressed.id === id ||
+          (!!suppressed.ownerKey && prototypeNodeOwnerKey(settledRef.current, id) === suppressed.ownerKey))) {
+        suppressSyntheticClickRef.current = null
+        return
+      }
+      runPointer({ type: 'click', id })
+    },
   })
   const dispatchRef = useRef<(id: string, trigger: Interaction['trigger'], only?: Interaction) => void>(() => {})
   const dispatch = (id: string, trigger: Interaction['trigger'], only?: Interaction) => {
     try {
-      previousScroll.current = { left: scroll.current?.scrollLeft ?? 0, top: scroll.current?.scrollTop ?? 0 }
-      setState(prototypeEvent(settledRef.current, stateRef.current, id, trigger, only))
+      captureScrollSnapshot()
+      const previous = stateRef.current
+      const next = prototypeEvent(settledRef.current, previous, id, trigger, only)
+      if (next !== previous) cancelDragRevert()
+      setState(next)
       setError('')
     } catch (e) {
       setError(String(e))
@@ -1272,12 +1256,21 @@ export function PrototypePlayer({
   }
   dispatchRef.current = dispatch
   useLayoutEffect(() => {
+    const previous = prevNavStateRef.current
+    prevNavStateRef.current = state
     if (!state.navigation) return
-    const point = state.navigation.preserveScroll ? previousScroll.current : { left: 0, top: 0 }
+    const result = applyScrollHistoryTransition(scrollHistoryRef.current, previous, state, scrollSnapshotRef.current)
+    scrollHistoryRef.current = result.stack
+    const point = result.scroll
     const element = scroll.current
-    if (!element) return
+    if (!element) {
+      scrollSnapshotRef.current = point
+      return
+    }
     element.scrollTo({ left: scrollX ? point.left : 0, top: scrollY || overflow === undefined ? point.top : 0, behavior: 'instant' })
-    setScrollPosition({ left: element.scrollLeft, top: element.scrollTop })
+    const applied = { left: element.scrollLeft, top: element.scrollTop }
+    scrollSnapshotRef.current = applied
+    setScrollPosition(applied)
   }, [state.navigation?.serial, overflow, scrollX, scrollY])
   useEffect(() => {
     const timers: number[] = []
@@ -1286,7 +1279,8 @@ export function PrototypePlayer({
         if (e.trigger === 'after-delay')
           timers.push(window.setTimeout(() => dispatchRef.current(id, e.trigger, e), e.delayMs || 0))
     return () => timers.forEach(clearTimeout)
-  }, [current, valuesKey])
+    // One schedule per entry: value/variant/layer changes must not restart it.
+  }, [current, state.navigation?.serial, restartEpoch])
   useEffect(() => {
     if (!state.scrollTarget) return
     const target = entries.find((e) => e.id === state.scrollTarget)
@@ -1325,7 +1319,7 @@ export function PrototypePlayer({
             })
           } else {
             const stopClock = startTransitionClock(state.transitionMs, t => {
-              const eased = prototypeEase(state.transitionEasing, t)
+              const eased = prototypeEase(state.transitionEasing, t, state.transitionSpringParams)
               setNestedOffsets(prev => {
                 const next = { ...prev }
                 for (const [ancId, move] of nestedTargets) {
@@ -1371,6 +1365,8 @@ export function PrototypePlayer({
     [doc, current, scrollX, scrollY, scrolls, sketch],
   )
   const fixedIds = useMemo(() => new Set(fixedViews?.ids ?? []), [fixedViews])
+  const fixedEntries = useMemo(() => fixedViews ? scene(fixedViews.fixed, page.id) : null, [fixedViews, page.id])
+  const fixedEntryTable = useMemo(() => fixedEntries ? new Map(fixedEntries.map(item => [item.id, item])) : undefined, [fixedEntries])
   const stickyBase = fixedViews?.main ?? visibleDoc
   const stickySplit = useMemo(
     () => (scrollX || scrollY) ? prototypeStickySplit(doc, stickyBase, current) : null,
@@ -1398,10 +1394,11 @@ export function PrototypePlayer({
       const hit = layer.layers.find(item => item.id === id && (item.id === layer.id || item.ancestors.includes(layer.id)))
       if (hit) return { ...hit.bounds, x: x + hit.bounds.x - layer.box.x, y: y + hit.bounds.y - layer.box.y }
     }
-    const bounds = descendants.has(id) && entries.find(e => e.id === id)?.bounds
+    const fixed = fixedIds.has(id)
+    const bounds = descendants.has(id) ? (fixed ? fixedEntryTable?.get(id)?.bounds : entries.find(e => e.id === id)?.bounds) : undefined
     if (bounds) return { ...bounds,
-      x: bounds.x - frame.x - (fixedIds.has(id) ? 0 : scrollPosition.left / zoom),
-      y: bounds.y - frame.y - (fixedIds.has(id) ? 0 : scrollPosition.top / zoom) }
+      x: bounds.x - frame.x - (fixed ? 0 : scrollPosition.left / zoom),
+      y: bounds.y - frame.y - (fixed ? 0 : scrollPosition.top / zoom) }
   }
   if (sketch) for (const layer of visibleOverlays) {
     const position = state.overlayPositions?.[layer.index]
@@ -1451,7 +1448,7 @@ export function PrototypePlayer({
       const frames: Uint8Array[] = []
       for (const timeMs of times) {
         const progress = Math.min(1, timeMs / Math.max(1, state.transitionMs))
-        const eased = prototypeEase(state.transitionEasing, progress)
+        const eased = prototypeEase(state.transitionEasing, progress, state.transitionSpringParams)
         const sampled = parseDocumentJson(animation_plan_sample_json(exportJson, exportFrom, exportTo, eased)) as DesignDocument
         const view = prototypeFrameView(sampled, exportTo)
         const rendered = await client.render(view.document, {
@@ -1485,9 +1482,15 @@ export function PrototypePlayer({
     // arbitrary frame keeps the current flow.
     if (!keepFlow && pageFlows.some(flow => flow.startNode === id)) setFlowStart(id)
     const next = presentation ? presentationFrame(snapshot.current, startPage, id) ?? id : id
+    cancelDragRevert()
+    const nextState = initialPrototype(snapshot.current, next, startPage, sketch)
+    scrollHistoryRef.current = []
+    scrollSnapshotRef.current = { left: 0, top: 0 }
+    prevNavStateRef.current = nextState
     setNestedOffsets({})
     setVideoAsset(null)
-    setState(initialPrototype(snapshot.current, next, startPage, sketch))
+    setState(nextState)
+    setRestartEpoch(epoch => epoch + 1)
     setError('')
     scroll.current?.scrollTo(0, 0)
     setScrollPosition({ left: 0, top: 0 })
@@ -1504,6 +1507,8 @@ export function PrototypePlayer({
       ? presentationFrame(snapshot.current, startPage, target.id) ?? target.id
       : target.id
     const fresh = initialPrototype(snapshot.current, next, startPage, sketch)
+    cancelDragRevert()
+    captureScrollSnapshot()
     setNestedOffsets({})
     setVideoAsset(null)
     setState({
@@ -2055,7 +2060,11 @@ export function PrototypePlayer({
           data-overflow={overflow ?? 'legacy'}
           data-zoom-percent={String(zoomPercent)}
           tabIndex={scrollX || scrollY ? 0 : undefined}
-          onScroll={event => setScrollPosition({ left: event.currentTarget.scrollLeft, top: event.currentTarget.scrollTop })}
+          onScroll={event => {
+            const position = { left: event.currentTarget.scrollLeft, top: event.currentTarget.scrollTop }
+            scrollSnapshotRef.current = position
+            setScrollPosition(position)
+          }}
           style={{
             overflowX: scrollX || contentWidth > width ? 'auto' : 'hidden',
             overflowY: scrollY || overflow === undefined && contentHeight > height || contentHeight > height ? 'auto' : 'hidden',
@@ -2238,12 +2247,12 @@ export function PrototypePlayer({
               return [...stickyVideos, ...stickyHotspots]
             })}
           </div>}
-          {fixedViews && <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2 }}>
+          {fixedViews && <div data-testid="prototype-fixed-layer" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2 }}>
             <div aria-hidden="true" style={{ position: 'absolute', inset: 0 }}>
               <StillFrame document={fixedViews.fixed} pageId={page.id} width={width} height={height}
                 x={-frame.x * zoom} y={-frame.y * zoom} zoom={zoom} />
             </div>
-            {entries
+            {(fixedEntries ?? [])
               .filter((e) => {
                 if (!fixedIds.has(e.id)) return false
                 const node = doc.nodes[e.id]
@@ -2264,15 +2273,15 @@ export function PrototypePlayer({
                     height={Math.max(1, node.height)}
                     transform={`matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - frame.x) * zoom},${(m[5] - frame.y) * zoom})`}
                     opacity={computeEffectiveLayerOpacity(doc, e, current, fill.opacity)}
-                    clipPath={computeVideoLocalClipPath(doc, entryTable, e, current, nested.ranges)}
+                    clipPath={computeVideoLocalClipPath(doc, fixedEntryTable ?? entryTable, e, current, nested.ranges)}
                     radii={node.radii}
                     runtime={state.mediaRuntime?.[e.id]}
                     onRuntimeSync={syncVideoRuntime}
                   />
                 )
               })}
-            {entries
-              .filter((e) => fixedIds.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
+            {(fixedEntries ?? [])
+              .filter((e) => fixedIds.has(e.id) && doc.nodes[e.id]?.visible !== false && effectivePrototypeInteractions(doc, e.id).length > 0)
               .map((e) => (
                 <button
                   type="button"
@@ -2304,9 +2313,17 @@ export function PrototypePlayer({
             // outside closes); a deleted default binding must not disable it.
             const closeOutside = sketch ? overlay?.interaction === 1 : (position?.closeOnOutsideClick !== undefined ? position.closeOnOutsideClick === true : (authoredOverlayBackdrop?.closeOnOutsideClick ?? true))
             const anchored = placed.find(p => p.layer.index === index)
-            const left = anchored ? anchored.x * zoom : origin === 'manual' ? (position?.x || 0) * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
+            const triggerAnchor = (position?.triggerId ? overlayAnchor(position.triggerId) : undefined) ??
+              (position?.triggerAnchor ? {
+                ...position.triggerAnchor,
+                x: position.triggerAnchor.x - (position.triggerId && fixedIds.has(position.triggerId) ? 0 : scrollPosition.left / zoom),
+                y: position.triggerAnchor.y - (position.triggerId && fixedIds.has(position.triggerId) ? 0 : scrollPosition.top / zoom),
+              } : undefined)
+            const manualX = (triggerAnchor?.x ?? 0) + (position?.x || 0)
+            const manualY = (triggerAnchor?.y ?? 0) + (position?.y || 0)
+            const left = anchored ? anchored.x * zoom : origin === 'manual' ? manualX * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
               ? width - box.width * zoom - padding : (width - box.width * zoom) / 2
-            const top = anchored ? anchored.y * zoom : origin === 'manual' ? (position?.y || 0) * zoom : origin.startsWith('top') ? padding : origin.startsWith('bottom')
+            const top = anchored ? anchored.y * zoom : origin === 'manual' ? manualY * zoom : origin.startsWith('top') ? padding : origin.startsWith('bottom')
               ? height - box.height * zoom - padding : (height - box.height * zoom) / 2
             return (
             <div
@@ -2337,7 +2354,7 @@ export function PrototypePlayer({
             >
               <div style={{ position: 'absolute', left, top, pointerEvents: position?.sketchHold ? 'none' : 'auto' }}>
                 <Overlay sketch={sketch} motion={position?.motion} doc={doc} id={id} pageId={pageId}
-                  entries={layers} box={box} zoom={zoom} valuesKey={valuesKey}
+                  entries={layers} box={box} zoom={zoom}
                   mediaRuntime={state.mediaRuntime} onRuntimeSync={syncVideoRuntime}
                   inactive={blockers.some(layer => layer.index > index)} blocked={owner => blockedOwner(owner, index)}
                   dispatch={dispatch} hotspotEvents={hotspotEvents} />
@@ -2872,326 +2889,3 @@ const StillFrame = memo(function StillFrame({ document, pageId, width, height, x
 }) {
   return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} suppressLoadingPlaceholder animation={animation ?? undefined} />
 })
-
-function PrototypeVideoLayer({
-  nodeId,
-  src,
-  poster,
-  fit,
-  width,
-  height,
-  transform,
-  opacity = 1,
-  clipPath,
-  radii,
-  runtime,
-  onRuntimeSync,
-  settings,
-}: {
-  nodeId: string
-  src: string
-  poster?: string
-  fit?: string
-  width: number
-  height: number
-  transform: string
-  opacity?: number
-  clipPath?: string
-  radii: readonly [number, number, number, number]
-  runtime?: PrototypeMediaRuntime
-  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean; ended?: boolean }) => void
-  settings?: import('./model').VideoPlaybackSettings
-}) {
-  const ref = useRef<HTMLVideoElement>(null)
-  const syncRef = useRef(onRuntimeSync)
-  syncRef.current = onRuntimeSync
-  const effectivePlaying = runtime ? runtime.playing : !!settings?.autoplay
-  const effectiveMuted = runtime ? runtime.muted : (settings?.muted ?? !!settings?.autoplay)
-  const effectiveLoop = settings?.loop ?? false
-  const trimStart = settings?.trimStart ?? 0
-  const trimEnd = settings?.trimEnd
-  const runtimeTimeRef = useRef(runtime?.currentTime ?? trimStart)
-  runtimeTimeRef.current = runtime?.currentTime ?? trimStart
-
-  useEffect(() => {
-    const video = ref.current!
-    let objectUrl: string | undefined
-    try {
-      objectUrl = isLocalVideoData(src) ? localVideoObjectUrl(src) : undefined
-    } catch {
-      objectUrl = undefined
-    }
-    if (objectUrl) {
-      video.src = objectUrl
-    } else if (src.startsWith('blob:')) {
-      video.src = src
-    } else {
-      video.removeAttribute('src')
-    }
-    return () => {
-      video.pause()
-      video.removeAttribute('src')
-      video.load()
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
-  }, [src])
-
-  useEffect(() => {
-    const video = ref.current!
-    const handleTimeUpdate = () => {
-      if (Number.isFinite(video.currentTime)) {
-        syncRef.current?.(nodeId, { currentTime: video.currentTime })
-      }
-    }
-    const handleEnded = () => {
-      const endTime = Number.isFinite(video.duration) ? video.duration : video.currentTime
-      syncRef.current?.(nodeId, { currentTime: Number.isFinite(endTime) ? endTime : 0, playing: false, ended: true })
-    }
-    video.addEventListener('timeupdate', handleTimeUpdate)
-    video.addEventListener('ended', handleEnded)
-    return () => {
-      video.removeEventListener('timeupdate', handleTimeUpdate)
-      video.removeEventListener('ended', handleEnded)
-    }
-  }, [nodeId])
-
-  useEffect(() => {
-    const video = ref.current!
-    const seek = () => {
-      const baseTime = runtimeTimeRef.current
-      const clamped = trimEnd !== undefined ? Math.min(Math.max(baseTime, trimStart), trimEnd) : Math.max(baseTime, trimStart)
-      if (Math.abs(video.currentTime - clamped) > 0.05) video.currentTime = clamped
-    }
-    if (video.readyState >= video.HAVE_METADATA) seek()
-    // Some media engines apply a pre-metadata seek only once metadata is ready.
-    video.addEventListener('loadedmetadata', seek)
-    return () => video.removeEventListener('loadedmetadata', seek)
-  }, [src, runtime?.seekSerial, trimStart, trimEnd])
-
-  useEffect(() => {
-    const video = ref.current!
-    if (trimStart <= 0 && trimEnd === undefined) return
-    const onTimeUpdate = () => {
-      if (trimEnd !== undefined && video.currentTime >= trimEnd) {
-        if (effectiveLoop) {
-          video.currentTime = trimStart
-          void video.play()?.catch(() => {})
-        } else {
-          video.pause()
-          video.currentTime = trimEnd
-          syncRef.current?.(nodeId, { currentTime: trimEnd, playing: false, ended: true })
-        }
-      }
-    }
-    video.addEventListener('timeupdate', onTimeUpdate)
-    return () => video.removeEventListener('timeupdate', onTimeUpdate)
-  }, [trimStart, trimEnd, effectiveLoop])
-
-  useEffect(() => {
-    const video = ref.current!
-    if (effectivePlaying) {
-      void video.play()?.catch(() => { /* Playback may require a user gesture. */ })
-    } else {
-      video.pause()
-    }
-  }, [src, effectivePlaying])
-
-  const objectFit = fit === 'contain' ? 'contain' : fit === 'stretch' ? 'fill' : 'cover'
-  return (
-    <video
-      ref={ref}
-      data-testid={`prototype-video-${nodeId}`}
-      data-playing={String(effectivePlaying)}
-      data-current-time={String(runtime?.currentTime ?? trimStart)}
-      data-muted={String(effectiveMuted)}
-      data-loop={String(effectiveLoop)}
-      poster={poster}
-      autoPlay={!!settings?.autoplay}
-      loop={effectiveLoop}
-      muted={effectiveMuted}
-      playsInline
-      style={{
-        position: 'absolute',
-        left: 0,
-        top: 0,
-        width,
-        height,
-        transformOrigin: '0 0',
-        transform,
-        opacity,
-        clipPath,
-        objectFit,
-        borderRadius: `${radii[0]}px ${radii[1]}px ${radii[2]}px ${radii[3]}px`,
-        pointerEvents: 'none',
-        zIndex: 1,
-      }}
-    />
-  )
-}
-
-function Overlay({
-  sketch,
-  motion,
-  doc,
-  id,
-  pageId,
-  entries,
-  box,
-  zoom,
-  valuesKey,
-  mediaRuntime,
-  onRuntimeSync,
-  inactive = false,
-  blocked,
-  dispatch,
-  hotspotEvents,
-}: {
-  sketch: boolean
-  motion?: SketchOverlayMotion
-  doc: DesignDocument
-  id: string
-  pageId: string
-  entries: ReturnType<typeof scene>
-  box: ReturnType<typeof scene>[number]['bounds']
-  zoom: number
-  valuesKey: string
-  mediaRuntime?: Record<string, PrototypeMediaRuntime>
-  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean; ended?: boolean }) => void
-  inactive?: boolean
-  blocked: (id: string) => boolean
-  dispatch: (id: string, trigger: Interaction['trigger'], only?: Interaction) => void
-  hotspotEvents: (id: string) => DOMAttributes<HTMLButtonElement>
-}) {
-  const { tr } = useProfessionalDialogText()
-  const parents = useMemo(() => allParents(doc), [doc])
-  const overlayData = useMemo(() => {
-    const nodes = { ...doc.nodes }
-    const children = new Set<string>()
-    const visit = (target: string) => {
-      const node = doc.nodes[target]
-      if (!node || node.visible === false) return
-      children.add(target)
-      node.children.forEach(visit)
-    }
-    visit(id)
-    let at = id
-    while (parents.has(at)) {
-      const parent = parents.get(at)!,
-        siblings = nodes[parent]?.children || doc.pages.find((p) => p.id === parent)!.children
-      for (const sibling of siblings)
-        if (sibling !== at) nodes[sibling] = { ...nodes[sibling], visible: false }
-      at = parent
-    }
-    return { nodes, children }
-  }, [doc, id, parents])
-  const { nodes, children } = overlayData
-  const overlayEntryTable = useMemo(() => new Map(entries.map(item => [item.id, item])), [entries])
-  const transparent = useMemo(() => shouldUseTransparentOverlay(doc, nodes[id], sketch), [doc, id, nodes, sketch])
-  const element = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const el = element.current, host = el?.closest<HTMLElement>('[data-prototype-overlay]')
-    if (!el?.animate || !host || !motion?.duration || motion.style === 'none' || reducedMotionRequested()) return
-    const { style, duration, easing } = motion
-    const own = el.getBoundingClientRect(), view = host.getBoundingClientRect()
-    const x = style === 'slide-left' ? view.left - own.right : style === 'slide-right' ? view.right - own.left : 0
-    const y = style === 'slide-top' ? view.top - own.bottom : style === 'slide-bottom' ? view.bottom - own.top : 0
-    const frames = Array.from({ length: 61 }, (_, i) => {
-      const progress = prototypeEase(easing, i / 60)
-      return style === 'dissolve' ? { opacity: Math.max(0, Math.min(1, progress)) }
-        : { transform: `translate(${x * (1 - progress)}px, ${y * (1 - progress)}px)` }
-    })
-    const animation = el.animate(frames, { duration })
-    return () => animation.cancel()
-  }, [id, motion?.serial])
-  const dispatchRef = useRef(dispatch)
-  dispatchRef.current = dispatch
-  useEffect(() => {
-    if (inactive) return
-    const timers: number[] = []
-    for (const target of children)
-      for (const e of effectivePrototypeInteractions(doc, target))
-        if (e.trigger === 'after-delay')
-          timers.push(window.setTimeout(() => dispatchRef.current(target, e.trigger, e), e.delayMs || 0))
-    return () => timers.forEach(clearTimeout)
-  }, [id, valuesKey, inactive])
-  return (
-    <div
-      className="prototype-overlay"
-      ref={element}
-      data-overlay-motion-style={motion?.style}
-      data-overlay-motion-duration={motion?.duration}
-      style={{
-        position: 'relative',
-        width: box.width * zoom,
-        height: box.height * zoom,
-        background: transparent || sketch ? 'transparent' : 'white',
-        boxShadow: sketch || transparent ? undefined : '0 8px 40px #0005',
-        filter: !sketch && transparent ? 'drop-shadow(0 12px 32px rgba(0, 0, 0, 0.28))' : undefined,
-      }}
-    >
-      {transparent ? <TransparentOverlay doc={doc} id={id} pageId={pageId} box={box} zoom={zoom} /> :
-      <KernelSurface
-        document={{ ...doc, nodes }}
-        pageId={pageId}
-        width={Math.ceil(box.width * zoom)}
-        height={Math.ceil(box.height * zoom)}
-        view={{ x: -box.x * zoom, y: -box.y * zoom, zoom }}
-        grid={false}
-        suppressLoadingPlaceholder
-      />}
-      {entries
-        .filter((e) => {
-          if (!children.has(e.id)) return false
-          const node = doc.nodes[e.id]
-          return !!node?.visible && node.fills.some((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)
-        })
-        .map((e) => {
-          const node = doc.nodes[e.id]
-          const fill = node.fills.find((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)!
-          const m = e.matrix
-          return (
-            <PrototypeVideoLayer
-              key={`overlay-video-${e.id}`}
-              nodeId={e.id}
-              src={fill.video!}
-              poster={fill.image}
-              fit={fill.fit}
-              width={Math.max(1, node.width)}
-              height={Math.max(1, node.height)}
-              transform={`matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - box.x) * zoom},${(m[5] - box.y) * zoom})`}
-              opacity={computeEffectiveLayerOpacity(doc, e, id, fill.opacity)}
-              clipPath={computeVideoLocalClipPath(doc, overlayEntryTable, e, id)}
-              radii={node.radii}
-              runtime={mediaRuntime?.[e.id]}
-              onRuntimeSync={onRuntimeSync}
-            />
-          )
-        })}
-      {entries
-        .filter((e) => children.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
-        .map((e) => {
-          const m = e.matrix
-          return (
-            <button
-              type="button"
-              key={e.id}
-              className="prototype-hotspot"
-              aria-label={doc.nodes[e.id].name || tr('弹层交互')}
-              data-prototype-owner={e.id}
-              disabled={blocked(e.id)}
-              style={{
-                position: 'absolute',
-                left: 0,
-                top: 0,
-                width: doc.nodes[e.id].width,
-                height: doc.nodes[e.id].height,
-                transformOrigin: '0 0',
-                transform: `matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - box.x) * zoom},${(m[5] - box.y) * zoom})`,
-              }}
-              {...hotspotEvents(e.id)}
-            />
-          )
-        })}
-    </div>
-  )
-}

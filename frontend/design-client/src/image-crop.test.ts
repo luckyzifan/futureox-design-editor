@@ -8,8 +8,11 @@ import {
   materializedImageTransform,
   panImageTransform,
   resizeImageTransform,
+  rotateImageTransform,
+  imageCursorMatrix,
 } from './image-crop'
 import type { Matrix } from './model'
+import { rotatedResizeCursor } from './rotated-cursor'
 
 const stretch = { fit: 'stretch' as const }
 
@@ -117,4 +120,43 @@ describe('image crop math (kernel ImageCoordinates convention)', () => {
     expect(() => cropImageNode(node, stretch, { x: 0, y: 0, width: 0, height: 50 })).toThrow()
     expect(() => imageUvTransform({ fit: 'cover' }, 100, 100)).toThrow()
   })
+})
+
+
+test('rotating a 16:9 Fill image in a 400x200 frame covers with uniform scale and restores after 4 turns', () => {
+  const width = 400, height = 200
+  const cover = materializedImageTransform({ fit: 'cover' }, width, height, { width: 1600, height: 900 })
+  expect(imageFrameSize(cover, width, height)).toEqual({ width: 400, height: 225 })
+  let transform = cover
+  for (let turn = 1; turn <= 4; turn++) {
+    transform = rotateImageTransform(transform, width, height, true)
+    const size = imageFrameSize(transform, width, height)
+    expect(size.width / size.height).toBeCloseTo(16 / 9, 8)
+    const pixels = imagePixelMatrix(transform, width, height)
+    const corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => ({
+      x: pixels[0] * u + pixels[2] * v + pixels[4],
+      y: pixels[1] * u + pixels[3] * v + pixels[5],
+    }))
+    const spanX = Math.max(...corners.map(p => p.x)) - Math.min(...corners.map(p => p.x))
+    const spanY = Math.max(...corners.map(p => p.y)) - Math.min(...corners.map(p => p.y))
+    if (turn % 2 === 1) {
+      expect(spanX).toBeCloseTo(400, 6)
+      expect(spanY).toBeCloseTo(6400 / 9, 6)
+    } else {
+      expect(spanX).toBeCloseTo(400, 6)
+      expect(spanY).toBeCloseTo(225, 6)
+    }
+  }
+  const restored = imageFrameSize(transform, width, height)
+  expect(restored.width).toBeCloseTo(400, 6)
+  expect(restored.height).toBeCloseTo(225, 6)
+})
+
+test('crop handle cursors follow the rotated image placement, not only the node matrix', () => {
+  const identity: Matrix = [1, 0, 0, 1, 0, 0]
+  const rotated = rotateImageTransform(identity, 100, 100, true)
+  const matrix = imageCursorMatrix(identity, rotated, 100, 100)
+  expect(rotatedResizeCursor(1, 0, matrix)).toBe('ns-resize')
+  expect(rotatedResizeCursor(0, 1, matrix)).toBe('ew-resize')
+  expect(rotatedResizeCursor(1, 1, matrix)).toBe('nesw-resize')
 })

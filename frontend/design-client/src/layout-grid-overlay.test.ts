@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { blank, node, defaultLayoutGrid } from './model'
-import { layoutGridRectangles } from './grid-overlay'
+import { layoutGridGuideLines, layoutGridRectangles } from './grid-overlay'
 
 const documentWithFrame = (width: number, height: number) => {
   const d = blank()
@@ -59,4 +59,40 @@ test('fixed and auto guides keep their section sizes when the frame changes', ()
   frame.height = 1000
   expect(layoutGridRectangles(row, frame.id, d).map(rect => [rect.y,rect.height]))
     .toEqual([[0,300],[330,300],[660,300],[990,10]])
+})
+
+test('dense 8px and 16px uniform grids on a 1440x900 frame render bounded boundary lines', () => {
+  const { d, frame } = documentWithFrame(1440, 900)
+  for (const size of [8, 16]) {
+    frame.layoutGrid = { ...defaultLayoutGrid(), axis: 'uniform', alignment: 'start', sectionSize: size,
+      count: 0, gutter: 0, margin: 0 }
+    const lines = layoutGridRectangles(frame.layoutGrid, frame.id, d)
+    expect(lines.length).toBeGreaterThan(0)
+    expect(lines.length).toBeLessThan(400)
+    expect(lines.every(rect => rect.width <= 1e-9 || rect.height <= 1e-9)).toBe(true)
+    expect(lines.some(rect => rect.width > 0 && rect.height <= 1e-9)).toBe(true)
+    expect(lines.some(rect => rect.height > 0 && rect.width <= 1e-9)).toBe(true)
+  }
+  frame.layoutGrid = { ...defaultLayoutGrid(), axis: 'uniform', alignment: 'start', sectionSize: 32,
+    count: 0, gutter: 0, margin: 0 }
+  const cells = layoutGridRectangles(frame.layoutGrid, frame.id, d)
+  expect(cells.length).toBeGreaterThan(0)
+  expect(cells.every(cell => cell.width > 0 && cell.height > 0)).toBe(true)
+})
+
+test('layout grid guide lines expose column and row boundaries for snapping', () => {
+  const { d, frame } = documentWithFrame(300, 200)
+  frame.transform = [1, 0, 0, 1, 40, 30]
+  frame.layoutGrid = { ...defaultLayoutGrid(), axis: 'column', count: 3, gutter: 20, margin: 30 }
+  const track = (300 - 60 - 40) / 3
+  const vertical = layoutGridGuideLines(frame.layoutGrid, frame.id, d)
+  expect(vertical.every(line => line.width === 0 && line.height === 200)).toBe(true)
+  expect(vertical.map(line => Math.round(line.x * 1000) / 1000)).toContain(70)
+  expect(vertical.map(line => Math.round(line.x * 1000) / 1000)).toContain(Math.round((40 + 30 + track + 20) * 1000) / 1000)
+  frame.layoutGrid = { ...defaultLayoutGrid(), axis: 'row', count: 2, gutter: 10, margin: 20 }
+  const horizontal = layoutGridGuideLines(frame.layoutGrid, frame.id, d)
+  expect(horizontal.every(line => line.height === 0 && line.width === 300)).toBe(true)
+  expect(horizontal.map(line => line.y)).toContain(50)
+  frame.layoutGrid = { ...defaultLayoutGrid(), axis: 'column', visible: false }
+  expect(layoutGridGuideLines(frame.layoutGrid, frame.id, d)).toEqual([])
 })

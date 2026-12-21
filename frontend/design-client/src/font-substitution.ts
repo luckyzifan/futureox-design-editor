@@ -1,7 +1,7 @@
 import type { Editor } from './engine'
 import { BUNDLED_NOTO_SANS_SC, suggestFontFace, type FontFaceInfo, type FontScript, type SuggestionKind } from './font-catalog'
 import { bundledCjkFaceById, bundledCjkFontId } from './bundled-cjk-fonts'
-import { fontTargets, withFontResource, type FontEditResult } from './font-management'
+import { applySharedTextStyleFont, detachTextStyle, fontTargets, withFontResource, type FontEditOptions, type FontEditResult } from './font-management'
 import { preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved, type FontResource } from './font-matching'
 import { defaultTextStyle, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
@@ -26,7 +26,7 @@ const blocked = (message: string): FontEditResult => ({ status: 'blocked', chang
 /** Confirm a missing source name onto a document font id, including the
  * built-in face. Original names stay in fontSources; `resolved` is what
  * clears the missing-font warning when the substitute is still `default`. */
-export function applyFontSubstitutions(document: DesignDocument, decisions: readonly FontDecision[]) {
+export function applyFontSubstitutions(document: DesignDocument, decisions: readonly FontDecision[], options: FontEditOptions = {}) {
   const byName = new Map<string, string>()
   for (const decision of decisions) {
     if (!decision.name || decision.name.length > 512 || decision.fontId.length > 128) continue
@@ -36,7 +36,7 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
   for (const fontId of byName.values()) {
     if (fontId !== 'default' && !Object.hasOwn(document.fonts || {}, fontId)) throw Error('字体资源不存在，请重新选择')
   }
-  const targets = fontTargets(document, { kind: 'document' })
+  const targets = fontTargets(document, { kind: 'document' }, { detachSharedStyle: true })
   let changedNodes = 0
   let changedReferences = 0
   let deferredInherited = 0
@@ -44,6 +44,7 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
     const node = document.nodes[target.id]
     const source = sourceFonts(document, node)
     const base = node.textStyle?.fontId ?? 'default'
+    const linkedStyleId = node.styleRefs?.textStyle
     const styleName = target.style && typeof source.style === 'string' ? source.style : undefined
     const styleDecision = styleName ? byName.get(styleName) : undefined
     // A style-only override cannot pin inherited runs. Leave the base unmatched
@@ -72,36 +73,43 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
       if (target.runs) preserveUnmatchedSourceRuns(node, source)
       if (node.textStyle) node.textStyle.fontId = styleDecision
       else node.textStyle = { ...defaultTextStyle(), fontId: styleDecision }
+      if (linkedStyleId && !options.detachSharedStyle) applySharedTextStyleFont(document, linkedStyleId, styleDecision)
       resolved.push(styleName)
       changed++
     }
     changed += resolveSourceFonts(document, node, source, resolved)
-    if (changed) { changedNodes++; changedReferences += changed }
+    if (changed) {
+      if (options.detachSharedStyle && linkedStyleId) detachTextStyle(node)
+      changedNodes++; changedReferences += changed
+    }
   }
   return { ...targets, changedNodes, changedReferences, deferredInherited }
 }
 
-export function substituteMissingFonts(editor: Editor, decisions: readonly FontDecision[]): FontEditResult {
+export function substituteMissingFonts(editor: Editor, decisions: readonly FontDecision[], options: FontEditOptions = {}): FontEditResult {
   if (!commitPendingEdits(editor)) return blocked(editor.state.message)
   if (!decisions.length) return blocked('没有可替换的缺失字体')
   let changedNodes = 0
   let changedReferences = 0
   let deferredInherited = 0
-  const targets = fontTargets(editor.state.doc, { kind: 'document' })
+  const targets = fontTargets(editor.state.doc, { kind: 'document' }, { detachSharedStyle: true })
   const change = editor.change('替换缺失字体', document => {
-    // Attach confirmed bundled faces first so the substitution below can point
-    // at a real document resource. Only the exact shipped digest is accepted.
+    // Attach confirmed document resources first so the substitution below can
+    // point at a real resource. Bundled CJK faces must match the exact shipped
+    // digest and size; local faces are validated by the kernel document check.
     for (const decision of decisions) {
       if (!decision.resource) continue
       const face = bundledCjkFaceById(decision.fontId)
-      const decoded = Math.floor((decision.resource.data.length * 3) / 4)
-      if (!face || bundledCjkFontId(face) !== decision.fontId || decision.resource.index !== 0 ||
-          decoded > face.bytes + 2) {
-        throw Error('内置字体资源与字体标识不匹配')
+      if (face) {
+        const decoded = Math.floor((decision.resource.data.length * 3) / 4)
+        if (bundledCjkFontId(face) !== decision.fontId || decision.resource.index !== 0 ||
+            decoded > face.bytes + 2) {
+          throw Error('内置字体资源与字体标识不匹配')
+        }
       }
       document.fonts = withFontResource(document.fonts, decision.fontId, decision.resource)
     }
-    const applied = applyFontSubstitutions(document, decisions)
+    const applied = applyFontSubstitutions(document, decisions, options)
     changedNodes = applied.changedNodes
     changedReferences = applied.changedReferences
     deferredInherited = applied.deferredInherited

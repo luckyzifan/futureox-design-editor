@@ -84,3 +84,16 @@ test('paint row keyboard ownership matches only row descendants', () => {
   expect(paintRowOwnsKeyboard({ closest: () => null } as unknown as EventTarget)).toBe(false)
   expect(paintRowOwnsKeyboard(null)).toBe(false)
 })
+
+
+test('#4487 copied P3 paint rows downgrade for unmanaged documents and keep P3 when managed',()=>{
+ const source = layer()
+ source.fills[0] = { ...paint('#ffffff'), color: 'color(display-p3 1 0 0)' }
+ copyPaintRow('fills', source.fills[0])
+ const unmanaged: DesignNode = { ...layer(), fills: [], strokes: [] }
+ expect(appendCopiedPaintRow(unmanaged, 'fills', false)).toBe(0)
+ expect(unmanaged.fills[0].color).toBe('#ff0000')
+ const managed: DesignNode = { ...layer(), fills: [], strokes: [] }
+ expect(appendCopiedPaintRow(managed, 'fills', true)).toBe(0)
+ expect(managed.fills[0].color).toBe('color(display-p3 1 0 0)')
+})

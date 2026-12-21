@@ -106,7 +106,7 @@ The table below is the earlier worker subset. The Plugins panel list is the rich
 | `node.parent` | supported | Page, container, document root, or null. |
 | `node.children` | supported | A snapshot array. Only frames, sections, groups, and pages accept children. |
 | `node.appendChild` | supported | Moves the node. Coordinates stay parent-local. |
-| `node.insertChild` | supported | Index is the final index after the node leaves its old parent. |
+| `node.insertChild` | supported | Index addresses the current sibling list; the end position appends and only out-of-range indexes throw. |
 | `node.remove` | supported | Deletes the subtree. |
 | `node.clone` | supported | Deep-clones ordinary geometry. Components and boolean nodes throw. |
 | `node.fills` | partial | SOLID, GRADIENT_LINEAR, GRADIENT_RADIAL, GRADIENT_ANGULAR, GRADIENT_DIAMOND, and IMAGE. Any other paint throws on read and on write, and the node is left unchanged. Gradient handles are an angle plus stops, not full gradientTransform fidelity. |

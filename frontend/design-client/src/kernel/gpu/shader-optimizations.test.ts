@@ -75,6 +75,11 @@ describe('shader optimizations & regression guards', () => {
     expect(uniforms[7]).toBeCloseTo(12) // 30 * temperature
     expect(uniforms[8]).toBeCloseTo(0.5) // exposure
     expect(uniforms[12]).toBeCloseTo(3) // mBase
+    expect(uniforms[13]).toBe(0) // gamma-encoded Display P3 float domain
+    expect(packImageAdjustUniforms({
+      exposure: 0.5, contrast: -0.25, temperature: 0.4, tint: -0.2,
+      highlights: 0.3, shadows: -0.1, color: 0.6, highlightShadowThreshold: 0.5,
+    }, true)[13]).toBe(1) // linear working-space float domain
 
     expect(imageAdjustWgsl('rgba8unorm')).toContain('texture_storage_2d<rgba8unorm, write>')
     expect(imageAdjustWgsl('rgba32float')).toContain('texture_storage_2d<rgba32float, write>')

@@ -329,6 +329,7 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
           allowRunningInsecureContent: false,
           preload: preloadPath,
           session: pluginSession,
+          v8CacheOptions: 'bypassHeatCheck',
         },
       })
       if (platform === 'linux') opened.setMenuBarVisibility?.(false)

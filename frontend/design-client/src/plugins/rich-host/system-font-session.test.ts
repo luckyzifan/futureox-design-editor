@@ -93,6 +93,20 @@ describe('system font session', () => {
     expect(conflictEditor.state.doc.fonts?.['font:sys:inter-regular'].data).toBe(poppins.toString('base64'))
   })
 
+  it('imports an extracted collection face at its returned buffer index instead of its catalog index (#4453)', () => {
+    const { editor, session: value } = session(undefined)
+    const sourceFace = { id: 'sys-collection-medium', family: 'Collection Sans', style: 'Medium', index: 5, sourceIndex: 5, weight: 500, italic: false }
+    const job = { id: 'font-1', family: 'Collection Sans', style: 'Medium' }
+    const imported = value.importSystemFont(job, ttf().toString('base64'), sourceFace, 0)
+    expect(imported.id).toBe('font:sys:collection-sans-medium')
+    expect(() => value.importSystemFont({ ...job, style: 'Bold' }, ttf().toString('base64'), { ...sourceFace, id: 'bad', style: 'Bold' }, 5))
+      .toThrow(/face index does not exist/i)
+    const text = stageText(value, 'Collection Sans', 'Medium')
+    value.flush()
+    expect(editor.state.doc.nodes[text].textStyle?.fontId).toBe(imported.id)
+    expect(editor.state.doc.fonts?.[imported.id].index).toBe(0)
+  })
+
   it('drops an unused pending system font import when the plugin turn is abandoned', () => {
     const { editor, session: value } = session({ list: async () => [face], read: async () => null })
     const version = editor.state.version

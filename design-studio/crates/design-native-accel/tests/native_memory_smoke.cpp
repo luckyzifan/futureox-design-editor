@@ -14,6 +14,7 @@
 #include "platform_shm.h"
 #include "scanline_simd.hpp"
 #include "png_filter_simd.h"
+#include "sha1_hw.h"
 #include "sha256_hw.h"
 #include "spatial_simd.hpp"
 #include "vector_color_simd.hpp"
@@ -288,6 +289,37 @@ static void exercise_scanners_and_sha() {
     futureox_sha256_blocks(state, block, 1, 1);
     futureox_sha256_blocks(state, block, 1, 0);
     CHECK(state[0] != 0u);
+
+    // SHA-1 hardware vs portable C11 parity, NIST vectors and NULL/zero safety.
+    static const uint8_t sha1_abc[20] = {
+        0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a,
+        0xba, 0x3e, 0x25, 0x71, 0x78, 0x50, 0xc2, 0x6c,
+        0x9c, 0xd0, 0xd8, 0x9d,
+    };
+    static const uint8_t sha1_empty[20] = {
+        0xda, 0x39, 0xa3, 0xee, 0x5e, 0x6b, 0x4b, 0x0d,
+        0x32, 0x55, 0xbf, 0xef, 0x95, 0x60, 0x18, 0x90,
+        0xaf, 0xd8, 0x07, 0x09,
+    };
+    uint8_t sha1_hw[20], sha1_scalar[20];
+    futureox_sha1_digest(abc, sizeof(abc), sha1_hw);
+    futureox_sha1_scalar(abc, sizeof(abc), sha1_scalar);
+    CHECK(std::memcmp(sha1_hw, sha1_abc, 20) == 0);
+    CHECK(std::memcmp(sha1_hw, sha1_scalar, 20) == 0);
+    futureox_sha1_digest(nullptr, 0, sha1_hw);
+    futureox_sha1_scalar(nullptr, 0, sha1_scalar);
+    CHECK(std::memcmp(sha1_hw, sha1_empty, 20) == 0);
+    CHECK(std::memcmp(sha1_hw, sha1_scalar, 20) == 0);
+    futureox_sha1_digest(abc, sizeof(abc), nullptr);
+    futureox_sha1_scalar(abc, sizeof(abc), nullptr);
+    for (size_t len : {0u, 1u, 3u, 55u, 56u, 63u, 64u, 65u, 127u, 128u, 129u, 257u, 4099u}) {
+        std::vector<uint8_t> msg(len);
+        for (size_t i = 0; i < len; ++i) msg[i] = static_cast<uint8_t>(i * 37u + 11u);
+        futureox_sha1_digest(msg.empty() ? nullptr : msg.data(), len, sha1_hw);
+        futureox_sha1_scalar(msg.empty() ? nullptr : msg.data(), len, sha1_scalar);
+        CHECK(std::memcmp(sha1_hw, sha1_scalar, 20) == 0);
+    }
+    CHECK(futureox_sha1_hw_supported() == 0 || futureox_sha1_hw_supported() == 1);
 }
 
 static void exercise_platform_bridges() {

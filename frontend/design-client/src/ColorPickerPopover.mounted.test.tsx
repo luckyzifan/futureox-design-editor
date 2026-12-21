@@ -20,6 +20,7 @@ import { DesktopSession } from './desktop-session'
 import type { DesktopBridge } from './desktop'
 import { interfacePreference } from './interface-preference'
 import { emptySystem, setVariableMode } from './design-system'
+import { recentColorsStore } from './recent-colors'
 import { decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
 import * as videoFill from './local-video-fill'
 const bootstrap = await vi.hoisted(async () => {
@@ -739,4 +740,25 @@ test('Sketch shows a bound fill on one layer and detaching keeps its color and h
   expect(variable()).toBe('Colors / Brand/Spice')
   await act(async () => { editor.redo() })
   expect(variable()).toBeUndefined()
+})
+
+
+test('#4487 recent P3 swatch in an unmanaged document downgrades instead of freezing the picker', async () => {
+  recentColorsStore.clear()
+  recentColorsStore.record('color(display-p3 1 0 0)')
+  try {
+    await open()
+    const recent = document.querySelector<HTMLButtonElement>('[data-testid="recent-colors-grid"] button')!
+    expect(recent).toBeTruthy()
+    expect(recent.title).toBe('color(display-p3 1 0 0)')
+    await click(recent)
+    expect(editor.state.doc.nodes[id].fills[0].color).toBe('#ff0000')
+    expect(dialog()?.querySelector('[aria-invalid="true"]')).toBeNull()
+    let accepted = false
+    await act(async () => { accepted = pointer(document.getElementById('outside')!, 'pointerdown') })
+    expect(accepted).toBe(true)
+    expect(dialog()).toBe(null)
+  } finally {
+    recentColorsStore.clear()
+  }
 })

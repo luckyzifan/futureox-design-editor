@@ -184,15 +184,17 @@ mod tests {
         let caret = fonts.caret_at(&n, 4).unwrap();
         assert!(caret.tilt);
         assert!(
-            (caret.x - 10.0).abs() < 1.5,
-            "caret x follows the vertical path: {caret:?}"
+            caret.x > 10.0 + glyph.size * 0.5,
+            "caret x sits at glyph top along the vertical path normal: {caret:?}"
         );
         assert!(
             caret.y > 40.0 && caret.y < 90.0,
             "caret y advances along the path: {caret:?}"
         );
-        // Text-path carets are positioned on the path baseline, so the hit
-        // point is the caret origin rather than a half-line-box offset.
+        assert!(
+            (caret.height - layout.lines[0].height).abs() < 1e-6,
+            "path caret keeps the full line height: {caret:?}"
+        );
         assert_eq!(fonts.hit_caret(&n, caret.x, caret.y).unwrap(), 4);
         let centre = pose.point(Point::new(
             glyph.x + glyph.advance / 2.0,
@@ -203,6 +205,37 @@ mod tests {
         // The flat pre-fix baseline sits at y = 0; hitting there must not
         // resolve to the middle of the rendered vertical run.
         assert_ne!(fonts.hit_caret(&n, 60.0, 10.0).unwrap(), 5);
+    }
+
+    #[test]
+    fn horizontal_path_caret_uses_glyph_top_above_the_baseline() {
+        let fonts = loaded_fonts();
+        let horizontal = json!({
+            "vertices": [{"id": "a", "x": 0.0, "y": 50.0}, {"id": "b", "x": 300.0, "y": 50.0}],
+            "edges": [{"id": "e", "from": "a", "to": "b"}]
+        });
+        let n: Node = serde_json::from_value(json!({
+            "id": "p",
+            "kind": "text",
+            "text": "ABCDEFGH",
+            "width": 300.0,
+            "height": 80.0,
+            "fontSize": 18.0,
+            "textPath": { "offset": 0.0, "normal": 0.0, "reverse": false, "network": horizontal }
+        }))
+        .unwrap();
+        let layout = fonts.node_layout(&n, Some(n.width)).unwrap();
+        let line = &layout.lines[0];
+        let ascent = line.height - line.baseline_offset.unwrap();
+        let caret = fonts.caret_at(&n, 4).unwrap();
+        assert!(caret.tilt);
+        assert!(
+            (caret.y - (50.0 - ascent)).abs() < 1e-6,
+            "horizontal path caret y is the glyph top above baseline 50: {caret:?}"
+        );
+        assert!(caret.y < 40.0, "caret must not sit on/below the path baseline: {caret:?}");
+        assert_eq!(fonts.hit_caret(&n, caret.x, caret.y).unwrap(), 4);
+        assert_eq!(fonts.hit_caret(&n, caret.x, caret.y + caret.height / 2.0).unwrap(), 4);
     }
 
     #[test]

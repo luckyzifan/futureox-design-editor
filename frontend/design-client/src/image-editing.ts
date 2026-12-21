@@ -11,7 +11,7 @@ import {
   type Paint,
   type Point,
 } from './model'
-import type { Editor } from './engine'
+import type { CommittedEditReceipt, Editor } from './engine'
 import { canvasDropFrame } from './canvas-drop'
 import { apply, inverse, worldMatrix } from './geometry'
 
@@ -65,6 +65,13 @@ export function applyImageFillMode(p: Paint, mode: ImageFillMode): Paint {
     ...rest,
     fit: mode === 'fit' ? 'contain' : 'cover',
   }
+}
+
+/** Replace the image payload while preserving Fit/Tile/Crop placement and all
+ * authored adjustments; video-only fields are dropped for a still image. */
+export function replaceImageFill(paint: Paint, imageUri: string): Paint {
+  const { video: _video, videoSettings: _videoSettings, ...rest } = paint
+  return { ...rest, image: imageUri, fit: paint.fit ?? 'cover' }
 }
 
 /** Update one image adjustment slider in percent [-100, 100]; removes identity object. */
@@ -135,6 +142,9 @@ export function requestImageCrop(editor: Editor, nodeId: string, paintId?: strin
   if (!n || n.locked) return false
   const fill = n.fills.find(f => f.kind === 'image' && f.visible && f.image && (paintId === undefined || f.id === paintId))
   if (!fill) return false
+  if (!activeCropTarget || activeCropTarget.nodeId !== nodeId || activeCropTarget.paintId !== fill.id) {
+    cropCommittedReceipts = []
+  }
   rememberCropBaseline(nodeId, fill)
   activeCropTarget = {
     nodeId,
@@ -148,6 +158,7 @@ export function requestImageCrop(editor: Editor, nodeId: string, paintId?: strin
 }
 
 export function closeImageCrop() {
+  cropCommittedReceipts = []
   if (!activeCropTarget) return
   activeCropTarget = null
   emitCrop()
@@ -155,6 +166,7 @@ export function closeImageCrop() {
 
 /** True while Fill-mode Crop holds one history transaction. */
 let cropEditOwned = false
+let cropCommittedReceipts: CommittedEditReceipt[] = []
 type CropBaseline = { nodeId: string; paintId: string; fit: Paint['fit']; transform?: Matrix; tile?: Paint['tile'] }
 let cropBaseline: CropBaseline | null = null
 
@@ -227,7 +239,10 @@ export function commitImageCropEdit(editor: Editor): boolean {
   cropEditOwned = false
   if (!editor.interactionActive) return false
   const result = editor.commit()
-  return result?.status === 'committed'
+  if (result?.status !== 'committed') return false
+  const receipt = editor.committedEditReceipt(result)
+  if (receipt) cropCommittedReceipts.push(receipt)
+  return true
 }
 
 /** Drop an in-progress crop gesture without touching earlier committed pans. */
@@ -249,8 +264,13 @@ export function finishImageCropEdit(editor: Editor) {
 export function cancelImageCropSession(editor: Editor) {
   cancelImageCropEdit(editor)
   const baseline = cropBaseline
+  const receipts = cropCommittedReceipts
   cropBaseline = null
   closeImageCrop()
+  // Rotations/flips checkpoint each quarter turn as its own undo entry. Roll
+  // those exact entries back atomically so Esc leaves no crop history to
+  // resurrect and preserves the undo stack from before Crop opened.
+  if (receipts.length) editor.rollbackCommittedEdits(receipts)
   if (!baseline) return
   const node = editor.state.doc.nodes[baseline.nodeId]
   const fill = node?.fills.find(item => item.id === baseline.paintId)

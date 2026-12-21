@@ -4,11 +4,13 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Hardware SIMD byte scanners & codecs (C11 NEON/AVX2/SSE2 + WASM simd128), C++17 SIMD pixel/color kernels, C11 hardware SHA-256, cross-platform mmap frame slots, and CoreText/DirectWrite glyph outline bridges"
+description = "Hardware SIMD byte scanners & codecs (C11 NEON/AVX2/SSE2 + WASM simd128), C++17 SIMD pixel/color kernels, C11 hardware SHA-1/SHA-256, cross-platform mmap frame slots, and CoreText/DirectWrite glyph outline bridges"
 
 [dependencies]
 futureox-design-foundation = { path = "../design-foundation" }
 half.workspace = true
+# Portable SHA-1 implementation for the pure-Rust/WASM fallback and oracle.
+sha1.workspace = true
 # Portable SHA-256 implementation for the pure-Rust/WASM scalar oracle.
 sha2.workspace = true
 # Grapheme-safe clamping of Android AFontMatcher UTF-16 sample prefixes.

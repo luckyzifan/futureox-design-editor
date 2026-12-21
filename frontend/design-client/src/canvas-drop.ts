@@ -142,3 +142,43 @@ export function insideParentFrame(doc: DesignDocument, selection: string | reado
   }
   return true
 }
+
+/** Resolve the auto-layout container that should own a component insertion.
+ * Pointer placement uses the deepest hit frame and walks outward to its first
+ * eligible auto-layout ancestor; click placement without a pointer prefers the
+ * selected auto-layout context. Materialized instance internals, locked paths
+ * and component sets never become authored parents. */
+export function autoLayoutInsertionParent(
+  doc: DesignDocument,
+  page: string,
+  point: Point,
+  selection?: readonly string[],
+): string | undefined {
+  const parents = allParents(doc)
+  const eligible = (id: string | undefined): string | undefined => {
+    const n = id ? doc.nodes[id] : undefined
+    if (!id || !n || !['frame', 'section', 'group'].includes(n.kind) || n.componentSet || n.instance || n.instanceOrigin) return
+    if (!n.layout || n.layout.mode === 'none') return
+    const path = interactivePath(doc, page, id, false, parents)
+    if (!path.length || path.some(at => doc.nodes[at]?.instance || doc.nodes[at]?.instanceOrigin)) return
+    return id
+  }
+  if (selection?.length === 1) {
+    const selected = doc.nodes[selection[0]]
+    if (selected && interactivePath(doc, page, selected.id, false, parents).length) {
+      const path: string[] = []
+      for (let at: string | undefined = selected.id; at && doc.nodes[at]; at = parents.get(at)) path.push(at)
+      if (!path.some(id => doc.nodes[id]?.instance || doc.nodes[id]?.instanceOrigin))
+        for (const id of path) {
+          const target = eligible(id)
+          if (target) return target
+        }
+    }
+  }
+  const frame = canvasDropFrame(doc, page, [], point, false, undefined, { pruneClippedRoots: true })
+  for (let at: string | undefined = frame; at && doc.nodes[at]; at = parents.get(at)) {
+    const target = eligible(at)
+    if (target) return target
+  }
+  return undefined
+}

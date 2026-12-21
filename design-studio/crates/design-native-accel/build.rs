@@ -33,6 +33,8 @@ fn main() {
         "csrc/simd_scan.c",
         "csrc/png_filter_simd.h",
         "csrc/png_filter_simd.c",
+        "csrc/sha1_hw.h",
+        "csrc/sha1_hw.c",
         "csrc/sha256_hw.h",
         "csrc/sha256_hw.c",
         "csrc/platform_shm.h",
@@ -100,6 +102,7 @@ fn main() {
         .file("csrc/cpu_features.c")
         .file("csrc/simd_scan.c")
         .file("csrc/png_filter_simd.c")
+        .file("csrc/sha1_hw.c")
         .file("csrc/sha256_hw.c")
         .file("csrc/platform_shm.c")
         .file("csrc/android_font_ndk.c")

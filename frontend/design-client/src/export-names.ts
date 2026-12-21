@@ -1,30 +1,61 @@
-export const MAX_EXPORT_STEM_LENGTH = 180
-const MAX_ASSET_PATH_LENGTH = 200
+export const MAX_EXPORT_FILENAME_LENGTH = 180
+export const MAX_EXPORT_STEM_LENGTH = 172
+export const MAX_ASSET_PATH_LENGTH = 200
 const WINDOWS_RESERVED = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(?= *(?:\.|$))/i
 const WINDOWS_INVALID = /[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/
+const WINDOWS_INVALID_GLOBAL = /[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/g
+
+function wellFormed(value: string): string {
+  let out = ''
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value[index] + value[index + 1]
+        index += 1
+      } else {
+        out += '_'
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '_'
+    } else {
+      out += value[index]
+    }
+  }
+  return out
+}
+
+function trimDotsAndSpaces(value: string): string {
+  return value.replace(/^[. ]+|[. ]+$/g, '')
+}
+
+function truncateStem(value: string, maxLength: number): string {
+  const sliced = value.slice(0, Math.max(0, maxLength))
+  return /[\ud800-\udbff]$/.test(sliced) ? sliced.slice(0, -1) : sliced
+}
 
 export function sanitizeWindowsReservedFilename(name: string) {
   return name.replace(WINDOWS_RESERVED, '$1_')
 }
 
 export function filename(name: string) {
-  const cleaned = name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/g, '_')
-    .replace(/^[. ]+|[. ]+$/g, '')
-    .slice(0, MAX_EXPORT_STEM_LENGTH)
-    .replace(/[\ud800-\udbff]$/, '')
-    .replace(/[. ]+$/g, '')
-  return sanitizeWindowsReservedFilename(cleaned || 'design')
-    .slice(0, MAX_EXPORT_STEM_LENGTH)
-    .replace(/[\ud800-\udbff]$/, '')
-    .replace(/[. ]+$/g, '') || 'design'
+  let cleaned = wellFormed(name)
+    .replace(WINDOWS_INVALID_GLOBAL, '_')
+    .replace(/\.{2,}/g, '.')
+  cleaned = trimDotsAndSpaces(cleaned)
+  cleaned = truncateStem(cleaned, MAX_EXPORT_STEM_LENGTH)
+  cleaned = sanitizeWindowsReservedFilename(cleaned)
+  cleaned = truncateStem(cleaned, MAX_EXPORT_STEM_LENGTH)
+  cleaned = trimDotsAndSpaces(cleaned.replace(/\.{2,}/g, '.'))
+  return cleaned || 'design'
 }
 
 export function assetPathSegments(name: string): string[] {
   return name.normalize('NFC').split('/')
     .map(segment => segment.trim())
     .filter(segment => segment.length > 0 && !/^\.+$/.test(segment))
-    .map(segment => filename(segment.replace(/[\u007f-\u009f]/g, '_'))
-      .replace(/[\ud800-\udbff]$/, '').replace(/[. ]+$/g, '') || 'design')
+    .map(segment => filename(segment))
 }
 
 export function assetPathKey(path: string): string {
@@ -35,7 +66,8 @@ export function safeAssetRelativePath(path: string): boolean {
   if (!path || path.length > MAX_ASSET_PATH_LENGTH) return false
   const segments = path.split('/')
   return assetPathKey(segments[0]) !== 'manifest.json' && segments.every(segment =>
-    !!segment && !/[. ]$/.test(segment) && !WINDOWS_INVALID.test(segment) && !WINDOWS_RESERVED.test(segment))
+    !!segment && segment.length <= MAX_EXPORT_FILENAME_LENGTH &&
+    !/[. ]$/.test(segment) && !WINDOWS_INVALID.test(segment) && !WINDOWS_RESERVED.test(segment))
 }
 
 export function conflictingAssetPaths(paths: readonly string[]): Set<string> {
@@ -61,4 +93,55 @@ export function conflictingAssetPaths(paths: readonly string[]): Set<string> {
     }
   }
   return blocked
+}
+
+/** Sanitize a stem and bound it to the requested length without splitting a
+ * surrogate pair or leaving trailing dots/spaces. */
+export function truncateExportStem(stem: string, maxLength: number): string {
+  const fitted = trimDotsAndSpaces(truncateStem(filename(stem), maxLength))
+  return fitted || 'design'
+}
+
+/** Build a flat filename whose stem plus suffix and extension stay within the
+ * host's 180-character basename limit. */
+export function exportFileName(base: string, extension: string, suffix = ''): string {
+  const ext = extension.replace(/^\./, '').toLowerCase()
+  const tail = `${suffix}.${ext}`
+  const budget = Math.max(1, MAX_EXPORT_FILENAME_LENGTH - tail.length)
+  const stem = trimDotsAndSpaces(truncateStem(filename(base), budget)) || 'design'
+  return `${stem}${tail}`
+}
+
+export function exportLeafName(relativePath: string): string {
+  const slash = relativePath.lastIndexOf('/')
+  return slash >= 0 ? relativePath.slice(slash + 1) : relativePath
+}
+
+/** Return a deterministic collision-free relative path. Keys match the host's
+ * NFC + lowercase duplicate check so decomposed accents and case variants
+ * cannot pass frontend validation and fail later in the main process. */
+export function uniqueExportPath(relativePath: string, used: Set<string>): string {
+  if (!used.has(assetPathKey(relativePath))) {
+    used.add(assetPathKey(relativePath))
+    return relativePath
+  }
+  const slash = relativePath.lastIndexOf('/')
+  const directory = slash >= 0 ? relativePath.slice(0, slash + 1) : ''
+  const leaf = slash >= 0 ? relativePath.slice(slash + 1) : relativePath
+  const dot = leaf.lastIndexOf('.')
+  const extension = dot > 0 ? leaf.slice(dot) : ''
+  const stem = dot > 0 ? leaf.slice(0, dot) : leaf
+  const leafBudget = Math.max(1, Math.min(MAX_EXPORT_FILENAME_LENGTH, MAX_ASSET_PATH_LENGTH - directory.length))
+  const cleanStem = trimDotsAndSpaces(filename(stem)) || 'design'
+  for (let counter = 2; ; counter += 1) {
+    const marker = ` (${counter})`
+    const budget = Math.max(1, leafBudget - extension.length - marker.length)
+    const fitted = trimDotsAndSpaces(truncateStem(cleanStem, budget)) || 'design'
+    const candidate = `${directory}${fitted}${marker}${extension}`
+    const key = assetPathKey(candidate)
+    if (!used.has(key)) {
+      used.add(key)
+      return candidate
+    }
+  }
 }

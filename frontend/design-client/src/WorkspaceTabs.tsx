@@ -60,6 +60,9 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   const closeTabWithHistory = async (tab: { id: string; name: string }) => {
     const ok = await session.closeWorkspaceTab(tab.id)
     if (ok) {
+      // A discarded local draft was moved to the trash; reopening its deleted
+      // ID can never succeed and would block every earlier closed document.
+      if (session.consumeDiscardedLocalDraft?.(tab.id)) return ok
       const stack = closedTabsBySession.get(session) ?? []
       const next = [...stack.filter(item => item.id !== tab.id), { id: tab.id, name: tab.name }].slice(-20)
       closedTabsBySession.set(session, next)
@@ -68,15 +71,26 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     return ok
   }
   const reopenClosedTab = async () => {
-    const stack = closedTabsBySession.get(session)
-    if (!stack?.length || busy) return false
-    const last = stack[stack.length - 1]
-    const opened = await open(() => session.requestWorkspaceTab(last.id))
-    if (opened) {
-      closedTabsBySession.set(session, stack.slice(0, -1))
-      setClosedVersion(v => v + 1)
-      onActivateDocument?.()
-    }
+    if (busy || !closedTabsBySession.get(session)?.length) return false
+    const opened = await open(async () => {
+      while (true) {
+        const stack = closedTabsBySession.get(session)
+        if (!stack?.length) return false
+        const last = stack[stack.length - 1]
+        let success = false
+        try { success = await session.requestWorkspaceTab(last.id) } catch { success = false }
+        if (success) {
+          closedTabsBySession.set(session, stack.slice(0, -1))
+          setClosedVersion(v => v + 1)
+          onActivateDocument?.()
+          return true
+        }
+        // A queued switch during another file operation is not a stale entry.
+        if (session.status?.busy) return false
+        closedTabsBySession.set(session, stack.slice(0, -1))
+        setClosedVersion(v => v + 1)
+      }
+    })
     return !!opened
   }
   useEffect(() => {

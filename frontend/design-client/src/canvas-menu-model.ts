@@ -29,6 +29,7 @@ import { canChangeSketchContainer } from './sketch-sections'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { splitVectorPaths } from './vector-split-paths'
 import { sketchActionCommandLabel } from './tool-registry'
+import { instanceHasChanges } from './components'
 import { sketchSelectivePasteCommandIds, sketchSelectivePasteSpecs } from './sketch-selective-paste'
 import { canSizeToFill } from './sketch-sizing-commands'
 import { canSetSketchThumbnail, isSelectionSketchThumbnail } from './sketch-thumbnail'
@@ -564,7 +565,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   const roots = editor.topSelection().map(id => editor.state.doc.nodes[id]).filter(Boolean)
   const single = roots.length === 1 ? roots[0] : undefined
   const instances = roots.length > 0 && roots.every(node => !!node.instance)
-  const changed = instances && roots.some(node => Object.keys(node.instance?.overrides ?? {}).length > 0 || Object.keys(node.instance?.propertyValues ?? {}).length > 0)
+  const changed = instances && roots.some(node => instanceHasChanges(editor.state.doc, node.id))
   const editable = !disabled && !lockedSelectionIds(editor).length
   const addFigma = (command: EditorCommand, zh: string, en: string, allowed: boolean, group: string) => {
     available.set(command, {

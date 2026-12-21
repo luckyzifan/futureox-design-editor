@@ -564,8 +564,14 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                 revision: i64,
                 title: String,
                 note: Option<String>,
+                #[serde(default)]
+                session_id: Option<String>,
             }
             let request = parse_params::<LabelRevision>(params)?;
+            backend
+                .workspace()?
+                .authorize_document_write(&request.id, request.session_id.as_deref())
+                .await?;
             backend
                 .workspace()?
                 .label_revision(
@@ -585,11 +591,20 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                 mutation_id: String,
                 title: String,
                 note: Option<String>,
+                #[serde(default)]
+                session_id: Option<String>,
             }
             let request = parse_params::<CreateMilestone>(params)?;
             let document: Value = serde_json::from_str(&request.document_json).map_err(|_| {
                 BackendError::new("INVALID_REQUEST", "documentJson must be valid JSON")
             })?;
+            let document_id = document.get("id").and_then(Value::as_str).ok_or_else(|| {
+                BackendError::new("INVALID_REQUEST", "Milestone document must include an ID")
+            })?;
+            backend
+                .workspace()?
+                .authorize_document_write(document_id, request.session_id.as_deref())
+                .await?;
             output(
                 backend
                     .workspace()?
@@ -1150,6 +1165,97 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sqlite_request(method: &str, params: Value) -> Request {
+        Request {
+            id: json!(1),
+            method: method.into(),
+            params: serde_json::value::to_raw_value(&params).unwrap(),
+            scheduling: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn milestone_and_label_writes_require_the_document_write_lease() {
+        let root = std::env::temp_dir().join(format!("milestone-lease-{}", crate::unique_id()));
+        std::fs::create_dir_all(root.join("recovery")).unwrap();
+        let id = "10000000-0000-0000-0000-000000000001";
+        let writer = "20000000-0000-0000-0000-000000000001";
+        let observer = "20000000-0000-0000-0000-000000000002";
+        let workspace = crate::workspace::WorkspaceStore::open(&root.join("workspace.sqlite3"))
+            .await
+            .unwrap();
+        let document = json!({
+            "schemaVersion": 6,
+            "id": id,
+            "name": "Design",
+            "pages": [{"id": "10000000-0000-0000-0000-000000000002", "name": "Page", "background": "#ffffff", "children": []}],
+            "nodes": {}
+        });
+        workspace.commit(&document, None, "seed").await.unwrap();
+        let presence = crate::workspace::LocalPresence {
+            id: writer.into(),
+            name: "Writer".into(),
+            document_id: id.into(),
+            page_id: "10000000-0000-0000-0000-000000000002".into(),
+            view: [0.0, 0.0, 1.0],
+            cursor: None,
+            selection: Vec::new(),
+            writing: false,
+        };
+        let observed = workspace
+            .observe(
+                futureox_design_kernel::protocol::Envelope::Subscribe {
+                    view_name: "workspace".into(),
+                    view_hash: String::new(),
+                },
+                presence,
+            )
+            .await
+            .unwrap();
+        assert_eq!(observed["writable"], true);
+        let backend = Backend::new(&root.join("recovery"))
+            .unwrap()
+            .with_workspace(workspace);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let label = sqlite_request(
+            "workspace.labelRevision",
+            json!({"id": id, "revision": 1, "title": "Release", "sessionId": observer}),
+        );
+        let denied = handle_sqlite_request(&backend, label, &cancel).await;
+        assert_eq!(denied.error.unwrap().code, "WORKSPACE_LOCKED");
+        let document_json = serde_json::to_string(&json!({
+            "schemaVersion": 6,
+            "id": id,
+            "name": "Milestone",
+            "pages": [{"id": "10000000-0000-0000-0000-000000000002", "name": "Page", "background": "#ffffff", "children": []}],
+            "nodes": {}
+        }))
+        .unwrap();
+        let milestone = sqlite_request(
+            "workspace.createMilestone",
+            json!({"documentJson": document_json, "expectedRevision": 1, "mutationId": "milestone-denied", "title": "Release", "sessionId": observer}),
+        );
+        let denied = handle_sqlite_request(&backend, milestone, &cancel).await;
+        assert_eq!(denied.error.unwrap().code, "WORKSPACE_LOCKED");
+        let milestone = sqlite_request(
+            "workspace.createMilestone",
+            json!({"documentJson": document_json, "expectedRevision": 1, "mutationId": "milestone-allowed", "title": "Release", "sessionId": writer}),
+        );
+        let allowed = handle_sqlite_request(&backend, milestone, &cancel).await;
+        assert!(allowed.error.is_none(), "{:?}", allowed.error);
+        assert_eq!(allowed.result.unwrap()["revision"], 2);
+        let label = sqlite_request(
+            "workspace.labelRevision",
+            json!({"id": id, "revision": 1, "title": "Release", "sessionId": writer}),
+        );
+        let allowed = handle_sqlite_request(&backend, label, &cancel).await;
+        assert!(allowed.error.is_none(), "{:?}", allowed.error);
+        assert_eq!(allowed.result.unwrap()["isMilestone"], true);
+        backend.close_stores().await;
+        drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn frame_limit_drains_and_resynchronizes() {

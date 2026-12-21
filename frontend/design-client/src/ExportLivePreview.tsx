@@ -30,8 +30,8 @@ export function ExportLivePreview({
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
   const [src, setSrc] = useState('')
   const [note, setNote] = useState('')
-  const previewFormat: 'png' | 'jpeg' | 'webp' =
-    format === 'jpeg' ? 'jpeg' : format === 'webp' ? 'webp' : 'png'
+  const previewFormat: 'png' | 'jpeg' | 'webp' | 'avif' =
+    format === 'jpeg' ? 'jpeg' : format === 'webp' ? 'webp' : format === 'avif' ? 'avif' : 'png'
   const colorSpace = colorOutput?.space
   const colorToneMap = colorOutput?.toneMap
   const previewQuality = previewFormat === 'jpeg' || previewFormat === 'webp' ? quality : undefined
@@ -98,8 +98,7 @@ export function ExportLivePreview({
     || (target.kind === 'selection' && target.nodeIds.length === 1 ? doc.nodes[target.nodeIds[0]]?.name : undefined)
     || doc.name
     || 'export'
-  const dragFormat: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic' =
-    format === 'avif' ? 'png' : format
+  const dragFormat: 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'tiff' | 'heic' = format
   return <figure className="export-live-preview">
     {src ? <img
       src={src}
@@ -110,7 +109,10 @@ export function ExportLivePreview({
       onDragStart={event => {
         const dt = event.dataTransfer
         const ext = dragFormat === 'jpeg' ? 'jpg' : dragFormat
-        const mime = dragFormat === 'jpeg' ? 'image/jpeg' : dragFormat === 'webp' ? 'image/webp' : dragFormat === 'pdf' ? 'application/pdf' : 'image/png'
+        const mime = dragFormat === 'jpeg' ? 'image/jpeg'
+          : dragFormat === 'webp' ? 'image/webp'
+            : dragFormat === 'avif' ? 'image/avif'
+              : dragFormat === 'pdf' ? 'application/pdf' : 'image/png'
         if (dt && src.startsWith('data:')) {
           try {
             dt.setData('DownloadURL', `${mime}:${resolvedDragName}.${ext}:${src}`)

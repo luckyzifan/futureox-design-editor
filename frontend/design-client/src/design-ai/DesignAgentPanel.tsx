@@ -91,6 +91,7 @@ import { peekImageAssistantRequest, subscribeImageAssistant } from './image-assi
 import { assistantWindowHost } from '../assistant-window'
 import { assistantWindowMessages, assistantWindowPlan } from './assistant-window-projection'
 import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './DesignChangesPanel'
+import { truncateLlmMessagesBeforeUser, truncateLlmMessagesThroughRow } from './conversation-history'
 import { ContextUsageRing } from './ContextUsageRing'
 import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
 import {
@@ -329,6 +330,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const sessionTaintedRef = useRef(false)
   const [initialGate] = useState(() => new DesignToolGate())
   const gateRef = useRef(initialGate)
+  const hostPermissionDefault = useRef<PermissionMode | null>(null)
+  const permissionTouchedRef = useRef(false)
   const bridgeRef = useRef<DesignMcpBridge | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const permResolverRef = useRef<((d: 'allow' | 'allow-session' | 'deny') => void) | null>(null)
@@ -440,11 +443,17 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   // Load local-first gateway defaults (permission mode, auto-compact threshold) and KB doc count
   useEffect(() => {
     let live = true
-    const syncLocalSettings = () => {
+    const syncLocalSettings = (fromStoreEvent = false) => {
       void getGatewayConfig(desktop).then(cfg => {
         if (!live) return
         if (cfg.defaultPermissionMode === 'auto' || cfg.defaultPermissionMode === 'ask' || cfg.defaultPermissionMode === 'plan') {
-          setPermissionMode(cfg.defaultPermissionMode)
+          const previousDefault = hostPermissionDefault.current
+          hostPermissionDefault.current = cfg.defaultPermissionMode
+          if (previousDefault === null) {
+            if (!fromStoreEvent && !permissionTouchedRef.current) setPermissionMode(cfg.defaultPermissionMode)
+          } else if (previousDefault !== cfg.defaultPermissionMode) {
+            setPermissionMode(current => current === previousDefault && !permissionTouchedRef.current ? cfg.defaultPermissionMode : current)
+          }
         }
         if (cfg.autoCompactTokens >= 4000) setAutoCompactTokens(cfg.autoCompactTokens)
       }).catch(() => {})
@@ -453,8 +462,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       }).catch(() => {})
     }
     syncLocalSettings()
-    window.addEventListener(AI_STORE_CHANGED, syncLocalSettings)
-    return () => { live = false; window.removeEventListener(AI_STORE_CHANGED, syncLocalSettings) }
+    const onStoreChanged = () => syncLocalSettings(true)
+    window.addEventListener(AI_STORE_CHANGED, onStoreChanged)
+    return () => { live = false; window.removeEventListener(AI_STORE_CHANGED, onStoreChanged) }
   }, [desktop])
 
   useEffect(() => {
@@ -540,6 +550,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     llmMessages.current = restoredMessages
     sessionAutoApprovedRef.current = false
     sessionTaintedRef.current = Boolean(restored?.sessionTainted) || hasExternalMcpTaint(restoredMessages)
+    history.current = []
+    gateRef.current.reset()
     setRows(restored?.rows ?? [])
     setSessionUsage(restored?.usage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 })
     setInput(docDrafts.current.get(documentId) ?? '')
@@ -559,6 +571,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setActiveSkillNote('')
     setTaskPlan(null)
     setDesignChanges([])
+    setTurnChangeIds([])
+    setExcludedSelection([])
     setShowChanges(false)
     setBusy(false)
     pageDrafts.current.clear()
@@ -1019,6 +1033,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (cmd.name === 'mode') {
       const next = parsed.args.toLowerCase()
       if (next === 'plan' || next === 'ask' || next === 'auto') {
+        permissionTouchedRef.current = true
         setPermissionMode(next)
         pushSystemCard({
           title: `权限模式已切换为：${PERMISSION_LABELS[next].zh}`,
@@ -1270,6 +1285,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       ])
       setInput('')
       setAttachments([])
+      setExcludedSelection([])
       if (!options?.skillNote && activeSkillNote) setActiveSkillNote('')
       return
     }
@@ -1298,7 +1314,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const effectiveSkillNote = options?.skillNote ?? activeSkillNote
     const skillPrefix = effectiveSkillNote ? `[请先调用 design_skill_load 加载并遵循技能 "${effectiveSkillNote}"]\n` : ''
     const referencedIds = parseLayerRefs(text).map(ref => ref.id)
-    const layerContext = buildLayerContextBlock(editor.state.doc, options?.selection ?? editor.state.selection, referencedIds, uiMode)
+    const requestedSelection = options?.selection ?? editor.state.selection
+    const layerContext = buildLayerContextBlock(editor.state.doc, requestedSelection, referencedIds, uiMode)
     const contextPrefix = layerContext ? `${layerContext}\n` : ''
     const effectiveMessage = `${skillPrefix}${contextPrefix}${text}`
     const editCut = options?.editCut
@@ -1318,6 +1335,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setInput('')
     setCursorPos(0)
     setAttachments([])
+    setExcludedSelection([])
     setTurnChangeIds([])
     if (!options?.skillNote && activeSkillNote) setActiveSkillNote('')
 
@@ -1350,9 +1368,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           targetPageId: pageId,
           priorMessages: sanitizeLlmMessages(llmMessages.current),
           userMessage: effectiveMessage,
+          userRowId,
           images: pendingImages,
           bridge,
           gate: gateRef.current,
+          selection: requestedSelection,
           permissionMode,
           sessionAutoApproved: sessionAutoApprovedRef.current,
           sessionTainted: sessionTaintedRef.current,
@@ -1477,7 +1497,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
 
     // Legacy / local-rules synchronous turn path (preserves 100% of existing lifecycle & availability behavior)
-    const context = snapshotContext(editor, pageId, text, options?.selection)
+    const context = snapshotContext(editor, pageId, text, requestedSelection)
     const fence: AgentFence = { documentId: context.document_id, session: context.session, revision: context.revision }
     const baseRows = editCut?.rows
     const finishLocalRows = (turn: AgentTurn, extra?: Row[]) => {
@@ -1717,12 +1737,18 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     llmMessages.current = restoredMessages
     sessionAutoApprovedRef.current = false
     sessionTaintedRef.current = Boolean(saved.sessionTainted) || hasExternalMcpTaint(restoredMessages)
+    history.current = []
+    gateRef.current.reset()
     setRows(saved.rows || [])
     setSessionUsage(saved.usage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 })
     setError('')
     setFailurePrompt(null)
     setTaskPlan(null)
     setEditingDraft(null)
+    setExcludedSelection([])
+    setDesignChanges([])
+    setTurnChangeIds([])
+    setShowChanges(false)
     setInput('')
     // Make this the most recent conversation for the file so switching away
     // and back restores the conversation the user was last reading.
@@ -1767,21 +1793,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const targetRow = rows[rowIndex]
     if (!targetRow || targetRow.role !== 'user') return
     const keptRows = rows.slice(0, rowIndex)
-    const userCountBefore = keptRows.filter(r => r.role === 'user').length
-    let seenUsers = 0
-    let cutIdx = llmMessages.current.length
-    for (let i = 0; i < llmMessages.current.length; i += 1) {
-      if (llmMessages.current[i].role === 'user') {
-        if (seenUsers === userCountBefore) { cutIdx = i; break }
-        seenUsers += 1
-      }
-    }
     // Do not mutate the visible conversation until the edited prompt is
     // actually submitted. The snapshot can be restored without loss.
     setEditingDraft({
       rowIndex,
       rows: keptRows,
-      llmMessages: llmMessages.current.slice(0, cutIdx),
+      llmMessages: truncateLlmMessagesBeforeUser(rows, rowIndex, llmMessages.current),
       inputBefore: input,
     })
     setInput(targetRow.text)
@@ -1831,16 +1848,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (userIdx < 0) return
     const promptText = rows[userIdx].text
     const keptRows = rows.slice(0, userIdx)
-    const userCountBefore = keptRows.filter(r => r.role === 'user').length
-    let seenUsers = 0
-    let cutIdx = llmMessages.current.length
-    for (let i = 0; i < llmMessages.current.length; i += 1) {
-      if (llmMessages.current[i].role === 'user') {
-        if (seenUsers === userCountBefore) { cutIdx = i; break }
-        seenUsers += 1
-      }
-    }
-    const cutMessages = sanitizeLlmMessages(llmMessages.current.slice(0, cutIdx))
+    const cutMessages = sanitizeLlmMessages(truncateLlmMessagesBeforeUser(rows, userIdx, llmMessages.current))
     llmMessages.current = cutMessages
     sessionTaintedRef.current = hasExternalMcpTaint(cutMessages)
     setRows(keptRows)
@@ -1850,16 +1858,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const forkAtRow = (rowIndex: number) => {
     if (busy) return
     const slicedRows = rows.slice(0, rowIndex + 1)
-    const userCount = slicedRows.filter(r => r.role === 'user').length
-    let seen = 0
-    let cutIdx = llmMessages.current.length
-    for (let i = 0; i < llmMessages.current.length; i += 1) {
-      if (llmMessages.current[i].role === 'user') {
-        seen += 1
-        if (seen > userCount) { cutIdx = i; break }
-      }
-    }
-    const forkedMessages = sanitizeLlmMessages(llmMessages.current.slice(0, cutIdx))
+    const forkedMessages = sanitizeLlmMessages(truncateLlmMessagesThroughRow(rows, rowIndex, llmMessages.current))
     const forkedTainted = hasExternalMcpTaint(forkedMessages)
     const forkedId = `fork-${crypto.randomUUID()}`
     const firstUser = slicedRows.find(r => r.role === 'user')?.text || '设计分支'
@@ -1921,6 +1920,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const cyclePermissionMode = () => {
     const order: PermissionMode[] = ['auto', 'ask', 'plan']
     const next = order[(order.indexOf(permissionMode) + 1) % order.length]
+    permissionTouchedRef.current = true
     setPermissionMode(next)
   }
 

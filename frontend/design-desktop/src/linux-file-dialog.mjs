@@ -1192,6 +1192,7 @@ export function createLinuxDialogFacade({
           webviewTag: false,
           navigateOnDragDrop: false,
           devTools: false,
+          v8CacheOptions: 'bypassHeatCheck',
         },
       })
       child.setMenuBarVisibility?.(false)

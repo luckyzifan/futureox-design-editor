@@ -11,6 +11,10 @@ import { historyProjection, materializeHistory } from './kernel/history-projecti
 import { createGraphHistory } from './kernel/graph-history'
 import { serializeDocumentJson } from './document-compact-json'
 import { serializeEditorDocument } from '../../design-desktop/src/document-compact-json.mjs'
+import { hasLockedAncestor, isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
+import { LayerRowsCache, layerTreeRows, relatedLayerRows, visibleLayerBranch } from './layer-tree'
+import { interactivePath, navigateSelection, selectionFamilyIds } from './selection-hierarchy'
+import { canReparentRoots, layerDropPlan } from './layer-drop'
 
 function scene(count = 8193) {
   const doc = blank()
@@ -134,6 +138,40 @@ test('editor move previews retain paged snapshots across a gesture', () => {
     editor.redo()
     expect(projectedNode(editor.state.doc,id).transform[4]).toBe(560)
   } finally { editor.dispose() }
+})
+
+test('layer lock, tree, selection and drop helpers read paged rows without materializing the table', () => {
+  const base = blank()
+  const pageId = base.pages[0].id
+  const frame: DesignNode = { ...node('frame', 0, 0, 1000, 1000), id: 'frame-root' }
+  const rows: Record<string, DesignNode> = { [frame.id]: frame }
+  for (let i = 0; i < 768; i++) {
+    const id = 'row-' + i
+    const row: DesignNode = { ...node('rectangle', i, 0, 10, 10), id }
+    frame.children.push(id)
+    rows[id] = row
+  }
+  base.nodes = rows
+  base.pages[0].children = [frame.id]
+  freezeOwnedDocument(base)
+  const parents = new Map<string, string>([[frame.id, pageId], ...frame.children.map(id => [id, frame.id] as [string, string])])
+  const doc = produceNodeTransformsDraft(base, { 'row-5': [1, 0, 0, 1, 7, 3] })
+  const tree = layerTreeRows(doc, pageId, new Set(), '', false)
+  expect(tree).toHaveLength(769)
+  expect(visibleLayerBranch(doc, frame.id)).toEqual([frame.id])
+  expect(relatedLayerRows(doc, tree, ['row-5'], parents)).toHaveLength(769)
+  expect(hasLockedAncestor(doc, 'row-5', parents)).toBe(false)
+  expect(isEffectivelyLocked(doc, 'row-5', parents)).toBe(false)
+  expect(isEffectivelyHidden(doc, 'row-5', parents)).toBe(false)
+  expect(interactivePath(doc, pageId, 'row-5', false, parents)).toEqual([frame.id, 'row-5'])
+  expect(navigateSelection(doc, pageId, ['row-5'], 'parent', parents)).toEqual([frame.id])
+  expect(selectionFamilyIds(doc, 'row-5', parents).has(frame.id)).toBe(true)
+  expect(layerDropPlan(doc, pageId, ['row-5'], 'row-9', 'above', parents, false)).toBeDefined()
+  expect(canReparentRoots(doc, frame.id, ['row-5'], parents)).toBe(true)
+  const cache = new LayerRowsCache()
+  expect(cache.read(doc, pageId, new Set(), '', false)).toHaveLength(769)
+  expect(cache.stats.builds).toBe(1)
+  expect(projectionShape(doc, base)?.materialized).toBe(false)
 })
 
 test('compact transport preserves exact field order and unknown metadata without flattening paged rows', () => {

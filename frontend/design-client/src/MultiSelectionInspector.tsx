@@ -8,6 +8,9 @@ import { resolveListedFace } from './font-catalog'
 import { installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
 import { ImportOwner } from './import-ownership'
 import { MultiStylePanel } from './MultiStylePanel'
+import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
+import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
+import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
 import { MultiSelectionExportPanel } from './MultiSelectionExportPanel'
 import { AppSelect } from './AppSelect'
 import {smartSelection,smartSpacing} from './smart-selection'
@@ -183,7 +186,12 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     // Read the current published snapshot when an edit commits, rather than
     // closing over the possibly older panel render or an evolving Immer draft.
     const units = propertyUnitReader(editor.state.doc)
-    editor.updateProperties(targets, node => change(node, units), label)
+    editor.updateProperties(targets, node => {
+      const styleEdit = sketch ? undefined : beginSharedStyleEdit(node)
+      change(node, units)
+      if (styleEdit) detachEditedSharedStyles(node, styleEdit)
+      pruneInvalidIndexedBindings(node)
+    }, label)
   }
   const metric = (field: SelectionMetric, input: number | string) => update('修改所选图层属性', (node, units) => {
     const resolved = field === 'rotation' || field === 'opacity' ? undefined : units(node.id)
@@ -294,7 +302,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   }, [sharedTextValue, textIds.join(',')])
   const textSizing = textNodes.length === nodes.length && <TextSizingControls editor={editor} nodes={textNodes} sketch={sketch} />
   const roundedLayers = nodes.every(node => ROUNDED_RADIUS_KINDS.has(node.kind))
-  const cornerRadius = roundedLayers ? commonValue(nodes.map(node => commonValue(node.radii.map(radius => radius * readUnits(node.id).style)))) : undefined
+  const cornerRadii = roundedLayers ? nodes.map(node => node.radii.map(radius => radius * readUnits(node.id).style)) : []
+  const cornerRadius = roundedLayers ? commonValue(cornerRadii.map(values => commonValue(values))) : undefined
   const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
   const componentOptionsControl = showComponentOptions && <>
     <button type="button" aria-label={componentOptionsLabel} title={componentOptionsLabel}
@@ -444,9 +453,9 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         {sketch && <>{dimensions}{textSizing}</>}
       </section>
       {!sketch && <section className="layout-panel" data-property-section="layout">
-        <h3>{tr('布局')}<button type="button" disabled={structureDisabled}
+        <h3>{tr('布局')}<span className="inspector-heading-actions">{nodes.some(node => node.kind === 'frame') && <FigmaMultiSharedStylePicker editor={editor} nodes={nodes.filter(node => node.kind === 'frame')} field="layoutGrids" />}<button type="button" disabled={structureDisabled}
           aria-label={tr('添加自动布局')} title={tr('添加自动布局')}
-          onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></h3>
+          onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></span></h3>
         {dimensions}<MultiSelectionLayoutControls editor={editor} nodes={nodes} />{textSizing}
       </section>}
       </fieldset>
@@ -459,7 +468,12 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         <div className={sketch ? undefined : 'multi-appearance-row'}>
           {metricField('opacity', '透明度 %')}
           {roundedLayers && <MixedNumberField label={tr('圆角')} caption="⌜" historyLabel="圆角" unit="length" diagnosticFamily={2}
-            value={cornerRadius} min={0} onChange={radius => update('修改所选图层圆角', (node, units) => {
+            value={cornerRadius} bases={cornerRadii.flat()} min={0}
+            onExpression={expr => update('修改所选图层圆角', (node, units) => {
+              const scale = units(node.id).style
+              node.radii = node.radii.map(radius => Math.max(0, propertyExpression(expr, radius * scale, 'length') / scale)) as DesignNode['radii']
+            })}
+            onChange={radius => update('修改所选图层圆角', (node, units) => {
               const value = radius / units(node.id).style
               node.radii = [value, value, value, value]
             })} />}
@@ -540,7 +554,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       {smart && !spacingBesideTidy && <section><h3>{tr("智能选择")}</h3>{spacingFields}</section>}
       <SelectionColorsPanel editor={editor} />
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}
-      {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}</h3>
+      {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}{!sketch && <FigmaMultiSharedStylePicker editor={editor} nodes={textNodes} field="textStyle" />}</h3>
         <SharedTextFontControl editor={editor} nodes={textNodes} />
         {textNodes.length >= 2 && (
           <label className="multi-edit-text-field">
@@ -559,11 +573,25 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
             />
           </label>
         )}
-        <MixedNumberField unitDescription={styleUnitDescription(editor.state.doc, textIds, editor.parentMap())} historyLabel="字号" diagnosticFamily={2} unit="length" label={tr("字号")} caption={locale === 'en' ? 'Sz' : '字号'} min={1} max={4096}
-          value={commonValue(textNodes.map(n => n.fontSize * readUnits(n.id).style))}
-          onChange={v => update('批量修改字号', (n, units) => setWholeTextFontSize(n, v / units(n.id).style), textIds)}/>
-        <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number" label={tr("字重")} min={1} max={1000} value={commonValue(textNodes.map(n => n.textStyle?.weight ?? 400))}
-          onChange={weight => update('批量修改字重', n => applyWholeTextStyle(n, { weight }), textIds)}/>
+        {(() => {
+          const sizes = textNodes.map(n => n.fontSize * readUnits(n.id).style)
+          const weights = textNodes.map(n => n.textStyle?.weight ?? 400)
+          return <>
+            <MixedNumberField unitDescription={styleUnitDescription(editor.state.doc, textIds, editor.parentMap())} historyLabel="字号" diagnosticFamily={2} unit="length" label={tr("字号")} caption={locale === 'en' ? 'Sz' : '字号'} min={1} max={4096}
+              value={commonValue(sizes)} bases={sizes}
+              onExpression={expr => update('批量修改字号', (n, units) => {
+                const scale = units(n.id).style
+                const value = Math.max(1, Math.min(4096, propertyExpression(expr, n.fontSize * scale, 'length')))
+                setWholeTextFontSize(n, value / scale)
+              }, textIds)}
+              onChange={v => update('批量修改字号', (n, units) => setWholeTextFontSize(n, v / units(n.id).style), textIds)}/>
+            <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number" label={tr("字重")} min={1} max={1000} value={commonValue(weights)} bases={weights}
+              onExpression={expr => update('批量修改字重', n => applyWholeTextStyle(n, {
+                weight: Math.max(1, Math.min(1000, propertyExpression(expr, n.textStyle?.weight ?? 400, 'number'))),
+              }), textIds)}
+              onChange={weight => update('批量修改字重', n => applyWholeTextStyle(n, { weight }), textIds)}/>
+          </>
+        })()}
         <label className="labeled-select">{tr("文字对齐")}<AppSelect
           ariaLabel={tr("文字对齐")}
           value={commonValue(textNodes.map(n => n.textStyle?.align ?? 'start')) ?? ''}

@@ -19,7 +19,7 @@ import { createDesignKnowledgeHost } from './knowledge-host.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
 import { diagnosticFileAdapter } from './diagnostic-file.mjs'
-import { HOST_ERROR_LOG_DIRECTORY, createHostErrorReporter, hostErrorLogEnabled } from './host-error-log.mjs'
+import { HOST_ERROR_LOG_DIRECTORY, configureHostErrorLog, hostErrorLogEnabled } from './host-error-log.mjs'
 import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
@@ -38,7 +38,6 @@ import { parsePeerLifecycleMessage, requestPeerChildrenQuit, sendPeerLifecycleMe
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
-import module from 'node:module'
 import path from 'node:path'
 import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync, watch } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -127,11 +126,6 @@ import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
 import { createAssistantWindow } from './assistant-window.mjs'
-// V8 compile cache for the host module graph. Warm launches reuse compiled
-// bytecode instead of re-parsing every host module. Best-effort by design: an
-// unavailable or read-only cache directory is an optimization miss, never a
-// startup failure or a policy decision.
-try { module.enableCompileCache?.() } catch { /* compile cache unavailable */ }
 let interfaceLocale = detectSystemLocale(app)
 const fileDialog = createLinuxDialogFacade({
   dialog,
@@ -337,7 +331,7 @@ if(peerWindowId!==undefined){
 }
 const localChildren=new Set()
 let pendingPeerLaunches = 0
-const hostErrors = createHostErrorReporter({ enabled: hostErrorLogEnabled(process.env), directory: path.join(app.getPath('userData'), HOST_ERROR_LOG_DIRECTORY) })
+const hostErrors = configureHostErrorLog({ enabled: hostErrorLogEnabled(process.env), directory: path.join(app.getPath('userData'), HOST_ERROR_LOG_DIRECTORY) })
 if (!desktopProfile && peerWindowId === undefined) {
   // 3917bba91 renamed the app (Forma* → futureox-desgin*), which re-homes every
   // durable store under the new productName. Carry the old profile's catalog,
@@ -980,10 +974,10 @@ register('set-interface-locale', async value => {
   applyInterfaceLocale(value)
   const persist = localeStateWrites
     .then(async () => {
-      await writeFile(path.join(sharedProfileRoot, 'interface-locale.txt'), value, 'utf8').catch(() => {})
-      await writeInterfaceLocale(localePreferencePath(), value)
+      await writeFile(path.join(sharedProfileRoot, 'interface-locale.txt'), value, 'utf8').catch(() => { hostErrors('interface-locale-save') })
+      await writeInterfaceLocale(localePreferencePath(), value).catch(() => { hostErrors('interface-locale-save') })
     })
-    .catch(() => {}) // The in-memory locale still applies to this session.
+    .catch(() => { hostErrors('interface-locale-save') }) // The in-memory locale still applies to this session.
   localeStateWrites = persist
   await persist
   return { status: 'ok' }
@@ -1612,7 +1606,7 @@ register('workspace-label-revision', async (value) => {
   workspaceIdentity(r.id); workspaceRevision(r.revision)
   if (typeof r.title !== 'string' || r.title.length > 200) throw new Error('Invalid milestone title')
   if (r.note !== undefined && (typeof r.note !== 'string' || r.note.length > 2000)) throw new Error('Invalid milestone note')
-  return { status: 'ok', ...await backend.request('workspace.labelRevision', r) }
+  return { status: 'ok', ...await backend.request('workspace.labelRevision', { ...r, sessionId: localSessionId }) }
 }, 'workspace')
 register('workspace-create-milestone', async (value) => {
   const r = record(value, ['documentJson', 'expectedRevision', 'mutationId', 'title', 'note'])
@@ -1620,7 +1614,7 @@ register('workspace-create-milestone', async (value) => {
   workspaceRevision(r.expectedRevision, true); mutationIdentity(r.mutationId)
   if (typeof r.title !== 'string' || !r.title.trim() || r.title.length > 200) throw new Error('Invalid milestone title')
   if (r.note !== undefined && (typeof r.note !== 'string' || r.note.length > 2000)) throw new Error('Invalid milestone note')
-  return workspacePublic(await backend.request('workspace.createMilestone', r))
+  return workspacePublic(await backend.request('workspace.createMilestone', { ...r, sessionId: localSessionId }))
 }, 'workspace')
 register('workspace-duplicate-revision', async (value) => {
   const r = record(value, ['sourceId', 'revision', 'newId', 'newName', 'mutationId'])
@@ -2896,6 +2890,9 @@ async function buildWindow() {
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
+      // Cache renderer bytecode from the first app-owned load instead of
+      // waiting for Blink's script-hotness heuristic.
+      v8CacheOptions: 'bypassHeatCheck',
       webviewTag: false,
       navigateOnDragDrop: false,
       // Isolated validation must not inherit occlusion-based timer throttling
@@ -3192,7 +3189,7 @@ async function buildWindow() {
 // Chromium's ProcessSingleton aborts on socket(AF_UNIX) EPERM before the window
 // opens, so probe AF_UNIX first and run without the lock where the host refuses it.
 const singleInstanceTransport = process.platform === 'linux' ? await probeUnixDomainSocket({ platform: process.platform }) : { available: true }
-if (!singleInstanceTransport.available) console.warn(`[design-desktop] Single-instance lock skipped: AF_UNIX sockets are unavailable on this host (${singleInstanceTransport.code})`)
+if (!singleInstanceTransport.available) hostErrors('single-instance-lock')
 if (singleInstanceTransport.available && !app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', (_event, argv = []) => {
@@ -3302,10 +3299,10 @@ else {
       if (!quitRequested) pluginLoadPromise = pluginHost.loadDeclaredPlugins().catch(() => hostErrors('plugin-scan'))
       activePluginLoadPromise = pluginLoadPromise
       if (!quitRequested && !smoke && !renderCheck) {
-        void externalMcp.autoConnectSaved().catch(() => {})
+        void externalMcp.autoConnectSaved().catch(() => hostErrors('external-mcp-autoconnect'))
       }
       if (process.platform === 'linux' && !quitRequested && !smoke && !renderCheck) {
-        void ensureLinuxFdMimeRegistered().catch(() => {})
+        void ensureLinuxFdMimeRegistered().catch(() => hostErrors('linux-mime-register'))
       }
       reportPendingOverflow()
       const startupError = await backendCheck

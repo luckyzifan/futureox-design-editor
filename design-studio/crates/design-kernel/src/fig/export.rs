@@ -16,7 +16,6 @@ use crate::scene::{Document, Edge, Effect, Network, Node, Paint, Vertex};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use futureox_design_formats::fig::{OPEN_TYPE_FEATURES, encode_snapshot};
 use serde_json::{Map, Value, json};
-use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod bindings;
 mod gradients;
@@ -26,6 +25,10 @@ use bindings::{
     has_unrepresentable_paint_binding,
 };
 use grid::*;
+
+mod compat;
+mod easing;
+mod variables;
 
 fn fig_style_name(weight: f32, italic: bool) -> &'static str {
     let w = if weight.is_finite() { weight } else { 400. };
@@ -1197,6 +1200,7 @@ struct FigExporter<'a> {
     /// Sketch re-export keeps the historical LINE records byte-for-byte; the
     /// legacy 117 fixture is a wire-compatibility oracle for that path.
     legacy_sketch_lines: bool,
+    prototype_starting_points: BTreeMap<String, Value>,
 }
 
 const FIDELITY_NOTE_CAP: usize = 256;
@@ -1257,6 +1261,7 @@ impl<'a> FigExporter<'a> {
                     .keys()
                     .any(|key| key.starts_with("sketch") || key == "currentPageIndex")
             }),
+            prototype_starting_points: crate::fig_prototype::prototype_starting_points(doc),
         };
         if doc
             .nodes
@@ -1443,8 +1448,7 @@ impl<'a> FigExporter<'a> {
 
     fn register_image(&mut self, data_url: &str) -> Result<Vec<Value>, Error> {
         let bytes = decode_data_url_image(data_url)?;
-        let digest = Sha1::digest(&bytes);
-        let hash20: [u8; 20] = digest.into();
+        let hash20 = crate::native_accel::sha1_digest(&bytes);
         let hex = futureox_design_foundation::hex::encode_lower(&hash20);
         self.images.entry(hex).or_insert(bytes);
         Ok(hash20.iter().map(|&b| Value::from(b as u64)).collect())
@@ -1832,258 +1836,6 @@ impl<'a> FigExporter<'a> {
             }
         }
         Ok(Value::Object(m))
-    }
-
-    /// Number variables consumed only by opacity are stored as FIG percent
-    /// values. Aliases transitively share the same unit contract.
-    fn opacity_percent_variables(&self) -> BTreeSet<String> {
-        let mut fields: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        {
-            let mut record = |field: &str, variable: &str| {
-                fields
-                    .entry(variable.to_string())
-                    .or_default()
-                    .insert(field.to_string());
-            };
-            for node in self.doc.nodes.values() {
-                for (field, variable) in &node.bindings {
-                    record(field, variable);
-                }
-                if let Some(instance) = &node.instance {
-                    for override_fields in instance.overrides.values() {
-                        if let Some(bindings) =
-                            override_fields.get("bindings").and_then(Value::as_object)
-                        {
-                            for (field, variable) in bindings {
-                                if let Some(variable) = variable.as_str() {
-                                    record(field, variable);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let mut opacity: BTreeSet<String> = fields
-            .iter()
-            .filter(|(_, used)| {
-                !used.is_empty()
-                    && used
-                        .iter()
-                        .all(|field| field == "opacity" || field.ends_with(".opacity"))
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        if let Some(ds) = &self.doc.design_system {
-            for (id, variable) in &ds.variables {
-                if !opacity.contains(id) {
-                    continue;
-                }
-                for value in variable.values.values() {
-                    if let Some(alias) = value.get("alias").and_then(Value::as_str)
-                        && ds
-                            .variables
-                            .get(alias)
-                            .is_some_and(|target| target.kind == "number")
-                    {
-                        opacity.insert(alias.to_string());
-                    }
-                }
-            }
-        }
-        opacity
-    }
-
-    fn build_variable_changes(
-        &self,
-        out: &mut Vec<Value>,
-        carrier: (u32, u32),
-        next_child: &mut usize,
-    ) -> Result<(), Error> {
-        let Some(ds) = &self.doc.design_system else {
-            return Ok(());
-        };
-        export_checkpoint()?;
-        let opacity_percent = self.opacity_percent_variables();
-        let mut version_seq = 0usize;
-        for (col_id, col) in &ds.collections {
-            export_checkpoint()?;
-            let Some(&col_gid) = self.var_col_guids.get(col_id) else {
-                continue;
-            };
-            let pos = figma_sort_position(*next_child);
-            *next_child += 1;
-            let ver = format!("1:{version_seq}");
-            version_seq += 1;
-            // FIG has no separate default-mode field: the first mode is the
-            // collection default. Reorder so a non-Light default survives.
-            let mut ordered_modes: Vec<&String> = col.modes.iter().collect();
-            if let Some(index) = ordered_modes
-                .iter()
-                .position(|mode| **mode == col.default_mode)
-            {
-                let default = ordered_modes.remove(index);
-                ordered_modes.insert(0, default);
-            }
-            let modes: Vec<Value> = ordered_modes
-                .iter()
-                .enumerate()
-                .filter_map(|(mi, mode)| {
-                    let &m_gid = self
-                        .var_mode_guids
-                        .get(&(col_id.clone(), (*mode).clone()))?;
-                    Some(json!({
-                        "id": guid_json(m_gid),
-                        "name": mode,
-                        "sortPosition": figma_sort_position(mi),
-                    }))
-                })
-                .collect();
-            out.push(json!({
-                "guid": guid_json(col_gid),
-                "phase": "CREATED",
-                "parentIndex": { "guid": guid_json(carrier), "position": pos },
-                "type": "VARIABLE_SET",
-                "name": col.name,
-                "isPublishable": true,
-                "version": ver,
-                "userFacingVersion": ver,
-                "variableSetModes": modes,
-                "isCollectionExtendable": true,
-            }));
-        }
-        for (var_id, var) in &ds.variables {
-            export_checkpoint()?;
-            let Some(&v_gid) = self.var_guids.get(var_id) else {
-                continue;
-            };
-            let Some(&col_gid) = self.var_col_guids.get(&var.collection) else {
-                continue;
-            };
-            let Some(col) = ds.collections.get(&var.collection) else {
-                continue;
-            };
-            let resolved_type = match var.kind.as_str() {
-                "color" => "COLOR",
-                "boolean" => "BOOLEAN",
-                "string" | "easing" => "STRING",
-                _ => "FLOAT",
-            };
-            let mut entries = Vec::new();
-            for mode in &col.modes {
-                let Some(&m_gid) = self
-                    .var_mode_guids
-                    .get(&(var.collection.clone(), mode.clone()))
-                else {
-                    continue;
-                };
-                let val = var
-                    .values
-                    .get(mode)
-                    .or_else(|| var.values.get(&col.default_mode));
-                let Some(val) = val else {
-                    continue;
-                };
-                let vdata = if let Some(alias_id) = val
-                    .as_object()
-                    .and_then(|o| o.get("alias"))
-                    .and_then(Value::as_str)
-                    .and_then(|target| self.var_guids.get(target))
-                {
-                    json!({
-                        "dataType": "ALIAS",
-                        "resolvedDataType": resolved_type,
-                        "value": { "alias": { "guid": guid_json(*alias_id) } },
-                    })
-                } else {
-                    match resolved_type {
-                        "COLOR" => {
-                            let Some(text) = val.as_str() else {
-                                return Err(Error::Unsupported(format!(
-                                    "FIG export cannot preserve color variable `{}`",
-                                    var.name
-                                )));
-                            };
-                            json!({
-                                "dataType": "COLOR",
-                                "resolvedDataType": "COLOR",
-                                "value": { "colorValue": color_json(parse_color_rgba(self.doc, text)?) },
-                            })
-                        }
-                        "BOOLEAN" => json!({
-                            "dataType": "BOOLEAN",
-                            "resolvedDataType": "BOOLEAN",
-                            "value": { "boolValue": val.as_bool().unwrap_or(false) },
-                        }),
-                        "STRING" => json!({
-                            "dataType": "STRING",
-                            "resolvedDataType": "STRING",
-                            "value": { "textValue": val.as_str().unwrap_or("") },
-                        }),
-                        _ => {
-                            let value = val.as_f64().unwrap_or(0.);
-                            let value = if opacity_percent.contains(var_id) {
-                                value * 100.
-                            } else {
-                                value
-                            };
-                            json!({
-                                "dataType": "FLOAT",
-                                "resolvedDataType": "FLOAT",
-                                "value": { "floatValue": value },
-                            })
-                        }
-                    }
-                };
-                entries.push(json!({
-                    "modeID": guid_json(m_gid),
-                    "variableData": vdata,
-                }));
-            }
-            let pos = figma_sort_position(*next_child);
-            *next_child += 1;
-            let ver = format!("1:{version_seq}");
-            version_seq += 1;
-            let mut node = json!({
-                "guid": guid_json(v_gid),
-                "phase": "CREATED",
-                "parentIndex": { "guid": guid_json(carrier), "position": pos },
-                "type": "VARIABLE",
-                "name": var.name,
-                "isPublishable": true,
-                "version": ver,
-                "userFacingVersion": ver,
-                "sortPosition": pos,
-                "variableSetID": { "guid": guid_json(col_gid) },
-                "variableResolvedType": resolved_type,
-                "variableDataValues": { "entries": entries },
-            });
-            let fields = node.as_object_mut().expect("variable node");
-            if !var.description.is_empty() {
-                fields.insert("description".into(), json!(var.description));
-            }
-            if let Some(scopes) = &var.scopes {
-                let mapped: Result<Vec<&str>, Error> =
-                    scopes.iter().map(|scope| figma_scope_name(scope)).collect();
-                fields.insert("variableScopes".into(), json!(mapped?));
-            }
-            if !var.code_syntax.is_empty() {
-                let mut syntax_entries = Vec::new();
-                if !var.code_syntax.web.is_empty() {
-                    syntax_entries.push(json!({ "platform": "WEB", "value": var.code_syntax.web }));
-                }
-                if !var.code_syntax.android.is_empty() {
-                    syntax_entries
-                        .push(json!({ "platform": "ANDROID", "value": var.code_syntax.android }));
-                }
-                if !var.code_syntax.ios.is_empty() {
-                    syntax_entries.push(json!({ "platform": "iOS", "value": var.code_syntax.ios }));
-                }
-                fields.insert("codeSyntax".into(), json!({ "entries": syntax_entries }));
-            }
-            out.push(node);
-        }
-        Ok(())
     }
 
     fn prepare_styles(&mut self) -> Result<(), Error> {
@@ -3700,6 +3452,9 @@ impl<'a> FigExporter<'a> {
                 m.insert("prototypeInteractions".into(), Value::Array(encoded_events));
             }
         }
+        if let Some(point) = self.prototype_starting_points.get(node_id) {
+            m.insert("prototypeStartingPoint".into(), point.clone());
+        }
 
         let annotations = self.annotations.as_deref().map_or_else(
             || encode_fig_annotations(self.doc, None, Some(node_id)),
@@ -4015,18 +3770,46 @@ impl<'a> FigExporter<'a> {
                     };
                     entry.insert("fontName".into(), json!(name));
                 }
+                let run_color_var = n
+                    .bindings
+                    .get(&format!("textRuns.{ri}.color"))
+                    .and_then(|id| self.var_guids.get(id).copied());
                 if let Some(col) = &run.color {
                     let mut rgba = parse_color_rgba(self.doc, col)?;
                     let op = rgba[3];
                     rgba[3] = 1.0;
+                    let mut paint = json!({
+                        "type": "SOLID",
+                        "color": color_json(rgba),
+                        "opacity": op,
+                        "visible": true,
+                        "blendMode": "NORMAL",
+                    });
+                    if let Some(vgid) = run_color_var {
+                        paint.as_object_mut().unwrap().insert(
+                            "colorVar".into(),
+                            json!({
+                                "dataType": "ALIAS",
+                                "resolvedDataType": "COLOR",
+                                "value": { "alias": { "guid": guid_json(vgid) } },
+                            }),
+                        );
+                    }
+                    entry.insert("fillPaints".into(), json!([paint]));
+                } else if let Some(vgid) = run_color_var {
                     entry.insert(
                         "fillPaints".into(),
                         json!([{
                             "type": "SOLID",
-                            "color": color_json(rgba),
-                            "opacity": op,
+                            "color": color_json([0., 0., 0., 1.]),
+                            "opacity": 1.0,
                             "visible": true,
                             "blendMode": "NORMAL",
+                            "colorVar": {
+                                "dataType": "ALIAS",
+                                "resolvedDataType": "COLOR",
+                                "value": { "alias": { "guid": guid_json(vgid) } },
+                            },
                         }]),
                     );
                 }
@@ -4511,6 +4294,8 @@ impl<'a> FigExporter<'a> {
                     "color" => "COLOR",
                     "boolean" => "BOOLEAN",
                     "string" => "STRING",
+                    "timing" => "TIMING",
+                    "easing" => "EASING",
                     _ => "FLOAT",
                 })
                 .unwrap_or("FLOAT");
@@ -4539,11 +4324,15 @@ impl<'a> FigExporter<'a> {
     }
 
     fn encode_variable_modes(&self, n: &Node, m: &mut Map<String, Value>) {
-        if n.variable_modes.is_empty() {
+        self.encode_variable_modes_map(&n.variable_modes, m);
+    }
+
+    fn encode_variable_modes_map(&self, modes: &BTreeMap<String, String>, m: &mut Map<String, Value>) {
+        if modes.is_empty() {
             return;
         }
         let mut entries = Vec::new();
-        for (col_id, mode_name) in &n.variable_modes {
+        for (col_id, mode_name) in modes {
             let Some(&col_gid) = self.var_col_guids.get(col_id) else {
                 continue;
             };
@@ -4824,6 +4613,16 @@ impl<'a> FigExporter<'a> {
                         let assignments =
                             self.encode_override_property_values(target, value, path)?;
                         ov.insert("componentPropAssignments".into(), Value::Array(assignments));
+                    }
+                    "prototypeInteractions" => {
+                        let items: Vec<Interaction> =
+                            serde_json::from_value(value.clone()).map_err(|_| unsupported(key))?;
+                        let mut encoded = self.encode_prototype_interactions(&items)?;
+                        if encoded.is_empty() {
+                            let gid = self.alloc_guid(2);
+                            encoded.push(json!({"id": guid_json(gid), "event": {"interactionType": "ON_CLICK"}, "actions": [], "isDeleted": true}));
+                        }
+                        ov.insert("prototypeInteractions".into(), Value::Array(encoded));
                     }
                     "transform" => {
                         let m = scratch.transform.0;
@@ -5532,36 +5331,35 @@ impl<'a> FigExporter<'a> {
     }
 
     /// Writes the representable transition fields. Returns false when the
-    /// authored easing has no wire representation (for example a custom
-    /// `cubic-bezier(...)`), so the caller can report `Unsupported` instead of
-    /// degrading it to linear.
+    /// authored easing has no wire representation, so the caller can report
+    /// `Unsupported` instead of degrading it to linear.
     fn apply_transition_fields(&self, a: &Action, m: &mut Map<String, Value>) -> bool {
-        let ttype = match a.transition_style.as_deref() {
-            Some("none") => "INSTANT_TRANSITION",
-            Some("dissolve") => "DISSOLVE",
-            Some("slide-left") => "SLIDE_FROM_LEFT",
-            Some("slide-right") => "SLIDE_FROM_RIGHT",
-            Some("slide-top") => "SLIDE_FROM_TOP",
-            Some("slide-bottom") => "SLIDE_FROM_BOTTOM",
-            _ if a.duration_ms == 0 && a.transition_should_smart_animate != Some(true) => {
-                "INSTANT_TRANSITION"
-            }
-            _ => "SMART_ANIMATE",
+        let Some(ttype) = crate::fig_prototype::fig_transition_type(
+            a.transition_style.as_deref(),
+            a.duration_ms,
+            a.transition_should_smart_animate,
+        ) else {
+            return false;
         };
         m.insert("transitionType".into(), json!(ttype));
         m.insert(
             "transitionDuration".into(),
             json!(a.duration_ms as f64 / 1000.0),
         );
-        let easing = match a.easing_curve.as_deref() {
-            Some("ease-in") => "IN_CUBIC",
-            Some("ease-out") => "OUT_CUBIC",
-            Some("ease-in-out") => "INOUT_CUBIC",
-            Some("spring") => "SPRING",
-            Some("linear") | None => "LINEAR",
-            Some(_) => return false,
+        let Some((easing, bezier)) = (if a.easing_curve.is_some() {
+            crate::fig_prototype::fig_easing_type(a.easing_curve.as_deref(), None)
+                .map(|easing| (easing, None))
+                .or_else(|| easing::transition_wire(a.easing_curve.as_deref()))
+        } else {
+            crate::fig_prototype::fig_easing_type(None, a.spring_preset.as_deref())
+                .map(|easing| (easing, None))
+        }) else {
+            return false;
         };
         m.insert("easingType".into(), json!(easing));
+        if let Some(points) = bezier {
+            m.insert("easingFunction".into(), json!(points));
+        }
         if let Some(flag) = a.transition_preserve_scroll {
             m.insert("transitionPreserveScroll".into(), json!(flag));
         }
@@ -6044,7 +5842,7 @@ fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
         .iter()
         .find(|page| page.id == page_id)
         .ok_or_else(|| Error::Unsupported("FIG export page missing".into()))?;
-    let nodes = page_frame_set(&doc, page);
+    let nodes = crate::fig_prototype::page_frame_set(&doc, page);
     let dependencies = scope_dependencies(&doc, &nodes)?;
     let mut retained = nodes.clone();
     retained.extend(dependencies.nodes);
@@ -6181,189 +5979,6 @@ fn finish_fig_owned(
 mod override_path;
 use override_path::{instance_override_swaps, resolve_override_template};
 
-fn discard_unresolved_instance_overrides(doc: &mut Document) -> bool {
-    let ids: Vec<String> = doc.nodes.keys().cloned().collect();
-    let mut discarded = false;
-    for id in ids {
-        let unresolved: Vec<String> = {
-            let Some(node) = doc.nodes.get(&id) else {
-                continue;
-            };
-            let Some(instance) = node.instance.as_ref() else {
-                continue;
-            };
-            if !doc.nodes.contains_key(&instance.component_id) {
-                continue;
-            }
-            let swaps = instance_override_swaps(&instance.overrides);
-            instance
-                .overrides
-                .keys()
-                .filter(|path| {
-                    resolve_override_template(doc, &instance.component_id, path, &swaps).is_none()
-                })
-                .cloned()
-                .collect()
-        };
-        if unresolved.is_empty() {
-            continue;
-        }
-        if let Some(instance) = doc
-            .nodes
-            .get_mut(&id)
-            .and_then(|node| node.instance.as_mut())
-        {
-            for path in unresolved {
-                instance.overrides.remove(&path);
-            }
-            discarded = true;
-        }
-    }
-    discarded
-}
-
-fn discard_actions(actions: &mut Vec<Action>, note: &mut bool) {
-    actions.retain_mut(|action| {
-        if action.kind == "set-visibility" {
-            *note = true;
-            return false;
-        }
-        if let Some(then) = action.then_actions.as_mut() {
-            discard_actions(then, note);
-        }
-        if let Some(alternative) = action.else_actions.as_mut() {
-            discard_actions(alternative, note);
-        }
-        true
-    });
-}
-
-/// Explicit compatibility copy: discard only the authored features a caller
-/// may continue without (#3717 painted outline masks, #3786 motion/zoom blur,
-/// #3760 set-visibility prototype actions, #3823 color-controls effects, #3912 stale component overrides
-/// whose target layer is missing). Every other unsupported feature still
-/// fails closed in `encode_canvas`, and the source is never mutated.
-fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
-    let mut discarded = BTreeSet::new();
-    if discard_unresolved_instance_overrides(doc) {
-        discarded.insert("discarded-unresolved-component-override".to_owned());
-    }
-    if let Some(settings) = doc.color_management.as_mut()
-        && settings.compositing_space.take().is_some()
-    {
-        discarded.insert("discarded-display-p3-compositing-space".to_owned());
-    }
-    let mut discard_effects = |effects: &mut Vec<crate::scene::Effect>| {
-        effects.retain(|effect| {
-            let note = match effect.kind.as_str() {
-                "motion-blur" => "discarded-motion-blur-effect",
-                "zoom-blur" => "discarded-zoom-blur-effect",
-                "color-controls" => "discarded-color-controls-effect",
-                _ => return true,
-            };
-            discarded.insert(note.to_owned());
-            false
-        });
-    };
-    if let Some(system) = &mut doc.design_system {
-        for style in system.styles.values_mut() {
-            discard_effects(&mut style.effects);
-        }
-    }
-    for node in doc.nodes.values_mut() {
-        discard_effects(&mut node.effects);
-    }
-    for node in doc.nodes.values_mut() {
-        if node.mask
-            && node.mask_type.as_deref() == Some("shape")
-            && !fig_hidden_sketch_outline(node)
-            && node.visible
-            && (node
-                .fills
-                .iter()
-                .any(|paint| paint.visible && paint.opacity > 0.)
-                || node.strokes.iter().any(|stroke| {
-                    stroke.visible
-                        && stroke.width > 0.
-                        && stroke.paint.visible
-                        && stroke.paint.opacity > 0.
-                })
-                || node.effects.iter().any(|effect| effect.visible))
-        {
-            for paint in &mut node.fills {
-                paint.visible = false;
-            }
-            for stroke in &mut node.strokes {
-                stroke.visible = false;
-            }
-            for effect in &mut node.effects {
-                effect.visible = false;
-            }
-            discarded.insert("discarded-outline-mask-style".to_owned());
-        }
-    }
-    // A Sketch shape mask clips with its geometric silhouette, independent of
-    // its authored fills/strokes. FIG only has OUTLINE/ALPHA/LUMINANCE masks:
-    // the written mask is an OUTLINE mask whose coverage comes from visible
-    // fill geometry. After its own style is hidden — and for shape masks that
-    // were already unpainted or built from boolean shape operands — an empty
-    // fill list leaves OUTLINE with no coverage and clips every masked sibling
-    // away. Add a neutral geometry carrier fill across the mask subtree so the
-    // reopened FIG keeps the clip while never painting the discarded style.
-    let mut shape_masks = Vec::new();
-    for node in doc.nodes.values_mut() {
-        if node.mask && node.mask_type.as_deref() == Some("shape") && node.visible {
-            node.mask_type = Some("outline".into());
-            shape_masks.push(node.id.clone());
-        }
-    }
-    let mut pending = shape_masks;
-    let mut visited = HashSet::new();
-    while let Some(id) = pending.pop() {
-        if !visited.insert(id.clone()) {
-            continue;
-        }
-        let Some(node) = doc.nodes.get_mut(&id) else {
-            continue;
-        };
-        if !node
-            .fills
-            .iter()
-            .any(|paint| paint.visible && paint.opacity > 0.)
-        {
-            let mut fill = super::blank_paint("solid");
-            fill.color = "#ffffff".into();
-            node.fills.push(fill);
-        }
-        pending.extend(node.children.iter().cloned());
-    }
-    if let Some(prototype) = doc.prototype.as_mut() {
-        let mut found = false;
-        for interactions in prototype.interactions.values_mut() {
-            for interaction in interactions.iter_mut() {
-                discard_actions(&mut interaction.actions, &mut found);
-                if let Some(end) = interaction.end_actions.as_mut() {
-                    discard_actions(end, &mut found);
-                    if end.is_empty() {
-                        interaction.end_actions = None;
-                    }
-                }
-            }
-            interactions.retain(|interaction| {
-                !interaction.actions.is_empty()
-                    || interaction
-                        .end_actions
-                        .as_ref()
-                        .is_some_and(|end| !end.is_empty())
-            });
-        }
-        if found {
-            discarded.insert("discarded-set-visibility-action".to_owned());
-        }
-    }
-    discarded
-}
-
 /// Encode an explicit compatibility `.fig` copy. Returns the archive, preset
 /// formats, fidelity notes and discarded-feature notes, in that order.
 pub(crate) fn export_fig_relaxed_owned(
@@ -6384,7 +5999,7 @@ pub(crate) fn export_fig_relaxed_owned(
     } else {
         doc
     };
-    let discarded = discard_fig_compat_features(&mut scoped);
+    let discarded = compat::discard_fig_compat_features(&mut scoped);
     let (bytes, omitted, mut notes) = finish_fig_owned(scoped, preview_font)?;
     if discarded.contains("discarded-display-p3-compositing-space") {
         insert_fidelity_note(
@@ -6658,28 +6273,10 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
                 .collect();
             canvas.insert("guides".into(), Value::Array(guides));
         }
-        if let Some(proto) = &doc.prototype {
-            let page_descendants = page_frame_set(doc, page);
-            let mut flows = Vec::new();
-            if let Some(authored_flows) = &proto.flows {
-                for fl in authored_flows {
-                    if page_descendants.contains(&fl.start_node)
-                        && let Some(&fgid) = exporter.node_guids.get(&fl.start_node)
-                    {
-                        flows.push(json!({ "nodeID": guid_json(fgid), "name": fl.name }));
-                    }
-                }
-            } else if let Some(start) = &proto.start_node
-                && page_descendants.contains(start)
-                && let Some(&sgid) = exporter.node_guids.get(start)
-            {
-                flows.push(json!({ "nodeID": guid_json(sgid), "name": "Flow 1" }));
-                canvas.insert("prototypeStartNodeID".into(), guid_json(sgid));
-            }
-            if !flows.is_empty() {
-                canvas.insert("flowStartingPoints".into(), Value::Array(flows));
-            }
+        if let Some(device) = crate::fig_prototype::canvas_prototype_device(doc, page) {
+            canvas.insert("prototypeDevice".into(), device);
         }
+        exporter.encode_variable_modes_map(&page.variable_modes, &mut canvas);
         let page_annotations = exporter.annotations.as_deref().map_or_else(
             || encode_fig_annotations(doc, Some(&page.id), None),
             |index| index.page(&page.id),
@@ -6765,16 +6362,3 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
 
 mod archive;
 use archive::{archive_fig, page_thumbnail};
-
-fn page_frame_set(doc: &Document, page: &crate::scene::Page) -> HashSet<String> {
-    let mut set = HashSet::new();
-    let mut stack = page.children.clone();
-    while let Some(id) = stack.pop() {
-        if set.insert(id.clone())
-            && let Some(n) = doc.nodes.get(&id)
-        {
-            stack.extend(n.children.clone());
-        }
-    }
-    set
-}
