@@ -1748,6 +1748,9 @@ impl Engine {
         patch: &crate::editing::DocumentPatch,
         display_damage: Option<(f64, &mut Option<crate::dirty_region::AnalyticDisplayDamage>)>,
     ) -> Result<crate::dirty_region::PatchDamage, String> {
+        if self.animation_base.is_some() || self.animation_sample.is_some() {
+            self.prepare_animation(None)?;
+        }
         if self.inert_boolean_pose(patch) {
             let transforms: std::collections::BTreeMap<_, _> = patch
                 .nodes

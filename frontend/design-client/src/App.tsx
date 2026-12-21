@@ -216,6 +216,7 @@ import { MemoizedLayers, type LayerDisclosures } from './Layers'
 import { Inspector } from './Inspector'
 const AnimationPanel = lazy(() => import('./AnimationPanel').then(m => ({ default: m.AnimationPanel })))
 import type { AnimationSample } from './animation'
+import { liveAnimationSampleForState, type AnimationPreviewOwner } from './animation-preview'
 import { ColorPanel } from './ColorPanel'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 const ExportFramesPdfDialog = lazy(() => import('./ExportFramesPdfDialog').then(m => ({ default: m.ExportFramesPdfDialog })))
@@ -381,6 +382,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showSketchData, setShowSketchData] = useState(false)
   const [showAnimation, setShowAnimation] = useState(false)
   const [liveAnimation, setLiveAnimation] = useState<AnimationSample | null>(null)
+  const liveAnimationOwner = useRef<AnimationPreviewOwner | null>(null)
   const [desktop] = useState(desktopBridge)
   const appMenuBarVisible = desktop?.platform === 'linux'
   const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
@@ -1276,6 +1278,29 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       )),
     [uiMode, figmaDev, figmaDraw],
   )
+  const handleLiveAnimationSample = useCallback((sample: AnimationSample | null) => {
+    if (sample) {
+      const state = editor.state
+      liveAnimationOwner.current = {
+        document: state.doc,
+        documentId: state.doc.id,
+        page: state.page,
+        session: editor.sessionGeneration,
+        revision: state.version,
+        clipId: sample.clipId,
+      }
+    } else {
+      liveAnimationOwner.current = null
+    }
+    setLiveAnimation(sample)
+  }, [editor])
+  const activeLiveAnimation = liveAnimationSampleForState(s.doc, s.page, editor.sessionGeneration, s.version, liveAnimation, liveAnimationOwner.current)
+  useEffect(() => {
+    if (liveAnimation && !activeLiveAnimation) {
+      liveAnimationOwner.current = null
+      setLiveAnimation(null)
+    }
+  }, [liveAnimation, activeLiveAnimation])
   // Pending page choices belong to one editor session, even across same-id reloads.
   useLayoutEffect(() => {
     setPendingTiffImports(previous => previous.length ? [] : previous)
@@ -4117,7 +4142,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {importReport?.documentId === s.doc.id && <ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} />}
           <HomeCanvasGate home={showHome}><MemoizedCanvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} compactChrome loading={!ready||!!source&&!source.ready}
             fitInitialSession={homeOpenedSession}
-            animation={showAnimation ? liveAnimation ?? undefined : undefined}
+            animation={showAnimation ? activeLiveAnimation ?? undefined : undefined}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onEditSpecification={openSpecification} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed} inspectorVisible={!chromeCollapsed && showInspector} checkVisual={checkVisual}
@@ -4218,7 +4243,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         setSketchMode(null)
         window.setTimeout(() => file.current?.click(), 0)
       }} />}
-      {showAnimation && <ErrorBoundary variant="panel" label="动画面板" onClose={() => { setLiveAnimation(null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={setLiveAnimation} onClose={() => { setLiveAnimation(null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
+      {showAnimation && <ErrorBoundary variant="panel" label="动画面板" onClose={() => { setLiveAnimation(null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { setLiveAnimation(null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
       {pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>
         <Suspense fallback={null}>
           <WidgetCatalog desktop={desktop} onOpenPlugins={() => setPluginPanelView('plugins')} onRunWidget={grant => { setPluginLaunch(prev => ({ grant, token: (prev?.token ?? 0) + 1 })); setPluginPanelView('plugins') }} onClose={() => setPluginPanelView(null)} />
