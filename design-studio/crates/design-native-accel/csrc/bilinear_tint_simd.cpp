@@ -699,6 +699,15 @@ extern "C" int futureox_cpp_simd_apply_tint_f32x4(
 #endif
 
 #if defined(FUTUREOX_BT_NEON)
+    // Exact for integer lanes 0..=255: compensated multiply is bit-identical to
+    // IEEE f32(x)/255.0f for every byte value while avoiding a vector fdiv.
+    auto unorm255 = [](float32x4_t x) noexcept -> float32x4_t {
+        const float32x4_t r_hi = vdupq_n_f32(1.0f / 255.0f);
+        const float32x4_t r_lo = vdupq_n_f32(-2.319175824e-10f);
+        const float32x4_t fast = vfmaq_f32(vmulq_f32(x, r_lo), x, r_hi);
+        // Preserve signed zero: -0.0 / 255.0 == -0.0.
+        return vbslq_f32(vceqq_f32(x, vdupq_n_f32(0.0f)), x, fast);
+    };
     const float32x4_t vt = vld1q_f32(tint);
     const float32x4_t vinv = vdupq_n_f32(1.0f - tint[3]);
     const float32x4_t vzero = vdupq_n_f32(0.0f);
@@ -725,7 +734,7 @@ extern "C" int futureox_cpp_simd_apply_tint_f32x4(
             const float32x4_t ge0 = vbslq_f32(vcltq_f32(tinted, vzero), vzero, tinted);
             const float32x4_t clamped = vbslq_f32(vcgtq_f32(ge0, vone), vone, ge0);
             const float32x4_t rounded = vrndnq_f32(vmulq_f32(clamped, v255));
-            tinted = vdivq_f32(rounded, v255);
+            tinted = unorm255(rounded);
         }
         vst1q_f32(ptr, tinted);
     }

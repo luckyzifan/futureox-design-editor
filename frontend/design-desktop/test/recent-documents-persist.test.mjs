@@ -38,3 +38,21 @@ test('recent documents coalesce rapid updates and report unreadable or unwritabl
     assert.deepEqual(failed, ['recent-documents-persist'])
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('macOS keeps recent documents in memory/system only and never persists the unused JSON mirror', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-recents-macos-'))
+  try {
+    const file = path.join(root, 'recent-documents-v1.json')
+    const a = path.join(root, 'alpha.fd')
+    const store = new RecentDocumentsStore({ filePath: undefined, platform: 'darwin', getSystemRecent: () => [a] })
+    assert.deepEqual(await store.load(), [a])
+    assert.equal(store.add(path.join(root, 'beta.fd')), true)
+    store.clear()
+    store.add(a)
+    await store.flush()
+    await assert.rejects(readFile(file, 'utf8'), { code: 'ENOENT' })
+    assert.deepEqual(store.list(), [a])
+    const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
+    assert.match(main, /filePath: process\.platform === 'darwin' \? undefined : path\.join\(app\.getPath\('userData'\), 'recent-documents-v1\.json'\)/)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

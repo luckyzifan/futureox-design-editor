@@ -568,6 +568,19 @@ void scale_f32x4_avx2(float* pixels, size_t pixel_count, float factor) noexcept 
 } // namespace
 
 #if defined(FUTUREOX_PIXEL_NEON)
+// Exact compensated multiply for integer operands 0..=255:
+// fl(x * (1/255) + x * r_lo) is bit-identical to IEEE f32(x) / 255.0f for
+// every x in 0..=255 (exhaustively verified), replacing a vector fdiv with
+// fmul + fmla. Only call with exact integers 0..=255.
+[[maybe_unused]] inline float32x4_t unorm255_f32x4_neon(float32x4_t x) noexcept {
+    const float32x4_t r_hi = vdupq_n_f32(1.0f / 255.0f);
+    const float32x4_t r_lo = vdupq_n_f32(-2.319175824e-10f);
+    const float32x4_t fast = vfmaq_f32(vmulq_f32(x, r_lo), x, r_hi);
+    // Signed zero must keep its sign (-0.0 / 255.0 == -0.0), which the fma
+    // rounding to +0 would otherwise lose.
+    return vbslq_f32(vceqq_f32(x, vdupq_n_f32(0.0f)), x, fast);
+}
+
 [[maybe_unused]] inline void neon_store_rgba4(
     uint8_t* dp,
     uint8x8_t r,
@@ -620,7 +633,16 @@ extern "C" void futureox_cpp_simd_quantize_rgba8_f32x4(
         const float32x4_t ge0 = vbslq_f32(vcltq_f32(v, zero), zero, v);
         const float32x4_t clamped = vbslq_f32(vcgtq_f32(ge0, one), one, ge0);
         const float32x4_t rounded = vrndnq_f32(vmulq_f32(clamped, c255));
-        vst1q_f32(ptr, vdivq_f32(rounded, c255));
+        // Non-finite (NaN/Inf) clamp lanes keep the original divide to preserve
+        // exact NaN bit patterns; every finite lane is an integer 0..=255.
+        const uint32x4_t nonfinite = vceqq_u32(
+            vandq_u32(vreinterpretq_u32_f32(rounded), vdupq_n_u32(0x7f800000u)),
+            vdupq_n_u32(0x7f800000u));
+        if (vmaxvq_u32(nonfinite) == 0u) {
+            vst1q_f32(ptr, unorm255_f32x4_neon(rounded));
+        } else {
+            vst1q_f32(ptr, vdivq_f32(rounded, c255));
+        }
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
     if ((futureox_cpu_features() &
@@ -809,12 +831,11 @@ extern "C" void futureox_cpp_simd_rgba8_to_premul_f32(
     }
     size_t i = 0;
 #if defined(FUTUREOX_PIXEL_NEON)
-    const float32x4_t denom = vdupq_n_f32(255.0f);
     auto unorm = [&](uint32x4_t u32) -> float32x4_t {
-        return vdivq_f32(vcvtq_f32_u32(u32), denom);
+        return unorm255_f32x4_neon(vcvtq_f32_u32(u32));
     };
-    // `vld4_u8` de-interleaves 8 RGBA pixels at once. Exact IEEE division
-    // preserves correctly rounded UNORM conversion for every byte value.
+    // `vld4_u8` de-interleaves 8 RGBA pixels at once. The compensated multiply
+    // is bit-identical to IEEE division for every byte value 0..=255.
     for (; i + 8 <= pixel_count; i += 8) {
         const uint8x8x4_t bytes = vld4_u8(src_rgba8 + i * 4);
         uint16x8_t r16 = vmovl_u8(bytes.val[0]);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile, access } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { macWindowOptions } from '../src/window-integration.mjs'
+import { applyMacDockIcon, macWindowOptions } from '../src/window-integration.mjs'
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const client = path.resolve(desktop, '../design-client')
 const text = name => readFile(path.join(desktop, name), 'utf8')
@@ -58,8 +58,13 @@ test('development and packaged windows use owned assets on every platform', asyn
   const main=await text('src/main.mjs')
   assert.match(main, /path.resolve\(here, '\.\.\/assets\/branding'/)
   assert.match(main, /process.platform === 'win32' \? 'futureox-desgin.ico' : process.platform === 'darwin' \? 'futureox-desgin-macos.png' : 'futureox-desgin.png'/)
-  // The owned macOS source feeds the Dock tile, resized to the largest tile macOS draws.
-  assert.match(main, /app\.dock\?\.setIcon\(nativeImage\.createFromPath\(brandIcon\)\.resize\(\{ width: 512, height: 512 \}\)\)/)
+  // Unpackaged macOS sessions feed the owned source to a cached 512 px Dock tile;
+  // packaged apps keep their bundled multi-resolution .icns.
+  assert.match(main, /applyMacDockIcon\(brandIcon, \{ app, nativeImage, isPackaged: app\.isPackaged \}\)/)
+  const integration = await text('src/window-integration.mjs')
+  assert.match(integration, /export function applyMacDockIcon/)
+  assert.match(integration, /if \(platform !== 'darwin' \|\| isPackaged/)
+  assert.match(integration, /source\.resize\(\{ width: 512, height: 512 \}\)/)
   assert.match(main, /new BrowserWindow\(\{\s*icon: brandIcon,/)
   const windowSource = main.slice(main.indexOf('window = new BrowserWindow'))
   assert.match(windowSource, /\.\.\.macWindowOptions\(process\.platform\),/)
@@ -76,6 +81,35 @@ test('development and packaged windows use owned assets on every platform', asyn
   assert.ok(inputs.includes("'frontend/design-desktop/assets'"))
   const verify=await text('scripts/verify-package.mjs')
   assert.ok(verify.includes("[path.join(desktop, 'assets'), path.join(temporary, 'assets')]"))
+})
+
+test('macOS Dock icon helper skips packaged/non-macOS hosts and caches the 512 px resize across windows', () => {
+  const iconPath = path.join('/tmp', `futureox-dock-test-${process.pid}-${Math.random()}.png`)
+  const resized = { tag: 'resized-512' }
+  let creates = 0
+  let resizes = 0
+  let sets = 0
+  const nativeImage = {
+    createFromPath(value) {
+      assert.equal(value, iconPath)
+      creates++
+      return { isEmpty: () => false, resize(options) { resizes++; assert.deepEqual(options, { width: 512, height: 512 }); return resized } }
+    },
+  }
+  const app = { dock: { setIcon(image) { sets++; assert.equal(image, resized) } } }
+  assert.equal(applyMacDockIcon(iconPath, { platform: 'win32', isPackaged: false, app, nativeImage }), null)
+  assert.equal(applyMacDockIcon(iconPath, { platform: 'darwin', isPackaged: true, app, nativeImage }), null)
+  assert.equal(creates, 0)
+  assert.equal(applyMacDockIcon(iconPath, { platform: 'darwin', isPackaged: false, app, nativeImage }), resized)
+  assert.equal(applyMacDockIcon(iconPath, { platform: 'darwin', isPackaged: false, app, nativeImage }), resized)
+  assert.equal(creates, 1)
+  assert.equal(resizes, 1)
+  assert.equal(sets, 2)
+  // An empty/unreadable source is left untouched instead of replacing the Dock tile.
+  assert.equal(applyMacDockIcon('/tmp/futureox-empty-icon.png', {
+    platform: 'darwin', isPackaged: false, app,
+    nativeImage: { createFromPath: () => ({ isEmpty: () => true, resize() { throw new Error('must not resize') } }) },
+  }), null)
 })
 
 test('macOS has a distinct selected rounded-square source and native PNG', async () => {
