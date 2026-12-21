@@ -985,7 +985,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get selected() { return figma.currentPage.id === pageNode.id },
       set selected(v) { if (v) figma.currentPage = pageNode },
     }
-    coordinatePageNodes.set(layer, pageNode)
+    registerSketchPageCoordinateSpace(layer, pageNode)
     return layer
   }
 
