@@ -2235,7 +2235,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("Paint", "opacityVar") => 38,
                         ("Paint", "interpolationColorSpace") => 41,
                         ("Message", "blobs") => 6,
-                        ("NodeChange", "devStatus") => 710,
+                        ("NodeChange", "devStatus") => 711,
                         ("VariableDataType", "EASING") => 22,
                         ("VariableDataType", "TIMING") => 23,
                         ("VariableResolvedDataType", "COLOR") => 4,
@@ -2649,7 +2649,7 @@ mod schema_ordinals {
         assert_eq!(ordinal("VariableResolvedDataType", "TIMING"), 16);
         assert_eq!(ordinal("VariableAnyValue", "easingValue"), 21);
         assert_eq!(ordinal("TransitionEasingAnyValue", "bezierEasing"), 2);
-        assert_eq!(ordinal("NodeChange", "devStatus"), 710);
+        assert_eq!(ordinal("NodeChange", "devStatus"), 711);
         assert_eq!(ordinal("Paint", "imageScaleMode"), 10);
         assert_eq!(ordinal("Paint", "rotation"), 11);
         assert_eq!(ordinal("Paint", "scale"), 12);
