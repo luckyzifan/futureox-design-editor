@@ -75,7 +75,7 @@ import { toFigmaExportSettings } from './figma-export-settings'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { SKETCH_FILL_ENABLED_KEY, applySketchFillEnabledAssignment, handleSketchFillHostOp } from './sketch-fills'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
-
+import { applyFigmaMaskAssignment, figmaMaskType } from './figma-masks'
 type Assignment = { key: string; value: unknown }
 type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
 type Command =
@@ -124,6 +124,7 @@ type Working = {
   text: string
   italic: boolean
   textDecoration: 'NONE' | 'UNDERLINE' | 'STRIKETHROUGH'
+  mask: boolean; maskType?: DesignNode['maskType']
   textRuns?: TextRun[]
 }
 
@@ -173,7 +174,6 @@ export type PluginSessionOptions = {
   /** Optional serializable Sketch action context for an action-launched command. */
   sketchActionContext?: Record<string, unknown>
 }
-
 type PendingFontImport = NonNullable<ReturnType<typeof planSystemFont>['pending']>
 const KINDS = new Set<Kind>(['slice', 'frame', 'section', 'group', 'rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector', 'text'])
 const TRANSFORM_KEYS = new Set(['x', 'y', 'rotation'])
@@ -703,7 +703,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function defaults(kind: Kind, id?: string): Working {
     const [width, height] = CREATE_SIZE[kind] ?? [100, 100]
     return {
-      kind, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: [], fills: [],
+      kind, mask: false, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: [], fills: [],
       strokePrefs: id ? { ...(committedStrokePrefs.get(id) ?? {}) } : {},
       layout: null, counterAxisLinked: false, sizing: null, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
       fontSize: 28, text: '', italic: false, textDecoration: 'NONE',
@@ -727,7 +727,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         : {}),
     }
     return {
-      kind: node.kind,
+      kind: node.kind, mask: node.mask, maskType: node.maskType,
       transform: [...node.transform] as Matrix,
       width: node.width,
       height: node.height,
@@ -1062,7 +1062,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (!horizontal || !vertical) throw new PluginApiError('unsupported_api', 'constraints must use MIN, CENTER, MAX, STRETCH, or SCALE')
       working.constraints = { horizontal, vertical, referenceWidth: null, referenceHeight: null }
       patch.constraints = working.constraints
-    } else throw new PluginApiError('unsupported_api', `${key} is not available on this plugin host`)
+    } else if (!applyFigmaMaskAssignment(working, key, value, patch)) throw new PluginApiError('unsupported_api', `${key} is not available on this plugin host`)
     if (key === 'x' || key === 'y' || key === 'rotation' || key === 'relativeTransform') patch.transform = [...working.transform]
     if (key === 'width') patch.width = working.width
     if (key === 'height') patch.height = working.height
@@ -1378,7 +1378,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       relativeTransform: toTransform(node.transform),
       absoluteTransform: toTransform(absolute),
       absoluteBoundingBox: absoluteBox(id, node, doc, absolute),
-      visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL',
+      visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL', isMask: node.mask, maskType: figmaMaskType(node),
       fills: toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)),
       strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls, undefined, figmaDocumentColorSpace(doc))[0], strokeWeight: item.width })),
       strokeWeight: firstStroke?.width ?? prefs?.weight ?? 1,
