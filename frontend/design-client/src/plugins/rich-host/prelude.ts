@@ -257,21 +257,41 @@ const VECTOR_MEMBERS = { vectorNetwork: 1, vectorPaths: 1, setVectorNetworkAsync
 // Keep host paint provenance out of ordinary guest JSON. Enumerable symbols
 // follow object spread, but not a fresh Figma paint literal.
 const nodePaintOrigin = Symbol()
+const boundColorOpacity = Symbol()
 function exposeNodePaints(fills) {
   return fills.map(function (fill) {
     if (typeof fill.__futureoxPaintOrigin === 'string') {
       Object.defineProperty(fill, nodePaintOrigin, { value: fill.__futureoxPaintOrigin, enumerable: true })
       delete fill.__futureoxPaintOrigin
     }
+    if (fill.__futureoxBoundColorOpacity) {
+      Object.defineProperty(fill, boundColorOpacity, { value: fill.__futureoxBoundColorOpacity, enumerable: true })
+      delete fill.__futureoxBoundColorOpacity
+    }
     return fill
   })
 }
-function marshalNodePaints(fills) {
-  return fills.map(function (fill) {
+function marshalNodePaints(fills, id) {
+  const previous = cache.get(id)?.fills
+  return fills.map(function (fill, index) {
     if (!fill || typeof fill !== 'object') return fill
     const result = { ...fill }
     delete result.__futureoxPaintOrigin
     if (typeof fill[nodePaintOrigin] === 'string') result.__futureoxPaintOrigin = fill[nodePaintOrigin]
+    delete result.__futureoxBoundColorOpacity
+    let projected = fill[boundColorOpacity]
+    // JSON round trips drop symbols. Use the already-read paint snapshot, never
+    // re-stage the document from a setter, and only reuse an unchanged projection.
+    if (!projected && fill.boundVariables?.color?.type === 'VARIABLE_ALIAS') {
+      const matches = function (paint) {
+        return paint?.type === 'SOLID' && paint.opacity === fill.opacity &&
+          paint.boundVariables?.color?.id === fill.boundVariables.color.id &&
+          paint.color?.r === fill.color?.r && paint.color?.g === fill.color?.g && paint.color?.b === fill.color?.b
+      }
+      const reference = matches(previous?.[index]) ? previous[index] : previous?.find(matches)
+      projected = reference?.[boundColorOpacity] ?? reference?.__futureoxBoundColorOpacity
+    }
+    if (projected) result.__futureoxBoundColorOpacity = projected
     return result
   })
 }
@@ -593,10 +613,10 @@ function wrap(id) {
       }
       if (prop === 'backgrounds') {
         if (!BACKGROUND_TYPES[read(target.id).type]) throw new Error('unsupported_api: backgrounds is not available on this node')
-        host('patch', { id: target.id, props: { fills: Array.isArray(value) ? marshalNodePaints(value) : value } })
+        host('patch', { id: target.id, props: { fills: Array.isArray(value) ? marshalNodePaints(value, target.id) : value } })
         return true
       }
-      host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalNodePaints(value) : value } })
+      host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalNodePaints(value, target.id) : value } })
       return true
     },
   })
@@ -1375,6 +1395,7 @@ const rawFigma = {
       if (variable == null) {
         // Unbinding keeps the authored paint value and only drops the alias.
         delete bound[field]
+        if (field === 'color') delete next[boundColorOpacity]
         if (Object.keys(bound).length) next.boundVariables = bound
         else delete next.boundVariables
         return next
@@ -1392,7 +1413,11 @@ const rawFigma = {
         next.color = { r: resolved.r, g: resolved.g, b: resolved.b }
         // The variable defines the whole colour: its alpha replaces the paint
         // opacity, so a variable made from this paint binds with no visible change.
-        if (typeof resolved.a === 'number') next.opacity = Math.min(1, Math.max(0, resolved.a))
+        if (typeof resolved.a === 'number') {
+          next.opacity = Math.min(1, Math.max(0, resolved.a))
+          // This is a view of the alias alpha, not an authored paint multiplier.
+          next[boundColorOpacity] = { kind: 'bind', id: info.id, value: next.opacity }
+        } else delete next[boundColorOpacity]
       } else {
         if (typeof resolved !== 'number') throw new Error('invalid_value: setBoundVariableForPaint opacity requires a number variable')
         next.opacity = resolved

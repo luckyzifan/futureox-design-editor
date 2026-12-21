@@ -79,8 +79,12 @@ export function attachFillBindings(paints: unknown[], bindings: Record<string, s
     const color = bindings[`fills.${index}.color`]
     const opacity = bindings[`fills.${index}.opacity`]
     if ((!color && !opacity) || !paint || typeof paint !== 'object') return paint
+    const fill = paint as { type?: unknown; opacity?: unknown; __futureoxPaintOrigin?: unknown }
     return {
       ...paint,
+      ...(color && fill.type === 'SOLID' && typeof fill.opacity === 'number' && typeof fill.__futureoxPaintOrigin === 'string'
+        ? { __futureoxBoundColorOpacity: { kind: 'view', id: color, value: fill.opacity, origin: fill.__futureoxPaintOrigin } }
+        : {}),
       boundVariables: {
         ...(color ? { color: { type: 'VARIABLE_ALIAS', id: color } } : {}),
         ...(opacity ? { opacity: { type: 'VARIABLE_ALIAS', id: opacity } } : {}),

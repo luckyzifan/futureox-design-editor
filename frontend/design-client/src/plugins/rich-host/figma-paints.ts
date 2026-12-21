@@ -336,9 +336,26 @@ export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, i
   const used = new Set<string>()
   return next.map((mapped, i) => {
     const raw = source[i]
-    if (typeof raw.__futureoxPaintOrigin !== 'string' || !raw.__futureoxPaintOrigin.startsWith(id + ':')) return mapped
+    const provenance = typeof raw.__futureoxPaintOrigin === 'string' && raw.__futureoxPaintOrigin.startsWith(id + ':')
+      ? raw.__futureoxPaintOrigin : null
     if (mapped.kind === 'solid') {
-      const origin = previous.find(p => p.kind === 'solid' && id + ':' + p.id === raw.__futureoxPaintOrigin)
+      const tag = raw.__futureoxBoundColorOpacity as { kind?: unknown; id?: unknown; value?: unknown; origin?: unknown } | undefined
+      const bound = raw.boundVariables as { color?: { type?: unknown; id?: unknown } } | undefined
+      const origin = provenance ? previous.find(p => p.kind === 'solid' && id + ':' + p.id === provenance) : undefined
+      const projectedAlpha = tag && bound?.color?.type === 'VARIABLE_ALIAS' && typeof tag.id === 'string' && tag.id === bound.color.id &&
+        typeof tag.value === 'number' &&
+        tag.value === (raw.opacity ?? 1) && (record(raw.color, 'fill.color').a ?? 1) === 1
+      if (projectedAlpha) {
+        if (tag.kind === 'bind') return { ...mapped, opacity: 1 }
+        if (tag.kind === 'view' && typeof tag.origin === 'string' && tag.origin.startsWith(id + ':')) {
+          const source = previous.find(p => p.kind === 'solid' && id + ':' + p.id === tag.origin)
+          if (source) {
+            const copyId = used.has(source.id) ? mapped.id : source.id
+            used.add(source.id)
+            return { ...mapped, opacity: source.opacity, id: copyId }
+          }
+        }
+      }
       if (!origin || used.has(origin.id)) return mapped
       const projected = solidPaintView(origin, colorSpace)
       const color = record(raw.color, 'fill.color')
@@ -351,7 +368,7 @@ export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, i
       }
       return mapped
     }
-    if (mapped.kind !== 'image') return mapped
+    if (!provenance || mapped.kind !== 'image') return mapped
     const origin = previous.find(p => hasLocalImageSettings(p) && id + ':' + p.id === raw.__futureoxPaintOrigin)
     if (!origin) throw new PluginApiError('image_paint_changed', 'The source image fill changed. Read fills again before writing.')
     if (raw.scaleMode !== authoredImageMode(origin) || ['imageTransform', 'filters', 'scalingFactor', 'rotation'].some(k => Object.hasOwn(raw, k)))
