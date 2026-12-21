@@ -343,8 +343,11 @@ pub(crate) fn fig_instance_text_layout<'a>(
         .get(&origin.owner)?
         .get("instances")?
         .get(&origin.key)?;
-    matches!(layout.get("format").and_then(Value::as_str), Some("fig") | None)
-        .then_some(layout)
+    matches!(
+        layout.get("format").and_then(Value::as_str),
+        Some("fig") | None
+    )
+    .then_some(layout)
 }
 
 /// Retain a measured FIG occurrence only while its inherited inputs match.
@@ -693,4 +696,18 @@ pub(crate) fn try_image_data_uri(bytes: &[u8]) -> Option<String> {
 pub(crate) fn image_data_uri(bytes: &[u8]) -> String {
     let mime = sniff_image_mime(bytes);
     crate::data_uri::encode_base64(mime, bytes)
+}
+
+pub(crate) fn sketch_underline_styles(
+    node: &Node,
+) -> Option<std::collections::BTreeMap<usize, i64>> {
+    node.bindings
+        .get("sketchUnderlineStyles")
+        .and_then(|raw| serde_json::from_str::<std::collections::BTreeMap<String, i64>>(raw).ok())
+        .map(|map| {
+            map.into_iter()
+                .filter_map(|(k, v)| k.parse::<usize>().ok().map(|idx| (idx, v)))
+                .collect()
+        })
+        .filter(|map: &std::collections::BTreeMap<usize, i64>| !map.is_empty())
 }

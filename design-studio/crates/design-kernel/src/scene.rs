@@ -1314,14 +1314,13 @@ impl Effect {
     }
     pub fn sketch_backdrop_sigma(&self, scale: f64) -> f64 {
         let sigma = self.radius * scale;
-        // Sketch's frosted glass uses the authored radius as sigma. Its
-        // ordinary background blur still uses the wider uniform kernel.
+        // Official Sketch 2026.4.2 uses the authored radius directly as the
+        // Gaussian sigma for both frosted glass and uniform background blur
+        // (#4626). Progressive ramps keep their tuned octave-matched scale.
         if self.sketch_ramp().is_some() {
             sigma * std::f64::consts::SQRT_2 * 0.75
-        } else if self.kind == "glass" {
-            sigma
         } else {
-            sigma * std::f64::consts::SQRT_2
+            sigma
         }
     }
 
@@ -1621,6 +1620,17 @@ impl Node {
         if self.paints_text() || effect.kind != "shadow" {
             return false;
         }
+        // Sketch renders an outer shadow on a translucent container/symbol
+        // instance behind the translucent composite without knocking out the
+        // shadow interior (#4657). Explicit Figma `showShadowBehindNode: false`
+        // and non-Sketch shadows (`!effect.shadow_knockout`) stay unchanged.
+        if self.opacity < 1.
+            && !self.render_children().is_empty()
+            && effect.shadow_knockout
+            && effect.show_shadow_behind_node.is_none()
+        {
+            return false;
+        }
         effect.shadow_knockout
             || (effect.show_shadow_behind_node == Some(false) && self.has_visible_fill())
     }
@@ -1630,6 +1640,40 @@ impl Node {
 
     pub(crate) fn has_blended_outer_shadow(&self) -> bool {
         has_blended_outer_shadow(self.mask, &self.effects)
+    }
+
+    /// Sketch translucent containers/symbol instances with a Sketch outer shadow
+    /// draw that shadow behind the translucent layer rather than compositing
+    /// opaque children over the shadow before applying layer opacity (#4657).
+    pub(crate) fn separates_translucent_container_shadow(&self) -> bool {
+        if self.mask || self.opacity >= 1. || self.render_children().is_empty() {
+            return false;
+        }
+        let mut saw_sketch_shadow = false;
+        let mut saw_any = false;
+        for fx in &self.effects {
+            if !fx.visible {
+                continue;
+            }
+            if fx.kind == "shadow" {
+                saw_any = true;
+                if fx.shadow_knockout && fx.show_shadow_behind_node.is_none() {
+                    saw_sketch_shadow = true;
+                }
+            } else if saw_any
+                && matches!(
+                    fx.kind.as_str(),
+                    "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"
+                )
+            {
+                return false;
+            }
+        }
+        saw_sketch_shadow
+    }
+
+    pub(crate) fn separates_outer_shadows(&self) -> bool {
+        self.has_blended_outer_shadow() || self.separates_translucent_container_shadow()
     }
 
     fn paints_text(&self) -> bool {
@@ -2580,7 +2624,44 @@ impl Node {
             return Ok(LocalPaths::Uniform(path));
         }
         if let Some(g) = &self.network {
-            let (fill, stroke) = g.paths()?;
+            let (mut fill, stroke) = g.paths()?;
+            // Sketch and SVG implicitly close open paths when filling while
+            // keeping strokes open along the authored segments (#4655).
+            if fill.commands.is_empty()
+                && self.kind != "line"
+                && !stroke.commands.is_empty()
+                && self.fills.iter().any(|p| p.visible && p.opacity > 0.)
+            {
+                let mut closed = Vec::with_capacity(stroke.commands.len() + 4);
+                for subpath in stroke
+                    .commands
+                    .chunk_by(|_, next| !matches!(next, crate::path::Command::Move(_)))
+                {
+                    if subpath.len() < 2 {
+                        continue;
+                    }
+                    let has_area = subpath.len() >= 3
+                        || subpath.iter().any(|cmd| {
+                            matches!(
+                                cmd,
+                                crate::path::Command::Quad(..)
+                                    | crate::path::Command::Cubic(..)
+                                    | crate::path::Command::Arc { .. }
+                                    | crate::path::Command::SmoothCorner(..)
+                            )
+                        });
+                    if !has_area {
+                        continue;
+                    }
+                    closed.extend(subpath.iter().cloned());
+                    if !matches!(subpath.last(), Some(crate::path::Command::Close)) {
+                        closed.push(crate::path::Command::Close);
+                    }
+                }
+                if !closed.is_empty() {
+                    fill.commands = closed;
+                }
+            }
             return Ok(LocalPaths::Owned(Box::new((fill, stroke))));
         }
         if let Some(geometry) = &self.vector_geometry {
@@ -2777,9 +2858,7 @@ impl Document {
         let declared_encoded_srgb = self.declared_encoded_srgb();
         let assets = self.design_system.as_ref().map(|s| &s.raster_assets);
         let mut seen_valid_uris: HashSet<&str> = HashSet::new();
-        if validate_assets
-            && let Some(assets) = assets
-        {
+        if validate_assets && let Some(assets) = assets {
             for (id, value) in assets {
                 let Some(key) = id.strip_prefix("fd-raster:") else {
                     return Err("Invalid raster reference".into());
@@ -3957,9 +4036,7 @@ impl Document {
                 if n.layout
                     .as_ref()
                     .is_some_and(|l| l.sketch_wrap_alignment.is_some())
-                    || n.fills
-                        .iter()
-                        .any(|p| p.kind == "mesh" || p.mesh.is_some())
+                    || n.fills.iter().any(|p| p.kind == "mesh" || p.mesh.is_some())
                     || n.strokes
                         .iter()
                         .any(|s| s.paint.kind == "mesh" || s.paint.mesh.is_some())
@@ -4199,9 +4276,7 @@ impl Document {
                         p.get("colorInterpolation").is_some_and(|v| !v.is_null())
                     };
                     if has_ci(&s.value)
-                        || s.value
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(has_ci))
+                        || s.value.as_array().is_some_and(|a| a.iter().any(has_ci))
                         || s.strokes
                             .iter()
                             .any(|st| st.paint.color_interpolation.is_some())
@@ -4213,9 +4288,7 @@ impl Document {
                             || p.get("mesh").is_some_and(|v| !v.is_null())
                     };
                     if has_mesh(&s.value)
-                        || s.value
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(has_mesh))
+                        || s.value.as_array().is_some_and(|a| a.iter().any(has_mesh))
                         || s.strokes
                             .iter()
                             .any(|st| st.paint.kind == "mesh" || st.paint.mesh.is_some())
@@ -4224,13 +4297,10 @@ impl Document {
                     }
                 }
                 if check42 {
-                    let has_spread = |p: &serde_json::Value| {
-                        p.get("spreadMethod").is_some_and(|v| !v.is_null())
-                    };
+                    let has_spread =
+                        |p: &serde_json::Value| p.get("spreadMethod").is_some_and(|v| !v.is_null());
                     if has_spread(&s.value)
-                        || s.value
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(has_spread))
+                        || s.value.as_array().is_some_and(|a| a.iter().any(has_spread))
                         || s.strokes.iter().any(|st| st.paint.spread_method.is_some())
                     {
                         flags |= S42_SPREAD;
@@ -4387,9 +4457,7 @@ impl Document {
             return Err("Individual stroke weights require document schema 38".into());
         }
         if flags & S38_FADE_OR_GRAD != 0 {
-            return Err(
-                "Sketch Fade and gradient interpolation require document schema 38".into(),
-            );
+            return Err("Sketch Fade and gradient interpolation require document schema 38".into());
         }
         if flags & S38_MESH_OR_BRUSH != 0 {
             return Err(
@@ -4822,8 +4890,14 @@ mod fused_schema_gate_tests {
         let mut linear = Paint::blank("linear");
         linear.spread_method = Some(GradientSpread::Reflect);
         linear.stops = vec![
-            Stop { offset: 0., color: "#000000".into() },
-            Stop { offset: 1., color: "#ffffff".into() },
+            Stop {
+                offset: 0.,
+                color: "#000000".into(),
+            },
+            Stop {
+                offset: 1.,
+                color: "#ffffff".into(),
+            },
         ];
         node.fills = vec![linear.clone()];
         let doc = single_node_doc(16, node);
@@ -4861,7 +4935,9 @@ mod fused_schema_gate_tests {
     fn duplicate_invalid_image_uri_still_fails_closed() {
         let mut n1 = crate::facet::sample_node("n1", "rectangle");
         let mut p = Paint::blank("image");
-        p.image = Some(std::sync::Arc::from("data:image/png;base64,NOT_VALID_PNG_DATA!!"));
+        p.image = Some(std::sync::Arc::from(
+            "data:image/png;base64,NOT_VALID_PNG_DATA!!",
+        ));
         n1.fills = vec![p.clone()];
         let mut doc = single_node_doc(20, n1);
         let mut n2 = crate::facet::sample_node("n2", "rectangle");
