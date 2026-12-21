@@ -1874,13 +1874,13 @@ pub fn execute(request: Request) -> Result<Response, String> {
         let b = request.b.unwrap_or(a);
         let (hit_region_ids, resolved_cache_id) = if let Some(id) = request.cache_id {
             let cached = PICK_CACHE.with(|slot| {
-                slot.borrow()
-                    .iter()
-                    .find(|(cid, _)| *cid == id)
-                    .map(|(_, regions)| regions.clone())
-            });
-            if let Some(compiled) = cached {
-                (pick_compiled_regions(&compiled, a, b)?, Some(id))
+                let slot = slot.borrow();
+                let (_, regions) = slot.iter().find(|(cid, _)| *cid == id)?;
+                Some(pick_compiled_regions(regions, a, b))
+            })
+            .transpose()?;
+            if let Some(hits) = cached {
+                (hits, Some(id))
             } else if !request.regions.is_empty() {
                 let (new_id, compiled) = cache_and_compile_regions(&request.regions)?;
                 (pick_compiled_regions(&compiled, a, b)?, Some(new_id))

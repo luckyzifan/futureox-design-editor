@@ -10,6 +10,7 @@ import { COMPONENT_SET_PURPLE, fitFrameTitle, frameChromeLabel, FRAME_TITLE_SIZE
 import { COMPONENT_PURPLE } from './selection-blue'
 import { componentChromeSelection } from './component-chrome'
 import type { UiMode } from './interface-preference'
+import type { DevUnit } from './ruler-units'
 import { dormantVariantSet } from './sketch-variants'
 
 export type CanvasOverlayContext = {
@@ -42,6 +43,7 @@ export type CanvasOverlayInputs = {
   directMeasurement?: { lines: Measurement[]; pills: SpacingPill[] } | null
   zoom?: number
   uiMode?: UiMode
+  devUnit?: DevUnit
   alignmentReference?: string | null
   /** Displayed scene entries used only to keep the size chip off canvas text. */
   sceneEntries?: readonly SceneEntry[]
@@ -135,8 +137,9 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
     direct.lines.map(line => [line.from.x, line.from.y, line.to.x, line.to.y, line.dash ? 1 : 0, line.role ?? '']),
     direct.pills.map(pill => [pill.text, pill.anchor.x, pill.anchor.y, pill.offset.x, pill.offset.y]),
   ] : null
+  const devUnit = input.devUnit ?? 'px'
   const diagram = direct ?? (measurementTarget
-    ? transformDiagram(spacingDiagram(measurementSelectionBounds, measurementTarget.bounds, zoom), input.measurementTransform)
+    ? transformDiagram(spacingDiagram(measurementSelectionBounds, measurementTarget.bounds, zoom, devUnit), input.measurementTransform)
     : { lines: [] as Measurement[], pills: [] as SpacingPill[] })
   const measurements = diagram.lines
   // Only Option/Dev-Mode target measurements depend on zoom outside fitted frame
@@ -145,9 +148,9 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
   const measurementZoom = measurementTarget && !direct ? Math.round(zoom * 100) / 100 : 0
   const crispMeasurements = input.uiMode === 'figma' && measurements.length > 0
   const uiIdentity = JSON.stringify([8, input.pixelGrid, selectionIdentity, selectionName, sizeText, spin, titleIdentity,
-    targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements, sizePill?.placement ?? 'bottom'])
+    targetIdentity, measurementZoom, devUnit, ...(directIdentity ? [directIdentity] : []), crispMeasurements, sizePill?.placement ?? 'bottom'])
   const chromeHoldIdentity = rawSizeText === sizeText ? uiIdentity : JSON.stringify([8, input.pixelGrid, selectionIdentity, selectionName, rawSizeText, spin, titleIdentity,
-    targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements, sizePill?.placement ?? 'bottom'])
+    targetIdentity, measurementZoom, devUnit, ...(directIdentity ? [directIdentity] : []), crispMeasurements, sizePill?.placement ?? 'bottom'])
   // Mac Figma does not draw a layer name above an ordinary shape. Frame and
   // section titles are the names on the canvas. The chip under the box is the size.
   if (sizeText) {

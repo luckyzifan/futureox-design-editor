@@ -1,6 +1,7 @@
 import { SVGPathData } from 'svg-pathdata'
 import { apply } from './geometry'
 import { uid, type Matrix, type Network, type Point, type VectorGeometry } from './model'
+import { parseSvgPathCommands } from './path-network'
 
 type VectorCurve = VectorGeometry['fill'][number]
 
@@ -66,13 +67,12 @@ export function uniformScaleOf(m: Matrix): number | null {
 }
 
 export function parseSvgPathSubpaths(data: string): SvgSubpath[] {
-  const commands = new SVGPathData(data)
-    .toAbs()
-    .normalizeHVZ(false, true, true)
-    .normalizeST()
-    .qtToC()
-    .aToC().commands
-  if (commands.length > 20000) throw new Error('SVG 路径超过 20000 段')
+  return subpathsFromCommands(parseSvgPathCommands(data))
+}
+
+export function subpathsFromCommands(
+  commands: ReturnType<typeof parseSvgPathCommands>,
+): SvgSubpath[] {
   const subpaths: SvgSubpath[] = []
   let current: SvgSubpath | null = null
   let pen: Point | null = null

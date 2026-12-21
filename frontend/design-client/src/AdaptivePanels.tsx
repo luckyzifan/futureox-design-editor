@@ -1,6 +1,6 @@
 import { useLayoutEffect, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { AppSelect } from './AppSelect'
-import { DEFAULT_LAYERS_WIDTHS, interfacePreference, interfaceText, OFFICIAL_INSPECTOR_WIDTHS, panelWidth, RIGHT_PANEL_MIN, useInterfacePreferences } from './interface-preference'
+import { DEFAULT_LAYERS_WIDTHS, INTERFACE_SCALE_STEPS, interfacePreference, interfaceText, OFFICIAL_INSPECTOR_WIDTHS, panelWidth, RIGHT_PANEL_MIN, useInterfacePreferences } from './interface-preference'
 
 import { useSketchAppearance } from './sketch-appearance'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
@@ -216,7 +216,13 @@ export function InterfaceSettings() {
         ariaLabel={preferences.locale === 'en' ? 'Interface scale' : '界面缩放'}
         triggerTestId="interface-scale-select"
         menuTestId="interface-scale-menu"
-        options={[0.75, 0.9, 1, 1.1, 1.25, 1.5].map(scale => ({ value: String(scale), label: `${Math.round(scale * 100)}%` }))}
+        options={(() => {
+          const current = preferences.interfaceScale ?? 1
+          const scales = INTERFACE_SCALE_STEPS.includes(current)
+            ? INTERFACE_SCALE_STEPS
+            : [...INTERFACE_SCALE_STEPS, current].sort((a, b) => a - b)
+          return scales.map(scale => ({ value: String(scale), label: `${Math.round(scale * 100)}%` }))
+        })()}
         onChange={value => interfacePreference.set({ interfaceScale: Number(value) })}
       />
     </label>

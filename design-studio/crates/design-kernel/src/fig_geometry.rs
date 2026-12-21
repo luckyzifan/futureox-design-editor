@@ -801,6 +801,7 @@ pub fn round_network(
                         | "handleMirroring"
                         | "strokeCap"
                         | "strokeJoin"
+                        | "futureoxStrokeCap"
                 )
             }) {
                 decoded.corner_skip = Some("paint-style".into());
@@ -825,7 +826,11 @@ pub fn round_network(
                 decoded.corner_skip = Some("duplicate-style".into());
                 return Ok(false);
             }
-            if let Some(cap) = style.get("strokeCap").and_then(serde_json::Value::as_str) {
+            if let Some(cap) = style
+                .get("futureoxStrokeCap")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| style.get("strokeCap").and_then(serde_json::Value::as_str))
+            {
                 caps.insert(id, cap.to_string());
             }
             if let Some(join) = style.get("strokeJoin").and_then(serde_json::Value::as_str) {
@@ -1201,6 +1206,7 @@ fn decode_network_geometry(
     let mut region_edges = 0usize;
     let mut explicit_fill = false;
     let oversized = nv > 10000 || ne > 20000;
+    let keep_faces = !stroke_only && !oversized;
     for _ in 0..nr {
         let style = reader.word()?;
         region_styles.push(style >> 1);
@@ -1241,15 +1247,17 @@ fn decode_network_geometry(
             {
                 explicit_fill |= coincident_closure;
                 if !stroke_only {
-                    faces.push(
-                        indices
-                            .iter()
-                            .map(|&i| network.edges[i].id.clone())
-                            .collect(),
-                    );
+                    if keep_faces && !explicit_fill {
+                        faces.push(
+                            indices
+                                .iter()
+                                .map(|&i| network.edges[i].id.clone())
+                                .collect(),
+                        );
+                    }
                     closed_loops.push((indices, reverse));
                 }
-            } else if !stroke_only {
+            } else if keep_faces && !explicit_fill {
                 faces.push(
                     indices
                         .iter()
@@ -1371,10 +1379,33 @@ pub fn decode_commands(bytes: &[u8]) -> Result<Path, String> {
 /// explicit for the shared render-geometry contract without touching any point
 /// or changing the separately decoded stroke's caps/joins.
 pub fn decode_fill_commands(bytes: &[u8]) -> Result<Path, String> {
-    let source = decode_commands(bytes)?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err("FIG commands exceed byte allowance".into());
+    }
+    let mut reader = Reader { bytes, at: 0 };
     let mut path = Path::default();
     let mut open = false;
-    for command in source.commands {
+    let mut raw_commands = 0usize;
+    let mut fill_overflow = false;
+    while reader.at < bytes.len() {
+        if raw_commands >= MAX_COMMANDS {
+            return Err("FIG commands exceed count allowance".into());
+        }
+        let op = bytes[reader.at];
+        reader.at += 1;
+        let command = match op {
+            0 if open => Command::Close,
+            1 => Command::Move(reader.point(1., 1.)?),
+            2 if open => Command::Line(reader.point(1., 1.)?),
+            3 if open => Command::Quad(reader.point(1., 1.)?, reader.point(1., 1.)?),
+            4 if open => Command::Cubic(
+                reader.point(1., 1.)?,
+                reader.point(1., 1.)?,
+                reader.point(1., 1.)?,
+            ),
+            _ => return Err("Invalid FIG path opcode or contour sequence".into()),
+        };
+        raw_commands += 1;
         if matches!(command, Command::Move(_)) && open {
             path.commands.push(Command::Close);
         }
@@ -1384,9 +1415,10 @@ pub fn decode_fill_commands(bytes: &[u8]) -> Result<Path, String> {
             _ => {}
         }
         path.commands.push(command);
-        if path.commands.len() > MAX_COMMANDS {
-            return Err("FIG fill commands exceed count allowance".into());
-        }
+        fill_overflow |= path.commands.len() > MAX_COMMANDS;
+    }
+    if fill_overflow {
+        return Err("FIG fill commands exceed count allowance".into());
     }
     if open {
         path.commands.push(Command::Close);

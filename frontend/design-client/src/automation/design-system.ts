@@ -667,10 +667,26 @@ export const designSystemExtensions: AutomationExtension[] = [
     const property = resource(source.component!.properties, id, 'property')
     Components.setProperty(d, n.id, id, propertyValue(d, property, p.value)); return { id: n.id, propertyId: id }
   }),
-  extension('component.combineVariants', 'Combine sibling main components into a variant set.', { componentIds: ids, pageId: str, name: str }, ['componentIds'], true, (d, p, c) => {
-    const selected = strings(p.componentIds, 'componentIds'), pageId = page(d, p, c)
+  extension('component.combineVariants', 'Combine main components into a variant set, optionally inside a parent container.', { componentIds: ids, pageId: str, parentId: str, index: { type: 'integer', minimum: 0 }, name: str }, ['componentIds'], true, (d, p, c) => {
+    const selected = strings(p.componentIds, 'componentIds')
+    let pageId: string
+    let parentId: string | undefined
+    if (p.parentId !== undefined) {
+      parentId = key(p.parentId, 'parentId')
+      const parentNode = Object.hasOwn(d.nodes, parentId) ? d.nodes[parentId] : undefined
+      const parentPage = d.pages.find(pg => pg.id === parentId)
+      if (!parentNode && !parentPage) throw new Error('Unknown component set parent')
+      if (parentNode) {
+        if (parentNode.componentSet) throw new Error('Component set cannot contain another component set')
+        if (!container(parentNode) || parentNode.instance || parentNode.instanceOrigin) throw new Error('Invalid component set parent')
+        assertStructureUnlocked(d, parentId)
+        pageId = pageOf(d, parentId)
+      } else pageId = parentId
+    } else pageId = page(d, p, c)
     for (const id of selected) { component(d, id); assertStructureUnlocked(d, id); if (pageOf(d, id) !== pageId) throw new Error('Component is on another page') }
-    const id = Components.variantSet(d, selected, pageId)
+    if (p.index !== undefined && (typeof p.index !== 'number' || !Number.isInteger(p.index) || p.index < 0)) throw new Error('Invalid component set index')
+    const destination = parentId !== undefined || p.index !== undefined ? { parentId, index: p.index as number | undefined } : undefined
+    const id = Components.variantSet(d, selected, pageId, undefined, destination)
     if (p.name !== undefined) d.nodes[id].name = key(p.name, 'name', 200)
     return created(c, id)
   }),
