@@ -1,5 +1,6 @@
 //! PDF lexer, cross-reference tables, object streams and page tree.
 //! All stream decoding uses a fixed size ceiling shared with image import.
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -161,7 +162,7 @@ impl<'a> Parser<'a> {
         }
     }
     /// Run of regular characters (operators like `f*`, `Tj`, `obj`, `stream`).
-    fn keyword(&mut self) -> String {
+    fn keyword(&mut self) -> Cow<'a, str> {
         let start = self.p;
         while let Some(c) = self.byte()
             && !is_ws(c)
@@ -169,7 +170,7 @@ impl<'a> Parser<'a> {
         {
             self.p += 1;
         }
-        String::from_utf8_lossy(&self.b[start..self.p]).into_owned()
+        String::from_utf8_lossy(&self.b[start..self.p])
     }
     fn number(&mut self) -> Result<f64, String> {
         let start = self.p;
@@ -349,13 +350,16 @@ impl<'a> Parser<'a> {
             Some(c) if c == b'+' || c == b'-' || c == b'.' || c.is_ascii_digit() => {
                 Ok(Obj::Num(self.number()?))
             }
-            Some(_) => match self.keyword().as_str() {
-                "true" => Ok(Obj::Bool(true)),
-                "false" => Ok(Obj::Bool(false)),
-                "null" => Ok(Obj::Null),
-                "" => Err("malformed pdf token".into()),
-                other => Ok(Obj::Keyword(other.into())),
-            },
+            Some(_) => {
+                let word = self.keyword();
+                match word.as_ref() {
+                    "true" => Ok(Obj::Bool(true)),
+                    "false" => Ok(Obj::Bool(false)),
+                    "null" => Ok(Obj::Null),
+                    "" => Err("malformed pdf token".into()),
+                    _ => Ok(Obj::Keyword(word.into_owned())),
+                }
+            }
         }
     }
     /// Dictionary/array value: a direct object, or `num gen R` indirect ref.
@@ -511,7 +515,7 @@ impl<'a> PdfFile<'a> {
         parser.skip_ws();
         match parser.byte() {
             Some(b'x') => {
-                if parser.keyword() != "xref" {
+                if parser.keyword().as_ref() != "xref" {
                     return Err("invalid pdf xref section".into());
                 }
                 self.classic_xref(&mut parser)
@@ -528,7 +532,7 @@ impl<'a> PdfFile<'a> {
             match parser.byte() {
                 None => return Err("pdf xref table missing trailer".into()),
                 Some(b't') => {
-                    if parser.keyword() != "trailer" {
+                    if parser.keyword().as_ref() != "trailer" {
                         return Err("malformed pdf xref table".into());
                     }
                     let trailer = parser.parse_object()?;
@@ -695,13 +699,13 @@ impl<'a> PdfFile<'a> {
         }
         let _ = generation;
         parser.skip_ws();
-        if parser.keyword() != "obj" {
+        if parser.keyword().as_ref() != "obj" {
             return Err("malformed pdf object header".into());
         }
         parser.skip_ws();
         let body = parser.parse_object()?;
         parser.skip_ws();
-        let object = if parser.byte() == Some(b's') && parser.keyword() == "stream" {
+        let object = if parser.byte() == Some(b's') && parser.keyword().as_ref() == "stream" {
             if parser.byte() == Some(b'\r') {
                 parser.p += 1;
             }

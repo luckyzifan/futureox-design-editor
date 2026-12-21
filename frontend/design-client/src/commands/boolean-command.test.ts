@@ -184,6 +184,44 @@ test('non-UUID requested wrapper ID rejects before mutation', () => {
   expect(f.doc).toEqual(before)
 })
 
+test('default boolean names follow the interface language while preserving Chinese', () => {
+  const original = interfacePreference.getSnapshot()
+  try {
+    const expected = {
+      en: { union: 'Union', subtract: 'Subtract', intersect: 'Intersect', exclude: 'Exclude' },
+      'zh-CN': { union: '联集', subtract: '减去', intersect: '交集', exclude: '排除' },
+    } as const
+    for (const locale of ['en', 'zh-CN'] as const) {
+      interfacePreference.set({ locale, uiMode: 'figma' })
+      for (const operation of ['union', 'subtract', 'intersect', 'exclude'] as const) {
+        const f = fixture()
+        const plan = prepareBooleanCreate(f.doc, [f.a.id, f.b.id], { operation }, { fresh: true }, 'existing-fill')
+        expect(plan.wrapper.name).toBe(expected[locale][operation])
+        expect(booleanOperationLabel(operation, locale)).toBe(expected[locale][operation])
+      }
+    }
+    interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+    const f = fixture(), editor = new Editor(f.doc)
+    try {
+      editor.select([f.a.id, f.b.id])
+      editor.group(false, 'union')
+      expect(editor.state.doc.nodes[editor.state.selection[0]].name).toBe('Union')
+      expect(editor.undoLabel).toBe('Union')
+    } finally { editor.dispose() }
+    interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
+    const sketch = fixture()
+    expect(prepareBooleanCreate(sketch.doc, [sketch.a.id, sketch.b.id], { operation: 'union' }, { fresh: true }, 'existing-fill').wrapper.name).toBe('Combined Shape')
+    interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch' })
+    const sketchZh = fixture()
+    expect(prepareBooleanCreate(sketchZh.doc, [sketchZh.a.id, sketchZh.b.id], { operation: 'union' }, { fresh: true }, 'existing-fill').wrapper.name).toBe('形状结合')
+    interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+    const compound = fixture()
+    expect(prepareBooleanCreate(compound.doc, [compound.a.id, compound.b.id], { operation: 'compoundEvenodd' }, { fresh: true }, 'existing-fill').wrapper.name).toBe('Combined Shape')
+  } finally {
+    interfacePreference.set(original)
+  }
+})
+
 test('Sketch combine results all use the localized default name and keep user renames', () => {
   const previous = interfacePreference.getSnapshot().uiMode
   interfacePreference.set({ uiMode: 'sketch' })

@@ -627,6 +627,10 @@ export function PaintEditor({
         <MeshGradientEditor
           mesh={p.mesh}
           colorSettings={editor?.state.doc.colorManagement}
+          editor={editor}
+          nodeId={nodeId}
+          channel={channel}
+          paintId={p.id}
           onChange={mesh => onChange({ ...p, kind: 'mesh', mesh })}
         />
       )}

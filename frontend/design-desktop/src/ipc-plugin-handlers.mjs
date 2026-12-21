@@ -343,17 +343,21 @@ export function createDesktopPluginHost({
     const allowedDomains = value.grant !== undefined
       ? pluginDirectoryHost().allowedDomains(value.grant)
       : []
-    await pluginUiHost().open({
-      html: value.html,
-      width: value.width,
-      height: value.height,
-      title: value.title,
-      visible: value.visible,
-      themeColors: value.themeColors === true,
-      theme: getTheme?.() === 'dark' ? 'dark' : 'light',
-      parent: getWindow(),
-      allowedDomains,
-    })
+    try {
+      await pluginUiHost().open({
+        html: value.html,
+        width: value.width,
+        height: value.height,
+        title: value.title,
+        visible: value.visible,
+        themeColors: value.themeColors === true,
+        theme: getTheme?.() === 'dark' ? 'dark' : 'light',
+        parent: getWindow(),
+        allowedDomains,
+      })
+    } catch {
+      return { status: 'error', message: 'Plugin UI failed to load' }
+    }
     return { status: 'ok' }
   }, false)
   register('plugins-ui-post', async value => {

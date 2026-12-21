@@ -221,13 +221,19 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       setLivePreview(null)
       return
     }
-    const firstIndex = (node.exportSettings || []).findIndex(item => item.format !== 'eps')
+    const settings = node.exportSettings || []
+    const firstIndex = settings.findIndex(item => item.format !== 'eps')
     if (firstIndex < 0) {
       revokeLive()
       setLivePreview(null)
       return
     }
-    const setting = node.exportSettings![firstIndex]
+    const setting = settings[firstIndex]
+    if (!setting) {
+      revokeLive()
+      setLivePreview(null)
+      return
+    }
     const size = readSketchExportSize(editor.state.doc, node, firstIndex)
     if (size.value === 0) {
       revokeLive()
@@ -239,22 +245,51 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     void (async () => {
       try {
         const { exportImage, layerExportTarget, rasterExportBounds } = await import('./export')
+        const format = layerExportEncoder(setting.format, figmaMode)
         const row = readLayerExportOptions(editor.state.doc, node, firstIndex)
         const target = (!row.contentsOnly || row.useAbsoluteBounds)
           ? layerExportTarget(editor.state.doc, editor.state.page, node, firstIndex)
           : layerPresetTarget(editor.state.doc, node, setting, figmaMode)
-        const box = rasterExportBounds(editor.state.doc, editor.state.page, target, setting.format)
+        const box = rasterExportBounds(editor.state.doc, editor.state.page, target, format)
         const scale = sketchExportScale(size, box)
         const out = layerPreviewCaptionSize(editor.state.doc, node, target, box, scale)
         const outW = out.width, outH = out.height
-        const previewScale = Math.min(scale, 240 / Math.max(1, Math.max(box.width, box.height)))
-        const previewFormat = setting.format === 'svg' ? 'svg' : 'png'
+        const previewScale = Math.max(0.05, Math.min(scale, 240 / Math.max(1, Math.max(box.width, box.height))))
+        const previewMode: 'png' | 'jpeg' | 'webp' | 'svg' =
+          format === 'svg' ? 'svg' : format === 'jpeg' ? 'jpeg' : format === 'webp' ? 'webp' : 'png'
         const rowEnc = row.colorProfile === 'SRGB' ? 'srgb' : row.colorProfile === 'DISPLAY_P3' ? 'display-p3' : selected
         const colorOutput = layerExportColorOutput(editor.state.doc, node.id, rowEnc)
-        const asset = await exportImage(editor.state.doc, editor.state.page, previewFormat, Math.max(0.05, previewScale), colorOutput, controller.signal, target)
+        const effectiveJpegQuality = figmaMode ? jpegQuality : row.jpegQuality
+        const rasterOpts = {
+          jpegQuality: effectiveJpegQuality,
+          jpegMatteColor,
+          webpLossless,
+          webpQuality,
+          saveForWeb: row.saveForWeb,
+          interlacePng: row.interlacePng,
+          progressiveJpeg: row.progressiveJpeg,
+        }
+        const customJpeg = previewMode === 'jpeg' && needsCustomJpegTranscode(rasterOpts)
+        const customWebp = previewMode === 'webp' && needsLossyWebpTranscode(rasterOpts)
+        const renderFormat = customJpeg || customWebp ? 'png' : previewMode
+        const runOptions = {
+          jpegQuality: previewMode === 'jpeg' ? effectiveJpegQuality : undefined,
+          svgIncludeId: previewMode === 'svg' ? row.svgIncludeId : undefined,
+          svgOutlineText: previewMode === 'svg' ? row.svgOutlineText : undefined,
+          svgSimplifyStroke: previewMode === 'svg' ? row.svgSimplifyStroke : undefined,
+        }
+        const rawAsset = await exportImage(editor.state.doc, editor.state.page, renderFormat, previewScale, colorOutput, controller.signal, target, runOptions)
+        let blob = rawAsset.blob
+        if (customJpeg || customWebp) {
+          const transcoded = await transcodePngBlob(rawAsset.blob, previewMode === 'jpeg' ? 'jpeg' : 'webp', previewScale, {
+            ...rasterOpts,
+            colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+          })
+          blob = transcoded.blob
+        }
         if (!active || controller.signal.aborted) return
         revokeLive()
-        const url = URL.createObjectURL(asset.blob)
+        const url = URL.createObjectURL(blob)
         livePreviewUrl.current = url
         setLivePreview({ url, width: outW, height: outH, label: `${outW} × ${outH}` })
       } catch {
@@ -266,7 +301,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       controller.abort()
       revokeLive()
     }
-  }, [showLivePreview, hasSettings, node, editor.state.doc, editor.state.page, selected, figmaMode])
+  }, [showLivePreview, hasSettings, node, editor.state.doc, editor.state.page, selected, figmaMode, jpegQuality, jpegMatteColor, webpLossless, webpQuality])
   const exportLocked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
   const update=(fn:(settings:ExportSetting[], target:DesignNode, doc:import('./model').DesignDocument)=>void)=>
     editor.updateProperties([node.id],(n,doc)=>{n.exportSettings??=[];fn(n.exportSettings,n,doc)},'修改图层导出设置')
@@ -876,7 +911,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         {!figmaMode && (setting.format === 'jpeg' || setting.format === 'jpg') && (() => {
           const rowOptions = readLayerExportOptions(editor.state.doc, node, i)
           return <label className="node-export-quality-row" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, marginTop: 4 }}>
-            <span>{en ? 'Quality' : 'JPG 质量'}</span>
+            <span style={{ flex: 'none', whiteSpace: 'nowrap' }}>{en ? 'Quality' : 'JPG 质量'}</span>
             <input
               type="range"
               aria-label={indexed('JPG 质量', 'JPG quality', i)}

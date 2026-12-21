@@ -75,6 +75,9 @@ fn solidAreaCovered(pixel:vec2<i32>,sample:u32,base:u32)->bool{
  solidAreaProgram=base;
  return sampleCoverage(pixel,sample)>=0.5;
 }
+fn solidAreaCoveredWithHeader(pixel:vec2<i32>,sample:u32,header:vec4<f32>)->bool{
+ return sampleCoverageWithHeader(pixel,sample,header)>=0.5;
+}
 struct SolidVertex { @builtin(position) position:vec4<f32>, @location(0) @interpolate(flat) item:u32 }
 struct SolidPlanes { @location(0) plane0:vec4<f32>, @location(1) plane1:vec4<f32>, @location(2) plane2:vec4<f32>, @location(3) plane3:vec4<f32> }
 @vertex fn solidQuad(@builtin(vertex_index) vertex:u32,@builtin(instance_index) instance:u32)->SolidVertex {
@@ -178,11 +181,12 @@ fn solidAreaPlane(tex:texture_2d<f32>,p:vec2<f32>,rect:vec4<f32>,clip:bool,color
  let r=solidData[input.item];let shapeInfo=solidData[input.item+1u];let bounds=solidData[input.item+2u];
  let color=solidData[input.item+3u];let clip=u(4).w>0.5;var out:SolidPlanes;
  if(shapeInfo.w>=4.){
-  let pixel=vec2<i32>(floor(p-r.xy));let base=u32(shapeInfo.x);
-  out.plane0=solidAreaPlane(sourceA,p,u(1),clip,color,solidAreaCovered(pixel,0u,base));
-  out.plane1=solidAreaPlane(sourceB,p,u(2),clip,color,solidAreaCovered(pixel,1u,base));
-  out.plane2=solidAreaPlane(sourceC,p,u(3),clip,color,solidAreaCovered(pixel,2u,base));
-  out.plane3=solidAreaPlane(sourceD,p,u(1),clip,color,solidAreaCovered(pixel,3u,base));
+  let pixel=vec2<i32>(floor(p-r.xy));solidAreaProgram=u32(shapeInfo.x);
+  let header:vec4<f32>=cvFetch(0u);
+  out.plane0=solidAreaPlane(sourceA,p,u(1),clip,color,solidAreaCoveredWithHeader(pixel,0u,header));
+  out.plane1=solidAreaPlane(sourceB,p,u(2),clip,color,solidAreaCoveredWithHeader(pixel,1u,header));
+  out.plane2=solidAreaPlane(sourceC,p,u(3),clip,color,solidAreaCoveredWithHeader(pixel,2u,header));
+  out.plane3=solidAreaPlane(sourceD,p,u(1),clip,color,solidAreaCoveredWithHeader(pixel,3u,header));
   return out;
  }
  let baseQ=p-r.xy-0.5;
