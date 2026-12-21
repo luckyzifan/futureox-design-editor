@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { memo } from 'react'
 import type { CanvasCamera } from './canvas-camera'
 import type { canvasText } from './canvas-interface-messages'
 import type { canvasLayerFeedback } from './canvas-layer-feedback'
@@ -12,7 +12,7 @@ import { commitPendingEdits } from './pending-edits'
 import { COMPONENT_PURPLE, SELECTION_BLUE, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX } from './selection-blue'
 import type { selectionHandles } from './selection-handles'
 
-export function CanvasHighZoomSelectionChrome({
+export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelectionChrome({
   zoom,
   selectionChromeOn,
   displayView,
@@ -254,4 +254,4 @@ export function CanvasHighZoomSelectionChrome({
         })()}
     </g>
   )
-}
+})

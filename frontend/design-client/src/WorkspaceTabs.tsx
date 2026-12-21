@@ -17,6 +17,24 @@ import { alignedTabScrollLeft } from './workspace-tab-scroll'
 const sketchOrders = new WeakMap<DesktopSession, string[]>()
 const figmaOrders = new WeakMap<DesktopSession, string[]>()
 const closedTabsBySession = new WeakMap<DesktopSession, { id: string; name: string }[]>()
+const TAB_SELECTOR = '.workspace-tab'
+type TabSpan = { left: number; width: number }
+type TabMetrics = {
+  elements: HTMLElement[]
+  widths: number[]
+  spans: TabSpan[]
+  total: number
+  viewportWidth: number
+  measured: boolean
+}
+function buildTabSpans(widths: readonly number[]): TabSpan[] {
+  let left = 0
+  return widths.map(width => {
+    const span = { left, width }
+    left += width
+    return span
+  })
+}
 export const REOPEN_CLOSED_TAB_EVENT = 'futureox-reopen-closed-tab'
 export function requestReopenClosedTab() {
   if (typeof window !== 'undefined') window.dispatchEvent(new window.CustomEvent(REOPEN_CLOSED_TAB_EVENT))
@@ -53,6 +71,8 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const [overflow, setOverflow] = useState({ left: false, right: false })
   const tablistRef = useRef<HTMLDivElement>(null)
+  const metrics = useRef<TabMetrics>({ elements: [], widths: [], spans: [], total: 0, viewportWidth: 0, measured: false })
+  const frame = useRef<number | null>(null)
   const listId = useId()
   async function open(work: () => Promise<boolean>) { if (busy) return; setBusy(true); try { return await work() } finally { setBusy(false) } }
   const [closedVersion, setClosedVersion] = useState(0)
@@ -130,6 +150,55 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     const rank = new Map(order.map((id, i) => [id, i]))
     return [...tabs].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length))
   }, [order, tabs])
+  const measureTabs = (list: HTMLDivElement) => {
+    const elements = [...list.querySelectorAll<HTMLElement>(TAB_SELECTOR)]
+    const widths = elements.map(tab => tab.getBoundingClientRect().width)
+    const spans = buildTabSpans(widths)
+    const last = spans[spans.length - 1]
+    const total = last ? last.left + last.width : 0
+    const next: TabMetrics = { elements, widths, spans, total, viewportWidth: list.clientWidth, measured: true }
+    metrics.current = next
+    return next
+  }
+  const scheduleFrame = (work: () => void) => {
+    if (typeof requestAnimationFrame !== 'function') { work(); return }
+    if (frame.current !== null) cancelAnimationFrame(frame.current)
+    frame.current = requestAnimationFrame(() => {
+      frame.current = null
+      work()
+    })
+  }
+  // Reads are batched before any write. `forceMeasure` is only used for a
+  // changed tab DOM order/count; scroll and ResizeObserver updates reuse the
+  // cached widths and never call getBoundingClientRect over every tab.
+  const applyLayout = (list: HTMLDivElement, reveal: boolean, forceMeasure: boolean) => {
+    let current = metrics.current
+    if (forceMeasure || !current.measured) current = measureTabs(list)
+    const viewportWidth = current.viewportWidth > 0 ? current.viewportWidth : list.clientWidth
+    const overflow = current.total > viewportWidth + 1
+    const scrollLeft = list.scrollLeft
+    const activeTab = reveal ? list.querySelector<HTMLElement>(`${TAB_SELECTOR}.active`) : null
+    const activeIndex = activeTab ? current.elements.indexOf(activeTab) : -1
+    const tail = list.querySelector<HTMLElement>('.workspace-tab-tail')
+    const targetSpan = activeIndex >= 0 ? current.spans[activeIndex] : undefined
+    const nextScroll = reveal && targetSpan
+      ? alignedTabScrollLeft(scrollLeft, viewportWidth, current.spans, targetSpan)
+      : scrollLeft
+    // Write phase: no layout reads below this line.
+    if (tail) tail.style.width = overflow && current.widths.length
+      ? `${Math.max(0, viewportWidth - current.widths[current.widths.length - 1])}px`
+      : '0px'
+    if (reveal && viewportWidth > 0 && targetSpan) {
+      if (nextScroll !== scrollLeft) list.scrollLeft = nextScroll
+    } else if (reveal && activeTab) {
+      activeTab.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    }
+    const next = {
+      left: overflow && nextScroll > 1,
+      right: overflow && nextScroll + viewportWidth < current.total - 1,
+    }
+    setOverflow(prev => (prev.left === next.left && prev.right === next.right ? prev : next))
+  }
   const scrollTabIntoView = (element: HTMLElement | null) => {
     const list = tablistRef.current
     if (!list || !element) return
@@ -137,20 +206,18 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
       element.scrollIntoView?.({ block: 'nearest' })
       return
     }
-    const listRect = list.getBoundingClientRect()
-    const tabRect = element.getBoundingClientRect()
-    if (listRect.width > 0 && tabRect.width > 0) {
-      const spans = [...list.querySelectorAll<HTMLElement>('.workspace-tab')].map(tab => {
-        const rect = tab.getBoundingClientRect()
-        return { left: rect.left - listRect.left + list.scrollLeft, width: rect.width }
-      })
+    if (!metrics.current.measured || !metrics.current.elements.includes(element))
+      measureTabs(list)
+    const current = metrics.current
+    const index = current.elements.indexOf(element)
+    const targetSpan = index >= 0 ? current.spans[index] : undefined
+    const viewportWidth = current.viewportWidth > 0 ? current.viewportWidth : list.clientWidth
+    if (viewportWidth > 0 && targetSpan) {
       // Align to a tab edge rather than scrolling by the raw overflow. The
       // container then starts on a tab boundary and cannot clip a label from
       // the left with no ellipsis (#2957).
-      list.scrollLeft = alignedTabScrollLeft(list.scrollLeft, list.clientWidth, spans, {
-        left: tabRect.left - listRect.left + list.scrollLeft,
-        width: tabRect.width,
-      })
+      const next = alignedTabScrollLeft(list.scrollLeft, viewportWidth, current.spans, targetSpan)
+      scheduleFrame(() => { list.scrollLeft = next })
     } else {
       element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
     }
@@ -159,43 +226,65 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     if (sidebar) return
     const list = tablistRef.current
     if (!list) return
-    const measure = () => {
-      const tabs = [...list.querySelectorAll<HTMLElement>('.workspace-tab')]
-      const widths = tabs.map(tab => tab.getBoundingClientRect().width)
-      const total = widths.reduce((sum, width) => sum + width, 0)
-      const overflow = total > list.clientWidth + 1
-      // Leave enough trailing space that the last tab can start at the left
-      // edge. Without it the browser's maximum scroll stops inside an earlier
-      // tab, so scrolling to the last tab always cuts that tab's label (#2957).
-      const tail = list.querySelector<HTMLElement>('.workspace-tab-tail')
-      if (tail) tail.style.width = overflow && widths.length
-        ? `${Math.max(0, list.clientWidth - widths[widths.length - 1])}px`
-        : '0px'
-      return { overflow, total }
+    const currentElements = [...list.querySelectorAll<HTMLElement>(TAB_SELECTOR)]
+    const cached = metrics.current
+    const forceMeasure = !cached.measured || currentElements.length !== cached.elements.length ||
+      currentElements.some((element, index) => element !== cached.elements[index])
+    // Initial mount/reveal is a single read batch followed by writes; scroll and
+    // resize updates are coalesced into rAF and reuse cached widths.
+    applyLayout(list, true, forceMeasure)
+    const onScroll = () => {
+      scheduleFrame(() => {
+        const metricsNow = metrics.current
+        if (!metricsNow.measured) return
+        const viewportWidth = metricsNow.viewportWidth > 0 ? metricsNow.viewportWidth : list.clientWidth
+        const scrollLeft = list.scrollLeft
+        const overflow = metricsNow.total > viewportWidth + 1
+        const next = {
+          left: overflow && scrollLeft > 1,
+          right: overflow && scrollLeft + viewportWidth < metricsNow.total - 1,
+        }
+        setOverflow(prev => (prev.left === next.left && prev.right === next.right ? prev : next))
+      })
     }
-    const syncOverflow = () => {
-      const { overflow, total } = measure()
-      const next = {
-        left: overflow && list.scrollLeft > 1,
-        right: overflow && list.scrollLeft + list.clientWidth < total - 1,
-      }
-      setOverflow(prev => (prev.left === next.left && prev.right === next.right ? prev : next))
+    list.addEventListener('scroll', onScroll, { passive: true })
+    const ro = typeof ResizeObserver === 'function'
+      ? new ResizeObserver(entries => {
+          const current = metrics.current
+          for (const entry of entries) {
+            const target = entry.target as HTMLElement
+            if (target === list) {
+              const width = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+              if (Number.isFinite(width) && width > 0) current.viewportWidth = width
+            } else {
+              const index = current.elements.indexOf(target)
+              if (index < 0) continue
+              const width = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+              if (!Number.isFinite(width)) continue
+              current.widths[index] = width
+              current.spans = buildTabSpans(current.widths)
+              const last = current.spans[current.spans.length - 1]
+              current.total = last ? last.left + last.width : 0
+            }
+          }
+          scheduleFrame(() => {
+            if (list.isConnected) applyLayout(list, true, false)
+          })
+        })
+      : null
+    if (ro) {
+      ro.observe(list)
+      for (const element of metrics.current.elements) ro.observe(element)
     }
-    const revealActive = () => {
-      measure()
-      const activeTab = list.querySelector<HTMLElement>('.workspace-tab.active')
-      if (activeTab) scrollTabIntoView(activeTab)
-      syncOverflow()
-    }
-    revealActive()
-    list.addEventListener('scroll', syncOverflow, { passive: true })
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(revealActive) : null
-    ro?.observe(list)
     return () => {
-      list.removeEventListener('scroll', syncOverflow)
+      list.removeEventListener('scroll', onScroll)
       ro?.disconnect()
+      if (frame.current !== null) {
+        cancelAnimationFrame(frame.current)
+        frame.current = null
+      }
     }
-  }, [sidebar, activeId, newDocumentTab?.selected, shown.length])
+  }, [sidebar, activeId, newDocumentTab?.selected, shown])
   useEffect(() => {
     if (!editor) return
     const switchDocument = (event: KeyboardEvent) => {

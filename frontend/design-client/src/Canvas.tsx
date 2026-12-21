@@ -2090,6 +2090,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const chromeScene = chromeDocument === state.doc ? currentScene : snapshots.displayedScene(chromeDocument, state.page)!
   const chromeSelected = useMemo(() => chromeScene === currentScene ? selected : chromeScene.selected(selectionFeedback.ids),
     [chromeScene, currentScene, selected, selectionFeedback.ids])
+  const chromeParents = useMemo(() => editor.parentMap(chromeDocument), [editor, chromeDocument])
   const soleChrome = chromeSelected.length === 1 ? chromeDocument.nodes[chromeSelected[0].id] : undefined
   const chromeComponentSelection = componentChromeSelection(uiMode, chromeSelected.map(entry => chromeDocument.nodes[entry.id]))
   const componentSetSelection = uiMode === 'figma' && !!soleChrome?.componentSet
@@ -6867,7 +6868,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               })}
               {uiMode === 'figma' && showSelectionChrome && chromeSelected.length === 1 && (() => {
                 const entry = chromeSelected[0]
-                const parents = editor.parentMap(chromeDocument)
+                const parents = chromeParents
                 const parentId = parents.get(entry.id)
                 const parent = parentId ? chromeDocument.nodes[parentId] : undefined
                 if (!parent || parent.kind !== 'frame') return null
@@ -6897,7 +6898,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 </g>
               })()}
               {uiMode === 'sketch' && showSelectionChrome && (() => {
-                const parents = editor.parentMap(chromeDocument)
+                const parents = chromeParents
                 const ids = new Set(chromeSelected.map(entry => entry.id))
                 const containers = new Set(chromeSelected.map(entry => parents.get(entry.id)))
                 return [...containers].map(id => {
