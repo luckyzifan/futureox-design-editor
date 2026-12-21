@@ -1,5 +1,6 @@
 import type { Editor } from '../../engine'
-import { rasterizePdfFirstPagePng, validatePluginImageDataUrl } from '../../import-design-bytes'
+import { rasterizePdfFirstPagePng } from '../../pdf-first-page-png'
+import { validatePluginImageDataUrl } from '../../import-design-bytes'
 import { prepareSketchDataSupplier } from '../../sketch-data'
 import { bytesToBase64 } from '../../shared/encoding'
 import { PluginApiError } from './errors'

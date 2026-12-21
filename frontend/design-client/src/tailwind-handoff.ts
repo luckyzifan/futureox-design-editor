@@ -1,7 +1,7 @@
 import { strToU8, zipSync } from 'fflate'
 import { desktopBridge } from './desktop'
 import { saveSingleExport } from './export-delivery'
-import { writeClipboardPlainText } from './html-handoff'
+import { writeClipboardPlainText } from './clipboard-plain-text'
 import { resolveCodeExportRegionScope, type CodeExportRegion } from './automation/export'
 import { escapeHtml } from './shared/format-helpers'
 import type { DesignDocument, DesignNode, Paint } from './model'

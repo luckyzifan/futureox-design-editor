@@ -17,7 +17,6 @@ import { desktopBridge } from './desktop'
 import { dispatchEditorCommand } from './editor-commands'
 import { requestExportSelected } from './export-request'
 import { pageMenuActions, type PageMenuAction } from './page-menu'
-import './design-ai/design-agent.css'
 
 export type PageLinkResolver = (page: { id: string; name: string; children: string[] }) => string | undefined
 

@@ -22,15 +22,14 @@ import { SketchRotateCopiesDialog } from './SketchRotateCopiesDialog'
 import { SketchSmartLayoutDialog } from './SketchSmartLayoutDialog'
 import { SketchSendControls } from './SketchSendControls'
 import { SketchDistributionDialog } from './SketchDistributionDialog'
-import { ShortcutReference } from './ShortcutReference'
-import { handleSketchPluginCommand, SketchRunScriptDialog } from './sketch-plugin-command-router'
+import { handleSketchPluginCommand } from './sketch-plugin-command-router'
 import { closeShortcutReference, requestShortcutReference, shortcutReferenceOpen, subscribeShortcutReference } from './shortcut-reference-session'
 import { keyboardPlacementPoint } from './keyboard-placement'
 import { defaultLayerExportSetting } from './export-metadata'
 import { assetLink, librarySource } from './sketch-library-links'
 import { componentSourceId } from './component-navigation'
 import { useSketchLibraryWorkspace } from './SketchLibraryWorkspace'
-import { SketchComponentsView, sketchComponentCategories, type SketchComponentCategory, type SketchComponentsViewMode } from './SketchComponentsView'
+import { sketchComponentCategories, type SketchComponentCategory, type SketchComponentsViewMode } from './sketch-component-categories'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { vectorEditChrome } from './figma-vector-edit'
 import { figmaDevMode, resetFigmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
@@ -64,22 +63,20 @@ import { recordLocalError } from './local-diagnostics'
 import { keyboardNudgeActive, keyboardNudgeOwnsKey } from './keyboard-nudge-gesture'
 import { BatchRenameDialog } from './BatchRenameDialog'
 import { batchRenameFormatRevision, lastBatchRenameFormat, subscribeBatchRenameFormat } from './batch-rename-session'
-import { CommandSearch } from './CommandSearch'
-import { commandSearchCopy } from './command-search'
+import { commandSearchCopy } from './command-search-copy'
 import { closeCommandSearch, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch } from './command-search-session'
 import { NativeSketchDialog } from './NativeSketchDialog'
 import { SketchGridSettingsDialog } from './SketchGridSettingsDialog'
 import { sketchLayoutShown } from './sketch-canvas-grids'
 import type { SourceWorkspace } from './LargeDocumentWorkspace'
 const LargeDocumentWorkspace = lazy(() => import('./LargeDocumentWorkspace').then(m => ({ default: m.LargeDocumentWorkspace })))
-import { SourceDocumentStatus } from './SourceDocumentStatus'
 import { SketchLibraryLocate } from './SketchLibraryLocate'
 import { sketchOpenBlock } from './sketch-library-locate'
 import { exportFdInWorker, importSketchWithLibraries, preparedImportFormat } from './import-file-worker'
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
 import { alignmentAvailability } from './alignment-availability'
-import { SettingsDialog, subscribeSettingsSection, type SettingsSection } from './SettingsDialog'
+import { subscribeSettingsSection, type SettingsSection } from './settings-section'
 import { PanelResizeHandle, useAdaptivePanels } from './AdaptivePanels'
 import { useBodyWorkspaceState } from './workspace-body-state'
 import { interfaceText, interfacePreference, useInterfacePreferences } from './interface-preference'
@@ -102,7 +99,6 @@ import { PropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHost
 import { editorBottomChrome } from './figma-toolbar-layout'
 import { UiModeSwitch } from './UiModeSwitch'
 import { MenuSelect } from './MenuSelect'
-import { SketchWindowTools } from './SketchWindowTools'
 import { SketchFindColor } from './SketchFindColor'
 import { bindFindColor, requestFindColor } from './sketch-find-color'
 import { LibraryPreview, type LibrarySession } from './SketchLibraryReplacement'
@@ -128,7 +124,7 @@ import { isTextEditorKeepAliveTarget } from './TextEditor'
 import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, subscribePendingEdits } from './pending-edits'
 import { registerChromeCommands } from './chrome-commands'
 import { modalOwnsKeyboard } from './modal-keyboard'
-import { DesignTools, type DesignToolsTab } from './DesignTools'
+import type { DesignToolsTab } from './DesignTools'
 import { sketchPreviewStart } from './sketch-prototype-actions'
 import { SketchPrototypePopup } from './SketchPrototypePopup'
 import { bindExportSelectedRequest } from './export-request'
@@ -143,7 +139,7 @@ import { DeferredPanel } from './deferred-panel'
 import { BackgroundLocalSave } from './background-local-save'
 import { BufferedAutosave } from './buffered-autosave'
 const DocumentHistoryDialog = lazy(() => import('./DocumentHistoryDialog').then(m => ({ default: m.DocumentHistoryDialog })))
-import { ImportNotice, actionableImportWarnings } from './ImportNotice'
+import { actionableImportWarnings } from './import-warning-policy'
 import { TiffPagePickerDialog, type MultiPageTiffImportRequest } from './TiffPagePickerDialog'
 import { requestLayerFind } from './layer-find-session'
 import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
@@ -151,7 +147,6 @@ import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { useFigExportReview } from './FigExportReview'
 import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
-import { sketchExportBakeableRefusal, sketchExportFailureNotice, sketchExportFailureText, sketchExportNoticeText } from './sketch-export-failure-text'
 import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
@@ -192,7 +187,7 @@ const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ defa
 const WidgetCatalog = lazy(() => import('./plugins/WidgetCatalog').then(m => ({ default: m.WidgetCatalog })))
 const SpecificationDialog = lazy(() => import('./SpecificationDialog').then(m => ({ default: m.SpecificationDialog })))
 import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
-import { OPEN_PANEL_EVENT, type CommandPanelTarget } from './command-search'
+import { OPEN_PANEL_EVENT, type CommandPanelTarget } from './command-search-copy'
 import { requestReopenClosedTab } from './WorkspaceTabs'
 import { DesktopCatalog } from './DesktopCatalog'
 import { DesktopLeaveDialog } from './DesktopLeaveDialog'
@@ -216,14 +211,15 @@ import { ensureKernelLayoutEngine, initializePicking, releaseResidentComponentBa
 import { warmImportCanvas } from './kernel/import-canvas-warmup'
 import { releaseRetainedHomeMemory, scheduleRetainedRelease } from './retained-release'
 import { currentPreparedDocumentJson, importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
-import { MemoizedCanvas } from './Canvas'
 import { ErrorBoundary } from './ErrorBoundary'
-import { MemoizedLayers, type LayerDisclosures } from './Layers'
-import { Inspector } from './Inspector'
+import {
+  MemoizedCanvas, MemoizedLayers, Inspector, SettingsDialog, ColorPanel, DesignTools, SketchComponentsView,
+  SketchWindowTools, CommandSearch, ShortcutReference, SketchRunScriptDialog, SourceDocumentStatus, ImportNotice, preloadEditorChunks,
+} from './app-lazy'
+import type { LayerDisclosures } from './Layers'
 const AnimationPanel = lazy(() => import('./AnimationPanel').then(m => ({ default: m.AnimationPanel })))
 import type { AnimationSample } from './animation'
 import { publishLiveAnimationSample } from './live-animation-preview'
-import { ColorPanel } from './ColorPanel'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 const ExportFramesPdfDialog = lazy(() => import('./ExportFramesPdfDialog').then(m => ({ default: m.ExportFramesPdfDialog })))
 const SketchDataDialog = lazy(() => import('./SketchDataDialog').then(m => ({ default: m.SketchDataDialog })))
@@ -291,6 +287,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const documentChooser = useRef(documentChooserActive)
   documentChooser.current = documentChooserActive
   const showHomeRef = useRef(showHome); showHomeRef.current = showHome
+  useEffect(() => { if (showHome) preloadEditorChunks() }, [showHome])
   const enteredCanvas = useRef(false)
   const [homeOpenedSession, setHomeOpenedSession] = useState(-1)
   useLayoutEffect(() => {
@@ -731,6 +728,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         editor.notify('Sketch 兼容文件已生成；完整编辑信息请同时保留 .fd 文件', { key: 'sketchExportReadyCompatibility' })
       }
       if (notices.length) {
+        const { sketchExportNoticeText } = await import('./sketch-export-failure-text')
         editor.notify(notices.map(notice => sketchExportNoticeText(notice, locale)).join(' '))
       }
     } catch (error) {
@@ -747,6 +745,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           const message = String(error)
           const slot = /Sketch export cannot preserve assigned component slots on instance `([^`]+)`/.exec(message)
           const layer = slot && request.document.nodes[slot[1]]
+          const { sketchExportBakeableRefusal, sketchExportFailureNotice, sketchExportFailureText } = await import('./sketch-export-failure-text')
           const localized = sketchExportFailureText(error, locale)
           if (sketchExportBakeableRefusal(error)) {
             desktopPet.event('error')
@@ -767,7 +766,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               error: `Sketch cannot save the content assigned to a slot in “${layer.name}”. Save a .fd copy to keep it.`,
             })
           } else {
-            notifySketchExportFailure(error)
+            await notifySketchExportFailure(error)
           }
         }
       } else notifyDiscardedExport(request.signal.aborted)
@@ -803,7 +802,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       trace.result(ActionOutcome.observed)
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (request?.isCurrent()) notifySketchExportFailure(error)
+      if (request?.isCurrent()) await notifySketchExportFailure(error)
       else if (request) notifyDiscardedExport(request.signal.aborted)
     } finally {
       if (request) exports.finish(request)
@@ -813,8 +812,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   /** A failed Sketch export must remain visible until the user acts, even when
    * the worker/kernel error is not a known refusal token. */
-  function notifySketchExportFailure(error: unknown, notifyPet = true) {
+  async function notifySketchExportFailure(error: unknown, notifyPet = true) {
     if (notifyPet) desktopPet.event('error')
+    const { sketchExportFailureNotice } = await import('./sketch-export-failure-text')
     editor.notify(sketchExportFailureNotice(error, 'zh-CN'), {
       key: 'sketchExportFailed', error: sketchExportFailureNotice(error, 'en'),
     })
@@ -935,7 +935,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       trace.result(ActionOutcome.rejected, ActionReason.validation)
       if (!request || request.isCurrent()) {
         if (prompt.kind === 'fig') notifyFigExportFailure(error)
-        else notifySketchExportFailure(error)
+        else await notifySketchExportFailure(error)
       } else notifyDiscardedExport(request.signal.aborted)
     } finally {
       if (request) exports.finish(request)
@@ -3376,10 +3376,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           : <Suspense fallback={null}><DevInspector editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} syntax={devSyntax} onSyntaxChange={setDevSyntax} /></Suspense>)
     : ['comments','annotate'].includes(s.tool) ? <ReviewsPanel editor={editor} />
     : uiMode === 'figma' && activeProperties === 'prototype' ?
-      <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => setPropertiesTab('design')}
-        onPresent={startNode => setShowPrototype({ kind: 'presentation', startNode })} />
+      <Suspense fallback={null}><DesignTools editor={editor} initialTab="prototype" embedded onClose={() => setPropertiesTab('design')}
+        onPresent={startNode => setShowPrototype({ kind: 'presentation', startNode })} /></Suspense>
     : <PendingEditContext.Provider value={editor} key={editor.sessionGeneration}>
-        <Inspector editor={editor} allowSpatial={!source} allowSourceCanvasColor={!!source?.exportSelectedSketch} blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex}
+        <Suspense fallback={null}><Inspector editor={editor} allowSpatial={!source} allowSourceCanvasColor={!!source?.exportSelectedSketch} blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex}
               onSelectBlurStop={selectBlurStop} onEditBlur={editBlur}
               onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
               onOpenDocumentColors={(sketchDocumentInspector || (uiMode === 'figma' && !sourceBrowsing && !s.selection.length)) ? handleOpenDocumentColors : undefined}
@@ -3387,7 +3387,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onOpenPageVariables={uiMode === 'figma' && !sourceBrowsing ? openVariablesWorkspace : undefined}
               onOpenPageStyles={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageStyles : undefined}
               onOpenPageExport={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageExport : undefined}
-              onRelaunchPlugin={handleRelaunchPlugin} />
+              onRelaunchPlugin={handleRelaunchPlugin} /></Suspense>
       </PendingEditContext.Provider>
   const exitVectorEdit = () => {
     void activateTool(editor, 'select').then(() => {
@@ -3684,7 +3684,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {!figmaNameInSidebar && uiCollapseButton}
         </div>}
         {!documentChooserActive && figmaTabs}
-        {uiMode === 'sketch' && !sketchComponentsVisible && <SketchWindowTools editor={editor} disabled={toolbarDisabled}
+        {uiMode === 'sketch' && !sketchComponentsVisible && <Suspense fallback={null}><SketchWindowTools editor={editor} disabled={toolbarDisabled}
           onEditText={id => editText.current?.(id)}
           onSection={section => switchSketchWorkspace(section === 'assets')} onImages={files => void importImageFiles(files)}
           onPresets={() => { if (commitPendingEdits(editor)) setShowFramePresets('create') }}
@@ -3702,7 +3702,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
             setVariableWorkspace(current => current ? null : 'floating')
           }}
-          onShapeBuilder={() => setShowShapeBuilder(true)} />}
+          onShapeBuilder={() => setShowShapeBuilder(true)} /></Suspense>}
           {uiMode === 'sketch' && !sketchComponentsVisible && <div ref={setSketchZoomHost} className="sketch-window-zoom" />}
         <div className="header-right">
           {uiMode === 'sketch' && !sketchComponentsVisible && <div className="sketch-prototype-actions">
@@ -4106,8 +4106,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {printDialogMode && <Suspense fallback={null}><PrintDialog editor={editor} initialMode={printDialogMode} onClose={() => setPrintDialogMode(null)} /></Suspense>}
       {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
-      {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}
-        onPresent={startNode => setShowPrototype({ kind: 'present', startNode })} />}
+      {showTools&&<Suspense fallback={null}><DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}
+        onPresent={startNode => setShowPrototype({ kind: 'present', startNode })} /></Suspense>}
       {uiMode === 'figma' && showPrototype && <ErrorBoundary variant="panel" label="原型预览" onClose={() => setShowPrototype(false)}>
         <DeferredPanel key={`${showPrototype.startNode || ''}:${s.doc.id}`}
         load={loadPrototypePlayer} locale={locale} component="prototype-player" fallback={null}
@@ -4186,13 +4186,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {!showHome && libraryWorkspace.bar}
       <main className={`editor-workspace ${hideLeftChrome ? 'hide-layers' : ''} ${hideRightChrome ? 'hide-inspector' : ''} ${uiMinimized ? 'ui-minimized' : ''}`}
         data-variables-active={variablesExpanded ? '' : undefined}>
-        {sketchComponentsVisible && <SketchComponentsView commandRef={assetCommand} editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
+        {sketchComponentsVisible && <Suspense fallback={null}><SketchComponentsView commandRef={assetCommand} editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
           viewMode={sketchAssetsViewMode} onViewMode={setSketchAssetsViewMode} initialAssetId={sketchInitialAssetId}
           searchField={sketchComponentSearch}
           onReturnToCanvas={() => { switchSketchWorkspace(false) }}
           onInsert={id => {
             if (switchSketchWorkspace(false)) editor.insertComponent(id)
-          }} />}
+          }} /></Suspense>}
         <WorkspaceLayers panelRef={leftPanel} inactive={variablesExpanded}
           heading={figmaNameInSidebar && <div className="layers-document-title figma-docked-document">{figmaFileButton(true)}{documentNameField}{uiCollapseButton}</div>}
           rail={<WorkspaceRail section={workspaceSection} onSection={switchWorkspaceSection} dockedSections={figmaNameInSidebar && !showToolPanel}
@@ -4214,14 +4214,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             groups={toolGroups} onClose={() => {
               setShowToolPanel(false)
               toolsRailTrigger.current?.focus({ preventScroll: true })
-            }} /> : (!source || source.showLayers) && <MemoizedLayers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={uiMode === 'figma' ? switchWorkspaceSection : setWorkspaceSection} showPages={!source}
+            }} /> : (!source || source.showLayers) && <Suspense fallback={null}><MemoizedLayers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={uiMode === 'figma' ? switchWorkspaceSection : setWorkspaceSection} showPages={!source}
             sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={openSketchSidebar} drawThumbnails={uiMode === 'figma' && figmaDraw}
             railNavigation={uiMode === 'figma' && !sourceBrowsing && !figmaNameInSidebar}
             expandPages={uiMode === 'figma' && !sourceBrowsing}
             showDocumentTitle={!figmaNameInSidebar}
             pageLink={layerPageLink}
             onCopyPageLink={onCopyPageLink}
-            onOpenLibraries={uiMode === 'figma' && !sourceBrowsing ? openLibraries : undefined} />}
+            onOpenLibraries={uiMode === 'figma' && !sourceBrowsing ? openLibraries : undefined} /></Suspense>}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={previewCanvas} inert={variablesExpanded}>
           {!showHome&&!uiMinimized&&!figmaChromeHidden&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
@@ -4236,9 +4236,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               {showInspector?<PanelRightClose size={15}/>:<PanelRightOpen size={15}/>}
             </button>
           </div>}
-          {source&&<SourceDocumentStatus source={source}/>}
-          {importReport?.documentId === s.doc.id && <ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} />}
-          <HomeCanvasGate home={showHome}><MemoizedCanvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} compactChrome loading={!ready||!!source&&!source.ready}
+          {source&&<Suspense fallback={null}><SourceDocumentStatus source={source}/></Suspense>}
+          {importReport?.documentId === s.doc.id && <Suspense fallback={null}><ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} /></Suspense>}
+          <HomeCanvasGate home={showHome}><Suspense fallback={null}><MemoizedCanvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} compactChrome loading={!ready||!!source&&!source.ready}
             fitInitialSession={homeOpenedSession}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
@@ -4248,7 +4248,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             onSelectSourcePoint={source?.selectMaterialAt} onInteractSourcePoint={source?.interactCanvasPoint} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}
             startupPreview={desktopSession?.workspaceVisitPreview(s.doc) ?? startupPreview}
             onCapturePreview={source || desktopSession && (desktopStatus.dirty || !desktopStatus.revision) ? undefined : capturePreview}
-            zoomControlsTarget={uiMode === 'sketch' ? sketchZoomHost : figmaZoomHost} /></HomeCanvasGate>
+            zoomControlsTarget={uiMode === 'sketch' ? sketchZoomHost : figmaZoomHost} /></Suspense></HomeCanvasGate>
           {!showHome && ready && canvasEmpty && !switching && !desktopStatus.busy && !importing && !openingOverlayActive && <EmptyCanvas title={activityText[locale].emptyTitle} body={activityText[locale].emptyBody}
             action={{ label: activityText[locale].emptyAction, onAction: () => chooseTool('rectangle') }} />}
           {uiMode === 'sketch' ? null : designToolbar}
@@ -4331,8 +4331,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <SketchSendControls editor={editor} canOpen={canUseSketchSelectionCommand} />}
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchImageDialogs editor={editor} />}
-      <CommandSearch editor={editor} />
-      {!showHome && <><ShortcutReference /><SketchRunScriptDialog editor={editor} /></>}
+      <Suspense fallback={null}><CommandSearch editor={editor} /></Suspense>
+      {!showHome && <><Suspense fallback={null}><ShortcutReference /></Suspense><Suspense fallback={null}><SketchRunScriptDialog editor={editor} /></Suspense></>}
       {showShapeBuilder && <ErrorBoundary variant="panel" label="形状生成器" onClose={() => setShowShapeBuilder(false)}><Suspense fallback={null}><ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} /></Suspense></ErrorBoundary>}
       {sketchMode && desktop && <NativeSketchDialog bridge={desktop} mode={sketchMode} suspended={!!desktopPrompt} onClose={() => setSketchMode(null)} returnFocus={fileMenuTrigger.current} onImportCompatibility={() => {
         fileImports.invalidate()
@@ -4356,7 +4356,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <Suspense fallback={null}><SpecificationDialog key={specification.node.id} editor={editor} session={specification}
           onClose={() => setSpecification(null)} /></Suspense>
       </ErrorBoundary>}
-      {showSettings && <SettingsDialog key={settingsSection ?? 'default'} editor={editor} desktop={!!desktop} initialSection={settingsSection} returnFocus={showHome ? homeSettingsFocus.current : fileMenuTrigger.current}
+      {showSettings && <Suspense fallback={null}><SettingsDialog key={settingsSection ?? 'default'} editor={editor} desktop={!!desktop} initialSection={settingsSection} returnFocus={showHome ? homeSettingsFocus.current : fileMenuTrigger.current}
         busy={workspaceRootBusy} workspaceControls={desktop?.workspaceRoot && <>{!ready && <p role="status">{translateProfessional('设计尚未就绪，暂不能切换工作区目录。', locale)}</p>}<WorkspaceRootControls bridge={desktop.workspaceRoot}
           busy={workspaceRootBusy || !ready || desktopStatus.busy} onChoose={original => {
             if (workspaceRootPending.current || !ready || desktopStatus.busy || !commitPendingEdits(editor)) return
@@ -4366,9 +4366,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               .catch(error => { const detail = String(error); editor.notify(`工作区切换失败，当前设计已保留：${detail}`, { key: 'workspaceSwitchFailedDocumentRetained', error: detail }) })
               .finally(() => { workspaceRootPending.current = false; setWorkspaceRootBusy(false) })
           }} /></>}
-        onClose={() => { setShowSettings(false); setSettingsSection(undefined) }} />}
+        onClose={() => { setShowSettings(false); setSettingsSection(undefined) }} /></Suspense>}
       {showColor && (
-        <PendingEditContext.Provider value={editor} key={editor.sessionGeneration}><ColorPanel editor={editor} onClose={() => setShowColor(false)} exports={exports} initialTab={colorPanelTab} /></PendingEditContext.Provider>
+        <PendingEditContext.Provider value={editor} key={editor.sessionGeneration}><Suspense fallback={null}><ColorPanel editor={editor} onClose={() => setShowColor(false)} exports={exports} initialTab={colorPanelTab} /></Suspense></PendingEditContext.Provider>
       )}
       {showCatalog && desktop && desktopSession && <DesktopCatalog bridge={desktop}
         disabled={!ready || desktopStatus.busy} suspended={!!desktopPrompt}

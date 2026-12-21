@@ -1639,6 +1639,12 @@ select option {
   flex: none;
 }
 
+/* Page-list AI entry styles shared with the page list even when the assistant
+   panel stylesheet has not been loaded yet. */
+.page-ai { margin-left: auto; border: 1px solid var(--workspace-accent); color: var(--workspace-accent); background: var(--workspace-panel); border-radius: 999px; padding: 0 8px; height: 22px; }
+.page-ai-pop { position: fixed; z-index: 50; width: min(280px, calc(100vw - 16px)); padding: 12px; background: var(--workspace-panel); border: 1px solid var(--workspace-border); border-radius: 12px; box-shadow: var(--workspace-shadow); }
+.page-ai-pop textarea { width: 100%; box-sizing: border-box; margin: 8px 0; font: inherit; }
+
 /* Inline component rename form in Figma AssetsPanel. */
 .component-asset-renaming {
   display: flex;

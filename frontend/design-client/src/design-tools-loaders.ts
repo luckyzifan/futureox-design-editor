@@ -1,5 +1,6 @@
-// Chromium caches failed module imports for the current document. Vite emits
-// the query imports at distinct URLs, with their normal CSS and dependencies.
+// Chromium caches failed module imports for the current document. The retry
+// entry is a tiny re-export with its own URL, so the implementation chunk is
+// emitted once instead of duplicating every panel's code behind a query suffix.
 function withAlternateModule<T>(load: () => Promise<T>, alternate: () => Promise<T>) {
   let recovered: Promise<T> | undefined
   return (attempt = 0) => {
@@ -13,12 +14,12 @@ function withAlternateModule<T>(load: () => Promise<T>, alternate: () => Promise
 }
 
 const variablesModule = withAlternateModule(
-  () => import('./VariablesPanel'),
-  () => import('./VariablesPanel?panel-retry'),
+  () => import('./panel-entry-variables'),
+  () => import('./panel-retry-variables'),
 )
 const prototypeModule = withAlternateModule(
-  () => import('./PrototypePlayer'),
-  () => import('./PrototypePlayer?panel-retry'),
+  () => import('./panel-entry-prototype'),
+  () => import('./panel-retry-prototype'),
 )
 
 export const loadVariablesPanel = (attempt = 0) =>

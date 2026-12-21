@@ -53,7 +53,7 @@ import { apply, inverse, worldMatrix } from './geometry'
 import { worldToScreen, type CanvasCamera } from './canvas-camera'
 import { commitPendingEdits, registerPendingEdit, pendingEditsChanged } from './pending-edits'
 import { download } from './persistence'
-import { filename } from './export'
+import { filename } from './export-names'
 import {
   defaultReviewAuthor,
   exportReviewsToCsv,
