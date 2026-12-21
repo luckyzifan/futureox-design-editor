@@ -239,11 +239,13 @@ test('#3581 #3582 #3583 #3584 English copy keeps app listbox labels, option orde
     .find(button => button.textContent === 'Compare A vs B')!
   await act(async () => { compareButton.click() })
   expect(api.load).toHaveBeenCalledWith('doc-3581', 1)
-  expect(api.load).toHaveBeenCalledWith('doc-3581', 4)
+  expect(api.load).not.toHaveBeenCalledWith('doc-3581', 4)
   expect(base.disabled).toBe(true)
   expect(target.disabled).toBe(true)
   await act(async () => { base.click() })
   expect(menu('Compare base revision A')).toBeNull()
+  await act(async () => { pending.shift()?.(); await Promise.resolve(); await Promise.resolve() })
+  await vi.waitFor(() => expect(api.load).toHaveBeenCalledWith('doc-3581', 4))
 
   await act(async () => {
     for (const release of pending) release()

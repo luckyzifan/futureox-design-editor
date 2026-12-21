@@ -222,24 +222,18 @@ type FigContainer = (
 );
 
 fn parse_fig_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigContainer, Error> {
-    let name = files
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
-        .map(|(_, bytes)| bytes)
-        .filter(|bytes| bytes.len() <= 64 * 1024)
-        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-        .and_then(|meta| {
-            meta["file_name"]
-                .as_str()
-                .filter(|name| !name.trim().is_empty() && name.encode_utf16().count() <= 200)
-                .map(str::to_owned)
-        });
     let meta = files
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
         .map(|(_, bytes)| bytes)
         .filter(|bytes| bytes.len() <= 64 * 1024)
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+    let name = meta.as_ref().and_then(|meta| {
+        meta["file_name"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty() && name.encode_utf16().count() <= 200)
+            .map(str::to_owned)
+    });
     let generator = meta
         .as_ref()
         .and_then(|meta| meta["generator"].as_str().map(str::to_owned));

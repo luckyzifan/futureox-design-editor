@@ -1,7 +1,7 @@
 import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
 import { PrototypeOpenLinkEditor } from './PrototypeOpenLinkEditor'
 import { MenuSelect } from './MenuSelect'
-import { interactionsHeading, libraryPublishedLine, saveStyleButton, useProfessionalDialogText } from './professional-dialog-messages'
+import { interactionsHeading, saveStyleButton, useProfessionalDialogText } from './professional-dialog-messages'
 import { hasLogic } from './prototype-logic'
 import { normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
 import { validatePrototype } from './automation/interactions'
@@ -19,16 +19,15 @@ import {
   captureNodeStyleBindings,
   emptySystem,
   installLibrary,
-  uninstallLibrary,
   librarySourceId,
-  publishLibrary,
-  verifyLibrary,
   prepareDesignLibrary,
   prepareSketchLibrary,
   styleBindableSlots,
   variableValue,
+  verifyLibrary,
 } from './design-system'
 import { importFileInWorker } from './import-file-worker'
+import { ImportOwner, importStep } from './import-ownership'
 import { download } from './persistence'
 import type { Interaction, PrototypeAction, PrototypeEasing, PrototypeOverflow, PrototypeScrollBehavior, SpringPreset } from './prototype'
 import { assignPrototypeScrollBehavior, parseBezierEasing, prototypeNeedsSchema12, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
@@ -43,13 +42,12 @@ import {
   type DeviceFramePresetId,
 } from './prototype-presentation'
 import { jumpToNode } from './canvas-navigation'
-import { ImportOwner, importStep } from './import-ownership'
 import { SketchLibraryReplacement } from './SketchLibraryReplacement'
+import { SketchLibrariesManager } from './SketchLibrariesManager'
+import { exportPublishedLibrary, libraryMessage } from './sketch-library-operations'
+import { registerLibrarySource } from './sketch-library-links'
 
 export type DesignToolsTab = 'variables' | 'styles' | 'libraries' | 'prototype'
-import { registerLibrarySource, librarySource, editLibrary } from './sketch-library-links'
-
-import { interfacePreference as sketchPreferences } from './interface-preference'
 
 const PROTOTYPE_ACTION_SELECT_VALUES = new Set([
   'navigate','swap-with','overlay','swap-overlay','change-to','open-link','back','close-overlay',
@@ -112,7 +110,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
     const onCancel = () => imports.invalidate()
     input?.addEventListener('cancel', onCancel)
     return () => input?.removeEventListener('cancel', onCancel)
-  }, [imports])
+  })
   const dialog = useRef<HTMLDivElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
@@ -348,14 +346,11 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     className="dialog-btn primary"
                     onClick={async () => {
                       try {
-                        const p = await publishLibrary(doc, version)
-                        download(
-                          `${p.name}-v${version}.fdlib`,
-                          new Blob([JSON.stringify(p)], { type: 'application/json' }),
-                        )
+                        const result = await exportPublishedLibrary(doc, version, locale)
+                        download(result.filename, result.blob)
                         setError('')
                       } catch (e) {
-                        setError(String(e))
+                        setError(tr(e instanceof Error ? e.message : String(e)))
                       }
                     }}
                   >
@@ -378,7 +373,9 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                   const request = imports.begin(editor)
                   if (!f) return
                   try {
-                    if (f.size > 32 * 1024 * 1024) throw new Error('组件库超过 32 MB')
+                    if (f.size > 32 * 1024 * 1024) {
+                      throw new Error(libraryMessage(locale, '组件库超过 32 MB', 'The library exceeds 32 MB'))
+                    }
                     const target = editor.state.doc
                     let warnings: string[] = []
                     const sourceFormat = /\.(fig|fd)$/i.exec(f.name)?.[1]?.toLowerCase()
@@ -409,41 +406,18 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     const result=editor.change('安装组件库', (d) => installLibrary(d, p, sourceFormat === 'fig' || sourceFormat === 'fd'))
                     if(f.name.toLowerCase().endsWith('.sketch') && result.status!=='rejected' &&
                       request.isCurrent() && editor.state.doc.designSystem?.libraries[p.id]?.digest===p.digest){
-                      registerLibrarySource(editor,p.id,f)
-                      editor.notify('安装组件库')
+                      registerLibrarySource(editor,p.id,f,undefined,p)
+                      editor.notify(tr('安装组件库'), { key: 'sketchLibraryImported' })
                     }
-                    setError(editor.state.doc === target && editor.state.message !== '安装组件库' ? editor.state.message : warnings.join('；'))
+                    setError(editor.state.doc === target && editor.state.message !== '安装组件库'
+                      ? tr(editor.state.message)
+                      : warnings.map(warning => tr(warning)).join('；'))
                   } catch (e) {
-                    if (request.isCurrent()) setError(e instanceof Error ? e.message : String(e))
+                    if (request.isCurrent()) setError(tr(e instanceof Error ? e.message : String(e)))
                   }
                 }}
               />
-              {Object.values(system.libraries).length > 0 && (
-                <div className="dialog-list">
-                  {Object.entries(system.libraries).map(([library,l]) => (
-                    <p className="local-file-row" style={{ margin: 0 }} key={l.digest}>
-                      {libraryPublishedLine(l.name, l.version, l.componentIds.length, locale)}
-                      {sketchPreferences.getSnapshot().uiMode==='sketch' &&
-                        <button type="button" disabled={!librarySource(editor,library)} onClick={()=>{
-                          close(); requestAnimationFrame(()=>editLibrary(editor,{category:'symbols',library,id:''}))
-                        }}>{locale==='en'?'Edit Library':'编辑组件库'}</button>}
-                      <button type="button" className="dialog-btn" onClick={() => {
-                        try {
-                          if (editor.state.page === l.pageId) {
-                            const fallback = editor.state.doc.pages.find(page => page.id !== l.pageId)
-                            if (fallback) editor.switchPage(fallback.id)
-                          }
-                          const result = editor.change('卸载组件库', draft => { uninstallLibrary(draft, library) })
-                          if (result.status !== 'committed') setError(editor.state.message)
-                          else setError('')
-                        } catch (reason) {
-                          setError(reason instanceof Error ? reason.message : String(reason))
-                        }
-                      }}>{locale === 'en' ? 'Uninstall' : '卸载组件库'}</button>
-                    </p>
-                  ))}
-                </div>
-              )}
+              <SketchLibrariesManager editor={editor} compact />
             </section>
           )}
           {tab === 'prototype' && (

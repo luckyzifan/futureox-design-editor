@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import {
   ALL_ASSETS_FILE_LIMIT_REASON,
@@ -44,6 +44,11 @@ const messageEnglish: Record<string, string> = {
   [ALL_ASSETS_FILE_LIMIT_REASON]: 'The batch exceeds the 2000-file limit. Split the batch.',
   [ALL_ASSETS_PATH_REASON]: 'The export path is invalid or exceeds 200 characters.',
 }
+
+const ALL_ASSETS_VIRTUAL_THRESHOLD = 40
+const ALL_ASSETS_ROW_HEIGHT = 34
+const ALL_ASSETS_VIEWPORT_HEIGHT = 280
+const ALL_ASSETS_OVERSCAN = 5
 
 function formatLabel(format: AllAssetTask['format'], english: boolean): string {
   if (format === 'pdf-vector') return english ? 'PDF · vector' : 'PDF · 矢量'
@@ -157,6 +162,33 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
     }
     return next
   }, [visible])
+  const [listScrollTop, setListScrollTop] = useState(0)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const rows = useMemo(() => {
+    type Group = (typeof groups)[number]
+    type Row =
+      | { kind: 'layer'; key: string; group: Group }
+      | { kind: 'task'; key: string; group: Group; task: AllAssetTask }
+    const next: Row[] = []
+    for (const group of groups) {
+      const groupKey = `${group.pageName}:${group.nodeId}`
+      next.push({ kind: 'layer', key: `layer:${groupKey}`, group })
+      for (const task of group.tasks) next.push({ kind: 'task', key: `task:${task.id}`, group, task })
+    }
+    return next
+  }, [groups])
+  const virtualized = rows.length > ALL_ASSETS_VIRTUAL_THRESHOLD
+  const firstRow = virtualized
+    ? Math.min(Math.max(0, rows.length - 1), Math.max(0, Math.floor(listScrollTop / ALL_ASSETS_ROW_HEIGHT) - ALL_ASSETS_OVERSCAN))
+    : 0
+  const lastRow = virtualized
+    ? Math.min(rows.length, Math.max(firstRow + 1, Math.ceil((listScrollTop + ALL_ASSETS_VIEWPORT_HEIGHT) / ALL_ASSETS_ROW_HEIGHT) + ALL_ASSETS_OVERSCAN))
+    : rows.length
+  const virtualWindowKey = virtualized ? `${firstRow}:${lastRow}` : 'all'
+  useEffect(() => {
+    setListScrollTop(0)
+    if (listRef.current) listRef.current.scrollTop = 0
+  }, [planKey, deferredQuery, effectiveFormat, effectiveScale])
   const layerInputs = useRef(new Map<string, HTMLInputElement>())
   const request = useRef<AbortController | null>(null)
   const [links, setLinks] = useState<{ zip: string; files: ReadonlyMap<string, string> }>({ zip: '', files: new Map() })
@@ -182,7 +214,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
       const selected = executable.filter(task => checked.has(task.id)).length
       input.indeterminate = selected > 0 && selected < executable.length
     }
-  }, [groups, checked])
+  }, [groups, checked, virtualWindowKey])
   useEffect(() => () => {
     request.current?.abort()
     request.current = null
@@ -424,9 +456,67 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
     </div>
     {plan.tasks.length === 0 && <div className="library-empty"><p>{selectionOnly ? text('选区暂无导出预设。', 'The selection has no export presets.') :
       text('这个范围里还没有图层预设。可改为整个文档，或在右侧导出里为图层添加预设。', 'This scope has no layer presets. Switch to the whole document, or add presets in the inspector.')}</p></div>}
-    {plan.tasks.length > 0 && <div className="all-assets-list">
+    {plan.tasks.length > 0 && <div className="all-assets-list" ref={listRef} onScroll={virtualized ? event => setListScrollTop(event.currentTarget.scrollTop) : undefined}>
       {groups.length === 0 && <div className="library-empty"><p role="status">{text('没有匹配的导出预设，请调整搜索或筛选条件。', 'No export presets match the current search or filters.')}</p></div>}
-      {groups.map(group => {
+      {virtualized ? (
+        <div className="all-assets-virtual-rows" style={{ position: 'relative', height: rows.length * ALL_ASSETS_ROW_HEIGHT, minWidth: 0 }}>
+          {rows.slice(firstRow, lastRow).map((row, offset) => {
+            const top = (firstRow + offset) * ALL_ASSETS_ROW_HEIGHT
+            const style: CSSProperties = { position: 'absolute', top, left: 0, right: 0, height: ALL_ASSETS_ROW_HEIGHT, display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden' }
+            if (row.kind === 'layer') {
+              const group = row.group
+              const executableTasks = group.tasks.filter(task => task.executable)
+              const selected = executableTasks.filter(task => checked.has(task.id)).length
+              const key = `${group.pageName}:${group.nodeId}`
+              return <section className="all-assets-layer" key={row.key} style={{ ...style, border: '1px solid var(--workspace-border)', borderRadius: 8, padding: '0 8px', boxSizing: 'border-box' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <input
+                    ref={node => { if (node) layerInputs.current.set(key, node); else layerInputs.current.delete(key) }}
+                    type="checkbox"
+                    aria-label={text(`选择 ${group.nodeName} 的预设`, `Select presets for ${group.nodeName}`)}
+                    checked={selected === executableTasks.length && executableTasks.length > 0}
+                    disabled={busy || executableTasks.length === 0}
+                    onChange={event => toggleIds(group.tasks, event.target.checked)}
+                  />
+                  <button
+                    type="button"
+                    className="all-assets-layer-focus"
+                    title={text('定位画布图层', 'Locate layer on canvas')}
+                    onClick={event => { event.preventDefault(); focusLayer(group.pageId, group.nodeId) }}
+                  >
+                    <strong>{group.nodeName}</strong>
+                  </button>
+                  {scope === 'document' && <span className="dialog-badge">{group.pageName}</span>}
+                  {group.hidden && <span className="dialog-badge">{text('隐藏', 'Hidden')}</span>}
+                </label>
+              </section>
+            }
+            const group = row.group
+            const task = row.task
+            const thumbUrl = links.files.get(task.id)
+            const imageThumb = thumbUrl && ['png', 'jpeg', 'jpg', 'webp', 'avif', 'svg'].includes(task.format) ? thumbUrl : undefined
+            const dims = task.width && task.height ? `${task.width} × ${task.height}` : ''
+            return <div key={row.key} style={{ ...style, paddingLeft: 20, boxSizing: 'border-box' }}>
+              <label className="all-assets-task" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, width: '100%' }}>
+                <input
+                  type="checkbox"
+                  aria-label={text(`${task.nodeName} ${formatLabel(task.format, false)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || 'no suffix'}`)}
+                  checked={checked.has(task.id)}
+                  disabled={busy || !task.executable}
+                  onChange={event => toggleIds([task], event.target.checked)}
+                />
+                <AllAssetsThumbnail
+                  doc={snap.doc}
+                  task={task}
+                  formatTag={formatLabel(task.format, english)}
+                  src={imageThumb}
+                />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{formatLabel(task.format, english)} · {task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'}{dims ? ` · ${dims}` : ''} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
+              </label>
+            </div>
+          })}
+        </div>
+      ) : groups.map(group => {
         const executableTasks = group.tasks.filter(task => task.executable)
         const selected = executableTasks.filter(task => checked.has(task.id)).length
         const key = `${group.pageName}:${group.nodeId}`

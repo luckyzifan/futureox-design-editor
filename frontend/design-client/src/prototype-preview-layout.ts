@@ -40,16 +40,10 @@ export function computeFigmaPreviewMetrics(input: {
       break
     case 'fit':
     default: {
-      if (input.overflow === 'vertical') {
-        zoom = Math.min(1, sw / fw)
-      } else if (input.overflow === 'horizontal') {
-        zoom = Math.min(1, sh / fh)
-      } else if (input.overflow === undefined && fh > fw * 2.4 && fh > sh) {
-        // Long scrolling desktop/mobile pages with legacy implicit vertical overflow fit width and scroll vertically.
-        zoom = Math.min(1, sw / fw)
-      } else {
-        zoom = Math.min(1, sw / fw, sh / fh)
-      }
+      // Fit is a pure function of the authored frame box and the stage. Scroll
+      // overflow changes how content moves, never the fitted scale, so equal
+      // frames keep the same zoom when navigating between them (#4856).
+      zoom = Math.min(1, sw / fw, sh / fh)
       break
     }
   }
@@ -58,6 +52,19 @@ export function computeFigmaPreviewMetrics(input: {
   const width = Math.max(1, Math.min(Math.floor(sw), Math.ceil(fw * clampedZoom)))
   const height = Math.max(1, Math.min(Math.floor(sh), Math.ceil(fh * clampedZoom)))
   return { zoom: clampedZoom, width, height, percent: Math.max(1, Math.round(clampedZoom * 100)) }
+}
+
+/** Scale four authored corner radii into a CSS border-radius shorthand. */
+export function previewFrameRadiiCss(radii: readonly number[], zoom: number): string | undefined {
+  if (!radii.length) return undefined
+  const scaled = radii.slice(0, 4).map(radius => Math.max(0, Number.isFinite(radius) ? radius : 0) * zoom)
+  return scaled.some(radius => radius > 0) ? scaled.map(radius => `${radius}px`).join(' ') : undefined
+}
+
+/** Center a cropped frame inside a device viewport without pushing its
+ * authoring origin off the top/left edge when it is larger than the screen. */
+export function clampFrameOffset(containerSize: number, frameSize: number): number {
+  return Math.max(0, Math.round((containerSize - frameSize) / 2))
 }
 
 export function computeInitialInlineSize(

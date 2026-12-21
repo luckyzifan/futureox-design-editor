@@ -33,7 +33,10 @@ function buildIndex(doc: DesignDocument, knownParents?: ParentMap): EditIndex {
   let nodeCount = 0, translationReferences = false, repeats = false
   let hasPoseDisqualifiers = false, autoCorners = false
   if (!knownParents) for (const page of doc.pages) for (const id of page.children) parents.set(id, page.id)
-  for (const n of Object.values(doc.nodes)) {
+  const nodes = doc.nodes
+  for (const id in nodes) {
+    if (!Object.hasOwn(nodes, id)) continue
+    const n = nodes[id]
     nodeCount++
     translationReferences ||= !!(n.connector || n.textPath || (n.board?.kind === 'code-block' && n.board.language))
     repeats ||= !!n.repeat

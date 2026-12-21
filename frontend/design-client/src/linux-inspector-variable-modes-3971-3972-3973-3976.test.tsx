@@ -77,34 +77,41 @@ async function renderInspector(uiMode: UiMode, locale: InterfaceLocale, pageVari
   return host
 }
 
-test('#3971/#3973 inherited layer variable mode label follows zh-CN and en in Figma and Sketch', async () => {
-  for (const uiMode of ['figma', 'sketch'] as const) {
-    for (const locale of ['zh-CN', 'en'] as const) {
-      docWithCollections(true)
-      const host = await renderInspector(uiMode, locale)
-      const group = host.querySelector<HTMLElement>('.layer-variable-modes')!
-      expect(group, `${uiMode}/${locale}`).not.toBeNull()
-      expect(group.getAttribute('aria-label')).toBe(locale === 'en' ? 'Apply variable mode' : '应用变量模式')
-      expect(group.querySelector('select')).toBeNull()
-      const selects = [...group.querySelectorAll<HTMLButtonElement>('button[role="combobox"]')]
-      expect(selects, `${uiMode}/${locale}`).toHaveLength(2)
-      for (const select of selects) {
-        const inherited = select.querySelector<HTMLElement>('.app-select-label span')!
-        await act(async () => { select.click() })
-        const list = document.getElementById(select.getAttribute('aria-controls')!)!
-        expect(list.querySelector('[aria-selected="true"]')?.getAttribute('data-value')).toBe('inherit')
-        await act(async () => { select.click() })
-        expect(inherited.textContent).toBe(locale === 'en' ? 'Auto' : '自动（跟随文档）')
-        expect(inherited.title).toBe(locale === 'en' ? 'Inherit the parent or component default mode' : '继承上级或组件默认模式')
-      }
-      await act(async () => root!.unmount())
-      root = undefined
-      editor?.dispose()
-      editor = undefined
-      host.remove()
-      interfacePreference.reset()
+test('#3971/#3973 inherited layer variable mode label follows zh-CN and en in Figma; Sketch hides Figma-only layer modes', async () => {
+  for (const locale of ['zh-CN', 'en'] as const) {
+    docWithCollections(true)
+    const host = await renderInspector('figma', locale)
+    const group = host.querySelector<HTMLElement>('.layer-variable-modes')!
+    expect(group, `figma/${locale}`).not.toBeNull()
+    expect(group.getAttribute('aria-label')).toBe(locale === 'en' ? 'Apply variable mode' : '应用变量模式')
+    expect(group.querySelector('select')).toBeNull()
+    const selects = [...group.querySelectorAll<HTMLButtonElement>('button[role="combobox"]')]
+    expect(selects, `figma/${locale}`).toHaveLength(2)
+    for (const select of selects) {
+      const inherited = select.querySelector<HTMLElement>('.app-select-label span')!
+      await act(async () => { select.click() })
+      const list = document.getElementById(select.getAttribute('aria-controls')!)!
+      expect(list.querySelector('[aria-selected="true"]')?.getAttribute('data-value')).toBe('inherit')
+      await act(async () => { select.click() })
+      expect(inherited.textContent).toBe(locale === 'en' ? 'Auto' : '自动（跟随文档）')
+      expect(inherited.title).toBe(locale === 'en' ? 'Inherit the parent or component default mode' : '继承上级或组件默认模式')
     }
+    await act(async () => root!.unmount())
+    root = undefined
+    editor?.dispose()
+    editor = undefined
+    host.remove()
+    interfacePreference.reset()
   }
+  docWithCollections(true)
+  const sketchHost = await renderInspector('sketch', 'en')
+  expect(sketchHost.querySelector('.layer-variable-modes')).toBeNull()
+  await act(async () => root!.unmount())
+  root = undefined
+  editor?.dispose()
+  editor = undefined
+  sketchHost.remove()
+  interfacePreference.reset()
 })
 
 test('#3972/#3976 page variable mode rows stack long collection labels above a full-width select', async () => {

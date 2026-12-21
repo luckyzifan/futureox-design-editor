@@ -33,5 +33,13 @@ test('shared local error panel shows safe rows and exports only on user click', 
   act(()=>document.querySelector('button')!.click());expect(click).toHaveBeenCalledOnce();expect(create).toHaveBeenCalledOnce()
   const blob=create.mock.calls[0][0] as Blob
   const exported=JSON.parse(await blob.text());expect(exported.records[0].component).toBe('storage');expect(exported.records[0].code).toBe('QUOTA_EXCEEDED');expect(JSON.stringify(exported)).not.toContain('secret')
+  // Pure-local desktop copy and explicit clear action.
+  for(const forbidden of ['Web','浏览器','网站数据','Web 标签页']) expect(shown).not.toContain(forbidden)
+  const clear=[...document.querySelectorAll('button')].find(button=>button.textContent==='清空日志')!
+  expect(clear).toBeTruthy()
+  act(()=>clear.click())
+  expect(localDiagnostics.snapshot().records).toHaveLength(0)
+  expect(localDiagnostics.snapshot().dropped).toBe(0)
+  expect(document.querySelector('[data-code]')).toBeNull()
  }finally{await act(async()=>root.unmount());dom.window.close();vi.restoreAllMocks();vi.unstubAllGlobals()}
 })

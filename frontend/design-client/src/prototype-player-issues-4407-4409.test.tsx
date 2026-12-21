@@ -389,7 +389,7 @@ describe('#4409 transition smart animate flag and device preview viewport', () =
     const scroll = () => host.querySelector<HTMLElement>('[data-testid="prototype-scroll"]')!
     const portraitWidth = parseFloat(scroll().style.width)
     const portraitHeight = parseFloat(scroll().style.height)
-    expect(portraitWidth / portraitHeight).toBeCloseTo(393 / 852, 2)
+    expect(portraitWidth / portraitHeight).toBeCloseTo(402 / 874, 2)
     const options = host.querySelector<HTMLDetailsElement>('[data-testid="prototype-options"]')!
     options.open = true
     await act(async () => {
@@ -397,7 +397,7 @@ describe('#4409 transition smart animate flag and device preview viewport', () =
     })
     const landscapeWidth = parseFloat(scroll().style.width)
     const landscapeHeight = parseFloat(scroll().style.height)
-    expect(landscapeWidth / landscapeHeight).toBeCloseTo(852 / 393, 2)
+    expect(landscapeWidth / landscapeHeight).toBeCloseTo(874 / 402, 2)
   })
 })
 

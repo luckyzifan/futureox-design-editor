@@ -3187,7 +3187,9 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .geometry-actions button, .geometry-proportion { display: grid; place-items: center; width: 23px; height: 27px; padding: 0; border-radius: 5px; }
 .geometry-actions button:hover:not(:disabled), .geometry-proportion:hover { background: var(--workspace-hover); }
 .geometry-actions button[aria-pressed="true"] { color: var(--workspace-accent); background: var(--workspace-selected); }
+.geometry-proportion-pair { display: inline-flex; align-items: center; gap: 2px; }
 .geometry-proportion { position: relative; cursor: pointer; color: var(--workspace-muted); }
+.geometry-proportion:disabled { cursor: default; opacity: 0.45; }
 .geometry-proportion:has(input:checked) { color: var(--workspace-accent); background: var(--workspace-selected); }
 .geometry-proportion:focus-within { outline: 2px solid var(--workspace-accent); outline-offset: -2px; }
 .geometry-proportion input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
@@ -3431,6 +3433,16 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .popover-gradient-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .popover-gradient-tools .gradient-stop-bar { flex: 1 1 110px; height: 18px; margin: 0; }
 .popover-gradient-tools > button { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: #f3f3f3; }
+.popover-gradient-stop-list { grid-column: 1 / -1; display: grid; gap: 3px; margin-top: 2px; }
+.popover-gradient-stop-head, .popover-gradient-stop-row { display: grid; grid-template-columns: 52px 26px minmax(0, 1fr) 26px; gap: 4px; align-items: center; }
+.popover-gradient-stop-head { padding: 0 2px; color: var(--workspace-muted, #666); font-size: 10px; }
+.popover-gradient-stop-head span:first-child, .popover-gradient-stop-head span:nth-child(3) { text-align: center; }
+.popover-gradient-stop-head span:last-child { text-align: center; }
+.popover-gradient-stop-row[data-selected="true"] { border-radius: 5px; outline: 1px solid var(--workspace-accent, #4597f7); }
+.popover-gradient-stop-row input { width: 100%; min-width: 0; height: 24px; padding: 0 4px; border-radius: 5px; font-size: 11px; box-sizing: border-box; }
+.popover-gradient-stop-color { width: 22px; height: 22px; padding: 0; border: 1px solid #00000022; border-radius: 5px; justify-self: center; }
+.popover-gradient-stop-delete { display: grid; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: var(--workspace-field, #f3f3f3); color: inherit; place-items: center; cursor: pointer; }
+.popover-gradient-stop-delete:disabled { opacity: .4; cursor: default; }
 .popover-gradient-angle { display: inline-flex; align-items: center; gap: 4px; flex: 1 0 100%; }
 .property-color-popover .popover-gradient-angle-input { width: 54px; min-width: 54px; border: 1px solid var(--workspace-border, #ddd); }
 .popover-gradient-angle-input { width: 54px; height: 24px; padding: 0 5px; font-size: 11px; border-radius: 5px; background: var(--workspace-field, #f3f3f3); border: 1px solid var(--workspace-border, #ddd); color: var(--workspace-text, inherit); }
@@ -4722,7 +4734,8 @@ html[data-reduced-motion=true] .animation-modal * {
   border: 1px solid var(--workspace-border); border-radius: 9px;
   background: var(--workspace-panel); color: var(--workspace-text); box-shadow: 0 8px 24px #17203330;
 }
-.shortcut-reference header { display: flex; justify-content: space-between; align-items: center; padding: 6px 12px; }
+.shortcut-reference header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 12px; }
+.shortcut-reference-search { flex: 1 1 auto; min-width: 70px; max-width: 210px; margin-inline-start: auto; margin-inline-end: 6px; }
 .shortcut-reference [role="tablist"] { display: flex; gap: 6px; padding: 0 12px 5px; border-bottom: 1px solid var(--workspace-border); }
 .shortcut-reference button { padding: 4px 8px; border: 0; background: transparent; color: inherit; border-radius: 4px; cursor: pointer; }
 .shortcut-reference [role="tab"][aria-selected="true"] { background: var(--workspace-selected); }
@@ -5981,7 +5994,7 @@ html[data-reduced-motion="true"] :is(
   border-color: var(--workspace-muted, #a1a1aa);
 }
 .mesh-gradient-editor .mesh-preset-button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 16%, #fff);
+  background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 16%, var(--workspace-panel));
   border-color: var(--workspace-accent, #0d99ff);
   color: var(--workspace-accent, #0d99ff);
   font-weight: 600;

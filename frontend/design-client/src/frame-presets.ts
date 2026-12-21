@@ -65,7 +65,7 @@ export const sketchFramePresets: readonly FramePreset[] = sketchGroups.flatMap((
     category, name, width, height,
   })))
 
-// Logical canvas sizes from Figma Desktop 126.12.8, in its panel order.
+// Logical canvas sizes from Figma Desktop 126.13.5, in its panel order.
 const figmaGroups: PresetGroups = [
   ['phone', [
     ['iPhone Duo, Closed', 466, 678],

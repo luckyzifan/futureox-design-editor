@@ -1,5 +1,5 @@
 import { isPluginParameterValue, type PluginParameterValue } from './parameter-values'
-import { newQuickJSWASMModuleFromVariant, shouldInterruptAfterDeadline, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten-core'
+import { newQuickJSWASMModuleFromVariant, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten-core'
 import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
 import { AutomationError } from '../../automation/types'
 import { bundleStorageScope, type PluginStorage, type PluginStorageRequest } from './client-storage'
@@ -16,6 +16,7 @@ import {
 import type { PluginDocumentChanges } from './document-changes'
 import type { PluginEditorEvent } from './ui-document'
 import type { SketchProcessRunner } from './sketch-process'
+import { bytesToBase64 } from '../../shared/encoding'
 
 const CLOSED_PREFIX = '__futureox_plugin_closed__:'
 const PROMPT_SUSPEND_TOKEN = '__futureox_prompt_suspend__'
@@ -62,6 +63,13 @@ function errorFromGuest(message: string): Error {
   const match = /^([a-z0-9_]+): ([\s\S]*)$/i.exec(message)
   if (match) return new PluginApiError(match[1], match[2])
   return new PluginApiError('plugin_error', message)
+}
+
+function guestBinaryError(error: unknown): Error {
+  if (error instanceof PluginClosed) return new Error(CLOSED_PREFIX + error.message)
+  if (error instanceof PluginPromptSuspend) return new Error(PROMPT_SUSPEND_TOKEN)
+  if (error instanceof PluginApiError) return new Error(`${error.code}: ${error.message}`)
+  return error instanceof Error ? error : new Error(String(error))
 }
 
 export type PluginHooks = {
@@ -130,6 +138,11 @@ export class PluginController {
   private currentTurn: Promise<void> | null = null
   private suggestionQueue: Promise<void> = Promise.resolve()
   private queuedTurns = 0
+  private readonly runtimeMs: number
+  private readonly runtimeMaxMs: number
+  private sliceDeadline = 0
+  private turnDeadline = 0
+  private interruptReason: 'slice' | 'max' | null = null
   private cancelTimerWait: (() => void) | null = null
   private intervalWakeup: ReturnType<typeof setTimeout> | null = null
   private intervalTurnPending = false
@@ -151,6 +164,9 @@ export class PluginController {
     this.context = context
     this.notifications = session.notifications
     this.logs = session.logs
+    this.runtimeMs = session.limits.runtimeMs
+    this.runtimeMaxMs = session.limits.runtimeMaxMs
+    runtime.setInterruptHandler(() => this.shouldInterruptGuest())
     this.signal?.addEventListener('abort', this.stopOnAbort, { once: true })
   }
 
@@ -219,6 +235,9 @@ export class PluginController {
             if (payloadText.length > limit) throw new PluginApiError('plugin_limit', 'Plugin payload is too large')
             const payload = JSON.parse(payloadText) as unknown
             const result = session.call(op, payload)
+            // Successful host work is bounded by host-owned limits and is not
+            // guest CPU; extend the execution slice for cooperative plugins.
+            controller.refreshCpuBudget()
             return context.newString(JSON.stringify({ ok: true, result: result ?? null }))
           } catch (error) {
             if (error instanceof PluginClosed) return context.newString(JSON.stringify({ ok: false, code: 'plugin_closed', message: error.message }))
@@ -230,6 +249,32 @@ export class PluginController {
         })
         // A handle that outlives its write aborts QuickJS when the runtime is freed.
         try { context.setProp(context.global, '__host', host) } finally { host.dispose() }
+        const binaryEncode = context.newFunction('__hostBinaryEncode', handle => {
+          try {
+            const buffer = context.getArrayBuffer(handle)
+            try { return context.newString(session.base64EncodeBytes(buffer.value)) } finally { buffer.dispose() }
+          } catch (error) { throw guestBinaryError(error) }
+        })
+        try { context.setProp(context.global, '__hostBinaryEncode', binaryEncode) } finally { binaryEncode.dispose() }
+        const binaryDecode = context.newFunction('__hostBinaryDecode', textHandle => {
+          try {
+            const bytes = session.base64DecodeText(context.getString(textHandle))
+            const buffer = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+              ? bytes.buffer
+              : bytes.slice().buffer
+            return context.newArrayBuffer(buffer)
+          } catch (error) { throw guestBinaryError(error) }
+        })
+        try { context.setProp(context.global, '__hostBinaryDecode', binaryDecode) } finally { binaryDecode.dispose() }
+        const binaryImage = context.newFunction('__hostBinaryImage', handle => {
+          try {
+            const buffer = context.getArrayBuffer(handle)
+            let bytes: Uint8Array
+            try { bytes = buffer.value.slice() } finally { buffer.dispose() }
+            return context.newString(session.createImageBytes(bytes))
+          } catch (error) { throw guestBinaryError(error) }
+        })
+        try { context.setProp(context.global, '__hostBinaryImage', binaryImage) } finally { binaryImage.dispose() }
         const html = context.newString(bundle.ui ?? '')
         try { context.setProp(context.global, '__html__', html) } finally { html.dispose() }
         if (bundle.uiFiles) {
@@ -526,8 +571,7 @@ export class PluginController {
 
   private evaluate(code: string, capture?: (context: QuickJSContext, result: QuickJSHandle) => void): Promise<void> | void {
     if (!this.context || !this.runtime) throw new PluginApiError('plugin_closed', 'The plugin has finished')
-    const deadline = performance.now() + PLUGIN_LIMITS.runtimeMs
-    this.runtime.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + PLUGIN_LIMITS.runtimeMs))
+    this.beginTurnBudget()
     const result = this.evalGuest(code)
     if (!result) return
     try {
@@ -539,7 +583,7 @@ export class PluginController {
         // Hold completion promises so an asynchronous throw reaches the
         // caller, and dispose them before closing a suspended QuickJS turn.
         this.asyncResults.add(result)
-        return this.finishAsync(deadline).then(() => {
+        return this.finishAsync().then(() => {
           this.observeIntervalResults()
           for (const completion of this.asyncResults) {
             if (this.completionPending(completion) && this.retainForInterval(completion)) this.asyncResults.delete(completion)
@@ -560,7 +604,7 @@ export class PluginController {
       const message = guestText(context, evaluated.error)
       evaluated.dispose()
       if (closedNotice(message) != null || isPromptSuspend(message)) return
-      throw errorFromGuest(message)
+      throw this.guestError(message)
     }
     return evaluated.value
   }
@@ -601,8 +645,7 @@ export class PluginController {
 
   private async evaluateStringResult(code: string, filename: string): Promise<string | null> {
     if (!this.context || !this.runtime) throw new PluginApiError('plugin_closed', 'The plugin has finished')
-    const deadline = performance.now() + PLUGIN_LIMITS.runtimeMs
-    this.runtime.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + PLUGIN_LIMITS.runtimeMs))
+    this.beginTurnBudget()
     const result = this.evalGuest(code, filename)
     if (!result) return null
     this.asyncResults.add(result)
@@ -613,7 +656,7 @@ export class PluginController {
       if (immediate !== null) return immediate
       if (!this.context || this.session.closed) return null
       if (this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasFontCatalogJobs() || this.session.hasExportJobs() || this.session.hasPromptJobs() || this.session.hasTimers() || this.session.hasStorageJobs()) {
-        await this.finishAsync(deadline, () => !this.promisePending(result))
+        await this.finishAsync(() => !this.promisePending(result))
       }
       if (!this.context || this.session.closed) return null
       this.drain()
@@ -639,7 +682,7 @@ export class PluginController {
     const message = guestText(this.context, state.error)
     state.error.dispose()
     if (closedNotice(message) != null || isPromptSuspend(message)) return false
-    throw errorFromGuest(message)
+    throw this.guestError(message)
   }
 
   private retainForInterval(result: QuickJSHandle) {
@@ -659,16 +702,65 @@ export class PluginController {
     }
   }
 
-  private refreshCpuBudget() {
-    // Host async I/O (font catalog/reads, storage, fetch, raster export, prompts)
-    // must not consume the guest's QuickJS CPU interrupt budget (#4652).
-    this.runtime?.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + PLUGIN_LIMITS.runtimeMs))
+  private shouldInterruptGuest(): boolean {
+    if (this.signal?.aborted) return true
+    const now = performance.now()
+    if (now > this.turnDeadline) {
+      this.interruptReason = 'max'
+      return true
+    }
+    if (now > this.sliceDeadline) {
+      this.interruptReason = 'slice'
+      return true
+    }
+    return false
   }
 
-  private async finishAsync(deadline: number, until?: () => boolean) {
+  private beginTurnBudget() {
+    const now = performance.now()
+    this.turnDeadline = now + this.runtimeMaxMs
+    this.sliceDeadline = Math.min(now + this.runtimeMs, this.turnDeadline)
+    this.interruptReason = null
+  }
+
+  private interruptMessage(): string {
+    return this.interruptReason === 'max'
+      ? `Plugin exceeded the ${this.runtimeMaxMs}ms maximum runtime`
+      : `Plugin exceeded ${this.runtimeMs}ms`
+  }
+
+  private guestError(message: string): Error {
+    if (message === 'interrupted' || message.endsWith('interrupted')) {
+      this.signal?.throwIfAborted()
+      if (this.interruptReason) return new PluginApiError('plugin_limit', this.interruptMessage())
+    }
+    return errorFromGuest(message)
+  }
+
+  private assertTurnBudget() {
+    this.signal?.throwIfAborted()
+    if (performance.now() <= this.turnDeadline) return
+    this.interruptReason = 'max'
+    throw new PluginApiError('plugin_limit', this.interruptMessage())
+  }
+
+  private refreshCpuBudget() {
+    // Host calls and async I/O (font catalog/reads, storage, fetch, raster
+    // export, prompts) are bounded by host-owned limits and must not consume
+    // the guest's QuickJS CPU interrupt budget (#4652). Only the execution
+    // slice is extended; the host-owned per-turn ceiling stays fixed so a
+    // cooperative long plugin completes while a non-progressing loop or an
+    // unbounded turn still fails closed (#4847, #4851).
+    if (!this.runtime || this.signal?.aborted) return
+    const now = performance.now()
+    this.sliceDeadline = Math.min(now + this.runtimeMs, this.turnDeadline)
+  }
+
+  private async finishAsync(until?: () => boolean) {
     let firedTimers = 0
     while (this.context && !this.session.closed && !this.session.hasSuspendedPrompt()) {
       if (until?.()) break
+      this.assertTurnBudget()
       const storage = this.session.takeStorageJob()
       if (storage) {
         let payload: Record<string, unknown>
@@ -704,7 +796,6 @@ export class PluginController {
           }
         }
         // Waiting for a user prompt should not consume the guest's CPU budget.
-        deadline = performance.now() + PLUGIN_LIMITS.runtimeMs
         this.refreshCpuBudget()
         this.inject(`globalThis.__finishPromptInput(${JSON.stringify(promptJob.id)}, ${JSON.stringify(payload)})`)
         this.drain()
@@ -756,12 +847,13 @@ export class PluginController {
       }
       const timer = this.session.nextTimer()
       if (!timer) break
-      if (++firedTimers > PLUGIN_LIMITS.timerCallbacksPerTurn || timer.due > deadline || performance.now() >= deadline) {
+      if (++firedTimers > PLUGIN_LIMITS.timerCallbacksPerTurn) {
         throw new PluginApiError('plugin_limit', 'Plugin timer work exceeded its turn budget')
       }
       await this.waitForTimer(Math.ceil(timer.due - performance.now()))
       if (!this.context || this.session.closed) break
-      if (performance.now() >= deadline) throw new PluginApiError('plugin_limit', 'Plugin timer work exceeded its turn budget')
+      this.assertTurnBudget()
+      this.refreshCpuBudget()
       this.session.assertCurrent()
       if (this.session.consumeTimer(timer.id)) {
         const result = this.evalGuest(`globalThis.__deliverPluginTimer(${timer.id})`, 'plugin-timer.js')
@@ -838,7 +930,7 @@ export class PluginController {
       try {
         if (jobs.error) {
           const message = guestText(this.context, jobs.error)
-          if (closedNotice(message) == null && !isPromptSuspend(message)) throw errorFromGuest(message)
+          if (closedNotice(message) == null && !isPromptSuspend(message)) throw this.guestError(message)
         }
       } finally { jobs.dispose() }
     }
@@ -882,15 +974,6 @@ export class PluginController {
 
 const MAX_FETCH_BODY_BYTES = 1024 * 1024
 const MAX_FETCH_REDIRECTS = 5
-
-function bytesToBase64(bytes: Uint8Array): string {
-  const chunks: string[] = []
-  const step = 0x8000
-  for (let i = 0; i < bytes.byteLength; i += step) {
-    chunks.push(String.fromCharCode(...bytes.subarray(i, Math.min(i + step, bytes.byteLength))))
-  }
-  return btoa(chunks.join(''))
-}
 
 function packHostBinaryMessage(value: unknown, seen = new Set<unknown>(), depth = 0): unknown {
   if (depth > 32) throw new PluginApiError('invalid_value', 'Plugin UI message exceeds nesting depth')

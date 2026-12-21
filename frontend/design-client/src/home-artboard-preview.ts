@@ -127,6 +127,27 @@ async function renderWithKernel(documentJson: string, requestJson: string, signa
 /** One CPU PNG of the first artboard. The Electron renderer runs the software
  * engine in a one-shot worker so workspace thumbnails cannot block the main
  * thread; hosts without Worker retain the direct software fallback. */
+/** Render an explicit page region with the same CPU reference engine as Home
+ * previews. Used by opt-in visual history comparisons; callers validate bounds
+ * and keep dimensions bounded. */
+export async function renderDocumentRegionPng(
+  document: DesignDocument,
+  pageId: string,
+  bounds: { x: number; y: number; width: number; height: number },
+  scale: number,
+): Promise<Uint8Array | undefined> {
+  if (![bounds.x, bounds.y, bounds.width, bounds.height, scale].every(Number.isFinite) ||
+      bounds.width <= 0 || bounds.height <= 0 || scale <= 0 || scale > 4) return
+  await initializeKernelModule()
+  const bytes = renderRegionPngSync(serializeDocumentJson(document), JSON.stringify({
+    pageId,
+    bounds,
+    scale,
+    rasterProfile: document.rasterProfile ?? 'analytic',
+  }))
+  if (bytes.byteLength < 32 || bytes.byteLength > 4_194_304) return
+  return bytes
+}
 export async function renderHomeArtboardPreview(document: DesignDocument, signal?: AbortSignal): Promise<Blob | undefined> {
   const target = homeArtboardTarget(document)
   if (!target || signal?.aborted) return

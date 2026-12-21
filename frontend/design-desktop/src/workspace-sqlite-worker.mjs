@@ -148,7 +148,7 @@ function scanJsonNumber(buf, i, len) {
   return i
 }
 
-function assertValidJsonObjectBytes(buf, limit, locateResponseDocument = false) {
+function assertValidJsonObjectBytes(buf, limit, locateResponseDocument = false, utf8Verified = false) {
   const len = buf.length
   if (len > limit) throw Error('Document exceeds the available working-memory allowance')
   if (!locateResponseDocument && len < STREAM_VALIDATE_BYTES) {
@@ -159,7 +159,7 @@ function assertValidJsonObjectBytes(buf, limit, locateResponseDocument = false) 
     assertDocumentSerialization(parsed, limit)
     return
   }
-  if (!isUtf8(buf) || (len >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf))
+  if ((!utf8Verified && !isUtf8(buf)) || (len >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf))
     throw Error('Invalid document')
   const base = buf.byteOffset
   const alignedStart = (base + 3) & ~3
@@ -374,7 +374,9 @@ parentPort.on('message', (message) => {
           if (frame.write(documentText, prefix.length, documentLength, 'utf8') !== documentLength) {
             throw Error('Document exceeds the available working-memory allowance')
           }
-          assertValidJsonObjectBytes(frame.subarray(prefix.length, prefix.length + documentLength), DOCUMENT_BYTE_LIMIT)
+          // `frame.write(..., 'utf8')` always emits valid UTF-8; skip the
+          // redundant full-buffer isUtf8 scan while keeping BOM/JSON checks.
+          assertValidJsonObjectBytes(frame.subarray(prefix.length, prefix.length + documentLength), DOCUMENT_BYTE_LIMIT, false, true)
         } else {
           documentBytes.copy(frame, prefix.length)
         }

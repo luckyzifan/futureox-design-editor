@@ -28,7 +28,29 @@ import {
 } from './sketch-assets'
 
 export type AssetCommandRef = RefObject<((command: string) => boolean) | null>
-const ASSET_RENDER_BATCH = 48
+const ASSET_VIRTUAL_THRESHOLD = 30
+const ASSET_SECTION_HEADER_HEIGHT = 44
+const ASSET_ITEM_ROW_HEIGHT = 340
+const ASSET_VIRTUAL_OVERSCAN_PX = 320
+const ASSET_DEFAULT_COLUMNS = 3
+
+function assetColumnCount(width: number, compact = false): number {
+  if (!(Number.isFinite(width) && width > 0)) return ASSET_DEFAULT_COLUMNS
+  const tile = compact ? 126 : 265
+  const gap = 40
+  return Math.max(1, Math.floor((width + gap) / (tile + gap)))
+}
+
+function rowAtOffset(offsets: readonly number[], y: number): number {
+  let low = 0
+  let high = Math.max(0, offsets.length - 2)
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (offsets[mid] <= y) low = mid
+    else high = mid - 1
+  }
+  return low
+}
 
 export function SketchAssetBrowser({
   editor,
@@ -68,11 +90,14 @@ export function SketchAssetBrowser({
   const t = (zh: string, english: string) => (en ? english : zh)
   const list = useRef<HTMLDivElement>(null)
   const name = useRef<HTMLInputElement>(null)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [columns, setColumns] = useState(ASSET_DEFAULT_COLUMNS)
+  const [viewportHeight, setViewportHeight] = useState(480)
+  const [revealRequest, setRevealRequest] = useState<{ id: string } | null>(null)
+  const pendingFocus = useRef<string | null>(null)
   const folderName = useRef<HTMLInputElement>(null)
   const dragged = useRef<{ snapshot: DesignDocument; items: Asset[] } | null>(null)
   const [folder, setFolder] = useState('')
-  const [renderLimit, setRenderLimit] = useState(ASSET_RENDER_BATCH)
-  const pendingFocus = useRef<string | null>(null)
   const [expanded, setExpanded] = useState(new Set<string>())
   const [renaming, setRenaming] = useState<string>()
   const [selected, setSelected] = useState<string[]>(() => (initialAssetId && items.some(a => a.id === initialAssetId) ? [initialAssetId] : []))
@@ -102,30 +127,8 @@ export function SketchAssetBrowser({
     for (const group of groups.values()) group.sort((a, b) => collator.compare(leaf(a.name), leaf(b.name)))
     return [...groups].sort(([a], [b]) => collator.compare(a, b))
   }, [parent, items, needle])
-  const visible = sections.flatMap(([, rows]) => rows)
-  const renderedCount = Math.min(visible.length, Math.max(ASSET_RENDER_BATCH, renderLimit))
-  const renderedSections: [string, Asset[]][] = []
-  {
-    let remaining = renderedCount
-    for (const [path, rows] of sections) {
-      if (remaining <= 0) break
-      const renderedRows = rows.slice(0, remaining)
-      remaining -= renderedRows.length
-      if (renderedRows.length) renderedSections.push([path, renderedRows])
-    }
-  }
-  useEffect(() => {
-    setRenderLimit(ASSET_RENDER_BATCH)
-    pendingFocus.current = null
-  }, [parent, needle, category])
-  useLayoutEffect(() => {
-    const id = pendingFocus.current
-    if (!id) return
-    const card = list.current?.querySelector<HTMLButtonElement>(`[data-asset-id="${id}"]`)
-    if (!card) return
-    pendingFocus.current = null
-    card.focus()
-  }, [renderedCount])
+  const visible = useMemo(() => sections.flatMap(([, rows]) => rows), [sections])
+  const visibleIndex = useMemo(() => new Map(visible.map((item, index) => [item.id, index])), [visible])
   const selectedIds = new Set(selected)
   const targets = visible.filter(a => selectedIds.has(a.id))
   const canEdit = (rows: Asset[]) =>
@@ -182,9 +185,7 @@ export function SketchAssetBrowser({
       setFolder('')
       setSelected([id])
       setAnchor(id)
-      requestAnimationFrame(() =>
-        list.current?.querySelector<HTMLElement>('.asset-select[aria-pressed=true]')?.focus(),
-      )
+      setRevealRequest({ id })
       return true
     }
     if (action === 'edit-selection' && targets.length === 1 && editor) {
@@ -250,8 +251,102 @@ export function SketchAssetBrowser({
   }, [renaming])
   useLayoutEffect(() => {
     clear()
+    setScrollTop(0)
     if (list.current) list.current.scrollTop = 0
   }, [needle])
+  useLayoutEffect(() => {
+    const host = list.current
+    if (!host) return
+    const update = (width: number, height: number) => {
+      const compact = host.closest('[data-view-mode="list"]') !== null
+      const nextColumns = assetColumnCount(width, compact)
+      setColumns(previous => (previous === nextColumns ? previous : nextColumns))
+      if (height > 0) setViewportHeight(previous => (previous === height ? previous : height))
+    }
+    const rect = host.clientWidth > 0 && host.clientHeight > 0 ? undefined : host.getBoundingClientRect()
+    update(host.clientWidth || rect?.width || 0, host.clientHeight || rect?.height || 0)
+    if (typeof ResizeObserver !== 'function') return
+    const observer = new ResizeObserver(entries => {
+      const entry = entries[0]
+      if (!entry) return
+      update(entry.contentRect.width, entry.contentRect.height)
+    })
+    observer.observe(host)
+    return () => observer.disconnect()
+  }, [visible.length, needle, folder])
+  const virtualRows = useMemo(() => {
+    type VirtualRow =
+      | { kind: 'header'; key: string; path: string; height: number }
+      | { kind: 'items'; key: string; height: number; entries: { item: Asset; index: number }[] }
+    const rows: VirtualRow[] = []
+    let index = 0
+    for (const [path, sectionRows] of sections) {
+      rows.push({ kind: 'header', key: `header:${path}`, path, height: ASSET_SECTION_HEADER_HEIGHT })
+      for (let start = 0; start < sectionRows.length; start += columns) {
+        const chunk = sectionRows.slice(start, start + columns)
+        rows.push({
+          kind: 'items',
+          key: `items:${path}:${start}`,
+          height: ASSET_ITEM_ROW_HEIGHT,
+          entries: chunk.map(item => ({ item, index: index++ })),
+        })
+      }
+    }
+    return rows
+  }, [sections, columns])
+  const rowOffsets = useMemo(() => {
+    const offsets = new Array<number>(virtualRows.length + 1)
+    let offset = 0
+    for (let index = 0; index < virtualRows.length; index++) {
+      offsets[index] = offset
+      offset += virtualRows[index].height
+    }
+    offsets[virtualRows.length] = offset
+    return offsets
+  }, [virtualRows])
+  const rowByIndex = useMemo(() => {
+    const map = new Map<number, number>()
+    virtualRows.forEach((row, rowIndex) => {
+      if (row.kind === 'items') for (const entry of row.entries) map.set(entry.index, rowIndex)
+    })
+    return map
+  }, [virtualRows])
+  const virtualized = visible.length > ASSET_VIRTUAL_THRESHOLD
+  const firstRow = virtualized
+    ? Math.min(Math.max(0, virtualRows.length - 1), rowAtOffset(rowOffsets, Math.max(0, scrollTop - ASSET_VIRTUAL_OVERSCAN_PX)))
+    : 0
+  const lastRow = virtualized
+    ? Math.min(virtualRows.length, Math.max(firstRow + 1, rowAtOffset(rowOffsets, scrollTop + viewportHeight + ASSET_VIRTUAL_OVERSCAN_PX) + 1))
+    : virtualRows.length
+  useLayoutEffect(() => {
+    if (!revealRequest) return
+    const index = visibleIndex.get(revealRequest.id)
+    if (index === undefined) return
+    if (virtualized) {
+      const targetRow = rowByIndex.get(index)
+      const host = list.current
+      if (targetRow !== undefined && host) {
+        const top = rowOffsets[targetRow]
+        const bottom = top + virtualRows[targetRow].height
+        const viewHeight = Math.max(1, host.clientHeight || viewportHeight)
+        if (top < host.scrollTop || bottom > host.scrollTop + viewHeight)
+          host.scrollTop = top < host.scrollTop ? top : bottom - viewHeight
+        setScrollTop(host.scrollTop)
+      }
+    }
+    pendingFocus.current = revealRequest.id
+    setRevealRequest(null)
+  }, [revealRequest, visibleIndex, virtualized, rowByIndex, rowOffsets, virtualRows, viewportHeight])
+  useLayoutEffect(() => {
+    const focusId = pendingFocus.current
+    if (!focusId) return
+    const host = list.current
+    if (!host) return
+    const card = [...host.querySelectorAll<HTMLButtonElement>('.asset-select')].find(item => item.dataset.assetId === focusId)
+    if (!card) return
+    pendingFocus.current = null
+    card.focus()
+  }, [visible, virtualRows, firstRow, lastRow, columns, scrollTop, revealRequest])
 
   const branches = new Set(folders.map(directory))
   const shown = (path: string) => {
@@ -399,6 +494,7 @@ export function SketchAssetBrowser({
                   onClick={() => {
                     setFolder(path)
                     clear()
+                    setScrollTop(0)
                     if (list.current) list.current.scrollTop = 0
                   }}
                   onDoubleClick={() => {
@@ -413,116 +509,143 @@ export function SketchAssetBrowser({
           ))}
         </nav>
       </aside>
-      <div
-        id={id + '-panel'}
-        role="tabpanel"
-        aria-labelledby={id + '-' + category}
-        ref={list}
-        className="sketch-asset-list"
-        tabIndex={0}
-        onClick={e => {
-          if (!(e.target as HTMLElement).closest('li')) clear()
-        }}
-        onScroll={event => {
-          const el = event.currentTarget
-          if (renderedCount >= visible.length) return
-          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 160)
-            setRenderLimit(count => Math.min(visible.length, Math.max(ASSET_RENDER_BATCH, count) + ASSET_RENDER_BATCH))
-        }}
-        onKeyDown={e => {
-          if (
-            e.metaKey ||
-            e.ctrlKey ||
-            e.altKey ||
-            !visible.length ||
-            !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)
+      {(() => {
+        const renderAssetItem = (item: Asset, index: number) => {
+          const c = item.color && colorFields(item.color, doc.colorManagement?.documentSpace)
+          return (
+            <li key={item.id}>
+              <button
+                className="asset-select"
+                type="button"
+                aria-label={item.name}
+                aria-pressed={selectedIds.has(item.id)}
+                data-asset-id={item.id}
+                data-asset-index={index}
+                onClick={e => choose(item, e.shiftKey, e.metaKey || e.ctrlKey)}
+                onDoubleClick={() => (source ? reveal(item) : name.current?.focus())}
+                draggable={canEdit([item])}
+                onDragStart={e => {
+                  const rows = selectedIds.has(item.id) ? targets : [item]
+                  if (!canEdit(rows)) {
+                    e.preventDefault()
+                    return
+                  }
+                  dragged.current = { snapshot: doc, items: rows }
+                  e.dataTransfer.effectAllowed = 'move'
+                  e.dataTransfer.setData('application/x-futureox-asset', item.id)
+                }}
+                onDragEnd={() => {
+                  dragged.current = null
+                }}
+                onContextMenu={e => {
+                  e.preventDefault()
+                  if (!selectedIds.has(item.id)) choose(item)
+                  setMenu({ x: e.clientX, y: e.clientY })
+                }}
+              >
+                <span className="asset-preview">
+                  <SketchAssetPreview doc={doc} item={item} category={category} icon={icon} />
+                </span>
+                <span className="asset-name">{leaf(item.name)}</span>
+                <small>{c ? '#' + c.hex + ' — ' + c.percent + '%' : item.detail}</small>
+              </button>
+              {actions(item)}
+            </li>
           )
-            return
-          const cards = [...list.current!.querySelectorAll<HTMLButtonElement>('.asset-select')]
-          const active = globalThis.document.activeElement as HTMLButtonElement | null
-          const current = cards.indexOf(active as HTMLButtonElement)
-          const logical = visible.findIndex(item => item.id === active?.dataset.assetId)
-          const fromIndex = current >= 0 ? current : logical
-          let next =
-            e.key === 'End'
-              ? visible.length - 1
-              : e.key === 'Home' || fromIndex < 0
-                ? 0
-                : fromIndex + (['ArrowLeft', 'ArrowUp'].includes(e.key) ? -1 : 1)
-          if (current >= 0 && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-            const from = cards[current].getBoundingClientRect()
-            const candidates = cards
-              .map((c, index) => ({ index, rect: c.getBoundingClientRect() }))
-              .filter(({ rect }) => (e.key === 'ArrowUp' ? rect.top < from.top : rect.top > from.top))
-              .sort(
-                (a, b) =>
-                  Math.abs(a.rect.top - from.top) - Math.abs(b.rect.top - from.top) ||
-                  Math.abs(a.rect.left - from.left) - Math.abs(b.rect.left - from.left),
+        }
+        return (
+          <div
+            id={id + '-panel'}
+            role="tabpanel"
+            aria-labelledby={id + '-' + category}
+            ref={list}
+            className="sketch-asset-list"
+            tabIndex={0}
+            onScroll={e => { if (virtualized) setScrollTop(e.currentTarget.scrollTop) }}
+            onClick={e => {
+              if (!(e.target as HTMLElement).closest('li')) clear()
+            }}
+            onKeyDown={e => {
+              if (
+                e.metaKey ||
+                e.ctrlKey ||
+                e.altKey ||
+                !visible.length ||
+                !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)
               )
-            next = candidates[0]?.index ?? (e.key === 'ArrowDown' && visible.length > cards.length ? current + 1 : current)
-          }
-          next = Math.max(0, Math.min(visible.length - 1, next))
-          e.preventDefault()
-          choose(visible[next], e.shiftKey)
-          if (cards[next]) cards[next].focus()
-          else {
-            pendingFocus.current = visible[next].id
-            setRenderLimit(limit => Math.max(limit, next + 1))
-          }
-        }}
-      >
-        {!visible.length && <p className="muted">{empty}</p>}
-        {renderedSections.map(([path, rows]) => (
-          <section key={path}>
-            {path && <h3>{path}</h3>}
-            <ul>
-              {rows.map(item => {
-                const c = item.color && colorFields(item.color, doc.colorManagement?.documentSpace)
-                return (
-                  <li key={item.id}>
-                    <button
-                      className="asset-select"
-                      data-asset-id={item.id}
-                      type="button"
-                      aria-label={item.name}
-                      aria-pressed={selectedIds.has(item.id)}
-                      onClick={e => choose(item, e.shiftKey, e.metaKey || e.ctrlKey)}
-                      onDoubleClick={() => (source ? reveal(item) : name.current?.focus())}
-                      draggable={canEdit([item])}
-                      onDragStart={e => {
-                        const rows = selectedIds.has(item.id) ? targets : [item]
-                        if (!canEdit(rows)) {
-                          e.preventDefault()
-                          return
-                        }
-                        dragged.current = { snapshot: doc, items: rows }
-                        e.dataTransfer.effectAllowed = 'move'
-                        e.dataTransfer.setData('application/x-futureox-asset', item.id)
-                      }}
-                      onDragEnd={() => {
-                        dragged.current = null
-                      }}
-                      onContextMenu={e => {
-                        e.preventDefault()
-                        if (!selectedIds.has(item.id)) choose(item)
-                        setMenu({ x: e.clientX, y: e.clientY })
-                      }}
-                    >
-                      <span className="asset-preview">
-                        <SketchAssetPreview doc={doc} item={item} category={category} icon={icon} />
-                      </span>
-                      <span className="asset-name">{leaf(item.name)}</span>
-                      <small>{c ? '#' + c.hex + ' — ' + c.percent + '%' : item.detail}</small>
-                    </button>
-                    {actions(item)}
-                  </li>
-                )
-              })}
-            </ul>
-          </section>
-        ))}
-        {renderedCount < visible.length && <div className="asset-list-sentinel" aria-hidden="true" />}
-      </div>
+                return
+              const activeElement = globalThis.document.activeElement
+              const activeCard = activeElement instanceof Element ? activeElement.closest<HTMLElement>('[data-asset-id]') : null
+              const current = activeCard?.dataset.assetId ? visibleIndex.get(activeCard.dataset.assetId) ?? -1 : -1
+              let next =
+                e.key === 'Home' || current < 0
+                  ? 0
+                  : e.key === 'End'
+                    ? visible.length - 1
+                    : e.key === 'ArrowLeft' || e.key === 'ArrowRight'
+                      ? current + (e.key === 'ArrowRight' ? 1 : -1)
+                      : current + (e.key === 'ArrowDown' ? columns : -columns)
+              next = Math.max(0, Math.min(visible.length - 1, next))
+              e.preventDefault()
+              choose(visible[next], e.shiftKey)
+              const focusId = visible[next].id
+              if (virtualized) {
+                const targetRow = rowByIndex.get(next)
+                const host = list.current
+                if (targetRow !== undefined && host) {
+                  const top = rowOffsets[targetRow]
+                  const bottom = top + virtualRows[targetRow].height
+                  const viewHeight = Math.max(1, host.clientHeight || viewportHeight)
+                  if (top < host.scrollTop) host.scrollTop = top
+                  else if (bottom > host.scrollTop + viewHeight) host.scrollTop = bottom - viewHeight
+                  setScrollTop(host.scrollTop)
+                }
+              }
+              const host = list.current
+              const card = host ? [...host.querySelectorAll<HTMLButtonElement>('.asset-select')].find(item => item.dataset.assetId === focusId) : undefined
+              if (card) card.focus()
+              else pendingFocus.current = focusId
+            }}
+          >
+            {!visible.length && <p className="muted">{empty}</p>}
+            {virtualized ? (
+              <div className="asset-virtual-rows" style={{ position: 'relative', height: rowOffsets[virtualRows.length] }}>
+                {virtualRows.slice(firstRow, lastRow).map((row, offset) => {
+                  const rowIndex = firstRow + offset
+                  if (row.kind === 'header') {
+                    return (
+                      <section key={row.key} style={{ position: 'absolute', top: rowOffsets[rowIndex], left: 0, right: 0, height: row.height }}>
+                        {row.path && <h3 style={{ margin: 0 }}>{row.path}</h3>}
+                      </section>
+                    )
+                  }
+                  return (
+                    <section key={row.key} style={{ position: 'absolute', top: rowOffsets[rowIndex], left: 0, right: 0, height: row.height }}>
+                      <ul style={{
+                        display: 'grid',
+                        gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                        gap: '26px 40px',
+                        listStyle: 'none',
+                        margin: 0,
+                        padding: 0,
+                      }}>
+                        {row.entries.map(({ item, index }) => renderAssetItem(item, index))}
+                      </ul>
+                    </section>
+                  )
+                })}
+              </div>
+            ) : sections.map(([path, rows]) => (
+              <section key={path}>
+                {path && <h3>{path}</h3>}
+                <ul>
+                  {rows.map(item => renderAssetItem(item, visibleIndex.get(item.id) ?? 0))}
+                </ul>
+              </section>
+            ))}
+          </div>
+        )
+      })()}
       <SketchAssetInspector
         key={JSON.stringify(targets.map(a => a.id))}
         items={targets}

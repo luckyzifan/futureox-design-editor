@@ -346,8 +346,9 @@ export function sourceBitmapGrid(this: GpuRendererHost, n:GpuNode,p:GpuPaint,win
     const source=n.previewSource||n,b=source.rect,phase=this.sampleIndex??4,uri=p.image
     if(b.w!==n.rect.w||b.h!==n.rect.h||!b.w||!b.h)return
     const paint=JSON.stringify({kind:'image',color:p.color,fit:p.fit,transform:p.transform,tile:p.tile})
-    const axes=windowAxes?.values??image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
-      new Uint32Array([ref.width,ref.height]),paint,phase,0,new Int32Array([0,0]))
+    const boundsJson=JSON.stringify(b),matrix=new Float64Array(source.matrix),size=new Float64Array(n.size),
+      dims32=new Uint32Array([ref.width,ref.height]),origin=new Int32Array([0,0])
+    const axes=windowAxes?.values??image_sampling_axes_placed(boundsJson,matrix,size,dims32,paint,phase,0,origin)
     const grid=compactSourceAxes(axes,b,ref.width,ref.height)
     const w=grid?grid.xs.length:2*b.w,h=grid?grid.ys.length:2*b.h
     const sparseBudget=Math.min(2_097_152,Math.floor(this.frameBudget/32))
@@ -366,8 +367,7 @@ export function sourceBitmapGrid(this: GpuRendererHost, n:GpuNode,p:GpuPaint,win
       !!this.driver.uploadStraightSrgb8&&w>=256&&!this.overBudget(w*(h+2)*4,w,h+2)
     if(!byteSource&&this.overBudget(w*h*16,w,h))throw this.budgetError('GPU 原图采样区域超出可用内存',4)
     const tag=['file-source-texels',uri,b,source.matrix,n.size,paint,phase,p.adjust,windowAxes?.key]
-    const coords=grid?axes:image_sampling_grid_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
-      new Uint32Array([ref.width,ref.height]),paint,phase,0,new Int32Array([0,0]))
+    const coords=grid?axes:image_sampling_grid_placed(boundsJson,matrix,size,dims32,paint,phase,0,origin)
     const image=byteSource?this.materialField(['file-source-bytes',...tag],rect(0,0,w,h),
       ()=>readDenseSourceGridBytes(uri,coords,b,ref.width,ref.height),this.driver.uploadStraightSrgb8!,undefined,w*(h+2)*4,false):
       this.materialField(tag,rect(0,0,w,h),()=>{
@@ -470,6 +470,8 @@ export function sourceImagePaint(this: GpuRendererHost, n:GpuNode,p:GpuPaint,def
     const sketchBitmap=p.sketchBitmapSampling===true&&!this.imageMips&&!p.adjust
     const motionAxis=sketchBitmap?n.sketchMotionPhaseAxis:undefined
     const paint=JSON.stringify({kind:'image',color:p.color,fit:p.fit,transform:p.transform,tile:p.tile,paintProjection:p.paintProjection})
+    const boundsJson=JSON.stringify(b),matrix=new Float64Array(source.matrix),size=new Float64Array(n.size),
+      dims32=new Uint32Array(dims),origin=new Int32Array([0,0])
     const baseMaxPixels=wide?Math.min(2_097_152,Math.floor(this.frameBudget/32)):524288
     const evictable=this.hasEvictableImage()
     const maxWindowPixels=wide&&!evictable
@@ -493,8 +495,7 @@ export function sourceImagePaint(this: GpuRendererHost, n:GpuNode,p:GpuPaint,def
     const tryBaseWindow=level===0||state.baseCannotMip
     const useBoundedPng=state.oversize&&displayWindow&&isStreamablePng
     if(tryBaseWindow){
-      axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
-        new Uint32Array(dims),paint,sample,0,new Int32Array([0,0]),sketchBitmap,motionAxis)
+      axes=image_sampling_axes_placed(boundsJson,matrix,size,dims32,paint,sample,0,origin,sketchBitmap,motionAxis)
       window=pickWindow(axes,dims[0],dims[1],useBoundedPng)
       if(!window&&displayWindow&&sourceRef?.samples&&axes.length&&(useBoundedPng||wide)){
         this.requireImageResidencyCurrent()
@@ -510,8 +511,7 @@ export function sourceImagePaint(this: GpuRendererHost, n:GpuNode,p:GpuPaint,def
     if(!window&&level>0&&!state.baseCannotMip){
       windowLevel=level
       windowDims=[state.mipWidth,state.mipHeight]
-      axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
-        new Uint32Array(dims),paint,sample,level,new Int32Array([0,0]),sketchBitmap,motionAxis)
+      axes=image_sampling_axes_placed(boundsJson,matrix,size,dims32,paint,sample,level,origin,sketchBitmap,motionAxis)
       window=pickWindow(axes,windowDims[0],windowDims[1],false)
     }
     if(!window){

@@ -8,6 +8,7 @@ import type { DesignDocument } from './model'
 import type { SketchComponentCategory } from './SketchComponentsView'
 import { variantOwner } from './sketch-variants'
 import { utf8ByteLength } from './shared/encoding'
+import { syncSketchSwatchTables } from './sketch-swatch'
 
 export type Asset = { id: string; name: string; detail?: string; keywords?: string; color?: string }
 export const directory = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
@@ -84,6 +85,7 @@ export function renameAssets(
   return (
     editor.change('重命名资源', draft => {
       for (const a of rows) editableAsset(draft, category, a.id)!.name = a.next
+      if (category === 'color') syncSketchSwatchTables(draft)
     }).status === 'committed'
   )
 }
@@ -175,6 +177,7 @@ export function editSwatches(
   return (
     editor.change('编辑颜色变量', draft => {
       for (const row of rows) draft.designSystem!.variables[row.id].values[row.mode!] = row.color!
+      syncSketchSwatchTables(draft)
     }).status === 'committed'
   )
 }
@@ -230,6 +233,7 @@ export function describeAssets(
           if ('id' in node) setSketchNodeBinding(doc, node, 'sketchUserDescription', description)
         }
       }
+      if (category === 'color') syncSketchSwatchTables(doc)
     }).status === 'committed'
   )
 }

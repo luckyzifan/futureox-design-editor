@@ -1,0 +1,260 @@
+import type { DesignDocument, DesignNode, Paint } from './model'
+
+/** Standard 4px Tailwind spacing/radius/type scales shared by the Dev Mode
+ * code generator and the Tailwind handoff exporter. Keeping the quantization
+ * here prevents one surface from emitting arbitrary `[...px]` classes while
+ * the other emits semantic utilities for the same design values. */
+
+export function twRound(value: number, places = 2): number {
+  if (!Number.isFinite(value)) return 0
+  const factor = 10 ** places
+  return Math.round(value * factor) / factor
+}
+
+export function twSpacingValue(px: number): string | undefined {
+  if (!Number.isFinite(px)) return undefined
+  const abs = Math.abs(px)
+  // Tailwind v4's dynamic spacing scale is a 0.25rem (4px) grid, with the
+  // documented 0.5 step for 2px values.
+  if (abs === 0) return '0'
+  if (Math.abs(abs % 2) > 1e-6) return undefined
+  const units = abs / 4
+  if (Math.abs(units * 2 - Math.round(units * 2)) > 1e-6) return undefined
+  return Number.isInteger(units) ? String(units) : units.toFixed(1)
+}
+
+/** Emit a Tailwind spacing utility when `px` maps to the standard scale, or
+ * an arbitrary value otherwise. Negative arbitrary values stay inside the
+ * bracket (`left-[-12px]`) so the class remains unambiguous and valid. */
+export function twSpacingClass(prefix: string, px: number, unit = 'px'): string {
+  if (!Number.isFinite(px)) return `${prefix}-[0px]`
+  if (unit !== 'px') return `${prefix}-[${twRound(px)}${unit}]`
+  if (px < 0) return `${prefix}-[${twRound(px)}px]`
+  const scale = twSpacingValue(px)
+  return scale !== undefined ? `${prefix}-${scale}` : `${prefix}-[${twRound(px)}px]`
+}
+
+const RADIUS_SCALE: Readonly<Record<number, string>> = {
+  2: 'xs',
+  4: 'sm',
+  6: 'md',
+  8: 'lg',
+  12: 'xl',
+  16: '2xl',
+  24: '3xl',
+  32: '4xl',
+}
+
+export function twRadiusSuffix(radius: number): string {
+  const mapped = RADIUS_SCALE[radius]
+  return mapped ?? `[${twRound(radius)}px]`
+}
+
+export function twRadiusClass(radius: number, width: number, height: number): string | undefined {
+  if (!(radius > 0)) return undefined
+  const limit = Math.min(Math.abs(width), Math.abs(height)) / 2
+  if (limit > 0 && radius >= limit - 1e-6) return 'rounded-full'
+  return `rounded-${twRadiusSuffix(radius)}`
+}
+
+export function twCornerClass(corner: 'tl' | 'tr' | 'br' | 'bl', radius: number): string {
+  return `rounded-${corner}-${twRadiusSuffix(radius)}`
+}
+
+const FONT_SIZE_SCALE: Readonly<Record<number, string>> = {
+  12: 'xs',
+  14: 'sm',
+  16: 'base',
+  18: 'lg',
+  20: 'xl',
+  24: '2xl',
+  30: '3xl',
+  36: '4xl',
+  48: '5xl',
+  60: '6xl',
+  72: '7xl',
+  96: '8xl',
+}
+
+export function twFontSizeClass(px: number, unit = 'px'): string {
+  if (unit === 'px') {
+    const mapped = FONT_SIZE_SCALE[Math.round(px)]
+    if (mapped && Math.abs(px - Math.round(px)) < 1e-6) return `text-${mapped}`
+  }
+  return `text-[${twRound(px)}${unit}]`
+}
+
+export function twFontWeightClass(weight: number): string {
+  if (weight >= 900) return 'font-black'
+  if (weight >= 800) return 'font-extrabold'
+  if (weight >= 700) return 'font-bold'
+  if (weight >= 600) return 'font-semibold'
+  if (weight >= 500) return 'font-medium'
+  if (weight >= 400) return 'font-normal'
+  if (weight >= 300) return 'font-light'
+  if (weight >= 200) return 'font-extralight'
+  return 'font-thin'
+}
+
+export function twLineHeightClass(lineHeight: number, lineHeightPixels: number | undefined, unit = 'px'): string | undefined {
+  if (lineHeightPixels !== undefined && lineHeightPixels > 0) {
+    return `leading-[${twRound(lineHeightPixels)}${unit}]`
+  }
+  if (Number.isFinite(lineHeight) && lineHeight > 0 && Math.abs(lineHeight - 1.35) > 1e-6) {
+    return `leading-[${twRound(lineHeight, 3)}]`
+  }
+  return undefined
+}
+
+export type RgbaColor = { r: number; g: number; b: number; a: number }
+
+export function twParseColor(color: string): RgbaColor | undefined {
+  const trimmed = color.trim()
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(trimmed)
+  if (hex) {
+    const digits = hex[1]
+    if (![3, 4, 6, 8].includes(digits.length)) return undefined
+    const step = digits.length <= 4 ? 1 : 2
+    const channel = (index: number) => {
+      const raw = digits.slice(index * step, index * step + step)
+      return parseInt(step === 1 ? raw + raw : raw, 16) / 255
+    }
+    return {
+      r: channel(0),
+      g: channel(1),
+      b: channel(2),
+      a: digits.length === 4 || digits.length === 8 ? channel(3) : 1,
+    }
+  }
+  const functional = /^(rgba?|hsla?)\((.*)\)$/i.exec(trimmed)
+  if (functional) {
+    const name = functional[1].toLowerCase()
+    const parts = functional[2].replace(/\s*\/\s*/g, ' ').split(/[\s,]+/).filter(Boolean)
+    if (parts.length < 3) return undefined
+    const parsePercent = (raw: string) => raw.endsWith('%') ? Number(raw.slice(0, -1)) / 100 : Number(raw)
+    const alpha = parts[3] === undefined ? 1 : parsePercent(parts[3])
+    if (!Number.isFinite(alpha)) return undefined
+    if (name.startsWith('rgb')) {
+      const channel = (raw: string) => raw.endsWith('%') ? Number(raw.slice(0, -1)) / 100 : Number(raw) / 255
+      const r = channel(parts[0]), g = channel(parts[1]), b = channel(parts[2])
+      if (![r, g, b].every(Number.isFinite)) return undefined
+      return { r: clamp01(r), g: clamp01(g), b: clamp01(b), a: clamp01(alpha) }
+    }
+    const h = ((Number(parts[0]) % 360) + 360) % 360
+    const s = clamp01(parsePercent(parts[1]))
+    if (parts[2] === undefined) return undefined
+    const l = clamp01(parsePercent(parts[2]))
+    if (![h, s, l, alpha].every(Number.isFinite)) return undefined
+    const c = (1 - Math.abs(2 * l - 1)) * s
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+    const m = l - c / 2
+    let [r, g, b] = [0, 0, 0]
+    if (h < 60) [r, g, b] = [c, x, 0]
+    else if (h < 120) [r, g, b] = [x, c, 0]
+    else if (h < 180) [r, g, b] = [0, c, x]
+    else if (h < 240) [r, g, b] = [0, x, c]
+    else if (h < 300) [r, g, b] = [x, 0, c]
+    else [r, g, b] = [c, 0, x]
+    return { r: r + m, g: g + m, b: b + m, a: Math.max(0, Math.min(1, alpha)) }
+  }
+  const space = /^color\(\s*(?:srgb|display-p3)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)(?:\s*\/\s*([\d.eE+-]+))?\s*\)$/i.exec(trimmed)
+  if (!space) return undefined
+  const r = Number(space[1]), g = Number(space[2]), b = Number(space[3])
+  const a = space[4] === undefined ? 1 : Number(space[4])
+  if (![r, g, b, a].every(Number.isFinite)) return undefined
+  return { r: clamp01(r), g: clamp01(g), b: clamp01(b), a: clamp01(a) }
+}
+
+export function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value))
+}
+
+function byte(value: number): number {
+  return Math.round(clamp01(value) * 255)
+}
+
+function hex2(value: number): string {
+  return byte(value).toString(16).padStart(2, '0')
+}
+
+/** Format a paint/element color with compositing opacity into a strict CSS
+ * color string (hex when opaque, rgba when translucent). */
+export function twFormatCssColor(color: string, opacity = 1): string {
+  const trimmed = color.trim()
+  const rgba = twParseColor(trimmed)
+  if (!rgba) return trimmed.replace(/\s+/g, '_')
+  const alpha = clamp01(rgba.a * clamp01(opacity))
+  if (alpha >= 0.999) {
+    if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed
+    return `rgb(${byte(rgba.r)},${byte(rgba.g)},${byte(rgba.b)})`
+  }
+  const rounded = Math.round(alpha * 1000) / 1000
+  return `rgba(${byte(rgba.r)},${byte(rgba.g)},${byte(rgba.b)},${rounded})`
+}
+
+/** Tailwind arbitrary color utility with complete handling for 3/4/6/8 digit
+ * hex, rgb(a), hsl(a), display-p3/srgb, and CSS variables. */
+export function twColorUtility(prefix: string, color: string, opacity = 1): string {
+  const raw = color.trim()
+  const alpha = clamp01(opacity)
+  if (/^var\(/i.test(raw)) {
+    const cleaned = raw.replace(/\s+/g, '_')
+    const suffix = alpha < 0.999 ? `/${Math.round(alpha * 100)}` : ''
+    return `${prefix}-[color:${cleaned}]${suffix}`
+  }
+  const p3 = /^color\(\s*(srgb|display-p3)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)(?:\s*\/\s*([\d.eE+-]+))?\s*\)$/i.exec(raw)
+  if (p3) {
+    const a = clamp01((p3[5] === undefined ? 1 : Number(p3[5])) * alpha)
+    const body = `${p3[1].toLowerCase()}_${p3[2]}_${p3[3]}_${p3[4]}${a < 0.999 ? `_/_${Math.round(a * 1000) / 1000}` : ''}`
+    return `${prefix}-[color(${body})]`
+  }
+  const rgba = twParseColor(raw)
+  if (rgba) {
+    const combined = clamp01(rgba.a * alpha)
+    if (combined < 0.999) {
+      const fallbackHex = `#${hex2(rgba.r)}${hex2(rgba.g)}${hex2(rgba.b)}`
+      return `${prefix}-[${fallbackHex}]/${Math.round(combined * 100)}`
+    }
+    if (/^#[0-9a-f]{6}$/i.test(raw)) return `${prefix}-[${raw}]`
+    if (/^#[0-9a-f]{3}$/i.test(raw)) {
+      const expanded = `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`
+      return `${prefix}-[${expanded}]`
+    }
+    return `${prefix}-[#${hex2(rgba.r)}${hex2(rgba.g)}${hex2(rgba.b)}]`
+  }
+  return `${prefix}-[${raw.replace(/\s+/g, '_')}]`
+}
+
+export function twBoundVariable(document: DesignDocument | undefined, node: DesignNode, path: string): {
+  syntax?: string
+  dark?: string
+} {
+  const varId = node.bindings?.[path]
+  if (!varId) return {}
+  const variable = document?.designSystem?.variables[varId]
+  if (!variable) return {}
+  const syntax = variable.codeSyntax?.WEB
+  let dark: string | undefined
+  const collection = document?.designSystem?.collections[variable.collection]
+  const darkMode = collection?.modes.find(mode => /^dark$/i.test(mode))
+  if (darkMode && variable.kind === 'color') {
+    const raw = variable.values[darkMode]
+    if (typeof raw === 'string') dark = raw
+  }
+  return { syntax, dark }
+}
+
+export function twTextDecoration(node: DesignNode): { underline: boolean; lineThrough: boolean } {
+  const style = node.textStyle as (DesignNode['textStyle'] & { underline?: boolean; strikethrough?: boolean; textDecoration?: string }) | undefined
+  const runs = node.textRuns ?? []
+  const underline = runs.some(run => run.underline === true) || style?.underline === true || /underline/i.test(style?.textDecoration ?? '')
+  const lineThrough = runs.some(run => run.strikethrough === true) || style?.strikethrough === true || /line-through/i.test(style?.textDecoration ?? '')
+  return { underline, lineThrough }
+}
+
+export function paintStopsCss(paint: Pick<Paint, 'stops' | 'opacity'>, unitSeparator = '_'): string {
+  const stops = [...(paint.stops ?? [])].sort((a, b) => a.offset - b.offset)
+  return stops
+    .map(stop => `${twFormatCssColor(stop.color, paint.opacity)}${unitSeparator}${twRound(stop.offset * 100, 1)}%`)
+    .join(',')
+}

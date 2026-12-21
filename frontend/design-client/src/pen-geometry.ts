@@ -1,4 +1,4 @@
-import { cubicAt, distance } from './geometry'
+import { cloneNetwork, cubicAt, distance } from './geometry'
 import { uid, type CurveMode, type Edge, type Network, type Point } from './model'
 import { splitEdge } from './vector'
 
@@ -31,7 +31,7 @@ export type PenDraft = {
 
 export function penSnapshot(draft: PenDraft): PenSnapshot {
   return {
-    network: structuredClone(draft.network),
+    network: cloneNetwork(draft.network),
     last: draft.last,
     first: draft.first,
     outgoing: draft.outgoing ? { ...draft.outgoing } : undefined,
@@ -51,7 +51,7 @@ export function undoPenDraft<T extends PenDraft>(pen: T): T | null {
   if (!previous) return null
   return {
     ...pen,
-    network: structuredClone(previous.network),
+    network: cloneNetwork(previous.network),
     last: previous.last,
     first: previous.first,
     outgoing: previous.outgoing ? { ...previous.outgoing } : undefined,
@@ -67,7 +67,7 @@ export function redoPenDraft<T extends PenDraft>(pen: T): T | null {
   if (!next) return null
   return {
     ...pen,
-    network: structuredClone(next.network),
+    network: cloneNetwork(next.network),
     last: next.last,
     first: next.first,
     outgoing: next.outgoing ? { ...next.outgoing } : undefined,
@@ -210,7 +210,7 @@ function explicitOppositeControl(network: Network, anchorId: string, edgeId: str
  * mirrored pair keeps mirror-angle-and-length, and a colinear pair keeps
  * mirror-angle. Shift is applied by the caller in world space. */
 export function dragBezierHandle(original: Network, edgeId: string, control: 'c1' | 'c2', point: Point, alt: boolean): Network {
-  const next = structuredClone(original)
+  const next = cloneNetwork(original)
   const edge = next.edges.find(item => item.id === edgeId)
   const source = original.edges.find(item => item.id === edgeId)
   if (!edge || !source) return next
@@ -371,7 +371,7 @@ function connect(draft: PenDraft, network: Network, vertexId: string) {
 /** Place, continue, insert, or Option-delete. Shift is already applied to `point`. */
 export function penPointerDown(draft: PenDraft, point: Point, alt: boolean, hit: number): { draft: PenDraft; dragVertex: string | null; healed: boolean } {
   if (draft.closed && !alt) return { healed: false, dragVertex: null, draft }
-  const network = structuredClone(draft.network)
+  const network = cloneNetwork(draft.network)
   const near = nearestVertex(network, point, hit)
   if (alt && near) {
     const healed = deleteAndHealVertex(network, near.id)
@@ -464,7 +464,7 @@ export function toggleAnchorSmoothing(network: Network, vertexId: string): boole
 }
 
 export function popPenPoint<T extends PenDraft>(pen: T): T {
-  const network = structuredClone(pen.network)
+  const network = cloneNetwork(pen.network)
   let index = -1
   if (pen.last) for (let i = network.edges.length - 1; i >= 0; i--) if (network.edges[i].to === pen.last) { index = i; break }
   if (index >= 0) {
