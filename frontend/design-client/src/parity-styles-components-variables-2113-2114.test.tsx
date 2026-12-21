@@ -108,7 +108,7 @@ describe('PR 3 (#2113): Styles, Effects, Gradient, Glass & Plus-Darker parity', 
     expect(editor.state.doc.nodes[rect.id].fills[0].stops[1].color).toBe('#ff0000')
   })
 
-  it('renders Sketch 2026.4.1 Glass Material (Clear/Tinted/Custom), Tint color, and Specular angle/intensity', () => {
+  it('renders Sketch 2026.4.1 Glass Material (Clear/Tinted/Custom), Tint color, and isotropic Specular intensity', () => {
     const fx = {
       ...effect('glass'),
       glass: {
@@ -136,7 +136,7 @@ describe('PR 3 (#2113): Styles, Effects, Gradient, Glass & Plus-Darker parity', 
     expect(materialSelect.value).toBe('clear')
     act(() => { setInputValue(materialSelect, 'tinted') })
     expect(fx.glass.material).toBe('tinted')
-    expect(host.querySelector('[aria-label="Light angle"]')).toBeTruthy()
+    expect(host.querySelector('[aria-label="Light angle"]')).toBeNull()
     expect(host.querySelector('[aria-label="Specular %"]')).toBeTruthy()
 
     // #4742 Chinese Sketch labels are pure Chinese with no mixed English suffixes.

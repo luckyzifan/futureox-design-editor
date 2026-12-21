@@ -7,13 +7,17 @@ import { UnitNumberField } from './UnitNumberField'
 import { AngleDial } from './AngleDial'
 import type { UiMode } from './interface-preference'
 import { usePropertyText } from './property-interface-messages'
+import { inspectorDockLeft } from './ColorPickerPopover'
 
 const sketchDepthScale = 16
 
 export function createGlassEffect(mode: UiMode): Effect {
   const preset = effect('glass')
   if (mode === 'sketch') {
-    return { ...preset, radius: 0, amount: 0, opacity: 1, glass: { ...preset.glass!, dispersion: 0 } }
+    return {
+      ...preset, radius: 0, amount: 0, opacity: 1, sketchBackdrop: true,
+      glass: { ...preset.glass!, dispersion: 0, material: 'clear' },
+    }
   }
   return {
     ...preset, radius: 4, y: 4, opacity: 0.25,
@@ -49,6 +53,13 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
   const [settingsRevision, setSettingsRevision] = useState(0)
   const [expanded, setExpanded] = useState(false)
   const glass = fx.glass!
+  const [specularEnabled, setSpecularEnabled] = useState(glass.lightIntensity !== 0)
+  useEffect(() => {
+    setSpecularEnabled(glass.lightIntensity !== 0)
+  }, [fx.id])
+  useEffect(() => {
+    if (glass.lightIntensity !== 0) setSpecularEnabled(true)
+  }, [glass.lightIntensity])
   const place = useCallback(() => {
     const panel = popup.current
     const anchor = button.current?.getBoundingClientRect()
@@ -57,7 +68,9 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
       panel.hidePopover()
       return
     }
-    panel.style.left = `${Math.max(8, Math.min(anchor.left - panel.offsetWidth - 8, window.innerWidth - panel.offsetWidth - 8))}px`
+    const dockLeft = inspectorDockLeft(anchor.left, window.innerWidth)
+    const preferredLeft = (dockLeft === undefined ? anchor.left : dockLeft) - panel.offsetWidth - 8
+    panel.style.left = `${Math.max(8, Math.min(preferredLeft, window.innerWidth - panel.offsetWidth - 8))}px`
     panel.style.top = `${Math.max(8, Math.min(anchor.top, window.innerHeight - panel.offsetHeight - 8))}px`
   }, [])
   const open = () => {
@@ -214,18 +227,19 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
               })}/>
           })}
           <label className="glass-light-toggle">
-            <input type="checkbox" role="switch" className="sketch-style-check" checked={glass.lightIntensity !== 0}
-              onChange={event => changeGlass('lightIntensity', event.currentTarget.checked ? 0.5 : 0)}/>
+            <input type="checkbox" role="switch" className="sketch-style-check" checked={specularEnabled}
+              onChange={event => {
+                const enabled = event.currentTarget.checked
+                setSpecularEnabled(enabled)
+                changeGlass('lightIntensity', enabled ? (glass.lightIntensity > 0 ? glass.lightIntensity : 0.5) : 0)
+              }}/>
             {tr('镜面高光')}
           </label>
-          {glass.lightIntensity !== 0 && <>
-            <UnitNumberField label={tr('光线角度')} historyLabel="光线角度" diagnosticFamily={2}
-              unit="angle" unitScale={1} value={glass.lightAngle} min={-360} max={360}
-              onChange={value => changeGlass('lightAngle', value)} />
+          {specularEnabled && (
             <UnitNumberField label={locale === 'en' ? 'Specular %' : '高光强度 %'} historyLabel="高光强度 %" diagnosticFamily={2}
               unit="percent" unitScale={1} value={glass.lightIntensity * 100} min={0} max={100}
               onChange={value => changeGlass('lightIntensity', value / 100)} />
-          </>}
+          )}
         </>}
       </div>
     </div>
