@@ -13,7 +13,25 @@ export const BLEND_TO_FIGMA: Record<string, string> = {
 export const FIGMA_TO_BLEND = Object.fromEntries(Object.entries(BLEND_TO_FIGMA).map(([key, value]) => [value, key]))
 
 export type PluginImage = { mime: string; bytes: Uint8Array; base64: string }
-function mapFill(value: unknown, images?: Map<string, PluginImage>, colorSpace: FigmaColorSpace = 'srgb'): Paint {
+export type ColorVariableAlphaResolver = (variableId: string) => { defaultAlpha: number; effectiveAlpha: number } | undefined
+function boundColorAlias(fill: Record<string, unknown>): string | null {
+  const bound = fill.boundVariables
+  if (!bound || typeof bound !== 'object' || Array.isArray(bound)) return null
+  const alias = (bound as Record<string, unknown>).color
+  if (!alias || typeof alias !== 'object' || Array.isArray(alias)) return null
+  const entry = alias as Record<string, unknown>
+  return entry.type === 'VARIABLE_ALIAS' && typeof entry.id === 'string' && entry.id.length > 0 && entry.id.length <= 128 ? entry.id : null
+}
+function boundColorOpacity(rawOpacity: number, alphas: { defaultAlpha: number; effectiveAlpha: number }): number {
+  // setBoundVariableForPaint reflects the variable's default-mode alpha in
+  // Figma's paint opacity. The bound color already carries that alpha, so store
+  // only the independent multiplier to avoid applying it twice. Readback after
+  // a mode switch reflects the node's effective alpha and round-trips to 1.
+  if (Math.abs(rawOpacity - alphas.defaultAlpha) <= 1e-6) return 1
+  if (alphas.effectiveAlpha > 1e-6) return Math.min(1, Math.max(0, rawOpacity / alphas.effectiveAlpha))
+  return rawOpacity > 0 ? rawOpacity : 1
+}
+function mapFill(value: unknown, images?: Map<string, PluginImage>, colorSpace: FigmaColorSpace = 'srgb', variableAlphas?: ColorVariableAlphaResolver): Paint {
   const fill = record(value, 'fill')
   const type = fill.type
   const visible = fill.visible === undefined ? true : boolean(fill.visible, 'fill.visible')
@@ -28,7 +46,10 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>, colorSpace: 
   if (type === 'SOLID') {
     const color = figmaColorToOpaqueColor(fill.color, colorSpace)
     const made = paint(color.color)
-    made.opacity = Math.min(1, opacity * color.alpha)
+    const rawOpacity = Math.min(1, opacity * color.alpha)
+    const boundColor = variableAlphas ? boundColorAlias(fill) : null
+    const alphas = boundColor ? variableAlphas?.(boundColor) : undefined
+    made.opacity = alphas ? boundColorOpacity(rawOpacity, alphas) : rawOpacity
     made.visible = visible
     made.blend = blend as Paint['blend']
     made.stops = [{ offset: 0, color: color.color }, { offset: 1, color: color.color }]
@@ -103,9 +124,9 @@ function angleOf(transform: unknown): number {
   const degrees = Math.atan2(b, a) * 180 / Math.PI
   return Number.isFinite(degrees) ? degrees : 180
 }
-export function mapFills(value: unknown, images?: Map<string, PluginImage>, colorSpace: FigmaColorSpace = 'srgb'): Paint[] {
+export function mapFills(value: unknown, images?: Map<string, PluginImage>, colorSpace: FigmaColorSpace = 'srgb', variableAlphas?: ColorVariableAlphaResolver): Paint[] {
   if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'fills must be an array of at most 16 paints')
-  return value.map(item => mapFill(item, images, colorSpace))
+  return value.map(item => mapFill(item, images, colorSpace, variableAlphas))
 }
 export function mapStrokePaint(value: unknown, colorSpace: FigmaColorSpace = 'srgb'): Paint {
   const body = record(value, 'stroke')
@@ -329,8 +350,22 @@ function hasLocalImageSettings(item: Paint) {
   return item.kind === 'image' && (item.transform || item.adjust || item.tile)
 }
 
-export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, id: string | undefined, previous: Paint[], colorSpace: FigmaColorSpace = 'srgb'): Paint[] {
-  const next = mapFills(value, images, colorSpace)
+function paintBindingsMatch(raw: Record<string, unknown>, bindings: Record<string, string> | undefined, index: number): boolean {
+  const object = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+  const bound = object(raw.boundVariables)
+  const hasBound = Boolean(bound && Object.keys(bound).length)
+  const color = bindings?.[`fills.${index}.color`]
+  const opacity = bindings?.[`fills.${index}.opacity`]
+  if (!color && !opacity) return !hasBound
+  if (!bound) return false
+  const colorAlias = object(bound.color)
+  const opacityAlias = object(bound.opacity)
+  const matches = (alias: Record<string, unknown> | undefined, expected: string | undefined) =>
+    expected ? alias?.type === 'VARIABLE_ALIAS' && alias.id === expected : alias === undefined
+  return matches(colorAlias, color) && matches(opacityAlias, opacity)
+}
+export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, id: string | undefined, previous: Paint[], colorSpace: FigmaColorSpace = 'srgb', variableAlphas?: ColorVariableAlphaResolver, bindings?: Record<string, string>): Paint[] {
+  const next = mapFills(value, images, colorSpace, variableAlphas)
   if (!id) return next
   const source = value as Array<Record<string, unknown>>
   const used = new Set<string>()
@@ -345,7 +380,8 @@ export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, i
       // Preserve authored data only when the guest returned its own unchanged view.
       if (color.r === projected.color.r && color.g === projected.color.g && color.b === projected.color.b &&
           (color.a ?? 1) === 1 && (raw.opacity ?? 1) === projected.opacity &&
-          (raw.visible ?? true) === projected.visible && (raw.blendMode ?? 'NORMAL') === projected.blendMode) {
+          (raw.visible ?? true) === projected.visible && (raw.blendMode ?? 'NORMAL') === projected.blendMode &&
+          paintBindingsMatch(raw, bindings, i)) {
         used.add(origin.id)
         return origin
       }
