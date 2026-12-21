@@ -1398,21 +1398,78 @@ export function prototypeEvent(
         next.transitionEasing = motion.easing
         next.transitionSpringParams = a.springParams ?? (a.springPreset && a.springPreset !== 'custom' ? SPRING_PRESETS[a.springPreset] : undefined)
       }
-      const findAncestorSection = (nodeId: string): string | undefined => {
-        for (const [candidateId, candidate] of Object.entries(doc.nodes)) {
-          if (candidate.kind === 'section' && candidate.children.includes(nodeId)) return candidateId
+      const sectionContains = (sectionId: string, nodeId: string): boolean => {
+        const visit = (id: string, depth: number, seen: Set<string>): boolean => {
+          if (depth > 64 || seen.has(id)) return false
+          seen.add(id)
+          if (id === nodeId) return true
+          const node = doc.nodes[id]
+          return !!node && node.children.some(childId => visit(childId, depth + 1, seen))
+        }
+        return visit(sectionId, 0, new Set())
+      }
+      const findSectionFrame = (sectionId: string, seen: Set<string>, depth: number): string | undefined => {
+        if (depth > 64 || seen.has(sectionId)) return undefined
+        const section = doc.nodes[sectionId]
+        if (!section || section.kind !== 'section' || section.componentSet) return undefined
+        seen.add(sectionId)
+        const remembered = next.sectionHistory?.[sectionId]
+        if (remembered && remembered !== sectionId) {
+          const target = doc.nodes[remembered]
+          if (target && target.kind !== 'section' && !target.componentSet && sectionContains(sectionId, remembered)) return remembered
+        }
+        for (const childId of section.children) {
+          const child = doc.nodes[childId]
+          if (child?.kind === 'frame' && !child.componentSet && !child.instanceOrigin) return childId
+        }
+        const visit = (id: string, at: number, visited: Set<string>): string | undefined => {
+          if (at > 64 || visited.has(id)) return undefined
+          const child = doc.nodes[id]
+          if (!child) return undefined
+          visited.add(id)
+          if (child.kind === 'frame' && !child.componentSet && !child.instanceOrigin) return id
+          if (child.kind === 'section') return child.componentSet ? undefined : findSectionFrame(id, seen, Math.max(depth, at) + 1)
+          for (const nextId of child.children) {
+            const found = visit(nextId, at + 1, visited)
+            if (found) return found
+          }
+          return undefined
+        }
+        for (const childId of section.children) {
+          const found = visit(childId, 0, new Set())
+          if (found) return found
         }
         return undefined
       }
       const resolveSectionTarget = (targetId: string): string => {
         const targetNode = doc.nodes[targetId]
-        if (!targetNode || targetNode.kind !== 'section') return targetId
-        const remembered = next.sectionHistory?.[targetId]
-        if (remembered && doc.nodes[remembered] && targetNode.children.includes(remembered)) {
-          return remembered
+        if (!targetNode || targetNode.kind !== 'section' || targetNode.componentSet) return targetId
+        return findSectionFrame(targetId, new Set(), 0) ?? targetId
+      }
+      const ancestorSections = (nodeId: string): string[] => {
+        const found: string[] = []
+        const visit = (id: string, sections: string[], depth: number, seen: Set<string>): boolean => {
+          if (depth > 64 || seen.has(id)) return false
+          const node = doc.nodes[id]
+          if (!node) return false
+          seen.add(id)
+          if (id === nodeId) { found.push(...sections); return true }
+          const nextSections = node.kind === 'section' && !node.componentSet ? [...sections, id] : sections
+          for (const childId of node.children) if (visit(childId, nextSections, depth + 1, seen)) return true
+          return false
         }
-        const firstFrame = targetNode.children.find((cid) => doc.nodes[cid]?.kind === 'frame')
-        return firstFrame ?? targetId
+        for (const page of doc.pages) {
+          for (const childId of page.children) if (visit(childId, [], 0, new Set())) return found
+        }
+        return found
+      }
+      const rememberSection = (nodeId: string) => {
+        const entry = doc.nodes[nodeId]
+        if (!entry || entry.kind === 'section') return
+        const sections = ancestorSections(nodeId)
+        if (!sections.length) return
+        next.sectionHistory ??= {}
+        for (const sectionId of sections) next.sectionHistory[sectionId] = nodeId
       }
       const navigate = (rawTarget: string, style = a.transitionStyle, preserveScroll = false) => {
         const target = resolveSectionTarget(rawTarget)
@@ -1420,14 +1477,8 @@ export function prototypeEvent(
         // Unwind any active transient hover/press holds before leaving so they
         // never leak onto the departing screen when returning via Back.
         unwindMaintainedInteractions(doc, next)
-        const departingSection = findAncestorSection(departing)
-        if (departingSection && departing !== target) {
-          ;(next.sectionHistory ??= {})[departingSection] = departing
-        }
-        const targetSection = doc.nodes[rawTarget]?.kind === 'section' ? rawTarget : findAncestorSection(target)
-        if (targetSection && doc.nodes[target]?.kind === 'frame') {
-          ;(next.sectionHistory ??= {})[targetSection] = target
-        }
+        if (departing !== target) rememberSection(departing)
+        rememberSection(target)
         if (a.transitionResetInteractiveComponents === true) {
           resetFrameInteractiveStates(doc, next, [departing, target])
         }

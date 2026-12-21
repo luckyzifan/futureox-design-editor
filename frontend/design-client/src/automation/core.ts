@@ -459,7 +459,7 @@ coreExtensions.push(
     ctx.createdIds.push(plan.wrapper.id); ctx.selection = [plan.wrapper.id]
     return { id: plan.wrapper.id, childIds: plan.wrap.ids, operation: plan.wrapper.booleanOperation, styleSourceId: plan.styleSourceId }
   }),
-  operation('node.group', 'Wrap same-parent selection using shared exact geometry; group and selection-frame are transparent and unclipped. Auto-layout topology is unsupported.', schema({
+  operation('node.group', 'Wrap same-parent selection using shared exact geometry; group and selection-frame are transparent and unclipped. Same-parent auto-layout flow siblings wrap as one item; cross-parent moves out of auto-layout reject.', schema({
     ids: idsSchema, id: stringSchema, kind: { enum: ['group', 'frame'] }, name: { type: 'string', minLength: 1, maxLength: 200 },
   }, ['ids']), true, (doc, p, ctx) => {
     const plan = prepareSelectionWrap(doc, ids(p.ids), { fresh: ctx.selectionGeometryFresh === true })
@@ -470,7 +470,7 @@ coreExtensions.push(
     ctx.createdIds.push(group.id); ctx.selection = [group.id]
     return { id: group.id, childIds: plan.ids }
   }),
-  operation('node.ungroup', 'Unwrap ordinary group/frame/section/boolean containers one level, retaining child world transforms/styles and releasing direct mask scope. Instances/components, auto-layout topology and unproven derived batch geometry reject.', schema({ ids: idsSchema }, ['ids']), true, (doc, p, ctx) => {
+  operation('node.ungroup', 'Unwrap ordinary group/frame/section/boolean containers one level, retaining child world transforms/styles and releasing direct mask scope. Instances/components and unproven derived batch geometry reject.', schema({ ids: idsSchema }, ['ids']), true, (doc, p, ctx) => {
     const plan = prepareSelectionUnwrap(doc, ids(p.ids), { fresh: ctx.selectionGeometryFresh === true }), revealed = applySelectionUnwrap(doc, plan)
     ctx.selection = revealed; return { removedIds: plan.ids, ids: revealed }
   }),
