@@ -8,14 +8,26 @@ fn dot_luma(c: [f32; 3]) -> f32 {
     c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2]
 }
 
+/// Sign-preserving power, so extended-range wide-gamut channels (negative
+/// Display P3 components / HDR values) stay finite instead of turning NaN.
+fn signed_pow(v: f32, exponent: f32) -> f32 {
+    if v == 0.0 || v.is_nan() {
+        if v.is_nan() { f32::NAN } else { v }
+    } else if v < 0.0 {
+        -(-v).powf(exponent)
+    } else {
+        v.powf(exponent)
+    }
+}
+
 /// GLSL `b` / WGSL `hb`: sRGB-encoded → gamma 2.2 "linear".
 fn srgb_to_linear(c: [f32; 3]) -> [f32; 3] {
-    c.map(|v| v.powf(2.2))
+    c.map(|v| signed_pow(v, 2.2))
 }
 
 /// GLSL `d` / WGSL `hf`: gamma 2.2 "linear" → sRGB encoding.
 fn linear_to_srgb(c: [f32; 3]) -> [f32; 3] {
-    c.map(|v| v.powf(1.0 / 2.2))
+    c.map(|v| signed_pow(v, 1.0 / 2.2))
 }
 
 /// GLSL `e` / WGSL `hj`: soft-thresholded highlight/shadow exposure delta.
@@ -44,8 +56,15 @@ fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 /// `k = 10^(2j) − 1`, preserving saturation through the luminance anchor `n`
 /// (restored with a contrast-dependent factor `m`; negative exposure also
 /// pre-scales by `1 + j/16`).
-fn exposure_adjust(mut c: [f32; 3], j: f32, k: f32) -> [f32; 3] {
+fn exposure_adjust(mut c: [f32; 3], j: f32, k: f32, extended: bool) -> [f32; 3] {
     const SATURATION_ANCHOR: f32 = 0.75;
+    let kp1 = k + 1.0;
+    if extended {
+        // Extended-range (wide-gamut/HDR) input has no SDR white ceiling to
+        // anchor against; expose it as a linear-light gain so negative P3
+        // channels and HDR headroom survive the SDR rational curve.
+        return c.map(|v| v * kp1);
+    }
     let mut m = 1.0 / (1.0 - SATURATION_ANCHOR) - 1.0;
     let mut n = dot_luma(c);
     let negative = j.min(0.0);
@@ -61,24 +80,31 @@ fn exposure_adjust(mut c: [f32; 3], j: f32, k: f32) -> [f32; 3] {
         n *= scale;
     }
     for channel in &mut c {
-        *channel *= (k + 1.0) / (*channel * k + 1.0);
+        *channel *= kp1 / (*channel * k + 1.0);
     }
-    n *= (k + 1.0) / (n * k + 1.0);
+    n *= kp1 / (n * k + 1.0);
     for channel in &mut c {
         *channel += (*channel - n) * m;
     }
-    c.map(|v| v.clamp(0.0, 1.0))
+    c
 }
 
 /// GLSL `o` / WGSL `iv`: saturation (`globalColor`, clamped to [-1,1] by the
 /// caller exactly like the shader). Negative desaturates towards luminance;
 /// positive pushes away, capped by the headroom to the min/max channel
 /// (factors `q`,`r`) and an absolute cap of 2.
-fn saturation_adjust(mut c: [f32; 3], p: f32) -> [f32; 3] {
+fn saturation_adjust(mut c: [f32; 3], p: f32, extended: bool) -> [f32; 3] {
     let n = dot_luma(c);
     if p <= 0.0 {
         for channel in &mut c {
             *channel -= (n - *channel) * p;
+        }
+    } else if extended {
+        // Extended range has no fixed SDR white ceiling to clip against;
+        // scale chroma around luminance without a negative headroom ratio.
+        let k = (1.0 + p).min(2.0);
+        for channel in &mut c {
+            *channel += (n - *channel) * (1.0 - k);
         }
     } else {
         let q = n / (n - c[0].min(c[1]).min(c[2]) + 1e-6);
@@ -100,7 +126,7 @@ fn saturation_adjust(mut c: [f32; 3], p: f32) -> [f32; 3] {
 /// column-major `mat3(...)` constructor produces exactly these row forms).
 #[allow(clippy::too_many_arguments)]
 fn lab_adjust(
-    mut c: [f32; 3],
+    c: [f32; 3],
     temperature: f32,
     tint: f32,
     contrast: f32,
@@ -115,7 +141,7 @@ fn lab_adjust(
     xyz[0] /= 0.95047;
     xyz[2] /= 1.08883;
     // f(t) = t^(1/3) exactly as pow(x, 1.0f/3.0) → 0.33333334 in f32.
-    let mut f = xyz.map(|v| v.powf(1.0 / 3.0));
+    let mut f = xyz.map(|v| signed_pow(v, 1.0 / 3.0));
     let mut lab = [
         116.0 * f[1] - 16.0,
         500.0 * (f[0] - f[1]),
@@ -126,7 +152,11 @@ fn lab_adjust(
     let midpoint = threshold * 100.0;
     const HALF_WIDTH: f32 = 30.0;
     let dark_target = (lab[0] - midpoint) * 0.2 + 50.0;
-    let bright_target = smootherstep(midpoint - HALF_WIDTH, midpoint + HALF_WIDTH, lab[0]) * 100.0;
+    let bright_target = if lab[0] > 100.0 {
+        lab[0]
+    } else {
+        smootherstep(midpoint - HALF_WIDTH, midpoint + HALF_WIDTH, lab[0]) * 100.0
+    };
     let amount = if contrast < 0.0 {
         contrast + 1.0
     } else {
@@ -145,12 +175,11 @@ fn lab_adjust(
     xyz[0] *= 0.95047;
     xyz[2] *= 1.08883;
     // XYZ → linear RGB.
-    c = [
+    [
         3.2404542 * xyz[0] - 1.5371385 * xyz[1] - 0.4985314 * xyz[2],
         -0.9692660 * xyz[0] + 1.8760108 * xyz[1] + 0.0415560 * xyz[2],
         0.0556434 * xyz[0] - 0.2040259 * xyz[1] + 1.0572252 * xyz[2],
-    ];
-    c.map(|v| v.clamp(0.0, 1.0))
+    ]
 }
 
 /// Authored image adjustments on an image paint. Field names and order follow
@@ -280,8 +309,7 @@ impl ImageAdjust {
         self.prepare().apply_srgb(rgb)
     }
     /// Linear core only, for texels stored in the linear working space
-    /// (color-managed documents). Input clamps to [0,1] like the shader's
-    /// `clamp(sample.xyz, vec3(0), vec3(1))` boundary.
+    /// (color-managed documents). Extended-range channels stay unclamped.
     pub fn apply_linear(&self, rgb: [f32; 3]) -> [f32; 3] {
         self.prepare().apply_linear(rgb)
     }
@@ -308,8 +336,7 @@ impl PreparedAdjust<'_> {
         self.core.apply_srgb(rgb)
     }
     /// Linear core only, for texels stored in the linear working space
-    /// (color-managed documents). Input clamps to [0,1] like the shader's
-    /// `clamp(sample.xyz, vec3(0), vec3(1))` boundary.
+    /// (color-managed documents). Extended-range channels stay unclamped.
     pub fn apply_linear(&self, rgb: [f32; 3]) -> [f32; 3] {
         self.core.apply_linear(rgb)
     }
@@ -331,8 +358,7 @@ impl PreparedImageAdjust {
         self.core.apply_srgb(rgb)
     }
     /// Linear core only, for texels stored in the linear working space
-    /// (color-managed documents). Input clamps to [0,1] like the shader's
-    /// `clamp(sample.xyz, vec3(0), vec3(1))` boundary.
+    /// (color-managed documents). Extended-range channels stay unclamped.
     pub fn apply_linear(&self, rgb: [f32; 3]) -> [f32; 3] {
         self.core.apply_linear(rgb)
     }
@@ -377,19 +403,20 @@ impl PreparedCore {
         if self.identity {
             return rgb;
         }
-        let c = rgb.map(|v| v.clamp(0.0, 1.0));
-        linear_to_srgb(self.apply_core(srgb_to_linear(c)))
+        let extended = rgb.iter().any(|v| *v < 0.0 || *v > 1.0);
+        linear_to_srgb(self.apply_core(srgb_to_linear(rgb), extended))
     }
     fn apply_linear(&self, rgb: [f32; 3]) -> [f32; 3] {
         if self.identity {
             return rgb;
         }
-        let c = rgb.map(|v| v.clamp(0.0, 1.0));
-        self.apply_core(c)
+        let extended = rgb.iter().any(|v| *v < 0.0 || *v > 1.0);
+        self.apply_core(rgb, extended)
     }
     /// The linear-light core shared by both storage domains: GLSL `ah` minus
-    /// the two gamma bookends.
-    fn apply_core(&self, c: [f32; 3]) -> [f32; 3] {
+    /// the two gamma bookends. SDR inputs keep the historical bounded curve;
+    /// wide-gamut/HDR inputs stay unclamped through every stage.
+    fn apply_core(&self, c: [f32; 3], extended: bool) -> [f32; 3] {
         let delta = highlight_shadow_delta(c, self.shadows, self.highlights, self.threshold_pow);
         let c = lab_adjust(
             c,
@@ -398,16 +425,16 @@ impl PreparedCore {
             self.contrast,
             self.threshold,
         );
+        let c = if extended { c } else { c.map(|v| v.clamp(0.0, 1.0)) };
         let j = self.exposure + delta;
         let k = match self.exposure_power {
             Some((at, k)) if j == at => k,
             _ => 10_f32.powf(2.0 * j) - 1.0,
         };
-        let c = exposure_adjust(c, j, k);
-        let c = saturation_adjust(c, self.color.clamp(-1.0, 1.0));
-        // The shader leaves `o`'s ≤1e-6 gamut-epsilon overshoot unclamped (the
-        // framebuffer clips it); storage here clamps for the same effect.
-        c.map(|v| v.clamp(0.0, 1.0))
+        let c = exposure_adjust(c, j, k, extended);
+        let c = if extended { c } else { c.map(|v| v.clamp(0.0, 1.0)) };
+        let c = saturation_adjust(c, self.color.clamp(-1.0, 1.0), extended);
+        if extended { c } else { c.map(|v| v.clamp(0.0, 1.0)) }
     }
 }
 
@@ -424,8 +451,8 @@ mod prepared_tests {
         if adjust.is_identity() {
             return rgb;
         }
-        let c = rgb.map(|v| v.clamp(0.0, 1.0));
-        let c = if srgb { srgb_to_linear(c) } else { c };
+        let extended = rgb.iter().any(|v| *v < 0.0 || *v > 1.0);
+        let c = if srgb { srgb_to_linear(rgb) } else { rgb };
         let threshold = adjust.highlight_shadow_threshold as f32;
         let h = dot_luma(c) - threshold.powf(2.2);
         let scale = if h > 0.0 {
@@ -441,10 +468,12 @@ mod prepared_tests {
             adjust.contrast as f32,
             threshold,
         );
+        let c = if extended { c } else { c.map(|v| v.clamp(0.0, 1.0)) };
         let j = adjust.exposure as f32 + delta;
-        let c = exposure_adjust(c, j, 10_f32.powf(2.0 * j) - 1.0);
-        let c = saturation_adjust(c, (adjust.color as f32).clamp(-1.0, 1.0));
-        let c = c.map(|v| v.clamp(0.0, 1.0));
+        let c = exposure_adjust(c, j, 10_f32.powf(2.0 * j) - 1.0, extended);
+        let c = if extended { c } else { c.map(|v| v.clamp(0.0, 1.0)) };
+        let c = saturation_adjust(c, (adjust.color as f32).clamp(-1.0, 1.0), extended);
+        let c = if extended { c } else { c.map(|v| v.clamp(0.0, 1.0)) };
         if srgb { linear_to_srgb(c) } else { c }
     }
 
@@ -576,5 +605,56 @@ mod prepared_tests {
             );
         }
         assert!(checked > 500_000, "{checked} texels");
+    }
+
+    #[test]
+    fn linear_extended_range_preserves_wide_gamut_and_hdr_channels() {
+        use super::ImageAdjust;
+        // Display P3 red in linear sRGB working space has a >1 red and negative
+        // green/blue; HDR white exceeds 1. None may be clamped back to [0,1].
+        let p3_red = [1.2249_f32, -0.0421, -0.0196];
+        let hdr_white = [4.0_f32, 4.0, 4.0];
+        for adjust in [
+            ImageAdjust {
+                exposure: 0.3,
+                ..ImageAdjust::default()
+            },
+            ImageAdjust {
+                contrast: 0.3,
+                ..ImageAdjust::default()
+            },
+            ImageAdjust {
+                color: 0.4,
+                ..ImageAdjust::default()
+            },
+            ImageAdjust {
+                contrast: 0.25,
+                exposure: 0.2,
+                temperature: 0.2,
+                tint: -0.15,
+                highlights: 0.3,
+                shadows: 0.2,
+                color: 0.35,
+                ..ImageAdjust::default()
+            },
+        ] {
+            let red = adjust.apply_linear(p3_red);
+            assert!(
+                red.iter().any(|v| *v < 0.0 || *v > 1.0),
+                "P3 wide-gamut channels clamped to [0,1]: {red:?} ({adjust:?})"
+            );
+            let hdr = adjust.apply_linear(hdr_white);
+            assert!(hdr[0] > 1.0, "HDR channel clamped: {hdr:?} ({adjust:?})");
+            // Extended math must stay finite.
+            assert!(red.iter().chain(hdr.iter()).all(|v| v.is_finite()));
+        }
+        // Positive exposure on an encoded P3 document round-trips through the
+        // sRGB bookends without treating gamma-encoded channels as linear.
+        let enc = ImageAdjust {
+            exposure: 0.23,
+            ..ImageAdjust::default()
+        };
+        let encoded = enc.apply_srgb([0.5, 0.5, 0.5]);
+        assert!(encoded[0] > 0.5 && encoded[0] < 0.8, "{encoded:?}");
     }
 }

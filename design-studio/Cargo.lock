@@ -833,6 +833,7 @@ dependencies = [
  "cc",
  "futureox-design-foundation",
  "half",
+ "sha1",
  "sha2",
  "unicode-segmentation",
 ]

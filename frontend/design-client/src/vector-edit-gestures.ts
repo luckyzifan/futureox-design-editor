@@ -1,0 +1,167 @@
+import type { Drag } from './canvas-types'
+import type { Editor } from './engine'
+import { editablePointNetwork, materializeEditableNetwork } from './editable-network'
+import { apply, inverse, worldMatrix } from './geometry'
+import { kernelSnapPoint } from './kernel/picking'
+import { constrainToAngles, dragBezierHandle } from './pen-geometry'
+import type { DesignNode, Matrix, Point } from './model'
+import { vectorPointSnaps } from './canvas-view'
+import { nearestGeometrySnap } from './snap-to-geometry'
+import { translateVertices, vectorTool } from './utility-tools'
+import { pointNetworkPatch } from './vector-point-corners'
+
+export type VectorVertexDragOptions = {
+  shift: boolean
+  sketch: boolean
+  step: number
+  ctrlKey: boolean
+}
+
+/** Shift locks the anchor's world-space travel to the dominant axis in both
+ * layouts. Sketch additionally applies its point snap step to the surviving
+ * world coordinate; Figma keeps free pixel positions. */
+export function vectorVertexDragDelta(
+  anchor: Point,
+  matrix: Matrix,
+  startWorld: Point,
+  pointerWorld: Point,
+  options: VectorVertexDragOptions,
+): Point {
+  const origin = apply(matrix, anchor)
+  let dx = pointerWorld.x - startWorld.x
+  let dy = pointerWorld.y - startWorld.y
+  if (options.shift) {
+    if (Math.abs(dx) > Math.abs(dy)) dy = 0
+    else dx = 0
+  }
+  let targetWorld = { x: origin.x + dx, y: origin.y + dy }
+  if (options.sketch) {
+    const snap = (value: number) =>
+      !options.step || options.ctrlKey || options.shift
+        ? value
+        : Math.round(value / options.step) * options.step
+    targetWorld = { x: snap(targetWorld.x), y: snap(targetWorld.y) }
+  }
+  const target = apply(inverse(matrix), targetWorld)
+  return { x: target.x - anchor.x, y: target.y - anchor.y }
+}
+
+/** Live pointer update for dragging a vector anchor or Bézier control. */
+export function previewVectorVertexDrag(
+  editor: Editor,
+  drag: Drag,
+  pointerWorld: Point,
+  pointerScreen: Point,
+  modifiers: { shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean },
+  uiMode: 'figma' | 'sketch',
+): boolean {
+  if (drag.kind !== 'vertex' && drag.kind !== 'handle') return false
+  const node = drag.node
+  if (!node?.network) return true
+  if (pointerScreen.x === drag.screen.x && pointerScreen.y === drag.screen.y) {
+    const originalNetwork = drag.sizes?.[node.id]?.network
+    const live = editor.state.doc.nodes[node.id]
+    if (live && (live.network !== originalNetwork || drag.sampledMovement && node.vectorGeometry?.cornerSource))
+      editor.preview({ [node.id]: { ...node, network: originalNetwork } })
+    return true
+  }
+  const network = structuredClone(node.network)
+  const geometrySnap = drag.kind === 'vertex' && editor.state.snap && !modifiers.shiftKey && !modifiers.metaKey && !modifiers.ctrlKey && drag.vertex
+    ? nearestGeometrySnap({
+        doc: editor.state.doc, pageId: editor.state.page, parents: editor.parentMap(),
+        excludeId: node.id, point: pointerWorld, radius: 6 / Math.max(1e-6, editor.state.view.zoom),
+      })
+    : null
+  const pointer = geometrySnap?.point ??
+    (drag.kind === 'vertex' && vectorPointSnaps(editor.state.snapPixels, modifiers.ctrlKey, editor.state.view.zoom) ? kernelSnapPoint(pointerWorld) : pointerWorld)
+  const matrix = worldMatrix(editor.state.doc, node.id, editor.parentMap())
+  const localFromWorld = inverse(matrix)
+  const local = apply(localFromWorld, pointer)
+  if (drag.kind === 'vertex') {
+    const anchorId = drag.vertex
+    const anchor = anchorId ? network.vertices.find(vertex => vertex.id === anchorId) : undefined
+    if (anchorId && !anchor) return true
+    const start = apply(localFromWorld, drag.start)
+    const delta = { x: local.x - start.x, y: local.y - start.y }
+    if (geometrySnap && anchor) {
+      delta.x = local.x - anchor.x
+      delta.y = local.y - anchor.y
+    } else if (anchor) {
+      // Figma snaps through the kernel-snapped pointer; Sketch applies its own
+      // pixel step to the raw pointer so Control can suspend it at drawn grids.
+      const dragWorld = uiMode === 'sketch' ? pointerWorld : pointer
+      const moved = vectorVertexDragDelta(anchor, matrix, drag.start, dragWorld, {
+        shift: modifiers.shiftKey, sketch: uiMode === 'sketch', ctrlKey: modifiers.ctrlKey,
+        step: editor.state.sketchPointSnap ?? (editor.state.snapPixels ? 1 : 0),
+      })
+      delta.x = moved.x
+      delta.y = moved.y
+    }
+    if (delta.x === 0 && delta.y === 0) return true
+    const ids = drag.vertices || (anchorId ? [anchorId] : [])
+    Object.assign(network, translateVertices(network, ids, delta))
+  } else {
+    const sourceEdge = node.network.edges.find(edge => edge.id === drag.edge)
+    const anchorId = drag.control === 'c1' ? sourceEdge?.from : sourceEdge?.to
+    const anchor = node.network.vertices.find(vertex => vertex.id === anchorId)
+    let handle = local
+    if (modifiers.shiftKey && anchor) handle = apply(localFromWorld, constrainToAngles(apply(matrix, anchor), pointerWorld))
+    const independent = uiMode === 'sketch' ? modifiers.metaKey : modifiers.altKey
+    if (!drag.edge || !drag.control) return true
+    const edited = dragBezierHandle(node.network, drag.edge, drag.control, handle, independent)
+    const previous = node.network.edges.find(edge => edge.id === drag.edge)?.[drag.control]
+    const current = edited.edges.find(edge => edge.id === drag.edge)?.[drag.control]
+    if (previous && current && previous.x === current.x && previous.y === current.y && !independent && !modifiers.shiftKey) return true
+    Object.assign(network, edited)
+  }
+  try {
+    editor.preview({ [node.id]: pointNetworkPatch(node, network) })
+  } catch {
+    editor.notify('此位置无法保留矢量圆角')
+  }
+  return true
+}
+
+function editableTarget(source: DesignNode, sketch: boolean): DesignNode {
+  return { ...source, network: editablePointNetwork(source, sketch) }
+}
+
+/** Parameter of the clicked segment for a Cmd/Ctrl-drag quick bend. */
+export function vectorEdgeBendParameter(
+  source: DesignNode, edgeId: string, local: Point, sketch = false,
+): number | null {
+  try {
+    const pick = vectorTool(editableTarget(source, sketch), 'nearest', local, { edge: edgeId })
+    return Number.isFinite(pick.parameter) ? Math.max(0, Math.min(1, pick.parameter)) : null
+  } catch {
+    return null
+  }
+}
+
+/** Bend one segment with the kernel's exact control-point solver. The source
+ * node snapshot owns the gesture baseline so every pointer sample bends the
+ * same original curve instead of accumulating deltas. */
+export function vectorEdgeBendPatch(
+  source: DesignNode,
+  edgeId: string,
+  parameter: number,
+  startLocal: Point,
+  currentLocal: Point,
+  sketch = false,
+): Partial<DesignNode> | null {
+  if (startLocal.x === currentLocal.x && startLocal.y === currentLocal.y) return null
+  try {
+    const out = vectorTool(editableTarget(source, sketch), 'bend', startLocal, {
+      edge: edgeId,
+      parameter,
+      delta: { x: currentLocal.x - startLocal.x, y: currentLocal.y - startLocal.y },
+    })
+    return {
+      ...materializeEditableNetwork(source, out.network),
+      arc: undefined,
+      cornerRadius: undefined,
+    }
+  } catch {
+    return null
+  }
+}

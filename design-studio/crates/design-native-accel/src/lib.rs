@@ -1,6 +1,6 @@
 //! Hardware SIMD byte scanners & codecs (C11 NEON/AVX2/SSE2 + WASM `simd128`),
 //! C++17 multi-architecture SIMD pixel/compositing/color-matrix kernels,
-//! C11 hardware SHA-256 (ARMv8 Crypto / x86_64 SHA-NI), cross-platform `mmap` /
+//! C11 hardware SHA-1/SHA-256 (ARMv8 Crypto / x86_64 SHA extensions), cross-platform `mmap` /
 //! Win32 shared-memory frame slots, in-process macOS CoreText C ABI & Windows
 //! DirectWrite C++17 COM glyph outline bridges, macOS libcompression LZ4 blocks,
 //! and audited read-only file mapping. All `unsafe` FFI boundaries are confined
@@ -22,6 +22,7 @@ pub mod platform_shm;
 pub mod png_filter_simd;
 pub mod preview_q12;
 pub mod scanline_simd;
+pub mod sha1_hw;
 pub mod sha256_hw;
 pub mod spatial_simd;
 pub mod surface_ops_simd;
@@ -74,6 +75,7 @@ pub use scanline_simd::{
     fill_opaque_solid_masked, scalar_box_blur_exact_line, scalar_exact_line_by_exponents,
     scalar_fill_opaque_solid_masked, scalar_shade_solid_normal_masked, shade_solid_normal_masked,
 };
+pub use sha1_hw::{scalar_sha1_digest, sha1_digest, sha1_hex, sha1_hw_supported};
 pub use sha256_hw::{
     Sha256Stream, digest32_to_hex, sha256_digest, sha256_hex, sha256_hw_supported,
 };

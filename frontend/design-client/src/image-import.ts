@@ -7,6 +7,7 @@ import {
   WEBP_FIRST_FRAME_RULE,
   isGifImportFile,
 } from './embedded-raster'
+import { base64ToBytes } from './shared/encoding'
 export {
   EMBEDDED_RASTER_PREFIXES,
   GIF_FIRST_FRAME_RULE,
@@ -68,13 +69,10 @@ export async function imageData(
   const data = canonicalDataUrl(raw, mime)
   if (data.length > 12 * 1024 * 1024) throw new Error('图片数据超过 12 MB 上限；未修改原图')
   let size: { width: number; height: number }
-  if (TRUSTED_MIME.has(mime)) {
+  if (TRUSTED_MIME.has(mime) || hasKnownStillRasterMagic(data)) {
     size = await trustedRasterSize(data, colorManagement)
   } else {
     size = await browserSize(data)
-    if (hasKnownStillRasterMagic(data)) {
-      size = await trustedRasterSize(data, colorManagement)
-    }
   }
   const { width: pixelWidth, height: pixelHeight } = size
   if (!Number.isSafeInteger(pixelWidth) || !Number.isSafeInteger(pixelHeight) || pixelWidth < 1 || pixelHeight < 1)
@@ -96,12 +94,21 @@ export async function imageData(
 export function animatedWebpFrameCount(data: string): number {
   const comma = data.indexOf(',')
   if (comma < 0 || !data.slice(0, comma).includes('base64')) return 0
-  const bytes = decodeBase64Bytes(data.slice(comma + 1))
-  if (!bytes || bytes.length < 12) return 0
+  const payload = data.slice(comma + 1)
+  // 32 base64 characters decode to the 24-byte RIFF header + first chunk header.
+  // Simple VP8/VP8L files and VP8X without the animation flag cannot carry ANMF.
+  const head = decodeBase64Bytes(payload.slice(0, 32))
+  if (!head || head.length < 12) return 0
   if (
-    bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46 ||
-    bytes[8] !== 0x57 || bytes[9] !== 0x45 || bytes[10] !== 0x42 || bytes[11] !== 0x50
+    head[0] !== 0x52 || head[1] !== 0x49 || head[2] !== 0x46 || head[3] !== 0x46 ||
+    head[8] !== 0x57 || head[9] !== 0x45 || head[10] !== 0x42 || head[11] !== 0x50
   ) return 0
+  if (head.length >= 24) {
+    const extended = head[12] === 0x56 && head[13] === 0x50 && head[14] === 0x38 && head[15] === 0x58
+    if (!extended || (head[20] & 0x02) === 0) return 0
+  }
+  const bytes = decodeBase64Bytes(payload)
+  if (!bytes || bytes.length < 12) return 0
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let offset = 12
   let frames = 0
@@ -219,12 +226,16 @@ export function readPngDensityScale(bytes: Uint8Array): { x: number; y: number }
 
 function decodeBase64Bytes(base64: string): Uint8Array | null {
   try {
-    const binary = atob(base64)
-    const out = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-    return out
+    return base64ToBytes(base64)
   } catch {
-    return null
+    try {
+      const binary = atob(base64)
+      const out = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
+      return out
+    } catch {
+      return null
+    }
   }
 }
 

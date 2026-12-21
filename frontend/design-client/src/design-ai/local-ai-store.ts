@@ -531,6 +531,7 @@ export interface GatewayConfigUpdate {
     skipLocalhost: boolean
     kindActions: Record<string, PrivacyAction>
     customSecrets?: string[]
+    appendCustomSecrets?: string[]
     allowlist?: string[]
   }
 }
@@ -573,10 +574,21 @@ export async function saveGatewayConfig(
   const previous = await getGatewayConfig(null)
   const previousSecrets = readLocal<{ customSecrets?: string[]; allowlist?: string[] }>(GATEWAY_SECRETS_KEY, {})
   // Omitting either list preserves the saved one; an explicit list (even empty)
-  // replaces it. A save that only edits unrelated fields must not zero counts.
-  const customSecrets = update.privacy.customSecrets === undefined ? previousSecrets.customSecrets : update.privacy.customSecrets
-  if (update.privacy.customSecrets !== undefined || update.privacy.allowlist !== undefined)
-    writeLocal(GATEWAY_SECRETS_KEY, { customSecrets, allowlist: update.privacy.allowlist === undefined ? previousSecrets.allowlist : update.privacy.allowlist })
+  // replaces it, while appendCustomSecrets adds new entries without clearing
+  // the saved list. A save that only edits unrelated fields must not zero counts.
+  let nextCustomSecrets = previousSecrets.customSecrets
+  if (update.privacy.customSecrets !== undefined) nextCustomSecrets = update.privacy.customSecrets
+  if (update.privacy.appendCustomSecrets !== undefined) {
+    const merged = [...(nextCustomSecrets ?? [])]
+    for (const secret of update.privacy.appendCustomSecrets) {
+      const clean = secret.trim()
+      if (clean && !merged.includes(clean)) merged.push(clean)
+    }
+    nextCustomSecrets = merged
+  }
+  const nextAllowlist = update.privacy.allowlist === undefined ? previousSecrets.allowlist : update.privacy.allowlist
+  if (update.privacy.customSecrets !== undefined || update.privacy.appendCustomSecrets !== undefined || update.privacy.allowlist !== undefined)
+    writeLocal(GATEWAY_SECRETS_KEY, { customSecrets: nextCustomSecrets, allowlist: nextAllowlist })
   const view: GatewayConfigView = {
     autoFallback: update.autoFallback,
     fallbackOrder: update.fallbackOrder,
@@ -589,8 +601,8 @@ export async function saveGatewayConfig(
       restoreOnReturn: update.privacy.restoreOnReturn,
       skipLocalhost: update.privacy.skipLocalhost,
       kindActions: update.privacy.kindActions,
-      customSecretCount: update.privacy.customSecrets === undefined ? previous.privacy.customSecretCount : update.privacy.customSecrets.filter(s => s.trim()).length,
-      allowlistCount: update.privacy.allowlist === undefined ? previous.privacy.allowlistCount : update.privacy.allowlist.filter(s => s.trim()).length,
+      customSecretCount: nextCustomSecrets === undefined ? previous.privacy.customSecretCount : nextCustomSecrets.filter(s => s.trim()).length,
+      allowlistCount: nextAllowlist === undefined ? previous.privacy.allowlistCount : nextAllowlist.filter(s => s.trim()).length,
     },
     cooldowns: [],
   }
@@ -626,7 +638,7 @@ export async function testPrivacyRedaction(
   }
   if (!cfg.privacy.enabled) return { maskedText: text, hits: [], blockedKinds: [] }
   const storedSecrets = readLocal<{ customSecrets?: string[]; allowlist?: string[] }>(GATEWAY_SECRETS_KEY, {})
-  const secrets = customSecrets !== undefined ? customSecrets : storedSecrets.customSecrets ?? []
+  const secrets = [...new Set([...(storedSecrets.customSecrets ?? []), ...(customSecrets ?? [])])]
   const allowlist = new Set((storedSecrets.allowlist ?? []).map(value => value.trim()).filter(Boolean))
   const hits: PrivacyHit[] = []
   const blockedKinds: string[] = []

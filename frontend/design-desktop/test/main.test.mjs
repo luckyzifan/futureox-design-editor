@@ -298,6 +298,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       if (method === 'workspace.open') return { id: params.id }
       if (method === 'workspace.nodes') return { id: params.id, revision: params.revision,
         nodes: Object.fromEntries(params.nodeIds.map(id => [id, { id }])) }
+      if (method === 'workspace.labelRevision') return { id: params.id, revision: params.revision, milestoneTitle: params.title, isMilestone: true }
+      if (method === 'workspace.createMilestone') return { id: JSON.parse(params.documentJson).id, name: 'Milestone', revision: 2, hash: 'milestone', updatedAt: 1, deleted: false }
       if (method === 'workspace.list') { if (state.workspaceFailure) throw Object.assign(new Error('Invalid workspace'), { code: state.workspaceFailure }); return { documents: [] } }
       if (method === 'catalog.list') return { projects: [], directories: [], files: [] }
       if (method === 'health') return { protocolVersion: 1, maxDocumentBytes: DOCUMENT_BYTE_LIMIT, documentTransferVersion: 1, documentCapacity: { memoryBytes: DOCUMENT_MEMORY_BYTES } }
@@ -311,7 +313,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       }
       if (method === 'fonts.read') {
         if (state.fontChanged) throw Object.assign(new Error('changed'), { code: 'FONT_CHANGED' })
-        return { font: { id: params.id }, data: 'AA==' }
+        return state.fontRead ?? { font: { id: params.id }, data: 'AA==' }
       }
       if (method === 'catalog.register') return {
         project: { id: 'project-1', name: 'Local', updatedAt: 1 },
@@ -1539,6 +1541,10 @@ test('workspace bridge rejects paths, invalid revisions and untrusted senders be
       ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:[]}],
       ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:[randomUUID()],path:'/file'}],
       ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['*']}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['..']}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['../layer']}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['layer/x']}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['a'.repeat(129)]}],
       ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:Array(129).fill(randomUUID())}],
       ['workspace-open',{id:'x'.repeat(40)}],
       ['workspace-commit',{documentJson:'{}',expectedRevision:0,mutationId:'m'}],
@@ -1560,6 +1566,23 @@ test('workspace bridge rejects paths, invalid revisions and untrusted senders be
     const projected = await state.invoke('workspace-nodes', { id:validId, revision:2, nodeIds })
     assert.equal(projected.status, 'ok')
     assert.deepEqual(Object.keys(projected.nodes), nodeIds)
+    const opaqueIds = ['fig-1-2', '1:3']
+    const opaque = await state.invoke('workspace-nodes', { id:validId, revision:2, nodeIds: opaqueIds })
+    assert.equal(opaque.status, 'ok')
+    assert.deepEqual(Object.keys(opaque.nodes), opaqueIds)
+    const labelled = await state.invoke('workspace-label-revision', { id:validId, revision:1, title:'v1' })
+    assert.equal(labelled.status, 'ok')
+    const labelRequest = state.requests.at(-1)
+    assert.equal(labelRequest.method, 'workspace.labelRevision')
+    assert.equal(typeof labelRequest.params.sessionId, 'string')
+    assert.match(labelRequest.params.sessionId, /^[0-9a-f-]{36}$/)
+    const milestone = await state.invoke('workspace-create-milestone', {
+      documentJson: JSON.stringify({ id: validId, name: 'Milestone' }), expectedRevision: null, mutationId: 'm1', title: 'v1',
+    })
+    assert.equal(milestone.status, 'ok')
+    const milestoneRequest = state.requests.at(-1)
+    assert.equal(milestoneRequest.method, 'workspace.createMilestone')
+    assert.equal(milestoneRequest.params.sessionId, labelRequest.params.sessionId)
     assert.equal((await state.invoke('workspace-open',{id:validId})).status,'ok')
     assert.equal(state.requests.findLast(request => request.method === 'workspace.open').params.id, validId)
     await assert.rejects(state.invoke('workspace-list', undefined, {sender:state.window.webContents,senderFrame:{url:'design-app://app/index.html'}}),/Untrusted/)
@@ -1627,6 +1650,7 @@ test('macOS close keeps backend alive and Dock activation restores geometry with
     assert.equal(state.protocolRegistrations, 1)
     assert.equal(state.session.listenerCount('will-download'), 1)
     assert.equal(state.window.options.webPreferences.sandbox, true)
+    assert.equal(state.window.options.webPreferences.v8CacheOptions, 'bypassHeatCheck')
     await assert.rejects(state.invoke('open-pending', undefined, { sender: old.webContents, senderFrame: old.webContents.mainFrame }), /Untrusted/)
   } finally { await state.dispose() }
 })
@@ -1698,6 +1722,25 @@ test('font listing is shared across repeated requests and invalidated by a chang
     assert.equal((await state.invoke('fonts-read', { id: 'a'.repeat(64) })).code, 'FONT_CHANGED')
     await state.invoke('fonts-list')
     assert.equal(state.requests.filter(request => request.method === 'fonts.list').length, 2)
+  } finally { await state.dispose() }
+})
+
+test('fonts-read preserves the extracted face buffer index and source collection identity (#4453)', async () => {
+  const state = await host()
+  try {
+    const id = 'b'.repeat(64)
+    state.fontRead = {
+      font: { id, family: 'PingFang SC', style: 'Medium', postscript: 'PingFangSC-Medium', index: 3, sourceIndex: 3 },
+      data: 'AA==', index: 0, sourceIndex: 3, extracted: true,
+    }
+    const read = await state.invoke('fonts-read', { id })
+    assert.equal(read.status, 'ok')
+    assert.equal(read.index, 0)
+    assert.equal(read.sourceIndex, 3)
+    assert.equal(read.extracted, true)
+    assert.equal(read.font.id, id)
+    assert.equal(read.font.index, 3)
+    assert.deepEqual(state.requests.findLast(request => request.method === 'fonts.read').params, { id })
   } finally { await state.dispose() }
 })
 
@@ -3341,6 +3384,20 @@ test('save-export-file, save-export-folder, and reveal-export validate inputs, w
     assert.ok(!('path' in savedFolder))
     assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'icon@1x.png'))), pngBytes)
     assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'icon@2x.jpg'))), jpgBytes)
+
+    // Nested relative paths preserve Android density folders and slash layer names.
+    state.open.push({ canceled: false, filePaths: [folderDir] })
+    const nestedFolder = await state.invoke('save-export-folder', {
+      files: [{ relativeName: 'mdpi/Icons/Home.png', bytes: pngBytes }],
+    })
+    assert.equal(nestedFolder.status, 'ok')
+    assert.deepEqual(nestedFolder.files, ['mdpi/Icons/Home.png'])
+    assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'mdpi', 'Icons', 'Home.png'))), pngBytes)
+    const nestedTraversal = await state.invoke('save-export-folder', {
+      files: [{ relativeName: 'icons/../../escape.png', bytes: pngBytes }],
+    })
+    assert.equal(nestedTraversal.status, 'error')
+    assert.equal(nestedTraversal.code, 'EXPORT_SAVE_REJECTED')
 
     // Second export to same folder prompts for overwrite; cancelling leaves files untouched.
     state.open.push({ canceled: false, filePaths: [folderDir] })

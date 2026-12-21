@@ -370,6 +370,55 @@ async fn node_ranges_survive_reopen_preserve_unknowns_and_only_read_selected_blo
 }
 
 #[tokio::test]
+async fn node_ranges_project_opaque_import_node_ids_and_reject_invalid_ids() {
+    let fixture = Fixture::new();
+    let store = fixture.open().await;
+    let mut doc = document();
+    let ids = ["fig-1-2", "1:3", "layer.4_a-b"];
+    for (index, id) in ids.iter().enumerate() {
+        let mut layer = json!(futureox_design_kernel::facet::sample_node(id, "rectangle"));
+        layer["name"] = json!(format!("Layer {index}"));
+        doc["nodes"][id] = layer;
+    }
+    doc["pages"][0]["children"] = json!(ids);
+    store.commit(&doc, None, "opaque-import-ids").await.unwrap();
+    assert!(scalar(&store, "SELECT count(*) FROM revision_node_ranges").await >= 1);
+    let read = store
+        .read_nodes(ID, 1, vec!["fig-1-2".into(), "1:3".into()])
+        .await
+        .unwrap();
+    assert_eq!(read["nodes"]["fig-1-2"], doc["nodes"]["fig-1-2"]);
+    assert_eq!(read["nodes"]["1:3"], doc["nodes"]["1:3"]);
+    let oversized = "a".repeat(129);
+    for bad in [
+        "",
+        ".",
+        "..",
+        "../layer",
+        "layer/x",
+        "layer\\x",
+        "layer..x",
+        "*",
+        oversized.as_str(),
+    ] {
+        assert!(
+            store
+                .read_nodes(ID, 1, vec![bad.to_string()])
+                .await
+                .is_err(),
+            "invalid node id {bad:?} must be rejected"
+        );
+    }
+    assert!(
+        store
+            .read_nodes(ID, 1, vec!["fig-1-2".into(), "fig-1-2".into()])
+            .await
+            .is_err()
+    );
+    store.close().await;
+}
+
+#[tokio::test]
 async fn warm_serialization_matches_canonical_digest_and_shifts_across_groups() {
     let fixture = Fixture::new();
     let store = fixture.open().await;

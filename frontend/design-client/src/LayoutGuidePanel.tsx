@@ -3,6 +3,7 @@ import { Columns3, Eye, EyeOff, Grid3X3, Minus, Plus, Rows3, X } from 'lucide-re
 import { ColorInput } from './ColorInput'
 import { hasCanvasColorPicker } from './canvas-color-picker'
 import { FigmaLinkedStyleBadge, FigmaSharedStylePicker } from './FigmaSharedStylePicker'
+import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { MenuSelect } from './MenuSelect'
 import type { Editor } from './engine'
 import { NumberField } from './fields'
@@ -95,7 +96,6 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
     const panel = popover.current
     if (!active || !panel) return
     const { trigger } = active
-    panel.showPopover?.()
     const place = () => {
       const rect = trigger.getBoundingClientRect()
       const host = trigger.closest('.properties-workspace')?.getBoundingClientRect()
@@ -134,12 +134,12 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
       document.removeEventListener('keydown', escape)
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
-      if (panel.hidePopover && panel.matches(':popover-open')) panel.hidePopover()
     }
   }, [active, editor, hasGrid])
   const edit = (transform: (current: LayoutGrid[]) => LayoutGrid[], label: string) =>
     editor.updateProperties(ids, target => {
       if (target.kind !== 'frame') return
+      const styleEdit = beginSharedStyleEdit(target)
       const current = target.layoutGrids ?? (target.layoutGrid ? [target.layoutGrid] : [])
       const next = transform(current)
       delete target.layoutGrid
@@ -148,6 +148,7 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
         delete target.layoutGrids
       } else if (next.length) target.layoutGrids = next
       else delete target.layoutGrids
+      detachEditedSharedStyles(target, styleEdit)
     }, label)
   const update = (index: number, patch: Partial<LayoutGrid>) =>
     edit(current => current.map((value, i) => i === index ? { ...value, ...patch } : value), '修改布局网格')
@@ -191,7 +192,7 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
           disabled={frame.locked} onClick={() => remove(index)}><Minus size={15} /></button>
       </div>
     })}
-    {active && grid && <div ref={popover} id={popoverId} popover="manual" role="dialog" tabIndex={-1}
+    {active && grid && <div ref={popover} id={popoverId} role="dialog" tabIndex={-1}
       aria-label={settings} className="layout-guide-popover"
       onKeyDown={event => {
         if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); close(true) }

@@ -1,5 +1,5 @@
 import { blendModes, effect, paint, stroke, type Effect, type Matrix, type Paint, type Stroke } from '../../model'
-import { figmaColorToDocumentColor, figmaColorToHex, hexToFigmaColor } from './colors'
+import { figmaColorToDocumentColor, figmaColorToOpaqueColor, hexToFigmaColor, type FigmaColorSpace } from './colors'
 import { PluginApiError } from './errors'
 import { bytesFromDataUrl, dataUrlForImage, imageContentId } from './images'
 import { boolean, finite, record, shortText } from './value-guards'
@@ -13,7 +13,7 @@ export const BLEND_TO_FIGMA: Record<string, string> = {
 export const FIGMA_TO_BLEND = Object.fromEntries(Object.entries(BLEND_TO_FIGMA).map(([key, value]) => [value, key]))
 
 export type PluginImage = { mime: string; bytes: Uint8Array; base64: string }
-function mapFill(value: unknown, images?: Map<string, PluginImage>): Paint {
+function mapFill(value: unknown, images?: Map<string, PluginImage>, colorSpace: FigmaColorSpace = 'srgb'): Paint {
   const fill = record(value, 'fill')
   const type = fill.type
   const visible = fill.visible === undefined ? true : boolean(fill.visible, 'fill.visible')
@@ -24,12 +24,12 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>): Paint {
   if (!blendModes.includes(blend as Paint['blend']))
     throw new PluginApiError('invalid_value', 'fill.blendMode must name a supported paint blend mode')
   if (type === 'SOLID') {
-    const color = figmaColorToHex(fill.color)
-    const made = paint(color.hex)
+    const color = figmaColorToOpaqueColor(fill.color, colorSpace)
+    const made = paint(color.color)
     made.opacity = Math.min(1, opacity * color.alpha)
     made.visible = visible
     made.blend = blend as Paint['blend']
-    made.stops = [{ offset: 0, color: color.hex }, { offset: 1, color: color.hex }]
+    made.stops = [{ offset: 0, color: color.color }, { offset: 1, color: color.color }]
     return made
   }
   const gradientKind = type === 'GRADIENT_LINEAR' ? 'linear'
@@ -42,7 +42,7 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>): Paint {
     if (!Array.isArray(stops) || stops.length < 2) throw new PluginApiError('invalid_value', `${String(type)} needs at least two gradientStops`)
     const mapped = stops.map(stop => {
       const item = record(stop, 'gradientStop')
-      return { offset: finite(item.position, 'gradientStop.position', 0, 1), color: figmaColorToDocumentColor(item.color) }
+      return { offset: finite(item.position, 'gradientStop.position', 0, 1), color: figmaColorToDocumentColor(item.color, colorSpace) }
     })
     const made = paint(mapped[0].color, gradientKind)
     made.opacity = opacity
@@ -98,13 +98,13 @@ function angleOf(transform: unknown): number {
   const degrees = Math.atan2(b, a) * 180 / Math.PI
   return Number.isFinite(degrees) ? degrees : 180
 }
-export function mapFills(value: unknown, images?: Map<string, PluginImage>): Paint[] {
+export function mapFills(value: unknown, images?: Map<string, PluginImage>, colorSpace: FigmaColorSpace = 'srgb'): Paint[] {
   if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'fills must be an array of at most 16 paints')
-  return value.map(item => mapFill(item, images))
+  return value.map(item => mapFill(item, images, colorSpace))
 }
-export function mapStrokePaint(value: unknown): Paint {
+export function mapStrokePaint(value: unknown, colorSpace: FigmaColorSpace = 'srgb'): Paint {
   const body = record(value, 'stroke')
-  return mapFill({ ...body, type: body.type ?? 'SOLID' })
+  return mapFill({ ...body, type: body.type ?? 'SOLID' }, undefined, colorSpace)
 }
 export function blankStroke(width: number): Stroke {
   const made = stroke('#000000', width)
@@ -139,17 +139,17 @@ function parseEffectPoint(value: unknown, field: string, fallback: [number, numb
   throw new PluginApiError('invalid_value', `${field} must be [x, y] or { x, y }`)
 }
 
-export function mapEffects(value: unknown): Effect[] {
+export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb'): Effect[] {
   if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'effects must be an array of at most 16 effects')
   return value.map(item => {
     const effectValue = record(item, 'effect')
     const visible = effectValue.visible === undefined ? true : boolean(effectValue.visible, 'effect.visible')
     if (effectValue.type === 'DROP_SHADOW' || effectValue.type === 'INNER_SHADOW') {
       const made = effect(effectValue.type === 'DROP_SHADOW' ? 'shadow' : 'inner-shadow')
-      const color = effectValue.color ? figmaColorToHex(effectValue.color) : { hex: '#000000', alpha: 1 }
+      const color = effectValue.color ? figmaColorToOpaqueColor(effectValue.color, colorSpace) : { color: '#000000', alpha: 1 }
       const offset = effectValue.offset ? record(effectValue.offset, 'effect.offset') : {}
       made.visible = visible
-      made.color = color.hex
+      made.color = color.color
       made.opacity = color.alpha
       made.x = finite(offset.x ?? 0, 'effect.offset.x', -1e7, 1e7)
       made.y = finite(offset.y ?? 0, 'effect.offset.y', -1e7, 1e7)
@@ -243,7 +243,7 @@ export function mapEffects(value: unknown): Effect[] {
           }
           glass.tintColor = effectValue.tintColor.trim().toLowerCase()
         } else {
-          glass.tintColor = figmaColorToHex(effectValue.tintColor).hex
+          glass.tintColor = figmaColorToOpaqueColor(effectValue.tintColor, colorSpace).color
         }
         made.color = glass.tintColor
       }
@@ -264,8 +264,8 @@ export function mapEffects(value: unknown): Effect[] {
       const density = finite(effectValue.density ?? 0.5, 'effect.density', 0, 1)
       const noiseSize = parseNoiseSize(effectValue.noiseSize, [4, 4])
       if (effectValue.color !== undefined) {
-        const color = figmaColorToHex(effectValue.color)
-        made.color = color.hex
+        const color = figmaColorToOpaqueColor(effectValue.color, colorSpace)
+        made.color = color.color
         made.opacity = color.alpha
       } else {
         made.color = '#000000'
@@ -284,7 +284,7 @@ export function mapEffects(value: unknown): Effect[] {
         if (mode !== 'duotone') {
           throw new PluginApiError('invalid_value', 'effect.secondaryColor is only valid for DUOTONE noise')
         }
-        noiseParams.secondaryColor = figmaColorToHex(effectValue.secondaryColor).hex
+        noiseParams.secondaryColor = figmaColorToOpaqueColor(effectValue.secondaryColor, colorSpace).color
       }
       if (effectValue.seed !== undefined) {
         if (typeof effectValue.seed !== 'number' || !Number.isInteger(effectValue.seed) || effectValue.seed < 0 || effectValue.seed > 4294967295) {
@@ -293,6 +293,7 @@ export function mapEffects(value: unknown): Effect[] {
         noiseParams.seed = effectValue.seed
       }
       made.noise = noiseParams
+      made.amount = density
       return made
     }
     if (effectValue.type === 'TEXTURE') {
@@ -323,8 +324,8 @@ function hasLocalImageSettings(item: Paint) {
   return item.kind === 'image' && (item.transform || item.adjust || item.tile)
 }
 
-export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, id: string | undefined, previous: Paint[]): Paint[] {
-  const next = mapFills(value, images)
+export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, id: string | undefined, previous: Paint[], colorSpace: FigmaColorSpace = 'srgb'): Paint[] {
+  const next = mapFills(value, images, colorSpace)
   if (!id) return next
   const source = value as Array<Record<string, unknown>>
   const used = new Set<string>()
@@ -334,7 +335,7 @@ export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, i
     if (mapped.kind === 'solid') {
       const origin = previous.find(p => p.kind === 'solid' && id + ':' + p.id === raw.__futureoxPaintOrigin)
       if (!origin || used.has(origin.id)) return mapped
-      const projected = solidPaintView(origin)
+      const projected = solidPaintView(origin, colorSpace)
       const color = record(raw.color, 'fill.color')
       // Preserve authored data only when the guest returned its own unchanged view.
       if (color.r === projected.color.r && color.g === projected.color.g && color.b === projected.color.b &&
@@ -361,13 +362,13 @@ function figmaPaintBlend(blend: Paint['blend']) {
   return blend === 'plus-lighter' ? 'LINEAR_DODGE' : blend === 'plus-darker' ? 'LINEAR_BURN' : BLEND_TO_FIGMA[blend]
 }
 
-function solidPaintView(item: Paint) {
-  const c = hexToFigmaColor(item.color)
+function solidPaintView(item: Paint, colorSpace: FigmaColorSpace = 'srgb') {
+  const c = hexToFigmaColor(item.color, colorSpace)
   return { type: 'SOLID', color: { r: c.r, g: c.g, b: c.b }, opacity: Math.min(1, item.opacity * (c.a ?? 1)),
     visible: item.visible, blendMode: figmaPaintBlend(item.blend) }
 }
 
-export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: Map<string, string>, nodeId?: string) {
+export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: Map<string, string>, nodeId?: string, colorSpace: FigmaColorSpace = 'srgb') {
   return fills.map(item => {
     const blendMode = figmaPaintBlend(item.blend)
     if (item.kind === 'image' && item.image) {
@@ -386,7 +387,7 @@ export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, 
       const keep = nodeId && hasLocalImageSettings(item) ? { __futureoxPaintOrigin: nodeId + ':' + item.id } : {}
       return { type: 'IMAGE', imageHash: hash, scaleMode: keep.__futureoxPaintOrigin ? authoredImageMode(item) : scale, opacity: item.opacity, visible: item.visible, blendMode, ...keep }
     }
-    if (item.kind === 'solid') return { ...solidPaintView(item), ...(nodeId ? { __futureoxPaintOrigin: nodeId + ':' + item.id } : {}) }
+    if (item.kind === 'solid') return { ...solidPaintView(item, colorSpace), ...(nodeId ? { __futureoxPaintOrigin: nodeId + ':' + item.id } : {}) }
     const gradient = item.kind === 'linear' ? 'GRADIENT_LINEAR'
       : item.kind === 'radial' ? 'GRADIENT_RADIAL'
         : item.kind === 'angular' ? 'GRADIENT_ANGULAR'
@@ -398,18 +399,18 @@ export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, 
         ? [[item.transform[0], item.transform[2], item.transform[4]], [item.transform[1], item.transform[3], item.transform[5]]]
         : angleToGradientTransform(item.angle),
       gradientStops: item.stops.map(stop => {
-        const c = hexToFigmaColor(stop.color)
+        const c = hexToFigmaColor(stop.color, colorSpace)
         return { position: stop.offset, color: { r: c.r, g: c.g, b: c.b, a: c.a ?? 1 } }
       }),
     }
     return { type: 'UNSUPPORTED', kind: item.kind }
   })
 }
-export function toFigmaEffects(effects: Effect[]) {
+export function toFigmaEffects(effects: Effect[], colorSpace: FigmaColorSpace = 'srgb') {
   return effects.map(item => {
     if (item.kind === 'shadow' || item.kind === 'inner-shadow') return {
       type: item.kind === 'shadow' ? 'DROP_SHADOW' : 'INNER_SHADOW', visible: item.visible,
-      color: { ...hexToFigmaColor(item.color), a: item.opacity }, offset: { x: item.x, y: item.y }, radius: item.radius, spread: item.spread,
+      color: { ...hexToFigmaColor(item.color, colorSpace), a: item.opacity }, offset: { x: item.x, y: item.y }, radius: item.radius, spread: item.spread,
     }
     if ((item.kind === 'blur' || item.kind === 'gaussian-blur' || item.kind === 'background-blur') && item.gradientBlur) {
       return {
@@ -442,7 +443,7 @@ export function toFigmaEffects(effects: Effect[]) {
         ...(g.splay !== undefined ? { splay: g.splay } : {}),
         ...(g.bevelSize !== undefined ? { bevelSize: g.bevelSize } : {}),
         ...(g.material ? { material: g.material } : {}),
-        ...(g.tintColor ? { tintColor: hexToFigmaColor(g.tintColor) } : {}),
+        ...(g.tintColor ? { tintColor: hexToFigmaColor(g.tintColor, colorSpace) } : {}),
       }
     }
     if (item.kind === 'noise' && item.noise) {
@@ -453,9 +454,9 @@ export function toFigmaEffects(effects: Effect[]) {
         noiseType: n.mode.toUpperCase(),
         density: n.density,
         noiseSize: n.noiseSize[0] === n.noiseSize[1] ? n.noiseSize[0] : [...n.noiseSize],
-        color: { ...hexToFigmaColor(item.color), a: item.opacity },
+        color: { ...hexToFigmaColor(item.color, colorSpace), a: item.opacity },
         blendMode: BLEND_TO_FIGMA[item.blend ?? 'normal'] || 'NORMAL',
-        ...(n.secondaryColor ? { secondaryColor: hexToFigmaColor(n.secondaryColor) } : {}),
+        ...(n.secondaryColor ? { secondaryColor: hexToFigmaColor(n.secondaryColor, colorSpace) } : {}),
         ...(n.seed !== undefined ? { seed: n.seed } : {}),
       }
     }

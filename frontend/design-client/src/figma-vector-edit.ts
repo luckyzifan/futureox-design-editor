@@ -12,6 +12,17 @@ export function vectorEditChrome(tool: Tool, latched: boolean) {
   return { active, latched: nextLatched }
 }
 
+/** Shortcut context for a live Figma vector-edit session. Entered vector edit
+ * keeps its context while switching among Move, Pen, Bend, Bucket and Cut. */
+export function vectorEditShortcutActive(
+  tool: Tool,
+  editingVertex?: string | null,
+  editingVertices?: readonly string[],
+): boolean {
+  if (tool === 'vector' || tool === 'bend' || tool === 'paint-bucket' || tool === 'cut') return true
+  return tool === 'pen' && (!!editingVertex || !!editingVertices?.length)
+}
+
 /** Figma ⌘A inside vector edit selects every anchor, not every page layer. */
 export function selectAllVectorAnchors(node: DesignNode | undefined, sketch = false): string[] | null {
   if (!node || ['frame', 'group', 'section', 'text', 'slice'].includes(node.kind) ||

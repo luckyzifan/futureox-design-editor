@@ -36,6 +36,7 @@ import { applyWholeTextStyle, styleTextRange, wholeTextCase } from './text'
 import { sourceFonts, sourceNameResolved, storeRemappedSourceFonts, unmatchedSourceFontRequests } from './font-matching'
 import { beginSharedStyleEdit, beginTextRunsEdit, detachEditedTextRuns, detachEditedTextStyle } from './inspector-style-edit'
 import { parseEmbeddedFontVariations } from './font-fvar'
+import { validOpenTypeFeature } from './opentype-features'
 
 /** Comma-separated draft -> string[]; empty items drop at save time only. */
 export function parseCommaList(text: string) {
@@ -47,7 +48,9 @@ export { unmatchedSourceFonts as unmatchedSketchFonts } from './font-matching'
 export function featuresIssue(items: string[], locale: 'zh-CN' | 'en' = 'zh-CN') {
   if (items.length > 16) return translateProperty('特性最多 16 项', locale)
   const long = items.find((item) => item.length > 32)
-  return long ? (locale === 'en' ? `Feature ${long} exceeds 32 characters` : `特性 ${long} 超过 32 字符`) : ''
+  if (long) return locale === 'en' ? `Feature ${long} exceeds 32 characters` : `特性 ${long} 超过 32 字符`
+  const invalid = items.find((item) => !validOpenTypeFeature(item))
+  return invalid ? `${translateProperty('OpenType 特性格式无效', locale)}: ${invalid}` : ''
 }
 /** Fallback ids must resolve like fontId: "default" or a document font. */
 export function fallbacksIssue(items: string[], fonts: Record<string, unknown> | undefined, locale: 'zh-CN' | 'en' = 'zh-CN') {
@@ -129,7 +132,10 @@ export function TextStylePanel({
   ids: string[]
   fontSizeField?: ReactNode
 }) {
-  const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
+  const { uiMode, figmaPropertyLabels, letterSpacingUnits } = useInterfacePreferences()
+  const letterSpacingUnit = letterSpacingUnits[uiMode]
+  const setLetterSpacingUnit = (unit: 'px' | 'percent') =>
+    interfacePreference.set({ letterSpacingUnits: { ...letterSpacingUnits, [uiMode]: unit } })
   const showPropertyLabels = uiMode === 'figma' && figmaPropertyLabels
   const [paragraphIndex, setParagraphIndex] = useState(0)
   const paragraphs = useMemo(() => textParagraphRanges(node.text), [node.text])
@@ -179,6 +185,7 @@ export function TextStylePanel({
   useLayoutEffect(() => { imports.invalidate(); setDetachFontStyle(false) }, [imports, editor, fontTargetsKey])
   const file = useRef<HTMLInputElement>(null)
   const pickingFonts = useRef(false)
+  const variationAxisGesture = useRef<{ pointer: number; session: number } | null>(null)
   const style = { ...defaultTextStyle(), ...node.textStyle }
   const textCase = wholeTextCase(node)
   const lineHeightMode: LineHeightMode = style.lineHeightAuto ? 'auto' : style.lineHeightPixels !== undefined ? 'pixels' : 'percent'
@@ -232,6 +239,16 @@ export function TextStylePanel({
       },
       '修改文字排版',
     )
+  const updateLetterSpacingPercent = (pct: number) =>
+    editor.updateProperties(
+      ids,
+      (n) => {
+        const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
+        applyWholeTextStyle(n, { letterSpacing: Math.round(((pct / 100) * n.fontSize) * 1000) / 1000 })
+        if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
+      },
+      '修改文字排版',
+    )
   const updateLineHeight = (mode: LineHeightMode, value?: number) => {
     editor.updateProperties(ids, n => {
       const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
@@ -251,6 +268,35 @@ export function TextStylePanel({
       if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
     }, '修改文字排版')
   }
+  const updateVariationAxis = (tag: string, value: number) => {
+    editor.updateProperties(ids, n => {
+      const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
+      if (tag === 'wght') {
+        applyWholeTextStyle(n, { weight: Math.max(1, Math.min(1000, value)) })
+      } else {
+        const existing = n.textStyle?.variations ?? []
+        const next = existing.some(axis => axis.tag === tag)
+          ? existing.map(axis => axis.tag === tag ? { tag, value } : axis)
+          : [...existing, { tag, value }]
+        applyWholeTextStyle(n, { variations: next.slice(0, 16) })
+      }
+      if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
+    }, '修改文字排版')
+  }
+  const endVariationAxisGesture = (cancel: boolean) => {
+    const gesture = variationAxisGesture.current
+    if (!gesture) return
+    variationAxisGesture.current = null
+    if (editor.sessionGeneration !== gesture.session) return
+    if (cancel) editor.cancel()
+    else editor.commit()
+  }
+  useEffect(() => () => {
+    const gesture = variationAxisGesture.current
+    if (!gesture) return
+    variationAxisGesture.current = null
+    if (editor.sessionGeneration === gesture.session && editor.interactionActive) editor.cancel()
+  }, [editor])
   // These pre-existing list/axis inputs keep local drafts. Font application,
   // replacement, save and navigation must honor them just like DraftInput.
   const composing = useRef(false), draftSession = useRef(editor.sessionGeneration)
@@ -413,7 +459,6 @@ export function TextStylePanel({
         }}
       />
   </>
-  const [letterSpacingUnit, setLetterSpacingUnit] = useState<'px' | 'percent'>('px')
   const fvarTable = parseEmbeddedFontVariations(doc.fonts?.[style.fontId])
   const rawWeightField = (
     <NumberField historyLabel="字重" diagnosticFamily={2} unit="number"
@@ -447,7 +492,7 @@ export function TextStylePanel({
           value={letterSpacingDisplay}
           min={-500}
           max={500}
-          onChange={(pct) => update({ letterSpacing: Math.round(((pct / 100) * node.fontSize) * 1000) / 1000 })}
+          onChange={(pct) => updateLetterSpacingPercent(pct)}
         />
       ) : (
         <UnitNumberField unitDescription={styleDescription} historyLabel="字间距" diagnosticFamily={2} unit="length" unitSuffix="px" unitScale={units.style}
@@ -505,6 +550,7 @@ export function TextStylePanel({
   const activeItalic =
     (activeFontMeta ? splitFamilyAndStyle(activeFontMeta.family ?? '', activeFontMeta.postscript).italic : false) ||
     (resolvedHostFont?.italic ?? false) ||
+    style.italic === true ||
     wholeTextItalic(node)
   return (
     <div className="text-style-panel" onCompositionStartCapture={() => { composing.current = true; pendingEditsChanged(editor) }} onCompositionEndCapture={() => { composing.current = false; pendingEditsChanged(editor) }}>
@@ -577,14 +623,15 @@ export function TextStylePanel({
                 onChange={mode => {
                   if (commitPendingEdits(editor)) updateLineHeight(mode)
                 }} />
-              {lineHeightMode !== 'auto' && <NumberField key={lineHeightMode} historyLabel="行高" diagnosticFamily={2}
+              <NumberField key={lineHeightMode === 'pixels' ? 'pixels' : 'percent'} historyLabel="行高" diagnosticFamily={2}
                 unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
                 hideUnitSuffix
                 label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
                 caption="↕"
+                displayText={lineHeightMode === 'auto' ? tr('自动') : undefined}
                 value={lineHeightMode === 'pixels' ? style.lineHeightPixels ?? style.lineHeight * node.fontSize : style.lineHeight * 100}
                 min={lineHeightMode === 'pixels' ? .1 : 10} max={lineHeightMode === 'pixels' ? 40960 : 1000}
-                onChange={value => updateLineHeight(lineHeightMode, value)} />}
+                onChange={value => updateLineHeight(lineHeightMode === 'pixels' ? 'pixels' : 'percent', value)} />
             </div>
           )
           return uiMode === 'figma' ? (
@@ -652,7 +699,6 @@ export function TextStylePanel({
                       ...defaultSizing(),
                       ...n.sizing,
                       width: n.sizing?.width === 'fill' ? 'fill' : 'fixed',
-                      height: n.sizing?.height === 'fill' ? 'fill' : 'fixed',
                     }
                   }
                   if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
@@ -975,15 +1021,37 @@ export function TextStylePanel({
                         max={axis.max}
                         step={axis.max - axis.min <= 10 ? 0.1 : 1}
                         value={Math.max(axis.min, Math.min(axis.max, currentValue))}
+                        onPointerDown={(event) => {
+                          if (event.button !== 0 || !event.isPrimary || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) {
+                            event.preventDefault()
+                            return
+                          }
+                          event.stopPropagation()
+                          variationAxisGesture.current = { pointer: event.pointerId, session: editor.sessionGeneration }
+                          editor.begin(axis.tag === 'wght' ? '调整字重' : '调整变体轴')
+                          event.currentTarget.setPointerCapture?.(event.pointerId)
+                        }}
                         onChange={(e) => {
                           const val = Number(e.currentTarget.value)
                           if (!Number.isFinite(val)) return
-                          if (axis.tag === 'wght') {
-                            update({ weight: Math.max(1, Math.min(1000, val)) })
-                          } else {
-                            const existing = (style.variations ?? []).filter((v) => v.tag !== axis.tag)
-                            existing.push({ tag: axis.tag, value: val })
-                            update({ variations: existing })
+                          const gesture = variationAxisGesture.current
+                          if (gesture && editor.sessionGeneration !== gesture.session) return
+                          updateVariationAxis(axis.tag, val)
+                        }}
+                        onPointerUp={(event) => {
+                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(false)
+                        }}
+                        onPointerCancel={(event) => {
+                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(true)
+                        }}
+                        onLostPointerCapture={(event) => {
+                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(true)
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Escape' && variationAxisGesture.current) {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            endVariationAxisGesture(true)
                           }
                         }}
                       />

@@ -1,10 +1,12 @@
 import { expect, test } from 'vitest'
 import { effect, node, paint } from './model'
 import { apply, inverse } from './commands/affine'
+import { parsePickerColor } from './color-field'
 import {
   toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, cornerRadiusAtPointer, maxCornerRadius, canvasGradientEdit, editableGradient, ellipseTransformMatches, firstGlass, fittedCornerRadii,
   glassHandleLocal, glassLightAngle, glassLightDirection, gradientAngleFromLocal, gradientAngleHandle, gradientCrossHandle,
-  gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, insertGradientStop, readGradientCrossRadius, rectangleCornerTarget,
+  gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopColor, gradientStopOffset, gradientStopPoint,
+  insertGradientStop, readGradientCrossRadius, rectangleCornerTarget, rotateGradientPaint, setGradientAngle,
 } from './canvas-material-handles'
 
 test('fitted corners match the kernel shared-edge limit', () => {
@@ -62,6 +64,54 @@ test('gradient handles follow the kernel angle and keep stops on the segment', (
   expect(editableGradient(shape)?.index).toBe(1)
   shape.fills.push(paint('#445566'))
   expect(editableGradient(shape)).toBeNull()
+})
+
+test('#4485 radial, diamond and angular handles start at the gradient centre', () => {
+  for (const kind of ['radial', 'diamond', 'angular'] as const) {
+    expect(gradientEndpoints(300, 300, 0, kind).start).toEqual({ x: 150, y: 150 })
+    const end = gradientStopPoint(300, 300, 0, 1, kind)
+    const expected = gradientEndpoints(300, 300, 0, kind).end
+    expect(end.x).toBeCloseTo(expected.x, 8)
+    expect(end.y).toBeCloseTo(expected.y, 8)
+  }
+  expect(gradientStopPoint(300, 300, 0, 0, 'radial')).toEqual({ x: 150, y: 150 })
+  expect(gradientStopPoint(300, 300, 0, 1, 'radial')).toEqual({ x: 300, y: 150 })
+  expect(gradientStopPoint(300, 300, 0, 0, 'diamond')).toEqual({ x: 150, y: 150 })
+  // Angular t=0 is the +X ray from the centre; t=0.25 is 90° clockwise.
+  expect(gradientStopPoint(300, 300, 0, 0, 'angular')).toEqual({ x: 300, y: 150 })
+  const quarter = gradientStopPoint(300, 300, 0, 0.25, 'angular')
+  expect(quarter.x).toBeCloseTo(150, 6)
+  expect(quarter.y).toBeCloseTo(300, 6)
+})
+
+test('#4485 transformed gradients keep canvas handles and rotate with aspect conjugation', () => {
+  const shape = node('rectangle', 0, 0, 400, 100)
+  const imported = { ...paint('#ff0000', 'linear'), angle: 0, transform: [1, 0, 0, 1, 0, 0] as [number, number, number, number, number, number] }
+  shape.fills = [imported]
+  expect(canvasGradientEdit(shape, imported.id)).not.toBeNull()
+  const rotated = rotateGradientPaint(imported, 45, { width: 400, height: 100 })
+  const transform = rotated.transform!
+  const angle = Math.atan2(transform[1] * 100, transform[0] * 400) * 180 / Math.PI
+  expect(Math.abs(angle)).toBeCloseTo(45, 5)
+  expect(rotated.angle).toBe(45)
+  const direct = setGradientAngle(imported, 45, { width: 400, height: 100 })
+  expect(Math.abs(Math.atan2(direct.transform![1] * 100, direct.transform![0] * 400) * 180 / Math.PI)).toBeCloseTo(45, 5)
+  const endpoints = gradientEndpoints(400, 100, 0, 'linear', [1, 0, 0, 1, 0, 0])
+  expect(endpoints.start).toEqual({ x: 0, y: 50 })
+  expect(endpoints.end).toEqual({ x: 400, y: 50 })
+})
+
+test('#4485 gradient stop interpolation preserves Display P3', () => {
+  const stops = [
+    { offset: 0, color: 'color(display-p3 1 0 0)' },
+    { offset: 1, color: 'color(display-p3 0 0 1)' },
+  ]
+  const mixed = gradientStopColor(stops, 0.5)
+  expect(mixed).toBe('color(display-p3 0.5 0 0.5)')
+  expect(parsePickerColor(mixed)?.editable).toBe(true)
+  const inserted = insertGradientStop(stops, 0.5)
+  expect(inserted?.[1].color).toBe('color(display-p3 0.5 0 0.5)')
+  expect(parsePickerColor('color(display-p3 0 0 1)')?.space).toBe('display-p3')
 })
 
 test('default cross radius writes no transform and a shorter radius stays on the kernel circle', () => {

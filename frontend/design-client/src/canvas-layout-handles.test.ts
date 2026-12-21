@@ -25,7 +25,7 @@ function legacyLayoutHandles(doc: DesignDocument, id: string): LayoutHandle[] {
     for (let i = 0; i < sorted.length; i++) {
       const a = sorted[i].bounds
       const b = sorted.slice(i + 1).find(c =>
-        c.bounds[axis] >= a[axis] + a[length] - .01 &&
+        c.bounds[axis] >= a[axis] + .01 &&
         Math.min(a[cross] + a[crossLength], c.bounds[cross] + c.bounds[crossLength]) > Math.max(a[cross], c.bounds[cross]) + .01,
       )?.bounds
       if (!b) continue
@@ -145,4 +145,19 @@ test('layout handles preserve geometric neighbour semantics with overlapping sib
   const none = { ...frame, layout: { ...frame.layout!, mode: 'none' as const } }
   doc.nodes[frame.id] = none
   expect(layoutHandles(doc, frame.id)).toEqual([])
+})
+
+test('negative layout gaps keep spacing handles on the overlapping adjacent pair', () => {
+  const doc = blank('negative gap')
+  const frame = node('frame', 0, 0, 300, 120)
+  frame.layout = { ...defaultLayout(), mode: 'horizontal', gap: -12, padding: [0, 0, 0, 0] }
+  doc.nodes[frame.id] = frame
+  const a = node('rectangle', 0, 0, 60, 30), b = node('rectangle', 48, 0, 60, 30)
+  doc.nodes[a.id] = a; doc.nodes[b.id] = b; frame.children = [a.id, b.id]
+  doc.pages[0].children = [frame.id]
+  const handles = layoutHandles(doc, frame.id)
+  const gap = handles.find(handle => handle.key === 'x-0')
+  expect(gap).toMatchObject({ property: 'gap', value: -12, sign: 1 })
+  expect(gap?.point).toEqual({ x: 54, y: 15 })
+  expect(gap?.band).toEqual({ x: 48, y: 0, width: 12, height: 30 })
 })

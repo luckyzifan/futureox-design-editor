@@ -323,7 +323,13 @@ export function commitExpandedImage(editor: Editor, source: DesignNode, aspect: 
     if (!target) throw new Error('源图层已不存在。')
     target.width = nextWidth
     target.height = nextHeight
-    for (const fill of target.fills) if (fill.kind === 'image') fill.fit = 'contain'
+    for (const fill of target.fills) {
+      if (fill.kind !== 'image') continue
+      fill.fit = 'contain'
+      // Clear any authored crop transform; keeping it would distort the image
+      // after the canvas extends beyond the original bounds.
+      fill.transform = [1, 0, 0, 1, 0, 0]
+    }
   }, [source.id])
   if (commit.status !== 'committed') throw new Error('扩图没有通过文档校验，原图没有改动。')
   editor.notify(`已按 ${aspect} 扩展到 ${Math.round(nextWidth)}×${Math.round(nextHeight)}，可单步撤销`)

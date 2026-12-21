@@ -155,7 +155,7 @@ pub(super) fn list(s: &mut Session, request: Request, cancel: &AtomicBool) -> Re
     if s.canvas_layout.as_ref().is_none_or(|layout| layout.revision != s.revision) {
         let next = build(s, cancel)?;
         check_cancel(cancel).map_err(issue)?;
-        s.canvas_layout = Some(next);
+        s.canvas_layout = Some(std::sync::Arc::new(next));
     }
     let layout = s.canvas_layout.as_ref().unwrap();
     let count = request.limit.unwrap_or(200).clamp(1, 200);

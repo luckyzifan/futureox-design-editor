@@ -983,3 +983,77 @@ fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unkn
         .insert("v1".into(), BTreeMap::from([("Light".into(), json!("#ffffff"))]));
     assert!(validate_collection_inheritance(&bad_ov).is_err());
 }
+
+
+#[test]
+fn corner_radius_number_binding_writes_radii_for_rounded_layers_and_scalar_for_polygons() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 42, "id": "d", "name": "CornerBinding",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["rect", "frame", "section", "poly"]}],
+        "nodes": {
+            "rect": {"id": "rect", "kind": "rectangle", "name": "Rect", "width": 80.0, "height": 40.0, "transform": [1,0,0,1,0,0], "bindings": {"cornerRadius": "r"}},
+            "frame": {"id": "frame", "kind": "frame", "name": "Frame", "width": 80.0, "height": 40.0, "transform": [1,0,0,1,100,0], "bindings": {"cornerRadius": "r"}},
+            "section": {"id": "section", "kind": "section", "name": "Section", "width": 80.0, "height": 40.0, "transform": [1,0,0,1,200,0], "bindings": {"cornerRadius": "r"}},
+            "poly": {"id": "poly", "kind": "polygon", "name": "Poly", "width": 80.0, "height": 40.0, "transform": [1,0,0,1,300,0], "points": 5, "bindings": {"cornerRadius": "r"}}
+        },
+        "designSystem": {
+            "collections": {"c": {"name": "Tokens", "modes": ["Default"], "defaultMode": "Default"}},
+            "activeModes": {"c": "Default"},
+            "variables": {"r": {"name": "Radius", "collection": "c", "kind": "number", "values": {"Default": 12.0}}},
+            "styles": {}
+        }
+    })).unwrap();
+    validate(&doc).unwrap();
+    resolve(&mut doc).unwrap();
+    validate(&doc).unwrap();
+    assert_eq!(doc.nodes["rect"].radii, [12.0; 4]);
+    assert_eq!(doc.nodes["frame"].radii, [12.0; 4]);
+    assert_eq!(doc.nodes["section"].radii, [12.0; 4]);
+    assert_eq!(doc.nodes["rect"].corner_radius, 0.0);
+    assert_eq!(doc.nodes["poly"].corner_radius, 12.0);
+}
+
+#[test]
+fn extended_collection_alias_second_hop_and_document_active_modes_resolve() {
+    let system: DesignSystem = serde_json::from_value(json!({
+        "collections": {
+            "base_a": {"name": "Base A", "modes": ["Light", "Dark"], "defaultMode": "Light"},
+            "child_a": {"name": "Child A", "modes": ["Light", "Dark"], "defaultMode": "Light", "extendsCollectionId": "base_a"},
+            "base_b": {"name": "Base B", "modes": ["Light", "Dark"], "defaultMode": "Light"},
+            "child_b": {
+                "name": "Child B", "modes": ["Light", "Dark"], "defaultMode": "Light", "extendsCollectionId": "base_b",
+                "overrides": {"semantic_b": {"Dark": "#00ff00"}}
+            }
+        },
+        "activeModes": {"base_a": "Light", "child_a": "Dark", "base_b": "Light", "child_b": "Dark"},
+        "variables": {
+            "semantic_a": {"name": "A", "collection": "base_a", "kind": "color", "values": {"Light": {"alias": "semantic_b"}, "Dark": {"alias": "semantic_b"}}},
+            "semantic_b": {"name": "B", "collection": "base_b", "kind": "color", "values": {"Light": "#0000ff", "Dark": "#0000ff"}}
+        },
+        "styles": {}
+    })).unwrap();
+    // Second alias hop lands in another collection and must still honor its
+    // active extended collection override instead of falling back to base_b.
+    let modes = system.active_modes.clone();
+    assert_eq!(value(&system, "semantic_a", &modes).unwrap(), json!("#00ff00"));
+
+    let mut plain: DesignSystem = serde_json::from_value(json!({
+        "collections": {
+            "base": {"name": "Base", "modes": ["Light", "Dark"], "defaultMode": "Light"},
+            "brand": {
+                "name": "Brand", "modes": ["Light", "Dark"], "defaultMode": "Light", "extendsCollectionId": "base",
+                "overrides": {"blue": {"Dark": "#ff3300"}}
+            }
+        },
+        "activeModes": {"base": "Light", "brand": "Light"},
+        "variables": {"blue": {"name": "Blue", "collection": "base", "kind": "color", "values": {"Light": "#0055ff", "Dark": "#4488ff"}}},
+        "styles": {}
+    })).unwrap();
+    // A default extended mode in activeModes does not shadow the base collection.
+    let default_modes = plain.active_modes.clone();
+    assert_eq!(value(&plain, "blue", &default_modes).unwrap(), json!("#0055ff"));
+    // Selecting a non-default extended document mode applies its override.
+    plain.active_modes.insert("brand".into(), "Dark".into());
+    let selected = plain.active_modes.clone();
+    assert_eq!(value(&plain, "blue", &selected).unwrap(), json!("#ff3300"));
+}

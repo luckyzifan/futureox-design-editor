@@ -11,7 +11,7 @@ import { useEditorPanelSlice } from './editor-selectors'
 import { useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
 import { immutableDocument } from './immutable-document'
-import type { DesignDocument } from './model'
+import type { DesignDocument, Matrix } from './model'
 import {
   figmaSliceIncludesPageBackground,
   pdfVectorIssues,
@@ -19,6 +19,7 @@ import {
   readSliceExportGroupContentsOnly,
   sliceExportTarget,
   sliceParentContainerId,
+  sliceRegionTarget,
   type ExportTarget,
 } from './export-metadata'
 import { translateProperty } from './property-interface-messages'
@@ -38,6 +39,7 @@ import { reportDesktopProgress } from './desktop-progress'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { AppSelect } from './AppSelect'
 import { applyExportPresetToNode, useExportPresets, type ExportPreset } from './export-presets'
+import { uniqueExportPath } from './export-names'
 import { commitPendingEdits } from './pending-edits'
 import { ColorSwatchPicker } from './ColorInput'
 import { revealSavedExport, saveMultipleExports, saveSingleExport } from './export-delivery'
@@ -90,6 +92,7 @@ export function exportRequestKey(input: {
   scales: readonly number[]
   padding: string
   region: { x: string; y: string; width: string; height: string }
+  sliceTransform?: readonly number[]
   gamut: string
   jpegQuality: number
   figmaTarget: string
@@ -101,6 +104,7 @@ export function exportRequestKey(input: {
   svgCompression?: string
   svgTextMode?: string
   svgEmbedFonts?: boolean
+  transparentBackground?: boolean
 }): string {
   return JSON.stringify({
     kind: input.kind,
@@ -112,6 +116,7 @@ export function exportRequestKey(input: {
     scales: [...input.scales].sort((a, b) => a - b),
     padding: input.kind === 'page' ? input.padding : '',
     region: input.kind === 'slice' ? input.region : '',
+    sliceTransform: input.kind === 'slice' ? input.sliceTransform ?? [] : [],
     gamut: input.gamut,
     jpegQuality: input.jpegQuality,
     figmaTarget: input.figmaTarget,
@@ -123,6 +128,7 @@ export function exportRequestKey(input: {
     svg: input.format === 'svg'
       ? [input.svgScale, input.svgPrecision, input.svgCompression, input.svgTextMode, input.svgEmbedFonts]
       : '',
+    ...(input.transparentBackground ? { transparentBackground: true } : {}),
   })
 }
 
@@ -278,6 +284,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     return out
   }, [s.doc, s.page])
   const selectedSliceInfo = canvasSlices.find(item => item.id === selectedSliceId)
+  const selectedSliceTransform = useMemo<Matrix | undefined>(() => {
+    if (!selectedSliceId || !selectedSliceInfo) return undefined
+    try { return sliceExportTarget(s.doc, selectedSliceId).transform } catch { return undefined }
+  }, [s.doc, selectedSliceId, selectedSliceInfo])
   const [gamut, setGamut] = useState<'srgb' | 'display-p3'>('srgb')
   const [svgScale, setSvgScale] = useState('1')
   const [embedFonts, setEmbedFonts] = useState(false)
@@ -299,7 +309,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [showPresetManager, setShowPresetManager] = useState(false)
   const exportPresets = useExportPresets()
   const applyPresetInDialog = (preset: ExportPreset) => {
-    if (s.selection.length && commitPendingEdits(editor)) {
+    if (kind === 'selection' && s.selection.length && commitPendingEdits(editor)) {
       editor.updateProperties(s.selection, (target, doc) => {
         applyExportPresetToNode(doc, target, preset)
       }, '应用导出预设')
@@ -307,7 +317,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     const nextScales = [...new Set(preset.items.map(item => item.scale).filter(v => Number.isFinite(v) && v >= 0.001 && v <= 128))]
     if (nextScales.length) setScales(nextScales)
     const firstFmt = preset.items[0]?.format
-    if (firstFmt && ['png', 'jpeg', 'webp', 'tiff', 'heic', 'pdf', 'pdf-vector', 'svg'].includes(firstFmt)) {
+    if (firstFmt && ['png', 'jpeg', 'webp', 'avif', 'tiff', 'heic', 'pdf', 'pdf-vector', 'svg'].includes(firstFmt)) {
       setFormat(firstFmt)
     }
     setStatus(tx(`已应用导出预设「${preset.name}」`, `Applied export preset "${preset.name}".`))
@@ -356,6 +366,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     scales,
     padding,
     region,
+    sliceTransform: selectedSliceTransform,
     gamut,
     jpegQuality,
     figmaTarget,
@@ -367,6 +378,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     svgCompression: compression,
     svgTextMode: textMode,
     svgEmbedFonts: embedFonts,
+    transparentBackground: transparentBackground && format !== 'jpeg',
   })
   const motionKey = motionExportRequestKey({
     documentId: s.doc.id,
@@ -394,15 +406,18 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           ? { kind }
           : kind === 'selection'
             ? selectionExportTarget(s.doc, s.selection, uiMode === 'figma')
-            : {
-                kind,
-                bounds: {
-                  x: Number(region.x),
-                  y: Number(region.y),
-                  width: Number(region.width),
-                  height: Number(region.height),
-                },
-              }
+            : sliceRegionTarget(s.doc, {
+                x: Number(region.x),
+                y: Number(region.y),
+                width: Number(region.width),
+                height: Number(region.height),
+              }, {
+                transform: selectedSliceTransform,
+                selectedSliceId,
+                hasGroup: Boolean(selectedSliceInfo?.hasGroup),
+                groupOnly: sliceGroupOnly,
+                backgroundColor: sliceUseBg ? normalizeMatteHex(sliceBgColor) : undefined,
+              })
       return { issues: pdfVectorIssues(s.doc, s.page, target), error: null }
     } catch (error) {
       return {
@@ -410,7 +425,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         error: error instanceof Error && error.message ? error.message : 'VECTOR_PREFLIGHT_FAILED',
       }
     }
-  }, [s.doc, s.page, kind, s.selection, region])
+  }, [s.doc, s.page, kind, s.selection, region, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceUseBg, sliceBgColor])
   const vectorIssues = vectorCheck.issues
   const vectorCheckError = vectorCheck.error
   const vectorPdfBlocked = vectorIssues.length > 0 || vectorCheckError !== null
@@ -513,6 +528,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       scales,
       padding,
       region,
+      sliceTransform: selectedSliceTransform,
       gamut,
       jpegQuality,
       figmaTarget,
@@ -524,6 +540,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       svgCompression: compression,
       svgTextMode: textMode,
       svgEmbedFonts: embedFonts,
+      transparentBackground: transparentBackground && format !== 'jpeg',
     })
     setBusy(true)
     reportDesktopProgress(0.15)
@@ -629,38 +646,29 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       let document = typeof snapshotExportDocument === 'function' ? snapshotExportDocument(committed.doc) : structuredClone(committed.doc)
       const page = committed.page
       const selection = [...committed.selection]
-      const target: ExportTarget =
+      let target: ExportTarget =
         kind === 'page'
           ? { kind, padding: Number(padding) }
           : kind === 'selection'
             ? selectionExportTarget(document, selection, uiMode === 'figma')
-            : {
-                kind,
-                bounds: {
-                  x: Number(region.x),
-                  y: Number(region.y),
-                  width: Number(region.width),
-                  height: Number(region.height),
-                },
-                ...(selectedSliceId && sliceGroupOnly && selectedSliceInfo?.hasGroup
-                  ? { exportGroupContentsOnly: true, groupNodeId: sliceParentContainerId(document, selectedSliceId) }
-                  : {}),
-                ...(sliceUseBg && format !== 'jpeg' ? { backgroundColor: normalizeMatteHex(sliceBgColor) } : {}),
-              }
+            : sliceRegionTarget(document, {
+                x: Number(region.x),
+                y: Number(region.y),
+                width: Number(region.width),
+                height: Number(region.height),
+              }, {
+                transform: selectedSliceTransform,
+                selectedSliceId,
+                hasGroup: Boolean(selectedSliceInfo?.hasGroup),
+                groupOnly: sliceGroupOnly,
+                backgroundColor: sliceUseBg ? normalizeMatteHex(sliceBgColor) : undefined,
+                format,
+              })
       if (kind === 'slice' && Object.values(region).some((value) => !value.trim()))
         throw new Error(tx('请填写完整的切片坐标和尺寸', 'Enter the full slice position and size.'))
       if (kind === 'page' && !padding.trim()) throw new Error(tx('请填写页面留白', 'Enter the page padding.'))
+      if (transparentBackground && format !== 'jpeg') target = { ...target, transparentBackground: true }
       const exportModule = await import('./export')
-      if (transparentBackground && format !== 'jpeg') {
-        if (kind === 'selection' && 'withTransparentSelectedFrames' in exportModule && typeof exportModule.withTransparentSelectedFrames === 'function') {
-          document = exportModule.withTransparentSelectedFrames(document, selection)
-        } else if (kind === 'page' || kind === 'slice') {
-          document = {
-            ...document,
-            pages: document.pages.map(p => p.id === page ? { ...p, background: 'transparent' } : p),
-          }
-        }
-      }
       if (format === 'svg') {
         if (!svgScale.trim()) throw new Error(tx('请填写 SVG 视口倍率', 'Enter the SVG viewport scale.'))
         const options = validateSvgOptions({ scale: Number(svgScale), precision: precision === '' ? undefined : Number(precision), compression, textMode, fontMode: textMode === 'editable' && embedFonts ? 'embed' : 'references', ...(embedFonts && textMode === 'editable' ? {fontEmbeddingAllowed: true} : {}) })
@@ -761,10 +769,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           artboardResults.push(...part)
         }
+        const usedArtboardNames = new Set<string>()
         const next: Asset[] = artboardResults.map(asset => {
           const url = URL.createObjectURL(asset.blob)
           urls.current.push(url)
-          return { name: asset.name, url, blob: asset.blob, width: asset.width, height: asset.height, scale: asset.scale, pdf: false, pdfVector: false }
+          return {
+            name: uniqueExportPath(asset.name, usedArtboardNames),
+            url, blob: asset.blob, width: asset.width, height: asset.height, scale: asset.scale, pdf: false, pdfVector: false,
+          }
         })
         trace.result(ActionOutcome.observed)
         desktopPet.event('export')
@@ -801,7 +813,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       let webpFallback = false
       if (needsPngIntermediary && (format === 'jpeg' || format === 'webp')) {
         results = await Promise.all(results.map(async (asset) => {
-          const transcoded = await transcodePngBlob(asset.blob, format, asset.scale, rasterOpts)
+          const transcoded = await transcodePngBlob(asset.blob, format, asset.scale, { ...rasterOpts, colorSpace: gamut })
           if (transcoded.usedLosslessFallback) webpFallback = true
           return {
             ...asset,
@@ -1014,18 +1026,31 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   }
   const previewTarget = useMemo((): ExportTarget | null => {
     if (kind === 'assets') return null
+    let target: ExportTarget | null = null
     if (separateArtboardsActive) {
-      return checkedArtboards.length ? { kind: 'selection', nodeIds: checkedArtboards } : null
-    }
-    if (kind === 'page') {
+      target = checkedArtboards.length ? { kind: 'selection', nodeIds: checkedArtboards } : null
+    } else if (kind === 'page') {
       const pad = Number(padding)
-      return { kind: 'page', padding: Number.isFinite(pad) ? pad : 0 }
+      target = { kind: 'page', padding: Number.isFinite(pad) ? pad : 0 }
+    } else if (kind === 'selection') {
+      target = s.selection.length ? selectionExportTarget(s.doc, s.selection, uiMode === 'figma') : null
+    } else {
+      const bounds = { x: Number(region.x), y: Number(region.y), width: Number(region.width), height: Number(region.height) }
+      if ([bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) && bounds.width > 0 && bounds.height > 0) {
+        target = sliceRegionTarget(s.doc, bounds, {
+          transform: selectedSliceTransform,
+          selectedSliceId,
+          hasGroup: Boolean(selectedSliceInfo?.hasGroup),
+          groupOnly: sliceGroupOnly,
+          backgroundColor: sliceUseBg ? normalizeMatteHex(sliceBgColor) : undefined,
+          format,
+        })
+      }
     }
-    if (kind === 'selection') return s.selection.length ? selectionExportTarget(s.doc, s.selection, uiMode === 'figma') : null
-    const bounds = { x: Number(region.x), y: Number(region.y), width: Number(region.width), height: Number(region.height) }
-    if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) || bounds.width <= 0 || bounds.height <= 0) return null
-    return { kind: 'slice', bounds }
-  }, [kind, separateArtboardsActive, checkedArtboards, padding, region, s.doc, s.selection])
+    return target && transparentBackground && format !== 'jpeg'
+      ? { ...target, transparentBackground: true }
+      : target
+  }, [kind, separateArtboardsActive, checkedArtboards, padding, region, s.doc, s.selection, uiMode, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceUseBg, sliceBgColor, transparentBackground, format])
   const previewColorOutput = useMemo(
     () => (gamut === 'display-p3' ? { space: 'display-p3' as const, toneMap: 'clip' as const } : undefined),
     [gamut],
@@ -1055,6 +1080,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         region: {
           bounds,
           ...(selectedSlice ? { sliceId: selectedSlice.id } : {}),
+          ...(selectedSlice && selectedSliceTransform ? { transform: selectedSliceTransform } : {}),
           ...(selectedSlice && sliceGroupOnly && selectedSliceInfo?.hasGroup
             ? { groupNodeId: sliceParentContainerId(s.doc, selectedSlice.id) }
             : {}),
@@ -1077,6 +1103,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     documentId: s.doc.id,
     version: s.version,
     region,
+    sliceTransform: selectedSliceTransform,
     selectedSliceId,
     sliceGroupOnly,
     sliceUseBg,
@@ -1097,6 +1124,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   }, [htmlPreviewOpen, htmlPreviewKey])
   if(pickCanvas)return <ExportRegionPicker editor={editor} canvas={pickCanvas} english={locale==='en'} onCancel={stopPicking} onPick={box=>{
     setRegion({x:String(box.x),y:String(box.y),width:String(box.width),height:String(box.height)})
+    setSelectedSliceId('');setSliceGroupOnly(false);setSliceUseBg(false)
     setKind('slice');stopPicking();release();setAssets([]);setStatus('')
   }}/>
   return (
@@ -1581,7 +1609,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   )}
                 </div>
               )}
-              {(format === 'png' || format === 'webp' || format === 'svg' || format === 'tiff' || format === 'heic' || format === 'pdf' || format === 'pdf-vector') && (
+              {(format === 'png' || format === 'webp' || format === 'avif' || format === 'svg' || format === 'tiff' || format === 'heic' || format === 'pdf' || format === 'pdf-vector') && (
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12 }}>
                   <input
                     type="checkbox"
@@ -1861,14 +1889,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   ? tx('按页面坐标裁切，保留该区域的整页合成效果。', 'Crops in page coordinates and keeps the composited page in that region.')
                   : tx('包含可见内容和效果，页面留白可设为 0。', 'Includes visible content and effects. Page padding can be 0.')}</p>
               {format !== 'sketch' && format !== 'fig' && <p className="export-color-note">{tx(
-                '默认是 sRGB：8 位 PNG 写入 sRGB 色彩块和 sRGB ICC。选择 Display P3 时，同一套 sRGB 像素会换算成 Display P3 并写入 ICC 与 cICP；JPEG、WebP、TIFF、HEIC 和位图 PDF 带上同一份描述文件。这不改画布合成，也不是默认 PNG。其他色彩空间仍用 PNG。SVG 的 gzip 导出是 .svgz。桌面版在安装了打包的 FFmpeg 时，可以把当前页的动画烘焙成帧，再由 Rust 调用该二进制编成 MP4 或 WebM，不走系统 PATH。没有这个二进制时（含网页版）仍只导出静帧。',
-                'The default is sRGB: 8-bit PNG writes an sRGB chunk and an sRGB ICC profile. Display P3 converts those sRGB samples and writes an ICC profile plus cICP. JPEG, WebP, TIFF, HEIC and bitmap PDF carry the same profile. This does not change canvas compositing, and it is not the default PNG. Other color spaces still use PNG. Gzip SVG export is .svgz. On the desktop, when the bundled FFmpeg is installed, the current page animation can be baked to frames and encoded to MP4 or WebM by Rust invoking that binary, not a PATH lookup. Without that binary, including on the web, export stays a still image.',
+                '默认是 sRGB：8 位 PNG 写入 sRGB 色彩块和 sRGB ICC。选择 Display P3 时，同一套 sRGB 像素会换算成 Display P3 并写入 ICC 与 cICP；JPEG、无损 WebP、TIFF、HEIC 和位图 PDF 带上同一份描述文件。这不改画布合成，也不是默认 PNG。有损 WebP 与 AVIF 使用浏览器 Canvas 编码，无法保留 Display P3 的色域与 ICC；选择 Display P3 时会明确拒绝导出而不会静默回退到 sRGB。其他色彩空间仍用 PNG。SVG 的 gzip 导出是 .svgz。桌面版在安装了打包的 FFmpeg 时，可以把当前页的动画烘焙成帧，再由 Rust 调用该二进制编成 MP4 或 WebM，不走系统 PATH。没有这个二进制时（含网页版）仍只导出静帧。',
+                'The default is sRGB: 8-bit PNG writes an sRGB chunk and an sRGB ICC profile. Display P3 converts those sRGB samples and writes an ICC profile plus cICP. JPEG, lossless WebP, TIFF, HEIC and bitmap PDF carry the same profile. This does not change canvas compositing, and it is not the default PNG. Lossy WebP and AVIF use browser Canvas encoding and cannot retain Display P3 gamut or ICC; choosing Display P3 fails closed instead of silently falling back to sRGB. Other color spaces still use PNG. Gzip SVG export is .svgz. On the desktop, when the bundled FFmpeg is installed, the current page animation can be baked to frames and encoded to MP4 or WebM by Rust invoking that binary, not a PATH lookup. Without that binary, including on the web, export stays a still image.',
               )}</p>}
               {format === 'svg' && <p>{tx('倍率仅改变矢量视口尺寸，不是像素分辨率。精度舍入会改变几何形状；无损 gzip 不改变解压后的 SVG。FD 和 Sketch 原生文件不使用这些矢量选项。', 'Scale changes the vector viewport, not pixel resolution. Precision rounding changes geometry; lossless gzip does not change the decompressed SVG. FD and Sketch files do not use these vector options.')}</p>}
               {format === 'jpeg' && <p>{tx(`JPEG 为有损格式，当前质量 ${jpegQuality}%，透明区域填充底色 ${normalizeMatteHex(jpegMatteColor)}，并写入 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC 描述文件。`, `JPEG is lossy, uses quality ${jpegQuality}%, composites transparent areas over matte ${normalizeMatteHex(jpegMatteColor)}, and embeds a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile.`)}</p>}
               {format === 'webp' && <p>{webpLossless
                 ? tx(`WebP 当前为无损 VP8L 编码，保留完整透明度与 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC。`, `WebP is using lossless VP8L encoding with full transparency and a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile.`)
-                : tx(`WebP 当前为有损编码（质量 ${webpQuality}%，由浏览器 Canvas 编码；若运行环境不支持有损 WebP 将自动回退至 Rust 无损 VP8L）。`, `WebP is using lossy encoding (quality ${webpQuality}%, via browser canvas; automatically falls back to lossless Rust VP8L if unavailable).`)}</p>}
+                : tx(`WebP 当前为有损编码（质量 ${webpQuality}%，由浏览器 Canvas 编码；若运行环境不支持有损 WebP 将自动回退至 Rust 无损 VP8L）。有损 WebP 仅支持 sRGB；选择 Display P3 时会明确拒绝导出。`, `WebP is using lossy encoding (quality ${webpQuality}%, via browser canvas; automatically falls back to lossless Rust VP8L if unavailable). Lossy WebP supports sRGB only; Display P3 is rejected explicitly.`)}</p>}
               {format === 'tiff' && <p>{tx(`TIFF 导出未压缩的 8 位图像，保留透明度以及 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} 配置。16 位样本会量化为 8 位；文档里的 HDR 数值保持不变。`, `TIFF exports an uncompressed 8-bit image with transparency and a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} profile. 16-bit samples are quantized to 8-bit; authored HDR values stay in the document.`)}</p>}
               {format === 'heic' && <p>{tx(`HEIC 是无损 HEVC（I_PCM，4:4:4，不抽样、不量化），保留直线透明度，并写入 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC。16 位样本会量化为 8 位；文档里的 HDR 数值保持不变。在 Windows 上使用系统照片查看器打开 HEIC 需安装 Microsoft HEVC 视频扩展。`, `HEIC is lossless HEVC (I_PCM, 4:4:4, no subsampling or quantisation), keeps straight transparency, and writes a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile. 16-bit samples are quantized to 8-bit; authored HDR values stay in the document. Viewing HEIC in Windows Photos requires Microsoft HEVC Video Extensions.`)}</p>}
               {format === 'pdf' && <p>{tx(`PDF 保留当前导出倍率的像素与透明度，页面按设计尺寸保存，并用 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICCBased 标记颜色。使用 Futureox Design 文件继续编辑图层。`, `PDF keeps the pixels and transparency of the chosen scale, stores the page at the design size, and tags colors with a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICCBased space. Keep the Futureox Design file to edit layers.`)}</p>}

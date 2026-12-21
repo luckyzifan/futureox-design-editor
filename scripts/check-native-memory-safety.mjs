@@ -16,6 +16,7 @@ export const NATIVE_SAFETY_C_UNITS = Object.freeze([
   'cpu_features.c',
   'simd_scan.c',
   'png_filter_simd.c',
+  'sha1_hw.c',
   'sha256_hw.c',
   'platform_shm.c',
   'android_font_ndk.c',

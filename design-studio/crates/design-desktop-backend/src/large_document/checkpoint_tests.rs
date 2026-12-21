@@ -101,7 +101,7 @@ fn serde_checkpoint_writer_propagates_io_failure_as_error() {
 #[test]
 fn oversize_preflight_does_not_create_index_or_touch_either_journal() {
     let f = Fixture::new();
-    let mut slot = f.sessions.current.lock().unwrap();
+    let mut slot = f.sessions.current.write().unwrap();
     let s = slot.as_mut().unwrap();
     let journal = s.directory.join("journal.json");
     let previous = fs::read(&journal).unwrap();
@@ -125,7 +125,7 @@ fn oversize_preflight_does_not_create_index_or_touch_either_journal() {
 #[test]
 fn exact_limit_publishes_and_recovers_but_one_byte_over_does_not_replace_it() {
     let f = Fixture::new();
-    let mut slot = f.sessions.current.lock().unwrap();
+    let mut slot = f.sessions.current.write().unwrap();
     let s = slot.as_mut().unwrap();
     pad_checkpoint(s, MAX_CHECKPOINT_BYTES);
     persist(s).unwrap();
@@ -158,7 +158,7 @@ fn rejected_apply_preserves_revision_history_index_source_and_recoverable_journa
         .dispatch("large.read", f.request(json!({"key":"0:0"})), &cancel)
         .unwrap();
     let (directory, source_hash, journal_hash, state, undo, redo, index, additions) = {
-        let mut slot = f.sessions.current.lock().unwrap();
+        let mut slot = f.sessions.current.write().unwrap();
         let s = slot.as_mut().unwrap();
         pad_checkpoint(s, MAX_CHECKPOINT_BYTES);
         persist(s).unwrap();
@@ -184,7 +184,7 @@ fn rejected_apply_preserves_revision_history_index_source_and_recoverable_journa
         .unwrap_err();
     assert!(error.message.contains("16 MiB recovery limit"));
     {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         assert_eq!(s.revision, 0);
         assert_eq!(s.saved_revision, 0);
@@ -225,7 +225,7 @@ fn autosave_recovery_synced_journal_next_reopens_edit() {
     let cancel = AtomicBool::new(false);
     let original = fs::read(&f.source).unwrap();
     let (directory, source_hash, limit, revision0) = {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         (
             s.directory.clone(),
@@ -308,7 +308,7 @@ fn autosave_recovery_source_write_denied_keeps_original() {
     let cancel = AtomicBool::new(false);
     let original = fs::read(&f.source).unwrap();
     let (directory, journal) = {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         (
             s.directory.clone(),
@@ -379,7 +379,7 @@ fn autosave_recovery_source_write_denied_keeps_original() {
 #[test]
 fn autosave_recovery_interrupted_journal_next_is_not_saved() {
     let f = Fixture::new();
-    let slot = f.sessions.current.lock().unwrap();
+    let slot = f.sessions.current.write().unwrap();
     let s = slot.as_ref().unwrap();
     let journal = fs::read(s.directory.join("journal.json")).unwrap();
     let source_bytes = fs::read(&f.source).unwrap();
@@ -406,7 +406,7 @@ fn autosave_recovery_interrupted_journal_next_is_not_saved() {
 #[test]
 fn prepublication_io_failure_still_preserves_the_previous_journal() {
     let f = Fixture::new();
-    let slot = f.sessions.current.lock().unwrap();
+    let slot = f.sessions.current.write().unwrap();
     let s = slot.as_ref().unwrap();
     let journal = s.directory.join("journal.json");
     let previous = fs::read(&journal).unwrap();
@@ -434,7 +434,7 @@ fn assert_history_size_failure(method: &str) {
     let mut f = Fixture::new();
     let cancel = AtomicBool::new(false);
     let (directory, previous_hash, state, undo, redo, index) = {
-        let mut slot = f.sessions.current.lock().unwrap();
+        let mut slot = f.sessions.current.write().unwrap();
         let s = slot.as_mut().unwrap();
         // Moving one identical state between history stacks preserves its byte
         // count. Advancing revision 9 to 10 is the sole extra serialized byte.
@@ -458,7 +458,7 @@ fn assert_history_size_failure(method: &str) {
     f.status["revision"] = json!(9);
     let error = f.sessions.dispatch(method, f.request(json!({})), &cancel).unwrap_err();
     assert!(error.message.contains("16 MiB recovery limit"));
-    let slot = f.sessions.current.lock().unwrap();
+    let slot = f.sessions.current.write().unwrap();
     let s = slot.as_ref().unwrap();
     assert_eq!(s.revision, 9);
     assert_eq!(serde_json::to_vec(&s.state).unwrap(), state);
@@ -484,7 +484,7 @@ fn published_export_keeps_success_and_saved_marker_warning_if_checkpoint_grows_o
     let mut f = Fixture::new();
     let cancel = AtomicBool::new(false);
     let (directory, source_hash, previous_hash) = {
-        let mut slot = f.sessions.current.lock().unwrap();
+        let mut slot = f.sessions.current.write().unwrap();
         let s = slot.as_mut().unwrap();
         // A two-digit saved revision adds exactly one byte to the checkpoint.
         s.revision = 10;
@@ -514,7 +514,7 @@ fn published_export_keeps_success_and_saved_marker_warning_if_checkpoint_grows_o
         previous_hash
     );
     assert_eq!(
-        f.sessions.current.lock().unwrap().as_ref().unwrap().saved_revision,
+        f.sessions.current.write().unwrap().as_ref().unwrap().saved_revision,
         10
     );
     let recovered = recover(
@@ -557,7 +557,7 @@ fn close_session(f: &Fixture) {
 fn autosave_recovery_reopen_skips_second_copy_when_allocation_is_blocked() {
     let f = Fixture::new();
     let original = fs::read(&f.source).unwrap();
-    let journal_dir = f.sessions.current.lock().unwrap().as_ref().unwrap().directory.clone();
+    let journal_dir = f.sessions.current.write().unwrap().as_ref().unwrap().directory.clone();
     let journal_before = fs::read(journal_dir.join("journal.json")).unwrap();
     let copies_before = source_spool_bytes(&f.root.join("cache"));
     close_session(&f);
@@ -601,7 +601,7 @@ fn autosave_recovery_reopen_skips_second_copy_when_allocation_is_blocked() {
 fn autosave_recovery_checkpoint_refresh_failure_reopens_last_journal() {
     let f = Fixture::new();
     let original = fs::read(&f.source).unwrap();
-    let journal_dir = f.sessions.current.lock().unwrap().as_ref().unwrap().directory.clone();
+    let journal_dir = f.sessions.current.write().unwrap().as_ref().unwrap().directory.clone();
     close_session(&f);
     let journal_before = fs::read(journal_dir.join("journal.json")).unwrap();
     fs::create_dir(journal_dir.join("journal.next")).unwrap();

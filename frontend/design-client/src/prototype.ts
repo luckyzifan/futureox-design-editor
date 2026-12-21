@@ -403,7 +403,7 @@ export type PrototypePendingLink = {
   openInNewTab: boolean
   serial: number
 }
-export type SketchOverlayMotion = { style: PrototypeTransitionStyle; duration: number; easing?: PrototypeEasing; serial: number }
+export type SketchOverlayMotion = { style: PrototypeTransitionStyle; duration: number; easing?: PrototypeEasing; springParams?: SpringParams; serial: number }
 export type PrototypeState = {
   sketch?: true
   /** Self-visibility must preserve a hit region in the Sketch player. */
@@ -412,7 +412,7 @@ export type PrototypeState = {
   eventCount?: number
   current: string
   history: string[]
-  historyTransitions?: {style?: PrototypeTransitionStyle; duration: number; easing?: PrototypeEasing}[]
+  historyTransitions?: {style?: PrototypeTransitionStyle; duration: number; easing?: PrototypeEasing; springParams?: SpringParams}[]
   overlays: string[]
   values: Record<string, string | number | boolean>
   /** Collection mode active when each `values` entry was written. Without it,
@@ -456,7 +456,7 @@ export type PrototypeState = {
   /** Controlled external URL awaiting explicit user confirmation in PrototypePlayer. */
   pendingLink?: PrototypePendingLink
   overlayPositions?: ((OverlayPosition & { sketchSource?: string; sketchAnchor?: Bounds; motion?: SketchOverlayMotion
-    sketchHold?: 'while-hovering' | 'while-pressing'; toggle?: boolean }) | undefined)[]
+    sketchHold?: 'while-hovering' | 'while-pressing'; toggle?: boolean; triggerId?: string; triggerAnchor?: Bounds }) | undefined)[]
   navigation?: { serial: number; preserveScroll: boolean }
   scrollTarget?: string
   scrollRequest?: number
@@ -644,7 +644,7 @@ export function prototypeFixedViews(doc: DesignDocument, root: string, allowOver
   return {
     main: { ...base.document, nodes: mainNodes },
     fixed: { ...base.document, nodes: fixedNodes, pages: fixedPages },
-    pageId: base.pageId, ids: fixed, topIds: top,
+    pageId: base.pageId, ids: [...pinned], topIds: top,
   }
 }
 /** Pinned layers are drawn on an unscrolled surface. A layer authored past the
@@ -751,9 +751,39 @@ function sameComponentFamily(doc: DesignDocument, aId: string, bId: string, pare
 /** Effective prototype reactions for a rendered layer: direct reactions on the
  * node itself, reactions on its template placement (`instanceOrigin.source`),
  * and reactions on its active variant main component (`instance.componentId`). */
+function normalizedOverrideInteractions(fields: Record<string, unknown> | undefined): Interaction[] | undefined {
+  if (!fields || !Object.hasOwn(fields, 'prototypeInteractions')) return undefined
+  const raw = fields.prototypeInteractions
+  if (!Array.isArray(raw)) return undefined
+  const out: Interaction[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return undefined
+    const candidate = item as { trigger?: unknown; actions?: unknown }
+    if (typeof candidate.trigger !== 'string' || !Array.isArray(candidate.actions)) return undefined
+    if (candidate.actions.some(action => !action || typeof action !== 'object' || typeof (action as { kind?: unknown }).kind !== 'string')) return undefined
+    out.push(item as Interaction)
+  }
+  return out
+}
+
 export function effectivePrototypeInteractions(doc: DesignDocument, id: string): Interaction[] {
   const node = doc.nodes[id]
-  if (!node || !doc.prototype) return doc.prototype?.interactions[id] || []
+  if (!node) return doc.prototype?.interactions[id] || []
+  if (!node.instanceOrigin && node.instance) {
+    const rootOverride = normalizedOverrideInteractions(node.instance.overrides?.['$root'])
+    if (rootOverride) {
+      if (rootOverride.length) return rootOverride
+      return doc.prototype?.interactions[id] || []
+    }
+  }
+  if (node.instanceOrigin) {
+    const owner = doc.nodes[node.instanceOrigin.owner]
+    const overrides = owner?.instance?.overrides
+    const fields = overrides?.[node.instanceOrigin.key] ?? overrides?.[node.instanceOrigin.source]
+    const override = normalizedOverrideInteractions(fields)
+    if (override) return override
+  }
+  if (!doc.prototype) return []
   const sources = [id]
   if (node.instanceOrigin?.source && !sources.includes(node.instanceOrigin.source))
     sources.push(node.instanceOrigin.source)
@@ -1030,6 +1060,26 @@ function resolveNodeInstanceOwnerKey(doc: DesignDocument, nodeId: string, parent
   return undefined
 }
 
+/** Instance owner key for a hotspot, including rematerialized nested instances. */
+export function prototypeNodeOwnerKey(doc: DesignDocument, nodeId: string, parents = parentMapOf(doc)): string | undefined {
+  return resolveNodeInstanceOwnerKey(doc, nodeId, parents)
+}
+
+/** Resolve an instance owner key (`ownerId` or `ownerId::originKey`) back to a
+ * live instance node, so maintained triggers survive variant rematerialization. */
+export function prototypeOwnerNodeId(doc: DesignDocument, ownerKey: string | undefined): string | undefined {
+  if (!ownerKey) return undefined
+  const sep = ownerKey.indexOf('::')
+  if (sep === -1) return doc.nodes[ownerKey] ? ownerKey : undefined
+  const ownerId = ownerKey.slice(0, sep)
+  const originKey = ownerKey.slice(sep + 2)
+  if (!ownerId || !originKey) return undefined
+  for (const [nodeId, node] of Object.entries(doc.nodes)) {
+    if (node.instance && node.instanceOrigin?.owner === ownerId && node.instanceOrigin.key === originKey) return nodeId
+  }
+  return undefined
+}
+
 function resolveChangeToTargetInstance(
   doc: DesignDocument,
   triggeredId: string,
@@ -1253,18 +1303,49 @@ export function endPrototypeMaintainedTrigger(
     }
     if (!remainingActions.length) continue
     // If a variant rematerialization replaced the original child node `key`,
-    // dispatch the revert against the current hotspot `id` (or the owning instance root).
+    // dispatch the revert against the current hotspot `id` or the live owning
+    // instance root (including nested `ownerId::originKey` keys).
+    const ownerNodeId = prototypeOwnerNodeId(liveDoc, entry.ownerKey)
     const execId = liveDoc.nodes[key]
       ? key
       : liveDoc.nodes[id]
         ? id
-        : (entry.ownerKey && liveDoc.nodes[entry.ownerKey] ? entry.ownerKey : key)
+        : ownerNodeId ?? (entry.ownerKey && liveDoc.nodes[entry.ownerKey] ? entry.ownerKey : key)
     actionsToRun.push({ execId, actions: remainingActions })
   }
   for (const { execId, actions } of actionsToRun) {
     current = prototypeEvent(doc, current, execId, trigger, { trigger, actions })
   }
   return current
+}
+
+function boundsRelativeToFrame(doc: DesignDocument, nodeId: string, rootId: string): Bounds | undefined {
+  if (!doc.nodes[nodeId] || !doc.nodes[rootId]) return undefined
+  const parents = parentMapOf(doc)
+  const chain: DesignNode[] = []
+  let at: string | undefined = nodeId
+  while (at && at !== rootId && chain.length < 128) {
+    const node = doc.nodes[at]
+    if (!node) return undefined
+    chain.push(node)
+    at = parents.get(at)
+  }
+  if (at !== rootId) return undefined
+  type M = [number, number, number, number, number, number]
+  const compose = (a: M, b: M): M => [
+    a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
+  ]
+  let matrix: M = [1, 0, 0, 1, 0, 0]
+  for (let i = chain.length - 1; i >= 0; i--) matrix = compose(matrix, chain[i].transform as M)
+  const node = doc.nodes[nodeId]
+  const points = [[0, 0], [node.width, 0], [node.width, node.height], [0, node.height]]
+    .map(([x, y]) => ({ x: matrix[0] * x + matrix[2] * y + matrix[4], y: matrix[1] * x + matrix[3] * y + matrix[5] }))
+  const left = Math.min(...points.map(point => point.x))
+  const top = Math.min(...points.map(point => point.y))
+  return { x: left, y: top, width: Math.max(...points.map(point => point.x)) - left,
+    height: Math.max(...points.map(point => point.y)) - top }
 }
 
 export function initialPrototype(doc: DesignDocument, preferred?: string, pageId?: string, sketch = false): PrototypeState {
@@ -1313,6 +1394,7 @@ export function prototypeEvent(
       next.transition = undefined
       next.transitionMs = 0
       next.transitionEasing = undefined
+      next.transitionSpringParams = undefined
       next.transitionStyle = undefined
       next.transitionTarget = undefined
       next.transitionFrom = undefined
@@ -1326,20 +1408,24 @@ export function prototypeEvent(
     const execute = (actions: PrototypeAction[]) => { for (const authored of actions) {
       tick(budget)
       const read = (id: string) => {
-        // Runtime assignments are the authoritative value for expressions: an
-        // unscoped SET_VARIABLE is a session override even after a later mode
-        // switch (Figma counters keep incrementing across modes).
+        // Resolve expressions against the active collection mode. An unscoped
+        // SET_VARIABLE records the mode it was written in; switching modes
+        // must read that mode's own value instead of the stale override.
+        const system = prototypeDocument(doc, next).designSystem
+        if (!system) throw new Error('条件变量不存在')
+        const variable = system.variables[id]
+        const activeMode = variable
+          ? (next.activeModes?.[variable.collection] ?? system.activeModes[variable.collection] ??
+            system.collections[variable.collection]?.defaultMode)
+          : undefined
         const direct = next.values[id]
-        if (direct !== undefined) return direct
-        const modes = next.modeValues?.[id]
-        if (modes) {
-          const system = prototypeDocument(doc, next).designSystem
-          const variable = system?.variables[id]
-          const mode = variable && (next.activeModes?.[variable.collection] ?? system!.activeModes[variable.collection] ??
-            system!.collections[variable.collection].defaultMode)
-          if (mode && modes[mode] !== undefined) return modes[mode]
+        if (direct !== undefined) {
+          const writtenMode = next.valueModes?.[id]
+          if (writtenMode === undefined || writtenMode === activeMode) return direct
         }
-        return variableValue(prototypeDocument(doc, next).designSystem!, id)
+        const modes = next.modeValues?.[id]
+        if (activeMode && modes?.[activeMode] !== undefined) return modes[activeMode]
+        return variableValue(system, id)
       }
       if (authored.kind === 'if') {
         if (authored.mediaAction || authored.mediaSkipByAmount !== undefined || authored.mediaSkipToTime !== undefined) {
@@ -1369,22 +1455,80 @@ export function prototypeEvent(
         const motion = resolvePrototypeMotion(a, typeof authoredDuration === 'number' ? authoredDuration : undefined, authoredEasing)
         next.transitionMs = motion.durationMs
         next.transitionEasing = motion.easing
+        next.transitionSpringParams = a.springParams ?? (a.springPreset && a.springPreset !== 'custom' ? SPRING_PRESETS[a.springPreset] : undefined)
       }
-      const findAncestorSection = (nodeId: string): string | undefined => {
-        for (const [candidateId, candidate] of Object.entries(doc.nodes)) {
-          if (candidate.kind === 'section' && candidate.children.includes(nodeId)) return candidateId
+      const sectionContains = (sectionId: string, nodeId: string): boolean => {
+        const visit = (id: string, depth: number, seen: Set<string>): boolean => {
+          if (depth > 64 || seen.has(id)) return false
+          seen.add(id)
+          if (id === nodeId) return true
+          const node = doc.nodes[id]
+          return !!node && node.children.some(childId => visit(childId, depth + 1, seen))
+        }
+        return visit(sectionId, 0, new Set())
+      }
+      const findSectionFrame = (sectionId: string, seen: Set<string>, depth: number): string | undefined => {
+        if (depth > 64 || seen.has(sectionId)) return undefined
+        const section = doc.nodes[sectionId]
+        if (!section || section.kind !== 'section' || section.componentSet) return undefined
+        seen.add(sectionId)
+        const remembered = next.sectionHistory?.[sectionId]
+        if (remembered && remembered !== sectionId) {
+          const target = doc.nodes[remembered]
+          if (target && target.kind !== 'section' && !target.componentSet && sectionContains(sectionId, remembered)) return remembered
+        }
+        for (const childId of section.children) {
+          const child = doc.nodes[childId]
+          if (child?.kind === 'frame' && !child.componentSet && !child.instanceOrigin) return childId
+        }
+        const visit = (id: string, at: number, visited: Set<string>): string | undefined => {
+          if (at > 64 || visited.has(id)) return undefined
+          const child = doc.nodes[id]
+          if (!child) return undefined
+          visited.add(id)
+          if (child.kind === 'frame' && !child.componentSet && !child.instanceOrigin) return id
+          if (child.kind === 'section') return child.componentSet ? undefined : findSectionFrame(id, seen, Math.max(depth, at) + 1)
+          for (const nextId of child.children) {
+            const found = visit(nextId, at + 1, visited)
+            if (found) return found
+          }
+          return undefined
+        }
+        for (const childId of section.children) {
+          const found = visit(childId, 0, new Set())
+          if (found) return found
         }
         return undefined
       }
       const resolveSectionTarget = (targetId: string): string => {
         const targetNode = doc.nodes[targetId]
-        if (!targetNode || targetNode.kind !== 'section') return targetId
-        const remembered = next.sectionHistory?.[targetId]
-        if (remembered && doc.nodes[remembered] && targetNode.children.includes(remembered)) {
-          return remembered
+        if (!targetNode || targetNode.kind !== 'section' || targetNode.componentSet) return targetId
+        return findSectionFrame(targetId, new Set(), 0) ?? targetId
+      }
+      const ancestorSections = (nodeId: string): string[] => {
+        const found: string[] = []
+        const visit = (id: string, sections: string[], depth: number, seen: Set<string>): boolean => {
+          if (depth > 64 || seen.has(id)) return false
+          const node = doc.nodes[id]
+          if (!node) return false
+          seen.add(id)
+          if (id === nodeId) { found.push(...sections); return true }
+          const nextSections = node.kind === 'section' && !node.componentSet ? [...sections, id] : sections
+          for (const childId of node.children) if (visit(childId, nextSections, depth + 1, seen)) return true
+          return false
         }
-        const firstFrame = targetNode.children.find((cid) => doc.nodes[cid]?.kind === 'frame')
-        return firstFrame ?? targetId
+        for (const page of doc.pages) {
+          for (const childId of page.children) if (visit(childId, [], 0, new Set())) return found
+        }
+        return found
+      }
+      const rememberSection = (nodeId: string) => {
+        const entry = doc.nodes[nodeId]
+        if (!entry || entry.kind === 'section') return
+        const sections = ancestorSections(nodeId)
+        if (!sections.length) return
+        next.sectionHistory ??= {}
+        for (const sectionId of sections) next.sectionHistory[sectionId] = nodeId
       }
       const navigate = (rawTarget: string, style = a.transitionStyle, preserveScroll = false) => {
         const target = resolveSectionTarget(rawTarget)
@@ -1392,14 +1536,8 @@ export function prototypeEvent(
         // Unwind any active transient hover/press holds before leaving so they
         // never leak onto the departing screen when returning via Back.
         unwindMaintainedInteractions(doc, next)
-        const departingSection = findAncestorSection(departing)
-        if (departingSection && departing !== target) {
-          ;(next.sectionHistory ??= {})[departingSection] = departing
-        }
-        const targetSection = doc.nodes[rawTarget]?.kind === 'section' ? rawTarget : findAncestorSection(target)
-        if (targetSection && doc.nodes[target]?.kind === 'frame') {
-          ;(next.sectionHistory ??= {})[targetSection] = target
-        }
+        if (departing !== target) rememberSection(departing)
+        rememberSection(target)
         if (a.transitionResetInteractiveComponents === true) {
           resetFrameInteractiveStates(doc, next, [departing, target])
         }
@@ -1407,12 +1545,14 @@ export function prototypeEvent(
         next.changeToTransition = undefined
         next.transitionStyle = style
         next.transitionTarget = 'screen'
-        next.transitionSpringParams = a.springParams ?? (a.springPreset && a.springPreset !== 'custom' ? SPRING_PRESETS[a.springPreset] : undefined)
         next.transitionSerial = (next.transitionSerial ?? 0) + 1
         if (style === 'none') next.transitionMs = 0
         next.transitionFallback = undefined
-        const planned = style || a.transitionShouldSmartAnimate === false
-          ? undefined : planTransition(prototypeDocument(doc, next), departing, target)
+        const wantsSmartAnimate = a.transitionShouldSmartAnimate === true ||
+          (!style && a.transitionShouldSmartAnimate !== false)
+        const planned = wantsSmartAnimate
+          ? planTransition(prototypeDocument(doc, next), departing, target)
+          : undefined
         next.transition = planned
         if (!planned && !style && a.transitionShouldSmartAnimate !== false && next.transitionMs > 0)
           next.transitionFallback = 'opacity'
@@ -1445,7 +1585,9 @@ export function prototypeEvent(
         ;(next.overlayPositions ??= []).push({ origin: 'center', padding: 0, background: false,
           ...(next.sketch && { sketchSource: id, sketchHold: hold, toggle, motion: {
             style: a.transitionStyle ?? 'dissolve', duration: next.transitionMs,
-            easing: next.transitionEasing, serial: next.eventCount ?? 0,
+            easing: next.transitionEasing,
+            ...(next.transitionSpringParams ? { springParams: next.transitionSpringParams } : {}),
+            serial: next.eventCount ?? 0,
           } }),
         })
       }
@@ -1519,7 +1661,7 @@ export function prototypeEvent(
           }
           if (next.history.length >= 256) throw new Error('Prototype navigation history budget exceeded')
           while ((next.historyTransitions ??= []).length < next.history.length) next.historyTransitions.push({duration:0})
-          next.historyTransitions.push({style:a.transitionStyle,duration:next.transitionMs,easing:next.transitionEasing})
+          next.historyTransitions.push({style:a.transitionStyle,duration:next.transitionMs,easing:next.transitionEasing,springParams:next.transitionSpringParams})
           next.history.push(next.current)
           navigate(a.target!)
           // #3153: `while-hovering` and `while-pressing` return to the original frame when the gesture ends.
@@ -1556,6 +1698,8 @@ export function prototypeEvent(
             if (previous && a.easingCurve === undefined) next.transitionEasing=previous.easing
             // Back is a return, not a fresh screen: keep the prior scroll.
             navigate(target,a.transitionStyle ?? (previous?.style ? reverse[previous.style] : undefined), true)
+            if (previous && a.springParams === undefined && a.springPreset === undefined)
+              next.transitionSpringParams = previous.springParams
           }
           next.overlays = []
           next.overlayPositions = []
@@ -1572,15 +1716,22 @@ export function prototypeEvent(
           const overlayDuration = overlayStyle === 'none' ? 0 : next.transitionMs
           const serial = (next.transitionSerial ?? 0) + 1
           const motion: SketchOverlayMotion | undefined = overlayDuration > 0 && overlayStyle !== 'none'
-            ? { style: overlayStyle, duration: overlayDuration, easing: next.transitionEasing, serial }
+            ? { style: overlayStyle, duration: overlayDuration, easing: next.transitionEasing,
+              ...(next.transitionSpringParams ? { springParams: next.transitionSpringParams } : {}), serial }
             : undefined
+          const triggerRoot = next.overlays.at(-1) ?? next.current
+          const triggerAnchor = boundsRelativeToFrame(initialLiveDoc, id, triggerRoot) ??
+            boundsRelativeToFrame(initialLiveDoc, id, next.current)
           next.overlays.push(a.target!)
           const position = resolveFigOverlayPosition(doc, a.target!, a.overlayPosition)
+          const placedPosition = position
+            ? { ...position, triggerId: id, ...(triggerAnchor ? { triggerAnchor } : {}) }
+            : undefined
           ;(next.overlayPositions ??= []).push(
-            position
-              ? (motion ? { ...position, motion } : position)
+            placedPosition
+              ? (motion ? { ...placedPosition, motion } : placedPosition)
               : motion
-                ? { origin: 'center', padding: 0, background: true, motion }
+                ? { origin: 'center', padding: 0, background: true, motion, triggerId: id, ...(triggerAnchor ? { triggerAnchor } : {}) }
                 : undefined,
           )
           next.transitionTarget = 'overlay'
@@ -1608,7 +1759,8 @@ export function prototypeEvent(
           const overlayDuration = !overlayStyle || overlayStyle === 'none' ? 0 : next.transitionMs
           const serial = (next.transitionSerial ?? 0) + 1
           const motion: SketchOverlayMotion | undefined = overlayDuration > 0 && overlayStyle && overlayStyle !== 'none'
-            ? { style: overlayStyle, duration: overlayDuration, easing: next.transitionEasing, serial }
+            ? { style: overlayStyle, duration: overlayDuration, easing: next.transitionEasing,
+              ...(next.transitionSpringParams ? { springParams: next.transitionSpringParams } : {}), serial }
             : undefined
           const withMotion = (base: NonNullable<PrototypeState['overlayPositions']>[number]) =>
             base
@@ -1616,16 +1768,22 @@ export function prototypeEvent(
               : motion
                 ? { origin: 'center' as const, padding: 0, background: true, motion }
                 : undefined
+          const swapAnchor = boundsRelativeToFrame(initialLiveDoc, id, next.overlays.at(-1) ?? next.current) ??
+            boundsRelativeToFrame(initialLiveDoc, id, next.current)
+          const withTrigger = (base: Parameters<typeof withMotion>[0]) => {
+            const placed = withMotion(base)
+            return placed ? { ...placed, triggerId: id, ...(swapAnchor ? { triggerAnchor: swapAnchor } : {}) } : placed
+          }
           if (next.overlays.length > 0) {
             const topIndex = next.overlays.length - 1
             const inheritedPosition = next.overlayPositions?.[topIndex]
             next.overlays[topIndex] = a.target!
             const positions = (next.overlayPositions ??= Array.from({ length: next.overlays.length }, () => undefined))
             while (positions.length < next.overlays.length) positions.push(undefined)
-            positions[topIndex] = withMotion(a.overlayPosition ?? inheritedPosition)
+            positions[topIndex] = withTrigger(a.overlayPosition ?? inheritedPosition)
           } else {
             next.overlays.push(a.target!)
-            ;(next.overlayPositions ??= []).push(withMotion(a.overlayPosition))
+            ;(next.overlayPositions ??= []).push(withTrigger(a.overlayPosition))
           }
           // Scope swap-overlay animation strictly to the overlay, never the base screen.
           next.transitionTarget = 'overlay'
@@ -1742,6 +1900,12 @@ export function prototypeEvent(
             if (!doc.designSystem!.collections[v.collection].modes.includes(mode)) throw new Error('原型变量模式不存在')
             const modes = (next.modeValues ??= {})
             ;(modes[target] ??= {})[mode] = a.value
+            // An explicit mode write must win over an earlier unscoped override
+            // recorded for that same mode.
+            if (next.valueModes?.[target] === mode && next.values[target] !== undefined) {
+              delete next.values[target]
+              delete next.valueModes[target]
+            }
           } else {
             // Remember the mode that was active for this write. A later mode
             // switch must show that mode's own value, not re-apply this one.

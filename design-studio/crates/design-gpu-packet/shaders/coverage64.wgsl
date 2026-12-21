@@ -52,34 +52,45 @@ fn cvTermLess(a:vec4<u32>,b:vec4<u32>)->bool{
 fn cvShl128(v:vec4<u32>,shift:u32)->vec4<u32>{
  if(shift==0u){return v;}
  let words:u32=shift>>5u;let bits:u32=shift&31u;
- var res:vec4<u32>=vec4<u32>(0u,0u,0u,0u);
- for(var i:u32=0u;i<4u;i=i+1u){
-  if(i>=words){
-   let src:u32=i-words;
-   var word:u32=v[src]<<bits;
-   if(bits!=0u&&src>0u){word=word|(v[src-1u]>>(32u-bits));}
-   res[i]=word;
-  }
+ // Fixed 4-word loop unrolled; preserves every shift/word result including >=128.
+ if(words==0u){
+  let inv:u32=32u-bits;
+  return vec4<u32>(v.x<<bits,(v.y<<bits)|(v.x>>inv),(v.z<<bits)|(v.y>>inv),(v.w<<bits)|(v.z>>inv));
  }
- return res;
+ if(words==1u){
+  if(bits==0u){return vec4<u32>(0u,v.x,v.y,v.z);}
+  let inv:u32=32u-bits;
+  return vec4<u32>(0u,v.x<<bits,(v.y<<bits)|(v.x>>inv),(v.z<<bits)|(v.y>>inv));
+ }
+ if(words==2u){
+  if(bits==0u){return vec4<u32>(0u,0u,v.x,v.y);}
+  let inv:u32=32u-bits;
+  return vec4<u32>(0u,0u,v.x<<bits,(v.y<<bits)|(v.x>>inv));
+ }
+ if(words==3u){
+  return vec4<u32>(0u,0u,0u,v.x<<bits);
+ }
+ return vec4<u32>(0u);
 }
 fn cvAdd128(a:vec4<u32>,b:vec4<u32>)->vec4<u32>{
- var res:vec4<u32>=vec4<u32>(0u,0u,0u,0u);var carry:u32=0u;
- for(var i:u32=0u;i<4u;i=i+1u){
-  let s0:u32=a[i]+b[i];let s1:u32=s0+carry;
-  carry=select(0u,1u,s0<a[i]||s1<s0);
-  res[i]=s1;
- }
- return res;
+ let s0:u32=a.x+b.x;
+ let c0:u32=select(0u,1u,s0<a.x);
+ let p1:u32=a.y+b.y;let s1:u32=p1+c0;
+ let c1:u32=select(0u,1u,p1<a.y||s1<p1);
+ let p2:u32=a.z+b.z;let s2:u32=p2+c1;
+ let c2:u32=select(0u,1u,p2<a.z||s2<p2);
+ let p3:u32=a.w+b.w;let s3:u32=p3+c2;
+ return vec4<u32>(s0,s1,s2,s3);
 }
 fn cvSub128(a:vec4<u32>,b:vec4<u32>)->vec4<u32>{
- var res:vec4<u32>=vec4<u32>(0u,0u,0u,0u);var borrow:u32=0u;
- for(var i:u32=0u;i<4u;i=i+1u){
-  let d0:u32=a[i]-b[i];let d1:u32=d0-borrow;
-  borrow=select(0u,1u,a[i]<b[i]||d0<borrow);
-  res[i]=d1;
- }
- return res;
+ let d0:u32=a.x-b.x;
+ let b0:u32=select(0u,1u,a.x<b.x);
+ let p1:u32=a.y-b.y;let d1:u32=p1-b0;
+ let b1:u32=select(0u,1u,a.y<b.y||p1<b0);
+ let p2:u32=a.z-b.z;let d2:u32=p2-b1;
+ let b2:u32=select(0u,1u,a.z<b.z||p2<b1);
+ let p3:u32=a.w-b.w;let d3:u32=p3-b2;
+ return vec4<u32>(d0,d1,d2,d3);
 }
 fn cvGe128(a:vec4<u32>,b:vec4<u32>)->bool{
  if(a.w!=b.w){return a.w>b.w;}
@@ -117,7 +128,9 @@ fn cvRound128(v:vec4<u32>,topLocal:u32,topAbs:i32,forceSticky:bool,tailBorrow:bo
   guardBit=(v[gw]&(1u<<gb))!=0u;
   if(!sticky){
    sticky=(v[gw]&((1u<<gb)-1u))!=0u;
-   for(var j:u32=0u;j<gw;j=j+1u){sticky=sticky||v[j]!=0u;}
+   if(gw>0u){sticky=sticky||v.x!=0u;}
+   if(gw>1u){sticky=sticky||v.y!=0u;}
+   if(gw>2u){sticky=sticky||v.z!=0u;}
   }
  }
  if(tailBorrow){guardBit=false;}
@@ -173,11 +186,12 @@ fn cvWidth(integer:u32,right:vec2<u32>,left:vec2<u32>)->vec3<u32>{
  if(abTopLocal<=52u){return cvRound128(ab,abTopLocal,q+i32(abTopLocal),false,false);}
  if(aNeg==cNeg){return cvRound128(ab,abTopLocal,q+i32(abTopLocal),true,false);}
  let guard:u32=abTopLocal-53u;let gw:u32=guard>>5u;let gb:u32=guard&31u;
- var tail:vec4<u32>=vec4<u32>(0u,0u,0u,0u);
- for(var j:u32=0u;j<4u;j=j+1u){
-  if(j<gw){tail[j]=ab[j];}
-  else if(j==gw){tail[j]=ab[j]&((1u<<gb)-1u);}
- }
+ let lowMask:u32=(1u<<gb)-1u;
+ let tail:vec4<u32>=vec4<u32>(
+  select(select(0u,ab.x&lowMask,gw==0u),ab.x,gw>0u),
+  select(select(0u,ab.y&lowMask,gw==1u),ab.y,gw>1u),
+  select(select(0u,ab.z&lowMask,gw==2u),ab.z,gw>2u),
+  select(select(0u,ab.w&lowMask,gw==3u),ab.w,gw>3u));
  var forceSticky:bool=false;var tailBorrow:bool=false;
  if(cvIsZero128(tail)){tailBorrow=true;}
  else{
@@ -191,10 +205,12 @@ fn cvWidth(integer:u32,right:vec2<u32>,left:vec2<u32>)->vec3<u32>{
    else if(scaled.y<t2.y||(scaled.y==t2.y&&scaled.x<t2.x)){tailBorrow=true;}
    else{
     // Exact tail cancellation: zero out ab's tail so cvRound128 sees sticky==false.
-    for(var j:u32=0u;j<4u;j=j+1u){
-     if(j<gw){ab[j]=0u;}
-     else if(j==gw){ab[j]=ab[j]&~((1u<<gb)-1u);}
-    }
+    let keepMask:u32=~lowMask;
+    ab=vec4<u32>(
+     select(select(ab.x,ab.x&keepMask,gw==0u),0u,gw>0u),
+     select(select(ab.y,ab.y&keepMask,gw==1u),0u,gw>1u),
+     select(select(ab.z,ab.z&keepMask,gw==2u),0u,gw>2u),
+     select(select(ab.w,ab.w&keepMask,gw==3u),0u,gw>3u));
    }
   }
  }
@@ -203,20 +219,27 @@ fn cvWidth(integer:u32,right:vec2<u32>,left:vec2<u32>)->vec3<u32>{
 fn cvDifference(right:vec2<u32>,left:vec2<u32>)->vec3<u32>{return cvWidth(0u,right,left);}
 fn cvProduct(a:vec3<u32>,b:vec3<u32>)->f32{
  if(all(a.xy==vec2<u32>(0))||all(b.xy==vec2<u32>(0))){return 0.;}
- var words:array<u32,4>;
- for(var i:u32=0u;i<4u;i=i+1u){words[i]=0u;}
- for(var i:u32=0u;i<2u;i=i+1u){for(var j:u32=0u;j<2u;j=j+1u){
-  let product:vec2<u32>=wideMultiply(a[i],b[j]);
-  for(var part:u32=0u;part<2u;part=part+1u){var index:u32=i+j+part;var value:u32=product[part];
-   while(index<4u&&value!=0u){let old:u32=words[index];words[index]=old+value;value=select(0u,1u,words[index]<old);index=index+1u;}
-  }
- }}
- var top:u32=96u+highestBit(words[3]);
+ // Unrolled 2x2x64-bit product accumulation modulo 2^128: exactly the
+ // wideMultiply zero-initialized array plus carry-propagating partial adds.
+ let p00:vec2<u32>=wideMultiply(a.x,b.x);
+ let p01:vec2<u32>=wideMultiply(a.x,b.y);
+ let p10:vec2<u32>=wideMultiply(a.y,b.x);
+ let p11:vec2<u32>=wideMultiply(a.y,b.y);
+ let w0:u32=p00.x;
+ let s1a:u32=p00.y+p01.x;let c1a:u32=select(0u,1u,s1a<p00.y);
+ let w1:u32=s1a+p10.x;let c1b:u32=select(0u,1u,w1<s1a);
+ let carry1:u32=c1a+c1b;
+ let s2a:u32=p01.y+p10.y;let c2a:u32=select(0u,1u,s2a<p01.y);
+ let s2b:u32=s2a+p11.x;let c2b:u32=select(0u,1u,s2b<s2a);
+ let w2:u32=s2b+carry1;let c2c:u32=select(0u,1u,w2<s2b);
+ let carry2:u32=c2a+c2b+c2c;
+ let w3:u32=p11.y+carry2;
+ var top:u32=96u+highestBit(w3);
  let shift:u32=top-52u;let offset:u32=shift-32u;
- var lo:u32=(words[1]>>offset)|(words[2]<<(32u-offset));
- var hi:u32=(words[2]>>offset)|(words[3]<<(32u-offset));
- let guard:bool=(words[1]&(1u<<(offset-1u)))!=0u;
- let sticky:bool=words[0]!=0u||(words[1]&((1u<<(offset-1u))-1u))!=0u;
+ var lo:u32=(w1>>offset)|(w2<<(32u-offset));
+ var hi:u32=(w2>>offset)|(w3<<(32u-offset));
+ let guard:bool=(w1&(1u<<(offset-1u)))!=0u;
+ let sticky:bool=w0!=0u||(w1&((1u<<(offset-1u))-1u))!=0u;
  if(guard&&(sticky||(lo&1u)!=0u)){let old:u32=lo;lo=lo+1u;if(lo<old){hi=hi+1u;}}
  var bits:u32=a.z+b.z-shift;
  if(hi>=0x200000u){lo=(lo>>1u)|(hi<<31u);hi=hi>>1u;bits=bits-1u;}

@@ -1,11 +1,13 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
+import * as fontFvar from './font-fvar'
 import React from 'react'
 import { readFile } from 'node:fs/promises'
 import { Editor } from './engine'
-import { blank, defaultSizing, defaultTextStyle, node, validateDocument } from './model'
+import { blank, defaultLayout, defaultSizing, defaultTextStyle, node, validateDocument } from './model'
 import { emptySystem } from './design-system'
 import { bundledTypefaceOptions } from './bundled-import-fonts'
-import { kernelTextLayout } from './kernel/picking'
+import { kernelLayout, kernelTextLayout } from './kernel/picking'
+import { TextSizingControls } from './TextSizingControls'
 import { interfacePreference } from './interface-preference'
 import {
   TextStylePanel,
@@ -17,6 +19,7 @@ import {
   unmatchedSketchFonts,
 } from './TextStylePanel'
 import { MenuSelect } from './MenuSelect'
+import { hasPendingEdits } from './pending-edits'
 
 // Deterministic component-handler boundary tests, using the same lightweight
 // React internals harness as editor-lifecycle.test.tsx.
@@ -102,6 +105,8 @@ function panel(f: ReturnType<typeof fixture>, h: ReturnType<typeof harness>) {
 test('comma-list helpers mirror the kernel limits and drop empty items at save time', () => {
   expect(parseCommaList(' -liga , kern ,, ')).toEqual(['-liga', 'kern'])
   expect(featuresIssue(['kern'])).toBe('')
+  expect(featuresIssue(['+smcp', 'salt=2', 'liga=off', 'kern[0:2]=0'])).toBe('')
+  expect(featuresIssue(['salt=bad'])).toContain('OpenType 特性格式无效')
   expect(featuresIssue(Array.from({ length: 17 }, () => 'kern'))).toBe('特性最多 16 项')
   expect(featuresIssue(['a'.repeat(33)])).toContain('超过 32 字符')
   expect(variationTagValid('wdth')).toBe(true)
@@ -115,6 +120,15 @@ test('comma-list helpers mirror the kernel limits and drop empty items at save t
   expect(fallbacksIssue(['font1', 'default'], { font1: {} as any })).toBe('')
   expect(fallbacksIssue(['missing'], { font1: {} as any })).toContain('不存在')
   expect(fallbacksIssue(Array.from({ length: 17 }, () => 'font1'), { font1: {} as any })).toContain('16 项')
+})
+
+test('activeItalic reads layer-level textStyle.italic (#4453)', async () => {
+  await loadFontFixture()
+  const f = fixture(), h = harness()
+  f.editor.updateProperties([f.text.id], n => { n.textStyle = { ...defaultTextStyle(), italic: true } }, 'Italic layer')
+  const tree = panel(f, h)
+  const picker = find(tree, (el) => typeof el?.props?.activeItalic === 'boolean')
+  expect(picker.props.activeItalic).toBe(true)
 })
 
 test('the panel exposes the four new optional fields and stays minimal until edited', async () => {
@@ -192,6 +206,53 @@ test('features commits trimmed non-empty toggles and flags over-limit drafts inl
   expect(JSON.stringify(f.editor.state.doc.nodes[f.text.id].textStyle)).not.toContain('"features"')
 })
 
+test('variable axis slider drag is one undo step and preserves each selected layer’s other axes (#4453)', async () => {
+  const spy = vi.spyOn(fontFvar, 'parseEmbeddedFontVariations').mockReturnValue({
+    axes: [{ tag: 'wdth', name: 'Width', min: 50, default: 100, max: 200, hidden: false }],
+    instances: [],
+  })
+  try {
+    await loadFontFixture()
+    const doc = blank('Axes')
+    const a = node('text', 0, 0, 200, 40), b = node('text', 0, 60, 200, 40)
+    a.text = 'A'; b.text = 'B'
+    a.textStyle = { ...defaultTextStyle(), variations: [{ tag: 'wdth', value: 100 }, { tag: 'opsz', value: 14 }] }
+    b.textStyle = { ...defaultTextStyle(), variations: [{ tag: 'slnt', value: -8 }] }
+    doc.nodes[a.id] = a; doc.nodes[b.id] = b; doc.pages[0].children = [a.id, b.id]
+    const editor = new Editor(doc)
+    editors.push(editor)
+    const h = harness()
+    const renderMulti = () => h.render(() => TextStylePanel({ editor, node: editor.state.doc.nodes[a.id], ids: [a.id, b.id] }))
+    const slider = (tree: any) => find(tree, (el: any) => el?.props?.['data-testid'] === 'fvar-axis-slider-wdth')
+    const before = editor.state.doc
+    let tree = renderMulti()
+    slider(tree).props.onPointerDown({ button: 0, isPrimary: true, pointerId: 9, preventDefault() {}, stopPropagation() {}, currentTarget: { setPointerCapture() {} } })
+    expect(editor.interactionActive).toBe(true)
+    tree = renderMulti()
+    slider(tree).props.onChange({ currentTarget: { value: '120' } })
+    tree = renderMulti()
+    slider(tree).props.onChange({ currentTarget: { value: '150' } })
+    expect(editor.state.doc.nodes[a.id].textStyle?.variations).toEqual([{ tag: 'wdth', value: 150 }, { tag: 'opsz', value: 14 }])
+    expect(editor.state.doc.nodes[b.id].textStyle?.variations).toEqual([{ tag: 'slnt', value: -8 }, { tag: 'wdth', value: 150 }])
+    tree = renderMulti()
+    slider(tree).props.onPointerUp({ pointerId: 9 })
+    expect(editor.interactionActive).toBe(false)
+    expect(editor.canUndo).toBe(true)
+    editor.undo()
+    expect(editor.state.doc).toEqual(before)
+    expect(editor.canUndo).toBe(false)
+    // Cancelling the drag abandons the preview without a history entry.
+    tree = renderMulti()
+    slider(tree).props.onPointerDown({ button: 0, isPrimary: true, pointerId: 10, preventDefault() {}, stopPropagation() {}, currentTarget: { setPointerCapture() {} } })
+    tree = renderMulti()
+    slider(tree).props.onChange({ currentTarget: { value: '180' } })
+    tree = renderMulti()
+    slider(tree).props.onPointerCancel({ pointerId: 10 })
+    expect(editor.state.doc).toEqual(before)
+    expect(editor.canUndo).toBe(false)
+  } finally { spy.mockRestore() }
+})
+
 test('variation rows add, validate wght as reserved, and commit valid axes only', async () => {
   await loadFontFixture()
   const f = fixture(), h = harness()
@@ -236,6 +297,81 @@ test('max-lines control appears with ending truncation and toggles a bounded val
   limit().props.onChange({ target: { checked: false } })
   expect(f.editor.state.doc.nodes[f.text.id].textStyle).not.toHaveProperty('maxLines')
   expect(laidOutLines()).toBe(2)
+})
+
+test('#4500 ending truncation with max lines keeps Fill width and Hug height in auto layout', async () => {
+  await loadFontFixture()
+  const doc = blank('4500 truncation hug')
+  doc.schemaVersion = 38
+  const frame = node('frame', 0, 0, 120, 300)
+  frame.layout = { ...defaultLayout(), mode: 'vertical', padding: [0, 0, 0, 0] }
+  frame.sizing = { ...defaultSizing(), width: 'fixed', height: 'hug' }
+  const text = node('text', 0, 0, 120, 240)
+  text.text = 'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau'
+  text.textStyle = { ...defaultTextStyle(), wrap: true }
+  text.sizing = { ...defaultSizing(), width: 'fill', height: 'hug' }
+  frame.children = [text.id]
+  doc.nodes[frame.id] = frame
+  doc.nodes[text.id] = text
+  doc.pages[0].children = [frame.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const before = kernelLayout(editor.state.doc).nodes[text.id].height
+  const h = harness()
+  const renderPanel = () => h.render(() =>
+    TextStylePanel({ editor, node: editor.state.doc.nodes[text.id], ids: [text.id] }),
+  )
+  find(renderPanel(), byLabel('末尾截断')).props.onChange({ target: { checked: true } })
+  expect(editor.state.doc.nodes[text.id].sizing).toMatchObject({ width: 'fill', height: 'hug' })
+  expect(editor.state.doc.nodes[text.id].textStyle?.wrap).toBe(true)
+  find(renderPanel(), byLabel('限制行数')).props.onChange({ target: { checked: true } })
+  renderPanel()
+  find(renderPanel(), (el: any) => el?.props?.label === '最大行数').props.onChange(2)
+  expect(editor.state.doc.nodes[text.id].textStyle).toMatchObject({ truncation: 'ending', maxLines: 2 })
+  expect(editor.state.doc.nodes[text.id].sizing).toMatchObject({ width: 'fill', height: 'hug' })
+  const laidOut = kernelLayout(editor.state.doc).nodes[text.id]
+  expect(kernelTextLayout(laidOut).lines.length).toBe(2)
+  expect(laidOut.height).toBeLessThan(before)
+  expect(validateDocument(structuredClone(editor.state.doc))).toBeTruthy()
+})
+
+test('#4500 switching text sizing back to auto height preserves Fill container width', async () => {
+  await loadFontFixture()
+  const f = fixture(), h = harness()
+  f.editor.updateProperties([f.text.id], (n) => {
+    n.text = 'Responsive auto height copy'
+    n.sizing = { ...defaultSizing(), width: 'fill', height: 'fixed' }
+    n.textStyle = { ...defaultTextStyle(), ...n.textStyle, wrap: true }
+  }, '修改文字排版')
+  const tree = h.render(() => TextSizingControls({ editor: f.editor, nodes: [f.editor.state.doc.nodes[f.text.id]] }))
+  const mode = find(tree, byLabel('文字尺寸模式'))
+  expect(mode.props.value).toBe('fixed')
+  mode.props.onChange('height')
+  expect(f.editor.state.doc.nodes[f.text.id].sizing).toMatchObject({ width: 'fill', height: 'hug' })
+  expect(f.editor.state.doc.nodes[f.text.id].textStyle?.wrap).toBe(true)
+  expect(validateDocument(structuredClone(f.editor.state.doc))).toBeTruthy()
+})
+
+test('#4500 HarfBuzz feature syntax commits and whole-layer toggles clear run feature overrides', async () => {
+  await loadFontFixture()
+  const f = fixture(), h = harness()
+  let tree = panel(f, h)
+  find(tree, byLabel('OpenType 特性')).props.onChange({ currentTarget: { value: '+smcp, salt=2, liga=off' } })
+  tree = panel(f, h)
+  find(tree, byLabel('OpenType 特性')).props.onBlur()
+  expect(f.editor.state.doc.nodes[f.text.id].textStyle?.features).toEqual(['+smcp', 'salt=2', 'liga=off'])
+  expect(hasPendingEdits(f.editor)).toBe(false)
+  expect(validateDocument(structuredClone(f.editor.state.doc))).toBeTruthy()
+  f.editor.updateProperties([f.text.id], (n) => {
+    n.text = 'OpenType'
+    n.textRuns = [{ start: 0, end: 8, features: ['tnum'] }]
+    n.textStyle = { ...defaultTextStyle(), ...n.textStyle, features: ['smcp'] }
+  }, '准备富文本')
+  tree = panel(f, h)
+  find(tree, (el: any) => el?.props?.['data-opentype-tag'] === 'zero').props.onClick()
+  expect(f.editor.state.doc.nodes[f.text.id].textStyle?.features).toEqual(['smcp', 'zero'])
+  expect(f.editor.state.doc.nodes[f.text.id].textRuns?.[0].features).toBeUndefined()
+  expect(validateDocument(structuredClone(f.editor.state.doc))).toBeTruthy()
 })
 
 test('writing mode toggles vertical and clearing returns to the unset default', async () => {
@@ -484,4 +620,70 @@ test('multi-select OpenType, variations, fallbacks, paragraph edits, partial ita
   expect(editor.state.doc.nodes[n1.id].styleRefs?.textStyle).toBeUndefined()
 
   h.unmount()
+})
+
+test('letter spacing unit persists across selections per layout and multi-select % uses each layer font size', async () => {
+  await loadFontFixture()
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ uiMode: 'figma', letterSpacingUnits: { figma: 'px', sketch: 'px' } })
+  const byFieldLabel = (label: string) => (el: any) => el?.props?.label === label
+  try {
+    const f = fixture(), h = harness(), h2 = harness()
+    let tree = panel(f, h)
+    const unit = find(tree, (el: any) => el?.type === MenuSelect && el?.props?.testId === 'letter-spacing-unit')!
+    unit.props.onChange('percent')
+    tree = panel(f, h)
+    expect(find(tree, byFieldLabel('字间距（%）'))).toBeTruthy()
+    // A remounted panel (selection change) keeps the chosen unit.
+    expect(find(panel(f, h2), byFieldLabel('字间距（%）'))).toBeTruthy()
+    // Sketch keeps its own unit preference.
+    interfacePreference.set({ uiMode: 'sketch' })
+    expect(find(panel(f, h), byFieldLabel('字间距'))).toBeTruthy()
+    interfacePreference.set({ uiMode: 'figma' })
+
+    const doc = blank('Multi spacing')
+    const a = node('text', 0, 0, 100, 40), b = node('text', 0, 60, 100, 40)
+    a.text = 'A'; b.text = 'B'; a.fontSize = 20; b.fontSize = 10
+    a.textStyle = defaultTextStyle(); b.textStyle = defaultTextStyle()
+    doc.nodes[a.id] = a; doc.nodes[b.id] = b
+    doc.pages[0].children = [a.id, b.id]
+    const editor = new Editor(doc)
+    editors.push(editor)
+    const multiTree = h.render(() => TextStylePanel({ editor, node: editor.state.doc.nodes[a.id], ids: [a.id, b.id] }))
+    const percentField = find(multiTree, byFieldLabel('字间距（%）'))!
+    percentField.props.onChange(10)
+    expect(editor.state.doc.nodes[a.id].textStyle?.letterSpacing).toBe(2)
+    expect(editor.state.doc.nodes[b.id].textStyle?.letterSpacing).toBe(1)
+    h.unmount(); h2.unmount()
+  } finally {
+    interfacePreference.set({
+      uiMode: previous.uiMode,
+      letterSpacingUnits: previous.letterSpacingUnits,
+    })
+  }
+})
+
+test('auto line height keeps the numeric field mounted and editable', async () => {
+  await loadFontFixture()
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ uiMode: 'figma' })
+  try {
+    const f = fixture(), h = harness()
+    f.editor.updateProperties([f.text.id], (n) => {
+      n.textStyle = { ...defaultTextStyle(), lineHeightAuto: true, lineHeight: 1.35 }
+    }, 'auto line height')
+    const tree = panel(f, h)
+    const field = find(tree, (el: any) => el?.props?.label === '行高（%）')!
+    expect(field).toBeTruthy()
+    expect(field.props.displayText).toBe('自动')
+    expect(field.props.value).toBe(135)
+    field.props.onChange(180)
+    const style = f.editor.state.doc.nodes[f.text.id].textStyle!
+    expect(style.lineHeightAuto).toBe(false)
+    expect(style.lineHeight).toBeCloseTo(1.8, 6)
+    expect(find(panel(f, h), (el: any) => el?.props?.label === '行高（%）')!.props.value).toBe(180)
+    h.unmount()
+  } finally {
+    interfacePreference.set({ uiMode: previous.uiMode })
+  }
 })

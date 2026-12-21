@@ -7,9 +7,10 @@ import {
   firstGlass,
   glassHandleWorld,
   gradientAngleHandle,
+  gradientCenterPoint,
   gradientCrossHandle,
   gradientEndpoints,
-  gradientStopOffset,
+  gradientOffsetAtLocal,
   gradientStopPoint,
   gradientSupportsCrossAxis,
   insertGradientStop,
@@ -489,15 +490,17 @@ export function CanvasMaterialAndShapeHandlesSvg({
               </g>,
             )
           } else if (gradient) {
-            const ends = gradientEndpoints(n.width, n.height, gradient.paint.angle)
+            const ends = gradientEndpoints(n.width, n.height, gradient.paint.angle, gradient.paint.kind, gradient.paint.transform)
             const startPoint = worldPoint(ends.start)
             const endPoint = worldPoint(ends.end)
-            const anglePoint = worldPoint(gradientAngleHandle(n.width, n.height, gradient.paint.angle, 14 / zoom))
+            const anglePoint = worldPoint(gradientAngleHandle(n.width, n.height, gradient.paint.angle, 14 / zoom, gradient.paint.kind, gradient.paint.transform))
             const addStop = (event: React.PointerEvent<SVGLineElement>) => {
               if (event.button !== 0 || editor.interactionActive) return
               event.stopPropagation()
               const local = apply(inverse(chromeSelected[0].matrix), world(event))
-              const offset = gradientStopOffset(ends.start, ends.end, local)
+              const offset = gradientOffsetAtLocal(
+                n.width, n.height, gradient.paint.angle, gradient.paint.kind, gradient.paint.transform, local,
+              )
               const currentPaint =
                 gradient.channel === 'stroke'
                   ? editor.state.doc.nodes[n.id]?.strokes[gradient.index]?.paint
@@ -522,10 +525,11 @@ export function CanvasMaterialAndShapeHandlesSvg({
                   n.height,
                   gradient.paint.angle,
                   readGradientCrossRadius(n.width, n.height, gradient.paint.angle, gradient.paint.transform),
+                  gradient.paint.transform,
                 )
               : null
             const crossPoint = cross ? worldPoint(cross) : null
-            const origin = worldPoint({ x: n.width / 2, y: n.height / 2 })
+            const origin = worldPoint(gradientCenterPoint(n.width, n.height, gradient.paint.transform))
             marks.push(
               <g key="gradient" data-canvas-gradient-handles="true" data-gradient-channel={gradient.channel}>
                 <line data-testid="gradient-line" x1={startPoint.x} y1={startPoint.y} x2={endPoint.x} y2={endPoint.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />
@@ -585,7 +589,7 @@ export function CanvasMaterialAndShapeHandlesSvg({
                   </circle>
                 )}
                 {gradient.paint.stops.map((stop, stopIndex) => {
-                  const p = worldPoint(gradientStopPoint(n.width, n.height, gradient.paint.angle, stop.offset))
+                  const p = worldPoint(gradientStopPoint(n.width, n.height, gradient.paint.angle, stop.offset, gradient.paint.kind, gradient.paint.transform))
                   const active =
                     gradientEdit?.selectedStop === stopIndex ||
                     (gradientKeyboardTarget?.nodeId === n.id &&

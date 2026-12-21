@@ -117,6 +117,19 @@ export function materializedImageTransform(
   return imageUvTransform({ fit: fill.fit === 'contain' ? 'contain' : 'cover' }, width, height, natural)
 }
 
+/** Composite matrix mapping image-local handle axes through the placed image
+ * transform and node world matrix to world axes for cursor selection. */
+export function imageCursorMatrix(world: Matrix, transform: Matrix, width: number, height: number): Matrix {
+  const pixels = imagePixelMatrix(transform, width, height)
+  return [
+    world[0] * pixels[0] + world[2] * pixels[1],
+    world[1] * pixels[0] + world[3] * pixels[1],
+    world[0] * pixels[2] + world[2] * pixels[3],
+    world[1] * pixels[2] + world[3] * pixels[3],
+    0, 0,
+  ]
+}
+
 /** Width and height of the image rectangle in node pixels. */
 export function imageFrameSize(transform: Matrix, width: number, height: number): { width: number; height: number } {
   const pixels = imagePixelMatrix(transform, width, height)
@@ -159,9 +172,12 @@ export function rotateImageTransform(
   const top = Math.min(...corners.map(point => point.y)), bottom = Math.max(...corners.map(point => point.y))
   const spanX = right - left, spanY = bottom - top
   if (!(spanX > 1e-8) || !(spanY > 1e-8)) return transform
-  const sx = width / spanX, sy = height / spanY
+  // Cover the fixed crop frame with one uniform scale so the image keeps its
+  // aspect ratio. Per-axis sx/sy (width/spanX, height/spanY) stretched a 16:9
+  // Fill image 3.56x when turned 90 degrees in a wide container.
+  const scale = Math.max(width / spanX, height / spanY)
   const centerX = (left + right) / 2, centerY = (top + bottom) / 2
-  const place = (point: Point) => ({ x: cx + (point.x - centerX) * sx, y: cy + (point.y - centerY) * sy })
+  const place = (point: Point) => ({ x: cx + (point.x - centerX) * scale, y: cy + (point.y - centerY) * scale })
   const origin = place(turn(mapPixel(pixels, 0, 0)))
   const alongU = place(turn(mapPixel(pixels, 1, 0)))
   const alongV = place(turn(mapPixel(pixels, 0, 1)))
@@ -280,6 +296,55 @@ export function resizeImageTransform(
     ? { x: pixels[2], y: pixels[3] }
     : scaleColumn({ x: pixels[2], y: pixels[3] }, { x: dx, y: dy }, spec.v)
   return finiteMatrix(transformFromImagePixels(withColumns(anchor, anchorU, anchorV, columnU, columnV), width, height), transform)
+}
+
+/** Best-effort synchronous size read from a data-URL image header (PNG, GIF,
+ * JPEG, WebP). Used by quarter-turn controls before an image decode completes. */
+export function dataUrlImageSize(data: string): { width: number; height: number } | undefined {
+  const comma = data.indexOf(',')
+  if (comma < 0 || !/;base64/i.test(data.slice(0, comma)) || typeof atob !== 'function') return undefined
+  let binary: string
+  try {
+    const sample = data.slice(comma + 1).replace(/\s+/g, '').slice(0, 2048)
+    binary = atob(sample.slice(0, sample.length - (sample.length % 4)))
+  } catch {
+    return undefined
+  }
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+  const u16be = (at: number) => ((bytes[at] << 8) | bytes[at + 1]) >>> 0
+  const u16le = (at: number) => ((bytes[at + 1] << 8) | bytes[at]) >>> 0
+  const u32be = (at: number) => ((bytes[at] * 0x1000000) + ((bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3])) >>> 0
+  const valid = (width: number, height: number) => width > 0 && height > 0 ? { width, height } : undefined
+  if (bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)
+    return valid(u32be(16), u32be(20))
+  if (bytes.length >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46)
+    return valid(u16le(6), u16le(8))
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    for (let at = 2; at + 9 < bytes.length;) {
+      if (bytes[at] !== 0xff) { at++; continue }
+      const marker = bytes[at + 1]
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue }
+      const length = u16be(at + 2)
+      if (length < 2) return undefined
+      if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) ||
+          (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf))
+        return valid(u16be(at + 7), u16be(at + 5))
+      at += 2 + length
+    }
+    return undefined
+  }
+  if (bytes.length >= 30 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+    const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15])
+    if (chunk === 'VP8X') {
+      const width = 1 + bytes[24] + (bytes[25] << 8) + (bytes[26] << 16)
+      const height = 1 + bytes[27] + (bytes[28] << 8) + (bytes[29] << 16)
+      return valid(width, height)
+    }
+    if (chunk === 'VP8 ' && bytes.length >= 30) return valid(u16le(26) & 0x3fff, u16le(28) & 0x3fff)
+  }
+  return undefined
 }
 
 /** Decode the natural pixel size of a stored data-URL image fill. */

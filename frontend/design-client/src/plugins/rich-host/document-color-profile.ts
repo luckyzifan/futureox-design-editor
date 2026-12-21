@@ -1,5 +1,6 @@
 import { figReceipt } from '../../fig-document'
 import type { DesignDocument } from '../../model'
+import type { FigmaColorSpace } from './colors'
 
 export type FigmaDocumentColorProfile = 'LEGACY' | 'SRGB' | 'DISPLAY_P3'
 
@@ -20,4 +21,8 @@ export function figmaDocumentColorProfile(doc: DesignDocument): FigmaDocumentCol
   if (received === undefined || received === 'LEGACY') return 'LEGACY'
   if (received === 'SRGB') return 'SRGB'
   return null
+}
+/** Active encoded color space for Figma RGB/RGBA channels returned to plugins. */
+export function figmaDocumentColorSpace(doc: DesignDocument): FigmaColorSpace {
+  return figmaDocumentColorProfile(doc) === 'DISPLAY_P3' ? 'display-p3' : 'srgb'
 }

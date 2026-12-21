@@ -38,17 +38,21 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-function fakeSession(initialTabs: WorkspaceTab[], options: { closeResults?: boolean[]; activeId?: string } = {}) {
+function fakeSession(initialTabs: WorkspaceTab[], options: { closeResults?: boolean[]; activeId?: string; discarded?: string[]; rejectOpens?: string[] } = {}) {
   let tabs = [...initialTabs]
   const listeners = new Set<() => void>()
   const calls: string[] = []
   const closeResults = [...(options.closeResults ?? [])]
+  const discarded = new Set(options.discarded ?? [])
+  const rejectOpens = new Set(options.rejectOpens ?? [])
   const notify = () => listeners.forEach(listener => listener())
   const session = {
     subscribeTabs(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     tabsSnapshot: () => tabs,
+    consumeDiscardedLocalDraft: vi.fn((id: string) => discarded.delete(id)),
     requestWorkspaceTab: vi.fn(async (id: string) => {
       calls.push(`switch:${id}`)
+      if (rejectOpens.has(id)) return false
       if (!tabs.some(tab => tab.id === id)) {
         tabs = [...tabs, { id, name: id, persisted: true }]
         notify()
@@ -197,4 +201,46 @@ test('#4392 new design tab action uses session.newDocument instead of destructiv
   expect(fake.session.replace).not.toHaveBeenCalled()
   expect(fake.calls.some(call => call.startsWith('new:'))).toBe(true)
   expect(fake.getTabs().some(tab => tab.id === alpha)).toBe(true)
+})
+
+test('#4451 discarded draft close is not remembered and earlier closed tab still reopens', async () => {
+  const alpha = editor!.state.doc.id
+  const initial: WorkspaceTab[] = [
+    { id: alpha, name: 'Alpha', persisted: true },
+    { id: 'beta-id', name: 'Beta', persisted: true },
+    { id: 'draft-id', name: 'Draft', persisted: true },
+  ]
+  const fake = fakeSession(initial, { discarded: ['draft-id'] })
+  await act(async () => { root!.render(<WorkspaceTabs session={fake.session} activeId={alpha} editor={editor} />) })
+  const middle = () => new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })
+  await act(async () => { document.querySelectorAll<HTMLElement>('.workspace-tab')[1].dispatchEvent(middle()) })
+  await act(async () => { await Promise.resolve() })
+  await act(async () => { document.querySelectorAll<HTMLElement>('.workspace-tab')[1].dispatchEvent(middle()) })
+  await act(async () => { await Promise.resolve() })
+  expect(fake.getTabs().map(tab => tab.id)).toEqual([alpha])
+  expect(fake.session.consumeDiscardedLocalDraft).toHaveBeenCalledWith('draft-id')
+  await act(async () => keydown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true }))
+  expect(fake.calls.filter(call => call.startsWith('switch:'))).toEqual(['switch:beta-id'])
+  expect(fake.getTabs().map(tab => tab.id)).toEqual([alpha, 'beta-id'])
+})
+
+test('#4451 failed stale closed entry is popped so an earlier valid tab reopens', async () => {
+  const alpha = editor!.state.doc.id
+  const initial: WorkspaceTab[] = [
+    { id: alpha, name: 'Alpha', persisted: true },
+    { id: 'beta-id', name: 'Beta', persisted: true },
+    { id: 'gamma-id', name: 'Gamma', persisted: true },
+  ]
+  const fake = fakeSession(initial, { rejectOpens: ['gamma-id'] })
+  await act(async () => { root!.render(<WorkspaceTabs session={fake.session} activeId={alpha} editor={editor} />) })
+  const middle = () => new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })
+  await act(async () => { document.querySelectorAll<HTMLElement>('.workspace-tab')[1].dispatchEvent(middle()) })
+  await act(async () => { await Promise.resolve() })
+  await act(async () => { document.querySelectorAll<HTMLElement>('.workspace-tab')[1].dispatchEvent(middle()) })
+  await act(async () => { await Promise.resolve() })
+  expect(fake.getTabs().map(tab => tab.id)).toEqual([alpha])
+  await act(async () => keydown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true }))
+  await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve() })
+  expect(fake.calls.filter(call => call.startsWith('switch:'))).toEqual(['switch:gamma-id', 'switch:beta-id'])
+  expect(fake.getTabs().map(tab => tab.id)).toEqual([alpha, 'beta-id'])
 })

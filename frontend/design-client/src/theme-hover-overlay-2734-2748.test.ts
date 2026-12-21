@@ -186,7 +186,7 @@ test('#2745 tooltip cleanup, space pan priority, cursors and disabled states', (
   expect(css.styles).toContain('button:disabled {\n  pointer-events: none;')
   expect(css.styles).toContain('.editor-shell .floating-toolbar > .tool-group > button:not(:disabled):active')
   expect(read('./rotated-cursor.ts')).toContain('rotatedResizeCursor')
-  expect(read('./ImageCropAndPlaceOverlay.tsx')).toContain('rotatedResizeCursor(handle.rx - 0.5, handle.ry - 0.5, world)')
+  expect(read('./ImageCropAndPlaceOverlay.tsx')).toContain('rotatedResizeCursor(handle.rx - 0.5, handle.ry - 0.5, cursorMatrix)')
   expect(read('./TextPathOverlay.tsx')).toContain('rotatedResizeCursor(1, 0, matrix)')
 })
 

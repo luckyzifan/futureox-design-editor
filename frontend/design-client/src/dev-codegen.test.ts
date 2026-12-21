@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { generateDevCode } from './dev-codegen'
+import { formatUnitValue, generateDevCode } from './dev-codegen'
 import { blank, defaultLayout, defaultSizing, defaultTextStyle, node, paint, stroke, type DesignDocument, type DesignNode } from './model'
 
 function makeRichComponentTree(): { doc: DesignDocument; root: DesignNode; pageId: string } {
@@ -244,8 +244,8 @@ describe('deep multi-platform recursive Dev Mode codegen', () => {
     expect(jsx).toContain('col-span-2')
     expect(jsx).toContain('row-span-2')
 
-    // Gradients (linear + radial)
-    expect(jsx).toContain('bg-[linear-gradient(135deg,#2563eb_0%,#7c3aed_100%)]')
+    // Gradients (linear angle is converted to CSS clockwise-from-up; radial)
+    expect(jsx).toContain('bg-[linear-gradient(225deg,#2563eb_0%,#7c3aed_100%)]')
     expect(jsx).toContain('bg-[radial-gradient(circle,#38bdf8_0%,#0ea5e9_100%)]')
 
     // Individual radii, drop + inner shadow, blur, glass backdrop-blur + comment, blend, opacity
@@ -349,5 +349,105 @@ describe('deep multi-platform recursive Dev Mode codegen', () => {
 
     const outCompose = generateDevCode(doc, { pageId: doc.pages[0].id, nodeIds: [rootId], platform: 'compose', unit: 'dp', maxNodes: 5 })
     expect(outCompose).toContain('truncated (codegen depth/node limit)')
+  })
+
+  test('#4445 React JSX wrapper emits valid TypeScript/JSX without bare comments inside return()', () => {
+    const { doc, root, pageId } = makeRichComponentTree()
+    const jsx = generateDevCode(doc, { pageId, nodeIds: [root.id], platform: 'react-tailwind', unit: 'px' })
+    expect(jsx).not.toMatch(/return\s*\(\s*\{\/\*/)
+    expect(jsx).toContain('// Tokens:')
+    expect(jsx).toContain('// Glass material:')
+    // The JSX root after `return (` must be an element, not a bare comment expression.
+    const afterReturn = jsx.slice(jsx.indexOf('  return (') + '  return ('.length).trimStart()
+    expect(afterReturn.startsWith('<')).toBe(true)
+    // Nested token comments remain valid JSX child comments inside their parent element.
+    expect(jsx).toMatch(/\n\s+\{\/\* Tokens:/)
+  })
+
+  test('#4445 CSS/SCSS/Tailwind units convert pt at 96 DPI and never leak dp syntax', () => {
+    const doc = blank('Units')
+    const frame = node('frame', 0, 0, 100, 40)
+    frame.layout = { ...defaultLayout(), mode: 'vertical', gap: 8, lineGap: 8, padding: [4, 4, 4, 4] }
+    doc.nodes[frame.id] = frame
+    doc.pages[0].children = [frame.id]
+    const pageId = doc.pages[0].id
+
+    expect(formatUnitValue(100, 'pt')).toBe('75pt')
+    const tailwindDp = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'tailwind', unit: 'dp' })
+    expect(tailwindDp).not.toContain('.dp')
+    expect(tailwindDp).toContain('w-[100px]')
+    expect(tailwindDp).toContain('gap-[8px]')
+    expect(tailwindDp).toContain('p-[4px]')
+
+    const cssDp = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'css', unit: 'dp' })
+    expect(cssDp).not.toContain('.dp')
+    expect(cssDp).toContain('width:100px')
+
+    const tailwindPt = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'tailwind', unit: 'pt' })
+    expect(tailwindPt).toContain('w-[75pt]')
+    const cssPt = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'css', unit: 'pt' })
+    expect(cssPt).toContain('width:75pt')
+    const scssRem = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'scss', unit: 'rem', unitScale: 1 })
+    expect(scssRem).toContain('6.25rem')
+    expect(scssRem).not.toContain('100px')
+  })
+
+  test('#4445 SwiftUI frames use one valid overload and gradients follow kernel angle', () => {
+    const doc = blank('Swift frame')
+    const root = node('frame', 0, 0, 360, 280)
+    root.layout = { ...defaultLayout(), mode: 'vertical', align: 'start', gap: 8, lineGap: 8, padding: [16, 16, 16, 16] }
+    root.sizing = { ...defaultSizing(), minWidth: 280, maxWidth: 480 }
+    const badge = node('rectangle', 0, 0, 100, 40)
+    badge.name = 'Badge'
+    badge.sizing = { ...defaultSizing(), width: 'fill', height: 'fixed' }
+    const grad = paint('#ff0000', 'linear')
+    grad.angle = 0
+    grad.stops = [{ offset: 0, color: '#ff0000' }, { offset: 1, color: '#0000ff' }]
+    badge.fills = [grad]
+    root.children = [badge.id]
+    doc.nodes = { [root.id]: root, [badge.id]: badge }
+    doc.pages[0].children = [root.id]
+    const swift = generateDevCode(doc, { pageId: doc.pages[0].id, nodeIds: [root.id], platform: 'swiftui', unit: 'pt', unitScale: 1 })
+    for (const match of swift.matchAll(/\.frame\(([^)]*)\)/g)) {
+      const args = match[1]
+      const fixed = /\b(width|height):/.test(args)
+      const flexible = /\b(minWidth|idealWidth|maxWidth|minHeight|idealHeight|maxHeight):/.test(args)
+      expect(fixed && flexible, match[0]).toBe(false)
+    }
+    expect(swift).toContain('.frame(minWidth: 280, idealWidth: 360, maxWidth: 480, minHeight: 280, maxHeight: 280)')
+    expect(swift).toContain('.frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40)')
+    expect(swift).not.toContain('.frame(maxWidth: .infinity, height: 40)')
+    expect(swift).toContain('LinearGradient(stops:')
+    expect(swift).toContain('startPoint: .leading, endPoint: .trailing')
+    expect(swift).toContain('VStack(alignment: .leading')
+  })
+
+  test('#4445 codegen preserves rotation, flips, and embedded image fills', () => {
+    const doc = blank('Transforms')
+    const rotated = node('rectangle', 0, 0, 80, 60)
+    rotated.name = 'Rotated'
+    rotated.transform = [0, 1, -1, 0, 0, 0]
+    rotated.fills = [paint('#ff0000')]
+    const flipped = node('rectangle', 0, 0, 80, 60)
+    flipped.name = 'Flipped'
+    flipped.transform = [-1, 0, 0, 1, 0, 0]
+    flipped.fills = [paint('#00ff00')]
+    const image = node('rectangle', 0, 0, 80, 60)
+    image.name = 'Photo'
+    image.fills = [{ ...paint('#ffffff'), kind: 'image', fit: 'contain', image: 'data:image/png;base64,AAAA' }]
+    doc.nodes = { [rotated.id]: rotated, [flipped.id]: flipped, [image.id]: image }
+    doc.pages[0].children = [rotated.id, flipped.id, image.id]
+    const pageId = doc.pages[0].id
+    const tailwind = generateDevCode(doc, { pageId, nodeIds: [rotated.id, flipped.id, image.id], platform: 'tailwind', unit: 'px' })
+    expect(tailwind).toContain('rotate-[90deg]')
+    expect(tailwind).toContain('-scale-x-100')
+    expect(tailwind).toContain("bg-[url('data:image/png;base64,AAAA')]")
+    expect(tailwind).toContain('bg-contain')
+    const swift = generateDevCode(doc, { pageId, nodeIds: [rotated.id, flipped.id], platform: 'swiftui', unit: 'pt' })
+    expect(swift).toContain('.rotationEffect(.degrees(90))')
+    expect(swift).toContain('.scaleEffect(x: -1, y: 1)')
+    const compose = generateDevCode(doc, { pageId, nodeIds: [rotated.id, flipped.id], platform: 'compose', unit: 'dp' })
+    expect(compose).toContain('.rotate(90f)')
+    expect(compose).toContain('.scale(scaleX = -1f, scaleY = 1f)')
   })
 })

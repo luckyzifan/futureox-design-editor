@@ -47,6 +47,24 @@ test('a failed loopback start is redacted and does not block the existing socket
   await bridge.close()
 })
 
+test('a failed loopback start never echoes host paths or mangles missing tokens', async () => {
+  const bridge = new LocalAutomationBridge({ dispatch: async () => ({}) })
+  bridge.active = {
+    sessionId: 'session-1', scope: 'read', grants: {}, token: 'secret-token-value', endpoint: '/tmp/bridge.sock',
+    editor: { documentId: 'doc-one', session: 3 }, sockets: new Set(), pending: new Set(), server: { close: callback => callback() },
+  }
+  const figma = attachFigmaMcp(bridge, async () => { throw new Error('listen failed at /Users/private/bridge.sock') })
+  const shown = await figma.afterEnable({ sessionId: 'session-1', token: 'secret-token-value' })
+  assert.equal(shown.figmaMcp.available, false)
+  assert.equal(shown.figmaMcp.reason, 'unavailable')
+  assert.equal(JSON.stringify(bridge.status()).includes('/Users/private'), false)
+  // Missing/empty tokens must not trigger empty-string replacement insertion.
+  const empty = await attachFigmaMcp(new LocalAutomationBridge({ dispatch: async () => ({}) }), async () => { throw new Error('bind failed') })
+    .afterEnable({ sessionId: 'session-empty', token: '' })
+  assert.equal(empty.figmaMcp.reason, 'bind failed')
+  await bridge.close()
+})
+
 test('stdio config survives a replaced environment and omits unrelated secrets', () => {
   const token = 'a'.repeat(64)
   const config = desktopMcpClientConfig(
