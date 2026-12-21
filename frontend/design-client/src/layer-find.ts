@@ -56,11 +56,10 @@ type Matcher = (value: string) => boolean
 /** One regex for both the list and the replace spans: Unicode `i`+`u` folding
  * (e.g. Σ/ς/σ and S/s/ſ), deterministic on the original string. */
 function findPattern(query: string, matchCase: boolean, wholeWords: boolean): RegExp | null {
-  const needle = query.trim()
-  if (!needle) return null
+  if (!query) return null
   const body = wholeWords
-    ? `(?<![\\p{L}\\p{N}_])${escapeRegExp(needle)}(?![\\p{L}\\p{N}_])`
-    : escapeRegExp(needle)
+    ? `(?<![\\p{L}\\p{N}_])${escapeRegExp(query)}(?![\\p{L}\\p{N}_])`
+    : escapeRegExp(query)
   return new RegExp(body, matchCase ? 'gu' : 'giu')
 }
 
@@ -221,8 +220,7 @@ function inheritedTextSource(doc: DesignDocument, node: DesignNode): string | un
  * The document is not copied.
  */
 export function layerFindResults(doc: DesignDocument, options: LayerFindOptions): LayerFindResult[] {
-  const query = options.query.trim()
-  const match = matcher(query, options.matchCase, options.wholeWords)
+  const match = matcher(options.query, options.matchCase, options.wholeWords)
   if (!match) return []
   const hidden = hiddenPageIds(doc)
   const libraryNodes = readOnlyLibraryNodes(doc)
@@ -241,8 +239,8 @@ export function layerFindResults(doc: DesignDocument, options: LayerFindOptions)
       const node = doc.nodes[id]
       if (!node) continue
       const type = layerFindType(node)
-      if (nodeMatches(node, match, options.textOnly) && (!options.textOnly || type === 'text') &&
-          (options.types.size === 0 || options.types.has(type))) {
+      if (nodeMatches(node, match, options.textOnly) && (!options.textOnly || node.kind === 'text') &&
+          (options.types.size === 0 || options.types.has(type) || (options.textOnly && node.kind === 'text' && options.types.has('text')))) {
         results.push({ id, pageId: page.id, pageName: page.name, name: node.name, type })
       }
       if (node.children.length) frames.push({ ids: displayedLayerChildren(node, node.children, true), index: 0 })

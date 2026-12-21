@@ -1597,11 +1597,7 @@ pub fn partition_detailed(
                     evenodd: n.fill_even_odd(),
                     style: StyleSource {
                         node: node_idx,
-                        stroke: if visible_fill {
-                            None
-                        } else {
-                            visible_strokes.last().map(|(idx, _)| *idx)
-                        },
+                        stroke: None,
                         order: next_order,
                     },
                 });
@@ -2333,5 +2329,28 @@ mod precision_tests {
             serde_json::to_string(&partition(&nodes).unwrap()).unwrap(),
             serde_json::to_string(&partition(&nodes).unwrap()).unwrap()
         );
+    }
+
+    #[test]
+    fn r5_4582_stroke_only_closed_shape_interior_keeps_unfilled_style() {
+        let mut ring = shape("ellipse");
+        ring.fills.clear();
+        ring.strokes = vec![serde_json::from_value(serde_json::json!({
+            "paint": { "kind": "solid", "color": "#ff0000" },
+            "width": 10.0,
+            "align": "center"
+        }))
+        .unwrap()];
+        let regions = partition(&[ring]).unwrap();
+        let interior = regions
+            .iter()
+            .find(|r| r.style_source.as_ref().is_some_and(|s| s.stroke.is_none()))
+            .expect("hollow interior region must exist with stroke: None");
+        assert_eq!(interior.style_source.as_ref().unwrap().node, 0);
+        let stroke_ring = regions
+            .iter()
+            .find(|r| r.style_source.as_ref().is_some_and(|s| s.stroke == Some(0)))
+            .expect("expanded stroke ring must keep stroke: Some(0)");
+        assert!(stroke_ring.bounds[2] > 0.0);
     }
 }

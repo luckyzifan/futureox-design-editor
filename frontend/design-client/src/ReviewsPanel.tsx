@@ -86,11 +86,12 @@ function saveLocalReview(
   if (draft) {
     const id = uid()
     const result = editor.change(draft.kind === 'annotation' ? '添加标注' : '添加本地评论', (doc) => {
+      const targetPageId = draft.pageId && doc.pages.some(p => p.id === draft.pageId) ? draft.pageId : state.page
       const nodeId = draft.nodeId && doc.nodes[draft.nodeId] ? draft.nodeId : undefined
       const position = nodeId ? apply(inverse(worldMatrix(doc, nodeId)), draft.position) : draft.position
       ;(doc.reviews ??= []).push({
         id,
-        pageId: state.page,
+        pageId: targetPageId,
         nodeId,
         position,
         kind: draft.kind,

@@ -286,6 +286,7 @@ export function useUtilityTools(
         commentDraft: {
           position: p,
           nodeId: hit(p, true) || undefined,
+          pageId: editor.state.page,
           kind: tool === 'comments' ? 'comment' : 'annotation',
         },
       })
@@ -770,13 +771,17 @@ export function useUtilityTools(
                       x: startWorld.x + (ev.clientX - startX) / zoom,
                       y: startWorld.y + (ev.clientY - startY) / zoom,
                     }
+                    const nextNodeId = hit(nextWorld, true) || undefined
                     editor.change('移动评论图钉', (doc) => {
                       const target = doc.reviews?.find(item => item.id === r.id)
                       if (!target) return
-                      target.position =
-                        target.nodeId && doc.nodes[target.nodeId]
-                          ? apply(inverse(worldMatrix(doc, target.nodeId)), nextWorld)
-                          : nextWorld
+                      if (nextNodeId && doc.nodes[nextNodeId]) {
+                        target.nodeId = nextNodeId
+                        target.position = apply(inverse(worldMatrix(doc, nextNodeId)), nextWorld)
+                      } else {
+                        delete target.nodeId
+                        target.position = nextWorld
+                      }
                     })
                   }
                   runUtilityAction(editor, CanvasAction.review, ActionSource.pointer, () => editor.set({ tool: r.kind === 'annotation' ? 'annotate' : 'comments', commentSelection: r.id, commentDraft: undefined }), true)

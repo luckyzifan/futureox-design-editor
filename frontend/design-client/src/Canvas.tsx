@@ -6477,7 +6477,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           />
         </Suspense>
       )}
-      {state.commentDraft && <CommentDraftComposer editor={editor} draft={state.commentDraft} view={displayView} viewport={size} />}
+      {state.commentDraft && (!state.commentDraft.pageId || state.commentDraft.pageId === state.page) && <CommentDraftComposer editor={editor} draft={state.commentDraft} view={displayView} viewport={size} />}
       {!state.commentDraft && !inspectorVisible && state.commentSelection && (() => {
         const selectedReview = state.doc.reviews?.find(r => r.id === state.commentSelection && r.pageId === state.page)
         return selectedReview ? <CommentThreadPopover editor={editor} review={selectedReview} view={displayView} viewport={size} /> : null

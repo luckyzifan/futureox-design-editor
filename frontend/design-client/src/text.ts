@@ -274,7 +274,7 @@ function applyTextRange(node: DesignNode, start: number, end: number, inserted: 
     : preferPrevious && start > 0
       ? run.start < start && start <= run.end
       : run.start <= start && start < run.end)
-  const pieces = replaceRunRanges(node, start, end, nextEnd, inherited)
+  const pieces = replaceRunRanges(node, start, end, nextEnd, inherited, !!source?.runs)
   if (pieces.length > 4096 || pieces.some(({ run }) => !nextBoundaries.has(run.start) || !nextBoundaries.has(run.end)))
     throw new Error('文字样式区间必须位于完整字素边界且不超过 4096 段')
   // Publish only after all local checks; callers may also use this on a draft.
@@ -283,7 +283,22 @@ function applyTextRange(node: DesignNode, start: number, end: number, inserted: 
   if (source?.runs) return remapSourceFontRuns(source, pieces.map(({ origin }) => origin))
 }
 
-function replaceRunRanges(node: DesignNode, start: number, end: number, nextEnd: number, inherited: number) {
+function sameRunStyle(a: TextRun, b: TextRun): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
+  for (const key of keys) {
+    if (key === 'start' || key === 'end') continue
+    const av = (a as Record<string, unknown>)[key]
+    const bv = (b as Record<string, unknown>)[key]
+    if (av === bv) continue
+    if (av && bv && typeof av === 'object' && typeof bv === 'object' && JSON.stringify(av) === JSON.stringify(bv)) {
+      continue
+    }
+    return false
+  }
+  return true
+}
+
+function replaceRunRanges(node: DesignNode, start: number, end: number, nextEnd: number, inherited: number, preserveOrigin = false) {
   const pieces: { run: TextRun; origin: number }[] = []
   const delta = nextEnd - end
   for (const [origin, run] of (node.textRuns || []).entries()) {
@@ -295,7 +310,21 @@ function replaceRunRanges(node: DesignNode, start: number, end: number, nextEnd:
   const run = node.textRuns?.[inherited]
   if (run && nextEnd > start) pieces.push({ run: { ...run, start, end: nextEnd }, origin: inherited })
   pieces.sort((a, b) => a.run.start - b.run.start)
-  return pieces
+  const merged: { run: TextRun; origin: number }[] = []
+  for (const piece of pieces) {
+    const prev = merged[merged.length - 1]
+    if (
+      prev &&
+      prev.run.end === piece.run.start &&
+      (!preserveOrigin || prev.origin === piece.origin) &&
+      sameRunStyle(prev.run, piece.run)
+    ) {
+      prev.run.end = piece.run.end
+    } else {
+      merged.push(piece)
+    }
+  }
+  return merged
 }
 /** Preserve styles outside the edit; inserted text inherits the insertion style. */
 export function replaceText(node: DesignNode, text: string, source?: FontSourceRecord) {

@@ -480,11 +480,12 @@ export function ShapeBuilderCanvasOverlay({
         data-testid="shape-builder-canvas-svg"
         data-erase={activeMode === 'erase' ? 'true' : undefined}
         data-panning={spaceHeld ? 'true' : undefined}
+        data-inactive={!preview ? 'true' : undefined}
         width={size.width > 0 ? size.width : '100%'}
         height={size.height > 0 ? size.height : '100%'}
         aria-label={tr('可选择的形状区域')}
         onPointerDown={(e) => {
-          if (spaceHeld || e.button !== 0) return
+          if (spaceHeld || e.button !== 0 || !previewRef.current) return
           e.stopPropagation()
           e.preventDefault()
           const mode: ShapeBuilderMode = e.altKey ? 'erase' : 'merge'
