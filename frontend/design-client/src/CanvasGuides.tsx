@@ -1,5 +1,5 @@
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import {apply,segmentDistance,worldMatrix,type SceneEntry} from './geometry'
 import type {Editor} from './engine'
@@ -15,6 +15,8 @@ import { commitPendingEdits } from './pending-edits'
 import { RULER_UNITS, rulerPxPerUnit, rulerUnitPreference, useRulerUnit } from './ruler-units'
 import { propertyExpression } from './numeric-expression'
 import { guidesLockedPreference, resetRulerOrigin, setRulerOrigin, useGuidesLocked, useRulerOrigin } from './guides-preferences'
+import { useSketchAppearance } from './sketch-appearance'
+import { drawRulerCanvas, rulerTicks, type RulerPalette } from './canvas-ruler'
 
 type GuideRef = { owner: string; id: string }
 export type GuideMeasureHit = GuideRef & { axis: 'x' | 'y' | null; position: number; label: number; at: Point; from: Point; to: Point }
@@ -47,6 +49,9 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const [guideMenu,setGuideMenu]=useState<{owner:string;id:string;axis:'x'|'y';x:number;y:number;page:string;session:number}|null>(null)
   const guidesLocked = useGuidesLocked()
   const rulerOrigin = useRulerOrigin(editor)
+  const { dark } = useSketchAppearance()
+  const horizontalRulerCanvas = useRef<HTMLCanvasElement>(null), verticalRulerCanvas = useRef<HTMLCanvasElement>(null)
+  const rulerPalette = useRef<{ key: string; palette: RulerPalette } | null>(null)
   const originDrag=useRef<number|null>(null)
   const [hoverGuide,setHoverGuide]=useState<(GuideRef & { screen: Point })|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;owner:string;id:string;axis:'x'|'y';view:CanvasCamera;created:boolean;start:{x:number;y:number};moved:boolean}|null>(null)
@@ -104,6 +109,29 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     window.addEventListener('keydown',key,true);window.addEventListener('pointerdown',down,true);window.addEventListener('blur',blur)
     return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('pointerdown',down,true);window.removeEventListener('blur',blur)}
   },[editor,selected,shown,guidesHidden,guidesLocked])
+  useLayoutEffect(() => {
+    if (!shown) return
+    const paletteKey = `${uiMode}:${dark ? 1 : 0}`
+    if (rulerPalette.current?.key !== paletteKey) {
+      let border = '', label = ''
+      if (host.current && typeof getComputedStyle === 'function') {
+        try {
+          const style = getComputedStyle(host.current)
+          border = style.getPropertyValue('--workspace-border').trim()
+          label = style.getPropertyValue('--workspace-muted').trim()
+        } catch {
+          border = ''
+          label = ''
+        }
+      }
+      if (!border) border = uiMode === 'sketch' ? (dark ? '#2b2b2b' : '#ebebec') : (dark ? '#383838' : '#e6e6e6')
+      if (!label) label = uiMode === 'sketch' ? (dark ? '#9b9b9b' : '#69696c') : (dark ? '#a0a0a0' : '#959595')
+      rulerPalette.current = { key: paletteKey, palette: { border, label, font: '9px ui-sans-serif, system-ui, sans-serif' } }
+    }
+    const palette = rulerPalette.current.palette
+    drawRulerCanvas(horizontalRulerCanvas.current, 'x', rulerTicks('x', view, size, rulerOrigin, pxPerUnit), size.width, palette)
+    drawRulerCanvas(verticalRulerCanvas.current, 'y', rulerTicks('y', view, size, rulerOrigin, pxPerUnit), size.height, palette)
+  }, [shown, view.x, view.y, view.zoom, size.width, size.height, rulerOrigin.x, rulerOrigin.y, pxPerUnit, uiMode, dark])
   if(!shown)return null
   const screenPoint=(e:{clientX:number;clientY:number})=>{const b=host.current!.getBoundingClientRect();return {x:e.clientX-b.left,y:e.clientY-b.top}}
   const location=(e:{clientX:number;clientY:number},camera=view)=>screenToWorld(camera,screenPoint(e))
@@ -280,17 +308,6 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const topSelection = editor.topSelection()
   const selectedFrame=topSelection.length===1?doc.nodes[topSelection[0]]:null
   const owner=selectedFrame&&['frame','section'].includes(selectedFrame.kind)&&!selectedFrame.instance&&!selectedFrame.instanceOrigin&&!selectedFrame.locked?selectedFrame.id:page
-  const targetUnitStep=80/(view.zoom*pxPerUnit),baseUnitStep=10**Math.floor(Math.log10(Math.max(1e-6,targetUnitStep))),tickUnitStep=([1,2,5,10].find(v=>v*baseUnitStep>=targetUnitStep)||10)*baseUnitStep,ticks=(axis:'x'|'y')=>{
-    const offset=axis==='x'?view.x:view.y,length=axis==='x'?size.width:size.height,originPx=axis==='x'?rulerOrigin.x:rulerOrigin.y
-    const minPx=-offset/view.zoom,maxPx=(length-offset)/view.zoom
-    const minUnits=(minPx-originPx)/pxPerUnit,maxUnits=(maxPx-originPx)/pxPerUnit
-    const start=Math.floor(minUnits/tickUnitStep),count=Math.min(200,Math.ceil((maxUnits-minUnits)/tickUnitStep)+2)
-    return Array.from({length:Math.max(0,count)},(_,i)=>{
-      const unitValue=(start+i)*tickUnitStep
-      const worldPx=originPx+unitValue*pxPerUnit
-      return{value:worldPx,label:Number(unitValue.toFixed(4)),at:worldPx*view.zoom+offset}
-    })
-  }
   return <div ref={host} tabIndex={-1} className="canvas-guide-layer" onPointerMove={move} onPointerUp={end} onPointerCancel={()=>{originDrag.current=null;cancel()}} onLostPointerCapture={()=>{originDrag.current=null;if(active.current)cancel()}}>
     <svg className="ruler-guide-lines" width={size.width} height={size.height}>
       {guides.map(g=>{const a=g.page?(g.guide.axis==='x'?{x:g.from.x,y:-view.y/view.zoom}:{x:-view.x/view.zoom,y:g.from.y}):g.from,b=g.page?(g.guide.axis==='x'?{x:g.to.x,y:(size.height-view.y)/view.zoom}:{x:(size.width-view.x)/view.zoom,y:g.to.y}):g.to
@@ -313,8 +330,8 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
             onPointerLeave={()=>setHoverGuide(current=>current?.owner===g.owner&&current.id===g.guide.id?null:current)}/>
         </g>})}
     </svg>
-    <div className="canvas-ruler horizontal" data-testid="horizontal-ruler" data-ruler-unit={rulerUnit} onPointerDown={e=>start(e,'y',owner)} onContextMenu={e=>openRulerMenu(e,'y')}>{ticks('x').map(t=><span key={t.value} style={{left:t.at}}>{t.label}</span>)}</div>
-    <div className="canvas-ruler vertical" data-testid="vertical-ruler" data-ruler-unit={rulerUnit} onPointerDown={e=>start(e,'x',owner)} onContextMenu={e=>openRulerMenu(e,'x')}>{ticks('y').map(t=><span key={t.value} style={{top:t.at}}>{t.label}</span>)}</div>
+    <div className="canvas-ruler horizontal" data-testid="horizontal-ruler" data-ruler-unit={rulerUnit} onPointerDown={e=>start(e,'y',owner)} onContextMenu={e=>openRulerMenu(e,'y')}><canvas ref={horizontalRulerCanvas} className="canvas-ruler-ticks" aria-hidden="true" /></div>
+    <div className="canvas-ruler vertical" data-testid="vertical-ruler" data-ruler-unit={rulerUnit} onPointerDown={e=>start(e,'x',owner)} onContextMenu={e=>openRulerMenu(e,'x')}><canvas ref={verticalRulerCanvas} className="canvas-ruler-ticks" aria-hidden="true" /></div>
     <div
       className="ruler-origin"
       data-testid="ruler-origin"

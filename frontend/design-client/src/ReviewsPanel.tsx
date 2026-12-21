@@ -708,7 +708,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
   const bottomMargin = uiMode === 'figma' ? 76 : 12
   const left = Math.max(8, Math.min(screen.x + 18, Math.max(8, viewport.width - COMMENT_POPOVER_WIDTH - 8)))
   const top = Math.max(minTop, Math.min(screen.y - 12, Math.max(minTop, viewport.height - COMMENT_POPOVER_HEIGHT - bottomMargin)))
-  const popoverStyle: CSSProperties = { left, top }
+  const popoverStyle: CSSProperties = { left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }
   function submit() {
     if (!text.trim() || text.length > 10000 || composing.current) return
     submitting.current = true
@@ -731,7 +731,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
         height="28"
         viewBox="0 0 28 28"
         aria-hidden="true"
-        style={{ left: screen.x, top: screen.y }}
+        style={{ left: 0, top: 0, transform: `translate3d(${screen.x}px, ${screen.y}px, 0) translate(-4px, -26px)` }}
       >
         <path
           d="M7 5.2h13.2a2 2 0 0 1 2 2v7.4a2 2 0 0 1-2 2H12.4L8.2 21.2v-4.6H7a2 2 0 0 1-2-2V7.2a2 2 0 0 1 2-2z"
@@ -901,7 +901,7 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
       className="comment-popover comment-thread-popover"
       data-testid="comment-thread-popover"
       aria-label={tr('评论内容')}
-      style={{ left, top }}
+      style={{ left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }}
       onPointerDownCapture={(event) => event.stopPropagation()}
       onWheel={(event) => event.stopPropagation()}
       onKeyDown={(event) => {

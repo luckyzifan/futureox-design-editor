@@ -368,7 +368,7 @@ export function CanvasPrototypeInteractionPopover({
     role="group"
     aria-label={en ? 'Interaction details' : '交互详情'}
     tabIndex={-1}
-    style={{ left, top, maxHeight: availableHeight, overflowY: 'auto' }}
+    style={{ left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)`, maxHeight: availableHeight, overflowY: 'auto' }}
     onPointerDown={event => event.stopPropagation()}
     onDoubleClick={event => event.stopPropagation()}
     onKeyDown={event => {
