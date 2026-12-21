@@ -4,7 +4,7 @@ import { copyFile, lstat, rename, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { desktopText } from './native-locale.mjs'
 import { PLUGIN_UI_BYTES } from './plugin-package.mjs'
-import { createPluginUiNetwork } from './plugin-ui-network.mjs'
+import { createPluginUiNavigationPolicy, createPluginUiNetwork } from './plugin-ui-network.mjs'
 
 export const PLUGIN_MESSAGE_BYTES = 4 * 1024 * 1024
 const MAX_MESSAGE_DEPTH = 32
@@ -333,7 +333,11 @@ function matchStartTagAt(html, pos, tagName) {
 
 export function wrapPluginUiDocument(html, { themeColors = false, theme = 'light' } = {}) {
   if (typeof html !== 'string') throw new TypeError('Plugin UI must be a string')
-  if (Buffer.byteLength(html, 'utf8') > PLUGIN_UI_BYTES) throw new Error(`Plugin UI exceeds ${PLUGIN_UI_BYTES} UTF-8 bytes`)
+  if (Buffer.byteLength(html, 'utf8') > PLUGIN_UI_BYTES) {
+    const error = new Error(`Plugin UI exceeds ${PLUGIN_UI_BYTES} UTF-8 bytes`)
+    error.code = 'PLUGIN_UI_TOO_LARGE'
+    throw error
+  }
   const csp = `<meta http-equiv="Content-Security-Policy" content="${PLUGIN_UI_CSP}">`
   const themeClass = theme === 'dark' ? 'figma-dark' : 'figma-light'
   const themeInjection = themeColors === true
@@ -358,6 +362,24 @@ export function wrapPluginUiDocument(html, { themeColors = false, theme = 'light
   if (htmlEnd >= 0) return `${html.slice(0, htmlEnd)}<head>${injected}</head>${html.slice(htmlEnd)}`
   if (doctypeEnd >= 0) return `${html.slice(0, doctypeEnd)}<head>${injected}</head>${html.slice(doctypeEnd)}`
   return `<!doctype html><html><head>${injected}</head><body>${html}</body></html>`
+}
+
+function pluginUiLoadError(code, message) {
+  const error = new Error(message)
+  error.code = code
+  return error
+}
+
+function frameEventInfo(event, legacy) {
+  const details = event && typeof event === 'object' ? event : null
+  const fallback = legacy && typeof legacy === 'object' ? legacy : null
+  const url = typeof details?.url === 'string'
+    ? details.url
+    : typeof legacy === 'string' ? legacy : typeof fallback?.url === 'string' ? fallback.url : ''
+  const isMainFrame = typeof details?.isMainFrame === 'boolean'
+    ? details.isMainFrame
+    : typeof fallback?.isMainFrame === 'boolean' ? fallback.isMainFrame : true
+  return { url, isMainFrame }
 }
 
 export function createPluginUiHost({
@@ -385,11 +407,14 @@ export function createPluginUiHost({
   const silent = new WeakSet()
   const scopes = new WeakMap()
   const urls = new WeakMap()
+  const navigationPolicies = new WeakMap()
+  const blockedNavigations = new WeakSet()
   const navigatedAway = new WeakSet()
   const ready = new WeakSet()
   const pendingPosts = new WeakMap()
   const loadCancels = new WeakMap()
   const networkNoticeSent = new WeakSet()
+  const messageNoticeSent = new WeakSet()
   const activeDownloads = new WeakMap()
   const closingDownloads = new Set()
   const deferredTimers = new WeakMap()
@@ -437,6 +462,12 @@ export function createPluginUiHost({
     } catch {}
   }
 
+  function notifyMessageRejected(owner) {
+    if (!owner || owner.isDestroyed() || navigatedAway.has(owner) || messageNoticeSent.has(owner)) return
+    messageNoticeSent.add(owner)
+    send('design-desktop:plugin-ui-notice', { kind: 'message-rejected' })
+  }
+
   function flushPending(target) {
     if (!target || target.isDestroyed() || navigatedAway.has(target) || child !== target) return
     ready.add(target)
@@ -460,7 +491,11 @@ export function createPluginUiHost({
     const expected = urls.get(owner)
     if (!expected) return false
     const frameUrl = event.senderFrame?.url
-    if (typeof frameUrl === 'string' && frameUrl !== expected) return false
+    if (typeof frameUrl === 'string' && frameUrl !== expected) {
+      if (!navigationPolicies.get(owner)?.allows(frameUrl)) return false
+      urls.set(owner, frameUrl)
+      activeUrl = frameUrl
+    }
     return true
   }
 
@@ -577,9 +612,17 @@ export function createPluginUiHost({
         callback({ cancel: false })
         return
       }
-      if (activeUrl !== null && url === activeUrl) {
+      if (activeUrl !== null && url === activeUrl && details?.resourceType !== 'subFrame') {
         callback({ cancel: false })
         return
+      }
+      const owner = child
+      if (details?.resourceType === 'mainFrame' && owner && !owner.isDestroyed()) {
+        if (navigationPolicies.get(owner)?.allows(url)) {
+          callback({ cancel: false })
+          return
+        }
+        blockedNavigations.add(owner)
       }
       if (!isFrame && lower.startsWith('blob:null/')) {
         callback({ cancel: false })
@@ -613,6 +656,7 @@ export function createPluginUiHost({
         // Fail closed, but never silently: report the bounded, content-free reason (#4717).
         // The host error reporter guards its own writes, so no extra catch here.
         reportError?.('plugin-ui-message')
+        notifyMessageRejected(child)
       }
     })
     ipcMain.on('design-desktop:plugin-ui-drop', (event, value) => {
@@ -658,8 +702,15 @@ export function createPluginUiHost({
       ensure()
       this.close()
       const size = pluginUiSize(width, height)
-      const document = wrapPluginUiDocument(html, { themeColors: themeColors === true, theme })
+      let document
+      try {
+        document = wrapPluginUiDocument(html, { themeColors: themeColors === true, theme })
+      } catch (error) {
+        if (error && typeof error === 'object' && !error.code) error.code = 'PLUGIN_UI_LOAD_FAILED'
+        throw error
+      }
       const scope = network(allowedDomains)
+      const navigation = createPluginUiNavigationPolicy(allowedDomains)
       const url = `data:text/html;charset=utf-8;base64,${Buffer.from(document, 'utf8').toString('base64')}`
       const opened = new BrowserWindow({
         parent: parent && !parent.isDestroyed() ? parent : undefined,
@@ -692,17 +743,41 @@ export function createPluginUiHost({
       activeUrl = url
       scopes.set(opened, scope)
       urls.set(opened, url)
+      navigationPolicies.set(opened, navigation)
       pendingPosts.set(opened, [])
       opened.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-      opened.webContents.on('will-navigate', event => { event.preventDefault() })
-      opened.webContents.on('will-frame-navigate', event => { event.preventDefault() })
-      opened.webContents.on('will-redirect', event => { event.preventDefault() })
+      opened.webContents.on('will-navigate', (event, legacyUrl) => {
+        const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
+        if (isMainFrame && navigation.allows(nextUrl)) return
+        if (isMainFrame) blockedNavigations.add(opened)
+        event.preventDefault()
+      })
+      opened.webContents.on('will-frame-navigate', (event, legacyUrl) => {
+        const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
+        if (isMainFrame && navigation.allows(nextUrl)) return
+        if (isMainFrame) blockedNavigations.add(opened)
+        event.preventDefault()
+      })
+      opened.webContents.on('will-redirect', (event, legacyUrl) => {
+        const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
+        if (isMainFrame && navigation.allows(nextUrl)) return
+        if (isMainFrame) blockedNavigations.add(opened)
+        event.preventDefault()
+      })
       opened.webContents.on('will-attach-webview', event => { event.preventDefault() })
       opened.webContents.on('did-navigate', (_event, nextUrl) => {
-        if (nextUrl !== url) {
-          navigatedAway.add(opened)
-          scope.close()
+        if (nextUrl === urls.get(opened)) return
+        if (navigation.allows(nextUrl)) {
+          urls.set(opened, nextUrl)
+          activeUrl = nextUrl
+          return
         }
+        navigatedAway.add(opened)
+        scope.close()
+      })
+      opened.webContents.on('did-navigate-in-page', (_event, nextUrl, isMainFrame) => {
+        if (isMainFrame === false) return
+        if (navigation.allows(nextUrl)) urls.set(opened, nextUrl)
       })
       opened.webContents.on('did-finish-load', () => flushPending(opened))
       opened.on('closed', () => {
@@ -727,7 +802,7 @@ export function createPluginUiHost({
         let settled = false
         let timer = null
         const finish = error => {
-          if (settled) return
+          if (settled) return false
           settled = true
           if (timer) {
             clearTimeout(timer)
@@ -736,10 +811,14 @@ export function createPluginUiHost({
           loadCancels.delete(opened)
           if (error) reject(error)
           else resolve()
+          return true
+        }
+        const fail = error => {
+          if (finish(error)) reportError?.('plugin-ui-load')
         }
         loadCancels.set(opened, error => finish(error))
         timer = setTimeout(() => {
-          finish(new Error('Plugin UI failed to load within the host timeout'))
+          fail(pluginUiLoadError('PLUGIN_UI_LOAD_TIMEOUT', 'Plugin UI failed to load within the host timeout'))
           if (!opened.isDestroyed()) forceCloseWindow(opened)
         }, openLoadTimeout)
         timer.unref?.()
@@ -753,8 +832,12 @@ export function createPluginUiHost({
           .then(() => {
             flushPending(opened)
             finish(null)
-          }, error => {
-            finish(error instanceof Error ? error : new Error('Plugin UI failed to load'))
+          }, () => {
+            const blocked = blockedNavigations.has(opened)
+            fail(pluginUiLoadError(
+              blocked ? 'PLUGIN_UI_NAVIGATION_BLOCKED' : 'PLUGIN_UI_LOAD_FAILED',
+              blocked ? 'Plugin UI navigation was blocked by host policy' : 'Plugin UI failed to load',
+            ))
             if (!opened.isDestroyed()) forceCloseWindow(opened)
           })
       })

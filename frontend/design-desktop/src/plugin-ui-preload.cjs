@@ -1,6 +1,10 @@
 'use strict'
 const { contextBridge, ipcRenderer } = require('electron')
-if (window.top === window && window.location.protocol === 'data:') {
+const pluginUiProtocol = window.location.protocol
+// The host navigation policy admits only its sandboxed data: document and
+// manifest-granted hosted UI origins. Keep the same bridge for hosted pages so
+// their parent.postMessage handshake still reaches the plugin main script.
+if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol === 'http:' || pluginUiProtocol === 'https:')) {
   const MAX_PENDING_INCOMING = 64
   const INCOMING_FALLBACK_MS = 2000
   let incomingReady = typeof document === 'undefined' || !document

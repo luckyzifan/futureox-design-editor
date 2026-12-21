@@ -59,10 +59,15 @@ test('malformed plugin UI messages are reported and never forwarded', async () =
   handler(trustedEvent, { pluginMessage: { type: 'add-styles', config: new (class Config {})() } })
   assert.equal(sent.some(entry => entry[1]?.pluginMessage?.config !== undefined), false)
   assert.deepEqual(reported, ['plugin-ui-message'])
+  // The renderer receives one bounded notice so the panel can show a clear failure.
+  assert.deepEqual(sent.filter(entry => entry[0] === 'design-desktop:plugin-ui-notice'), [
+    ['design-desktop:plugin-ui-notice', { kind: 'message-rejected' }],
+  ])
 
-  // An oversized payload is also dropped and reported.
+  // An oversized payload is also dropped and reported without repeating the notice.
   handler(trustedEvent, { pluginMessage: { blob: 'x'.repeat(5 * 1024 * 1024) } })
   assert.deepEqual(reported, ['plugin-ui-message', 'plugin-ui-message'])
+  assert.equal(sent.filter(entry => entry[0] === 'design-desktop:plugin-ui-notice').length, 1)
 
   // A spoofed sender is rejected by the trust check without touching the reporter.
   const spoofed = { sender: windows[0].webContents, senderFrame: { url: 'data:text/html,<p>evil</p>' } }

@@ -26,6 +26,7 @@ const operations = new Map([
   ['plugin-scan', ['warn', 'Local plugin scan skipped']],
   ['plugin-refresh', ['warn', 'Local plugin refresh skipped']],
   ['plugin-ui-message', ['warn', 'A plugin UI message was dropped because it was malformed']],
+  ['plugin-ui-load', ['warn', 'A plugin UI window failed to load']],
   ['plugin-storage-reconcile', ['warn', 'Local plugin storage scope cleanup skipped']],
   ['plugin-storage-registry', ['warn', 'Local plugin storage registry could not be saved']],
   ['recent-documents-read', ['warn', 'Saved recent documents could not be read']],
