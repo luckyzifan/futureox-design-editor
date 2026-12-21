@@ -832,6 +832,7 @@ export function FigmaFontPicker({
           setDraggingFiles(false)
         }
       }}
+      data-local-drop-zone="true"
       onDrop={(e) => void handleDrop(e)}
     >
       <div className="figma-font-popover-header">

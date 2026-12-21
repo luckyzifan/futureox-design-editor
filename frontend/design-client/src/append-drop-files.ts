@@ -31,16 +31,19 @@ function droppedLayerName(fileName: string): string {
   return (base || '导入图层').slice(0, 200)
 }
 
-/** Parent one newly created page child into the frame hit at `point`, in frame
- * local coordinates, so clip, auto layout and moving the frame all include it. */
-function nestDroppedLayer(doc: DesignDocument, pageId: string, nodeId: string, point: Point) {
+/** Parent one newly created page child into the resolved frame (or the frame
+ * hit at `point`), in frame local coordinates, so clip, auto layout and moving
+ * the frame all include every file from a multi-file drop. */
+function nestDroppedLayer(doc: DesignDocument, pageId: string, nodeId: string, point: Point, targetContainerId?: string | null) {
   const page = doc.pages.find(p => p.id === pageId)
   const created = doc.nodes[nodeId]
   if (!page || !created) return
   // An appended SVG group is already a page child; a created image is not.
   // A second page reference would fail document validation and reject the import.
   if (!page.children.includes(nodeId)) page.children.push(nodeId)
-  const containerId = canvasDropFrame(doc, pageId, [nodeId], point, true)
+  const containerId = targetContainerId !== undefined
+    ? targetContainerId
+    : canvasDropFrame(doc, pageId, [nodeId], point, true)
   if (!containerId) return
   const container = doc.nodes[containerId]
   if (!container || container.children.includes(nodeId)) return
@@ -116,6 +119,7 @@ export async function appendDroppedFiles(
   const result = editor.change('导入图层', doc => {
     const currentPage = doc.pages.find(p => p.id === page)
     if (!currentPage) return
+    const targetContainerId = canvasDropFrame(doc, page, [], start, true)
     let cursorX = start.x, cursorY = start.y
     for (const item of items) {
       if (item.kind === 'image') {
@@ -123,7 +127,7 @@ export async function appendDroppedFiles(
         imageNode.name = item.name
         imageNode.fills = [{ ...paint('#ffffff'), kind: 'image', image: item.uri, fit: 'cover' }]
         doc.nodes[imageNode.id] = imageNode
-        nestDroppedLayer(doc, page, imageNode.id, { x: cursorX, y: cursorY })
+        nestDroppedLayer(doc, page, imageNode.id, start, targetContainerId)
         cursorY += item.height + spacing
       } else {
         const groups = appendDocument(doc, item.document, page, { x: cursorX, y: cursorY })
@@ -131,7 +135,7 @@ export async function appendDroppedFiles(
         for (const id of groups) {
           const group = doc.nodes[id]
           if (!group) continue
-          nestDroppedLayer(doc, page, id, { x: atX, y: cursorY })
+          nestDroppedLayer(doc, page, id, start, targetContainerId)
           atX += group.width + 120
         }
         const first = groups.length ? doc.nodes[groups[0]] : undefined

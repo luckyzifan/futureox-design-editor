@@ -2421,6 +2421,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
         <div
           ref={composerBoxRef}
+          data-local-drop-zone="true"
           className={`nomi-composer-box${dragOver ? ' is-dragover' : ''}`}
           onDragOver={event => { event.preventDefault(); setDragOver(true) }}
           onDragLeave={() => setDragOver(false)}

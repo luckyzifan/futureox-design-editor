@@ -27,6 +27,7 @@ pub struct FileAccess {
 }
 
 struct Session {
+    ref_count: usize,
     lock_file: Option<File>,
     exclusive: bool,
     readonly: bool,
@@ -128,6 +129,7 @@ impl FileSessions {
             immutable,
         } = prepared;
         if let Some(session) = self.open.get_mut(&path) {
+            session.ref_count = session.ref_count.saturating_add(1);
             session.hash = opened.hash.clone();
             session.len = len;
             session.modified = modified;
@@ -165,6 +167,7 @@ impl FileSessions {
             return Ok(opened);
         }
         let mut session = Session {
+            ref_count: 1,
             lock_file: None,
             exclusive: false,
             readonly,
@@ -230,6 +233,7 @@ impl FileSessions {
             return Ok(());
         }
         let mut session = Session {
+            ref_count: 1,
             lock_file: None,
             exclusive: false,
             readonly: false,
@@ -258,6 +262,12 @@ impl FileSessions {
     }
 
     pub(crate) fn release_normalized(&mut self, path: &Path) {
+        if let Some(session) = self.open.get_mut(path) {
+            if session.ref_count > 1 {
+                session.ref_count -= 1;
+                return;
+            }
+        }
         self.open.remove(path);
     }
 
@@ -382,5 +392,55 @@ pub(crate) fn classify(path: &Path, meta: &fs::Metadata) -> Result<(bool, bool)>
             "Cannot check whether the file is writable",
             error,
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn r5_4580_refcounted_open_and_release_preserves_lock_across_revert() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("futureox-file-session-r5-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("doc.fd");
+        fs::write(&path, b"{}").unwrap();
+
+        let make_opened = |hash: &str| OpenedDocument {
+            path: path.clone(),
+            hash: hash.to_string(),
+            document: serde_json::json!({}),
+            readonly: false,
+            immutable: false,
+            external_lock: false,
+        };
+
+        let mut sessions = FileSessions::new();
+        let p1 = prepare_admit(&path).unwrap();
+        let o1 = sessions.admit_prepared(make_opened("h1"), p1).unwrap();
+        assert!(!o1.readonly);
+        assert!(!o1.external_lock);
+
+        // Simulate Revert: open the same path a second time before releasing the old handle.
+        let p2 = prepare_admit(&path).unwrap();
+        let o2 = sessions.admit_prepared(make_opened("h2"), p2).unwrap();
+        assert!(!o2.readonly);
+        assert!(!o2.external_lock);
+
+        // Releasing the old handle decrements ref_count from 2 -> 1 without dropping the flock.
+        sessions.release_normalized(&path);
+        assert!(sessions.open.contains_key(&path));
+        assert!(sessions.write_gate_normalized(&path).is_ok());
+
+        // Second release drops the session cleanly.
+        sessions.release_normalized(&path);
+        assert!(!sessions.open.contains_key(&path));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
