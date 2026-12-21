@@ -249,6 +249,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const sessionId = editor.sessionGeneration
   const commands: Command[] = []
   const notifications: string[] = []
+  const pendingNotifications: string[] = []
   const logs: string[] = []
   let ui: PluginUiState | null = null
   let uiShown = false
@@ -1235,10 +1236,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return ops
   }
   function flushQueued() {
-    if (flushing || (!commands.length && !pluginStoreDirty)) return
+    if (flushing || (!commands.length && !pluginStoreDirty && !pendingNotifications.length)) return
     flushing = true
     const list = commands.splice(0)
     const dirty = pluginStoreDirty
+    const queuedNotices = pendingNotifications.splice(0)
     const pending = [...pendingFonts.values()]
     const nextPageSelections = new Map(pageSelections)
     try {
@@ -1246,6 +1248,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       ops.push(...compile(list, editor.state.page, nextPageSelections))
       if (dirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
       if (ops.length) batch(ops)
+      for (const message of queuedNotices) {
+        notifications.push(message)
+        editor.notify(message)
+        options.hooks?.onNotify?.(message)
+      }
       pageSelections.clear()
       for (const [pageId, selected] of nextPageSelections) pageSelections.set(pageId, selected)
       if (dirty && pluginDataEmpty(pluginStore)) pluginStore = {}
@@ -1263,6 +1270,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       dropPendingFontState(pending.map(font => font.id))
       // Never re-queue a failed batch onto commands[]; clear transient preview so
       // subsequent valid writes in a try/catch block can proceed cleanly.
+      pendingNotifications.length = 0
       pluginStoreDirty = false
       workingPreview.clear()
       markCommandsDirty()
@@ -1860,6 +1868,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       dropPendingFontState(droppedFonts)
       if (undoGroupTail) editor.rollbackCommittedEdit(undoGroupTail)
       undoGroupTail = undefined
+      pendingNotifications.length = 0
       pluginStoreDirty = false
       workingPreview.clear()
       markCommandsDirty()
@@ -1965,9 +1974,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'notify') {
         const message = shortText(body.message ?? '', 'notify', PLUGIN_LIMITS.notifyChars)
-        notifications.push(message)
-        editor.notify(message)
-        options.hooks?.onNotify?.(message)
+        if (options.sketchCompatibility) {
+          // Defer Sketch command notifications until the turn commits so a
+          // later failure/rollback never shows a premature success toast (#4565).
+          pendingNotifications.push(message)
+        } else {
+          notifications.push(message)
+          editor.notify(message)
+          options.hooks?.onNotify?.(message)
+        }
         return null
       }
       if (op === 'close') {
