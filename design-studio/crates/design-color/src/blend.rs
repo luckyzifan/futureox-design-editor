@@ -9,6 +9,64 @@ mod surface_storage_tests {
     use crate::{math::Rect, memory::Budget};
 
     #[test]
+    fn sample_rgba8_interior_texels_match_scalar_lookup_bits() {
+        let rect = Rect::new(-3, 2, 7, 5);
+        let mut surface = Surface::new(rect).unwrap();
+        for (i, pixel) in surface.pixels.iter_mut().enumerate() {
+            *pixel = Pixel([
+                ((i * 37) % 97) as f32 / 97.,
+                ((i * 53 + 7) % 89) as f32 / 89.,
+                ((i * 29 + 11) % 83) as f32 / 83.,
+                ((i * 19 + 3) % 79) as f32 / 79.,
+            ]);
+        }
+        let reference = |x: f64, y: f64| {
+            let x = x - 0.5;
+            let y = y - 0.5;
+            let (fx, fy) = (x.floor(), y.floor());
+            let (ix, iy, u, v) = (fx as i32, fy as i32, x - fx, y - fy);
+            if u == 0. && v == 0. {
+                return Pixel(
+                    surface
+                        .at(ix, iy)
+                        .0
+                        .map(|c| (c * 255.).round_ties_even() / 255.),
+                );
+            }
+            let byte = |x: i32, y: i32| {
+                surface
+                    .at(x, y)
+                    .0
+                    .map(|c| f64::from((c * 255.).round_ties_even()))
+            };
+            let (a, b, c, d) = (
+                byte(ix, iy),
+                byte(ix + 1, iy),
+                byte(ix, iy + 1),
+                byte(ix + 1, iy + 1),
+            );
+            Pixel(std::array::from_fn(|i| {
+                let top = a[i] * (1. - u) + b[i] * u;
+                let bottom = c[i] * (1. - u) + d[i] * u;
+                (top * (1. - v) + bottom * v).round_ties_even() as f32 / 255.
+            }))
+        };
+        for yi in -2..12 {
+            for xi in -5..10 {
+                for (dx, dy) in [(0.0, 0.0), (0.25, 0.5), (0.5, 0.75), (0.99, 0.01)] {
+                    let x = f64::from(xi) + dx;
+                    let y = f64::from(yi) + dy;
+                    assert_eq!(
+                        surface.sample_rgba8(x, y).0.map(f32::to_bits),
+                        reference(x, y).0.map(f32::to_bits),
+                        "sample ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn byte_surfaces_charge_actual_storage_and_cumulative_surface_work() {
         let budget = Budget::new(64);
         let template = Surface::new_in(Rect::new(0, 0, 1, 1), &budget).unwrap();
@@ -469,17 +527,22 @@ impl Surface {
                     .map(|channel| (channel * 255.).round_ties_even() / 255.),
             );
         }
-        let byte = |x, y| {
-            self.at(x, y)
-                .0
-                .map(|c| f64::from((c * 255.).round_ties_even()))
+        let (a, b, c, d) = if let Some(ps) = self.interior_texels(ix, iy) {
+            let byte = |p: Pixel| p.0.map(|c| f64::from((c * 255.).round_ties_even()));
+            (byte(ps[0]), byte(ps[1]), byte(ps[2]), byte(ps[3]))
+        } else {
+            let byte = |x, y| {
+                self.at(x, y)
+                    .0
+                    .map(|c| f64::from((c * 255.).round_ties_even()))
+            };
+            (
+                byte(ix, iy),
+                byte(ix + 1, iy),
+                byte(ix, iy + 1),
+                byte(ix + 1, iy + 1),
+            )
         };
-        let (a, b, c, d) = (
-            byte(ix, iy),
-            byte(ix + 1, iy),
-            byte(ix, iy + 1),
-            byte(ix + 1, iy + 1),
-        );
         Pixel(std::array::from_fn(|i| {
             let top = a[i] * (1. - u) + b[i] * u;
             let bottom = c[i] * (1. - u) + d[i] * u;

@@ -321,7 +321,7 @@ export function PrototypePlayer({
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
-  const source = sketch ? openingDocument : (liveDocument.nodes[state.current] ? liveDocument : openingDocument)
+  const source = liveDocument.nodes[state.current] ? liveDocument : openingDocument
   useEffect(() => {
     if (sketch || liveDocument.nodes[state.current]) return
     const remaining = orderedPageFrames(liveDocument, startPage ?? liveDocument.pages[0]?.id ?? '')
@@ -656,6 +656,16 @@ export function PrototypePlayer({
   const zoomPercent = Math.max(1, Math.round(zoom * 100))
   const width = sketch ? Math.min(viewport.width, Math.ceil(screen.width * zoom)) : figmaMetrics!.width
   const height = sketch ? Math.min(viewport.height, Math.ceil(screen.height * zoom)) : figmaMetrics!.height
+  // A device viewport can be wider/taller than the authored frame. Crop to the
+  // frame rect and center it inside the screen instead of painting page canvas
+  // or neighboring frames around it. Scrolling frames keep their viewport surface.
+  const frameScaledWidth = Math.max(1, Math.ceil(frame.width * zoom))
+  const frameScaledHeight = Math.max(1, Math.ceil(frame.height * zoom))
+  const deviceFrameCrop = device.id !== 'none' && !scrollX && !scrollY
+  const deviceFrameLeft = deviceFrameCrop ? Math.round((width - frameScaledWidth) / 2) : 0
+  const deviceFrameTop = deviceFrameCrop ? Math.round((height - frameScaledHeight) / 2) : 0
+  const contentRenderWidth = deviceFrameCrop ? frameScaledWidth : width
+  const contentRenderHeight = deviceFrameCrop ? frameScaledHeight : height
   const scaledDevice = useMemo(() => scaleDeviceMetrics(device, zoom), [device, zoom])
   // Keep the renderer viewport-sized. Only the scroll spacer grows with
   // the visible descendants, and clipped nested frames constrain that growth.
@@ -691,6 +701,27 @@ export function PrototypePlayer({
     Math.ceil(screen.width * zoom)
   const contentHeight = scrollY ? Math.max(height, Math.ceil((contentBottom - frame.y) * zoom))
     : Math.ceil(screen.height * zoom)
+  // Fixed and sticky layers sit beside the real scroll viewport, whose content
+  // box is narrower/taller than its border box when a scrollbar takes space.
+  const [scrollViewport, setScrollViewport] = useState({ width: 0, height: 0 })
+  useLayoutEffect(() => {
+    const host = scroll.current
+    if (!host) return
+    const measure = () => {
+      const next = {
+        width: host.clientWidth > 0 ? Math.min(width, host.clientWidth) : width,
+        height: host.clientHeight > 0 ? Math.min(height, host.clientHeight) : height,
+      }
+      setScrollViewport(previous => previous.width === next.width && previous.height === next.height ? previous : next)
+    }
+    measure()
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    observer?.observe(host)
+    window.addEventListener('resize', measure)
+    return () => { observer?.disconnect(); window.removeEventListener('resize', measure) }
+  }, [width, height, contentWidth, contentHeight, scrollX, scrollY, device.id])
+  const layerWidth = scrollViewport.width > 0 ? Math.min(width, scrollViewport.width) : width
+  const layerHeight = scrollViewport.height > 0 ? Math.min(height, scrollViewport.height) : height
   const entryTable = useMemo(() => new Map(entries.map(item => [item.id, item])), [entries])
   const nestedEntries = nested.ranges.size ? entryTable : undefined
   const touchPoint = useRef<{ id: number; x: number; y: number } | null>(null)
@@ -1724,8 +1755,17 @@ export function PrototypePlayer({
     const dismissOptions = (event: globalThis.PointerEvent) => {
       const details = optionsRef.current
       if (!details?.open) return
-      const target = event.target as Node | null
-      if (target && details.contains(target)) return
+      const target = event.target
+      if (target instanceof Node && details.contains(target)) return
+      // AppSelect portals its listbox outside the details subtree. Keep the
+      // popover open while the user interacts with an associated listbox.
+      const listbox = target instanceof Element ? target.closest('[role="listbox"]') : null
+      if (listbox) {
+        const ownsListbox = listbox.id !== '' && [...details.querySelectorAll('[role="combobox"][aria-controls]')]
+          .some(trigger => trigger.getAttribute('aria-controls') === listbox.id)
+        const dialog = details.closest('[role="dialog"]')
+        if (ownsListbox || (dialog && listbox.closest('[role="dialog"]') === dialog)) return
+      }
       details.open = false
     }
     document.addEventListener('pointerdown', dismissOptions, true)
@@ -2053,14 +2093,26 @@ export function PrototypePlayer({
           <div
             className="prototype-device-island"
             aria-hidden="true"
-            style={{ top: scaledDevice.islandTop, width: scaledDevice.islandWidth, height: scaledDevice.islandHeight }}
+            style={deviceOrientation === 'landscape' && device.supportsOrientation ? {
+              left: scaledDevice.islandTop + (scaledDevice.islandHeight - scaledDevice.islandWidth) / 2,
+              top: '50%',
+              width: scaledDevice.islandWidth,
+              height: scaledDevice.islandHeight,
+              transform: 'translateY(-50%) rotate(90deg)',
+            } : { left: '50%', top: scaledDevice.islandTop, width: scaledDevice.islandWidth, height: scaledDevice.islandHeight, transform: 'translateX(-50%)' }}
           />
         )}
         {device.notch === 'camera' && (
           <div
             className="prototype-device-camera"
             aria-hidden="true"
-            style={{ top: scaledDevice.cameraTop, width: scaledDevice.cameraSize, height: scaledDevice.cameraSize }}
+            style={deviceOrientation === 'landscape' && device.supportsOrientation ? {
+              left: scaledDevice.cameraTop,
+              top: '50%',
+              width: scaledDevice.cameraSize,
+              height: scaledDevice.cameraSize,
+              transform: 'translateY(-50%) rotate(90deg)',
+            } : { left: '50%', top: scaledDevice.cameraTop, width: scaledDevice.cameraSize, height: scaledDevice.cameraSize, transform: 'translateX(-50%)' }}
           />
         )}
         <div
@@ -2075,8 +2127,8 @@ export function PrototypePlayer({
             setScrollPosition(position)
           }}
           style={{
-            overflowX: scrollX || contentWidth > width ? 'auto' : 'hidden',
-            overflowY: scrollY || overflow === undefined && contentHeight > height || contentHeight > height ? 'auto' : 'hidden',
+            overflowX: scrollX || !deviceFrameCrop && contentWidth > width ? 'auto' : 'hidden',
+            overflowY: scrollY || !deviceFrameCrop && contentHeight > height ? 'auto' : 'hidden',
             width,
             height,
             position: 'relative',
@@ -2090,6 +2142,8 @@ export function PrototypePlayer({
             key={current}
             style={{
               position: 'relative',
+              left: deviceFrameCrop ? deviceFrameLeft : undefined,
+              top: deviceFrameCrop ? deviceFrameTop : undefined,
               width: contentWidth,
               height: contentHeight,
               transform: `translate(${slideOffset})`,
@@ -2101,8 +2155,8 @@ export function PrototypePlayer({
                 <StillFrame
                   document={renderedDoc}
                   pageId={page.id}
-                  width={width}
-                  height={height}
+                  width={contentRenderWidth}
+                  height={contentRenderHeight}
                   x={-frame.x * zoom - scrollPosition.left}
                   y={-frame.y * zoom - scrollPosition.top}
                   zoom={zoom}
@@ -2198,9 +2252,9 @@ export function PrototypePlayer({
           {stickySplit && <div data-testid="prototype-sticky-layer"
             data-sticky-node={stickySplit.layers[0]?.id}
             data-sticky-screen={String(scrollY ? computeStickyScreenTop(stickySplit.layers[0].naturalY, stickySplit.layers[0].maxY, scrollPosition.top / zoom) : stickySplit.layers[0].naturalY)}
-            style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 1, overflow: 'hidden' }}>
+            style={{ position: 'absolute', left: 0, top: 0, width: layerWidth, height: layerHeight, pointerEvents: 'none', zIndex: 1, overflow: 'hidden' }}>
             <div aria-hidden="true" style={{ position: 'absolute', inset: 0 }}>
-              <StillFrame document={stickyView ?? stickySplit.sticky} pageId={page.id} width={width} height={height}
+              <StillFrame document={stickyView ?? stickySplit.sticky} pageId={page.id} width={layerWidth} height={layerHeight}
                 x={-frame.x * zoom} y={-frame.y * zoom} zoom={zoom} transparent />
             </div>
             {stickySplit.layers.flatMap(layer => {
@@ -2256,9 +2310,9 @@ export function PrototypePlayer({
               return [...stickyVideos, ...stickyHotspots]
             })}
           </div>}
-          {fixedViews && <div data-testid="prototype-fixed-layer" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2 }}>
+          {fixedViews && <div data-testid="prototype-fixed-layer" style={{ position: 'absolute', left: 0, top: 0, width: layerWidth, height: layerHeight, pointerEvents: 'none', zIndex: 2, overflow: 'hidden' }}>
             <div aria-hidden="true" style={{ position: 'absolute', inset: 0 }}>
-              <StillFrame document={fixedViews.fixed} pageId={page.id} width={width} height={height}
+              <StillFrame document={fixedViews.fixed} pageId={page.id} width={layerWidth} height={layerHeight}
                 x={-frame.x * zoom} y={-frame.y * zoom} zoom={zoom} transparent />
             </div>
             {(fixedEntries ?? [])
@@ -2491,7 +2545,7 @@ export function PrototypePlayer({
               onChange={next => { setDisplayMode(next); closeButton.current?.focus() }}
             />}
             {nativePreview && <details ref={optionsRef} className="prototype-window-settings">
-              <summary aria-label={locale === 'en' ? 'Preview Options' : '预览选项'}><Ellipsis size={17} /></summary>
+              <summary aria-label={locale === 'en' ? 'Preview Options' : '预览选项'}><SlidersHorizontal size={16} /></summary>
               <div>
                 <label><input type="checkbox" checked={nativePreview.follow} data-testid="prototype-follow"
                   onChange={event => nativePreview.onFollow(event.target.checked)} />{locale === 'en' ? 'Follow Selection' : '跟随选择'}</label>

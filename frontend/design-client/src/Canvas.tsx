@@ -94,7 +94,7 @@ import { useUtilityTools, translateVertices, type BoardPlacement } from './utili
 import { boardObjects, boardTextEntryTarget, nextStickyNoteBounds, stickyNoteRootForText } from './board-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
-import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
+import { getShortcutProfile, isShortcutProfileExplicit, useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { shortcutReferenceChord } from './shortcut-reference-chord'
 import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from './shortcut-reference-session'
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
@@ -222,6 +222,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const view = cameraFreeFlag ? editor.state.view : (shell.state as EditorState).view
   const state = cameraFreeFlag ? { ...shell.state, view } as EditorState : shell.state
   const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder, figmaMaskOutlines } = useInterfacePreferences()
+  const shortcutProfile = useShortcutProfile(), shortcutProfileMode = useShortcutProfileMode()
+  const outlineExitKey = shortcutLabel('toggle-outlines', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' })
   const { paper } = useSketchAppearance()
   const hideSelection = uiMode === 'sketch' && !sketchOutlines
   const componentDrag = useSyncExternalStore(subscribeComponentDrag, componentDragSnapshot, componentDragSnapshot)
@@ -1824,7 +1826,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (drag.current?.kind === 'parameter' && drag.current.parameter === 'rectangleCorner') return
     if (!client || !displayedSnapshot || drag.current || pencil.current || textEdit ||
         performance.now() < navigationUntil.current || uiMode === 'figma' && space.current) {
-      editor.hoverLayer(null, 'canvas', true)
+      editor.hoverLayer(null, 'canvas', !!client) // without a canvas pointer, keep a layer-tree hover (#4761)
       return
     }
     let rect = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' ? hostRect.current : null
@@ -3518,7 +3520,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     if (d.creationTool === 'hotspot') {
       const box = result.click && d.hotspotBounds ? d.hotspotBounds : result.bounds
-      result.node.name = presentChrome('热点', locale)
+      result.node.name = presentChrome('热区', locale)
       result.node.width = Math.max(.01, box.width)
       result.node.height = Math.max(.01, box.height)
       result.node.transform = [1, 0, 0, 1, box.x, box.y]
@@ -6748,7 +6750,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             type="button"
             onClick={() => editor.set({ outlines: false })}
           >
-            {locale === 'en' ? 'Exit (Shift+O)' : '退出 (Shift+O)'}
+            {locale === 'en' ? 'Exit' : '退出'}{outlineExitKey ? ` (${outlineExitKey})` : ''}
           </button>
         </div>
       )}

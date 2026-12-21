@@ -184,10 +184,17 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   tools.set('set-tool-arrow', 'Shift+L')
   tools.set('set-tool-pencil', 'Shift+P')
   const sketchMacSelection = uiMode === 'sketch' && profile === 'sketch-like' && platform === 'mac'
-  const bindings = common.filter(binding => (uiMode !== 'sketch' || binding.command !== 'select-matching') &&
-    (!sketchMacSelection || binding.command !== 'select-inverse'))
-    .map(binding => ({ ...binding }))
   const useSketchProfile = layout.profileExplicit ? profile === 'sketch-like' : (uiMode === 'sketch' || (!uiMode && profile === 'sketch-like'))
+  const sketchModeChrome = uiMode === 'sketch' && useSketchProfile
+  const bindings = common.filter(binding =>
+    (uiMode !== 'sketch' || binding.command !== 'select-matching') &&
+    (!sketchMacSelection || binding.command !== 'select-inverse') &&
+    // Figma's frame-selection chord does not belong to the Sketch layout, and
+    // macOS Sketch uses ⌘Y for Create Component. Windows/Linux keep the native
+    // Ctrl+Alt+K menu chord (#4752).
+    (!sketchModeChrome || (binding.command !== 'frame-selection' &&
+      !(platform === 'mac' && binding.command === 'create-component'))))
+    .map(binding => ({ ...binding }))
   if (useSketchProfile) {
     for (const command of ['set-tool-brush', 'set-tool-annotate']) tools.delete(command)
   } else bindings.push(...figmaBindings, {
@@ -232,7 +239,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     { command: 'section-selection', combo: 'Ctrl+S' },
     { command: 'toggle-pixel-snapping', combo: 'Ctrl+Mod+X' },
     { command: 'round-to-pixel', combo: 'Mod+Shift+P' },
-    { command: 'paste-properties-with-corners', combo: 'Ctrl+Alt+Mod+V' },
+    { command: 'paste-properties-no-corners', combo: 'Ctrl+Alt+Mod+V' },
     { command: 'paste-as-rich-text', combo: 'Alt+Shift+Mod+V', physicalCode: 'KeyV' },
     { command: 'duplicate-behind', combo: 'Mod+Shift+D' },
     { command: 'sketch-refresh-data', combo: 'Ctrl+Shift+D' },
@@ -256,8 +263,12 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     tools.set('set-tool-section', 'S')
     tools.set('set-tool-graphic', 'G')
     tools.set('set-tool-rounded-rectangle', 'U')
+    // Outline view remains available in Sketch mode; its advertised exit chord
+    // must exist in the profile so the banner and menus stay truthful.
+    bindings.push({ command: 'toggle-outlines', combo: 'Shift+O' })
     if (uiMode === 'sketch') {
       bindings.push({ command: 'sketch-create-interaction', combo: 'I' })
+      bindings.push({ command: 'sketch-replace-with-component', combo: 'Alt+Mod+R', physicalCode: 'KeyR' })
       bindings.push({ command: 'open-sketch-components', combo: 'C' }, { command: 'open-sketch-components', combo: 'Y' })
       bindings.push({ command: 'auto-pin-selection', combo: 'Shift+A' }, { command: 'auto-pin-contents', combo: 'Alt+Shift+A' })
       bindings.push({ command: 'toggle-sketch-borders', combo: 'Shift+B' })

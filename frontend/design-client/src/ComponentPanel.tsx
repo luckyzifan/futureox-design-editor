@@ -280,13 +280,13 @@ function SketchSymbolOverridesSection({
   return (
     <div className="sketch-symbol-overrides" data-testid="sketch-symbol-overrides">
       <div className="sketch-symbol-overrides-header">
-        <h4>{en ? 'Overrides' : '覆写内容'}</h4>
+        <h4>{en ? 'Overrides' : '覆盖内容'}</h4>
         {hasAnyOverride && (
           <button
             type="button"
             className="text-button"
             data-testid="sketch-reset-overrides"
-            aria-label={en ? 'Reset all overrides' : '重置全部覆写'}
+            aria-label={en ? 'Reset all overrides' : '重置全部覆盖'}
             onClick={() => editor.resetInstance(instance.id)}
           >
             <RotateCcw size={12} aria-hidden="true" />
@@ -308,7 +308,7 @@ function SketchSymbolOverridesSection({
                 <label className="component-text">
                   <span>{child.name}</span>
                   <DraftInput
-                    aria-label={en ? `Text override ${child.name}` : `文本覆写 ${child.name}`}
+                    aria-label={en ? `Text override ${child.name}` : `文本覆盖 ${child.name}`}
                     value={child.text}
                     disabled={instance.locked}
                     onCommit={next => editor.setSketchTextOverride(child.id, next)}
@@ -331,7 +331,7 @@ function SketchSymbolOverridesSection({
               <label className="labeled-select">
                 <span>{child.name}</span>
                 <select
-                  aria-label={en ? `Symbol override ${child.name}` : `嵌套组件覆写 ${child.name}`}
+                  aria-label={en ? `Symbol override ${child.name}` : `嵌套组件覆盖 ${child.name}`}
                   value={child.visible ? child.instance.componentId : '__none__'}
                   disabled={instance.locked}
                   onChange={e => {
@@ -396,7 +396,7 @@ function SketchSymbolOverridesSection({
               <label className="labeled-select">
                 <span>{en ? `${child.name} text style` : `${child.name} 文本样式`}</span>
                 <select
-                  aria-label={en ? `Text style override ${child.name}` : `文本样式覆写 ${child.name}`}
+                  aria-label={en ? `Text style override ${child.name}` : `文本样式覆盖 ${child.name}`}
                   value={child.styleRefs?.textStyle ?? ''}
                   disabled={instance.locked}
                   onChange={e => {
@@ -425,7 +425,7 @@ function SketchSymbolOverridesSection({
               <label className="labeled-select">
                 <span>{en ? `${child.name} layer style` : `${child.name} 图层样式`}</span>
                 <select
-                  aria-label={en ? `Layer style override ${child.name}` : `图层样式覆写 ${child.name}`}
+                  aria-label={en ? `Layer style override ${child.name}` : `图层样式覆盖 ${child.name}`}
                   value={child.styleRefs?.fills ?? ''}
                   disabled={instance.locked}
                   onChange={e => {
@@ -456,7 +456,7 @@ function SketchSymbolOverridesSection({
               <label className="labeled-select">
                 <span>{en ? `${child.name} color variable` : `${child.name} 颜色变量`}</span>
                 <select
-                  aria-label={en ? `Color variable override ${child.name}` : `颜色变量覆写 ${child.name}`}
+                  aria-label={en ? `Color variable override ${child.name}` : `颜色变量覆盖 ${child.name}`}
                   value={child.bindings?.['fills.0.color'] ?? ''}
                   disabled={instance.locked}
                   onChange={e => {
@@ -762,7 +762,7 @@ export function ComponentPanel({
           )}
           {sketch && masterDescendants.length > 0 && (
             <details className="sketch-manage-overrides" data-testid="sketch-manage-overrides">
-              <summary>{locale === 'en' ? 'Manage Overrides' : '管理可覆写项'}</summary>
+              <summary>{locale === 'en' ? 'Manage Overrides' : '管理可覆盖项'}</summary>
               {masterDescendants.map(child => {
                 const key = child.componentKey ?? child.id
                 const allowed = !(n.component!.disabledOverrides ?? []).includes(key)
@@ -770,7 +770,7 @@ export function ComponentPanel({
                   <label key={child.id} className="check-row">
                     <input
                       type="checkbox"
-                      aria-label={locale === 'en' ? `Allow override ${child.name}` : `允许覆写 ${child.name}`}
+                      aria-label={locale === 'en' ? `Allow override ${child.name}` : `允许覆盖 ${child.name}`}
                       checked={allowed}
                       onChange={event => {
                         const allow = event.currentTarget.checked
@@ -780,7 +780,7 @@ export function ComponentPanel({
                           else disabled.add(key)
                           if (disabled.size) node.component!.disabledOverrides = [...disabled]
                           else delete node.component!.disabledOverrides
-                        }, '设置可覆写项')
+                        }, '设置可覆盖项')
                       }}
                     />
                     {child.name}

@@ -608,7 +608,7 @@ export function SketchStyleSections({
                   { value: '', label: tr('＋ 添加') },
                   {
                     value: 'fade',
-                    label: en ? 'Fade' : '淡化',
+                    label: en ? 'Fade' : '渐隐',
                     disabled: !canUseSketchFade(n) || !!n.sketchFade || !!readSketchNodeBinding(doc, n, 'sketchSourceFade'),
                   },
                   ...SKETCH_BLUR_ADD_KINDS.map(kind => ({
@@ -619,7 +619,7 @@ export function SketchStyleSections({
                 ]}
                 onChange={value => {
                   if (value === 'fade') {
-                    update(target => { target.sketchFade = defaultSketchFade() }, '添加淡化')
+                    update(target => { target.sketchFade = defaultSketchFade() }, '添加渐隐')
                     editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
                   } else if (value) {
                     addBlurKind(value as typeof SKETCH_BLUR_ADD_KINDS[number])

@@ -121,7 +121,7 @@ describe('PR 3 (#2113): Styles, Effects, Gradient, Glass & Plus-Darker parity', 
       },
     }
     interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
-    const { host } = mount(
+    const { host, rerender } = mount(
       <GlassEffectPanel
         effect={fx}
         mode="sketch"
@@ -138,6 +138,13 @@ describe('PR 3 (#2113): Styles, Effects, Gradient, Glass & Plus-Darker parity', 
     expect(fx.glass.material).toBe('tinted')
     expect(host.querySelector('[aria-label="Light angle"]')).toBeTruthy()
     expect(host.querySelector('[aria-label="Specular %"]')).toBeTruthy()
+
+    // #4742 Chinese Sketch labels are pure Chinese with no mixed English suffixes.
+    act(() => { interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' }) })
+    rerender(<GlassEffectPanel effect={fx} mode="sketch" styleScale={1}
+      openOnCreate={false} onOpened={() => {}} onChange={apply => apply(fx)} />)
+    const zhSelect = host.querySelector<HTMLSelectElement>('select[aria-label="玻璃材质"]')!
+    expect([...zhSelect.options].map(option => option.textContent)).toEqual(['清透', '染色', '自定义'])
   })
 })
 
@@ -289,6 +296,12 @@ describe('PR 3 (#2114): Sketch Symbol Overrides, Variable Bindings, Component Au
     act(() => { interfacePreference.set({ uiMode: 'sketch', locale: 'en' }) })
     rerender(<ComponentPanel editor={editor} node={editor.state.doc.nodes[inst.id]} ids={[inst.id]} />)
     expect(host.querySelector('[data-testid="sketch-symbol-overrides"]')).toBeTruthy()
+    act(() => { interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' }) })
+    rerender(<ComponentPanel editor={editor} node={editor.state.doc.nodes[inst.id]} ids={[inst.id]} />)
+    expect(host.textContent).toContain('覆盖内容')
+    expect(host.textContent).not.toContain('覆写')
+    act(() => { interfacePreference.set({ uiMode: 'sketch', locale: 'en' }) })
+    rerender(<ComponentPanel editor={editor} node={editor.state.doc.nodes[inst.id]} ids={[inst.id]} />)
     const textOverride = host.querySelector<HTMLInputElement>('input[aria-label="Text override Label"]')!
     expect(textOverride).toBeTruthy()
     const materializedLabel = Object.values(editor.state.doc.nodes).find(

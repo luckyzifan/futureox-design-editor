@@ -99,7 +99,7 @@ test('hotspot Link to and the no-selection hint keep their existing behavior', a
     editor.select([])
     root.render(<SketchInteractionPanel editor={editor} doc={editor.state.doc} selection={editor.state.selection} armed={true} />)
   })
-  expect(document.querySelector('.sketch-interaction-panel')?.textContent).toContain('在画布上拖动以绘制热点')
+  expect(document.querySelector('.sketch-interaction-panel')?.textContent).toContain('在画布上拖动以绘制热区')
   expect(editor.state.version).toBe(version)
   await act(async () => {
     root.render(<SketchInteractionPanel editor={editor} doc={editor.state.doc} selection={editor.state.selection} armed={false} />)

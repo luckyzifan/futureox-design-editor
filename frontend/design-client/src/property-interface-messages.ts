@@ -23,6 +23,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "深海": "Ocean",
   "蜜桃": "Peach",
   "网格渐变控制面板": "Mesh gradient pad",
+  "网格渐变预设": "Mesh gradient presets",
   "网格顶点": "Mesh vertex",
   "网格顶点颜色": "Mesh vertex color",
   "顶点 X %": "Vertex X %",
@@ -39,6 +40,12 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "填充混合模式": "Fill blend mode",
   "填充选项": "Fill options",
   "描边选项": "Stroke options",
+  "描边颜色": "Stroke color",
+  "描边不透明度": "Stroke opacity",
+  "边框颜色": "Border color",
+  "边框不透明度": "Border opacity",
+  "边框选项": "Border options",
+  "边框位置": "Border position",
   "渐变角度": "Gradient angle",
   "翻转渐变": "Reverse gradient",
   "旋转渐变 90°": "Rotate gradient 90°",
@@ -127,12 +134,14 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "启用": "Enable",
   "移除全部填充": "Remove all fills",
   "移除全部描边": "Remove all borders",
+  "移除全部边框": "Remove all borders",
   "移除全部效果": "Remove all effects",
   "添加填充": "Add fill",
   "无填充": "No fill",
   "描边": "Stroke",
   "边框": "Borders",
   "添加描边": "Add stroke",
+  "添加边框": "Add border",
   "粗细": "Width",
   "四边描边": "Individual strokes",
   "全部": "All",
@@ -229,11 +238,16 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "跨行": "Row span",
   "父画板尺寸约束": "Constraints",
   "按住 Option 修改此轴的钉扎": "Hold Option to change pins on this axis",
+  "按住 Option 修改此轴的固定": "Hold Option to change pins on this axis",
   "自动固定选区": "Auto Pin Selection",
   "钉扎操作": "Pinning actions",
+  "固定操作": "Pinning actions",
   "钉扎全部边": "Pin All",
+  "固定全部边": "Pin All",
   "取消全部钉扎": "Pin None",
+  "取消全部固定": "Pin None",
   "恢复默认钉扎": "Reset to Default",
+  "恢复默认固定": "Reset to Default",
   "比例缩放": "Scale",
   "布局网格": "Layout grid",
   "布局辅助线": "Layout guide",
@@ -295,6 +309,8 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "固定尺寸": "Fixed size",
   "布局与组件": "Layout and components",
   "添加自动布局": "Add auto layout",
+  "添加层叠布局": "Add Stack Layout",
+  "移除层叠布局": "Remove Stack Layout",
   "创建组件": "Create component",
   "组合为变体": "Combine as variants",
   "字体": "Font",
@@ -936,6 +952,11 @@ const figmaPropertyEnglish: Readonly<Record<string, string>> = Object.freeze({
 /** Sketch 2025/2026 labels that differ from the Figma-oriented catalog. */
 const sketchPropertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "描边": "Border",
+  "边框": "Border",
+  "边框颜色": "Border color",
+  "边框不透明度": "Border opacity",
+  "边框选项": "Border options",
+  "边框位置": "Border position",
   "添加描边": "Add border",
   "内容自适应": "Fit",
   "填满容器": "Fill",
@@ -1024,8 +1045,8 @@ export function propertyOwnerLabel(name: string, locale: InterfaceLocale) { retu
 export function propertyLayerCount(count: number, locale: InterfaceLocale) { return locale === 'en' ? `${count} ${count === 1 ? 'layer' : 'layers'}` : `${count} 个图层` }
 
 /** Source labels here are generated UI metadata, never authored node/font text. */
-export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index: number, suffix: string, locale: InterfaceLocale) {
-  const titles = { fills: '填充', strokes: '描边', effects: '效果' }
+export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index: number, suffix: string, locale: InterfaceLocale, uiMode: UiMode = 'figma') {
+  const titles = { fills: '填充', strokes: uiMode === 'sketch' ? '边框' : '描边', effects: '效果' }
   if (locale !== 'en') return `${titles[field]} ${index + 1}${suffix}`
   const details: Record<string, string> = {
     '颜色': 'color', '不透明度 %': 'opacity %', '混合模式': 'blend mode', '渐变角度': 'gradient angle',
@@ -1037,8 +1058,8 @@ export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index
     '纹理宽': 'texture width', '纹理高': 'texture height',
   }
   const stop = /^色标 (\d+)$/.exec(suffix), offset = /^色标位置 (\d+) %$/.exec(suffix)
-  const detail = stop ? `color stop ${stop[1]}` : offset ? `color stop ${offset[1]} position %` : details[suffix] ?? translateProperty(suffix, locale)
-  return `${translateProperty(titles[field], locale)} ${index + 1}${detail ? ` ${detail}` : ''}`
+  const detail = stop ? `color stop ${stop[1]}` : offset ? `color stop ${offset[1]} position %` : details[suffix] ?? translateProperty(suffix, locale, uiMode)
+  return `${translateProperty(titles[field], locale, uiMode)} ${index + 1}${detail ? ` ${detail}` : ''}`
 }
 
 export type PropertyStatus = string | { zh: string; en: string }

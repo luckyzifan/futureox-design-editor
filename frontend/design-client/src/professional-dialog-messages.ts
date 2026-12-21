@@ -3,6 +3,7 @@ import { interfacePreference, useInterfacePreferences, type InterfaceLocale, typ
 import { getDateTimeFormat } from './intl-text'
 import { translateRuntimeError } from './runtime-error-i18n'
 import { surfaceEnglish } from './surface-dialog-catalog'
+import { translateAgentRuntimeText } from './design-ai/agent-runtime-i18n'
 /** Display-only allowlist. Never translate authored names, history labels or core identifiers. */
 const english: Readonly<Record<string, string>> = Object.freeze({
   "溢出滚动": "Overflow",
@@ -11,6 +12,20 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "垂直滚动": "Vertical",
   "双向滚动": "Both directions",
   "形状构建器": "Shape builder",
+  "形状生成器": "Shape builder",
+  "界面渲染出现异常": "Interface rendering error",
+  "当前视图未能完成渲染，未保存的更改仍可尝试恢复。请点击重试或重新加载界面。": "The current view could not finish rendering. Unsaved changes may still be recoverable. Retry or reload the interface.",
+  "动画面板": "Animation panel",
+  "大文档工作区": "Large document workspace",
+  "设计助手": "Design assistant",
+  "原型预览": "Prototype preview",
+  "文档历史": "Document history",
+  "检查设计": "Check designs",
+  "组件目录": "Component catalog",
+  "插件面板": "Plugin panel",
+  "GPU 内存面板": "GPU memory panel",
+  "渲染性能面板": "Rendering performance panel",
+  "帧节奏": "Frame pacing",
   "关闭形状构建器": "Close shape builder",
   "拖过要合并的区域，或按住 Alt / Option 拖选要删除的区域。应用时可一次撤销。": "Drag across regions to merge, or hold Alt / Option to select regions to delete. Applying creates one undo step.",
   "可选择的形状区域": "Selectable shape regions",
@@ -228,6 +243,8 @@ export function translateProfessional(source: string, locale: InterfaceLocale = 
   // before paying for all dynamic regex patterns.
   const phrase = presentChromePhrase(source)
   if (phrase !== undefined) return phrase
+  const runtime = translateAgentRuntimeText(source, locale)
+  if (runtime !== source) return runtime
   if (!hasHan(source)) return source
   for (const { pattern, format } of dynamicPatterns) {
     const match = pattern.exec(source)
@@ -586,6 +603,11 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '修改属性': 'Edit Properties',
   '修改约束': 'Edit Constraints',
   '修改钉扎': 'Edit Constraints',
+  '修改固定': 'Edit Constraints',
+  '重置固定': 'Reset Pins to Default',
+  '允许组件覆盖': 'Allow Overrides',
+  '禁用组件覆盖': 'Disable Overrides',
+  '设置可覆盖项': 'Set Overridable Properties',
   '修改尺寸模式': 'Edit Sizing Mode',
   '修改填充': 'Edit Fill',
   '修改描边': 'Edit Stroke',
@@ -651,6 +673,7 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '路径偏移距离': 'Offset Path',
   '粘贴属性': 'Paste Properties',
   '粘贴样式': 'Paste Style',
+  '粘贴样式而不保留角': 'Paste Style without Corners',
   '粘贴样式及圆角': 'Paste Style and Corners',
   '粘贴图层': 'Paste Layers',
   '放置粘贴图层': 'Paste Layers',
@@ -701,6 +724,11 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '添加淡化': 'Add Fade',
   '调整淡化': 'Adjust Fade',
   '添加淡化色标': 'Add Fade Stop',
+  '添加渐隐': 'Add Fade',
+  '移除渐隐': 'Remove Fade',
+  '修改渐隐': 'Edit Fade',
+  '调整渐隐': 'Adjust Fade',
+  '添加渐隐色标': 'Add Fade Stop',
   '添加玻璃效果': 'Add Glass Effect',
   '移除全部效果': 'Remove All Effects',
   '移除矢量笔刷': 'Remove Vector Brush',

@@ -185,9 +185,9 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
                 })
               }}
             >
-              <option value="clear">{locale === 'en' ? 'Clear' : '清透 (Clear)'}</option>
-              <option value="tinted">{locale === 'en' ? 'Tinted' : '染色 (Tinted)'}</option>
-              <option value="custom">{locale === 'en' ? 'Custom' : '自定义 (Custom)'}</option>
+              <option value="clear">{locale === 'en' ? 'Clear' : '清透'}</option>
+              <option value="tinted">{locale === 'en' ? 'Tinted' : '染色'}</option>
+              <option value="custom">{locale === 'en' ? 'Custom' : '自定义'}</option>
             </select>
           </label>
           {(glass.material ?? 'custom') !== 'clear' && (

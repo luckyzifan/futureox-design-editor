@@ -42,11 +42,15 @@
 }
 .design-agent-panel {
   width: 100%;
-  max-height: none;
+  max-height: 100%;
   height: 100%;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
   container-type: inline-size;
   container-name: design-agent;
 }
@@ -325,21 +329,30 @@
 }
 .nomi-sys-list li {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
+  min-width: 0;
   padding: 4px 6px;
   border-radius: var(--cd-radius-xs);
   background: var(--cd-color-surface);
   font-size: 11px;
 }
+.nomi-sys-list li > div { flex: 1 1 0; min-width: 0; }
+.nomi-sys-list li strong { overflow-wrap: anywhere; }
 .nomi-sys-badge {
+  flex: 0 0 auto;
+  max-width: 100%;
   padding: 1px 6px;
   border-radius: var(--cd-radius-full);
   background: var(--cd-color-accent-soft);
   color: var(--cd-color-accent-strong);
   font-size: 10px;
   font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ==========================================================================
@@ -585,7 +598,9 @@
 
 .nomi-composer-bar { display: flex; align-items: flex-end; gap: 5px; min-height: 28px; min-width: 0; }
 .nomi-composer-left { display: flex; flex: 1 1 0; align-items: center; gap: 4px; min-width: 0; flex-wrap: wrap; }
-.nomi-composer-right { display: flex; flex: none; align-items: center; gap: 5px; }
+.nomi-composer-right { display: flex; flex: none; align-items: center; gap: 5px; min-width: 0; }
+.nomi-composer-right .nomi-model-picker { min-width: 0; }
+.nomi-composer-right .nomi-model-trigger { max-width: 170px; }
 
 .nomi-icon-btn {
   width: 24px;
@@ -1541,14 +1556,17 @@
   .design-agent-panel .nomi-composer-box textarea { min-height: 34px; max-height: 96px; }
 }
 
-/* Sketch's docked 262px inspector: secondary chrome used to consume >680px of
- * a 900px window, leaving the conversation viewport ~140px. Compact the top
- * metadata, hide the secondary import/compare drawer, keep the composer at or
- * below 32% and reserve at least half of the panel for the conversation. */
+/* Docked narrow assistant panels (240px Figma sidebar / 262px Sketch inspector):
+ * compact the header and top metadata, keep the conversation at least half of
+ * the panel, and split the composer toolbar into two rows so Send and the model
+ * picker can never be pushed out of the viewport (#4753, #4760). */
 @container design-agent (max-width: 300px) {
-  .design-agent-header { gap: 2px; padding: 4px 6px; }
-  .design-agent-header h2 { font-size: 12px; gap: 4px; }
-  .design-agent-header button { min-height: 22px; padding: 1px 5px; font-size: 11px; }
+  .design-agent-header { gap: 1px; padding: 3px 4px; overflow: hidden; }
+  .design-agent-header h2 { font-size: 11px; gap: 2px; }
+  .design-agent-header h2 > svg { width: 11px; height: 11px; flex: none; }
+  .design-agent-header button { min-height: 22px; padding: 1px 3px; font-size: 10.5px; }
+  .design-agent-header button.nomi-header-icon-btn { padding: 1px 3px !important; }
+  .design-agent-header button > svg { width: 11px; height: 11px; }
   .design-agent-target, .design-agent-mode { margin: 4px 8px 0; }
   .design-agent-mode {
     padding: 3px 7px;
@@ -1578,16 +1596,26 @@
   .design-agent-panel .design-ai-actions button { min-height: 26px; padding: 3px 7px; font-size: 11px; }
   .design-agent-panel .nomi-composer-box { padding: 6px 6px 5px 7px; gap: 4px; }
   .design-agent-panel .nomi-composer-box textarea { min-height: 34px; max-height: 72px; }
-  .nomi-composer-bar { gap: 4px; }
+  .nomi-composer-bar { flex-wrap: wrap; align-items: center; gap: 4px; }
   .nomi-composer-left {
+    flex: 1 0 100%;
+    order: 1;
     flex-wrap: nowrap;
     overflow-x: auto;
     overflow-y: hidden;
+    overscroll-behavior: contain;
     scrollbar-width: none;
     padding-bottom: 1px;
   }
   .nomi-composer-left::-webkit-scrollbar { display: none; }
   .nomi-composer-left > * { flex: none; }
+  .nomi-composer-left .nomi-pill-btn { height: 22px; padding: 0 5px; font-size: 10.5px; max-width: 118px; }
+  .nomi-composer-left .nomi-icon-btn { width: 22px; height: 22px; }
+  .nomi-composer-right { flex: 1 0 100%; order: 2; min-width: 0; gap: 4px; }
+  .nomi-composer-right .nomi-model-picker { flex: 1 1 0; min-width: 0; display: flex; }
+  .nomi-composer-right .nomi-model-trigger { width: 100%; max-width: 100%; min-width: 0; height: 24px; }
+  .nomi-composer-right :is(.nomi-ctx-ring-wrap, .nomi-model-picker .nomi-mini-tag) { flex: none; }
+  .nomi-composer-right .nomi-send-btn { flex: none; height: 26px; padding: 0 9px; }
   .nomi-context-pill-bar {
     flex-wrap: nowrap;
     max-height: none;
@@ -1601,6 +1629,9 @@
   .nomi-context-pill-bar::-webkit-scrollbar { display: none; }
   .nomi-layer-pill { max-width: 150px; }
   .nomi-attach-thumb { max-width: 72px; }
+  .nomi-sys-list li { flex-wrap: wrap; }
+  .nomi-sys-list li > div { flex: 1 1 96px; }
+  .nomi-sys-badge { white-space: nowrap; }
 }
 
 /* Nomi Quota & Budget Cards Grid */

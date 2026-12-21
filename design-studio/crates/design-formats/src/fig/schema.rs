@@ -2,6 +2,7 @@
 use super::{EncodePlan, Error, FieldDef, TypeDef, Writer, encode_schema, encode_value};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 
 const FIG_KIWI_VERSION: u32 = 106;
 
@@ -30,7 +31,7 @@ pub const OPEN_TYPE_FEATURES: [&str; 229] = [
     "CV99",
 ];
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct ExportSchemaFeatures {
     extended_text: bool,
     text_typography: bool,
@@ -56,6 +57,26 @@ struct ExportSchemaFeatures {
     frame_overlay: bool,
     target_aspect_ratio: bool,
     draw_features: bool,
+}
+
+fn cached_export_schema(features: ExportSchemaFeatures) -> Arc<(Vec<TypeDef>, Vec<u8>)> {
+    static CACHE: LazyLock<Mutex<HashMap<ExportSchemaFeatures, Arc<(Vec<TypeDef>, Vec<u8>)>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    if let Ok(cache) = CACHE.lock()
+        && let Some(entry) = cache.get(&features)
+    {
+        return entry.clone();
+    }
+    let types = build_export_schema(features);
+    let bytes = encode_schema(&types);
+    let deflated = miniz_oxide::deflate::compress_to_vec(&bytes, 6);
+    let entry = Arc::new((types, deflated));
+    if let Ok(mut cache) = CACHE.lock()
+        && cache.len() < 32
+    {
+        cache.entry(features).or_insert_with(|| entry.clone());
+    }
+    entry
 }
 
 const SKETCH_SEMANTIC_HINTS: [(&str, &str); 5] = [
@@ -2666,17 +2687,15 @@ pub fn encode_snapshot(
             features.draw_features = true;
         }
     });
-    let types = build_export_schema(features);
-    let schema_bytes = encode_schema(&types);
-    let schema_deflated = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);
-    let msg_bytes = encode_export_message(&types, node_changes, blobs)?;
+    let schema = cached_export_schema(features);
+    let msg_bytes = encode_export_message(&schema.0, node_changes, blobs)?;
     let msg_deflated = miniz_oxide::deflate::compress_to_vec(&msg_bytes, 6);
 
-    let mut canvas_fig = Vec::with_capacity(20 + schema_deflated.len() + msg_deflated.len());
+    let mut canvas_fig = Vec::with_capacity(20 + schema.1.len() + msg_deflated.len());
     canvas_fig.extend_from_slice(b"fig-kiwi");
     canvas_fig.extend_from_slice(&FIG_KIWI_VERSION.to_le_bytes());
-    canvas_fig.extend_from_slice(&(schema_deflated.len() as u32).to_le_bytes());
-    canvas_fig.extend_from_slice(&schema_deflated);
+    canvas_fig.extend_from_slice(&(schema.1.len() as u32).to_le_bytes());
+    canvas_fig.extend_from_slice(&schema.1);
     canvas_fig.extend_from_slice(&(msg_deflated.len() as u32).to_le_bytes());
     canvas_fig.extend_from_slice(&msg_deflated);
     Ok(canvas_fig)
@@ -2760,6 +2779,9 @@ mod schema_ordinals {
         .expect("snapshot with aspect ratio");
         assert!(!without.is_empty());
         assert!(!with.is_empty());
+        let repeated = encode_snapshot(vec![serde_json::json!({"name": "Plain"})], &[], false)
+            .expect("cached schema snapshot");
+        assert_eq!(without, repeated);
     }
 
     #[test]

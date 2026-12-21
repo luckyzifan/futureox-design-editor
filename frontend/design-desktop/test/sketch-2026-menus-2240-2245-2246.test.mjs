@@ -256,10 +256,10 @@ test('Issues #2240, #2245, #2246: Sketch 2026.4.1 File/View/Insert/Layer menus, 
       ['Frame Templates', 'sketch-assets-frames'],
       ['Graphic Templates', 'sketch-assets-graphics'],
     ]
-    for (const [label, cmd] of expectedAssets) {
+    for (const [index, [label, cmd]] of expectedAssets.entries()) {
       const item = viewSub.find(entry => entry.label === label)
       assert.ok(item, `View > ${label}`)
-      assert.equal(item.accelerator, undefined)
+      assert.equal(item.accelerator, index === 4 ? 'Command+5' : index === 5 ? 'Command+6' : undefined)
       state.sent = []
       item.click()
       assert.deepEqual(state.sent, [['design-desktop:command', cmd]])

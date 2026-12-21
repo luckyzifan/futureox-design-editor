@@ -99,6 +99,15 @@ async function flushFrames() {
   })
 }
 
+// Lets the delayed hover refresh land after a presentation: frames keep flushing
+// while the <=128 ms timer (hoverRefreshDelayMs) runs behind the presented commit.
+async function settleHoverRefresh() {
+  for (let i = 0; i < 16; i++) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+    await flushFrames()
+  }
+}
+
 async function mountCanvas(nodes: DesignNode[], roots = nodes.map(n => n.id), view = { x: 0, y: 0, zoom: 1 }, secondPageNodes: DesignNode[] = []) {
   const doc = blank('Human Ops')
   doc.nodes = Object.fromEntries([...nodes, ...secondPageNodes].map(n => [n.id, n]))
@@ -208,6 +217,33 @@ describe('mounted <Canvas> human-operation workflows', () => {
     const hoverPath = mount.querySelector('[data-testid="canvas-hover-outline"]')
     expect(hoverPath?.getAttribute('data-node-id')).toBe(neighbor.id)
     expect((hoverPath?.getAttribute('d') || '').length).toBeGreaterThan(0)
+  })
+
+  test('a layer-tree hover survives the delayed canvas hover refresh while the pointer stays off the canvas (#4761)', async () => {
+    const hero = node('rectangle', 100, 100, 160, 120)
+    const target = node('rectangle', 400, 240, 120, 80)
+    await mountCanvas([hero, target])
+    await act(async () => editor.select([hero.id]))
+    await flushFrames()
+    // No pointer ever entered the canvas, so hoverPoint stays null and the layer tree owns the hover.
+    await act(async () => editor.hoverLayer(target.id, 'layers'))
+    await flushFrames()
+    expect(editor.state.hover).toBe(target.id)
+    expect(editor.state.hoverSource).toBe('layers')
+    expect(mount.querySelector('[data-testid="canvas-hover-outline"]')?.getAttribute('data-node-id')).toBe(target.id)
+    // An edit presents a new frame and schedules the delayed hover refresh (hoverRefreshDelayMs <= 128 ms).
+    await act(async () => editor.updateProperties([hero.id], draft => { draft.name = 'Edited hero' }, 'rename'))
+    await flushFrames()
+    await settleHoverRefresh()
+    expect(editor.state.hover).toBe(target.id)
+    expect(editor.state.hoverSource).toBe('layers')
+    expect(mount.querySelector('[data-testid="canvas-hover-outline"]')?.getAttribute('data-node-id')).toBe(target.id)
+    // The same refresh still releases a canvas-owned hover when no pointer is on the canvas.
+    await act(async () => { editor.hoverLayer(null, 'layers'); editor.hoverLayer(target.id, 'canvas') })
+    await act(async () => editor.updateProperties([hero.id], draft => { draft.name = 'Edited again' }, 'rename'))
+    await flushFrames()
+    await settleHoverRefresh()
+    expect(editor.state.hover).toBeNull()
   })
 
   test('wheel-zoom crosses zoom <= 16 <-> zoom > 16 seamlessly without duplicate selection outlines and respects the canvas clamps', async () => {

@@ -1,5 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { useInterfacePreferences } from './interface-preference'
 import { recordLocalError } from './local-diagnostics'
+import { translateProfessional } from './professional-dialog-messages'
 
 export type ErrorBoundaryProps = {
   children: ReactNode
@@ -11,6 +13,108 @@ export type ErrorBoundaryProps = {
 
 type ErrorBoundaryState = {
   hasError: boolean
+}
+
+const copy = {
+  'zh-CN': {
+    rootTitle: '界面渲染出现异常',
+    rootBody: '当前视图未能完成渲染，未保存的更改仍可尝试恢复。请点击重试或重新加载界面。',
+    retry: '重试',
+    reload: '重新加载',
+    panelSuffix: '加载失败',
+    panelDefault: '面板',
+    close: '关闭',
+  },
+  en: {
+    rootTitle: 'Interface rendering error',
+    rootBody: 'The current view could not finish rendering. Unsaved changes may still be recoverable. Retry or reload the interface.',
+    retry: 'Retry',
+    reload: 'Reload',
+    panelSuffix: ' failed to load',
+    panelDefault: 'Panel',
+    close: 'Close',
+  },
+} as const
+
+function ErrorBoundaryFallback({ variant, label, onClose, onRetry }: {
+  variant?: ErrorBoundaryProps['variant']
+  label?: string
+  onClose?: () => void
+  onRetry: () => void
+}) {
+  const { locale } = useInterfacePreferences()
+  const text = copy[locale]
+  if (variant === 'root') {
+    return (
+      <main
+        role="alert"
+        data-testid="root-error-boundary"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minHeight: '100vh',
+          padding: 24,
+          gap: 12,
+          fontFamily: 'system-ui, -apple-system, sans-serif',
+          background: '#1e1e1e',
+          color: '#f3f4f6',
+        }}
+      >
+        <h2 style={{ margin: 0, fontSize: 18 }}>{text.rootTitle}</h2>
+        <p style={{ margin: 0, fontSize: 13, color: '#9ca3af', maxWidth: 420, textAlign: 'center' }}>
+          {text.rootBody}
+        </p>
+        <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+          <button type="button" onClick={onRetry}>
+            {text.retry}
+          </button>
+          <button type="button" onClick={() => window.location.reload()}>
+            {text.reload}
+          </button>
+        </div>
+      </main>
+    )
+  }
+  let displayLabel = label ? translateProfessional(label, locale) : text.panelDefault
+  if (locale === 'en' && /[\u3400-\u9fff]/.test(displayLabel)) displayLabel = text.panelDefault
+  return (
+    <div
+      role="alert"
+      data-testid="panel-error-boundary"
+      className="panel-error-boundary"
+      style={{
+        gridColumn: '1 / -1',
+        minWidth: 0,
+        minHeight: 72,
+        width: '100%',
+        boxSizing: 'border-box',
+        padding: 16,
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'center',
+        alignItems: 'flex-start',
+        gap: 8,
+        fontSize: 13,
+        color: 'var(--workspace-text, inherit)',
+        background: 'var(--workspace-panel, #ffffff)',
+        borderTop: '1px solid var(--workspace-border, rgba(128, 128, 128, 0.25))',
+      }}
+    >
+      <strong>{`${displayLabel}${text.panelSuffix}`}</strong>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button type="button" onClick={onRetry}>
+          {text.retry}
+        </button>
+        {onClose && (
+          <button type="button" onClick={onClose}>
+            {text.close}
+          </button>
+        )}
+      </div>
+    </div>
+  )
 }
 
 /** Isolates React render/lifecycle failures so a panel or lazy chunk error
@@ -34,65 +138,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   render() {
     if (!this.state.hasError) return this.props.children
-    const variant = this.props.variant ?? 'panel'
-    if (variant === 'root') {
-      return (
-        <main
-          role="alert"
-          data-testid="root-error-boundary"
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            minHeight: '100vh',
-            padding: 24,
-            gap: 12,
-            fontFamily: 'system-ui, -apple-system, sans-serif',
-            background: '#1e1e1e',
-            color: '#f3f4f6',
-          }}
-        >
-          <h2 style={{ margin: 0, fontSize: 18 }}>界面渲染出现异常</h2>
-          <p style={{ margin: 0, fontSize: 13, color: '#9ca3af', maxWidth: 420, textAlign: 'center' }}>
-            当前视图未能完成渲染，未保存的更改仍可尝试恢复。请点击重试或重新加载界面。
-          </p>
-          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-            <button type="button" onClick={this.handleReset}>
-              重试
-            </button>
-            <button type="button" onClick={() => window.location.reload()}>
-              重新加载
-            </button>
-          </div>
-        </main>
-      )
-    }
     return (
-      <div
-        role="alert"
-        data-testid="panel-error-boundary"
-        style={{
-          padding: 16,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 8,
-          fontSize: 13,
-          color: 'inherit',
-        }}
-      >
-        <strong>{this.props.label ? `${this.props.label}加载失败` : '面板加载失败'}</strong>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" onClick={this.handleReset}>
-            重试
-          </button>
-          {this.props.onClose && (
-            <button type="button" onClick={this.props.onClose}>
-              关闭
-            </button>
-          )}
-        </div>
-      </div>
+      <ErrorBoundaryFallback
+        variant={this.props.variant}
+        label={this.props.label}
+        onClose={this.props.onClose}
+        onRetry={this.handleReset}
+      />
     )
   }
 }

@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Editor } from './engine'
-import { createPresetFrame, filterFramePresets, sketchFrameCategories } from './frame-presets'
+import { createPresetFrame, filterFramePresets, frameCategories, sketchFrameCategories } from './frame-presets'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { usePropertyText } from './property-interface-messages'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
@@ -29,13 +29,24 @@ export function SketchTemplateBrowser({editor,graphic,children}:{editor:Editor;g
   </>
 }
 
+/** Right-inspector preset browser for the armed Frame/Artboard tool. Sketch
+ * keeps its document template-library wrapper; Figma shows the device catalogue. */
 export function SketchFrameTemplates({editor}:{editor:Editor}) {
-  const {tr}=usePropertyText()
+  const {locale,uiMode,tr}=usePropertyText()
   const title=tr('画框模板')
   const {tr:category}=useProfessionalDialogText()
   const [query,setQuery]=useState(''), [swap,setSwap]=useState(false)
-  const en = usePropertyText().locale === 'en'
-  const presets = filterFramePresets(query, 'all', 'sketch')
+  const en = locale === 'en'
+  const presets = filterFramePresets(query, 'all', uiMode)
+  const categories = uiMode === 'sketch' ? sketchFrameCategories : frameCategories
+  const lists = Object.entries(categories).map(([id,label])=><section key={id} className="sketch-frame-template-list" data-frame-category={id}>
+    <h3>{category(label)}</h3>
+    {presets.filter(p=>p.category===id).map(p=><button key={p.id} type="button" onClick={()=>{
+      const result=createPresetFrame(editor, swap ? {...p,width:p.height,height:p.width} : p)
+      if(result.ok)editor.set({tool:'select'})
+      else editor.notify(tr(result.error??'画板未创建'))
+    }}><span>{p.name}</span><small>{swap?p.height:p.width} × {swap?p.width:p.height}</small></button>)}
+  </section>)
   return <aside className="inspector" aria-label={title}>
     <div className="panel-tabs"><b>{title}</b></div>
     <div className="inspector-scroll">
@@ -45,16 +56,9 @@ export function SketchFrameTemplates({editor}:{editor:Editor}) {
           onKeyDown={event=>{ if(event.key==='ArrowDown' && presets.length){event.preventDefault(); event.currentTarget.parentElement?.parentElement?.querySelector<HTMLButtonElement>('.sketch-frame-template-list button')?.focus()} }}/>
         <label><input type="checkbox" checked={swap} onChange={event=>setSwap(event.target.checked)}/>{en ? 'Swap orientation' : '交换横竖方向'}</label>
       </div>
-      <SketchTemplateBrowser editor={editor} graphic={false}>
-        {Object.entries(sketchFrameCategories).map(([id,label])=><section key={id} className="sketch-frame-template-list">
-          <h3>{category(label)}</h3>
-          {presets.filter(p=>p.category===id).map(p=><button key={p.id} type="button" onClick={()=>{
-            const result=createPresetFrame(editor, swap ? {...p,width:p.height,height:p.width} : p)
-            if(result.ok)editor.set({tool:'select'})
-            else editor.notify(tr(result.error??'画板未创建'))
-          }}><span>{p.name}</span><small>{swap?p.height:p.width} × {swap?p.width:p.height}</small></button>)}
-        </section>)}
-      </SketchTemplateBrowser>
+      {uiMode === 'sketch'
+        ? <SketchTemplateBrowser editor={editor} graphic={false}>{lists}</SketchTemplateBrowser>
+        : lists}
     </div>
   </aside>
 }

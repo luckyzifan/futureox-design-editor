@@ -29,6 +29,7 @@ import { revealSavedExport, saveMultipleExports, saveSingleExport } from './expo
 import { exportLeafName } from './export-names'
 import { DEFAULT_JPEG_MATTE, normalizeMatteHex } from './export-transcode'
 import { dispatchEditorCommand } from './editor-commands'
+import { AllAssetsThumbnail } from './AllAssetsThumbnail'
 
 const messageEnglish: Record<string, string> = {
   'Sketch 2026 无法生成 EPS。预设已保留，请选择 SVG 或 PDF。': 'Sketch 2026 cannot export EPS. Your preset is preserved. Choose SVG or PDF.',
@@ -451,7 +452,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
           </label>
           {group.tasks.map(task => {
             const thumbUrl = links.files.get(task.id)
-            const imageThumb = thumbUrl && ['png', 'jpeg', 'jpg', 'webp', 'avif', 'svg'].includes(task.format)
+            const imageThumb = thumbUrl && ['png', 'jpeg', 'jpg', 'webp', 'avif', 'svg'].includes(task.format) ? thumbUrl : undefined
             const dims = task.width && task.height ? `${task.width} × ${task.height}` : ''
             return <label className="all-assets-task" key={task.id} style={{ paddingLeft: 20, display: 'flex', alignItems: 'center', gap: 8 }}>
               <input
@@ -461,9 +462,12 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
                 disabled={busy || !task.executable}
                 onChange={event => toggleIds([task], event.target.checked)}
               />
-              <span className="all-assets-thumb export-checkerboard-thumb" aria-hidden="true">
-                {imageThumb ? <img src={thumbUrl} alt="" /> : <span className="all-assets-thumb-tag">{formatLabel(task.format, english)}</span>}
-              </span>
+              <AllAssetsThumbnail
+                doc={snap.doc}
+                task={task}
+                formatTag={formatLabel(task.format, english)}
+                src={imageThumb}
+              />
               <span>{formatLabel(task.format, english)} · {task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'}{dims ? ` · ${dims}` : ''} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
             </label>
           })}

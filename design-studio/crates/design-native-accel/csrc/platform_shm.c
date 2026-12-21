@@ -19,6 +19,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #if defined(__APPLE__)
+#include <mach/mach.h>
 #include <sys/sysctl.h>
 #endif
 #endif
@@ -265,6 +266,34 @@ size_t futureox_os_page_size(void) {
     const long ps = sysconf(_SC_PAGESIZE);
     return ps > 0 ? (size_t)ps : 4096u;
 }
+
+#if defined(__APPLE__)
+uint64_t futureox_host_available_memory_bytes(void) {
+    vm_size_t page_size = 0;
+    if (host_page_size(mach_host_self(), &page_size) != KERN_SUCCESS ||
+        page_size == 0 || page_size > (vm_size_t)UINT32_MAX) {
+        return 0;
+    }
+    vm_statistics64_data_t stats;
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(
+            mach_host_self(),
+            HOST_VM_INFO64,
+            (host_info64_t)&stats,
+            &count) != KERN_SUCCESS) {
+        return 0;
+    }
+    // Match vm_stat's free + inactive accounting exactly; speculative,
+    // purgeable and compressor queues are deliberately excluded.
+    const uint64_t pages =
+        (uint64_t)stats.free_count + (uint64_t)stats.inactive_count;
+    const uint64_t scale = (uint64_t)page_size;
+    if (pages > UINT64_MAX / scale) {
+        return 0;
+    }
+    return pages * scale;
+}
+#endif
 
 #if defined(__linux__)
 #define FUTUREOX_LINUX_MAX_CPU_SCAN 512

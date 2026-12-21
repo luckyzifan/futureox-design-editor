@@ -165,7 +165,7 @@ export function removeAssets(editor: Editor, doc: DesignDocument, category: Cate
       for (const n of Object.values(draft.nodes)) {
         for (const fields of Object.values(n.instance?.overrides ?? {})) {
           if (Object.values(fields.styleRefs ?? {}).some(id => removing.has(String(id))))
-            throw Error('组件覆写仍使用该样式')
+            throw Error('组件覆盖仍使用该样式')
         }
         // The document already contains resolved paints, typography and manual
         // overrides. Remove both the active link and the native fallback receipt.

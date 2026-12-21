@@ -162,7 +162,7 @@ export function PaintEditor({
   nodeId?: string
   editor?: Editor | null
 }) {
-  const { locale, tr } = usePropertyText()
+  const { locale, uiMode, tr } = usePropertyText()
   const file = useRef<HTMLInputElement>(null), videoFile = useRef<HTMLInputElement>(null)
   const videoRead = useRef<AbortController | null>(null)
   const contextEditor = useContext(PendingEditContext)
@@ -294,7 +294,7 @@ export function PaintEditor({
           onChange={(blend) => onChange({ ...p, blend })}
         /></label>
       </div>
-  const paintOptionsLabel = tr(channel === 'fill' ? '填充选项' : '描边选项')
+  const paintOptionsLabel = tr(channel === 'fill' ? '填充选项' : uiMode === 'sketch' ? '边框选项' : '描边选项')
   const inline = !!target && !!editor?.canEditSolidFill(target)
   const normalizeInlineColor = (value: string) => {
     if (parseColorInput(value)?.opacity !== undefined) return normalizePaintEntry(value)
@@ -341,7 +341,7 @@ export function PaintEditor({
             blend={p.blend} onBlend={blend => onChange({ ...p, blend })} />
           {inline ? <>
             <DraftInput className="paint-inline-color"
-              aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke color' : '描边颜色') : tr('填充颜色')}
+              aria-label={channel === 'stroke' ? tr(uiMode === 'sketch' ? '边框颜色' : '描边颜色') : tr('填充颜色')}
               diagnosticFamily={InputFamily.color}
               value={paintReadout(p.color)} normalize={normalizeInlineColor}
               validate={validInlineColor}
@@ -349,7 +349,7 @@ export function PaintEditor({
               onCommit={commitInlineColor} />
             <span className="paint-inline-alpha">
               <DraftInput
-                aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke opacity' : '描边不透明度') : tr('填充不透明度')}
+                aria-label={channel === 'stroke' ? tr(uiMode === 'sketch' ? '边框不透明度' : '描边不透明度') : tr('填充不透明度')}
                 diagnosticFamily={11}
                 value={formatPercent(p.opacity * 100)} inputMode="decimal"
                 onFocus={event => event.currentTarget.select()}
@@ -627,6 +627,10 @@ export function PaintEditor({
         <MeshGradientEditor
           mesh={p.mesh}
           colorSettings={editor?.state.doc.colorManagement}
+          editor={editor}
+          nodeId={nodeId}
+          channel={channel}
+          paintId={p.id}
           onChange={mesh => onChange({ ...p, kind: 'mesh', mesh })}
         />
       )}

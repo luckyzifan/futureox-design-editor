@@ -187,7 +187,7 @@ afterEach(() => {
 })
 
 describe('#2241 — Sketch 2026.4.1 Selective Paste (14 Ops), ⌥⌘V / ⌃⌥⌘V Corners, ⇧⌘R, Duplicate Without Interactions', () => {
-  it('fixes inverted ⌥⌘V (excludes corners by default) vs ⌃⌥⌘V (includes corners) and honors style Include Corners', async () => {
+  it('matches official Sketch 2026.4.2 ⌥⌘V (Paste Style includes corners) and ⌃⌥⌘V (without corners), honoring style Include Corners', async () => {
     interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
     const clip = mockWebClipboard()
     const { doc, src, dst } = makeRichSourceDoc()
@@ -197,12 +197,12 @@ describe('#2241 — Sketch 2026.4.1 Selective Paste (14 Ops), ⌥⌘V / ⌃⌥�
       const ke = (code: string, extra: Partial<KeyboardEventInit> = {}) =>
         new KeyboardEvent('keydown', { key: code.slice(-1).toLowerCase(), code, metaKey: true, ...extra })
       expect(resolveShortcut(ke('KeyV', { altKey: true }), ctx)?.command).toBe('paste-properties')
-      expect(resolveShortcut(ke('KeyV', { ctrlKey: true, altKey: true }), ctx)?.command).toBe('paste-properties-with-corners')
+      expect(resolveShortcut(ke('KeyV', { ctrlKey: true, altKey: true }), ctx)?.command).toBe('paste-properties-no-corners')
       expect(resolveShortcut(ke('KeyV', { altKey: true, shiftKey: true }), ctx)?.command).toBe('paste-as-rich-text')
       expect(resolveShortcut(ke('KeyR', { shiftKey: true }), ctx)?.command).toBe('paste-to-replace')
-      expect(shortcutLabel('paste-properties-with-corners', ctx)).toBe('⌃⌥⌘V')
+      expect(shortcutLabel('paste-properties-no-corners', ctx)).toBe('⌃⌥⌘V')
 
-      // Copy plain layer without linked style: ⌥⌘V skips corners, ⌃⌥⌘V copies corners
+      // Plain layer without a linked style: ⌥⌘V copies corners, ⌃⌥⌘V strips them.
       editor.select([src.id])
       await dispatchEditorCommand(editor, 'copy-properties')
       expect(clip.getText().startsWith(PROPERTY_PREFIX)).toBe(true)
@@ -211,17 +211,17 @@ describe('#2241 — Sketch 2026.4.1 Selective Paste (14 Ops), ⌥⌘V / ⌃⌥�
       await dispatchEditorCommand(editor, 'paste-properties')
       let after = editor.state.doc.nodes[dst.id]
       expect(after.fills[0].color).toBe('#ff3300')
-      expect(after.radii).toEqual([2, 2, 2, 2])
-      expect(after.cornerStyle).toBeUndefined()
+      expect(after.radii).toEqual([12, 16, 20, 24])
+      expect(after.cornerStyle).toBe('angled')
       expect(editor.state.message).toBe('粘贴样式')
 
       editor.undo()
-      await dispatchEditorCommand(editor, 'paste-properties-with-corners')
+      await dispatchEditorCommand(editor, 'paste-properties-no-corners')
       after = editor.state.doc.nodes[dst.id]
       expect(after.fills[0].color).toBe('#ff3300')
-      expect(after.radii).toEqual([12, 16, 20, 24])
-      expect(after.cornerStyle).toBe('angled')
-      expect(editor.state.message).toBe('粘贴样式及圆角')
+      expect(after.radii).toEqual([2, 2, 2, 2])
+      expect(after.cornerStyle).toBeUndefined()
+      expect(editor.state.message).toBe('粘贴样式而不保留角')
 
       // Link source to a Layer Style with sketchCorners.enabled = true: ⌥⌘V honors Include Corners
       editor.undo()
@@ -238,6 +238,30 @@ describe('#2241 — Sketch 2026.4.1 Selective Paste (14 Ops), ⌥⌘V / ⌃⌥�
       after = editor.state.doc.nodes[dst.id]
       expect(after.radii).toEqual([12, 16, 20, 24])
       expect(after.cornerStyle).toBe('angled')
+
+      // ⌃⌥⌘V keeps destination corners even when the linked style includes corners.
+      editor.undo()
+      editor.select([dst.id])
+      await dispatchEditorCommand(editor, 'paste-properties-no-corners')
+      after = editor.state.doc.nodes[dst.id]
+      expect(after.fills[0].color).toBe('#ff3300')
+      expect(after.radii).toEqual([2, 2, 2, 2])
+      expect(after.cornerStyle).toBeUndefined()
+      expect(editor.state.message).toBe('粘贴样式而不保留角')
+
+      // A linked style with Include Corners off skips corners for ⌥⌘V too.
+      editor.undo()
+      editor.change('Disable Include Corners', draft => {
+        draft.designSystem!.styles['style-corners'].sketchCorners!.enabled = false
+      })
+      editor.select([src.id])
+      await dispatchEditorCommand(editor, 'copy-properties')
+      editor.select([dst.id])
+      await dispatchEditorCommand(editor, 'paste-properties')
+      after = editor.state.doc.nodes[dst.id]
+      expect(after.fills[0].color).toBe('#ff3300')
+      expect(after.radii).toEqual([2, 2, 2, 2])
+      expect(after.cornerStyle).toBeUndefined()
     } finally {
       clip.restore()
       editor.dispose()
@@ -418,13 +442,13 @@ describe('#2241 — Sketch 2026.4.1 Selective Paste (14 Ops), ⌥⌘V / ⌃⌥�
       // replace stays available from the command bar and native Edit menu.
       expect(menuCommands).not.toContain('paste-to-replace')
       expect(menuCommands).toContain('paste-as-rich-text')
-      expect(menuCommands).toContain('paste-properties-with-corners')
+      expect(menuCommands).toContain('paste-properties-no-corners')
       expect(menuCommands).toContain('duplicate-without-interactions')
       for (const id of sketchSelectivePasteCommandIds) {
         expect(menuCommands).toContain(id)
       }
       const searchIds = commandSearchEntries(editor, ctx, 'en').map(e => e.id)
-      expect(searchIds).toContain('paste-properties-with-corners')
+      expect(searchIds).toContain('paste-properties-no-corners')
       expect(searchIds).toContain('duplicate-without-interactions')
       for (const id of sketchSelectivePasteCommandIds) {
         expect(searchIds).toContain(id)

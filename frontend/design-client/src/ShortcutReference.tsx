@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore
 import { X } from 'lucide-react'
 import { commandTitleForShortcuts } from './command-search'
 import { desktopBridge } from './desktop'
-import { FIGMA_KEYBOARD_LAYOUTS, interfacePreference, isFigmaKeyboardLayout, useInterfacePreferences, type DocumentedFigmaKeyboardLayout, type InterfaceLocale } from './interface-preference'
+import { FIGMA_KEYBOARD_LAYOUTS, interfacePreference, isFigmaKeyboardLayout, useInterfacePreferences, type DocumentedFigmaKeyboardLayout, type InterfaceLocale, type UiMode } from './interface-preference'
 import { AppSelect } from './AppSelect'
 import { formatShortcutCombo, shortcutBindings, shortcutPlatform, type ShortcutAction, type ShortcutBinding } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
@@ -78,8 +78,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'delete-and-heal': ['删除并修复路径', 'Delete and heal'],
   'smooth-join': ['平滑连接锚点', 'Smooth join'],
   'duplicate-behind': ['在后方复制', 'Duplicate behind'],
-  'paste-properties-no-corners': ['粘贴样式（不含圆角）', 'Paste properties without corners'],
-  'paste-properties-with-corners': ['粘贴样式及圆角', 'Paste Style with Corners'],
+  'paste-properties-no-corners': ['粘贴样式而不保留角', 'Paste Style without Corners'],
   'go-to-main-component': ['跳转到主组件', 'Go to main component'],
   'auto-pin-selection': ['自动固定选区约束', 'Auto-pin selection'],
   'auto-pin-contents': ['自动固定内容约束', 'Auto-pin contents'],
@@ -98,6 +97,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'text-bullet-list': ['项目符号列表', 'Bulleted list'],
   'text-numbered-list': ['编号列表', 'Numbered list'],
   'text-change-typeface': ['切换字体', 'Change typeface'],
+  'sketch-replace-with-component': ['替换组件…', 'Replace Component…'],
   'zoom-top-level-frame': ['缩放至顶层画板', 'Zoom to top-level frame'],
   'center-selection': ['居中显示选区', 'Center selection'],
   'figma-show-comments': ['显示或隐藏评论', 'Show or hide comments'],
@@ -123,6 +123,31 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'eraser-or-prototype': ['切换原型或橡皮擦', 'Toggle Prototype / Eraser'],
   'auto-layout': ['添加自动布局', 'Add auto layout'],
   'remove-auto-layout': ['移除自动布局', 'Remove auto layout'],
+}
+
+/** Sketch 2026.4.2 names and commands that differ from the shared Figma catalog (#4742, #4752). */
+const sketchTitles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
+  'open-sketch-components': ['置入组件', 'Insert Component'],
+  'paste-properties': ['粘贴样式', 'Paste Style'],
+  'paste-properties-no-corners': ['粘贴样式而不保留角', 'Paste Style without Corners'],
+  'sketch-replace-with-component': ['替换组件…', 'Replace Component…'],
+  'sketch-ignore-stack': ['忽略层叠', 'Ignore Stack'],
+  'swap-fills-and-strokes': ['交换填充和边框', 'Swap Fills and Borders'],
+  'auto-layout': ['添加层叠布局', 'Add Stack Layout'],
+  'remove-auto-layout': ['移除层叠布局', 'Remove Stack Layout'],
+  'toggle-sketch-borders': ['切换边框', 'Toggle Borders'],
+  'frame-selection': ['编组画框', 'Group as Frame'],
+  'fit-frame-content': ['调整尺寸以适应内容', 'Size to Fit'],
+  'zoom-top-level-frame': ['缩放至顶层画框', 'Zoom to top-level frame'],
+  'zoom-next-frame': ['缩放到下一画框', 'Zoom to next frame'],
+  'zoom-previous-frame': ['缩放到上一画框', 'Zoom to previous frame'],
+  'boolean-add': ['添加', 'Add'],
+  'boolean-union': ['联集', 'Union'],
+  'boolean-subtract': ['减去顶层', 'Subtract'],
+  'boolean-intersect': ['交集', 'Intersect'],
+  'boolean-exclude': ['差集', 'Exclude'],
+  'auto-pin-selection': ['自动固定选区', 'Auto-pin selection'],
+  'auto-pin-contents': ['自动固定内容', 'Auto-pin contents'],
 }
 
 const VIEW_COMMANDS = new Set<string>([
@@ -166,14 +191,16 @@ export function shortcutReferenceGroup(command: string): Exclude<Tab, 'layout'> 
   return 'edit'
 }
 
-export function shortcutReferenceTitle(command: ShortcutAction, locale: InterfaceLocale, tools: ReadonlyMap<string, string>) {
+export function shortcutReferenceTitle(command: ShortcutAction, locale: InterfaceLocale, tools: ReadonlyMap<string, string>, uiMode: UiMode = 'figma') {
+  if (uiMode === 'sketch' && sketchTitles[command]) return sketchTitles[command]![locale === 'en' ? 1 : 0]
   if (titles[command]) return titles[command]![locale === 'en' ? 1 : 0]
   if (command.startsWith('resize-')) {
     const [, axis, direction, large] = command.split('-')
+    const zhAxis = axis === 'width' ? '宽度' : '高度'
     if (locale === 'en') return `${direction === 'increase' ? 'Increase' : 'Decrease'} ${axis}${large ? ' (large step)' : ''}`
-    return `${direction === 'increase' ? '增加' : '减小'}${axis === 'width' ? '宽度' : '高度'}${large ? '（大步长）' : ''}`
+    return `${direction === 'increase' ? '增加' : '减小'}${zhAxis}${large ? '（大步长）' : ''}`
   }
-  return tools.get(command) ?? commandTitleForShortcuts(command, locale) ?? command.replaceAll('-', ' ')
+  return tools.get(command) ?? commandTitleForShortcuts(command, locale, uiMode) ?? command.replaceAll('-', ' ')
 }
 
 export function ShortcutReference() {
@@ -217,9 +244,9 @@ function ShortcutDock() {
   const id = useId(), text = copy[locale], platform = shortcutPlatform()
   const tools = useMemo(() => {
     const map = new Map<string, string>()
-    for (const tool of localizedToolCommands(locale)) if (!map.has(tool.id)) map.set(tool.id, tool.label)
+    for (const tool of localizedToolCommands(locale, uiMode)) if (!map.has(tool.id)) map.set(tool.id, tool.label)
     return map
-  }, [locale])
+  }, [locale, uiMode])
   const bindings = shortcutBindings({ profile, uiMode, platform,
     desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout, figmaDraw: uiMode === 'figma' && figmaDraw,
     profileExplicit: profileMode !== 'follow-layout' })
@@ -298,7 +325,7 @@ function ShortcutDock() {
         <small className="shortcut-reference-layout-note" role="note">{text.layoutNote}</small>
       </> : <dl>
         {rows.map(([command, keys]) => <div key={command} data-shortcut-command={command}>
-          <dt>{shortcutReferenceTitle(command, locale, tools)}</dt>
+          <dt>{shortcutReferenceTitle(command, locale, tools, uiMode)}</dt>
           <dd>{keys.map(({ label, bindings: groupBindings }) => {
             const seen = groupBindings.some(binding => used.has(shortcutUseKey(binding)))
             return <kbd key={label} data-used={seen} aria-label={seen ? `${label}, ${text.used}` : label}>{label}</kbd>
