@@ -847,9 +847,16 @@ impl<'a> Importer<'a> {
         // authored tile size drives CPU, GPU, SVG and Inspector edits alike.
         let image_paint = |part: &Value| {
             let resolved = self.image_ref(part);
-            if resolved.is_none() && bool_at(part, "isEnabled")
-                && part.pointer("/image/_ref").and_then(Value::as_str).is_some() && !self.image_resolves(part)
-            { self.missing_image_assets.set(true); }
+            if resolved.is_none()
+                && bool_at(part, "isEnabled")
+                && part
+                    .pointer("/image/_ref")
+                    .and_then(Value::as_str)
+                    .is_some()
+                && !self.image_resolves(part)
+            {
+                self.missing_image_assets.set(true);
+            }
             resolved.map(|uri| {
                 let mut p = blank_paint("image");
                 p.image = Some(uri.into());
@@ -2302,9 +2309,16 @@ impl<'a> Importer<'a> {
                         Err(reason) => import_lossy.push(reason.into()),
                     }
                 }
-                node.text = attr.get("string").and_then(Value::as_str).unwrap_or_default().into();
+                node.text = attr
+                    .get("string")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .into();
                 if bool_at(layer, "automaticallyDrawOnUnderlyingPath") {
-                    node.bindings.insert(sketch_text_path::SKETCH_TEXT_ON_UNDERLYING_PATH.into(), "true".into());
+                    node.bindings.insert(
+                        sketch_text_path::SKETCH_TEXT_ON_UNDERLYING_PATH.into(),
+                        "true".into(),
+                    );
                 }
                 let mut style = crate::font::TextStyle::default();
                 // Official Sketch text sizing maps to the shared layout
@@ -3063,7 +3077,8 @@ impl<'a> Importer<'a> {
                 }
             }
             "bitmap" => {
-                node.bindings.insert(SKETCH_SOURCE_BITMAP.into(), "true".into());
+                node.bindings
+                    .insert(SKETCH_SOURCE_BITMAP.into(), "true".into());
                 if let Some(uri) = self.image_ref(layer) {
                     let mut p = blank_paint("image");
                     p.image = Some(uri.into());
@@ -3083,7 +3098,10 @@ impl<'a> Importer<'a> {
                             let key = k.parse::<usize>().map_or(k, |idx| (idx + 1).to_string());
                             shifted.insert(key, v);
                         }
-                        node.bindings.insert("sketchSourceGradients".into(), Value::Object(shifted).to_string());
+                        node.bindings.insert(
+                            "sketchSourceGradients".into(),
+                            Value::Object(shifted).to_string(),
+                        );
                     }
                 } else if !self.image_resolves(layer) {
                     self.missing_image_assets.set(true);
@@ -3113,10 +3131,14 @@ impl<'a> Importer<'a> {
                     let mut paint = solid_paint(background, 1., "normal", self.color_space);
                     paint.id = SKETCH_SYMBOL_BACKGROUND.into();
                     node.fills.insert(0, paint);
-                    node.bindings.insert("sketchSymbolBackground".into(), "true".into());
+                    node.bindings
+                        .insert("sketchSymbolBackground".into(), "true".into());
                 }
                 if let Some(include) = layer.get("includeBackgroundColorInInstance") {
-                    node.bindings.insert("sketchIncludeBackgroundInInstance".into(), sketch_flag(include).to_string());
+                    node.bindings.insert(
+                        "sketchIncludeBackgroundInInstance".into(),
+                        sketch_flag(include).to_string(),
+                    );
                 }
                 // P1-12 (22 号字典 §5): master overrideProperties carry the
                 // canOverride inventory, which the kernel component model has
@@ -3347,7 +3369,8 @@ impl<'a> Importer<'a> {
                 node.fills.clear();
                 node.strokes.clear();
                 node.effects.clear();
-                node.bindings.insert(SKETCH_SOURCE_HOTSPOT.into(), "true".into());
+                node.bindings
+                    .insert(SKETCH_SOURCE_HOTSPOT.into(), "true".into());
                 // Hotspots are bare MSLayers whose prototype semantics live in
                 // the flow payload (03-layer-tree.md: MSImmutableHotspotLayer,
                 // no style) and the kernel model has no hotspot entity. Keep

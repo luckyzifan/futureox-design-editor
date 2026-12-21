@@ -1,4 +1,4 @@
-use super::{sketch_binding, Node, SKETCH_SOURCE_BITMAP, SKETCH_SOURCE_HOTSPOT};
+use super::{Node, SKETCH_SOURCE_BITMAP, SKETCH_SOURCE_HOTSPOT, sketch_binding};
 use crate::math::{Point, Transform};
 use crate::path::{Command, Path};
 use crate::scene::{Document, Edge, Network, Vertex};
@@ -62,10 +62,26 @@ fn clockwise_ellipse_network(w: f64, h: f64) -> Option<Network> {
         filled_faces: None,
         curve_modes: None,
         vertices: vec![
-            Vertex { id: "v0".into(), x: 0., y: ry },
-            Vertex { id: "v1".into(), x: rx, y: 0. },
-            Vertex { id: "v2".into(), x: w, y: ry },
-            Vertex { id: "v3".into(), x: rx, y: h },
+            Vertex {
+                id: "v0".into(),
+                x: 0.,
+                y: ry,
+            },
+            Vertex {
+                id: "v1".into(),
+                x: rx,
+                y: 0.,
+            },
+            Vertex {
+                id: "v2".into(),
+                x: w,
+                y: ry,
+            },
+            Vertex {
+                id: "v3".into(),
+                x: rx,
+                y: h,
+            },
         ],
         edges: vec![
             Edge {

@@ -6,8 +6,8 @@ mod markers;
 pub use markers::{Marker, has_markers};
 mod profile;
 pub use profile::{
-    WidthPoint, allowance_scale, default_miter_limit, expand, handles, is_default_miter_limit,
-    maximum_width, validate, MITER_LIMIT_MAX,
+    MITER_LIMIT_MAX, WidthPoint, allowance_scale, default_miter_limit, expand, handles,
+    is_default_miter_limit, maximum_width, validate,
 };
 pub(crate) use profile::{expand_clipped_to_fill, validate_seam, validate_width_profile};
 pub(crate) fn polygon(mut points: Vec<Point>) -> Contour {
@@ -419,7 +419,9 @@ fn adjusted_gaps(pattern: &[f64], target_period: f64) -> Option<Vec<f64>> {
     } else if extra > 1e-6 {
         return None;
     }
-    out.iter().all(|value| value.is_finite() && *value >= 0.).then_some(out)
+    out.iter()
+        .all(|value| value.is_finite() && *value >= 0.)
+        .then_some(out)
 }
 
 /// Keep authored dash lengths. Adjust only the gaps so each corner that bounds
@@ -478,15 +480,18 @@ fn points_touch(a: Point, b: Point) -> bool {
 }
 
 fn merge_dash_parts(parts: &mut Vec<Contour>, mut incoming: Vec<Contour>) {
-    let touch = parts.last().zip(incoming.first()).is_some_and(|(prev, first)| {
-        prev.points.len() > 1
-            && first.points.len() > 1
-            && prev
-                .points
-                .last()
-                .zip(first.points.first())
-                .is_some_and(|(a, b)| points_touch(*a, *b))
-    });
+    let touch = parts
+        .last()
+        .zip(incoming.first())
+        .is_some_and(|(prev, first)| {
+            prev.points.len() > 1
+                && first.points.len() > 1
+                && prev
+                    .points
+                    .last()
+                    .zip(first.points.first())
+                    .is_some_and(|(a, b)| points_touch(*a, *b))
+        });
     if touch {
         let mut head = incoming.remove(0);
         let prev = parts.last_mut().expect("previous dash");
@@ -502,8 +507,7 @@ fn merge_closed_dashes(parts: &mut Vec<Contour>) {
     }
     if parts.len() == 1 {
         let part = &mut parts[0];
-        if part.points.len() > 2
-            && points_touch(part.points[0], *part.points.last().expect("end"))
+        if part.points.len() > 2 && points_touch(part.points[0], *part.points.last().expect("end"))
         {
             part.points.pop();
             part.closed = true;
@@ -549,7 +553,9 @@ pub(super) fn dash_centered(
     for contour in cs {
         let mut ring = contour.points.clone();
         ring.dedup_by(|a, b| (*a - *b).length() < 1e-10);
-        if contour.closed && ring.len() > 1 && (ring[0] - *ring.last().expect("end")).length() < 1e-10
+        if contour.closed
+            && ring.len() > 1
+            && (ring[0] - *ring.last().expect("end")).length() < 1e-10
         {
             ring.pop();
         }
@@ -566,7 +572,10 @@ pub(super) fn dash_centered(
         let mut parts = Vec::new();
         for span in spans {
             let points: Vec<Point> = span.indices.iter().map(|index| ring[*index]).collect();
-            let length = points.windows(2).map(|pair| (pair[1] - pair[0]).length()).sum();
+            let length = points
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]).length())
+                .sum();
             let piece = Contour {
                 points: points.clone(),
                 closed: false,
@@ -608,7 +617,15 @@ pub fn outline(
     if !width.is_finite() || !(0. ..=20000.).contains(&width) {
         return Err("Invalid stroke width".into());
     }
-    outline_geometry(cs, width, cap, join, default_miter_limit(), tolerance, &mut 0)
+    outline_geometry(
+        cs,
+        width,
+        cap,
+        join,
+        default_miter_limit(),
+        tolerance,
+        &mut 0,
+    )
 }
 pub(crate) fn outline_with_miter_limit(
     cs: &[Contour],
@@ -808,7 +825,10 @@ pub(crate) fn expand_network_with_zero_seams(
         *full_degree.entry(e.from.as_str()).or_default() += 1;
         *full_degree.entry(e.to.as_str()).or_default() += 1;
         if !is_zero(e) {
-            incident.entry(e.from.as_str()).or_default().push((i, false));
+            incident
+                .entry(e.from.as_str())
+                .or_default()
+                .push((i, false));
             incident.entry(e.to.as_str()).or_default().push((i, true));
         }
     }
@@ -875,9 +895,18 @@ pub(crate) fn expand_network_with_zero_seams(
                 break;
             }
         }
-        let half_width =
-            stroke.width * if stroke.align == "center" || !closed { 0.5 } else { 1. } + dilation;
-        if walk.iter().min_by_key(|cand| cand.0).is_some_and(|cand| cand.1) {
+        let half_width = stroke.width
+            * if stroke.align == "center" || !closed {
+                0.5
+            } else {
+                1.
+            }
+            + dilation;
+        if walk
+            .iter()
+            .min_by_key(|cand| cand.0)
+            .is_some_and(|cand| cand.1)
+        {
             walk.reverse();
             for cand in &mut walk {
                 cand.1 = !cand.1;
@@ -900,9 +929,19 @@ pub(crate) fn expand_network_with_zero_seams(
         for (idx, &(edge_idx, rev)) in walk.iter().enumerate() {
             let e = &network.edges[edge_idx];
             let (a, b, c1, c2) = if rev {
-                (vertices[e.to.as_str()], vertices[e.from.as_str()], e.c2, e.c1)
+                (
+                    vertices[e.to.as_str()],
+                    vertices[e.from.as_str()],
+                    e.c2,
+                    e.c1,
+                )
             } else {
-                (vertices[e.from.as_str()], vertices[e.to.as_str()], e.c1, e.c2)
+                (
+                    vertices[e.from.as_str()],
+                    vertices[e.to.as_str()],
+                    e.c1,
+                    e.c2,
+                )
             };
             if idx == 0 {
                 path.commands.push(Command::Move(a));
@@ -977,12 +1016,7 @@ fn emit_single_open_cap(
             let t = outward_dir * (1. / outward_dir.length());
             let n = t.normal() * r;
             let tip = endpoint + t * r;
-            out.push(polygon(vec![
-                endpoint + n,
-                tip + n,
-                tip - n,
-                endpoint - n,
-            ]));
+            out.push(polygon(vec![endpoint + n, tip + n, tip - n, endpoint - n]));
         }
         _ => {}
     }

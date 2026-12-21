@@ -2402,14 +2402,15 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
             let notes =
                 serde_json::from_str::<Vec<String>>(value).unwrap_or_else(|_| vec![value.clone()]);
             for note in notes {
-                let note =
-                    if note.starts_with("override-") && note.ends_with("-image-ref-unresolved") {
-                        "image override reference unresolved; source value retained".into()
-                    } else if note == "bitmap-image-asset-missing" {
-                        "missing embedded image asset referenced by a bitmap or image fill; layer imported without image data.".into()
-                    } else {
-                        note.chars().take(160).collect::<String>()
-                    };
+                let note = if note.starts_with("override-")
+                    && note.ends_with("-image-ref-unresolved")
+                {
+                    "image override reference unresolved; source value retained".into()
+                } else if note == "bitmap-image-asset-missing" {
+                    "missing embedded image asset referenced by a bitmap or image fill; layer imported without image data.".into()
+                } else {
+                    note.chars().take(160).collect::<String>()
+                };
                 let warning = format!("Sketch: {note}");
                 if warnings.len() < MAX_IMPORT_WARNINGS - 1 || warnings.contains(&warning) {
                     warnings.insert(warning);

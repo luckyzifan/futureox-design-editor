@@ -52,17 +52,34 @@ pub struct CornerSource {
 impl CornerSource {
     pub(crate) fn validate(&self) -> Result<(), String> {
         let n = self.network.vertices.len();
-        if !(3..=10000).contains(&n) || self.network.edges.len() != n || self.radii.len() != n
+        if !(3..=10000).contains(&n)
+            || self.network.edges.len() != n
+            || self.radii.len() != n
             || !matches!(self.network.fill_rule.as_str(), "evenodd" | "nonzero")
             || self.radii.iter().any(|r| !(0. ..=1e7).contains(r))
             || !(0. ..=1.).contains(&self.smoothing)
-            || self.smoothings.as_ref().is_some_and(|smoothings| smoothings.len() != n
-                || smoothings.iter().any(|s| !(0. ..=1.).contains(s)))
-            || self.scale.iter().any(|scale| !scale.is_finite() || *scale <= 0.)
-            || self.network.vertices.iter().any(|v| !v.x.is_finite() || !v.y.is_finite()
-                || v.x.abs() > 1e7 || v.y.abs() > 1e7)
-            || self.network.edges.iter().any(|e| e.c1.is_some() || e.c2.is_some())
-            || self.network.filled_faces.as_ref().is_some_and(|f| f.len() != 1 || f[0].len() != n)
+            || self.smoothings.as_ref().is_some_and(|smoothings| {
+                smoothings.len() != n || smoothings.iter().any(|s| !(0. ..=1.).contains(s))
+            })
+            || self
+                .scale
+                .iter()
+                .any(|scale| !scale.is_finite() || *scale <= 0.)
+            || self
+                .network
+                .vertices
+                .iter()
+                .any(|v| !v.x.is_finite() || !v.y.is_finite() || v.x.abs() > 1e7 || v.y.abs() > 1e7)
+            || self
+                .network
+                .edges
+                .iter()
+                .any(|e| e.c1.is_some() || e.c2.is_some())
+            || self
+                .network
+                .filled_faces
+                .as_ref()
+                .is_some_and(|f| f.len() != 1 || f[0].len() != n)
         {
             return Err("Invalid editable vector corner source".into());
         }
@@ -72,9 +89,13 @@ impl CornerSource {
     /// Analytic glass may use these parameters when the source contour is
     /// exactly an axis-aligned rectangle with four fitted circular corners.
     pub(crate) fn rectangle_radii(&self, width: f64, height: f64) -> Option<[f64; 4]> {
-        if self.network.vertices.len() != 4 || self.scale[0] != self.scale[1]
+        if self.network.vertices.len() != 4
+            || self.scale[0] != self.scale[1]
             || self.smoothing != 0.
-            || self.smoothings.as_ref().is_some_and(|smoothings| smoothings.iter().any(|s| *s != 0.))
+            || self
+                .smoothings
+                .as_ref()
+                .is_some_and(|smoothings| smoothings.iter().any(|s| *s != 0.))
             || self.validate().is_err()
         {
             return None;
@@ -88,7 +109,9 @@ impl CornerSource {
             let i = coords.iter().position(|[x, y]| {
                 (vertex.x * scale - x).abs() < 1e-8 && (vertex.y * scale - y).abs() < 1e-8
             })?;
-            if seen[i] || vertices.insert(vertex.id.as_str(), i).is_some() { return None; }
+            if seen[i] || vertices.insert(vertex.id.as_str(), i).is_some() {
+                return None;
+            }
             seen[i] = true;
             radii[i] = radius * scale;
         }
@@ -96,8 +119,16 @@ impl CornerSource {
         for edge in &self.network.edges {
             let a = *vertices.get(edge.from.as_str())?;
             let b = *vertices.get(edge.to.as_str())?;
-            let side = if (a + 1) % 4 == b { a } else if (b + 1) % 4 == a { b } else { return None; };
-            if sides[side] { return None; }
+            let side = if (a + 1) % 4 == b {
+                a
+            } else if (b + 1) % 4 == a {
+                b
+            } else {
+                return None;
+            };
+            if sides[side] {
+                return None;
+            }
             sides[side] = true;
         }
         Some(radii)
@@ -212,7 +243,9 @@ impl VectorGeometry {
         Ok(value)
     }
     pub fn validate(&self) -> Result<(), String> {
-        if let Some(source) = &self.corner_source { source.validate()?; }
+        if let Some(source) = &self.corner_source {
+            source.validate()?;
+        }
         if !matches!(self.fill_rule.as_str(), "evenodd" | "nonzero")
             || self
                 .fill
@@ -285,19 +318,34 @@ impl VectorGeometry {
     }
 
     pub fn edit_corners(&self, radii: &[f64], smoothing: f64) -> Result<Self, String> {
-        let source = self.corner_source.as_deref().ok_or("No editable vector corners")?;
+        let source = self
+            .corner_source
+            .as_deref()
+            .ok_or("No editable vector corners")?;
         let smoothings = vec![smoothing; source.network.vertices.len()];
         self.rebuild_corners(radii, &smoothings, smoothing, None)
     }
 
     /// Edit radii while keeping one smoothing value per vertex. A selected
     /// point's smoothing edit must not change the curves of the other corners.
-    pub fn edit_corners_per_point(&self, radii: &[f64], smoothings: &[f64]) -> Result<Self, String> {
-        let source = self.corner_source.as_deref().ok_or("No editable vector corners")?;
+    pub fn edit_corners_per_point(
+        &self,
+        radii: &[f64],
+        smoothings: &[f64],
+    ) -> Result<Self, String> {
+        let source = self
+            .corner_source
+            .as_deref()
+            .ok_or("No editable vector corners")?;
         if smoothings.len() != source.network.vertices.len() {
             return Err("Invalid polygon corner smoothing".into());
         }
-        self.rebuild_corners(radii, smoothings, source.smoothing, Some(smoothings.to_vec()))
+        self.rebuild_corners(
+            radii,
+            smoothings,
+            source.smoothing,
+            Some(smoothings.to_vec()),
+        )
     }
 
     fn rebuild_corners(
@@ -307,7 +355,11 @@ impl VectorGeometry {
         smoothing: f64,
         stored_smoothings: Option<Vec<f64>>,
     ) -> Result<Self, String> {
-        let mut source = self.corner_source.as_deref().ok_or("No editable vector corners")?.clone();
+        let mut source = self
+            .corner_source
+            .as_deref()
+            .ok_or("No editable vector corners")?
+            .clone();
         if !smoothing.is_finite() || !(0. ..=1.).contains(&smoothing) {
             return Err("Invalid polygon corner smoothing".into());
         }
@@ -318,14 +370,19 @@ impl VectorGeometry {
         source.smoothing = smoothing;
         source.smoothings = stored_smoothings;
         source.validate()?;
-        let mut geometry = crate::fig_geometry::corner_geometry(&source.network, &source.radii, smoothings)?
-            .ok_or("Vector corner source is not a closed straight contour")?;
+        let mut geometry =
+            crate::fig_geometry::corner_geometry(&source.network, &source.radii, smoothings)?
+                .ok_or("Vector corner source is not a closed straight contour")?;
         geometry.scale(source.scale[0], source.scale[1]);
         geometry.corner_source = Some(source.into());
         geometry.validate()?;
         Ok(geometry)
     }
-    fn curves_to_network(curves: &[Curve], fill_rule: &str, limit: usize) -> Result<(Network, Vec<Curve>), String> {
+    fn curves_to_network(
+        curves: &[Curve],
+        fill_rule: &str,
+        limit: usize,
+    ) -> Result<(Network, Vec<Curve>), String> {
         let mut network = Network {
             vertices: Vec::new(),
             edges: Vec::new(),
@@ -425,8 +482,9 @@ impl VectorGeometry {
     /// No command is flattened or rounded. Independent fill/stroke topology must
     /// remain in its original representation instead of fabricating editable faces.
     pub fn network(&self, limit: usize) -> Result<Network, String> {
-        self.shared_network(limit)?
-            .ok_or_else(|| "Independent fill geometry requires its own source editing session".into())
+        self.shared_network(limit)?.ok_or_else(|| {
+            "Independent fill geometry requires its own source editing session".into()
+        })
     }
 
     pub(crate) fn shared_network(&self, limit: usize) -> Result<Option<Network>, String> {
@@ -447,7 +505,11 @@ impl VectorGeometry {
 
     /// Sketch uses one native shape path per painted contour set. The caller
     /// selects the corresponding authored curves when exporting FIG artwork.
-    pub(crate) fn sketch_contour_network(&self, stroke: bool, limit: usize) -> Result<Network, String> {
+    pub(crate) fn sketch_contour_network(
+        &self,
+        stroke: bool,
+        limit: usize,
+    ) -> Result<Network, String> {
         let curves = if stroke {
             self.stroke.as_ref().unwrap_or(&self.fill)
         } else {
@@ -457,13 +519,12 @@ impl VectorGeometry {
         if !stroke {
             // FIG fill outlines can close with two identical straight lines
             // back to their starting vertex. The self-edge encloses no area.
-            network.edges.retain(|edge| {
-                edge.from != edge.to || edge.c1.is_some() || edge.c2.is_some()
-            });
+            network
+                .edges
+                .retain(|edge| edge.from != edge.to || edge.c1.is_some() || edge.c2.is_some());
         }
         Ok(network)
     }
-
 }
 
 /// Exact immutable geometry identity. Hashing is only an index; comparison
@@ -471,30 +532,53 @@ impl VectorGeometry {
 /// distinction between absent and explicitly empty stroke geometry.
 #[derive(Clone)]
 pub(crate) struct GeometryKey(pub(crate) std::sync::Arc<VectorGeometry>);
-fn curve_words(curve:&Curve)->(u8,&[f64]) {
-    match curve {Curve::Move(p)=>(0,p),Curve::Line(p)=>(1,p),Curve::Quad(p)=>(2,p),Curve::Cubic(p)=>(3,p),Curve::Close=>(4,&[])}
+fn curve_words(curve: &Curve) -> (u8, &[f64]) {
+    match curve {
+        Curve::Move(p) => (0, p),
+        Curve::Line(p) => (1, p),
+        Curve::Quad(p) => (2, p),
+        Curve::Cubic(p) => (3, p),
+        Curve::Close => (4, &[]),
+    }
 }
 impl std::hash::Hash for GeometryKey {
-    fn hash<H:std::hash::Hasher>(&self,state:&mut H){
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.0.fill_rule.hash(state);
-        for curves in [Some(&self.0.fill),self.0.stroke.as_ref()] {
+        for curves in [Some(&self.0.fill), self.0.stroke.as_ref()] {
             curves.is_some().hash(state);
-            if let Some(curves)=curves {
+            if let Some(curves) = curves {
                 curves.len().hash(state);
-                for curve in curves {let (kind,words)=curve_words(curve);kind.hash(state);for word in words {word.to_bits().hash(state)}}
+                for curve in curves {
+                    let (kind, words) = curve_words(curve);
+                    kind.hash(state);
+                    for word in words {
+                        word.to_bits().hash(state)
+                    }
+                }
             }
         }
     }
 }
 impl PartialEq for GeometryKey {
-    fn eq(&self,other:&Self)->bool {
-        if std::sync::Arc::ptr_eq(&self.0,&other.0){return true}
-        let same=|a:&[Curve],b:&[Curve]|a.len()==b.len()&&a.iter().zip(b).all(|(a,b)|{
-            let (ka,a)=curve_words(a);let(kb,b)=curve_words(b);ka==kb&&a.iter().zip(b).all(|(a,b)|a.to_bits()==b.to_bits())
-        });
-        self.0.fill_rule==other.0.fill_rule&&same(&self.0.fill,&other.0.fill)&&match (&self.0.stroke,&other.0.stroke){
-            (None,None)=>true,(Some(a),Some(b))=>same(a,b),_=>false,
+    fn eq(&self, other: &Self) -> bool {
+        if std::sync::Arc::ptr_eq(&self.0, &other.0) {
+            return true;
         }
+        let same = |a: &[Curve], b: &[Curve]| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| {
+                    let (ka, a) = curve_words(a);
+                    let (kb, b) = curve_words(b);
+                    ka == kb && a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+                })
+        };
+        self.0.fill_rule == other.0.fill_rule
+            && same(&self.0.fill, &other.0.fill)
+            && match (&self.0.stroke, &other.0.stroke) {
+                (None, None) => true,
+                (Some(a), Some(b)) => same(a, b),
+                _ => false,
+            }
     }
 }
 impl Eq for GeometryKey {}
@@ -502,97 +586,239 @@ impl Eq for GeometryKey {}
 /// A build-local pool. Node retains the immutable source; ordinary edits use
 /// Arc::make_mut and detach only the geometry being edited.
 #[derive(Default)]
-pub struct GeometryPool { values:std::collections::HashSet<GeometryKey> }
+pub struct GeometryPool {
+    values: std::collections::HashSet<GeometryKey>,
+}
 impl GeometryPool {
-    pub fn intern(&mut self,value:&mut std::sync::Arc<VectorGeometry>){
-        if value.corner_source.is_some() { return; }
-        let key=GeometryKey(value.clone());
-        if let Some(known)=self.values.get(&key){*value=known.0.clone()}else{self.values.insert(key);}
+    pub fn intern(&mut self, value: &mut std::sync::Arc<VectorGeometry>) {
+        if value.corner_source.is_some() {
+            return;
+        }
+        let key = GeometryKey(value.clone());
+        if let Some(known) = self.values.get(&key) {
+            *value = known.0.clone()
+        } else {
+            self.values.insert(key);
+        }
     }
 }
 
-#[cfg(test)] mod sharing_tests {
+#[cfg(test)]
+mod sharing_tests {
     use super::*;
     use std::sync::Arc;
-    fn geometry()->VectorGeometry {VectorGeometry{fill_rule:"nonzero".into(),fill:vec![Curve::Move([-0.,1.]),Curve::Line([10.,0.]),Curve::Line([10.,10.]),Curve::Close],stroke:None,corner_source:None}}
-    #[test] fn immutable_curves_share_and_a_resize_detaches_only_the_edited_value(){
-        let mut a=Arc::new(geometry());let mut b=Arc::new(geometry());let mut pool=GeometryPool::default();
-        pool.intern(&mut a);pool.intern(&mut b);assert!(Arc::ptr_eq(&a,&b));
-        let before=serde_json::to_vec(&a).unwrap();Arc::make_mut(&mut b).scale(2.,3.);
-        assert!(!Arc::ptr_eq(&a,&b));assert_eq!(serde_json::to_vec(&a).unwrap(),before);assert_ne!(serde_json::to_vec(&b).unwrap(),before);
+    fn geometry() -> VectorGeometry {
+        VectorGeometry {
+            fill_rule: "nonzero".into(),
+            fill: vec![
+                Curve::Move([-0., 1.]),
+                Curve::Line([10., 0.]),
+                Curve::Line([10., 10.]),
+                Curve::Close,
+            ],
+            stroke: None,
+            corner_source: None,
+        }
     }
-    #[test] fn sharing_never_collapses_signed_zero_or_explicit_empty_strokes(){
-        let mut a=Arc::new(geometry());let mut positive=geometry();positive.fill[0]=Curve::Move([0.,1.]);
-        let mut positive=Arc::new(positive);let mut empty=geometry();empty.stroke=Some(vec![]);let mut empty=Arc::new(empty);
-        let mut pool=GeometryPool::default();for value in [&mut a,&mut positive,&mut empty]{pool.intern(value)}
-        assert!(!Arc::ptr_eq(&a,&positive));assert!(!Arc::ptr_eq(&a,&empty));
-        assert_ne!(GeometryKey(a.clone())==GeometryKey(positive.clone()),true);
+    #[test]
+    fn immutable_curves_share_and_a_resize_detaches_only_the_edited_value() {
+        let mut a = Arc::new(geometry());
+        let mut b = Arc::new(geometry());
+        let mut pool = GeometryPool::default();
+        pool.intern(&mut a);
+        pool.intern(&mut b);
+        assert!(Arc::ptr_eq(&a, &b));
+        let before = serde_json::to_vec(&a).unwrap();
+        Arc::make_mut(&mut b).scale(2., 3.);
+        assert!(!Arc::ptr_eq(&a, &b));
+        assert_eq!(serde_json::to_vec(&a).unwrap(), before);
+        assert_ne!(serde_json::to_vec(&b).unwrap(), before);
+    }
+    #[test]
+    fn sharing_never_collapses_signed_zero_or_explicit_empty_strokes() {
+        let mut a = Arc::new(geometry());
+        let mut positive = geometry();
+        positive.fill[0] = Curve::Move([0., 1.]);
+        let mut positive = Arc::new(positive);
+        let mut empty = geometry();
+        empty.stroke = Some(vec![]);
+        let mut empty = Arc::new(empty);
+        let mut pool = GeometryPool::default();
+        for value in [&mut a, &mut positive, &mut empty] {
+            pool.intern(value)
+        }
+        assert!(!Arc::ptr_eq(&a, &positive));
+        assert!(!Arc::ptr_eq(&a, &empty));
+        assert_ne!(
+            GeometryKey(a.clone()) == GeometryKey(positive.clone()),
+            true
+        );
     }
 }
 
-#[cfg(not(target_arch="wasm32"))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod packed {
-    use super::{CornerSource,Curve,VectorGeometry,MAX_COMMANDS,curve_words};
+    use super::{CornerSource, Curve, MAX_COMMANDS, VectorGeometry, curve_words};
     use base64::Engine as _;
-    use serde::{Serialize,Deserialize};
-    const MAX_BYTES:usize=4+MAX_COMMANDS*49;
-    #[derive(Serialize,Deserialize)]
-    #[serde(rename_all="camelCase",deny_unknown_fields)]
+    use serde::{Deserialize, Serialize};
+    const MAX_BYTES: usize = 4 + MAX_COMMANDS * 49;
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub(crate) struct PackedGeometry {
-        fill_rule:String,fill:String,stroke:Option<String>,
-        #[serde(default,skip_serializing_if="Option::is_none")]
-        corner_source:Option<std::sync::Arc<CornerSource>>,
+        fill_rule: String,
+        fill: String,
+        stroke: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corner_source: Option<std::sync::Arc<CornerSource>>,
     }
-    fn encode(curves:&[Curve])->Result<String,String>{
-        if curves.len()>MAX_COMMANDS{return Err("Packed geometry command budget exceeded".into())}
-        let mut bytes=Vec::new();bytes.try_reserve_exact(4+curves.len()*17).map_err(|e|e.to_string())?;
+    fn encode(curves: &[Curve]) -> Result<String, String> {
+        if curves.len() > MAX_COMMANDS {
+            return Err("Packed geometry command budget exceeded".into());
+        }
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(4 + curves.len() * 17)
+            .map_err(|e| e.to_string())?;
         bytes.extend_from_slice(&(curves.len() as u32).to_le_bytes());
-        for curve in curves {let (kind,words)=curve_words(curve);bytes.push(kind);
-            for word in words {if !word.is_finite(){return Err("Nonfinite packed geometry".into())}bytes.extend_from_slice(&word.to_le_bytes());}
+        for curve in curves {
+            let (kind, words) = curve_words(curve);
+            bytes.push(kind);
+            for word in words {
+                if !word.is_finite() {
+                    return Err("Nonfinite packed geometry".into());
+                }
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
         }
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
     }
-    fn decode(text:&str)->Result<Vec<Curve>,String>{
-        if text.len()>(MAX_BYTES+2)/3*4{return Err("Packed geometry byte budget exceeded".into())}
-        let bytes=base64::engine::general_purpose::STANDARD.decode(text).map_err(|_|"Invalid packed geometry bytes")?;
-        let count=u32::from_le_bytes(bytes.get(..4).ok_or("Missing packed geometry length")?.try_into().unwrap()) as usize;
-        if count>MAX_COMMANDS||count>bytes.len().saturating_sub(4){return Err("Invalid packed geometry count".into())}
-        let mut curves=Vec::new();curves.try_reserve_exact(count).map_err(|e|e.to_string())?;let mut at=4;
-        for _ in 0..count {
-            let kind=*bytes.get(at).ok_or("Truncated packed geometry")?;at+=1;
-            let words=match kind{0|1=>2,2=>4,3=>6,4=>0,_=>return Err("Unknown packed curve kind".into())};
-            let mut coordinates=[0.;6];
-            for value in coordinates.iter_mut().take(words){
-                *value=f64::from_le_bytes(bytes.get(at..at+8).ok_or("Truncated packed curve coordinates")?.try_into().unwrap());at+=8;
-                if !value.is_finite(){return Err("Nonfinite packed geometry".into())}
-            }
-            curves.push(match kind{0=>Curve::Move(coordinates[..2].try_into().unwrap()),1=>Curve::Line(coordinates[..2].try_into().unwrap()),
-                2=>Curve::Quad(coordinates[..4].try_into().unwrap()),3=>Curve::Cubic(coordinates),_=>Curve::Close});
+    fn decode(text: &str) -> Result<Vec<Curve>, String> {
+        if text.len() > (MAX_BYTES + 2) / 3 * 4 {
+            return Err("Packed geometry byte budget exceeded".into());
         }
-        if at!=bytes.len(){return Err("Trailing packed geometry data".into())}Ok(curves)
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .map_err(|_| "Invalid packed geometry bytes")?;
+        let count = u32::from_le_bytes(
+            bytes
+                .get(..4)
+                .ok_or("Missing packed geometry length")?
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        if count > MAX_COMMANDS || count > bytes.len().saturating_sub(4) {
+            return Err("Invalid packed geometry count".into());
+        }
+        let mut curves = Vec::new();
+        curves.try_reserve_exact(count).map_err(|e| e.to_string())?;
+        let mut at = 4;
+        for _ in 0..count {
+            let kind = *bytes.get(at).ok_or("Truncated packed geometry")?;
+            at += 1;
+            let words = match kind {
+                0 | 1 => 2,
+                2 => 4,
+                3 => 6,
+                4 => 0,
+                _ => return Err("Unknown packed curve kind".into()),
+            };
+            let mut coordinates = [0.; 6];
+            for value in coordinates.iter_mut().take(words) {
+                *value = f64::from_le_bytes(
+                    bytes
+                        .get(at..at + 8)
+                        .ok_or("Truncated packed curve coordinates")?
+                        .try_into()
+                        .unwrap(),
+                );
+                at += 8;
+                if !value.is_finite() {
+                    return Err("Nonfinite packed geometry".into());
+                }
+            }
+            curves.push(match kind {
+                0 => Curve::Move(coordinates[..2].try_into().unwrap()),
+                1 => Curve::Line(coordinates[..2].try_into().unwrap()),
+                2 => Curve::Quad(coordinates[..4].try_into().unwrap()),
+                3 => Curve::Cubic(coordinates),
+                _ => Curve::Close,
+            });
+        }
+        if at != bytes.len() {
+            return Err("Trailing packed geometry data".into());
+        }
+        Ok(curves)
     }
     impl PackedGeometry {
-        pub(crate) fn new(geometry:&VectorGeometry)->Result<Self,String>{
-            Ok(Self{fill_rule:geometry.fill_rule.clone(),fill:encode(&geometry.fill)?,stroke:geometry.stroke.as_ref().map(|s|encode(s)).transpose()?,corner_source:geometry.corner_source.clone()})
+        pub(crate) fn new(geometry: &VectorGeometry) -> Result<Self, String> {
+            Ok(Self {
+                fill_rule: geometry.fill_rule.clone(),
+                fill: encode(&geometry.fill)?,
+                stroke: geometry.stroke.as_ref().map(|s| encode(s)).transpose()?,
+                corner_source: geometry.corner_source.clone(),
+            })
         }
-        pub(crate) fn unpack(self)->Result<VectorGeometry,String>{
-            let geometry=VectorGeometry{fill_rule:self.fill_rule,fill:decode(&self.fill)?,stroke:self.stroke.as_deref().map(decode).transpose()?,corner_source:self.corner_source};
-            if geometry.fill.len().saturating_add(geometry.stroke.as_ref().map_or(0,Vec::len))>MAX_COMMANDS{return Err("Packed geometry command budget exceeded".into())}Ok(geometry)
+        pub(crate) fn unpack(self) -> Result<VectorGeometry, String> {
+            let geometry = VectorGeometry {
+                fill_rule: self.fill_rule,
+                fill: decode(&self.fill)?,
+                stroke: self.stroke.as_deref().map(decode).transpose()?,
+                corner_source: self.corner_source,
+            };
+            if geometry
+                .fill
+                .len()
+                .saturating_add(geometry.stroke.as_ref().map_or(0, Vec::len))
+                > MAX_COMMANDS
+            {
+                return Err("Packed geometry command budget exceeded".into());
+            }
+            Ok(geometry)
         }
     }
-    #[cfg(test)] mod tests {
+    #[cfg(test)]
+    mod tests {
         use super::*;
-        #[test]fn binary_curves_keep_every_f64_bit_and_stroke_presence(){
-            for stroke in [None,Some(vec![]),Some(vec![Curve::Move([-0.,-1e-200]),Curve::Cubic([1.25,2.5,-3.,4.,-0.,5.])])]{
-                let source=VectorGeometry{fill_rule:"evenodd".into(),fill:vec![Curve::Move([-0.,f64::MIN_POSITIVE]),Curve::Line([1e-200,9e99]),Curve::Quad([1.,2.,3.,4.]),Curve::Close],stroke,corner_source:None};
-                let decoded=PackedGeometry::new(&source).unwrap().unpack().unwrap();assert_eq!(serde_json::to_vec(&source).unwrap(),serde_json::to_vec(&decoded).unwrap());
+        #[test]
+        fn binary_curves_keep_every_f64_bit_and_stroke_presence() {
+            for stroke in [
+                None,
+                Some(vec![]),
+                Some(vec![
+                    Curve::Move([-0., -1e-200]),
+                    Curve::Cubic([1.25, 2.5, -3., 4., -0., 5.]),
+                ]),
+            ] {
+                let source = VectorGeometry {
+                    fill_rule: "evenodd".into(),
+                    fill: vec![
+                        Curve::Move([-0., f64::MIN_POSITIVE]),
+                        Curve::Line([1e-200, 9e99]),
+                        Curve::Quad([1., 2., 3., 4.]),
+                        Curve::Close,
+                    ],
+                    stroke,
+                    corner_source: None,
+                };
+                let decoded = PackedGeometry::new(&source).unwrap().unpack().unwrap();
+                assert_eq!(
+                    serde_json::to_vec(&source).unwrap(),
+                    serde_json::to_vec(&decoded).unwrap()
+                );
             }
         }
-        #[test]fn malformed_lengths_tags_and_nonfinite_values_never_publish_geometry(){
-            for bytes in [vec![],vec![255;4],vec![1,0,0,0,255],vec![0,0,0,0,0],vec![1,0,0,0,1]]{
+        #[test]
+        fn malformed_lengths_tags_and_nonfinite_values_never_publish_geometry() {
+            for bytes in [
+                vec![],
+                vec![255; 4],
+                vec![1, 0, 0, 0, 255],
+                vec![0, 0, 0, 0, 0],
+                vec![1, 0, 0, 0, 1],
+            ] {
                 assert!(decode(&base64::engine::general_purpose::STANDARD.encode(bytes)).is_err());
             }
-            assert!(encode(&[Curve::Move([f64::NAN,0.])]).is_err());
+            assert!(encode(&[Curve::Move([f64::NAN, 0.])]).is_err());
         }
     }
 }

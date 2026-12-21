@@ -24,14 +24,23 @@ fn sketch_zip(color_space: u64, layers: Vec<Value>, extra: &[(&str, Vec<u8>)]) -
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     for (name, bytes) in [
-        ("meta.json".to_owned(), serde_json::to_vec(&json!({"appVersion":"2026.4.2"})).unwrap()),
+        (
+            "meta.json".to_owned(),
+            serde_json::to_vec(&json!({"appVersion":"2026.4.2"})).unwrap(),
+        ),
         (
             "document.json".to_owned(),
-            serde_json::to_vec(&json!({"_class":"document","colorSpace":color_space,"pages":[{"_ref":"pages/p"}]})).unwrap(),
+            serde_json::to_vec(
+                &json!({"_class":"document","colorSpace":color_space,"pages":[{"_ref":"pages/p"}]}),
+            )
+            .unwrap(),
         ),
         (
             "pages/p.json".to_owned(),
-            serde_json::to_vec(&json!({"_class":"page","do_objectID":"p","name":"Page 1","layers":layers})).unwrap(),
+            serde_json::to_vec(
+                &json!({"_class":"page","do_objectID":"p","name":"Page 1","layers":layers}),
+            )
+            .unwrap(),
         ),
     ]
     .into_iter()
@@ -54,7 +63,11 @@ fn render_doc(doc: &Document, width: u32, height: u32) -> Vec<u8> {
             page_id: doc.pages[0].id.clone(),
             width,
             height,
-            view: View { x: 0., y: 0., zoom: 1. },
+            view: View {
+                x: 0.,
+                y: 0.,
+                zoom: 1.,
+            },
             transparent: false,
             grid: false,
             pixel_preview: None,
@@ -118,7 +131,10 @@ fn issue_4686_non_square_diagonal_linear_gradient_srgb_and_p3_pixel_orthogonal()
         assert!((to_pt.x - 1.).abs() < 1e-10 && (to_pt.y - 1.).abs() < 1e-10);
         let iso = transform.point(Point::new(0., 1.)) - transform.point(Point::new(0., 0.));
         let dot_px = (300. * 1.) * (iso.x * 300.) + (100. * 1.) * (iso.y * 100.);
-        assert!(dot_px.abs() < 1e-8, "iso-line not orthogonal in pixels: dot={dot_px}");
+        assert!(
+            dot_px.abs() < 1e-8,
+            "iso-line not orthogonal in pixels: dot={dot_px}"
+        );
 
         // On 300x100 with from=(0,0) -> to=(300,100):
         // top-right (299,0) has t ≈ 0.90 (strongly blue, NOT t=0.5 green!),
@@ -159,8 +175,14 @@ fn issue_4686_non_square_diagonal_linear_gradient_srgb_and_p3_pixel_orthogonal()
         };
         let from_out = parse_pt(&g["from"]);
         let to_out = parse_pt(&g["to"]);
-        assert!(from_out[0].abs() < 1e-12 && from_out[1].abs() < 1e-12, "from={from_out:?}");
-        assert!((to_out[0] - 1.).abs() < 1e-12 && (to_out[1] - 1.).abs() < 1e-12, "to={to_out:?}");
+        assert!(
+            from_out[0].abs() < 1e-12 && from_out[1].abs() < 1e-12,
+            "from={from_out:?}"
+        );
+        assert!(
+            (to_out[0] - 1.).abs() < 1e-12 && (to_out[1] - 1.).abs() < 1e-12,
+            "to={to_out:?}"
+        );
         let edited_reopen = import_sketch_report(&edited_export).unwrap();
         assert_eq!(
             render_doc(&edited_reopen.document, 300, 100),
@@ -326,7 +348,11 @@ fn issue_4689_sketch_path_text_oval_and_arc_import_render_and_roundtrip() {
     assert_eq!(layers[4]["automaticallyDrawOnUnderlyingPath"], json!(false));
 
     let reopened = import_sketch_report(&exported).unwrap();
-    assert!(reopened.document.nodes["TEXT-ON-CIRCLE"].text_path.is_some());
+    assert!(
+        reopened.document.nodes["TEXT-ON-CIRCLE"]
+            .text_path
+            .is_some()
+    );
     assert!(reopened.document.nodes["TEXT-ON-ARC"].text_path.is_some());
     assert_eq!(render_doc(&reopened.document, 260, 240), rendered);
 
@@ -375,7 +401,11 @@ fn issue_4690_single_handle_sketch_bezier_evaluates_as_quadratic_and_roundtrips_
     let expected_c1 = Point::new(40., 64.);
     let expected_c2 = Point::new(80., 64.);
     let (fill, _) = node.paths().unwrap();
-    let ordered = VectorGeometry::ordered_network(net, true).unwrap().paths().unwrap().0;
+    let ordered = VectorGeometry::ordered_network(net, true)
+        .unwrap()
+        .paths()
+        .unwrap()
+        .0;
     for path in [&fill, &ordered] {
         match &path.commands[1] {
             Command::Cubic(c1, c2, end) => {
@@ -415,8 +445,16 @@ fn issue_4690_single_handle_sketch_bezier_evaluates_as_quadratic_and_roundtrips_
         filled_faces: None,
         curve_modes: None,
         vertices: vec![
-            Vertex { id: "v0".into(), x: 0., y: 0. },
-            Vertex { id: "v1".into(), x: 120., y: 0. },
+            Vertex {
+                id: "v0".into(),
+                x: 0.,
+                y: 0.,
+            },
+            Vertex {
+                id: "v1".into(),
+                x: 120.,
+                y: 0.,
+            },
         ],
         edges: vec![Edge {
             id: "e0".into(),
@@ -430,7 +468,11 @@ fn issue_4690_single_handle_sketch_bezier_evaluates_as_quadratic_and_roundtrips_
     let (_, figma_stroke) = figma_net.paths().unwrap();
     assert_eq!(
         figma_stroke.commands[1],
-        Command::Cubic(Point::new(0., 0.), Point::new(60., 96.), Point::new(120., 0.))
+        Command::Cubic(
+            Point::new(0., 0.),
+            Point::new(60., 96.),
+            Point::new(120., 0.)
+        )
     );
 }
 
@@ -451,14 +493,26 @@ fn issue_4691_missing_and_corrupt_sketch_image_assets_emit_explicit_warnings() {
         "missing bitmap image asset must emit an explicit warning, never empty warnings"
     );
     assert!(
-        report.warnings.iter().any(|w| w.contains("missing embedded image asset")),
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("missing embedded image asset")),
         "unexpected warnings: {:?}",
         report.warnings
     );
     // Diagnostics must remain content-free (no private layer names or file paths).
-    assert!(report.warnings.iter().all(|w| !w.contains("PrivateBadImgName") && !w.contains("does_not_exist")));
-    let lossy = report.document.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"]
-        ["BAD-IMG"]["bindings"]["sketchImportLossy"]
+    assert!(
+        report
+            .warnings
+            .iter()
+            .all(|w| !w.contains("PrivateBadImgName") && !w.contains("does_not_exist"))
+    );
+    let lossy = report
+        .document
+        .design_system
+        .as_ref()
+        .unwrap()
+        .sketch_containers["nodeMetadata"]["BAD-IMG"]["bindings"]["sketchImportLossy"]
         .as_str()
         .unwrap();
     assert!(lossy.contains("bitmap-image-asset-missing"), "{lossy}");
@@ -480,7 +534,10 @@ fn issue_4691_missing_and_corrupt_sketch_image_assets_emit_explicit_warnings() {
     });
     let fill_report = import_sketch_report(&sketch_zip(1, vec![bad_fill], &[])).unwrap();
     assert!(
-        fill_report.warnings.iter().any(|w| w.contains("missing embedded image asset")),
+        fill_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("missing embedded image asset")),
         "missing image fill must emit warning, got {:?}",
         fill_report.warnings
     );
@@ -499,9 +556,16 @@ fn issue_4691_missing_and_corrupt_sketch_image_assets_emit_explicit_warnings() {
         &[("images/broken.png", b"NOT_A_VALID_IMAGE_PAYLOAD".to_vec())],
     ))
     .unwrap();
-    assert!(corrupt_report.document.nodes["CORRUPT-IMG"].fills.is_empty());
     assert!(
-        corrupt_report.warnings.iter().any(|w| w.contains("unsupported embedded image asset")),
+        corrupt_report.document.nodes["CORRUPT-IMG"]
+            .fills
+            .is_empty()
+    );
+    assert!(
+        corrupt_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("unsupported embedded image asset")),
         "corrupt PNG must emit explicit warning, got {:?}",
         corrupt_report.warnings
     );

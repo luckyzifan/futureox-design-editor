@@ -139,7 +139,12 @@ fn cache_regions(regions: &[Region]) -> Result<u64, String> {
 }
 
 fn poly_coeffs(a: f64, b: f64, c: f64, d: f64) -> [f64; 4] {
-    [-a + 3. * b - 3. * c + d, 3. * a - 6. * b + 3. * c, -3. * a + 3. * b, a]
+    [
+        -a + 3. * b - 3. * c + d,
+        3. * a - 6. * b + 3. * c,
+        -3. * a + 3. * b,
+        a,
+    ]
 }
 
 fn poly_eval(p: &[f64; 4], t: f64) -> f64 {
@@ -156,7 +161,11 @@ fn poly_turns(p: &[f64; 4]) -> Vec<f64> {
             return Vec::new();
         }
         let r = -c / b;
-        return if r > 0. && r < 1. { vec![r] } else { Vec::new() };
+        return if r > 0. && r < 1. {
+            vec![r]
+        } else {
+            Vec::new()
+        };
     }
     let d = b * b - 4. * a * c;
     if d < 0. {
@@ -164,7 +173,11 @@ fn poly_turns(p: &[f64; 4]) -> Vec<f64> {
     }
     let sign = if b == 0. { 1. } else { b.signum() };
     let q = -0.5 * (b + sign * d.sqrt());
-    let mut roots = if q == 0. { vec![-b / (2. * a)] } else { vec![q / a, c / q] };
+    let mut roots = if q == 0. {
+        vec![-b / (2. * a)]
+    } else {
+        vec![q / a, c / q]
+    };
     roots.retain(|t| *t > 0. && *t < 1.);
     roots.sort_by(f64::total_cmp);
     roots.dedup_by(|x, y| (*x - *y).abs() <= 1e-12);
@@ -253,8 +266,8 @@ fn compile_region(region: &Region) -> Result<CachedRegion, String> {
         let d = *vertices
             .get(edge.to.as_str())
             .ok_or("Invalid Shape Builder preview edge")?;
-        let (b, c) = crate::vector_geometry::edge_cubic_controls(a, d, edge.c1, edge.c2)
-            .unwrap_or((a, d));
+        let (b, c) =
+            crate::vector_geometry::edge_cubic_controls(a, d, edge.c1, edge.c2).unwrap_or((a, d));
         let min_x = a.x.min(b.x).min(c.x).min(d.x);
         let min_y = a.y.min(b.y).min(c.y).min(d.y);
         let max_x = a.x.max(b.x).max(c.x).max(d.x);
@@ -315,7 +328,11 @@ fn cubic_contains(curves: &[CubicPoly], p: Point, checks: &mut usize) -> Result<
     Ok(crossings % 2 == 1)
 }
 
-fn pick_compiled_regions(regions: &[CachedRegion], a: Point, b: Point) -> Result<Vec<String>, String> {
+fn pick_compiled_regions(
+    regions: &[CachedRegion],
+    a: Point,
+    b: Point,
+) -> Result<Vec<String>, String> {
     if ![a.x, a.y, b.x, b.y].iter().all(|v| v.is_finite()) {
         return Err("Invalid Shape Builder pointer coordinates".into());
     }
@@ -645,7 +662,10 @@ fn expand_node_stroke(
                         boolean::Operation::Subtract
                     },
                 )?;
-                combined.extend(curve_boolean::curves(&clipped.paths()?.0, Transform::default())?);
+                combined.extend(curve_boolean::curves(
+                    &clipped.paths()?.0,
+                    Transform::default(),
+                )?);
             }
         }
     }
@@ -960,8 +980,12 @@ impl FreeSpaceGrid {
         origin: Coord2,
         compiled_closed: &[CachedRegion],
     ) -> Option<usize> {
-        let gx = ((origin.0 - self.x0) / self.dx).round().clamp(0.0, (self.nx - 1) as f64) as usize;
-        let gy = ((origin.1 - self.y0) / self.dy).round().clamp(0.0, (self.ny - 1) as f64) as usize;
+        let gx = ((origin.0 - self.x0) / self.dx)
+            .round()
+            .clamp(0.0, (self.nx - 1) as f64) as usize;
+        let gy = ((origin.1 - self.y0) / self.dy)
+            .round()
+            .clamp(0.0, (self.ny - 1) as f64) as usize;
         let p0 = Point::new(origin.0, origin.1);
         let mut best: Option<(usize, f64)> = None;
         for radius in 0..=6usize {
@@ -992,10 +1016,7 @@ impl FreeSpaceGrid {
         best.map(|(idx, _)| idx)
     }
 
-    fn shortcut_polyline(
-        mut pts: Vec<Coord2>,
-        compiled_closed: &[CachedRegion],
-    ) -> Vec<Coord2> {
+    fn shortcut_polyline(mut pts: Vec<Coord2>, compiled_closed: &[CachedRegion]) -> Vec<Coord2> {
         if pts.len() <= 2 {
             return pts;
         }
@@ -1046,11 +1067,7 @@ impl FreeSpaceGrid {
             for (ox, oy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
                 let nx_i = cx as isize + ox;
                 let ny_i = cy as isize + oy;
-                if nx_i < 0
-                    || ny_i < 0
-                    || nx_i >= self.nx as isize
-                    || ny_i >= self.ny as isize
-                {
+                if nx_i < 0 || ny_i < 0 || nx_i >= self.nx as isize || ny_i >= self.ny as isize {
                     continue;
                 }
                 let nidx = ny_i as usize * self.nx + nx_i as usize;
@@ -1058,11 +1075,8 @@ impl FreeSpaceGrid {
                     continue;
                 }
                 let b = self.cell_coord(nidx);
-                if !segment_hits_closed(
-                    compiled_closed,
-                    Point::new(a.0, a.1),
-                    Point::new(b.0, b.1),
-                ) {
+                if !segment_hits_closed(compiled_closed, Point::new(a.0, a.1), Point::new(b.0, b.1))
+                {
                     visited[nidx] = true;
                     prev[nidx] = cur;
                     queue.push_back(nidx);
@@ -1135,7 +1149,13 @@ impl FreeSpaceGrid {
         } else {
             (0.0, 1.0)
         };
-        let exit = straight_escape_ray(border_pt, preferred, closed_operands, compiled_closed, outer)?;
+        let exit = straight_escape_ray(
+            border_pt,
+            preferred,
+            closed_operands,
+            compiled_closed,
+            outer,
+        )?;
         pts.push(exit);
         Some(Self::shortcut_polyline(pts, compiled_closed))
     }
@@ -1265,7 +1285,8 @@ fn close_open_dividers(
 
         match (end0, end1) {
             (DividerEnd::Exterior(path0), DividerEnd::Exterior(path1)) => {
-                let mut segments = Vec::with_capacity(curve.1.len() + path0.len() + path1.len() + 6);
+                let mut segments =
+                    Vec::with_capacity(curve.1.len() + path0.len() + path1.len() + 6);
                 let mut cursor = q0;
                 push_polyline_segments(&mut segments, &mut cursor, &[p0]);
                 segments.extend_from_slice(&curve.1);
@@ -1296,23 +1317,29 @@ fn close_open_dividers(
                 }
             }
             (DividerEnd::Exterior(path_out), DividerEnd::Hole(h)) => {
-                bridges_to_hole.entry(h).or_default().push(ClassifiedDivider {
-                    curve: curve.clone(),
-                    q0,
-                    q1,
-                    end0: DividerEnd::Exterior(path_out),
-                    outer,
-                });
+                bridges_to_hole
+                    .entry(h)
+                    .or_default()
+                    .push(ClassifiedDivider {
+                        curve: curve.clone(),
+                        q0,
+                        q1,
+                        end0: DividerEnd::Exterior(path_out),
+                        outer,
+                    });
             }
             (DividerEnd::Hole(h), DividerEnd::Exterior(path_out)) => {
                 // Orient consistently: start outside (`q0`), end inside hole (`q1`).
-                bridges_to_hole.entry(h).or_default().push(ClassifiedDivider {
-                    curve: reverse_bezier_path(curve),
-                    q0: q1,
-                    q1: q0,
-                    end0: DividerEnd::Exterior(path_out),
-                    outer,
-                });
+                bridges_to_hole
+                    .entry(h)
+                    .or_default()
+                    .push(ClassifiedDivider {
+                        curve: reverse_bezier_path(curve),
+                        q0: q1,
+                        q1: q0,
+                        end0: DividerEnd::Exterior(path_out),
+                        outer,
+                    });
             }
             (DividerEnd::Hole(h0), DividerEnd::Hole(h1)) => {
                 let (key, item) = if h0 < h1 {
@@ -1400,7 +1427,12 @@ fn close_open_dividers(
             };
             let rev_other = reverse_bezier_path(&other.curve);
             let mut segments = Vec::with_capacity(
-                base.curve.1.len() + rev_other.1.len() + hole_bridge.len() + base_ext.len() + other_ext.len() + 8,
+                base.curve.1.len()
+                    + rev_other.1.len()
+                    + hole_bridge.len()
+                    + base_ext.len()
+                    + other_ext.len()
+                    + 8,
             );
             let mut cursor = base.q0;
             push_polyline_segments(&mut segments, &mut cursor, &[base.curve.0]);
@@ -1496,7 +1528,12 @@ pub fn partition_detailed(
     let mut warnings = Vec::new();
     let mut image_sizes = BTreeMap::new();
     let mut extracted = Vec::with_capacity(nodes.len());
-    let mut world_box = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    let mut world_box = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
     let mut total_edges = 0usize;
 
     for (node_idx, n) in nodes.iter().enumerate() {
@@ -1505,7 +1542,11 @@ pub fn partition_detailed(
         }
         let allow_zero_axis = matches!(n.kind.as_str(), "line" | "vector");
         if (!allow_zero_axis && (n.width <= 0. || n.height <= 0.))
-            || (allow_zero_axis && n.width <= 0. && n.height <= 0. && n.network.is_none() && n.vector_geometry.is_none())
+            || (allow_zero_axis
+                && n.width <= 0.
+                && n.height <= 0.
+                && n.network.is_none()
+                && n.vector_geometry.is_none())
         {
             return Err("Shape Builder requires positive finite dimensions".into());
         }
@@ -1561,7 +1602,11 @@ pub fn partition_detailed(
         let (fill_path, stroke_path) = n.paths()?;
         let (closed_fill, _) = open_and_closed_curves(&fill_path, n.transform)?;
         let (_, open_stroke) = open_and_closed_curves(&stroke_path, n.transform)?;
-        let closed_fill = if n.kind == "line" { Vec::new() } else { closed_fill };
+        let closed_fill = if n.kind == "line" {
+            Vec::new()
+        } else {
+            closed_fill
+        };
         total_edges += check_curves_bounds(&closed_fill, &mut world_box)?;
         total_edges += check_curves_bounds(&open_stroke, &mut world_box)?;
         extracted.push((fill_path, stroke_path, closed_fill, open_stroke));
@@ -1683,8 +1728,12 @@ pub fn partition_detailed(
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let (closed_loops, had_unsplit) =
-            close_open_dividers(&open_dividers, &closed_operands, &compiled_closed, world_box);
+        let (closed_loops, had_unsplit) = close_open_dividers(
+            &open_dividers,
+            &closed_operands,
+            &compiled_closed,
+            world_box,
+        );
         divider_loops.extend(closed_loops);
         if had_unsplit {
             push_unique_warning(&mut warnings, "未贯穿闭合形状的悬空开放路径未产生区域切分");
@@ -1713,7 +1762,8 @@ pub fn partition_detailed(
     }
     for (k, loop_path) in divider_loops.iter().enumerate() {
         let label = painted_count + k;
-        let mut cutter = GraphPath::from_merged_paths(std::iter::once((loop_path, PathLabel(label as u32))));
+        let mut cutter =
+            GraphPath::from_merged_paths(std::iter::once((loop_path, PathLabel(label as u32))));
         cutter.self_collide(0.001);
         graph = graph.collide(cutter, 0.001);
     }
@@ -1869,12 +1919,13 @@ pub fn execute(request: Request) -> Result<Response, String> {
         let a = request.a.ok_or("Missing Shape Builder pick start point")?;
         let b = request.b.unwrap_or(a);
         let (hit_region_ids, resolved_cache_id) = if let Some(id) = request.cache_id {
-            let cached = PICK_CACHE.with(|slot| {
-                let slot = slot.borrow();
-                let (_, regions) = slot.iter().find(|(cid, _)| *cid == id)?;
-                Some(pick_compiled_regions(regions, a, b))
-            })
-            .transpose()?;
+            let cached = PICK_CACHE
+                .with(|slot| {
+                    let slot = slot.borrow();
+                    let (_, regions) = slot.iter().find(|(cid, _)| *cid == id)?;
+                    Some(pick_compiled_regions(regions, a, b))
+                })
+                .transpose()?;
             if let Some(hits) = cached {
                 (hits, Some(id))
             } else if !request.regions.is_empty() {
@@ -1965,7 +2016,10 @@ mod tests {
 
     #[test]
     fn overlap_regions_merge_erase() {
-        let nodes = vec![rect("a", 0., 0., 100., 100.), rect("b", 50., 0., 100., 100.)];
+        let nodes = vec![
+            rect("a", 0., 0., 100., 100.),
+            rect("b", 50., 0., 100., 100.),
+        ];
         let regions = partition(&nodes).unwrap();
         assert_eq!(regions.len(), 3);
         assert_eq!(
@@ -1998,7 +2052,10 @@ mod tests {
 
     #[test]
     fn disconnected_cells_are_individual_regions() {
-        let nodes = vec![rect("a", 0., 0., 100., 100.), rect("b", 40., -10., 20., 120.)];
+        let nodes = vec![
+            rect("a", 0., 0., 100., 100.),
+            rect("b", 40., -10., 20., 120.),
+        ];
         let r = partition(&nodes).unwrap();
         assert_eq!(r.iter().filter(|r| r.sources == vec![0]).count(), 2);
     }
@@ -2027,12 +2084,18 @@ mod tests {
         a.kind = "ellipse".into();
         a.transform = Transform([1., 0.2, 0.3, 1., 10., 20.]);
         let regions = partition(&[a, rect("b", 50., 0., 100., 150.)]).unwrap();
-        assert!(regions
-            .iter()
-            .any(|r| r.network.edges.iter().any(|e| e.c1.is_some() && e.c2.is_some())));
-        assert!(regions
-            .iter()
-            .all(|r| r.network.vertices.iter().all(|p| p.x.is_finite() && p.y.is_finite())));
+        assert!(regions.iter().any(|r| {
+            r.network
+                .edges
+                .iter()
+                .any(|e| e.c1.is_some() && e.c2.is_some())
+        }));
+        assert!(regions.iter().all(|r| {
+            r.network
+                .vertices
+                .iter()
+                .all(|p| p.x.is_finite() && p.y.is_finite())
+        }));
     }
 
     #[test]
@@ -2074,11 +2137,20 @@ mod tests {
         assert_eq!(regions.len(), 2);
         assert!(warnings.iter().any(|w| w.contains("可见描边")));
         assert!(
-            regions.iter().any(|r| r.style_source.is_some_and(|s| s.stroke.is_none())),
+            regions
+                .iter()
+                .any(|r| r.style_source.is_some_and(|s| s.stroke.is_none())),
             "regions={:?}",
-            regions.iter().map(|r| (&r.id, &r.sources, r.style_source, r.bounds)).collect::<Vec<_>>()
+            regions
+                .iter()
+                .map(|r| (&r.id, &r.sources, r.style_source, r.bounds))
+                .collect::<Vec<_>>()
         );
-        assert!(regions.iter().any(|r| r.style_source.is_some_and(|s| s.stroke == Some(0))));
+        assert!(
+            regions
+                .iter()
+                .any(|r| r.style_source.is_some_and(|s| s.stroke == Some(0)))
+        );
     }
 
     #[test]
@@ -2115,7 +2187,15 @@ mod tests {
     #[test]
     fn supports_more_than_16_shapes_and_cached_cubic_picking() {
         let nodes: Vec<Node> = (0..24)
-            .map(|i| rect(&format!("r{i}"), (i as f64) * 15., (i % 3) as f64 * 10., 40., 40.))
+            .map(|i| {
+                rect(
+                    &format!("r{i}"),
+                    (i as f64) * 15.,
+                    (i % 3) as f64 * 10.,
+                    40.,
+                    40.,
+                )
+            })
             .collect();
         let res = execute(Request {
             nodes,
@@ -2206,9 +2286,20 @@ mod tests {
         let (regions, _, _) = partition_detailed(&[stroked_circle, divider]).unwrap();
         let top = pick_regions(&regions, Point::new(50., 25.), Point::new(50., 25.)).unwrap();
         let bottom = pick_regions(&regions, Point::new(50., 75.), Point::new(50., 75.)).unwrap();
-        assert_eq!(top.len(), 1, "top interior of stroked circle must be selectable");
-        assert_eq!(bottom.len(), 1, "bottom interior of stroked circle must be selectable");
-        assert_ne!(top[0], bottom[0], "bisecting line must split stroked circle interior");
+        assert_eq!(
+            top.len(),
+            1,
+            "top interior of stroked circle must be selectable"
+        );
+        assert_eq!(
+            bottom.len(),
+            1,
+            "bottom interior of stroked circle must be selectable"
+        );
+        assert_ne!(
+            top[0], bottom[0],
+            "bisecting line must split stroked circle interior"
+        );
     }
 
     #[test]
@@ -2266,9 +2357,14 @@ mod tests {
             !warnings.iter().any(|w| w.contains("悬空开放路径")),
             "radial spokes into donut hole must not warn: {warnings:?}"
         );
-        assert_eq!(regions.len(), 2, "two radial spokes must split donut into 2 slices");
+        assert_eq!(
+            regions.len(),
+            2,
+            "two radial spokes must split donut into 2 slices"
+        );
         let top_right = pick_regions(&regions, Point::new(85., 15.), Point::new(85., 15.)).unwrap();
-        let bottom_left = pick_regions(&regions, Point::new(15., 85.), Point::new(15., 85.)).unwrap();
+        let bottom_left =
+            pick_regions(&regions, Point::new(15., 85.), Point::new(15., 85.)).unwrap();
         assert_eq!(top_right.len(), 1);
         assert_eq!(bottom_left.len(), 1);
         assert_ne!(top_right[0], bottom_left[0]);
@@ -2335,12 +2431,14 @@ mod precision_tests {
     fn r5_4582_stroke_only_closed_shape_interior_keeps_unfilled_style() {
         let mut ring = shape("ellipse");
         ring.fills.clear();
-        ring.strokes = vec![serde_json::from_value(serde_json::json!({
-            "paint": { "kind": "solid", "color": "#ff0000" },
-            "width": 10.0,
-            "align": "center"
-        }))
-        .unwrap()];
+        ring.strokes = vec![
+            serde_json::from_value(serde_json::json!({
+                "paint": { "kind": "solid", "color": "#ff0000" },
+                "width": 10.0,
+                "align": "center"
+            }))
+            .unwrap(),
+        ];
         let regions = partition(&[ring]).unwrap();
         let interior = regions
             .iter()

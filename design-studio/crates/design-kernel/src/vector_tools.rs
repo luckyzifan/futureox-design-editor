@@ -27,18 +27,26 @@ pub struct ResultData {
     pub parameter: f64,
     pub distance: f64,
 }
-fn controls_indexed(vertices: &std::collections::HashMap<&str, Point>, e: &Edge) -> Result<[Point; 4], String> {
+fn controls_indexed(
+    vertices: &std::collections::HashMap<&str, Point>,
+    e: &Edge,
+) -> Result<[Point; 4], String> {
     let a = *vertices.get(e.from.as_str()).ok_or("Missing vertex")?;
     let b = *vertices.get(e.to.as_str()).ok_or("Missing vertex")?;
-    Ok(match crate::vector_geometry::edge_cubic_controls(a, b, e.c1, e.c2) {
-        Some((c1, c2)) => [a, c1, c2, b],
-        None => [a, a.lerp(b, 1. / 3.), a.lerp(b, 2. / 3.), b],
-    })
+    Ok(
+        match crate::vector_geometry::edge_cubic_controls(a, b, e.c1, e.c2) {
+            Some((c1, c2)) => [a, c1, c2, b],
+            None => [a, a.lerp(b, 1. / 3.), a.lerp(b, 2. / 3.), b],
+        },
+    )
 }
 #[cfg(test)]
 fn controls(g: &Network, e: &Edge) -> Result<[Point; 4], String> {
-    let vertices: std::collections::HashMap<&str, Point> =
-        g.vertices.iter().map(|v| (v.id.as_str(), Point::new(v.x, v.y))).collect();
+    let vertices: std::collections::HashMap<&str, Point> = g
+        .vertices
+        .iter()
+        .map(|v| (v.id.as_str(), Point::new(v.x, v.y)))
+        .collect();
     controls_indexed(&vertices, e)
 }
 fn cubic_hull_distance_lower_bound(c: [Point; 4], p: Point) -> f64 {
@@ -52,8 +60,20 @@ fn cubic_hull_distance_lower_bound(c: [Point; 4], p: Point) -> f64 {
         min_y = min_y.min(q.y);
         max_y = max_y.max(q.y);
     }
-    let dx = if p.x < min_x { min_x - p.x } else if p.x > max_x { p.x - max_x } else { 0. };
-    let dy = if p.y < min_y { min_y - p.y } else if p.y > max_y { p.y - max_y } else { 0. };
+    let dx = if p.x < min_x {
+        min_x - p.x
+    } else if p.x > max_x {
+        p.x - max_x
+    } else {
+        0.
+    };
+    let dy = if p.y < min_y {
+        min_y - p.y
+    } else if p.y > max_y {
+        p.y - max_y
+    } else {
+        0.
+    };
     dx.hypot(dy)
 }
 fn path_control_hull_contains(path: &crate::path::Path, p: Point) -> bool {
@@ -70,15 +90,34 @@ fn path_control_hull_contains(path: &crate::path::Path, p: Point) -> bool {
     for cmd in &path.commands {
         match *cmd {
             crate::path::Command::Move(a) | crate::path::Command::Line(a) => include(a),
-            crate::path::Command::Quad(a, b) => { include(a); include(b); }
-            crate::path::Command::Cubic(a, b, c) => { include(a); include(b); include(c); }
+            crate::path::Command::Quad(a, b) => {
+                include(a);
+                include(b);
+            }
+            crate::path::Command::Cubic(a, b, c) => {
+                include(a);
+                include(b);
+                include(c);
+            }
             crate::path::Command::Arc { center, radius, .. } => {
-                include(Point::new(center.x - radius.x.abs(), center.y - radius.y.abs()));
-                include(Point::new(center.x + radius.x.abs(), center.y + radius.y.abs()));
+                include(Point::new(
+                    center.x - radius.x.abs(),
+                    center.y - radius.y.abs(),
+                ));
+                include(Point::new(
+                    center.x + radius.x.abs(),
+                    center.y + radius.y.abs(),
+                ));
             }
             crate::path::Command::SmoothCorner(sc) => {
-                include(Point::new(sc.center.x - sc.radius.abs(), sc.center.y - sc.radius.abs()));
-                include(Point::new(sc.center.x + sc.radius.abs(), sc.center.y + sc.radius.abs()));
+                include(Point::new(
+                    sc.center.x - sc.radius.abs(),
+                    sc.center.y - sc.radius.abs(),
+                ));
+                include(Point::new(
+                    sc.center.x + sc.radius.abs(),
+                    sc.center.y + sc.radius.abs(),
+                ));
             }
             crate::path::Command::Close => {}
         }
@@ -173,9 +212,16 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
                 (edited.from.as_str(), edited.c1),
                 (edited.to.as_str(), edited.c2),
             ] {
-                let Some(mode) = modes.get(vertex) else { continue };
-                let mirrored_mode = matches!(mode, crate::scene::CurveMode::Mirrored | crate::scene::CurveMode::Asymmetric);
-                if !mirrored_mode { continue; }
+                let Some(mode) = modes.get(vertex) else {
+                    continue;
+                };
+                let mirrored_mode = matches!(
+                    mode,
+                    crate::scene::CurveMode::Mirrored | crate::scene::CurveMode::Asymmetric
+                );
+                if !mirrored_mode {
+                    continue;
+                }
                 let asymmetric = matches!(mode, crate::scene::CurveMode::Asymmetric);
                 let Some(at) = r
                     .network
@@ -183,7 +229,9 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
                     .iter()
                     .find(|v| v.id == vertex)
                     .map(|v| Point::new(v.x, v.y))
-                else { continue };
+                else {
+                    continue;
+                };
                 let Some(point) = point else { continue };
                 let mirrored = Point::new(at.x * 2. - point.x, at.y * 2. - point.y);
                 // A branch hub (degree 3+) has no unique sister handle.
@@ -208,14 +256,24 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
                 if degree > 2 {
                     continue;
                 }
-                let Some((other, other_control)) = other else { continue };
+                let Some((other, other_control)) = other else {
+                    continue;
+                };
                 let other_edge = &r.network.edges[other];
-                let existing = if other_control == "c1" { other_edge.c1 } else { other_edge.c2 };
+                let existing = if other_control == "c1" {
+                    other_edge.c1
+                } else {
+                    other_edge.c2
+                };
                 let value = if asymmetric {
                     let length = existing.map_or(0., |handle| (handle - at).length());
                     let direction = mirrored - at;
                     let span = direction.length();
-                    if span <= 1e-12 { existing } else { Some(at + direction * (length / span)) }
+                    if span <= 1e-12 {
+                        existing
+                    } else {
+                        Some(at + direction * (length / span))
+                    }
                 } else {
                     Some(mirrored)
                 };
@@ -366,15 +424,18 @@ fn split_crossings(mut network: Network) -> Result<Network, String> {
         std::collections::BTreeMap::new();
     let mut intersection_ids: std::collections::HashMap<(i64, i64), String> =
         std::collections::HashMap::new();
-    let mut used: std::collections::HashSet<String> =
-        network.vertices.iter().map(|vertex| vertex.id.clone()).collect();
+    let mut used: std::collections::HashSet<String> = network
+        .vertices
+        .iter()
+        .map(|vertex| vertex.id.clone())
+        .collect();
     used.extend(network.edges.iter().map(|edge| edge.id.clone()));
     let mut next_vertex = 0usize;
     let vertex_at = |point: Point,
-                         network: &mut Network,
-                         intersection_ids: &mut std::collections::HashMap<(i64, i64), String>,
-                         used: &mut std::collections::HashSet<String>,
-                         next_vertex: &mut usize|
+                     network: &mut Network,
+                     intersection_ids: &mut std::collections::HashMap<(i64, i64), String>,
+                     used: &mut std::collections::HashSet<String>,
+                     next_vertex: &mut usize|
      -> String {
         let key = (
             (point.x * 1_000_000.).round() as i64,
@@ -441,11 +502,8 @@ fn split_crossings(mut network: Network) -> Result<Network, String> {
                         if let Some((local_a, local_b, point)) =
                             segment_intersection(p0, p1, q0, q1)
                         {
-                            found = Some((
-                                a0 + local_a * (a1 - a0),
-                                b0 + local_b * (b1 - b0),
-                                point,
-                            ));
+                            found =
+                                Some((a0 + local_a * (a1 - a0), b0 + local_b * (b1 - b0), point));
                             break;
                         }
                     }
@@ -461,8 +519,20 @@ fn split_crossings(mut network: Network) -> Result<Network, String> {
             if !point.finite() {
                 continue;
             }
-            let left_id = vertex_at(point, &mut network, &mut intersection_ids, &mut used, &mut next_vertex);
-            let right_id = vertex_at(point, &mut network, &mut intersection_ids, &mut used, &mut next_vertex);
+            let left_id = vertex_at(
+                point,
+                &mut network,
+                &mut intersection_ids,
+                &mut used,
+                &mut next_vertex,
+            );
+            let right_id = vertex_at(
+                point,
+                &mut network,
+                &mut intersection_ids,
+                &mut used,
+                &mut next_vertex,
+            );
             splits.entry(left).or_default().push((t_left, left_id));
             splits.entry(right).or_default().push((t_right, right_id));
         }
@@ -470,7 +540,8 @@ fn split_crossings(mut network: Network) -> Result<Network, String> {
     if splits.is_empty() {
         return Ok(network);
     }
-    let mut edges = Vec::with_capacity(network.edges.len() + splits.values().map(Vec::len).sum::<usize>());
+    let mut edges =
+        Vec::with_capacity(network.edges.len() + splits.values().map(Vec::len).sum::<usize>());
     let mut next_edge = 0usize;
     for (index, edge) in network.edges.iter().enumerate() {
         let Some(planned) = splits.get(&index) else {
@@ -599,7 +670,8 @@ pub fn fill_region(
         if let Some((_, path)) = faces.iter().find(|(face, _)| same(face, &key)) {
             let contours = path.flatten(crate::math::Transform::default(), 0.01)?;
             selected.retain(|face| {
-                let Some((_, nested)) = faces.iter().find(|(candidate, _)| same(candidate, face)) else {
+                let Some((_, nested)) = faces.iter().find(|(candidate, _)| same(candidate, face))
+                else {
                     return true;
                 };
                 let Ok(points) = nested.flatten(crate::math::Transform::default(), 0.01) else {
@@ -736,10 +808,26 @@ mod tests {
         r.edge = Some("e1".into());
         r.network = Network {
             vertices: vec![
-                Vertex { id: "h".into(), x: 0., y: 0. },
-                Vertex { id: "a".into(), x: 100., y: 0. },
-                Vertex { id: "b".into(), x: -50., y: 80. },
-                Vertex { id: "c".into(), x: -50., y: -80. },
+                Vertex {
+                    id: "h".into(),
+                    x: 0.,
+                    y: 0.,
+                },
+                Vertex {
+                    id: "a".into(),
+                    x: 100.,
+                    y: 0.,
+                },
+                Vertex {
+                    id: "b".into(),
+                    x: -50.,
+                    y: 80.,
+                },
+                Vertex {
+                    id: "c".into(),
+                    x: -50.,
+                    y: -80.,
+                },
             ],
             edges: vec![
                 Edge {
@@ -782,9 +870,21 @@ mod tests {
         let mut r = request("bend");
         r.network = Network {
             vertices: vec![
-                Vertex { id: "z".into(), x: -100., y: 0. },
-                Vertex { id: "a".into(), x: 0., y: 0. },
-                Vertex { id: "b".into(), x: 100., y: 0. },
+                Vertex {
+                    id: "z".into(),
+                    x: -100.,
+                    y: 0.,
+                },
+                Vertex {
+                    id: "a".into(),
+                    x: 0.,
+                    y: 0.,
+                },
+                Vertex {
+                    id: "b".into(),
+                    x: 100.,
+                    y: 0.,
+                },
             ],
             edges: vec![
                 Edge {
