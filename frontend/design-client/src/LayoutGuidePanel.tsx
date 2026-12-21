@@ -95,7 +95,6 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
     const panel = popover.current
     if (!active || !panel) return
     const { trigger } = active
-    panel.showPopover?.()
     const place = () => {
       const rect = trigger.getBoundingClientRect()
       const host = trigger.closest('.properties-workspace')?.getBoundingClientRect()
@@ -134,7 +133,6 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
       document.removeEventListener('keydown', escape)
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
-      if (panel.hidePopover && panel.matches(':popover-open')) panel.hidePopover()
     }
   }, [active, editor, hasGrid])
   const edit = (transform: (current: LayoutGrid[]) => LayoutGrid[], label: string) =>
@@ -191,7 +189,7 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
           disabled={frame.locked} onClick={() => remove(index)}><Minus size={15} /></button>
       </div>
     })}
-    {active && grid && <div ref={popover} id={popoverId} popover="manual" role="dialog" tabIndex={-1}
+    {active && grid && <div ref={popover} id={popoverId} role="dialog" tabIndex={-1}
       aria-label={settings} className="layout-guide-popover"
       onKeyDown={event => {
         if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); close(true) }

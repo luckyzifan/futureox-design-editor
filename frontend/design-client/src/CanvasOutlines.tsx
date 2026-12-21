@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from 'react'
 import type { Bounds, DesignDocument, DesignNode, Point } from './model'
 import type { View } from './engine'
 import { scene, SpatialIndex, type SceneEntry } from './geometry'
-import { kernelStrokePaths, kernelSvgPaths } from './kernel/picking'
+import { kernelSpatialDocument, kernelStrokePaths, kernelSvgPaths } from './kernel/picking'
 
 export type OutlineScene = {
   document: DesignDocument
@@ -11,7 +11,10 @@ export type OutlineScene = {
 }
 
 export function createOutlineScene(document: DesignDocument, page: string, hidden: boolean, objectBounds: boolean): OutlineScene {
-  return { document, index: new SpatialIndex(scene(document, page, undefined, hidden)), objectBounds }
+  // Use the same 3D/spatial projection as canvas picking and selection chrome
+  // so projected layer outlines and selection boxes share one pose.
+  const view = kernelSpatialDocument(document)
+  return { document: view, index: new SpatialIndex(scene(view, page, undefined, hidden)), objectBounds }
 }
 
 type OutlinePaths = { paths: Path2D; bounds: Path2D; fonts: DesignDocument['fonts'] }

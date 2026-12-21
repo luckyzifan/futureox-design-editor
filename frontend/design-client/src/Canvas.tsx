@@ -72,7 +72,7 @@ import { editableFrameCrop, frameCropPatches, resizeGestureAxes } from './select
 import { fillFlowAxis } from './layout-sizing'
 import { selectionGesturePatches } from './selection-transform'
 import { cancelToolActivation } from './tool-activation'
-import { lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior, transformCursor } from './selection-handles'
+import { lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior } from './selection-handles'
 import { LINE_ENDPOINT_CURSOR, lineEndpointDragPatch, lineEndpointHit, lineEndpointVertices } from './line-endpoint-handles'
 import { figmaRotationDegrees, formatFigmaAngle, panelRotationDegrees, panelRotationFromClockwise } from './rotation-field'
 import { scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
@@ -82,8 +82,7 @@ import { pixelGridPathData } from './pixel-grid'
 import { CanvasGuides, type GuideMeasureState } from './CanvasGuides'
 import { cancelComponentPlacement, takeComponentPlacement } from './component-placement'
 import { isSpecification } from './specifications'
-import { worldGuides } from './ruler-guides'
-import { createSmartGuidesIndex, placedSmartGuides, smartGuideTargets, type SmartGuideSegment, type SmartSnapResult, type SnapDistanceLine } from './canvas-smart-guides'
+import { createSmartGuidesIndex, placedSmartGuides, type SmartGuideSegment, type SmartSnapResult, type SnapDistanceLine } from './canvas-smart-guides'
 import { useCanvasColorPicker } from './canvas-color-picker'
 import { cancelPatternSourcePick, completePatternSourcePick, patternSourcePickSession } from './pattern-source-picker'
 import { captureContentPlane, previewContentCanvas } from './kernel/content-plane'
@@ -180,6 +179,9 @@ import { applyWholeTextStyle, inlineTextPreviewSchema } from './text'
 import { withPreviewNode } from './canvas-preview-document'
 import { presentChrome } from './english-chrome'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
+import { hitOutlineTarget } from './canvas-outline-hits'
+import { createCanvasGuideIndex } from './canvas-guide-index'
+import { resizeGestureArgs, resizeTransformCursor } from './canvas-gesture-resize'
 import { ShapeBuilderCanvasOverlay } from './ShapeBuilderCanvasOverlay'
 
 const InteractiveCropBar = lazy(() => import('./ImageCropAndPlaceOverlay').then(({ InteractiveCropBar }) => ({ default: InteractiveCropBar })))
@@ -224,7 +226,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       editor.set({ alignmentReference: undefined })
   }, [editor, editor.state.selection.length])
   const outlineAvailable = !nativeSource && !openingSource
-  const outlines = uiMode === 'figma' && outlineAvailable && !!state.outlines
+  const outlines = outlineAvailable && !!state.outlines
   const documentNodeCount = useMemo(() => countDocumentNodes(state.doc.nodes), [state.doc.nodes])
   const outlineScene = useMemo(() => outlines ? createOutlineScene(state.doc, state.page,
     state.outlineHiddenLayers !== false, !!state.outlineObjectBounds) : null,
@@ -868,7 +870,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     input.focus({ preventScroll: true })
     input.select()
   }, [frameTitleEdit?.id, frameTitleEdit?.session])
-  const guideIndex = useRef<{ drag: Drag; rulers: boolean | undefined; ids: readonly string[]; spacing: boolean; peerOnly: boolean;
+  const guideIndex = useRef<{ drag: Drag; rulers: boolean | undefined; ids: readonly string[]; spacing: boolean; peerOnly: boolean; layoutGuides: boolean;
     dimensionTargets?: readonly Bounds[];
     index: ReturnType<typeof createSmartGuidesIndex> } | null>(null)
   const releaseGuideIndex = () => { guideIndex.current?.index?.free(); guideIndex.current = null }
@@ -1725,12 +1727,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const getDisplayedScene = () => displayedScene ?? (displayedSnapshot
     ? snapshots.displayedScene(displayedSnapshot.document, displayedSnapshot.pageId) : null)
   const getDisplayedIndex = () => eagerDisplayedIndex ?? getDisplayedScene()?.index ?? null
-  const hitOutline = (point: Point, eligible?: (node: DesignNode) => boolean, includeLocked = false) =>
-    outlineScene && outlineHits(outlineScene, point, displayViewRef.current.zoom)
-      .find(entry => (includeLocked || !entry.locked) && (!eligible || eligible(outlineScene.document.nodes[entry.id])))?.id
+  const hitOutline = (point: Point, deep = false, eligible?: (node: DesignNode) => boolean, includeLocked = false) =>
+    hitOutlineTarget(outlineScene, point, displayViewRef.current.zoom, editor.state.selection,
+      editor.parentMap(), deep, eligible, includeLocked)
   const displayedHit = (point: Point, deep = false, eligible?: (node:DesignNode)=>boolean, includeLocked = false) => {
-    const outlined = hitOutline(point, eligible, includeLocked)
-    if (outlined || !displayedSnapshot) return outlined || null
+    if (outlineScene) return hitOutline(point, deep, eligible, includeLocked) || null
+    if (!displayedSnapshot) return null
     const index = getDisplayedIndex()
     return index ? editor.hit(point, deep, index, displayViewRef.current.zoom, displayedSnapshot, eligible, 'paint-order', includeLocked) : null
   }
@@ -1742,8 +1744,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   // Same target as the click: group until entered, frame child, or empty frame.
   const displayedHoverHit = (point: Point, deep = measureKeys.deep) => {
-    const outlined = hitOutline(point)
-    if (outlined || !displayedSnapshot) return outlined || null
+    if (outlineScene) return hitOutline(point, deep) || null
+    if (!displayedSnapshot) return null
     const index = getDisplayedIndex()
     const hit = index ? editor.selectionHit(point, deep, index, displayViewRef.current.zoom, displayedSnapshot) : null
     if (uiMode === 'sketch' && hit && displayedSnapshot.document.nodes[hit]?.kind === 'section' &&
@@ -4159,43 +4161,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     editor.begin(handle === 'origin' ? '移动 3D 原点' : '旋转 3D 图层')
   }
   function resizeArgs(d: Drag, e: { shiftKey: boolean; ctrlKey: boolean; altKey: boolean }, p: Point): Parameters<typeof resizeInBasis> | null {
-    if (d.kind !== 'resize' && d.kind !== 'scale') return null
-    const snapPixels = d.kind !== 'scale' && editor.state.snapPixels
-    const constrained = d.ids.length > 0 && d.ids.every(id => !!editor.state.doc.nodes[id]?.constrainProportions)
-    if (d.basis && d.localBox) {
-      if (d.ids.length === 1 && !editor.state.doc.nodes[d.ids[0]]) return null
-      return [d.basis, d.localBox, d.start, p, d.handle || 0,
-        d.kind === 'scale' || (!e.ctrlKey && (constrained || e.shiftKey)),
-        e.altKey,
-        // Control suspends object snap and the aspect lock. Layer and frame
-        // pixel snapping still follows the preference.
-        snapPixels, undefined, d.view.zoom]
-    }
-    return [[1, 0, 0, 1, d.box.x, d.box.y], { x: 0, y: 0, width: d.box.width, height: d.box.height },
-      d.start, p, d.handle || 0,
-      d.kind === 'scale' || (!e.ctrlKey && (constrained || e.shiftKey)), e.altKey,
-      snapPixels, undefined, d.view.zoom]
+    return resizeGestureArgs(editor, d, e, p)
   }
   /** Screen-space direction of the handle a resize gesture grabbed. Local
    * corner diagonals and edge normals turn with the live gesture matrix, so a
    * drag across the opposite edge mirrors the double arrow like Figma. */
   function transformCursorFor(d: Drag, transform: Matrix, p: Point): string {
-    if (d.kind === 'rotate') {
-      const center = d.rotationCenter
-      const angle = center ? Math.atan2(p.y - center.y, p.x - center.x) * 180 / Math.PI : 0
-      return transformCursor('rotate', angle + 90)
-    }
-    const handle = d.handle ?? 0
-    const basis = d.basis && d.localBox ? d.basis : ([1, 0, 0, 1, d.box.x, d.box.y] as Matrix)
-    const [dx, dy] = handle >= 4
-      ? ([[1, 0], [0, 1], [-1, 0], [0, -1]] as const)[handle - 4] ?? [1, 0]
-      : ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const)[handle] ?? [1, 1]
-    // Baseline world direction of this local axis, then the gesture's turn.
-    const worldX = basis[0] * dx + basis[2] * dy, worldY = basis[1] * dx + basis[3] * dy
-    const liveX = transform[0] * worldX + transform[2] * worldY,
-      liveY = transform[1] * worldX + transform[3] * worldY
-    const angle = Math.atan2(liveY, liveX) * 180 / Math.PI
-    return transformCursor('resize', handle >= 4 ? angle + 90 : angle)
+    return resizeTransformCursor(d, transform, p)
   }
   /** The pointer-captured host paints the gesture cursor, not the SVG handle
    * that the capture retargeted away from. */
@@ -4237,26 +4209,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       ...(factor !== undefined ? { factor } : {}) })
   }
   function ensureGuideIndex(d: Drag) {
-    const spacing = d.kind === 'move'
-    const peerOnly = uiMode === 'sketch'
+    const spacing = d.kind === 'move', peerOnly = uiMode === 'sketch'
+    const layoutGuides = editor.state.showAuthoredLayout !== false
     if (!guideIndex.current || guideIndex.current.drag !== d ||
         guideIndex.current.rulers !== editor.state.rulers || guideIndex.current.ids !== d.ids ||
-        guideIndex.current.spacing !== spacing || guideIndex.current.peerOnly !== peerOnly) {
+        guideIndex.current.spacing !== spacing || guideIndex.current.peerOnly !== peerOnly ||
+        guideIndex.current.layoutGuides !== layoutGuides) {
       releaseGuideIndex()
-      const targetEntries = d.sourceEntries || entries, targetDocument = d.sourceDocument || editor.state.doc
-      const { parent, siblings, spacingTargets, excluded } = smartGuideTargets(targetEntries, d.ids, d.originalIds, spacing, peerOnly)
-      const dimensionTargets = peerOnly ? [...siblings] : undefined
-      if (editor.state.rulers) {
-        for (const guide of worldGuides(targetDocument, editor.state.page, targetEntries)) {
-          if (excluded.has(guide.owner)) continue
-          if (Math.abs(guide.to.x - guide.from.x) < 1e-9) siblings.push({ x: guide.from.x, y: Math.min(guide.from.y, guide.to.y), width: 0, height: Math.abs(guide.to.y - guide.from.y) })
-          if (Math.abs(guide.to.y - guide.from.y) < 1e-9) siblings.push({ x: Math.min(guide.from.x, guide.to.x), y: guide.from.y, width: Math.abs(guide.to.x - guide.from.x), height: 0 })
-        }
-      }
-      guideIndex.current = {
-        drag: d, rulers: editor.state.rulers, ids: d.ids, spacing, peerOnly, dimensionTargets,
-        index: createSmartGuidesIndex(parent, siblings, spacingTargets),
-      }
+      guideIndex.current = { drag: d, ...createCanvasGuideIndex(editor, entries, d, uiMode) }
     }
     return guideIndex.current?.index
   }
@@ -6443,10 +6403,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             return
           }
         }
-        const outlined = hitOutline(world(e))
+        const outlined = hitOutline(world(e), true)
         const changed = !!outlined && editor.state.selection[0] !== outlined
         if (outlined) editor.select([outlined])
-        const result = outlined ? { id: outlined, changed } :
+        const result = outlined ? { id: outlined, changed } : outlineScene ? null :
           editor.selectDeeper(world(e), displayedIndex, displayViewRef.current.zoom, displayedSnapshot)
         const id = result?.id
         const n = id ? editor.state.doc.nodes[id] : null
@@ -7341,7 +7301,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         </div>
       )}
       {cameraLeaf((camera) => <>
-      {uiMode === 'sketch' && state.showOverview && <CanvasOverview editor={editor} entries={entries} view={camera}
+      {state.showOverview && <CanvasOverview editor={editor} entries={entries} view={camera}
         size={size} contentBounds={openingSource?.bounds ?? nativeSource?.bounds} label={locale === 'en' ? 'Canvas minimap' : '画布迷你地图'} />}
       <CanvasScrollbars editor={editor} entries={entries} view={camera} size={size} onPanGestureChange={setPanning} contentBounds={openingSource?.bounds??nativeSource?.bounds}/>
       </>)}
