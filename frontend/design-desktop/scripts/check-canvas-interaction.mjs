@@ -666,7 +666,7 @@ try {
     const importedFrame = await softwareFrame()
     await click('software file menu', page.locator('button.brand'))
     const quality = page.getByRole('group', { name: '文件渲染质量', exact: true })
-    const softwareButton = quality.getByRole('button', { name: 'Figma 导出兼容', exact: true })
+    const softwareButton = quality.getByRole('button', { name: 'Figma 软件光栅', exact: true })
     const previousButton = quality.getByRole('button', { name: '精细（更耗内存）', exact: true })
     await expect(softwareButton).toHaveAttribute('aria-pressed', 'true')
     await expect(previousButton).toHaveAttribute('aria-pressed', 'false')

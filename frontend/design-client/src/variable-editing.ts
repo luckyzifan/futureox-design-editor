@@ -147,6 +147,20 @@ export function variableReferences(doc: DesignDocument, id: string, locale: 'zh-
     for (const [mode, value] of Object.entries(v.values))
       if (typeof value === 'object' && value.alias === id)
         result.push(locale === 'en' ? `Alias “${v.name}” / ${mode}` : `别名「${v.name}」/ ${mode}`)
+  const overrideLabels = {
+    en: (name: string, collectionId: string) => `Extended collection “${name}” (${collectionId}) override`,
+    'zh-CN': (name: string, collectionId: string) => `扩展集合「${name}」（${collectionId}）覆盖`,
+  } as const
+  const overrideSuffix = { en: { variable: 'variable', alias: 'alias' }, 'zh-CN': { variable: '变量', alias: '别名' } } as const
+  for (const [collectionId, col] of Object.entries(doc.designSystem?.collections || {})) {
+    const label = overrideLabels[locale](col.name, collectionId)
+    for (const [varId, modes] of Object.entries(col.overrides || {})) {
+      if (varId === id) result.push(`${label} / ${overrideSuffix[locale].variable}`)
+      for (const [mode, value] of Object.entries(modes || {}))
+        if (typeof value === 'object' && value !== null && value.alias === id)
+          result.push(`${label} / ${overrideSuffix[locale].alias} ${mode}`)
+    }
+  }
   for (const n of Object.values(doc.nodes)) for (const { label, value } of refs(n, locale))
     for (const [path, target] of Object.entries(value.bindings || {}))
       if (target === id) result.push(`${label} · ${path}`)

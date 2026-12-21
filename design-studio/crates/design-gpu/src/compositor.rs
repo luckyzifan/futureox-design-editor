@@ -62,6 +62,25 @@ fn rgb(scene: &GpuScene, color: &str) -> Result<[f32; 3], String> {
     let p = Pixel::hex(color, 1.)?;
     Ok([p.0[0], p.0[1], p.0[2]])
 }
+/// Premultiplied working-space glass tint for shader uniform slot 15.
+/// Absent, clear or alpha-zero tints upload zeros and leave pixels exact.
+fn glass_tint(scene: &GpuScene, fx: &Effect) -> Result<[f32; 4], String> {
+    let Some(tint) = fx.glass.as_ref().and_then(|g| g.tint_color()) else {
+        return Ok([0.; 4]);
+    };
+    let straight = if let Some(p) = scene.colors.get(tint) {
+        *p
+    } else {
+        Pixel::hex(tint, 1.)?.0
+    };
+    let alpha = straight[3];
+    Ok([
+        straight[0] * alpha,
+        straight[1] * alpha,
+        straight[2] * alpha,
+        alpha,
+    ])
+}
 /// True when the outer shadow may be knocked out by authored fill geometry
 /// instead of the rendered layer alpha. Mirrors the CPU `geometric_knockout`
 /// gate in `renderer.rs`, including its "no layer filter first" restriction.
@@ -134,7 +153,7 @@ fn configure_noise_uniforms(
         secondary_alpha,
         np.noise_size[0] as f32,
         np.noise_size[1] as f32,
-        np.density as f32,
+        fx.amount.clamp(0., 1.) as f32,
     ]);
     u[44..48].copy_from_slice(&[
         kind,
@@ -1354,6 +1373,11 @@ impl<'c> Compositor<'_, '_, 'c> {
                     layer = next;
                 }
             } else if fx.kind == "noise" || fx.kind == "texture" {
+                let texture_blend = if fx.kind == "texture" {
+                    blend(fx.effective_blend())?
+                } else {
+                    0.
+                };
                 let mut inputs = vec![layer];
                 if let Some(field) = self.texture_parameters(n, fx)? {
                     inputs.push(field);
@@ -1380,6 +1404,8 @@ impl<'c> Compositor<'_, '_, 'c> {
                         if fx.kind == "noise" && fx.noise.is_some() {
                             u[28..40].copy_from_slice(&noise_u[28..40]);
                             u[44..48].copy_from_slice(&noise_u[44..48]);
+                        } else if fx.kind == "texture" {
+                            u[46] = texture_blend;
                         }
                         u[42] = f32::from(fx.texture.is_some());
                         u[43] = f32::from(fx.texture.as_ref().is_some_and(|t| t.clip_to_shape));
@@ -1546,6 +1572,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         sample: Option<usize>,
     ) -> Result<Surface, String> {
         let resolved_glass = fx.evaluated_glass();
+        let tint = glass_tint(self.scene, fx)?;
         if let Some((shape, glass)) = n.glass_shape.zip(resolved_glass.as_ref()) {
             let values = futureox_design_kernel::optics::field_with_raster(
                 n.rect,
@@ -1567,6 +1594,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                     u[40] = glass.chromatic_aberration();
                     u[46] = 3.;
                     u[47] = 8.;
+                    u[60..64].copy_from_slice(&tint);
                     u[48..52].copy_from_slice(&[
                         1.,
                         origin[0] as f32,
@@ -1595,6 +1623,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                     u[44..46].copy_from_slice(&offset);
                     u[46] = 3.;
                     u[47] = 8.;
+                    u[60..64].copy_from_slice(&tint);
                 })?;
             self.frame.release(&[field]);
             return Ok(next);
@@ -1625,6 +1654,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                     u[36..39].copy_from_slice(&values[..3]);
                     u[40..46].copy_from_slice(&values[4..10]);
                 }
+                u[60..64].copy_from_slice(&tint);
             })?;
         self.frame.release(&[field]);
         Ok(next)
@@ -4430,6 +4460,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                 step /= 2;
             }
             let scale = n.matrix.max_scale();
+            let tint = glass_tint(self.scene, fx)?;
             let next = self
                 .frame
                 .run(11., n.rect, &[background, field, geometry], |u| {
@@ -4446,6 +4477,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                         u[36..39].copy_from_slice(&values[..3]);
                         u[40..46].copy_from_slice(&values[4..10]);
                     }
+                    u[60..64].copy_from_slice(&tint);
                 })?;
             self.frame.release(&[background, field, geometry]);
             background = next;
@@ -4853,6 +4885,11 @@ impl<'c> Compositor<'_, '_, 'c> {
                     planes = outputs;
                 }
             } else if matches!(fx.kind.as_str(), "noise" | "texture") {
+                let texture_blend = if fx.kind == "texture" {
+                    blend(fx.effective_blend())?
+                } else {
+                    0.
+                };
                 let mut outputs = Vec::new();
                 let mut shared = HashMap::new();
                 let addresses = self.texture_parameters(n, fx)?;
@@ -4884,6 +4921,8 @@ impl<'c> Compositor<'_, '_, 'c> {
                                 if fx.kind == "noise" && fx.noise.is_some() {
                                     u[28..40].copy_from_slice(&noise_u[28..40]);
                                     u[44..48].copy_from_slice(&noise_u[44..48]);
+                                } else if fx.kind == "texture" {
+                                    u[46] = texture_blend;
                                 }
                                 u[42] = f32::from(fx.texture.is_some());
                                 u[43] =

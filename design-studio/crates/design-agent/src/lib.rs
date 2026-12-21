@@ -226,12 +226,34 @@ struct ModelsFetchRequest {
     full_url: bool,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PrivacyTestConfig {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    strict_entropy: Option<bool>,
+    #[serde(default)]
+    restore_on_return: Option<bool>,
+    #[serde(default)]
+    skip_localhost: Option<bool>,
+    #[serde(default)]
+    kind_actions: Option<HashMap<String, PrivacyAction>>,
+    /// Transient secrets typed into the settings tester; merged with stored
+    /// secrets so the dry run matches the real outbound policy.
+    #[serde(default)]
+    custom_secrets: Option<Vec<String>>,
+    /// Additional allowlist entries; stored entries are always preserved.
+    #[serde(default)]
+    allowlist: Option<Vec<String>>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PrivacyTestRequest {
     text: String,
     #[serde(default)]
-    config: Option<PrivacyConfig>,
+    config: Option<PrivacyTestConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -742,6 +764,9 @@ struct PrivacyConfigUpdate {
     /// `None` (omitted) preserves existing custom secrets; `Some([])` clears them.
     #[serde(default)]
     custom_secrets: Option<Vec<String>>,
+    /// Appends new secrets without replacing the saved list.
+    #[serde(default)]
+    append_custom_secrets: Option<Vec<String>>,
     /// `None` (omitted) preserves existing allowlist; `Some([])` clears it.
     #[serde(default)]
     allowlist: Option<Vec<String>>,
@@ -835,6 +860,14 @@ async fn update_config(State(core): State<AgentCore>, Json(update): Json<Gateway
                     .filter(|s| !s.is_empty())
                     .collect();
             }
+            if let Some(append_secrets) = p.append_custom_secrets {
+                for raw in append_secrets {
+                    let secret = raw.trim().to_string();
+                    if !secret.is_empty() && !guard.privacy.custom_secrets.contains(&secret) {
+                        guard.privacy.custom_secrets.push(secret);
+                    }
+                }
+            }
             if let Some(allowlist) = p.allowlist {
                 guard.privacy.allowlist = allowlist
                     .into_iter()
@@ -865,10 +898,40 @@ async fn update_config(State(core): State<AgentCore>, Json(update): Json<Gateway
 }
 
 async fn test_privacy(State(core): State<AgentCore>, Json(req): Json<PrivacyTestRequest>) -> Json<Value> {
-    let cfg = match req.config {
-        Some(c) => c,
-        None => core.inner.config.read().await.privacy.clone(),
-    };
+    let mut cfg = core.inner.config.read().await.privacy.clone();
+    if let Some(override_cfg) = req.config {
+        if let Some(enabled) = override_cfg.enabled {
+            cfg.enabled = enabled;
+        }
+        if let Some(strict_entropy) = override_cfg.strict_entropy {
+            cfg.strict_entropy = strict_entropy;
+        }
+        if let Some(restore_on_return) = override_cfg.restore_on_return {
+            cfg.restore_on_return = restore_on_return;
+        }
+        if let Some(skip_localhost) = override_cfg.skip_localhost {
+            cfg.skip_localhost = skip_localhost;
+        }
+        if let Some(kind_actions) = override_cfg.kind_actions {
+            cfg.kind_actions = kind_actions;
+        }
+        if let Some(extra_secrets) = override_cfg.custom_secrets {
+            for raw in extra_secrets {
+                let secret = raw.trim().to_string();
+                if !secret.is_empty() && !cfg.custom_secrets.iter().any(|s| s.trim() == secret) {
+                    cfg.custom_secrets.push(secret);
+                }
+            }
+        }
+        if let Some(extra_allowlist) = override_cfg.allowlist {
+            for raw in extra_allowlist {
+                let entry = raw.trim().to_string();
+                if !entry.is_empty() && !cfg.allowlist.iter().any(|s| s.trim() == entry) {
+                    cfg.allowlist.push(entry);
+                }
+            }
+        }
+    }
     let out = privacy::mask_text(&req.text, &cfg, &[], core.inner.privacy_salt);
     Json(json!({
         "maskedText": out.text,
@@ -1741,6 +1804,75 @@ mod session_tests {
         }
         std::fs::remove_dir_all(&db_dir).ok();
         assert!(sse_out.contains("privacy_blocked"), "CC Switch DB cloud profile bypassed privacy Block: {sse_out}");
+    }
+
+    #[tokio::test]
+    async fn issue_4489_privacy_test_keeps_stored_secrets_and_allowlist_and_append_preserves_existing() {
+        let core = AgentCore::from_providers(ProviderSet {
+            items: vec![providers::local_provider()],
+            active: "local".into(),
+        });
+        let token = core.auth_token().to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, core.router()).await.unwrap() });
+        let client = reqwest::Client::new();
+
+        let saved: Value = client
+            .post(format!("http://{addr}/v1/config"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "privacy": {
+                    "enabled": true,
+                    "customSecrets": ["STORED-SECRET-42"],
+                    "allowlist": ["sk-proj-keep1234567890abcdef1234"]
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(saved.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(1));
+
+        let appended: Value = client
+            .post(format!("http://{addr}/v1/config"))
+            .bearer_auth(&token)
+            .json(&json!({ "privacy": { "appendCustomSecrets": ["NEW-SECRET-99"] } }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(appended.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(2));
+
+        let tested: Value = client
+            .post(format!("http://{addr}/v1/privacy/test"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "text": "stored STORED-SECRET-42 new NEW-SECRET-99 typed TEMP-SECRET-777 keep sk-proj-keep1234567890abcdef1234 mask sk-proj-mask1234567890abcdef1234",
+                "config": {
+                    "enabled": true,
+                    "strictEntropy": false,
+                    "restoreOnReturn": true,
+                    "skipLocalhost": true,
+                    "customSecrets": ["TEMP-SECRET-777"]
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let masked = tested["maskedText"].as_str().unwrap();
+        assert!(!masked.contains("STORED-SECRET-42"), "stored secret must be redacted: {masked}");
+        assert!(!masked.contains("NEW-SECRET-99"), "appended secret must be redacted: {masked}");
+        assert!(!masked.contains("TEMP-SECRET-777"), "transient tester secret must be redacted: {masked}");
+        assert!(masked.contains("sk-proj-keep1234567890abcdef1234"), "stored allowlist must not be masked: {masked}");
+        assert!(!masked.contains("sk-proj-mask1234567890abcdef1234"), "non-allowlisted key must be masked: {masked}");
     }
 
     #[tokio::test]

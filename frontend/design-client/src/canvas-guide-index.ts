@@ -1,0 +1,64 @@
+import type { Drag } from './canvas-types'
+import type { Editor } from './engine'
+import type { SceneEntry } from './geometry'
+import { worldGuides } from './ruler-guides'
+import {
+  createSmartGuidesIndex,
+  layoutGridSnapTargets,
+  smartGuideTargets,
+} from './canvas-smart-guides'
+
+/** Build one owned kernel smart-guide index for a gesture's target set,
+ * including visible layout-grid boundaries and optional ruler guides. */
+export function createCanvasGuideIndex(
+  editor: Editor,
+  entries: readonly SceneEntry[],
+  d: Drag,
+  uiMode: 'figma' | 'sketch',
+) {
+  const spacing = d.kind === 'move'
+  const peerOnly = uiMode === 'sketch'
+  const layoutGuides = editor.state.showAuthoredLayout !== false
+  const targetEntries = d.sourceEntries || entries
+  const targetDocument = d.sourceDocument || editor.state.doc
+  const { parent, siblings, spacingTargets, excluded } = smartGuideTargets(
+    targetEntries, d.ids, d.originalIds, spacing, peerOnly,
+  )
+  if (layoutGuides) {
+    const frameIds = targetEntries
+      .filter(entry => targetDocument.nodes[entry.id]?.kind === 'frame' && !excluded.has(entry.id))
+      .map(entry => entry.id)
+    siblings.push(...layoutGridSnapTargets(targetDocument, frameIds, excluded))
+  }
+  const dimensionTargets = peerOnly ? [...siblings] : undefined
+  if (editor.state.rulers) {
+    for (const guide of worldGuides(targetDocument, editor.state.page, targetEntries)) {
+      if (excluded.has(guide.owner)) continue
+      if (Math.abs(guide.to.x - guide.from.x) < 1e-9) {
+        siblings.push({
+          x: guide.from.x,
+          y: Math.min(guide.from.y, guide.to.y),
+          width: 0,
+          height: Math.abs(guide.to.y - guide.from.y),
+        })
+      }
+      if (Math.abs(guide.to.y - guide.from.y) < 1e-9) {
+        siblings.push({
+          x: Math.min(guide.from.x, guide.to.x),
+          y: guide.from.y,
+          width: Math.abs(guide.to.x - guide.from.x),
+          height: 0,
+        })
+      }
+    }
+  }
+  return {
+    rulers: editor.state.rulers,
+    ids: d.ids,
+    spacing,
+    peerOnly,
+    layoutGuides,
+    dimensionTargets,
+    index: createSmartGuidesIndex(parent, siblings, spacingTargets),
+  }
+}

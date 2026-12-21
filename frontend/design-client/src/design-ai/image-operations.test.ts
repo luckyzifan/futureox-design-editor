@@ -325,3 +325,26 @@ test('issue #3193: mirror-expanding a cover image with active tile preserves til
   expect(next.fills[0].image).toBe('data:image/png;base64,iVBORw==')
   editor.dispose()
 })
+test('issue #4489: transparent expand clears an authored crop transform so the contained image is not distorted', () => {
+  const doc = blank('Expand Transform QA')
+  const image = node('rectangle', 10, 10, 160, 100)
+  image.name = 'Cropped'
+  image.fills = [{
+    ...paint('#ffffff'),
+    kind: 'image',
+    image: 'data:image/png;base64,AAAA',
+    fit: 'cover',
+    transform: [0.5, 0, 0, 0.5, 0.25, 0.25],
+  }]
+  doc.nodes[image.id] = image
+  doc.pages[0].children = [image.id]
+  const editor = new Editor(doc)
+  commitExpandedImage(editor, image, '16:9')
+  const next = editor.state.doc.nodes[image.id]
+  expect(next.width).toBe(177.78)
+  expect(next.fills[0]).toMatchObject({ kind: 'image', fit: 'contain' })
+  expect(next.fills[0].transform).toEqual([1, 0, 0, 1, 0, 0])
+  editor.undo()
+  expect(editor.state.doc.nodes[image.id].fills[0].transform).toEqual([0.5, 0, 0, 0.5, 0.25, 0.25])
+  editor.dispose()
+})

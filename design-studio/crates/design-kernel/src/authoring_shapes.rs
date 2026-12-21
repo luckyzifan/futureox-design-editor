@@ -128,7 +128,11 @@ fn rounded_polygon_with(points:&[Point],radius:impl Fn(usize)->f64, smoothing:im
         let r = distance * half.tan() / spread;
         let entry = Point::new(at.x + u.x * distance, at.y + u.y * distance);
         let exit = Point::new(at.x + v.x * distance, at.y + v.y * distance);
-        let reach = r / half.sin();
+        // The smoothed tangent points sit `spread` farther along each edge.
+        // The circle they lie on grows with them, so its center must too;
+        // otherwise the rotated entry/exit vectors are no longer parallel to
+        // the polygon edges and their cubic handles shoot outward.
+        let reach = r * spread / half.sin();
         let center = Point::new(
             at.x + (u.x + v.x) / bisector * reach,
             at.y + (u.y + v.y) / bisector * reach,

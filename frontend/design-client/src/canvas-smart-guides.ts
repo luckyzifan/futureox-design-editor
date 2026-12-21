@@ -2,7 +2,8 @@ import * as designKernel from './generated/design-kernel/design_kernel'
 import { smart_guides_snap, SmartGuidesIndex } from './generated/design-kernel/design_kernel'
 import { kernelModuleReady } from './kernel/module'
 import { movingSubtreeIds, type SceneEntry } from './geometry'
-import type { Bounds } from './model'
+import type { Bounds, DesignDocument } from './model'
+import { layoutGridGuideLines } from './grid-overlay'
 
 export type SmartGuideSegment = {
   axis: 'x' | 'y'
@@ -213,6 +214,28 @@ export function smartGuideTargets(
     if (sameParent) spacingTargets?.push(entry.bounds)
   }
   return { parent, siblings, spacingTargets: matched === sources?.size ? spacingTargets : undefined, excluded }
+}
+
+/** Column/row boundaries of visible authored frame layout grids as zero-width
+ * or zero-height world rectangles, matching ruler-guide snap targets. The
+ * frame grid of a moving frame travels with it and is excluded. */
+export function layoutGridSnapTargets(
+  doc: DesignDocument,
+  frameIds: Iterable<string>,
+  excluded?: ReadonlySet<string>,
+): Bounds[] {
+  const targets: Bounds[] = []
+  for (const id of frameIds) {
+    if (excluded?.has(id)) continue
+    const frame = doc.nodes[id]
+    if (!frame || frame.kind !== 'frame' || !frame.visible) continue
+    const grids = frame.layoutGrids ?? (frame.layoutGrid ? [frame.layoutGrid] : [])
+    for (const grid of grids) {
+      if (!grid.visible) continue
+      for (const line of layoutGridGuideLines(grid, id, doc)) targets.push(line)
+    }
+  }
+  return targets
 }
 
 /** Kernel smart-guide snapping over world rects: `moving` is the dragged

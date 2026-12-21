@@ -140,9 +140,15 @@ test.each(['source-page', 'destination-page'] as const)('legitimate non-active %
   close(worldMatrix(e.state.doc, next), multiply(translate(40, 15), current))
 })
 
-test.each([{ transform: [2, 0, 0, 2, 0, 0] as Matrix }, { transform: [1, 0, .2, 1, 0, 0] as Matrix }])('scale/skew invalidates unsupported repeat rather than inferring another affine command: %j', ({ transform }) => {
-  const { doc, a } = fixture(), e = editor(doc); e.select([a.id]); e.duplicate(); e.transformSelection(transform)
+test('skew invalidates unsupported repeat rather than inferring another affine command', () => {
+  const { doc, a } = fixture(), e = editor(doc); e.select([a.id]); e.duplicate(); e.transformSelection([1, 0, .2, 1, 0, 0])
   expect(e.duplicationRepeat()).toBeNull()
+  const current = worldMatrix(e.state.doc, e.state.selection[0]); e.duplicate()
+  close(worldMatrix(e.state.doc, e.state.selection[0]), multiply(translate(10, 10), current))
+})
+test.each([{ transform: [2, 0, 0, 2, 0, 0] as Matrix }, { transform: [-1, 0, 0, 1, 0, 0] as Matrix }])('scale/mirror keeps the smart repeat step: %j', ({ transform }) => {
+  const { doc, a } = fixture(), e = editor(doc); e.select([a.id]); e.duplicate(); e.transformSelection(transform)
+  expect(e.duplicationRepeat()).not.toBeNull()
   const current = worldMatrix(e.state.doc, e.state.selection[0]); e.duplicate()
   close(worldMatrix(e.state.doc, e.state.selection[0]), multiply(translate(10, 10), current))
 })

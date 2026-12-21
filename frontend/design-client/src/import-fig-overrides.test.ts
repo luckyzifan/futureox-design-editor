@@ -385,6 +385,95 @@ test('missing image resource inside symbolOverrides warns and preserves master f
   expect([...warnings].some((m) => m.includes('实例覆盖图片资源缺失'))).toBe(true)
 })
 
+test('stroke-only FIG overrides apply dash, offset, cap and join without strokePaints', () => {
+  const doc = blank('描边覆盖')
+  const main = node('frame', 0, 0, 80, 40)
+  const shape = node('rectangle', 0, 0, 80, 40)
+  shape.strokes = [{ ...stroke('#112233', 1), cap: 'round', join: 'round', dash: '1 1', dashOffset: 2 }]
+  const instance = node('frame', 0, 60, 80, 40)
+  main.children = [shape.id]
+  doc.nodes = { [main.id]: main, [shape.id]: shape, [instance.id]: instance }
+  const records = new Map<string, any>([
+    ['sym', { type: 'SYMBOL' }],
+    ['shape', { type: 'RECTANGLE', parentIndex: { guid: 'sym' } }],
+    ['inst', {
+      type: 'INSTANCE',
+      symbolData: {
+        symbolID: 'sym',
+        symbolOverrides: [{
+          guidPath: { guids: ['shape'] },
+          dashPattern: [4, 2.5], dashOffset: 3, strokeCap: 'ARROW_LINES', strokeJoin: 'BEVEL',
+        }],
+      },
+    }],
+  ])
+  const ids = new Map([['sym', main.id], ['shape', shape.id], ['inst', instance.id]])
+  const warnings = new Set<string>()
+  importFigComponents(doc, records, ids, () => paint('#000000'), (record) => [{ ...stroke('#112233', record.strokeWeight ?? 1) }], {
+    add: (message) => warnings.add(message),
+  })
+  const overrides = doc.nodes[instance.id].instance!.overrides[shape.id]
+  expect(overrides.strokes).toEqual([expect.objectContaining({
+    cap: 'butt', endMarker: 'arrow', join: 'bevel', dash: '4 2.5', dashOffset: 3,
+  })])
+  expect([...warnings]).toEqual([])
+
+  const cleared = structuredClone(records)
+  cleared.set('inst', {
+    type: 'INSTANCE',
+    symbolData: {
+      symbolID: 'sym',
+      symbolOverrides: [{
+        guidPath: { guids: ['shape'] },
+        dashPattern: [], dashOffset: 0, strokeCap: 'ROUND', strokeJoin: 'MITER',
+      }],
+    },
+  })
+  const clearedDoc = structuredClone(doc)
+  clearedDoc.nodes[instance.id].instance = { componentId: '', overrides: {}, propertyValues: {} }
+  importFigComponents(clearedDoc, cleared, ids, () => paint('#000000'), (record) => [{ ...stroke('#112233', record.strokeWeight ?? 1) }])
+  const clearedStrokes = clearedDoc.nodes[instance.id].instance!.overrides[shape.id].strokes as Array<Record<string, unknown>>
+  expect(clearedStrokes).toEqual([expect.objectContaining({
+    cap: 'round', join: 'miter', dash: '',
+  })])
+  expect(clearedStrokes[0].endMarker).toBeUndefined()
+  expect(clearedStrokes[0].dashOffset).toBeUndefined()
+})
+
+test('invalid stroke-only FIG overrides warn and preserve the master stroke values', () => {
+  const doc = blank('无效描边覆盖')
+  const main = node('frame', 0, 0, 80, 40)
+  const shape = node('rectangle', 0, 0, 80, 40)
+  shape.strokes = [{ ...stroke('#112233', 1), cap: 'round', join: 'round', dash: '1 1', dashOffset: 2 }]
+  const instance = node('frame', 0, 60, 80, 40)
+  main.children = [shape.id]
+  doc.nodes = { [main.id]: main, [shape.id]: shape, [instance.id]: instance }
+  const records = new Map<string, any>([
+    ['sym', { type: 'SYMBOL' }],
+    ['shape', { type: 'RECTANGLE', parentIndex: { guid: 'sym' } }],
+    ['inst', {
+      type: 'INSTANCE',
+      symbolData: {
+        symbolID: 'sym',
+        symbolOverrides: [{
+          guidPath: { guids: ['shape'] },
+          dashPattern: [-1], dashOffset: '2', strokeCap: 'BOGUS', strokeJoin: 'BOGUS',
+        }],
+      },
+    }],
+  ])
+  const ids = new Map([['sym', main.id], ['shape', shape.id], ['inst', instance.id]])
+  const warnings = new Set<string>()
+  importFigComponents(doc, records, ids, () => paint('#000000'), () => [], {
+    add: (message) => warnings.add(message),
+  })
+  const overrides = doc.nodes[instance.id].instance!.overrides[shape.id]
+  expect(overrides.strokes).toBeUndefined()
+  for (const key of ['dashPattern', 'dashOffset', 'strokeCap', 'strokeJoin']) {
+    expect([...warnings].some(message => message.includes(`实例覆盖 ${key}`) && message.includes('暂不能执行'))).toBe(true)
+  }
+})
+
 test('explicit FIG root fill overrides preserve clear and replace without reviving missing child paths', () => {
   const doc = blank('FIG root fill override')
   const master = node('frame', 0, 0, 40, 40)

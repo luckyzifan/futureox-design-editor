@@ -67,7 +67,7 @@ export type Drag = {
   movePlacementPoint?: Point
   /** null means a frame whose contents cannot be preserved independently. */
   commandCropFrame?: string | null
-  kind: 'pan' | 'zoom' | 'move' | 'scale' | 'resize' | 'rotate' | 'pivot' | 'marquee' | 'create' | 'vertex' | 'handle' | 'width' | 'parameter' | 'crop'
+  kind: 'pan' | 'zoom' | 'move' | 'scale' | 'resize' | 'rotate' | 'pivot' | 'marquee' | 'create' | 'vertex' | 'handle' | 'bend' | 'width' | 'parameter' | 'crop'
   restoreToolAfterZoom?: Tool
   start: Point
   screen: Point
@@ -99,6 +99,8 @@ export type Drag = {
   penAltBreak?: boolean
   edge?: string
   control?: 'c1' | 'c2'
+  /** Fixed curve parameter of a quick-bend gesture. */
+  bendParameter?: number
   widthHandle?: StrokeHandle
   widthSide?: 'left' | 'right'
   widthIndex?: number

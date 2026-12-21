@@ -1,4 +1,5 @@
 import { rasterUri } from './raster-assets'
+import { effectiveVariableModesForNode } from './design-system'
 import { blendModeLabel, usePropertyText } from './property-interface-messages'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
@@ -229,10 +230,13 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       }}
       onUpdateVariable={() => {
         if (!boundValid) return
-        const system = editor.state.doc.designSystem
+        const doc = editor.state.doc
+        const system = doc.designSystem
         const variable = system?.variables[boundVariableId]
         const collection = variable ? system?.collections[variable.collection] : undefined
-        const mode = collection?.defaultMode ?? (variable ? Object.keys(variable.values)[0] : undefined)
+        const activeMode = variable
+          ? effectiveVariableModesForNode(doc, target.nodeId)[variable.collection] : undefined
+        const mode = activeMode ?? collection?.defaultMode ?? (variable ? Object.keys(variable.values)[0] : undefined)
         if (!mode) return
         const nextColor = boundDraft.color
         recentColorsStore.record(nextColor)
@@ -465,11 +469,13 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     if (!fillTarget || !boundVariableId || !session.active || !session.canCommit) return
     const editor = session.editor
     const nextColor = session.draft.color
-    const system = editor.state.doc.designSystem
+    const doc = editor.state.doc
+    const system = doc.designSystem
     const variable = system?.variables[boundVariableId]
     if (!variable) return
     const collection = system?.collections[variable.collection]
-    const mode = collection?.defaultMode ?? Object.keys(variable.values)[0]
+    const activeMode = effectiveVariableModesForNode(doc, fillTarget.nodeId)[variable.collection]
+    const mode = activeMode ?? collection?.defaultMode ?? Object.keys(variable.values)[0]
     if (!mode) return
     session.cancel()
     editor.change('更新颜色变量值', document => {

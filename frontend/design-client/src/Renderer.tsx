@@ -5,6 +5,7 @@ import { EditableSvgText } from './svg-editable-text'
 import { kernelTextLayout, kernelStrokePaths, kernelSvgPaths } from './kernel/picking'
 import React, { useMemo, useRef } from 'react'
 import { maskChild } from './model'
+import { backdropEffect } from './kernel/render-dependency'
 import { individualStrokeWeights } from './stroke-profile'
 import { shadowFilterOffset } from './shadow-offset'
 import { outlineMaskForRendering, sketchMaskScene } from './render-outline-mask'
@@ -621,9 +622,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
             n.strokes.every(s => !s.visible || (s.align === 'center' && s.paint.kind === 'solid' &&
               !s.dash?.length && !s.widthProfile?.length && !individualStrokeWeights(n, s) && !s.centerDashes &&
               (!s.startMarker || s.startMarker === 'none') && (!s.endMarker || s.endMarker === 'none')))
-          const background = n.effects.find(
-            (e) => e.visible && (e.kind === 'glass' || e.kind === 'background-blur'),
-          )
+          const background = backdropEffect(n.effects)
           const mask = maskChild(doc, n)
           const children = n.children.filter(child => doc.nodes[child]?.visible && !doc.nodes[child]?.mask && visibleRoots.has(child)).join(',')
           const old = definitions.current.get(id)

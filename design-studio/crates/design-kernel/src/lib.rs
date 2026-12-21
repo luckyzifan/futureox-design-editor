@@ -451,8 +451,17 @@ pub fn hit_test_device(
     }
     let scale = validate_hit_device(point, matrix)?;
     const ERROR: f64 = HIT_DEVICE_ERROR;
-    if ["slice", "frame", "section", "text"].contains(&node.kind.as_str()) {
+    if ["slice", "section", "text"].contains(&node.kind.as_str()) {
         return Ok(box_hit_device(node.width, node.height, point, matrix));
+    }
+    // A frame is selected by its painted geometry, not a solid rectangle:
+    // transparent frames let clicks and deep picks reach layers underneath,
+    // and rounded frames keep their true fill/stroke contour.
+    if node.kind == "frame"
+        && !node.fills.iter().any(|paint| paint.visible)
+        && !individual_stroke::node_has_visible_stroke(node)
+    {
+        return Ok(false);
     }
     node.validate_strokes()?;
     let (fill_path, stroke_path) = node.paths()?;

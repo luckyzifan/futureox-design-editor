@@ -9,20 +9,17 @@ export function effectsAreKnown(effects: readonly Effect[]): boolean {
 }
 
 export function backdropEffect(effects: Effect[]) {
-  const first = effects.find(
-    (e) => e.visible && (e.kind === 'glass' || e.kind === 'background-blur'),
+  return effects.find(
+    (e) => e.visible && (e.kind === 'glass' || e.kind === 'background-blur') &&
+      (backdropRadius(e) > 0 ||
+        (e.colorControls !== undefined && (e.colorControls.brightness !== 0 || e.colorControls.contrast !== 1 || e.colorControls.saturation !== 1 || e.colorControls.hue !== 0)) ||
+        (e.kind === 'glass' &&
+          (e.glass
+            ? e.glass.refraction !== 0 ||
+              e.glass.dispersion !== 0 ||
+              e.glass.lightIntensity !== 0
+            : e.amount !== 0 || e.opacity !== 0))),
   )
-  return first &&
-    (backdropRadius(first) > 0 ||
-      (first.colorControls !== undefined && (first.colorControls.brightness !== 0 || first.colorControls.contrast !== 1 || first.colorControls.saturation !== 1 || first.colorControls.hue !== 0)) ||
-      (first.kind === 'glass' &&
-        (first.glass
-          ? first.glass.refraction !== 0 ||
-            first.glass.dispersion !== 0 ||
-            first.glass.lightIntensity !== 0
-          : first.amount !== 0 || first.opacity !== 0)))
-    ? first
-    : undefined
 }
 /** Mirror Rust `Effect::evaluated_glass()` so legacy zero-refraction glass matches CPU/GPU. */
 export function evaluatedGlass(effect: Effect): Effect['glass'] {

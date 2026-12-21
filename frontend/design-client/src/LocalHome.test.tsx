@@ -481,3 +481,20 @@ test('empty trash and permanent delete require a confirmation and refresh the tr
  await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="home-confirm-purge"]')!.click(); await Promise.resolve(); await Promise.resolve() })
  expect(emptyTrash).toHaveBeenCalledOnce()
 })
+
+test('#4451 trash refresh reloads deleted entries instead of the active design list', async () => {
+ const listDeleted = vi.fn(async () => [records[2]])
+ source = { ...source, ops: ops(), listDeleted }
+ await render()
+ await act(async () => button('回收站').click())
+ await act(async () => { await Promise.resolve(); await Promise.resolve() })
+ expect(names()).toEqual(['Trashed'])
+ const activeListCalls = vi.mocked(source.list).mock.calls.length
+ const deletedCalls = listDeleted.mock.calls.length
+ listDeleted.mockResolvedValueOnce([{ ...records[2], name: 'Trashed again' }])
+ await act(async () => button('刷新').click())
+ await act(async () => { await Promise.resolve(); await Promise.resolve() })
+ expect(listDeleted.mock.calls.length).toBe(deletedCalls + 1)
+ expect(vi.mocked(source.list).mock.calls.length).toBe(activeListCalls)
+ expect(names()).toEqual(['Trashed again'])
+})

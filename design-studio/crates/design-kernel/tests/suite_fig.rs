@@ -89,5 +89,8 @@ mod fig_overlay_destination_3826;
 #[path = "fig_export_component_scale_3747.rs"]
 mod fig_export_component_scale_3747;
 
+#[path = "fig_issues_4403_4404_4405.rs"]
+mod fig_issues_4403_4404_4405;
+
 #[path = "issues_4368_4371.rs"]
 mod issues_4368_4371;
