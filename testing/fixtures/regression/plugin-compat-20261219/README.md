@@ -13,6 +13,7 @@ network fetch. The upstream MIT licences are kept beside the fixtures.
 | `figma/barchart` | https://github.com/figma/plugin-samples/tree/main/barchart | same | manifest, code.ts, ui.html |
 | `community/figma-sort-it` | https://github.com/kawamurakazushi/figma-sort-it | `40ac606f5c99bc48b9d65e8071c802cb72ab6506` | manifest, code.ts |
 | `community/nester` | https://github.com/thomas-lowry/nester | `5c23340ed7c1afbd7e53f3924bd706298e07b937` | manifest, code.js |
+| `community/chroma` | https://github.com/kaleidocode-app/chroma/tree/1e054c6e2d967a919e805cabd3db59cf67713f30 | `1e054c6e2d967a919e805cabd3db59cf67713f30` | manifest, built code.js, MIT LICENSE |
 | `community/reattach-instance` | https://github.com/renancamm/figma-reattache-instance | `3b4b1a8402397e788ecd87a9c0806e78c65c038b` | manifest, code.js |
 | `community/component-to-page` | https://github.com/thomas-lowry/component-to-page | `e8f8c6222ef368774baf130f04826fae5a170dc3` | manifest, code.js, ui.html |
 | `sketch/hello-world` | https://github.com/sketch-hq/sketchapi/tree/develop/examples/hello-world | `5e8981d07be030512b2f9db7765112843fb059a2` | built `plugin.sketchplugin` (manifest + bundle) |

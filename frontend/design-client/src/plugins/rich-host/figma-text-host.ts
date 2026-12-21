@@ -1,5 +1,6 @@
 import { defaultTextStyle, type DesignDocument, type DesignNode, type Paint, type TextRun, type TextStyle } from '../../model'
-import { hexToFigmaColor } from './colors'
+import { figmaTextRunColor } from './colors'
+import { figmaDocumentColorSpace } from './document-color-profile'
 import { PluginApiError } from './errors'
 import { replaceTextStyleFont } from './figma-text-fonts'
 import {
@@ -7,6 +8,7 @@ import {
   applyPluginTextRangeStyle,
   parseFigmaHyperlink,
   parseFigmaRangeTextCase,
+  readTextRangeFontNames,
   readTextRangeProperty,
   styledTextSegments,
   validateRangeOffsets,
@@ -35,11 +37,16 @@ export function handleFigmaTextHostOp(op: string, body: Record<string, unknown>,
     if (!node) throw new PluginApiError('not_found', 'Node does not exist')
     return { handled: true, value: styledTextSegments(node, body.fields, body.start, body.end, ctx.textHelpers(node)) }
   }
-  if (op === 'textRangeRead') {
+  if (op === 'textRangeRead' || op === 'textRangeFontNames') {
     const id = shortText(body.id, 'id', 80)
     const node = ctx.stagedDocument().nodes[id]
     if (!node) throw new PluginApiError('not_found', 'Node does not exist')
-    return { handled: true, value: readTextRangeProperty(node, body.field, body.start, body.end, ctx.textHelpers(node)) }
+    return {
+      handled: true,
+      value: op === 'textRangeFontNames'
+        ? readTextRangeFontNames(node, body.start, body.end, ctx.textHelpers(node))
+        : readTextRangeProperty(node, body.field, body.start, body.end, ctx.textHelpers(node)),
+    }
   }
   if (op !== 'textEdit' && op !== 'textRangeWrite') return { handled: false }
   const id = shortText(body.id, 'id', 80)
@@ -98,11 +105,10 @@ export function handleFigmaTextHostOp(op: string, body: Record<string, unknown>,
         throw new PluginApiError('unsupported_api', 'Range text fills currently support SOLID paints')
       const visibleSolid = mapped.find(p => p.visible !== false)
       if (visibleSolid) {
-        // Runs already persist and render explicit sRGB alpha. Keep opaque
-        // colors in their existing hex form, including on an opaque overwrite.
+        // Runs already persist explicit alpha in the document space; opaque
+        // sRGB colors keep their existing hex form.
         const { color, opacity } = visibleSolid
-        const { r, g, b } = hexToFigmaColor(color)
-        patch.color = opacity === 1 ? color : `color(srgb ${r} ${g} ${b} / ${opacity})`
+        patch.color = figmaTextRunColor(color, opacity, figmaDocumentColorSpace(ctx.stagedDocument()))
       } else {
         patch.color = undefined
       }

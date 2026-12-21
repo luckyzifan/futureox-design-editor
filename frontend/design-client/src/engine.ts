@@ -13,7 +13,7 @@ import { selectionErrorNotice } from './selection-error-messages'
 import { prepareBooleanCreate, applyBooleanCreate, booleanOperationLabel } from './commands/boolean-command'
 import { flattenEditableNetworks, flattenMixedOperands } from './commands/flatten-command'
 import { pastePlacementOffset } from './paste-placement'
-import { applyDuplication, prepareDuplication, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
+import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
 import { sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
@@ -1310,9 +1310,9 @@ export class Editor {
     this.undoStack = result.undoDepth ? this.undoStack.slice(-result.undoDepth) : []
     this.redoStack = []
     const repeat = this.repeatedDuplicate
-    this.repeatedDuplicate = repeat && repeat.document === h.doc && repeat.session === this.sessionGeneration &&
-      repeat.revision === this.state.version && canContinueDuplication(h.doc, result.document, repeat)
-      ? { ...repeat, document: result.document, revision: this.state.version + 1 } : null
+    const continued = repeat && repeat.document === h.doc && repeat.session === this.sessionGeneration && repeat.revision === this.state.version
+      ? continueDuplication(h.doc, result.document, repeat) : null
+    this.repeatedDuplicate = repeat && continued ? { ...repeat, ...continued, document: result.document, revision: this.state.version + 1 } : null
     return result
   }
   /** Scene queries are synchronous. Reject an invalid spatial publication
@@ -3531,12 +3531,9 @@ export class Editor {
         }, [plan.wrapper.id])
       }
       const section = kind === 'section'
-      if (section && uiMode !== 'sketch') return
       const plan = prepareSelectionWrap(base, this.state.selection, { fresh: true }, undefined, { stack: options.stack, section })
-      if (!section && uiMode === 'sketch' && plan.ids.some(id => base.nodes[id].kind === 'section'))
-        throw new SelectionCommandError('invalid_parent', 'Sections must be on a page or inside another section')
       if (section) {
-        const padding = SKETCH_SECTION_PADDING
+        const padding = uiMode === 'sketch' ? SKETCH_SECTION_PADDING : 0
         plan.transform = multiply(plan.transform, translate(-padding, -padding))
         plan.width += 2 * padding
         plan.height += 2 * padding
@@ -4224,6 +4221,7 @@ export class Editor {
     }
     const ids = new Map(Object.keys(content.nodes).map((id) => [id, uid()]))
     const roots = content.roots.map((id) => ids.get(id)!)
+    const pastedSelection: string[] = []
     this.change(
       '粘贴图层',
       (d) => {
@@ -4257,8 +4255,9 @@ export class Editor {
         page.children.push(...roots)
         const basis = placeIn && d.nodes[placeIn] ? inverse(worldMatrix(d, placeIn)) : undefined
         const wrapAnimatedRoots = !!basis && basis.some((value, i) => value !== identity()[i])
-        applyClipboardSemantics(d, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem,
+        const pastedRoots = applyClipboardSemantics(d, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem,
           semantics, this.state.page, delta, { internal, wrapAnimatedRoots })
+        pastedSelection.push(...(content.selection ?? content.roots).map(id => pastedRoots.get(id) ?? ids.get(id) ?? id))
         const placed = page.children.filter(id => !existing.has(id))
         if (placeIn && basis && placed.length && !placed.includes(placeIn)) {
           page.children = page.children.filter(id => !placed.includes(id))
@@ -4272,7 +4271,7 @@ export class Editor {
         }
         if (nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, roots)
       },
-      content.selection?.map(id => ids.get(id)!) || roots,
+      pastedSelection,
     )
     if (!inPlace && !position) this.duplicateOffset += 10
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }

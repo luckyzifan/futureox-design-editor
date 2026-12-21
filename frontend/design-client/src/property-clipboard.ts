@@ -85,7 +85,7 @@ const appearance = [
 ] as const
 const cornerFields = new Set(['radii', 'cornerStyle', 'cornerStyles', 'autoCorners', 'smoothing', 'cornerRadius'])
 const typography = ['fontSize', 'textStyle'] as const
-const NODE_TARGETED_ACTIONS = new Set(['navigate', 'overlay', 'swap-overlay', 'scroll-to', 'change-to', 'set-visibility'])
+const NODE_TARGETED_ACTIONS = new Set(['navigate', 'swap-with', 'overlay', 'swap-overlay', 'scroll-to', 'change-to', 'set-visibility'])
 
 function fields(kind: PropertyKind, text: boolean): string[] {
   return kind === 'all'
