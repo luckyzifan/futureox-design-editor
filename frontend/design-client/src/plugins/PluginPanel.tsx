@@ -20,6 +20,7 @@ import {
 } from './rich-host/manifest'
 import type { PluginFetch } from './rich-host/network'
 import { openPlugin, openPluginParameterDiscovery, type PluginController } from './rich-host/runtime'
+import { desktopSystemFontRead } from './rich-host/system-font-source'
 import type { PluginCodegenOutput, PluginPromptRequest, PluginPromptResult } from './rich-host/session'
 import { buildSketchPluginBundle, isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
 import { isNativePluginManifest, parseNativePluginManifest, type NativePluginManifest } from './rich-host/native-plugin'
@@ -821,7 +822,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         fetch: desktopFetch,
         systemFonts: desktop?.fonts ? {
           list: async () => { const fonts = desktop.fonts!; let listed = await fonts.list(); for (let pages = 0; listed.status === 'ok' && listed.complete === false && pages < 64; pages++) listed = await fonts.list(); return listed.status === 'ok' ? listed.fonts : null },
-          read: async request => { const read = await desktop.fonts!.read(request); return read.status === 'ok' ? { face: read.font, data: read.data } : null },
+          read: async request => { const read = await desktop.fonts!.read(request); return read.status === 'ok' ? desktopSystemFontRead(read) : null },
         } : undefined,
         onNotify: message => { if (token === generation.current) { notified = true; setStatus(message) } },
         onUi: ui => {
