@@ -5,7 +5,7 @@ import {
   assertPluginSource, missingPluginSource, parsePluginManifest, pluginBundleFromSources, pluginEntryFlavor,
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
-import { buildSketchPluginBundle, isSketchPluginManifest } from './sketch-plugin'
+import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
 import { admitSketchBundleResource, sketchBundleResourceName } from './sketch-resources'
 
 export type PluginFile = {
@@ -66,7 +66,7 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
       }
       if (!full.startsWith(root) || full === manifestRelPath) continue
       const rel = full.slice(root.length)
-      if (!/\.(?:m?js|cocoascript|json)$/i.test(rel)) continue
+      if (!isSketchBundleSourceFile(rel)) continue
       if (file.size > remaining) throw new PluginApiError('plugin_too_large', `${rel} exceeds the remaining script budget`)
       remaining -= file.size
       sketchFiles.set(rel, await file.text())
