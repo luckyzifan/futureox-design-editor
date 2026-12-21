@@ -10,6 +10,7 @@ export { SketchComponentsView } from './SketchComponentsView'
 export { SketchWindowTools } from './SketchWindowTools'
 export { CommandSearch } from './CommandSearch'
 export { ShortcutReference } from './ShortcutReference'
+export { SketchRunScriptDialog } from './SketchRunScriptDialog'
 export { SourceDocumentStatus } from './SourceDocumentStatus'
 export { ImportNotice } from './ImportNotice'
 export function preloadEditorChunks() {}
