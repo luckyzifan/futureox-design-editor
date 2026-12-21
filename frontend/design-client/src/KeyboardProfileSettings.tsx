@@ -1,24 +1,160 @@
 import { DEFAULT_SKETCH_COMMAND_BAR, interfacePreference, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { platformModifierText } from './interface-messages'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
 import { desktopBridge } from './desktop'
-import { formatShortcutCombo, recordSketchCommandBar, shortcutLabel, shortcutPlatform, toolShortcutLabel } from './shortcut-profiles'
+import { formatShortcutCombo, recordSketchCommandBar, shortcutBindings, shortcutLabel, shortcutPlatform, toolShortcutLabel, type ShortcutAction } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
+import { applyShortcutOverride, recordShortcutCombo, resetShortcutOverride, shortcutConflictCommand } from './shortcut-customization'
+import { shortcutReferenceTitle } from './ShortcutReference'
+import { localizedToolCommands } from './tool-registry'
+
+const copy = {
+  'zh-CN': {
+    follow: (layout: string) => `跟随界面布局（${layout}）`,
+    figmaLike: 'Figma 风格',
+    sketchLike: 'Sketch 风格',
+    independent: (layout: string, profile: string) => `已独立启用：${layout} 布局 + ${profile} 快捷键。`,
+    commandBar: '命令栏',
+    pressShortcut: '按下快捷键',
+    reset: '恢复默认',
+    commandBarInvalid: '请使用未被占用的 Command 组合键。',
+    edit: '改键',
+    recording: '按下新的快捷键…',
+    resetCommand: '重置该命令',
+    quickReference: '快捷键速查',
+    searchPlaceholder: '搜索命令或快捷键…',
+    searchLabel: '搜索快捷键命令',
+    noMatches: '没有匹配的命令',
+    invalid: '请使用包含 Command / Ctrl / Option 的组合键。',
+    conflict: (label: string) => `快捷键冲突：${label} 已使用该组合键。`,
+    storage: '当前存储不可用，快捷键仅在本次会话生效。',
+    customised: '已自定义',
+  },
+  en: {
+    follow: (layout: string) => `Follow Layout (${layout})`,
+    figmaLike: 'Figma-like',
+    sketchLike: 'Sketch-like',
+    independent: (layout: string, profile: string) => `Independent shortcuts active: ${layout} layout with ${profile} shortcuts.`,
+    commandBar: 'Command Bar',
+    pressShortcut: 'Press shortcut',
+    reset: 'Reset',
+    commandBarInvalid: 'Use an available Command combination.',
+    edit: 'Change',
+    recording: 'Press a new shortcut…',
+    resetCommand: 'Reset command',
+    quickReference: 'Shortcut reference',
+    searchPlaceholder: 'Search commands or shortcuts…',
+    searchLabel: 'Search shortcut commands',
+    noMatches: 'No matching commands',
+    invalid: 'Use a combination with Command / Ctrl / Option.',
+    conflict: (label: string) => `Shortcut conflict: ${label} already uses this combination.`,
+    storage: 'Storage is unavailable; shortcuts apply to this session only.',
+    customised: 'Customized',
+  },
+} as const
+
+type ShortcutError = { command: string; kind: 'invalid' | 'conflict' | 'storage'; conflict?: string } | null
+
 export function KeyboardProfileSettings() {
   const text = useInterfaceText()
-  const { locale, sketchCommandBar, uiMode, figmaKeyboardLayout } = useInterfacePreferences()
-  const en = locale === 'en'
+  const { locale, sketchCommandBar, uiMode, figmaKeyboardLayout, shortcutOverrides } = useInterfacePreferences()
+  const local = copy[locale]
   const [recording, setRecording] = useState(false)
   const restore = useRef<HTMLButtonElement>(null)
   const [invalid, setInvalid] = useState(false)
   const mode = useShortcutProfileMode()
   const profile = useShortcutProfile(), id = useId(), [temporary, setTemporary] = useState(false)
-  const context = { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, keyboardLayout: figmaKeyboardLayout, profileExplicit: mode !== 'follow-layout' }
+  const [query, setQuery] = useState('')
+  const [editing, setEditing] = useState<string | null>(null)
+  const [error, setError] = useState<ShortcutError>(null)
+  const editReturn = useRef<HTMLElement | null>(null)
+  const platform = shortcutPlatform()
+  const context = { profile, platform, desktop: !!desktopBridge(), uiMode, keyboardLayout: figmaKeyboardLayout, profileExplicit: mode !== 'follow-layout' }
   const layoutName = uiMode === 'sketch' ? 'Sketch' : 'Figma'
-  const followLabel = en ? `Follow Layout (${layoutName})` : `跟随界面布局（${layoutName}）`
+  const profileName = profile === 'sketch-like' ? local.sketchLike : local.figmaLike
+  const followLabel = local.follow(layoutName)
   const decoupled = mode !== 'follow-layout' && ((uiMode === 'figma' && profile === 'sketch-like') || (uiMode === 'sketch' && profile === 'figma-like'))
+  const endEdit = (returnFocus = true) => {
+    setEditing(null)
+    setError(null)
+    void desktopBridge()?.setShortcutRecording?.(false)
+    if (returnFocus) editReturn.current?.focus()
+  }
   useEffect(() => () => { void desktopBridge()?.setShortcutRecording?.(false) }, [])
+  useEffect(() => { if (editing) editReturn.current?.focus() }, [editing])
+  const bindings = shortcutBindings(context)
+  const tools = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const tool of localizedToolCommands(locale, uiMode)) if (!map.has(tool.id)) map.set(tool.id, tool.label)
+    return map
+  }, [locale, uiMode])
+  const rows = useMemo(() => {
+    const map = new Map<string, { label: string; keys: string[] }>()
+    for (const binding of bindings) {
+      const existing = map.get(binding.command)
+      const formatted = formatShortcutCombo(binding.combo, platform)
+      if (existing) {
+        if (!existing.keys.includes(formatted)) existing.keys.push(formatted)
+      } else {
+        map.set(binding.command, {
+          label: shortcutReferenceTitle(binding.command as ShortcutAction, locale, tools, uiMode),
+          keys: [formatted],
+        })
+      }
+    }
+    return [...map.entries()].map(([command, row]) => ({
+      command,
+      ...row,
+      overridden: Object.prototype.hasOwnProperty.call(shortcutOverrides, command),
+    }))
+  }, [bindings, locale, platform, shortcutOverrides, tools, uiMode])
+  const normalizedQuery = query.trim().toLowerCase()
+  const visibleRows = useMemo(() => rows.filter(row => !normalizedQuery ||
+    row.label.toLowerCase().includes(normalizedQuery) || row.command.includes(normalizedQuery) ||
+    row.keys.some(key => key.toLowerCase().includes(normalizedQuery))), [rows, normalizedQuery])
+  const labelFor = (command: string) => rows.find(row => row.command === command)?.label ?? command
+  const beginEdit = (command: string, trigger?: HTMLElement | null) => {
+    editReturn.current = trigger ?? null
+    setEditing(command)
+    setError(null)
+    void desktopBridge()?.setShortcutRecording?.(true)
+  }
+  const handleRecordKey = (event: React.KeyboardEvent<HTMLElement>, command: string, sketchBar = false) => {
+    if ((event.target as HTMLElement | null)?.dataset.shortcutRecorder !== command) return
+    if (event.key === 'Escape') {
+      event.preventDefault(); event.stopPropagation()
+      if (sketchBar) { restore.current?.focus(); return }
+      endEdit(); return
+    }
+    if (event.key === 'Tab' || ['Meta', 'Alt', 'Shift', 'Control'].includes(event.key)) return
+    event.preventDefault(); event.stopPropagation()
+    if (event.repeat || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    const native = event.nativeEvent
+    if (sketchBar) {
+      const combo = recordSketchCommandBar(native)
+      if (!combo) { setInvalid(true); return }
+      setInvalid(false)
+      const overrides = { ...interfacePreference.getSnapshot().shortcutOverrides }
+      delete overrides['open-command-search']
+      setTemporary(!interfacePreference.set({ sketchCommandBar: combo, shortcutOverrides: overrides }))
+      restore.current?.focus()
+      return
+    }
+    const combo = recordShortcutCombo(native, platform)
+    if (!combo) { setError({ command, kind: 'invalid' }); return }
+    const conflict = shortcutConflictCommand(combo, command, context)
+    if (conflict) { setError({ command, kind: 'conflict', conflict }); return }
+    const result = applyShortcutOverride(command, combo, context)
+    if (!result.ok) {
+      setError(result.reason === 'conflict'
+        ? { command, kind: 'conflict', conflict: result.command }
+        : { command, kind: result.reason })
+      return
+    }
+    setError(null)
+    endEdit()
+  }
   return <section className="keyboard-profile-settings" aria-label={text.keyboardSettings} data-shortcut-mode={mode}>
     <label htmlFor={id}>{text.shortcutProfile}</label>
     <AppSelect<ShortcutProfileMode>
@@ -30,39 +166,63 @@ export function KeyboardProfileSettings() {
       menuTestId="shortcut-profile-menu"
       options={[
         { value: 'follow-layout', label: followLabel },
-        { value: 'figma-like', label: en ? 'Figma-like' : 'Figma 风格' },
-        { value: 'sketch-like', label: en ? 'Sketch-like' : 'Sketch 风格' },
+        { value: 'figma-like', label: local.figmaLike },
+        { value: 'sketch-like', label: local.sketchLike },
       ]}
       onChange={next => setTemporary(!shortcutPreference.setMode(next))}
     />
     {decoupled && <small className="keyboard-profile-decoupled" data-testid="shortcut-decoupled-note">
-      {en
-        ? `Independent shortcuts active: ${layoutName} layout with ${profile === 'sketch-like' ? 'Sketch-like' : 'Figma-like'} shortcuts.`
-        : `已独立启用：${layoutName} 布局 + ${profile === 'sketch-like' ? 'Sketch 风格' : 'Figma 风格'} 快捷键。`}
+      {local.independent(layoutName, profileName)}
     </small>}
-    <small id={`${id}-help`}>{platformModifierText(text.shortcutHelp, context.platform)}</small>
+    <small id={`${id}-help`}>{platformModifierText(text.shortcutHelp, platform)}</small>
     <small>{text.pen} {toolShortcutLabel('pen', context)} · {text.pencil} {toolShortcutLabel('pencil', context)} · {text.slice} {toolShortcutLabel('slice', context)} · {text.fitAll} {shortcutLabel('zoom-fit', context)} · {text.rename} {shortcutLabel('rename', context)}</small>
-    {profile === 'sketch-like' && context.platform === 'mac' && <div className="sketch-command-pref">
-      <label htmlFor={id + '-bar'}>{en ? 'Command Bar' : '命令栏'}</label>
-      <input id={id + '-bar'} data-testid="sketch-command-key" readOnly
-        value={recording ? (en ? 'Press shortcut' : '按下快捷键') : formatShortcutCombo(sketchCommandBar,'mac')}
+    {profile === 'sketch-like' && platform === 'mac' && <div className="sketch-command-pref">
+      <label htmlFor={id + '-bar'}>{local.commandBar}</label>
+      <input id={id + '-bar'} data-shortcut-recorder="open-command-search" data-testid="sketch-command-key" readOnly
+        value={recording ? local.pressShortcut : formatShortcutCombo(sketchCommandBar, 'mac')}
         onFocus={() => { setRecording(true); void desktopBridge()?.setShortcutRecording?.(true) }}
         onBlur={() => { setRecording(false); setInvalid(false); void desktopBridge()?.setShortcutRecording?.(false) }}
-        onKeyDown={event => {
-          if (event.key === 'Tab' || ['Meta','Alt','Shift','Control'].includes(event.key)) return
-          event.preventDefault(); event.stopPropagation()
-          if (event.key === 'Escape') { restore.current?.focus(); return }
-          const combo = recordSketchCommandBar(event.nativeEvent)
-          if (!combo) { setInvalid(true); return }
-          setTemporary(!interfacePreference.set({sketchCommandBar:combo}))
-          restore.current?.focus()
-        }} />
+        onKeyDown={event => handleRecordKey(event, 'open-command-search', true)} />
       <button type="button" ref={restore} data-testid="sketch-reset-command-key"
-        onClick={() => setTemporary(!interfacePreference.set({sketchCommandBar:DEFAULT_SKETCH_COMMAND_BAR}))}>
-        {en ? 'Reset' : '恢复默认'}
+        onClick={() => setTemporary(!interfacePreference.set({ sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR }))}>
+        {local.reset}
       </button>
-      {invalid && <small role="alert">{en ? 'Use an available Command and letter combination.' : '请使用未被占用的 Command 和字母组合。'}</small>}
+      {invalid && <small role="alert">{local.commandBarInvalid}</small>}
     </div>}
     {temporary && <small role="status">{text.shortcutTemporary}</small>}
+    <div className="keyboard-shortcut-reference" aria-label={local.quickReference}>
+      <div className="keyboard-shortcut-reference-head">
+        <strong>{local.quickReference}</strong>
+        <input type="search" value={query} onChange={event => setQuery(event.currentTarget.value)}
+          aria-label={local.searchLabel} placeholder={local.searchPlaceholder} />
+      </div>
+      <div className="keyboard-shortcut-list" role="list" data-testid="keyboard-shortcut-list">
+        {visibleRows.map(row => {
+          const isEditing = editing === row.command
+          const rowError = error?.command === row.command ? error : null
+          return <div key={row.command} className="keyboard-shortcut-row" role="listitem" data-shortcut-command={row.command}
+            data-customized={row.overridden || undefined}>
+            <span className="keyboard-shortcut-name">{row.label}</span>
+            <span className="keyboard-shortcut-keys">{row.keys.join(' / ') || '—'}</span>
+            <button type="button" className="keyboard-shortcut-edit" data-testid={`shortcut-edit-${row.command}`}
+              data-shortcut-recorder={isEditing ? row.command : undefined}
+              aria-label={`${local.edit} ${row.label}`}
+              onClick={event => beginEdit(row.command, event.currentTarget)}
+              onBlur={() => { if (editing === row.command) endEdit(false) }}
+              onKeyDown={event => { if (isEditing) handleRecordKey(event, row.command) }}>
+              {isEditing ? local.recording : local.edit}
+            </button>
+            {row.overridden && <button type="button" className="keyboard-shortcut-reset"
+              data-testid={`shortcut-reset-${row.command}`} aria-label={`${local.resetCommand} ${row.label}`}
+              onClick={() => { resetShortcutOverride(row.command); setError(null) }}>{local.reset}</button>}
+            {rowError && <span role="alert" className="keyboard-shortcut-error">
+              {rowError.kind === 'invalid' ? local.invalid : rowError.kind === 'storage'
+                ? local.storage : local.conflict(labelFor(rowError.conflict ?? ''))}
+            </span>}
+          </div>
+        })}
+        {!visibleRows.length && <p role="status" className="keyboard-shortcut-empty">{local.noMatches}</p>}
+      </div>
+    </div>
   </section>
 }

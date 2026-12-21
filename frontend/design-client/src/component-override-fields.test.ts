@@ -2,12 +2,15 @@
 import { expect, test } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { originNode } from './component-fixtures'
-import { insertInstance, overrideFields, stampKeys } from './components'
+import { insertInstance, overrideFields, pushInstanceChanges, stampKeys } from './components'
 import { admitDocumentSync } from './document-admission'
 import { Editor } from './engine'
 import { editableNetwork } from './editable-network'
 import { editableInstancePath } from './sketch-instance-path'
+import { decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
 import { kernelLayout } from './kernel/picking'
+import { editablePrototypeWireInteractions, effectivePrototypeInteractions, type Interaction } from './prototype'
+import { validateDesignSystemDocument } from './automation/design-system'
 import { blank, node, paint, validateDocument, type DesignDocument } from './model'
 
 // test-setup.ts initializes the actual packaged CPU WASM. No renderer is used.
@@ -222,6 +225,110 @@ test('precise vector descendant overrides and network conversion survive regener
       e.redo(); expect(layer(e, a).vectorGeometry).toEqual(original); expectCanonical(e.state.doc)
     } finally { reopened?.dispose(); e.dispose() }
 })
+
+test.each(['$root', 'child'] as const)(
+  'prototype interaction overrides stay document-owned and round-trip at %s scope',
+  (scope) => {
+    const doc = blank('Prototype interaction override contract'),
+      master = node('frame', 0, 0, 120, 80),
+      child = node('rectangle', 4, 4, 40, 20),
+      target = node('frame', 320, 0, 120, 80)
+    master.component = { variants: {}, properties: {} }
+    master.children = [child.id]
+    doc.nodes[master.id] = master
+    doc.nodes[child.id] = child
+    doc.nodes[target.id] = target
+    doc.pages[0].children = [master.id, target.id]
+    stampKeys(doc, master.id)
+    const a = insertInstance(doc, master.id, doc.pages[0].id, { x: 150, y: 0 }),
+      b = insertInstance(doc, master.id, doc.pages[0].id, { x: 450, y: 0 })
+    const key = scope === '$root' ? '$root' : child.id
+    const initial: Interaction[] = [{
+      trigger: 'click',
+      actions: [{ kind: 'navigate', target: target.id, transitionStyle: 'dissolve', durationMs: 180 }],
+    }]
+    const edited: Interaction[] = [{
+      trigger: 'hover',
+      actions: [{ kind: 'navigate', target: master.id, transitionStyle: 'none' }],
+    }]
+    doc.nodes[a].instance!.overrides[key] = { prototypeInteractions: structuredClone(initial) }
+    const e = new Editor(doc)
+    const layer = (editor: Editor, owner = a) => scope === '$root'
+      ? owner
+      : originNode(editor.authoredDocument, owner, child.id).id
+    const assertInteractions = (editor: Editor, expected: Interaction[], owner = a) => {
+      const id = layer(editor, owner)
+      expect(id, editor.state.message).toBeTruthy()
+      expect(effectivePrototypeInteractions(editor.authoredDocument, id)).toEqual(expected)
+    }
+    try {
+      assertInteractions(e, initial)
+      assertInteractions(e, [], b)
+      expect(() => validateDesignSystemDocument(e.authoredDocument)).not.toThrow()
+      expect(() => admitDocumentSync(e.authoredDocument)).not.toThrow()
+
+      // A FIG-compatible prototype shadow is not a node field and is not
+      // promoted by push-to-main when it is the only local change.
+      const protoOnly = structuredClone(e.authoredDocument)
+      expect(pushInstanceChanges(protoOnly, a)).toBe(false)
+      expect(Object.hasOwn(protoOnly.nodes[master.id], 'prototypeInteractions')).toBe(false)
+      expect(Object.hasOwn(protoOnly.nodes[child.id], 'prototypeInteractions')).toBe(false)
+      expect(protoOnly.nodes[a].instance!.overrides[key]?.prototypeInteractions).toEqual(initial)
+      const protoEditor = new Editor(protoOnly)
+      try { assertInteractions(protoEditor, initial) } finally { protoEditor.dispose() }
+
+      // Capturing an ordinary property edit keeps the prototype override.
+      const sourceId = layer(e)
+      e.update([sourceId], { opacity: 0.6 })
+      expect(e.authoredDocument.nodes[a].instance!.overrides[key]?.prototypeInteractions).toEqual(initial)
+      expect(e.authoredDocument.nodes[a].instance!.overrides[key]?.opacity).toBe(0.6)
+
+      // Pushing the promotable opacity field keeps the prototype override local
+      // and never writes a bogus node property onto the main component.
+      const pushed = structuredClone(e.authoredDocument)
+      expect(pushInstanceChanges(pushed, a)).toBe(true)
+      expect(Object.hasOwn(pushed.nodes[master.id], 'prototypeInteractions')).toBe(false)
+      expect(Object.hasOwn(pushed.nodes[child.id], 'prototypeInteractions')).toBe(false)
+      expect(pushed.nodes[a].instance!.overrides[key]?.prototypeInteractions).toEqual(initial)
+      expect(pushed.nodes[a].instance!.overrides[key]?.opacity).toBeUndefined()
+      expect(pushed.nodes[master.id].opacity).toBe(scope === '$root' ? 0.6 : 1)
+      expect(pushed.nodes[child.id].opacity).toBe(scope === '$root' ? 1 : 0.6)
+      expect(() => admitDocumentSync(pushed)).not.toThrow()
+      const pushedEditor = new Editor(admitDocumentSync(pushed))
+      try {
+        assertInteractions(pushedEditor, initial)
+        assertInteractions(pushedEditor, [], b)
+        expect(pushedEditor.authoredDocument.nodes[a].instance!.overrides[key]?.opacity).toBeUndefined()
+        expect(originNode(pushedEditor.state.doc, a, child.id).opacity).toBe(scope === '$root' ? 1 : 0.6)
+        expect(originNode(pushedEditor.state.doc, b, child.id).opacity).toBe(scope === '$root' ? 1 : 0.6)
+      } finally { pushedEditor.dispose() }
+
+      // Editing the local wire mutates the documented override storage and
+      // survives undo/redo and an FD binary cold reopen.
+      e.change('Edit prototype wire', draft => {
+        const events = editablePrototypeWireInteractions(draft, layer(e))
+        events.splice(0, events.length, ...structuredClone(edited))
+      })
+      assertInteractions(e, edited)
+      const reopened = new Editor(admitDocumentSync(decodeDocumentBinary(encodeDocumentBinary(e.authoredDocument))))
+      try {
+        assertInteractions(reopened, edited)
+        expectCanonical(reopened.authoredDocument)
+      } finally { reopened.dispose() }
+      e.undo()
+      assertInteractions(e, initial)
+      e.redo()
+      assertInteractions(e, edited)
+
+      e.resetInstance(layer(e))
+      assertInteractions(e, [])
+      e.undo()
+      assertInteractions(e, edited)
+      e.redo()
+      assertInteractions(e, [])
+    } finally { e.dispose() }
+  },
+)
 
 test('component instance spatial overrides survive edits, master updates and descendant resolution', async () => {
   const { originNode } = await import('./component-fixtures')

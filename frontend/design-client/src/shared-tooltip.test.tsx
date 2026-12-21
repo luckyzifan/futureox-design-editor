@@ -5,7 +5,7 @@ import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { NumberField, sliderDisplayValue, sliderEditedValue } from './fields'
-import { SharedTooltipHost, tooltipParts } from './shared-tooltip'
+import { SharedTooltipHost, sharedTooltipPosition, tooltipParts } from './shared-tooltip'
 
 let dom: any, root: Root, host: HTMLDivElement
 beforeEach(() => {
@@ -167,6 +167,51 @@ test('tooltipParts only promotes shortcut-shaped suffixes', () => {
   expect(tooltipParts('撤销 (⌘Z)')).toEqual({ label: '撤销', shortcut: '⌘Z' })
   expect(tooltipParts('Hello (world)')).toEqual({ label: 'Hello (world)' })
   expect(tooltipParts('Plain')).toEqual({ label: 'Plain' })
+})
+
+test('shared tooltip avoids the import compatibility banner vertically instead of covering it', async () => {
+  Object.defineProperty(dom.window, 'innerWidth', { value: 1440, configurable: true })
+  Object.defineProperty(dom.window, 'innerHeight', { value: 900, configurable: true })
+  await act(async () => root.render(<>
+    <SharedTooltipHost />
+    <aside className="import-notice"><span>已导入，可以继续编辑 · 3 项兼容提示</span></aside>
+    <button type="button" title="117 (有未保存更改)">117</button>
+  </>))
+  const banner = document.querySelector<HTMLElement>('.import-notice')!
+  const button = document.querySelector<HTMLButtonElement>('button')!
+  vi.spyOn(banner, 'getBoundingClientRect').mockReturnValue({
+    left: 12, right: 432, top: 52, bottom: 118, width: 420, height: 66, x: 12, y: 52, toJSON() {},
+  } as DOMRect)
+  vi.spyOn(button, 'getBoundingClientRect').mockReturnValue({
+    left: 300, right: 390, top: 8, bottom: 34, width: 90, height: 26, x: 300, y: 8, toJSON() {},
+  } as DOMRect)
+  const originalProtoRect = dom.window.HTMLElement.prototype.getBoundingClientRect
+  vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.getAttribute('role') === 'tooltip') {
+      return { left: 0, right: 160, top: 0, bottom: 28, width: 160, height: 28, x: 0, y: 0, toJSON() {} } as DOMRect
+    }
+    return originalProtoRect.call(this)
+  })
+
+  await act(async () => button.dispatchEvent(new dom.window.MouseEvent('pointerover', { bubbles: true, relatedTarget: document.body })))
+  await act(async () => { await settle() })
+  const tip = document.querySelector<HTMLElement>('[role="tooltip"]')!
+  expect(tip).not.toBeNull()
+  expect(tip.style.visibility).not.toBe('hidden')
+  const top = parseFloat(tip.style.top)
+  expect(top).toBeGreaterThanOrEqual(118 + 8)
+  expect(top + 28).toBeLessThanOrEqual(900 - 8)
+})
+
+test('sharedTooltipPosition keeps the default placement without banners and hides when fully blocked', () => {
+  const anchor = { left: 300, right: 390, top: 8, bottom: 34, width: 90, height: 26 }
+  expect(sharedTooltipPosition({ anchor, bubbleWidth: 160, bubbleHeight: 28, viewportWidth: 1440, viewportHeight: 900 }))
+    .toEqual({ left: 265, top: 42 })
+  const blocked = sharedTooltipPosition({
+    anchor, bubbleWidth: 160, bubbleHeight: 28, viewportWidth: 320, viewportHeight: 120,
+    obstacles: [{ left: 0, right: 320, top: 0, bottom: 120, width: 320, height: 120 }],
+  })
+  expect(blocked).toBeNull()
 })
 
 function ScaledSlider() {

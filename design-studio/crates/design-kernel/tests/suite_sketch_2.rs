@@ -98,5 +98,8 @@ mod sketch_fidelity_4622_4660;
 #[path = "sketch_layout_parity_4615_4619.rs"]
 mod sketch_layout_parity_4615_4619;
 
+#[path = "sketch_blank_layout_receipts_4801.rs"]
+mod sketch_blank_layout_receipts_4801;
+
 #[path = "sketch_r9_4686_4689_4690_4691.rs"]
 mod sketch_r9_4686_4689_4690_4691;

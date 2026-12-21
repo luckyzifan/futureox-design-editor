@@ -157,6 +157,10 @@ required-features = ["frame-split-profile"]
 name = "pan_residency"
 harness = false
 
+[[bench]]
+name = "json_boundary"
+harness = false
+
 [build-dependencies]
 serde_json.workspace = true
 

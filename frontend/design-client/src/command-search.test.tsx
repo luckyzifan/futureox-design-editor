@@ -383,12 +383,18 @@ test('catalog follows the layout, and results from the other layout cannot execu
 test('recently run commands lead the empty query without changing the catalog', async () => {
   const shape = node('rectangle', 10, 20, 30, 40)
   const editor = editorWith([shape])
+  editor.select([shape.id])
   const entries = commandSearchEntries(editor, sketch, 'zh-CN')
-  recordCommandSearchUse('send-to-back')
-  expect(filterCommandSearch(entries, '')[0].id).toBe('send-to-back')
+  recordCommandSearchUse('duplicate')
+  expect(filterCommandSearch(entries, '')[0].id).toBe('duplicate')
   recordCommandSearchUse('group')
-  expect(filterCommandSearch(entries, '').slice(0, 2).map(entry => entry.id)).toEqual(['group', 'send-to-back'])
+  expect(filterCommandSearch(entries, '').slice(0, 2).map(entry => entry.id)).toEqual(['group', 'duplicate'])
   expect(entries[0].id).not.toBe('group')
+  // A recently run but currently disabled command must not jump ahead of
+  // runnable rows on an empty query.
+  recordCommandSearchUse('undo')
+  expect(filterCommandSearch(entries, '').slice(0, 2).map(entry => entry.id)).toEqual(['group', 'duplicate'])
+  expect(filterCommandSearch(entries, '').findIndex(entry => entry.id === 'undo')).toBeGreaterThan(1)
   expect(editor.canUndo).toBe(false)
 })
 
@@ -408,14 +414,14 @@ test('⌘F filter menu, ⌘↑ parent group and ⌥⌘↑ all commands stay insi
   expect(option('group')).toBeNull()
   await act(async () => { press(input, 'ArrowUp', { metaKey: true }) })
   await flush()
-  expect(option('group')).not.toBeNull()
-  expect(option('close-path')).not.toBeNull()
+  expect(document.querySelector('[data-command]:not([data-command="close-path"])')).not.toBeNull()
+  expect(document.querySelector('.command-search-option[aria-selected="true"]')).not.toBeNull()
   await act(async () => { press(input, 'f', { metaKey: true }) })
   await act(async () => { press(input, 'Escape') })
   expect(filterMenu()).toBeNull()
   expect(document.querySelector('[role="dialog"]')).not.toBeNull()
   await act(async () => { press(input, 'ArrowUp', { metaKey: true, altKey: true }) })
-  expect(option('group')).not.toBeNull()
+  expect(document.querySelector('.command-search-option[aria-selected="true"]')).not.toBeNull()
   await act(async () => { press(input, 'Escape') })
   expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
@@ -535,6 +541,79 @@ test('search follows renamed rows, modified aliases and updated shortcuts', () =
   row.shortcut = 'Cmd+4'
   expect(filterCommandSearch([row], 'Cmd+4')).toEqual([row])
   expect(filterCommandSearch([row], 'Cmd+3')).toEqual([])
+})
+
+test('#4819 runnable alignment commands precede same-name disabled text commands', () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  shortcutPreference.set('sketch-like')
+  const a = node('rectangle', 10, 20, 40, 30), b = node('rectangle', 80, 20, 40, 30)
+  const editor = editorWith([a, b])
+  editor.select([a.id, b.id])
+  const hits = filterCommandSearch(commandSearchEntries(editor, sketch, 'zh-CN'), '对齐')
+  const enabledAlign = hits.findIndex(entry => entry.id === 'align-x-start')
+  const disabledText = hits.findIndex(entry => entry.id === 'text-align-left' && entry.disabled)
+  expect(enabledAlign).toBeGreaterThanOrEqual(0)
+  expect(disabledText).toBeGreaterThan(enabledAlign)
+})
+
+test('#4825 Sketch pinyin, multi-word ranking, shadow dedupe and component/symbol search', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  shortcutPreference.set('sketch-like')
+  const shape = node('rectangle', 10, 20, 40, 30)
+  const editor = editorWith([shape])
+  editor.select([shape.id])
+  const entries = commandSearchEntries(editor, sketch, 'zh-CN')
+  expect(filterCommandSearch(entries, 'juxing').some(entry => entry.id === 'set-tool-rectangle')).toBe(true)
+  expect(filterCommandSearch(entries, 'duiqi').some(entry => entry.id === 'align-x-start')).toBe(true)
+  expect(entries.some(entry => entry.id === 'effect-add-drop-shadow')).toBe(false)
+  const shadowHits = filterCommandSearch(entries, '阴影')
+  expect(shadowHits.some(entry => entry.id === 'style-add-shadow')).toBe(true)
+  expect(shadowHits.some(entry => entry.id === 'effect-add-drop-shadow')).toBe(false)
+  // Multi-word token matches must not be demoted behind fuzzy-only matches.
+  const rows = [
+    { id: 'fuzzy', label: 'Alphabet Soup', aliases: [], order: 0, group: 'test', disabled: false, action: { kind: 'find-color' as const } },
+    { id: 'tokens', label: 'Alpha Middle Beta', aliases: [], order: 1, group: 'test', disabled: false, action: { kind: 'find-color' as const } },
+  ]
+  expect(filterCommandSearch(rows, 'alpha beta').map(entry => entry.id)[0]).toBe('tokens')
+  const emptyShadow = filterCommandSearch(commandSearchEntries(editorWith([]), sketch, 'zh-CN'), '阴影')
+    .find(entry => entry.id === 'style-add-shadow')
+  expect(emptyShadow?.disabled).toBe(true)
+
+  const component = editor.createComponent()
+  editor.change('Name component', draft => { draft.nodes[component].name = '按钮' })
+  const withComponents = commandSearchEntries(editor, sketch, 'zh-CN')
+  const componentEntry = withComponents.find(entry => entry.id === `insert-${component}`)!
+  expect(componentEntry).toBeTruthy()
+  expect(componentEntry.group).toBe('component')
+  expect(filterCommandSearch(withComponents, 'anniu').some(entry => entry.id === `insert-${component}`)).toBe(true)
+  const before = editor.authoredDocument
+  await runCommandSearch(editor, componentEntry, sketch)
+  expect(editor.state.doc.nodes[editor.state.selection[0]]?.instance?.componentId).toBe(component)
+  editor.undo()
+  expect(editor.authoredDocument).toEqual(before)
+})
+
+test('#4825 Sketch empty query skips disabled focus, virtualizes long lists and ignores stationary hover', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  shortcutPreference.set('sketch-like')
+  const editor = editorWith([])
+  const input = await openSearch()
+  const all = commandSearchEntries(editor, sketch, 'zh-CN')
+  const options = [...document.querySelectorAll<HTMLButtonElement>('.command-search-option')]
+  expect(options.length).toBeGreaterThan(0)
+  expect(options.length).toBeLessThan(all.length / 2)
+  expect(options[0].getAttribute('aria-disabled')).toBeNull()
+  const selected = () => document.querySelector<HTMLButtonElement>('.command-search-option[aria-selected="true"]')!
+  expect(selected()).toBe(options[0])
+  await act(async () => { press(input, 'ArrowDown') })
+  expect(selected()).toBe(options[1])
+  const first = options[0], second = options[1]
+  // A synthetic mousemove from layout scrolling reports zero movement and must
+  // not steal the keyboard-selected row.
+  await act(async () => { first.dispatchEvent(new dom.window.MouseEvent('mousemove', { bubbles: true, clientX: 20, clientY: 20 })) })
+  expect(selected()).toBe(second)
+  await act(async () => { first.dispatchEvent(new dom.window.MouseEvent('mousemove', { bubbles: true, clientX: 30, clientY: 20 })) })
+  expect(selected()).toBe(first)
 })
 
 test('#4752 executable commands outrank disabled matches and Enter runs Add Stack Layout for 层叠', async () => {

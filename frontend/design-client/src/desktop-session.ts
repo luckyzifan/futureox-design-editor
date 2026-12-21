@@ -34,6 +34,11 @@ import { AUTOSAVE_IDLE_MS, BufferedAutosave } from './buffered-autosave'
 import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from './workspace-pager'
 import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 
+function localizedSessionText(zh: string, en: string) {
+  const english = interfacePreference.getSnapshot().locale === 'en'
+  return english ? en : zh
+}
+
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'close' | 'tab'
 export type DesktopStatus = {
@@ -360,9 +365,9 @@ export class DesktopSession {
     if (!this.bridge.workspace) throw new Error('本机文档库不可用')
     return this.bridge.workspace.list(limit === undefined ? { includeDeleted } : { includeDeleted, limit })
   }
-  listRevisions(id: string, beforeRevision?: number) {
+  listRevisions(id: string, beforeRevision?: number, milestonesOnly?: boolean) {
     if (!this.bridge.workspace) throw new Error('本机文档库不可用')
-    return this.bridge.workspace.revisions({ id, beforeRevision })
+    return this.bridge.workspace.revisions(milestonesOnly ? { id, beforeRevision, milestonesOnly: true } : { id, beforeRevision })
   }
   async trashWorkspace(document: Pick<WorkspaceDocument, 'id' | 'revision'>, deleted = true) {
     const trace = beginEditorAction(this.editor, CanvasAction.delete, ActionSource.menu, deleted ? 330 : 331)
@@ -370,7 +375,7 @@ export class DesktopSession {
     const store = this.bridge.workspace
     if (!store) throw new Error('本机文档库不可用')
     const id = document.id
-    if (id === this.currentDocument.id) throw new Error('请先打开其他设计，再移入回收站')
+    if (id === this.currentDocument.id) throw new Error(localizedSessionText('请先打开其他设计，再移入回收站', 'Open or switch to another design before moving this one to the trash'))
     const openTab = this.tabsValue.find(tab => tab.id === id)
     if (deleted && openTab && this.tabNeedsConfirmation(id)) {
       if (this.active || this.closeSnapshot !== undefined) throw new Error('另一个文件操作正在进行中，请稍后重试')
@@ -406,7 +411,7 @@ export class DesktopSession {
     try {
       const store = this.bridge.workspace
       if (!store?.purge) throw new Error('本机文档库不支持永久删除')
-      if (document.id === this.currentDocument.id) throw new Error('请先打开其他设计，再永久删除')
+      if (document.id === this.currentDocument.id) throw new Error(localizedSessionText('请先打开其他设计，再永久删除', 'Open or switch to another design before deleting this one permanently'))
       const result = await store.purge({
         id: document.id, expectedRevision: document.revision, mutationId: crypto.randomUUID(),
       })
@@ -423,7 +428,7 @@ export class DesktopSession {
     const trace = beginEditorAction(this.editor, CanvasAction.delete, ActionSource.menu, 333)
     try {
       const store = this.bridge.workspace
-      if (!store?.emptyTrash) throw new Error('本机文档库不支持清空回收站')
+      if (!store?.emptyTrash) throw new Error(localizedSessionText('本机文档库不支持清空回收站', 'This local library does not support emptying the trash'))
       const result = await store.emptyTrash()
       if (result.status !== 'ok') {
         trace.result(result.status === 'cancelled' ? ActionOutcome.cancelled : ActionOutcome.rejected, ActionReason.validation)
@@ -616,7 +621,7 @@ export class DesktopSession {
       // A newer save since the history list was viewed must not silently widen
       // the user's restore authorization. A Save choice below may advance it.
       if (expectedRevision > 0 && (this.workspaceHeads.get(id) || 0) > expectedRevision)
-        return this.failed({ status: 'conflict', code: 'WORKSPACE_CONFLICT', message: '历史列表已过期，请刷新后再恢复；当前画布已保留' })
+        return this.failed({ status: 'conflict', code: 'WORKSPACE_CONFLICT', message: localizedSessionText('历史列表已过期，请刷新后再恢复；当前画布已保留', 'The history list is stale. Refresh before restoring; the current canvas was kept.') })
       let fence = this.generation
       if (id === this.currentDocument.id) {
         if (this.editor.settleOwnedPropertyPreview?.('navigation') === false) return false
@@ -2328,6 +2333,10 @@ export class DesktopSession {
     if (this.editor.settleOwnedPropertyPreview?.('save') === false) return false
     if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后保存'); return false }
     if (!commitPendingEdits(this.editor)) return false
+    if (!saveAs && this.bridge.workspace && (this.workspaceWritable === false || this.workspaceWriteBlocked)) {
+      this.editor.notify('另一个窗口正在编辑此设计。当前为只读，无法保存；请重新加载或接管编辑。', { key: 'saveBlockedObserver' })
+      return false
+    }
     const diskBound = this.portableFile || this.sourceBindings.has(this.currentDocument.id)
     if (diskBound && !saveAs && this.fileReadonly) {
       this.editor.notify(this.sourceReadonly.get(this.currentDocument.id) || this.openingReadonly || '此文件为只读或已锁定，请另存为副本')
@@ -2345,12 +2354,16 @@ export class DesktopSession {
     }
     if (this.portableFile && !saveAs && !this.dirty) return true
     if (this.bridge.workspace && !saveAs && !this.portableFile) {
+      const workspaceId = this.currentDocument.id, workspaceGeneration = this.generation
       const persisted = await this.persistCurrentWorkspace(this.operation === 'save')
       if (persisted) {
-        this.localDrafts.delete(this.currentDocument.id)
-        this.editedDocuments.delete(this.currentDocument.id)
+        const unchanged = this.generation === workspaceGeneration && this.currentDocument.id === workspaceId && !hasPendingEdits(this.editor)
+        if (unchanged) {
+          this.localDrafts.delete(workspaceId)
+          this.editedDocuments.delete(workspaceId)
+        }
         await this.updateRecovery()
-        this.editor.notify(this.dirty ? '先前版本已保存；当前修改正在保存' : '已保存到本机文档库')
+        this.editor.notify(unchanged ? '已保存到本机文档库' : '先前版本已保存；当前修改正在保存')
       }
       return persisted
     }
@@ -2388,16 +2401,21 @@ export class DesktopSession {
       this.conflict = false
       this.conflictSource = undefined
     }
+    // Only the exact submitted snapshot may clear dirty bookkeeping. An edit
+    // arriving while the write was in flight stays dirty for the next save.
+    const changedSinceCapture = this.generation !== snapshotGeneration || this.currentDocument.id !== document.id || hasPendingEdits(this.editor)
     if (this.bridge.source) {
       this.releaseSourceBinding(document.id, result.handle)
       this.sourceBindings.set(document.id, { handle: result.handle, displayName: result.displayName })
       this.sourceSavedGeneration.set(document.id, snapshotGeneration)
-      this.sourceDirtyDocuments.delete(document.id)
-      this.editedDocuments.delete(document.id)
       this.sourceSavedText.set(document.id, encoding)
+      if (!changedSinceCapture) {
+        this.sourceDirtyDocuments.delete(document.id)
+        this.editedDocuments.delete(document.id)
+      }
     }
     // Save As makes this working-copy draft reachable through its new file.
-    this.localDrafts.delete(document.id)
+    if (!changedSinceCapture) this.localDrafts.delete(document.id)
     if (!this.supportsWorkspace) {
       this.baselineGeneration = snapshotGeneration
       this.setBaselineText(encoding)
@@ -2406,7 +2424,6 @@ export class DesktopSession {
     this.warning = result.warning
     await this.updateRecovery()
     this.publish()
-    const changedSinceCapture = this.generation !== snapshotGeneration || hasPendingEdits(this.editor)
     this.editor.notify(result.warning
       ? `设计已写入，但持久化确认有警告：${result.warning}`
       : changedSinceCapture
@@ -2436,12 +2453,15 @@ export class DesktopSession {
     if (result.status === 'cancelled') return false
     if (result.status !== 'ok') return this.failed(result)
     // Only the exact submitted bytes reached the disk. A newer edit stays dirty to the source.
+    const changedSinceCapture = this.generation !== snapshotGeneration || this.currentDocument.id !== document.id || hasPendingEdits(this.editor)
     if (this.sourceBindings.get(document.id) === binding) {
       this.sourceSavedGeneration.set(document.id, snapshotGeneration)
-      this.sourceDirtyDocuments.delete(document.id)
-      this.editedDocuments.delete(document.id)
       this.sourceSavedText.set(document.id, encoding)
-      this.localDrafts.delete(document.id)
+      if (!changedSinceCapture) {
+        this.sourceDirtyDocuments.delete(document.id)
+        this.editedDocuments.delete(document.id)
+        this.localDrafts.delete(document.id)
+      }
       if (result.displayName) binding.displayName = result.displayName
     }
     if (!this.supportsWorkspace) {
