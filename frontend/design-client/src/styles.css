@@ -3460,6 +3460,8 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .prototype-interaction-fields label { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 8px; }
 .prototype-interaction-fields label > span { color: var(--workspace-muted, #6c7280); white-space: nowrap; }
 .prototype-interaction-fields select, .prototype-interaction-fields input { width: 100%; min-width: 0; height: 24px; padding: 0 6px; font-size: 11px; box-sizing: border-box; }
+.prototype-interaction-fields .app-select { width: 100%; min-width: 0; }
+.prototype-interaction-fields .app-select-trigger { width: 100%; min-height: 24px; height: 24px; padding: 0 6px; font-size: 11px; }
 .prototype-interaction-actions { display: flex; justify-content: flex-end; }
 .ellipse-arc-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 8px 0; }
 /* #4718: three equal arc columns left ~27px for the value, clipping a full
