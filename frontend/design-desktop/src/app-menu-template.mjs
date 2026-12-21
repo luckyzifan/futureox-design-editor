@@ -116,9 +116,11 @@ export function buildApplicationMenuTemplate({
         { type: 'separator' },
         { label: 'Edits are saved automatically', enabled: false },
         { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => sendCommand('save') },
-        ...(figmaMenu ? [
+        ...(figmaMenu || sketchMenu ? [
           { label: 'Show Version History', click: () => sendCommand('show-version-history') },
-          { label: 'Save to Version History', accelerator: 'CmdOrCtrl+Alt+S', registerAccelerator: false, click: () => sendCommand('save-version-history') },
+          ...(figmaMenu ? [
+            { label: 'Save to Version History', accelerator: 'CmdOrCtrl+Alt+S', registerAccelerator: false, click: () => sendCommand('save-version-history') },
+          ] : []),
         ] : []),
         { label: 'Duplicate document', accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Shift+S' : undefined,
           click: () => sendCommand('duplicate-document') },
