@@ -95,6 +95,53 @@ fn overrides_survive_updates_and_reset() {
     assert_eq!(d.nodes["i"].width, 300.);
 }
 #[test]
+fn prototype_interaction_overrides_validate_and_survive_resolution() {
+    let interactions = json!([{
+        "trigger": "click",
+        "actions": [{"kind": "navigate", "target": "i", "transitionStyle": "none"}]
+    }]);
+    let mut d = basic();
+    for path in ["$root", "label"] {
+        d.nodes
+            .get_mut("i")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides
+            .insert(
+                path.into(),
+                serde_json::from_value(json!({
+                    "prototypeInteractions": interactions.clone(),
+                    "opacity": 0.5
+                }))
+                .unwrap(),
+            );
+    }
+    resolve(&mut d);
+    for path in ["$root", "label"] {
+        let override_fields = &d.nodes["i"].instance.as_ref().unwrap().overrides[path];
+        assert_eq!(override_fields["prototypeInteractions"], interactions);
+        assert_eq!(override_fields["opacity"], json!(0.5));
+    }
+    // The override remains instance data and is never baked into a layer field.
+    let serialized = serde_json::to_value(&d).unwrap();
+    assert!(serialized["nodes"]["i"].get("prototypeInteractions").is_none());
+    assert!(
+        serialized["nodes"][&generated(&d, "i", "label")]
+            .get("prototypeInteractions")
+            .is_none()
+    );
+    let reopened: Document =
+        serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+    reopened.validate().unwrap();
+    for path in ["$root", "label"] {
+        let override_fields = &reopened.nodes["i"].instance.as_ref().unwrap().overrides[path];
+        assert_eq!(override_fields["prototypeInteractions"], interactions);
+        assert_eq!(override_fields["opacity"], json!(0.5));
+    }
+}
+#[test]
 fn master_structure_rebuilds_instances_without_orphans() {
     let mut d = basic();
     resolve(&mut d);
