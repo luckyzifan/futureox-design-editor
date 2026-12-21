@@ -16,7 +16,6 @@ use crate::scene::{Document, Edge, Effect, Network, Node, Paint, Vertex};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use futureox_design_formats::fig::{OPEN_TYPE_FEATURES, encode_snapshot};
 use serde_json::{Map, Value, json};
-use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod bindings;
 mod gradients;
@@ -1449,8 +1448,7 @@ impl<'a> FigExporter<'a> {
 
     fn register_image(&mut self, data_url: &str) -> Result<Vec<Value>, Error> {
         let bytes = decode_data_url_image(data_url)?;
-        let digest = Sha1::digest(&bytes);
-        let hash20: [u8; 20] = digest.into();
+        let hash20 = crate::native_accel::sha1_digest(&bytes);
         let hex = futureox_design_foundation::hex::encode_lower(&hash20);
         self.images.entry(hex).or_insert(bytes);
         Ok(hash20.iter().map(|&b| Value::from(b as u64)).collect())
