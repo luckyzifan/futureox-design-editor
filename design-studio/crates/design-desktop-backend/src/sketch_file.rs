@@ -127,7 +127,8 @@ pub(crate) fn load_session(
     if metadata.len() > window {
         return indexed();
     }
-    let mut bytes = Vec::new();
+    let capacity = usize::try_from(metadata.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
     file.take(window + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| failed("Sketch file read failed"))?;

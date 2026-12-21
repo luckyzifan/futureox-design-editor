@@ -3364,7 +3364,10 @@ test('desktop WebGPU cold start skips sub-1x startup/continuity previews and sub
   expect(tileCall!.options.view.zoom).toBeCloseTo(0.44, 6)
 })
 
-test('a settled desktop WebGPU viewport change skips the continuity preview and starts exact native tiles immediately', async () => {
+test.each([
+  { zoom: 0.75, uncovered: false },
+  { zoom: 0.25, uncovered: true },
+])('a settled desktop WebGPU viewport change preserves continuity when uncovered: $uncovered', async ({ zoom, uncovered }) => {
   installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1)
@@ -3375,9 +3378,9 @@ test('a settled desktop WebGPU viewport change skips the continuity preview and 
   worker.dpr = 2
   worker.dynamicPlan = true
 
-  // Unmanaged analytic Sketch backdrop pages keep the tiled exact path instead
-  // of wholeViewportCommit, so a settled jump would otherwise pay for a
-  // whole-viewport continuity capture before the exact tiles.
+  // Unmanaged analytic Sketch backdrops use exact tiles. A close camera
+  // change can reuse the existing frame; a large uncovered change needs the
+  // bounded continuity capture before its exact tiles.
   const doc = blank('settled filtered viewport')
   const card = makeNode('rectangle', 0, 0, 1920, 1080)
   card.effects = [makeEffect('background-blur')]
@@ -3412,12 +3415,25 @@ test('a settled desktop WebGPU viewport change skips the continuity preview and 
   expect(surfaceParts(h.render(base)).wrapper.props['data-detail-ready']).toBe('true')
 
   const before = worker.calls.length
-  const next = { ...base, view: { x: 0, y: 0, zoom: 0.25 } }
+  // A command camera bypasses the wheel density debounce; the test is
+  // about the actual settled scheduling policy, not a transition frame.
+  const next = { ...base, commandCamera: true, view: { x: 0, y: 0, zoom } }
   h.render(next)
   await vi.waitFor(() => expect(worker.calls.length).toBeGreaterThan(before))
-  const requests = worker.calls.slice(before)
-  expect(requests.some(call => call.options.renderIntent === 'preview' || call.options.livePreview)).toBe(false)
-  const exact = requests.find(call => Array.isArray(call.options.tileViewport) && call.options.tileViewport.length > 0)
+  const firstSettledRequest = worker.calls[before]
+  const isPreview = (call: (typeof worker.calls)[number]) => call.options.renderIntent === 'preview' || call.options.livePreview
+  const isTileRequest = (call: (typeof worker.calls)[number]) => Array.isArray(call.options.tileViewport) && call.options.tileViewport.length > 0
+  if (uncovered) {
+    expect(firstSettledRequest.options.renderIntent).toBe('preview')
+    expect(firstSettledRequest.options.livePreview).toBe(true)
+    expect(worker.calls.slice(before).some(isTileRequest)).toBe(false)
+    firstSettledRequest.resolve()
+    await vi.waitFor(() => expect(worker.calls.slice(before).some(isTileRequest)).toBe(true))
+  } else {
+    expect(worker.calls.slice(before).some(isPreview)).toBe(false)
+    expect(isTileRequest(firstSettledRequest)).toBe(true)
+  }
+  const exact = worker.calls.slice(before).find(isTileRequest)
   if (!exact) throw new Error('Missing exact tile request')
   expect(exact.options.renderIntent).toBe('canvas')
   expect(exact.options.tileViewport.every((tile: RasterTile) => tile.zoom === next.view.zoom * worker.dpr)).toBe(true)

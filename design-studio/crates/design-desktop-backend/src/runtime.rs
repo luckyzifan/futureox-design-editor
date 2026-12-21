@@ -94,8 +94,15 @@ fn encode(response: Response) -> io::Result<Vec<u8>> {
 }
 async fn write_encoded(writer: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
     if bytes.len() <= MAX_FRAME_BYTES {
-        writer.write_all(bytes).await?;
-        writer.write_all(b"\n").await?;
+        if bytes.len() <= 8 * 1024 {
+            let mut line = Vec::with_capacity(bytes.len() + 1);
+            line.extend_from_slice(bytes);
+            line.push(b'\n');
+            writer.write_all(&line).await?;
+        } else {
+            writer.write_all(bytes).await?;
+            writer.write_all(b"\n").await?;
+        }
     } else {
         let id = crate::unique_id();
         for offset in (0..bytes.len()).step_by(crate::document_transport::CHUNK_BYTES) {
@@ -157,7 +164,7 @@ where
     let (sender, mut receiver) = mpsc::channel::<io::Result<Input>>(1);
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
     let input = tokio::spawn(async move {
-        let mut reader = BufReader::new(reader);
+        let mut reader = BufReader::with_capacity(128 * 1024, reader);
         let mut assembler = crate::document_transport::Assembler::default();
         loop {
             let read = tokio::select! { biased; _=stopped.changed()=>break, read=read_frame(&mut reader)=>read };

@@ -1038,6 +1038,26 @@ pub(super) fn parse_fig_grid_tracks(record: &Value) -> Result<Option<ParsedFigGr
                     }
                     ("HUG", "FLEX") => GridTrack::Flex { value: max_v },
                     ("FIXED", "FLEX") if min_v == 0. => GridTrack::Flex { value: max_v },
+                    ("FIXED", "FLEX") => GridTrack::MinMax {
+                        base: crate::layout::GridTrackBase::Flex(max_v),
+                        min: Some(min_v),
+                        max: None,
+                    },
+                    ("FIXED", "FIXED") => GridTrack::MinMax {
+                        base: crate::layout::GridTrackBase::Hug,
+                        min: Some(min_v),
+                        max: Some(max_v),
+                    },
+                    ("FIXED", "HUG") => GridTrack::MinMax {
+                        base: crate::layout::GridTrackBase::Hug,
+                        min: Some(min_v),
+                        max: None,
+                    },
+                    ("HUG", "FIXED") => GridTrack::MinMax {
+                        base: crate::layout::GridTrackBase::Hug,
+                        min: None,
+                        max: Some(max_v),
+                    },
                     _ => return None,
                 };
                 if !track.is_valid() {
@@ -1064,9 +1084,7 @@ pub(super) fn parse_fig_grid_tracks(record: &Value) -> Result<Option<ParsedFigGr
     let cols_uniform_flex = is_uniform_flex(&col_tracks);
     let rows_uniform_flex = is_uniform_flex(&row_tracks);
     let rows_uniform_hug = row_tracks.iter().all(|t| matches!(t, GridTrack::Hug));
-    let has_flex_row = row_tracks
-        .iter()
-        .any(|t| matches!(t, GridTrack::Flex { .. }));
+    let has_flex_row = row_tracks.iter().any(|t| t.is_flex());
     Ok(Some(ParsedFigGridTracks {
         columns: col_tracks.len(),
         fill_rows: rows_uniform_flex,
@@ -1084,4 +1102,40 @@ pub(super) fn parse_fig_grid_tracks(record: &Value) -> Result<Option<ParsedFigGr
         col_ids,
         row_ids,
     }))
+}
+
+/// Import independent horizontal/vertical grid-cell alignment. STRETCH fills
+/// that axis; non-stretch values stay separate on justify_self/align_self.
+pub(super) fn apply_fig_grid_child_alignment(
+    record: &Value,
+    sizing: &mut Sizing,
+) -> Result<bool, Error> {
+    let grid_align = |field: &str| -> Result<(Align, bool), Error> {
+        match enum_str(record, field) {
+            None | Some("AUTO") => Ok((Align::Start, false)),
+            Some("MIN") => Ok((Align::Start, true)),
+            Some("CENTER") => Ok((Align::Center, true)),
+            Some("MAX") => Ok((Align::End, true)),
+            Some("STRETCH") => Ok((Align::Stretch, true)),
+            Some(other) => Err(layout_unsupported(field, other)),
+        }
+    };
+    let (h_align, h_explicit) = grid_align("gridChildHorizontalAlign")?;
+    let (v_align, v_explicit) = grid_align("gridChildVerticalAlign")?;
+    let mut has_sizing = false;
+    if h_explicit && h_align == Align::Stretch {
+        sizing.width = SizeMode::Fill;
+        has_sizing = true;
+    } else if h_explicit {
+        sizing.justify_self = Some(h_align);
+        has_sizing = true;
+    }
+    if v_explicit && v_align == Align::Stretch {
+        sizing.height = SizeMode::Fill;
+        has_sizing = true;
+    } else if v_explicit {
+        sizing.align_self = Some(v_align);
+        has_sizing = true;
+    }
+    Ok(has_sizing)
 }
