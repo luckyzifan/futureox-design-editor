@@ -1,4 +1,5 @@
 import type { Editor } from '../engine'
+import { openAgentDock } from './design-agent-dock'
 
 export type ImageAssistantMode = 'expand' | 'vectorize'
 export const IMAGE_ASSISTANT_REQUEST = 'futureox-image-assistant-request'
@@ -10,12 +11,9 @@ export function requestImageAssistant(editor: Editor, mode: ImageAssistantMode) 
   pending = mode
   for (const listener of listeners) listener(mode)
   window.dispatchEvent(new CustomEvent<ImageAssistantMode>(IMAGE_ASSISTANT_REQUEST, { detail: mode }))
-  // The dock module is lazy and imports the panel, which imports this module.
-  // Import it on demand to avoid a static cycle; the panel mount effect reads
-  // the pending request and opens its image section.
-  void import('./design-agent-dock')
-    .then(module => module.openAgentDock({ pageId: editor.state.page, send: false }))
-    .catch(() => {})
+  // The dock panel is lazy and reads the pending request when it mounts; the
+  // lightweight dock state module is always available without a static cycle.
+  openAgentDock({ pageId: editor.state.page, send: false })
 }
 
 export function subscribeImageAssistant(listener: (mode: ImageAssistantMode) => void) {

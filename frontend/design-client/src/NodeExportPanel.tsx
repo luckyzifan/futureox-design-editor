@@ -84,7 +84,6 @@ import {
   transcodePngBlob,
 } from './export-transcode'
 import { buildLayerDragExportFiles, deliverExportDrag } from './export-drag'
-import { copyDesignHtml, exportDesignHtmlZip } from './html-handoff'
 import { presentExportError } from './export-error-text'
 import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
@@ -1076,6 +1075,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           style={{ flex: 1 }}
           onClick={() => void (async () => {
             try {
+              const { copyDesignHtml } = await import('./html-handoff')
               await copyDesignHtml(editor.state.doc, { pageId: editor.state.page, nodeIds: [node.id] })
               setMessage(en ? 'Copied HTML + CSS (approximate layout)' : '已复制 HTML + CSS（近似语义布局）')
             } catch (error) {
@@ -1092,6 +1092,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           style={{ flex: 1 }}
           onClick={() => void (async () => {
             try {
+              const { exportDesignHtmlZip } = await import('./html-handoff')
               const out = await exportDesignHtmlZip(editor.state.doc, node.name || 'layer', { pageId: editor.state.page, nodeIds: [node.id] })
               if (out.status === 'cancelled') setMessage(en ? 'Export cancelled' : '已取消导出')
               else {

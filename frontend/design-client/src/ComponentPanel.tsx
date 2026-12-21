@@ -17,7 +17,6 @@ import { VariantPropertyButton } from './SketchVariantProperty'
 import { useInterfacePreferences } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import { usePropertyText } from './property-interface-messages'
-import { copyDesignHtml, exportDesignHtmlZip } from './html-handoff'
 
 function collectSubtreeDescendants(doc: DesignDocument, rootId: string): DesignNode[] {
   const result: DesignNode[] = []
@@ -1200,6 +1199,7 @@ export function ComponentPanel({
             onClick={() => void (async () => {
               const exportTargetId = n.component || n.componentSet ? n.id : target!.id
               try {
+                const { copyDesignHtml } = await import('./html-handoff')
                 await copyDesignHtml(d, { pageId: editor.state.page, nodeIds: [exportTargetId] })
                 setHtmlStatus(locale === 'en' ? 'Copied component HTML + CSS' : '已复制组件 HTML + CSS')
               } catch (error) {
@@ -1214,6 +1214,7 @@ export function ComponentPanel({
             onClick={() => void (async () => {
               const exportTarget = n.component || n.componentSet ? n : target!
               try {
+                const { exportDesignHtmlZip } = await import('./html-handoff')
                 const out = await exportDesignHtmlZip(d, exportTarget.name || 'component', { pageId: editor.state.page, nodeIds: [exportTarget.id] })
                 setHtmlStatus(
                   out.status === 'cancelled'

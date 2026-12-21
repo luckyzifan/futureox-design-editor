@@ -24,17 +24,10 @@ import { ExportPresetsManager } from './ExportPresetsManager'
 import { exportPresetsPreference } from './export-presets'
 import { ColorInput } from './ColorInput'
 import { AppSelect } from './AppSelect'
+import { requestSettingsSection, subscribeSettingsSection, type SettingsSection } from './settings-section'
 import './settings-dialog.css'
 
-export type SettingsSection = 'input' | 'canvas' | 'layers' | 'accessibility' | 'exports' | 'saving' | 'agent' | 'diagnostics'
-const settingsSectionListeners = new Set<(section: SettingsSection) => void>()
-export function requestSettingsSection(section: SettingsSection) {
-  for (const listener of settingsSectionListeners) listener(section)
-}
-export function subscribeSettingsSection(listener: (section: SettingsSection) => void): () => void {
-  settingsSectionListeners.add(listener)
-  return () => { settingsSectionListeners.delete(listener) }
-}
+export { requestSettingsSection, subscribeSettingsSection, type SettingsSection }
 const commonSections: { id: SettingsSection; label: InterfaceMessageKey }[] = [
   { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'accessibility', label: 'accessibilityTab' }, { id: 'exports', label: 'exportsTab' }, { id: 'saving', label: 'savingTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
 ]

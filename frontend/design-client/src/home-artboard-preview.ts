@@ -1,5 +1,4 @@
 import { serializeDocumentJson } from './document-compact-json'
-import { targetBounds } from './export'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
 import { initializeKernelModule } from './kernel/module'
 import type { DesignDocument } from './model'
@@ -80,6 +79,8 @@ export async function renderHomeArtboardPreview(document: DesignDocument, signal
   await initializeKernelModule()
   if (signal?.aborted) return
   const exportTarget = target.nodeId ? { kind: 'selection' as const, nodeIds: [target.nodeId] } : { kind: 'page' as const }
+  const { targetBounds } = await import('./export')
+  if (signal?.aborted) return
   const bounds = targetBounds(document, target.pageId, exportTarget)
   if (!(bounds.width > 0) || !(bounds.height > 0)) return
   const scale = previewScale(bounds.width, bounds.height)
