@@ -644,6 +644,12 @@ function parentRoot(d: DesignDocument): DesignDocument {
   }
   return cursor
 }
+/** Seed the parent index for a plugin draft document. The draft executor
+ * updates the same map after structural mutations so extensions avoid a full
+ * proxy traversal of the whole document on every structural draft operation. */
+export function seedDraftParentMap(d: DesignDocument, parents: Map<string, string>): void {
+  parentMaps.set(d, parents)
+}
 export function allParents(d: DesignDocument): Map<string, string> {
   const cached = parentMaps.get(d)
   if (cached) return cached

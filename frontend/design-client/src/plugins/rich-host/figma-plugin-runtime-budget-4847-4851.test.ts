@@ -137,11 +137,14 @@ describe('Figma plugin runtime cooperative budget (#4847, #4851)', () => {
       doc.pages[0].children.push(frame.id)
     }
     const editor = makeEditor(doc)
-    const slow = slowHostCalls(1)
+    // Coalesced plugin moves make far fewer host calls than the pre-fix
+    // per-child path, so use a longer synthetic host step to keep the total
+    // host work above the 1000ms guest slice this regression exercises.
+    const slow = slowHostCalls(3)
     const bundle = await pluginBundleFromFiles(fixtureFiles('component-to-page', ['manifest.json', 'code.js', 'ui.html']))
     const run = await openPlugin(editor, bundle, { command: 'collect', limits: { runtimeMs: 1000 } })
     try {
-      expect(slow.calls()).toBeGreaterThan(1000)
+      expect(slow.calls()).toBeGreaterThan(400)
       expect(run.closed).toBe(true)
       expect(run.closeMessage).toBe('Successfully moved 8 components.')
       for (const id of strayIds) {

@@ -56,13 +56,35 @@ export function indexSelection(doc: DesignDocument, selected: readonly string[],
     pageIds.add(at!); if (!covered) top.push(id)
   }
   if (pageIds.size !== 1) reject('different_pages', 'Selection commands require one page')
-  const pageId = [...pageIds][0], order = new Map<string, number>(), stack = ordered ? [...list(doc, pageId)].reverse() : []
-  while (ordered && stack.length) {
-    const id = stack.pop()!; order.set(id, order.size)
-    const children = doc.nodes[id].children
-    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
+  const pageId = [...pageIds][0], order = new Map<string, number>()
+  if (ordered && top.length > 1) {
+    // Common case (grouping sibling layers): every selected root shares one
+    // parent, so sibling order already equals document pre-order. Skip walking
+    // every descendant of the page for a full order map.
+    const parent = parents.get(top[0])
+    if (parent && top.every(id => parents.get(id) === parent)) {
+      const siblings = parent === pageId ? list(doc, pageId) : doc.nodes[parent].children
+      const position = new Map<string, number>()
+      for (let index = 0; index < siblings.length; index++) position.set(siblings[index], index)
+      top.sort((a, b) => (position.get(a) ?? Number.MAX_SAFE_INTEGER) - (position.get(b) ?? Number.MAX_SAFE_INTEGER) || a.localeCompare(b))
+    } else {
+      const stack = [...list(doc, pageId)].reverse()
+      while (stack.length) {
+        const id = stack.pop()!; order.set(id, order.size)
+        const children = doc.nodes[id].children
+        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
+      }
+      top.sort((a, b) => order.get(a)! - order.get(b)! || a.localeCompare(b))
+    }
+  } else if (ordered) {
+    const stack = [...list(doc, pageId)].reverse()
+    while (stack.length) {
+      const id = stack.pop()!; order.set(id, order.size)
+      const children = doc.nodes[id].children
+      for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
+    }
+    top.sort((a, b) => order.get(a)! - order.get(b)! || a.localeCompare(b))
   }
-  if (ordered) top.sort((a, b) => order.get(a)! - order.get(b)! || a.localeCompare(b))
   return { ids: top, parents, pageId, order }
 }
 function assertPositionable(doc: DesignDocument, index: SelectionIndex) {

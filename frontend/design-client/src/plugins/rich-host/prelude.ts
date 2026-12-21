@@ -23,23 +23,14 @@ let documentCache = null
 const dead = new Set()
 const proxies = new Map()
 const pageProxies = new Map()
-function unsupported(api) {
-  throw new Error('unsupported_api: ' + api + ' is not available in Futureox Design')
+let pendingMoves = []
+let pendingMovedIds = new Set()
+let flushingMoves = false
+function clearDocumentSnapshots() {
+  cache.clear()
+  documentCache = null
 }
-function textReviewUnavailable() {
-  throw new Error(${JSON.stringify('unsupported_api: ' + TEXT_REVIEW_UNAVAILABLE)})
-}
-function host(op, payload) {
-  globalThis.__lastMissingFigmaApi = ''
-  const reading = {
-    readNode: 1, readVectorNetwork: 1, readVectorPaths: 1, isVectorNode: 1, readDocument: 1, children: 1, fonts: 1, log: 1, logClear: 1, notify: 1, postMessage: 1,
-    timerSchedule: 1, timerCancel: 1, textSegments: 1, textRangeRead: 1, getSelectionColors: 1,
-    showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
-    viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
-    pluginDataGet: 1, pluginDataKeys: 1, sharedPluginDataGet: 1, sharedPluginDataKeys: 1, relaunchDataGet: 1,
-    gridStyleList: 1, gridStyleRead: 1, variableResolve: 1, readSketchMask: 1, listSketchSourceOverrides: 1, sketchSessionVariableGet: 1, sketchFormatDate: 1,
-  }
-  if (!reading[op]) { cache.clear(); documentCache = null }
+function bridgeCall(op, payload) {
   const raw = __bridge(op, JSON.stringify(payload === undefined ? null : payload))
   const parsed = JSON.parse(raw)
   if (!parsed.ok) {
@@ -49,7 +40,44 @@ function host(op, payload) {
   }
   return parsed.result
 }
+function flushPendingMoves() {
+  if (!pendingMoves.length || flushingMoves) return
+  const moves = pendingMoves
+  pendingMoves = []
+  pendingMovedIds = new Set()
+  flushingMoves = true
+  try {
+    clearDocumentSnapshots()
+    bridgeCall('moves', { moves: moves })
+  } finally { flushingMoves = false }
+}
+function queueMove(id, parentId, index) {
+  pendingMoves.push(index === undefined ? { id: id, parentId: parentId } : { id: id, parentId: parentId, index: index })
+  pendingMovedIds.add(id)
+  if (pendingMoves.length >= 256) flushPendingMoves()
+}
+function unsupported(api) {
+  throw new Error('unsupported_api: ' + api + ' is not available in Futureox Design')
+}
+function textReviewUnavailable() {
+  throw new Error(${JSON.stringify('unsupported_api: ' + TEXT_REVIEW_UNAVAILABLE)})
+}
+function host(op, payload) {
+  flushPendingMoves()
+  globalThis.__lastMissingFigmaApi = ''
+  const reading = {
+    readNode: 1, readVectorNetwork: 1, readVectorPaths: 1, isVectorNode: 1, readDocument: 1, children: 1, fonts: 1, log: 1, logClear: 1, notify: 1, postMessage: 1,
+    timerSchedule: 1, timerCancel: 1, textSegments: 1, textRangeRead: 1, getSelectionColors: 1,
+    showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
+    viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
+    pluginDataGet: 1, pluginDataKeys: 1, sharedPluginDataGet: 1, sharedPluginDataKeys: 1, relaunchDataGet: 1,
+    gridStyleList: 1, gridStyleRead: 1, variableResolve: 1, readSketchMask: 1, listSketchSourceOverrides: 1, sketchSessionVariableGet: 1, sketchFormatDate: 1,
+  }
+  if (!reading[op]) clearDocumentSnapshots()
+  return bridgeCall(op, payload)
+}
 function readDocument() {
+  flushPendingMoves()
   if (!documentCache) documentCache = host('readDocument', null)
   return documentCache
 }
@@ -64,6 +92,7 @@ function rejectDocumentColorProfileWrite() {
 }
 function read(id) {
   if (dead.has(id)) throw new Error('Node has been removed')
+  flushPendingMoves()
   let snap = cache.get(id)
   if (!snap) {
     snap = host('readNode', { id: id })
@@ -124,7 +153,7 @@ function pageProxy(id) {
       if (readDocument().currentPageId === id) host('selection', { ids: ids })
       else host('selection', { ids: ids, pageId: id })
     },
-    appendChild: function (child) { host('move', { id: child.id, parentId: id }); return child },
+    appendChild: function (child) { queueMove(child.id, id); return child },
     insertChild: function (index, child) { host('move', { id: child.id, parentId: id, index: index }); return child },
     findAll: function (callback) { return findAll(id, callback) },
     findOne: function (callback) { return findOne(id, callback) },
@@ -146,8 +175,21 @@ function pageProxy(id) {
   __consoleFormat.label(page, 'PageNode')
   return page
 }
+function childIdsOf(id) {
+  const pages = readDocument().pages
+  for (let i = 0; i < pages.length; i++) if (pages[i].id === id) return pages[i].childIds
+  if (dead.has(id)) return []
+  flushPendingMoves()
+  let snap = cache.get(id)
+  if (!snap) {
+    snap = host('readNode', { id: id })
+    if (!snap || snap.type === 'PAGE') return []
+    cache.set(id, snap)
+  }
+  return snap.childIds || []
+}
 function visit(id, callback, into, state, inInstance, hiddenInstance) {
-  const children = host('children', { id: id }).ids
+  const children = childIdsOf(id)
   for (let i = 0; i < children.length; i++) {
     const childId = children[i]
     const node = wrap(childId)
@@ -363,7 +405,9 @@ function wrap(id) {
         return host('readReactions', { id: nodeId }) || []
       }
       if (prop === 'parent') {
-        const snap = read(nodeId)
+        if (dead.has(nodeId)) throw new Error('Node has been removed')
+        let snap = cache.get(nodeId)
+        if (!snap || pendingMovedIds.has(nodeId)) snap = read(nodeId)
         if (!snap.parentId) return null
         return snap.parentIsPage ? pageProxy(snap.parentId) : wrap(snap.parentId)
       }
@@ -415,7 +459,7 @@ function wrap(id) {
       if (prop === 'rescale') return function (factor) { host('rescale', { id: nodeId, factor: factor }) }
       if (prop === 'remove') return function () { host('remove', { id: nodeId }); dead.add(nodeId) }
       if (prop === 'clone') return function () { return wrap(host('clone', { id: nodeId }).id) }
-      if (prop === 'appendChild') return function (child) { host('move', { id: child.id, parentId: nodeId }); return child }
+      if (prop === 'appendChild') return function (child) { queueMove(child.id, nodeId); return child }
       if (prop === 'insertChild') return function (index, child) { host('move', { id: child.id, parentId: nodeId, index: index }); return child }
       if (prop === 'findAll') return function (callback) { return findAll(nodeId, callback, read(nodeId).type === 'INSTANCE') }
       if (prop === 'findAllWithCriteria') return function (criteria) { return findAll(nodeId, function (node) { return criteriaMatch(criteria, node) }, read(nodeId).type === 'INSTANCE') }
