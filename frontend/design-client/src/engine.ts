@@ -2201,12 +2201,12 @@ export class Editor {
       return false
     }
   }
-  commit() {
+  commit(amendLast: boolean | CommittedEditReceipt = false) {
     this.previewLayout = undefined
     this.posePreview=undefined
-    return canvasActions(this).cpu.run(CpuStage.commit, () => this.commitCore())
+    return canvasActions(this).cpu.run(CpuStage.commit, () => this.commitCore(amendLast))
   }
-  private commitCore() {
+  private commitCore(amendLast: boolean | CommittedEditReceipt = false) {
     if (this.propertyPreview && !this.propertyPreviewWrite) return
     if (!this.transaction) return
     const before = this.transaction
@@ -2226,7 +2226,7 @@ export class Editor {
     try {
       this.admitSpatial(checked)
       const doc = measureCpuStage(CpuStage.commitShare, () => shareDocument(before.doc, checked))
-      const committed = doc !== before.doc ? measureCpuStage(CpuStage.commitHistory, () => this.push(before, doc)) : undefined
+      const committed = doc !== before.doc ? measureCpuStage(CpuStage.commitHistory, () => this.push(before, doc, 'user', amendLast)) : undefined
       if (committed) {
         const editIdentity = { documentId: committed.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
         const committedPage = this.state.page

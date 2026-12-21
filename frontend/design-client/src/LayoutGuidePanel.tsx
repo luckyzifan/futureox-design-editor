@@ -103,9 +103,18 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
       const rightLimit = Math.min(rect.left, host?.left ?? rect.left) - gap
       const available = Math.max(120, rightLimit - gap)
       panel.style.maxWidth = `${available}px`
+      // The popover reaches across the canvas bottom, so it must end above the
+      // floating toolbar and the zoom pill there, and above the window edge,
+      // instead of running flush into them (#4719). Longer content scrolls.
+      const chrome = ['.canvas-workspace > .floating-toolbar.figma-workspace-tools', '.canvas-workspace .canvas-controls']
+        .flatMap(selector => [...document.querySelectorAll<HTMLElement>(selector)])
+        .filter(element => element.getClientRects().length)
+        .map(element => element.getBoundingClientRect().top)
+      const bottomLimit = Math.min(innerHeight - gap, ...(chrome.length ? [Math.min(...chrome) - gap] : []))
+      panel.style.maxHeight = `${Math.max(160, bottomLimit - gap)}px`
       const width = panel.offsetWidth
       panel.style.left = `${Math.max(gap, rightLimit - width)}px`
-      panel.style.top = `${Math.max(gap, Math.min(rect.top, innerHeight - panel.offsetHeight - gap))}px`
+      panel.style.top = `${Math.max(gap, Math.min(rect.top, bottomLimit - panel.offsetHeight))}px`
     }
     const outside = (event: PointerEvent) => {
       const target = event.target
