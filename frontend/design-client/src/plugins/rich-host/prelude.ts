@@ -532,13 +532,19 @@ function gridStyleProxy(id) {
     remove: function () { host('gridStyleDelete', { id: id }) },
   }
 }
-function styleProxy(id) {
+function styleProxy(id, paint) {
   function read() {
     const snap = host('styleRead', { id: id })
     if (!snap) throw new Error('Style does not exist')
     return snap
   }
+  const paintData = paint ? pluginDataMethods('paintStyle', id) : null
   return {
+    ...(paintData ? {
+      getPluginData: paintData.getPluginData,
+      setPluginData: paintData.setPluginData,
+      getPluginDataKeys: paintData.getPluginDataKeys,
+    } : {}),
     get id() { return id },
     get type() { return read().type },
     get name() { return read().name },
@@ -1169,7 +1175,7 @@ const figma = {
     },
   },
   createNodeFromSvg: function (svg) { return wrap(host('svg', { svg: String(svg) }).id) },
-  getLocalPaintStyles: function () { return host('styleList', { kind: 'paint' }).map(function (item) { return styleProxy(item.id) }) },
+  getLocalPaintStyles: function () { return host('styleList', { kind: 'paint' }).map(function (item) { return styleProxy(item.id, true) }) },
   getLocalTextStyles: function () { return host('styleList', { kind: 'text' }).map(function (item) { return styleProxy(item.id) }) },
   getLocalEffectStyles: function () { return host('styleList', { kind: 'effect' }).map(function (item) { return styleProxy(item.id) }) },
   getLocalGridStyles: function () { return host('gridStyleList', null).map(function (item) { return gridStyleProxy(item.id) }) },
@@ -1177,9 +1183,9 @@ const figma = {
     if (id == null) return null
     const snap = host('styleRead', { id: String(id) })
     if (!snap) return null
-    return snap.type === 'GRID' ? gridStyleProxy(snap.id) : styleProxy(snap.id)
+    return snap.type === 'GRID' ? gridStyleProxy(snap.id) : styleProxy(snap.id, snap.type === 'PAINT')
   },
-  createPaintStyle: function () { return styleProxy(host('styleCreate', { kind: 'paint' }).id) },
+  createPaintStyle: function () { return styleProxy(host('styleCreate', { kind: 'paint' }).id, true) },
   createTextStyle: function () { return styleProxy(host('styleCreate', { kind: 'text' }).id) },
   createEffectStyle: function () { return styleProxy(host('styleCreate', { kind: 'effect' }).id) },
   base64Encode: function (data) {

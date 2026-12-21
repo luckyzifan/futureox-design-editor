@@ -671,7 +671,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function loadPluginStore() {
     if (!pluginStoreDirty) pluginStore = readPluginData(editor.authoredDocument)
   }
-  function dataScope(value: unknown): PluginDataScope {
+  function dataScope(value: unknown): Exclude<PluginDataScope, 'paintStyle'> {
     if (value === 'node' || value === 'page' || value === 'root') return value
     throw new PluginApiError('invalid_value', 'Plugin data scope is invalid')
   }
@@ -2103,9 +2103,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'clientStorageGet' || op === 'clientStorageKeys' || op === 'clientStorageSet' || op === 'clientStorageDelete')
         return clientStorageOperation(op, body)
       if (op === 'pluginDataGet' || op === 'pluginDataKeys' || op === 'pluginDataSet' || op === 'sharedPluginDataGet' || op === 'sharedPluginDataKeys' || op === 'sharedPluginDataSet') {
-        const scope = dataScope(body.scope)
+        const scope = body.scope === 'paintStyle' && op.startsWith('pluginData') ? 'paintStyle' : dataScope(body.scope)
         const id = shortText(body.id, 'id', 80)
-        assertDataTarget(scope, id)
+        if (scope === 'paintStyle') {
+          const styles = stagedView().document.designSystem?.styles ?? {}
+          if (!Object.hasOwn(styles, id) || styles[id].kind !== 'paint')
+            throw new PluginApiError('not_found', 'Paint style does not exist')
+        } else assertDataTarget(scope, id)
         if (op === 'pluginDataSet' || op === 'sharedPluginDataSet') {
           loadPluginStore()
           if (op === 'pluginDataSet') pluginDataSet(pluginStore, scope, id, pluginId, body.key, body.value)
@@ -2874,10 +2878,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         ensureRoom()
         commands.push({ type: 'styleDelete', id })
         const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
-        if (textStyleMetaGet(stored, id) || styleDescriptionGet(stored, id)) {
+        if (textStyleMetaGet(stored, id) || styleDescriptionGet(stored, id) || Object.hasOwn(stored.paintStyles ?? {}, id)) {
           loadPluginStore()
           if (textStyleMetaGet(pluginStore, id)) textStyleMetaDelete(pluginStore, id)
           if (styleDescriptionGet(pluginStore, id)) styleDescriptionDelete(pluginStore, id)
+          if (pluginStore.paintStyles && Object.hasOwn(pluginStore.paintStyles, id)) {
+            const { [id]: removed, ...retained } = pluginStore.paintStyles
+            pluginStore.paintStyles = Object.keys(retained).length ? retained : undefined
+          }
           pluginStoreDirty = true
         }
         markCommandsDirty()
