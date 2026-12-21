@@ -2,6 +2,7 @@
 //! SFNT relocation. Shared by `design-kernel` and `design-desktop-backend` so
 //! both lanes apply identical container validation, checksum adjustment, and
 //! MacRoman fallback rules.
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 pub const MAX_COLLECTION_BYTES: usize = 128 * 1024 * 1024;
@@ -347,4 +348,235 @@ pub fn extract_ttc_face_sfnt_bounded(
     ttf_parser::Face::parse(&output, 0)
         .map_err(|_| CollectionError::Invalid("Extracted font failed validation"))?;
     Ok(output)
+}
+
+/// Normalize family and style names for portable font matching.
+pub fn compact_font_name(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '_' | '-' | '\u{00a0}'))
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+pub fn face_name_key_set(
+    family: Option<String>,
+    style: Option<String>,
+    postscript: Option<String>,
+) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    for name in family.iter().chain(postscript.iter()) {
+        let key = compact_font_name(name);
+        if !key.is_empty() {
+            keys.insert(key);
+        }
+    }
+    if let (Some(family), Some(style)) = (&family, &style) {
+        for separator in [" ", ""] {
+            let key = compact_font_name(&format!("{family}{separator}{style}"));
+            if !key.is_empty() {
+                keys.insert(key);
+            }
+        }
+    }
+    keys
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct NameTableRecord {
+    language: u16,
+    name_id: u16,
+    unicode: Option<String>,
+    mac_roman: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
+    let bytes = data.get(offset..offset + 2)?;
+    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
+
+/// Unicode names use the same platforms as ttf-parser 0.25 `Name::to_string`:
+/// Unicode, plus Windows symbol and BMP. An unpaired surrogate drops the
+/// whole record. An odd trailing byte is ignored.
+#[cfg(not(target_arch = "wasm32"))]
+fn unicode_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
+    let unicode = platform == 0 || (platform == 3 && (encoding == 0 || encoding == 1));
+    if !unicode {
+        return None;
+    }
+    let mut units = Vec::with_capacity(raw.len() / 2);
+    let mut index = 0;
+    while index + 1 < raw.len() {
+        units.push(u16::from_be_bytes([raw[index], raw[index + 1]]));
+        index += 2;
+    }
+    String::from_utf16(&units).ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn mac_roman_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
+    if platform != 1 || encoding != 0 || !raw.iter().all(|byte| matches!(*byte, b' '..=b'~')) {
+        return None;
+    }
+    checked_face_name(std::str::from_utf8(raw).ok()?).map(str::to_owned)
+}
+
+/// Records ttf-parser would yield. The first record it cannot parse ends the
+/// list, matching `NamesIter`.
+#[cfg(not(target_arch = "wasm32"))]
+fn name_table_records(table: &[u8]) -> Option<Vec<NameTableRecord>> {
+    let version = read_be_u16(table, 0)?;
+    let count = usize::from(read_be_u16(table, 2)?);
+    let storage_offset = usize::from(read_be_u16(table, 4)?);
+    let mut cursor = 6usize;
+    if version == 1 {
+        let languages = usize::from(read_be_u16(table, cursor)?);
+        cursor = cursor
+            .checked_add(2)?
+            .checked_add(languages.checked_mul(4)?)?;
+        if cursor > table.len() {
+            return None;
+        }
+    } else if version != 0 {
+        return None;
+    }
+    let records_end = cursor.checked_add(count.checked_mul(12)?)?;
+    if records_end > table.len() {
+        return None;
+    }
+    let storage_at = records_end.max(storage_offset);
+    if storage_at > table.len() {
+        return None;
+    }
+    let storage = &table[storage_at..];
+    let mut records = Vec::with_capacity(count);
+    for index in 0..count {
+        let at = cursor + index * 12;
+        let platform = read_be_u16(table, at)?;
+        if platform > 4 {
+            break;
+        }
+        let encoding = read_be_u16(table, at + 2)?;
+        let language = read_be_u16(table, at + 4)?;
+        let name_id = read_be_u16(table, at + 6)?;
+        let length = usize::from(read_be_u16(table, at + 8)?);
+        let offset = usize::from(read_be_u16(table, at + 10)?);
+        let Some(end) = offset.checked_add(length) else {
+            break;
+        };
+        let Some(raw) = storage.get(offset..end) else {
+            break;
+        };
+        records.push(NameTableRecord {
+            language,
+            name_id,
+            unicode: unicode_name_string(platform, encoding, raw),
+            mac_roman: mac_roman_name_string(platform, encoding, raw),
+        });
+    }
+    Some(records)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pick_name_table_value(
+    records: &[NameTableRecord],
+    ids: &[u16],
+    mac_roman: bool,
+) -> Option<String> {
+    for id in ids {
+        let mut fallback = None;
+        for record in records.iter().filter(|record| record.name_id == *id) {
+            let text = if mac_roman {
+                record.mac_roman.as_deref()
+            } else {
+                record.unicode.as_deref().and_then(checked_face_name)
+            };
+            let Some(text) = text else { continue };
+            if (!mac_roman && record.language == 0x0409) || (mac_roman && record.language == 0) {
+                return Some(text.to_owned());
+            }
+            if fallback.is_none() {
+                fallback = Some(text.to_owned());
+            }
+        }
+        if let Some(fallback) = fallback {
+            return Some(fallback);
+        }
+    }
+    None
+}
+
+/// Family, style and PostScript keys from a raw `name` table. Used when the
+/// file name does not contain the Sketch source name. Must agree with
+/// `face_name_keys` for every face ttf-parser can open.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn name_keys_from_name_table(table: &[u8]) -> BTreeSet<String> {
+    let Some(records) = name_table_records(table) else {
+        return BTreeSet::new();
+    };
+    let family_ids = [
+        ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+        ttf_parser::name_id::FAMILY,
+    ];
+    let style_ids = [
+        ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY,
+        ttf_parser::name_id::SUBFAMILY,
+    ];
+    let postscript_ids = [ttf_parser::name_id::POST_SCRIPT_NAME];
+    face_name_key_set(
+        pick_name_table_value(&records, &family_ids, false)
+            .or_else(|| pick_name_table_value(&records, &family_ids, true)),
+        pick_name_table_value(&records, &style_ids, false)
+            .or_else(|| pick_name_table_value(&records, &style_ids, true)),
+        pick_name_table_value(&records, &postscript_ids, false)
+            .or_else(|| pick_name_table_value(&records, &postscript_ids, true)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mac_roman_name_table_accepts_printable_ascii_and_keeps_unicode_priority() {
+        assert_eq!(
+            mac_roman_name_string(1, 0, b"Helvetica"),
+            Some("Helvetica".to_owned())
+        );
+        assert_eq!(mac_roman_name_string(1, 1, b"Helvetica"), None);
+        assert_eq!(mac_roman_name_string(3, 1, b"Helvetica"), None);
+        assert_eq!(mac_roman_name_string(1, 0, b""), None);
+        assert_eq!(mac_roman_name_string(1, 0, b"   "), None);
+        assert_eq!(mac_roman_name_string(1, 0, b"Helv\x00etica"), None);
+        assert_eq!(mac_roman_name_string(1, 0, b"Helv\x1fetica"), None);
+        assert_eq!(mac_roman_name_string(1, 0, b"Helv\x7fetica"), None);
+        assert_eq!(mac_roman_name_string(1, 0, b"Helv\x8eetica"), None);
+        assert_eq!(
+            mac_roman_name_string(1, 0, &[b'A'; 200])
+                .as_ref()
+                .map(String::len),
+            Some(200)
+        );
+        assert_eq!(mac_roman_name_string(1, 0, &[b'A'; 201]), None);
+
+        let records = vec![
+            NameTableRecord {
+                language: 1,
+                name_id: ttf_parser::name_id::FAMILY,
+                unicode: None,
+                mac_roman: Some("Helvetica-French".to_owned()),
+            },
+            NameTableRecord {
+                language: 0,
+                name_id: ttf_parser::name_id::FAMILY,
+                unicode: None,
+                mac_roman: Some("Helvetica".to_owned()),
+            },
+        ];
+        assert_eq!(
+            pick_name_table_value(&records, &[ttf_parser::name_id::FAMILY], true).as_deref(),
+            Some("Helvetica")
+        );
+    }
 }

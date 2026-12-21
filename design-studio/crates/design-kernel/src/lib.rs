@@ -135,7 +135,9 @@ pub use futureox_design_geometry::handles;
 pub use futureox_design_model::image_rows;
 pub use futureox_design_model::raster_import;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod source_bitmap_pixels;
+pub use futureox_design_model::source_bitmap_pixels;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod source_bitmap_pixels_tests;
 pub use futureox_design_color::image_mipmap;
 pub use futureox_design_geometry::image_adjust;
 pub mod inferred_layout;
@@ -206,8 +208,8 @@ pub mod snapshot;
 pub use futureox_design_geometry::software_raster;
 pub mod stroke;
 pub mod text_path;
-pub mod texture_capture;
 pub use futureox_design_geometry::texture_capture_plan;
+pub use futureox_design_model::texture_capture;
 pub use futureox_design_noise as texture_noise;
 pub mod texture_replay;
 pub mod tile_level;

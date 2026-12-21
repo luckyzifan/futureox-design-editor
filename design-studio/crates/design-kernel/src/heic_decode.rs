@@ -2,10 +2,9 @@
 //! The GPU sidecar can include this decoder without the HEIC writer.
 
 #[cfg(feature = "heic-decode")]
-pub(crate) mod ipcm;
-#[cfg(feature = "heic-decode")]
-pub(crate) use ipcm::decode_ipcm;
+pub(crate) use futureox_design_formats::heic::decode_ipcm;
 
+#[cfg(not(feature = "heic-decode"))]
 pub(crate) struct DecodedHeic {
     pub width: u32,
     pub height: u32,

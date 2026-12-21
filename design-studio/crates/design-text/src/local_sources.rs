@@ -7,7 +7,7 @@
 //! as `AlibabaPuHuiTi-2-65-Medium`, or `wqy-microhei.ttc` for WenQuanYi —
 //! then read only the `name` table. That read is cached on the index, so a
 //! later document does not open the same file again. Stem hits never read it.
-use super::compact_font_name;
+use crate::sfnt::{compact_font_name, name_keys_from_name_table};
 use std::{
     collections::{BTreeSet, HashSet},
     fs::File,
@@ -36,7 +36,7 @@ pub(super) struct IndexedFont {
     names: OnceLock<BTreeSet<String>>,
 }
 
-pub(super) struct Index {
+pub struct Index {
     fonts: Vec<IndexedFont>,
     roots: Vec<PathBuf>,
     native_lookup: bool,
@@ -83,10 +83,7 @@ impl Index {
     /// names, so a look-alike file cannot silently become the requested face.
     /// A stem miss asks the native platform matcher before reading every
     /// installed font's `name` table.
-    pub(super) fn candidates(
-        &self,
-        names: &std::collections::BTreeSet<String>,
-    ) -> Vec<(String, PathBuf)> {
+    pub fn candidates(&self, names: &std::collections::BTreeSet<String>) -> Vec<(String, PathBuf)> {
         let mut output = Vec::new();
         for name in names {
             let key = compact_font_name(name);
@@ -119,7 +116,7 @@ impl Index {
     }
 
     /// Faces whose file stem missed `names`. Reads cached `name` tables only.
-    pub(super) fn name_table_candidates(
+    pub fn name_table_candidates(
         &self,
         names: &std::collections::BTreeSet<String>,
     ) -> Vec<(String, PathBuf)> {
@@ -164,8 +161,7 @@ impl Index {
         output
     }
 
-    #[cfg(test)]
-    pub(super) fn name_bytes_read(&self) -> usize {
+    pub fn name_bytes_read(&self) -> usize {
         self.name_bytes.load(Ordering::Relaxed)
     }
 }
@@ -377,7 +373,7 @@ pub fn expand_windows_font_env(
 /// Fixed per-platform font roots. The kernel never accepts a caller-supplied
 /// directory: this is a runtime fallback for locally installed faces, not a
 /// file-read API.
-pub(super) fn system_roots() -> Vec<PathBuf> {
+pub fn system_roots() -> Vec<PathBuf> {
     #[allow(unused_mut)]
     let mut roots = standard_system_font_roots();
     #[cfg(target_os = "windows")]
@@ -570,7 +566,7 @@ fn is_font_file(path: &Path) -> bool {
         })
 }
 
-pub(super) fn index(roots: &[PathBuf]) -> Index {
+pub fn index(roots: &[PathBuf]) -> Index {
     index_with_native(roots, false)
 }
 
@@ -742,14 +738,14 @@ fn name_table_at(file: &mut File, base: u64, counter: &AtomicUsize) -> Option<Ve
     Some(table)
 }
 
-pub(super) fn name_keys_of_file(path: &Path, counter: &AtomicUsize) -> BTreeSet<String> {
+pub fn name_keys_of_file(path: &Path, counter: &AtomicUsize) -> BTreeSet<String> {
     let Ok(mut file) = File::open(path) else {
         return BTreeSet::new();
     };
     let mut keys = BTreeSet::new();
     for base in collection_bases(&mut file, counter) {
         if let Some(table) = name_table_at(&mut file, base, counter) {
-            keys.extend(super::name_keys_from_name_table(&table));
+            keys.extend(name_keys_from_name_table(&table));
         }
     }
     keys
@@ -758,7 +754,7 @@ pub(super) fn name_keys_of_file(path: &Path, counter: &AtomicUsize) -> BTreeSet<
 /// Process-wide host font index. Building it only reads directory entries, so
 /// repeated document loads do not rescan names. Each document still selects
 /// and reads its own faces.
-pub(super) fn system() -> &'static Index {
+pub fn system() -> &'static Index {
     static INDEX: OnceLock<Index> = OnceLock::new();
     INDEX.get_or_init(|| index_with_native(&system_roots(), true))
 }

@@ -8,11 +8,12 @@ license.workspace = true
 [dependencies]
 futureox-design-color = { path = "../design-color" }
 futureox-design-foundation = { path = "../design-foundation" }
+futureox-design-noise = { path = "../design-noise" }
 futureox-design-geometry = { path = "../design-geometry" }
 futureox-design-native-accel = { path = "../design-native-accel" }
 futureox-design-text = { path = "../design-text" }
 base64.workspace = true
-foldhash = "0.2.0"
+foldhash.workspace = true
 image.workspace = true
 png.workspace = true
 serde.workspace = true
