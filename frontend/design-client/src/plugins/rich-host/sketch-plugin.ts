@@ -1,3 +1,4 @@
+import { SKETCH_RECTANGLE_SOURCE, SKETCH_SCALE_SOURCE } from './sketch-geometry-runtime'
 import { PluginApiError } from './errors'
 import { PLUGIN_LIMITS } from './limits'
 import { detectCocoaScriptObjCSyntax } from './sketch-syntax'
@@ -927,6 +928,7 @@ function __createSketchRuntime(figma) {
   const appSettings = Object.create(null)
   const sketchArtboardIds = Object.create(null)
   const selectionLayerNodes = new WeakMap()
+  const coordinatePageNodes = new WeakMap()
   const frameProxies = new WeakMap()
   const pendingSettingWrites = []
   const SETTING_PREFIX = 'sketchSetting:'
@@ -1183,75 +1185,7 @@ function __createSketchRuntime(figma) {
     })
   }
 
-  function Rectangle(x, y, width, height) {
-    if (x && typeof x === 'object') {
-      this.x = typeof x.x === 'number' ? x.x : 0
-      this.y = typeof x.y === 'number' ? x.y : 0
-      this.width = typeof x.width === 'number' ? x.width : 100
-      this.height = typeof x.height === 'number' ? x.height : 100
-    } else {
-      this.x = typeof x === 'number' ? x : 0
-      this.y = typeof y === 'number' ? y : 0
-      this.width = typeof width === 'number' ? width : 100
-      this.height = typeof height === 'number' ? height : 100
-    }
-  }
-  Rectangle.prototype.offset = function (dx, dy) {
-    this.x += dx
-    this.y += dy
-    return this
-  }
-  Rectangle.prototype.scale = function (sx, sy) {
-    this.width *= sx
-    this.height *= sy === undefined ? sx : sy
-    return this
-  }
-
-  function applyFrame(node, frame) {
-    if (!frame || typeof frame !== 'object') return
-    if (typeof frame.x === 'number') node.x = frame.x
-    if (typeof frame.y === 'number') node.y = frame.y
-    const w = typeof frame.width === 'number' ? Math.max(0.01, frame.width) : node.width
-    const h = typeof frame.height === 'number' ? Math.max(0.01, frame.height) : node.height
-    if (typeof frame.width === 'number' || typeof frame.height === 'number') {
-      node.resize(w, h)
-    }
-  }
-
-  function makeFrameProxy(node) {
-    const cached = frameProxies.get(node)
-    if (cached) return cached
-    let frame
-    frame = new Proxy(new Rectangle(node.x, node.y, node.width, node.height), {
-      get: function (_t, prop) {
-        if (prop === 'x') return node.x
-        if (prop === 'y') return node.y
-        if (prop === 'width') return node.width
-        if (prop === 'height') return node.height
-        if (prop === 'offset') return function (dx, dy) {
-          node.x = node.x + dx
-          node.y = node.y + dy
-          return frame
-        }
-        if (prop === 'scale') return function (sx, sy) {
-          node.resize(Math.max(0.01, node.width * sx), Math.max(0.01, node.height * (sy === undefined ? sx : sy)))
-          return frame
-        }
-        return undefined
-      },
-      set: function (_t, prop, value) {
-        if (prop === 'x') { node.x = Number(value); return true }
-        if (prop === 'y') { node.y = Number(value); return true }
-        if (prop === 'width') { node.resize(Math.max(0.01, Number(value)), node.height); return true }
-        if (prop === 'height') { node.resize(node.width, Math.max(0.01, Number(value))); return true }
-        return true
-      },
-    })
-    frameProxies.set(node, frame)
-    return frame
-  }
-
-  function applyStyleObject(node, styleObj) {
+${SKETCH_RECTANGLE_SOURCE}  function applyStyleObject(node, styleObj) {
     if (!styleObj || typeof styleObj !== 'object') return
     if (typeof styleObj.opacity === 'number') node.opacity = Math.max(0, Math.min(1, styleObj.opacity))
     if (Array.isArray(styleObj.fills)) {
@@ -1386,108 +1320,7 @@ function __createSketchRuntime(figma) {
     bottomright: [1, 1],
   }
 
-  function normalizeScaleOrigin(raw) {
-    if (raw === undefined) return { x: 0, y: 0 }
-    if (typeof raw !== 'string') {
-      throw new Error('invalid_value: Layer.scale origin must be a ScaleOrigin or string')
-    }
-    const key = raw.replace(/[\s_-]+/g, '').toLowerCase()
-    const axes = SCALE_ORIGIN_AXES[key]
-    if (!axes) throw new Error('invalid_value: Unknown Layer.scale origin "' + raw + '"')
-    return { x: axes[0], y: axes[1] }
-  }
-
-  function collectSketchScalePlan(node, factor, isRoot, origin, depth, plan) {
-    if (!node || depth > 64) throw new Error('invalid_value: Layer hierarchy is too deep to scale')
-    const rt = node.relativeTransform
-    let a = 1, b = 0, c = 0, d = 1, tx = Number(node.x), ty = Number(node.y)
-    if (
-      Array.isArray(rt) && rt.length >= 2 &&
-      Array.isArray(rt[0]) && Array.isArray(rt[1]) &&
-      rt[0].length >= 3 && rt[1].length >= 3
-    ) {
-      a = Number(rt[0][0]); c = Number(rt[0][1]); tx = Number(rt[0][2])
-      b = Number(rt[1][0]); d = Number(rt[1][1]); ty = Number(rt[1][2])
-    }
-    const width = Number(node.width)
-    const height = Number(node.height)
-    if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || !Number.isFinite(d) ||
-        !Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(width) || !Number.isFinite(height)) {
-      throw new Error('invalid_value: Layer geometry is not finite')
-    }
-    const newWidth = Math.max(0.01, width * factor)
-    const newHeight = Math.max(0.01, height * factor)
-    let newTx = tx
-    let newTy = ty
-    if (isRoot) {
-      const localX = origin.x * width
-      const localY = origin.y * height
-      newTx = tx - (factor - 1) * (a * localX + c * localY)
-      newTy = ty - (factor - 1) * (b * localX + d * localY)
-    } else {
-      newTx = tx * factor
-      newTy = ty * factor
-    }
-    if (!Number.isFinite(newWidth) || !Number.isFinite(newHeight) || !Number.isFinite(newTx) || !Number.isFinite(newTy) ||
-        newWidth > 1e7 || newHeight > 1e7 || newTx < -1e7 || newTx > 1e7 || newTy < -1e7 || newTy > 1e7) {
-      throw new Error('invalid_value: Layer.scale result is outside supported bounds')
-    }
-    const entry = { node: node, x: newTx, y: newTy, width: newWidth, height: newHeight }
-    const strokes = node.strokes
-    if (Array.isArray(strokes) && strokes.length > 0) {
-      const weight = Number(node.strokeWeight)
-      if (Number.isFinite(weight)) {
-        const scaledWeight = weight * factor
-        if (!Number.isFinite(scaledWeight) || scaledWeight < 0 || scaledWeight > 10000) {
-          throw new Error('invalid_value: Layer.scale stroke thickness is outside supported bounds')
-        }
-        entry.strokeWeight = scaledWeight
-      }
-    }
-    const radii = [node.topLeftRadius, node.topRightRadius, node.bottomRightRadius, node.bottomLeftRadius].map(Number)
-    if (radii.some(function (value) { return Number.isFinite(value) && value > 0 })) {
-      const scaledRadii = radii.map(function (value) { return Number.isFinite(value) ? value * factor : 0 })
-      if (scaledRadii.some(function (value) { return !Number.isFinite(value) || value < 0 || value > 1e7 })) {
-        throw new Error('invalid_value: Layer.scale corner radii are outside supported bounds')
-      }
-      entry.radii = scaledRadii
-    }
-    if (node.type === 'TEXT') {
-      const size = Number(node.fontSize)
-      if (Number.isFinite(size) && size > 0) {
-        const scaledSize = size * factor
-        if (!Number.isFinite(scaledSize) || scaledSize < 1 || scaledSize > 4096) {
-          throw new Error('invalid_value: Layer.scale font size is outside supported bounds')
-        }
-        entry.fontSize = scaledSize
-      }
-    }
-    plan.push(entry)
-    const children = Array.isArray(node.children) ? node.children : []
-    for (let i = 0; i < children.length; i++) {
-      collectSketchScalePlan(children[i], factor, false, origin, depth + 1, plan)
-    }
-  }
-
-  function applySketchScalePlan(plan) {
-    for (let i = 0; i < plan.length; i++) {
-      const item = plan[i]
-      const target = item.node
-      target.resize(item.width, item.height)
-      target.x = item.x
-      target.y = item.y
-      if (item.strokeWeight !== undefined) target.strokeWeight = item.strokeWeight
-      if (item.fontSize !== undefined) target.fontSize = item.fontSize
-      if (item.radii !== undefined) {
-        target.topLeftRadius = item.radii[0]
-        target.topRightRadius = item.radii[1]
-        target.bottomRightRadius = item.radii[2]
-        target.bottomLeftRadius = item.radii[3]
-      }
-    }
-  }
-
-  function sketchTypeOf(node) {
+${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     if (!node) return 'Layer'
     if (node.type === 'PAGE') return 'Page'
     if (node.type === 'TEXT') return 'Text'
@@ -1546,7 +1379,7 @@ function __createSketchRuntime(figma) {
   }
 
   function wrapPage(pageNode) {
-    return {
+    const layer = {
       _figmaNode: pageNode,
       get id() { return pageNode.id },
       get type() { return 'Page' },
@@ -1560,6 +1393,8 @@ function __createSketchRuntime(figma) {
       get selected() { return figma.currentPage.id === pageNode.id },
       set selected(v) { if (v) figma.currentPage = pageNode },
     }
+    coordinatePageNodes.set(layer, pageNode)
+    return layer
   }
 
   function wrapLayer(node) {
@@ -2522,6 +2357,9 @@ function __createSketchRuntime(figma) {
       get selectedPage() { return wrapPage(figma.currentPage) },
       set selectedPage(p) { if (p && p._figmaNode) figma.currentPage = p._figmaNode },
       get selectedLayers() { return makeSelection(figma.currentPage) },
+      set selectedLayers(value) {
+        makeSelection(figma.currentPage).layers = Array.isArray(value) ? value : value && value.layers
+      },
       askForUserInput_initialValue: function () {
         throw new Error('unsupported_api: Document.askForUserInput_initialValue is a synchronous CocoaScript prompt; use sketch/ui UI.getInputFromUser in this host')
       },
