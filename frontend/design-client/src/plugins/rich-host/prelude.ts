@@ -899,7 +899,10 @@ const onceOriginals = new WeakMap()
 const uiMessageListeners = []
 const parameterListeners = []
 const codegenListeners = { generate: [], preferenceschange: [] }
-const codegenPreferences = Object.freeze({ unit: 'PIXEL', customSettings: Object.freeze({}) })
+function freezeCodegenPreferences(value) {
+  Object.freeze(value.customSettings)
+  return Object.freeze(value)
+}
 let closing = false
 let skipInvisibleInstanceChildren = true
 function channel(value) {
@@ -1156,7 +1159,7 @@ const rawFigma = {
       for (let i = list.length - 1; i >= 0; i--) if (list[i].callback === callback) list.splice(i, 1)
       if (type === 'generate' && !list.length && figma.mode === 'codegen') host('listen', { type: 'codegen', active: false })
     },
-    get preferences() { return codegenPreferences },
+    get preferences() { return freezeCodegenPreferences(host('codegenPreferences', null)) },
     refresh: function () { host('codegenRefresh', null) },
   },
   get skipInvisibleInstanceChildren() { return skipInvisibleInstanceChildren },
@@ -1613,7 +1616,7 @@ globalThis.__deliverPluginCodegen = function () {
   const event = {
     node: wrap(target.nodeId),
     language: target.language,
-    codegenPreferences: target.preferences,
+    codegenPreferences: freezeCodegenPreferences(target.preferences),
   }
   const results = new Array(entries.length)
   let settled = 0

@@ -3,10 +3,15 @@ export type PluginUiState = { html: string; width: number; height: number; title
 export type PluginCodegenSection = { language: string; code: string; title?: string }
 /** What the latest generate event produced, or why it failed. */
 export type PluginCodegenOutput = { sections: PluginCodegenSection[]; error?: string }
+export type PluginCodegenUnit = 'PIXEL' | 'SCALED'
+export type PluginCodegenPreferences = { readonly customSettings: Readonly<Record<string, string>> } & (
+  | { readonly unit: 'PIXEL' }
+  | { readonly unit: 'SCALED'; readonly scaleFactor: number }
+)
 export type PluginCodegenTarget = {
   nodeId: string
   language: string
-  preferences: { unit: 'PIXEL'; customSettings: Record<string, string> }
+  preferences: PluginCodegenPreferences
 }
 
 export type PluginPromptRequest = {

@@ -58,6 +58,8 @@ const copy = {
     run: '运行',
     generate: '生成代码',
     codegen: '生成的代码',
+    codegenUnitLabel: '代码生成单位',
+    codegenPixels: '像素',
     codegenEmpty: '选中一个图层后生成代码。',
     commands: '选择要运行的命令',
     parameters: '填写插件参数',
@@ -150,6 +152,8 @@ const copy = {
     run: 'Run',
     generate: 'Generate code',
     codegen: 'Generated code',
+    codegenUnitLabel: 'Code generation units',
+    codegenPixels: 'Pixels',
     codegenEmpty: 'Select a layer to generate code.',
     commands: 'Choose a command',
     parameters: 'Plugin parameters',
@@ -1669,6 +1673,24 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           {warnings.map(warning => <p key={warning}>{warning}</p>)}
           {codegen.length ? <section className="dialog-card plugin-codegen" aria-label={text.codegen}>
             <h3>{text.codegen}</h3>
+            {running && controller.current?.codegenUnitOption ? <label>
+              {text.codegenUnitLabel}{' '}
+              <select value={controller.current.codegenUnit} onChange={event => {
+                const chosen = event.currentTarget.value === 'SCALED' ? 'SCALED' : 'PIXEL'
+                const active = controller.current
+                if (!active || active.closed) return
+                void active.requestCodegen(chosen).then(() => {
+                  if (controller.current === active && !active.closed) setCodegen(output => [...output])
+                }).catch(cause => {
+                  if (controller.current !== active) return
+                  setError(cause instanceof Error ? cause.message : String(cause))
+                  stop()
+                })
+              }}>
+                <option value="PIXEL">{text.codegenPixels}</option>
+                <option value="SCALED">{controller.current.codegenUnitOption.scaledUnit}</option>
+              </select>
+            </label> : null}
             {running && controller.current?.mode === 'codegen' && controller.current.codegenPreferences.some(pref => pref.itemType === 'action') ? <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {controller.current.codegenPreferences.filter(pref => pref.itemType === 'action').map(pref => (
                 <button key={pref.propertyName} type="button" onClick={() => {

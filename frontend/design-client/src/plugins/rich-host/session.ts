@@ -1,3 +1,5 @@
+import type { PluginCodegenPreference } from './manifest'
+import type { PluginCodegenPreferences, PluginCodegenUnit } from './session-jobs'
 import { createSketchDateFormat } from './sketch-date-format'
 import { collectParents, createSnapshotParentFinder } from './document-tree'
 import { sketchTextFragments } from './sketch-text-fragments'
@@ -171,6 +173,7 @@ export type PluginSessionOptions = {
   mode?: PluginLaunchMode
   /** Manifest codegen language values. The first one becomes the event language. */
   codegenLanguages?: readonly string[]
+  codegenPreferences?: readonly PluginCodegenPreference[]
   isModeCurrent?: () => boolean
   uiHtml: string | null
   storage?: PluginStorage
@@ -274,6 +277,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const pluginId = options.pluginId
   const storageScope = options.storageScope ?? pluginId
   const mode = options.mode ?? 'default'
+  const codegenLanguage = options.codegenLanguages?.[0] ?? 'plaintext'
+  const codegenUnit = mode === 'codegen' ? options.codegenPreferences?.find((pref): pref is Extract<PluginCodegenPreference, { itemType: 'unit' }> =>
+    pref.itemType === 'unit' && (!pref.includedLanguages || pref.includedLanguages.includes(codegenLanguage))) : undefined
+  let useScaledUnit = codegenUnit?.default === true
+  function currentCodegenPreferences(): PluginCodegenPreferences {
+    return codegenUnit && useScaledUnit
+      ? { unit: 'SCALED', scaleFactor: codegenUnit.defaultScaleFactor, customSettings: {} }
+      : { unit: 'PIXEL', customSettings: {} }
+  }
   const storage = options.storage ?? (options.storageRequest ? memoryPluginStorage() : defaultPluginStorage())
   const storageWriter = createClientStorageWriter()
   const storageJobs: { id: number; operation: PluginStorageOperation; bytes: number }[] = []
@@ -2125,8 +2137,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (!nodeId || !nodeView(nodeId)) return null
     return {
       nodeId,
-      language: options.codegenLanguages?.[0] ?? 'plaintext',
-      preferences: { unit: 'PIXEL', customSettings: {} },
+      language: codegenLanguage,
+      preferences: currentCodegenPreferences(),
     }
   }
 
@@ -2138,6 +2150,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     get codegenOutputs() { return codegenOutputs },
     takeCodegenRefresh() { const wanted = codegenRefresh; codegenRefresh = false; return wanted },
     codegenTarget: currentCodegenTarget,
+    get codegenUnitOption() { return codegenUnit },
+    get codegenUnit() { return currentCodegenPreferences().unit },
+    chooseCodegenUnit(unit: PluginCodegenUnit) {
+      if (!codegenUnit || (unit !== 'PIXEL' && unit !== 'SCALED'))
+        throw new PluginApiError('invalid_value', 'This codegen unit is not available')
+      useScaledUnit = unit === 'SCALED'
+    },
     get closed() { return closed }, get closeMessage() { return closeMessage }, get flushes() { return flushes },     get pluginId() { return pluginId },
     flush,
     /** The guest finished without calling closePlugin; release the run as a normal close. */
@@ -2339,6 +2358,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         else listeners.add(type)
         return null
       }
+      if (op === 'codegenPreferences') return currentCodegenPreferences()
       if (op === 'codegenTarget') {
         if (mode !== 'codegen') throw new PluginApiError('unsupported_codegen', 'Codegen events only run in codegen mode')
         return currentCodegenTarget()
