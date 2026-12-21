@@ -73,7 +73,9 @@ pub(super) fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<V
     std::io::Write::write_all(&mut zip, thumbnail.unwrap_or(APP_ICON))
         .map_err(|e| Error::Io(e.to_string()))?;
     for (hash, img_bytes) in &files.images {
-        zip.start_file(format!("images/{hash}"), opts)
+        // Embedded raster images (PNG/JPEG/WebP/GIF) are already compressed; storing
+        // them avoids spending tens of seconds re-deflating 50+ MiB in WASM.
+        zip.start_file(format!("images/{hash}"), stored)
             .map_err(|e| Error::Io(e.to_string()))?;
         std::io::Write::write_all(&mut zip, img_bytes).map_err(|e| Error::Io(e.to_string()))?;
     }

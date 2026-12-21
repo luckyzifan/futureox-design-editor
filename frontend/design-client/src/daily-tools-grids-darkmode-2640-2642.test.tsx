@@ -517,12 +517,12 @@ describe('#2641: Layout Grids, Sketch Grid Settings, Rotate Copies, Slice, Comma
     }
     editor.select([textLayer.id])
     const enEntries = commandSearchEntries(editor, figmaEn, 'en')
-    for (const id of ['flatten', 'convert-vector']) {
-      const entry = enEntries.find(e => e.id === id)
-      expect(entry?.disabled).toBe(true)
-      expect(entry?.reason).toBeTruthy()
-      expect(entry?.reason).not.toMatch(/[\u4e00-\u9fff]/)
-    }
+    // #4643: non-empty text can be flattened to vector outlines; convert-vector remains disabled.
+    expect(enEntries.find(e => e.id === 'flatten')?.disabled).toBe(false)
+    const convertVec = enEntries.find(e => e.id === 'convert-vector')
+    expect(convertVec?.disabled).toBe(true)
+    expect(convertVec?.reason).toBeTruthy()
+    expect(convertVec?.reason).not.toMatch(/[\u4e00-\u9fff]/)
     // Sketch-only Motion Blur and Fade are not offered in Figma mode
     expect(enEntries.find(e => e.id === 'effect-add-motion-blur')).toBeUndefined()
     expect(enEntries.find(e => e.id === 'effect-add-fade')).toBeUndefined()

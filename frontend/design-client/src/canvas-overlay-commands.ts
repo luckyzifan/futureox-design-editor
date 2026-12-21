@@ -84,10 +84,12 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
       return parent && (parent.componentSet || dormantVariantSet(document, parent))
     })) return []
     const chrome = frameChromeLabel(node, selectedIds.has(entry.id), input.uiMode)
-    // Both layouts keep a frame title inside its own frame. Sketch used the raw
-    // name, so at overview zoom long names overlapped neighbouring frames (#2983).
-    const text = chrome.kind === 'frame-title'
-      ? fitFrameTitle(node.name, Math.floor(node.width * zoom) - 4)
+    // Keep both frame and section titles constrained to their own container
+    // width at overview zoom so neighbouring labels never collide (#2983, #4649).
+    const scaleX = Math.hypot(entry.matrix[0], entry.matrix[1]) || 1
+    const maxTitleWidth = Math.floor(node.width * scaleX * zoom) - (chrome.chip ? 16 : 4)
+    const text = (chrome.kind === 'frame-title' || chrome.kind === 'section-title')
+      ? fitFrameTitle(node.name, maxTitleWidth)
       : node.name
     return text ? [{anchor: apply(entry.matrix,{x:0,y:0}),
       basis:entry.matrix.slice(0,4) as [number,number,number,number], text, size:FRAME_TITLE_SIZE,

@@ -467,7 +467,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
       return <div ref={inputPopover} className="layout-handle-input" style={{left,top}} onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
         <NumberField autoFocus label={inputProperty?'间距':'内边距'}
           value={inputProperty?nodeLayout[inputProperty]:nodeLayout.padding[input.handle.padding!]}
-          min={inputMin} max={inputProperty?LAYOUT_GAP_LIMIT:1e6}
+          min={inputMin} max={LAYOUT_GAP_LIMIT}
           clampMinimum={!!inputProperty && inputMin===0}
           onChange={value=>{
             const layout = adjustLayoutHandle(nodeLayout, {...input.handle,value}, 0, {

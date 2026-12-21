@@ -2475,9 +2475,9 @@ export function PrototypePlayer({
               minMenuWidth={180}
               value={displayMode}
               options={[
-                { value: 'fit', label: `${locale === 'en' ? 'Fit' : '适应窗口'}　${formatShortcutCombo('Shift+0', shortcutPlatform())}` },
-                { value: 'width', label: `${locale === 'en' ? 'Fill Width' : '填满宽度'}　${formatShortcutCombo('Shift+1', shortcutPlatform())}` },
-                { value: 'actual', label: `${locale === 'en' ? 'Actual Size' : '实际大小'}　Z` },
+                { value: 'fit', label: locale === 'en' ? 'Fit' : '适应窗口', shortcut: formatShortcutCombo('Shift+0', shortcutPlatform()) },
+                { value: 'width', label: locale === 'en' ? 'Fill Width' : '填满宽度', shortcut: formatShortcutCombo('Shift+1', shortcutPlatform()) },
+                { value: 'actual', label: locale === 'en' ? 'Actual Size' : '实际大小', shortcut: 'Z' },
               ]}
               onChange={next => { setDisplayMode(next); closeButton.current?.focus() }}
             />}

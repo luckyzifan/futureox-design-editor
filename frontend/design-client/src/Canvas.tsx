@@ -23,6 +23,7 @@ import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVe
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance } from './typography-advanced'
 
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
+import { nextUniqueSketchFrameName } from './sketch-container-commands'
 
 import { sketchLayoutShown } from './sketch-canvas-grids'
 import { COMPONENT_PURPLE, HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, SELECTION_BLUE, selectionStroke, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
@@ -63,6 +64,7 @@ import { canvasMarqueeSelection, marqueeReleasePlan, marqueeUsesMatchingSelectio
 import { deepSelectChord, doubleClickFollowUp, enterKeyEditsOutline, enterKeyEditsText } from './figma-basic-ops'
 import { selectionHasMatchingLayers, shiftMatchingClickTarget } from './selection-queries'
 import { CanvasSceneSnapshots, sourceScene } from './canvas-scene-snapshots'
+import { subscribeMemoryReclaim } from './kernel/memory-reclaim-bus'
 import { StartupPreview } from './StartupPreview'
 import type { StartupPreview as StartupPixels, PreviewPixels } from './startup-preview'
 import { CanvasEditPreview, type RetainedMoveControl } from './CanvasEditPreview'
@@ -259,6 +261,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     gpuMove.current?.end(paperDocument(editor.state.doc, editor.state.page, paper))
   }, [editor, paper])
   const drag = useRef<Drag | null>(null)
+  const suppressContextMenuUntil = useRef(0)
+  const allowRightClickMenu = useRef(false)
   const rotationShortcut = useRef(false)
   const [rotationShortcutActive, setRotationShortcutActive] = useState(false)
   const setRotationShortcut = (active: boolean) => {
@@ -1531,6 +1535,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const sceneSnapshots = useRef<CanvasSceneSnapshots | null>(null)
   sceneSnapshots.current ??= new CanvasSceneSnapshots()
   const snapshots = sceneSnapshots.current
+  useEffect(() => subscribeMemoryReclaim(() => { sceneSnapshots.current?.clearInactivePages() }), [])
   snapshots.begin(editor, editor.sessionGeneration, state.page, geometryReady)
   const shownPixelDocument = presentationScopeMatches ? (presented.interactionDocument ?? presented.document) : null
   const currentScene = snapshots.currentScene(state.doc, state.page, shownPixelDocument)
@@ -3046,7 +3051,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               rememberCreatedPrimitive(placed)
               if (placed.kind === 'frame') rememberFigmaFrameSize(editor, placed.id)
               if (placed.kind === 'text') setTextEdit(placed.id)
-              if (!creationToolStaysArmed(placeTool)) editor.set({ tool: 'select' })
+              if (!creationToolStaysArmed(placeTool, uiMode)) editor.set({ tool: 'select' })
             }
             return
           }
@@ -3495,7 +3500,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return result.node
     }
     if (uiMode === 'sketch' && d.creationTool === 'frame') {
-      result.node.name = locale === 'en' ? 'Frame' : '画框'
+      const baseName = locale === 'en' ? 'Frame' : '画框'
+      result.node.name = nextUniqueSketchFrameName(editor.state.doc, editor.state.page, baseName)
       if (result.click) result.node.clip = false
     }
     if (d.creationTool === 'hotspot') {
@@ -3637,8 +3643,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return
     }
     if (e.button === 0 && e.ctrlKey && !rotationShortcut.current && /Mac|iPhone|iPad/.test(navigator.platform)) return
-    const navigation = e.button === 1 || space.current || editor.state.tool === 'hand'
-    if ((!navigation && (editor.state.busy || !geometryReady)) || (e.button !== 0 && e.button !== 1)) {
+    const rightClickPan = e.button === 2 && uiMode === 'figma' && interfacePreference.getSnapshot().figmaRightClickDragToPan
+    const navigation = e.button === 1 || rightClickPan || space.current || editor.state.tool === 'hand'
+    if ((!navigation && (editor.state.busy || !geometryReady)) || (e.button !== 0 && e.button !== 1 && !rightClickPan)) {
       actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked, editor.state.busy ? ActionReason.busy : !geometryReady ? ActionReason.notReady : ActionReason.unsupported)
       return
     }
@@ -3685,7 +3692,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // A pending revision must not drop the next gesture. Creation uses the
     // displayed camera; selection uses the displayed snapshot and live IDs.
     // A different page/session is a separate loading boundary, never a target.
-    if (!displayedSnapshot && !((nativeSource || openingSource) && editor.state.tool === 'zoom') && editor.state.tool !== 'hand' && !space.current && e.button !== 1) return
+    if (!displayedSnapshot && !((nativeSource || openingSource) && editor.state.tool === 'zoom') && editor.state.tool !== 'hand' && !space.current && e.button !== 1 && !rightClickPan) return
     const devReviewTool = ['annotate', 'comments', 'measure'].includes(editor.state.tool)
     if (devInspect && !navigation && !devReviewTool) {
       if (!kind && displayedSnapshot && e.button === 0) {
@@ -3736,10 +3743,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (navigation) {
       // Navigation needs no selection bounds, hierarchy walk or editable
       // snapshot. Keep it responsive while geometry/refinement is pending.
-      drag.current = { pointerId: e.pointerId, pointerButton: e.button === 1 ? 1 : 0, session: editor.sessionGeneration, page: s.page,
+      if (rightClickPan) allowRightClickMenu.current = false
+      drag.current = { pointerId: e.pointerId, pointerButton: e.button === 1 ? 1 : e.button === 2 ? 2 : 0, rightClickPan: rightClickPan || undefined, session: editor.sessionGeneration, page: s.page,
         kind: 'pan', sourceTap:!!onSelectSourcePoint && e.button===0 && !space.current, start: p, screen, view: editor.flushPendingView(), ids: [], matrices: {}, box: emptyBox, originSelection: s.selection }
       beginDragTrace(drag.current, e)
-      setPanning(true); editor.hoverLayer(null, 'canvas')
+      if (!rightClickPan) setPanning(true)
+      editor.hoverLayer(null, 'canvas')
       return
     }
     if (!kind && s.tool === 'vector' && e.button === 0 && !space.current && !e.metaKey && !e.ctrlKey &&
@@ -4977,6 +4986,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (d.kind === 'pan') {
       const now = pointerScreen
       if(d.sourceTap && distance(now,d.screen)>3)d.sourceTap=false
+      if (d.rightClickPan) {
+        if (!d.moved) {
+          if (distance(now, d.screen) < 3) return
+          d.moved = true
+          setPanning(true)
+        }
+      }
       // Subtract screen positions first. Adding an absolute pointer coordinate
       // to a fractional camera can discard the sampling phase of a whole-pixel pan.
       const dx = now.x - d.screen.x, dy = now.y - d.screen.y
@@ -5258,10 +5274,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     recoveringMouseCapture.current = controller
     const options = { capture: true, signal: controller.signal }
     const pointerId = draft.pointerId
-    // Space and the hand tool press the left button. Middle-button pan uses bit 4.
+    // Space and the hand tool press the left button. Middle-button pan uses bit 4; right-button pan uses bit 2.
     // Move, rotate and resize stay on the left button.
-    const pressedButtons = draft.kind === 'pan' && draft.pointerButton === 1 ? 4 : 1
-    const releaseButton = draft.pointerButton === 1 ? 1 : 0
+    const pressedButtons = draft.kind === 'pan' && draft.pointerButton === 1 ? 4 : draft.kind === 'pan' && draft.pointerButton === 2 ? 2 : 1
+    const releaseButton = draft.pointerButton === 1 ? 1 : draft.pointerButton === 2 ? 2 : 0
     const current = (event: PointerEvent) => {
       if (event.pointerId !== pointerId) return false
       if (drag.current === draft && draft.session === editor.sessionGeneration && draft.page === editor.state.page &&
@@ -5417,6 +5433,21 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (penRef.current.closed) finishPen('select')
       return
     }
+    if (d.kind === 'pan' && d.rightClickPan) {
+      suppressContextMenuUntil.current = performance.now() + 250
+      finishDragTrace(d, ActionOutcome.observed, ActionReason.none)
+      if (!d.moved && host.current) {
+        allowRightClickMenu.current = true
+        const targetEl = e.target instanceof Element && host.current.contains(e.target) ? e.target : host.current
+        targetEl.dispatchEvent(new MouseEvent('contextmenu', {
+          bubbles: true, cancelable: true,
+          clientX: e.clientX, clientY: e.clientY,
+          metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey,
+        }))
+        allowRightClickMenu.current = false
+      }
+      return
+    }
     if (d.kind === 'create') {
       creationPointer(d, screenToWorld(d.view, release))
       d.screenDistance = Math.max(d.screenDistance || 0, distance(release, d.screen))
@@ -5465,9 +5496,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           const center = apply(n.transform,{x:n.width/2,y:n.height/2})
           const sketchDrawnShape = uiMode === 'sketch' && !d.creationClick &&
             ['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'slice'].some(tool => tool === d.creationTool)
-          const placementPoint = sketchDrawnShape ? d.start : center
+          const textClick = d.creationTool === 'text' && d.creationClick
+          const placementPoint = sketchDrawnShape || textClick ? d.start : center
           const parent = d.creationClick && d.figmaFrameClick ? d.figmaFrameClick.parent :
-            canvasDropFrame(document,page.id,[n.id],placementPoint,e.metaKey || e.ctrlKey)
+            canvasDropFrame(document, page.id, [n.id], placementPoint, e.metaKey || e.ctrlKey, undefined, textClick ? { allowOversize: true } : undefined)
           if (parent) {
             containerId = parent
             page.children.splice(page.children.indexOf(n.id),1)
@@ -6126,6 +6158,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (!host.current?.contains(e.target as Node)) return
         if (shortcutTargetOwnsKeyboard(e.target)) return
         e.preventDefault()
+        if (drag.current?.rightClickPan) return
+        if (performance.now() < suppressContextMenuUntil.current && !allowRightClickMenu.current) return
+        allowRightClickMenu.current = false
         if (drag.current || pencil.current || editor.interactionActive || space.current || editor.state.tool === 'hand' || !geometryReady || !displayedSnapshot) return
         if (!commitPendingEdits(editor)) return
         if (editor.state.tool === 'vector' && vectorNode && !devInspect) {

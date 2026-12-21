@@ -11,7 +11,7 @@ import { Editor } from './engine'
 import { blank, node } from './model'
 import type { LargeDocumentBridge } from './desktop'
 import * as preparation from './prepared-document'
-import { registerPendingEdit, pendingEditsChanged } from './pending-edits'
+import { hasPendingEdits, registerPendingEdit, pendingEditsChanged } from './pending-edits'
 const binding=vi.hoisted(()=>({editor:null as Editor|null,source:null as SourceWorkspace|null}))
 const bootstrap=await vi.hoisted(async()=>{
  // @ts-expect-error jsdom runtime dependency
@@ -1025,7 +1025,11 @@ test('#4579 Cmd+W tab close exits only large-document workspace and cancelled di
   })
   const onExit = vi.fn()
   const onWindowClose = vi.fn(async () => {})
-  const onPrepareWindowClose = vi.fn(async () => false)
+  let parentPendingDuringPrepare: boolean | undefined
+  const onPrepareWindowClose = vi.fn(async () => {
+    parentPendingDuringPrepare = hasPendingEdits(parent)
+    return false
+  })
   await act(async () => root.render(
     <LargeDocumentWorkspace
       renderWorkbench={workbench}
@@ -1037,10 +1041,14 @@ test('#4579 Cmd+W tab close exits only large-document workspace and cancelled di
     />,
   ))
 
-  // Cancelled dirty window close must NOT close the native session or call onExit.
+  expect(hasPendingEdits(parent)).toBe(true)
+  // Cancelled dirty window close must suspend the workspace's own parentEditor guard
+  // during onPrepareWindowClose, restore it on cancel, and keep the native session open.
   await act(async () => close({ requestId: 'cancel-dirty' }))
   expect(acknowledgeClose).toHaveBeenCalledWith({ requestId: 'cancel-dirty', state: 'saving' })
   expect(onPrepareWindowClose).toHaveBeenCalledWith('cancel-dirty')
+  expect(parentPendingDuringPrepare).toBe(false)
+  expect(hasPendingEdits(parent)).toBe(true)
   expect(f.close).not.toHaveBeenCalled()
   expect(onExit).not.toHaveBeenCalled()
   expect(onWindowClose).not.toHaveBeenCalled()
