@@ -29,7 +29,23 @@ async function quickJs() {
 function guestText(context: QuickJSContext, handle: QuickJSHandle): string {
   const dumped = context.dump(handle)
   const text = dumped && typeof dumped === 'object' && 'message' in dumped ? String((dumped as { message: unknown }).message) : String(dumped)
-  return text.replace(/^Error:\s*/i, '').slice(0, 2000)
+  const cleaned = text.replace(/^Error:\s*/i, '').slice(0, 2000)
+  // Enrich bare QuickJS `TypeError: not a function` with the last missing
+  // `figma.*` API property read by the guest so plugins fail with an
+  // actionable diagnostic instead of an opaque `not a function` (#4632).
+  if (cleaned === 'not a function' || cleaned === 'TypeError: not a function') {
+    let missingHandle: QuickJSHandle | null = null
+    try {
+      missingHandle = context.getProp(context.global, '__lastMissingFigmaApi')
+      const missing = typeof context.dump(missingHandle) === 'string' ? context.getString(missingHandle).trim() : ''
+      if (missing) return `unsupported_api: ${missing} is not a function (not available in Futureox Design)`
+    } catch {
+      // Keep original QuickJS error if reading the diagnostic marker fails.
+    } finally {
+      missingHandle?.dispose()
+    }
+  }
+  return cleaned
 }
 
 function closedNotice(message: string): string | null {
@@ -537,6 +553,12 @@ export class PluginController {
     }
   }
 
+  private refreshCpuBudget() {
+    // Host async I/O (font catalog/reads, storage, fetch, raster export, prompts)
+    // must not consume the guest's QuickJS CPU interrupt budget (#4652).
+    this.runtime?.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + PLUGIN_LIMITS.runtimeMs))
+  }
+
   private async finishAsync(deadline: number) {
     let firedTimers = 0
     while (this.context && !this.session.closed && !this.session.hasSuspendedPrompt()) {
@@ -550,6 +572,7 @@ export class PluginController {
             message: (error instanceof Error ? error.message : String(error)).slice(0, 300),
           }
         }
+        this.refreshCpuBudget()
         this.inject(`globalThis.__finishPluginStorage(${storage.id}, ${JSON.stringify(payload)})`)
         this.drain()
         continue
@@ -575,7 +598,7 @@ export class PluginController {
         }
         // Waiting for a user prompt should not consume the guest's CPU budget.
         deadline = performance.now() + PLUGIN_LIMITS.runtimeMs
-        this.runtime?.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + PLUGIN_LIMITS.runtimeMs))
+        this.refreshCpuBudget()
         this.inject(`globalThis.__finishPromptInput(${JSON.stringify(promptJob.id)}, ${JSON.stringify(payload)})`)
         this.drain()
         continue
@@ -588,6 +611,7 @@ export class PluginController {
         catch (error) {
           payload = { ok: false, code: error instanceof PluginApiError ? error.code : 'network_denied', message: error instanceof Error ? error.message : String(error) }
         }
+        this.refreshCpuBudget()
         this.inject(`globalThis.__finishFetch(${job.id}, ${JSON.stringify(payload)})`)
         this.drain()
         continue
@@ -596,6 +620,7 @@ export class PluginController {
         const job = this.session.takeFontJobs()
         if (!job) break
         const payload = await this.loadSystemFont(job)
+        this.refreshCpuBudget()
         this.inject(`globalThis.__finishFont(${JSON.stringify(job.id)}, ${JSON.stringify(payload)})`)
         this.drain()
         continue
@@ -604,6 +629,7 @@ export class PluginController {
         const job = this.session.takeFontCatalogJob()
         if (!job) break
         const payload = await this.loadSystemFontCatalog()
+        this.refreshCpuBudget()
         this.inject(`globalThis.__finishFontCatalog(${JSON.stringify(job.id)}, ${JSON.stringify(payload)})`)
         this.drain()
         continue
@@ -616,6 +642,7 @@ export class PluginController {
           const code = error instanceof PluginApiError || error instanceof AutomationError && error.code === 'export_limit' ? error.code : 'export_failed'
           payload = { ok: false, code, message: (error instanceof Error ? error.message : String(error)).slice(0, 500) }
         }
+        this.refreshCpuBudget()
         this.inject(`globalThis.__finishExport(${JSON.stringify(job.id)}, ${JSON.stringify(payload)})`)
         this.drain()
         continue
@@ -650,11 +677,21 @@ export class PluginController {
    * caller. The plugin promise resolves only after the document owns the font. */
   private async loadSystemFont(job: PluginFontJob): Promise<Record<string, unknown>> {
     try {
-      if (!this.systemFonts) return { ok: false, code: 'font_unavailable', message: `Font ${job.family} is not loaded in this document` }
+      if (!this.systemFonts) {
+        if (this.session.hasDocumentFamily(job.family)) return { ok: true }
+        return { ok: false, code: 'font_unavailable', message: `Font ${job.family} is not loaded in this document` }
+      }
       const faces = await this.systemFaceList()
-      if (!faces) return { ok: false, code: 'font_unavailable', message: 'No system font catalog is available in this build' }
+      if (!faces) {
+        if (this.session.hasDocumentFamily(job.family)) return { ok: true }
+        return { ok: false, code: 'font_unavailable', message: 'No system font catalog is available in this build' }
+      }
       const face = this.session.matchSystemFont(faces, job.family, job.style)
-      if (!face) return { ok: false, code: 'font_unavailable', message: `Font ${job.family} ${job.style} is not installed` }
+      if (!face) {
+        if (this.session.hasDocumentFamily(job.family)) return { ok: true }
+        return { ok: false, code: 'font_unavailable', message: `Font ${job.family} ${job.style} is not installed` }
+      }
+      if (this.session.reuseImportedSystemFont(job, face)) return { ok: true }
       const bytes = await this.systemFonts.read({ id: face.id })
       if (!this.context || this.session.closed) return { ok: false, code: 'plugin_closed', message: 'The plugin has finished' }
       if (!bytes) return { ok: false, code: 'font_unavailable', message: `Font ${job.family} could not be read` }
@@ -702,25 +739,36 @@ export class PluginController {
   }
 
   private release() {
+    // Null out runtime/context handles before disposal and isolate QuickJS
+    // teardown errors so stopping a plugin can never wedge the host panel or
+    // leave the plugin UI window open (#4651, #4652).
     const context = this.context
     const runtime = this.runtime
     this.context = null
-    this.session.abandonTurn()
+    this.runtime = null
+    try { this.session.abandonTurn() } catch {}
     this.signal?.removeEventListener('abort', this.stopOnAbort)
-    this.exportAbort.abort()
-    this.cancelTimerWait?.()
+    try { this.exportAbort.abort() } catch {}
+    try { this.cancelTimerWait?.() } catch {}
     if (this.intervalWakeup !== null) clearTimeout(this.intervalWakeup)
     this.intervalWakeup = null
-    for (const completion of this.intervalResults) completion.dispose()
+    for (const completion of this.intervalResults) {
+      try { if (completion.alive) completion.dispose() } catch {}
+    }
     this.intervalResults.clear()
     this.disposeAsyncResults()
-    if (context) context.dispose()
-    runtime?.dispose()
-    this.runtime = null
+    if (context) {
+      try { context.dispose() } catch {}
+    }
+    if (runtime) {
+      try { runtime.dispose() } catch {}
+    }
   }
 
   private disposeAsyncResults() {
-    for (const completion of this.asyncResults) completion.dispose()
+    for (const completion of this.asyncResults) {
+      try { if (completion.alive) completion.dispose() } catch {}
+    }
     this.asyncResults.clear()
   }
 }
