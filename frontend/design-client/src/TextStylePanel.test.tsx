@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
+import * as fontFvar from './font-fvar'
 import React from 'react'
 import { readFile } from 'node:fs/promises'
 import { Editor } from './engine'
@@ -121,6 +122,15 @@ test('comma-list helpers mirror the kernel limits and drop empty items at save t
   expect(fallbacksIssue(Array.from({ length: 17 }, () => 'font1'), { font1: {} as any })).toContain('16 项')
 })
 
+test('activeItalic reads layer-level textStyle.italic (#4453)', async () => {
+  await loadFontFixture()
+  const f = fixture(), h = harness()
+  f.editor.updateProperties([f.text.id], n => { n.textStyle = { ...defaultTextStyle(), italic: true } }, 'Italic layer')
+  const tree = panel(f, h)
+  const picker = find(tree, (el) => typeof el?.props?.activeItalic === 'boolean')
+  expect(picker.props.activeItalic).toBe(true)
+})
+
 test('the panel exposes the four new optional fields and stays minimal until edited', async () => {
   await loadFontFixture()
   const f = fixture(), h = harness()
@@ -194,6 +204,53 @@ test('features commits trimmed non-empty toggles and flags over-limit drafts inl
   tree = panel(f, h)
   find(tree, byLabel('OpenType 特性')).props.onBlur()
   expect(JSON.stringify(f.editor.state.doc.nodes[f.text.id].textStyle)).not.toContain('"features"')
+})
+
+test('variable axis slider drag is one undo step and preserves each selected layer’s other axes (#4453)', async () => {
+  const spy = vi.spyOn(fontFvar, 'parseEmbeddedFontVariations').mockReturnValue({
+    axes: [{ tag: 'wdth', name: 'Width', min: 50, default: 100, max: 200, hidden: false }],
+    instances: [],
+  })
+  try {
+    await loadFontFixture()
+    const doc = blank('Axes')
+    const a = node('text', 0, 0, 200, 40), b = node('text', 0, 60, 200, 40)
+    a.text = 'A'; b.text = 'B'
+    a.textStyle = { ...defaultTextStyle(), variations: [{ tag: 'wdth', value: 100 }, { tag: 'opsz', value: 14 }] }
+    b.textStyle = { ...defaultTextStyle(), variations: [{ tag: 'slnt', value: -8 }] }
+    doc.nodes[a.id] = a; doc.nodes[b.id] = b; doc.pages[0].children = [a.id, b.id]
+    const editor = new Editor(doc)
+    editors.push(editor)
+    const h = harness()
+    const renderMulti = () => h.render(() => TextStylePanel({ editor, node: editor.state.doc.nodes[a.id], ids: [a.id, b.id] }))
+    const slider = (tree: any) => find(tree, (el: any) => el?.props?.['data-testid'] === 'fvar-axis-slider-wdth')
+    const before = editor.state.doc
+    let tree = renderMulti()
+    slider(tree).props.onPointerDown({ button: 0, isPrimary: true, pointerId: 9, preventDefault() {}, stopPropagation() {}, currentTarget: { setPointerCapture() {} } })
+    expect(editor.interactionActive).toBe(true)
+    tree = renderMulti()
+    slider(tree).props.onChange({ currentTarget: { value: '120' } })
+    tree = renderMulti()
+    slider(tree).props.onChange({ currentTarget: { value: '150' } })
+    expect(editor.state.doc.nodes[a.id].textStyle?.variations).toEqual([{ tag: 'wdth', value: 150 }, { tag: 'opsz', value: 14 }])
+    expect(editor.state.doc.nodes[b.id].textStyle?.variations).toEqual([{ tag: 'slnt', value: -8 }, { tag: 'wdth', value: 150 }])
+    tree = renderMulti()
+    slider(tree).props.onPointerUp({ pointerId: 9 })
+    expect(editor.interactionActive).toBe(false)
+    expect(editor.canUndo).toBe(true)
+    editor.undo()
+    expect(editor.state.doc).toEqual(before)
+    expect(editor.canUndo).toBe(false)
+    // Cancelling the drag abandons the preview without a history entry.
+    tree = renderMulti()
+    slider(tree).props.onPointerDown({ button: 0, isPrimary: true, pointerId: 10, preventDefault() {}, stopPropagation() {}, currentTarget: { setPointerCapture() {} } })
+    tree = renderMulti()
+    slider(tree).props.onChange({ currentTarget: { value: '180' } })
+    tree = renderMulti()
+    slider(tree).props.onPointerCancel({ pointerId: 10 })
+    expect(editor.state.doc).toEqual(before)
+    expect(editor.canUndo).toBe(false)
+  } finally { spy.mockRestore() }
 })
 
 test('variation rows add, validate wght as reserved, and commit valid axes only', async () => {

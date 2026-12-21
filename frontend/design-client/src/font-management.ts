@@ -236,11 +236,13 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
       const weightChanged = nextWeight !== undefined && ((n.textStyle?.weight ?? 400) !== nextWeight || !!n.textRuns?.some(run => run.weight !== undefined))
       const italicChanged = nextItalic !== undefined &&
         ((n.textStyle?.italic ?? false) !== nextItalic || !!n.textRuns?.some(run => run.italic !== undefined))
-      if (!resolvedSource && !weightChanged && !italicChanged && (n.textStyle?.fontId ?? 'default') === fontId && !n.textRuns?.some(run => run.fontId !== undefined) && !(options.detachSharedStyle && n.styleRefs?.textStyle)) continue
+      const previousFontId = n.textStyle?.fontId ?? 'default'
+      if (!resolvedSource && !weightChanged && !italicChanged && previousFontId === fontId && !n.textRuns?.some(run => run.fontId !== undefined) && !(options.detachSharedStyle && n.styleRefs?.textStyle)) continue
       changedNodes++; changedReferences++
       if (options.detachSharedStyle) detachTextStyle(n)
       if (n.textStyle) {
         n.textStyle.fontId = fontId
+        if (previousFontId !== fontId) delete n.textStyle.variations
         if (nextWeight !== undefined) n.textStyle.weight = nextWeight
         if (nextItalic !== undefined) n.textStyle.italic = nextItalic
       } else {
@@ -284,8 +286,10 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
       const n = doc.nodes[target.id], base = n.textStyle?.fontId ?? 'default'
       let changed = 0
       if (target.style && base === from) {
-        if (n.textStyle) n.textStyle.fontId = to
-        else n.textStyle = { ...defaultTextStyle(), fontId: to }
+        if (n.textStyle) {
+          n.textStyle.fontId = to
+          delete n.textStyle.variations
+        } else n.textStyle = { ...defaultTextStyle(), fontId: to }
         changed++
       }
       if (target.style && options.includeFallbacks && n.textStyle?.fallbacks.includes(from)) {
@@ -293,7 +297,11 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
       }
       if (target.runs) for (const run of n.textRuns || []) {
         visitedRuns++
-        if (run.fontId === from) { run.fontId = to; changed++ }
+        if (run.fontId === from) {
+          run.fontId = to
+          delete run.variations
+          changed++
+        }
       }
       if (changed) {
         if (options.detachSharedStyle) detachTextStyle(n)
@@ -627,6 +635,7 @@ export function removeEmbeddedFont(
       let touched = false
       if (layer.textStyle?.fontId === fontId) {
         layer.textStyle.fontId = replacementFontId
+        delete layer.textStyle.variations
         touched = true
       }
       if (layer.textStyle?.fallbacks?.includes(fontId)) {
@@ -636,14 +645,16 @@ export function removeEmbeddedFont(
       for (const run of layer.textRuns ?? []) {
         if (run.fontId === fontId) {
           run.fontId = replacementFontId
+          delete run.variations
           touched = true
         }
       }
       if (layer.instance?.overrides) {
         for (const override of Object.values(layer.instance.overrides)) {
-          const ts = override.textStyle as { fontId?: string; fallbacks?: string[] } | undefined
+          const ts = override.textStyle as { fontId?: string; fallbacks?: string[]; variations?: unknown } | undefined
           if (ts?.fontId === fontId) {
             ts.fontId = replacementFontId
+            delete ts.variations
             touched = true
           }
           if (Array.isArray(ts?.fallbacks) && ts.fallbacks.includes(fontId)) {
@@ -665,8 +676,11 @@ export function removeEmbeddedFont(
     }
     for (const style of Object.values(doc.designSystem?.styles ?? {})) {
       if (style.kind !== 'text' || !style.value || typeof style.value !== 'object') continue
-      const ts = style.value as { fontId?: string; fallbacks?: string[] }
-      if (ts.fontId === fontId) ts.fontId = replacementFontId
+      const ts = style.value as { fontId?: string; fallbacks?: string[]; variations?: unknown }
+      if (ts.fontId === fontId) {
+        ts.fontId = replacementFontId
+        delete ts.variations
+      }
       if (Array.isArray(ts.fallbacks) && ts.fallbacks.includes(fontId)) {
         ts.fallbacks = [...new Set(ts.fallbacks.map(id => (id === fontId ? replacementFontId : id)))]
       }

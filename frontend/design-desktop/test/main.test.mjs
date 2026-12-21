@@ -313,7 +313,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       }
       if (method === 'fonts.read') {
         if (state.fontChanged) throw Object.assign(new Error('changed'), { code: 'FONT_CHANGED' })
-        return { font: { id: params.id }, data: 'AA==' }
+        return state.fontRead ?? { font: { id: params.id }, data: 'AA==' }
       }
       if (method === 'catalog.register') return {
         project: { id: 'project-1', name: 'Local', updatedAt: 1 },
@@ -1721,6 +1721,25 @@ test('font listing is shared across repeated requests and invalidated by a chang
     assert.equal((await state.invoke('fonts-read', { id: 'a'.repeat(64) })).code, 'FONT_CHANGED')
     await state.invoke('fonts-list')
     assert.equal(state.requests.filter(request => request.method === 'fonts.list').length, 2)
+  } finally { await state.dispose() }
+})
+
+test('fonts-read preserves the extracted face buffer index and source collection identity (#4453)', async () => {
+  const state = await host()
+  try {
+    const id = 'b'.repeat(64)
+    state.fontRead = {
+      font: { id, family: 'PingFang SC', style: 'Medium', postscript: 'PingFangSC-Medium', index: 3, sourceIndex: 3 },
+      data: 'AA==', index: 0, sourceIndex: 3, extracted: true,
+    }
+    const read = await state.invoke('fonts-read', { id })
+    assert.equal(read.status, 'ok')
+    assert.equal(read.index, 0)
+    assert.equal(read.sourceIndex, 3)
+    assert.equal(read.extracted, true)
+    assert.equal(read.font.id, id)
+    assert.equal(read.font.index, 3)
+    assert.deepEqual(state.requests.findLast(request => request.method === 'fonts.read').params, { id })
   } finally { await state.dispose() }
 })
 
