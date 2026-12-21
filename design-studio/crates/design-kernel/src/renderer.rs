@@ -4726,16 +4726,15 @@ impl Engine {
         self.exact_display_exceeds_budget(options)
     }
     fn exact_display_exceeds_budget(&mut self, options: &RenderOptions) -> bool {
-        let key = (
-            self.geo_revision,
-            options.page_id.clone(),
-            options.view.zoom.to_bits(),
-            options.width,
-            options.height,
-        );
+        let zoom_bits = options.view.zoom.to_bits();
         if !self.layout_dirty
-            && let Some((cached_key, cached)) = &self.display_budget_cache
-            && *cached_key == key
+            && let Some(((revision, page_id, zoom, width, height), cached)) =
+                &self.display_budget_cache
+            && *revision == self.geo_revision
+            && page_id == &options.page_id
+            && *zoom == zoom_bits
+            && *width == options.width
+            && *height == options.height
         {
             return *cached;
         }
@@ -4800,7 +4799,7 @@ impl Engine {
             oversized && (max_halo > 2048. || !regional_glass_page(doc, &page.children))
         };
         if !self.layout_dirty {
-            self.display_budget_cache = Some((key, result));
+            self.display_budget_cache = Some(((self.geo_revision, options.page_id.clone(), zoom_bits, options.width, options.height), result));
         }
         result
     }

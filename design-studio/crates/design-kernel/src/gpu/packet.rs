@@ -114,6 +114,27 @@ struct SemanticEntry {
     transfer_id: u32,
 }
 type StaticRequest = ((u64, bool, bool), String);
+struct EncodeRequest<'a> {
+    frame_key: String,
+    frame_resources: Option<&'a serde_json::Value>,
+    curve_programs: bool,
+    child_lists: bool,
+}
+fn fields_request_json(
+    fields: &BTreeMap<&String, &serde_json::Value>,
+) -> Result<String, String> {
+    serde_json::to_string(fields).map_err(|e| e.to_string())
+}
+fn request_key_from_fields_json(
+    curve_programs: bool,
+    child_lists: bool,
+    fields_json: &str,
+) -> String {
+    format!("[{},{},{}]", curve_programs, child_lists, fields_json)
+}
+fn frame_key_from_fields_json(revision: u64, fields_json: &str) -> String {
+    format!("[{},{}]", revision, fields_json)
+}
 #[cfg(any(not(target_arch = "wasm32"), test))]
 fn source_request_key(
     revision: (u64, bool, bool),
@@ -126,20 +147,16 @@ fn source_request_key(
         .iter()
         .filter(|(key, _)| key.as_str() != "frameResources")
         .collect::<BTreeMap<_, _>>();
-    Ok((revision, packet_request_key(&semantic, fields)?))
-}
-fn packet_request_key(
-    fields: &BTreeMap<&String, &serde_json::Value>,
-    request: &serde_json::Value,
-) -> Result<String, String> {
     // The receiver must advertise the layout of any cached packet again.
     // Acknowledgement ranges themselves never enter an identity or key.
-    serde_json::to_string(&(
-        curve_programs_requested(Some(request)),
-        child_lists_requested(Some(request)),
-        fields,
+    Ok((
+        revision,
+        request_key_from_fields_json(
+            curve_resources_requested(Some(fields)),
+            child_lists_requested(Some(fields)),
+            &fields_request_json(&semantic)?,
+        ),
     ))
-    .map_err(|e| e.to_string())
 }
 fn frame_resource_requested(request: Option<&serde_json::Value>, key: &str) -> bool {
     request
@@ -147,10 +164,6 @@ fn frame_resource_requested(request: Option<&serde_json::Value>, key: &str) -> b
         .and_then(|value| value.get(key))
         .and_then(serde_json::Value::as_bool)
         == Some(true)
-}
-
-fn curve_programs_requested(request: Option<&serde_json::Value>) -> bool {
-    frame_resource_requested(request, "curvePrograms")
 }
 
 const CURVE_RESOURCE: u8 = 4;
@@ -255,9 +268,9 @@ struct EncodedFrame {
 }
 fn acknowledged_ranges(
     scope: &str,
-    request: Option<&serde_json::Value>,
+    frame_resources: Option<&serde_json::Value>,
 ) -> Result<Vec<(u32, u32)>, String> {
-    let acknowledged = request.and_then(|r| r.get("frameResources"));
+    let acknowledged = frame_resources;
     if scope.is_empty()
         || acknowledged
             .and_then(|v| v.get("scope"))
@@ -1094,7 +1107,7 @@ impl FrameSceneContext {
         else {
             return Ok(None);
         };
-        let ranges = acknowledged_ranges(&self.scope, Some(&fields))?;
+        let ranges = acknowledged_ranges(&self.scope, fields.get("frameResources"))?;
         let frame = &mut self.source_history[index];
         // An older camera must publish a fresh monotonic sequence. Consecutive
         // identical requests keep the established byte-identical shortcut.
@@ -1169,13 +1182,18 @@ impl FrameSceneContext {
     }
     fn reuse(
         &mut self,
-        key: &StaticRequest,
-        request: &serde_json::Value,
+        revision: (u64, bool, bool),
+        key: &str,
+        frame_resources: Option<&serde_json::Value>,
     ) -> Result<Option<Vec<u8>>, String> {
-        let Some(frame) = self.cached.as_ref().filter(|frame| &frame.key == key) else {
+        let Some(frame) = self
+            .cached
+            .as_ref()
+            .filter(|frame| frame.key.0 == revision && frame.key.1.as_str() == key)
+        else {
             return Ok(None);
         };
-        let bytes = frame.emit(&acknowledged_ranges(&self.scope, Some(request))?)?;
+        let bytes = frame.emit(&acknowledged_ranges(&self.scope, frame_resources)?)?;
         self.reuses += 1;
         Ok(Some(bytes))
     }
@@ -1498,7 +1516,7 @@ impl FrameSceneContext {
     }
     fn encode_with_curves(
         &mut self,
-        mut scene: GpuScene,
+        scene: GpuScene,
         request: Option<&serde_json::Value>,
         revision: u64,
         previous_curves: &[u32],
@@ -1507,7 +1525,7 @@ impl FrameSceneContext {
         let shared = request.and_then(|r| r.get("prepareViewport")).is_some();
         // Borrow semantic fields; a large ACK must never be cloned only to be
         // removed from the frame key immediately afterwards.
-        let frame_key = request
+        let frame_key_map = request
             .and_then(|r| r.as_object())
             .into_iter()
             .flat_map(|r| r.iter())
@@ -1516,7 +1534,33 @@ impl FrameSceneContext {
                     && (!shared || !["gpuViewport", "width", "height"].contains(&key.as_str()))
             })
             .collect::<BTreeMap<_, _>>();
-        let frame_key = serde_json::to_string(&(revision, frame_key)).map_err(|e| e.to_string())?;
+        let frame_key = frame_key_from_fields_json(revision, &fields_request_json(&frame_key_map)?);
+        let frame_resources = request.and_then(|r| r.get("frameResources"));
+        self.encode_prepared(
+            scene,
+            EncodeRequest {
+                frame_key,
+                frame_resources,
+                curve_programs: curve_resources_requested(request),
+                child_lists: child_lists_requested(request),
+            },
+            previous_curves,
+            previous_plan,
+        )
+    }
+    fn encode_prepared(
+        &mut self,
+        mut scene: GpuScene,
+        request: EncodeRequest<'_>,
+        previous_curves: &[u32],
+        previous_plan: Option<Box<FlatPlan>>,
+    ) -> Result<Vec<u8>, String> {
+        let EncodeRequest {
+            frame_key,
+            frame_resources,
+            curve_programs,
+            child_lists,
+        } = request;
         if self.frame_key.as_ref() != Some(&frame_key) {
             self.frame = self
                 .frame
@@ -1524,7 +1568,7 @@ impl FrameSceneContext {
                 .ok_or("Frame sequence exhausted")?;
             self.frame_key = Some(frame_key);
         }
-        let ranges = acknowledged_ranges(&self.scope, request)?;
+        let ranges = acknowledged_ranges(&self.scope, frame_resources)?;
         let mut cache_key = self.pending_request.take();
         let cache_limit = self.limit();
         let flat_plan = self.flat_plan_enabled && cache_key.is_some();
@@ -1567,7 +1611,7 @@ impl FrameSceneContext {
             }
         });
         let plan = PacketPlan::prepare(&scene, flat_plan, previous_plan);
-        let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request) {
+        let curve_spans = if !self.scope.is_empty() && curve_programs {
             curve_partition(&scene)
         } else {
             None
@@ -1644,7 +1688,7 @@ impl FrameSceneContext {
                 foldhash::quality::RandomState::default(),
             );
         let mut wire = frame_wire::Batch::new();
-        let share_children = !self.scope.is_empty() && child_lists_requested(request);
+        let share_children = !self.scope.is_empty() && child_lists;
         let compiled_count = nodes.len();
         let mut source_key = Vec::with_capacity(1024);
         let mut transport_images = Vec::<u32>::new();
@@ -2031,20 +2075,21 @@ impl crate::Engine {
     }
     fn deliver_scene_packet(
         &mut self,
-        fields: &serde_json::Value,
+        curve_u16: bool,
+        scene_lz4: bool,
         raw: Vec<u8>,
         compile_ms: f64,
         encode_ms: f64,
     ) -> Result<Vec<u8>, String> {
         let pack_started = packet_clock();
-        let raw = if curve_u16_requested(Some(fields)) {
+        let raw = if curve_u16 {
             repack_scene_curves(raw)?
         } else {
             raw
         };
         let scene_bytes = raw.len() as u64;
         let info = inspect_fgsc(&raw);
-        let bytes = if scene_lz4_requested(Some(fields)) {
+        let bytes = if scene_lz4 {
             compress_scene_packet(raw)?
         } else {
             raw
@@ -2106,28 +2151,27 @@ impl crate::Engine {
         let object = fields
             .as_object()
             .ok_or("Render options must be an object")?;
-        let semantic = object
-            .iter()
-            .filter(|(key, _)| key.as_str() != "frameResources")
-            .collect::<BTreeMap<_, _>>();
-        if fields.get("gpuPoseLeaf").is_some() {
-            let compiler_fields = serde_json::Value::Object(
-                semantic
-                    .into_iter()
-                    .filter(|(k, _)| k.as_str() != "gpuDensePaint")
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect(),
-            );
-            let compile_started = packet_clock();
-            let mut scene = self.compile_gpu_request_value(compiler_fields)?;
-            accept(&scene)?;
-            let compile_ms = packet_millis(compile_started);
-            let encode_started = packet_clock();
-            let omit_images = fields
+        let curve_programs = curve_resources_requested(Some(&fields));
+        let child_lists = child_lists_requested(Some(&fields));
+        let curve_u16 = curve_u16_requested(Some(&fields));
+        let scene_lz4 = scene_lz4_requested(Some(&fields));
+        if object.get("gpuPoseLeaf").is_some() {
+            let omit_images = object
                 .get("frameResources")
                 .and_then(|v| v.get("omitImages"))
                 .and_then(serde_json::Value::as_bool)
                 == Some(true);
+            let serde_json::Value::Object(mut compiler_fields) = fields else {
+                unreachable!("validated object");
+            };
+            compiler_fields.remove("frameResources");
+            compiler_fields.remove("gpuDensePaint");
+            let compile_started = packet_clock();
+            let mut scene = self
+                .compile_gpu_request_value(serde_json::Value::Object(compiler_fields))?;
+            accept(&scene)?;
+            let compile_ms = packet_millis(compile_started);
+            let encode_started = packet_clock();
             if omit_images {
                 let sentinel: Arc<str> = Arc::from("__pose_leaf_img__");
                 for node in scene.nodes.values_mut() {
@@ -2145,19 +2189,17 @@ impl crate::Engine {
             }
             let raw = scene.into_packet()?;
             return self.deliver_scene_packet(
-                &fields,
+                curve_u16,
+                scene_lz4,
                 raw,
                 compile_ms,
                 packet_millis(encode_started),
             );
         }
         let clipped_pose_transport = !self.frame_scene.scope.is_empty()
-            && fields.get("captureViewport").is_some()
-            && fields
-                .get("rasterProfile")
-                .and_then(serde_json::Value::as_str)
-                == Some("analytic")
-            && fields
+            && object.get("captureViewport").is_some()
+            && object.get("rasterProfile").and_then(serde_json::Value::as_str) == Some("analytic")
+            && object
                 .get("frameResources")
                 .and_then(|value| value.get("clippedPoseTransport"))
                 .and_then(serde_json::Value::as_bool)
@@ -2166,27 +2208,57 @@ impl crate::Engine {
         // Keep its established index eligibility until the lane's contract
         // changes, so that cancellation cannot force a whole-page rebuild.
         self.frame_scene.clipped_pose_transport &= clipped_pose_transport;
-        let request_key = if !self.frame_scene.scope.is_empty()
-            && fields
-                .get("animation")
-                .is_none_or(serde_json::Value::is_null)
-        {
-            let key = packet_request_key(&semantic, &fields)?;
-            (key.len() <= 65536).then_some(key)
-        } else {
+        let semantic_json = if self.frame_scene.scope.is_empty() {
             None
+        } else {
+            let semantic = object
+                .iter()
+                .filter(|(key, _)| key.as_str() != "frameResources")
+                .collect::<BTreeMap<_, _>>();
+            Some(fields_request_json(&semantic)?)
         };
-        if let (Some(revision), Some(key)) = (self.static_scene_revision(), request_key.as_ref()) {
-            if let Some(bytes) = self.frame_scene.reuse(&(revision, key.clone()), &fields)? {
+        let frame_fields_json = if self.frame_scene.scope.is_empty()
+            || !object.contains_key("prepareViewport")
+        {
+            None
+        } else {
+            let semantic = object
+                .iter()
+                .filter(|(key, _)| {
+                    key.as_str() != "frameResources"
+                        && !["gpuViewport", "width", "height"].contains(&key.as_str())
+                })
+                .collect::<BTreeMap<_, _>>();
+            Some(fields_request_json(&semantic)?)
+        };
+        let request_key =
+            if semantic_json.is_some() && object.get("animation").is_none_or(serde_json::Value::is_null)
+            {
+                let key = request_key_from_fields_json(
+                    curve_programs,
+                    child_lists,
+                    semantic_json.as_deref().unwrap_or("{}"),
+                );
+                (key.len() <= 65536).then_some(key)
+            } else {
+                None
+            };
+        if let (Some(revision), Some(key)) =
+            (self.static_scene_revision(), request_key.as_deref())
+        {
+            if let Some(bytes) = self
+                .frame_scene
+                .reuse(revision, key, object.get("frameResources"))?
+            {
                 self.frame_scene.clipped_pose_transport = clipped_pose_transport;
-                return self.deliver_scene_packet(&fields, bytes, 0., 0.);
+                return self.deliver_scene_packet(curve_u16, scene_lz4, bytes, 0., 0.);
             }
         }
         // Only the most recent successful exact request can short-circuit.
         // A different camera, invalidation or failure cannot revive an old
         // frame sequence, and no ACK dictionary participates in compilation.
         let previous = self.frame_scene.cached.take();
-        let previous_curves: Vec<_> = if curve_resources_requested(Some(&fields)) {
+        let previous_curves: Vec<_> = if curve_programs {
             if let Some(frame) = &previous {
                 frame
                     .resources
@@ -2202,20 +2274,18 @@ impl crate::Engine {
         };
         let previous_plan = previous.and_then(|frame| frame.flat_plan);
         self.frame_scene.compilations += 1;
-        let dense = match fields.get("gpuDensePaint") {
+        let dense = match object.get("gpuDensePaint") {
             None => false,
             Some(serde_json::Value::Bool(value)) => *value,
             _ => return Err("Invalid dense source paint option".into()),
         };
-        let compiler_fields = serde_json::Value::Object(
-            semantic
-                .into_iter()
-                .filter(|(k, _)| k.as_str() != "gpuDensePaint")
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        );
+        let serde_json::Value::Object(mut compiler_fields) = fields else {
+            unreachable!("validated object");
+        };
+        let frame_resources = compiler_fields.remove("frameResources");
+        compiler_fields.remove("gpuDensePaint");
         let compile_started = packet_clock();
-        let mut scene = self.compile_gpu_request_value(compiler_fields)?;
+        let mut scene = self.compile_gpu_request_value(serde_json::Value::Object(compiler_fields))?;
         accept(&scene)?;
         if dense
             && scene
@@ -2232,7 +2302,8 @@ impl crate::Engine {
         if self.frame_scene.scope.is_empty() {
             let raw = scene.into_packet()?;
             return self.deliver_scene_packet(
-                &fields,
+                curve_u16,
+                scene_lz4,
                 raw,
                 compile_ms,
                 packet_millis(encode_started),
@@ -2240,10 +2311,19 @@ impl crate::Engine {
         }
         self.frame_scene.pending_request = request_key
             .and_then(|key| self.static_scene_revision().map(|revision| (revision, key)));
-        let encoded = self.frame_scene.encode_with_curves(
+        let frame_fields = frame_fields_json
+            .as_deref()
+            .or(semantic_json.as_deref())
+            .unwrap_or("{}");
+        let frame_key = frame_key_from_fields_json(self.geo_revision, frame_fields);
+        let encoded = self.frame_scene.encode_prepared(
             scene,
-            Some(&fields),
-            self.geo_revision,
+            EncodeRequest {
+                frame_key,
+                frame_resources: frame_resources.as_ref(),
+                curve_programs,
+                child_lists,
+            },
             &previous_curves,
             previous_plan,
         );
@@ -2252,7 +2332,13 @@ impl crate::Engine {
         }
         self.reserve_render_cache_bytes();
         let raw = encoded?;
-        self.deliver_scene_packet(&fields, raw, compile_ms, packet_millis(encode_started))
+        self.deliver_scene_packet(
+            curve_u16,
+            scene_lz4,
+            raw,
+            compile_ms,
+            packet_millis(encode_started),
+        )
     }
 }
 

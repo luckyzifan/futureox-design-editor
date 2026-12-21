@@ -174,12 +174,36 @@ export async function renderHomeArtboardPreview(document: DesignDocument, signal
   return new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' })
 }
 
+const pendingPreviews = new Map<string, Promise<string | undefined>>()
+
+async function renderMissingHomePreview(entry: Pick<HomeEntry, 'id' | 'revision'>, read: () => Promise<DesignDocument | undefined>) {
+  const document = await read()
+  if (!document || document.id !== entry.id) return
+  const blob = await renderHomeArtboardPreview(document)
+  if (!blob) return
+  return rememberHomePreview(entry.id, entry.revision, blob)
+}
+
 export async function loadHomeArtboardPreview(entry: Pick<HomeEntry, 'id' | 'revision'>, read: () => Promise<DesignDocument | undefined>, signal?: AbortSignal) {
   const cached = cachedHomePreview(entry.id, entry.revision)
   if (cached) return cached
-  const document = await read()
-  if (signal?.aborted || !document || document.id !== entry.id) return
-  const blob = await renderHomeArtboardPreview(document, signal)
-  if (signal?.aborted || !blob) return
-  return rememberHomePreview(entry.id, entry.revision, blob)
+  if (signal) {
+    const document = await read()
+    if (signal.aborted || !document || document.id !== entry.id) return
+    const blob = await renderHomeArtboardPreview(document, signal)
+    if (signal.aborted || !blob) return
+    return rememberHomePreview(entry.id, entry.revision, blob)
+  }
+  // A quick Home filter/section/card switch can re-request the same revision
+  // while its worker is still rendering; share that one read/render pass.
+  const key = previewKey(entry.id, entry.revision)
+  const pending = pendingPreviews.get(key)
+  if (pending) return pending
+  const work = renderMissingHomePreview(entry, read)
+  pendingPreviews.set(key, work)
+  try {
+    return await work
+  } finally {
+    if (pendingPreviews.get(key) === work) pendingPreviews.delete(key)
+  }
 }

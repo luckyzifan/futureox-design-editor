@@ -1,5 +1,6 @@
 # 验证结论
 
+- [2026-12-22 桌面错误上报补全、批量清理、FFI 对齐与 GPU 包热路径](DESKTOP_ERROR_FFI_PACKET_20261222.zh-CN.md)（共享主机错误词表补齐/客户端启动与后台失败单行摘要、localEmptyTrash 单事务批量清理、Home 并发预览合并、DesktopSession 销毁清理、移动 FFI 不透明句柄对齐 fail-closed、GPU 帧包请求键借用/去深拷贝与显示预算缓存键借用；Rust FFI/packet、客户端/主机定向测试、typecheck、`verify-mobile-bindings`、仓库契约与真实 Electron 连续操作 5 项 + 产品回归 5 步通过；未测 Windows/Linux/Android/iOS 实机）
 - [2026-12-21 前端、原生 x86_64、着色器与存储热路径多语言优化](POLYGLOT_FRONTEND_NATIVE_PIPELINE_20261221.zh-CN.md)（`sceneRgb`/选择缓存/JSON 提升/Inspector 切片/进度 IPC 合并、字节盒/帐篷前缀着色器 8KiB 工作组与重复加载、x86_64 SSE2 合成/Q12/直读、foldhash/Fx 映射、字体测量 scratch 且大型 JSON 非改名编辑跳过导航重建；Rosetta 2 对拍 0 差异，未测真实 Intel/AMD/Electron 帧时）
 - [2026-12-22 深层热路径优化：原生扫描/差分、字体/阴影/栅格与 GPU 前端缓存](ROUND5_DEEP_HOTPATH_20261222.zh-CN.md)（零分配 lattice/水平滤镜、冻结 ramp/plan 缓存、Node UTF-8 保存跳过重复 isUtf8、C11/C++17 movemask+ctz 扫描与 diff、font 借用/懒克隆、foldhash compositor 与克隆消除、线程本地 RasterWorkspace、源位图 LUT/不可变借用；交叉编译 38 目标、Rosetta x86 对拍与前端测试通过，未做真实 Intel/Electron 帧时验收）
 Markdown 结论记录一次实际运行能够支持的范围。复现入口见[本地测试使用方式](../../testing/README.md)，提交标准见[贡献指南](../../CONTRIBUTING.md)。

@@ -70,6 +70,7 @@ import { CanvasSceneSnapshots, sourceScene } from './canvas-scene-snapshots'
 import { subscribeMemoryReclaim } from './kernel/memory-reclaim-bus'
 import { StartupPreview } from './StartupPreview'
 import type { StartupPreview as StartupPixels, PreviewPixels } from './startup-preview'
+import { reportEditingHistoryWarmFailure, reportStartupPreviewSaveError } from './local-diagnostics'
 import { CanvasEditPreview, type RetainedMoveControl } from './CanvasEditPreview'
 import { CanvasOverview } from './CanvasOverview'
 import { CanvasScrollbars } from './CanvasScrollbars'
@@ -724,7 +725,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       try { editor.warmEditingHistory(document, session) }
-      catch (error) { console.warn('[editing-history] 预热未完成', error) }
+      catch (error) { reportEditingHistoryWarmFailure(error) }
     }
     timer = setTimeout(warm, 200)
     return () => { cancelled = true; clearTimeout(timer) }
@@ -763,7 +764,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (cancelled || !image || image.size > 1_048_576 || editor.state.doc !== snapshot) return
         lastCapturedPreviewRef.current = { docId: snapshot.id, version, pageId }
         void onCapturePreview(snapshot, version, { image, pageId, view: { ...view },
-          width: size.width, height: size.height, background }).catch(error => console.warn('[startup-preview] 保存预览失败', error))
+          width: size.width, height: size.height, background }).catch(error => reportStartupPreviewSaveError(error))
       }, 'image/webp', .85)
     }, 600)
     return () => { cancelled = true; clearTimeout(timer) }

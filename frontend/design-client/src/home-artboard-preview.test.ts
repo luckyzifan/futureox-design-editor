@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
-import { beforeAll, expect, test } from 'vitest'
+import { beforeAll, expect, test, vi } from 'vitest'
 import { documentFromHomeTemplate } from './home-templates'
-import { homeArtboardTarget, renderHomeArtboardPreview } from './home-artboard-preview'
+import { cachedHomePreview, clearHomePreviewCache, homeArtboardTarget, loadHomeArtboardPreview, renderHomeArtboardPreview } from './home-artboard-preview'
 import { initializePicking } from './kernel/picking'
 
 beforeAll(async () => initializePicking({
@@ -19,4 +19,27 @@ test('the first artboard preview is a real PNG of that frame, not a file icon', 
   const height = view.getUint32(20)
   expect(width).toBeGreaterThan(32)
   expect(height).toBeGreaterThan(width)
+}, 60_000)
+
+test('concurrent Home preview loads for one revision share one read and render', async () => {
+  const document = documentFromHomeTemplate('ios')
+  const entry = { id: document.id, revision: 1 }
+  let reads = 0
+  let urls = 0
+  const create = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:home-${++urls}`)
+  const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  try {
+    const [first, second] = await Promise.all([
+      loadHomeArtboardPreview(entry, async () => { reads += 1; return document }),
+      loadHomeArtboardPreview(entry, async () => { reads += 1; return document }),
+    ])
+    expect(first).toBe(second)
+    expect(reads).toBe(1)
+    expect(urls).toBe(1)
+    expect(cachedHomePreview(entry.id, entry.revision)).toBe(first)
+  } finally {
+    create.mockRestore()
+    revoke.mockRestore()
+    clearHomePreviewCache()
+  }
 }, 60_000)

@@ -1,4 +1,5 @@
 import { desktopPet } from './desktop-pet'
+import { createBoundedFailureReporter } from './bounded-error'
 import { browserDiagnosticAdapter, classifyDiagnostic, createDiagnosticStore, installDiagnosticHooks, isCancelledDiagnostic, type DiagnosticAdapter } from '../../design-desktop/src/diagnostic-store.mjs'
 
 // Identical schema/UI on both hosts; Electron uses a fixed app-owned local file.
@@ -26,3 +27,22 @@ export function startLocalDiagnostics() {
   const removeDesktop = desktop?.onError?.(error => recordLocalError('desktop', error))
   return () => { remove(); removeDesktop?.() }
 }
+
+// Shared bounded reporters for startup and background failures: one concise
+// console line per window and one deduplicated local diagnostic record.
+export const reportStartupPreviewReadError = createBoundedFailureReporter({
+  label: '[startup-preview] 读取预览失败',
+  record: error => { recordLocalError('storage', error, 'STORAGE_ERROR') },
+})
+export const reportStartupPreviewSaveError = createBoundedFailureReporter({
+  label: '[startup-preview] 保存预览失败',
+  record: error => { recordLocalError('storage', error, 'STORAGE_ERROR') },
+})
+export const reportAutomationBootstrapFailure = createBoundedFailureReporter({
+  label: 'Local automation bootstrap failed',
+  record: error => { recordLocalError('automation', error, 'OPERATION_FAILED') },
+})
+export const reportEditingHistoryWarmFailure = createBoundedFailureReporter({
+  label: '[editing-history] 预热未完成',
+  record: error => { recordLocalError('workspace', error, 'OPERATION_FAILED') },
+})
