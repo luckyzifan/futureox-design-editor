@@ -351,7 +351,17 @@ export function assertPluginBundle(bundle: PluginBundle) {
   if (bundle.ui !== (Object.hasOwn(files, 'main') ? files.main : null))
     throw new PluginApiError('invalid_plugin', 'Default plugin UI must match the manifest')
   let remaining = PLUGIN_LIMITS.uiBytes
-  for (const [name, path] of entries) remaining -= assertPluginSource(files[name], path, remaining)
+  const seenPaths = new Map<string, string>()
+  for (const [name, path] of entries) {
+    const seen = seenPaths.get(path)
+    if (seen !== undefined) {
+      if (files[name] !== seen)
+        throw new PluginApiError('invalid_plugin', 'Plugin UI files sharing a path must match')
+      continue
+    }
+    remaining -= assertPluginSource(files[name], path, remaining)
+    seenPaths.set(path, files[name])
+  }
 }
 
 export function pluginUiPaths(manifest: PluginManifest) {

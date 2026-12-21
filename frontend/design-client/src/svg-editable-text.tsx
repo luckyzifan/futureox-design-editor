@@ -4,9 +4,10 @@ import { kernelTextLayout } from './kernel/picking'
 import { cssFontStyle } from './svg-font-face'
 
 export const EDITABLE_TEXT_WARNING = 'Editable SVG references font families without embedding fonts. Missing fonts, fallback, shaping and browser layout can change appearance; use outlines for visual fidelity.'
+const EDITABLE_RUN_COLOR_RE = /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|color\(\s*(?:srgb|display-p3)\s+-?(?:\d+\.?\d*|\.\d+)\s+-?(?:\d+\.?\d*|\.\d+)\s+-?(?:\d+\.?\d*|\.\d+)(?:\s*\/\s*(?:\d+\.?\d*|\.\d+)%?)?\s*\))$/i
 function supported(n: DesignNode) {
   const s = n.textStyle
-  if (n.textRuns?.some(r => r.color && !/^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(r.color))) throw new Error('Editable SVG run colors require hexadecimal colors')
+  if (n.textRuns?.some(r => r.color && !EDITABLE_RUN_COLOR_RE.test(r.color.trim()))) throw new Error('Editable SVG run colors require hexadecimal or CSS Color 4 sRGB/Display P3 colors')
   if (n.textPath || s?.writingMode === 'vertical' || s?.features?.length || s?.variations?.length || s?.align === 'justify' || (s?.textCase && s.textCase !== 'original') || n.textRuns?.some(r => r.paragraph?.align === 'justify' || r.link || (r.textCase && r.textCase !== 'original')))
     throw new Error('Editable SVG does not support text paths, vertical/justified text, OpenType overrides, case transforms or links; use outlines')
   if (n.fills.filter(p => p.visible).length !== 1 || n.strokes.some(s => s.visible)) throw new Error('Editable SVG requires one visible text fill and no text strokes; use outlines')
@@ -15,7 +16,14 @@ export function EditableSvgText({ n, fonts, paintProps }: { n: DesignNode; fonts
   supported(n)
   const family = (id = 'default') => id === 'default' ? 'Noto Sans SC' : fonts?.[id]?.family || id
   const cssFamily = (id?: string) => [id || n.textStyle?.fontId || 'default', ...(n.textStyle?.fallbacks || []), 'default'].filter((id,index,ids)=>ids.indexOf(id)===index).map(id => JSON.stringify(family(id))).join(', ') + ', sans-serif'
-  const layout = kernelTextLayout(n)
+  const layoutNode = {
+    ...n,
+    fills: [],
+    strokes: [],
+    effects: [],
+    textRuns: n.textRuns?.map(({ color: _color, ...rest }) => rest),
+  }
+  const layout = kernelTextLayout(layoutNode)
   const metadata = JSON.stringify({ text: n.text, fontSize: n.fontSize, textStyle: n.textStyle, textRuns: n.textRuns, width: n.width, height: n.height, fontFamilies: Object.fromEntries(['default', n.textStyle?.fontId || 'default', ...(n.textStyle?.fallbacks || []), ...(n.textRuns || []).map(r=>r.fontId || 'default')].map(id=>[id,family(id)])) })
   const nodeFontId = n.textStyle?.fontId || 'default'
   // The embedded face metadata wins over guessing from the family name, so
@@ -78,6 +86,10 @@ export function readEditableSvgText(el: Element, target: DesignNode, fonts: Desi
   // ending-truncation (37) text. Use the newest schema for this admission
   // probe; the target document keeps its authored version.
   const doc = blank(); doc.schemaVersion = 39; doc.fonts = fonts; doc.nodes[probe.id] = probe; doc.pages[0].children = [probe.id]
+  if (probe.textRuns?.some(r => r.color && /^color\(\s*(?:display-p3|srgb)\b/i.test(r.color.trim()))) {
+    doc.colorManagement = { documentSpace: 'display-p3', compositingSpace: 'display-p3', referenceWhiteNits: 203, peakLuminanceNits: 203 }
+    delete doc.rasterProfile
+  }
   validateDocument(doc); supported(probe)
   if (el.textContent !== probe.text.replace(/\n/g,'')) throw new Error('Editable SVG text content does not match its model')
   for (const key of allowed) if (Object.hasOwn(value,key)) (target as unknown as Record<string,unknown>)[key] = (probe as unknown as Record<string,unknown>)[key]

@@ -9,9 +9,12 @@ export function outlineMaskForRendering(node:DesignNode,inherited=false):DesignN
  if(!shape&&!inherited&&(!node.mask||node.maskType!=='outline'))return node
  const cached=derived.get(node);if(cached)return cached
  const white:Paint={id:'outline',kind:'solid',color:'#ffffff',opacity:1,visible:true,blend:'normal',angle:0,stops:[],fit:'cover'}
- const result:DesignNode={...node,fills:shape||node.fills.some(p=>p.visible&&p.opacity>0)?[white]:[],
+ const hasFill=node.fills.some(p=>p.visible&&p.opacity>0)
+ const hasStroke=node.strokes.some(s=>s.visible&&s.width>0&&s.paint.visible&&s.paint.opacity>0)
+ const bareOutline=node.mask&&node.maskType==='outline'&&!hasFill&&!hasStroke&&node.children.length===0
+ const result:DesignNode={...node,fills:shape||hasFill||bareOutline?[white]:[],
   strokes:shape?[]:node.strokes.map(s=>({...s,visible:s.visible&&s.paint.visible&&s.paint.opacity>0,paint:white})),
-  effects:[],sketchFade:undefined,opacity:shape||node.opacity>0?1:0,blend:'normal',textRuns:node.textRuns?.map(r=>({...r,color:undefined}))}
+  effects:[],sketchFade:undefined,opacity:shape||bareOutline||node.opacity>0?1:0,blend:'normal',textRuns:node.textRuns?.map(r=>({...r,color:undefined}))}
  derived.set(node,result);return result
 }
 

@@ -72,7 +72,7 @@ export type SourceWorkspace = {
 }
 /** Source storage owns the full archive and commits only its admitted workset.
  * UI is the ordinary App workbench; no separate Canvas/Inspector implementation. */
-export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentEditor,onExit,onWindowClose,renderWorkbench,onInitialOpening,outerOpeningOverlayActive}:{bridge:LargeDocumentBridge;initialFile?:File;initialResult?:DesktopResult<LargeDocumentStatus>;parentEditor:Editor;onExit:(file?:File)=>void;onWindowClose:(requestId:string)=>Promise<void>;renderWorkbench:(source:SourceWorkspace)=>ReactNode;onInitialOpening?:(stage:DocumentOpeningStage)=>void;outerOpeningOverlayActive?:boolean}) {
+export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentEditor,onExit,onWindowClose,onPrepareWindowClose,renderWorkbench,onInitialOpening,outerOpeningOverlayActive}:{bridge:LargeDocumentBridge;initialFile?:File;initialResult?:DesktopResult<LargeDocumentStatus>;parentEditor:Editor;onExit:(file?:File)=>void;onWindowClose:(requestId:string)=>Promise<void>;onPrepareWindowClose?:(requestId:string)=>Promise<boolean>;renderWorkbench:(source:SourceWorkspace)=>ReactNode;onInitialOpening?:(stage:DocumentOpeningStage)=>void;outerOpeningOverlayActive?:boolean}) {
   const { locale, tr } = useProfessionalDialogText()
   const { uiMode } = useInterfacePreferences()
   const boardNoun = uiMode === 'sketch' ? (locale === 'en' ? 'Artboard' : '画框') : tr('画板')
@@ -820,12 +820,17 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     })
     const key=(event:KeyboardEvent)=>{if(event.defaultPrevented||event.isComposing||event.repeat||!(event.metaKey||event.ctrlKey)||event.key.toLowerCase()!=='s')return;event.preventDefault();if(event.shiftKey)void exportFile();else void saveSource()}
     window.addEventListener('keydown',key)
-    const close=desktop?.onCloseRequested(async ({requestId})=>{
+    const close=desktop?.onCloseRequested(async ({requestId,intent})=>{
       // A preview can be ready before the source reader releases its slot.
       // Wait only for read-only work, never for an arbitrary edit or export.
       const rejectClose=()=>desktop.respondToClose({requestId,allow:false}).catch(()=>{
         if(alive.current)setError('未能确认关闭请求，当前工作区已保留。')
       })
+      if(intent==='tab'){
+        await rejectClose()
+        void leave()
+        return
+      }
       if(busyRef.current && !activeRef.current && (openingSource.current || preparingOverview.current || detailRunning.current)){
         const ready=await new Promise<boolean>(resolve=>{
           closeAfterRead.current?.(false)
@@ -846,7 +851,12 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       }
       let handedOff=false
       await afterAutosave(async()=>{
+        void desktop.acknowledgeClose?.({requestId,state:'saving'}).catch(()=>{})
         await save()
+        if(onPrepareWindowClose){
+          const approved=await onPrepareWindowClose(requestId)
+          if(!approved){handedOff=true;return}
+        }
         if(statusRef.current)admitted(await bridge.close(request()))
         flushSync(onExit)
         await onWindowClose(requestId)
@@ -855,12 +865,12 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       if(!handedOff)await rejectClose()
     })
     return()=>{off?.();close?.();window.removeEventListener('keydown',key)}
-  },[editor,bridge,onExit,onWindowClose])
+  },[editor,bridge,onExit,onWindowClose,onPrepareWindowClose])
   const history=(kind:'undo'|'redo')=>run(async()=>{
     await save();requireCleanCanvas()
     const next=admitted(await bridge[kind](request()))
     requireCleanCanvas();updateStatus(next);invalidateCanvas()
-    if(nativeSnapshotRef.current){setOverview(false);await enterOverview()}
+    if(nativeSnapshotRef.current || (next.format==='sketch' && typeof bridge.canvasSnapshot==='function')){setOverview(false);await enterOverview()}
   },true)
   const openFile=(file:File)=>afterAutosave(async()=>{
     await save()

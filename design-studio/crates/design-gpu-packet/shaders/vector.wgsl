@@ -1629,7 +1629,7 @@ fn sketchMotionStage(p:vec2<f32>)->vec4<f32>{
 }
 fn motionBlurPixel(p:vec2<f32>)->vec4<f32>{
  if(u(9).w>0.){return sketchMotionStage(p);}
- let header=motionKernelTap(0u);let tapCount=min(u32(max(header.x,0.)),256u);var sum=vec4<f32>(0);
+ let header=motionKernelTap(0u);let tapCount=min(u32(max(header.x,0.)),4096u);var sum=vec4<f32>(0);
  for(var i=0u;i<tapCount;i=i+1u){let tap=motionKernelTap(1u+2u*i);let weight=motionKernelTap(2u+2u*i).x;
   sum=addRN4(sum,mulRN4(motionSample(p,tap),vec4<f32>(weight)));
  }

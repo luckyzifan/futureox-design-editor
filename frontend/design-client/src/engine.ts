@@ -29,6 +29,17 @@ import { uprightTransformPatches } from './text-transform'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { layerExpanded } from './layer-tree'
+
+/** Authoritative check matching Rust `individual_stroke::stroke_has_ink`. */
+export function strokeHasInk(target: Pick<DesignNode, 'kind' | 'network' | 'strokeWeights'>, s: DesignNode['strokes'][number]): boolean {
+  if (!s.visible) return false
+  const supportsSides = (target.kind === 'rectangle' || target.kind === 'frame' || target.kind === 'section') && !target.network
+  if (supportsSides) {
+    const weights = s.sideWeights ?? target.strokeWeights
+    if (weights) return weights.some(w => w > 0)
+  }
+  return s.width > 0
+}
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
@@ -83,6 +94,7 @@ import { hasInvalidMotionPathTrim } from './motion-tracks'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
+import { remapCopiedConnector } from './clipboard-core'
 import { editableNetwork } from './editable-network'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, SKETCH_PENCIL_COLOR, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
@@ -119,6 +131,7 @@ import {
   kernelBounds,
   kernelHitWorld,
   kernelFillWorld,
+  kernelStrokeContours,
   kernelLayout,
   kernelPrepareVectorOffset,
   pageLimitedEditIds,
@@ -292,7 +305,7 @@ export type View = { x: number; y: number; zoom: number }
 export type PickSnapshot = { document: DesignDocument; pageId: string }
 export type EditorState = {
   commentSelection?: string
-  commentDraft?: {position:Point;nodeId?:string;kind:'comment'|'annotation'}
+  commentDraft?: {position:Point;nodeId?:string;pageId?:string;kind:'comment'|'annotation'}
   doc: DesignDocument
   page: string
   selection: string[]
@@ -2750,13 +2763,32 @@ export class Editor {
       const breakAt = parent.children.findIndex((child, index) =>
         index > maskAt && rendered.nodes[child]?.maskChain === 'break')
       const maskedByParent = breakAt < 0 || at < breakAt
+      const hitMaskGeometry = () => {
+        if (legacyShape(mask)) {
+          return pointInContours(apply(inverse(matrixFor(mask.id)), p), contours(mask))
+        }
+        const maskMatrix = matrixFor(mask.id)
+        const hasVisibleFill = mask.fills.some(f => f.visible && f.opacity > 0)
+        const hasVisibleStroke = mask.strokes.some(s => s.visible && s.width > 0 && s.paint.visible && s.paint.opacity > 0)
+        const shapeMask = mask.maskType === 'shape'
+        const bareOutline = mask.maskType === 'outline' && !hasVisibleFill && !hasVisibleStroke
+        const testFill = shapeMask || bareOutline || hasVisibleFill || (!hasVisibleStroke && mask.children.length > 0)
+        const testStroke = !shapeMask && hasVisibleStroke
+        if (testFill && kernelFillWorld(mask, p, maskMatrix, viewZoom)) return true
+        if (testStroke) {
+          const strokeContours = kernelStrokeContours(mask)
+          if (strokeContours.length) {
+            const localPt = apply(inverse(maskMatrix), p)
+            if (strokeContours.some(group => pointInContours(localPt, group))) return true
+          }
+        }
+        return false
+      }
       const result =
         maskedByParent &&
         ((!outline && mask.opacity <= 0) ||
           (!outline && isEmptyLeafAlphaMask(mask)) ||
-          (legacyShape(mask)
-            ? !pointInContours(apply(inverse(matrixFor(mask.id)), p), contours(mask))
-            : !kernelFillWorld(mask, p, matrixFor(mask.id), viewZoom)))
+          !hitMaskGeometry())
       excludedMask.set(id, result)
       return result
     }
@@ -3288,8 +3320,19 @@ export class Editor {
   }
   swapInstance(id: string, target: string, keepSize?:boolean) {
     const {uiMode,locale}=interfacePreference.getSnapshot()
-    return this.change('替换组件实例', (d) => Components.swapInstance(d, id, target,
-      uiMode==='sketch' ? locale : undefined, uiMode==='sketch' ? keepSize : undefined))
+    return this.change('替换组件实例', (d) => {
+      if (uiMode === 'sketch') {
+        const node = d.nodes[id]
+        const owner = node?.instanceOrigin ? d.nodes[node.instanceOrigin.owner] : undefined
+        const source = owner?.instance ? d.nodes[owner.instance.componentId] : undefined
+        const sourceChild = node?.instanceOrigin ? Components.instanceDescendantSource(d, id) : undefined
+        if (source && sourceChild && sketchSourceDisabledFields(d, source, sourceChild.id).has('symbolID')) {
+          throw new Error(locale === 'en' ? 'This symbol override is disabled' : '此嵌套组件已禁用覆写')
+        }
+      }
+      Components.swapInstance(d, id, target,
+        uiMode==='sketch' ? locale : undefined, uiMode==='sketch' ? keepSize : undefined)
+    })
   }
   declareComponentSlot(targetId: string, name: string) {
     this.change('声明内容插槽', d => { ComponentSlots.declareSlot(d, targetId, name) })
@@ -3328,9 +3371,21 @@ export class Editor {
     )
   }
   setSketchTextOverride(childId: string, value: string, options?: { explicitBlank?: boolean }) {
+    const { uiMode, locale } = interfacePreference.getSnapshot()
     this.change(
       !options?.explicitBlank && value === '' ? '重置实例文字覆写' : '覆盖实例文字',
-      (d) => Components.applySketchTextOverride(d, childId, value, options),
+      (d) => {
+        if (uiMode === 'sketch') {
+          const child = d.nodes[childId]
+          const owner = child?.instanceOrigin ? d.nodes[child.instanceOrigin.owner] : undefined
+          const source = owner?.instance ? d.nodes[owner.instance.componentId] : undefined
+          const sourceChild = child?.instanceOrigin ? Components.instanceDescendantSource(d, childId) : undefined
+          if (source && sourceChild && sketchSourceDisabledFields(d, source, sourceChild.id).has('stringValue')) {
+            throw new Error(locale === 'en' ? 'This text override is disabled' : '此文本已禁用覆写')
+          }
+        }
+        Components.applySketchTextOverride(d, childId, value, options)
+      },
     )
   }
   addVariant(id = this.state.selection[0]) {
@@ -3953,12 +4008,14 @@ export class Editor {
     document.schemaVersion = content.document.schemaVersion
     document.colorManagement = cloneValue(content.document.colorManagement)
     document.rasterProfile = content.document.rasterProfile
+    const includedIds = new Set(Object.keys(content.nodes))
     const ids = new Map(Object.keys(content.nodes).map(id => [id, id]))
     const dependencies = Components.importClipboardDependencies(document, content.document, clipboardDependencyNodes(Object.values(content.nodes), semantics), ids)
     for (const [id, original] of Object.entries(content.nodes)) {
       const n = cloneValue(original)
       Components.remapReferences(n, dependencies.nodeIds, content.document)
       remapDesignDependencies(n, dependencies.designSystem)
+      remapCopiedConnector(n, content.document, includedIds, dependencies.nodeIds)
       for (const key of sketchInheritedCopyBindings) {
         const binding = readSketchNodeBinding(content.document, original, key)
         if (binding !== undefined) setSketchNodeBinding(document, n, key, binding)
@@ -4319,6 +4376,7 @@ export class Editor {
       if (!inPlace && !position) this.duplicateOffset += 10
       return
     }
+    const includedIds = new Set(Object.keys(content.nodes))
     const ids = new Map(Object.keys(content.nodes).map((id) => [id, uid()]))
     const roots = content.roots.map((id) => ids.get(id)!)
     const pastedSelection: string[] = []
@@ -4335,6 +4393,7 @@ export class Editor {
           const n = cloneValue(source)
           Components.remapReferences(n, dependencies.nodeIds, content.document)
           remapDesignDependencies(n, dependencies.designSystem)
+          remapCopiedConnector(n, content.document, includedIds, ids, delta)
           if (n.instanceOrigin && source.instanceOrigin)
             n.instanceOrigin.owner = ids.get(source.instanceOrigin.owner) || n.instanceOrigin.owner
           n.id = ids.get(id)!
@@ -5077,7 +5136,7 @@ export class Editor {
     const outlineStyles = ids.flatMap((id) => {
       const node = d.nodes[id]
       const strokes = node.strokes
-        .filter((s) => s.visible && s.width > 0)
+        .filter((s) => strokeHasInk(node, s))
         .map((s) => ({ node, paint: s.paint }))
       if (strokes.length || !node.vectorBrush) return strokes
       const paint = node.fills.find((fill) => fill.visible)
@@ -5133,7 +5192,9 @@ export class Editor {
         }
         for (const [index, contours] of results.entries()) {
           if (!contours.length) continue
-          const { node: source, paint } = outlineStyles[index]
+          const style = outlineStyles[index]
+          if (!style) continue
+          const { node: source, paint } = style
           // Bake the contour in source-local space so its original transform
           // still scales/rotates effects after conversion.
           const toLocal = inverse(worldMatrix(d, source.id, parents))
@@ -5150,10 +5211,12 @@ export class Editor {
           outline.transform = multiply(source.transform, outline.transform)
           parts.get(source.id)!.push(outline)
         }
+        const outlinedSourceIds = new Set(outlineStyles.map((s) => s.node.id))
         const roots = new Map<string, DesignNode[]>()
         const additions: DesignNode[] = []
         for (const id of ids) {
           const source = d.nodes[id], children = parts.get(id)!
+          if (!children.length && !outlinedSourceIds.has(id)) continue
           if (children.length > 1 || (children.length && source.effects.some((e) => e.visible))) {
             // Effects sample the original shape, not the union of outlined
             // strokes. Keep its exact primitive/path on the paint-free wrapper.
@@ -5198,16 +5261,22 @@ export class Editor {
             roots.set(id, children)
           }
         }
+        if (!roots.size) {
+          this.notify('所选图层没有可轮廓化的描边')
+          return
+        }
         this.change('矢量几何运算', (next) => {
           const remove = (id: string) => {
             for (const child of next.nodes[id]?.children || []) remove(child)
             delete next.nodes[id]
           }
           for (const id of ids) {
+            const replacement = roots.get(id)
+            if (!replacement) continue
             const nodeParent = parents.get(id)!
             const list = next.nodes[nodeParent]?.children || next.pages.find((p) => p.id === nodeParent)!.children
             const at = list.indexOf(id)
-            if (at >= 0) list.splice(at, 1, ...roots.get(id)!.map((n) => n.id))
+            if (at >= 0) list.splice(at, 1, ...replacement.map((n) => n.id))
             remove(id)
           }
           for (const n of additions) next.nodes[n.id] = n

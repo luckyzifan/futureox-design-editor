@@ -393,7 +393,7 @@ impl Writer<'_> {
         // markerUnits maps one viewBox unit to one stroke width, matching the
         // kernel's width-derived marker geometry. `auto-start-reverse` turns
         // the end marker around at the start endpoint.
-        let common = "viewBox=\"-3 -2 3 4\" markerWidth=\"3\" markerHeight=\"4\" refX=\"0\" refY=\"0\" orient=\"auto-start-reverse\" markerUnits=\"strokeWidth\"";
+        let common = "viewBox=\"-3.5 -2 5.5 4\" markerWidth=\"5.5\" markerHeight=\"4\" refX=\"0\" refY=\"0\" orient=\"auto-start-reverse\" markerUnits=\"strokeWidth\" overflow=\"visible\"";
         let _ = writeln!(
             self.defs,
             "  <marker id=\"fx-marker-arrow\" {common}><path d=\"M -3 -1 L 0 0 L -3 1\" fill=\"none\" stroke=\"context-stroke\" stroke-width=\"1\"/></marker>"

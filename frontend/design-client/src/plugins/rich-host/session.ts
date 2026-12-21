@@ -205,11 +205,16 @@ export type PluginSession = ReturnType<typeof createPluginSession>
 
 export function createPluginSession(editor: Editor, options: PluginSessionOptions) {
   const formatSketchDate = options.sketchCompatibility ? createSketchDateFormat(options.locale ?? 'en-US') : null
-  // Host-owned undo grouping: one plugin turn merges its committed mutations
-  // into one editor undo entry until commitUndo/closePlugin/end of turn.
+  // Host-owned undo grouping: one plugin run merges its committed mutations
+  // into one editor undo entry until commitUndo/closePlugin/visible UI turn boundary.
   let undoGroupTail: CommittedEditReceipt | undefined
+  let turnRollbackTail: CommittedEditReceipt | undefined
   const amendLastForMutation = () => undoGroupTail
-  const noteMutationCommitted = (receipt: CommittedEditReceipt | undefined) => { undoGroupTail = receipt }
+  const noteMutationCommitted = (receipt: CommittedEditReceipt | undefined) => {
+    const continuingCompletedTurn = undoGroupTail !== undefined && turnRollbackTail === undefined
+    undoGroupTail = receipt
+    if (!continuingCompletedTurn) turnRollbackTail = receipt
+  }
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
     ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
@@ -255,6 +260,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const sessionId = editor.sessionGeneration
   const commands: Command[] = []
   const notifications: string[] = []
+  const pendingNotifications: string[] = []
   const logs: string[] = []
   let ui: PluginUiState | null = null
   let uiShown = false
@@ -1286,10 +1292,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return ops
   }
   function flushQueued() {
-    if (flushing || (!commands.length && !pluginStoreDirty && !pendingExpanded.size)) return
+    if (flushing || (!commands.length && !pluginStoreDirty && !pendingNotifications.length && !pendingExpanded.size)) return
     flushing = true
     const list = commands.splice(0)
     const dirty = pluginStoreDirty
+    const queuedNotices = pendingNotifications.splice(0)
     const pending = [...pendingFonts.values()]
     const nextPageSelections = new Map(pageSelections)
     const nextPrecompensated = new Set(flushedGroupPrecompensated)
@@ -1298,6 +1305,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       ops.push(...compile(list, editor.state.page, nextPageSelections, nextPrecompensated))
       if (dirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
       if (ops.length) batch(ops)
+      for (const message of queuedNotices) {
+        notifications.push(message)
+        editor.notify(message)
+        options.hooks?.onNotify?.(message)
+      }
       flushedGroupPrecompensated.clear()
       for (const id of nextPrecompensated) flushedGroupPrecompensated.add(id)
       if (pendingExpanded.size) {
@@ -1322,6 +1334,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       dropPendingFontState(pending.map(font => font.id))
       // Never re-queue a failed batch onto commands[]; clear transient preview so
       // subsequent valid writes in a try/catch block can proceed cleanly.
+      pendingNotifications.length = 0
       pendingExpanded.clear()
       pluginStoreDirty = false
       workingPreview.clear()
@@ -1329,9 +1342,23 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       throw error
     } finally { flushing = false }
   }
-  /** Flush the current turn and end its undo group (runtime turn boundary). */
+  /** Flush the current turn. Visible UI turns close their undo group so each
+   * user-initiated panel interaction is its own undo step; hidden worker UIs
+   * (`visible: false` or collapsed zero-height) keep the undo group open across
+   * message handshakes until `commitUndo()`, `closePlugin()`, or an intervening
+   * editor edit (#4540). */
   function flush() {
-    try { flushQueued() } finally { undoGroupTail = undefined }
+    try { flushQueued() } finally {
+      turnRollbackTail = undefined
+      if (!ui || (ui.visible && ui.height > 0)) undoGroupTail = undefined
+    }
+  }
+  /** Flush queued edits and explicitly seal the current undo group. */
+  function commitUndo() {
+    try { flushQueued() } finally {
+      turnRollbackTail = undefined
+      undoGroupTail = undefined
+    }
   }
   /** Direct plugin document edits (annotations) share the same host undo group. */
   function changeDocument(label: string, change: (draft: DesignDocument) => void) {
@@ -1916,6 +1943,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (closed) return
       closed = true
       closeMessage = ''
+      turnRollbackTail = undefined
+      undoGroupTail = undefined
       timers.clear()
       options.hooks?.onClose?.('')
     },
@@ -1925,8 +1954,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const droppedFonts = [...pendingFonts.keys()]
       pendingFonts.clear()
       dropPendingFontState(droppedFonts)
-      if (undoGroupTail) editor.rollbackCommittedEdit(undoGroupTail)
+      if (turnRollbackTail) editor.rollbackCommittedEdit(turnRollbackTail)
+      turnRollbackTail = undefined
       undoGroupTail = undefined
+      pendingNotifications.length = 0
       pendingExpanded.clear()
       flushedGroupPrecompensated.clear()
       pluginStoreDirty = false
@@ -2034,13 +2065,19 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'notify') {
         const message = shortText(body.message ?? '', 'notify', PLUGIN_LIMITS.notifyChars)
-        notifications.push(message)
-        editor.notify(message)
-        options.hooks?.onNotify?.(message)
+        if (options.sketchCompatibility) {
+          // Defer Sketch command notifications until the turn commits so a
+          // later failure/rollback never shows a premature success toast (#4565).
+          pendingNotifications.push(message)
+        } else {
+          notifications.push(message)
+          editor.notify(message)
+          options.hooks?.onNotify?.(message)
+        }
         return null
       }
       if (op === 'close') {
-        flush()
+        commitUndo()
         closed = true
         timers.clear()
         closeMessage = shortText(body.message ?? '', 'closePlugin', PLUGIN_LIMITS.notifyChars)
@@ -2109,7 +2146,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         codegenRefresh = true
         return null
       }
-      if (op === 'commitUndo') { flush(); return null }
+      if (op === 'commitUndo') { commitUndo(); return null }
       if (op === 'showUI') {
         const html = typeof body.html === 'string' ? body.html : options.uiHtml
         if (!html) throw new PluginApiError('missing_ui', 'showUI needs HTML or a manifest ui file')

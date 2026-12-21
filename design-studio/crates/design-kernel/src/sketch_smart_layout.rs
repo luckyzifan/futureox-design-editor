@@ -64,6 +64,9 @@ pub(crate) struct ArchivedChild {
     /// the measured box without a user edit, so only the string is compared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Optional authored font size for Hug text edit detection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {
@@ -241,14 +244,58 @@ impl SmartLayoutCache {
     }
 
     #[inline]
-    pub(crate) fn reflow(&self, doc: &mut Document, id: &str) {
+    pub(crate) fn active_axis(&self, id: &str) -> Option<usize> {
+        self.by_node.get(id).map(|cached| cached.plan.axis)
+    }
+
+    #[inline]
+    pub(crate) fn reflow(&self, doc: &mut Document, id: &str) -> bool {
         if self.by_node.is_empty() {
-            return;
+            return false;
         }
         let Some(cached) = self.by_node.get(id) else {
-            return;
+            return false;
         };
-        reflow_with_plan(doc, id, &cached.model, &cached.plan);
+        reflow_with_plan(doc, id, &cached.model, &cached.plan)
+    }
+
+    /// True when at least one direct child of `id` differs from the Smart Layout
+    /// baseline (text/visibility/size/font-style override or roster edit),
+    /// independent of the container's own extent. Used to distinguish a Smart
+    /// Layout reflowed symbol instance from a manually resized instance (#4567).
+    pub(crate) fn children_changed(&self, doc: &Document, id: &str) -> bool {
+        if self.by_node.is_empty() {
+            return false;
+        }
+        let Some(cached) = self.by_node.get(id) else {
+            return false;
+        };
+        let Some(node) = doc.nodes.get(id) else {
+            return false;
+        };
+        if node.graphic
+            || node
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+            || !identity_rows(node)
+        {
+            return false;
+        }
+        let (baseline_to_child, matched_count) =
+            match_baseline_children(doc, &node.children, &cached.model);
+        let axis = cached.plan.axis;
+        let declared = cached.model.axis as usize;
+        children_differ_from_baseline(
+            doc,
+            node,
+            &node.children,
+            &cached.model,
+            &baseline_to_child,
+            matched_count,
+            axis,
+            declared,
+        )
     }
 }
 
@@ -323,6 +370,16 @@ pub(crate) fn model_from_layer(layer: &Value) -> Option<String> {
                 .unwrap_or_default()
                 .to_owned()
         });
+        let font_size = (child.get("_class").and_then(Value::as_str) == Some("text"))
+            .then(|| {
+                number(
+                    child
+                        .pointer("/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes/size")
+                        .or_else(|| child.pointer("/attributedString/attributes/0/attributes/MSAttributedStringFontAttribute/attributes/size"))
+                        .or_else(|| child.get("fontSize")),
+                )
+            })
+            .flatten();
         baseline.push(ArchivedChild {
             id: child
                 .get("do_objectID")
@@ -337,6 +394,7 @@ pub(crate) fn model_from_layer(layer: &Value) -> Option<String> {
             cross,
             cross_size,
             text,
+            font_size,
         });
     }
     let mut visible: Vec<&ArchivedChild> = baseline.iter().filter(|child| child.visible).collect();
@@ -773,32 +831,16 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
     reflow_with_plan(doc, id, &model, &plan);
 }
 
-fn reflow_with_plan(doc: &mut Document, id: &str, model: &SmartLayoutModel, plan: &FlowPlan) {
-    let Some(node) = doc.nodes.get(id) else {
-        return;
-    };
-    if node.graphic
-        || node
-            .layout
-            .as_ref()
-            .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
-        || !identity_rows(node)
-    {
-        return;
-    }
-    let axis = plan.axis;
-    let declared = model.axis as usize;
-    if plan.flow.is_empty() {
-        return;
-    }
-    let extent = main_size(node, axis);
-    let origin = main_position(node, axis);
-    let child_ids = node.children.clone();
+fn match_baseline_children(
+    doc: &Document,
+    child_ids: &[String],
+    model: &SmartLayoutModel,
+) -> (Vec<Option<String>>, usize) {
     let has_ids = model.baseline.iter().any(|child| child.id.is_some());
     let mut baseline_to_child: Vec<Option<String>> = vec![None; model.baseline.len()];
-    let mut matched_child_ids = std::collections::HashSet::with_capacity(child_ids.len());
+    let mut matched = 0usize;
     if has_ids {
-        for child_id in &child_ids {
+        for child_id in child_ids {
             let Some(child) = doc.nodes.get(child_id) else {
                 continue;
             };
@@ -807,18 +849,59 @@ fn reflow_with_plan(doc: &mut Document, id: &str, model: &SmartLayoutModel, plan
                 baseline_to_child[i].is_none() && archived.id.as_deref() == Some(stable)
             }) {
                 baseline_to_child[b_idx] = Some(child_id.clone());
-                matched_child_ids.insert(child_id.clone());
+                matched += 1;
             }
         }
     } else if child_ids.len() == model.baseline.len() {
         for (b_idx, child_id) in child_ids.iter().enumerate() {
             baseline_to_child[b_idx] = Some(child_id.clone());
-            matched_child_ids.insert(child_id.clone());
+            matched += 1;
         }
     }
+    (baseline_to_child, matched)
+}
+
+fn child_has_text_layout_override(doc: &Document, container: &Node, child: &Node) -> bool {
+    let Some(origin) = child.instance_origin.as_deref() else {
+        return false;
+    };
+    let owner = doc
+        .nodes
+        .get(&origin.owner)
+        .filter(|n| n.instance.is_some())
+        .or_else(|| container.instance.is_some().then_some(container));
+    let Some(fields) = owner
+        .and_then(|n| n.instance.as_deref())
+        .and_then(|inst| inst.overrides.get(&origin.key))
+    else {
+        return false;
+    };
+    [
+        "fontSize",
+        "textStyle",
+        "textRuns",
+        "styleRefs",
+        "width",
+        "height",
+        "sizing",
+    ]
+    .iter()
+    .any(|field| fields.contains_key(*field))
+}
+
+fn children_differ_from_baseline(
+    doc: &Document,
+    container: &Node,
+    child_ids: &[String],
+    model: &SmartLayoutModel,
+    baseline_to_child: &[Option<String>],
+    matched_count: usize,
+    axis: usize,
+    declared: usize,
+) -> bool {
     let archived_at = |child: &ArchivedChild| archived_span(child, axis, declared);
-    let changed = child_ids.len() != model.baseline.len()
-        || matched_child_ids.len() != model.baseline.len()
+    child_ids.len() != model.baseline.len()
+        || matched_count != model.baseline.len()
         || model.baseline.iter().enumerate().any(|(b_idx, archived)| {
             let Some(child_id) = baseline_to_child[b_idx].as_deref() else {
                 return true;
@@ -829,23 +912,60 @@ fn reflow_with_plan(doc: &mut Document, id: &str, model: &SmartLayoutModel, plan
                 }
                 let (at, size) = archived_at(archived);
                 if let Some(text) = &archived.text {
-                    // Hug text is re-measured during every solve; a box
-                    // change without a string change is not an edit.
                     let sizing = child.sizing_value();
                     let auto = sizing.width == crate::layout::SizeMode::Hug
                         || sizing.height == crate::layout::SizeMode::Hug;
+                    let font_size_changed = archived
+                        .font_size
+                        .is_some_and(|fs| (child.font_size - fs).abs() > 1e-6);
+                    let style_overridden = child_has_text_layout_override(doc, container, child);
+                    let size_or_pos_changed = (main_position(child, axis) - at).abs() > 1e-6
+                        || (main_size(child, axis) - size).abs() > 1e-6;
                     return child.text != *text
-                        || (!auto
-                            && ((main_position(child, axis) - at).abs() > 1e-6
-                                || (main_size(child, axis) - size).abs() > 1e-6));
+                        || ((font_size_changed || style_overridden || !auto)
+                            && size_or_pos_changed);
                 }
                 (main_position(child, axis) - at).abs() > 1e-6
                     || (main_size(child, axis) - size).abs() > 1e-6
             })
         })
-        || (extent - plan.authored).abs() > 1e-6;
+}
+
+fn reflow_with_plan(doc: &mut Document, id: &str, model: &SmartLayoutModel, plan: &FlowPlan) -> bool {
+    let Some(node) = doc.nodes.get(id) else {
+        return false;
+    };
+    if node.graphic
+        || node
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+        || !identity_rows(node)
+    {
+        return false;
+    }
+    let axis = plan.axis;
+    let declared = model.axis as usize;
+    if plan.flow.is_empty() {
+        return false;
+    }
+    let extent = main_size(node, axis);
+    let origin = main_position(node, axis);
+    let child_ids = node.children.clone();
+    let has_ids = model.baseline.iter().any(|child| child.id.is_some());
+    let (baseline_to_child, matched_count) = match_baseline_children(doc, &child_ids, model);
+    let changed = children_differ_from_baseline(
+        doc,
+        node,
+        &child_ids,
+        model,
+        &baseline_to_child,
+        matched_count,
+        axis,
+        declared,
+    ) || (extent - plan.authored).abs() > 1e-6;
     if !changed {
-        return;
+        return false;
     }
     let background_child_id = plan
         .background
@@ -856,7 +976,7 @@ fn reflow_with_plan(doc: &mut Document, id: &str, model: &SmartLayoutModel, plan
     // single inferred gap without ever mistaking a shifted sibling for a
     // deleted background.
     let can_collapse = if has_ids {
-        matched_child_ids.len() == child_ids.len()
+        matched_count == child_ids.len()
     } else {
         child_ids.len() == model.baseline.len()
     };
@@ -955,7 +1075,7 @@ fn reflow_with_plan(doc: &mut Document, id: &str, model: &SmartLayoutModel, plan
         let inset_end = authored - (inset + archived_size);
         let size = (target - inset - inset_end).max(0.01);
         let Some(child) = doc.nodes.get_mut(child_id) else {
-            return;
+            return true;
         };
         child.transform.0[4 + axis] = inset;
         if axis == 0 {
@@ -964,6 +1084,7 @@ fn reflow_with_plan(doc: &mut Document, id: &str, model: &SmartLayoutModel, plan
             crate::mutation::resize(child, child.width, size);
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -980,6 +1101,7 @@ mod tests {
             cross,
             cross_size,
             text: None,
+            font_size: None,
         };
         let mut model = SmartLayoutModel {
             axis: 0,
@@ -1039,6 +1161,7 @@ mod tests {
                     cross: 0.,
                     cross_size: 40.,
                     text: None,
+                    font_size: None,
                 },
                 ArchivedChild {
                     id: Some("icon".into()),
@@ -1048,6 +1171,7 @@ mod tests {
                     cross: 12.,
                     cross_size: 16.,
                     text: None,
+                    font_size: None,
                 },
                 ArchivedChild {
                     id: Some("lbl".into()),
@@ -1057,6 +1181,7 @@ mod tests {
                     cross: 12.,
                     cross_size: 16.,
                     text: None,
+                    font_size: None,
                 },
             ],
         })
@@ -1080,6 +1205,7 @@ mod tests {
                     cross: 5.,
                     cross_size: 20.,
                     text: None,
+                    font_size: None,
                 },
                 ArchivedChild {
                     id: Some("r2".into()),
@@ -1089,6 +1215,7 @@ mod tests {
                     cross: 5.,
                     cross_size: 20.,
                     text: None,
+                    font_size: None,
                 },
             ],
         })
@@ -1181,6 +1308,7 @@ mod tests {
                     cross: 0.,
                     cross_size: 40.,
                     text: None,
+                    font_size: None,
                 },
                 ArchivedChild {
                     id: Some("badge".into()),
@@ -1190,6 +1318,7 @@ mod tests {
                     cross: 10.,
                     cross_size: 20.,
                     text: None,
+                    font_size: None,
                 },
                 ArchivedChild {
                     id: Some("txt".into()),
@@ -1199,6 +1328,7 @@ mod tests {
                     cross: 10.,
                     cross_size: 20.,
                     text: None,
+                    font_size: None,
                 },
             ],
         })
@@ -1263,6 +1393,7 @@ mod tests {
                     cross: 0.,
                     cross_size: 32.,
                     text: None,
+                    font_size: None,
                 },
                 ArchivedChild {
                     id: Some("badge".into()),
@@ -1272,6 +1403,7 @@ mod tests {
                     cross: 6.,
                     cross_size: 20.,
                     text: None,
+                    font_size: None,
                 },
                 ArchivedChild {
                     id: Some("txt".into()),
@@ -1281,6 +1413,7 @@ mod tests {
                     cross: 6.,
                     cross_size: 20.,
                     text: None,
+                    font_size: None,
                 },
             ],
         })
@@ -1309,5 +1442,183 @@ mod tests {
         );
         assert!((doc.nodes["badge"].transform.0[4] - 8.).abs() < 1e-6);
         assert!((doc.nodes["txt"].transform.0[4] - 36.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn r5_4567_smart_layout_symbol_instance_reflows_across_consecutive_edits() {
+        use serde_json::json;
+        let master_model = serde_json::to_string(&SmartLayoutModel {
+            axis: 0,
+            anchor: 0,
+            min_size: 0.,
+            max_size: 0.,
+            gap: 12.,
+            leading: 16.,
+            trailing: 16.,
+            group_size: 120.,
+            cross_extent: 40.,
+            baseline: vec![
+                ArchivedChild {
+                    id: Some("bg".into()),
+                    visible: true,
+                    main: 0.,
+                    size: 120.,
+                    cross: 0.,
+                    cross_size: 40.,
+                    text: None,
+                    font_size: None,
+                },
+                ArchivedChild {
+                    id: Some("icon".into()),
+                    visible: true,
+                    main: 16.,
+                    size: 16.,
+                    cross: 12.,
+                    cross_size: 16.,
+                    text: None,
+                    font_size: None,
+                },
+                ArchivedChild {
+                    id: Some("lbl".into()),
+                    visible: true,
+                    main: 44.,
+                    size: 60.,
+                    cross: 12.,
+                    cross_size: 16.,
+                    text: None,
+                    font_size: None,
+                },
+            ],
+        })
+        .unwrap();
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 39,
+            "id": "d-smart",
+            "name": "smart-multi-edit",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["master", "inst"]}],
+            "designSystem": {
+                "collections": {}, "variables": {}, "styles": {}, "libraries": {},
+                "sketchContainers": {"nodeMetadata": {"master": {"bindings": {"sketchSmartLayout": master_model}}}}
+            },
+            "nodes": {
+                "master": {"id": "master", "kind": "frame", "width": 120, "height": 40, "component": {"variants": {}, "properties": {}}, "children": ["bg", "icon", "lbl"]},
+                "bg": {"id": "bg", "kind": "rectangle", "width": 120, "height": 40, "transform": [1,0,0,1,0,0]},
+                "icon": {"id": "icon", "kind": "rectangle", "width": 16, "height": 16, "transform": [1,0,0,1,16,12]},
+                "lbl": {"id": "lbl", "kind": "rectangle", "width": 60, "height": 16, "transform": [1,0,0,1,44,12]},
+                "inst": {
+                    "id": "inst", "kind": "frame", "width": 120, "height": 40,
+                    "transform": [1,0,0,1,200,0],
+                    "instance": {"componentId": "master", "overrides": {"lbl": {"width": 100.0}}, "propertyValues": {}}
+                }
+            }
+        }))
+        .unwrap();
+        let fonts = crate::font::Fonts::new();
+        crate::components::resolve(&mut doc).unwrap();
+        crate::layout::resolve(&mut doc, &fonts).unwrap();
+        assert!((doc.nodes["inst"].width - 160.).abs() < 1e-3, "Edit #1 expected 160, got {}", doc.nodes["inst"].width);
+
+        // Edit #2: expand lbl further while inst.width (160) != master.width (120)
+        doc.nodes
+            .get_mut("inst")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides
+            .insert("lbl".into(), serde_json::from_value(json!({"width": 150.0})).unwrap());
+        crate::components::resolve(&mut doc).unwrap();
+        crate::layout::resolve(&mut doc, &fonts).unwrap();
+        assert!((doc.nodes["inst"].width - 210.).abs() < 1e-3, "Edit #2 froze at {}", doc.nodes["inst"].width);
+    }
+
+    #[test]
+    fn r5_4569_sketch_tint_on_single_rect_symbol_instance_renders_tinted() {
+        use serde_json::json;
+        let doc = json!({
+            "schemaVersion": 39,
+            "id": "d-tint",
+            "name": "tint-single-rect",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["master", "inst"]}],
+            "nodes": {
+                "bg": {
+                    "id": "bg", "kind": "rectangle", "name": "BG",
+                    "width": 100, "height": 100, "transform": [1,0,0,1,0,0],
+                    "componentKey": "bg",
+                    "fills": [{"id": "f1", "kind": "solid", "color": "#cccccc", "opacity": 1.0, "visible": true, "blend": "normal"}]
+                },
+                "master": {
+                    "id": "master", "kind": "frame", "name": "Master",
+                    "width": 100, "height": 100, "transform": [1,0,0,1,0,0],
+                    "fills": [], "children": ["bg"],
+                    "component": {"description": "", "variants": {}, "properties": {}}
+                },
+                "inst": {
+                    "id": "inst", "kind": "frame", "name": "Inst",
+                    "width": 100, "height": 100, "transform": [1,0,0,1,150,0],
+                    "fills": [],
+                    "instance": {
+                        "componentId": "master",
+                        "propertyValues": {},
+                        "overrides": {
+                            "$root": {
+                                "fills": [{"id": "sketch-instance-tint", "kind": "solid", "color": "#007aff", "opacity": 1.0, "visible": true, "blend": "normal"}]
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let mut engine = crate::renderer::Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let opts = engine
+            .parse_options(json!({
+                "pageId": "p", "width": 300, "height": 120,
+                "view": {"x": 0, "y": 0, "zoom": 1},
+                "transparent": false, "grid": false
+            }))
+            .unwrap();
+        let rgba = engine.render_exact(&opts).unwrap();
+        let offset = (50 * 300 + 200) * 4;
+        assert_eq!(&rgba[offset..offset + 4], &[0, 122, 255, 255]);
+    }
+
+    #[test]
+    fn r5_4571_sketch_text_export_preserves_visible_alpha() {
+        use serde_json::json;
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 39,
+            "id": "d-txt",
+            "name": "text-alpha",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["t1"]}],
+            "nodes": {
+                "t1": {
+                    "id": "t1", "kind": "text", "name": "Subtitle", "text": "Subtitle",
+                    "width": 120, "height": 30, "transform": [1,0,0,1,0,0],
+                    "fills": [
+                        {"id": "f-hidden", "kind": "solid", "color": "#ff0000", "opacity": 1.0, "visible": false, "blend": "normal"},
+                        {"id": "f-vis", "kind": "solid", "color": "#000000", "opacity": 0.4, "visible": true, "blend": "normal"}
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        let exported = crate::interop::export_sketch(&doc).unwrap();
+        let reimp = crate::interop::import_sketch(&exported).unwrap();
+        let txt = reimp
+            .nodes
+            .values()
+            .find(|n| n.kind == "text")
+            .expect("reimported text");
+        let vis_fill = txt
+            .fills
+            .iter()
+            .find(|f| f.visible)
+            .expect("visible fill");
+        assert!(
+            (vis_fill.opacity - 0.4).abs() < 0.02,
+            "expected ~0.4 opacity, got {:?}",
+            vis_fill
+        );
     }
 }

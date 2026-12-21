@@ -543,6 +543,9 @@ fn apply_sketch_fill_color_override(
         paint.opacity = alpha;
     } else if fills.is_empty() {
         let mut paint = blank_paint("solid");
+        if target_node.instance.is_some() {
+            paint.id = crate::interop::SKETCH_INSTANCE_TINT.into();
+        }
         paint.color = css_color;
         paint.opacity = alpha;
         fills.push(paint);

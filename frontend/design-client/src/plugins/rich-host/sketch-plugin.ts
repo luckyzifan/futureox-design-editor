@@ -1619,10 +1619,27 @@ function __createSketchRuntime(figma) {
   }
   function legacyList(items) {
     const list = items.slice()
+    const readAt = function (index) {
+      if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= list.length) {
+        throw new RangeError('invalid_value: NSArray.objectAtIndex(' + String(index) + ') is out of bounds for length ' + list.length)
+      }
+      return list[index]
+    }
     Object.defineProperties(list, {
       count: { value: function () { return list.length } },
       firstObject: { value: function () { return list[0] || null } },
       lastObject: { value: function () { return list[list.length - 1] || null } },
+      objectAtIndex: { value: readAt },
+      objectAtIndexedSubscript: { value: readAt },
+      indexOfObject: {
+        value: function (item) {
+          const idx = list.indexOf(item)
+          if (idx >= 0) return idx
+          const wantedId = item && typeof item.objectID === 'function' ? item.objectID() : null
+          if (!wantedId) return -1
+          return list.findIndex(function (entry) { return entry && typeof entry.objectID === 'function' && entry.objectID() === wantedId })
+        },
+      },
       objectEnumerator: {
         value: function () {
           let index = 0
@@ -1651,9 +1668,17 @@ function __createSketchRuntime(figma) {
       setWidth: function (v) { node.resize(Math.max(0.01, Number(v)), node.height); return proxy },
       setHeight: function (v) { node.resize(node.width, Math.max(0.01, Number(v))); return proxy },
       minX: function () { return node.x },
+      midX: function () { return node.x + node.width / 2 },
       maxX: function () { return node.x + node.width },
       minY: function () { return node.y },
+      midY: function () { return node.y + node.height / 2 },
       maxY: function () { return node.y + node.height },
+      setMinX: function (v) { node.x = Number(v); return proxy },
+      setMidX: function (v) { node.x = Number(v) - node.width / 2; return proxy },
+      setMaxX: function (v) { node.x = Number(v) - node.width; return proxy },
+      setMinY: function (v) { node.y = Number(v); return proxy },
+      setMidY: function (v) { node.y = Number(v) - node.height / 2; return proxy },
+      setMaxY: function (v) { node.y = Number(v) - node.height; return proxy },
       origin: function () { return { x: node.x, y: node.y } },
       size: function () { return { width: node.width, height: node.height } },
       setRectByIgnoringProportions: function (rect) { setRect(rect); return proxy },
@@ -1781,12 +1806,120 @@ function __createSketchRuntime(figma) {
       figma.currentPage.selection = next
     }
   }
+  let transientLayerSerial = 0
+  // Tracks temporary MSLayer.alloc().init() placeholders inserted into containers
+  // without mutating the authored FD document (#4566).
+  const virtualChildOrder = new Map()
+  function syncVirtualChildren(parentNode) {
+    const realChildren = Array.isArray(parentNode.children) ? parentNode.children : []
+    const realIds = realChildren.map(function (c) { return c.id })
+    const saved = virtualChildOrder.get(parentNode.id)
+    if (!saved) return realIds.map(function (id) { return { transient: false, id: id } })
+    const realSet = new Set(realIds)
+    const seenReal = new Set()
+    const reconciled = []
+    for (let i = 0; i < saved.length; i++) {
+      const entry = saved[i]
+      if (entry.transient) {
+        reconciled.push(entry)
+      } else if (realSet.has(entry.id) && !seenReal.has(entry.id)) {
+        seenReal.add(entry.id)
+        reconciled.push(entry)
+      }
+    }
+    for (let i = 0; i < realIds.length; i++) {
+      if (!seenReal.has(realIds[i])) reconciled.push({ transient: false, id: realIds[i] })
+    }
+    return reconciled
+  }
+  function saveVirtualChildren(parentId, entries) {
+    if (entries.some(function (entry) { return entry.transient })) virtualChildOrder.set(parentId, entries)
+    else virtualChildOrder.delete(parentId)
+  }
+  function detachTransientLayer(transient) {
+    const owner = transient.__transientParent
+    if (!owner) return
+    const saved = virtualChildOrder.get(owner.id)
+    if (saved) {
+      const next = saved.filter(function (entry) { return !entry.transient || entry.id !== transient.__transientId })
+      saveVirtualChildren(owner.id, next)
+    }
+    transient.__transientParent = null
+  }
+  function findVirtualEntryIndex(entries, layer) {
+    if (layer == null) return entries.length
+    if (layer.__transient) {
+      return entries.findIndex(function (entry) { return entry.transient && entry.id === layer.__transientId })
+    }
+    const target = layer._figmaNode || layer
+    if (!target || !target.id) return -1
+    return entries.findIndex(function (entry) { return !entry.transient && entry.id === target.id })
+  }
+  function moveOrInsertLayerBefore(parentNode, child, beforeLayer) {
+    if (!parentNode || typeof parentNode.insertChild !== 'function') {
+      throw new Error('invalid_value: Target parent is not a container layer')
+    }
+    if (!child) throw new Error('invalid_value: Layer cannot be null or undefined')
+    const entries = syncVirtualChildren(parentNode)
+    const beforeIndex = findVirtualEntryIndex(entries, beforeLayer)
+    if (beforeIndex < 0) {
+      throw new Error('invalid_value: beforeLayer is not a child of target parent')
+    }
+    if (child.__transient) {
+      if (child.__transientParent && child.__transientParent.id !== parentNode.id) {
+        detachTransientLayer(child)
+      }
+      const currentIndex = entries.findIndex(function (e) { return e.transient && e.id === child.__transientId })
+      let insertAt = beforeIndex
+      if (currentIndex >= 0) {
+        entries.splice(currentIndex, 1)
+        if (currentIndex < insertAt) insertAt -= 1
+      }
+      entries.splice(insertAt, 0, { transient: true, id: child.__transientId, layer: child })
+      child.__transientParent = parentNode
+      saveVirtualChildren(parentNode.id, entries)
+      return
+    }
+    const target = child._figmaNode || child
+    if (!target || !target.id || target.removed) {
+      throw new Error('invalid_value: Layer is not a live scene node')
+    }
+    if (target.id === parentNode.id) {
+      throw new Error('invalid_value: Cannot move a layer into itself')
+    }
+    if (beforeLayer && !beforeLayer.__transient && (beforeLayer._figmaNode || beforeLayer).id === target.id) {
+      return
+    }
+    let realSlot = 0
+    for (let i = 0; i < beforeIndex; i++) {
+      if (!entries[i].transient) realSlot += 1
+    }
+    const oldParent = target.parent
+    if (oldParent && oldParent.id !== parentNode.id && virtualChildOrder.has(oldParent.id)) {
+      const oldEntries = syncVirtualChildren(oldParent).filter(function (e) { return e.transient || e.id !== target.id })
+      saveVirtualChildren(oldParent.id, oldEntries)
+    }
+    parentNode.insertChild(realSlot, target)
+    if (virtualChildOrder.has(parentNode.id)) {
+      const existingIdx = entries.findIndex(function (e) { return !e.transient && e.id === target.id })
+      let insertAt = beforeIndex
+      if (existingIdx >= 0) {
+        entries.splice(existingIdx, 1)
+        if (existingIdx < insertAt) insertAt -= 1
+      }
+      entries.splice(insertAt, 0, { transient: false, id: target.id })
+      saveVirtualChildren(parentNode.id, entries)
+    }
+  }
   function makeTransientLegacyLayer() {
+    const transientId = '__transient_' + (++transientLayerSerial)
     const state = { name: '', rect: __makeNativeRect(0, 0, 0, 0) }
     const obj = {
       __transient: true,
-      objectID: function () { return '__transient__' },
-      id: function () { return '__transient__' },
+      __transientId: transientId,
+      __transientParent: null,
+      objectID: function () { return transientId },
+      id: function () { return transientId },
       type: function () { return 'Layer' },
       class: function () { return globalThis.MSLayer },
       className: function () { return 'MSLayer' },
@@ -1794,12 +1927,16 @@ function __createSketchRuntime(figma) {
       setName: function (v) { state.name = String(v); return obj },
       frame: function () { return state.rect },
       frameForTransforms: function () { return { origin: { x: 0, y: 0 }, size: { width: 0, height: 0 }, x: function () { return 0 }, y: function () { return 0 }, width: function () { return 0 }, height: function () { return 0 } } },
-      parentGroup: function () { return null },
+      parentGroup: function () { return obj.__transientParent ? legacyLayer(obj.__transientParent) : null },
       layers: function () { return legacyList([]) },
+      moveToLayer_beforeLayer: function (parent, beforeLayer) {
+        const parentNode = parent && parent._figmaNode ? parent._figmaNode : parent
+        moveOrInsertLayerBefore(parentNode, obj, beforeLayer)
+      },
       select_byExpandingSelection: function () {},
       select_byExtendingSelection: function () {},
-      removeFromParent: function () {},
-      remove: function () {},
+      removeFromParent: function () { detachTransientLayer(obj) },
+      remove: function () { detachTransientLayer(obj) },
       layerDidEndResize: function () {},
       isVisible: function () { return true },
     }
@@ -1834,7 +1971,22 @@ function __createSketchRuntime(figma) {
         return legacyLayer(p)
       },
       layers: function () {
-        return legacyList((Array.isArray(node.children) ? node.children : []).map(legacyLayer))
+        if (!virtualChildOrder.has(node.id)) {
+          return legacyList((Array.isArray(node.children) ? node.children : []).map(legacyLayer))
+        }
+        const entries = syncVirtualChildren(node)
+        const realById = new Map()
+        const children = Array.isArray(node.children) ? node.children : []
+        for (let i = 0; i < children.length; i++) realById.set(children[i].id, children[i])
+        const out = []
+        for (let i = 0; i < entries.length; i++) {
+          if (entries[i].transient) out.push(entries[i].layer)
+          else {
+            const childNode = realById.get(entries[i].id)
+            if (childNode) out.push(legacyLayer(childNode))
+          }
+        }
+        return legacyList(out)
       },
       cachedArtboards: function () {
         if (node.type !== 'PAGE') return []
@@ -1868,6 +2020,17 @@ function __createSketchRuntime(figma) {
           const slot = current >= 0 && desired > current ? desired + 1 : desired
           node.insertChild(slot, target)
         }
+      },
+      insertLayers_beforeLayer: function (layers, beforeLayer) {
+        const list = __sketchToArray(layers)
+        for (let i = 0; i < list.length; i++) moveOrInsertLayerBefore(node, list[i], beforeLayer)
+      },
+      insertLayer_beforeLayer: function (child, beforeLayer) {
+        moveOrInsertLayerBefore(node, child, beforeLayer)
+      },
+      moveToLayer_beforeLayer: function (parent, beforeLayer) {
+        const parentNode = parent && parent._figmaNode ? parent._figmaNode : parent
+        moveOrInsertLayerBefore(parentNode, obj, beforeLayer)
       },
       addLayer: function (child) {
         if (!child || child.__transient) return
@@ -2056,6 +2219,7 @@ function __createSketchRuntime(figma) {
       get type() { return 'Document' },
       hash: function () { return figma.root.id || 'local-document' },
       showMessage: function (message) { figma.notify(String(message == null ? '' : message)); return true },
+      reloadInspector: function () {},
       currentPage: function () { return legacyLayer(figma.currentPage) },
       get sketchObject() {
         return {

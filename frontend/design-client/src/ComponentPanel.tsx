@@ -1,7 +1,7 @@
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { applySharedStyleInDraft } from './shared-style-apply'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
-import { sketchSourcePropertyFilter } from './sketch-source-overrides'
+import { sketchSourceDisabledFields, sketchSourceOverrideInventory, sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { ChevronDown, ImagePlus, Orbit, RotateCcw } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
@@ -10,7 +10,7 @@ import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
 import { container, defaultPatternTile } from './model'
 import { imageData, RASTER_MIME_ACCEPT } from './image-import'
-import { definitionOwner, instanceOwner, family, effectiveComponentProperties, instanceHasChanges } from './components'
+import { definitionOwner, instanceOwner, instanceDescendantSource, family, effectiveComponentProperties, instanceHasChanges } from './components'
 import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, sketchComponentEntries, variantMembers, variantOwner, variantAxisOrder, sketchVariantChoices, toggleVariantValues } from './sketch-variants'
 import { SketchVariantEditor } from './SketchVariantEditor'
 import { VariantPropertyButton } from './SketchVariantProperty'
@@ -249,6 +249,15 @@ function SketchSymbolOverridesSection({
   const en = locale === 'en'
   const { tr } = usePropertyText()
   const disabledKeys = new Set(source.component?.disabledOverrides ?? [])
+  const inventory = sketchSourceOverrideInventory(doc, source)
+  if (inventory && inventory.rows.length > 0 && inventory.rows.every(row => !row.enabled)) {
+    return null
+  }
+  const disabledForChild = (child: DesignNode): Set<string> => {
+    const sourceNode = instanceDescendantSource(doc, child.id)
+    if (!sourceNode) return new Set()
+    return sketchSourceDisabledFields(doc, source, sourceNode.id)
+  }
   const descendants = collectSubtreeDescendants(doc, instance.id).filter(child => {
     return !disabledKeys.has(relativeInstanceLayerKey(instance, child))
   })
@@ -256,13 +265,16 @@ function SketchSymbolOverridesSection({
   const layerStyles = styles.filter(([, s]) => s.kind === 'paint')
   const textStyles = styles.filter(([, s]) => s.kind === 'text')
   const colorVariables = Object.entries(doc.designSystem?.variables ?? {}).filter(([, v]) => v.kind === 'color')
-  const overridable = descendants.filter(child =>
-    child.kind === 'text' ||
-    !!child.instance ||
-    child.fills.some(f => f.kind === 'image') ||
-    (child.styleRefs?.fills !== undefined || layerStyles.length > 0) ||
-    (colorVariables.length > 0 && child.fills.length > 0),
-  )
+  const overridable = descendants.filter(child => {
+    const dis = disabledForChild(child)
+    const allowText = child.kind === 'text' && !dis.has('stringValue')
+    const allowSymbol = !!child.instance && !dis.has('symbolID')
+    const allowImage = child.fills.some(f => f.kind === 'image') && !dis.has('image')
+    const allowTextStyle = child.kind === 'text' && textStyles.length > 0 && !dis.has('textStyle')
+    const allowLayerStyle = child.kind !== 'text' && !child.instance && (child.styleRefs?.fills !== undefined || layerStyles.length > 0) && !dis.has('layerStyle')
+    const allowColorVar = colorVariables.length > 0 && child.fills.length > 0 && !dis.has('fillColor') && !dis.has('tintColor')
+    return allowText || allowSymbol || allowImage || allowTextStyle || allowLayerStyle || allowColorVar
+  })
   const hasAnyOverride = instanceHasChanges(doc, instance.id)
   if (!overridable.length) return null
   return (
@@ -283,13 +295,15 @@ function SketchSymbolOverridesSection({
         )}
       </div>
       {overridable.map(child => {
+        const dis = disabledForChild(child)
+        const sourceChild = instanceDescendantSource(doc, child.id)
         const imageFillIdx = child.fills.findIndex(f => f.kind === 'image')
-        const imageFill = imageFillIdx >= 0 ? child.fills[imageFillIdx] : undefined
+        const imageFill = !dis.has('image') && imageFillIdx >= 0 ? child.fills[imageFillIdx] : undefined
         const resizeBehavior = imageFill?.tile ? 'tile' : imageFill?.fit === 'contain' ? 'fit' : imageFill?.fit === 'stretch' ? 'stretch' : 'fill'
-        const hasFillColorVar = colorVariables.length > 0 && child.fills.length > 0
+        const hasFillColorVar = colorVariables.length > 0 && child.fills.length > 0 && !dis.has('fillColor') && !dis.has('tintColor')
         return (
           <div key={child.id} className="sketch-override-item" data-testid={`sketch-override-${child.id}`}>
-            {child.kind === 'text' && (
+            {child.kind === 'text' && !dis.has('stringValue') && (
               <div className="sketch-override-text-row">
                 <label className="component-text">
                   <span>{child.name}</span>
@@ -313,7 +327,7 @@ function SketchSymbolOverridesSection({
                 </button>
               </div>
             )}
-            {child.instance && (
+            {child.instance && !dis.has('symbolID') && (
               <label className="labeled-select">
                 <span>{child.name}</span>
                 <select
@@ -378,7 +392,7 @@ function SketchSymbolOverridesSection({
                 />
               </div>
             )}
-            {child.kind === 'text' && textStyles.length > 0 && (
+            {child.kind === 'text' && textStyles.length > 0 && !dis.has('textStyle') && (
               <label className="labeled-select">
                 <span>{en ? `${child.name} text style` : `${child.name} 文本样式`}</span>
                 <select
@@ -389,7 +403,10 @@ function SketchSymbolOverridesSection({
                     const styleId = e.currentTarget.value
                     editor.updateProperties([child.id], (node, document) => {
                       if (!styleId) {
-                        if (node.styleRefs) {
+                        const masterStyleId = sourceChild?.styleRefs?.textStyle
+                        if (masterStyleId) {
+                          node.styleRefs = { ...node.styleRefs, textStyle: masterStyleId }
+                        } else if (node.styleRefs) {
                           delete node.styleRefs.textStyle
                           if (!Object.keys(node.styleRefs).length) delete node.styleRefs
                         }
@@ -404,7 +421,7 @@ function SketchSymbolOverridesSection({
                 </select>
               </label>
             )}
-            {child.kind !== 'text' && !child.instance && layerStyles.length > 0 && (
+            {child.kind !== 'text' && !child.instance && layerStyles.length > 0 && !dis.has('layerStyle') && (
               <label className="labeled-select">
                 <span>{en ? `${child.name} layer style` : `${child.name} 图层样式`}</span>
                 <select
@@ -415,12 +432,17 @@ function SketchSymbolOverridesSection({
                     const styleId = e.currentTarget.value
                     editor.updateProperties([child.id], (node, document) => {
                       if (!styleId) {
-                        if (node.styleRefs) {
+                        const masterStyleId = sourceChild?.styleRefs?.fills
+                        if (masterStyleId) {
+                          node.styleRefs = { ...node.styleRefs, fills: masterStyleId }
+                        } else if (node.styleRefs) {
                           delete node.styleRefs.fills
                           if (!Object.keys(node.styleRefs).length) delete node.styleRefs
                         }
+                        delete node.sketchLayerStyleOverridden
                       } else {
                         applySharedStyleInDraft(document, child.id, 'fills', styleId)
+                        delete node.sketchLayerStyleOverridden
                       }
                     }, '覆盖实例图层样式')
                   }}
@@ -441,7 +463,10 @@ function SketchSymbolOverridesSection({
                     const varId = e.currentTarget.value
                     editor.updateProperties([child.id], node => {
                       if (!varId) {
-                        if (node.bindings) {
+                        const masterVarId = sourceChild?.bindings?.['fills.0.color']
+                        if (masterVarId) {
+                          node.bindings = { ...node.bindings, 'fills.0.color': masterVarId }
+                        } else if (node.bindings) {
                           delete node.bindings['fills.0.color']
                           if (!Object.keys(node.bindings).length) delete node.bindings
                         }

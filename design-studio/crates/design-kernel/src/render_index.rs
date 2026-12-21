@@ -319,7 +319,7 @@ impl RenderIndex {
                         if flags & MASK_STARTS != 0 {
                             needs_intervals = true;
                         } else if flags & MASK_ACTIVE != 0 {
-                            if !first_active && c_idx > 0 {
+                            if c_idx > 0 {
                                 needs_intervals = true;
                             } else {
                                 first_active = true;

@@ -1903,7 +1903,12 @@ impl Builder<'_> {
         // leaving the inherited rectangle fill would repaint the source color
         // above the instance's enabled fill (issue #2938).
         let wrapped_rectangle = full_bleed_rectangle_content(self.source, template);
+        let root_tint_only = !n.fills.is_empty()
+            && n.fills
+                .iter()
+                .all(|paint| paint.id == crate::interop::SKETCH_INSTANCE_TINT);
         let suppress_wrapped_fill = wrapped_rectangle.is_some()
+            && !root_tint_only
             && root_overrides.is_some_and(|fields| fields.contains_key("fills"))
             && !wrapped_rectangle.is_some_and(|child| {
                 overrides

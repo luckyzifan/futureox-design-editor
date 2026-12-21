@@ -1167,11 +1167,15 @@ impl<'c> Compositor<'_, '_, 'c> {
             let empty = self.frame.empty(n.rect)?;
             let masked = if let Some(mask_node) = scene.nodes.get(id) {
                 let (raw, extra) = self.scalar_node(mask_node, empty, depth + 1)?;
-                for (shadow, _) in extra {
-                    self.frame.release(&[shadow]);
+                let mut target = empty;
+                for (shadow, blend_mode) in extra {
+                    let next =
+                        self.compose(shadow, target, &blend_mode, mask_node.opacity, None)?;
+                    self.frame.release(&[shadow, target]);
+                    target = next;
                 }
-                let masked = self.compose(raw, empty, "normal", mask_node.opacity, None)?;
-                self.frame.release(&[raw, empty]);
+                let masked = self.compose(raw, target, "normal", mask_node.opacity, None)?;
+                self.frame.release(&[raw, target]);
                 masked
             } else {
                 empty
@@ -2922,6 +2926,9 @@ impl<'c> Compositor<'_, '_, 'c> {
             if !scene.float_compositing
                 && n.opacity == 1.
                 && n.blend == "normal"
+                && n.tint.is_none()
+                && n.tints.is_empty()
+                && self.inherited_tints.is_empty()
                 && n.fills
                     .first()
                     .is_some_and(|p| p.opacity == 1. && p.kind != "image" && !p.figma_gradient)
@@ -2963,6 +2970,8 @@ impl<'c> Compositor<'_, '_, 'c> {
                 && !n.mask
                 && n.mask_id.is_none()
                 && n.tint.is_none()
+                && n.tints.is_empty()
+                && self.inherited_tints.is_empty()
                 && n.children.is_empty()
                 && n.effects.is_empty()
                 && n.strokes.is_empty()
@@ -2998,6 +3007,8 @@ impl<'c> Compositor<'_, '_, 'c> {
                 && n.mask_id.is_none()
                 && !n.mask
                 && n.tint.is_none()
+                && n.tints.is_empty()
+                && self.inherited_tints.is_empty()
                 && n.fills.is_empty()
                 && n.strokes.is_empty()
                 && n.effects.is_empty()

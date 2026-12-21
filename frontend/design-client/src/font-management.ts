@@ -285,7 +285,8 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
     for (const target of targets.targets) {
       const n = doc.nodes[target.id], base = n.textStyle?.fontId ?? 'default'
       let changed = 0
-      if (target.style && base === from) {
+      const changesBaseFace = target.style && base === from
+      if (changesBaseFace) {
         if (n.textStyle) {
           n.textStyle.fontId = to
           delete n.textStyle.variations
@@ -301,6 +302,8 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
           run.fontId = to
           delete run.variations
           changed++
+        } else if (changesBaseFace && run.fontId === undefined) {
+          delete run.variations
         }
       }
       if (changed) {
@@ -633,7 +636,8 @@ export function removeEmbeddedFont(
     assertFont(doc, replacementFontId)
     for (const layer of Object.values(doc.nodes)) {
       let touched = false
-      if (layer.textStyle?.fontId === fontId) {
+      const changesBaseFace = layer.textStyle?.fontId === fontId
+      if (changesBaseFace && layer.textStyle) {
         layer.textStyle.fontId = replacementFontId
         delete layer.textStyle.variations
         touched = true
@@ -647,6 +651,8 @@ export function removeEmbeddedFont(
           run.fontId = replacementFontId
           delete run.variations
           touched = true
+        } else if (changesBaseFace && run.fontId === undefined) {
+          delete run.variations
         }
       }
       if (layer.instance?.overrides) {

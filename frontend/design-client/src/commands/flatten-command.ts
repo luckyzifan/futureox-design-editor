@@ -22,6 +22,73 @@ export type FlattenEditableResult =
  * Figma Flatten keeps every authored contour, bezier handle and open stroke.
  * Running a fill union here destroyed curves and internal intersections, so
  * the caller merges the editable networks directly. */
+function implicitFilledFaces(net: NonNullable<DesignNode['network']>): string[][] {
+  if (!net.edges.length || !net.vertices.length) return []
+  const vertexById = new Map(net.vertices.map(v => [v.id, v]))
+  const incident = new Map<string, Array<{ edgeIndex: number; reverse: boolean; angle: number }>>()
+  for (const v of net.vertices) incident.set(v.id, [])
+  for (let i = 0; i < net.edges.length; i++) {
+    const e = net.edges[i]
+    const u = vertexById.get(e.from), v = vertexById.get(e.to)
+    if (!u || !v) continue
+    const fwdTangent = e.c1 && Math.hypot(e.c1.x - u.x, e.c1.y - u.y) > 1e-10
+      ? { x: e.c1.x - u.x, y: e.c1.y - u.y } : { x: v.x - u.x, y: v.y - u.y }
+    const revTangent = e.c2 && Math.hypot(e.c2.x - v.x, e.c2.y - v.y) > 1e-10
+      ? { x: e.c2.x - v.x, y: e.c2.y - v.y } : { x: u.x - v.x, y: u.y - v.y }
+    incident.get(e.from)!.push({ edgeIndex: i, reverse: false, angle: Math.atan2(fwdTangent.y, fwdTangent.x) })
+    incident.get(e.to)!.push({ edgeIndex: i, reverse: true, angle: Math.atan2(revTangent.y, revTangent.x) })
+  }
+  const pos = net.edges.map(() => [0, 0])
+  for (const list of incident.values()) {
+    list.sort((a, b) => a.angle - b.angle)
+    list.forEach((item, idx) => { pos[item.edgeIndex][item.reverse ? 1 : 0] = idx })
+  }
+  const visited = net.edges.map(() => [false, false])
+  const faces: string[][] = []
+  const seen = new Set<string>()
+  for (let startEdge = 0; startEdge < net.edges.length; startEdge++) {
+    for (const startRev of [false, true]) {
+      if (visited[startEdge][startRev ? 1 : 0]) continue
+      let edgeIdx = startEdge, rev = startRev
+      const edgeIds: string[] = []
+      const ring: Point[] = []
+      let guard = 0
+      while (!visited[edgeIdx][rev ? 1 : 0] && guard++ <= net.edges.length * 2 + 2) {
+        visited[edgeIdx][rev ? 1 : 0] = true
+        const edge = net.edges[edgeIdx]
+        edgeIds.push(edge.id)
+        const fromId = rev ? edge.to : edge.from
+        const toId = rev ? edge.from : edge.to
+        const pFrom = vertexById.get(fromId)
+        if (pFrom) ring.push({ x: pFrom.x, y: pFrom.y })
+        if (edge.c1 && edge.c2) {
+          ring.push(rev ? edge.c2 : edge.c1, rev ? edge.c1 : edge.c2)
+        }
+        const list = incident.get(toId)
+        if (!list || !list.length) break
+        const arrivalPos = pos[edgeIdx][rev ? 0 : 1]
+        const next = list[(arrivalPos + list.length - 1) % list.length]
+        edgeIdx = next.edgeIndex
+        rev = next.reverse
+      }
+      if (edgeIdx !== startEdge || rev !== startRev || edgeIds.length < 2 || ring.length < 3) continue
+      let twiceArea = 0
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length]
+        twiceArea += a.x * b.y - b.x * a.y
+      }
+      if (twiceArea <= 1e-6) continue
+      const unique = [...new Set(edgeIds)].sort()
+      const key = unique.join('\0')
+      if (!seen.has(key)) {
+        seen.add(key)
+        faces.push(unique)
+      }
+    }
+  }
+  return faces
+}
+
 export function flattenEditableNetworks(
   doc: DesignDocument,
   sources: readonly string[],
@@ -85,16 +152,16 @@ export function flattenEditableNetworks(
     ...(networks.some(net => net.curveModes && Object.keys(net.curveModes).length)
       ? { curveModes: Object.assign({}, ...networks.map(net => net.curveModes)) } : {}),
     ...(networks.some(net => net.filledFaces)
-      ? { filledFaces: networks.flatMap(net => net.filledFaces ?? []) } : {}),
+      ? { filledFaces: networks.flatMap(net => net.filledFaces ?? implicitFilledFaces(net)) } : {}),
   }
   const vector = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
   vector.name = named.name
   vector.network = network
   vector.fills = cloneValue(front.fills.length ? front.fills : named.fills)
   vector.strokes = cloneValue(front.strokes.length ? front.strokes : named.strokes)
-  // Bake ancestor group opacity above the flattened layer.
+  // Bake ancestor group opacity above the flattened layer, anchored at top-most `front`.
   let effectiveOpacity = 1
-  for (let at: string | undefined = sources[0]; at && at !== parent && doc.nodes[at]; at = parents.get(at))
+  for (let at: string | undefined = front.id; at && at !== parent && doc.nodes[at]; at = parents.get(at))
     effectiveOpacity *= doc.nodes[at].opacity
   vector.opacity = effectiveOpacity
   vector.blend = named.blend

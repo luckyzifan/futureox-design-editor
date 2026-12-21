@@ -2026,7 +2026,13 @@ pub(super) fn exported_override_path<'a>(
 
 /// Resolve an authored override path to its master template layer. Used to
 /// preserve unmentioned style parts when Sketch replaces a whole layer style.
-fn override_target_node<'a>(doc: &'a Document, component: &str, path: &str) -> Option<&'a Node> {
+fn override_target_node<'a>(
+    doc: &'a Document,
+    component: &str,
+    path: &str,
+    owner: Option<&'a Node>,
+) -> Option<&'a Node> {
+    let mut placements: Vec<_> = owner.into_iter().map(|node| (node, 0usize)).collect();
     let mut scope = component.to_owned();
     let parts: Vec<_> = path.split('/').collect();
     for (index, part) in parts.iter().enumerate() {
@@ -2052,7 +2058,19 @@ fn override_target_node<'a>(doc: &'a Document, component: &str, path: &str) -> O
         if index + 1 == parts.len() {
             return Some(node);
         }
-        scope = node.instance.as_ref()?.component_id.clone();
+        let instance = node.instance.as_ref()?;
+        let swapped = placements.iter().find_map(|(placement, start)| {
+            let sub = parts[*start..=index].join("/");
+            placement
+                .instance
+                .as_ref()?
+                .overrides
+                .get(&sub)?
+                .get("swapComponent")?
+                .as_str()
+        });
+        scope = swapped.unwrap_or(&instance.component_id).to_owned();
+        placements.push((node, index + 1));
     }
     None
 }
@@ -2297,12 +2315,26 @@ pub(super) fn export_prepared_layer(
                 if let Some(bindings) = metadata.get("bindings").and_then(|v| {
                     serde_json::from_value::<BTreeMap<String, String>>(v.clone()).ok()
                 }) {
-                    node.bindings.extend(bindings);
+                    for (k, v) in bindings {
+                        node.bindings.entry(k).or_insert(v);
+                    }
                 }
                 if let Some(style_refs) = metadata.get("styleRefs").and_then(|v| {
                     serde_json::from_value::<BTreeMap<String, String>>(v.clone()).ok()
                 }) {
-                    node.style_refs.extend(style_refs);
+                    let known_styles = doc.design_system.as_ref().map(|s| &s.styles);
+                    for (k, v) in style_refs {
+                        // Never resurrect a Sketch shared style that was imported into
+                        // design_system.styles and later detached by the user.
+                        if k == "sketchSharedStyleID"
+                            && known_styles.is_some_and(|styles| styles.contains_key(&v))
+                            && !node.style_refs.contains_key("fills")
+                            && !node.style_refs.contains_key("textStyle")
+                        {
+                            continue;
+                        }
+                        node.style_refs.entry(k).or_insert(v);
+                    }
                 }
             }
             let source_text_layout = doc
@@ -3709,13 +3741,17 @@ pub(super) fn export_prepared_layer(
                         }
                     }
                     for (path, parts) in paint_overrides {
+                        if path == "$root" {
+                            continue;
+                        }
                         let Some(native_path) =
                             exported_override_path(doc, &inst.component_id, &path, Some(n))
                         else {
                             note_lossy(&mut lossy, "component-override-path-in-userInfo");
                             continue;
                         };
-                        let Some(master) = override_target_node(doc, &inst.component_id, &path)
+                        let Some(master) =
+                            override_target_node(doc, &inst.component_id, &path, Some(n))
                         else {
                             note_lossy(&mut lossy, "component-override-path-in-userInfo");
                             continue;
@@ -3773,6 +3809,7 @@ pub(super) fn export_prepared_layer(
                             }));
                             continue;
                         }
+                        let override_size = [master.width.max(1e-6), master.height.max(1e-6)];
                         let SketchStyleParts {
                             borders,
                             shadows,
@@ -3785,7 +3822,7 @@ pub(super) fn export_prepared_layer(
                             &effects,
                             &mut lossy,
                             images,
-                            [1., 1.],
+                            override_size,
                             false,
                             Transform::default(),
                         )?;
@@ -3798,7 +3835,7 @@ pub(super) fn export_prepared_layer(
                         })).unwrap_or_else(|| json!({"_class":"colorControls","isEnabled":false,"brightness":0.,"contrast":1.,"saturation":1.,"hue":0.}));
                         let mut paints = Vec::new();
                         for paint in &fills {
-                            if let Some(part) = export_paint(paint, images, [1., 1.])? {
+                            if let Some(part) = export_paint(paint, images, override_size)? {
                                 paints.push(part);
                             }
                         }
@@ -4062,11 +4099,20 @@ pub(super) fn export_prepared_layer(
                     None
                 };
                 let default_weight = style.map(|s| s.weight).unwrap_or(400.);
-                let default_color = n
+                let default_fill = n
                     .fills
                     .iter()
-                    .find(|p| p.kind == "solid" && !p.color.is_empty())
-                    .map(|p| p.color.clone());
+                    .find(|p| p.visible && p.kind == "solid" && !p.color.is_empty())
+                    .or_else(|| {
+                        n.fills
+                            .iter()
+                            .find(|p| p.kind == "solid" && !p.color.is_empty())
+                    });
+                let default_color = default_fill.map(|p| p.color.clone());
+                let default_color_alpha = default_fill
+                    .filter(|p| p.visible)
+                    .map(|p| p.opacity)
+                    .unwrap_or(1.);
                 let kerning = style
                     .map(|s| s.letter_spacing)
                     .filter(|k| *k != 0.)
@@ -4152,9 +4198,14 @@ pub(super) fn export_prepared_layer(
                     }
                     attrs.insert("MSAttributedStringFontAttribute".into(), descriptor);
                     if let Some(c) = color {
+                        let alpha = if run.and_then(|r| r.color.as_deref()).is_some() {
+                            1.
+                        } else {
+                            default_color_alpha
+                        };
                         attrs.insert(
                             "MSAttributedStringColorAttribute".into(),
-                            hex_to_rgba(c, 1., images.color_settings.unwrap_or_default())?,
+                            hex_to_rgba(c, alpha, images.color_settings.unwrap_or_default())?,
                         );
                     }
                     if letter_spacing != 0. || kerning != 0. {

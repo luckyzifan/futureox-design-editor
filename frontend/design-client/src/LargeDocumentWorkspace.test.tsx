@@ -1007,3 +1007,47 @@ test('JSON workset rollback retains editor identity but writes against the newly
   })
   expect(editor.authoredDocument.id).toBe(doc.id)
 })
+
+test('#4579 Cmd+W tab close exits only large-document workspace and cancelled dirty close preserves session', async () => {
+  const f = sourceFixture()
+  let close!: (request: { requestId: string; intent?: 'tab' }) => Promise<void>
+  const respondToClose = vi.fn(async () => ({ accepted: true }))
+  const acknowledgeClose = vi.fn(async () => ({ accepted: true }))
+  Object.defineProperty(window, 'coreDesktop', {
+    configurable: true,
+    value: {
+      version: 1,
+      onCommand: () => () => {},
+      onCloseRequested: (fn: typeof close) => { close = fn; return () => {} },
+      respondToClose,
+      acknowledgeClose,
+    },
+  })
+  const onExit = vi.fn()
+  const onWindowClose = vi.fn(async () => {})
+  const onPrepareWindowClose = vi.fn(async () => false)
+  await act(async () => root.render(
+    <LargeDocumentWorkspace
+      renderWorkbench={workbench}
+      bridge={f.bridge as LargeDocumentBridge}
+      parentEditor={parent}
+      onExit={onExit}
+      onPrepareWindowClose={onPrepareWindowClose}
+      onWindowClose={onWindowClose}
+    />,
+  ))
+
+  // Cancelled dirty window close must NOT close the native session or call onExit.
+  await act(async () => close({ requestId: 'cancel-dirty' }))
+  expect(acknowledgeClose).toHaveBeenCalledWith({ requestId: 'cancel-dirty', state: 'saving' })
+  expect(onPrepareWindowClose).toHaveBeenCalledWith('cancel-dirty')
+  expect(f.close).not.toHaveBeenCalled()
+  expect(onExit).not.toHaveBeenCalled()
+  expect(onWindowClose).not.toHaveBeenCalled()
+
+  // Cmd+W (intent: 'tab') denies Electron window close and leaves only the large-document workspace.
+  await act(async () => close({ requestId: 'tab-close', intent: 'tab' }))
+  expect(respondToClose).toHaveBeenCalledWith({ requestId: 'tab-close', allow: false })
+  expect(f.close).toHaveBeenCalledTimes(1)
+  expect(onExit).toHaveBeenCalledTimes(1)
+})

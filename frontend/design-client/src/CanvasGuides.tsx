@@ -13,6 +13,7 @@ import { ActionContextMenu } from './ActionContextMenu'
 import { useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { RULER_UNITS, rulerPxPerUnit, rulerUnitPreference, useRulerUnit } from './ruler-units'
+import { propertyExpression } from './numeric-expression'
 import { guidesLockedPreference, resetRulerOrigin, setRulerOrigin, useGuidesLocked, useRulerOrigin } from './guides-preferences'
 
 type GuideRef = { owner: string; id: string }
@@ -175,6 +176,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
           if(target)(target.guides??=[]).push({id:a.id,axis:a.axis,position:guidePosition(d,targetOwner,a.axis,world)})
         })
         a.owner=targetOwner
+        setSelected({owner:targetOwner,id:a.id})
       }
     }
     const raw=guidePosition(editor.state.doc,a.owner,a.axis,world)
@@ -205,7 +207,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     const inside=!rulerBand&&e.clientX-b.left>=20&&e.clientY-b.top>=20&&e.clientX<b.right&&e.clientY<b.bottom
     if(!inside&&a.created){editor.cancel();a.action.cancel();setSelected(null);return}
     if(!inside)editor.change('移除参考线',d=>{const target=guideOwner(d,a.owner);if(target)target.guides=target.guides?.filter(g=>g.id!==a.id)} )
-    const resolved=guideOwner(editor.state.doc,a.owner)?.guides?.find(g=>g.id===a.id)?.position;editor.commit();const committed=guideOwner(editor.state.doc,a.owner)?.guides?.find(g=>g.id===a.id)?.position;a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:resolved===committed?1:2});if(!inside)setSelected(null)
+    const resolved=guideOwner(editor.state.doc,a.owner)?.guides?.find(g=>g.id===a.id)?.position;editor.commit();const committed=guideOwner(editor.state.doc,a.owner)?.guides?.find(g=>g.id===a.id)?.position;a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:resolved===committed?1:2});if(!inside)setSelected(null);else setSelected({owner:a.owner,id:a.id})
   }
   const removeGuides=(which:'x'|'y'|'all')=>{
     const menu=rulerMenu
@@ -393,10 +395,17 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
         <NumberField
           label={tr('参考线位置')}
           historyLabel="参考线位置"
-          unit="length"
+          unit="number"
           unitSuffix={rulerUnit!=='px'?rulerUnit:undefined}
           disabled={guidesLocked}
           value={displayedPosition}
+          resolveInput={(raw, original) => {
+            if (/(?:px|pt|pc|in|cm|mm)\b/i.test(raw)) {
+              const px = propertyExpression(raw, original * pxPerUnit, 'length')
+              return { value: Number((px / pxPerUnit).toFixed(4)) }
+            }
+            return { value: propertyExpression(raw, original, 'number') }
+          }}
           onChange={relativePosition=>{
             if(guidesLocked)return
             const nextAbsolute = Number((relativePosition * pxPerUnit + originOffset).toFixed(4))

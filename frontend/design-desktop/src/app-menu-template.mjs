@@ -160,10 +160,10 @@ export function buildApplicationMenuTemplate({
         settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand }),
         { type: 'separator' },
       ] : []),
-      { id: 'editor-undo', label: editHistory.undoLabel
+      { id: 'editor-undo', label: editHistory.undoLabel && !(interfaceLocale === 'en' && /[\u3400-\u9fff]/.test(editHistory.undoLabel))
           ? `${interfaceLocale === 'en' ? 'Undo' : '撤销'} ${editHistory.undoLabel}` : 'Undo',
         enabled: editHistory.canUndo, accelerator: 'CmdOrCtrl+Z', click: () => sendCommand('undo') },
-      { id: 'editor-redo', label: editHistory.redoLabel
+      { id: 'editor-redo', label: editHistory.redoLabel && !(interfaceLocale === 'en' && /[\u3400-\u9fff]/.test(editHistory.redoLabel))
           ? `${interfaceLocale === 'en' ? 'Redo' : '重做'} ${editHistory.redoLabel}` : 'Redo',
         enabled: editHistory.canRedo, accelerator: 'CmdOrCtrl+Shift+Z', click: () => sendCommand('redo') },
       { type: 'separator' },

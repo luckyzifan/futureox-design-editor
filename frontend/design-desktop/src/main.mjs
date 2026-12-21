@@ -429,7 +429,14 @@ async function checkWorkspaceBackend(candidate, signal) {
 async function stopCandidate(candidate) {
   if (!(await candidate.stop())) throw Object.assign(new Error('Candidate backend did not stop'), { code: 'WORKSPACE_ROOT_BUSY' })
 }
-async function createSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
+const BACKEND_RESPAWN_WINDOW_MS = 60_000
+const BACKEND_RESPAWN_LIMIT = 3
+const BACKEND_RESPAWN_BACKOFF_MS = [200, 600, 1500]
+let backendRespawnPromise = null
+let backendRespawnTimestamps = []
+let backendRespawnDisabled = false
+
+async function spawnRawSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
   let pluginStorageDb
   try { pluginStorageDb = path.join(await realpath(sharedProfileRoot), 'plugin-storage-v1.sqlite3') }
   catch {
@@ -440,6 +447,73 @@ async function createSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
   const sidecar = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec, transferBudget, startupTimeoutMs: 150_000 })
   sidecar.on?.('unavailable', () => { backendEpoch += 1 })
   return sidecar
+}
+
+async function createSessionBackend(config) {
+  backendRespawnTimestamps = []
+  backendRespawnDisabled = false
+  let current = await spawnRawSessionBackend(config)
+  let stopped = false
+  const canRespawn = () => !stopped && !quitRequested && !shutdownPromise && !backendRespawnDisabled
+  const ensureLive = async () => {
+    if (!current.stopped && !current.closed) return current
+    if (!canRespawn()) return current
+    if (backendRespawnPromise) return backendRespawnPromise
+    const now = Date.now()
+    backendRespawnTimestamps = backendRespawnTimestamps.filter(ts => now - ts < BACKEND_RESPAWN_WINDOW_MS)
+    if (backendRespawnTimestamps.length >= BACKEND_RESPAWN_LIMIT) {
+      backendRespawnDisabled = true
+      return current
+    }
+    const attempt = backendRespawnTimestamps.length
+    backendRespawnTimestamps.push(now)
+    const delayMs = BACKEND_RESPAWN_BACKOFF_MS[Math.min(attempt, BACKEND_RESPAWN_BACKOFF_MS.length - 1)]
+    const previous = current
+    backendRespawnPromise = (async () => {
+      try {
+        await previous.stop?.().catch(() => {})
+        if (delayMs > 0 && canRespawn()) {
+          await new Promise(resolve => {
+            const timer = setTimeout(resolve, delayMs)
+            timer.unref?.()
+          })
+        }
+        if (!canRespawn()) return current
+        const next = await spawnRawSessionBackend(config)
+        current = next
+        return next
+      } finally {
+        backendRespawnPromise = null
+      }
+    })()
+    return backendRespawnPromise
+  }
+  return {
+    get stopped() { return stopped || !!current.stopped },
+    get closed() { return !!current.closed },
+    get child() { return current.child },
+    on(event, listener) { return current.on?.(event, listener) },
+    fail(error) { return current.fail?.(error) },
+    async request(method, params) {
+      const target = await ensureLive()
+      return target.request(method, params)
+    },
+    async requestFrame(method, id, frame, wireBytes) {
+      const target = await ensureLive()
+      return target.requestFrame(method, id, frame, wireBytes)
+    },
+    async cancelLargeDocument() {
+      if (current.stopped || current.closed) return { requested: 0, running: false, cancelled: false }
+      return current.cancelLargeDocument()
+    },
+    async stop() {
+      stopped = true
+      if (backendRespawnPromise) {
+        try { await backendRespawnPromise } catch {}
+      }
+      return current.stop()
+    },
+  }
 }
 const workspaceRoots = new WorkspaceRoots({
   profileRoot: app.getPath('userData'), dialog: fileDialog, getWindow: () => window,
@@ -1926,7 +2000,11 @@ register('open-file-dialog', async (value) => {
   }
   const opened = await readNativeImport(selected, { allowAncestorSymlinks: true })
   if (opened?.status === 'ok' && (opened.kind === 'import' || opened.kind === 'large')) {
-    noteRecent(selected)
+    noteRecent(opened.resolvedPath ?? selected)
+  }
+  if (opened && typeof opened === 'object' && 'resolvedPath' in opened) {
+    const { resolvedPath: _resolvedPath, ...publicResult } = opened
+    return publicResult
   }
   return opened
 })
@@ -1942,7 +2020,7 @@ async function readNativeImport(selected, { allowAncestorSymlinks = false, image
   const fileSize = Number(info.size)
   if (useFileBackedSource(extension, fileSize)) {
     const opened = await largeDocuments.open(undefined, verified)
-    if (opened?.status === 'ok') return { status: 'ok', kind: 'large', displayName: path.basename(verified), large: opened }
+    if (opened?.status === 'ok') return { status: 'ok', kind: 'large', displayName: path.basename(verified), large: opened, resolvedPath: verified }
     return opened
   }
   const limit = isImage
@@ -1990,6 +2068,7 @@ async function readNativeImport(selected, { allowAncestorSymlinks = false, image
       kind: isImage ? 'image' : 'import',
       displayName: path.basename(verified),
       bytes,
+      resolvedPath: verified,
     }
   } finally {
     if (trackProgress) applyWindowProgress(window, -1)
@@ -2140,7 +2219,7 @@ register('open-pending-import', async (value) => {
   if (format === 'fd') return cancelled()
   let result
   try {
-    result = await readNativeImport(selected)
+    result = await readNativeImport(selected, { allowAncestorSymlinks: true })
   } catch (error) {
     if (PERMANENT_PENDING_ERROR_CODES.has(error?.code) && pendingFiles[0] === selected) {
       pendingFiles.shift()
@@ -2151,11 +2230,16 @@ register('open-pending-import', async (value) => {
   if (result?.status === 'ok' && pendingFiles[0] === selected) {
     pendingFiles.shift()
     if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
-    noteRecent(selected)
-    return { ...result, pendingCount: pendingFiles.length }
+    noteRecent(result.resolvedPath ?? selected)
+    const { resolvedPath: _resolvedPath, ...publicResult } = result
+    return { ...publicResult, pendingCount: pendingFiles.length }
   } else if (result?.status === 'error' && PERMANENT_PENDING_ERROR_CODES.has(result.code) && pendingFiles[0] === selected) {
     pendingFiles.shift()
     if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+  }
+  if (result && typeof result === 'object' && 'resolvedPath' in result) {
+    const { resolvedPath: _resolvedPath, ...publicResult } = result
+    return publicResult
   }
   return result
 })
@@ -2290,8 +2374,12 @@ register('source-open', async (value) => {
   const opened = await backend.request('open', location)
   const documentJson = publishedDocumentJson(opened)
   // A failed or cancelled adoption must keep the previous save's conflict baseline.
-  const fresh = grant(target.path, opened.hash, target.directoryHandle, undefined, target.sourcePath)
-  return { status: 'ok', handle: fresh, displayName: path.basename(target.path), documentJson }
+  const fresh = grant(target.path, opened.hash, target.directoryHandle, undefined, target.sourcePath, {
+    readonly: opened.readonly,
+    immutable: opened.immutable,
+    externalLock: opened.externalLock,
+  })
+  return { status: 'ok', handle: fresh, displayName: path.basename(target.path), documentJson, ...portableAccess(opened) }
 })
 register('source-reveal', async (value) => {
   const { handle } = record(value, ['handle'])
@@ -3090,8 +3178,26 @@ async function buildWindow() {
     recoveryId = randomUUID()
     detachMemoryWindow()
     detachMemoryWindow = () => {}
+    const releaseWindowWorkspaceLease = async () => {
+      if (!backend || backend.stopped) return
+      let leaseTimer
+      try {
+        await Promise.race([
+          backend.request('workspace.leave', { id: localSessionId }),
+          new Promise((_, reject) => {
+            leaseTimer = setTimeout(() => reject(new Error('Window lease cleanup timed out')), 1500)
+            leaseTimer.unref?.()
+          }),
+        ])
+      } catch {
+        /* sidecar shutdown or lease TTL still cleans up */
+      } finally {
+        clearTimeout(leaseTimer)
+      }
+    }
     windowCleanup = Promise.all([
       Promise.all(openGrantHandles.map(handle => releaseGrant(handle))),
+      releaseWindowWorkspaceLease(),
       directoryGrants.clear(),
       closeNativeRender(),
       closeNativePreparation(),

@@ -1,9 +1,9 @@
 import { nextSketchVariantValue, sketchVariantNames, variantMembers, variantOwner } from './sketch-variants'
 import { retainSketchVariantCopy } from './sketch-variant-draft'
+import { cloneValue } from './draft'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { isSlotHost } from './component-slots'
-import { cloneValue } from './draft'
 import { peekChangedNodes, equalValue } from './document-patch'
 import {
   node,
@@ -55,6 +55,7 @@ export const overrideFields = [
   'arc',
   'cornerRadius',
   'constrainProportions',
+  'targetAspectRatio',
   'exportSettings',
   'layoutGrids',
   'fixedToViewport',
@@ -238,6 +239,21 @@ export function applySketchTextOverride(
         }
       }
     })
+    // If the owning symbol instance uses Sketch Smart Layout and now has no
+    // explicit root size override, restore its authored master box so clearing
+    // the last override lets Smart Layout shrink back to baseline (#4567).
+    const master = d.nodes[ownerNode.instance.componentId]
+    const updatedInst = d.nodes[origin.owner]?.instance
+    if (master && updatedInst && !updatedInst.overrides.$root?.width && !updatedInst.overrides.$root?.height) {
+      const smartRaw = readSketchNodeBinding(d, master, 'sketchSmartLayout')
+      if (typeof smartRaw === 'string') {
+        try {
+          const parsed = JSON.parse(smartRaw) as { axis?: number }
+          if (parsed.axis === 0) d.nodes[origin.owner].width = master.width
+          else if (parsed.axis === 1) d.nodes[origin.owner].height = master.height
+        } catch { /* ignore malformed metadata */ }
+      }
+    }
     return
   }
   editInstance(d, origin.owner, i => {
@@ -1092,12 +1108,24 @@ export function resetInstance(d: DesignDocument, id: string) {
     }
   }
   if (id === owner) {
+    const ownerInst = d.nodes[owner]?.instance
+    const master = ownerInst ? d.nodes[ownerInst.componentId] : undefined
     editInstance(d, owner, (i) => {
       i.overrides = {}
       i.propertyValues = {}
     })
     resetNested()
     delete d.nodes[owner].variableModes
+    if (master) {
+      const smartRaw = readSketchNodeBinding(d, master, 'sketchSmartLayout')
+      if (typeof smartRaw === 'string') {
+        try {
+          const parsed = JSON.parse(smartRaw) as { axis?: number }
+          if (parsed.axis === 0) d.nodes[owner].width = master.width
+          else if (parsed.axis === 1) d.nodes[owner].height = master.height
+        } catch { /* ignore malformed metadata */ }
+      }
+    }
   } else {
     const prefix = n.instanceOrigin!.key
     editInstance(d, owner, (i) => {

@@ -23,6 +23,8 @@ import { detachMissing } from '../components'
 import { granularExtensions, PREFLIGHT_METHODS } from './granular'
 import { CHANGE_SUMMARY_LIMITS, summarizeChanges } from './change-summary'
 import { isEmbeddedRasterUri } from '../embedded-raster'
+import { RASTER_REF, rasterUri } from '../raster-assets'
+import { sourceBitmap } from '../source-bitmap'
 import {
   container, defaultLayout, defaultSizing, defaultTextStyle, node, uid,
   validateStructure, LAYOUT_GAP_LIMIT,
@@ -496,18 +498,61 @@ const specialMethods: AutomationMethod[] = [
   { name: 'batch.preflight', description: 'Read-only authored-change staging for node.patch, layout.patch, paint.patch, text.styleRange, text.replaceRange, their registered bulk wrappers, and variable.bind/unbind only. Checks schemas, structural/resource constraints and expected leaves; returns a bounded authored diff. Derived layout, component overrides, kernel validation and final history commit are deferred. This is not a pixel preview or a guarantee that commit will succeed. Does not consume mutation receipts.', mutates: false,
     inputSchema: schema({ operations: operationsSchema }, ['operations']) },
 ]
-function safeUrls(value: unknown): void {
+function collectSourceBitmaps(value: unknown, into: Set<string>): void {
   if (!value || typeof value !== 'object') return
-  if (Array.isArray(value)) { value.forEach(safeUrls); return }
-  for (const [key, v] of Object.entries(value)) {
-    if (typeof v === 'string' && v) {
-      if (['url', 'href', 'link'].includes(key) && (!/^(https?:\/\/|mailto:|tel:)/i.test(v) || /[\u0000-\u0020\u007f]/.test(v)))
-        fail('unsafe_url', `${key} must use an explicit safe URL scheme`)
-      if (key === 'image' && !isEmbeddedRasterUri(v))
-        fail('unsafe_asset', 'Image paints must use embedded PNG, JPEG, WebP, GIF, or TIFF data; automation does not fetch URLs or local files')
-    }
-    safeUrls(v)
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) collectSourceBitmaps(value[i], into)
+    return
   }
+  for (const [key, v] of Object.entries(value)) {
+    if (key === 'image' && typeof v === 'string' && sourceBitmap(v)) into.add(v)
+    else collectSourceBitmaps(v, into)
+  }
+}
+function safeUrls(candidate: DesignDocument, before?: DesignDocument): void {
+  let allowedSourceBitmaps: Set<string> | null = null
+  const isAllowedImageRef = (uri: string): boolean => {
+    if (isEmbeddedRasterUri(uri)) return true
+    if (uri.startsWith(RASTER_REF)) {
+      try {
+        return isEmbeddedRasterUri(rasterUri(candidate, uri))
+      } catch {
+        return false
+      }
+    }
+    if (sourceBitmap(uri) && before) {
+      if (!allowedSourceBitmaps) {
+        allowedSourceBitmaps = new Set<string>()
+        collectSourceBitmaps(before, allowedSourceBitmaps)
+      }
+      return allowedSourceBitmaps.has(uri)
+    }
+    return false
+  }
+  const visit = (value: unknown, previous?: unknown): void => {
+    if (value === previous) return
+    if (!value || typeof value !== 'object') return
+    if (Array.isArray(value)) {
+      const prevArr = Array.isArray(previous) ? previous : undefined
+      for (let i = 0; i < value.length; i++) visit(value[i], prevArr?.[i])
+      return
+    }
+    const prevRec = previous && typeof previous === 'object' && !Array.isArray(previous)
+      ? previous as Record<string, unknown>
+      : undefined
+    for (const [key, v] of Object.entries(value)) {
+      const prevV = prevRec && Object.hasOwn(prevRec, key) ? prevRec[key] : undefined
+      if (typeof v === 'string' && v) {
+        if (v === prevV) continue
+        if (['url', 'href', 'link'].includes(key) && (!/^(https?:\/\/|mailto:|tel:)/i.test(v) || /[\u0000-\u0020\u007f]/.test(v)))
+          fail('unsafe_url', `${key} must use an explicit safe URL scheme`)
+        if (key === 'image' && !isAllowedImageRef(v))
+          fail('unsafe_asset', 'Image paints must use embedded PNG, JPEG, WebP, GIF, or TIFF data; automation does not fetch URLs or local files')
+      }
+      visit(v, prevV)
+    }
+  }
+  visit(candidate, before)
 }
 function knownIds(doc: DesignDocument): Set<string> {
   return new Set([...Object.keys(doc.nodes), ...doc.pages.map(p => p.id),
@@ -753,7 +798,7 @@ export class DesignAutomationApi {
       fail('unmaterialized_instance', 'Commit a new instance before deleting its main component')
     if (!preflight && Object.values(before.nodes).some(n => n.component || n.instance || n.instanceOrigin || n.componentSet)) detachMissing(before, candidate)
     validateStructure(candidate)
-    safeUrls(candidate)
+    safeUrls(candidate, before)
     for (const validate of this.validators) validate(candidate)
     return { before, candidate, ctx, results }
   }
