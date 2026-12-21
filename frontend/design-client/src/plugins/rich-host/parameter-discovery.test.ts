@@ -24,7 +24,7 @@ it('reads selected context for suggestions without running the command; the real
   const doc=e.authoredDocument
   const x=await openPluginParameterDiscovery(e,bundle)
   try {
-    expect(x.suggest('name','selected').suggestions).toEqual([{name:'Selected rectangle',data:'Renamed'}])
+    expect((await x.suggest('name','selected')).suggestions).toEqual([{name:'Selected rectangle',data:'Renamed'}])
     expect(e.authoredDocument).toBe(doc)
   } finally { x.close() }
   const actual=await openPlugin(e,bundle,{parameters:{name:'Renamed'}})
@@ -42,7 +42,7 @@ it('does not commit edit operations while collecting suggestions',async()=>{
   const before=e.authoredDocument
   const x=await openPluginParameterDiscovery(e,bundle)
   try {
-    expect(x.suggest('name','').suggestions).toEqual([{name:'Read-only discovery',data:'Read-only discovery'}])
+    expect((await x.suggest('name','')).suggestions).toEqual([{name:'Read-only discovery',data:'Read-only discovery'}])
     expect(e.authoredDocument).toBe(before)
     expect(e.canUndo).toBe(false)
   } finally { x.close() }
@@ -54,9 +54,73 @@ it('bounds suggestion values and releases the quiet preview on abort',async()=>{
   `)
   const abort=new AbortController()
   const x=await openPluginParameterDiscovery(e,bundle,{signal:abort.signal})
-  expect(x.suggest('name','').suggestions).toEqual([{name:'ok',data:'ok'},{name:'Supported',data:{a:1}}])
+  expect((await x.suggest('name','')).suggestions).toEqual([{name:'ok',data:'ok'},{name:'Supported',data:{a:1}}])
   abort.abort()
   await Promise.resolve()
-  expect(x.suggest('name','').suggestions).toEqual([])
+  expect((await x.suggest('name','')).suggestions).toEqual([])
   x.close()
+})
+
+it('awaits async input handlers before serializing suggestions',async()=>{
+  const { e, bundle } = fixture(`
+    const countries = Promise.resolve([{ name: 'France', data: { name: 'France', capital: 'Paris' } }])
+    figma.parameters.on('input', async ({ query, result }) => {
+      result.setLoadingMessage('Loading countries...')
+      const list = await countries
+      await Promise.resolve()
+      result.setSuggestions(list.filter(country => country.name.includes(query)))
+    })
+  `)
+  const x=await openPluginParameterDiscovery(e,bundle)
+  try {
+    const found=await x.suggest('country','Fra')
+    expect(found.suggestions).toEqual([{name:'France',data:{name:'France',capital:'Paris'}}])
+    expect(found.loadingMessage).toBe('Loading countries...')
+  } finally { x.close() }
+})
+
+it('fails closed for rejected or never-settling async input handlers',async()=>{
+  const { e, bundle } = fixture(`
+    figma.parameters.on('input', async ({ query, result }) => {
+      if (query === 'ok') { result.setSuggestions(['Ok']); return }
+      if (query === 'reject') {
+        result.setSuggestions(['Stale partial'])
+        await Promise.resolve()
+        throw new Error('suggestion lookup failed')
+      }
+      await new Promise(() => {})
+      result.setSuggestions(['Never'])
+    })
+  `)
+  const x=await openPluginParameterDiscovery(e,bundle)
+  try {
+    await expect(x.suggest('country','reject')).rejects.toThrow(/suggestion lookup failed/)
+    await expect(x.suggest('country','hang')).rejects.toThrow(/did not finish/)
+    expect((await x.suggest('country','ok')).suggestions).toEqual([{name:'Ok',data:'Ok'}])
+  } finally { x.close() }
+})
+
+it('awaits async controller suggestions while host network jobs settle',async()=>{
+  const { e, bundle } = fixture(`
+    figma.showUI(__html__)
+    figma.parameters.on('input', async ({ query, result }) => {
+      const response = await fetch('https://api.example.test/countries')
+      const list = await response.json()
+      result.setSuggestions(list.filter(country => country.name.includes(query)).map(country => ({ name: country.name, data: country.capital })))
+    })
+  `)
+  bundle.ui = '<p>ui</p>'
+  bundle.manifest = parsePluginManifest({
+    name: 'Suggest', id: 'qa.suggest.network', api: '1.0.0', main: 'code.js', editorType: ['figma'],
+    networkAccess: { allowedDomains: ['https://api.example.test'] },
+  })
+  const run=await openPlugin(e,bundle,{
+    fetch: async (url) => ({
+      status: 200, url, headers: { 'content-type': 'application/json' },
+      body: new TextEncoder().encode(JSON.stringify([{ name: 'France', capital: 'Paris' }])),
+    }),
+  })
+  try {
+    expect((await run.suggestParameters('country','Fra')).suggestions).toEqual([{name:'France',data:'Paris'}])
+  } finally { run.close() }
 })

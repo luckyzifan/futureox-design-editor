@@ -128,6 +128,7 @@ export class PluginController {
   private readonly intervalResults = new Set<QuickJSHandle>()
   private readonly exportAbort = new AbortController()
   private currentTurn: Promise<void> | null = null
+  private suggestionQueue: Promise<void> = Promise.resolve()
   private queuedTurns = 0
   private cancelTimerWait: (() => void) | null = null
   private intervalWakeup: ReturnType<typeof setTimeout> | null = null
@@ -397,18 +398,49 @@ export class PluginController {
     key: string,
     query: string,
     parameters: Readonly<Record<string, PluginParameterValue>> = {},
-  ): { suggestions: Array<{ name: string; data: unknown }>; error: string | null; loadingMessage: string | null } {
-    if (!this.context || this.session.closed) return { suggestions: [], error: null, loadingMessage: null }
-    const handle = this.evalGuest(
+  ): Promise<{ suggestions: Array<{ name: string; data: unknown }>; error: string | null; loadingMessage: string | null }> {
+    const run = this.suggestionQueue.then(() => this.suggestParametersNow(key, query, parameters))
+    this.suggestionQueue = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  private async suggestParametersNow(
+    key: string,
+    query: string,
+    parameters: Readonly<Record<string, PluginParameterValue>>,
+  ): Promise<{ suggestions: Array<{ name: string; data: unknown }>; error: string | null; loadingMessage: string | null }> {
+    const empty = { suggestions: [], error: null, loadingMessage: null }
+    if (!this.context || this.session.closed) return empty
+    const text = await this.evaluateStringResult(
       `globalThis.__deliverPluginParameterInput(${JSON.stringify(key)}, ${JSON.stringify(query)}, JSON.parse(${JSON.stringify(JSON.stringify(parameters))}))`,
       'plugin-parameters.js',
     )
-    if (!handle) return { suggestions: [], error: null, loadingMessage: null }
+    if (text === null) return empty
+    if (text.length > PLUGIN_LIMITS.payloadBytes)
+      throw new PluginApiError('plugin_limit', 'Plugin parameter suggestions are too large')
+    let parsed: unknown
     try {
-      const text = this.context.getString(handle)
-      return JSON.parse(text) as { suggestions: Array<{ name: string; data: unknown }>; error: string | null; loadingMessage: string | null }
-    } finally {
-      handle.dispose()
+      parsed = JSON.parse(text)
+    } catch {
+      throw new PluginApiError('plugin_failed', 'Plugin parameter suggestions returned invalid JSON')
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      throw new PluginApiError('plugin_failed', 'Plugin parameter suggestions returned an invalid result')
+    const raw = parsed as { suggestions?: unknown; error?: unknown; loadingMessage?: unknown }
+    if (!Array.isArray(raw.suggestions) || raw.suggestions.length > 50)
+      throw new PluginApiError('plugin_failed', 'Plugin parameter suggestions returned an invalid result')
+    const suggestions = raw.suggestions.map(item => {
+      if (!item || typeof item !== 'object' || Array.isArray(item))
+        throw new PluginApiError('plugin_failed', 'Plugin parameter suggestions returned an invalid suggestion')
+      const entry = item as { name?: unknown; data?: unknown }
+      if (typeof entry.name !== 'string')
+        throw new PluginApiError('plugin_failed', 'Plugin parameter suggestions returned an invalid suggestion')
+      return { name: entry.name, data: entry.data }
+    })
+    return {
+      suggestions,
+      error: typeof raw.error === 'string' ? raw.error.slice(0, 512) : null,
+      loadingMessage: typeof raw.loadingMessage === 'string' ? raw.loadingMessage.slice(0, 512) : null,
     }
   }
 
@@ -533,6 +565,68 @@ export class PluginController {
     return evaluated.value
   }
 
+  private promisePending(handle: QuickJSHandle): boolean {
+    if (!this.context || !handle.alive) return false
+    const state = this.context.getPromiseState(handle)
+    if (state.type === 'pending') return true
+    if (state.type === 'fulfilled' && !state.notAPromise) state.value.dispose()
+    else if (state.type === 'rejected') state.error.dispose()
+    return false
+  }
+
+  private readGuestStringResult(handle: QuickJSHandle): string | null {
+    const context = this.context
+    if (!context || !handle.alive) return null
+    const state = context.getPromiseState(handle)
+    if (state.type === 'pending') return null
+    if (state.type === 'rejected') {
+      const message = guestText(context, state.error)
+      state.error.dispose()
+      if (closedNotice(message) != null || isPromptSuspend(message)) return null
+      throw errorFromGuest(message)
+    }
+    if (state.notAPromise) {
+      if (context.typeof(handle) !== 'string')
+        throw new PluginApiError('plugin_failed', 'Plugin parameter suggestions returned an invalid result')
+      return context.getString(handle)
+    }
+    try {
+      if (context.typeof(state.value) !== 'string')
+        throw new PluginApiError('plugin_failed', 'Plugin parameter suggestions returned an invalid result')
+      return context.getString(state.value)
+    } finally {
+      state.value.dispose()
+    }
+  }
+
+  private async evaluateStringResult(code: string, filename: string): Promise<string | null> {
+    if (!this.context || !this.runtime) throw new PluginApiError('plugin_closed', 'The plugin has finished')
+    const deadline = performance.now() + PLUGIN_LIMITS.runtimeMs
+    this.runtime.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + PLUGIN_LIMITS.runtimeMs))
+    const result = this.evalGuest(code, filename)
+    if (!result) return null
+    this.asyncResults.add(result)
+    try {
+      this.drain()
+      this.observeIntervalResults()
+      const immediate = this.readGuestStringResult(result)
+      if (immediate !== null) return immediate
+      if (!this.context || this.session.closed) return null
+      if (this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasFontCatalogJobs() || this.session.hasExportJobs() || this.session.hasPromptJobs() || this.session.hasTimers() || this.session.hasStorageJobs()) {
+        await this.finishAsync(deadline, () => !this.promisePending(result))
+      }
+      if (!this.context || this.session.closed) return null
+      this.drain()
+      this.observeIntervalResults()
+      const settled = this.readGuestStringResult(result)
+      if (settled !== null) return settled
+      throw new PluginApiError('plugin_limit', 'Plugin parameter suggestions did not finish')
+    } finally {
+      this.asyncResults.delete(result)
+      if (result.alive) result.dispose()
+    }
+  }
+
   /** The script completion promise is the host-visible channel for an async rejection.
    * A caught rejection fulfills. closePlugin's sentinel is a normal stop, not a failure. */
   private completionPending(result: QuickJSHandle): boolean {
@@ -571,9 +665,10 @@ export class PluginController {
     this.runtime?.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + PLUGIN_LIMITS.runtimeMs))
   }
 
-  private async finishAsync(deadline: number) {
+  private async finishAsync(deadline: number, until?: () => boolean) {
     let firedTimers = 0
     while (this.context && !this.session.closed && !this.session.hasSuspendedPrompt()) {
+      if (until?.()) break
       const storage = this.session.takeStorageJob()
       if (storage) {
         let payload: Record<string, unknown>
@@ -955,10 +1050,10 @@ export async function openPluginParameterDiscovery(
 ) {
   const controller = await PluginController.open(bundle, editor, hooks, true)
   return {
-    suggest: (key: string, query: string, values?: Readonly<Record<string, PluginParameterValue>>) => {
+    suggest: async (key: string, query: string, values?: Readonly<Record<string, PluginParameterValue>>) => {
       const bounded = Object.fromEntries(Object.entries(values ?? {}).slice(0, 16)
         .filter(([name, value]) => name.length <= 80 && isPluginParameterValue(value)))
-      const result = controller.suggestParameters(key.slice(0, 80), query.slice(0, 512), bounded)
+      const result = await controller.suggestParameters(key.slice(0, 80), query.slice(0, 512), bounded)
       const suggestions = result.suggestions.filter((item): item is { name: string; data: PluginParameterValue } =>
         item.name.length <= 512 && isPluginParameterValue(item.data))
       return { ...result, suggestions }
