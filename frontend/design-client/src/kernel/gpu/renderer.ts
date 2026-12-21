@@ -983,6 +983,16 @@ export class GpuRenderer {
   private hybridEffects = 0
   private checkpointMs = 0
   private activeNode = ''
+  private inheritedTints: GpuPaint[] = []
+  private nodeOwnTints(n: GpuNode): GpuPaint[] {
+    if (n.tints?.length) return n.tints
+    return n.tint ? [n.tint] : []
+  }
+  private applyTintList(input: Surface, tints: readonly GpuPaint[]): Surface {
+    let cur = input
+    for (const paint of tints) cur = this.applyTint(cur, paint)
+    return cur
+  }
   private traceSurfaces = new WeakMap<Texture, { node: string; mode: number; sample?: number }>()
   private used = new Set<Texture>()
   private images = new ReverseIndexMap<string,Surface,string>(s=>s.imageUri?[s.imageUri]:[])
@@ -4033,7 +4043,7 @@ export class GpuRenderer {
     // extra surface for each nested empty group; existing useful caches win.
     const key=n.previewSource||n,needed=n.rect.w*n.rect.h*16
     if(this.optimized&&this.driver.displayMath&&!this.scene.coherentSamples&&!clip&&n.opacity===1&&n.blend==='normal'&&
-        !n.passthrough&&!n.mask&&!n.maskId&&!n.clip&&!n.tint&&!n.fills.length&&!n.strokes.length&&!n.effects.length&&n.children.length&&
+        !n.passthrough&&!n.mask&&!n.maskId&&!n.clip&&!n.tint&&!n.tints?.length&&!this.inheritedTints.length&&!n.fills.length&&!n.strokes.length&&!n.effects.length&&n.children.length&&
         n.children.every(id=>{const child=this.scene.nodes[id];return !child||!child.mask&&!child.passthrough&&child.blend==='normal'&&!backdropEffect(child.effects)})&&
         (!this.scene.interactionRetained||this.interactionCapturing||!this.interactionRoots.has(key)&&this.interactionBytes+needed>this.interactionBudget))
       return this.drawList(n.children,target)
@@ -4205,7 +4215,7 @@ export class GpuRenderer {
     if (this.driver.name !== 'webgpu' || !this.driver.managed || !this.scene.coherentSamples || !this.scene.integratedBlur ||
         this.scene.nodes[n.id] !== n || this.scene.densePaint?.sources?.[n.id] !== undefined ||
         this.scene.interactionRetained || this.driver.sourceSoftEffects || this.driver.displayPyramidBlur || this.driver.gestureSoftEffects ||
-        n.effects.length !== 1 || n.fills.length !== 1 || n.strokes.length || n.tint || n.previewSource ||
+        n.effects.length !== 1 || n.fills.length !== 1 || n.strokes.length || n.tint || n.tints?.length || this.inheritedTints.length || n.previewSource ||
         !n.fill.area || !n.fills[0].visible || n.fills[0].constantColor && n.fills[0].constantColor !== n.fills[0].color ||
         fx.shadowKnockout || fx.spread !== 0 || fx.gradientBlur || (fx.blend ?? 'normal') !== 'normal') return false
     const offset = shadowEffectOffset(n.matrix, fx)
@@ -5048,7 +5058,9 @@ export class GpuRenderer {
       const solidRemaining = this.driver.solidBatchRemaining?.()
       const solidLimit = Number.isSafeInteger(solidRemaining) && solidRemaining! >= 0
         ? Math.min(MAX_SOLID_INSTANCES, solidRemaining!) : 0
-      if (this.optimized && this.allowSolidBatch && this.driver.solidBatch && solidLimit >= 8 && batchableSolid(n)) {
+      const ownTints = this.nodeOwnTints(n)
+      const hasAnyTint = ownTints.length > 0 || this.inheritedTints.length > 0
+      if (this.optimized && this.allowSolidBatch && this.driver.solidBatch && !hasAnyTint && solidLimit >= 8 && batchableSolid(n)) {
         const start = at
         const run: GpuNode[] = [n]
         while (run.length < solidLimit && at + 1 < ids.length && batchableSolid(this.scene.nodes[ids[at + 1]]))
@@ -5076,6 +5088,7 @@ export class GpuRenderer {
       const solid = n.fills[0]
       if (
         this.optimized &&
+        !hasAnyTint &&
         n.opacity === 1 &&
         n.blend === 'normal' &&
         !n.children.length &&
@@ -5118,14 +5131,14 @@ export class GpuRenderer {
       }
       const maskId = n.maskId || n.children.find((id) => this.scene.nodes[id]?.mask)
       const leafBackdrop = backdropEffect(n.effects)
-      if (this.optimized && this.driver.managed && !n.passthrough && n.blend === 'normal' &&
+      if (this.optimized && this.driver.managed && !hasAnyTint && !n.passthrough && n.blend === 'normal' &&
           n.opacity === 1 && !n.children.length && !maskId && leafBackdrop &&
           n.effects.every((fx) => !fx.visible || fx.kind === 'glass' || fx.kind === 'background-blur') &&
           (leafBackdrop.kind === 'background-blur' || (n.glassShape && evaluatedGlass(leafBackdrop)))) {
         targets = await this.drawBackdropLeaf(n, targets, clip, leafBackdrop, opticalInputs)
         continue
       }
-      if (this.optimized && n.passthrough && n.opacity === 1 && !n.clip &&
+      if (this.optimized && !hasAnyTint && n.passthrough && n.opacity === 1 && !n.clip &&
           !maskId && !n.fills.length && !n.strokes.length && !n.effects.length) {
         // With no clip or isolation, this container never consumes coverage.
         // Recurse before allocating four unused, frame-pinned sample masks.
@@ -5136,7 +5149,7 @@ export class GpuRenderer {
       // over transparent, an identity before its final source-over. Retain the
       // exact paint/mask/opacity operations, but avoid four redundant isolation
       // surfaces. Ancestor clipping still happens at the original final merge.
-      if (this.optimized && n.opacity === 1 && n.blend === 'normal' && !n.passthrough &&
+      if (this.optimized && !hasAnyTint && n.opacity === 1 && n.blend === 'normal' && !n.passthrough &&
           !maskId && !n.children.length && !n.effects.length && !n.strokes.length &&
           n.fills.length === 1 && n.fills[0].visible && n.fills[0].blend === 'normal' &&
           // The measured gradient's lookup/dither pipeline belongs to paintOver;
@@ -5172,7 +5185,7 @@ export class GpuRenderer {
         if (invariantCoverage) this.retireLeafMasks(n, undefined, clip, targets)
         continue
       }
-      const partialGradient = n.directPartialGradient && !this.driver.managed && n.fills[0]?.figmaGradient
+      const partialGradient = !hasAnyTint && n.directPartialGradient && !this.driver.managed && n.fills[0]?.figmaGradient
         ? n.fills[0] : undefined
       if (partialGradient) {
         // Isolating this paint in a transparent RGBA8 layer rounds it once
@@ -5201,7 +5214,7 @@ export class GpuRenderer {
       // Quantize a measured gradient before applying its isolating frame's
       // opacity, then blend it over the destination once.
       const gradientNode = this.scene.resolve && !this.scene.softwareRaster && !this.driver.managed &&
-        n.clip && !maskId && !n.mask && !n.passthrough && !n.tint && n.blend === 'normal' &&
+        n.clip && !maskId && !n.mask && !n.passthrough && !hasAnyTint && n.blend === 'normal' &&
         Math.fround(n.opacity) >= 2 ** -126 && n.opacity < 1 &&
         !n.effects.length && !n.strokes.length && !n.fills.length && n.children.length === 1
         ? this.scene.nodes[n.children[0]] : undefined
@@ -5426,6 +5439,26 @@ export class GpuRenderer {
       }
       if (streamBlur) layers = []
       this.release(sharedEmpty)
+      const tintDepth = this.inheritedTints.length
+      const inheritedTints = this.inheritedTints.slice()
+      const hasChildren = n.children.length > 0
+      if (hasChildren && inheritedTints.length && n.fills.some(p => p.visible)) {
+        const shared = new Map<Texture, Surface>()
+        for (let i = 0; i < 4; i++) {
+          const plane = layers[i]
+          const cached = shared.get(plane.texture)
+          if (cached) {
+            layers[i] = this.retain(cached)
+            this.release(plane)
+          } else {
+            const next = this.applyTintList(plane, inheritedTints)
+            shared.set(plane.texture, next)
+            layers[i] = next
+          }
+        }
+      }
+      if (hasChildren && ownTints.length) this.inheritedTints.push(...ownTints)
+      try {
       if (maskId) {
         const maskNode = this.scene.nodes[maskId], maskPaint = maskNode?.fills[0]
         // An opaque normal solid alpha mask has exactly the path's coverage:
@@ -5498,11 +5531,14 @@ export class GpuRenderer {
         // its normal merge; neither copy/filter nor writable-target contracts
         // receive this opt-in return representation.
         const compactChildrenSource = this.painterStagesEnabled() && !admitted && !n.passthrough && !n.clip &&
-          !maskId && !n.tint && n.blend === 'normal' && Number.isFinite(n.opacity) && n.opacity >= 0 && n.opacity <= 1 &&
+          !maskId && !hasAnyTint && n.blend === 'normal' && Number.isFinite(n.opacity) && n.opacity >= 0 && n.opacity <= 1 &&
           !n.fills.some(paint => paint.visible) && !n.effects.length && !n.strokes.length &&
           !!this.painterBox(n.childrenInputBox) && !!this.painterBox(n.postCompositeBox)
         layers = await this.drawBundle(n.children, layers, n.clip ? masks : undefined,
           admitted && plan && policy ? { plan, policy } : undefined, compactChildrenSource)
+      }
+      } finally {
+        this.inheritedTints.length = tintDepth
       }
       for (let i = 0; i < 4; i++) {
         await this.reclaimScratch()
@@ -5522,19 +5558,21 @@ export class GpuRenderer {
           this.release(aligned)
         }
       }
-      if (n.tint) {
-        const tint = n.tint
-        const shared = new Map<Texture, Surface>()
-        for (let i = 0; i < 4; i++) {
-          const plane = layers[i]
-          const cached = shared.get(plane.texture)
-          if (cached) {
-            layers[i] = this.retain(cached)
-            this.release(plane)
-          } else {
-            const next = this.applyTint(plane, tint)
-            shared.set(plane.texture, next)
-            layers[i] = next
+      if (!hasChildren) {
+        const surfaceTints = [...inheritedTints, ...ownTints]
+        if (surfaceTints.length) {
+          const shared = new Map<Texture, Surface>()
+          for (let i = 0; i < 4; i++) {
+            const plane = layers[i]
+            const cached = shared.get(plane.texture)
+            if (cached) {
+              layers[i] = this.retain(cached)
+              this.release(plane)
+            } else {
+              const next = this.applyTintList(plane, surfaceTints)
+              shared.set(plane.texture, next)
+              layers[i] = next
+            }
           }
         }
       }
@@ -7857,6 +7895,15 @@ export class GpuRenderer {
         this.release(empty)
       } else maskSurface = empty
     }
+    const ownTints = this.nodeOwnTints(n)
+    const inheritedTints = this.inheritedTints.slice()
+    const tintDepth = this.inheritedTints.length
+    const hasChildren = n.children.length > 0
+    if (hasChildren && inheritedTints.length && n.fills.some(p => p.visible)) {
+      layer = this.applyTintList(layer, inheritedTints)
+    }
+    if (hasChildren && ownTints.length) this.inheritedTints.push(...ownTints)
+    try {
     if (maskSurface) {
       if(n.passthrough&&this.surfaceNeedsAdmission(layer.rect))await this.reclaimForSurface(layer.rect)
       const inherited = this.analyticPrefixInput
@@ -7875,6 +7922,9 @@ export class GpuRenderer {
       this.release(layer, content)
       layer = combined
     } else layer = await this.drawList(n.children, layer, clip, maskId, n)
+    } finally {
+      this.inheritedTints.length = tintDepth
+    }
     if (clip && clip !== fill && clip !== maskSurface) this.release(clip)
     this.release(maskSurface)
     for (const s of n.strokes) {
@@ -7903,7 +7953,10 @@ export class GpuRenderer {
       this.release(painted, clipped)
       layer = next
     }
-    if (n.tint) layer = this.applyTint(layer, n.tint)
+    if (!hasChildren) {
+      const surfaceTints = [...inheritedTints, ...ownTints]
+      if (surfaceTints.length) layer = this.applyTintList(layer, surfaceTints)
+    }
     if (n.analyticRegion && !skipEffects && !this.hasBlendedOuterShadow(n) && !n.effects.some(e => e.visible && (e.blend ?? 'normal') !== 'normal'))
       return this.applyAnalyticEffects(n, layer)
     const sc = scale(n.matrix)
@@ -7979,7 +8032,7 @@ export class GpuRenderer {
             Math.round(Math.abs(fx.spread * sc)),
             inner ? fx.spread < 0 : fx.spread > 0,
             inner && shape === layer && cast === undefined && !n.children.length && !n.strokes.length && !n.clip &&
-              !n.mask && !n.passthrough && !n.tint && n.fills.length === 1 &&
+              !n.mask && !n.passthrough && !n.tint && !n.tints?.length && !inheritedTints.length && n.fills.length === 1 &&
               n.fills[0].kind === 'solid' && n.fills[0].visible && n.fills[0].blend === 'normal' &&
               n.effects.filter(effect => effect.visible).length === 1,
           )

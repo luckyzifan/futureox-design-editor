@@ -145,6 +145,9 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         delete n.layoutGrids
         delete n.prototypeOverflow
         delete n.spatial
+        // Fills on a Sketch Group act as a Group Tint over all descendants;
+        // clear an artboard/frame's background fill when demoting to a Group (#4569).
+        if (source.kind !== 'group') n.fills = []
       }
       if (target === 'section') {
         flags.groupBehavior = 4

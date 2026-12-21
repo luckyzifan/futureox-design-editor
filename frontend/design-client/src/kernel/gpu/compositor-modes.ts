@@ -35,7 +35,7 @@ function modesForNodes(scene: GpuScene, nodes: GpuScene['nodes'][string][], filt
   for (const n of nodes) {
     if (!filtersOnly) {
       if (n.sketchLayerGaussian) modes.add(SKETCH_LAYER_GAUSSIAN_MODE)
-      if (n.tint) modes.add(67)
+      if (n.tint || n.tints?.length) modes.add(67)
       if (n.blend !== 'normal' || n.fills.some((p) => p.blend !== 'normal') || n.strokes.some((s) => s.paint.blend !== 'normal')) modes.add(3)
     }
     for (const effect of n.effects) {
