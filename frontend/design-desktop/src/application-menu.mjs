@@ -41,7 +41,7 @@ function sketchAlignments(platform = 'darwin') {
   ]
 }
 
-export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, sendCommand }) {
+export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', sendCommand }) {
   // The Assets View tabs own their contextual keyboard shortcuts.
   const assetViewItems = sketchMenu ? [
     { label: 'Components', click: () => sendCommand('sketch-assets-symbols') },
@@ -162,6 +162,14 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
       { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus', click: () => sendCommand('zoomIn') },
       { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => sendCommand('zoomOut') },
       { type: 'separator' },
+      {
+        label: 'Appearance',
+        submenu: [
+          { id: 'appearance-system', label: 'System Default', type: 'radio', checked: appearance === 'system', click: () => sendCommand('appearance-system') },
+          { id: 'appearance-light', label: 'Light', type: 'radio', checked: appearance === 'light', click: () => sendCommand('appearance-light') },
+          { id: 'appearance-dark', label: 'Dark', type: 'radio', checked: appearance === 'dark', click: () => sendCommand('appearance-dark') },
+        ],
+      },
       {
         label: 'Interface Scale',
         submenu: [

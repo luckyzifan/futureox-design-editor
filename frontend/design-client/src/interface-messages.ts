@@ -1,6 +1,11 @@
 /** Presentation-only strings. Never use translated text as document names, operation identifiers or authority. */
 const zhCN = {
   "interface": "界面",
+  "appearance": "外观",
+  "appearanceSystem": "系统默认",
+  "appearanceLight": "浅色",
+  "appearanceDark": "深色",
+  "appearanceHelp": "选择浅色、深色或跟随系统外观；仅影响界面配色，不修改文档颜色。",
   "language": "界面语言",
   "languageHelp": "适用于界面面板、设置、文件菜单及画布视图菜单。部分检查器文案和错误日志仍可能保持中文。不会更改文档内容。",
   "rememberViewport": "重新打开时恢复上次视图",
@@ -283,6 +288,11 @@ const zhCN = {
 export type InterfaceMessageKey = keyof typeof zhCN
 const en: Record<InterfaceMessageKey, string> = {
   "interface": "Interface",
+  "appearance": "Appearance",
+  "appearanceSystem": "System Default",
+  "appearanceLight": "Light",
+  "appearanceDark": "Dark",
+  "appearanceHelp": "Choose Light, Dark, or follow your system appearance. Applies to UI chrome only and never alters document colors.",
   "language": "Interface language",
   "languageHelp": "Applies to interface panels, settings, the file menu and the canvas view menu. Some inspector copy and error logs may stay in Chinese. Document content is unchanged.",
   "rememberViewport": "Restore last view when reopening",

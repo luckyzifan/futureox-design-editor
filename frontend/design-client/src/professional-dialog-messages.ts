@@ -1,6 +1,7 @@
 import { presentChrome, presentChromePhrase } from './english-chrome'
 import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import { getDateTimeFormat } from './intl-text'
+import { translateRuntimeError } from './runtime-error-i18n'
 import { surfaceEnglish } from './surface-dialog-catalog'
 /** Display-only allowlist. Never translate authored names, history labels or core identifiers. */
 const english: Readonly<Record<string, string>> = Object.freeze({
@@ -214,6 +215,8 @@ export function translateProfessional(source: string, locale: InterfaceLocale = 
   if (locale !== 'en' || typeof source !== 'string' || source.length === 0) return source
   const direct = catalogValue(source)
   if (direct !== undefined) return direct
+  const runtimeError = translateRuntimeError(source, locale)
+  if (runtimeError !== source) return runtimeError
   if (source.startsWith('Error: ')) return `Error: ${translateProfessional(source.slice(7), locale)}`
   // 44% of dialog labels live only in english-chrome phrases; check that exact catalog
   // before paying for all dynamic regex patterns.

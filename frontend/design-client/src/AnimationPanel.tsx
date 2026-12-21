@@ -70,7 +70,6 @@ import { KernelClient, type KernelOptions } from './kernel/client'
 import { kernelModuleReady } from './kernel/module'
 import { scene, unionBounds } from './geometry'
 import { fitBounds } from './canvas-camera'
-import { desktopBridge } from './desktop'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { useInterfacePreferences } from './interface-preference'
 import {
@@ -80,8 +79,9 @@ import {
   motionClipExportPlan,
   motionFileName,
   MOTION_VIDEO_FPS_OPTIONS,
-  useVideoEncodeAvailable,
+  useVideoEncodeStatus,
 } from './motion-video'
+import { probeDesktopVideoEncode, saveMotionExportBlob } from './motion-export-delivery'
 import {
   MOTION_EXPORT_RESOLUTION_PRESETS,
   resolveMotionExportDimensions,
@@ -104,49 +104,6 @@ const PROPERTY_CHANNEL_LABELS: Record<AnimationPropertyChannel, string> = {
   fills: '填充',
   strokes: '描边',
   effects: '效果',
-}
-
-async function saveExportBlob(
-  blob: Blob,
-  filename: string,
-  mime: string,
-  extension: string,
-): Promise<'saved' | 'downloaded' | 'cancelled'> {
-  type FilePickerWindow = Window & {
-    showSaveFilePicker?: (options: {
-      suggestedName: string
-      types?: Array<{ description: string; accept: Record<string, string[]> }>
-    }) => Promise<{
-      createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }>
-    }>
-  }
-  const win = typeof window !== 'undefined' ? (window as FilePickerWindow) : undefined
-  if (win?.showSaveFilePicker) {
-    try {
-      const handle = await win.showSaveFilePicker({
-        suggestedName: filename,
-        types: [{ description: filename, accept: { [mime]: [extension] } }],
-      })
-      const writable = await handle.createWritable()
-      await writable.write(blob)
-      await writable.close()
-      return 'saved'
-    } catch (error) {
-      if ((error as { name?: string })?.name === 'AbortError') return 'cancelled'
-    }
-  }
-  if (typeof document !== 'undefined' && typeof URL.createObjectURL === 'function') {
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = filename
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-    return 'downloaded'
-  }
-  return 'downloaded'
 }
 
 const CURVE_W = 180
@@ -1649,7 +1606,8 @@ export function AnimationPreview({
   const [epoch, setEpoch] = useState(0),
     [exporting, setExporting] = useState(false)
   const exportClient = useRef<KernelClient | null>(null)
-  const videoReady = useVideoEncodeAvailable()
+  const videoStatus = useVideoEncodeStatus()
+  const videoReady = videoStatus === 'available'
   useMotionAudio(clip, clock.current, playing, time, epoch, speed, setError)
   const modal = useRef<HTMLDivElement>(null)
   useModalOwnership(modal, modal)
@@ -1778,9 +1736,10 @@ export function AnimationPreview({
       }
       const frame = await client.render(document, options, true)
       if (exportClient.current !== client) return
-      const blob = new Blob([new Uint8Array(frame.bytes)], { type: 'image/png' })
+      const pngBytes = new Uint8Array(frame.bytes)
+      const blob = new Blob([pngBytes], { type: 'image/png' })
       const name = `${clip.name}-${Math.round(time)}ms.png`
-      await saveExportBlob(blob, name, 'image/png', '.png')
+      await saveMotionExportBlob(blob, name, 'image/png', '.png', pngBytes)
       if (exportClient.current !== client) return
       setAsset({
         url: URL.createObjectURL(blob),
@@ -1871,9 +1830,10 @@ export function AnimationPreview({
           ext = '.png'
         }
       }
-      const blob = new Blob([new Uint8Array(bytes)], { type: mime })
+      const payload = new Uint8Array(bytes)
+      const blob = new Blob([payload], { type: mime })
       const name = motionFileName(clip.name, format)
-      await saveExportBlob(blob, name, mime, ext)
+      await saveMotionExportBlob(blob, name, mime, ext, payload)
       setAsset({ url: URL.createObjectURL(blob), name })
       setError('')
     } catch (e) {
@@ -1888,11 +1848,12 @@ export function AnimationPreview({
   }
   async function exportVideo(format: 'mp4' | 'webm') {
     if (exportClient.current) return
-    const bridge = desktopBridge()?.videoEncode
-    if (!bridge) {
-      setError('桌面未提供 FFmpeg 编码')
+    const probe = await probeDesktopVideoEncode()
+    if (!probe.ok) {
+      setError(probe.message)
       return
     }
+    const bridge = probe.bridge
     const client = new KernelClient()
     exportClient.current = client
     setExporting(true)
@@ -1921,7 +1882,7 @@ export function AnimationPreview({
       if (exportClient.current !== client) return
       const blob = new Blob([encoded.bytes], { type: encoded.mime })
       const name = motionFileName(clip.name, format)
-      await saveExportBlob(blob, name, encoded.mime, `.${format}`)
+      await saveMotionExportBlob(blob, name, encoded.mime, `.${format}`, encoded.bytes)
       if (exportClient.current !== client) return
       setAsset({
         url: URL.createObjectURL(blob),
@@ -2130,14 +2091,29 @@ export function AnimationPreview({
           <button type="button" disabled={exporting} data-testid="preview-export-zip" onClick={() => void exportOfflineRaster('zip')}>
             {tr('导出 PNG 序列 ZIP')}
           </button>
-          {videoReady && (
+          {videoStatus !== 'unsupported' && (
             <>
-              <button type="button" disabled={exporting} onClick={() => void exportVideo('mp4')}>
+              <button
+                type="button"
+                disabled={exporting || !videoReady}
+                title={!videoReady ? tr('未检测到可用 FFmpeg，无法导出 MP4 / WebM') : undefined}
+                onClick={() => void exportVideo('mp4')}
+              >
                 {tr('导出 MP4')}
               </button>
-              <button type="button" disabled={exporting} onClick={() => void exportVideo('webm')}>
+              <button
+                type="button"
+                disabled={exporting || !videoReady}
+                title={!videoReady ? tr('未检测到可用 FFmpeg，无法导出 MP4 / WebM') : undefined}
+                onClick={() => void exportVideo('webm')}
+              >
                 {tr('导出 WebM')}
               </button>
+              {videoStatus === 'unavailable' && (
+                <span className="animation-ffmpeg-warning" data-testid="preview-ffmpeg-unavailable-hint" role="note">
+                  {tr('未检测到可用 FFmpeg，无法导出 MP4 / WebM')}
+                </span>
+              )}
             </>
           )}
           {asset && (
@@ -2213,7 +2189,8 @@ export function AnimationPanel({
     onPreviewSampleRef.current?.({ clipId, timeMs })
   }
   const panelExportClient = useRef<KernelClient | null>(null)
-  const videoReady = useVideoEncodeAvailable()
+  const videoStatus = useVideoEncodeStatus()
+  const videoReady = videoStatus === 'available'
   const clip = clips.find((c) => c.id === selected) || clips[0]
 
   useEffect(() => () => {
@@ -2332,9 +2309,13 @@ export function AnimationPanel({
 
   async function exportPanelBinary(format: 'gif' | 'apng' | 'zip' | 'mp4' | 'webm') {
     if (!clip) return
-    if ((format === 'mp4' || format === 'webm') && !desktopBridge()?.videoEncode) {
-      editor.notify(tr('桌面未提供 FFmpeg 编码'))
-      return
+    let videoBridge: Awaited<ReturnType<typeof probeDesktopVideoEncode>> | null = null
+    if (format === 'mp4' || format === 'webm') {
+      videoBridge = await probeDesktopVideoEncode()
+      if (!videoBridge.ok) {
+        editor.notify(tr(videoBridge.message))
+        return
+      }
     }
     const client = new KernelClient()
     panelExportClient.current = client
@@ -2362,8 +2343,9 @@ export function AnimationPanel({
       let mime: string
       let ext: string
       if (format === 'mp4' || format === 'webm') {
+        if (!videoBridge || !videoBridge.ok) return
         const audio = await mixMotionAudio(clip, rendered.plan.durationMs)
-        const encoded = await encodeDesktopFrames(desktopBridge()!.videoEncode!, {
+        const encoded = await encodeDesktopFrames(videoBridge.bridge, {
           format,
           fps: rendered.plan.fps,
           frames: rendered.pngFrames,
@@ -2403,11 +2385,12 @@ export function AnimationPanel({
           ext = '.png'
         }
       }
-      const blob = new Blob([new Uint8Array(bytes)], { type: mime })
+      const payload = new Uint8Array(bytes)
+      const blob = new Blob([payload], { type: mime })
       const name = motionFileName(clip.name, format)
-      await saveExportBlob(blob, name, mime, ext)
+      await saveMotionExportBlob(blob, name, mime, ext, payload)
     } catch (e) {
-      if (panelExportClient.current === client) editor.notify(String(e))
+      if (panelExportClient.current === client) editor.notify(e instanceof Error ? tr(e.message) : tr(String(e)))
     } finally {
       client.dispose()
       if (panelExportClient.current === client) {
@@ -2656,14 +2639,31 @@ export function AnimationPanel({
             >
               {tr('导出 PNG ZIP')}
             </button>
-            {videoReady && (
+            {videoStatus !== 'unsupported' && (
               <>
-                <button type="button" data-testid="export-animation-mp4" disabled={panelExporting} onClick={() => void exportPanelBinary('mp4')}>
+                <button
+                  type="button"
+                  data-testid="export-animation-mp4"
+                  disabled={panelExporting || !videoReady}
+                  title={!videoReady ? tr('未检测到可用 FFmpeg，无法导出 MP4 / WebM') : undefined}
+                  onClick={() => void exportPanelBinary('mp4')}
+                >
                   {tr('导出 MP4')}
                 </button>
-                <button type="button" data-testid="export-animation-webm" disabled={panelExporting} onClick={() => void exportPanelBinary('webm')}>
+                <button
+                  type="button"
+                  data-testid="export-animation-webm"
+                  disabled={panelExporting || !videoReady}
+                  title={!videoReady ? tr('未检测到可用 FFmpeg，无法导出 MP4 / WebM') : undefined}
+                  onClick={() => void exportPanelBinary('webm')}
+                >
                   {tr('导出 WebM')}
                 </button>
+                {videoStatus === 'unavailable' && (
+                  <span className="animation-ffmpeg-warning" data-testid="ffmpeg-unavailable-hint" role="note">
+                    {tr('未检测到可用 FFmpeg，无法导出 MP4 / WebM')}
+                  </span>
+                )}
               </>
             )}
             <select
@@ -2822,9 +2822,14 @@ export function AnimationPanel({
                   <button
                     type="button"
                     data-testid="save-animation-export"
+                    disabled={panelExporting}
                     onClick={() => {
-                      const blob = new Blob([exported.content], { type: exported.mime })
-                      void saveExportBlob(blob, exported.filename, exported.mime, exported.extension)
+                      const bytes = new TextEncoder().encode(exported.content)
+                      const blob = new Blob([bytes], { type: exported.mime })
+                      setPanelExporting(true)
+                      void saveMotionExportBlob(blob, exported.filename, exported.mime, exported.extension, bytes)
+                        .catch(e => editor.notify(e instanceof Error ? tr(e.message) : tr(String(e))))
+                        .finally(() => setPanelExporting(false))
                     }}
                   >
                     {tr('保存导出文件')}

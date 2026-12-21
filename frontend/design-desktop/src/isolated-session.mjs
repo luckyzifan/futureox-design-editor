@@ -7,7 +7,7 @@ import { Readable } from 'node:stream'
 import { resolveAuthenticatedOfflineFont } from './offline-font-pack.mjs'
 
 const ALLOWED_DOWNLOAD_EXTENSIONS = new Set([
-  '.png', '.svg', '.svgz', '.jpg', '.jpeg', '.webp', '.tiff', '.tif', '.heic', '.pdf', '.json', '.fdlib', '.sketch', '.fig', '.jam', '.deck', '.md',
+  '.png', '.gif', '.svg', '.svgz', '.jpg', '.jpeg', '.webp', '.tiff', '.tif', '.heic', '.pdf', '.json', '.fdlib', '.sketch', '.fig', '.jam', '.deck', '.md',
 ])
 const MOTION_DOWNLOAD_MIME = new Map([['.mp4', 'video/mp4'], ['.webm', 'video/webm']])
 const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
@@ -65,7 +65,7 @@ export async function configureIsolatedSession({
       event.preventDefault()
       return
     }
-    // FD and ZIP panel exports use export-product-file.
+    // FD, HTML/asset ZIP, and motion PNG ZIP panel exports use export-product-file.
     const motionMime = MOTION_DOWNLOAD_MIME.get(extension)
     const expectedMime = extension === '.md' ? 'text/markdown' : motionMime
     if ((!ALLOWED_DOWNLOAD_EXTENSIONS.has(extension) && !motionMime) ||

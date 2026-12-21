@@ -66,6 +66,7 @@ const menuLabels = {
   'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export Frames to PDF…': '将画框导出为 PDF…', 'Export PNG @2x': '导出 PNG @2x', 'Page Setup…': '打印设置…', 'Print…': '打印…', 'Save': '保存', 'Duplicate document': '复制文档', 'Revert to Saved': '恢复到上次保存', 'Place Image…': '置入图片…', 'Export Figma (.fig)': '导出 Figma（原生 .fig）', 'Export Sketch (.sketch)': '导出 Sketch（兼容格式）', 'Image…': '图片…',
   'File': '文件', 'New': '新建', 'New Page': '新建页面', 'Open…': '打开…',
   'Reopen Closed Tab': '重新打开已关闭的标签页',
+  'Appearance': '外观', 'System Default': '系统默认', 'Light': '浅色', 'Dark': '深色',
   'Interface Scale': '界面缩放', 'Make Bigger': '放大界面', 'Make Smaller': '缩小界面', 'interface-scale-reset': '重置界面缩放',
   'Move Tab to New Window': '将标签页移至新窗口', 'Merge All Windows': '合并所有窗口',
   'Open Pending Finder File': '打开等待中的访达文件',
@@ -281,6 +282,12 @@ const en = {
     if (kind === 'assets-zip') return 'The preset asset ZIP failed validation and was not written.'
     if (kind === 'html-zip') return 'The HTML / asset ZIP is not the fixed design export and was not written.'
     if (kind === 'tailwind-zip') return 'The Tailwind ZIP is not the fixed Tailwind handoff bundle and was not written.'
+    if (kind === 'motion-png-zip') return 'The motion PNG sequence ZIP failed validation and was not written.'
+    if (kind === 'motion-gif') return 'The GIF animation failed validation and was not written.'
+    if (kind === 'motion-apng') return 'The APNG animation failed validation and was not written.'
+    if (kind === 'motion-svg') return 'The SVG SMIL animation failed validation and was not written.'
+    if (kind === 'motion-mp4' || kind === 'motion-webm') return 'The motion video export failed validation and was not written.'
+    if (kind === 'motion-css' || kind === 'motion-lottie') return 'The motion export failed validation and was not written.'
     return 'This export type is not supported.'
   },
   productExportExtension: (actual, expected) => actual
@@ -408,6 +415,12 @@ const zhCN = {
     if (kind === 'assets-zip') return '无法写入预设资产 ZIP：压缩包未通过校验。'
     if (kind === 'html-zip') return '无法写入 HTML / 素材 ZIP：压缩包不是固定的设计导出内容。'
     if (kind === 'tailwind-zip') return '无法写入 Tailwind ZIP：压缩包不是固定的 Tailwind 交付内容。'
+    if (kind === 'motion-png-zip') return '无法写入动效 PNG 序列 ZIP：压缩包未通过校验。'
+    if (kind === 'motion-gif') return 'GIF 动效未通过校验，未写入文件。'
+    if (kind === 'motion-apng') return 'APNG 动效未通过校验，未写入文件。'
+    if (kind === 'motion-svg') return 'SVG SMIL 动效未通过校验，未写入文件。'
+    if (kind === 'motion-mp4' || kind === 'motion-webm') return '视频动效未通过校验，未写入文件。'
+    if (kind === 'motion-css' || kind === 'motion-lottie') return '动效导出文件未通过校验，未写入文件。'
     return '不支持该导出类型。'
   },
   productExportExtension: (actual, expected) => actual

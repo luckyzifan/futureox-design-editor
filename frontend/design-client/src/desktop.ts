@@ -35,7 +35,7 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-insert-frame-template' | 'sketch-insert-graphic-template' | 'sketch-data-populate' |
   'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'
-export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'detach-tab-window' | 'merge-all-windows' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
+export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'detach-tab-window' | 'merge-all-windows' | 'appearance-system' | 'appearance-light' | 'appearance-dark' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
 export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; sketchResources?: string[]; native?: true; nativePlatforms?: string[]; manifestPath?: string }
 export type NativePluginMessage = { type: 'notify'; text: string }
 export type NativePluginRunResult = { messages: NativePluginMessage[]; result: unknown }
@@ -395,7 +395,9 @@ export interface DesktopBridge {
   /** Host platform for app-owned chrome (for example the Linux top menu bar). */
   readonly platform?: 'darwin' | 'win32' | 'linux'
   /** Presentation-only native chrome sync. The host validates the value. */
-  setAppearance?(appearance: 'light' | 'dark' | 'system'): Promise<DesktopResult>
+  setAppearance?(appearance: 'light' | 'dark' | 'system'): Promise<DesktopResult<{ shouldUseDarkColors?: boolean; themeSource?: 'light' | 'dark' | 'system' }>>
+  getSystemAppearance?(): Promise<DesktopResult<{ shouldUseDarkColors: boolean; themeSource: 'light' | 'dark' | 'system' }>>
+  onSystemAppearanceChange?(callback: (value: { shouldUseDarkColors: boolean; themeSource: 'light' | 'dark' | 'system' }) => void): () => void
   readonly prototypePreview?: import('./prototype-window-contract').PrototypeHost
   /** Dedicated OS-level assistant window that mirrors the current chat. */
   readonly assistantWindow?: import('./assistant-window-contract').AssistantWindowHost
@@ -705,7 +707,7 @@ export interface DesktopBridge {
   }): Promise<DesktopResult<DesktopFile>>
   /** Writes one validated panel export. The host chooses the dialog and extension. */
   exportProductFile?(request: {
-    kind: 'fd' | 'html-zip' | 'tailwind-zip' | 'assets-zip' | 'pdf'
+    kind: 'fd' | 'html-zip' | 'tailwind-zip' | 'assets-zip' | 'pdf' | 'motion-gif' | 'motion-apng' | 'motion-svg' | 'motion-png-zip' | 'motion-mp4' | 'motion-webm' | 'motion-css' | 'motion-lottie'
     filename: string
     bytes: Uint8Array
   }): Promise<DesktopResult<{ displayName: string }>>

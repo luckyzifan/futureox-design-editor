@@ -4,7 +4,7 @@ import { shortcutPlatform } from './shortcut-profiles'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
 import { InterfaceSettings } from './AdaptivePanels'
-import { interfacePreference, useInterfacePreferences, validSketchGuideColor, type InterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences, validSketchGuideColor, type InterfacePreferences, type SketchAppearance } from './interface-preference'
 import { LocalDiagnosticsPanel } from './LocalDiagnosticsPanel'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -59,7 +59,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
 }) {
   const text = useInterfaceText()
   const platform = shortcutPlatform()
-  const { uiMode, locale, sketchFrameOrder, marqueeContainMode, figmaScreenReader, figmaSimplifyActionsFocus, figmaEnhancedContrast, figmaIgnoreTextShortcuts,
+  const { uiMode, locale, sketchAppearance, sketchFrameOrder, marqueeContainMode, figmaScreenReader, figmaSimplifyActionsFocus, figmaEnhancedContrast, figmaIgnoreTextShortcuts,
     sketchAnimateZoom, sketchZoomSelection, sketchZoomBack, sketchInvertScroll, sketchGuideColor } = useInterfacePreferences()
   const sections: typeof commonSections = uiMode === 'sketch'
     ? [...commonSections.slice(0, 2), { id: 'layers', label: 'layersTab' }, ...commonSections.slice(2)]
@@ -282,6 +282,26 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
             </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-input`} aria-labelledby={`${id}-tab-input`} hidden={section !== 'input'}>
+            <div className="settings-card" data-testid="settings-appearance-card">
+              <h3>{text.appearance}</h3>
+              <div className="settings-select-row">
+                <label htmlFor={`${id}-general-appearance`}>{text.appearance}</label>
+                <AppSelect<SketchAppearance>
+                  id={`${id}-general-appearance`}
+                  value={sketchAppearance}
+                  ariaLabel={text.appearance}
+                  triggerTestId="settings-general-appearance"
+                  menuTestId="settings-general-appearance-menu"
+                  options={[
+                    { value: 'system', label: text.appearanceSystem },
+                    { value: 'light', label: text.appearanceLight },
+                    { value: 'dark', label: text.appearanceDark },
+                  ]}
+                  onChange={value => { setMessage(''); interfacePreference.set({ sketchAppearance: value }) }}
+                />
+              </div>
+              <p className="settings-help">{text.appearanceHelp}</p>
+            </div>
             <div className="settings-card">
               <h3>{text.keyboard}</h3>
               <KeyboardProfileSettings key={keyboardReset} />

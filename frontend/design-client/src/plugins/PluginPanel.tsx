@@ -1529,7 +1529,6 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             <p>{text.none}</p>
             <div className="plugin-empty-actions">
               <button type="button" onClick={() => setRescan(value => value + 1)}>{text.rescan}</button>
-              <button type="button" disabled={running} onClick={() => void pickDesktopArchive()}>{text.archive}</button>
             </div>
           </div> : null}
           {warnings.map(warning => <p key={warning}>{warning}</p>)}

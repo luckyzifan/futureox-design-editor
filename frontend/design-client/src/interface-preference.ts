@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { desktopBridge } from './desktop'
 import { interfaceText } from './interface-messages'
+import { setRuntimeErrorLocale } from './runtime-error-i18n'
 
 export type InterfaceLocale = 'zh-CN' | 'en'
 export type UiMode = 'figma' | 'sketch'
@@ -226,6 +227,7 @@ export function createInterfacePreference(
     }
     savedLocale = raw.locale === 'en' || raw.locale === 'zh-CN'
     snapshot = sanitize(raw)
+    setRuntimeErrorLocale(snapshot.locale)
   }
   const getSnapshot = () => { if (!initialized) read(); return snapshot }
   const external = (event: StorageEvent) => {
@@ -259,6 +261,7 @@ export function createInterfacePreference(
       } }
       if (patch.locale === 'en' || patch.locale === 'zh-CN') savedLocale = true
       snapshot = sanitize({ ...current, ...patch, uiMode: nextMode, leftWidths, inspectorWidths, panelVisibility })
+      setRuntimeErrorLocale(snapshot.locale)
       try { const target = storage(); target?.setItem(INTERFACE_PREFERENCE_KEY, JSON.stringify(snapshot)); persisted = !!target } catch { persisted = false }
       listeners.forEach(listener => listener()); return persisted
     },
