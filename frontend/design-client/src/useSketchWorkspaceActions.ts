@@ -20,7 +20,7 @@ import { bindTypographyInspector } from './sketch-typography'
 import { bindSketchWorkspaceActions } from './sketch-workspace-actions'
 import { openTypefaceSelect } from './typeface-shortcut'
 import { openSketchLibraryFilePicker } from './sketch-library-operations'
-import { requestSettingsSection } from './SettingsDialog'
+import { requestSettingsSection } from './settings-section'
 
 export type UseSketchWorkspaceActionsParams = {
   editor: Editor

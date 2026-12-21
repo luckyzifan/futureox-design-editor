@@ -158,7 +158,13 @@ test('alias-to-value UI uses the inactive column and rejects a cycle without cha
 // DesignTools loads its variables panel on first use (the module is imported
 // here). Mount first, then let that load land inside a second act.
 /** Let a panel load that an action started land inside act. */
-const settle = () => act(async () => { for (let i = 0; i < 40; i++) await Promise.resolve() })
+const settle = () => act(async () => {
+  for (let i = 0; i < 40; i++) {
+    await Promise.resolve()
+    if (mount.querySelector('[aria-label="Spacing/0000 Light"]')) break
+    if (i >= 4) await new Promise(resolve => setTimeout(resolve, 10))
+  }
+})
 async function mountTools(element: ReactElement) {
   await act(async () => { root.render(element) })
   await settle()
