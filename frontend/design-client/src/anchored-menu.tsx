@@ -8,12 +8,14 @@ import { menuPlacementScale } from './menu-placement-scale'
  * slide up to fit, and report the `maxHeight` they can scroll in - never a fixed
  * reservation of the viewport (#3098). All coordinates are visual viewport
  * pixels; `uiScale` is the body portal's CSS scale and converts the returned
- * `maxHeight` into the menu's unscaled layout pixels (#4725).
+ * `maxHeight` into the menu's unscaled layout pixels (#4725). With
+ * `avoidTrigger`, a below-menu keeps to the room above or below the trigger
+ * and scrolls there instead of covering its trigger (#4751).
  */
 export function clampAnchoredMenu(
   anchor: { left: number; top: number; right: number; bottom: number },
   size: { width: number; height: number },
-  options?: { prefer?: 'above' | 'below'; margin?: number; viewport?: { width: number; height: number }; uiScale?: number },
+  options?: { prefer?: 'above' | 'below'; margin?: number; viewport?: { width: number; height: number }; uiScale?: number; avoidTrigger?: boolean },
 ): { left: number; top: number; maxHeight: number } {
   const margin = options?.margin ?? 8
   const prefer = options?.prefer ?? 'above'
@@ -21,6 +23,22 @@ export function clampAnchoredMenu(
   const viewW = options?.viewport?.width ?? window.innerWidth
   const viewH = options?.viewport?.height ?? window.innerHeight
   const left = Math.max(margin, Math.min(anchor.left, viewW - size.width - margin))
+  if (prefer === 'below' && options?.avoidTrigger) {
+    const belowTop = anchor.bottom + margin
+    const belowRoom = Math.max(0, viewH - margin - belowTop)
+    const aboveBottom = anchor.top - margin
+    const aboveRoom = Math.max(0, aboveBottom - margin)
+    const fitsBelow = size.height <= belowRoom
+    const fitsAbove = size.height <= aboveRoom
+    if (fitsBelow || (!fitsAbove && belowRoom >= aboveRoom)) {
+      return { left, top: belowTop, maxHeight: belowRoom / uiScale }
+    }
+    return {
+      left,
+      top: Math.max(margin, aboveBottom - Math.min(size.height, aboveRoom)),
+      maxHeight: aboveRoom / uiScale,
+    }
+  }
   const above = anchor.top - size.height - margin
   const below = anchor.bottom + margin
   const room = Math.max(0, viewH - 2 * margin)
@@ -35,13 +53,15 @@ export function clampAnchoredMenu(
 }
 
 export function AnchoredMenu({
-  anchor, className, prefer = 'below', wholeRows = false, children, role, label, onKeyDown,
+  anchor, className, prefer = 'below', wholeRows = false, avoidTrigger = false, children, role, label, onKeyDown,
 }: {
   anchor: HTMLElement | null
   className?: string
   prefer?: 'above' | 'below'
   /** Clip a scrolled below-menu to the last whole row instead of a partial one. */
   wholeRows?: boolean
+  /** Bound the menu to the space above or below the trigger; never overlap it. */
+  avoidTrigger?: boolean
   children: ReactNode
   role?: string
   label?: string
@@ -82,8 +102,8 @@ export function AnchoredMenu({
       const height = wholeRows && prefer === 'below'
         ? Math.min(naturalHeight, Math.max(MIN_ROW_MENU_HEIGHT * scale, window.innerHeight - box.bottom - 2 * margin))
         : naturalHeight
-      const next = clampAnchoredMenu(box, { width: size.width, height }, { prefer, margin })
-      setPosition(old => old?.left === next.left && old?.top === next.top && old?.maxHeight === next.maxHeight ? old
+      const next = clampAnchoredMenu(box, { width: size.width, height }, { prefer, margin, avoidTrigger })
+      setPosition(old => old?.left === next.left && old?.top === next.top && old?.maxHeight === next.maxHeight && old?.scale === scale && old?.zoom === zoom ? old
         : { ...next, scale, zoom })
     }
     place()
@@ -93,7 +113,7 @@ export function AnchoredMenu({
       window.removeEventListener('resize', place)
       document.removeEventListener('scroll', place, true)
     }
-  }, [anchor, prefer, children, wholeRows])
+  }, [anchor, prefer, children, wholeRows, avoidTrigger])
   useLayoutEffect(() => {
     const measure = () => {
       const element = menu.current
