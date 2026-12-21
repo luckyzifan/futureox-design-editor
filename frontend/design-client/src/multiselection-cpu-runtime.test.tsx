@@ -112,11 +112,11 @@ test('scaled text/stroke/effect fields share the same traversal and remain live 
   const renderCalls = parentScans.count
   report('styled-multiselection', { selected: ids.length, allParentsCalls: renderCalls })
   expect(renderCalls).toBeLessThanOrEqual(6)
-  const before = editor.state.doc, fontBefore = Number(field('字号').value), strokeBefore = Number(field('描边 1粗细').value)
+  const before = editor.state.doc, fontBefore = Number(field('字号').value), strokeBefore = Number(field('描边 1 粗细').value)
   enter('W', '180')
   for (const id of ids) expect(selectionMetric(editor.state.doc.nodes[id], 'width', editor.state.doc)).toBeCloseTo(180, 8)
   expect(Number(field('字号').value)).toBe(fontBefore)
-  expect(Number(field('描边 1粗细').value)).toBe(strokeBefore)
+  expect(Number(field('描边 1 粗细').value)).toBe(strokeBefore)
   const resized = editor.state.doc
   act(() => editor.undo()); expect(editor.state.doc).toEqual(before)
   act(() => editor.redo()); expect(editor.state.doc).toEqual(resized)
@@ -124,9 +124,9 @@ test('scaled text/stroke/effect fields share the same traversal and remain live 
   expect(Number(field('字号').value)).toBe(42)
   for (const id of ids) expect(editor.state.doc.nodes[id].text).toBe(before.nodes[id].text)
   act(() => editor.undo()); expect(Number(field('字号').value)).toBe(fontBefore)
-  enter('描边 1粗细', '9')
-  expect(Number(field('描边 1粗细').value)).toBe(9)
-  act(() => editor.undo()); expect(Number(field('描边 1粗细').value)).toBe(strokeBefore)
+  enter('描边 1 粗细', '9')
+  expect(Number(field('描边 1 粗细').value)).toBe(9)
+  act(() => editor.undo()); expect(Number(field('描边 1 粗细').value)).toBe(strokeBefore)
 })
 
 test('mixed expressions, preview cancellation, reparenting, and camera writes preserve current values', async () => {

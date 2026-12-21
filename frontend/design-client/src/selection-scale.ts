@@ -2,6 +2,7 @@ import type { Bounds, CurveCommand, DesignDocument, DesignNode, Matrix, Paint, P
 import { allParents, apply, around, inverse, multiply, scene, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { numericExpression } from './numeric-expression'
+import { clamp } from './shared/format-helpers'
 
 export function scaleInputFactor(value: string, dimension?: number): number {
   const factor = dimension === undefined ? numericExpression(value.trim().replace(/x$/i, ''), 1)
@@ -46,7 +47,6 @@ export function scaleSelectionTransforms(doc: DesignDocument, ids: string[], fac
   return result
 }
 
-const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 /** Dash lengths are authored in local pixels. Keep every entry inside the
  * document's admitted range instead of emitting a value validation rejects. */
 function scaleDash(dash: string, factor: number): string {

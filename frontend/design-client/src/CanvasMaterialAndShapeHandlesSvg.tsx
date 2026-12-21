@@ -421,7 +421,7 @@ export function CanvasMaterialAndShapeHandlesSvg({
               )
             })
           }
-          const glass = firstGlass(n)
+          const glass = uiMode === 'sketch' ? null : firstGlass(n)
           if (glass) {
             const { origin, handle: p } = glassHandleWorld(chromeSelected[0].matrix, n.width, n.height, glass.angle, 22 / zoom)
             marks.push(

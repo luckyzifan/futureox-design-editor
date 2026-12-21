@@ -7,6 +7,17 @@ const boundedId = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}
 const validMutation = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
 const integer = (value, min = 0) => Number.isSafeInteger(value) && value >= min
 const primitive = value => value === null || (typeof value !== 'object' && typeof value !== 'function' && typeof value !== 'symbol')
+// Byte-exact reconstruction of JSON.stringify({ method, params, documentId,
+// session, expectedRevision }) that reuses the params text serialized once per
+// call. Members JSON.stringify would omit (undefined, function, symbol) stay
+// omitted, so persisted fingerprints keep comparing identical across sessions.
+const mutationEnvelopeJson = (methodName, paramsJson, request) => {
+  let json = '{"method":' + JSON.stringify(methodName) + ',"params":' + paramsJson
+  for (const [key, value] of [['documentId', request.documentId], ['session', request.session], ['expectedRevision', request.expectedRevision]]) {
+    if (value !== undefined && typeof value !== 'function' && typeof value !== 'symbol') json += ',' + JSON.stringify(key) + ':' + JSON.stringify(value)
+  }
+  return json + '}'
+}
 const dataEntries = value => {
   if (!plain(value) || Object.getOwnPropertySymbols(value).length) return null
   const entries = []
@@ -115,11 +126,13 @@ export class WorkspaceAutomationHost {
   validate(method, params) {
     const schema = method.inputSchema
     if (!plain(params) || Object.keys(params).some(key => !Object.hasOwn(schema.properties, key)) || schema.required.some(key => !Object.hasOwn(params, key))) throw fail('INVALID_PARAMS', 'Use the advertised workspace/settings schema')
+    let paramsJson
     if (method.name === 'workspace.importCopy') {
       const source = params.format !== 'native-json' ? params.base64 : params.content
       if (!['fd', 'native-json', 'sketch', 'fig'].includes(params.format) || typeof source !== 'string' || !source.length || Buffer.byteLength(source) > IMPORT_COPY_BYTES ||
-          (params.format !== 'native-json' ? Object.hasOwn(params, 'content') : Object.hasOwn(params, 'base64')) ||
-          Buffer.byteLength(JSON.stringify(params)) > IMPORT_COPY_BYTES) throw fail('INVALID_PARAMS', 'Supply bounded native-json content or FD/Sketch/FIG base64, never both')
+          (params.format !== 'native-json' ? Object.hasOwn(params, 'content') : Object.hasOwn(params, 'base64'))) throw fail('INVALID_PARAMS', 'Supply bounded native-json content or FD/Sketch/FIG base64, never both')
+      paramsJson = JSON.stringify(params)
+      if (Buffer.byteLength(paramsJson) > IMPORT_COPY_BYTES) throw fail('INVALID_PARAMS', 'Supply bounded native-json content or FD/Sketch/FIG base64, never both')
     }
     for (const [key, value] of Object.entries(params)) {
       if (['rootHandle', 'documentHandle', 'revisionHandle', 'selectionHandle', 'cursor'].includes(key) && !boundedId(value)) throw fail('INVALID_PARAMS', `Invalid ${key}`)
@@ -130,6 +143,7 @@ export class WorkspaceAutomationHost {
       if (key === 'limit' && (!integer(value, 1) || value > 100)) throw fail('INVALID_PARAMS', 'limit must be between 1 and 100')
       if (key === 'patch' && (!plain(value) || !Object.keys(value).length || Object.entries(value).some(([setting, entry]) => settingKeys.includes(setting) ? typeof entry !== 'boolean' : setting !== 'shortcutProfile' || !['figma-like', 'sketch-like'].includes(entry)))) throw fail('INVALID_PARAMS', 'Only canvas and keyboard settings are supported')
     }
+    return paramsJson
   }
   async execute(payload, signal) {
     const request = payload.request, method = byName.get(request?.method), grant = this.grants.get(payload.sessionId)
@@ -148,13 +162,16 @@ export class WorkspaceAutomationHost {
     }
     await checkGrant()
     const params = snapshotParams(request.params)
-    this.validate(method, params)
+    // The serialized params form is produced at most once per call and reused
+    // for the durable fingerprint; it never outlives this call, so a caller
+    // mutating request params between calls cannot observe a stale fingerprint.
+    const paramsJson = this.validate(method, params)
     if ('rootHandle' in params && params.rootHandle !== grant.rootHandle) throw fail('WRONG_ROOT', 'This root handle belongs to another workspace grant')
     if (request.documentId !== payload.documentId || request.session !== payload.session) throw fail('STALE_SESSION', 'The selected editor session changed')
     if (method.mutates && !integer(request.expectedRevision)) throw fail('REVISION_REQUIRED', 'The observed editor revision is required')
     let fingerprint
     if (method.mutates) {
-      fingerprint = createHash('sha256').update(JSON.stringify({ method: method.name, params, documentId: request.documentId, session: request.session, expectedRevision: request.expectedRevision })).digest('hex')
+      fingerprint = createHash('sha256').update(mutationEnvelopeJson(method.name, paramsJson ?? JSON.stringify(params), request)).digest('hex')
       if (grant.receipts.has(params.mutationId)) {
         const receipt = grant.receipts.get(params.mutationId)
         if (receipt.fingerprint !== fingerprint) throw fail('MUTATION_CONFLICT', 'mutationId was already used with different arguments')

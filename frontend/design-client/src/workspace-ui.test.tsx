@@ -55,7 +55,7 @@ async function mountStylePanel(editor: Editor, nodes: Parameters<typeof MultiSty
   const mount = document.getElementById('root')!, root = createRoot(mount)
   await act(async () => root.render(<PendingEditContext.Provider value={editor}><MultiStylePanel editor={editor} nodes={nodes} field="fills" /></PendingEditContext.Provider>))
   return {
-    field: mount.querySelector<HTMLInputElement>('input[aria-label="填充 1颜色"]')!,
+    field: mount.querySelector<HTMLInputElement>('input[aria-label="填充 1 颜色"]')!,
     async enter(field: HTMLInputElement, value: string) {
       await act(async () => { field.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value); field.dispatchEvent(new Event('input', { bubbles: true })) })
       await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))

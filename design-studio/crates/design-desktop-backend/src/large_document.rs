@@ -1428,13 +1428,12 @@ fn apply(s: &mut Session, request: Request, cancel: &AtomicBool) -> Result<Value
             .map_err(issue)?;
     }
     let mut index = adjusted_index(s, p, &next.changes[p], &edits, cancel)?;
-    if let Some(name) = new
-        .get("name")
-        .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
-    {
-        index.entries[n].name = name.chars().take(160).collect();
+    let mut renamed = false;
+    if let Some(name) = new.get("name").and_then(|v| serde_json::from_str::<String>(v.get()).ok()) {
+        let name: String = name.chars().take(160).collect();
+        if index.entries[n].name != name { index.entries[n].name = name; renamed = true; }
     }
-    index.refresh_navigation();
+    if renamed { index.refresh_navigation(); }
     commit(
         s,
         next,

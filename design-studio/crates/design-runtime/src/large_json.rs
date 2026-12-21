@@ -2,8 +2,9 @@
 //! representation, not a second scene model or a document-admission bypass.
 //! Offsets are UTF-8 byte offsets (u64), including on wasm32. Only selected
 //! fragments enter the ordinary typed scene/transaction implementation.
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 
@@ -135,7 +136,7 @@ struct Scanner<R, F> {
     entries: usize,
     fragment_keys: Option<FragmentKeyBudget>,
     compact_keys: bool,
-    short_names: HashMap<String, u8>,
+    short_names: FxHashMap<String, u8>,
 }
 impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
     fn peek(&mut self) -> io::Result<Option<u8>> {
@@ -806,7 +807,7 @@ fn scan_at<R: Read, F: FnMut(usize, Entry) -> io::Result<()>>(
         entries: 0,
         fragment_keys: None,
         compact_keys: true,
-        short_names: HashMap::new(),
+        short_names: FxHashMap::default(),
     };
     scanner.value(depth, None, true, "JSON", true, None)?;
     scanner.whitespace()?;
@@ -836,7 +837,7 @@ pub fn validate_fragment(bytes: &[u8]) -> io::Result<()> {
         sink: |_, _| Ok(()),
         entries: 0,
         compact_keys: false,
-        short_names: HashMap::new(),
+        short_names: FxHashMap::default(),
         fragment_keys: Some(FragmentKeyBudget {
             limit: bytes.len(),
             bytes: 0,
@@ -993,7 +994,7 @@ impl Changes {
     /// Append only new, bounded additions to a host-owned source spool. Old
     /// snapshots retain offsets, not in-memory copies of all edited text.
     pub fn spill_to<T: Read + Write + Seek>(&mut self, file: &mut T) -> io::Result<Vec<Addition>> {
-        let mut written = HashMap::new();
+        let mut written = FxHashMap::default();
         let mut additions = Vec::new();
         if let Some(pieces) = &mut self.pieces {
             for piece in pieces {
@@ -1243,7 +1244,7 @@ mod tests {
                 entries: 0,
                 fragment_keys: None,
                 compact_keys,
-                short_names: HashMap::new(),
+                short_names: FxHashMap::default(),
             };
             scanner.value(0, None, true, "JSON", true, None).unwrap();
             scanner.whitespace().unwrap();
@@ -1422,7 +1423,7 @@ mod tests {
                     entries: 0,
                     fragment_keys: None,
                     compact_keys: true,
-                    short_names: HashMap::new(),
+                    short_names: FxHashMap::default(),
                 };
                 let result = scanner
                     .value(0, None, true, "JSON", true, None)

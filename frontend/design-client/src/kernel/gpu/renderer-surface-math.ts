@@ -181,6 +181,48 @@ export const rgb = (hex: string) => {
   if (!/^#[0-9a-f]{6}$/i.test(hex)) throw new Error('无效颜色')
   return [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255)
 }
+const cachedRgbTriples = new WeakMap<readonly number[], number[]>()
+const parsedRgbCache = new Map<string, number[]>()
+/** Hot-path `scene.colors` RGB accessor: reuses the 3-channel array instead of
+ * allocating `slice(0, 3)` per paint while still observing in-place palette edits. */
+export function sceneRgb(colors: Readonly<Record<string, readonly number[]>> | undefined, s: string): number[] {
+  const entry = colors?.[s]
+  if (entry) {
+    let cached = cachedRgbTriples.get(entry)
+    if (!cached || cached.length !== Math.min(3, entry.length) || cached.some((value, i) => !Object.is(value, entry[i]))) {
+      cached = entry.slice(0, 3)
+      cachedRgbTriples.set(entry, cached)
+    }
+    return cached
+  }
+  let parsed = parsedRgbCache.get(s)
+  if (!parsed) {
+    if (parsedRgbCache.size >= 4096) parsedRgbCache.clear()
+    parsed = rgb(s)
+    parsedRgbCache.set(s, parsed)
+  }
+  return parsed
+}
+export const anyOutOfUnitRange = (rgb: readonly number[], alpha: number, opacity: number) => {
+  for (const value of rgb) if (value < 0 || value > 1) return true
+  return alpha < 0 || alpha > 1 || opacity < 0 || opacity > 1
+}
+export const finiteUnitRgb = (rgb: readonly number[]) => {
+  for (const value of rgb) {
+    const rounded = Math.fround(value)
+    if (!Number.isFinite(rounded) || rounded < 0 || rounded > 1) return false
+  }
+  return true
+}
+export const finiteUnitAlpha = (alpha: number) => {
+  const rounded = Math.fround(alpha)
+  return Number.isFinite(rounded) && rounded >= 0 && rounded <= 1
+}
+export const isGradientKind = (kind: string) => kind === 'linear' || kind === 'radial' || kind === 'angular' || kind === 'diamond'
+export const isRadialGradientKind = (kind: string) => kind === 'radial' || kind === 'angular' || kind === 'diamond'
+export const isSourceFilterFactor = (factor: number) =>
+  factor === 2 || factor === 4 || factor === 8 || factor === 16 || factor === 32 || factor === 64 || factor === 128 || factor === 256
+export const isAreaSampleHeader = (value: number | undefined) => value === 3 || value === 4
 /** Check if an image cache key matches a base URI (handles level/atlas/adjust variants) */
 export const isLevelKey = (key: string, baseUri: string): boolean => {
   // key formats: "uri", "uri#level", "uri#level@a", "uri#level~adjust", "uri#level@a~adjust"

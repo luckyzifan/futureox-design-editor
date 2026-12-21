@@ -374,22 +374,29 @@ export class DesignMcpServer {
       const artifacts = projected.links
       const modelText = value.ok && isRecord(value.result) && typeof value.result.modelText === 'string' ? value.result.modelText : undefined
       if (modelText !== undefined) delete value.result.modelText
+      // The payload is serialized exactly once. The response object below is
+      // delivered to the transport, which serializes it again on the wire, so
+      // its JSON byte length is reconstructed here from the same members in the
+      // same insertion order ({ content, structuredContent, isError }) instead
+      // of re-serializing the whole envelope up to three times per response.
+      const valueJson = JSON.stringify(value)
       let text
       if (modelText !== undefined && Buffer.byteLength(modelText) <= 65536) text = modelText
-      else {
-        const serialized = JSON.stringify(value)
-        text = Buffer.byteLength(serialized) <= 65536 ? serialized : JSON.stringify({ ok: value.ok, method: value.method, documentId: value.documentId, session: value.session, revision: value.revision, summary: 'Inspect structuredContent metadata and resource references. File bytes are available only through explicit resources/read for saving. Prefer context.get for AI inspection.' })
-      }
+      else text = Buffer.byteLength(valueJson) <= 65536 ? valueJson : JSON.stringify({ ok: value.ok, method: value.method, documentId: value.documentId, session: value.session, revision: value.revision, summary: 'Inspect structuredContent metadata and resource references. File bytes are available only through explicit resources/read for saving. Prefer context.get for AI inspection.' })
       const response = { content: [{ type: 'text', text }, ...artifacts], structuredContent: value, isError }
-      const responseJson = JSON.stringify(response)
-      let responseBytes = Buffer.byteLength(responseJson)
+      let responseBytes = Buffer.byteLength('{"content":[')
+      for (let index = 0; index < response.content.length; index++) {
+        if (index > 0) responseBytes += 1
+        responseBytes += Buffer.byteLength(JSON.stringify(response.content[index]))
+      }
+      responseBytes += Buffer.byteLength('],"structuredContent":') + Buffer.byteLength(valueJson) + Buffer.byteLength(',"isError":') + (isError ? 4 : 5) + 1
       // Only one base64 copy enters model-facing output, as native image content.
       // Larger captures still succeed with exact immutable resource references.
       const imageBudget = this.limits.toolResponseBytes - 3072 - responseBytes
       const preview = imageBudget > 0 ? previewImage(unprojected, imageBudget) : undefined
       if (preview) {
         response.content.push(preview)
-        responseBytes = Buffer.byteLength(JSON.stringify(response))
+        responseBytes += 1 + Buffer.byteLength(JSON.stringify(preview))
       }
       if (responseBytes > this.limits.toolResponseBytes - 2048) throw Object.assign(new Error('Tool result exceeds the 256 KiB model-context budget; narrow the selection or page the query. Large export bytes must be retrieved through resources/read. The operation may already have completed; inspect the revision before retrying a write.'), { code: 'result_too_large' })
       return response

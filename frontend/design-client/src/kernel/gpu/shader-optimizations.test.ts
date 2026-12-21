@@ -16,7 +16,9 @@ describe('shader optimizations & regression guards', () => {
     expect(byteBoxScanWgsl).toContain('fn exact_box_mean(')
     expect(byteBoxScanWgsl).toContain('fn boxScanTiled(')
     expect(byteBoxScanWgsl).toContain('fn boxScanTiledBlocks(')
-    expect(byteBoxScanWgsl).toContain('var<workgroup> shared_rgba8: array<u32, 2112>;')
+    expect(byteBoxScanWgsl).toContain('const TILED_STRIDE: u32 = 128u;')
+    expect(byteBoxScanWgsl).toContain('var<workgroup> shared_rgba8: array<u32, 2048>;')
+    expect(byteBoxScanWgsl).toContain('for (var tap_slot = local_id.x; tap_slot < apron_len; tap_slot = tap_slot + 16u) {')
     expect(byteBoxScanWgsl).toContain('paired_bytes(')
   })
 
@@ -25,6 +27,8 @@ describe('shader optimizations & regression guards', () => {
     expect(byteTentScanWgsl).toContain('stride=128u;stride>=1u;stride=stride>>1u')
     expect(byteTentResolveWgsl).not.toContain('bit<8u')
     expect(byteTentResolveWgsl).toContain('4294967296.0')
+    expect(byteTentResolveWgsl).toContain('let leftValid=!(center<lf||center<0||lf>=i32(length));')
+    expect(byteTentResolveWgsl).toContain('if(leftValid||rightValid){centerPrefix=btPrefix(lineIdx,center,length);}')
   })
 
   test('solid-bins caches bounds in workgroup SRAM and coalesces indirect atomics', () => {

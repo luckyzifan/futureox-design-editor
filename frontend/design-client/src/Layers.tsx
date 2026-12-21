@@ -16,7 +16,8 @@ import { ActionContextMenu } from './ActionContextMenu'
 import { PageList, type PageLinkResolver } from './PageList'
 import { usePageNameDialog } from './PageNameDialog'
 import { AssetsPanel } from './AssetsPanel'
-import { memo, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
+import { layerScrollWindow, sameLayerScrollWindow } from './layer-scroll-window'
 import {
   ChevronsDownUp, List, ListFilter,
   ArrowRight as ArrowRightGlyph,
@@ -326,6 +327,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     [typeFilters, setTypeFilters] = useState<ReadonlySet<SketchLayerFilter>>(() => new Set()),
     [scroll, setScroll] = useState(0),
     [height, setHeight] = useState(500)
+  const scrollFrame = useRef<number | null>(null)
+  const pendingScroll = useRef<number | null>(null)
+  const scrollValue = useRef(0)
+  const scrollMetrics = useRef({ height: 500, rowHeight: 25, rowCount: 0 })
   const [relatedOnly, setRelatedOnly] = useState(false)
   const findGeneration = useSyncExternalStore(subscribeLayerFind, layerFindSnapshot)
   const findRefocus = useSyncExternalStore(subscribeLayerFind, layerFindRefocus)
@@ -844,7 +849,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     return () => observer.disconnect()
   }, [findOpen])
   const [requestPageName, pageNameDialog] = usePageNameDialog()
-  async function renameIntendedPage(pageId: string) {
+  const renameIntendedPage = useCallback(async (pageId: string) => {
     if (devMode) return
     const session = editor.sessionGeneration, documentId = editor.state.doc.id, currentPage = editor.state.page
     const target = editor.state.doc.pages.find((page) => page.id === pageId)
@@ -874,7 +879,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         intended.name = name.trim()
       })
     } finally { unsubscribe() }
-  }
+  }, [devMode, editor, renderSession, requestPageName, s.doc.id])
+  const renameIntendedPageRef = useRef(renameIntendedPage)
+  renameIntendedPageRef.current = renameIntendedPage
+  const onRenamePage = useCallback((pageId: string) => renameIntendedPageRef.current(pageId), [])
   // A session owns one cache; unmount/editor replacement releases it.
   const rowCache = useMemo(() => new LayerRowsCache(), [editor, renderSession])
   const layerQuery = search
@@ -968,8 +976,37 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     // the virtual window and the selected row line up again.
     setScroll(host.scrollTop)
   }, [rows, rowIndex, s.selection, height, rowHeight, revealSerial, findOpen])
-  const start = Math.max(0, Math.floor(scroll / rowHeight) - 6),
-    end = Math.min(rows.length, start + Math.ceil(height / rowHeight) + 12)
+  scrollMetrics.current = { height, rowHeight, rowCount: rows.length }
+  scrollValue.current = scroll
+  const { start, end, first: firstVisibleIndex, last: lastVisibleIndex } =
+    layerScrollWindow(scroll, rowHeight, height, rows.length)
+  const selectionSet = useMemo(() => new Set(s.selection), [s.selection])
+  const sweepIdSet = useMemo(() => new Set(sweepView?.ids ?? []), [sweepView])
+  useEffect(() => () => {
+    if (scrollFrame.current !== null && scrollFrame.current !== -1) cancelAnimationFrame(scrollFrame.current)
+    scrollFrame.current = null
+    pendingScroll.current = null
+  }, [])
+  // Coalesce native scroll events into one animation-frame update and keep the
+  // previous state when the rendered virtual window and tabbable rows match.
+  const scheduleScroll = (nextScroll: number) => {
+    pendingScroll.current = nextScroll
+    if (scrollFrame.current !== null) return
+    scrollFrame.current = -1
+    const frame = requestAnimationFrame(() => {
+      scrollFrame.current = null
+      const next = pendingScroll.current
+      pendingScroll.current = null
+      if (next === null) return
+      const metrics = scrollMetrics.current
+      const currentWindow = layerScrollWindow(scrollValue.current, metrics.rowHeight, metrics.height, metrics.rowCount)
+      const nextWindow = layerScrollWindow(next, metrics.rowHeight, metrics.height, metrics.rowCount)
+      if (sameLayerScrollWindow(currentWindow, nextWindow)) return
+      scrollValue.current = next
+      setScroll(next)
+    })
+    if (scrollFrame.current === -1) scrollFrame.current = frame
+  }
   // If virtual scrolling or filtering removes the renaming row from the rendered
   // slice, clear renamingLayer so drag-and-drop across the tree never locks up.
   const renamingAt = renaming ? rowIndex.get(renaming) : undefined
@@ -991,12 +1028,6 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   }, [renaming, renamingRendered])
   // Keyboard ownership follows the visible virtual viewport. If the focused
   // row scrolled out of view, the first visible row in the viewport exposes tabindex=0.
-  const firstVisibleIndex = rows.length > 0
-    ? Math.min(Math.max(start, Math.floor(scroll / rowHeight)), Math.max(start, end - 1))
-    : -1
-  const lastVisibleIndex = rows.length > 0
-    ? Math.min(Math.max(firstVisibleIndex, Math.ceil((scroll + Math.max(rowHeight, height)) / rowHeight) - 1), Math.max(start, end - 1))
-    : -1
   const focusedIndex = focused ? rowIndex.get(focused) ?? -1 : -1
   const focusedVisible = focusedIndex >= firstVisibleIndex && focusedIndex <= lastVisibleIndex
   const tabbableRowId = focusedVisible ? focused : (firstVisibleIndex >= 0 ? rows[firstVisibleIndex]?.id ?? null : null)
@@ -1316,7 +1347,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       {documents}
       {showPages && showDocumentTitle && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
       {pageNameDialog}
-      {showPages && <PageList editor={editor} onRename={renameIntendedPage} layerDropPage={layerDropPage}
+      {showPages && <PageList editor={editor} onRename={onRenamePage} layerDropPage={layerDropPage}
         hidden={uiMode === 'figma' && tab === 'assets'} defaultExpanded={expandPages} pageLink={pageLink} onCopyPageLink={onCopyPageLink} />}
       {uiMode === 'sketch' && <div className="sketch-layers-heading">
         <span>{locale === 'en' ? 'Layers' : '图层'}</span>
@@ -1419,7 +1450,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               setRenaming(null)
             }
           }
-          setScroll(nextScroll)
+          scheduleScroll(nextScroll)
           if ((s.hover || editor.state.hover) && editor.state.hoverSource === 'layers') editor.hoverLayer(null, 'layers')
           if (sweep.current && lastPointerPos.current) {
             moveSweepAt(sweep.current.pointer, lastPointerPos.current.clientX, lastPointerPos.current.clientY)
@@ -1467,18 +1498,16 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           {drop?.id === null && <div className="layer-drop-bottom" style={{ top: rows.length * rowHeight - 2 }} aria-hidden="true" />}
           {(() => {
             const layerParents = editor.parentMap(s.doc)
-            const sweepSet = sweepView ? new Set(sweepView.ids) : null
-            const sweepLockSet = sweepView?.kind === 'locked' && sweepView.value ? sweepSet : null
-            const selectedSet = new Set(s.selection)
+            const sweepLockSet = sweepView?.kind === 'locked' && sweepView.value ? sweepIdSet : null
             return rows.slice(start, end).map(({ id, depth }, offset) => {
             const n = s.doc.nodes[id],
-              ownLocked = sweepView?.kind === 'locked' && sweepSet!.has(id) ? sweepView.value : n.locked,
+              ownLocked = sweepView?.kind === 'locked' && sweepIdSet.has(id) ? sweepView.value : n.locked,
               inheritedLocked = !ownLocked && (hasLockedAncestor(s.doc, id, layerParents) || (!!sweepLockSet && hasAncestorIn(id, sweepLockSet, layerParents))),
               shownLocked = ownLocked || inheritedLocked,
-              ownVisible = sweepView?.kind === 'visible' && sweepSet!.has(id) ? sweepView.value : n.visible,
+              ownVisible = sweepView?.kind === 'visible' && sweepIdSet.has(id) ? sweepView.value : n.visible,
               inheritedHidden = ownVisible && hasHiddenAncestor(s.doc, id, layerParents),
               shownHidden = !ownVisible || inheritedHidden,
-              selected = selectedSet.has(id),
+              selected = selectionSet.has(id),
               expanded = layerExpanded(n, depth, expansion),
               sketchSet = uiMode === 'sketch' && (n.componentSet || dormantVariantSet(s.doc,n)),
               figmaComponent = uiMode === 'figma' && !!(n.component || n.instance || n.componentSet),

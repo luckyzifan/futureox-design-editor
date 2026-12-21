@@ -1839,6 +1839,7 @@ export function AnimationPreview({
       const blob = new Blob([payload], { type: mime })
       const name = motionFileName(clip.name, format)
       await saveMotionExportBlob(blob, name, mime, ext, payload)
+      if (exportClient.current !== client) return
       setAsset({ url: URL.createObjectURL(blob), name })
       setError('')
     } catch (e) {

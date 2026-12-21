@@ -1,4 +1,4 @@
-import { Orbit, Scan, LayoutGrid, List, Paintbrush, Plus, Search, SquarePen, Type } from 'lucide-react'
+import { LayoutGrid, List, Plus, Search } from 'lucide-react'
 import { reconcilePaintRowBindings } from './paint-row-clipboard'
 import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { formatAriaKeyShortcuts, formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
@@ -24,7 +24,6 @@ import { lookupDocumentEditor, rememberDocumentEditor } from './sketch-document-
 import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { clearWholeTextRunColor } from './text'
-import { copyDesignHtml } from './html-handoff'
 
 function pageContainingNode(doc: DesignDocument, nodeId: string): string | undefined {
   for (const page of doc.pages) {
@@ -39,23 +38,8 @@ function pageContainingNode(doc: DesignDocument, nodeId: string): string | undef
   return doc.pages[0]?.id
 }
 
-function SwatchIcon({ size }: {size:number}) {
-  return <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5">
-    <path d="M4 1.5H10A8.5 8.5 0 1 1 1.5 10V4Q1.5 1.5 4 1.5Z M15.7 10A5.7 5.7 0 0 1 12.8 15" strokeLinecap="round"/>
-    <circle cx="10" cy="15.7" r=".75" fill="currentColor" stroke="none"/>
-  </svg>
-}
-
-export const sketchComponentCategories = [
-  ['symbols', '组件', Orbit],
-  ['text', '文本样式', Type],
-  ['layer', '图层样式', Paintbrush],
-  ['color', '颜色变量', SwatchIcon],
-  ['frames', '画框模板', Scan],
-  ['graphics', '图形模板', SquarePen],
-] as const
-export type SketchComponentCategory = typeof sketchComponentCategories[number][0]
-export type SketchComponentsViewMode = 'list' | 'grid'
+import { sketchComponentCategories, type SketchComponentCategory, type SketchComponentsViewMode } from './sketch-component-categories'
+export { sketchComponentCategories, type SketchComponentCategory, type SketchComponentsViewMode }
 
 const noopSubscribe = () => () => {}
 
@@ -499,6 +483,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
           {category === 'symbols' && <button type="button" aria-label={(en ? 'Copy HTML ' : '复制 HTML ') + item.name}
             onClick={() => void (async () => {
               try {
+                const { copyDesignHtml } = await import('./html-handoff')
                 await copyDesignHtml(document, { pageId: pageContainingNode(document, item.id), nodeIds: [item.id] })
                 setHandoffNotice(en ? `Copied HTML for ${item.name}` : `已复制组件「${item.name}」的 HTML + CSS`)
               } catch (error) {

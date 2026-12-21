@@ -192,7 +192,7 @@ test('#4390.2 multi-select strokes expose a clickable swatch and opacity-aware p
   const swatches = section.querySelectorAll<HTMLButtonElement>('.multi-color-row .color-swatch-trigger')
   expect(swatches).toHaveLength(1)
   expect(swatches[0].getAttribute('aria-label')).toBe('描边 1色块')
-  expect(section.querySelector<HTMLInputElement>('input[aria-label="描边 1颜色"]')!.value).toBe('303344')
+  expect(section.querySelector<HTMLInputElement>('input[aria-label="描边 1 颜色"]')!.value).toBe('303344')
   await act(async () => { swatches[0].click() })
   const dialog = document.querySelector<HTMLElement>('.property-color-popover')!
   expect(dialog).not.toBeNull()
@@ -207,7 +207,7 @@ test('#4390.2 multi-select strokes expose a clickable swatch and opacity-aware p
     expect(strokePaint.opacity).toBeCloseTo(0.4, 6)
   }
   // Plain hex editing still updates both layers in one undo step.
-  const hexInput = section.querySelector<HTMLInputElement>('input[aria-label="描边 1颜色"]')!
+  const hexInput = section.querySelector<HTMLInputElement>('input[aria-label="描边 1 颜色"]')!
   await act(async () => { hexInput.focus(); setInput(hexInput, '112233') })
   await act(async () => { hexInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
   expect(ed.state.doc.nodes[a.id].strokes[0].paint).toMatchObject({ color: '#112233', opacity: 0.4 })

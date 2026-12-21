@@ -1,10 +1,10 @@
 import { apply, boxPoints, inverse, multiply, translate, type SceneEntry } from './geometry'
 import { selectionParentBounds } from './canvas-view'
+import { clamp } from './shared/format-helpers'
 import type { DesignDocument, Point } from './model'
 
 type Offsets = Record<string, Point>
 type Range = { offset: Point; max: Point }
-const clamp = (value: number, limit: number) => Math.max(0, Math.min(value, limit))
 
 /** A preview-only projection of the kernel's solved layout. Scroll affects
  * both the displayed document and its hit regions, never the authored file. */
@@ -24,7 +24,7 @@ export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: 
         if (mode !== 'vertical') max.x = Math.max(max.x, rect.x + rect.width - frame.width)
         if (mode !== 'horizontal') max.y = Math.max(max.y, rect.y + rect.height - frame.height)
       }
-      const offset = { x: clamp(offsets[id]?.x || 0, max.x), y: clamp(offsets[id]?.y || 0, max.y) }
+      const offset = { x: clamp(offsets[id]?.x || 0, 0, max.x), y: clamp(offsets[id]?.y || 0, 0, max.y) }
       ranges.set(id, { max, offset })
       if (!frame.clip || offset.x || offset.y) {
         if (nodes === doc.nodes) nodes = { ...nodes }
@@ -79,8 +79,8 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
     const dx = inv[0] * delta.x + inv[2] * delta.y
     const dy = inv[1] * delta.x + inv[3] * delta.y
     const old = offsets[entry.id] ?? range.offset
-    const x = clamp(old.x + (dx || (range.max.y ? 0 : dy)), range.max.x)
-    const y = clamp(old.y + dy, range.max.y)
+    const x = clamp(old.x + (dx || (range.max.y ? 0 : dy)), 0, range.max.x)
+    const y = clamp(old.y + dy, 0, range.max.y)
     if (x !== old.x || y !== old.y) return { id: entry.id, x, y }
   }
 }
