@@ -5,13 +5,86 @@ export type DocumentChange = { id: string; name: string; kind: ChangeKind; field
 export const changeLabels: Record<ChangeKind, string> = { add: '新增', delete: '删除', move: '移动 / 排序', style: '样式', text: '文本', property: '属性' }
 const styleFields = new Set(['fills', 'strokes', 'effects', 'opacity', 'blend', 'radii', 'smoothing', 'fontSize', 'textStyle', 'textRuns', 'styleRefs', 'visible'])
 const moveFields = new Set(['transform', 'width', 'height', 'layout', 'sizing', 'constraints'])
-const labels: Record<string, string> = { name: '名称', text: '文本内容', transform: '位置 / 变换', width: '宽度', height: '高度', fills: '填充', strokes: '描边', effects: '效果', opacity: '不透明度', fontSize: '字号', textStyle: '文字样式', children: '子图层顺序', parent: '所属容器 / 顺序' }
+const labels: Record<string, string> = {
+  name: '名称', text: '文本内容', transform: '位置 / 变换', width: '宽度', height: '高度', fills: '填充', strokes: '描边', effects: '效果',
+  opacity: '不透明度', fontSize: '字号', textStyle: '文字样式', children: '子图层顺序', parent: '所属容器 / 顺序',
+  designSystem: '设计系统', variables: '变量', styles: '样式', collections: '集合', activeModes: '启用模式', values: '值', value: '值',
+  modes: '模式', defaultMode: '默认模式', kind: '类型', description: '说明', collection: '集合', alias: '别名', bindings: '绑定',
+  styleRefs: '样式引用', overrides: '覆盖', extendsCollectionId: '继承集合', nodeMap: '图层映射', componentIds: '组件',
+  codeSyntax: '代码语法', scopes: '作用域', libraries: '组件库', order: '顺序',
+}
+const RESOURCE_PATH = /(^|\.)(image|data|bytes|fonts)(\.|$)/i
+const INTERNAL_KEYS = new Set(['id'])
+const MAX_DEPTH = 10
+const MAX_PLAIN_KEYS = 100
+const MAX_SUMMARY_LENGTH = 120
+type SemanticMap = 'variable' | 'style' | 'collection' | 'library' | 'activeMode' | undefined
+type NameContext = {
+  variables: Map<string, string>
+  styles: Map<string, string>
+  collections: Map<string, string>
+  libraries: Map<string, string>
+  nodes: Map<string, string>
+  pages: Map<string, string>
+}
+const emptyNames = (): NameContext => ({
+  variables: new Map(), styles: new Map(), collections: new Map(), libraries: new Map(), nodes: new Map(), pages: new Map(),
+})
+function recordNames(map: Map<string, string>, catalog: unknown) {
+  if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) return
+  for (const [id, value] of Object.entries(catalog as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object') continue
+    const name = (value as { name?: unknown }).name
+    if (typeof name === 'string' && name.trim()) map.set(id, name.trim())
+  }
+}
+function collectNames(document: DesignDocument): NameContext {
+  const names = emptyNames()
+  recordNames(names.pages, Object.fromEntries(document.pages.map(page => [page.id, { name: page.name }])))
+  recordNames(names.nodes, document.nodes)
+  const system = document.designSystem
+  if (system) {
+    recordNames(names.variables, system.variables)
+    recordNames(names.styles, system.styles)
+    recordNames(names.collections, system.collections)
+    recordNames(names.libraries, system.libraries)
+  }
+  return names
+}
+function mergeNames(...contexts: NameContext[]): NameContext {
+  const merged = emptyNames()
+  for (const context of contexts) {
+    for (const key of Object.keys(merged) as (keyof NameContext)[]) {
+      for (const [id, name] of context[key]) if (!merged[key].has(id)) merged[key].set(id, name)
+    }
+  }
+  return merged
+}
+function resolveReference(value: string, context: NameContext): string {
+  for (const names of [context.variables, context.styles, context.collections, context.libraries, context.nodes, context.pages]) {
+    const resolved = names.get(value)
+    if (resolved !== undefined) return resolved
+  }
+  return value
+}
 // Compare real values but never serialize asset payloads into the readable report.
 // Key order is immaterial: common same-order objects skip the membership probe,
 // and different-order objects fall back to an order-independent check.
-const equal = (a: unknown, b: unknown): boolean => {
+export const equal = (a: unknown, b: unknown): boolean => {
   if (a === b) return true
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  const aArray = Array.isArray(a), bArray = Array.isArray(b)
+  if (aArray !== bArray) return false
+  if (aArray) {
+    const left = a as unknown[], right = b as unknown[]
+    if (left.length !== right.length) return false
+    for (let i = 0; i < left.length; i++) {
+      const av = left[i], bv = right[i]
+      if (av === bv) continue
+      if (!equal(av, bv)) return false
+    }
+    return true
+  }
   const aa = a as Record<string, unknown>, bb = b as Record<string, unknown>
   const keys = Object.keys(aa), other = Object.keys(bb)
   const length = keys.length
@@ -35,33 +108,155 @@ const equal = (a: unknown, b: unknown): boolean => {
   }
   return true
 }
-function summary(value: unknown, field = ''): string {
+function summary(value: unknown, field: string, context: NameContext): string {
   if (value === undefined) return '未设置'
-  if (/(^|\.)(image|data|bytes|fonts)(\.|$)/i.test(field)) return '[资源内容已省略]'
-  if (typeof value === 'string') return /^data:|^[A-Za-z0-9+/]{128}/.test(value) ? '[资源内容]' : value.length > 120 ? `${value.slice(0, 120)}…` : value
+  if (RESOURCE_PATH.test(field)) return '[资源内容已省略]'
+  if (typeof value === 'string') {
+    if (/^data:|^[A-Za-z0-9+/]{128}/.test(value)) return '[资源内容]'
+    const resolved = resolveReference(value, context)
+    return resolved.length > MAX_SUMMARY_LENGTH ? `${resolved.slice(0, MAX_SUMMARY_LENGTH)}…` : resolved
+  }
   if (value === null || typeof value !== 'object') return String(value)
-  if (Array.isArray(value)) return value.every(v => typeof v === 'number') ? value.join(', ') : `${value.length} 项`
+  if (Array.isArray(value)) {
+    if (!value.length) return '0 项'
+    return value.every(v => typeof v === 'number') ? value.join(', ') : `${value.length} 项`
+  }
   return '已设置'
 }
-function changedFields(a: unknown, b: unknown, path: string, depth = 0): { path: string; before: string; after: string }[] {
-  if (equal(a, b)) return []
-  if (depth < 5 && a && b && typeof a === 'object' && typeof b === 'object' && !/(^|\.)(image|data|bytes|fonts)(\.|$)/i.test(path)) {
-    const aa = a as Record<string, unknown>, bb = b as Record<string, unknown>
-    const keys = [...new Set([...Object.keys(aa), ...Object.keys(bb)])].sort()
-    if (keys.length <= 100) return keys.flatMap(key => changedFields(aa[key], bb[key], `${path}.${key}`, depth + 1))
+function formatNumber(value: number): string {
+  if (!Number.isFinite(value)) return String(value)
+  const rounded = Math.round(value * 10_000) / 10_000
+  return String(Object.is(rounded, -0) ? 0 : rounded)
+}
+function isMatrix(value: unknown): value is number[] {
+  return Array.isArray(value) && value.length === 6 && value.every(entry => typeof entry === 'number')
+}
+function transformChanges(a: number[], b: number[]) {
+  const changes: { field: string; before: string; after: string }[] = []
+  const push = (suffix: string, before: number, after: number) => {
+    const beforeText = formatNumber(before), afterText = formatNumber(after)
+    if (beforeText !== afterText) changes.push({ field: `${labels.transform}.${suffix}`, before: beforeText, after: afterText })
   }
-  return [{ path, before: summary(a, path), after: summary(b, path) }]
+  push('X', a[4], b[4])
+  push('Y', a[5], b[5])
+  const beforeRotation = Math.atan2(a[1], a[0]) * 180 / Math.PI
+  const afterRotation = Math.atan2(b[1], b[0]) * 180 / Math.PI
+  push('旋转', beforeRotation, afterRotation)
+  push('缩放.X', Math.hypot(a[0], a[1]), Math.hypot(b[0], b[1]))
+  push('缩放.Y', Math.hypot(a[2], a[3]), Math.hypot(b[2], b[3]))
+  return changes
+}
+type IdArray = { ids: string[]; byId: Map<string, Record<string, unknown>> }
+function identifyArray(value: unknown[]): IdArray | null {
+  if (!value.length) return null
+  const ids: string[] = [], byId = new Map<string, Record<string, unknown>>()
+    for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null
+    const id = (item as { id?: unknown }).id
+    if (typeof id !== 'string' || !id || byId.has(id)) return null
+    ids.push(id)
+    byId.set(id, item as Record<string, unknown>)
+  }
+  return { ids, byId }
+}
+function childSemantic(key: string): SemanticMap {
+  if (key === 'variables') return 'variable'
+  if (key === 'styles') return 'style'
+  if (key === 'collections') return 'collection'
+  if (key === 'libraries') return 'library'
+  if (key === 'activeModes') return 'activeMode'
+  return undefined
+}
+function segmentLabel(key: string, semantic: SemanticMap, value: unknown, context: NameContext): string {
+  if (semantic === 'variable' || semantic === 'style' || semantic === 'collection' || semantic === 'library') {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const name = (value as { name?: unknown }).name
+      if (typeof name === 'string' && name.trim()) return name.trim()
+    }
+    return key
+  }
+  if (semantic === 'activeMode') return context.collections.get(key) ?? key
+  return labels[key] ?? key
+}
+function changedFields(
+  a: unknown,
+  b: unknown,
+  segments: string[],
+  depth: number,
+  context: NameContext,
+  semantic: SemanticMap = undefined,
+): { path: string; before: string; after: string }[] {
+  if (equal(a, b)) return []
+  const path = segments.join('.')
+  if (depth >= MAX_DEPTH || RESOURCE_PATH.test(path))
+    return [{ path, before: summary(a, path, context), after: summary(b, path, context) }]
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b))
+      return [{ path, before: summary(a, path, context), after: summary(b, path, context) }]
+    const last = segments[segments.length - 1]
+    if (last === labels.children)
+      return [{ path, before: summary(a, path, context), after: summary(b, path, context) }]
+    const left = identifyArray(a), right = identifyArray(b)
+    if (left && right && left.ids.length === right.ids.length && left.ids.every(id => right.byId.has(id))) {
+      const changes: { path: string; before: string; after: string }[] = []
+      if (left.ids.some((id, index) => right.ids[index] !== id))
+        changes.push({ path: [...segments, labels.order].join('.'), before: `${left.ids.length} 项`, after: `${right.ids.length} 项` })
+      for (let index = 0; index < right.ids.length; index++) {
+        const id = right.ids[index], before = left.byId.get(id), after = right.byId.get(id)
+        if (before && after) changes.push(...changedFields(before, after, [...segments, String(index)], depth + 1, context))
+      }
+      return changes
+    }
+    const length = Math.max(a.length, b.length)
+    const changes: { path: string; before: string; after: string }[] = []
+    for (let index = 0; index < length; index++) {
+      changes.push(...changedFields(a[index], b[index], [...segments, String(index)], depth + 1, context))
+    }
+    return changes
+  }
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    const aa = a as Record<string, unknown>, bb = b as Record<string, unknown>
+    const bothSolid = aa.kind === 'solid' && bb.kind === 'solid'
+    const keys = [...new Set([...Object.keys(aa), ...Object.keys(bb)])].filter(key =>
+      !INTERNAL_KEYS.has(key) && !(bothSolid && key === 'stops'))
+    if (keys.length > MAX_PLAIN_KEYS && semantic === undefined && !segments.includes(labels.designSystem))
+      return [{ path, before: summary(a, path, context), after: summary(b, path, context) }]
+    const entries = keys
+      .map(key => ({
+        key,
+        label: segmentLabel(key, semantic, aa[key] ?? bb[key], context),
+        before: aa[key],
+        after: bb[key],
+      }))
+      .sort((left, right) => left.label.localeCompare(right.label) || left.key.localeCompare(right.key))
+    return entries.flatMap(entry => changedFields(
+      entry.before,
+      entry.after,
+      [...segments, entry.label],
+      depth + 1,
+      context,
+      childSemantic(entry.key),
+    ))
+  }
+  return [{ path, before: summary(a, path, context), after: summary(b, path, context) }]
 }
 
 // Keep parent links as id/index pairs so an unchanged node comparison never
 // allocates a display label; labels are built only for reported changes.
-type ParentIndex = { parentIds: Map<string, string>; positions: Map<string, number> }
+type ParentIndex = {
+  parentIds: Map<string, string>
+  positions: Map<string, number>
+  names: Map<string, string>
+  children: Map<string, string[]>
+}
 function parents(document: DesignDocument): ParentIndex {
   const parentIds = new Map<string, string>(), positions = new Map<string, number>()
-  const record = (parent: { id: string; children: string[] }) => {
-    const children = parent.children
-    for (let index = 0; index < children.length; index++) {
-      const id = children[index]
+  const names = new Map<string, string>(), children = new Map<string, string[]>()
+  const record = (parent: { id: string; name?: string; children: string[] }) => {
+    if (typeof parent.name === 'string' && parent.name) names.set(parent.id, parent.name)
+    children.set(parent.id, parent.children)
+    for (let index = 0; index < parent.children.length; index++) {
+      const id = parent.children[index]
       parentIds.set(id, parent.id)
       positions.set(id, index)
     }
@@ -69,21 +264,66 @@ function parents(document: DesignDocument): ParentIndex {
   for (let i = 0; i < document.pages.length; i++) record(document.pages[i])
   const nodes = document.nodes
   for (const id in nodes) if (Object.hasOwn(nodes, id)) record(nodes[id])
-  return { parentIds, positions }
+  return { parentIds, positions, names, children }
+}
+function stabilizedIds(before: readonly string[], after: readonly string[]): Set<string> {
+  const afterIndex = new Map<string, number>()
+  for (let index = 0; index < after.length; index++) afterIndex.set(after[index], index)
+  const positions: number[] = [], ids: string[] = []
+  for (const id of before) {
+    const index = afterIndex.get(id)
+    if (index !== undefined) { positions.push(index); ids.push(id) }
+  }
+  const tails: number[] = [], tailIndex: number[] = [], previous: number[] = []
+  for (let index = 0; index < positions.length; index++) {
+    const position = positions[index]
+    let low = 0, high = tails.length
+    while (low < high) {
+      const mid = (low + high) >> 1
+      if (tails[mid] < position) low = mid + 1; else high = mid
+    }
+    tails[low] = position
+    tailIndex[low] = index
+    previous[index] = low > 0 ? tailIndex[low - 1] : -1
+  }
+  const stable = new Set<string>()
+  let cursor = tails.length ? tailIndex[tails.length - 1] : -1
+  while (cursor >= 0) {
+    stable.add(ids[cursor])
+    cursor = previous[cursor]
+  }
+  return stable
+}
+function movedIds(oldParents: ParentIndex, newParents: ParentIndex): Set<string> {
+  const moved = new Set<string>()
+  const ids = new Set([...oldParents.parentIds.keys(), ...newParents.parentIds.keys()])
+  for (const id of ids) {
+    const oldParent = oldParents.parentIds.get(id), newParent = newParents.parentIds.get(id)
+    if (oldParent !== undefined && newParent !== undefined && oldParent !== newParent) moved.add(id)
+  }
+  const parentIds = new Set([...oldParents.children.keys(), ...newParents.children.keys()])
+  for (const parentId of parentIds) {
+    const oldChildren = oldParents.children.get(parentId) ?? [], newChildren = newParents.children.get(parentId) ?? []
+    if (oldChildren.length === 0 || newChildren.length === 0) continue
+    const stable = stabilizedIds(oldChildren, newChildren)
+    for (const id of newChildren) {
+      if (oldParents.parentIds.get(id) === parentId && newParents.parentIds.get(id) === parentId && !stable.has(id))
+        moved.add(id)
+    }
+  }
+  return moved
 }
 function parentLabel(parents: ParentIndex, id: string) {
   const parent = parents.parentIds.get(id)
-  return parent === undefined ? undefined : `${parent} · ${parents.positions.get(id)! + 1}`
+  if (parent === undefined) return undefined
+  const name = parents.names.get(parent)
+  const position = (parents.positions.get(id) ?? 0) + 1
+  return name ? `${name} · ${position}` : `#${position}`
 }
 const nodeKeyExcluded = (key: string) => key === 'id' || key === 'children' || key === 'parent'
 /** Idempotent node check: compares the same fields as compare() without
  * sorting a union of keys or copying unchanged node records. */
-function sameNode(
-  a: Record<string, unknown>, b: Record<string, unknown>,
-  oldParents: ParentIndex, newParents: ParentIndex, id: string,
-) {
-  if (oldParents.parentIds.get(id) !== newParents.parentIds.get(id) ||
-      oldParents.positions.get(id) !== newParents.positions.get(id)) return false
+function sameNode(a: Record<string, unknown>, b: Record<string, unknown>) {
   const left = Object.keys(a), right = Object.keys(b), length = left.length
   if (length === right.length) {
     let ordered = true
@@ -123,11 +363,33 @@ function sortedNodeIds(before: DesignDocument['nodes'], after: DesignDocument['n
   return [...new Set([...left, ...right])].sort()
 }
 /** Stable IDs, not names or object insertion order, identify nodes across snapshots. */
-function compare(changes: DocumentChange[], id: string, name: string, a: Record<string, unknown>, b: Record<string, unknown>, excluded: string[] = []) {
+function compare(
+  changes: DocumentChange[],
+  id: string,
+  name: string,
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+  context: NameContext,
+  excluded: string[] = [],
+) {
   for (const field of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
-    if (excluded.includes(field) || equal(a[field], b[field])) continue
-    for (const change of changedFields(a[field], b[field], field))
-      changes.push({ id, name, kind: field === 'text' ? 'text' : moveFields.has(field) || field === 'parent' || field === 'children' ? 'move' : styleFields.has(field) ? 'style' : 'property', field: change.path.replace(field, labels[field] || field), before: change.before, after: change.after })
+    if (excluded.includes(field)) continue
+    const before = a[field], after = b[field]
+    if (equal(before, after)) continue
+    const kind: ChangeKind = field === 'text' ? 'text'
+      : moveFields.has(field) || field === 'parent' || field === 'children' ? 'move'
+      : styleFields.has(field) ? 'style' : 'property'
+    if (field === 'transform' && isMatrix(before) && isMatrix(after)) {
+      const decomposed = transformChanges(before, after)
+      if (decomposed.length) {
+        for (const change of decomposed) changes.push({ id, name, kind, field: change.field, before: change.before, after: change.after })
+        continue
+      }
+    }
+    const segments = [labels[field] ?? field]
+    for (const change of changedFields(before, after, segments, 0, context)) {
+      changes.push({ id, name, kind, field: change.path, before: change.before, after: change.after })
+    }
   }
 }
 
@@ -135,29 +397,48 @@ function compare(changes: DocumentChange[], id: string, name: string, a: Record<
  * Parent locations require the full scene and remain in diffDocuments. */
 export function diffSelectedNodes(before: Readonly<DesignDocument['nodes']>, after: Readonly<DesignDocument['nodes']>) {
   const changes: DocumentChange[] = []
+  const left = emptyNames(), right = emptyNames()
+  recordNames(left.nodes, before)
+  recordNames(right.nodes, after)
+  const context = mergeNames(left, right)
   for (const id of sortedNodeIds(before, after)) {
     const a = before[id], b = after[id]
     if (!a || !b) throw Error('Incomplete history selection')
-    compare(changes, id, b.name, { ...a }, { ...b }, ['id'])
+    compare(changes, id, b.name, { ...a }, { ...b }, context, ['id'])
   }
   return changes
 }
 
 export function diffDocuments(before: DesignDocument, after: DesignDocument): DocumentChange[] {
-  const changes: DocumentChange[] = [], oldParents = parents(before), newParents = parents(after)
+  const changes: DocumentChange[] = []
+  const oldParents = parents(before), newParents = parents(after)
+  const moved = movedIds(oldParents, newParents)
+  const context = mergeNames(collectNames(before), collectNames(after))
   for (const id of sortedNodeIds(before.nodes, after.nodes)) {
     const a = before.nodes[id], b = after.nodes[id]
-    if (!a || !b) { changes.push({ id, name: (b || a).name, kind: b ? 'add' : 'delete', field: '图层' }); continue }
-    if (sameNode(a as unknown as Record<string, unknown>, b as unknown as Record<string, unknown>, oldParents, newParents, id)) continue
-    compare(changes, id, b.name, { ...a, parent: parentLabel(oldParents, id) }, { ...b, parent: parentLabel(newParents, id) }, ['id', 'children'])
+    if (!a || !b) {
+      const existing = b ?? a
+      if (existing) changes.push({ id, name: existing.name, kind: b ? 'add' : 'delete', field: '图层' })
+      continue
+    }
+    const isMoved = moved.has(id)
+    if (!isMoved && sameNode(a as unknown as Record<string, unknown>, b as unknown as Record<string, unknown>)) continue
+    const oldRecord: Record<string, unknown> = { ...a }, newRecord: Record<string, unknown> = { ...b }
+    if (isMoved) {
+      oldRecord.parent = parentLabel(oldParents, id)
+      newRecord.parent = parentLabel(newParents, id)
+    }
+    compare(changes, id, b.name, oldRecord, newRecord, context, ['id', 'children'])
   }
   const oldPages = new Map(before.pages.map(p => [p.id, p])), newPages = new Map(after.pages.map(p => [p.id, p]))
   for (const id of new Set([...oldPages.keys(), ...newPages.keys()])) {
     const a = oldPages.get(id), b = newPages.get(id)
-    if (!a || !b) changes.push({ id, name: (b || a)!.name, kind: b ? 'add' : 'delete', field: '页面' })
-    else compare(changes, id, b.name, a, b, ['id', 'children'])
+    if (!a || !b) {
+      const existing = b ?? a
+      if (existing) changes.push({ id, name: existing.name, kind: b ? 'add' : 'delete', field: '页面' })
+    } else compare(changes, id, b.name, a as unknown as Record<string, unknown>, b as unknown as Record<string, unknown>, context, ['id', 'children'])
   }
-  compare(changes, after.id, '文档', before as unknown as Record<string, unknown>, after as unknown as Record<string, unknown>, ['id', 'nodes', 'pages', 'fonts'])
+  compare(changes, after.id, '文档', before as unknown as Record<string, unknown>, after as unknown as Record<string, unknown>, context, ['id', 'nodes', 'pages', 'fonts'])
   if (!equal(before.pages.map(p => p.id), after.pages.map(p => p.id))) changes.push({ id: after.id, name: '文档', kind: 'move', field: '页面顺序' })
   if (!equal(before.fonts, after.fonts)) changes.push({ id: after.id, name: '文档', kind: 'style', field: '字体资源', before: `${Object.keys(before.fonts || {}).length} 项`, after: `${Object.keys(after.fonts || {}).length} 项` })
   return changes
