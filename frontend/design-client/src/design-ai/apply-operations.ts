@@ -1,6 +1,8 @@
 import type { Editor } from '../engine'
+import type { InterfaceLocale } from '../interface-preference'
 import { createEditorDesignAutomation } from '../automation'
 import { OperationBackend } from '../../../design-mcp/src/operation-backend.mjs'
+import { operationSummaryCopy } from './agent-runtime-i18n'
 
 export type AgentOperation = { method: string; params: Record<string, unknown> }
 
@@ -40,11 +42,12 @@ function isAgentApplyResult(value: unknown): value is AgentApplyResult {
 
 /** Human-readable, bounded description of what an agent batch will change.
  * Used only for the visible plan / confirmation UI; it never decides policy. */
-export function summarizeAgentOperations(editor: Editor, operations: AgentOperation[], maxLines = 20): string[] {
+export function summarizeAgentOperations(editor: Editor, operations: AgentOperation[], maxLines = 20, locale: InterfaceLocale = 'zh-CN'): string[] {
   const doc = editor.state.doc
+  const copy = operationSummaryCopy(locale)
   const nameOf = (id: unknown) => {
     const node = typeof id === 'string' ? doc.nodes[id] : undefined
-    return node ? (node.name || node.kind) : typeof id === 'string' ? id : '图层'
+    return node ? (node.name || node.kind) : typeof id === 'string' ? id : copy.unnamedLayer
   }
   const idsOf = (params: Record<string, unknown>) => {
     if (Array.isArray(params.ids)) return params.ids
@@ -58,63 +61,55 @@ export function summarizeAgentOperations(editor: Editor, operations: AgentOperat
     return color ? String((color as { color: string }).color) : ''
   }
   const styleNameOf = (id: unknown) => {
-    if (typeof id !== 'string') return '共享样式'
+    if (typeof id !== 'string') return copy.sharedStyle
     const style = doc.designSystem?.styles[id]
-    return style ? `「${style.name || id}」` : `「${id}」`
+    return copy.quote(style ? (style.name || id) : id)
   }
-  const styleLabel = (value: unknown) => {
-    switch (value) {
-      case 'paint': return '颜色'
-      case 'text': return '文字'
-      case 'effect': return '效果'
-      case 'grid': return '布局网格'
-      default: return '共享'
-    }
-  }
+  const untitled = copy.untitled
   const lines: string[] = []
   for (const operation of operations) {
     if (lines.length >= maxLines) {
-      lines.push(`…另有 ${operations.length - maxLines} 项改动`)
+      lines.push(copy.moreChanges(operations.length - maxLines))
       break
     }
     const params = operation.params || {}
     const ids = idsOf(params)
     const names = ids.map(nameOf)
-    const subject = names.length ? `「${names.slice(0, 3).join('」「')}」` : ''
+    const subject = copy.subject(names)
     switch (operation.method) {
       case 'page.create':
-        lines.push(`新建页面「${String(params.name || '未命名')}」`)
+        lines.push(copy.pageCreate(String(params.name || untitled)))
         break
       case 'page.setCurrent':
-        lines.push(`切换目标页面`)
+        lines.push(copy.pageSetCurrent)
         break
       case 'selection.set':
         break
       case 'style.set': {
         const color = colorOf(params)
-        lines.push(`${subject || '目标图层'} 填充${color ? `改为 ${color}` : '调整'}`)
+        lines.push(copy.styleSet(subject || copy.targetLayer, color))
         break
       }
       case 'style.create':
-        lines.push(`新建${styleLabel(params.kind)}共享样式「${String(params.name || params.id || '未命名')}」`)
+        lines.push(copy.styleCreate(copy.styleKind(params.kind), String(params.name || params.id || untitled)))
         break
       case 'style.update':
-        lines.push(`更新共享样式${styleNameOf(params.styleId)}`)
+        lines.push(copy.styleUpdate(styleNameOf(params.styleId)))
         break
       case 'style.delete':
-        lines.push(`删除共享样式${styleNameOf(params.styleId)}`)
+        lines.push(copy.styleDelete(styleNameOf(params.styleId)))
         break
       case 'style.apply':
-        lines.push(`${subject || '目标图层'} 应用共享样式${styleNameOf(params.styleId)}`)
+        lines.push(copy.styleApply(subject || copy.targetLayer, styleNameOf(params.styleId)))
         break
       case 'style.unapply':
-        lines.push(`${subject || '目标图层'} 解除 ${String(params.field || '')} 共享样式`)
+        lines.push(copy.styleUnapply(subject || copy.targetLayer, String(params.field || '')))
         break
       case 'style.bindVariable':
-        lines.push(`为共享样式${styleNameOf(params.styleId)}绑定变量 ${String(params.path || '')}`)
+        lines.push(copy.styleBindVariable(styleNameOf(params.styleId), String(params.path || '')))
         break
       case 'style.unbindVariable':
-        lines.push(`解除共享样式${styleNameOf(params.styleId)}的变量 ${String(params.path || '')}`)
+        lines.push(copy.styleUnbindVariable(styleNameOf(params.styleId), String(params.path || '')))
         break
       case 'node.patch': {
         const patch = params.patch && typeof params.patch === 'object' ? params.patch as Record<string, unknown> : {}
@@ -122,29 +117,29 @@ export function summarizeAgentOperations(editor: Editor, operations: AgentOperat
           const radii = patch.radii && typeof patch.radii === 'object' ? patch.radii as Record<string, unknown> : {}
           const values = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'].map(key => typeof radii[key] === 'number' ? String(radii[key]) : '0')
           const label = values.every(value => value === values[0]) ? values[0] : values.join('/')
-          lines.push(`${subject || '目标图层'} 圆角改为 ${label}`)
-        } else if (patch.fontSize !== undefined) lines.push(`${subject || '目标图层'} 字号改为 ${String(patch.fontSize)}`)
-        else if (patch.opacity !== undefined) lines.push(`${subject || '目标图层'} 不透明度调整`)
-        else lines.push(`${subject || '目标图层'} 属性调整`)
+          lines.push(copy.radius(subject || copy.targetLayer, label))
+        } else if (patch.fontSize !== undefined) lines.push(copy.fontSize(subject || copy.targetLayer, String(patch.fontSize)))
+        else if (patch.opacity !== undefined) lines.push(copy.opacity(subject || copy.targetLayer))
+        else lines.push(copy.property(subject || copy.targetLayer))
         break
       }
       case 'node.update':
-        lines.push(`${subject || '目标图层'} 位置或尺寸调整`)
+        lines.push(copy.moveOrResize(subject || copy.targetLayer))
         break
       case 'node.create':
-        lines.push(`新建图层「${String(params.name || params.kind || '未命名')}」`)
+        lines.push(copy.nodeCreate(String(params.name || params.kind || untitled)))
         break
       case 'text.set':
-        lines.push(`${subject || '目标文字'} 文字改为「${String(params.text || '').slice(0, 80)}」`)
+        lines.push(copy.textSet(subject || copy.targetText, String(params.text || '').slice(0, 80)))
         break
       case 'text.replaceRange':
-        lines.push(`${subject || '目标文字'} 文字改为「${String(params.text || '').slice(0, 80)}」`)
+        lines.push(copy.textSet(subject || copy.targetText, String(params.text || '').slice(0, 80)))
         break
       default:
         lines.push(`${subject ? `${subject} ` : ''}${operation.method}`)
     }
   }
-  return lines.length ? lines : ['画布属性调整']
+  return lines.length ? lines : [copy.fallback]
 }
 
 export async function applyAgentOperations(editor: Editor, operations: AgentOperation[], label: string, mutationId: string, fence: AgentFence): Promise<AgentApplyResult> {

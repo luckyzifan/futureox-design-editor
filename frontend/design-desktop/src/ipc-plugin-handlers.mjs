@@ -1,6 +1,7 @@
 // Local plugin directory, catalog watcher, SQLite plugin storage, and Plugin UI IPC host.
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
+import { mkdir } from 'node:fs/promises'
 import { desktopText } from './native-locale.mjs'
 import { createPluginCatalog } from './plugin-catalog.mjs'
 import { PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
@@ -42,6 +43,7 @@ export function createDesktopPluginHost({
   getProfileRoot = () => app.getPath('userData'),
   getInterfaceLocale,
   getInterfaceMode = () => 'figma',
+  shell = null,
   getTheme = () => 'light',
   isRendererReady,
   isClosingOrQuitting,
@@ -196,6 +198,20 @@ export function createDesktopPluginHost({
     if (value !== undefined) throw new Error('Unexpected arguments')
     await loadDeclaredPlugins()
     return { status: 'ok', plugins: localPlugins.map(publicDeclaredPlugin) }
+  }, false)
+  register('plugins-show-folder', async value => {
+    if (value !== undefined) throw new Error('Unexpected arguments')
+    const directory = path.join(getProfileRoot(), 'plugins')
+    await mkdir(directory, { recursive: true })
+    if (typeof shell?.openPath === 'function') {
+      const failure = await shell.openPath(directory)
+      if (failure) throw new Error('Could not open the local plugins folder')
+    } else if (typeof shell?.showItemInFolder === 'function') {
+      shell.showItemInFolder(directory)
+    } else {
+      throw new Error('Opening the local plugins folder is unavailable')
+    }
+    return { status: 'ok' }
   }, false)
   register('plugins-catalog', async value => {
     const { source } = record(value, ['source'])

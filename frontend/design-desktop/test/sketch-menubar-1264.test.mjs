@@ -229,7 +229,7 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     const top = label => state.menu.find(item => item.label === label)
     assert.deepEqual(
       state.menu.map(item => item.label).filter(Boolean),
-      ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Automation', 'Window', 'Help'],
+      ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Window', 'Help'],
     )
     assert.equal(top('Object'), undefined)
 
@@ -390,14 +390,15 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     assert.deepEqual(select.map(item => item.label), [
       'Select All', 'Select All Including Locked and Hidden', 'Select All Frames and Graphics',
       'Select Matching Layers', 'Select Next', 'Select Previous', 'Select Children', 'Select Parent',
-      'Select Containing Component', 'Deselect', 'Find Layer',
+      'Select Containing Component', 'Deselect', 'Marquee', 'Find Layer',
     ])
     assert.equal(select[3].accelerator, 'CmdOrCtrl+Shift+M')
+    assert.equal(select[10].accelerator, 'X')
     state.sent = []
     for (const item of select) item.click()
     const expected = ['select-all','select-all-force','select-all-top-level','select-matching',
       'sketch-select-next','sketch-select-previous','select-children','select-parent',
-      'select-containing-symbol','sketch-deselect','sketch-find-layer']
+      'select-containing-symbol','sketch-deselect','set-tool-marquee','sketch-find-layer']
     assert.deepEqual(state.sent.map(([, id]) => id), expected)
     for (const id of expected) assert.equal(allowPreload(id), id)
     assert.equal(allowPreload('select-children'), 'select-children')
@@ -468,7 +469,7 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     assert.equal(editPaste.find(item => item.label === 'Paste and Replace').accelerator, 'CmdOrCtrl+Shift+R')
     assert.equal(editPaste.find(item => item.label === 'Paste as Rich Text').accelerator, 'Alt+Shift+Command+V')
     assert.equal(editPaste.find(item => item.label === 'Paste Style').accelerator, 'CmdOrCtrl+Alt+V')
-    assert.equal(editPaste.find(item => item.label === 'Paste Style with Corners').accelerator, 'Control+Alt+Command+V')
+    assert.equal(editPaste.find(item => item.label === 'Paste Style without Corners').accelerator, 'Control+Alt+Command+V')
     const editDuplicate = top('Edit').submenu.find(item => item.label === 'Duplicate').submenu
     assert.deepEqual(editDuplicate.map(item => item.label), ['Duplicate', 'Duplicate Behind', 'Duplicate Without Interactions'])
 
@@ -530,12 +531,12 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     assert.deepEqual(
       top('编辑').submenu.find(item => item.label === '选择').submenu.map(item => item.label),
       ['全选','选择包括锁定和隐藏的全部项目','选择所有画框和图形','选择匹配的图层',
-        '选择下一项','选择上一项','选择子级','选择父级','选择包含的组件','取消选择','查找图层'],
+        '选择下一项','选择上一项','选择子级','选择父级','选择包含的组件','取消选择','选框工具','查找图层'],
     )
     assert.ok(top('文件').submenu.some(item => item.label === '减小文件大小…'))
     assert.ok(top('编辑').submenu.find(item => item.label === '粘贴').submenu.some(item => item.label === '粘贴并替换'))
-    assert.ok(top('编辑').submenu.find(item => item.label === '粘贴').submenu.some(item => item.label === '粘贴样式及圆角'))
-    assert.ok(top('编辑').submenu.find(item => item.label === '创建副本').submenu.some(item => item.label === '复制但不含交互'))
+    assert.ok(top('编辑').submenu.find(item => item.label === '粘贴').submenu.some(item => item.label === '粘贴样式而不保留角'))
+    assert.ok(top('编辑').submenu.find(item => item.label === '复制').submenu.some(item => item.label === '复制但不含交互'))
     assert.ok(top('图层').submenu.some(item => item.label === '调整为填充'))
     assert.ok(top('图层').submenu.find(item => item.label === '图像').submenu.some(item => item.label === '裁剪透明区域'))
     assert.ok(top('图层').submenu.find(item => item.label === '共享样式').submenu.some(item => item.label === '包括颜色'))
@@ -604,6 +605,139 @@ test('macOS Electron nativeShortcutRoute leaves Sketch ⇧⌘A, ⇧⌘M, ⌥⌘O
     { label: 'Flatten Selection to Bitmap' }, { label: 'Toggle Pixel Grid' },
   ], 'zh-CN')
   assert.deepEqual(localized.map(item => item.label), ['图形', '多边形', '合并', '拼合选中图像', '切换像素网格'])
+})
+
+test('#4742 Sketch 2026.4.2 native menu shortcuts, missing subitems and official Chinese terms', async () => {
+  const state = await startDesktopHost('darwin')
+  const allowPreload = loadPreloadCommandFilter()
+  try {
+    await state.invoke('set-interface-locale', 'en')
+    await state.invoke('set-interface-mode', 'sketch')
+    const top = label => state.menu.find(item => item.label === label)
+    const clickCommand = item => {
+      state.sent = []
+      item.click()
+      assert.equal(state.sent.length, 1)
+      const [, command] = state.sent[0]
+      assert.equal(allowPreload(command), command, `preload admits ${command}`)
+      return command
+    }
+
+    const layer = top('Layer').submenu
+    const combine = layer.find(item => item.label === 'Combine').submenu
+    for (const [label, accelerator, command] of [
+      ['Add', 'Alt+Command+A', 'boolean-add'],
+      ['Union', 'Alt+Command+U', 'boolean-union'],
+      ['Subtract', 'Alt+Command+S', 'boolean-subtract'],
+      ['Intersect', 'Alt+Command+I', 'boolean-intersect'],
+      ['Exclude', 'Alt+Command+X', 'boolean-exclude'],
+    ]) {
+      const item = combine.find(entry => entry.label === label)
+      assert.ok(item, `Layer > Combine > ${label}`)
+      assert.equal(item.accelerator, accelerator)
+      assert.equal(item.registerAccelerator, false)
+      assert.equal(clickCommand(item), command)
+    }
+    const transform = layer.find(item => item.label === 'Transform').submenu
+    assert.equal(clickCommand(transform.find(item => item.label === 'Rotate 90° Left')), 'rotate-90-left')
+    assert.equal(clickCommand(transform.find(item => item.label === 'Rotate 90° Right')), 'rotate-90-right')
+    for (const [label, accelerator] of [['Scale…', 'K'], ['Flip Horizontal', 'Shift+H'], ['Flip Vertical', 'Shift+V']]) {
+      const item = transform.find(entry => entry.label === label)
+      assert.ok(item, `Layer > Transform > ${label}`)
+      assert.equal(item.accelerator, accelerator)
+      assert.equal(item.registerAccelerator, false)
+    }
+    const replace = layer.find(item => item.label === 'Replace Component…')
+    assert.ok(replace)
+    assert.equal(replace.accelerator, 'Alt+Command+R')
+    assert.equal(clickCommand(replace), 'sketch-replace-with-component')
+
+    const select = top('Edit').submenu.find(item => item.label === 'Select').submenu
+    const marquee = select.find(item => item.label === 'Marquee')
+    assert.ok(marquee)
+    assert.equal(marquee.accelerator, 'X')
+    assert.equal(clickCommand(marquee), 'set-tool-marquee')
+
+    const baseline = top('Text').submenu.find(item => item.label === 'Baseline').submenu
+    assert.deepEqual(baseline.map(item => item.label), ['Use Default', 'Superscript', 'Subscript', 'Raise', 'Lower'])
+    assert.deepEqual(baseline.map(clickCommand), [
+      'text-baseline-default', 'text-baseline-superscript', 'text-baseline-subscript',
+      'text-baseline-raise', 'text-baseline-lower',
+    ])
+
+    const view = top('View').submenu
+    for (const [label, accelerator] of [
+      ['Frame Templates', 'Command+5'], ['Graphic Templates', 'Command+6'],
+      ['Center Selection', 'Command+3'], ['Previous Frame', 'Home'], ['Next Frame', 'End'],
+      ['Previous Page', 'PageUp'], ['Next Page', 'PageDown'],
+    ]) {
+      const item = view.find(entry => entry.label === label)
+      assert.ok(item, `View > ${label}`)
+      assert.equal(item.accelerator, accelerator, label)
+      assert.equal(item.registerAccelerator, false, label)
+    }
+    const insert = top('Insert').submenu
+    for (const [label, accelerator] of [
+      ['Graphic', 'G'], ['Rectangle', 'R'], ['Ellipse', 'O'], ['Line', 'L'],
+      ['Pen', 'V'], ['Pencil', 'P'], ['Text', 'T'], ['Slice', 'E'],
+    ]) {
+      const item = insert.find(entry => entry.label === label)
+      assert.ok(item, `Insert > ${label}`)
+      assert.equal(item.accelerator, accelerator, label)
+      assert.equal(item.registerAccelerator, false, label)
+    }
+
+    await state.invoke('set-interface-locale', 'zh-CN')
+    const zh = label => state.menu.find(item => item.label === label)
+    const edit = zh('编辑').submenu
+    const copy = edit.find(item => item.label === '拷贝').submenu
+    assert.deepEqual(copy.filter(item => item.label).map(item => item.label), ['拷贝', '拷贝属性', '拷贝 CSS 代码', '拷贝 SVG 代码', '拷贝为 PNG'])
+    const duplicate = edit.find(item => item.label === '复制').submenu
+    assert.deepEqual(duplicate.map(item => item.label), ['复制', '在后面复制', '复制但不含交互'])
+    const paste = edit.find(item => item.label === '粘贴').submenu.map(item => item.label)
+    assert.ok(paste.includes('粘贴样式'))
+    assert.ok(paste.includes('粘贴样式而不保留角'))
+    assert.equal(paste.includes('粘贴样式及圆角'), false)
+    const zhSelect = edit.find(item => item.label === '选择').submenu
+    const zhMarquee = zhSelect.find(item => item.label === '选框工具')
+    assert.equal(zhMarquee.accelerator, 'X')
+    const zhLayer = zh('图层').submenu
+    const zhCombine = zhLayer.find(item => item.label === '结合').submenu
+    assert.deepEqual(zhCombine.filter(item => item.label).map(item => item.label), ['添加', '联集', '减去顶层', '交集', '差集', '合并'])
+    const zhTransform = zhLayer.find(item => item.label === '变换').submenu
+    assert.ok(zhTransform.some(item => item.label === '向左旋转 90°'))
+    assert.ok(zhTransform.some(item => item.label === '向右旋转 90°'))
+    assert.equal(zhTransform.find(item => item.label === '缩放…').accelerator, 'K')
+    assert.equal(zhTransform.find(item => item.label === '水平翻转').accelerator, 'Shift+H')
+    assert.equal(zhTransform.find(item => item.label === '垂直翻转').accelerator, 'Shift+V')
+    const zhReplace = zhLayer.find(item => item.label === '替换组件…')
+    assert.ok(zhReplace)
+    assert.equal(zhReplace.accelerator, 'Alt+Command+R')
+    const zhPin = zhLayer.find(item => item.label === '固定').submenu
+    assert.deepEqual(zhPin.filter(item => item.label).map(item => item.label), [
+      '自动固定', '自动固定内容', '固定到左侧', '固定到右侧', '固定到顶部', '固定到底部', '固定到全部', '不固定', '将固定恢复为默认值',
+    ])
+    assert.equal(zhLayer.some(item => typeof item.label === 'string' && item.label.includes('钉扎')), false)
+    const zhStyle = zhLayer.find(item => item.label === '样式').submenu
+    assert.ok(zhStyle.some(item => item.label === '添加渐隐'))
+    assert.ok(zhStyle.some(item => item.label === '添加边框'))
+    assert.ok(zhStyle.some(item => item.label === '切换边框'))
+    const zhBaseline = zh('文本').submenu.find(item => item.label === '基线').submenu
+    assert.deepEqual(zhBaseline.map(item => item.label), ['使用默认', '上标', '下标', '提高', '降低'])
+    assert.equal(zh('插入').submenu.find(item => item.label === '热区') !== undefined, true)
+    assert.equal(zh('插入').submenu.some(item => item.label === '热点'), false)
+    const zhView = zh('视图').submenu
+    for (const [label, accelerator] of [
+      ['画框模板', 'Command+5'], ['图形模板', 'Command+6'], ['居中显示所选图层', 'Command+3'],
+      ['上一画框', 'Home'], ['下一画框', 'End'], ['上一页', 'PageUp'], ['下一页', 'PageDown'],
+    ]) {
+      const item = zhView.find(entry => entry.label === label)
+      assert.ok(item, `视图 > ${label}`)
+      assert.equal(item.accelerator, accelerator, label)
+    }
+  } finally {
+    await state.dispose()
+  }
 })
 
 test('#3322 Linux Sketch document settings keeps its shortcut in the accelerator column', async () => {

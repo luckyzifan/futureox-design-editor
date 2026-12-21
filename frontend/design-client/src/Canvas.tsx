@@ -1824,7 +1824,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (drag.current?.kind === 'parameter' && drag.current.parameter === 'rectangleCorner') return
     if (!client || !displayedSnapshot || drag.current || pencil.current || textEdit ||
         performance.now() < navigationUntil.current || uiMode === 'figma' && space.current) {
-      editor.hoverLayer(null, 'canvas', true)
+      editor.hoverLayer(null, 'canvas', !!client) // without a canvas pointer, keep a layer-tree hover (#4761)
       return
     }
     let rect = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' ? hostRect.current : null
@@ -3518,7 +3518,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     if (d.creationTool === 'hotspot') {
       const box = result.click && d.hotspotBounds ? d.hotspotBounds : result.bounds
-      result.node.name = presentChrome('热点', locale)
+      result.node.name = presentChrome('热区', locale)
       result.node.width = Math.max(.01, box.width)
       result.node.height = Math.max(.01, box.height)
       result.node.transform = [1, 0, 0, 1, box.x, box.y]

@@ -123,9 +123,9 @@ test('#3399 app menu model mirrors the native top-level groups in both layouts',
     ['File', 'Edit', 'View', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'Automation', 'Help'])
   const sketch = buildAppMenuBarModel('sketch')
   expect(sketch.map(menu => appMenuLabel(menu.label, 'zh-CN'))).toEqual(
-    ['文件', '编辑', '插入', '图层', '文本', '原型', '排列', '插件', '视图', '自动化', '帮助'])
+    ['文件', '编辑', '插入', '图层', '文本', '原型', '排列', '插件', '视图', '帮助'])
   expect(sketch.map(menu => appMenuLabel(menu.label, 'en'))).toEqual(
-    ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Automation', 'Help'])
+    ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Help'])
   const commands = (mode: 'figma' | 'sketch', id: string) => buildAppMenuBarModel(mode)
     .find(menu => menu.id === id)!.items.flatMap(item => item.type === 'command' ? [item.command] : [])
   for (const mode of ['figma', 'sketch'] as const) {
@@ -148,7 +148,7 @@ test('#3399 AppMenuBar opens an app-owned top menu in both layouts and dispatche
   const bar = () => document.querySelector<HTMLElement>('[data-testid="app-menu-bar"]')!
   expect(bar().getAttribute('role')).toBe('menubar')
   const triggers = () => [...bar().querySelectorAll<HTMLButtonElement>('.app-menu-trigger')].map(button => button.textContent)
-  expect(triggers()).toEqual(['文件', '编辑', '插入', '图层', '文本', '原型', '排列', '插件', '视图', '自动化', '帮助'])
+  expect(triggers()).toEqual(['文件', '编辑', '插入', '图层', '文本', '原型', '排列', '插件', '视图', '帮助'])
   expect(document.querySelector('.app-menu-dropdown')).toBeNull()
   const trigger = (label: string) => buttonsIn(bar()).find(button => button.textContent === label)!
   await act(async () => trigger('文件').click())
@@ -307,7 +307,7 @@ test('#3399/#3410 Linux App renders the app-owned top menu bar and sends the doc
   await act(async () => { interfacePreference.set({ uiMode: 'sketch' }); for (let i = 0; i < 20; i++) await Promise.resolve() })
   await settle(() => [...bar().querySelectorAll('.app-menu-trigger')].some(button => button.textContent === '插入'))
   expect([...bar().querySelectorAll('.app-menu-trigger')].map(button => button.textContent))
-    .toEqual(['文件', '编辑', '插入', '图层', '文本', '原型', '排列', '插件', '视图', '自动化', '帮助'])
+    .toEqual(['文件', '编辑', '插入', '图层', '文本', '原型', '排列', '插件', '视图', '帮助'])
 })
 
 test('Linux menu displays the current host commands, disabled states and literal punctuation separately', async () => {

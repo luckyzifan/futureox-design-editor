@@ -104,7 +104,8 @@ function layer(id: string) {
 for (const uiMode of ['figma', 'sketch'] as const) {
   test(`#3516 #3517 #3520 ${uiMode} stroke inspector selects are app listboxes and update stroke state`, async () => {
     const { line } = await renderLine(uiMode)
-    for (const label of ['描边位置', '端点', '连接', '起点箭头', '终点箭头', '宽度轮廓']) {
+    const positionLabel = uiMode === 'sketch' ? '边框位置' : '描边位置'
+    for (const label of [positionLabel, '端点', '连接', '起点箭头', '终点箭头', '宽度轮廓']) {
       expect(host!.querySelector(`select[aria-label="${label}"]`), `${label} native select`).toBeNull()
       const button = trigger(label)
       expect(button, `${label} trigger`).not.toBeNull()
@@ -113,8 +114,8 @@ for (const uiMode of ['figma', 'sketch'] as const) {
     }
 
     // 描边位置 (#3516): 居中 / 内部 / 外部, selected row updates stroke.align.
-    expect(triggerLabel('描边位置')).toBe('居中')
-    const align = await openMenu('描边位置')
+    expect(triggerLabel(positionLabel)).toBe('居中')
+    const align = await openMenu(positionLabel)
     expect(align.listbox.closest('[role="dialog"]')).toBeNull()
     expect([...align.listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(optionRow)).toEqual([
       ['center', '居中', 'true'],
@@ -122,8 +123,8 @@ for (const uiMode of ['figma', 'sketch'] as const) {
       ['outside', '外部', 'false'],
     ])
     await act(async () => { align.listbox.querySelector<HTMLButtonElement>('[data-value="inside"]')!.click() })
-    expect(menu('描边位置')).toBeNull()
-    expect(triggerLabel('描边位置')).toBe('内部')
+    expect(menu(positionLabel)).toBeNull()
+    expect(triggerLabel(positionLabel)).toBe('内部')
     expect(layer(line.id).strokes[0].align).toBe('inside')
 
     // 端点 (#3517): 平头 / 圆头 / 方头.
@@ -191,7 +192,8 @@ for (const uiMode of ['figma', 'sketch'] as const) {
 
   test(`#3516 #3517 #3520 ${uiMode} Escape and repeated trigger click dismiss without changing stroke`, async () => {
     const { line } = await renderLine(uiMode)
-    for (const label of ['描边位置', '端点', '连接', '起点箭头', '终点箭头', '宽度轮廓']) {
+    const positionLabel = uiMode === 'sketch' ? '边框位置' : '描边位置'
+    for (const label of [positionLabel, '端点', '连接', '起点箭头', '终点箭头', '宽度轮廓']) {
       const before = JSON.stringify(layer(line.id).strokes[0])
       const { button } = await openMenu(label)
       await act(async () => {

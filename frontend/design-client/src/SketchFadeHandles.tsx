@@ -39,7 +39,7 @@ export function SketchFadeHandles({ editor, node, matrix, zoom, selected, world,
         const index = insertFadeStop(next, t)
         if (index < 0) return
         if (next.stops.length !== fade.stops.length)
-          editor.updateProperties([node.id], target => { target.sketchFade = next }, '添加淡化色标')
+          editor.updateProperties([node.id], target => { target.sketchFade = next }, '添加渐隐色标')
         activate(index)
       }}/>)}
     {handle('fade-from', a)}{handle('fade-to', b)}

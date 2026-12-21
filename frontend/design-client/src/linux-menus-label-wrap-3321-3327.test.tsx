@@ -3,7 +3,7 @@
 // "导出设计副本 (.fd)…" into three lines and leaving "PDF" alone on the next
 // line in "导入 Sketch / FIG / SVG / PDF".
 // #3327: the Sketch prototype inspector hint split "绘制" across two lines
-// ("…以绘" / "制热点。"). The hint now offers a clause break after the comma,
+// ("…以绘" / "制热区。"). The hint now offers a clause break after the comma,
 // and both CJK regions keep words together instead of orphaning one glyph.
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -80,8 +80,8 @@ test('#3327 create-interaction hint wraps at the clause boundary instead of spli
   })
   const hint = document.querySelector<HTMLParagraphElement>('.sketch-interaction-panel p')!
   expect(hint).not.toBeNull()
-  expect(hint.textContent).toBe('点击图层创建交互，或在画布上拖动以绘制热点。')
-  expect(hint.innerHTML).toContain('点击图层创建交互，<wbr>或在画布上拖动以绘制热点。')
+  expect(hint.textContent).toBe('点击图层创建交互，或在画布上拖动以绘制热区。')
+  expect(hint.innerHTML).toContain('点击图层创建交互，<wbr>或在画布上拖动以绘制热区。')
   // Words stay together; the explicit <wbr> after the comma is the preferred
   // wrap point, and `anywhere` is only the narrow-panel overflow fallback.
   expect(declarations('.sketch-interaction-panel p')).toMatchObject({

@@ -636,6 +636,26 @@ test('Sketch 2026 gradient interpolation edits survive undo and FD and Sketch sa
   expect(editor.state.doc.nodes[rect.id].fills[0].colorInterpolation).toBeUndefined()
 })
 
+test('#4742 Sketch inspector uses 画框 and 边框 instead of 画板 and 描边', async () => {
+  const doc = blank('Sketch frame/border terms')
+  const frame = node('frame', 0, 0, 200, 120)
+  frame.strokes = [stroke('#112233', 2)]
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  const editor = makeEditor(doc)
+  editor.select([frame.id])
+  await act(async () => {
+    interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+    root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor}/></PendingEditContext.Provider>)
+  })
+  expect(document.querySelector('.inspector .sketch-container-type')?.textContent).toContain('画框')
+  const strokeSection = document.querySelector('[data-property-section="stroke"]')
+  expect(strokeSection?.querySelector('h3')?.textContent).toContain('边框')
+  expect(strokeSection?.textContent).toContain('边框1')
+  expect(strokeSection?.textContent).not.toContain('描边1')
+  expect(document.querySelector('button[aria-label="添加边框"]')).not.toBeNull()
+})
+
 test('Sketch Fade is an undoable layer effect that never adds authored mask layers', async () => {
   const doc = blank('Ghent Fade')
   const rect = node('rectangle', 0, 0, 48, 48)
@@ -657,9 +677,9 @@ test('Sketch Fade is an undoable layer effect that never adds authored mask laye
   expect(addEffectTrigger).not.toBeNull()
   await chooseMenu(addEffectTrigger, 'fade')
   expect(layer().sketchFade?.enabled).toBe(true)
-  await click('反转淡化')
+  await click('反转渐隐')
   expect(layer().sketchFade?.stops[0].alpha).toBe(0)
-  await click('添加淡化色标')
+  await click('添加渐隐色标')
   await commitInput(document.querySelector<HTMLInputElement>('input[aria-label="色标不透明度"]')!, '75')
   expect(layer().sketchFade?.stops[1].alpha).toBe(.75)
   await act(async () => document.querySelector<HTMLButtonElement>('.sketch-fade-mode button:last-child')!.click())
@@ -672,7 +692,7 @@ test('Sketch Fade is an undoable layer effect that never adds authored mask laye
   // Figma mode shows the shared fade section instead of an unreachable effect.
   expect(document.querySelector('[data-property-section="fade"]')).not.toBeNull()
   await render()
-  await click('移除淡化')
+  await click('移除渐隐')
   expect(layer().sketchFade).toBeUndefined()
   await act(async () => editor.undo())
   expect(layer().sketchFade?.enabled).toBe(true)

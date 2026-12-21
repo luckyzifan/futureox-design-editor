@@ -263,7 +263,7 @@ test('macOS native menus match Figma 126 and Sketch 2025 without duplicate or le
     const sketchPasteLabels = sketchEdit.find(item => item.label === 'Paste').submenu.filter(item => item.label).map(item => item.label)
     assert.equal(sketchCopyLabels.includes('Copy Properties'), true)
     assert.equal(sketchPasteLabels.includes('Paste Style'), true)
-    assert.equal(sketchPasteLabels.includes('Paste Style with Corners'), true)
+    assert.equal(sketchPasteLabels.includes('Paste Style without Corners'), true)
     assert.equal(sketchPasteLabels.includes('Paste and Replace'), true)
     assert.equal(sketchPasteLabels.includes('Paste Fills'), true)
 
@@ -276,7 +276,7 @@ test('macOS native menus match Figma 126 and Sketch 2025 without duplicate or le
     await state.invoke('set-interface-locale', 'zh-CN')
     assert.ok(top('文件').submenu.some(item => item.label === '将画框导出为 PDF…'))
     assert.ok(top('视图').submenu.some(item => item.label === '画布显示'))
-    assert.ok(top('编辑').submenu.find(item => item.label === '复制').submenu.some(item => item.label === '复制属性'))
+    assert.ok(top('编辑').submenu.find(item => item.label === '拷贝').submenu.some(item => item.label === '拷贝属性'))
     assert.ok(top('编辑').submenu.find(item => item.label === '粘贴').submenu.some(item => item.label === '粘贴样式'))
     assert.ok(top('排列').submenu.some(item => item.label === '前移一层'))
   } finally {

@@ -553,7 +553,7 @@ export function SketchAssetBrowser({
             </button>
           ))}
           <button type="button" role="menuitem" disabled={!local} onClick={() => command('duplicate')}>
-            {t('创建副本', 'Duplicate')}
+            {t('复制', 'Duplicate')}
             <kbd>{formatShortcutCombo('Mod+D', shortcutPlatform())}</kbd>
           </button>
           <button type="button" role="menuitem" disabled={!local} onClick={() => command('delete')}>

@@ -14,7 +14,7 @@ export function isSketchHotspot(doc: DesignDocument, node: DesignNode | undefine
 /** Use the same paintless layer and metadata the Sketch importer produces.
  * The generated layer name follows the host interface locale. */
 export function authorSketchHotspot(doc: DesignDocument, node: DesignNode) {
-  node.name = presentChrome('热点', interfacePreference.getSnapshot().locale)
+  node.name = presentChrome('热区', interfacePreference.getSnapshot().locale)
   node.fills = []
   node.strokes = []
   node.sizing = { ...defaultSizing(), absolute: true }

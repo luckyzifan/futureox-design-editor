@@ -161,6 +161,6 @@ test('Sketch text commands remain distinguishable before the native Linux menu a
       expect(labels.has(name)).toBe(false)
       labels.add(name)
     }
-    expect(labels.size).toBe(14)
+    expect(labels.size).toBe(19)
   }
 })
