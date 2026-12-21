@@ -114,7 +114,7 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
   const showAll = showAllFor === selection
   const shown = capped && !showAll ? groups.slice(0, 15) : groups
   const headingLabel = en ? 'Selection colors' : '选区颜色'
-  return <section aria-label={headingLabel}><h3 className="selection-colors-header"><span className="selection-colors-title">{headingLabel}</span><small className="selection-colors-count">{groups.length}</small>
+  return <section aria-label={headingLabel}><h3 className="selection-colors-header"><span className="selection-colors-title">{headingLabel}</span>{' '}<small className="selection-colors-count">{groups.length}</small>
       <span className="sketch-color-options">
         <span className="sketch-selection-sort" title={en ? 'Sort colors' : '颜色排序'}>
           <ListFilter size={14} aria-hidden />

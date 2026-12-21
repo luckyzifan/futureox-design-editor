@@ -169,11 +169,12 @@
   min-height: 34px;
   padding: 4px 6px 4px 8px;
   gap: 4px;
+  overflow: hidden;
   background: var(--workspace-panel);
   border-bottom: 1px solid var(--workspace-border);
 }
 .editor-shell[data-ui-mode="figma"] .layer-heading .layer-tabs {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   gap: 2px;
   overflow: hidden;
@@ -181,7 +182,11 @@
 .editor-shell[data-ui-mode="figma"] .layer-heading .layer-tabs button {
   padding: 4px 6px;
   font-size: 11px;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .editor-shell[data-ui-mode="figma"] .layers-panel .pages-heading {
   background: var(--workspace-panel);
@@ -196,6 +201,8 @@
 }
 .editor-shell[data-ui-mode="figma"] .layer-heading > button,
 .editor-shell[data-ui-mode="figma"] .layer-heading > .sketch-section-jump {
+  position: relative;
+  z-index: 1;
   width: 22px;
   min-width: 22px;
   height: 24px;
@@ -443,11 +450,16 @@
   min-height: 38px;
   height: auto;
   padding: 5px 11px;
-  gap: 6px;
+  gap: 4px 6px;
+  flex-wrap: wrap;
+  align-items: center;
   background: var(--workspace-panel);
   border-color: var(--workspace-border);
 }
-.property-selection-title { min-width: 0; flex: 1; }
+/* Keep Section / Component readable: the title never shrinks below its own
+   text, and the action/status cluster wraps to its own compact row when a
+   narrow 241px inspector cannot fit both (#4734). */
+.property-selection-title { min-width: 0; max-width: 100%; flex: 0 0 auto; }
 .property-selection-title .figma-container-type { display: inline-flex; max-width: 100%; }
 .property-selection-title .figma-container-type > .app-select-trigger {
   height: 24px;
@@ -469,6 +481,9 @@
   gap: 6px;
   min-width: 0;
 }
+.editor-shell[data-ui-mode="figma"] .inspector .selection-colors-header {
+  justify-content: flex-start;
+}
 .selection-colors-title {
   min-width: 0;
   overflow: hidden;
@@ -477,10 +492,19 @@
 }
 .selection-colors-count {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--workspace-field);
   color: var(--workspace-muted, #6c7280);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 500;
-  margin-inline-start: 2px;
+  line-height: 16px;
+  margin-inline-start: 0;
+  font-variant-numeric: tabular-nums;
 }
 .selection-colors-header .sketch-color-options {
   flex: 0 0 auto;
@@ -507,16 +531,36 @@
   font-weight: 650;
 }
 .property-selection-title > span { display: block; margin-top: 2px; color: var(--workspace-muted); font-size: 10px; }
-.property-context-actions > .design-status-toggle { width: 14px; height: 14px; margin: 5px; flex: none; accent-color: #15904d; }
-.property-context-actions { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.property-context-actions > .design-status-toggle { width: 14px; height: 14px; margin: 0 2px; flex: none; accent-color: #15904d; }
+.property-context-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-inline-start: auto;
+}
 .editor-shell[data-ui-mode="figma"] .property-context-actions > button,
 .editor-shell[data-ui-mode="figma"] .property-context-actions .multi-boolean-popover > button {
   display: grid;
   place-items: center;
   padding: 0;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
+  flex: none;
   font-size: 12px;
+}
+/* "Check designs" is a labelled action, not a square icon button. */
+.editor-shell[data-ui-mode="figma"] .property-context-actions > button.design-status-check {
+  width: auto;
+  min-width: 0;
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
 }
 .sketch-page-properties { display: contents; }
 .editor-shell[data-ui-mode="figma"] .inspector-scroll > section {
@@ -1908,6 +1952,68 @@
   min-width: 20px;
   height: 24px;
 }
+/* #4735: solid stroke rows use the same compact single-line layout for short
+   hex readouts instead of breaking the color field and actions over 3 lines.
+   Wide-gamut sRGB triples keep the wrapping layout above. */
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="stroke"] .figma-paint-item:has(> .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout]) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 2px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="stroke"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 3px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 3px;
+  overflow: hidden;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="stroke"] .figma-paint-item:has(> .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout]) > .figma-paint-row-actions {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  align-self: center;
+  order: 0;
+  height: 28px;
+  margin-top: 0;
+  gap: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="stroke"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] .color-input {
+  flex: none;
+  gap: 2px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="stroke"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] .paint-inline-color {
+  order: 0;
+  flex: 1 1 40px;
+  width: auto;
+  min-width: 40px;
+  padding-inline: 4px;
+  box-sizing: border-box;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="stroke"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] .paint-inline-alpha {
+  order: 0;
+  flex: 0 0 44px;
+  width: 44px;
+  margin-inline-start: 0;
+  padding-inline-start: 2px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="stroke"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] .paint-inline-alpha input {
+  width: 24px;
+  min-width: 24px;
+  flex: 1 1 24px;
+  padding-inline: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="stroke"] .figma-paint-item:has(> .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout]) > .figma-paint-row-actions .mini-actions {
+  gap: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="stroke"] .figma-paint-item:has(> .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout]) > .figma-paint-row-actions button {
+  width: 20px;
+  min-width: 20px;
+  height: 24px;
+}
 .figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions,
 .figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions .mini-actions {
   gap: 1px;
@@ -2099,23 +2205,58 @@
   align-items: stretch;
 }
 .editor-shell[data-ui-mode="figma"] .figma-autolayout-align-gap .align-baseline {
+  display: grid;
+  place-items: center;
   width: 100%;
-  height: 18px;
-  line-height: 16px;
+  height: 22px;
+  padding: 0;
+  line-height: 1;
   font-size: 10px;
 }
-.editor-shell[data-ui-mode="figma"] .align-pad[data-auto-flow="horizontal"] button {
-  grid-column: 1 / -1;
-  width: 100%;
+/* Space-between swaps the 3×3 dot pad for three equal alignment-line
+   buttons in one row. Never stretch a dot across the grid (#4734). */
+.editor-shell[data-ui-mode="figma"] .figma-autolayout-align-gap .align-pad[data-auto-flow] {
+  grid-template-columns: repeat(3, 22px);
 }
-.editor-shell[data-ui-mode="figma"] .align-pad[data-auto-flow="vertical"] button {
-  height: 60px;
+.editor-shell[data-ui-mode="figma"] .figma-autolayout-align-gap .align-pad[data-auto-flow] button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  background: var(--workspace-field);
+  color: var(--workspace-muted);
+}
+.editor-shell[data-ui-mode="figma"] .figma-autolayout-align-gap .align-pad[data-auto-flow] button:not([aria-pressed="true"]):hover:not(:disabled) {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
+}
+.editor-shell[data-ui-mode="figma"] .figma-autolayout-align-gap .align-pad[data-auto-flow] button[aria-pressed="true"] {
+  background: var(--workspace-accent);
+  color: #ffffff;
+}
+.editor-shell[data-ui-mode="figma"] .align-line-icon,
+.editor-shell[data-ui-mode="figma"] .align-baseline-icon {
+  display: block;
+  flex: none;
+  pointer-events: none;
 }
 .figma-autolayout-gaps {
   display: flex;
   flex-direction: column;
   gap: 5px;
   min-width: 0;
+}
+/* Minimum / maximum size captions stay complete in the two-column grid
+   (single selection and multi-selection, #4735). */
+.editor-shell[data-ui-mode="figma"] .inspector .figma-minmax-disclosure .number-field > .number-scrub,
+.editor-shell[data-ui-mode="figma"] .inspector .profile-point .field-grid .number-field > .number-scrub {
+  flex: 0 0 auto;
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
 }
 
 .figma-typeface-row > button,
@@ -2521,6 +2662,18 @@
   cursor: pointer;
   user-select: none;
   padding: 2px 0;
+}
+
+/* The English Presets… trigger is wider than its flexible text slot in the
+   241px export header; give it an explicit minimum width so it never clips
+   to "Preset..." (#4746). */
+.editor-shell[data-ui-mode="figma"] .node-export-title-actions .menu-select-trigger {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 84px;
+  max-width: 100%;
+  padding-inline: 6px;
+  gap: 4px;
 }
 
 /* Figma UI3 Dark Mode Appearance (#2117) */

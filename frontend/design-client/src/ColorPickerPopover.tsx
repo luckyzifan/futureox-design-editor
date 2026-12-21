@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { AngleDial } from './AngleDial'
 import { ColorEditSession, type ColorDraft } from './color-edit-session'
 import { PendingEditContext } from './pending-edit-context'
+import { subscribePendingEdits } from './pending-edits'
 import { cancelCanvasColorPicker, hasCanvasColorPicker, requestCanvasColor, requestScreenColor, sampledColorValue, supportsScreenEyeDropper } from './canvas-color-picker'
 import { recentColorsStore, useRecentColors } from './recent-colors'
 import type { PaintColorTarget } from './property-preview'
@@ -129,8 +130,61 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const { tr } = usePropertyText(), { uiMode } = useInterfacePreferences()
   const editor = useContext(PendingEditContext), trigger = useRef<HTMLButtonElement>(null)
   const [session, setSession] = useState<ColorEditSession | null>(null), [error, setError] = useState('')
+  const [errorAnchor, setErrorAnchor] = useState<{ left: number; top: number; maxWidth: number } | null>(null)
   const [boundDraft, setBoundDraft] = useState<ColorDraft | null>(null)
   useEffect(() => () => { session?.dispose() }, [session])
+  const clearError = () => { setError(''); setErrorAnchor(null) }
+  const showError = (message: string) => {
+    if (!message) { clearError(); return }
+    setError(message)
+    const rect = trigger.current?.getBoundingClientRect()
+    if (!rect) { setErrorAnchor(null); return }
+    const viewportWidth = typeof window === 'undefined' ? 1024 : window.innerWidth
+    const viewportHeight = typeof window === 'undefined' ? 768 : window.innerHeight
+    const maxWidth = Math.min(232, Math.max(120, viewportWidth - 16))
+    setErrorAnchor({
+      left: Math.max(8, Math.min(rect.left, viewportWidth - maxWidth - 8)),
+      top: Math.max(8, Math.min(rect.bottom + 4, viewportHeight - 64)),
+      maxWidth,
+    })
+  }
+  // A blocked color edit (for example an uncommitted invalid opacity draft)
+  // clears as soon as the pending edit ends, the editor changes, focus leaves,
+  // or Escape is pressed. The alert floats above the row with wrapping text so
+  // it never clips inside the narrow Fill/Stroke color slot (#4745).
+  useEffect(() => {
+    if (!error) return
+    const clear = () => { setError(''); setErrorAnchor(null) }
+    const unsubscribePending = editor ? subscribePendingEdits(editor, clear) : undefined
+    const initial = editor ? {
+      doc: editor.state.doc, version: editor.state.version, page: editor.state.page,
+      selection: JSON.stringify(editor.state.selection), busy: editor.state.busy,
+      active: editor.interactionActive, session: editor.sessionGeneration,
+    } : undefined
+    const unsubscribeEditor = editor ? editor.subscribe(() => {
+      const state = editor.state
+      if (!initial || state.doc !== initial.doc || state.version !== initial.version || state.page !== initial.page ||
+          state.busy !== initial.busy || editor.interactionActive !== initial.active ||
+          editor.sessionGeneration !== initial.session || JSON.stringify(state.selection) !== initial.selection) clear()
+    }) : undefined
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') clear() }
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !trigger.current?.contains(event.target)) clear()
+    }
+    const onViewportChange = () => clear()
+    window.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('scroll', onViewportChange, true)
+    window.addEventListener('resize', onViewportChange)
+    return () => {
+      unsubscribePending?.()
+      unsubscribeEditor?.()
+      window.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('scroll', onViewportChange, true)
+      window.removeEventListener('resize', onViewportChange)
+    }
+  }, [editor, error])
   // A Figma shared paint style owns the color while it stays linked. Keep the
   // swatch readable but state the route instead of reporting a broken action.
   const styleBound = uiMode === 'figma' && !!editor?.state.doc.nodes[target.nodeId]?.styleRefs?.[
@@ -143,33 +197,36 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const boundVariable = boundVariableId ? editor?.state.doc.designSystem?.variables[boundVariableId] : undefined
   const open = () => {
     rememberPaintChannel(editor, channel)
-    if (!editor) { setError('颜色编辑需要有效文档'); return }
+    if (!editor) { showError('颜色编辑需要有效文档'); return }
     if (session?.active) { setSession(null); return }
     if (boundDraft) { setBoundDraft(null); return }
-    if (styleBound) { setError(boundCopy); return }
+    if (styleBound) { showError(boundCopy); return }
     const next = ColorEditSession.open(editor, target)
-    if (next) { setError(''); setSession(next); return }
+    if (next) { clearError(); setSession(next); return }
     if (boundVariableId && boundVariable && !editor.state.busy && !editor.interactionActive) {
       const sourceNode = editor.authoredDocument.nodes[target.nodeId] ?? editor.state.doc.nodes[target.nodeId]
       const sourcePaint = target.kind === 'solid-fill' ? sourceNode?.fills[target.fillIndex] : sourceNode?.strokes[target.strokeIndex]?.paint
-      setError('')
+      clearError()
       setBoundDraft({ color: sourcePaint?.color ?? value, opacity: String((sourcePaint?.opacity ?? 1) * 100) })
       return
     }
-    setError('请先结束当前操作；引用填充需先转为本地填充')
+    showError('请先结束当前操作；引用填充需先转为本地填充')
   }
   const managed = !!editor?.state.doc.colorManagement
   const boundValid = !!boundDraft && validColor(boundDraft.color, managed) && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(boundDraft.opacity.trim()) && Number(boundDraft.opacity) >= 0 && Number(boundDraft.opacity) <= 100
-  return <span className="color-input" data-property-preview-trigger>
+  return <>
+  <span className="color-input" data-property-preview-trigger>
     <button ref={trigger} type="button" className={opacity ? 'paint-opacity-trigger' : 'color-swatch-trigger'}
       aria-label={label} aria-haspopup="dialog" aria-expanded={!!session?.active || !!boundDraft}
-      aria-description={styleBound ? tr(boundCopy) : undefined} title={styleBound ? tr(boundCopy) : undefined}
+      aria-description={error ? tr(error) : styleBound ? tr(boundCopy) : undefined}
+      title={error ? tr(error) : styleBound ? tr(boundCopy) : undefined}
       data-style-bound={styleBound ? 'true' : undefined}
-      style={opacity ? undefined : { background: swatchPaint(value, editor?.state.doc.colorManagement?.documentSpace) ?? value }} onClick={open}>
+      style={opacity ? undefined : { background: swatchPaint(value, editor?.state.doc.colorManagement?.documentSpace) ?? value }}
+      onBlur={() => { if (error) clearError() }}
+      onClick={open}>
       {buttonText ?? (opacity ? `${value}%` : <span className="sr-only">{label}</span>)}
     </button>
     {!opacity && <GamutBadge color={value} />}
-    {error && <span role="alert">{tr(error)}</span>}
     {session && <ColorPickerPopover session={session} trigger={trigger} focusOpacity={opacity} kind={kind} onKind={onKind}
       onVideo={onVideo} fillTarget={target} blend={blend} onBlend={onBlend} onClose={() => setSession(null)} />}
     {!session && boundDraft && editor && boundVariableId && <MacColorDialog
@@ -256,6 +313,12 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       }}
     />}
   </span>
+  {error && typeof document !== 'undefined' && createPortal(
+    <span className="color-input-alert" role="alert" title={tr(error)}
+      style={errorAnchor ? { left: `${errorAnchor.left}px`, top: `${errorAnchor.top}px`, maxWidth: `${errorAnchor.maxWidth}px` } : undefined}>
+      {tr(error)}
+    </span>, document.body)}
+  </>
 }
 
 export function paintSummarySwatch(paintValue: Paint | undefined, color: string, documentSpace?: string): string {
