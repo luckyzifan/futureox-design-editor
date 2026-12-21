@@ -3187,7 +3187,9 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .geometry-actions button, .geometry-proportion { display: grid; place-items: center; width: 23px; height: 27px; padding: 0; border-radius: 5px; }
 .geometry-actions button:hover:not(:disabled), .geometry-proportion:hover { background: var(--workspace-hover); }
 .geometry-actions button[aria-pressed="true"] { color: var(--workspace-accent); background: var(--workspace-selected); }
+.geometry-proportion-pair { display: inline-flex; align-items: center; gap: 2px; }
 .geometry-proportion { position: relative; cursor: pointer; color: var(--workspace-muted); }
+.geometry-proportion:disabled { cursor: default; opacity: 0.45; }
 .geometry-proportion:has(input:checked) { color: var(--workspace-accent); background: var(--workspace-selected); }
 .geometry-proportion:focus-within { outline: 2px solid var(--workspace-accent); outline-offset: -2px; }
 .geometry-proportion input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
