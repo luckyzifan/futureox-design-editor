@@ -61,7 +61,7 @@ body { background: var(--workspace-canvas); }
   padding: 10px 12px 14px;
   border: 1px solid var(--workspace-border);
   border-radius: 14px;
-  background: #fffc;
+  background: var(--workspace-panel, #ffffff);
   color: var(--workspace-text);
   box-shadow: var(--workspace-shadow);
   font-size: 12px;

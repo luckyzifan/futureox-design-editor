@@ -355,6 +355,7 @@ export function FigmaFontPicker({
   hostFont,
   allowInherit = false,
   isInherited = false,
+  mixed = false,
   variant = 'inspector',
   inlinePopover = false,
   portalContainer,
@@ -374,6 +375,7 @@ export function FigmaFontPicker({
   hostFont?: LocalFontItem
   allowInherit?: boolean
   isInherited?: boolean
+  mixed?: boolean
   variant?: 'inspector' | 'toolbar'
   inlinePopover?: boolean
   portalContainer?: HTMLElement | null
@@ -800,9 +802,11 @@ export function FigmaFontPicker({
     }
   }
 
-  const triggerLabel = isInherited
-    ? tr('跟随文本样式')
-    : activeFamily?.family || 'Noto Sans SC'
+  const triggerLabel = mixed
+    ? tr('混合')
+    : isInherited
+      ? tr('跟随文本样式')
+      : activeFamily?.family || 'Noto Sans SC'
 
   const popoverNode = open ? (
     <div
@@ -1060,7 +1064,7 @@ export function FigmaFontPicker({
       >
         <span
           className="figma-font-trigger-label"
-          style={isInherited ? undefined : { fontFamily: familyPreviewCssStack(activeFamily) }}
+          style={isInherited || mixed ? undefined : { fontFamily: familyPreviewCssStack(activeFamily) }}
         >
           {triggerLabel}
         </span>
@@ -1082,6 +1086,7 @@ export function LinuxFontStyleMenu({
   label,
   styles,
   selectedKey,
+  mixed = false,
   disabled = false,
   testId = 'figma-font-style-select',
   variant = 'inspector',
@@ -1091,12 +1096,14 @@ export function LinuxFontStyleMenu({
   label: string
   styles: readonly { key: string; label: string }[]
   selectedKey: string
+  mixed?: boolean
   disabled?: boolean
   testId?: string
   variant?: 'inspector' | 'toolbar'
   onChoose: (key: string) => void
   onOptionHover?: (key: string | null) => void
 }) {
+  const { tr } = usePropertyText()
   const trigger = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
   const [placement, setPlacement] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null)
@@ -1179,7 +1186,7 @@ export function LinuxFontStyleMenu({
         else show(event.key === 'ArrowDown' ? 1 : -1)
       }}
     >
-      <span className="figma-font-style-label">{selected?.label ?? ''}</span>
+      <span className="figma-font-style-label">{mixed ? tr('混合') : selected?.label ?? ''}</span>
       <span aria-hidden="true" className="figma-font-style-chevron">▾</span>
     </button>
     {open && createPortal(<div
@@ -1229,6 +1236,7 @@ export function FigmaFontStyleSelect({
   activeItalic = false,
   hostFont,
   disabled = false,
+  mixed = false,
   variant = 'inspector',
   onSelectResolved,
 }: {
@@ -1240,6 +1248,7 @@ export function FigmaFontStyleSelect({
   activeItalic?: boolean
   hostFont?: LocalFontItem
   disabled?: boolean
+  mixed?: boolean
   variant?: 'inspector' | 'toolbar'
   onSelectResolved: (selection: ResolvedFontSelection) => void | Promise<void>
 }) {
@@ -1300,7 +1309,7 @@ export function FigmaFontStyleSelect({
   // Native select popups are OS-drawn on Linux and cannot be clamped or
   // scrolled inside the window; that platform gets the in-app listbox.
   if (typeof navigator !== 'undefined' && /Linux/.test(navigator.platform))
-    return <LinuxFontStyleMenu label={label} styles={styles} selectedKey={selectedKey}
+    return <LinuxFontStyleMenu label={label} styles={styles} selectedKey={selectedKey} mixed={mixed}
       disabled={disabled || styles.length === 0} testId={testId} variant={variant}
       onOptionHover={previewStyleKey}
       onChoose={(key) => void chooseStyle(key)} />
@@ -1310,11 +1319,12 @@ export function FigmaFontStyleSelect({
       data-testid={testId}
       className={`figma-font-style-select figma-font-style-select-${variant}`}
       disabled={disabled || styles.length === 0}
-      value={selectedKey}
+      value={mixed ? '' : selectedKey}
       onMouseLeave={() => clearStylePreview()}
       onBlur={() => clearStylePreview()}
       onChange={(e) => void chooseStyle(e.currentTarget.value)}
     >
+      {mixed && <option value="" disabled>{tr('混合')}</option>}
       {styles.map((styleOption) => (
         <option
           key={styleOption.key}
