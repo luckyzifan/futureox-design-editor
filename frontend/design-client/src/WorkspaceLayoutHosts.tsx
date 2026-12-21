@@ -79,7 +79,7 @@ export function PropertiesWorkspace({ panelRef, label, resize, children, agent, 
   const { uiMode } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
   const layered = sketch && !documentView && !!onTab
-  const sketchPrototype = sketch && !!prototype && tab === 'prototype'
+  const sketchPrototype = sketch && !documentView && !!prototype && tab === 'prototype'
   return <div ref={panelRef} className="properties-workspace" data-workspace-host={sketch ? 'sketch-inspector' : 'figma-inspector'} inert={sketch ? undefined : inactive}>
     {resize}
     {!sketch && actions && <div className="figma-properties-actions">{actions}</div>}
