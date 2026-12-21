@@ -1057,20 +1057,20 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         setSelectedModel(parsed.args)
         setModelOwner(activeProvider?.id || '')
         pushSystemCard({
-          title: `本会话模型已切换为 ${parsed.args}`,
-          subtitle: activeProvider ? `当前连接：${activeProvider.name}` : undefined,
+          title: tr(`本会话模型已切换为 ${parsed.args}`),
+          subtitle: activeProvider ? tr(`当前连接：${activeProvider.name}`) : undefined,
         })
       } else {
         pushSystemCard({
-          title: '模型与连接',
+          title: tr('模型与连接'),
           metrics: [
-            { label: '当前连接', value: activeProvider?.name || '本机模式' },
-            { label: '当前模型', value: activeModel || '本机规则' },
+            { label: tr('当前连接'), value: tr(activeProvider?.name || '本机模式') },
+            { label: tr('当前模型'), value: tr(activeModel || '本机规则') },
           ],
           items: providers.map(p => ({
-            label: p.name,
-            badge: p.active ? '使用中' : p.coding_plan ? 'Coding Plan' : p.kind,
-            detail: p.model,
+            label: tr(p.name),
+            badge: p.active ? tr('使用中') : p.coding_plan ? 'Coding Plan' : p.kind,
+            detail: tr(p.model),
           })),
         })
       }

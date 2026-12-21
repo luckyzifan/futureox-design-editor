@@ -48,7 +48,7 @@ import { TextInput } from './TextEditor'
 import { getLiveTextGeometry, subscribeLiveTextGeometry } from './live-text-geometry'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
-import { clearWholeTextRunColor, setWholeTextFontSize } from './text'
+import { clearWholeTextRunColor, setWholeTextFontSize, wholeTextRunValues } from './text'
 import { selectionParentBounds, rotateNode, rotateNodeAroundWorld, selectionLocalBounds } from './canvas-view'
 import { formatAngleDegrees } from './selection-handles'
 import { nodeDegreesForPanelAngle, panelRotationDegrees, type LiveRotation } from './rotation-field'
@@ -61,6 +61,7 @@ import { dormantVariantSet } from './sketch-variants'
 import { CornerRadiusFields } from './corner-radius-fields'
 import { SketchCornerControls } from './SketchCornerControls'
 import { VectorCornerFields } from './VectorCornerFields'
+import { MixedNumberField } from './MixedNumberField'
 import { CalculatedDimension, NumberField } from './fields'
 import { LayerVariableModes } from './LayerVariableModes'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
@@ -1416,16 +1417,20 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 </div>
               )}
               {(() => {
+                // The size field reads the effective value across the runs
+                // (#4729); mixed run sizes use the Mixed presentation.
+                const runSizes = wholeTextRunValues(n, run => run?.fontSize ?? n.fontSize)
                 const rawFontSizeControl = (
-                  <UnitNumberField unitDescription={styleDescription} historyLabel="字号" diagnosticFamily={2} unit="length" unitScale={units.style}
+                  <MixedNumberField unitDescription={styleDescription} historyLabel="字号" diagnosticFamily={2} unit="length"
                     label={tr("字号")}
                     caption={uiMode === 'figma' ? (locale === 'en' ? 'Sz' : '字号') : undefined}
-                    value={n.fontSize}
-                    min={1}
-                    max={1024}
+                    value={runSizes.length === 1 ? runSizes[0] * units.style : undefined}
+                    bases={runSizes.length === 1 ? undefined : runSizes.map(size => size * units.style)}
+                    min={units.style}
+                    max={1024 * units.style}
                     onChange={(v) =>
                       update((n) => {
-                        setWholeTextFontSize(n, v)
+                        setWholeTextFontSize(n, v / units.style)
                       })
                     }
                   />
