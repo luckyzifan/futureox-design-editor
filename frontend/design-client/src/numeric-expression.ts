@@ -18,14 +18,19 @@ export function propertyExpression(source: string, base: number, unit: NumericUn
 export function numericExpression(source: string, base: number, unit: NumericUnit = 'number', relativeShorthand = false): number {
   if (!source.trim() || source.length > 256 || !Number.isFinite(base)) throw new Error('数值表达式无效')
   const text = source.trim(), relative = relativeOperation(text, relativeShorthand)
-  const input = relative ? relative[2] : text
+  // Shorthand leading operators are part of the formula: `*2+10` means
+  // `(base * 2) + 10`, not `base * (2 + 10)`. Explicit `*=...` keeps applying
+  // its operator to the entire right-hand expression.
+  const shorthand = relative !== null && relative[0][1] !== '='
+  const input = relative ? (shorthand ? `${base}${relative[1]}${relative[2]}` : relative[2]) : text
+  const explicitRatio = !shorthand && relative !== null && ['*', '/'].includes(relative[1])
   let at = 0, depth = 0, tokens = 0
   const factors: Record<string, number> = unit === 'length' ? { px: 1, pt: 96 / 72, pc: 16, in: 96, mm: 96 / 25.4, cm: 96 / 2.54 }
     : unit === 'angle' ? { deg: 1, '°': 1, 'º': 1, '˚': 1, rad: 180 / Math.PI, turn: 360 }
       : unit === 'time' ? { ms: 1, s: 1000 } : {}
   const skip = () => { while (/\s/.test(input[at] || '') && at < input.length) at++ }
   const finite = (value: number) => { if (!Number.isFinite(value)) throw new Error('数值不能为无限值'); return value }
-  function primary(): number {
+  function primary(productOperand = false): number {
     let value: number
     if (input[at] === '(') { at++; value = sum(); skip(); if (input[at++] !== ')') throw new Error('括号不匹配') }
     else {
@@ -34,7 +39,7 @@ export function numericExpression(source: string, base: number, unit: NumericUni
       at += match[0].length; value = finite(Number(match[0]))
     }
     skip()
-    if (input[at] === '%') { at++; value *= (relative && ['*', '/'].includes(relative[1]) ? 1 : unit === 'percent' ? 100 : base) / 100 }
+    if (input[at] === '%') { at++; value *= (explicitRatio || (shorthand && productOperand) ? 1 : unit === 'percent' ? 100 : base) / 100 }
     else {
       const suffix = input.slice(at).match(/^[a-z°º˚]+/i)?.[0]
       if (suffix) {
@@ -45,12 +50,12 @@ export function numericExpression(source: string, base: number, unit: NumericUni
     }
     return finite(value)
   }
-  function unary(): number {
+  function unary(productOperand = false): number {
     skip()
     if (++tokens > 96 || ++depth > 16) throw new Error('数值表达式过长')
     try {
-      if (input[at] === '+' || input[at] === '-') return finite((input[at++] === '-' ? -1 : 1) * unary())
-      const value = primary()
+      if (input[at] === '+' || input[at] === '-') return finite((input[at++] === '-' ? -1 : 1) * unary(productOperand))
+      const value = primary(productOperand)
       skip()
       if (input[at] !== '^') return value
       at++
@@ -63,7 +68,7 @@ export function numericExpression(source: string, base: number, unit: NumericUni
   }
   function product(): number {
     let value = unary(); skip()
-    while (input[at] === '*' || input[at] === '/') { const op = input[at++], right = unary(); value = finite(op === '*' ? value * right : value / right); skip() }
+    while (input[at] === '*' || input[at] === '/') { const op = input[at++], right = unary(true); value = finite(op === '*' ? value * right : value / right); skip() }
     return value
   }
   function sum(): number {
@@ -72,7 +77,7 @@ export function numericExpression(source: string, base: number, unit: NumericUni
     return value
   }
   let value = sum(); skip(); if (at !== input.length) throw new Error('数值表达式包含不支持的内容')
-  if (relative) value = relative[1] === '+' ? base + value : relative[1] === '-' ? base - value : relative[1] === '*' ? base * value : base / value
+  if (relative && !shorthand) value = relative[1] === '+' ? base + value : relative[1] === '-' ? base - value : relative[1] === '*' ? base * value : base / value
   return finite(value)
 }
 

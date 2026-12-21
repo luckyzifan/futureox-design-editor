@@ -79,9 +79,44 @@ export function supportedRepeatDelta(current: Matrix, reference: Matrix): Matrix
     return translate(current[4] - reference[4], current[5] - reference[5])
   let delta: Matrix
   try { delta = multiply(current, inverse(reference)) } catch { return null }
+  const [a, b, c, d] = delta
+  const x = a * a + b * b, y = c * c + d * d, dot = a * c + b * d, det = a * d - b * c
+  const tolerance = 1e-8 * Math.max(1, x, y)
+  // Repeat supports similarity transforms (translation, rotation, scale and
+  // mirror) because their columns stay orthogonal. Skew/singular edits reject.
+  return finite(delta) && x > 0 && y > 0 && Math.abs(dot) <= tolerance &&
+    Math.abs(det) > 1e-12 * Math.sqrt(x * y) ? delta : null
+}
+const REPEAT_GEOMETRY_FIELDS = new Set([
+  'transform', 'width', 'height', 'sizing', 'vectorGeometry', 'network', 'textStyle', 'textRuns', 'fontSize',
+  'radii', 'cornerRadius', 'cornerStyle', 'cornerStyles', 'autoCorners', 'smoothing', 'fills', 'strokes',
+  'strokeWeights', 'effects', 'layout', 'pathOffset', 'vectorBrush', 'spatial', 'textPath', 'arc', 'points',
+  'innerRadius', 'guides', 'constraints',
+])
+const SECTION_REPEAT_FIELDS = new Set(['width', 'height', 'transform', 'guides'])
+function changedNodeKeys(previous: DesignNode, next: DesignNode): string[] {
+  const left = previous as unknown as Record<string, unknown>, right = next as unknown as Record<string, unknown>
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]), changed: string[] = []
+  for (const key of keys) if (!equalValue(left[key], right[key])) changed.push(key)
+  return changed
+}
+function rigidRotationDelta(delta: Matrix): boolean {
   const [a, b, c, d] = delta, epsilon = 1e-8
-  return finite(delta) && Math.abs(a * a + b * b - 1) < epsilon && Math.abs(c * c + d * d - 1) < epsilon &&
-    Math.abs(a * c + b * d) < epsilon && Math.abs(a * d - b * c - 1) < epsilon ? delta : null
+  return Math.abs(a * a + b * b - 1) < epsilon && Math.abs(c * c + d * d - 1) < epsilon &&
+    Math.abs(a * c + b * d) < epsilon && Math.abs(a * d - b * c - 1) < epsilon
+}
+function sectionExpansionNode(previous: DesignNode, next: DesignNode): boolean {
+  const changed = changedNodeKeys(previous, next)
+  if (changed.some(key => key !== 'transform' && key !== 'constraints')) return false
+  if (changed.includes('transform')) {
+    const before = previous.transform, after = next.transform
+    if (!before.slice(0, 4).every((value, index) => value === after[index])) return false
+  }
+  if (changed.includes('constraints')) {
+    const before = previous.constraints, after = next.constraints
+    if (!before || !after || before.horizontal !== after.horizontal || before.vertical !== after.vertical) return false
+  }
+  return true
 }
 export function repeatMatches(repeat: DuplicationRepeat | null | undefined, ids: readonly string[]): repeat is DuplicationRepeat {
   return !!repeat && ids.length === repeat.roots.length && ids.every(id => repeat.reference.has(id))
@@ -141,7 +176,7 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
       : frameShift !== null ? translate(frameShift, 0)
       : inPlaceTopLevel || (sketchCopies && sketchNestedOrdinary(doc, id, index.parents)) ? identity()
       : translate(10, 10)
-    if (!delta || !finite(delta)) throw new SelectionCommandError('unsupported_duplicate_transform', 'Duplicate repeat supports finite translation and rotation only')
+    if (!delta || !finite(delta)) throw new SelectionCommandError('unsupported_duplicate_transform', 'Duplicate repeat supports finite translation, rotation, scale and mirror transforms')
     transforms.set(id, delta)
   }
   return { content: copyForDuplication(doc, index.ids, state.mutable, index.parents), transforms, pageId: index.pageId,
@@ -263,18 +298,104 @@ export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, beh
   })
   return created
 }
-/** Retain repeat only across a provable authored root transform-only chain.
- * Any other property/topology/behavior edit clears it. No hidden recomputation. */
-export function canContinueDuplication(before: DesignDocument, after: DesignDocument, repeat: DuplicationRepeat): boolean {
+/** Continue a repeat across root resize/scale/mirror and ancestor Section
+ * expansion while retaining the prior step. Pure move/rotation edits still
+ * advance the step, and topology/behavior or unrelated edits clear it. */
+export function continueDuplication(before: DesignDocument, after: DesignDocument, repeat: DuplicationRepeat): DuplicationRepeat | null {
   const roots = new Set(repeat.roots)
-  if (Object.keys(before).length !== Object.keys(after).length || Object.keys(before.nodes).length !== Object.keys(after.nodes).length) return false
-  for (const key of Object.keys(before) as (keyof DesignDocument)[]) if (key !== 'nodes' && before[key] !== after[key] && !equalValue(before[key], after[key])) return false
+  if (Object.keys(before).length !== Object.keys(after).length || Object.keys(before.nodes).length !== Object.keys(after.nodes).length) return null
+  for (const key of Object.keys(before) as (keyof DesignDocument)[]) if (key !== 'nodes' && before[key] !== after[key] && !equalValue(before[key], after[key])) return null
   const beforeParents = allParents(before), afterParents = allParents(after)
   for (const [id, previous] of Object.entries(before.nodes)) {
     const next = after.nodes[id]
+    if (!next) return null
+    if (beforeParents.get(id) !== afterParents.get(id)) return null
     if (next === previous) continue
-    if (!next || !roots.has(id) || !equalValue({ ...previous, transform: next.transform }, next)) return false
-    if (!supportedRepeatDelta(worldMatrix(after, id, afterParents), worldMatrix(before, id, beforeParents))) return false
   }
-  return repeat.roots.every(id => !!after.nodes[id])
+  const currentSteps = new Map<string, Matrix>()
+  for (const id of repeat.roots) {
+    const reference = repeat.reference.get(id)
+    if (!reference || !before.nodes[id]) return null
+    const step = supportedRepeatDelta(worldMatrix(before, id, beforeParents), reference)
+    if (!step) return null
+    currentSteps.set(id, step)
+  }
+  const ancestorSections = new Set<string>()
+  for (const id of repeat.roots) {
+    for (let at = beforeParents.get(id); at && before.nodes[at]; at = beforeParents.get(at))
+      if (before.nodes[at].kind === 'section') ancestorSections.add(at)
+  }
+  const underAny = (parents: ParentMap, id: string, owners: ReadonlySet<string>): boolean => {
+    for (let at = parents.get(id); at && before.nodes[at]; at = parents.get(at)) if (owners.has(at)) return true
+    return false
+  }
+  const preserveRoots = new Set<string>()
+  let preserveAll = false, rootGeometryChanged = false, descendantChanged = false
+  for (const [id, previous] of Object.entries(before.nodes)) {
+    const next = after.nodes[id]
+    if (!next || next === previous) continue
+    const changed = changedNodeKeys(previous, next)
+    if (roots.has(id)) {
+      if (changed.some(key => !REPEAT_GEOMETRY_FIELDS.has(key))) return null
+      const sizeChanged = changed.some(key => key !== 'transform')
+      const beforeWorld = worldMatrix(before, id, beforeParents)
+      const afterWorld = worldMatrix(after, id, afterParents)
+      const worldChanged = !afterWorld.every((value, index) => value === beforeWorld[index])
+      if (worldChanged) {
+        const editDelta = supportedRepeatDelta(afterWorld, beforeWorld)
+        if (!editDelta) return null
+        if (!rigidRotationDelta(editDelta)) {
+          preserveRoots.add(id)
+          rootGeometryChanged = true
+        }
+      }
+      if (sizeChanged) {
+        preserveRoots.add(id)
+        rootGeometryChanged = true
+      }
+      continue
+    }
+    if (ancestorSections.has(id)) {
+      if (changed.some(key => !SECTION_REPEAT_FIELDS.has(key))) return null
+      preserveAll = true
+      continue
+    }
+    const sectionExpansion = underAny(beforeParents, id, ancestorSections)
+    if (sectionExpansion) {
+      if (!sectionExpansionNode(previous, next)) return null
+      preserveAll = true
+      continue
+    }
+    if (underAny(beforeParents, id, roots)) {
+      if (changed.some(key => !REPEAT_GEOMETRY_FIELDS.has(key))) return null
+      if (changed.includes('transform')) {
+        const before = previous.transform, after = next.transform
+        if (!before.slice(0, 4).every((value, index) => value === after[index])) return null
+      }
+      descendantChanged = true
+      continue
+    }
+    return null
+  }
+  if (descendantChanged && !rootGeometryChanged) return null
+  const reference = new Map<string, Matrix>()
+  for (const id of repeat.roots) {
+    const existing = repeat.reference.get(id)
+    const step = currentSteps.get(id)
+    if (!existing || !step) return null
+    const beforeWorld = worldMatrix(before, id, beforeParents)
+    const afterWorld = worldMatrix(after, id, afterParents)
+    const worldChanged = !afterWorld.every((value, index) => value === beforeWorld[index])
+    if ((preserveAll || preserveRoots.has(id)) && worldChanged) {
+      let inverseStep: Matrix
+      try { inverseStep = inverse(step) } catch { return null }
+      const rebased = multiply(inverseStep, afterWorld)
+      if (!finite(rebased)) return null
+      reference.set(id, rebased)
+    } else reference.set(id, existing)
+  }
+  return { roots: [...repeat.roots], reference }
+}
+export function canContinueDuplication(before: DesignDocument, after: DesignDocument, repeat: DuplicationRepeat): boolean {
+  return continueDuplication(before, after, repeat) !== null
 }

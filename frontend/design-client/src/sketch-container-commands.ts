@@ -152,6 +152,7 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         delete n.sketchTemplate
         delete n.layoutGrid
         delete n.layoutGrids
+        delete n.spatial
       } else if (target === 'group') flags.groupBehavior = 0
       else delete flags.groupBehavior
       setSketchNodeBinding(draft, n, 'sketchLayerFlags', JSON.stringify(flags))

@@ -575,7 +575,7 @@ export function kernelPdfVector(
   width: number,
   height: number,
   transparent: boolean,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   if (!ready || !layoutEngine) throw new Error('导出内核尚未就绪')
   // The main-thread engine only serves stateless JSON entry points; loading
   // the export document just installs its scene/fonts for this one call.
@@ -590,20 +590,18 @@ export function kernelPdfVector(
   layoutEngine.load_document(serializeDocumentJson(document))
   geometryEpoch = {}
   try {
-    return new Uint8Array(
-      layoutEngine.export_pdf_vector(
-        JSON.stringify({
-          pageId,
-          width: Math.max(1, Math.ceil(width)),
-          height: Math.max(1, Math.ceil(height)),
-          pdfMediaWidth: width,
-          pdfMediaHeight: height,
-          view: { x: 0, y: 0, zoom: 1 },
-          transparent,
-          grid: false,
-        }),
-      ),
-    )
+    return layoutEngine.export_pdf_vector(
+      JSON.stringify({
+        pageId,
+        width: Math.max(1, Math.ceil(width)),
+        height: Math.max(1, Math.ceil(height)),
+        pdfMediaWidth: width,
+        pdfMediaHeight: height,
+        view: { x: 0, y: 0, zoom: 1 },
+        transparent,
+        grid: false,
+      }),
+    ) as Uint8Array<ArrayBuffer>
   } finally { restoreResidentLayoutScene(trackedFonts) }
 }
 export interface KernelPdfBookPageSpec {
@@ -620,14 +618,14 @@ export interface KernelPdfBookPageSpec {
 export function kernelPdfVectorPages(
   document: DesignDocument,
   pages: readonly KernelPdfBookPageSpec[],
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   return kernelPdfVectorPageSets(document, [pages])[0]
 }
 export function kernelPdfVectorPageSets(
   document: DesignDocument,
   sets: readonly (readonly KernelPdfBookPageSpec[])[],
   onPageSet?: (bytes: Uint8Array) => void,
-): Uint8Array[] {
+): Uint8Array<ArrayBuffer>[] {
   if (!ready || !layoutEngine) throw new Error('导出内核尚未就绪')
   const engine = layoutEngine
   const trackedFonts = loadedFonts
@@ -639,7 +637,8 @@ export function kernelPdfVectorPageSets(
     engine.load_document(serializeDocumentJson(document))
     geometryEpoch = {}
     return sets.map(pages => {
-      const bytes = new Uint8Array(engine.export_pdf_vector_pages(JSON.stringify(pages)))
+      // wasm-bindgen `.slice()` allocates a fresh ArrayBuffer-backed copy.
+      const bytes = engine.export_pdf_vector_pages(JSON.stringify(pages)) as Uint8Array<ArrayBuffer>
       onPageSet?.(bytes)
       return bytes
     })
@@ -649,22 +648,22 @@ export function kernelTranscodeExportPng(
   png: Uint8Array,
   format: string,
   scale: number,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   if (!ready) throw new Error('导出内核尚未就绪')
-  return new Uint8Array(transcode_export_png(png, format, scale))
+  return transcode_export_png(png, format, scale) as Uint8Array<ArrayBuffer>
 }
 export function kernelTranscodeExportPngWithQuality(
   png: Uint8Array,
   format: string,
   scale: number,
   quality: number,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   if (!ready) throw new Error('导出内核尚未就绪')
   const normalized = Math.round(quality)
   if (!Number.isFinite(quality) || normalized < 1 || normalized > 100) {
     throw new Error('Export quality must be between 1 and 100')
   }
-  return new Uint8Array(transcode_export_png_with_quality(png, format, scale, normalized))
+  return transcode_export_png_with_quality(png, format, scale, normalized) as Uint8Array<ArrayBuffer>
 }
 export function kernelTranscodeExportPngWithOptions(
   png: Uint8Array,
@@ -672,14 +671,14 @@ export function kernelTranscodeExportPngWithOptions(
   scale: number,
   quality: number,
   matte: readonly [number, number, number],
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   if (!ready) throw new Error('导出内核尚未就绪')
   const normalized = Math.round(quality)
   if (!Number.isFinite(quality) || normalized < 1 || normalized > 100) {
     throw new Error('Export quality must be between 1 and 100')
   }
   const [r, g, b] = matte.map(channel => Math.max(0, Math.min(255, Math.round(channel))))
-  return new Uint8Array(transcode_export_png_with_options(png, format, scale, normalized, r, g, b))
+  return transcode_export_png_with_options(png, format, scale, normalized, r, g, b) as Uint8Array<ArrayBuffer>
 }
 export type FullTranscodeOptions = {
   quality?: number
@@ -693,7 +692,7 @@ export function kernelTranscodeExportPngFull(
   format: string,
   scale: number,
   options: FullTranscodeOptions,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   if (!ready) throw new Error('导出内核尚未就绪')
   const payload: Record<string, unknown> = {
     saveForWeb: !!options.saveForWeb,
@@ -710,7 +709,7 @@ export function kernelTranscodeExportPngFull(
   if (options.matte !== undefined) {
     payload.matte = options.matte.map(channel => Math.max(0, Math.min(255, Math.round(channel))))
   }
-  return new Uint8Array(transcode_export_png_full(png, format, scale, JSON.stringify(payload)))
+  return transcode_export_png_full(png, format, scale, JSON.stringify(payload)) as Uint8Array<ArrayBuffer>
 }
 export type TiffPageSummary = { index: number; width: number; height: number }
 export type ExtractedTiffPage = { index: number; width: number; height: number; data: string }

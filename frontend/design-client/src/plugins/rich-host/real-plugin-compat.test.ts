@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { strToU8, zipSync } from 'fflate'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '../../engine'
-import { blank, type DesignDocument } from '../../model'
+import * as Components from '../../components'
+import { blank, defaultTextStyle, node, type DesignDocument } from '../../model'
 import { decodeDocumentBinary, encodeDocumentBinary } from '../../kernel/binfmt'
 import { installDom } from '../../test-dom'
 import { pluginBundleFromFiles, type PluginFile } from './load-folder'
@@ -393,5 +394,187 @@ describe('real Figma and Sketch plugin compatibility', () => {
     const sketch = pluginBundleFromZip(fixtureZip('sketch/hello-world/plugin.sketchplugin'))
     expect(sketch.manifest.name).toBe('Hello World')
     expect(sketch.sketchAdapter).toBe(true)
+  })
+
+  function nestedCardDocument() {
+    const doc = blank('Nested card reattach')
+    doc.schemaVersion = 38
+    const master = node('frame', 180, 40, 100, 47)
+    master.name = 'Unique Nested Card'
+    const masterText = node('text', 0, 0, 100, 20)
+    masterText.name = 'Title'
+    masterText.text = 'Original'
+    masterText.fontSize = 16
+    masterText.textStyle = { ...defaultTextStyle(), fontId: 'default' }
+    master.children = [masterText.id]
+    const frame = node('frame', 34, 31, 100, 47)
+    frame.name = 'Unique Nested Card'
+    const frameText = node('text', 0, 0, 100, 20)
+    frameText.name = 'Title'
+    frameText.text = 'Updated'
+    frameText.fontSize = 16
+    frameText.textStyle = { ...defaultTextStyle(), fontId: 'default' }
+    frame.children = [frameText.id]
+    doc.nodes[master.id] = master
+    doc.nodes[masterText.id] = masterText
+    doc.nodes[frame.id] = frame
+    doc.nodes[frameText.id] = frameText
+    doc.pages[0].children = [master.id, frame.id]
+    Components.createMain(doc, [master.id], doc.pages[0].id)
+    return { doc, masterId: master.id, masterTextId: masterText.id, frameId: frame.id, frameTextId: frameText.id }
+  }
+
+  async function communityBundle(packaging: 'zip' | 'directory', path: string) {
+    const compile = await compiler()
+    return packaging === 'zip'
+      ? pluginBundleFromZip(fixtureZip(path), compile)
+      : pluginBundleFromFiles(pluginFiles(path), compile)
+  }
+
+  it.each(['zip', 'directory'] as const)('reattach instance keeps nested custom text and undo through %s', async packaging => {
+    const fixture = nestedCardDocument()
+    const current = new Editor(fixture.doc)
+    editors.push(current)
+    current.select([fixture.frameId])
+    const before = current.authoredDocument
+    const bundle = await communityBundle(packaging, 'community/reattach-instance')
+    const run = await openPlugin(current, bundle)
+    try {
+      expect(run.closed).toBe(true)
+      expect(run.closeMessage).toBe('1 processed, 0 skipped')
+      expect(run.logs.join('\n')).not.toContain('TypeError')
+      expect(current.state.doc.nodes[fixture.frameId]).toBeUndefined()
+      const instances = Object.values(current.state.doc.nodes).filter(item => item.instance)
+      expect(instances).toHaveLength(1)
+      expect(instances[0].name).toBe('Unique Nested Card')
+      expect(instances[0].transform.slice(4)).toEqual([34, 31])
+      expect(instances[0].width).toBe(100)
+      expect(instances[0].height).toBe(47)
+      expect(instances[0].children).toHaveLength(1)
+      expect(current.state.doc.nodes[instances[0].children[0]]?.text).toBe('Updated')
+      expect(current.state.doc.nodes[fixture.masterTextId]?.text).toBe('Original')
+      expect(current.undo()?.status).toBe('committed')
+      expect(current.authoredDocument).toEqual(before)
+    } finally { run.close() }
+  })
+
+  it.each(['zip', 'directory'] as const)('reattach instance preserves mixed nested text styles through %s', async packaging => {
+    const fixture = nestedCardDocument()
+    const sourceText = fixture.doc.nodes[fixture.frameTextId]
+    sourceText.textRuns = [{ start: 0, end: 3, fontSize: 24, color: '#ff0000' }]
+    const current = new Editor(fixture.doc)
+    editors.push(current)
+    current.select([fixture.frameId])
+    const bundle = await communityBundle(packaging, 'community/reattach-instance')
+    const run = await openPlugin(current, bundle)
+    try {
+      expect(run.closeMessage).toBe('1 processed, 0 skipped')
+      expect(run.logs.join('\n')).not.toContain('TypeError')
+      const instance = Object.values(current.state.doc.nodes).find(item => item.instance)
+      expect(instance?.children).toHaveLength(1)
+      const text = current.state.doc.nodes[instance?.children[0] ?? '']
+      expect(text?.text).toBe('Updated')
+      const runs = text?.textRuns ?? []
+      const runAt = (index: number) => runs.find(item => item.start <= index && item.end > index)
+      for (const index of [0, 1, 2]) expect(runAt(index)).toMatchObject({ fontSize: 24, color: '#ff0000' })
+      for (const index of [3, 4, 5, 6]) {
+        expect(runAt(index)?.fontSize ?? 16).toBe(16)
+        expect(runAt(index)?.color).not.toBe('#ff0000')
+      }
+    } finally { run.close() }
+  })
+
+  it.each(['zip', 'directory'] as const)('reattach instance no-selection and no-match controls leave the document unchanged (%s)', async packaging => {
+    const fixture = nestedCardDocument()
+    fixture.doc.nodes[fixture.frameId].name = 'No Matching Frame'
+    const current = new Editor(fixture.doc)
+    editors.push(current)
+    const before = current.authoredDocument
+    const revision = current.state.version
+    const bundle = await communityBundle(packaging, 'community/reattach-instance')
+    const none = await openPlugin(current, bundle)
+    try {
+      expect(none.closeMessage).toBe('Select frames you want to replace with instances')
+      expect(current.state.version).toBe(revision)
+      expect(current.authoredDocument).toBe(before)
+      expect(current.canUndo).toBe(false)
+    } finally { none.close() }
+    current.select([fixture.frameId])
+    const unmatched = await openPlugin(current, bundle)
+    try {
+      expect(unmatched.closeMessage).toBe('0 processed, 1 skipped')
+      expect(current.state.version).toBe(revision)
+      expect(current.authoredDocument).toBe(before)
+      expect(current.canUndo).toBe(false)
+      expect(current.state.doc.nodes[fixture.frameId]).toBeDefined()
+      expect(current.state.doc.nodes[fixture.frameTextId]?.text).toBe('Updated')
+    } finally { unmatched.close() }
+  })
+
+  it.each(['zip', 'directory'] as const)('Component Page move plus Reattach Instance relinks across pages through %s', async packaging => {
+    const fixture = nestedCardDocument()
+    const current = new Editor(fixture.doc)
+    editors.push(current)
+    const untouched = editor()
+    const untouchedBefore = untouched.authoredDocument
+    current.select([fixture.masterId])
+    const componentPage = await communityBundle(packaging, 'community/component-to-page')
+    const moved = await openPlugin(current, componentPage, { command: 'move' })
+    try {
+      expect(moved.closed).toBe(true)
+      expect(moved.closeMessage).toContain('Successfully moved 1 component')
+      const componentsPage = current.state.doc.pages.find(page => page.name === 'Components')
+      expect(componentsPage).toBeDefined()
+      expect(componentsPage?.children).toContain(fixture.masterId)
+      expect(current.state.doc.pages[0].children).not.toContain(fixture.masterId)
+      const linked = current.state.doc.pages[0].children
+        .map(id => current.state.doc.nodes[id])
+        .find(item => item?.instance && item.name === 'Unique Nested Card')
+      expect(linked?.instance?.componentId).toBe(fixture.masterId)
+      expect(linked?.transform.slice(4)).toEqual([180, 40])
+    } finally { moved.close() }
+
+    current.select([fixture.frameId])
+    const reattach = await communityBundle(packaging, 'community/reattach-instance')
+    const relinked = await openPlugin(current, reattach)
+    try {
+      expect(relinked.closed).toBe(true)
+      expect(relinked.closeMessage).toBe('1 processed, 0 skipped')
+      expect(relinked.logs.join('\n')).not.toMatch(/TypeError|cannot read/i)
+      expect(current.state.doc.nodes[fixture.frameId]).toBeUndefined()
+      const instances = Object.values(current.state.doc.nodes).filter(item => item.instance)
+      expect(instances).toHaveLength(2)
+      const replacement = instances.find(item => item.transform.slice(4).join(',') === '34,31')
+      expect(replacement?.instance?.componentId).toBe(fixture.masterId)
+      expect(replacement?.width).toBe(100)
+      expect(replacement?.height).toBe(47)
+      expect(replacement?.children).toHaveLength(1)
+      expect(current.state.doc.nodes[replacement?.children[0] ?? '']?.text).toBe('Updated')
+      expect(untouched.authoredDocument).toBe(untouchedBefore)
+    } finally { relinked.close() }
+  })
+
+  it('removing a linked master fails closed and leaves the document untouched', async () => {
+    const fixture = nestedCardDocument()
+    const current = new Editor(fixture.doc)
+    editors.push(current)
+    current.select([fixture.frameId])
+    const before = encodeDocumentBinary(current.authoredDocument)
+    const bundle = await communityBundle('zip', 'community/reattach-instance')
+    const failure = await openPlugin(current, {
+      manifest: { ...bundle.manifest, name: 'Failing reattach copy' },
+      main: `
+        const frame = figma.currentPage.selection[0]
+        const target = frame.clone()
+        target.remove()
+        throw new Error('controlled reattach failure after remove')
+      `,
+      ui: null,
+    }).then(() => null, (error: unknown) => error)
+    expect(failure).toBeInstanceOf(Error)
+    expect(current.state.doc.nodes[fixture.frameId]).toBeDefined()
+    expect(current.state.doc.nodes[fixture.frameTextId]?.text).toBe('Updated')
+    expect(current.canUndo).toBe(false)
+    expect(encodeDocumentBinary(current.authoredDocument)).toEqual(before)
   })
 })

@@ -1,9 +1,10 @@
 import { TEXT_REVIEW_UNAVAILABLE } from './errors'
+import { GUEST_CONSOLE_FORMAT } from './guest-console-format'
 import { GUEST_NUMERIC_COLLATION } from './guest-numeric-collation'
 
 /** Guest-side Figma-shaped API. It can only reach the host through __host. */
 export const PLUGIN_PRELUDE = String.raw`
-${GUEST_NUMERIC_COLLATION}
+${GUEST_NUMERIC_COLLATION}${GUEST_CONSOLE_FORMAT}
 const __bridge = globalThis.__host
 try { delete globalThis.__host } catch (error) {}
 const DEFAULT_FIND_LIMIT = 10000
@@ -29,7 +30,7 @@ function host(op, payload) {
     showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
     viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
     pluginDataGet: 1, pluginDataKeys: 1, sharedPluginDataGet: 1, sharedPluginDataKeys: 1, relaunchDataGet: 1,
-    gridStyleList: 1, gridStyleRead: 1, variableResolve: 1, readSketchMask: 1, sketchSessionVariableGet: 1,
+    gridStyleList: 1, gridStyleRead: 1, variableResolve: 1, readSketchMask: 1, sketchSessionVariableGet: 1, sketchFormatDate: 1,
   }
   if (!reading[op]) { cache.clear(); documentCache = null }
   const raw = __bridge(op, JSON.stringify(payload === undefined ? null : payload))
@@ -43,6 +44,15 @@ function host(op, payload) {
 function readDocument() {
   if (!documentCache) documentCache = host('readDocument', null)
   return documentCache
+}
+function readDocumentColorProfile() {
+  const profile = readDocument().documentColorProfile
+  if (profile !== 'LEGACY' && profile !== 'SRGB' && profile !== 'DISPLAY_P3')
+    throw new Error('unsupported_api: DocumentNode.documentColorProfile is not available for this document color space')
+  return profile
+}
+function rejectDocumentColorProfileWrite() {
+  throw new Error('unsupported_api: DocumentNode.documentColorProfile is read-only')
 }
 function read(id) {
   if (dead.has(id)) throw new Error('Node has been removed')
@@ -88,8 +98,11 @@ function pageProxy(id) {
   const page = {
     get id() { return id },
     get type() { return 'PAGE' },
+    get parent() { pageRecord(id); return figma.root },
     get name() { return pageRecord(id).name },
     set name(value) { host('renamePage', { id: id, name: value }) },
+    get documentColorProfile() { return readDocumentColorProfile() },
+    set documentColorProfile(value) { rejectDocumentColorProfileWrite() },
     get children() { return pageRecord(id).childIds.map(wrap) },
     // Local pages already reside in the document; validate the page without switching it.
     loadAsync: async function () { pageRecord(id) },
@@ -121,6 +134,7 @@ function pageProxy(id) {
     setRelaunchData: relaunch.setRelaunchData,
   }
   pageProxies.set(id, page)
+  __consoleFormat.label(page, 'PageNode')
   return page
 }
 function visit(id, callback, into, state, inInstance, hiddenInstance) {
@@ -237,6 +251,17 @@ function wrap(id) {
       if (dead.has(id)) return key === 'id' || key === 'removed' || Reflect.has(target, key)
       // Keep scene-node introspection aligned with Figma's per-type property mixins.
       if (key === 'locked') return typeof read(id).locked === 'boolean'
+      if (key === 'type' || key === 'name') return typeof read(id)[key] === 'string'
+      if (key === 'visible') return typeof read(id).visible === 'boolean'
+      if (key === 'absoluteBoundingBox') {
+        const snap = read(id)
+        return Object.prototype.hasOwnProperty.call(snap, key) &&
+          snap.absoluteBoundingBox != null && typeof snap.absoluteBoundingBox === 'object'
+      }
+      if (key === 'blendMode') {
+        const snap = read(id)
+        return Boolean(BLEND_TYPES[snap.type]) && typeof snap.blendMode === 'string'
+      }
       if (key === 'fills') {
         const snap = read(id)
         return Boolean(FILLS_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
@@ -265,6 +290,7 @@ function wrap(id) {
         const snap = read(id)
         return snap.type === 'ELLIPSE' && Object.prototype.hasOwnProperty.call(snap, key)
       }
+      if (key === 'defaultVariant') return read(id).type === 'COMPONENT_SET'
       if (key === 'exportSettings') {
         const snap = read(id)
         return Object.prototype.hasOwnProperty.call(snap, key)
@@ -272,6 +298,7 @@ function wrap(id) {
       if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
         return Boolean(CONTAINER_TYPES[read(id).type])
       }
+      if (key === 'mainComponent' || key === 'masterComponent') return read(id).type === 'INSTANCE'
       return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || key === 'getCSSAsync' || Reflect.has(target, key)
     },
     get: function (target, prop) {
@@ -289,7 +316,30 @@ function wrap(id) {
         return snap.parentIsPage ? pageProxy(snap.parentId) : wrap(snap.parentId)
       }
       if (prop === 'children') return read(nodeId).childIds.map(wrap)
-      if (prop === 'mainComponent') { const main = read(nodeId).mainComponentId; return main ? wrap(main) : null }
+      if (prop === 'defaultVariant') {
+        const set = read(nodeId)
+        if (set.type !== 'COMPONENT_SET') return undefined
+        const limit = currentFindLimit()
+        if (set.childIds.length > limit) throw new Error('plugin_limit: defaultVariant examined more than ' + limit + ' nodes')
+        let id, top = Infinity, left = Infinity
+        for (const childId of set.childIds) {
+          const child = read(childId)
+          if (child.type !== 'COMPONENT') continue
+          const [x, y] = child.relativeTransform
+          const childLeft = x[2] + Math.min(0, x[0] * child.width) + Math.min(0, x[1] * child.height)
+          const childTop = y[2] + Math.min(0, y[0] * child.width) + Math.min(0, y[1] * child.height)
+          if (childTop < top || (childTop === top && childLeft < left)) {
+            id = childId; top = childTop; left = childLeft
+          }
+        }
+        return id === undefined ? undefined : wrap(id)
+      }
+      if (prop === 'mainComponent' || prop === 'masterComponent') {
+        const snap = read(nodeId)
+        if (snap.type !== 'INSTANCE') return null
+        const main = snap.mainComponentId
+        return main ? wrap(main) : null
+      }
       if (prop === 'cornerRadius') { const radius = read(nodeId).cornerRadius; return radius === null ? figma.mixed : radius }
       if (prop === 'resize') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: true }) }
       if (prop === 'resizeWithoutConstraints') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: false }) }
@@ -357,6 +407,9 @@ function wrap(id) {
         }
         return bound
       }
+      if (prop === 'getRangeAllFontNames' && read(nodeId).type === 'TEXT') return function (start, end) {
+        return host('textRangeFontNames', { id: nodeId, start: start, end: end })
+      }
       if (prop === 'getStyledTextSegments' && read(nodeId).type === 'TEXT') return function (fields, start, end) {
         return host('textSegments', { id: nodeId, fields: fields, start: start, end: end })
       }
@@ -376,7 +429,9 @@ function wrap(id) {
           prop === 'getRangeTextCase' ||
           prop === 'getRangeLetterSpacing' ||
           prop === 'getRangeLineHeight' ||
-          prop === 'getRangeHyperlink') &&
+          prop === 'getRangeHyperlink' ||
+          prop === 'getRangeFillStyleId' ||
+          prop === 'getRangeTextStyleId') &&
         read(nodeId).type === 'TEXT'
       ) {
         const rangeField = {
@@ -388,6 +443,8 @@ function wrap(id) {
           getRangeLetterSpacing: 'letterSpacing',
           getRangeLineHeight: 'lineHeight',
           getRangeHyperlink: 'hyperlink',
+          getRangeFillStyleId: 'fillStyleId',
+          getRangeTextStyleId: 'textStyleId',
         }[prop]
         return function (start, end) {
           const res = host('textRangeRead', { id: nodeId, field: rangeField, start: start, end: end })
@@ -402,7 +459,9 @@ function wrap(id) {
           prop === 'setRangeTextCase' ||
           prop === 'setRangeLetterSpacing' ||
           prop === 'setRangeLineHeight' ||
-          prop === 'setRangeHyperlink') &&
+          prop === 'setRangeHyperlink' ||
+          prop === 'setRangeFillStyleId' ||
+          prop === 'setRangeTextStyleId') &&
         read(nodeId).type === 'TEXT'
       ) {
         const rangeField = {
@@ -414,10 +473,20 @@ function wrap(id) {
           setRangeLetterSpacing: 'letterSpacing',
           setRangeLineHeight: 'lineHeight',
           setRangeHyperlink: 'hyperlink',
+          setRangeFillStyleId: 'fillStyleId',
+          setRangeTextStyleId: 'textStyleId',
         }[prop]
         return function (start, end, value) {
           if (value === figma.mixed) unsupported('figma.mixed')
           host('textRangeWrite', { id: nodeId, field: rangeField, start: start, end: end, value: value })
+        }
+      }
+      if ((prop === 'setRangeFillStyleIdAsync' || prop === 'setRangeTextStyleIdAsync') && read(nodeId).type === 'TEXT') {
+        const asyncField = prop === 'setRangeFillStyleIdAsync' ? 'fillStyleId' : 'textStyleId'
+        return function (start, end, styleId) {
+          return Promise.resolve().then(function () {
+            host('textRangeWrite', { id: nodeId, field: asyncField, start: start, end: end, value: styleId })
+          })
         }
       }
       if (prop === 'setVectorNetworkAsync') {
@@ -428,6 +497,7 @@ function wrap(id) {
       if (prop === 'getRelaunchData' || prop === 'setRelaunchData')
         return relaunchMethods('node', nodeId)[prop]
       const snap = read(nodeId)
+      if (snap.type === 'TEXT' && Array.isArray(snap.mixedTextProperties) && snap.mixedTextProperties.indexOf(prop) >= 0) return figma.mixed
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
       if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
@@ -451,6 +521,7 @@ function wrap(id) {
     },
   })
   proxies.set(id, proxy)
+  __consoleFormat.label(proxy, 'SceneNode')
   return proxy
 }
 function criteriaMatch(criteria, node) {
@@ -476,7 +547,7 @@ function gridStyleProxy(id) {
     if (!snap) throw new Error('Style does not exist')
     return snap
   }
-  return {
+  const proxy = {
     get id() { return id },
     get type() { return 'GRID' },
     get name() { return read().name },
@@ -488,14 +559,22 @@ function gridStyleProxy(id) {
     set layoutGrids(value) { host('gridStylePatch', { id: id, layoutGrids: gridAutoCount(value, Infinity, 0) }) },
     remove: function () { host('gridStyleDelete', { id: id }) },
   }
+  __consoleFormat.label(proxy, 'GridStyle')
+  return proxy
 }
-function styleProxy(id) {
+function styleProxy(id, paint) {
   function read() {
     const snap = host('styleRead', { id: id })
     if (!snap) throw new Error('Style does not exist')
     return snap
   }
-  return {
+  const paintData = paint ? pluginDataMethods('paintStyle', id) : null
+  const proxy = {
+    ...(paintData ? {
+      getPluginData: paintData.getPluginData,
+      setPluginData: paintData.setPluginData,
+      getPluginDataKeys: paintData.getPluginDataKeys,
+    } : {}),
     get id() { return id },
     get type() { return read().type },
     get name() { return read().name },
@@ -528,6 +607,8 @@ function styleProxy(id) {
     set paragraphIndent(value) { host('stylePatch', { id: id, paragraphIndent: value }) },
     remove: function () { host('styleDelete', { id: id }) },
   }
+  __consoleFormat.label(proxy, 'Style')
+  return proxy
 }
 function imageObject(hash) {
   return {
@@ -541,7 +622,7 @@ function imageObject(hash) {
   }
 }
 function variableProxy(id) {
-  return {
+  const proxy = {
     get id() { return id },
     get name() { return host('variableRead', { id: id }).name },
     set name(value) { host('variableRename', { id: id, name: String(value) }) },
@@ -552,6 +633,8 @@ function variableProxy(id) {
     resolveForConsumer: function (node) { return host('variableResolve', { id: id, nodeId: node && node.id }) },
     remove: function () { host('variableDelete', { id: id }) },
   }
+  __consoleFormat.label(proxy, 'Variable')
+  return proxy
 }
 function collectionProxy(id) {
   function read() {
@@ -559,7 +642,7 @@ function collectionProxy(id) {
     if (!snap) throw new Error('Variable collection does not exist')
     return snap
   }
-  return {
+  const proxy = {
     get id() { return id },
     get name() { return read().name },
     set name(value) { host('collectionRename', { id: id, name: String(value) }) },
@@ -570,6 +653,8 @@ function collectionProxy(id) {
     renameMode: function (modeId, name) { host('collectionRenameMode', { id: id, mode: String(modeId), name: String(name) }) },
     remove: function () { host('collectionDelete', { id: id }) },
   }
+  __consoleFormat.label(proxy, 'VariableCollection')
+  return proxy
 }
 function create(kind) { return wrap(host('create', { kind: kind }).id) }
 function booleanOp(operation, nodes, parent, index) {
@@ -803,9 +888,10 @@ function teamLibraryDenied() {
   return Promise.reject(new Error('permission_denied: figma.teamLibrary requires the teamlibrary permission, which this host does not grant'))
 }
 const payments = Object.freeze({ status: Object.freeze({ type: 'NOT_SUPPORTED' }) })
+let rootProxy
 const figma = {
   get payments() { return payments },
-  mixed: Object.freeze({ kind: 'mixed' }),
+  mixed: Symbol('figma.mixed'),
   createRectangle: function () { return create('rectangle') },
   createEllipse: function () { return create('ellipse') },
   createFrame: function () { return create('frame') },
@@ -818,9 +904,11 @@ const figma = {
   createText: function () { return create('text') },
   createComponent: function () { return wrap(host('component', null).id) },
   createComponentFromNode: function (node) { return wrap(host('componentFromNode', { id: node.id }).id) },
-  combineAsVariants: function (nodes, parent) {
+  combineAsVariants: function (nodes, parent, index) {
     if (!nodes || typeof nodes.length !== 'number') throw new Error('invalid_value: combineAsVariants expects an array')
-    return wrap(host('combineVariants', { ids: nodes.map(function (node) { return node.id }), parentId: parent && parent.id }).id)
+    const payload = { ids: nodes.map(function (node) { return node.id }), parentId: parent && parent.id }
+    if (index !== undefined) payload.index = index
+    return wrap(host('combineVariants', payload).id)
   },
   createComponentSet: function () { return wrap(host('component', null).id) },
   createPage: function (options) { return pageProxy(host('createPage', { name: options && options.name, makeCurrent: !!(options && options.makeCurrent) }).id) },
@@ -846,12 +934,15 @@ const figma = {
   set currentPage(page) { host('setPage', { id: page.id }) },
   get root() {
     const id = readDocument().id
+    if (rootProxy && rootProxy.id === id) return rootProxy
     const data = pluginDataMethods('root', id)
     const relaunch = relaunchMethods('root', id)
-    return {
+    return rootProxy = {
       get type() { return 'DOCUMENT' },
       get id() { return id },
       get name() { return readDocument().name },
+      get documentColorProfile() { return readDocumentColorProfile() },
+      set documentColorProfile(value) { rejectDocumentColorProfileWrite() },
       get children() { return readDocument().pages.map(function (page) { return pageProxy(page.id) }) },
       findChildren: function (callback) {
         const pages = readDocument().pages
@@ -1122,7 +1213,7 @@ const figma = {
     },
   },
   createNodeFromSvg: function (svg) { return wrap(host('svg', { svg: String(svg) }).id) },
-  getLocalPaintStyles: function () { return host('styleList', { kind: 'paint' }).map(function (item) { return styleProxy(item.id) }) },
+  getLocalPaintStyles: function () { return host('styleList', { kind: 'paint' }).map(function (item) { return styleProxy(item.id, true) }) },
   getLocalTextStyles: function () { return host('styleList', { kind: 'text' }).map(function (item) { return styleProxy(item.id) }) },
   getLocalEffectStyles: function () { return host('styleList', { kind: 'effect' }).map(function (item) { return styleProxy(item.id) }) },
   getLocalGridStyles: function () { return host('gridStyleList', null).map(function (item) { return gridStyleProxy(item.id) }) },
@@ -1130,9 +1221,9 @@ const figma = {
     if (id == null) return null
     const snap = host('styleRead', { id: String(id) })
     if (!snap) return null
-    return snap.type === 'GRID' ? gridStyleProxy(snap.id) : styleProxy(snap.id)
+    return snap.type === 'GRID' ? gridStyleProxy(snap.id) : styleProxy(snap.id, snap.type === 'PAINT')
   },
-  createPaintStyle: function () { return styleProxy(host('styleCreate', { kind: 'paint' }).id) },
+  createPaintStyle: function () { return styleProxy(host('styleCreate', { kind: 'paint' }).id, true) },
   createTextStyle: function () { return styleProxy(host('styleCreate', { kind: 'text' }).id) },
   createEffectStyle: function () { return styleProxy(host('styleCreate', { kind: 'effect' }).id) },
   base64Encode: function (data) {
@@ -1383,11 +1474,11 @@ globalThis.__deliverPluginEvent = function (type, changes) {
 }
 globalThis.figma = figma
 globalThis.console = {
-  log: function () { host('log', { level: 'log', message: Array.prototype.join.call(arguments, ' ') }) },
-  info: function () { host('log', { level: 'info', message: Array.prototype.join.call(arguments, ' ') }) },
-  debug: function () { host('log', { level: 'debug', message: Array.prototype.join.call(arguments, ' ') }) },
-  warn: function () { host('log', { level: 'warn', message: Array.prototype.join.call(arguments, ' ') }) },
-  error: function () { host('log', { level: 'error', message: Array.prototype.join.call(arguments, ' ') }) },
+  log: function () { host('log', { level: 'log', message: __consoleFormat.format(arguments) }) },
+  info: function () { host('log', { level: 'info', message: __consoleFormat.format(arguments) }) },
+  debug: function () { host('log', { level: 'debug', message: __consoleFormat.format(arguments) }) },
+  warn: function () { host('log', { level: 'warn', message: __consoleFormat.format(arguments) }) },
+  error: function () { host('log', { level: 'error', message: __consoleFormat.format(arguments) }) },
   clear: function () { host('logClear', null) },
 }
 const fetchWaiters = {}

@@ -15,6 +15,7 @@ import { operationStatusText } from './operation-status-messages'
 import { shortcutPreference } from './shortcut-preference'
 import { scene, apply, around, multiply, rotate } from './geometry'
 import { selectionMetric } from './selection-properties'
+import { selectionPivotWorld } from './selection-pivot'
 import { selectionLocalBounds } from './canvas-view'
 import { dispatchEditorCommand } from './editor-commands'
 import { interfacePreference } from './interface-preference'
@@ -641,6 +642,63 @@ test('R05 the 90° command rotates around the custom origin too', async () => {
   editor.state.doc.nodes[n.id].transform.forEach((value, index) => expect(value).toBeCloseTo(expected[index], 8))
   await act(async () => dispatchEditorCommand(editor, 'toggle-rotation-origin'))
   expect(editor.selectionPivot?.visible).toBe(false)
+})
+
+test('#4454 multi-selection rotation keeps the custom pivot world point after commit', async () => {
+  const a = node('rectangle', 0, 0, 60, 40), b = node('rectangle', 160, 0, 60, 40)
+  await render([a, b], [a.id, b.id])
+  await act(async () => editor.select([a.id, b.id]))
+  await act(async () => editor.setSelectionPivot({ point: { x: 0.25, y: 0.35 }, visible: true }))
+  const pivot = selectionPivotWorld(editor)!
+  expect(pivot).not.toBeNull()
+  const before = editor.state.doc
+  const handle = mount.querySelector('[data-testid="rotate-corner-1"]')!
+  expect(handle).not.toBeNull()
+  const start = { x: Number(handle.getAttribute('data-anchor-x')), y: Number(handle.getAttribute('data-anchor-y')) }
+  const end = turn(start, pivot, 20)
+  await act(async () => pointer('pointerdown', start.x, start.y, {}, handle))
+  await act(async () => pointer('pointermove', end.x, end.y))
+  await act(async () => pointer('pointerup', end.x, end.y))
+  expect(editor.state.doc).not.toBe(before)
+  expect(editor.selectionPivot?.visible).toBe(true)
+  const after = selectionPivotWorld(editor)!
+  expect(after!.x).toBeCloseTo(pivot.x, 6)
+  expect(after!.y).toBeCloseTo(pivot.y, 6)
+})
+
+test('#4454 Figma keyboard rotation repeats accumulate into one undo step', async () => {
+  const rect = node('rectangle', 100, 100, 80, 60)
+  const before = await render([rect], [rect.id])
+  await act(async () => editor.select([rect.id]))
+  const version = editor.state.version
+  const chord = { metaKey: true, altKey: true }
+  await act(async () => {
+    key('ArrowUp', chord)
+    key('ArrowUp', { ...chord, repeat: true })
+    key('ArrowUp', { ...chord, repeat: true })
+    key('ArrowUp', chord, 'keyup')
+  })
+  expect(selectionMetric(editor.state.doc.nodes[rect.id], 'rotation', editor.state.doc)).toBeCloseTo(-3, 6)
+  expect(editor.state.version).toBe(version + 1)
+  expect(editor.interactionActive).toBe(false)
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('#4454 multi-select constrain proportions locks canvas corner resize', async () => {
+  const a = node('rectangle', 100, 100, 60, 40), b = node('rectangle', 200, 100, 80, 40)
+  a.constrainProportions = true
+  b.constrainProportions = true
+  await render([a, b], [a.id, b.id])
+  await act(async () => editor.select([a.id, b.id]))
+  const handle = mount.querySelector('[data-testid="resize-2"]')!
+  expect(handle).not.toBeNull()
+  await act(async () => pointer('pointerdown', 280, 140, {}, handle))
+  await act(async () => pointer('pointermove', 370, 140))
+  await act(async () => pointer('pointerup', 370, 140))
+  expect(editor.state.doc.nodes[a.id]).toMatchObject({ width: 90, height: 60 })
+  expect(editor.state.doc.nodes[b.id]).toMatchObject({ width: 120, height: 60 })
 })
 
 test('R05 a shared multi-selection rotation snaps to the absolute 15° grid with Shift', async () => {

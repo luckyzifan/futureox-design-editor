@@ -1,6 +1,8 @@
+import { convertEncoded } from '../../color-field'
 import { PluginApiError } from './errors'
 
 export type FigmaRgb = { r: number; g: number; b: number; a?: number }
+export type FigmaColorSpace = 'srgb' | 'display-p3'
 
 function channel(value: unknown, name: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)
@@ -24,8 +26,19 @@ function roundChannel(value: number): string {
   return String(rounded === 0 ? 0 : rounded)
 }
 
+function formatP3Channel(value: number): string {
+  const clamped = clamp01(value)
+  return String(clamped === 0 ? 0 : clamped)
+}
+
 function srgbToLinear(c: number): number {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+}
+
+function srgbEncodeSigned(value: number): number {
+  const sign = value < 0 || Object.is(value, -0) ? -1 : 1
+  const magnitude = Math.abs(value)
+  return sign * (magnitude <= 0.0031308 ? 12.92 * magnitude : 1.055 * Math.pow(magnitude, 1 / 2.4) - 0.055)
 }
 
 function linearToSrgb(c: number): number {
@@ -56,14 +69,42 @@ export function figmaColorToHex(color: unknown): { hex: string; alpha: number; r
   return { hex, alpha, r, g, b }
 }
 
-/** Format a Figma RGB/RGBA color as a document color string, preserving alpha via color(srgb ... / a). */
-export function figmaColorToDocumentColor(color: unknown): string {
+/** Opaque document color string for a Figma RGB/RGBA object in the target space. */
+export function figmaColorToOpaqueColor(
+  color: unknown,
+  space: FigmaColorSpace = 'srgb',
+): { color: string; alpha: number; r: number; g: number; b: number } {
   const parsed = figmaColorToHex(color)
-  if (parsed.alpha >= 1) return parsed.hex
-  return `color(srgb ${roundChannel(parsed.r)} ${roundChannel(parsed.g)} ${roundChannel(parsed.b)} / ${roundChannel(parsed.alpha)})`
+  if (space === 'srgb') return { color: parsed.hex, alpha: parsed.alpha, r: parsed.r, g: parsed.g, b: parsed.b }
+  const rgb = `${formatP3Channel(parsed.r)} ${formatP3Channel(parsed.g)} ${formatP3Channel(parsed.b)}`
+  return { color: `color(display-p3 ${rgb})`, alpha: parsed.alpha, r: parsed.r, g: parsed.g, b: parsed.b }
 }
 
-export function hexToFigmaColor(color: string): FigmaRgb {
+/** Format a Figma RGB/RGBA color as a document color string in the target profile space. */
+export function figmaColorToDocumentColor(color: unknown, space: FigmaColorSpace = 'srgb'): string {
+  const parsed = figmaColorToHex(color)
+  if (space === 'srgb') {
+    if (parsed.alpha >= 1) return parsed.hex
+    return `color(srgb ${roundChannel(parsed.r)} ${roundChannel(parsed.g)} ${roundChannel(parsed.b)} / ${roundChannel(parsed.alpha)})`
+  }
+  const rgb = `${formatP3Channel(parsed.r)} ${formatP3Channel(parsed.g)} ${formatP3Channel(parsed.b)}`
+  if (parsed.alpha >= 1) return `color(display-p3 ${rgb})`
+  return `color(display-p3 ${rgb} / ${formatP3Channel(parsed.alpha)})`
+}
+
+/** Serialize a solid paint color (already mapped in the document space) for a text run. */
+export function figmaTextRunColor(color: string, opacity: number, space: FigmaColorSpace = 'srgb'): string {
+  if (space === 'srgb') {
+    if (opacity === 1) return color
+    const { r, g, b } = hexToFigmaColor(color)
+    return `color(srgb ${r} ${g} ${b} / ${opacity})`
+  }
+  if (opacity === 1) return color
+  const c = hexToFigmaColor(color, 'display-p3')
+  return `color(display-p3 ${formatP3Channel(c.r)} ${formatP3Channel(c.g)} ${formatP3Channel(c.b)} / ${formatP3Channel(opacity)})`
+}
+
+export function hexToFigmaColor(color: string, targetSpace: FigmaColorSpace = 'srgb'): FigmaRgb {
   const trimmed = color.trim()
   const hex6 = /^#([0-9a-f]{6})$/i.exec(trimmed)
   if (hex6) {
@@ -95,15 +136,30 @@ export function hexToFigmaColor(color: string): FigmaRgb {
       const c2 = Number(tokens[3])
       const a = tokens.length === 6 ? clamp01(Number(tokens[5])) : 1
       if ([c0, c1, c2, a].every(Number.isFinite)) {
-        if (space === 'srgb') return { r: clamp01(c0), g: clamp01(c1), b: clamp01(c2), a }
-        if (space === 'srgb-linear') return { r: linearToSrgb(c0), g: linearToSrgb(c1), b: linearToSrgb(c2), a }
-        if (space === 'display-p3') {
-          const [r, g, b] = displayP3LinearToSrgb(srgbToLinear(c0), srgbToLinear(c1), srgbToLinear(c2))
-          return { r, g, b, a }
-        }
-        if (space === 'display-p3-linear') {
-          const [r, g, b] = displayP3LinearToSrgb(c0, c1, c2)
-          return { r, g, b, a }
+        if (targetSpace === 'display-p3') {
+          if (space === 'srgb') {
+            const [r, g, b] = convertEncoded([c0, c1, c2], 'srgb', 'display-p3')
+            return { r: clamp01(r), g: clamp01(g), b: clamp01(b), a }
+          }
+          if (space === 'srgb-linear') {
+            const encoded: [number, number, number] = [srgbEncodeSigned(c0), srgbEncodeSigned(c1), srgbEncodeSigned(c2)]
+            const [r, g, b] = convertEncoded(encoded, 'srgb', 'display-p3')
+            return { r: clamp01(r), g: clamp01(g), b: clamp01(b), a }
+          }
+          if (space === 'display-p3') return { r: clamp01(c0), g: clamp01(c1), b: clamp01(c2), a }
+          if (space === 'display-p3-linear')
+            return { r: clamp01(srgbEncodeSigned(c0)), g: clamp01(srgbEncodeSigned(c1)), b: clamp01(srgbEncodeSigned(c2)), a }
+        } else {
+          if (space === 'srgb') return { r: clamp01(c0), g: clamp01(c1), b: clamp01(c2), a }
+          if (space === 'srgb-linear') return { r: linearToSrgb(c0), g: linearToSrgb(c1), b: linearToSrgb(c2), a }
+          if (space === 'display-p3') {
+            const [r, g, b] = displayP3LinearToSrgb(srgbToLinear(c0), srgbToLinear(c1), srgbToLinear(c2))
+            return { r, g, b, a }
+          }
+          if (space === 'display-p3-linear') {
+            const [r, g, b] = displayP3LinearToSrgb(c0, c1, c2)
+            return { r, g, b, a }
+          }
         }
       }
     }
