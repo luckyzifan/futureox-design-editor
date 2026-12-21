@@ -390,8 +390,8 @@ export function MakeGridCanvasPreview({ editor, zoom, locale }: {
     const rowDelta = Math.round(localDY / rowsStep)
     const next: MakeGridOptions = { ...active.options }
     if (event.altKey) {
-      if (active.mode !== 'rows') next.gapX = Math.max(0, Math.round((active.options.gapX + localDX) * 100) / 100)
-      if (active.mode !== 'columns') next.gapY = Math.max(0, Math.round((active.options.gapY + localDY) * 100) / 100)
+      if (active.mode !== 'rows') next.gapX = Math.max(-1e6, Math.min(1e6, Math.round((active.options.gapX + localDX) * 100) / 100))
+      if (active.mode !== 'columns') next.gapY = Math.max(-1e6, Math.min(1e6, Math.round((active.options.gapY + localDY) * 100) / 100))
     } else {
       if (active.mode !== 'rows') next.columns = Math.max(existing.columns, active.options.columns + columnDelta)
       if (active.mode !== 'columns') next.rows = Math.max(existing.rows, active.options.rows + rowDelta)

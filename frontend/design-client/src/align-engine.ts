@@ -60,13 +60,21 @@ export function tidyOffsets(rects: Bounds[]): Point[] | null {
   if (rects.length < 2) return null
   const items = rects.map((r, index) => ({ r, index }))
   const rows: { items: typeof items; top: number; bottom: number }[] = []
-  for (const item of [...items].sort((a, b) => a.r.y - b.r.y)) {
-    const row = rows.at(-1)
+  const sameRow = (item: typeof items[number], row: (typeof rows)[number]) => {
+    const rowHeight = row.bottom - row.top, itemHeight = item.r.height
+    // Hairlines have no vertical thickness to overlap; keep one inside a row
+    // without accepting boundary touches, and group equal-y hairlines together.
+    if (itemHeight <= 0.01 && rowHeight <= 0.01) return Math.abs(item.r.y - row.top) <= 0.01
+    if (itemHeight <= 0.01) return item.r.y > row.top + 1e-9 && item.r.y < row.bottom - 1e-9
+    if (rowHeight <= 0.01) return row.top > item.r.y + 1e-9 && row.top < item.r.y + itemHeight - 1e-9
     // Rotated neighbours often share a few AABB pixels without being on the
     // same visual row. Require a substantial overlap, not any touch.
-    const overlap = row
-      ? Math.min(item.r.y + item.r.height, row.bottom) - Math.max(item.r.y, row.top) : 0
-    if (row && overlap > Math.min(item.r.height, row.bottom - row.top) * 0.5 - 0.01) {
+    const overlap = Math.min(item.r.y + itemHeight, row.bottom) - Math.max(item.r.y, row.top)
+    return overlap > Math.min(itemHeight, rowHeight) * 0.5 - 0.01
+  }
+  for (const item of [...items].sort((a, b) => a.r.y - b.r.y || a.index - b.index)) {
+    const row = rows.at(-1)
+    if (row && sameRow(item, row)) {
       row.items.push(item)
       row.top = Math.min(row.top, item.r.y)
       row.bottom = Math.max(row.bottom, item.r.y + item.r.height)

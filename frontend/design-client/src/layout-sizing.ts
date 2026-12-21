@@ -52,7 +52,7 @@ export function applyLayoutMode(node: DesignNode, mode: AutoLayout['mode'], sket
 /** Enabling Wrap on a Hug container in Figma pins its main axis to Fixed. */
 export function applyLayoutWrap(node: DesignNode, wrap: boolean, figma = true): SizingNotice | undefined {
   if (!figma) {
-    setLayoutProperties(node, wrap ? { wrap: true } : { wrap: false, alignContent: undefined }, true)
+    setLayoutProperties(node, wrap ? { wrap: true } : { wrap: false, alignContent: undefined, sketchWrapAlignment: undefined }, true)
     return undefined
   }
   if (!wrap) {

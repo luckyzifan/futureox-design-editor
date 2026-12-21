@@ -31,9 +31,11 @@ function gridAxis(points: number[], size: number) {
   }
   const pitch = coordinates.length < 2 ? size + DEFAULT_GRID_GAP :
     (coordinates.at(-1)! - coordinates[0]) / (coordinates.length - 1)
-  if (pitch + GRID_TOLERANCE < size ||
-      coordinates.some((point, index) => Math.abs(point - coordinates[0] - index * pitch) > GRID_TOLERANCE)) return null
-  return { coordinates, gap: Math.max(0, Math.round((pitch - size) * 1e6) / 1e6) }
+  if (coordinates.some((point, index) => Math.abs(point - coordinates[0] - index * pitch) > GRID_TOLERANCE)) return null
+  // Unequal-width selections can have a pitch smaller than the widest layer;
+  // the signed gap represents overlap rather than rejecting the lattice.
+  const rounded = Math.round((pitch - size) * 1e6) / 1e6
+  return { coordinates, gap: rounded === 0 ? 0 : rounded }
 }
 
 /** Infer an existing lattice in the common parent's coordinates. Selection
@@ -81,7 +83,7 @@ export function makeGridTargetIsCurrent(editor: Editor, target: MakeGridTarget) 
 export function validMakeGridOptions(target: MakeGridTarget, options: MakeGridOptions) {
   const { rows, columns, gapX, gapY } = options, { existing } = target.source
   return Number.isInteger(rows) && Number.isInteger(columns) && rows >= existing.rows && columns >= existing.columns &&
-    rows * columns <= MAX_GRID_CELLS && Number.isFinite(gapX) && gapX >= 0 && Number.isFinite(gapY) && gapY >= 0
+    rows * columns <= MAX_GRID_CELLS && Number.isFinite(gapX) && Number.isFinite(gapY)
 }
 
 /** Canvas handles adjust the live preview only; the document is untouched

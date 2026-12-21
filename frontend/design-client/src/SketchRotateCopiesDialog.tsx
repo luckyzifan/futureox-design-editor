@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
@@ -34,6 +34,7 @@ export function SketchRotateCopiesDialog({ editor }: { editor: Editor }) {
 }
 
 function RotateCopies({ editor, target, onClose }: { editor: Editor; target: SketchRotateCopiesTarget; onClose: () => void }) {
+  useSyncExternalStore(editor.subscribe, editor.snapshot)
   const { locale } = useInterfacePreferences()
   const text = (zh: string, en: string) => locale === 'en' ? en : zh
   const title = text('旋转副本', 'Rotate Copies')

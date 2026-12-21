@@ -314,3 +314,100 @@ test('#2743 hovering a smart gap handle previews the whole axis before dragging'
   })
   expect(host.querySelectorAll('[data-testid="smart-gap-preview-x"]')).toHaveLength(0)
 })
+
+test('single-layer Sketch spacing drag keeps all handles on the first frame and only moves the grabbed gap', async () => {
+  const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
+  interfacePreference.set({ uiMode: 'sketch' })
+  const shapes = [0, 60, 120, 180].map(x => node('rectangle', x, 20, 40, 40))
+  editor.change('row fixture', doc => {
+    for (const shape of shapes) {
+      doc.nodes[shape.id] = shape
+      doc.pages[0].children.push(shape.id)
+    }
+  })
+  editor.select([shapes[1].id])
+  await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  await hoverSmart(40, 40)
+  const layer = host.querySelector('.canvas-smart-selection')!
+  expect(host.querySelectorAll('[data-testid="smart-gap-x"]')).toHaveLength(3)
+  const handle = host.querySelector('[data-testid="smart-gap-x"]')!
+  await act(async () => { fire(handle, 'pointerdown', 50, 40) })
+  await act(async () => { fire(layer, 'pointermove', 60, 40) })
+  expect(shapes.map(shape => editor.state.doc.nodes[shape.id].transform[4])).toEqual([0, 70, 130, 190])
+  expect(host.querySelectorAll('[data-testid="smart-gap-x"]')).toHaveLength(3)
+  await act(async () => { fire(layer, 'pointerup', 60, 40) })
+  expect(editor.state.selection).toEqual([shapes[1].id])
+})
+
+test('Sketch multi-gap drag updates the grabbed second gap without an index race', async () => {
+  const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
+  interfacePreference.set({ uiMode: 'sketch' })
+  const shapes = [0, 60, 120].map(x => node('rectangle', x, 20, 40, 40))
+  editor.change('gap fixture', doc => {
+    for (const shape of shapes) {
+      doc.nodes[shape.id] = shape
+      doc.pages[0].children.push(shape.id)
+    }
+  })
+  editor.select(shapes.map(shape => shape.id))
+  await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  await hoverSmart(80, 40)
+  const layer = host.querySelector('.canvas-smart-selection')!
+  const handles = host.querySelectorAll('[data-testid="smart-gap-x"]')
+  expect(handles).toHaveLength(2)
+  await act(async () => {
+    fire(handles[1], 'pointerdown', 110, 40)
+    fire(layer, 'pointermove', 120, 40)
+    fire(layer, 'pointerup', 120, 40)
+  })
+  expect(shapes.map(shape => editor.state.doc.nodes[shape.id].transform[4])).toEqual([0, 60, 130])
+})
+
+
+test('single-layer Sketch spacing drag keeps all handles on the first frame and only moves the grabbed gap', async () => {
+  const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
+  interfacePreference.set({ uiMode: 'sketch' })
+  const shapes = [0, 60, 120, 180].map(x => node('rectangle', x, 20, 40, 40))
+  editor.change('row fixture', doc => {
+    for (const shape of shapes) {
+      doc.nodes[shape.id] = shape
+      doc.pages[0].children.push(shape.id)
+    }
+  })
+  editor.select([shapes[1].id])
+  await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  await hoverSmart(40, 40)
+  const layer = host.querySelector('.canvas-smart-selection')!
+  expect(host.querySelectorAll('[data-testid="smart-gap-x"]')).toHaveLength(3)
+  const handle = host.querySelector('[data-testid="smart-gap-x"]')!
+  await act(async () => { fire(handle, 'pointerdown', 50, 40) })
+  await act(async () => { fire(layer, 'pointermove', 60, 40) })
+  expect(shapes.map(shape => editor.state.doc.nodes[shape.id].transform[4])).toEqual([0, 70, 130, 190])
+  expect(host.querySelectorAll('[data-testid="smart-gap-x"]')).toHaveLength(3)
+  await act(async () => { fire(layer, 'pointerup', 60, 40) })
+  expect(editor.state.selection).toEqual([shapes[1].id])
+})
+
+test('Sketch multi-gap drag updates the grabbed second gap without an index race', async () => {
+  const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
+  interfacePreference.set({ uiMode: 'sketch' })
+  const shapes = [0, 60, 120].map(x => node('rectangle', x, 20, 40, 40))
+  editor.change('gap fixture', doc => {
+    for (const shape of shapes) {
+      doc.nodes[shape.id] = shape
+      doc.pages[0].children.push(shape.id)
+    }
+  })
+  editor.select(shapes.map(shape => shape.id))
+  await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  await hoverSmart(80, 40)
+  const layer = host.querySelector('.canvas-smart-selection')!
+  const handles = host.querySelectorAll('[data-testid="smart-gap-x"]')
+  expect(handles).toHaveLength(2)
+  await act(async () => {
+    fire(handles[1], 'pointerdown', 110, 40)
+    fire(layer, 'pointermove', 120, 40)
+    fire(layer, 'pointerup', 120, 40)
+  })
+  expect(shapes.map(shape => editor.state.doc.nodes[shape.id].transform[4])).toEqual([0, 60, 130])
+})
