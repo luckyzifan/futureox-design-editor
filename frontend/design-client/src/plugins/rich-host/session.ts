@@ -68,7 +68,7 @@ import {
   pluginDataExtension, type PluginDataScope, type PluginDataStore, type StoredFigmaLayoutGrid,
 } from './plugin-data'
 import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
-import { appendPluginMoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
+import { appendPluginMoveOps, appendPluginRemoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
 import { figmaPluginCloneExtension } from './figma-clone'
 import { handleFigmaTextHostOp } from './figma-text-host'
 import { toFigmaExportSettings } from './figma-export-settings'
@@ -1075,7 +1075,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function compile(list: Command[], pageId: string, selections: Map<string, string[]> = new Map(pageSelections)): AutomationOp[] {
     const ops: AutomationOp[] = []
     const synthetic = new Map<string, Working>()
-    const parentById = allParents(editor.authoredDocument)
+    const parentById = new Map(allParents(editor.authoredDocument))
     const groupRemaining = new Map<string, Set<string>>()
     const kindOf = (nodeId: string): Kind | undefined => synthetic.get(nodeId)?.kind ?? editor.authoredDocument.nodes[nodeId]?.kind
     const parentLayoutModeOf = (nodeId: string): AutoLayout['mode'] | null => {
@@ -1168,7 +1168,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           Object.assign(patch, { transform: working.transform, width: working.width, height: working.height })
         }
         ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
-      } else if (command.type === 'remove') ops.push({ method: 'node.delete', params: { ids: [command.id] } })
+      } else if (command.type === 'remove') appendPluginRemoveOps(ops, editor.authoredDocument, parentById, groupRemaining, command.id, kindOf)
       else if (command.type === 'move') appendPluginMoveOps(ops, editor.authoredDocument, parentById, groupRemaining, command, kindOf)
       else if (command.type === 'selection') {
         if (command.pageId && command.pageId !== page) selections.set(command.pageId, [...command.ids])
