@@ -1084,9 +1084,10 @@ vec4 bytePreview(vec2 point){
   vec2 lo=vec2(divideRN(addRN(addRN(point.x,-0.5),-u[9].x),scale),divideRN(addRN(addRN(point.y,-0.5),-u[9].y),scale));
   vec2 hi=vec2(divideRN(addRN(addRN(point.x,0.5),-u[9].x),scale),divideRN(addRN(addRN(point.y,0.5),-u[9].y),scale));
   uvec4 total=uvec4(0);
-  for(int y=int(floor(lo.y));y<int(ceil(hi.y));y=y+1){for(int x=int(floor(lo.x));x<int(ceil(hi.x));x=x+1){
-   uint wx=previewCDF(float(x+1),lo.x,scale)-previewCDF(float(x),lo.x,scale);
+  for(int y=int(floor(lo.y));y<int(ceil(hi.y));y=y+1){
    uint wy=previewCDF(float(y+1),lo.y,scale)-previewCDF(float(y),lo.y,scale);
+   for(int x=int(floor(lo.x));x<int(ceil(hi.x));x=x+1){
+   uint wx=previewCDF(float(x+1),lo.x,scale)-previewCDF(float(x),lo.x,scale);
    uvec4 pixel=previewStraightBytes(at(sourceA,vec2(float(x)+0.5,float(y)+0.5),u[1]));
    for(uint c=0u;c<3u;c=c+1u){total[c]=total[c]+((pixel[c]*pixel.w+127u)/255u)*wx*wy;}
    total.w=total.w+pixel.w*wx*wy;

@@ -1100,7 +1100,7 @@ export function NativeSourceSurface(props:Props){
       }
       element.dataset.sourcePresentation=String(sequence)
       element.dataset.sourceTargetScale=String(expected.scale)
-      const visibleTiles=[...cache.values()].filter(t=>actual.ids.includes(t.gpuTile!)&&tileIntersectsView(t,actual.view,actual))
+      const visibleTiles=[...cache.values()].filter(t=>ids.has(t.gpuTile!)&&tileIntersectsView(t,actual.view,actual))
       const hasRequestedDensity=visibleTiles.some(t=>t.zoom===expected.scale)
       element.dataset.sourceRenderScale=String(Math.max(0,...visibleTiles.map(t=>t.zoom)))
       element.dataset.sourceVisibleDemandScale=hasRequestedDensity?String(expected.scale):''
@@ -1108,9 +1108,9 @@ export function NativeSourceSurface(props:Props){
         const densityMatches=densityCertifiesDemand(shownTiles,p.view.zoom*actual.dpr)
         const clarityReady=frameClarity(actual.view,densityMatches,scaleMatches&&element.dataset.previewUpscaleRejected!=='true',partialMaterials?'partial':'full').screenReady
         if(complete && !scaleMatches){
-          const total=plan().tiles.length
-          const arrived=plan().tiles.filter(tile=>cache.has(tile.key)).length
-          emit({phase:'refining',done:arrived,total})
+          const planned=plan()
+          const arrived=planned.tiles.filter(tile=>cache.has(tile.key)).length
+          emit({phase:'refining',done:arrived,total:planned.tiles.length})
         }else if(complete && !densityMatches){
           // Tile count and a matching camera are not the current sample.
           // sourceRenderScale / sourceReadyCamera from an older frame stay stale.

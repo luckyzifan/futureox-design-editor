@@ -1681,7 +1681,17 @@ pub(super) fn fig_boolean_operation(
 
 /// Native `.fig` import into the kernel document model.
 pub fn import_fig_native(bytes: &[u8]) -> Result<Document, Error> {
-    let (tree, images, kiwi_blobs, name, generator, baselines) = parse_fig_archive(bytes)?;
+    finish_fig_import(super::parse_fig_archive(bytes)?)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn import_fig_native_files(files: BTreeMap<String, Vec<u8>>) -> Result<Document, Error> {
+    finish_fig_import(super::parse_fig_archive_files(files)?)
+}
+
+fn finish_fig_import(
+    (tree, images, kiwi_blobs, name, generator, baselines): super::FigArchive,
+) -> Result<Document, Error> {
     let mut doc = document_from_canvas_generated(&tree, images, kiwi_blobs, generator.as_deref())?;
     // A Futureox archive retains the source line box of a text layer that FIG
     // cannot express. Restoring it keeps the first baseline where the source

@@ -223,6 +223,8 @@ struct ChannelScratch {
     values: Vec<i128>,
     sums: Vec<i128>,
     moments: Vec<i128>,
+    first_nonzero: usize,
+    last_nonzero: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -263,11 +265,13 @@ fn prepare_channel(
     scratch.values.clear();
     scratch.sums.clear();
     scratch.moments.clear();
+    scratch.first_nonzero = usize::MAX;
+    scratch.last_nonzero = usize::MAX;
     let mut minimum = 255u32;
     let mut maximum = 0u32;
     let mut first = None;
     let mut uniform = true;
-    for pixel in line {
+    for (index, pixel) in line.iter().enumerate() {
         let bits = pixel.0[channel].to_bits();
         if !pixel.0[channel].is_finite() {
             return ChannelPlan {
@@ -285,6 +289,10 @@ fn prepare_channel(
             let exponent = ((bits >> 23) & 255).max(1);
             minimum = minimum.min(exponent);
             maximum = maximum.max(exponent);
+            if scratch.first_nonzero == usize::MAX {
+                scratch.first_nonzero = index;
+            }
+            scratch.last_nonzero = index;
         }
     }
     // Outside this line is transparent. A line of zeros stays zero. Any other
@@ -354,8 +362,8 @@ fn prefix_bits(
     scratch: &ChannelScratch,
     x: usize,
     plan: &Q64Prefix,
-    span: u32,
     minimum: u32,
+    error: Option<i128>,
 ) -> Option<u32> {
     let reach = plan.weights.len() - 1;
     let interior = plan.interior;
@@ -384,8 +392,7 @@ fn prefix_bits(
         numerator =
             numerator.checked_add(left_sample.checked_add(right_sample)?.checked_mul(weight)?)?;
     }
-    let width = (interior * interior + 7 * interior + 1 + 2 * (reach - interior)) as i128;
-    let error = (0xff_ffff_i128).checked_shl(span)?.checked_mul(width)?;
+    let error = error?;
     let quantum = minimum as i32 - 214;
     let low = round_certified_dyadic(numerator.checked_sub(error)?, quantum);
     let high = round_certified_dyadic(numerator.checked_add(error)?, quantum);
@@ -398,6 +405,8 @@ fn blur_q64_prefix(
     plan: &Q64Prefix,
 ) -> Result<Surface, String> {
     let reach = kernel.reach();
+    let interior = plan.interior;
+    let width = (interior * interior + 7 * interior + 1 + 2 * (reach - interior)) as i128;
     let _taps = current.reserve_scratch::<f32>(reach * 2 + 1)?;
     let mut taps = vec![0.; reach * 2 + 1];
     for horizontal in [true, false] {
@@ -421,6 +430,8 @@ fn blur_q64_prefix(
             values: Vec::with_capacity(len_usize),
             sums: Vec::with_capacity(len_usize + 1),
             moments: Vec::with_capacity(len_usize + 1),
+            first_nonzero: usize::MAX,
+            last_nonzero: usize::MAX,
         });
         let mut line = vec![Pixel::default(); len_usize];
         let mut out = current.new_like(current.rect)?;
@@ -463,9 +474,17 @@ fn blur_q64_prefix(
             // shortcut to finite, fully prepared channels. Slow channels still
             // go through convolve, including its non-finite rejection.
             let support = scratch.each_ref().map(|channel| {
-                let first = channel.values.iter().position(|&v| v != 0).unwrap_or(0);
-                let last = channel.values.iter().rposition(|&v| v != 0).unwrap_or(0);
+                let (first, last) = if channel.last_nonzero == usize::MAX {
+                    (0, 0)
+                } else {
+                    (channel.first_nonzero, channel.last_nonzero)
+                };
                 first.saturating_sub(reach)..=last.saturating_add(reach)
+            });
+            let errors = plans.map(|channel| {
+                (0xff_ffff_i128)
+                    .checked_shl(channel.span)
+                    .and_then(|value| value.checked_mul(width))
             });
             for at in 0..len_usize {
                 let mut output = [0.; 4];
@@ -478,8 +497,8 @@ fn blur_q64_prefix(
                                 &scratch[channel],
                                 at,
                                 plan,
-                                plans[channel].span,
                                 plans[channel].minimum,
+                                errors[channel],
                             ) {
                                 f32::from_bits(bits)
                             } else {
@@ -560,6 +579,43 @@ mod q64_cpu_boundary_tests {
             source = out;
         }
         for (a, b) in actual.pixels.iter().zip(&source.pixels) {
+            assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
+        }
+    }
+
+    #[test]
+    fn nonzero_at_line_start_keeps_prefix_support_through_the_last_sample() {
+        let radius = 32.25;
+        let kernel = RationalKernel::tent(radius).unwrap();
+        let reach = kernel.reach() as i32;
+        let rect = Rect::new(0, 0, 40, 3);
+        let mut source = Surface::new(rect).unwrap();
+        source.pixels[0] = Pixel([0.5, -0.25, 0.75, 1.]);
+        source.pixels[20] = Pixel([0.25, 0.5, 1., 1.]);
+        source.pixels[2 * 40 + 39] = Pixel([-0.5, 0.25, 0.125, 1.]);
+        let actual = blur_owned(source.try_clone().unwrap(), radius, false, &kernel).unwrap();
+        let mut taps = vec![0.; 2 * reach as usize + 1];
+        let mut expected = source.try_clone().unwrap();
+        for horizontal in [true, false] {
+            let mut out = expected.new_like(rect).unwrap();
+            for (index, result) in out.pixels.iter_mut().enumerate() {
+                let x = (index % 40) as i32;
+                let y = (index / 40) as i32;
+                for channel in 0..4 {
+                    for (tap, d) in taps.iter_mut().zip(-reach..=reach) {
+                        *tap = if horizontal {
+                            expected.at(x + d, y)
+                        } else {
+                            expected.at(x, y + d)
+                        }
+                        .0[channel];
+                    }
+                    result.0[channel] = kernel.convolve(&taps).unwrap();
+                }
+            }
+            expected = out;
+        }
+        for (a, b) in actual.pixels.iter().zip(&expected.pixels) {
             assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
         }
     }
