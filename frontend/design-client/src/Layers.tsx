@@ -1717,7 +1717,14 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                     )
                   ) : null}
                 </button>
-                {uiMode === 'sketch' && sketchLayerGlyph(n) ? <SketchIcon name={sketchLayerGlyph(n)!} size={14} layer aspect={n.height > 0 ? n.width / n.height : 1} /> :
+                {uiMode === 'sketch' ? <DrawLayerThumbnail layer={n} fallback={sketchLayerGlyph(n)
+                  ? <SketchIcon name={sketchLayerGlyph(n)!} size={14} layer aspect={n.height > 0 ? n.width / n.height : 1} />
+                  : <Icon
+                    data-layer-icon-kind={iconKind}
+                    size={13}
+                    color={n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined}
+                    fill={n.component ? 'currentColor' : 'none'}
+                  />} /> :
                 drawThumbnails ? <DrawLayerThumbnail layer={n} fallback={<Icon data-layer-icon-kind={iconKind} size={13} />} /> : <Icon
                   data-layer-type-icon=""
                   data-layer-icon-kind={iconKind}

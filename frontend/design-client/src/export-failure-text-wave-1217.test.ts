@@ -155,15 +155,22 @@ test('named Sketch pass-through notices identify the group and affected blend mo
 
 test('unrelated failures keep their existing handling', () => {
   for (const error of [
-    'Error: Sketch export cannot preserve assigned component slots on instance `n1`; save the native FD document',
-    'unsupported lossless conversion: Sketch export cannot preserve editable 3D effects',
-    'unsupported lossless conversion: Sketch cannot preserve non-destructive repeated transforms on layer `Frame A`',
     'Error: Large document operation is busy',
     '操作失败，当前画布已保留：Error: 原生文件响应缺少设计内容',
   ]) {
     expect(sketchExportFailureText(error, 'zh-CN')).toBeUndefined()
     expect(sketchExportFailureText(error, 'en')).toBeUndefined()
   }
+  // #4823: all Sketch refusal classes localize without leaking raw Rust text or UUIDs.
+  const refusal = 'unsupported lossless conversion: Sketch export cannot preserve editable 3D effects [sketch-refusal:spatial-3d-effects]'
+  expect(sketchExportFailureText(refusal, 'zh-CN')).toContain('3D')
+  expect(sketchExportFailureText(refusal, 'en')).toMatch(/^Cannot export Sketch/)
+  const repeated = 'unsupported lossless conversion: Sketch cannot preserve non-destructive repeated transforms on layer `11111111-2222-3333-4444-555555555555`'
+  const zh = sketchExportFailureText(repeated, 'zh-CN')!
+  expect(zh).toContain('无法导出 Sketch')
+  expect(zh).not.toContain('11111111-2222-3333-4444-555555555555')
+  expect(zh).toContain('相关图层')
+  expect(sketchExportFailureText(repeated, 'zh-CN', id => id === '11111111-2222-3333-4444-555555555555' ? '主卡片' : undefined)).toContain('主卡片')
   for (const error of [
     'Error: Large document operation is busy',
     'Error: worker crashed unexpectedly',
@@ -212,7 +219,7 @@ test('#3890/#3919 export notices always localize and strip raw Error prefixes', 
     expect(figEn).toBe('Cannot export native .fig: unexpected transport failure')
   }
   expect(sketchExportFailureNotice(new Error('Error: unsupported lossless conversion: new refusal'), 'zh-CN'))
-    .toBe('无法导出 Sketch：new refusal')
+    .toBe('无法导出 Sketch：文档包含 Sketch 无法保留的内容。请保留 .fd 原生文件。')
   expect(figExportFailureNotice(new Error('Error: unsupported: new refusal'), 'en'))
     .toBe('Cannot export native .fig: new refusal')
   const raw = 'Error: FIG 导出 处理超过 120 秒预算，请拆分文件'

@@ -553,14 +553,18 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '创建资源副本': 'Duplicate Asset',
   '创建颜色变量副本': 'Duplicate Color Variable',
   '设置自动布局': 'Set Auto Layout',
+  '设置层叠布局': 'Set Stack Layout',
   '修改自动布局': 'Edit Auto Layout',
   '移除自动布局': 'Remove Auto Layout',
+  '移除层叠布局': 'Remove Stack Layout',
+  '创建层叠布局': 'Create Stack',
   '调整自动布局间距': 'Adjust Auto Layout Spacing',
   '调整内边距': 'Adjust Padding',
   '调整层叠顺序': 'Adjust Stack Order',
   '修改重叠顺序': 'Edit Overlap Order',
   '应用建议布局': 'Apply Suggested Layout',
   '隐藏时留白': 'Preserve Space When Hidden',
+  '隐藏时保留空间': 'Preserve Space When Hidden',
   '吸附到网格单元格': 'Snap to Grid Cell',
   '调整网格轨道': 'Resize Grid Track',
   '重置网格轨道比例': 'Reset Grid Track Ratio',
@@ -835,9 +839,12 @@ const HISTORY_LABEL_EN: Record<string, string> = {
 
 const HISTORY_LABEL_SKETCH_EN: Record<string, string> = {
   '设置自动布局': 'Add Stack Layout',
+  '设置层叠布局': 'Set Stack Layout',
   '创建自动布局': 'Add Stack Layout',
+  '创建层叠布局': 'Create Stack',
   '修改自动布局': 'Edit Stack Layout',
   '移除自动布局': 'Remove Stack Layout',
+  '移除层叠布局': 'Remove Stack Layout',
   '调整自动布局间距': 'Adjust Stack Spacing',
 }
 

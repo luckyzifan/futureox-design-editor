@@ -11,6 +11,7 @@ import {screenToWorld} from './canvas-camera'
 import {adjustLayoutHandle,formatGridTrackReadout,gridLayoutOverlay,layoutHandles,mutateGridTrackCount,resizeGridTrack,updateGridChildSpan,type GridTrackDivider,type LayoutHandle} from './canvas-layout-handles'
 import {NumberField} from './fields'
 import {useProfessionalDialogText} from './professional-dialog-messages'
+import { SKETCH_SELECTION } from './selection-blue'
 
 function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTargetCell=null}:{editor:Editor;view:CanvasCamera;size:CanvasSize;visible:boolean;uiMode?:UiMode;dropTargetCell?:{columnStart:number;rowStart:number}|null}){
   const {tr}=useProfessionalDialogText()
@@ -25,6 +26,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
       session: editor.sessionGeneration,
     }),
   )
+  const accent=uiMode==='sketch'?SKETCH_SELECTION:'#f24eaa'
   const host=useRef<HTMLDivElement>(null),inputPopover=useRef<HTMLDivElement>(null),[input,setInput]=useState<{handle:LayoutHandle;alt:boolean;shift:boolean}|null>(null),[feedback,setFeedback]=useState<string|null>(null),[hoverKey,setHoverKey]=useState<string|null>(null),[hoverDividerKey,setHoverDividerKey]=useState<string|null>(null),[gridReadout,setGridReadout]=useState<{text:string;point:Point}|null>(null),[hoverEmptyCell,setHoverEmptyCell]=useState<{col:number;row:number}|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;id:string;handle:LayoutHandle;layout:AutoLayout;inverse:Matrix;view:CanvasCamera;start:Point;moved:boolean}|null>(null)
   const activeGridDrag=useRef<{pointer:number;session:number;page:string;id:string;divider:GridTrackDivider;layout:AutoLayout;sizes:number[];inverse:Matrix;view:CanvasCamera;start:Point}|null>(null)
@@ -311,8 +313,8 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   return <div ref={host} className="canvas-layout-handles" data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current||activeGridDrag.current)cancel()}}>
     <svg width={size.width} height={size.height} style={{visibility:visible?'visible':'hidden'}}>
       <defs><pattern id="layout-band-hatch" width="8" height="8" patternUnits="userSpaceOnUse">
-        <rect width="8" height="8" fill="rgba(242,78,170,0.14)"/>
-        <path d="M-2,2 l4,-4 M0,8 l8,-8 M6,10 l4,-4" stroke="#f24eaa" strokeWidth="1.5"/>
+        <rect width="8" height="8" fill={uiMode==='sketch'?'rgba(89,91,255,0.14)':'rgba(242,78,170,0.14)'}/>
+        <path d="M-2,2 l4,-4 M0,8 l8,-8 M6,10 l4,-4" stroke={accent} strokeWidth="1.5"/>
       </pattern></defs>
       {handles.map(h=>{
         const points=h.key===(activeKey??hoverKey)?bandOf(h.band):null
@@ -399,7 +401,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
       })}
       {handles.map(h=>{const p=screen(h.point);return <g key={h.key} data-testid={`layout-handle-${h.key}`} pointerEvents="all" onPointerDown={e=>start(e,h)} onPointerEnter={()=>setHoverKey(h.key)} onPointerLeave={()=>setHoverKey(key=>key===h.key?null:key)} style={{cursor:cursorFor(h.axis,matrix)}}>
       <rect x={p.x-6} y={p.y-6} width={12} height={12} fill="transparent"/>
-      <line x1={p.x-(h.axis==='y'?5:0)} y1={p.y-(h.axis==='x'?5:0)} x2={p.x+(h.axis==='y'?5:0)} y2={p.y+(h.axis==='x'?5:0)} stroke="#f24eaa" strokeWidth={2.5}/>
+      <line x1={p.x-(h.axis==='y'?5:0)} y1={p.y-(h.axis==='x'?5:0)} x2={p.x+(h.axis==='y'?5:0)} y2={p.y+(h.axis==='x'?5:0)} stroke={accent} strokeWidth={2.5}/>
     </g>})}
     </svg>
     {layoutGeometry.grid && visible && (() => {

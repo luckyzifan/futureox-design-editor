@@ -60,15 +60,22 @@ test('the kernel font-conflict refusal localizes with the font name and never le
 
 test('unrelated Sketch export failures keep their existing handling', () => {
   for (const error of [
-    'Error: Sketch export cannot preserve assigned component slots on instance `n1`; save the native FD document',
-    'unsupported lossless conversion: Sketch export cannot preserve editable 3D effects',
-    'unsupported lossless conversion: Sketch cannot preserve non-destructive repeated transforms on layer `Frame A`',
     'Error: Large document operation is busy',
     '操作失败，当前画布已保留：Error: 原生文件响应缺少设计内容',
   ]) {
     expect(sketchFontConflict(error)).toBeUndefined()
     expect(sketchExportFailureText(error, 'zh-CN')).toBeUndefined()
     expect(sketchExportFailureText(error, 'en')).toBeUndefined()
+  }
+  // #4823: refusal classes that were previously passed through raw now localize.
+  for (const error of [
+    'Error: Sketch export cannot preserve assigned component slots on instance `n1`; save the native FD document',
+    'unsupported lossless conversion: Sketch export cannot preserve editable 3D effects',
+    'unsupported lossless conversion: Sketch cannot preserve non-destructive repeated transforms on layer `Frame A`',
+  ]) {
+    expect(sketchFontConflict(error)).toBeUndefined()
+    expect(sketchExportFailureText(error, 'zh-CN')).toContain('无法导出 Sketch')
+    expect(sketchExportFailureText(error, 'en')).toMatch(/^Cannot export Sketch/)
   }
 })
 

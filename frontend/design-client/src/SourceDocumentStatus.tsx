@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { AlertCircle, CheckCircle2, LoaderCircle, X } from 'lucide-react'
 import { actionableImportWarnings, isStaleOverrideWarning } from './import-warning-policy'
 import { importWarningText } from './ImportNotice'
@@ -10,6 +10,7 @@ export { sourceErrorSummary }
 /** Compact status uses the existing workbench tokens; native details stay available. */
 export function SourceDocumentStatus({source}:{source:SourceWorkspace}) {
   const { tr, locale } = useProfessionalDialogText()
+  const host = useRef<HTMLElement>(null)
   const [dismissed,setDismissed]=useState('')
   const rendering=source.nativeCanvas?.status?.phase==='loading'||source.nativeCanvas?.status?.phase==='refining'
   const pending=source.busy||rendering
@@ -30,6 +31,21 @@ export function SourceDocumentStatus({source}:{source:SourceWorkspace}) {
   // genuine errors so multiple loading indicators never overlap.
   const warnings=actionableImportWarnings(source.warnings)
   const showStatus=identity!==dismissed&&(source.error||!source.openingOverlayActive&&!source.navigatingMaterials&&(source.notice||pending))
+  useEffect(()=>{
+    const element=host.current,workspace=element?.closest<HTMLElement>('.canvas-workspace')
+    if(!element||!workspace)return
+    const root=element.ownerDocument.documentElement
+    const update=()=>{
+      const workspaceRect=workspace.getBoundingClientRect(),rect=element.getBoundingClientRect()
+      const bottom=Math.max(0,rect.bottom-workspaceRect.top)
+      if(bottom>0)root.style.setProperty('--sketch-status-offset',`${Math.round(bottom)}px`)
+      else root.style.removeProperty('--sketch-status-offset')
+    }
+    update()
+    const observer=typeof ResizeObserver==='function'?new ResizeObserver(update):undefined
+    observer?.observe(element);window.addEventListener('resize',update)
+    return()=>{observer?.disconnect();window.removeEventListener('resize',update);root.style.removeProperty('--sketch-status-offset')}
+  },[showStatus,warnings.length,source.error,source.notice,pending])
   if(!showStatus&&!warnings.length)return null
   const kind=source.error?sourceErrorKind(source.error):undefined
   const title=tr(source.error
@@ -40,7 +56,7 @@ export function SourceDocumentStatus({source}:{source:SourceWorkspace}) {
       : '操作未完成'
     : source.openingPreview&&(!source.nativeCanvas||source.hideNative)?'素材预览':source.busy?'正在载入':rendering?'正在绘制':'文件已就绪')
   const stages=source.stageReport
-  return <aside className="source-canvas-status" aria-label={tr('源文件状态')}>
+  return <aside ref={host} className="source-canvas-status" aria-label={tr('源文件状态')}>
     {showStatus&&<section className={`source-status-card${pending?' is-pending':''}`} data-error={!!source.error} data-failure-stage={source.failureStage||undefined}>
       <div className="source-status-title">{source.error?<AlertCircle size={15}/>:pending?<LoaderCircle size={15}/>:<CheckCircle2 size={15}/>}<strong>{title}</strong><button aria-label={tr('关闭状态提示')} onClick={()=>{setDismissed(identity);if(source.error)source.dismissError?.()}}><X size={14}/></button></div>
       <p role={source.error?'alert':'status'}>{source.error?sourceErrorSummary(source.error,locale):tr(source.notice||'正在准备页面…')}</p>

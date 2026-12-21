@@ -22,7 +22,7 @@ test('Sketch keeps rulers below the toolbar while vertical ticks stay on the can
   // The canvas viewport starts under the 52px Sketch window toolbar, so a
   // ruler at the guide layer's top edge is entirely covered by tool buttons.
   const sketch = block(sketchCss, '.editor-shell[data-ui-mode="sketch"] {')
-  expect(sketch).toContain('--sketch-ruler-inset: 52px')
+  expect(sketch).toContain('--sketch-ruler-inset: calc(52px * var(--workspace-ui-scale, 1) + var(--sketch-status-offset, 0px))')
   expect(sketch).toMatch(/\.canvas-guide-layer > \.canvas-ruler\.horizontal,\s*\n\s*\.canvas-guide-layer > \.ruler-origin\s*\{[^}]*top: var\(--sketch-ruler-inset\);/)
   // The vertical ruler keeps layer y=0 (so tick tops match canvas/guide y)
   // and clips the toolbar band instead of shifting the whole ruler down 52px.

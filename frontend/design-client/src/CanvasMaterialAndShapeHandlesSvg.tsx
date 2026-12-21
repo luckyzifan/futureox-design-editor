@@ -1,4 +1,5 @@
 import React, { memo } from 'react'
+import { presentChrome } from './english-chrome'
 import { blurStopOffset, insertBlurStop } from './blur-settings'
 import type { canvasText } from './canvas-interface-messages'
 import {
@@ -22,7 +23,7 @@ import { shapeParameters, type Drag, type GradientStopKeyboardTarget } from './c
 import type { Editor, EditorState } from './engine'
 import { apply, inverse, regularShapeCountHandlePoint } from './geometry'
 import { gradientCanvasEditing, selectGradientCanvasMeshPoint, selectGradientCanvasStop, type gradientCanvasEdit } from './gradient-canvas-edit'
-import type { DesignDocument, Matrix, Point } from './model'
+import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 import {
   ellipseArcClosed,
   ellipseHandlePoints,
@@ -44,6 +45,24 @@ function rotatedCursor(axis: 'x' | 'y', matrix: Matrix): string {
   if (angle < 67.5) return 'nwse-resize'
   if (angle < 112.5) return 'ns-resize'
   return 'nesw-resize'
+}
+
+function concentricParentRadius(doc: DesignDocument, id: string): number | undefined {
+  const node = doc.nodes[id]
+  if (!node) return undefined
+  let parent = doc.pages.find(page => page.children.includes(id))
+  if (!parent) {
+    for (const candidate of Object.values(doc.nodes)) {
+      if (candidate.children.includes(id)) {
+        parent = candidate as unknown as typeof parent
+        break
+      }
+    }
+  }
+  if (!parent || typeof (parent as unknown as DesignNode).kind !== 'string') return 0
+  const p = parent as unknown as DesignNode
+  if (p.kind === 'section' || p.instance) return 0
+  return Math.max(0, p.radii?.[0] ?? p.cornerRadius ?? 0)
 }
 
 export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndShapeHandlesSvg({
@@ -101,6 +120,18 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
   world: (event: { clientX: number; clientY: number }) => Point
   onStartParameter: (e: React.PointerEvent, handle: number | undefined, nodeId: string) => void
 }) {
+  const concentricReference = (entry: { id: string; matrix: Matrix }, node: DesignNode, keyPrefix = '') => {
+    const radius = Math.min(concentricParentRadius(chromeDocument, node.id) ?? 0, Math.min(node.width, node.height) / 2)
+    const topLeft = apply(entry.matrix, { x: 0, y: 0 })
+    const width = Math.max(1, node.width * zoom)
+    const height = Math.max(1, node.height * zoom)
+    return <g key={`${keyPrefix}concentric-parent-reference-${node.id}`} data-testid="concentric-parent-reference" data-node-id={node.id} data-parent-radius={radius}>
+      <rect x={topLeft.x} y={topLeft.y} width={width} height={height}
+        rx={radius * zoom} ry={radius * zoom} fill="none" stroke={selectionColor} strokeWidth={1 / zoom}
+        strokeDasharray={`${4 / zoom} ${3 / zoom}`} opacity={0.72} pointerEvents="none" />
+      <title>{presentChrome('同心圆角跟随父级圆角', locale)}</title>
+    </g>
+  }
   return (
     <>
       {showLineEndpoints && chromeSelected.length === 1 && (() => {
@@ -380,6 +411,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
             )
           }
           const marks: React.ReactNode[] = []
+          if (uiMode === 'sketch' && n.autoCorners) marks.push(concentricReference(chromeSelected[0], n))
           if (rectangleCornerTarget(n) && !(uiMode === 'sketch' && n.autoCorners)) {
             const cornerDrag =
               dragRef.current?.kind === 'parameter' &&
@@ -661,13 +693,17 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
             const node = chromeDocument.nodes[entry.id]
             return !!node && !node.locked && rectangleCornerTarget(node) && !(uiMode === 'sketch' && node.autoCorners)
           })
-          if (!cornerEntries.length) return null
+          const concentricEntries = uiMode === 'sketch'
+            ? chromeSelected.filter(entry => chromeDocument.nodes[entry.id]?.autoCorners)
+            : []
+          if (!cornerEntries.length && !concentricEntries.length) return null
           const activeMultiCornerDrag =
             dragRef.current?.kind === 'parameter' &&
             dragRef.current.parameter === 'rectangleCorner' &&
             cornerEntries.some(entry => entry.id === dragRef.current?.node?.id)
           const anyHovered = !!hover && cornerEntries.some(entry => entry.id === hover)
-          const marks: React.ReactNode[] = []
+          const marks: React.ReactNode[] = concentricEntries.map(entry =>
+            concentricReference(entry, chromeDocument.nodes[entry.id], 'multi-'))
           const cornerIds = cornerEntries.map(entry => entry.id)
           for (const entry of cornerEntries) {
             const node = chromeDocument.nodes[entry.id]

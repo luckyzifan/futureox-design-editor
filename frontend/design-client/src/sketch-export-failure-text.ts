@@ -1,13 +1,38 @@
 import { translateSketchKernelDiagnostic } from './sketch-import-warning-catalog'
 import type { InterfaceLocale } from './interface-preference'
+import type { DesignDocument } from './model'
+import { bilingual } from './sketch-compat-messages'
 
 /** Kernel refusal (interop_resources.rs) when two embedded fonts share one Sketch PostScript name.
  * Older builds and wrappers may use single quotes, backticks, or plain quotes around the name. */
 const FONT_CONFLICT = /Conflicting embedded fonts share Sketch PostScript name\s+(?:`([^`]+)`|'([^']+)'|"([^"]+)"|“([^”]+)”|「([^」]+)」|([^\s，。；]+))/i
+const REFUSAL_TAG = /\[sketch-refusal:([a-z0-9-]+)\]/i
+const UUID_SHAPED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const UUID_ANYWHERE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
+const LAYER_ID_PATTERN = /(?:layer|instance)\s+`([^`]+)`/g
+const REFUSAL_LOCALE = { 'zh-CN': 'zh', en: 'en' } as const
 
-/** Kernel refusals a Sketch compatibility export can return. Each entry matches
- * one refusal so an unrelated failure keeps its existing handling. */
-const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en: (m: RegExpExecArray) => string }[] = [
+type RefusalContext = { layer: (id: string) => string }
+type RefusalEntry = {
+  match: RegExp
+  zh: (match: RegExpExecArray, context: RefusalContext) => string
+  en: (match: RegExpExecArray, context: RefusalContext) => string
+}
+
+function cleanLabel(raw: string, max = 80) {
+  return [...raw.replace(/[\u0000-\u001f\u007f]/g, ' ').trim()].slice(0, max).join('')
+}
+
+/** Hide internal UUID layer ids from localized messages; the UI resolves the
+ * user-visible layer name before calling this helper when a document exists. */
+function safeLayer(raw: string, context: RefusalContext) {
+  const label = cleanLabel(raw)
+  return UUID_SHAPED.test(label) ? context.layer(label) : label
+}
+
+/** Refusals a Sketch compatibility export can return. Each entry matches one
+ * refusal so an unrelated failure keeps its existing handling. */
+const ENTRIES: readonly RefusalEntry[] = [
   {
     match: /Sketch rounded oval export requires an explicit vector conversion/,
     zh: () => '无法导出 Sketch：这个椭圆带有圆角，而 Sketch 的原生椭圆没有圆角。请先把它转换为矢量路径，或保留 .fd 原生文件；也可以选择「烘焙为矢量并继续导出」。',
@@ -25,23 +50,33 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
   },
   {
     match: /Sketch cannot preserve independent fill and stroke paths on layer `([^`]+)`/,
-    zh: m => `无法导出 Sketch：图层 ${m[1]} 的填充路径和描边路径互相独立，Sketch 只能保存一条可编辑路径。请保留 .fd 原生文件；也可以选择「烘焙为矢量并继续导出」。`,
-    en: m => `Cannot export Sketch: layer ${m[1]} has independent fill and stroke paths and Sketch keeps only one editable path. Keep the native .fd file; you can also choose “Bake to vectors and continue exporting”.`,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的填充路径和描边路径互相独立，Sketch 只能保存一条可编辑路径。请保留 .fd 原生文件；也可以选择「烘焙为矢量并继续导出」。`,
+    en: (m, c) => `Cannot export Sketch: layer ${c.layer(m[1])} has independent fill and stroke paths and Sketch keeps only one editable path. Keep the native .fd file; you can also choose “Bake to vectors and continue exporting”.`,
+  },
+  {
+    match: /Sketch cannot preserve a compound independent (.+?) path on layer `([^`]+)`/,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[2])} 的${m[1] === 'Stroke' ? '描边' : '填充'}复合路径无法在 Sketch 中无损拆分。请保留 .fd 原生文件；也可以选择「烘焙为矢量并继续导出」。`,
+    en: (m, c) => `Cannot export Sketch: the compound ${m[1] === 'Stroke' ? 'stroke' : 'fill'} path on layer ${c.layer(m[2])} cannot be split losslessly in Sketch. Keep the native .fd file; you can also choose “Bake to vectors and continue exporting”.`,
+  },
+  {
+    match: /Sketch cannot preserve independently aligned strokes on layer `([^`]+)`/,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的独立描边对齐方式无法无损保留。请保留 .fd 原生文件；也可以选择「烘焙为矢量并继续导出」。`,
+    en: (m, c) => `Cannot export Sketch: independently aligned strokes on layer ${c.layer(m[1])} cannot be preserved losslessly. Keep the native .fd file; you can also choose “Bake to vectors and continue exporting”.`,
   },
   {
     match: /Sketch export cannot represent scaled or sheared affine placement on layer `([^`]+)`/,
-    zh: m => `无法导出 Sketch：图层 ${m[1]} 的放置带有缩放或斜切，Sketch 只能保存刚性放置。请使用原生 .fd 文档；也可以选择「烘焙为矢量并继续导出」。`,
-    en: m => `Cannot export Sketch: layer ${m[1]} uses a scaled or sheared placement and Sketch only keeps rigid placement. Use the native .fd document; you can also choose “Bake to vectors and continue exporting”.`,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的放置带有缩放或斜切，Sketch 只能保存刚性放置。请使用原生 .fd 文档；也可以选择「烘焙为矢量并继续导出」。`,
+    en: (m, c) => `Cannot export Sketch: layer ${c.layer(m[1])} uses a scaled or sheared placement and Sketch only keeps rigid placement. Use the native .fd document; you can also choose “Bake to vectors and continue exporting”.`,
   },
   {
     match: /Sketch export cannot preserve the prototype reference to variable `([^`]+)`/,
-    zh: m => `无法导出 Sketch：原型引用了变量 ${m[1]}，但文档里找不到这个变量，或它的取值引用了 Sketch 无法原样带走的原生色板变量。请保存 .fd 或 .fig 原生文档，或先移除该变量引用。`,
-    en: m => `Cannot export Sketch: the prototype references variable ${m[1]}, but the document has no such variable, or its value aliases a native colour-swatch variable a Sketch archive re-derives under another key. Save the native .fd or .fig document, or remove the variable reference first.`,
+    zh: (m, c) => `无法导出 Sketch：原型引用了变量 ${c.layer(m[1])}，但文档里找不到这个变量，或它的取值引用了 Sketch 无法原样带走的原生色板变量。请保存 .fd 或 .fig 原生文档，或先移除该变量引用。`,
+    en: (m, c) => `Cannot export Sketch: the prototype references variable ${c.layer(m[1])}, but the document has no such variable, or its value aliases a native colour-swatch variable a Sketch archive re-derives under another key. Save the native .fd or .fig document, or remove the variable reference first.`,
   },
   {
     match: /Sketch export cannot preserve (?:the prototype variable-mode reference to collection `([^`]+)`|a prototype variable reference)/,
-    zh: m => `无法导出 Sketch：原型的变量模式引用了变量集合${m[1] ? ` ${m[1]}` : ''}，而文档里没有这个集合。请保存 .fd 或 .fig 原生文档，或先移除该模式引用。`,
-    en: m => `Cannot export Sketch: the prototype variable-mode reference names variable collection${m[1] ? ` ${m[1]}` : ''}, which the document does not define. Save the native .fd or .fig document, or remove the mode reference first.`,
+    zh: (m, c) => `无法导出 Sketch：原型的变量模式引用了变量集合${m[1] ? ` ${c.layer(m[1])}` : ''}，而文档里没有这个集合。请保存 .fd 或 .fig 原生文档，或先移除该模式引用。`,
+    en: (m, c) => `Cannot export Sketch: the prototype variable-mode reference names variable collection${m[1] ? ` ${c.layer(m[1])}` : ''}, which the document does not define. Save the native .fd or .fig document, or remove the mode reference first.`,
   },
   {
     match: /Sketch export cannot preserve more than (\d+) prototype-referenced variables/,
@@ -49,9 +84,129 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     en: m => `Cannot export Sketch: the prototype references more than ${m[1]} variables. Save the native .fd or .fig document, or reduce the variable references first.`,
   },
   {
-    match: /Sketch (?:烘焙|保留外观)?导出 处理超过 (\d+) 秒预算/,
-    zh: m => `无法导出 Sketch：生成时间超过 ${m[1]} 秒预算，已停止。请拆分文档或页面后重试。`,
-    en: m => `Cannot export Sketch: generation exceeded the ${m[1]}-second budget and was stopped. Split the document or page and try again.`,
+    match: /Sketch export cannot preserve editable 3D effects/,
+    zh: () => '无法导出 Sketch：文档包含可编辑的 3D 变换或透视效果，Sketch 无法保留。请保留 .fd 原生文件；也可以选择「栅格化并导出 PNG」保留当前外观。',
+    en: () => 'Cannot export Sketch: the document contains editable 3D transforms or perspective effects that Sketch cannot keep. Keep the native .fd file; you can also choose “Rasterize and export PNG” to preserve the current appearance.',
+  },
+  {
+    match: /Sketch export cannot preserve text on a path/,
+    zh: () => '无法导出 Sketch：路径文字无法在 Sketch 中保留为可编辑文字。请保留 .fd 原生文件；也可以选择「栅格化并导出 PNG」保留外观。',
+    en: () => 'Cannot export Sketch: text on a path cannot stay editable in Sketch. Keep the native .fd file; you can also choose “Rasterize and export PNG” to preserve the appearance.',
+  },
+  {
+    match: /Sketch cannot preserve editable vector brush on layer `([^`]+)`/,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 使用了可编辑矢量笔刷，Sketch 无法保留笔刷编辑。请保留原生 .fd 文件；也可以选择「栅格化并导出 PNG」保留外观。`,
+    en: (m, c) => `Cannot export Sketch: layer ${c.layer(m[1])} uses an editable vector brush that Sketch cannot keep editable. Preserve the native .fd document; you can also choose “Rasterize and export PNG” to keep its appearance.`,
+  },
+  {
+    match: /Sketch export cannot preserve Luminance masks/,
+    zh: () => '无法导出 Sketch：亮度蒙版（Luminance mask）无法在 Sketch 中保留可编辑性。请保存原生 .fd/.fig，或导出 PNG/SVG/PDF 作为视觉输出。',
+    en: () => 'Cannot export Sketch: luminance masks cannot stay editable in Sketch. Save native FD/FIG, or export PNG/SVG/PDF for visual output.',
+  },
+  {
+    match: /Sketch cannot preserve non-destructive repeated transforms on layer `([^`]+)`/,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的非破坏性重复变换无法保留为可编辑设置。请保存原生 .fd/JSON，或导出 PNG/SVG/PDF 作为视觉输出。`,
+    en: (m, c) => `Cannot export Sketch: non-destructive repeated transforms on layer ${c.layer(m[1])} cannot stay editable. Save native FD/JSON, or export PNG/SVG/PDF for visual output.`,
+  },
+  {
+    match: /Sketch export cannot preserve editable connector on layer `([^`]+)`/,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的可编辑连接线及端点绑定无法保留。请保存原生 .fd/.fig 文件以保留连接线。`,
+    en: (m, c) => `Cannot export Sketch: the editable connector and endpoint bindings on layer ${c.layer(m[1])} cannot be kept. Save native FD/FIG to retain connectors.`,
+  },
+  {
+    match: /Sketch export cannot preserve the clipping component set on layer `([^`]+)`/,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的组件集带有裁剪，Sketch 分区无法裁剪内容。请保存原生 .fd/.fig 文件以保留该容器。`,
+    en: (m, c) => `Cannot export Sketch: component set on layer ${c.layer(m[1])} clips its contents, which Sketch sections cannot do. Save native FD/FIG to retain the container.`,
+  },
+  {
+    match: /Sketch export cannot preserve component set on layer `([^`]+)`/,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的组件集只能放在页面或分区下，Sketch 无法保留该层级。请保存原生 .fd/.fig 文件。`,
+    en: (m, c) => `Cannot export Sketch: component set on layer ${c.layer(m[1])} must sit directly under a page or section in Sketch. Save native FD/FIG to retain the component set.`,
+  },
+  {
+    match: /Sketch export cannot preserve assigned component slots on instance `([^`]+)`/,
+    zh: (m, c) => `无法导出 Sketch：实例 ${c.layer(m[1])} 的插槽内容无法保存为可编辑结构。请保存原生 .fd 文件以保留这些图层。`,
+    en: (m, c) => `Cannot export Sketch: the assigned slot contents on instance ${c.layer(m[1])} cannot be stored as editable structure. Save the native .fd document to keep these layers.`,
+  },
+  {
+    match: /Sketch only supports sRGB or Display P3 document profiles/,
+    zh: () => '无法导出 Sketch：Sketch 仅支持 sRGB 或 Display P3 文档色彩配置。请保留原生文件，或先显式转换到 SDR 配置后再导出。',
+    en: () => 'Cannot export Sketch: Sketch only supports sRGB or Display P3 document profiles. Preserve the native file or explicitly convert to an SDR profile before exporting.',
+  },
+  {
+    match: /Sketch export cannot preserve gradient spreadMethod/,
+    zh: () => '无法导出 Sketch：渐变展开方式（spreadMethod）无法在 Sketch 中保留。请保留 .fd 原生文件。',
+    en: () => 'Cannot export Sketch: gradient spreadMethod cannot be kept in Sketch. Keep the native .fd file.',
+  },
+  {
+    match: /Sketch export cannot preserve a dynamic pattern fill/,
+    zh: () => '无法导出 Sketch：动态图案填充无法在 Sketch 中保留为实时引用。请导出 FIG，或先把图案展开/扁平化。',
+    en: () => 'Cannot export Sketch: a dynamic pattern fill cannot stay live in Sketch. Export FIG or flatten the pattern first.',
+  },
+  {
+    match: /Sketch cannot preserve pattern spacing\/offset\/stagger/,
+    zh: () => '无法导出 Sketch：图片平铺的间距、偏移或错位排布无法保留。请保留 .fd 原生文件。',
+    en: () => 'Cannot export Sketch: pattern tile spacing, offset or stagger cannot be preserved. Keep the native .fd file.',
+  },
+  {
+    match: /Sketch export cannot preserve (\S+) stroke paints/,
+    zh: m => `无法导出 Sketch：描边使用的 ${cleanLabel(m[1], 24)} 填充无法在 Sketch 中保留。请保留原生文件格式。`,
+    en: m => `Cannot export Sketch: ${cleanLabel(m[1], 24)} stroke paints cannot be preserved in Sketch. Use the native format instead.`,
+  },
+  {
+    match: /Sketch cannot preserve HDR color/,
+    zh: () => '无法导出 Sketch：文档包含 Sketch 无法保留的 HDR 颜色。请保留 .fd 原生文件，或先显式色调映射到 SDR 副本。',
+    en: () => 'Cannot export Sketch: the document contains HDR colors Sketch cannot preserve. Keep the native .fd file or explicitly tone-map an SDR copy.',
+  },
+  {
+    match: /Sketch color .* (?:is outside the target .* gamut|:|requires)|Invalid Sketch color/,
+    zh: () => '无法导出 Sketch：部分颜色超出目标色彩空间或格式无效，无法无损写入 Sketch。请保留 .fd 原生文件，或先转换颜色。',
+    en: () => 'Cannot export Sketch: some colors fall outside the target color space or are invalid and cannot be written losslessly. Keep the native .fd file or convert the colors first.',
+  },
+  {
+    match: /Sketch (?:cannot preserve this edited geometry|layer edit cannot preserve)|Source field .* is not supported by the Sketch save codec/,
+    zh: () => '无法导出 Sketch：这项已编辑的几何或图层属性无法由 Sketch 保存。请保留源草稿或保存原生 .fd 文档。',
+    en: () => 'Cannot export Sketch: this edited geometry or layer property cannot be saved by the Sketch codec. Keep the source draft or save a native .fd document.',
+  },
+  {
+    match: /Sketch requires an explicit SDR profile conversion/,
+    zh: () => '无法导出 Sketch：当前色彩配置需要先显式转换为 SDR 才能导出。请保留原生文件，或先转换色彩配置。',
+    en: () => 'Cannot export Sketch: the current color profile needs an explicit SDR conversion before export. Preserve the native file or convert the profile first.',
+  },
+  {
+    match: /Sketch foreign layer style `([^`]+)` edit cannot preserve/,
+    zh: () => '无法导出 Sketch：已编辑的外部共享图层样式包含 Sketch 无法保留的损耗设置。请保留原始 .sketch 文件。',
+    en: () => 'Cannot export Sketch: the edited foreign shared layer style contains lossy settings Sketch cannot preserve. Keep the original .sketch file.',
+  },
+  {
+    match: /Sketch (?:font|font resources|export exceeds|embedded font)|Font embedding flags prohibit|Invalid embedded Sketch font|Invalid font resource|Malformed font collection|Sketch curve points|Sketch curve coordinate/,
+    zh: () => '无法导出 Sketch：文档字体或几何数据无法无损写入 Sketch。请保留 .fd 原生文件，并检查嵌入字体的授权与资源限制。',
+    en: () => 'Cannot export Sketch: document fonts or geometry cannot be written losslessly to Sketch. Keep the native .fd file and check embedded-font permissions and resource limits.',
+  },
+  {
+    match: /Preserve Appearance (?:requires|exceeds|cannot bake)/,
+    zh: () => '无法导出 Sketch 保留外观副本：图片调整烘焙超出支持范围或像素预算。请保留 .fd 原生文件。',
+    en: () => 'Cannot export Sketch preserve-appearance copy: rasterizing image adjustments is outside the supported range or pixel budget. Keep the native .fd file.',
+  },
+  {
+    match: /Refresh the local Sketch library/,
+    zh: () => '无法导出 Sketch：外部组件库变体集不完整。请先刷新本地 Sketch 库，再重新导出。',
+    en: () => 'Cannot export Sketch: the external component library variant set is incomplete. Refresh the local Sketch library and export again.',
+  },
+  {
+    match: /The image is outside the current source working set|New Sketch image references require a source asset transaction/,
+    zh: () => '无法导出 Sketch：部分图片不在当前源文件工作集内。请保留原始 .sketch 文件或重新置入图片后再导出。',
+    en: () => 'Cannot export Sketch: some images are outside the current source working set. Keep the original .sketch file or re-place the image before exporting.',
+  },
+  {
+    match: /Independent FIG paths require a complete Sketch layer export|Sketch (?:export )?cannot preserve this border paint|Sketch curve (?:points|coordinate)/,
+    zh: () => '无法导出 Sketch：该图层的矢量几何或曲线数据无法无损写入 Sketch。请保留 .fd 原生文件。',
+    en: () => 'Cannot export Sketch: this layer’s vector geometry or curve data cannot be written losslessly to Sketch. Keep the native .fd document.',
+  },
+  {
+    match: /Sketch 烘焙导出 处理超过 (\d+) 秒预算|Sketch (?:烘焙|保留外观)?导出 处理超过 (\d+) 秒预算/,
+    zh: m => `无法导出 Sketch：生成时间超过 ${m[1] ?? m[2]} 秒预算，已停止。请拆分文档或页面后重试。`,
+    en: m => `Cannot export Sketch: generation exceeded the ${m[1] ?? m[2]}-second budget and was stopped. Split the document or page and try again.`,
   },
   {
     match: /Sketch (?:烘焙|保留外观)?导出 (?:工作进程失败|响应无法读取)/,
@@ -71,6 +226,8 @@ const BAKEABLE: readonly RegExp[] = [
   /Sketch rounded oval export requires an explicit vector conversion/,
   /Sketch parametric arc export requires an explicit vector conversion/,
   /Sketch cannot preserve independent fill and stroke paths on layer `[^`]+`/,
+  /Sketch cannot preserve a compound independent .+? path on layer `[^`]+`/,
+  /Sketch cannot preserve independently aligned strokes on layer `[^`]+`/,
   /Sketch export cannot represent scaled or sheared affine placement on layer `[^`]+`/,
 ]
 
@@ -78,26 +235,169 @@ const BAKEABLE: readonly RegExp[] = [
  * this refusal. The default export keeps refusing; the baked copy is explicit. */
 export function sketchExportBakeableRefusal(error: unknown): boolean {
   const text = errorText(error)
+  if (/image transform\/adjust/i.test(text)) return false
   return BAKEABLE.some(entry => entry.test(text))
+}
+
+export type SketchExportRefusalCode =
+  | 'spatial-3d-effects' | 'text-on-path' | 'vector-brush' | 'luminance-mask'
+  | 'repeated-transforms' | 'connector' | 'clipping-component-set' | 'component-set-placement'
+  | 'assigned-component-slots' | 'rounded-oval' | 'parametric-arc' | 'independent-fill-stroke'
+  | 'compound-independent-path' | 'independently-aligned-strokes' | 'scaled-sheared-placement'
+  | 'image-transform-adjust' | 'font-conflict' | 'unsupported-color-profile'
+  | 'gradient-spread-method' | 'dynamic-pattern' | 'pattern-tile-spacing'
+  | 'unsupported-stroke-paint' | 'hdr-color' | 'color-out-of-gamut' | 'invalid-color'
+  | 'edited-geometry' | 'sdr-profile-conversion' | 'foreign-style-loss'
+  | 'prototype-variables-no-system' | 'prototype-variables-limit'
+  | 'prototype-variable-missing' | 'prototype-variable-swatch-alias'
+  | 'prototype-variable-mode-missing' | 'prototype-variable-collection-missing'
+  | 'font-resource-limit' | 'font-resource-malformed' | 'edited-image-appearance'
+  | 'preserve-appearance-limit' | 'readable-edit' | 'unknown'
+
+/** Stable structured refusal code emitted by the kernel (`[sketch-refusal:<code>]`). */
+export function sketchExportRefusalCode(error: unknown): SketchExportRefusalCode | undefined {
+  const match = REFUSAL_TAG.exec(errorText(error))
+  return match ? match[1] as SketchExportRefusalCode : undefined
+}
+
+/** Internal layer ids named by a refusal, in document order of appearance. */
+export function sketchExportRefusalLayerIds(error: unknown): string[] {
+  const ids: string[] = []
+  for (const match of errorText(error).matchAll(LAYER_ID_PATTERN)) {
+    if (!ids.includes(match[1])) ids.push(match[1])
+  }
+  return ids
+}
+
+/** Localized, UUID-free blocked layer labels for the refusal dialog. */
+export function sketchExportBlockedLayers(
+  error: unknown,
+  document: DesignDocument | undefined,
+  locale: InterfaceLocale,
+): string[] {
+  const labels: string[] = []
+  const add = (raw: string | undefined, fallbackId = '') => {
+    const clean = cleanLabel(raw || (UUID_SHAPED.test(fallbackId) ? '' : fallbackId), 80)
+    const label = clean && !UUID_SHAPED.test(clean)
+      ? clean
+      : bilingual(locale, '相关图层', 'Affected layer')
+    if (!labels.includes(label)) labels.push(label)
+  }
+  for (const id of sketchExportRefusalLayerIds(error)) add(document?.nodes[id]?.name, id)
+  if (document && labels.length === 0) {
+    const text = errorText(error)
+    const code = sketchExportRefusalCode(error)
+    const matches = (node: DesignDocument['nodes'][string]) =>
+      (code === 'spatial-3d-effects' || /editable 3D effects/i.test(text)) ? !!node.spatial
+        : (code === 'text-on-path' || /text on a path/i.test(text)) ? !!node.textPath
+          : (code === 'luminance-mask' || /Luminance masks/i.test(text)) ? !!node.mask && node.maskType === 'luminance'
+            : false
+    for (const node of Object.values(document.nodes)) {
+      if (matches(node)) {
+        add(node.name, node.id)
+        if (labels.length >= 8) break
+      }
+    }
+  }
+  return labels
+}
+
+/** Fallback the refusal dialog can offer: explicit vector baking for geometry,
+ * or rasterized PNG export for unsupported features that have no editable
+ * Sketch carrier. */
+export function sketchExportFallbackKind(error: unknown): 'bake' | 'rasterize-png' | undefined {
+  if (sketchFontConflict(error)) return undefined
+  const text = errorText(error)
+  // Worker/timeout/validation failures are not refusal classes; they keep the
+  // persistent toast path instead of opening an export-decision dialog.
+  if (/Sketch.*导出.*(?:处理超过|工作进程失败|响应无法读取|结果无效|损失提示无效|诊断无效)/.test(text)) return undefined
+  if (sketchExportBakeableRefusal(error)) return 'bake'
+  const imageAppearance = /image transform\/adjust|edited-image-appearance/i.test(text)
+  if (imageAppearance) return undefined
+  if (isKnownSketchRefusal(error)) return 'rasterize-png'
+  return undefined
+}
+
+function isKnownSketchRefusal(error: unknown): boolean {
+  const text = errorText(error)
+  if (sketchFontConflict(error)) return true
+  if (REFUSAL_TAG.test(text)) return true
+  return ENTRIES.some(entry => entry.match.test(text))
 }
 
 /** Per-layer lossy notices the Sketch encoder recorded, in the same
  * `Sketch: <note>` form re-import warnings use. */
-const NOTICES: readonly { match: RegExp; zh: () => string; en: () => string }[] = [
+const NOTICES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en: (m: RegExpExecArray) => string }[] = [
   {
     match: /^(?:Sketch:\s*)?fill-diamond->radial$/,
     zh: () => '菱形渐变已近似为径向渐变：Sketch 只支持线性、径向和角度渐变。',
     en: () => 'A diamond gradient was approximated as a radial gradient: Sketch supports only linear, radial and angular gradients.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?fill-mesh-rasterized:(\d+)x(\d+)$/,
+    zh: m => `网格渐变已栅格化为 ${m[1]}×${m[2]} PNG 位图填充；Sketch 无法保存可编辑网格渐变，请保留 .fd 文件。`,
+    en: m => `Mesh gradients were rasterized to ${m[1]}×${m[2]} PNG bitmap fills; Sketch cannot store editable mesh gradients, so keep the .fd file.`,
+  },
+  {
+    match: /^(?:Sketch:\s*)?video-fill-exported-as-static-poster$/,
+    zh: () => '视频填充已按静态封面图导出，视频播放与时间轴不会保留。',
+    en: () => 'Video fills were exported as their static poster image; playback and timing are not preserved.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?effect-noise-omitted$/,
+    zh: () => '过程噪声效果已从 Sketch 副本中省略；请保留 .fd 文件以继续编辑噪声。',
+    en: () => 'Procedural noise effects were omitted from the Sketch copy; keep the .fd file to keep them editable.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?effect-texture-omitted$/,
+    zh: () => '纹理效果已从 Sketch 副本中省略；请保留 .fd 文件以继续编辑纹理。',
+    en: () => 'Texture effects were omitted from the Sketch copy; keep the .fd file to keep them editable.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?effect-gradient-blur-omitted$/,
+    zh: () => '渐变模糊效果已从 Sketch 副本中省略；请保留 .fd 文件以继续编辑。',
+    en: () => 'Gradient blur effects were omitted from the Sketch copy; keep the .fd file to keep them editable.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?stroke-variable-width-flattened$/,
+    zh: () => '描边的变宽轮廓已按统一宽度导出，变宽曲线不会保留。',
+    en: () => 'Variable-width stroke profiles were flattened to a uniform width and will not round-trip.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?document-animation-timeline-omitted$/,
+    zh: () => '文档动画时间轴与关键帧未写入 Sketch 副本；请保留 .fd 文件以继续编辑动画。',
+    en: () => 'The document animation timeline and keyframes were not written to the Sketch copy; keep the .fd file to keep animations editable.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?document-reviews-and-comments-omitted$/,
+    zh: () => '评论、评审记录与标注未写入 Sketch 副本；请保留 .fd 文件以保留评审记录。',
+    en: () => 'Comments, review records and annotations were not written to the Sketch copy; keep the .fd file to retain reviews.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?dev-status-omitted$/,
+    zh: () => 'Dev Status（待开发 / 已完成）未写入 Sketch 副本；请保留 .fd 文件以保留交付状态。',
+    en: () => 'Dev Status (ready for dev / completed) was not written to the Sketch copy; keep the .fd file to retain handoff status.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?document-non-swatch-variables-omitted$/,
+    zh: () => '非色板变量无法作为 Sketch 原生色板保存，仅保留在本应用的源元数据中。',
+    en: () => 'Non-swatch variables have no native Sketch swatch home and are kept only as source metadata for this app.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?document-variable-modes-projected$/,
+    zh: () => '多模式变量绑定仅按当前模式投影到 Sketch 色板，其他模式不会在 Sketch 中保留。',
+    en: () => 'Multi-mode variable bindings were projected to the active mode in Sketch swatches; other modes are not preserved in Sketch.',
   },
 ]
 
 /** Keep unknown encoder tokens out of user-visible notifications. */
 export function sketchExportNoticeText(notice: string, locale: InterfaceLocale): string {
   for (const entry of NOTICES) {
-    if (entry.match.test(notice)) return locale === 'en' ? entry.en() : entry.zh()
+    const match = entry.match.exec(notice.trim())
+    if (match) return entry[REFUSAL_LOCALE[locale]](match)
   }
   return translateSketchKernelDiagnostic(notice, locale) ??
-    (locale === 'en' ? 'Some features were approximated in the Sketch copy.' : 'Sketch 副本中有些内容已近似处理。')
+    bilingual(locale, 'Sketch 副本中有些内容已近似处理。', 'Some features were approximated in the Sketch copy.')
 }
 
 function errorText(error: unknown): string {
@@ -114,28 +414,63 @@ export function sketchFontConflict(error: unknown): string | undefined {
 
 /** Localized zh-CN/en explanation for a Sketch compatibility export failure.
  * Returns undefined for other error kinds so callers keep their existing handling. */
-export function sketchExportFailureText(error: unknown, locale: InterfaceLocale): string | undefined {
+export function sketchExportFailureText(
+  error: unknown,
+  locale: InterfaceLocale,
+  resolveLayer?: (id: string) => string | undefined,
+): string | undefined {
   const name = sketchFontConflict(error)
   if (name) {
-    return locale === 'en'
-      ? `Cannot export Sketch: two embedded fonts share the PostScript name “${name}” and cannot be distinguished losslessly. Unify or remove the duplicate embedded font, then export again.`
-      : `无法导出 Sketch：文档内嵌的两个字体共用 PostScript 名称「${name}」，无法无损区分。请先统一或移除重复的内嵌字体后再导出。`
+    return bilingual(
+      locale,
+      `无法导出 Sketch：文档内嵌的两个字体共用 PostScript 名称「${name}」，无法无损区分。请先统一或移除重复的内嵌字体后再导出。`,
+      `Cannot export Sketch: two embedded fonts share the PostScript name “${name}” and cannot be distinguished losslessly. Unify or remove the duplicate embedded font, then export again.`,
+    )
+  }
+  const context: RefusalContext = {
+    layer: id => {
+      const resolved = resolveLayer?.(id)
+      if (resolved) return cleanLabel(resolved)
+      const fallback = bilingual(locale, '相关图层', 'the affected layer')
+      if (UUID_SHAPED.test(id)) return fallback
+      return safeLayer(id, { layer: () => fallback })
+    },
   }
   const text = errorText(error)
   for (const entry of ENTRIES) {
     const match = entry.match.exec(text)
-    if (match) return (locale === 'en' ? entry.en : entry.zh)(match)
+    if (match) return entry[REFUSAL_LOCALE[locale]](match, context)
   }
   return undefined
 }
 
 /** A Sketch compatibility export failure must always explain itself, including
- * worker/validation failures that do not match a kernel refusal token. */
+ * worker/validation failures that do not match a kernel refusal token. Unknown
+ * kernel/Rust refusals collapse to a generic localized explanation so raw
+ * English implementation text and internal UUIDs never reach the UI. */
 export function sketchExportFailureNotice(error: unknown, locale: InterfaceLocale): string {
   const localized = sketchExportFailureText(error, locale)
   if (localized) return localized
-  const detail = errorText(error).trim()
-    .replace(/^(?:Error:\s*)?(?:unsupported lossless conversion:\s*|unsupported:\s*)?/i, '').trim()
-  if (locale === 'en') return detail ? `Cannot export Sketch: ${detail}` : 'Cannot export Sketch.'
-  return detail ? `无法导出 Sketch：${detail}` : '无法导出 Sketch。'
+  const raw = errorText(error).trim()
+  const detail = raw
+    .replace(/^(?:Error:\s*)?(?:unsupported lossless conversion:\s*|unsupported:\s*)?/i, '')
+    .replace(/\s*\[sketch-refusal:[^\]]+\]/gi, '')
+    .replace(UUID_ANYWHERE, bilingual(locale, '相关图层', 'affected layer'))
+    .trim()
+  const rustText = /shared Sketch codec/i.test(detail) ? false :
+    /unsupported lossless conversion|sketch-refusal|Conflicting embedded fonts|Sketch (?:烘焙|保留外观)?导出|(?:^|[^a-z])Sketch(?:[^a-z]|$)/i.test(detail)
+  const kernelLike = /unsupported lossless conversion|sketch-refusal/i.test(raw) || rustText ||
+    UUID_SHAPED.test(detail.match(/`([^`]+)`/)?.[1] ?? '')
+  if (kernelLike) {
+    return bilingual(
+      locale,
+      '无法导出 Sketch：文档包含 Sketch 无法保留的内容。请保留 .fd 原生文件。',
+      'Cannot export Sketch: this document contains content Sketch cannot preserve. Keep the native .fd file.',
+    )
+  }
+  return bilingual(
+    locale,
+    detail ? `无法导出 Sketch：${detail}` : '无法导出 Sketch。',
+    detail ? `Cannot export Sketch: ${detail}` : 'Cannot export Sketch.',
+  )
 }

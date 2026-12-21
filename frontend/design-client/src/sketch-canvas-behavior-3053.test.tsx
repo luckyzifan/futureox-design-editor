@@ -192,16 +192,22 @@ test('#3053-8 Guide colors apply to ruler guides in Sketch and stay bounded and 
   expect(interfacePreference.getSnapshot().sketchGuideColor).toBe('#abcdef')
 })
 
-test('#3053-9 camera interpolation keeps zoom geometric and endpoints exact', () => {
+test('#3053-9 camera interpolation is linear-anchor straight-line zoom with exact endpoints', () => {
   const from = { x: 10, y: -20, zoom: 1 }
   const to = { x: 30, y: 20, zoom: 8 }
   expect(cameraAtAnimationProgress(from, to, 0)).toEqual(from)
   expect(cameraAtAnimationProgress(from, to, 1)).toEqual(to)
   const middle = cameraAtAnimationProgress(from, to, 0.5)
-  // Cubic ease-out reaches 0.875 at the midpoint; zoom stays geometric there.
-  expect(middle.zoom).toBeCloseTo(Math.pow(8, 0.875), 9)
-  expect(middle.x).toBeGreaterThan(from.x)
-  expect(middle.x).toBeLessThan(to.x)
+  // Cubic ease-out reaches 0.875 at the midpoint; pan and zoom advance linearly
+  // in the same eased parameter so every world point moves on a straight line.
+  expect(middle.zoom).toBeCloseTo(1 + (8 - 1) * 0.875, 9)
+  expect(middle.x).toBeCloseTo(10 + 20 * 0.875, 9)
+  expect(middle.y).toBeCloseTo(-20 + 40 * 0.875, 9)
+  const point = { x: 7, y: 3 }
+  const screen = (view: typeof from) => ({ x: point.x * view.zoom + view.x, y: point.y * view.zoom + view.y })
+  const a = screen(from), b = screen(to), c = screen(middle)
+  expect(c.x).toBeCloseTo(a.x + (b.x - a.x) * 0.875, 9)
+  expect(c.y).toBeCloseTo(a.y + (b.y - a.y) * 0.875, 9)
 })
 
 test('#3053-10 reopening the same document id cancels the previous session animation', async () => {

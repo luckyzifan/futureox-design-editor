@@ -19,6 +19,7 @@ import { startOrResumeAgentSession, openAgentDock, toggleAgentDock } from './des
 import { paintRowOwnsKeyboard } from './paint-row-keyboard'
 import { boardShortcutContext } from './board-tools'
 import { vectorEditShortcutActive } from './figma-vector-edit'
+import { beginSketchActualSizePreview } from './sketch-actual-size-preview'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const state = editor.state
   const contextual: ShortcutContext = {
@@ -186,6 +187,13 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     return true
   }
   event.preventDefault()
+  if (action === 'preview-actual-size') {
+    if (!event.repeat && !editor.interactionActive && !editor.state.busy) {
+      recordShortcutUse(binding)
+      beginSketchActualSizePreview(editor)
+    }
+    return true
+  }
   if (!event.repeat && !editor.interactionActive && !editor.state.busy) recordShortcutUse(binding)
   if (action === 'open-command-search' || action === 'open-quick-insert' || action === 'open-sketch-components' || action === 'open-layer-find' || action === 'open-shortcut-reference') {
     if (!event.repeat && !editor.interactionActive) {

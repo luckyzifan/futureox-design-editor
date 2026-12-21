@@ -83,6 +83,9 @@ mod sketch_fidelity_compat_2821_2824;
 #[path = "sketch_export_fidelity_3728_3712.rs"]
 mod sketch_export_fidelity_3728_3712;
 
+#[path = "sketch_export_compat_4823.rs"]
+mod sketch_export_compat_4823;
+
 #[path = "vector_net_wave_1217.rs"]
 mod vector_net_wave_1217;
 

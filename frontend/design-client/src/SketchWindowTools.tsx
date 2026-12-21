@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { useEditorPanelSlice } from './editor-selectors'
-import { Crop, Frame, PenTool, Play, Plus, Gem, Shapes, PencilRuler, Paintbrush, TextCursor, Type, RotateCw, Scissors, Sparkles, ZoomIn, Database } from 'lucide-react'
+import { Crop, Frame, PenTool, Play, Plus, Gem, Shapes, PencilRuler, Paintbrush, TextCursor, Type, RotateCw, Scissors, Sparkles, ZoomIn, Database, MoreHorizontal } from 'lucide-react'
 import { ActionContextMenu } from './ActionContextMenu'
 import { clampAnchoredMenu } from './anchored-menu'
 import { getAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
@@ -33,7 +33,7 @@ import { frameSizePresetGate } from './frame-presets'
 import { sketchInsertTools, sketchToolMenu } from './interface-layout'
 import { rememberDocumentEditor } from './sketch-document-editor'
 
-type Menu = 'insert' | 'shapes' | 'group' | 'tools' | 'combine' | 'view'
+type Menu = 'insert' | 'shapes' | 'group' | 'tools' | 'combine' | 'view' | 'overflow'
 export type SketchToolbarGroupKey = 'create' | 'edit' | 'tools' | 'combine' | 'preview'
 type SketchToolbarGroups = Record<SketchToolbarGroupKey, boolean>
 const SKETCH_TOOLBAR_GROUPS_STORAGE_KEY = 'futureox.sketch.toolbar.groups.v1'
@@ -415,6 +415,29 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         onClick={() => { setOpen(null); onPreview?.() }}><Play size={17} /></button>
     </div>
     )}
+    {menu('overflow', label('更多工具', 'More Tools'), <MoreHorizontal size={18}/>, <>
+      {insertMenuItems}
+      {menuTool('cut')}
+      {menuAction('bring-forward', label('向前移动', 'Move Forward'))}
+      {menuAction('send-backward', label('向后移动', 'Move Backward'))}
+      {menuAction('group', text.group)}{menuAction('ungroup', label('取消编组', 'Ungroup'))}
+      {menuAction('auto-layout', label('层叠', 'Stack'))}
+      {menuAction('mask-selection', text.maskGroup)}
+      {menuAction('rotate-copies', label('旋转副本', 'Rotate Copies'))}
+      {menuAction('create-component', componentLabel)}
+      {menuAction('boolean-add', label('添加形状', 'Add Shapes'))}
+      {menuAction('boolean-union', canvasPhrase('union', locale, 'sketch'))}
+      {menuAction('boolean-subtract', canvasPhrase('subtract', locale, 'sketch'))}
+      {menuAction('boolean-intersect', canvasPhrase('intersect', locale, 'sketch'))}
+      {menuAction('boolean-exclude', canvasPhrase('exclude', locale, 'sketch'))}
+      {menuAction('zoom-fit', label('缩放至全部内容', 'Zoom to Fit'))}
+      {menuAction('zoom-selection', label('缩放至选区', 'Zoom to Selection'))}
+      {menuAction('zoom-100', label('实际大小', 'Actual Size'))}
+      {onPreview && <button type="button" role="menuitem" tabIndex={-1} disabled={previewDisabled}
+        onClick={() => { setOpen(null); onPreview() }}>{label('预览', 'Preview')}</button>}
+      {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1}
+        onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data Populate…')}</button>}
+    </>, true, 'sketch-toolbar-overflow')}
     {toolbarMenu && (
       <ActionContextMenu
         className="sketch-toolbar-context-menu"

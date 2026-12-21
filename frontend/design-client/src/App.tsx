@@ -147,6 +147,9 @@ import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { useFigExportReview } from './FigExportReview'
 import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
+import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText } from './sketch-export-failure-text'
+import { bilingual, sketchBakedReadyText, sketchExportPathsReadyText, sketchExportReadyBaseText, sketchImageAppearanceReadyText, sketchNoPageRasterizeError, sketchRasterizedPngText } from './sketch-compat-messages'
+import { DEFAULT_SKETCH_MESH_RASTER_SIZE, sketchExportMeshPresent, useSketchExportReview } from './SketchExportReview'
 import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
@@ -630,6 +633,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [exportRefusalChoice, setExportRefusalChoice] = useState<ExportRefusalChoicePrompt | null>(null)
   const [exportRefusalChoiceBusy, setExportRefusalChoiceBusy] = useState(false)
   const figReview = useFigExportReview(locale)
+  const sketchReview = useSketchExportReview(locale)
   const [sketchImageAppearanceBusy, setSketchImageAppearanceBusy] = useState(false)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)
   useEffect(() => {
@@ -706,8 +710,21 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const sketchDocument = library ? {...request.document,id:library.id} : request.document
     try {
       editor.notify('正在生成 Sketch 兼容文件…', { key: 'sketchExportGenerating' })
-      const { bytes, notices } = await exportSketchReportInWorker(sketchDocument, request.signal)
+      const hasMesh = sketchExportMeshPresent(sketchDocument)
+      let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
+      let report = await exportSketchReportInWorker(sketchDocument, request.signal, { meshRasterSize })
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+      if (report.notices.length || hasMesh) {
+        const choice = await sketchReview.approve(report.notices, request.signal, { hasMesh })
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        if (!choice.approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+        if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
+          meshRasterSize = choice.meshRasterSize
+          report = await exportSketchReportInWorker(sketchDocument, request.signal, { meshRasterSize })
+          if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        }
+      }
+      const { bytes, notices } = report
       const saved = await saveSingleExportBytes(`${request.document.name}.sketch`, bytes, { locale })
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
       if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
@@ -718,20 +735,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const grid=nodes.some(node=>node.layout?.mode==='grid')
       const paths=nodes.some(node=>node.instance && Object.values(node.instance.overrides)
         .some(fields=>fields.network || fields.vectorGeometry))
+      const noticesText = notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''
       if (paths) {
-        editor.notify(locale==='en'
-          ? 'Sketch displays the component source path. Reopen this file in Futureox to restore instance point edits. ' +
-            (grid ? 'Grid positions are static. ' : '') + 'Keep a .fd copy for full precision.'
-          : 'Sketch 显示主组件路径。用 Futureox 重新打开可恢复实例的矢量点编辑。' +
-            (grid ? '网格以当前位置导出。' : '') + '请保留 .fd 副本以保存完整精度。')
+        notifySketchReady(sketchExportPathsReadyText(grid, locale) + noticesText)
       } else if (grid) {
-        editor.notify('Sketch 兼容文件已生成。网格以当前位置导出，请保留 .fd 文件以继续编辑网格。', { key: 'sketchExportReadyStaticGrid' })
+        const message = sketchExportReadyBaseText('grid', locale) + noticesText
+        if (notices.length) notifySketchReady(message)
+        else editor.notify(message, { key: 'sketchExportReadyStaticGrid' })
+      } else if (notices.length) {
+        notifySketchReady(sketchExportReadyBaseText('notices', locale) + noticesText)
       } else {
-        editor.notify('Sketch 兼容文件已生成；完整编辑信息请同时保留 .fd 文件', { key: 'sketchExportReadyCompatibility' })
-      }
-      if (notices.length) {
-        const { sketchExportNoticeText } = await import('./sketch-export-failure-text')
-        editor.notify(notices.map(notice => sketchExportNoticeText(notice, locale)).join(' '))
+        editor.notify(sketchExportReadyBaseText('plain', locale), { key: 'sketchExportReadyCompatibility' })
       }
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
@@ -744,32 +758,24 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             version: editor.state.version,
           })
         } else {
-          const message = String(error)
-          const slot = /Sketch export cannot preserve assigned component slots on instance `([^`]+)`/.exec(message)
-          const layer = slot && request.document.nodes[slot[1]]
-          const { sketchExportBakeableRefusal, sketchExportFailureNotice, sketchExportFailureText } = await import('./sketch-export-failure-text')
-          const localized = sketchExportFailureText(error, locale)
-          if (sketchExportBakeableRefusal(error)) {
+          const localized = sketchExportFailureText(error, locale, id => request.document.nodes[id]?.name)
+          const fallback = sketchExportFallbackKind(error)
+          if (fallback) {
             desktopPet.event('error')
             setExportRefusalChoice({
               kind: 'sketch',
+              fallback,
               document: sketchDocument,
+              pageId: request.document.pages.some(page => page.id === editor.state.page) ? editor.state.page : request.document.pages[0]?.id,
               label: request.document.name,
               session: editor.sessionGeneration,
               version: editor.state.version,
               reason: localized ?? sketchExportFailureNotice(error, locale),
+              blockedLayers: sketchExportBlockedLayers(error, request.document, locale),
             })
             return
           }
-          if (layer && !localized) {
-            desktopPet.event('error')
-            editor.notify(`Sketch 文件无法保存“${layer.name}”的插槽内容。请保存 .fd 副本以保留这些图层。`, {
-              key: 'sketchExportFailed',
-              error: `Sketch cannot save the content assigned to a slot in “${layer.name}”. Save a .fd copy to keep it.`,
-            })
-          } else {
-            await notifySketchExportFailure(error)
-          }
+          notifySketchExportFailure(error)
         }
       } else notifyDiscardedExport(request.signal.aborted)
     }
@@ -797,9 +803,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
       if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
       setSketchImageAppearance(current => current === prompt ? {...current, completed: affectedLayers} : current)
-      editor.notify(locale === 'en'
-        ? `Sketch appearance copy generated for ${affectedLayers.length} layer(s); the editable source is unchanged.`
-        : `已为 ${affectedLayers.length} 个图层生成 Sketch 保留外观副本；可编辑源文档保持不变。`)
+      notifySketchReady(sketchImageAppearanceReadyText(affectedLayers.length, locale))
       desktopPet.event('export')
       trace.result(ActionOutcome.observed)
     } catch (error) {
@@ -811,6 +815,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       setSketchImageAppearanceBusy(false)
       trace.finish()
     }
+  }
+  /** Successful Sketch flows carry their full localized sentence (including
+   * per-layer notices) so the English status presentation never drops details. */
+  function notifySketchReady(message: string) {
+    editor.notify(message, { key: 'sketchExportReadyNotices', error: message })
   }
   /** A failed Sketch export must remain visible until the user acts, even when
    * the worker/kernel error is not a known refusal token. */
@@ -919,9 +928,38 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         desktopPet.event('export')
         const summary = locale === 'en' ? 'Compatibility .fig copy exported.' : '已导出兼容 .fig 副本。'
         editor.notify(omittedPresetFormats.length ? figPresetOmissionMessage(omittedPresetFormats, locale) : summary)
-      } else {
-        const { bytes, baked } = await exportSketchBakedInWorker(prompt.document, request.signal)
+      } else if (prompt.fallback === 'rasterize-png') {
+        const pageId = prompt.pageId && prompt.document.pages.some(page => page.id === prompt.pageId)
+          ? prompt.pageId : prompt.document.pages[0]?.id
+        if (!pageId) throw new Error(sketchNoPageRasterizeError(locale))
+        const { exportImage } = await import('./export')
+        const asset = await exportImage(prompt.document, pageId, 'png', 1, undefined, request.signal)
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        const png = new Uint8Array(await asset.blob.arrayBuffer())
+        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.png`, png, { locale, mimeType: 'image/png' })
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+        if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
+        trace.result(ActionOutcome.observed)
+        desktopPet.event('export')
+        setExportRefusalChoice(null)
+        notifySketchReady(sketchRasterizedPngText(saved.displayName || 'PNG', locale))
+      } else {
+        const hasMesh = sketchExportMeshPresent(prompt.document)
+        let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
+        let report = await exportSketchBakedInWorker(prompt.document, request.signal, { meshRasterSize })
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        if (report.notices.length || hasMesh) {
+          const choice = await sketchReview.approve(report.notices, request.signal, { hasMesh })
+          if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+          if (!choice.approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+          if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
+            meshRasterSize = choice.meshRasterSize
+            report = await exportSketchBakedInWorker(prompt.document, request.signal, { meshRasterSize })
+            if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+          }
+        }
+        const { bytes, baked, notices } = report
         const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.sketch`, bytes, { locale })
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
         if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
@@ -929,9 +967,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         trace.result(ActionOutcome.observed)
         desktopPet.event('export')
         setExportRefusalChoice(null)
-        editor.notify(locale === 'en'
-          ? `Sketch copy exported with ${baked} geometry item(s) baked into editable vectors; the editable source document is unchanged.`
-          : `已导出 Sketch 副本，并把 ${baked} 处几何烘焙为可编辑矢量；可编辑源文档保持不变。`)
+        const noticesText = notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''
+        notifySketchReady(sketchBakedReadyText(baked, locale) + noticesText)
       }
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
@@ -4358,7 +4395,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onEditSpecification={openSpecification} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed} inspectorVisible={!chromeCollapsed && showInspector} checkVisual={checkVisual}
-            onPreviewFlow={handlePreviewFlow}
+            onPreviewFlow={uiMode === 'sketch' ? requestSketchPreview : handlePreviewFlow}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
             onSelectSourcePoint={source?.selectMaterialAt} onInteractSourcePoint={source?.interactCanvasPoint} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}
             startupPreview={desktopSession?.workspaceVisitPreview(s.doc) ?? startupPreview}
@@ -4436,6 +4473,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'sketch' && <SketchSmartLayoutDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchDetachDialog editor={editor} />}
       {figReview.dialog}
+      {sketchReview.dialog}
       {sketchImageAppearance && <SketchImageAppearanceDialog prompt={sketchImageAppearance}
         busy={sketchImageAppearanceBusy} onCancel={() => setSketchImageAppearance(null)}
         onConfirm={() => void generateSketchImageAppearanceExport(sketchImageAppearance)} />}

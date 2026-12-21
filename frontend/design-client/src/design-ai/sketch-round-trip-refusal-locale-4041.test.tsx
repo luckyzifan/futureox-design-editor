@@ -77,10 +77,10 @@ test('#4041 a refusal without catalogued wording still drops the JSON wrapper an
     throw new AutomationError('unsupported_fidelity', 'The shared Sketch codec could not export this document', { reason })
   })
   const dialog = sketchExportFailureNotice(new Error(reason), 'zh-CN')
-  expect(sketchExportFailureText(new Error(reason), 'zh-CN')).toBeUndefined()
+  expect(sketchExportFailureText(new Error(reason), 'zh-CN')).toContain('Frame A')
   const detail = sketchRoundTripGaps(scaledDocument(), 'zh-CN').gaps[0].detail
   expect(detail).toBe(`Sketch 往返被真实编码器拒绝：${dialog}`)
-  expect(detail).toContain('non-destructive repeated transforms on layer `Frame A`')
+  expect(detail).toContain('无法导出 Sketch')
   expect(detail).not.toMatch(RAW)
 })
 

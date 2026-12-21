@@ -1,4 +1,5 @@
 import { useInterfaceText } from './interface-preference'
+import { sketchDatasetCountLabel, sketchDatasetOriginLabel } from './sketch-compat-messages'
 import { platformModifierText, type InterfaceMessageKey } from './interface-messages'
 import { shortcutPlatform } from './shortcut-profiles'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome } from './canvas-action-diagnostics'
@@ -27,6 +28,7 @@ import { SketchLibrariesManager } from './SketchLibrariesManager'
 import { ColorInput } from './ColorInput'
 import { AppSelect } from './AppSelect'
 import { requestSettingsSection, subscribeSettingsSection, type SettingsSection } from './settings-section'
+import { listSketchDatasets } from './sketch-data'
 import './settings-dialog.css'
 
 export { requestSettingsSection, subscribeSettingsSection, type SettingsSection }
@@ -62,10 +64,12 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
         ...commonSections.slice(0, 2),
         { id: 'layers', label: 'layersTab' },
         { id: 'libraries', label: 'librariesTab' },
+        { id: 'data', label: 'dataTab' },
         ...commonSections.slice(2),
       ]
     : [...commonSections]
   const state = useEditorPanelSlice(editor, panel => ({
+    doc: panel.doc,
     scrollWheelZoom: panel.scrollWheelZoom,
     snap: panel.snap,
     snapPixels: panel.snapPixels,
@@ -533,6 +537,19 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <p id={`${id}-guide-color-help`} className="settings-help">{text.sketchGuideColorHelp}</p>
             </div>}
           </section>
+          {uiMode === 'sketch' && <section role="tabpanel" id={`${id}-panel-data`} aria-labelledby={`${id}-tab-data`} hidden={section !== 'data'} data-testid="sketch-data-settings-panel">
+            <div className="settings-card">
+              <h3>{text.dataTab}</h3>
+              <p className="settings-help">{text.dataSettingsHelp}</p>
+              <ul className="sketch-data-settings-list">
+                {listSketchDatasets(state.doc, locale).map(dataset => <li key={dataset.id} data-dataset-id={dataset.id}>
+                  <strong>{dataset.name}</strong>{' · '}
+                  {sketchDatasetCountLabel(dataset.kind, dataset.kind === 'json' ? (dataset.records?.length ?? 0) : dataset.items.length, locale)}
+                  {` · ${sketchDatasetOriginLabel(dataset.builtin, locale)}`}
+                </li>)}
+              </ul>
+            </div>
+          </section>}
           <section role="tabpanel" id={`${id}-panel-exports`} aria-labelledby={`${id}-tab-exports`} hidden={section !== 'exports'}>
             <div className="settings-card">
               <ExportPresetsManager />

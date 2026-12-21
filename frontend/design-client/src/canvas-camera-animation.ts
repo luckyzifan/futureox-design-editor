@@ -16,14 +16,18 @@ const runs = new WeakMap<Editor, Run>()
 const finite = (view: View) => Number.isFinite(view.x) && Number.isFinite(view.y) && Number.isFinite(view.zoom) && view.zoom > 0
 const same = (a: View, b: View) => a.x === b.x && a.y === b.y && a.zoom === b.zoom
 
-/** Geometric zoom interpolation keeps the perceived rate even; pan stays linear. */
+/** Linear zoom + pan interpolation keeps every world point's screen path a
+ * straight line toward its destination (no curved geometric-zoom arc), matching
+ * Sketch's anchor-based zoom animation. */
 export function cameraAtAnimationProgress(from: View, to: View, progress: number): View {
   const t = Math.max(0, Math.min(1, progress))
+  if (t === 0) return { ...from }
+  if (t === 1) return { ...to }
   const eased = 1 - Math.pow(1 - t, 3)
   return {
     x: from.x + (to.x - from.x) * eased,
     y: from.y + (to.y - from.y) * eased,
-    zoom: from.zoom * Math.pow(to.zoom / from.zoom, eased),
+    zoom: from.zoom + (to.zoom - from.zoom) * eased,
   }
 }
 

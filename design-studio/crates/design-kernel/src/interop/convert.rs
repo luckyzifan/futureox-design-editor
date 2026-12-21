@@ -57,6 +57,7 @@ pub enum Error {
     Io(String),
     UnsupportedFigPlatform,
     Unsupported(String),
+    SketchRefusal(sketch_export_compat::SketchExportRefusal),
     Fig2Sketch(String),
     Pdf(String),
     InvalidDocument(String),
@@ -79,6 +80,9 @@ impl std::fmt::Display for Error {
             Error::Pdf(m) => write!(f, "pdf import failed: {m}"),
             Error::InvalidDocument(m) => write!(f, "invalid imported document: {m}"),
             Error::Unsupported(m) => write!(f, "unsupported lossless conversion: {m}"),
+            Error::SketchRefusal(refusal) => {
+                write!(f, "unsupported lossless conversion: {refusal}")
+            }
         }
     }
 }
@@ -4246,6 +4250,12 @@ pub use sketch_symbols::{
 };
 #[path = "sketch_export.rs"]
 mod sketch_export;
+#[path = "sketch_export_compat.rs"]
+mod sketch_export_compat;
+#[path = "sketch_export_bake.rs"]
+mod sketch_export_bake;
+pub(crate) use sketch_export_compat::SketchExportRefusal;
+pub use sketch_export_compat::SketchExportOptions;
 pub(crate) use sketch_export::text_layout_signature;
 #[allow(unused_imports)]
 use sketch_export::*;
@@ -4258,7 +4268,10 @@ pub use sketch_export::{
     validate_sketch_new_layer_for_source_save, validate_sketch_new_layer_in_source,
     validate_sketch_new_layer_in_source_with_presets,
 };
-pub use sketch_export::{export_fig, export_sketch, export_sketch_baked, export_sketch_report};
+pub use sketch_export::{
+    export_fig, export_sketch, export_sketch_baked, export_sketch_baked_report,
+    export_sketch_report, export_sketch_report_with_options, export_sketch_with_options,
+};
 #[path = "sketch_image_appearance.rs"]
 mod sketch_image_appearance;
 pub use sketch_image_appearance::{

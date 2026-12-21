@@ -14,9 +14,9 @@ import { prototypeArrowPoints } from './canvas-navigation'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { editablePrototypeWireInteractions } from './prototype'
 
-export function PrototypeFlowBadges({ document, page, entries, view, size, locale, onPreview }: {
+export function PrototypeFlowBadges({ document, page, entries, view, size, locale, onPreview, sketch = false }: {
   document: DesignDocument; page: string; entries: readonly SceneEntry[]; view: CanvasCamera
-  size: CanvasSize; locale: string; onPreview: (startNode: string) => void
+  size: CanvasSize; locale: string; onPreview: (startNode: string) => void; sketch?: boolean
 }) {
   const flows = useMemo(() => prototypeFlowsOnPage(document, page), [document, page])
   if (!flows.length) return null
@@ -33,8 +33,8 @@ export function PrototypeFlowBadges({ document, page, entries, view, size, local
         ? Math.max(8, Math.min(bottom - 28, Math.max(8, point.y + 18)))
         : Math.min(point.y - 35, Math.max(8, size.height - 32))
       const label = locale === 'en' ? `Preview ${flow.name}` : `预览 ${flow.name}`
-      return <button key={flow.id} type="button" className="prototype-flow-badge" data-testid="prototype-flow-badge"
-        aria-label={label} title={label} style={{ left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }} onClick={() => onPreview(flow.startNode)}>
+      return <button key={flow.id} type="button" className={sketch ? 'prototype-flow-badge sketch-flow-capsule' : 'prototype-flow-badge'}
+        data-testid="prototype-flow-badge" aria-label={label} title={label} style={{ left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }} onClick={() => onPreview(flow.startNode)}>
         <Play size={11} aria-hidden="true" /><span>{flow.name}</span>
       </button>
     })}

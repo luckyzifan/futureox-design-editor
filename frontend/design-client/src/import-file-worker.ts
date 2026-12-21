@@ -174,10 +174,11 @@ export function exportSketchInWorker(document: DesignDocument, signal?: AbortSig
 /** Compatibility export that also returns the per-layer lossy notices the
  * encoder recorded (`Sketch: fill-diamond->radial`), so the desktop export
  * worker reports the same specific loss the MCP path re-derives on re-import. */
-export function exportSketchReportInWorker(document: DesignDocument, signal?: AbortSignal):
+export function exportSketchReportInWorker(document: DesignDocument, signal?: AbortSignal, options?: { meshRasterSize?: number }):
   Promise<{ bytes: Uint8Array; notices: string[] }> {
   const maxBytes = exportByteLimit()
-  return runFileWorker({ format: 'sketch-export-report', document }, [], 'Sketch 导出', (message) => {
+  const meshRasterSize = options?.meshRasterSize
+  return runFileWorker({ format: 'sketch-export-report', document, ...(meshRasterSize === undefined ? {} : { meshRasterSize }) }, [], 'Sketch 导出', (message) => {
     const bytes = exportBytes(message, maxBytes, 'Sketch')
     const notices = message.notices
     if (!Array.isArray(notices) || notices.length > 64 ||
@@ -189,15 +190,20 @@ export function exportSketchReportInWorker(document: DesignDocument, signal?: Ab
 
 /** Explicit vector-baking export; the default export keeps refusing and the
  * source document is never mutated. */
-export function exportSketchBakedInWorker(document: DesignDocument, signal?: AbortSignal):
-  Promise<{ bytes: Uint8Array; baked: number }> {
+export function exportSketchBakedInWorker(document: DesignDocument, signal?: AbortSignal, options?: { meshRasterSize?: number }):
+  Promise<{ bytes: Uint8Array; baked: number; notices: string[] }> {
   const maxBytes = exportByteLimit()
-  return runFileWorker({ format: 'sketch-export-baked', document }, [], 'Sketch 烘焙导出', (message) => {
+  const meshRasterSize = options?.meshRasterSize
+  return runFileWorker({ format: 'sketch-export-baked', document, ...(meshRasterSize === undefined ? {} : { meshRasterSize }) }, [], 'Sketch 烘焙导出', (message) => {
     const bytes = exportBytes(message, maxBytes, 'Sketch')
     const baked = message.baked
     if (typeof baked !== 'number' || !Number.isSafeInteger(baked) || baked < 0)
       throw new Error('Sketch 烘焙导出诊断无效')
-    return { bytes, baked }
+    const notices = message.notices ?? []
+    if (!Array.isArray(notices) || notices.length > 64 ||
+        notices.some(notice => typeof notice !== 'string' || notice.length > 256))
+      throw new Error('Sketch 导出损失提示无效')
+    return { bytes, baked, notices: notices as string[] }
   }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
