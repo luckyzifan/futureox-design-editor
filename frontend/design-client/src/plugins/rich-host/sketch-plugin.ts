@@ -1464,7 +1464,16 @@ function __createSketchRuntime(figma) {
       get type() { return sketchTypeOf(node) },
       get isSection() { return node.type === 'SECTION' },
       get name() { return node.name },
-      set name(v) { node.name = String(v) },
+      set name(v) {
+        if (node.type === 'INSTANCE' && v === undefined) throw new Error('invalid_value: Sketch symbol instance name must be defined')
+        node.name = String(v)
+      },
+      get master() {
+        if (node.type !== 'INSTANCE') return undefined
+        const reference = node.mainComponent
+        const master = reference && figma.getNodeById(reference.id)
+        return master && master.type === 'COMPONENT' ? wrapLayer(master) : undefined
+      },
       get hidden() { return !node.visible },
       set hidden(v) { node.visible = !v },
       get locked() { return !!node.locked },
