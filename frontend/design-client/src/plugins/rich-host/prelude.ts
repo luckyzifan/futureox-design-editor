@@ -91,12 +91,6 @@ function relaunchMethods(scope, id) {
     setRelaunchData: function (data) { host('relaunchDataSet', { scope: scope, id: id, data: data }) },
   }
 }
-function resolveChildInsertIndex(length, current, index) {
-  if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0)
-    throw new Error('invalid_value: index must be a non-negative integer')
-  if (index > length) throw new Error('invalid_value: index must be between 0 and ' + length)
-  return current >= 0 && index > current ? index - 1 : index
-}
 function pageProxy(id) {
   if (pageProxies.has(id)) return pageProxies.get(id)
   const data = pluginDataMethods('page', id)
@@ -123,11 +117,7 @@ function pageProxy(id) {
       else host('selection', { ids: ids, pageId: id })
     },
     appendChild: function (child) { host('move', { id: child.id, parentId: id }); return child },
-    insertChild: function (index, child) {
-      const children = pageRecord(id).childIds
-      host('move', { id: child.id, parentId: id, index: resolveChildInsertIndex(children.length, children.indexOf(child.id), index) })
-      return child
-    },
+    insertChild: function (index, child) { host('move', { id: child.id, parentId: id, index: index }); return child },
     findAll: function (callback) { return findAll(id, callback) },
     findOne: function (callback) { return findOne(id, callback) },
     findAllWithCriteria: function (criteria) { return findAll(id, function (node) { return criteriaMatch(criteria, node) }) },
