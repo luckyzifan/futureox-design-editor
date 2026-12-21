@@ -92,5 +92,8 @@ mod vector_svg_wave_1218;
 #[path = "sketch_instance_fig_roundtrip_3782_3765.rs"]
 mod sketch_instance_fig_roundtrip_3782_3765;
 
+#[path = "sketch_fidelity_4622_4660.rs"]
+mod sketch_fidelity_4622_4660;
+
 #[path = "sketch_layout_parity_4615_4619.rs"]
 mod sketch_layout_parity_4615_4619;

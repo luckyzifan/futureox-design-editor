@@ -343,6 +343,11 @@ contextBridge.exposeInMainWorld(
         value => !!value && typeof value === 'object' && !!value.pluginDrop && Array.isArray(value.pluginDrop.items)),
       onUiClosed: callback => subscribe('design-desktop:plugin-ui-closed', callback,
         value => !!value && value.closed === true),
+      onUiNotice: callback => subscribe('design-desktop:plugin-ui-notice', callback,
+        value => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          typeof value.kind === 'string' &&
+          ['network-blocked', 'download-saved', 'download-cancelled', 'download-rejected'].includes(value.kind) &&
+          (value.filename === undefined || (typeof value.filename === 'string' && value.filename.length <= 200))),
       onLaunch: callback => subscribe('design-desktop:plugin-launch', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) && typeof value.grant === 'string' &&
           /^[0-9a-f-]{36}$/.test(value.grant) && Object.keys(value).length === 1),
@@ -712,7 +717,14 @@ contextBridge.exposeInMainWorld(
           'sketch-viewport-frame', 'sketch-viewport-custom', 'sketch-scroll-fixed', 'sketch-visibility-show',
           'sketch-visibility-hide', 'sketch-visibility-toggle', 'sketch-visibility-hover', 'sketch-visibility-press',
           'sketch-visibility-both', 'sketch-remove-interaction',
-          'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype', 'reclaim-memory'].includes(value),
+          'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype', 'reclaim-memory',
+          'show-version-history', 'save-version-history', 'open-layer-find', 'find-and-replace', 'set-default-properties', 'select-none', 'select-variant', 'copy-as-text',
+          'figma-width-hug', 'figma-width-fill', 'figma-height-hug', 'figma-height-fill', 'toggle-aspect-ratio-lock', 'convert-section', 'convert-frame', 'convert-group',
+          'rotate-180', 'rotate-90-left', 'rotate-90-right', 'remove-fill', 'remove-stroke', 'hide-other-layers', 'collapse-layers',
+          'pack-horizontal', 'pack-vertical', 'distribute-left', 'distribute-horizontal-centers', 'distribute-right', 'distribute-top', 'distribute-vertical-centers', 'distribute-bottom',
+          'increase-font-weight', 'decrease-font-weight', 'increase-line-height', 'decrease-line-height', 'text-direction-ltr', 'text-direction-rtl', 'text-create-link',
+          'toggle-show-slices', 'toggle-frame-outlines', 'minimize-ui', 'toggle-dev-mode',
+          'toggle-keep-tool-selected', 'toggle-right-click-pan'].includes(value),
       ),
   }),
 )

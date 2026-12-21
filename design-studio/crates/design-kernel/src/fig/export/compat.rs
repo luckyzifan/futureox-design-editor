@@ -1,37 +1,47 @@
-use super::{Document, fig_hidden_sketch_outline};
 use super::super::blank_paint;
-use super::override_path::{instance_override_swaps, resolve_override_template};
 use super::easing;
+use super::override_path::{instance_override_swaps, resolve_override_template_lazy};
+use super::{
+    Document, fig_hidden_sketch_outline, is_fig_source_repeat, is_fig_source_text_path,
+    is_fig_source_vector_brush,
+};
 use crate::prototype::Action;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 fn discard_unresolved_instance_overrides(doc: &mut Document) -> bool {
-    let ids: Vec<String> = doc.nodes.keys().cloned().collect();
-    let mut discarded = false;
-    for id in ids {
-        let unresolved: Vec<String> = {
-            let Some(node) = doc.nodes.get(&id) else {
-                continue;
-            };
+    let mut to_remove: Vec<(String, Vec<String>)> = Vec::new();
+    {
+        let mut templates = HashMap::new();
+        for (id, node) in doc.nodes.iter() {
             let Some(instance) = node.instance.as_ref() else {
                 continue;
             };
-            if !doc.nodes.contains_key(&instance.component_id) {
+            if instance.overrides.is_empty() || !doc.nodes.contains_key(&instance.component_id) {
                 continue;
             }
             let swaps = instance_override_swaps(&instance.overrides);
-            instance
+            let unresolved: Vec<String> = instance
                 .overrides
                 .keys()
                 .filter(|path| {
-                    resolve_override_template(doc, &instance.component_id, path, &swaps).is_none()
+                    resolve_override_template_lazy(
+                        doc,
+                        &mut templates,
+                        &instance.component_id,
+                        path,
+                        &swaps,
+                    )
+                    .is_none()
                 })
                 .cloned()
-                .collect()
-        };
-        if unresolved.is_empty() {
-            continue;
+                .collect();
+            if !unresolved.is_empty() {
+                to_remove.push((id.clone(), unresolved));
+            }
         }
+    }
+    let discarded = !to_remove.is_empty();
+    for (id, unresolved) in to_remove {
         if let Some(instance) = doc
             .nodes
             .get_mut(&id)
@@ -40,7 +50,6 @@ fn discard_unresolved_instance_overrides(doc: &mut Document) -> bool {
             for path in unresolved {
                 instance.overrides.remove(&path);
             }
-            discarded = true;
         }
     }
     discarded
@@ -126,33 +135,51 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
     {
         discarded.insert("discarded-display-p3-compositing-space".to_owned());
     }
-    let discard_effects =
-        |effects: &mut Vec<crate::scene::Effect>, discarded: &mut BTreeSet<String>| {
-            effects.retain(|effect| {
-                let note = match effect.kind.as_str() {
-                    "motion-blur" => "discarded-motion-blur-effect",
-                    "zoom-blur" => "discarded-zoom-blur-effect",
-                    "color-controls" => "discarded-color-controls-effect",
-                    _ => return true,
-                };
-                discarded.insert(note.to_owned());
-                false
-            });
-        };
+    let discard_effects = |effects: &mut Vec<crate::scene::Effect>,
+                           discarded: &mut BTreeSet<String>| {
+        effects.retain(|effect| {
+            let note = match effect.kind.as_str() {
+                "motion-blur" => "discarded-motion-blur-effect",
+                "zoom-blur" => "discarded-zoom-blur-effect",
+                "color-controls" => "discarded-color-controls-effect",
+                _ => return true,
+            };
+            discarded.insert(note.to_owned());
+            false
+        });
+    };
     if let Some(system) = &mut doc.design_system {
         for style in system.styles.values_mut() {
             discard_effects(&mut style.effects, &mut discarded);
         }
     }
+    let keep_draw_brushes: HashSet<String> = doc
+        .nodes
+        .iter()
+        .filter(|(_, n)| is_fig_source_vector_brush(doc, n))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let keep_draw_text_paths: HashSet<String> = doc
+        .nodes
+        .iter()
+        .filter(|(_, n)| is_fig_source_text_path(doc, n))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let keep_draw_repeats: HashSet<String> = doc
+        .nodes
+        .iter()
+        .filter(|(_, n)| is_fig_source_repeat(doc, n))
+        .map(|(id, _)| id.clone())
+        .collect();
     for node in doc.nodes.values_mut() {
         discard_effects(&mut node.effects, &mut discarded);
-        if node.vector_brush.take().is_some() {
+        if !keep_draw_brushes.contains(&node.id) && node.vector_brush.take().is_some() {
             discarded.insert("discarded-vector-brush".to_owned());
         }
-        if node.text_path.take().is_some() {
+        if !keep_draw_text_paths.contains(&node.id) && node.text_path.take().is_some() {
             discarded.insert("discarded-text-path".to_owned());
         }
-        if node.repeat.take().is_some() {
+        if !keep_draw_repeats.contains(&node.id) && node.repeat.take().is_some() {
             discarded.insert("discarded-repeat".to_owned());
         }
         if node.connector.take().is_some() {
@@ -258,4 +285,3 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
     }
     discarded
 }
-

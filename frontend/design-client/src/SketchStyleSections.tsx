@@ -585,24 +585,22 @@ export function SketchStyleSections({
                   <Minus size={15} />
                 </button>
               )}
-              <button
-                type="button"
-                aria-label={removeStacks ? (en ? 'Remove blur' : '移除模糊') : (en ? 'Add blur' : '添加模糊')}
-                title={removeStacks ? (en ? 'Remove blur' : '移除模糊') : (en ? 'Add blur' : '添加模糊')}
-                disabled={removeStacks ? !blurs.length : n.effects.length >= 16 || !canAddSketchEffect('gaussian-blur', n.effects)}
-                onClick={() => {
-                  if (removeStacks) {
+              {removeStacks && (
+                <button
+                  type="button"
+                  aria-label={en ? 'Remove blur' : '移除模糊'}
+                  title={en ? 'Remove blur' : '移除模糊'}
+                  disabled={!blurs.length}
+                  onClick={() => {
                     onEditBlur?.(null)
                     update(target => {
                       filterEffectRows(target, item => !SKETCH_BLUR_FAMILY.has(item.kind))
                     }, '移除模糊')
-                  } else {
-                    addBlurKind('gaussian-blur')
-                  }
-                }}
-              >
-                {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
-              </button>
+                  }}
+                >
+                  <Minus size={15} />
+                </button>
+              )}
               <AppSelect
                 ariaLabel={tr('添加效果')}
                 value=""

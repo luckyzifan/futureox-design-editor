@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AppSelect } from './AppSelect'
+import { DraftInput } from './DraftInput'
 import { usePropertyText } from './property-interface-messages'
 import type { Editor } from './engine'
-import type { DesignNode, ExportSetting } from './model'
+import { exportSuffixHasForbiddenCharacters, type DesignNode, type ExportSetting } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { isEffectivelyLocked } from './layer-lock'
 import { ExportOwner, commitExportEdits } from './export-ownership'
@@ -30,7 +31,7 @@ import {
   nextFigmaExportSuffix,
 } from './layer-export-choices'
 
-const MULTI_EXPORT_FORMATS: readonly ExportSetting['format'][] = ['png', 'svg', 'pdf']
+const MULTI_EXPORT_FORMATS: readonly ExportSetting['format'][] = ['png', 'jpeg', 'svg', 'pdf']
 const EXECUTABLE_FORMATS = new Set<string>(['png', 'svg', 'jpeg', 'jpg', 'webp', 'avif', 'pdf', 'pdf-vector', 'tiff', 'heic'])
 
 /** Multi-selection export section: shared preset rows with per-row format
@@ -78,7 +79,10 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
     const formatMixed = formats.length > 1
     const sizeIds = [...new Set(entries.map(entry => exportScalePresetId(readSketchExportSize(doc, entry.node, index))))]
     const scaleText = sizeIds.length === 1 ? sizeIds[0] : undefined
-    return { index, entries, format, formatMixed, scaleText }
+    const suffixes = [...new Set(entries.map(entry => entry.setting.suffix))]
+    const suffix = suffixes.length === 1 ? suffixes[0] : ''
+    const suffixMixed = suffixes.length > 1
+    return { index, entries, format, formatMixed, scaleText, suffix, suffixMixed }
   })
   const anySettings = currentNodes.some(node => (node.exportSettings?.length ?? 0) > 0)
   const missingSettings = currentNodes.some(node => !node.exportSettings?.length)
@@ -103,6 +107,13 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
         setting.suffix = nextFigmaExportSuffix(setting.suffix, previousSize, fixed)
       }
     }, '修改图层导出格式')
+  }
+  const applySuffix = (index: number, nextSuffix: string) => {
+    editor.updateProperties(ids, node => {
+      const setting = node.exportSettings?.[index]
+      if (!setting) return
+      setting.suffix = nextSuffix
+    }, '修改图层导出后缀')
   }
   const removeSetting = (index: number) => {
     if (!commitPendingEdits(editor)) return
@@ -169,7 +180,7 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
   return <section aria-label={tr('图层导出设置')} data-property-section="export">
     <h3>{tr('导出')}</h3>
     <div className="selection-actions multi-export-actions">
-      {sketch && <AppSelect
+      <AppSelect
         ariaLabel={en ? 'Export presets for selection' : '所选图层导出预设'}
         value=""
         minMenuWidth={200}
@@ -189,7 +200,7 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
             editor.updateProperties(ids, (node, doc) => applySketchExportPreset(doc, node, presetId as SketchExportPresetId), '应用导出预设')
           }
         }}
-      />}
+      />
       <AppSelect
         ariaLabel={en ? 'Export scale for selection' : '所选图层导出倍率'}
         value=""
@@ -238,12 +249,22 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
         const value = row.formatMixed ? '' : (row.format ?? '')
         const formatOptions = [
           ...(row.formatMixed ? [{ value: '', label: tr('混合'), disabled: true }] : []),
-          ...MULTI_EXPORT_FORMATS.map(format => ({ value: format, label: format.toUpperCase() })),
+          ...MULTI_EXPORT_FORMATS.map(format => ({ value: format, label: layerExportFormatLabel(format, !sketch, tr) })),
           ...(row.format && !MULTI_EXPORT_FORMATS.includes(row.format)
             ? [{ value: row.format, label: layerExportFormatLabel(row.format, !sketch, tr) }] : []),
         ]
         return <div className="multi-export-row" role="listitem" key={row.index} data-testid={`multi-export-setting-${row.index}`}>
           <span className="multi-export-name">{indexed('预设', 'Preset', row.index)}</span>
+          <DraftInput
+            className="multi-export-suffix"
+            aria-label={indexed('导出后缀', 'Export suffix', row.index)}
+            data-testid={`multi-export-suffix-${row.index}`}
+            placeholder={row.suffixMixed ? tr('混合') : tr('后缀')}
+            value={row.suffix}
+            disabled={busy || locked}
+            validate={v => v.length <= 80 && !exportSuffixHasForbiddenCharacters(v)}
+            onCommit={next => applySuffix(row.index, next)}
+          />
           <AppSelect
             ariaLabel={indexed('导出格式', 'Export format', row.index)}
             value={value}

@@ -93,8 +93,10 @@ import { setMaskMode } from './mask-mode'
 import { deleteAndHealSelection, joinFigmaVectorEndpoints, requestFigmaVectorOperation, smoothJoinSelection, splitVectorSelection } from './figma-vector-menu'
 import { moveSketchLayersToFrame, promoteSketchLayers } from './sketch-hierarchy-commands'
 import { allowSketchLayerRename, sketchComponentAction } from './sketch-variants'
-import { sketchDefaultStyle } from './sketch-default-style'
-import { SKETCH_SECTION_PADDING } from './sketch-sections'
+import { figmaDefaultStyle, sketchDefaultStyle } from './sketch-default-style'
+import { canChangeSketchContainer, SKETCH_SECTION_PADDING } from './sketch-sections'
+import { arrangePatches, type ArrangeCommand } from './align-engine'
+import { applyNodeSizing } from './layout-sizing'
 import { changeSketchContainerType, convertPageGroupsToFrames } from './sketch-container-commands'
 import { isMultiFrameSelection, multiFrameLocalTransform } from './multi-edit'
 import { requestSketchSend, sendCommands, type SendCommand } from './sketch-send'
@@ -274,6 +276,16 @@ type SketchLayerMenuCommand = 'sketch-clip-content'
 type SketchStyleEffectCommand = 'sketch-add-fade' | 'sketch-add-glass' | 'sketch-add-layer-blur' | 'sketch-add-background-blur' | 'sketch-add-motion-zoom-blur'
 type VectorFillRuleCommand = 'fill-rule-evenodd' | 'fill-rule-nonzero'
 type FigmaDesktopMenuCommand = 'figma-show-comments' | 'toggle-mask-outlines' | 'accessibility-settings' | 'sketch-text-on-path' | 'detach-text-on-path' | 'go-to-main-component' | 'suggest-auto-layout' | 'copy-link' | 'reset-instance' | 'push-instance-changes' | 'combine-variants' | 'export-selected' | 'toggle-layout-grids' | 'toggle-rulers' | 'toggle-lock-guides' | 'reset-ruler-origin' | 'page-setup' | 'print-document' | 'resize-to-original-size' | 'edit-bitmap' | 'toggle-visibility' | 'toggle-lock' | 'tidy-up' | 'text-bold' | 'text-italic' | 'text-underline' | 'text-strikethrough' | 'text-align-left' | 'text-align-center' | 'text-align-right' | 'text-align-justify' | 'simplify-vector' | 'offset-vector' | 'smooth-join' | 'delete-and-heal' | 'split-vector' | 'check-designs'
+  | 'pack-horizontal' | 'pack-vertical'
+  | 'distribute-left' | 'distribute-horizontal-centers' | 'distribute-right'
+  | 'distribute-top' | 'distribute-vertical-centers' | 'distribute-bottom'
+  | 'select-none' | 'copy-as-text' | 'set-default-properties'
+  | 'convert-frame' | 'convert-group'
+  | 'figma-width-hug' | 'figma-width-fill' | 'figma-height-hug' | 'figma-height-fill'
+  | 'toggle-aspect-ratio-lock' | 'hide-other-layers'
+  | 'text-direction-ltr' | 'text-direction-rtl' | 'text-create-link'
+  | 'toggle-show-slices' | 'toggle-frame-outlines'
+  | 'toggle-keep-tool-selected' | 'toggle-right-click-pan'
 const sketchMenuCommands = [
   'decrease-font-size',
   'decrease-font-weight',
@@ -329,7 +341,17 @@ export const editorCommands: readonly EditorCommand[] = [...sketchStyleCommandId
   'toggle-mask-outlines', 'accessibility-settings', 'sketch-text-on-path', 'detach-text-on-path',
   'sketch-width-fixed', 'sketch-width-fit', 'sketch-width-fill', 'sketch-width-relative',
   'sketch-height-fixed', 'sketch-height-fit', 'sketch-height-fill', 'sketch-height-relative',
-  'toggle-ui', 'minimize-ui', 'convert-groups-to-frames', 'sketch-detach-all-contents',...dimensionNudgeCommands,'bake-repeat','fit-pixel-bounds','round-to-pixel','sketch-add-fade','sketch-add-glass','sketch-add-layer-blur','sketch-add-background-blur','sketch-add-motion-zoom-blur','fill-rule-evenodd','fill-rule-nonzero','copy-properties','paste-properties','paste-properties-with-corners','paste-properties-no-corners','paste-as-rich-text',...sketchSelectivePasteCommandIds,'duplicate-without-interactions',...sketchImageCommandIds,...sketchSharedStyleCommandIds,...sketchCornerCommandIds,...sketchSizingCommandIds,'sketch-set-thumbnail','copy-fills','copy-strokes','copy-effects',...(['fill','stroke','effect','text','font','instance','properties','matching','inverse'] as const).map(q=>`select-${q}` as const), ...TOOL_COMMANDS.map((c) => `set-tool-${c.id.slice(9)}` as const).filter((v, i, a) => a.indexOf(v) === i), 'rename','frame-selection','auto-layout','remove-auto-layout','create-component','go-to-main-component','suggest-auto-layout','copy-link','reset-instance','push-instance-changes','combine-variants','export-selected','detach-instance','mask-selection','convert-section','move-to-page','copy-as-png','copy-as-svg','copy-as-html','undo','redo','copy','cut','paste','paste-to-replace','paste-in-place','paste-over-selection','paste-here','delete','duplicate','group','ungroup','select-all','zoom-in','zoom-out','zoom-100','zoom-fit','zoom-selection','center-selection','flip-horizontal','flip-vertical','rotate-180','rotate-90-left','rotate-90-right','bring-to-front','send-to-back','bring-forward','send-backward','lock-selection','unlock-selection','hide-selection','show-selection','outline-stroke','flatten','flatten-to-bitmap','convert-vector','new-page','zoom-next-frame','zoom-previous-frame','next-page','previous-page','eraser-or-prototype','jump-to-node','fit-frame-content','graphic-selection','edit-frame-bounds','edit-selection','close-path','open-path','join-paths','smooth-join','delete-and-heal','split-vector','simplify-vector','offset-vector','reverse-order','select-containing-symbol','toggle-outlines','toggle-pixel-grid','toggle-pixel-preview','toggle-pixel-snapping','toggle-grid','toggle-layout-grids','toggle-rulers','toggle-lock-guides','reset-ruler-origin','page-setup','print-document','resize-to-original-size','edit-bitmap','toggle-visibility','toggle-lock','tidy-up','text-bold','text-italic','text-underline','text-strikethrough','text-align-left','text-align-center','text-align-right','text-align-justify','ignore-underlying-mask','tidy-selection','toggle-text-bold','toggle-text-italic','toggle-text-strikethrough','toggle-left-sidebar','toggle-right-inspector','sketch-design-tab','sketch-prototype-tab','remove-stroke','remove-fill', ...alignmentCommandIds, ...sketchBooleanCommandIds, 'zoom-top-level-frame', 'auto-pin-contents', 'auto-pin-selection', 'swap-fills-and-strokes', 'toggle-sketch-borders', 'toggle-sketch-fills', 'duplicate-behind', 'select-all-force', 'select-all-top-level', 'make-grid', 'rotate-copies', 'place-image', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', ...sketchFrameAlignmentIds, 'sketch-mask-outline', 'sketch-mask-alpha', ...sketchStackCommandIds, 'sketch-move-up', 'sketch-move-to-top', 'select-children', 'select-parent', ...smartLayoutCommandIds, 'sketch-choose-smart-layout', 'sketch-toggle-template', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-toggle-smart-layout-pause', 'sketch-container-section', 'section-selection', 'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'sketch-move-to-frame', ...sketchReplaceCommands, 'sketch-copy-css', 'copy-as-css', ...sketchPrototypeEditIds, ...sendCommands, ...sketchMenuCommands, ...figmaTextCommands, ...sketchTypographyCommands, 'toggle-rotation-origin', 'check-designs', 'figma-show-comments', 'image-expand', 'image-vectorize']
+  'toggle-ui', 'minimize-ui', 'convert-groups-to-frames', 'sketch-detach-all-contents',...dimensionNudgeCommands,'bake-repeat','fit-pixel-bounds','round-to-pixel','sketch-add-fade','sketch-add-glass','sketch-add-layer-blur','sketch-add-background-blur','sketch-add-motion-zoom-blur','fill-rule-evenodd','fill-rule-nonzero','copy-properties','paste-properties','paste-properties-with-corners','paste-properties-no-corners','paste-as-rich-text',...sketchSelectivePasteCommandIds,'duplicate-without-interactions',...sketchImageCommandIds,...sketchSharedStyleCommandIds,...sketchCornerCommandIds,...sketchSizingCommandIds,'sketch-set-thumbnail','copy-fills','copy-strokes','copy-effects',...(['fill','stroke','effect','text','font','instance','variant','properties','matching','inverse'] as const).map(q=>`select-${q}` as const), ...TOOL_COMMANDS.map((c) => `set-tool-${c.id.slice(9)}` as const).filter((v, i, a) => a.indexOf(v) === i), 'rename','frame-selection','auto-layout','remove-auto-layout','create-component','go-to-main-component','suggest-auto-layout','copy-link','reset-instance','push-instance-changes','combine-variants','export-selected','detach-instance','mask-selection','convert-section','move-to-page','copy-as-png','copy-as-svg','copy-as-html','undo','redo','copy','cut','paste','paste-to-replace','paste-in-place','paste-over-selection','paste-here','delete','duplicate','group','ungroup','select-all','zoom-in','zoom-out','zoom-100','zoom-fit','zoom-selection','center-selection','flip-horizontal','flip-vertical','rotate-180','rotate-90-left','rotate-90-right','bring-to-front','send-to-back','bring-forward','send-backward','lock-selection','unlock-selection','hide-selection','show-selection','outline-stroke','flatten','flatten-to-bitmap','convert-vector','new-page','zoom-next-frame','zoom-previous-frame','next-page','previous-page','eraser-or-prototype','jump-to-node','fit-frame-content','graphic-selection','edit-frame-bounds','edit-selection','close-path','open-path','join-paths','smooth-join','delete-and-heal','split-vector','simplify-vector','offset-vector','reverse-order','select-containing-symbol','toggle-outlines','toggle-pixel-grid','toggle-pixel-preview','toggle-pixel-snapping','toggle-grid','toggle-layout-grids','toggle-rulers','toggle-lock-guides','reset-ruler-origin','page-setup','print-document','resize-to-original-size','edit-bitmap','toggle-visibility','toggle-lock','tidy-up','text-bold','text-italic','text-underline','text-strikethrough','text-align-left','text-align-center','text-align-right','text-align-justify','ignore-underlying-mask','tidy-selection','toggle-text-bold','toggle-text-italic','toggle-text-strikethrough','toggle-left-sidebar','toggle-right-inspector','sketch-design-tab','sketch-prototype-tab','remove-stroke','remove-fill', ...alignmentCommandIds, ...sketchBooleanCommandIds, 'zoom-top-level-frame', 'auto-pin-contents', 'auto-pin-selection', 'swap-fills-and-strokes', 'toggle-sketch-borders', 'toggle-sketch-fills', 'duplicate-behind', 'select-all-force', 'select-all-top-level', 'make-grid', 'rotate-copies', 'place-image', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', ...sketchFrameAlignmentIds, 'sketch-mask-outline', 'sketch-mask-alpha', ...sketchStackCommandIds, 'sketch-move-up', 'sketch-move-to-top', 'select-children', 'select-parent', ...smartLayoutCommandIds, 'sketch-choose-smart-layout', 'sketch-toggle-template', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-toggle-smart-layout-pause', 'sketch-container-section', 'section-selection', 'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'sketch-move-to-frame', ...sketchReplaceCommands, 'sketch-copy-css', 'copy-as-css', ...sketchPrototypeEditIds, ...sendCommands, ...sketchMenuCommands, ...figmaTextCommands, ...sketchTypographyCommands, 'toggle-rotation-origin', 'check-designs', 'figma-show-comments', 'image-expand', 'image-vectorize',
+  'pack-horizontal', 'pack-vertical',
+  'distribute-left', 'distribute-horizontal-centers', 'distribute-right',
+  'distribute-top', 'distribute-vertical-centers', 'distribute-bottom',
+  'select-none', 'copy-as-text', 'set-default-properties',
+  'convert-frame', 'convert-group',
+  'figma-width-hug', 'figma-width-fill', 'figma-height-hug', 'figma-height-fill',
+  'toggle-aspect-ratio-lock', 'hide-other-layers',
+  'text-direction-ltr', 'text-direction-rtl', 'text-create-link',
+  'toggle-show-slices', 'toggle-frame-outlines',
+  'toggle-keep-tool-selected', 'toggle-right-click-pan']
 /** Normalize the native menu/accelerator bridge at one renderer boundary.
  * Focus ownership remains in dispatchEditorCommand, not in the native host. */
 export function resolveDesktopEditorCommand(name: string): EditorCommand | undefined {
@@ -516,6 +538,53 @@ type PaintStack = 'fills' | 'strokes'
 function nodeHasRemovablePaint(node: DesignNode | undefined, stack: PaintStack): boolean {
   return !!node && (node[stack].length > 0 || node.styleRefs?.[stack] !== undefined)
 }
+export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 'group' | 'section') {
+  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+  const before = editor.state.doc
+  const containerParents = editor.parentMap(before)
+  const en = interfacePreference.getSnapshot().locale === 'en'
+  const defaultNames: Record<'frame' | 'group' | 'section', readonly string[]> = {
+    frame: ['画框', '画板', 'Frame', 'Artboard'],
+    group: ['编组', 'Group'],
+    section: ['分区', 'Section'],
+  }
+  const label = targetKind === 'section' ? '转换为分区' : targetKind === 'frame' ? '转换为画框' : '转换为编组'
+  editor.update(editor.topSelection(), n => {
+    const parentId = containerParents.get(n.id)
+    const parentNode = parentId ? before.nodes[parentId] : undefined
+    if (n.kind === targetKind || !canChangeSketchContainer(before, n, parentNode, targetKind)) return
+    const prevKind = n.kind as 'frame' | 'group' | 'section'
+    if (defaultNames[prevKind]?.includes(n.name)) {
+      n.name = targetKind === 'section' ? (en ? 'Section' : '分区') : targetKind === 'frame' ? (en ? 'Frame' : '画框') : (en ? 'Group' : '编组')
+    }
+    n.kind = targetKind
+    delete n.graphic
+    if (targetKind === 'section' || targetKind === 'group') {
+      delete n.layout
+      if (n.sizing && (n.sizing.width === 'hug' || n.sizing.height === 'hug')) {
+        n.sizing = {
+          ...n.sizing,
+          width: n.sizing.width === 'hug' ? 'fixed' : n.sizing.width,
+          height: n.sizing.height === 'hug' ? 'fixed' : n.sizing.height,
+        }
+      }
+      delete n.layoutGrid
+      delete n.layoutGrids
+      delete n.prototypeOverflow
+      delete n.sketchTemplate
+      delete n.spatial
+    }
+    if (targetKind === 'group') {
+      n.clip = false
+      delete n.devStatus
+      delete n.guides
+      delete n.strokeWeights
+      n.fills = []
+      n.strokes = []
+    }
+  }, label)
+}
+
 export async function dispatchEditorCommand(editor: Editor, command: EditorCommand, options: {
   worldPoint?: Point
   pageId?: string
@@ -627,6 +696,50 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       editor.notify(preferences.locale === 'en'
         ? (next ? 'Mask outlines shown' : 'Mask outlines hidden')
         : (next ? '已显示蒙版轮廓' : '已隐藏蒙版轮廓'))
+    }
+    return
+  }
+  if (command === 'toggle-show-slices') {
+    const preferences = interfacePreference.getSnapshot()
+    if (!editor.interactionActive && !editor.state.busy) {
+      const next = !preferences.figmaShowSlices
+      interfacePreference.set({ figmaShowSlices: next })
+      editor.notify(preferences.locale === 'en'
+        ? (next ? 'Slices shown' : 'Slices hidden')
+        : (next ? '已显示切片' : '已隐藏切片'))
+    }
+    return
+  }
+  if (command === 'toggle-frame-outlines') {
+    const preferences = interfacePreference.getSnapshot()
+    if (!editor.interactionActive && !editor.state.busy) {
+      const next = !preferences.figmaFrameOutlines
+      interfacePreference.set({ figmaFrameOutlines: next })
+      editor.notify(preferences.locale === 'en'
+        ? (next ? 'Frame outlines shown' : 'Frame outlines hidden')
+        : (next ? '已显示画框轮廓' : '已隐藏画框轮廓'))
+    }
+    return
+  }
+  if (command === 'toggle-keep-tool-selected') {
+    const preferences = interfacePreference.getSnapshot()
+    if (!editor.interactionActive && !editor.state.busy) {
+      const next = !preferences.figmaKeepToolSelected
+      interfacePreference.set({ figmaKeepToolSelected: next })
+      editor.notify(preferences.locale === 'en'
+        ? (next ? 'Keep tool selected after use enabled' : 'Keep tool selected after use disabled')
+        : (next ? '已开启“使用后保持创建工具选中”' : '已关闭“使用后保持创建工具选中”'))
+    }
+    return
+  }
+  if (command === 'toggle-right-click-pan') {
+    const preferences = interfacePreference.getSnapshot()
+    if (!editor.interactionActive && !editor.state.busy) {
+      const next = !preferences.figmaRightClickDragToPan
+      interfacePreference.set({ figmaRightClickDragToPan: next })
+      editor.notify(preferences.locale === 'en'
+        ? (next ? 'Right-click and drag to pan enabled' : 'Right-click and drag to pan disabled')
+        : (next ? '已开启右键拖拽平移画布' : '已关闭右键拖拽平移画布'))
     }
     return
   }
@@ -856,8 +969,53 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       nudgeSelectionDimensions(editor, command, false, options.preserveFrameContents)
       return
     }
-    if(['fill','stroke','effect','text','font','instance','properties','matching','inverse'].some(q=>command===`select-${q}`)){
+    if(['fill','stroke','effect','text','font','instance','variant','properties','matching','inverse'].some(q=>command===`select-${q}`)){
       editor.select(querySelection(editor.state.doc,editor.state.page,editor.state.selection,command.slice(7) as SelectionQuery,interfacePreference.getSnapshot().uiMode));return
+    }
+    if (command === 'select-none') {
+      editor.clearSelection()
+      return
+    }
+    if (command === 'pack-horizontal' || command === 'pack-vertical' ||
+        command === 'distribute-left' || command === 'distribute-horizontal-centers' || command === 'distribute-right' ||
+        command === 'distribute-top' || command === 'distribute-vertical-centers' || command === 'distribute-bottom') {
+      const ids = editor.topSelection()
+      if (!ids.length || lockedSelectionIds(editor).length) return
+      const patches = arrangePatches(editor.state.doc, editor.state.page, ids, command as ArrangeCommand)
+      if (!patches || !Object.keys(patches).length) return
+      const label = command === 'pack-horizontal' ? '水平紧贴排列'
+        : command === 'pack-vertical' ? '垂直紧贴排列'
+        : '分布图层'
+      editor.change(label, draft => {
+        for (const [id, patch] of Object.entries(patches)) {
+          if (draft.nodes[id]) draft.nodes[id].transform = patch.transform
+        }
+      })
+      return
+    }
+    if (command === 'copy-as-text') {
+      const textParts: string[] = []
+      const visitText = (id: string) => {
+        const n = editor.state.doc.nodes[id]
+        if (!n) return
+        if (n.kind === 'text' && n.text) textParts.push(n.text)
+        for (const child of n.children) visitText(child)
+      }
+      for (const id of editor.topSelection()) visitText(id)
+      const text = textParts.join('\n')
+      if (!text) {
+        editor.notify(interfacePreference.getSnapshot().locale === 'en' ? 'No text in selection' : '所选图层中没有文字')
+        return
+      }
+      const native = desktopBridge()?.clipboard
+      if (native) {
+        const res = await native.write({ text })
+        if (res.status !== 'ok') throw new Error(res.status === 'cancelled' ? '复制已取消' : res.message)
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text)
+      }
+      editor.notify(interfacePreference.getSnapshot().locale === 'en' ? 'Copied as text' : '已复制为文本')
+      return
     }
     const resolveIncludeCorners = (packet: PropertyClipboardPacket, forceWithCorners: boolean): boolean => {
       if (forceWithCorners) return true
@@ -1075,7 +1233,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             import('./bundled-import-fonts'),
           ])
           if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-          const { instanceTextLayouts, ...fig } = importFig(bytes, '粘贴的 Figma 图层')
+          const pasteLocale = interfacePreference.getSnapshot().locale
+          const { instanceTextLayouts, ...fig } = importFig(bytes, pasteLocale === 'en' ? 'Pasted Figma layers' : '粘贴的 Figma 图层')
           const imported = await applyBundledFigFonts(fig, instanceTextLayouts, retainFigTextBoxes)
           if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           const hidden = new Set(internalPageIds(imported.document))
@@ -1092,7 +1251,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           const { importSvg } = await import('./import-svg')
           const input = content.svg || content.text!; assertSize(input)
           if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-          const imported = importSvg(input, '粘贴的矢量')
+          const pasteLocale = interfacePreference.getSnapshot().locale
+          const titleMatch = /<title[^>]*>([^<]{1,120})<\/title>/i.exec(input)
+          const svgTitle = titleMatch?.[1]?.replace(/\s+/g, ' ').trim().slice(0, 80)
+          const imported = importSvg(input, svgTitle || (pasteLocale === 'en' ? 'Pasted vector' : '粘贴的矢量'))
           if (imported.warnings.length) importedWarnings = imported.warnings
           normalized = packet(imported.document)
         } else if (content.image) {
@@ -1123,7 +1285,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           const density = mime === 'png' && content.pngScale === undefined ? readPngDensityScaleFromDataUrl(content.image) : null
           const scaleX = mime === 'png' && content.pngScale === 2 ? 2 : (density?.x ?? 1)
           const scaleY = mime === 'png' && content.pngScale === 2 ? 2 : (density?.y ?? 1)
-          const doc = blank('粘贴的图片'), n = node('rectangle', 0, 0, Math.max(1, pixelWidth / scaleX), Math.max(1, pixelHeight / scaleY))
+          const pasteImgLocale = interfacePreference.getSnapshot().locale
+          const doc = blank(pasteImgLocale === 'en' ? 'Pasted image' : '粘贴的图片'), n = node('rectangle', 0, 0, Math.max(1, pixelWidth / scaleX), Math.max(1, pixelHeight / scaleY))
           if (editor.state.doc.colorManagement) {
             doc.colorManagement = { ...editor.state.doc.colorManagement }
             delete doc.rasterProfile
@@ -1297,7 +1460,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (interfacePreference.getSnapshot().uiMode === 'sketch') convertSelectionToHotspot(editor)
         break
       case 'remove-prototype-links':
-        if (interfacePreference.getSnapshot().uiMode === 'sketch') removePrototypeLinks(editor)
+        removePrototypeLinks(editor)
         break
       case 'undo': editor.undo(); break
       case 'redo': editor.redo(); break
@@ -1537,6 +1700,34 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const textIds = editor.state.selection.filter(id => editor.state.doc.nodes[id]?.kind === 'text')
         if (!textIds.length) break
         editor.updateProperties(textIds, n => applyWholeTextStyle(n, { direction: n.textStyle?.direction === 'rtl' ? 'ltr' : 'rtl' }), '切换书写方向')
+        break
+      }
+      case 'text-direction-ltr':
+      case 'text-direction-rtl': {
+        const textIds = editor.state.selection.filter(id => editor.state.doc.nodes[id]?.kind === 'text')
+        if (!textIds.length) break
+        const direction = command === 'text-direction-rtl' ? 'rtl' : 'ltr'
+        editor.updateProperties(textIds, n => applyWholeTextStyle(n, { direction }), '修改书写方向')
+        break
+      }
+      case 'text-create-link': {
+        const textIds = editor.state.selection.filter(id => editor.state.doc.nodes[id]?.kind === 'text' && !editor.state.doc.nodes[id]?.locked)
+        if (!textIds.length) break
+        const locale = interfacePreference.getSnapshot().locale
+        const first = editor.state.doc.nodes[textIds[0]]
+        const currentLink = first.textRuns?.find(r => r.link)?.link ?? ''
+        const url = typeof window !== 'undefined' && typeof window.prompt === 'function'
+          ? window.prompt(locale === 'en' ? 'Enter link URL' : '输入链接 URL', currentLink || 'https://')
+          : null
+        if (url === null) break
+        const trimmed = url.trim()
+        if (trimmed && !/^https?:\/\//i.test(trimmed)) {
+          editor.notify(locale === 'en' ? 'Only http:// and https:// links are supported' : '仅支持 http:// 或 https:// 链接')
+          break
+        }
+        editor.updateProperties(textIds, n => {
+          if (n.text.length > 0) styleTextRange(n, 0, n.text.length, { link: trimmed || undefined })
+        }, trimmed ? '创建文本链接' : '移除文本链接')
         break
       }
       case 'toggle-overview':
@@ -1787,34 +1978,78 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       }
       case 'convert-section':
-        if (interfacePreference.getSnapshot().uiMode === 'sketch') { changeSketchContainerType(editor, 'section'); break }
-        const sectionParents = editor.parentMap(before)
-        const pages = new Set(before.pages.map(page => page.id))
-        editor.update(editor.topSelection(), n => {
-        if (n.kind !== 'frame' || n.instance || n.component || n.componentSet) return
-        const parent = sectionParents.get(n.id)
-        // Sections live on the page or inside another Section. Converting a
-        // frame nested inside an ordinary frame would create invalid nesting.
-        if (!parent || (!pages.has(parent) && before.nodes[parent]?.kind !== 'section')) return
-        n.kind = 'section'
-        delete n.graphic
-        // Sections have no auto layout.
-        delete n.layout
-        if (n.sizing && (n.sizing.width === 'hug' || n.sizing.height === 'hug')) {
-          n.sizing = {
-            ...n.sizing,
-            width: n.sizing.width === 'hug' ? 'fixed' : n.sizing.width,
-            height: n.sizing.height === 'hug' ? 'fixed' : n.sizing.height,
+      case 'convert-frame':
+      case 'convert-group': {
+        const targetKind = command === 'convert-section' ? 'section' : command === 'convert-frame' ? 'frame' : 'group'
+        if (interfacePreference.getSnapshot().uiMode === 'sketch') { changeSketchContainerType(editor, targetKind); break }
+        convertFigmaContainerType(editor, targetKind)
+        break
+      }
+      case 'figma-width-hug':
+      case 'figma-width-fill':
+      case 'figma-height-hug':
+      case 'figma-height-fill': {
+        const ids = editor.topSelection().filter(id => before.nodes[id])
+        if (!ids.length || lockedSelectionIds(editor).length) break
+        const parents = editor.parentMap(before)
+        const axis = command.includes('width') ? 'width' : 'height'
+        const mode = command.endsWith('-hug') ? 'hug' : 'fill'
+        editor.updateProperties(ids, (target, draft) => {
+          applyNodeSizing(draft, target, { [axis]: mode }, { figma: true, parentId: parents.get(target.id) })
+        }, axis === 'width' ? '修改宽度模式' : '修改高度模式')
+        break
+      }
+      case 'toggle-aspect-ratio-lock': {
+        const ids = editor.topSelection().filter(id => before.nodes[id])
+        if (!ids.length || lockedSelectionIds(editor).length) break
+        const next = !ids.every(id => !!before.nodes[id].constrainProportions)
+        editor.updateProperties(ids, target => { target.constrainProportions = next }, '锁定宽高比')
+        break
+      }
+      case 'hide-other-layers': {
+        const selected = new Set(editor.state.selection)
+        if (!selected.size) break
+        const parents = editor.parentMap(before)
+        const keep = new Set<string>()
+        for (const id of selected) {
+          keep.add(id)
+          for (let at = parents.get(id); at && before.nodes[at]; at = parents.get(at)) keep.add(at)
+          const markSubtree = (nodeId: string) => {
+            keep.add(nodeId)
+            for (const child of before.nodes[nodeId]?.children ?? []) markSubtree(child)
+          }
+          markSubtree(id)
+        }
+        const pageObj = before.pages.find(p => p.id === page)
+        if (!pageObj) break
+        const toHide: string[] = []
+        const collectSiblings = (children: readonly string[]) => {
+          for (const child of children) {
+            if (keep.has(child)) {
+              const nodeObj = before.nodes[child]
+              if (nodeObj && !selected.has(child)) collectSiblings(nodeObj.children)
+            } else if (before.nodes[child]?.visible) {
+              toHide.push(child)
+            }
           }
         }
-        // Frame guides and scrolling are frame-only. Undo restores these
-        // along with the original kind and preserves the child geometry.
-        delete n.layoutGrid
-        delete n.layoutGrids
-        delete n.prototypeOverflow
-        delete n.sketchTemplate
-        delete n.spatial
-      }, '转换为分区'); break
+        collectSiblings(pageObj.children)
+        if (toHide.length) editor.updateProperties(toHide, target => { target.visible = false }, '隐藏其他图层')
+        break
+      }
+      case 'set-default-properties': {
+        const id = editor.topSelection()[0]
+        const target = id ? before.nodes[id] : undefined
+        if (!target || lockedSelectionIds(editor).length) break
+        const store = interfacePreference.getSnapshot().uiMode === 'sketch' ? sketchDefaultStyle : figmaDefaultStyle
+        const locale = interfacePreference.getSnapshot().locale
+        if (!store.capture(target)) {
+          editor.notify(locale === 'en' ? 'The selected style is too large to use as a default.' : '所选样式规模过大，无法设为默认样式。')
+          break
+        }
+        editor.notify(locale === 'en' ? 'Default properties updated.' : '已更新新建图形默认属性。')
+        break
+      }
       case 'move-to-page': {
         const target = before.pages.find(p => p.id === options.pageId && p.id !== page && !pageDivider(p))
         if (!target) return
@@ -2162,7 +2397,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (interfacePreference.getSnapshot().uiMode === 'sketch') fitSelectionToPixelBounds(editor)
         break
       case 'round-to-pixel':
-        if (interfacePreference.getSnapshot().uiMode === 'sketch') roundSelectionToPixels(editor)
+        roundSelectionToPixels(editor)
         break
       case 'flip-horizontal':
       case 'flip-vertical': {

@@ -519,7 +519,7 @@ describe('#2776 Inspector, Typography, Effects, Multi-Selection, Sidebar & Expor
     const addVariantBtn = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add variant'))
     expect(addVariantBtn).toBeDefined()
 
-    editor.select([v1.id])
+    editor.select([set.id])
     await renderNode(
       <PendingEditContext.Provider value={editor}>
         <SelectionColorsPanel editor={editor} />

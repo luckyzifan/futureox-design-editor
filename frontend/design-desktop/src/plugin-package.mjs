@@ -456,7 +456,7 @@ export async function scanDeclaredPlugins(root, options = {}) {
         let remaining = PLUGIN_UI_BYTES
         for (const ui of uiFiles) {
           remaining -= (await probePluginUiEntry(folderReal, ui)).stat.size
-          if (remaining < 0) throw new Error('Plugin UI is too large')
+          if (remaining < 0) throw Object.assign(new Error('Plugin UI is too large'), { code: 'PLUGIN_UI_TOO_LARGE' })
         }
         seen.add(manifest.id)
         plugins.push({ id: manifest.id, name: manifest.name, manifestText, manifestPath, root: folderReal })
@@ -624,6 +624,13 @@ function packageFileLimit(relative, typeSource) {
       : relative.endsWith('.html') ? PLUGIN_UI_BYTES : PLUGIN_FILE_BYTES
 }
 
+function packageSizeLimitError(relative, typeSource, limit) {
+  if (typeSource) return Object.assign(new Error('Plugin source file exceeds the size limit'), { code: 'PLUGIN_SOURCE_LIMIT' })
+  if (limit === PLUGIN_MANIFEST_BYTES) return Object.assign(new Error('Plugin manifest exceeds the 64 KiB size limit'), { code: 'PLUGIN_MANIFEST_TOO_LARGE' })
+  if (limit === PLUGIN_UI_BYTES || relative.endsWith('.html')) return Object.assign(new Error('Plugin UI exceeds the 512 KiB size limit'), { code: 'PLUGIN_UI_TOO_LARGE' })
+  return Object.assign(new Error('Plugin file is too large'), { code: 'PLUGIN_FILE_TOO_LARGE' })
+}
+
 /** Metadata-only resolution of a declared file: canonical path, containment, lstat and size limit. */
 async function resolvePackageFile(rootReal, relative, typeSource, sketchScript) {
   const candidate = path.resolve(rootReal, ...pluginRelativeParts(relative, typeSource, sketchScript))
@@ -641,7 +648,7 @@ async function resolvePackageFile(rootReal, relative, typeSource, sketchScript) 
   const stat = await lstat(fileReal)
   if (!stat.isFile()) throw new Error('Plugin file is not a file')
   const limit = packageFileLimit(relative, typeSource)
-  if (stat.size > limit) throw new Error('Plugin file is too large')
+  if (stat.size > limit) throw packageSizeLimitError(relative, typeSource, limit)
   return { fileReal, stat, limit }
 }
 
@@ -1229,7 +1236,13 @@ async function readArchiveEntry(entry, relative) {
   }
   if (relative.endsWith('.html')) {
     for (const candidate of pluginUiSourcePaths(relative)) {
-      if (archiveFiles.has(candidate)) return archiveFiles.get(candidate)
+      if (archiveFiles.has(candidate)) {
+        const content = archiveFiles.get(candidate)
+        if (Buffer.byteLength(content, 'utf8') > PLUGIN_UI_BYTES) {
+          throw packageSizeLimitError(candidate, false, PLUGIN_UI_BYTES)
+        }
+        return content
+      }
     }
     throw Object.assign(new Error(`Missing plugin file ${relative}`), { code: 'PLUGIN_FILE_MISSING' })
   }
