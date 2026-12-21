@@ -604,6 +604,13 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
           if (grids.length || (Array.isArray(value) && !value.length)) fields.layoutGrids = grids
           if (incomplete) warnings?.add('FIG 实例覆盖 layoutGrids 含暂不支持的选项')
         }
+        else if(key==='targetAspectRatio') {
+          const vector = value && typeof value === 'object' ? (value as { value?: unknown }).value : undefined
+          const { x, y } = vector && typeof vector === 'object' ? vector as { x?: unknown; y?: unknown } : {}
+          if (target && (resolved || path === '$root') && typeof x === 'number' && typeof y === 'number'
+            && Number.isFinite(x) && Number.isFinite(y) && x > 0 && y > 0) fields.targetAspectRatio = [x, y]
+          else warnings?.add('FIG 实例覆盖 targetAspectRatio 暂不能执行，其余覆盖已保留')
+        }
         else if(key==='proportionsConstrained' && typeof value==='boolean') fields.constrainProportions=value
         else if(key==='proportionsConstrained') warnings?.add('FIG 实例覆盖 proportionsConstrained 暂不能执行，其余覆盖已保留')
         else if(key==='textData') fields.text=(value as any)?.characters??''
