@@ -2689,30 +2689,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         write: (id, key, value) => write(id, key, value),
       })
       if (sketchFill.handled) return sketchFill.value
-      if (op === 'readSketchExportableLayers') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        const id = shortText(body.id, 'id', 80)
-        const doc = stagedView().document
-        const page = doc.pages.find(p => p.id === id)
-        if (!page) return []
-        const checkBudget = (count: number) => {
-          if (count > hostLimits.findNodes) throw new PluginApiError('plugin_limit', 'Sketch exportable layer search exceeds the plugin node limit')
-        }
-        checkBudget(page.children.length)
-        const stack = [...page.children].reverse()
-        const ids: string[] = []
-        let discovered = stack.length
-        while (stack.length) {
-          const key = stack.pop()!
-          if (!Object.hasOwn(doc.nodes, key)) continue
-          const layer = doc.nodes[key]
-          if (layer.kind === 'slice' || layer.exportSettings?.length) ids.push(key)
-          discovered += layer.children.length
-          checkBudget(discovered)
-          for (let i = layer.children.length - 1; i >= 0; i--) stack.push(layer.children[i])
-        }
-        return ids
-      }
       if (op === 'readSketchTextFragments') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)
@@ -2736,6 +2712,30 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         workingPreview.set(id, workingFromNode(id, preview.document.nodes[id]))
         return null
+      }
+      if (op === 'readSketchExportableLayers') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        const doc = stagedView().document
+        const page = doc.pages.find(p => p.id === id)
+        if (!page) return []
+        const checkBudget = (count: number) => {
+          if (count > hostLimits.findNodes) throw new PluginApiError('plugin_limit', 'Sketch exportable layer search exceeds the plugin node limit')
+        }
+        checkBudget(page.children.length)
+        const stack = [...page.children].reverse()
+        const ids: string[] = []
+        let discovered = stack.length
+        while (stack.length) {
+          const key = stack.pop()!
+          if (!Object.hasOwn(doc.nodes, key)) continue
+          const layer = doc.nodes[key]
+          if (layer.kind === 'slice' || layer.exportSettings?.length) ids.push(key)
+          discovered += layer.children.length
+          checkBudget(discovered)
+          for (let i = layer.children.length - 1; i >= 0; i--) stack.push(layer.children[i])
+        }
+        return ids
       }
       if (op === 'fitSketchGroup') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
