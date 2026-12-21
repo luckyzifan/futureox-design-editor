@@ -2534,6 +2534,14 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     return wrapPage(p)
   }
 
+  // Sketch's lookup respects the document convention and never inserts a page.
+  Page.getSymbolsPage = function (document) {
+    const pages = document && document.pages
+    return Array.isArray(pages)
+      ? pages.find(page => coordinatePageNodes.has(page) && page.name === 'Symbols')
+      : undefined
+  }
+
   function Artboard(opts) {
     const f = figma.createFrame()
     sketchArtboardIds[f.id] = true
