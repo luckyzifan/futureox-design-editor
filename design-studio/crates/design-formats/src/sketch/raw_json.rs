@@ -44,8 +44,7 @@ pub(super) fn merge(value: &Value, original: Option<&str>) -> Result<Box<RawValu
 }
 
 pub(super) fn raw(value: &impl serde::Serialize) -> Result<Box<RawValue>> {
-    let text = serde_json::to_string(value).map_err(|e| Error::Invalid(e.to_string()))?;
-    RawValue::from_string(text).map_err(|e| Error::Invalid(e.to_string()))
+    serde_json::value::to_raw_value(value).map_err(|e| Error::Invalid(e.to_string()))
 }
 
 #[cfg(test)]

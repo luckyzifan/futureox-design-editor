@@ -13,6 +13,7 @@ import { Editor } from './engine'
 import { readLayerExportOptions, readSketchExportAffixMode, setSketchExportAffixMode } from './export-metadata'
 import { interfacePreference } from './interface-preference'
 import { blank, node, paint, uid, type Matrix, type Paint } from './model'
+import { translateProperty } from './property-interface-messages'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -302,7 +303,6 @@ test('#3537 color profile keeps English copy', async () => {
   await dismissWithEscape(profile, 'Color profile 1')
 })
 
-
 test('#4486 image Tile mode exposes scale and rotation controls for kernel fields', async () => {
   const initial: Paint = {
     ...paint('#ff0000'), kind: 'image', image: 'data:image/png;base64,AA==',
@@ -326,4 +326,30 @@ test('#4486 image Tile mode exposes scale and rotation controls for kernel field
   await act(async () => setValue(rotation, '45'))
   await act(async () => rotation.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
   expect(latest.tile?.rotation).toBe(45)
+})
+
+test('#4418 image fill renders one fit control, supports non-crop quarter-turn rotation, and localizes crop notice', async () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const doc = blank('Image rotate')
+  doc.schemaVersion = 14
+  const rect = node('rectangle', 0, 0, 200, 120)
+  const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const imagePaint: Paint = { ...paint('#ffffff'), kind: 'image', image, fit: 'cover' }
+  rect.fills = [imagePaint]
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [rect.id]
+  editor = new Editor(doc)
+  editor.select([rect.id])
+  let latest: Paint = imagePaint
+  await render(<PaintEditor editor={editor} nodeId={rect.id} value={imagePaint} maxImagePixels={4_000_000} onChange={next => { latest = next }} />, 'figma')
+  expect(host!.querySelector('[data-testid="image-fill-mode"]')).toBeNull()
+  expect(trigger('图片适应方式').querySelector('.app-select-label')?.textContent).toBe('填充')
+  const rotateRight = host!.querySelector<HTMLButtonElement>('[data-testid="image-rotate-right"]')!
+  expect(rotateRight.disabled).toBe(false)
+  await act(async () => rotateRight.click())
+  expect(latest.transform).toBeTruthy()
+  expect(Math.abs(latest.transform?.[0] ?? 1)).toBeLessThan(1e-6)
+  expect(Math.abs(latest.transform?.[3] ?? 1)).toBeLessThan(1e-6)
+  expect(Math.abs(latest.transform?.[1] ?? 0)).toBeGreaterThan(0)
+  expect(translateProperty('请选中可裁剪的图片图层', 'en')).toBe('Select an image layer that can be cropped')
 })

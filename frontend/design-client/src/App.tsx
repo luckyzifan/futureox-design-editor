@@ -120,6 +120,7 @@ import { boardToolNames } from './board-tools'
 import { ReviewsPanel } from './ReviewsPanel'
 import { WorkspaceTabs } from './WorkspaceTabs'
 import { PendingEditContext } from './pending-edit-context'
+import { isTextEditorKeepAliveTarget } from './TextEditor'
 import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, subscribePendingEdits } from './pending-edits'
 import { registerChromeCommands } from './chrome-commands'
 import { modalOwnsKeyboard } from './modal-keyboard'
@@ -1595,10 +1596,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else { setFigmaDevMode(false); setPropertiesTab(tab) }
       return true
     }
+    const showLibrariesPanel = () => {
+      if (panelShortcutBlocked()) return false
+      setMenu(false)
+      openLibraries()
+      return true
+    }
     const panelCommands: Readonly<Record<string, () => boolean>> = {
       '1': () => showLeftPanel('layers'),
       '2': () => showLeftPanel('assets'),
-      '3': () => showLeftPanel('assets'),
+      '3': () => showLibrariesPanel(),
       '8': () => showRightPanel('design'),
       '9': () => showRightPanel('prototype'),
       '0': () => showRightPanel('inspect'),
@@ -1608,7 +1615,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       'minimize-ui': () => toggleUi(),
       'show-layers-panel': () => showLeftPanel('layers'),
       'show-assets-panel': () => showLeftPanel('assets'),
-      'show-libraries-panel': () => showLeftPanel('assets'),
+      'show-libraries-panel': () => showLibrariesPanel(),
       'show-design-panel': () => showRightPanel('design'),
       'show-prototype-panel': () => showRightPanel('prototype'),
       'show-inspect-panel': () => showRightPanel('inspect'),
@@ -1655,7 +1662,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       window.removeEventListener('keydown', onKey, true)
       registerChromeCommands(undefined)
     }
-  }, [uiMode, editor, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale])
+  }, [uiMode, editor, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale, openLibraries])
   useEffect(() => {
     // Shift+Space previews beside the canvas. Option-Command-Return presents.
     if (uiMode !== 'figma' || showHome || !ready || largeDocument) return
@@ -2658,8 +2665,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         e.preventDefault(); command('new')
       } else if (uiMode === 'figma' && desktopSession?.supportsWorkspace && key === 't' && !e.shiftKey) {
         e.preventDefault(); openFigmaNewTab()
-      } else if (uiMode !== 'sketch' && key === 'p' && !e.shiftKey && !showHome) {
-        e.preventDefault(); setMenu(false); setPrintDialogMode('print')
+      } else if (key === 'p' && !e.shiftKey && !showHome) {
+        e.preventDefault(); setMenu(false)
+        if (uiMode === 'sketch') {
+          if (canUseSketchSelectionCommand() && sketchPreviewStart(editor.state.doc, editor.state.page, editor.state.selection[0]) &&
+              commitPendingEdits(editor)) requestSketchPreview()
+        } else setPrintDialogMode('print')
       }
     }
     const allAssetsShortcut = (event: KeyboardEvent) => {
@@ -2761,7 +2772,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       })().catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
     })
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.() }
-  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale])
+  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale, requestSketchPreview])
   async function handlePendingImport(payload: Exclude<DesktopPendingFile, import('./desktop').DesktopFile>) {
     return handleDelegatedNativeOpen(payload)
   }
@@ -3259,7 +3270,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     : figmaDev
       ? (['comments', 'annotate'].includes(s.tool) || !!s.commentDraft || !!s.commentSelection
           ? <ReviewsPanel editor={editor} />
-          : <Suspense fallback={null}><DevInspector key={`${s.version}:${s.selection.join(',')}`} editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} syntax={devSyntax} onSyntaxChange={setDevSyntax} /></Suspense>)
+          : <Suspense fallback={null}><DevInspector editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} syntax={devSyntax} onSyntaxChange={setDevSyntax} /></Suspense>)
     : ['comments','annotate'].includes(s.tool) ? <ReviewsPanel editor={editor} />
     : uiMode === 'figma' && activeProperties === 'prototype' ?
       <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => setPropertiesTab('design')}
@@ -3440,7 +3451,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
         if (showHome && target.closest('.local-home,.settings-backdrop')) return
         const penCanvas = editor.state.tool === 'pen' && target.closest('[data-testid="canvas"]') && !target.closest('button,input,select,textarea')
-        if (!(e.button === 0 && (panelRecoveryEntry(target) || canRefocusPendingPanelInput(target))) && !penCanvas && target !== document.activeElement && !target.closest('.rich-text-editor') && !commitPendingEdits(editor)) {
+        const richTextInspector = !!globalThis.document?.querySelector('.rich-text-editor') && isTextEditorKeepAliveTarget(target)
+        if (!(e.button === 0 && (panelRecoveryEntry(target) || canRefocusPendingPanelInput(target))) && !penCanvas && target !== document.activeElement && !target.closest('.rich-text-editor') && !richTextInspector && !commitPendingEdits(editor)) {
           e.preventDefault(); e.stopPropagation(); return
         }
         if (!ready || switching || (transitionBlocksInput && !target.closest('[data-desktop-dialog],[data-workspace-tabs],[data-locale-switch]') && !openingNavigation(target,true))) {
@@ -3454,7 +3466,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (showHome && (e.target as Element).closest('.local-home,.settings-backdrop')) return
         const penCanvas = editor.state.tool === 'pen' && (e.target as Element).closest('[data-testid="canvas"]')
         const nudgeKey = keyboardNudgeOwnsKey(editor, e.nativeEvent) && !shortcutTargetOwnsKeyboard(e.target)
-        if (!((e.key === 'Enter' || e.key === ' ') && panelRecoveryEntry(e.target as Element)) && !penCanvas && !nudgeKey && !(e.target as Element).closest('input,textarea,select,.rich-text-editor') && !commitPendingEdits(editor)) {
+        const richTextInspector = !!globalThis.document?.querySelector('.rich-text-editor') && isTextEditorKeepAliveTarget(e.target as Element)
+        if (!((e.key === 'Enter' || e.key === ' ') && panelRecoveryEntry(e.target as Element)) && !penCanvas && !nudgeKey && !(e.target as Element).closest('input,textarea,select,.rich-text-editor') && !richTextInspector && !commitPendingEdits(editor)) {
           e.preventDefault(); e.stopPropagation(); return
         }
         if (!ready || switching || (transitionBlocksInput && !(e.target as Element).closest('[data-desktop-dialog],[data-workspace-tabs],[data-locale-switch]') && !openingNavigation(e.target as Element))) {

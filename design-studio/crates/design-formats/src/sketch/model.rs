@@ -240,7 +240,7 @@ impl NativePage {
 
 #[derive(Debug, Clone)]
 pub struct Document {
-    files: BTreeMap<String, Vec<u8>>,
+    files: std::sync::Arc<BTreeMap<String, Vec<u8>>>,
     native_document: Value,
     pages: Vec<NativePage>,
     legacy_transparent_artboards: bool,
@@ -333,7 +333,7 @@ impl Document {
             }
         }
         Ok(Self {
-            files,
+            files: std::sync::Arc::new(files),
             native_document,
             pages,
             legacy_transparent_artboards,

@@ -224,8 +224,7 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-fn table(index: usize) -> f32 {
-    let sinc = sinc_bytes();
+fn table_from(sinc: &[u8], index: usize) -> f32 {
     let start = index * 4;
     f32::from_bits(u32::from_le_bytes([
         sinc[start],
@@ -282,13 +281,14 @@ fn quarter(cycles: f32) -> Result<Quarter, Error> {
         return Err(Error::NonFinite("sine phase"));
     }
     let fraction = position - index as f32;
-    let left = table(index);
+    let sinc = sinc_bytes();
+    let left = table_from(sinc, index);
     // Interpolation is only a residual-table baseline, never a successful
     // approximation fallback. Every non-node result must be corrected below.
     let approximate = if fraction == 0.0 {
         left
     } else {
-        (table(index + 1) - left).mul_add(fraction, left)
+        (table_from(sinc, index + 1) - left).mul_add(fraction, left)
     };
     Ok(Quarter {
         triangle,

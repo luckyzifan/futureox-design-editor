@@ -4201,6 +4201,7 @@ mod wave_1217 {
     use crate::font::{TextParagraph, TextRun, TextStyle};
     use crate::layout::{Align, Flow, Layout, SizeMode, Sizing};
     use crate::scene::{Document, Page};
+    use serde_json::json;
 
     fn base_doc() -> Document {
         Document {
@@ -4229,13 +4230,13 @@ mod wave_1217 {
 
     #[test]
     fn wrapping_stack_keeps_its_line_group_alignment_through_fig() {
-        // #3743: a wrapping FIG stack has one cross alignment and it places
-        // the line group. The reopened document must keep it instead of
-        // pinning every line to the top edge.
+        // #3743/#4372: a wrapping FIG stack has one cross alignment and it
+        // places the line group directly. Reopening keeps that alignment on
+        // `layout.align` without synthesizing a separate Sketch carrier.
         for (align, expected) in [
-            (Align::Center, Some(Align::Center)),
-            (Align::End, Some(Align::End)),
-            (Align::Start, None),
+            (Align::Center, Align::UnsafeCenter),
+            (Align::End, Align::UnsafeEnd),
+            (Align::Start, Align::Start),
         ] {
             let mut doc = base_doc();
             let mut stack = sample_node("stack", "frame");
@@ -4272,7 +4273,8 @@ mod wave_1217 {
                 .and_then(|n| n.layout.as_ref())
                 .expect("stack layout");
             assert!(layout.wrap);
-            assert_eq!(layout.sketch_wrap_alignment, expected, "align {align:?}");
+            assert_eq!(layout.align, expected, "align {align:?}");
+            assert_eq!(layout.sketch_wrap_alignment, None, "align {align:?}");
         }
     }
 
@@ -4551,5 +4553,507 @@ mod wave_1217 {
             ops.contains(&crate::boolean::Operation::CompoundEvenodd),
             "expected CompoundEvenodd restored, got {ops:?}"
         );
+    }
+
+    #[test]
+    fn matching_wrap_sketch_alignment_does_not_warn_but_divergent_still_does() {
+        for align in [Align::Center, Align::End] {
+            let mut doc = base_doc();
+            let mut stack = sample_node("stack", "frame");
+            stack.width = 100.;
+            stack.height = 130.;
+            stack.layout = Some(
+                Layout {
+                    mode: Flow::Horizontal,
+                    gap: 5.,
+                    line_gap: 10.,
+                    padding: [10., 0., 10., 0.],
+                    wrap: true,
+                    align,
+                    sketch_wrap_alignment: Some(align),
+                    ..Layout::default()
+                }
+                .into(),
+            );
+            for (id, size) in [("a", (50., 20.)), ("b", (40., 10.)), ("c", (60., 20.))] {
+                let mut child = sample_node(id, "rect");
+                child.width = size.0;
+                child.height = size.1;
+                stack.children.push(id.into());
+                doc.nodes.insert(id.into(), child);
+            }
+            doc.pages[0].children.push("stack".into());
+            doc.nodes.insert("stack".into(), stack);
+            let (_, _, notes) = export_fig_owned(doc, None, None).unwrap();
+            assert!(
+                !notes.contains("stack-line-group-alignment-not-expressible-in-fig"),
+                "align {align:?}: {notes:?}"
+            );
+        }
+        let mut doc = base_doc();
+        let mut stack = sample_node("stack", "frame");
+        stack.layout = Some(
+            Layout {
+                mode: Flow::Horizontal,
+                wrap: true,
+                align: Align::Start,
+                sketch_wrap_alignment: Some(Align::Center),
+                ..Layout::default()
+            }
+            .into(),
+        );
+        doc.pages[0].children.push("stack".into());
+        doc.nodes.insert("stack".into(), stack);
+        let (_, _, notes) = export_fig_owned(doc, None, None).unwrap();
+        assert!(
+            notes.contains("stack-line-group-alignment-not-expressible-in-fig"),
+            "{notes:?}"
+        );
+        // Distributed Sketch line alignment still has no FIG stack carrier.
+        for alignment in [Align::SpaceAround, Align::SpaceEvenly] {
+            let mut doc = base_doc();
+            let mut stack = sample_node("stack", "frame");
+            stack.layout = Some(
+                Layout {
+                    mode: Flow::Horizontal,
+                    wrap: true,
+                    align: Align::Start,
+                    sketch_wrap_alignment: Some(alignment),
+                    ..Layout::default()
+                }
+                .into(),
+            );
+            doc.pages[0].children.push("stack".into());
+            doc.nodes.insert("stack".into(), stack);
+            let (_, _, notes) = export_fig_owned(doc, None, None).unwrap();
+            assert!(
+                notes.contains("stack-line-group-alignment-not-expressible-in-fig"),
+                "{alignment:?}: {notes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fig_wrap_center_and_end_import_keeps_cross_fill_without_export_warning() {
+        let g = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
+        let placed = |kind: &str, local: u64, parent: (u64, u64), position: &str, w: f64, h: f64| {
+            json!({
+                "guid": g(1, local), "type": kind,
+                "name": format!("{kind}-{local}"),
+                "parentIndex": {"guid": g(parent.0, parent.1), "position": position},
+                "size": {"x": w, "y": h},
+            })
+        };
+        for (counter, expected) in [
+            ("CENTER", Align::UnsafeCenter),
+            ("MAX", Align::UnsafeEnd),
+        ] {
+            let mut frame = placed("FRAME", 2, (0, 1), "!", 200., 400.);
+            frame["stackMode"] = json!("HORIZONTAL");
+            frame["stackWrap"] = json!("WRAP");
+            frame["stackSpacing"] = json!(10.);
+            frame["stackCounterSpacing"] = json!(0.);
+            frame["stackHorizontalPadding"] = json!(0.);
+            frame["stackVerticalPadding"] = json!(0.);
+            frame["stackPrimarySizing"] = json!("FIXED");
+            frame["stackCounterSizing"] = json!("FIXED");
+            frame["stackPrimaryAlignItems"] = json!("MIN");
+            frame["stackCounterAlignItems"] = json!(counter);
+            let mut first = placed("RECTANGLE", 3, (1, 2), "!", 120., 40.);
+            first["stackChildAlignSelf"] = json!("STRETCH");
+            let mut second = placed("RECTANGLE", 4, (1, 2), "\"", 120., 20.);
+            second["stackChildAlignSelf"] = json!("STRETCH");
+            let canvas = json!({"nodeChanges": [
+                {"guid": g(0, 0), "type": "DOCUMENT", "name": "Doc"},
+                {"guid": g(0, 1), "type": "CANVAS", "name": "Page",
+                 "parentIndex": {"guid": g(0, 0), "position": "!"}},
+                frame, first, second,
+            ]});
+            let mut doc = document_from_canvas(&canvas, BTreeMap::new(), vec![]).unwrap();
+            let layout = doc.nodes["fig-1-2"].layout.as_ref().unwrap();
+            assert_eq!(layout.align, expected, "{counter}");
+            assert_eq!(layout.sketch_wrap_alignment, None, "{counter}");
+            let (_, _, notes) = export_fig_owned(doc.clone(), None, None).unwrap();
+            assert!(
+                !notes.contains("stack-line-group-alignment-not-expressible-in-fig"),
+                "{counter}: {notes:?}"
+            );
+            crate::layout::resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+            assert!((doc.nodes["fig-1-3"].height - 200.).abs() < 1e-6, "{counter}");
+            assert!((doc.nodes["fig-1-4"].height - 200.).abs() < 1e-6, "{counter}");
+        }
+    }
+
+    #[test]
+    fn empty_implicit_size_hug_frame_survives_fig_round_trip() {
+        let g = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
+        let canvas = json!({"nodeChanges": [
+            {"guid": g(0, 0), "type": "DOCUMENT", "name": "Doc"},
+            {"guid": g(0, 1), "type": "CANVAS", "name": "Page",
+             "parentIndex": {"guid": g(0, 0), "position": "!"}},
+            {
+                "guid": g(1, 2), "type": "FRAME", "name": "Frame 3",
+                "parentIndex": {"guid": g(0, 1), "position": "!"},
+                "size": {"x": 240., "y": 140.},
+                "stackMode": "HORIZONTAL",
+                "stackPrimarySizing": "FIXED",
+                "stackCounterSizing": "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE",
+                "stackHorizontalPadding": 10.,
+                "stackVerticalPadding": 10.,
+            },
+        ]});
+        let mut doc = document_from_canvas(&canvas, BTreeMap::new(), vec![]).unwrap();
+        let sizing = doc.nodes["fig-1-2"].sizing_value();
+        assert_eq!((sizing.width, sizing.height), (SizeMode::Fixed, SizeMode::Hug));
+        crate::layout::resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+        assert_eq!((doc.nodes["fig-1-2"].width, doc.nodes["fig-1-2"].height), (240., 140.));
+        let archive = export_fig(&doc).unwrap();
+        let files = crate::interop::read_zip_public(&archive).unwrap();
+        let decoded = decode_canvas(&files["canvas.fig"]).unwrap();
+        let raw = decoded["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == "Frame 3")
+            .unwrap();
+        assert_eq!(raw["stackCounterSizing"], "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE");
+        let mut reopened = import_fig_native(&archive).unwrap();
+        crate::layout::resolve(&mut reopened, &crate::font::Fonts::default()).unwrap();
+        let frame = reopened
+            .nodes
+            .values()
+            .find(|n| n.name == "Frame 3")
+            .unwrap();
+        assert_eq!((frame.width, frame.height), (240., 140.));
+    }
+
+    #[test]
+    fn target_aspect_ratio_round_trips_through_fig_and_validates() {
+        let mut doc = base_doc();
+        let mut locked = sample_node("locked", "rectangle");
+        locked.name = "Locked".into();
+        locked.width = 208.;
+        locked.height = 104.;
+        locked.constrain_proportions = true;
+        locked.target_aspect_ratio = Some([100., 50.]);
+        let mut derived = sample_node("derived", "rectangle");
+        derived.name = "Derived".into();
+        derived.width = 112.;
+        derived.height = 67.;
+        derived.constrain_proportions = true;
+        doc.pages[0].children.extend(["locked".into(), "derived".into()]);
+        doc.nodes.insert("locked".into(), locked);
+        doc.nodes.insert("derived".into(), derived);
+        let mut invalid = sample_node("invalid", "rectangle");
+        invalid.target_aspect_ratio = Some([0., 50.]);
+        invalid.constrain_proportions = true;
+        doc.nodes.insert("invalid".into(), invalid);
+        assert!(doc.validate().is_err(), "non-positive target ratio must reject");
+        doc.nodes.remove("invalid");
+
+        let archive = export_fig(&doc).unwrap();
+        let files = crate::interop::read_zip_public(&archive).unwrap();
+        let decoded = decode_canvas(&files["canvas.fig"]).unwrap();
+        let rows = decoded["nodeChanges"].as_array().unwrap();
+        let locked_row = rows.iter().find(|n| n["name"] == "Locked").unwrap();
+        assert_eq!(
+            locked_row["targetAspectRatio"],
+            json!({"value": {"x": 100., "y": 50.}})
+        );
+        assert_eq!(locked_row["proportionsConstrained"], json!(true));
+        let derived_row = rows.iter().find(|n| n["name"] == "Derived").unwrap();
+        assert_eq!(
+            derived_row["targetAspectRatio"],
+            json!({"value": {"x": 112., "y": 67.}})
+        );
+        let reopened = import_fig_native(&archive).unwrap();
+        let locked = reopened.nodes.values().find(|n| n.name == "Locked").unwrap();
+        assert_eq!(locked.target_aspect_ratio, Some([100., 50.]));
+        assert!(locked.constrain_proportions);
+        let derived = reopened.nodes.values().find(|n| n.name == "Derived").unwrap();
+        assert_eq!(derived.target_aspect_ratio, Some([112., 67.]));
+
+        let g = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
+        let canvas = json!({"nodeChanges": [
+            {"guid": g(0, 0), "type": "DOCUMENT", "name": "Doc"},
+            {"guid": g(0, 1), "type": "CANVAS", "name": "Page",
+             "parentIndex": {"guid": g(0, 0), "position": "!"}},
+            {"guid": g(1, 2), "type": "RECTANGLE", "name": "Aspect",
+             "parentIndex": {"guid": g(0, 1), "position": "!"},
+             "size": {"x": 112., "y": 67.},
+             "targetAspectRatio": {"value": {"x": 100., "y": 50.}}},
+        ]});
+        let imported = document_from_canvas(&canvas, BTreeMap::new(), vec![]).unwrap();
+        let aspect = imported.nodes.values().find(|n| n.name == "Aspect").unwrap();
+        assert!(aspect.constrain_proportions);
+        assert_eq!(aspect.target_aspect_ratio, Some([100., 50.]));
+    }
+}
+
+mod issue_4391 {
+    use crate::fig::export::export_fig_owned;
+    use crate::scene::Document;
+    use serde_json::{Value, json};
+
+    fn gradient_doc(angle: f64) -> Document {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 40,
+            "id": "issue-4391-gradient",
+            "name": "Gradient",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["grad"]}],
+            "nodes": {
+                "grad": {
+                    "id": "grad", "kind": "rectangle", "name": "Diagonal",
+                    "width": 100, "height": 100,
+                    "fills": [{
+                        "kind": "linear", "color": "#000000", "angle": angle, "opacity": 1,
+                        "visible": true, "stops": [
+                            {"offset": 0, "color": "#ff0000"},
+                            {"offset": 1, "color": "#0000ff"}
+                        ]
+                    }]
+                }
+            }
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        doc
+    }
+
+    fn exported_gradient_transform(angle: f64) -> Value {
+        let bytes = crate::fig::export_fig(&gradient_doc(angle)).unwrap();
+        let files = crate::interop::read_zip_public(&bytes).unwrap();
+        let decoded = crate::fig::decode_canvas(&files["canvas.fig"]).unwrap();
+        decoded["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["name"] == "Diagonal")
+            .unwrap()["fillPaints"][0]["transform"]
+            .clone()
+    }
+
+    #[test]
+    fn linear_gradient_angle_transform_is_normalized_for_all_corners() {
+        for angle in [0., 30., 45., 90., 135., 180., 225., 270., 315.] {
+            let transform = exported_gradient_transform(angle);
+            let m00 = transform["m00"].as_f64().unwrap();
+            let m01 = transform["m01"].as_f64().unwrap();
+            let m02 = transform["m02"].as_f64().unwrap();
+            let rad = angle.to_radians();
+            let (sin, cos) = rad.sin_cos();
+            let span = cos.abs() + sin.abs();
+            for (u, v) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.)] {
+                let actual = m00 * u + m01 * v + m02;
+                let expected = ((u - 0.5) * cos + (v - 0.5) * sin) / span + 0.5;
+                assert!(
+                    (actual - expected).abs() < 1e-6,
+                    "angle {angle} corner ({u},{v}): {actual} != {expected}"
+                );
+            }
+            if angle == 45. {
+                let corners = [(0., 0.), (1., 0.), (0., 1.), (1., 1.)]
+                    .map(|(u, v)| m00 * u + m01 * v + m02);
+                let min = corners.into_iter().fold(f64::INFINITY, f64::min);
+                let max = corners.into_iter().fold(f64::NEG_INFINITY, f64::max);
+                assert!((min - 0.).abs() < 1e-6 && (max - 1.).abs() < 1e-6, "{corners:?}");
+            }
+        }
+        let identity = exported_gradient_transform(0.);
+        for (key, value) in [
+            ("m00", 1.),
+            ("m01", 0.),
+            ("m02", 0.),
+            ("m10", 0.),
+            ("m11", 1.),
+            ("m12", 0.),
+        ] {
+            assert!((identity[key].as_f64().unwrap() - value).abs() < 1e-12, "{identity}");
+        }
+        let ninety = exported_gradient_transform(90.);
+        for (key, value) in [
+            ("m00", 0.),
+            ("m01", 1.),
+            ("m02", 0.),
+            ("m10", -1.),
+            ("m11", 0.),
+            ("m12", 1.),
+        ] {
+            assert!((ninety[key].as_f64().unwrap() - value).abs() < 1e-12, "{ninety}");
+        }
+    }
+
+    fn binding_doc() -> Document {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 40,
+            "id": "issue-4391-bindings",
+            "name": "Bindings",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["card"]}],
+            "designSystem": {
+                "collections": {"theme": {"name": "Theme", "modes": ["Default"], "defaultMode": "Default"}},
+                "activeModes": {"theme": "Default"},
+                "variables": {
+                    "stopColor": {"name": "Stop Color", "kind": "color", "collection": "theme", "values": {"Default": "#ff0000"}},
+                    "fillOpacity": {"name": "Fill Opacity", "kind": "number", "collection": "theme", "values": {"Default": 0.5}},
+                    "effectColor": {"name": "Effect Color", "kind": "color", "collection": "theme", "values": {"Default": "#112233"}},
+                    "effectRadius": {"name": "Effect Radius", "kind": "number", "collection": "theme", "values": {"Default": 8}}
+                }
+            },
+            "nodes": {
+                "card": {
+                    "id": "card", "kind": "rectangle", "name": "Bound",
+                    "width": 120, "height": 80,
+                    "fills": [{
+                        "kind": "linear", "color": "#000000", "angle": 0, "opacity": 0.5,
+                        "visible": true,
+                        "stops": [
+                            {"offset": 0, "color": "#ff0000"},
+                            {"offset": 1, "color": "#0000ff"}
+                        ]
+                    }],
+                    "effects": [{
+                        "kind": "shadow", "color": "#112233", "opacity": 0.5,
+                        "radius": 8, "visible": true
+                    }],
+                    "bindings": {
+                        "fills.0.stops.0.color": "stopColor",
+                        "fills.0.opacity": "fillOpacity",
+                        "effects.0.color": "effectColor",
+                        "effects.0.radius": "effectRadius"
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        doc
+    }
+
+    fn variable_guid(tree: &Value, name: &str) -> Value {
+        tree["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["type"] == "VARIABLE" && node["name"] == name)
+            .unwrap()["guid"]
+            .clone()
+    }
+
+    #[test]
+    fn node_paint_and_effect_variable_bindings_are_encoded_and_restored() {
+        let doc = binding_doc();
+        let (bytes, _, notes) = export_fig_owned(doc, None, None).unwrap();
+        assert!(
+            !notes.contains("paint-variable-binding-not-expressible-in-fig"),
+            "{notes:?}"
+        );
+        let (tree, _, _) = crate::fig::read_fig(&bytes).unwrap();
+        let node = tree["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["name"] == "Bound")
+            .unwrap();
+        let paint = &node["fillPaints"][0];
+        assert_eq!(
+            paint["opacityVar"]["value"]["alias"]["guid"],
+            variable_guid(&tree, "Fill Opacity")
+        );
+        assert_eq!(
+            paint["stopsVar"][0]["colorVar"]["value"]["alias"]["guid"],
+            variable_guid(&tree, "Stop Color")
+        );
+        let effect = &node["effects"][0];
+        assert_eq!(
+            effect["colorVar"]["value"]["alias"]["guid"],
+            variable_guid(&tree, "Effect Color")
+        );
+        assert_eq!(
+            effect["radiusVar"]["value"]["alias"]["guid"],
+            variable_guid(&tree, "Effect Radius")
+        );
+        let reopened = crate::fig::import_fig_native(&bytes).unwrap();
+        reopened.validate().unwrap();
+        let restored = reopened
+            .nodes
+            .values()
+            .find(|node| node.name == "Bound")
+            .unwrap();
+        let variables = &reopened.design_system.as_ref().unwrap().variables;
+        let id = |name: &str| {
+            variables
+                .iter()
+                .find(|(_, variable)| variable.name == name)
+                .map(|(id, _)| id.clone())
+                .unwrap()
+        };
+        assert_eq!(restored.bindings["fills.0.stops.0.color"], id("Stop Color"));
+        assert_eq!(restored.bindings["fills.0.opacity"], id("Fill Opacity"));
+        assert_eq!(restored.bindings["effects.0.color"], id("Effect Color"));
+        assert_eq!(restored.bindings["effects.0.radius"], id("Effect Radius"));
+    }
+
+    #[test]
+    fn horizontal_lines_with_square_or_bar_end_markers_export_as_vectors() {
+        for (marker, expected) in [
+            ("square", crate::stroke::Marker::Square),
+            ("bar", crate::stroke::Marker::Bar),
+        ] {
+            let doc: Document = serde_json::from_value(json!({
+                "schemaVersion": 40,
+                "id": "issue-4391-line",
+                "name": "Line markers",
+                "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["line"]}],
+                "nodes": {
+                    "line": {
+                        "id": "line", "kind": "line", "name": "Line",
+                        "width": 120, "height": 0.01,
+                        "transform": [1, 0, 0, 1, 12, 20],
+                        "strokes": [{
+                            "paint": {"kind": "solid", "color": "#000000"},
+                            "width": 2, "cap": "butt", "endMarker": marker
+                        }]
+                    }
+                }
+            }))
+            .unwrap();
+            doc.validate().unwrap();
+            let bytes = crate::fig::export_fig(&doc).unwrap();
+            let files = crate::interop::read_zip_public(&bytes).unwrap();
+            let decoded = crate::fig::decode_canvas(&files["canvas.fig"]).unwrap();
+            let exported = decoded["nodeChanges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["name"] == "Line")
+                .unwrap();
+            assert_eq!(exported["type"], "VECTOR", "{marker}");
+            assert!(exported["vectorData"]["vectorNetworkBlob"].is_number(), "{marker}");
+            assert!(
+                exported["vectorData"]["styleOverrideTable"]
+                    .as_array()
+                    .is_some_and(|table| !table.is_empty()),
+                "{marker}: {}",
+                exported["vectorData"]
+            );
+            let reopened = crate::fig::import_fig_native(&bytes).unwrap();
+            reopened.validate().unwrap();
+            let node = reopened
+                .nodes
+                .values()
+                .find(|node| node.name == "Line")
+                .unwrap();
+            assert_eq!(node.strokes[0].start_marker, crate::stroke::Marker::None);
+            assert_eq!(node.strokes[0].end_marker, expected, "{marker}");
+            let network = node.network.as_ref().expect("exact line network");
+            assert_eq!(network.vertices.len(), 2, "{marker}");
+            assert!((network.vertices[0].x).abs() < 1e-6 && (network.vertices[0].y).abs() < 1e-6);
+            assert!(
+                (network.vertices[1].x - 120.).abs() < 1e-6
+                    && (network.vertices[1].y - 0.01).abs() < 1e-6,
+                "{marker}: {:?}",
+                network.vertices[1]
+            );
+        }
     }
 }
