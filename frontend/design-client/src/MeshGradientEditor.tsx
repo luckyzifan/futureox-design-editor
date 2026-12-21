@@ -180,6 +180,7 @@ export function MeshGradientEditor({
   const mesh = rawMesh ?? defaultMeshGradient()
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [chosenPreset, setChosenPreset] = useState<MeshPresetId | null>(null)
+  const chosenPresetMeshRef = useRef<MeshGradient | null>(null)
   const [draftMesh, setDraftMesh] = useState<MeshGradient | null>(null)
   const draftRef = useRef<MeshGradient | null>(null)
   const draggingRef = useRef<{
@@ -203,6 +204,24 @@ export function MeshGradientEditor({
       editorRef.current?.clearTransientPreview()
     }
   }, [])
+
+  // A preset highlight belongs to one layer/paint; clear it when the target
+  // changes so the previous layer's choice cannot leak onto the new mesh.
+  useEffect(() => {
+    chosenPresetMeshRef.current = null
+    setChosenPreset(null)
+  }, [nodeId, paintId])
+
+  // Also drop a stale manual choice when the mesh prop itself is replaced
+  // (layer/undo/paint changes), unless it is the preset mesh we just emitted.
+  useEffect(() => {
+    if (chosenPresetMeshRef.current && rawMesh === chosenPresetMeshRef.current) {
+      chosenPresetMeshRef.current = null
+      return
+    }
+    chosenPresetMeshRef.current = null
+    setChosenPreset(null)
+  }, [rawMesh])
 
   const displayMesh = draftMesh ?? mesh
   const activeIdx = Math.min(selectedIndex, Math.max(0, displayMesh.points.length - 1))
@@ -335,9 +354,11 @@ export function MeshGradientEditor({
               data-mesh-preset={id}
               aria-pressed={pressed}
               onClick={() => {
+                const next = resizeMeshGradient(createMeshPreset(id), mesh.rows, mesh.columns, colorSettings)
                 setSelectedIndex(0)
                 setChosenPreset(id)
-                onChange(resizeMeshGradient(createMeshPreset(id), mesh.rows, mesh.columns, colorSettings))
+                chosenPresetMeshRef.current = next
+                onChange(next)
               }}
               style={{
                 minWidth: 0,
@@ -345,7 +366,7 @@ export function MeshGradientEditor({
                 padding: '3px 8px',
                 border: pressed ? '1px solid var(--workspace-accent, #0d99ff)' : '1px solid var(--workspace-border, #d4d4d8)',
                 borderRadius: 999,
-                background: pressed ? 'color-mix(in srgb, var(--workspace-accent, #0d99ff) 16%, #fff)' : 'var(--workspace-field, #f4f4f5)',
+                background: pressed ? 'color-mix(in srgb, var(--workspace-accent, #0d99ff) 16%, var(--workspace-panel))' : 'var(--workspace-field, #f4f4f5)',
                 color: pressed ? 'var(--workspace-accent, #0d99ff)' : 'var(--workspace-text, #111827)',
                 font: 'inherit',
                 fontSize: 11,
