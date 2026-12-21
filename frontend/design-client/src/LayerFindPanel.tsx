@@ -6,7 +6,7 @@ import {
   adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindExclusions, layerFindResults, layerFindTextExcerpt, layerFindTypes, locateLayerFindResult, replaceLayerFindTextDetailed,
   type LayerFindScope, type LayerFindType,
 } from './layer-find'
-import { closeLayerFind } from './layer-find-session'
+import { closeLayerFind, layerFindMode } from './layer-find-session'
 
 const typeTextKey = {
   text: 'findTypeText', frame: 'findTypeFrame', group: 'findTypeGroup', component: 'findTypeComponent',
@@ -24,7 +24,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
-  const [mode, setMode] = useState<'find' | 'replace'>('find')
+  const [mode, setMode] = useState<'find' | 'replace'>(() => layerFindMode())
   const [replacement, setReplacement] = useState('')
   const replaceInput = useRef<HTMLInputElement>(null)
   const [scope, setScope] = useState<LayerFindScope>('page')
@@ -59,6 +59,8 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const selected = s.selection.length === 1 ? { id: s.selection[0], pageId: s.page } : null
   const selectedIndex = selected ? results.findIndex(result => result.id === selected.id && result.pageId === selected.pageId) : -1
   useLayoutEffect(() => {
+    const requested = layerFindMode()
+    setMode(requested)
     const field = input.current
     field?.focus()
     field?.select()

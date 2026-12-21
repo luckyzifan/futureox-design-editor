@@ -780,15 +780,18 @@ test('Figma frame clicks remember top-level creation size for the file session, 
   const size = (layer: DesignNode) => [layer.width, layer.height]
   await act(async () => editor.set({ tool: 'frame' }))
   expect(size(await click(20, 20))).toEqual([100, 100])
+  await act(async () => editor.set({ tool: 'frame' }))
   await act(async () => pointer('pointerdown', 180, 290))
   await act(async () => pointer('pointermove', 365, 416))
   await act(async () => pointer('pointerup', 365, 416))
   expect(size(editor.authoredDocument.nodes[editor.state.selection[0]])).toEqual([185, 126])
 
+  await act(async () => editor.set({ tool: 'frame' }))
   const nested = await click(630, 175)
   expect(size(nested)).toEqual([100, 100])
   expect(editor.authoredDocument.nodes[existing.id].children).toContain(nested.id)
   const previous = editor.authoredDocument
+  await act(async () => editor.set({ tool: 'frame' }))
   const remembered = await click(400, 220)
   expect(size(remembered)).toEqual([185, 126])
   await act(async () => editor.undo())

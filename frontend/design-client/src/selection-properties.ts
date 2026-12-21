@@ -60,7 +60,10 @@ export function resizeNodeDimension(node: DesignNode, axis: 'width' | 'height', 
       const scale = axis === 'width' ? Math.hypot(node.transform[0], node.transform[1]) : Math.hypot(node.transform[2], node.transform[3])
       if (Number.isFinite(scale) && scale > 0) node[axis] = value / (units * scale)
       if (node.sizing || node.kind === 'text') {
-        node.sizing = { ...defaultSizing(), ...node.sizing, [axis]: 'fixed' }
+        const nextSizing = { ...defaultSizing(), ...node.sizing, [axis]: 'fixed' as const }
+        if (axis === 'width') delete nextSizing.widthRatio
+        else delete nextSizing.heightRatio
+        node.sizing = nextSizing
       }
       if (node.kind === 'text') node.textStyle = { ...defaultTextStyle(), ...node.textStyle, wrap: node.sizing?.width !== 'hug' }
     }
@@ -196,7 +199,11 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
       sameOrigin ? sourceLinear[4] : transform[4], sameOrigin ? sourceLinear[5] : transform[5],
     ]
     const sizing = { ...defaultSizing(), ...source.sizing }
-    for (const axis of editedAxes ?? ['width', 'height'] as const) sizing[axis] = 'fixed'
+    for (const axis of editedAxes ?? ['width', 'height'] as const) {
+      sizing[axis] = 'fixed'
+      if (axis === 'width') delete sizing.widthRatio
+      else delete sizing.heightRatio
+    }
     const unchangedSizing = !!source.sizing &&
       Object.keys(sizing).length === Object.keys(source.sizing).length &&
       (Object.keys(sizing) as (keyof typeof sizing)[]).every(k => Object.is(sizing[k], source.sizing![k]))
@@ -241,7 +248,11 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
   // without an authored axis retain dual-axis semantics.
   const axes = editedAxes ?? ['width', 'height'] as const
   const sizing = { ...defaultSizing(), ...source.sizing }
-  for (const axis of axes) sizing[axis] = 'fixed'
+  for (const axis of axes) {
+    sizing[axis] = 'fixed'
+    if (axis === 'width') delete sizing.widthRatio
+    else delete sizing.heightRatio
+  }
   const unchangedSizing = !!source.sizing &&
     Object.keys(sizing).length === Object.keys(source.sizing).length &&
     (Object.keys(sizing) as (keyof typeof sizing)[]).every(k => Object.is(sizing[k], source.sizing![k]))

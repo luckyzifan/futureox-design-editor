@@ -241,6 +241,24 @@ export function rendererSwitchEnvironment(experiments) {
   ])
 }
 
+export const STATIC_DXC_FEATURE = 'futureox-design-gpu/static-dxc'
+
+// Linking DXC into the sidecar (Windows MSVC only, downloads DXC at build time)
+// is an explicit trusted-build opt-in. Only the exact value "1" enables it.
+export function staticDxcBuildRequested(env = process.env) {
+  return env.FUTUREOX_DX12_STATIC_DXC === '1'
+}
+
+export function desktopNativeFeatures({ separateBinaries = false, mappedSourceSnapshot = false, staticDxc = false } = {}) {
+  return [
+    ...(separateBinaries ? [] : ['futureox-design-desktop-backend/multi-call']),
+    ...(mappedSourceSnapshot
+      ? ['futureox-design-kernel/mapped-source-snapshot', 'futureox-design-desktop-backend/mapped-source-snapshot']
+      : []),
+    ...(staticDxc ? [STATIC_DXC_FEATURE] : []),
+  ]
+}
+
 export async function buildInputs(core) {
   async function visit(relative) {
     if (isExcludedBuildInput(relative)) return []

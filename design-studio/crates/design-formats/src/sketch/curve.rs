@@ -143,14 +143,23 @@ impl CurveContour {
         for index in 0..edges {
             let start = &self.points[index];
             let end = &self.points[(index + 1) % self.points.len()];
-            if start.outgoing.is_some() || end.incoming.is_some() {
-                sink.cubic_to(
-                    start.outgoing.unwrap_or(start.point),
-                    end.incoming.unwrap_or(end.point),
-                    end.point,
-                )?;
-            } else {
-                sink.line_to(end.point)?;
+            match (start.outgoing, end.incoming) {
+                (Some(c1), Some(c2)) => sink.cubic_to(c1, c2, end.point)?,
+                (Some(h), None) | (None, Some(h)) => {
+                    // Sketch (MSPath / CoreGraphics) evaluates single-handle
+                    // segments as quadratic Bezier Q(P0, H, P1); degree-elevate
+                    // to the exact equivalent cubic Bezier.
+                    let c1 = [
+                        start.point[0] + (h[0] - start.point[0]) * (2. / 3.),
+                        start.point[1] + (h[1] - start.point[1]) * (2. / 3.),
+                    ];
+                    let c2 = [
+                        end.point[0] + (h[0] - end.point[0]) * (2. / 3.),
+                        end.point[1] + (h[1] - end.point[1]) * (2. / 3.),
+                    ];
+                    sink.cubic_to(c1, c2, end.point)?;
+                }
+                (None, None) => sink.line_to(end.point)?,
             }
         }
         if self.closed {
@@ -164,4 +173,64 @@ impl CurveContour {
 /// Modern top-level fields stay authoritative when both forms are present.
 pub fn path_field<'a>(fields: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a Value> {
     fields.get(key).or_else(|| fields.get("path")?.get(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Recorder(Vec<(&'static str, Vec<Point>)>);
+    impl PathSink for Recorder {
+        type Error = ();
+        fn move_to(&mut self, p: Point) -> std::result::Result<(), ()> {
+            self.0.push(("M", vec![p]));
+            Ok(())
+        }
+        fn line_to(&mut self, p: Point) -> std::result::Result<(), ()> {
+            self.0.push(("L", vec![p]));
+            Ok(())
+        }
+        fn cubic_to(&mut self, c1: Point, c2: Point, end: Point) -> std::result::Result<(), ()> {
+            self.0.push(("C", vec![c1, c2, end]));
+            Ok(())
+        }
+        fn close(&mut self) -> std::result::Result<(), ()> {
+            self.0.push(("Z", vec![]));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn single_handle_segments_degree_elevate_quadratic_bezier() {
+        let contour = CurveContour {
+            points: vec![
+                CurvePoint {
+                    point: [0., 0.],
+                    outgoing: None,
+                    incoming: None,
+                },
+                CurvePoint {
+                    point: [90., 0.],
+                    outgoing: Some([90., 60.]),
+                    incoming: Some([30., 60.]),
+                },
+                CurvePoint {
+                    point: [90., 90.],
+                    outgoing: None,
+                    incoming: None,
+                },
+            ],
+            closed: false,
+        };
+        let mut sink = Recorder::default();
+        contour.emit(&mut sink).unwrap();
+        assert_eq!(sink.0.len(), 3);
+        // Edge 0: P0=(0,0), H=(30,60), P1=(90,0) -> C1=(20,40), C2=(50,40)
+        assert_eq!(sink.0[1].0, "C");
+        assert_eq!(sink.0[1].1, vec![[20., 40.], [50., 40.], [90., 0.]]);
+        // Edge 1: P0=(90,0), H=(90,60), P1=(90,90) -> C1=(90,40), C2=(90,70)
+        assert_eq!(sink.0[2].0, "C");
+        assert_eq!(sink.0[2].1, vec![[90., 40.], [90., 70.], [90., 90.]]);
+    }
 }

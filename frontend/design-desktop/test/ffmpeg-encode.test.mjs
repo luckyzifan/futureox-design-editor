@@ -200,3 +200,33 @@ test('#2680: decodeAudio accepts ID3v2-tagged ADTS .aac header and rejects non-A
   const rejected = await encoder.decodeAudio({ format: 'aac', bytes: invalidId3NonAdts })
   assert.equal(rejected.code, 'INVALID_REQUEST')
 })
+
+test('#4681 default executable probe rejects a non-runnable ffmpeg binary instead of falsely reporting available', async () => {
+  if (process.platform === 'win32') return
+  const { chmod, mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const dir = await mkdtemp(path.join(tmpdir(), 'futureox-ffmpeg-probe-'))
+  try {
+    const broken = path.join(dir, 'ffmpeg')
+    await writeFile(broken, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    await chmod(broken, 0o755)
+    assert.deepEqual(resolveBundledFfmpegPath({
+      packaged: true,
+      resourcesPath: '/nonexistent-resources',
+      platform: process.platform,
+      env: { FUTUREOX_FFMPEG_PATH: broken },
+    }), { path: null, source: 'missing' })
+
+    const working = path.join(dir, 'ffmpeg-ok')
+    await writeFile(working, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    await chmod(working, 0o755)
+    assert.deepEqual(resolveBundledFfmpegPath({
+      packaged: true,
+      resourcesPath: '/nonexistent-resources',
+      platform: process.platform,
+      env: { FUTUREOX_FFMPEG_PATH: working },
+    }), { path: working, source: 'host-env' })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

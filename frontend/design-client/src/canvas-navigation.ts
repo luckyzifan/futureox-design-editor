@@ -6,6 +6,7 @@ import type { Bounds, DesignDocument, Point } from './model'
 import { allParents, scene, type SceneEntry } from './geometry'
 import { fitBounds, type CanvasSize } from './canvas-camera'
 import { interactivePath } from './selection-hierarchy'
+import { prototypeCanvasInteractions } from './prototype'
 
 export type PrototypeLink = {
   id: string
@@ -79,11 +80,18 @@ export function orderedFrames(doc: DesignDocument, pageId: string): { id: string
     .sort((a, b) => rowSort(a.bounds, b.bounds) || (a.id < b.id ? -1 : 1))
 }
 
-export function prototypeLinks(doc: DesignDocument, pageId: string, entries: readonly SceneEntry[] = scene(doc, pageId)): PrototypeLink[] {
+export function prototypeLinks(doc: DesignDocument, pageId: string, entries: readonly SceneEntry[] = scene(doc, pageId), includeInstanceOverrides = false): PrototypeLink[] {
   const onPage = new Map(entries.map(entry => [entry.id, entry]))
-  const interactions = doc.prototype?.interactions || {}
+  const direct = doc.prototype?.interactions || {}
+  let interactions: Map<string, typeof direct[string]> | undefined
+  if (includeInstanceOverrides) for (const { id } of entries) {
+    const node = doc.nodes[id]
+    if (!node?.instance || node.instanceOrigin) continue
+    const local = prototypeCanvasInteractions(doc, id, true)
+    if (local && local !== direct[id]) (interactions ??= new Map(Object.entries(direct))).set(id, local)
+  }
   const links: PrototypeLink[] = []
-  for (const [sourceId, events] of Object.entries(interactions)) {
+  for (const [sourceId, events] of interactions ?? Object.entries(direct)) {
     const source = onPage.get(sourceId)
     if (!source) continue
     resolveSketchAutoLinks(doc, events, sourceId).forEach((event, eventIndex) => {

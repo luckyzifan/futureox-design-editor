@@ -23,6 +23,7 @@ type DrawChange =
   | {op:'group'|'children'; id:string; children:string[]}
   | {op:'fadeScope'; id:string; paint:string; children:string[]; slanted:boolean}
   | {op:'blend'; source:string; target:string}
+  | {op:'strokeOverlay'; id:string; source:string}
   | {op:'paint'|'alpha'; id:string}
   | {op:'page'; index:number; children:string[]}
 
@@ -51,6 +52,9 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
         ? [...n.transform.slice(0,4),0,0] : undefined,
       children:n.children, booleanOperation:n.booleanOperation, visible:n.visible,
       mask:n.mask, maskType:n.maskType, maskChain:n.maskChain, blend:n.blend,
+      strokes: n.mask && n.maskType === 'shape' && n.strokes.some(s => s.visible && s.width > 0 && s.paint.visible && s.paint.opacity > 0)
+        ? [{ id: 's', width: 1, align: 'center', cap: 'butt', join: 'miter', dash: '', visible: true, paint: { id: 'p', kind: 'solid', color: '#000000', opacity: 1, visible: true, blend: 'normal', angle: 0, stops: [], fit: 'cover' } }]
+        : undefined,
       sketchFade:n.mask && n.sketchFade?.enabled ? n.sketchFade : undefined,
     }])),
   }
@@ -90,6 +94,26 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
     } else if (op.op === 'blend') {
       nodes[op.target] = {...nodes[op.target], blend:nodes[op.source].blend}
       nodes[op.source] = {...nodes[op.source], blend:'normal'}
+    } else if (op.op === 'strokeOverlay') {
+      const source = nodes[op.source]
+      nodes[op.id] = {
+        ...source,
+        id: op.id,
+        fills: [],
+        children: [],
+        effects: [],
+        mask: false,
+        maskType: undefined,
+        maskChain: undefined,
+        sketchFade: undefined,
+        component: undefined,
+        componentSet: undefined,
+        componentKey: undefined,
+        instance: undefined,
+        instanceOrigin: undefined,
+        booleanOperation: undefined,
+      }
+      nodes[op.source] = { ...source, strokes: [] }
     } else if (op.op === 'children') {
       nodes[op.id] = {...nodes[op.id], children:op.children}
     } else if (op.op === 'paint') {

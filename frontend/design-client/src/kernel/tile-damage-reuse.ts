@@ -33,6 +33,8 @@ const layoutSensitiveKeys: readonly (keyof DesignNode)[] = [
   'visible',
   'network',
   'vectorGeometry',
+  'textPath',
+  'pathOffset',
 ]
 
 function sameChildList(a: readonly string[], b: readonly string[]): boolean {

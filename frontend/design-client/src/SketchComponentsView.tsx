@@ -412,21 +412,6 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         })}
       </div>
       <div className="sketch-components-controls">
-        <label className="asset-source-filter" title={en ? 'Component source' : '资源来源'}>
-          <AppSelect<SketchComponentsSourceFilter>
-            ariaLabel={en ? 'Component source' : '资源来源'}
-            triggerTestId="sketch-components-source"
-            menuTestId="sketch-components-source-menu"
-            minMenuWidth={160}
-            value={effectiveSource}
-            options={[
-              { value: 'all', label: en ? 'All Libraries' : '全部资源库' },
-              { value: 'document', label: en ? 'Current Document' : '当前文档' },
-              ...libraries.map(lib => ({ value: lib.id, label: lib.name })),
-            ]}
-            onChange={next => setSourceFilter(next)}
-          />
-        </label>
         {category === 'color' && activeEditor && (
           <button ref={newColorButtonRef} type="button" className="asset-new" title={en ? 'New Color Variable' : '新建颜色变量'} aria-expanded={creatingColor}
             aria-label={en ? 'New Color Variable' : '新建颜色变量'} onClick={openCreateColor}>
@@ -490,6 +475,23 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     <SketchAssetBrowser key={document.id+':'+category} id={id} doc={document} items={items}
       editor={activeEditor ?? undefined} commandRef={commandRef} category={category} en={en}
       initialAssetId={initialAssetId}
+      sourceFilter={
+        <label className="asset-source-filter" title={en ? 'Component source' : '资源来源'}>
+          <AppSelect<SketchComponentsSourceFilter>
+            ariaLabel={en ? 'Component source' : '资源来源'}
+            triggerTestId="sketch-components-source"
+            menuTestId="sketch-components-source-menu"
+            minMenuWidth={160}
+            value={effectiveSource}
+            options={[
+              { value: 'all', label: en ? 'All Libraries' : '全部资源库' },
+              { value: 'document', label: en ? 'Current Document' : '当前文档' },
+              ...libraries.map(lib => ({ value: lib.id, label: lib.name })),
+            ]}
+            onChange={next => setSourceFilter(next)}
+          />
+        </label>
+      }
       title={category === 'layer' && en ? 'Layer styles' : category === 'symbols' && en ? 'Components' : tr(active[1])} needle={needle}
       empty={tr(needle ? '暂无匹配的组件' : '此类别暂无本地资源')} icon={<Icon size={17}/>}
       returnToCanvas={returnToCanvas} insert={insert} actions={item=>

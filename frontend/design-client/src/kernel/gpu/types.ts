@@ -134,6 +134,7 @@ export type GpuNode = {
   inverse: Matrix
   size: [number, number]
   sharpLinearLayer?: boolean
+  separateOuterShadows?: boolean
   sketchZoomSampling?: boolean
   sketchMotionOutput?: Rect
   sketchLayerGaussian?: {
@@ -425,6 +426,9 @@ export interface Driver {
   readonly exactImageResolveStep?: boolean
   readonly scalarAlphaFilter?: boolean
   readonly scalarMaskExtrema?: boolean
+  /** False while a cold-start device defers the binary opaque-coverage paint
+   * program; absent means available for the ordinary eager path. */
+  readonly binaryCoveragePipelineReady?: boolean
   /** Read-only admission for a complete exact-filter source. Verifies this
    * driver's private allocation/format record and prepared exact pipelines;
    * grants no content, finite, opaque, domain or completion certificate. */

@@ -1,0 +1,115 @@
+export type RuntimeErrorLocale = 'zh-CN' | 'en'
+
+let activeLocale: RuntimeErrorLocale = 'zh-CN'
+
+export function setRuntimeErrorLocale(locale: RuntimeErrorLocale) {
+  activeLocale = locale
+}
+
+export function getRuntimeErrorLocale(): RuntimeErrorLocale {
+  return activeLocale
+}
+
+const EXACT_EN: Readonly<Record<string, string>> = Object.freeze({
+  '开发模式只能查看，不能修改文档': 'Dev Mode is view-only; documents cannot be modified.',
+  '开发模式只能查看，不能导入图片': 'Dev Mode is view-only; images cannot be imported.',
+  'SVG 大小或声明不受支持': 'Unsupported SVG size or declaration.',
+  'SVG XML 格式无效，无法导入': 'Invalid SVG XML format; unable to import.',
+  '文件内容不是有效的 SVG 文档': 'File is not a valid SVG document.',
+  'SVG 事件脚本不能导入': 'SVG event scripts cannot be imported.',
+  'SVG 变换超出有限数值范围': 'SVG transform exceeds finite numeric bounds.',
+  '图层嵌套最多支持 64 层；本次操作未应用': 'Layers can be nested at most 64 levels deep; this change was not applied.',
+  '图层结构包含无效或重复引用；本次操作未应用': 'Layer hierarchy contains invalid or duplicate references; this change was not applied.',
+  '存在未归属页面的图层；本次操作未应用': 'Some layers do not belong to any page; this change was not applied.',
+  '图层结构包含循环、重复或无效引用': 'Layer hierarchy contains cyclic, duplicate, or invalid references.',
+  '组件集数据无效': 'Invalid component set data.',
+  '组件集属性无效': 'Invalid component set properties.',
+  '页面数据无效': 'Invalid page data.',
+  '文件包含未归属页面的图层': 'File contains layers that do not belong to any page.',
+  '主组件数据无效': 'Invalid main component data.',
+  '变体属性无效': 'Invalid variant properties.',
+  '组件属性无效': 'Invalid component properties.',
+  '组件图层标识无效': 'Invalid component layer key.',
+  '实例引用或覆盖数据无效': 'Invalid instance reference or override data.',
+  '实例文字区间的可变字体轴无效': 'Invalid variable font axes on instance text run.',
+  '实例图层来源无效': 'Invalid instance layer origin.',
+  'FIG 归档预算无效': 'Invalid FIG archive budget.',
+})
+
+const FIG_REASON_EN: Readonly<Record<string, string>> = Object.freeze({
+  'DEFLATE 数据或展开预算无效': 'Invalid DEFLATE data or inflation budget',
+  'DEFLATE 实际展开长度超限': 'DEFLATE inflated size exceeds limit',
+  'DEFLATE 结束标记或压缩边界无效': 'Invalid DEFLATE end marker or compressed boundary',
+  '数据截断或范围无效': 'Truncated data or invalid byte range',
+  'ZIP64 偏移或长度超出安全范围': 'ZIP64 offset or length exceeds safe range',
+  '缺少 ZIP32 目录尾记录': 'Missing ZIP32 end-of-central-directory record',
+  '不支持多磁盘 ZIP': 'Multi-disk ZIP archives are not supported',
+  '不支持缺少定位记录的 ZIP64': 'ZIP64 without locator record is not supported',
+  '不支持多磁盘 ZIP64': 'Multi-disk ZIP64 archives are not supported',
+  'ZIP64 目录尾签名无效': 'Invalid ZIP64 end-of-central-directory signature',
+  '中央目录范围不一致': 'Inconsistent central directory range',
+  '重复的 ZIP64 扩展字段': 'Duplicate ZIP64 extra field',
+  'ZIP64 扩展字段缺少展开长度': 'ZIP64 extra field is missing uncompressed size',
+  'ZIP64 扩展字段缺少压缩长度': 'ZIP64 extra field is missing compressed size',
+  'ZIP64 扩展字段缺少本地偏移': 'ZIP64 extra field is missing local header offset',
+  'ZIP64 扩展字段长度无效': 'Invalid ZIP64 extra field length',
+  'ZIP64 哨兵缺少 0x0001 扩展字段': 'ZIP64 sentinel is missing the 0x0001 extra field',
+  '中央目录签名无效': 'Invalid central directory signature',
+  '不支持 ZIP 版本或磁盘': 'Unsupported ZIP version or disk',
+  '不支持压缩方法': 'Unsupported compression method',
+  '不支持加密或 ZIP 标志': 'Encrypted archives or unsupported ZIP flags are not supported',
+  '路径长度预算超限': 'Archive path length exceeds budget',
+  '文件名不是有效 UTF-8': 'Archive filename is not valid UTF-8',
+  '不安全的路径': 'Unsafe archive entry path',
+  '路径层级超过 64': 'Archive path depth exceeds 64 levels',
+  '不安全的路径段': 'Unsafe archive path segment',
+  '不支持符号链接或特殊文件': 'Symbolic links and special files are not supported',
+  '目录属性与路径不符': 'Directory attributes do not match path',
+  '文件属性与路径不符': 'File attributes do not match path',
+  '重复路径或文件目录冲突': 'Duplicate path or file/directory conflict',
+  '文件不能作为父目录': 'A file entry cannot be used as a parent directory',
+  '目录包含文件内容': 'Directory entry contains file payload',
+  '存储条目长度不一致': 'Stored entry compressed and uncompressed lengths do not match',
+  '展开比例超过 200': 'Compression expansion ratio exceeds 200×',
+  '中央目录条目数或长度不符': 'Central directory entry count or size mismatch',
+  '本地记录存在空隙或重叠': 'Local file records contain gaps or overlaps',
+  '本地记录与中央目录不符': 'Local file header does not match central directory',
+  '本地文件名不符': 'Local filename does not match central directory',
+  '本地 CRC 或长度不符': 'Local header CRC or length mismatch',
+  '数据描述符签名无效': 'Invalid data descriptor signature',
+  '数据描述符 CRC 或长度不符': 'Data descriptor CRC or length mismatch',
+  '数据描述符长度无效': 'Invalid data descriptor length',
+  '压缩条目边界不一致': 'Compressed entry boundary mismatch',
+  '本地记录与中央目录边界不符': 'Local file records do not align with central directory',
+  '实际展开长度超限': 'Actual inflated size exceeds limit',
+  '实际展开比例超过 200': 'Actual expansion ratio exceeds 200×',
+  '实际长度或 CRC 校验失败': 'Size or CRC verification failed',
+  '缺少 canvas.fig': 'Missing canvas.fig entry',
+})
+
+function translateFigReason(reason: string): string {
+  const direct = FIG_REASON_EN[reason]
+  if (direct) return direct
+  const countMatch = /^文件数量超过 (\d+)$/.exec(reason)
+  if (countMatch) return `Entry count exceeds ${countMatch[1]}`
+  const singleMatch = /^单个条目展开超过 (.+)$/.exec(reason)
+  if (singleMatch) return `Single entry exceeds ${singleMatch[1].replace(/ 字节$/, ' bytes')}`
+  const totalMatch = /^展开超过 (.+)$/.exec(reason)
+  if (totalMatch) return `Total inflated size exceeds ${totalMatch[1].replace(/ 字节$/, ' bytes')}`
+  return reason
+}
+
+export function translateRuntimeError(message: string, locale: RuntimeErrorLocale = activeLocale): string {
+  if (locale !== 'en' || typeof message !== 'string' || !message) return message
+  const direct = EXACT_EN[message]
+  if (direct) return direct
+  const figMatch = /^无效 FIG 归档：([\s\S]+)$/.exec(message)
+  if (figMatch) return `Invalid FIG archive: ${translateFigReason(figMatch[1])}`
+  const layerMatch = /^图层数据无效(?:：([\s\S]+))?$/.exec(message)
+  if (layerMatch) return layerMatch[1] ? `Invalid layer data: ${layerMatch[1]}` : 'Invalid layer data.'
+  return message
+}
+
+export function localizedRuntimeError(message: string, locale: RuntimeErrorLocale = activeLocale): Error {
+  return new Error(translateRuntimeError(message, locale))
+}

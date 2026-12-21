@@ -287,7 +287,7 @@ export function runFigmaPluginGroupOp(
     const groupRemaining = new Map<string, Set<string>>()
     for (let i = 0; i < selected.length; i++) {
       if (parents[i] !== parentId) {
-        appendPluginMoveOps(prepMoves, doc, parentById, groupRemaining, { id: selected[i], parentId }, kindOf, false)
+        appendPluginMoveOps(prepMoves, doc, parentById, groupRemaining, { id: selected[i], parentId }, kindOf, true)
       }
     }
     if (prepMoves.length) ctx.batch(prepMoves)
@@ -332,7 +332,7 @@ export function runFigmaPluginGroupOp(
   }
   const groupOps: AutomationOp[] = [{ method: 'node.group', params: { ids: selected, id: groupId } }]
   if (needsTargetMove || insertionIndex !== undefined) {
-    groupOps.push({ method: 'node.move', params: { ids: [groupId], parentId, ...(insertionIndex === undefined ? {} : { index: insertionIndex }), preserveWorld: false } })
+    groupOps.push({ method: 'node.move', params: { ids: [groupId], parentId, ...(insertionIndex === undefined ? {} : { index: insertionIndex }), preserveWorld: needsTargetMove } })
   }
   groupOps.push(...emptiedSourceOps())
   return { id: ctx.resultId(ctx.batch(groupOps)) }

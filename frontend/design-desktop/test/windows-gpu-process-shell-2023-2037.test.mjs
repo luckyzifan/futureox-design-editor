@@ -133,6 +133,44 @@ test('issue #2028: host GPU preference, working budget, and pipeline cache dir r
   }
 })
 
+test('host forwards FUTUREOX_DX12_COMPILER to the native sidecar only when set', async () => {
+  const previous = process.env.FUTUREOX_DX12_COMPILER
+  const spawnWithCapturedEnv = async () => {
+    let capturedOptions
+    let child
+    const bridge = new NativeRenderProcess('/fake/design-render', undefined, 'auto', {
+      platform: 'win32',
+      protocol: 'json',
+      killTree: async () => { child?.kill('SIGKILL') },
+      spawnProcess: (_bin, _args, options) => {
+        capturedOptions = options
+        child = mockRenderChild()
+        return child
+      },
+    })
+    try {
+      const loading = bridge.load('{"id":"doc"}')
+      child.stdout.write(JSON.stringify({ type: 'loaded' }) + '\n')
+      await loading
+      return capturedOptions.env
+    } finally {
+      await bridge.stop()
+    }
+  }
+  try {
+    delete process.env.FUTUREOX_DX12_COMPILER
+    const unset = await spawnWithCapturedEnv()
+    assert.equal(Object.hasOwn(unset, 'FUTUREOX_DX12_COMPILER'), false)
+
+    process.env.FUTUREOX_DX12_COMPILER = ' dxc:C:\\Tools\\DXC\\dxcompiler.dll '
+    const set = await spawnWithCapturedEnv()
+    assert.equal(set.FUTUREOX_DX12_COMPILER, ' dxc:C:\\Tools\\DXC\\dxcompiler.dll ')
+  } finally {
+    if (previous === undefined) delete process.env.FUTUREOX_DX12_COMPILER
+    else process.env.FUTUREOX_DX12_COMPILER = previous
+  }
+})
+
 test('issue #2037: design-agent host keeps stdin pipe open and reaps a provably orphaned stale agent', { skip: process.platform === 'win32' }, async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'design-agent-orphan-'))
   const storePath = path.join(dir, 'providers.json')

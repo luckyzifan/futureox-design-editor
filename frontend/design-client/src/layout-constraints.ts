@@ -10,27 +10,41 @@ export function nextConstraint(current: ConstraintAnchor, edge: 'start' | 'end' 
 
 function nextSketchPin(current: ConstraintAnchor | undefined, edge: 'start' | 'end', alternate: boolean): ConstraintAnchor {
   const opposite = edge === 'start' ? 'end' : 'start'
-  if (current === 'stretch') return alternate ? 'center' : opposite
-  if (current === edge) return 'center'
+  if (current === 'stretch') return alternate ? 'scale' : opposite
+  if (current === edge) return 'scale'
   if (current === opposite) return alternate ? edge : 'stretch'
   return alternate ? 'stretch' : edge
 }
 
+/** Sync Sketch's proportional-center fixed-size receipt for unpinned axes (#4619). */
+export function syncSketchUnpinnedAxes(node: DesignNode) {
+  const unpinned: [boolean, boolean] = [
+    node.constraints?.horizontal === 'scale',
+    node.constraints?.vertical === 'scale',
+  ]
+  if (unpinned[0] || unpinned[1]) {
+    node.bindings = { ...node.bindings, sketchFixedUnpinnedAxes: JSON.stringify(unpinned) }
+  } else if (node.bindings && Object.hasOwn(node.bindings, 'sketchFixedUnpinnedAxes')) {
+    delete node.bindings.sketchFixedUnpinnedAxes
+    if (!Object.keys(node.bindings).length) delete node.bindings
+  }
+}
+
 function writeSketchPins(node: DesignNode, horizontal: ConstraintAnchor, vertical: ConstraintAnchor) {
-  // Explicitly write center/center when all edges are unpinned so the layout
-  // solver floats the layer relative to center instead of falling back to top-left fixed.
+  // Official Sketch 2026.4.2 unpinned axes float their center proportionally
+  // `(pos + size/2) * (new/old) - size/2` via Scale + sketchFixedUnpinnedAxes (#4619).
   node.constraints = { ...node.constraints, horizontal, vertical }
+  syncSketchUnpinnedAxes(node)
 }
 
 export function editSketchPin(node: DesignNode, axis: 'horizontal' | 'vertical', edge: 'start' | 'end', alternate: boolean) {
   const anchor = nextSketchPin(node.constraints?.[axis], edge, alternate)
-  // Center is the existing fixed-size anchor without either edge pinned.
-  writeSketchPins(node, axis === 'horizontal' ? anchor : node.constraints?.horizontal ?? 'center',
-    axis === 'vertical' ? anchor : node.constraints?.vertical ?? 'center')
+  writeSketchPins(node, axis === 'horizontal' ? anchor : node.constraints?.horizontal ?? 'scale',
+    axis === 'vertical' ? anchor : node.constraints?.vertical ?? 'scale')
 }
 
 export function setSketchPinPreset(node: DesignNode, preset: 'all' | 'none' | 'default') {
-  const anchor = preset === 'all' ? 'stretch' : preset === 'default' ? 'start' : 'center'
+  const anchor = preset === 'all' ? 'stretch' : preset === 'default' ? 'start' : 'scale'
   writeSketchPins(node, anchor, anchor)
 }
 

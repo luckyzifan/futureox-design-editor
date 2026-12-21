@@ -230,12 +230,16 @@ test('#3472 Figma selection-color readout fits `1 0.541 0.282` beside the sRGB b
 
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
   const doc = blank('3472 wide gamut')
+  const frame = node('frame', 0, 0, 200, 140)
+  frame.fills = []
   const shape = node('rectangle', 20, 30, 100, 60)
   shape.fills = [paint('color(srgb 1 0.541 0.282 / 0.8)')]
+  frame.children = [shape.id]
+  doc.nodes[frame.id] = frame
   doc.nodes[shape.id] = shape
-  doc.pages[0].children = [shape.id]
+  doc.pages[0].children = [frame.id]
   editor = new Editor(doc)
-  editor.select([shape.id])
+  editor.select([frame.id])
   await render(<Inspector editor={editor} />)
   const row = host!.querySelector<HTMLElement>('.selection-color-row')!
   const readout = row.querySelector<HTMLInputElement>('input.color-readout')!

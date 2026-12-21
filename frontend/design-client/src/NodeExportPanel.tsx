@@ -404,6 +404,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           jpegQuality: format === 'jpeg' ? effectiveJpegQuality : undefined,
           svgIncludeId: format === 'svg' ? rowOpts.svgIncludeId : undefined,
           svgOutlineText: format === 'svg' ? rowOpts.svgOutlineText : undefined,
+          svgSimplifyStroke: format === 'svg' ? rowOpts.svgSimplifyStroke : undefined,
         }
         const rawAsset = format==='svg' && approximate
           ? compatibleSketchSvg(document,request.page,fitted,scale)
@@ -577,7 +578,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         {en ? 'Transparent background' : '透明背景'}
       </label>
     )}
-    {node.kind === 'slice' && (
+    {!figmaMode && node.kind === 'slice' && (
       <div className="slice-export-options" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 }}>
         <label className="check-row">
           <input
@@ -642,48 +643,50 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         if (index >= 0) setSketchExportSize(doc, target, index, next)
       })
       const presetId = matchingExportScalePreset(displaySize)
+      const scalePresetControl = <MenuSelect
+        className="node-export-scale-preset"
+        label={indexed('导出倍率预设', 'Export scale preset', i)}
+        value={presetId}
+        disabled={busy || scaleLocked || exportLocked}
+        options={[
+          ...(presetId === '' ? [{ value: '', label: en ? 'Custom' : '自定义' }] : []),
+          ...FIGMA_EXPORT_SCALE_PRESETS.map(preset => {
+            const id = exportScalePresetId(preset)
+            return { value: id, label: id }
+          }),
+        ]}
+        onChange={value => {
+          if (scaleLocked) return
+          const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === value)
+          if (!preset || !commitPendingEdits(editor)) return
+          update((settings, target, doc) => {
+            const index = settings.findIndex(item => item.id === setting.id)
+            if (index < 0) return
+            const previous = readSketchExportSize(doc, target, index)
+            setSketchExportSize(doc, target, index, preset)
+            const item = settings[index]
+            if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
+          })
+        }}
+      />
+      const scaleFieldControl = <NumberField key={displaySize.unit} label={indexed('导出倍率', 'Export scale', i)}
+        caption={en ? 'Size' : '尺寸'} unitDescription="2x, 100w, 300h"
+        disabled={busy || scaleLocked || exportLocked}
+        value={displaySize.value} min={.001} max={16384} formatValue={value => value + displaySize.unit}
+        onChange={value => { if (!scaleLocked) changeSize({ ...displaySize, value: displaySize.unit === 'x' ? Math.min(value, 128) : Math.max(1, Math.round(value)) }) }}
+        resolveInput={(text, original) => {
+          const normalized = text.trim().toLowerCase()
+          const suffix = normalized.match(/(width|height|px|x|×|w|h)$/)?.[0]
+          const unit = !suffix ? displaySize.unit : suffix === 'x' || suffix === '×' ? 'x'
+            : suffix.startsWith('h') ? 'h' : 'w'
+          const value = propertyExpression(suffix ? normalized.slice(0, -suffix.length) : normalized, original)
+          if (unit === 'x' ? value > 128 : !Number.isInteger(value)) return { value: NaN }
+          return { value, unitChanged: unit !== displaySize.unit, commit: value => { if (!scaleLocked) changeSize({unit, value}) } }
+        }}/>
       return <div key={setting.id}>
-        <MenuSelect
-          className="node-export-scale-preset"
-          label={indexed('导出倍率预设', 'Export scale preset', i)}
-          value={presetId}
-          disabled={busy || scaleLocked || exportLocked}
-          options={[
-            ...(presetId === '' ? [{ value: '', label: en ? 'Custom' : '自定义' }] : []),
-            ...FIGMA_EXPORT_SCALE_PRESETS.map(preset => {
-              const id = exportScalePresetId(preset)
-              return { value: id, label: id }
-            }),
-          ]}
-          onChange={value => {
-            if (scaleLocked) return
-            const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === value)
-            if (!preset || !commitPendingEdits(editor)) return
-            update((settings, target, doc) => {
-              const index = settings.findIndex(item => item.id === setting.id)
-              if (index < 0) return
-              const previous = readSketchExportSize(doc, target, index)
-              setSketchExportSize(doc, target, index, preset)
-              const item = settings[index]
-              if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
-            })
-          }}
-        />
+        {!figmaMode && scalePresetControl}
         <fieldset className="node-export-setting sketch-locked-fieldset" disabled={busy || exportLocked}>
-        <NumberField key={displaySize.unit} label={indexed('导出倍率', 'Export scale', i)}
-          caption={en ? 'Size' : '尺寸'} unitDescription="2x, 100w, 300h"
-          disabled={busy || scaleLocked || exportLocked}
-          value={displaySize.value} min={.001} max={16384} formatValue={value => value + displaySize.unit}
-          onChange={value => { if (!scaleLocked) changeSize({ ...displaySize, value: displaySize.unit === 'x' ? Math.min(value, 128) : Math.max(1, Math.round(value)) }) }}
-          resolveInput={(text, original) => {
-            const normalized = text.trim().toLowerCase()
-            const suffix = normalized.match(/(width|height|px|x|×|w|h)$/)?.[0]
-            const unit = !suffix ? displaySize.unit : suffix === 'x' || suffix === '×' ? 'x'
-              : suffix.startsWith('h') ? 'h' : 'w'
-            const value = propertyExpression(suffix ? normalized.slice(0, -suffix.length) : normalized, original)
-            if (unit === 'x' ? value > 128 : !Number.isInteger(value)) return { value: NaN }
-            return { value, unitChanged: unit !== displaySize.unit, commit: value => { if (!scaleLocked) changeSize({unit, value}) } }
-          }}/>
+        {figmaMode ? <span className="figma-export-scale-combo">{scaleFieldControl}{scalePresetControl}</span> : scaleFieldControl}
         {(!figmaMode || affixMode === 'prefix') && <AppSelect<ExportAffixMode>
           className="node-export-affix-mode"
           ariaLabel={indexed('前后缀模式', 'Affix mode', i)}
@@ -819,7 +822,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             })
           }
           return <div className="node-export-options-popover" role="group" aria-label={indexed('导出选项面板', 'Export options panel', i)}>
-            {node.kind !== 'slice' && supportsLayerRasterRegion(setting.format) && <label className="check-row">
+            {(supportsLayerRasterRegion(setting.format) || node.kind === 'slice') && <label className="check-row">
               <input type="checkbox" checked={rowOptions.contentsOnly} disabled={busy || exportLocked}
                 onChange={e => patchRow({ contentsOnly: e.currentTarget.checked })} />
               {en ? 'Ignore overlapping layers' : '忽略重叠图层'}
@@ -853,6 +856,11 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
                 <input type="checkbox" checked={rowOptions.svgOutlineText} disabled={busy || exportLocked}
                   onChange={e => patchRow({ svgOutlineText: e.currentTarget.checked })} />
                 {en ? 'Outline text' : '文字转轮廓'}
+              </label>
+              <label className="check-row">
+                <input type="checkbox" checked={rowOptions.svgSimplifyStroke} disabled={busy || exportLocked}
+                  onChange={e => patchRow({ svgSimplifyStroke: e.currentTarget.checked })} />
+                {en ? 'Simplify stroke' : '简化描边'}
               </label>
             </>}
             {supportsNativePng && setting.format === 'png' && (
@@ -921,9 +929,9 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         <option value="figma">{tr('Figma 兼容')}</option>
         <option value="document">{tr('文档采样')}</option>
       </select></label>}
-    <label className="node-export-encoding">{tr('输出编码')} <select aria-label={tr('图层导出输出编码')} value={selected} disabled={busy} onChange={event=>setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>{explicit && <option value="">{tr('请选择')}</option>}<option value="srgb">sRGB</option><option value="display-p3">Display P3</option></select></label>
+    {(!figmaMode || explicit) && <label className="node-export-encoding">{tr('输出编码')} <select aria-label={tr('图层导出输出编码')} value={selected} disabled={busy} onChange={event=>setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>{explicit && <option value="">{tr('请选择')}</option>}<option value="srgb">sRGB</option><option value="display-p3">Display P3</option></select></label>}
     {explicit && !selected && <p className="muted">{tr('此图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码；未选择时不会导出，也不会把高光静默压成 8 位。')}</p>}
-    {managed && !explicit && <p className="muted">{tr('输出编码为 sRGB，与顶部导出的 sRGB 使用同一显式编码。')}</p>}
+    {!figmaMode && managed && !explicit && <p className="muted">{tr('输出编码为 sRGB，与顶部导出的 sRGB 使用同一显式编码。')}</p>}
     {svgMode==='available' && <>
       <label className="check-row"><input type="checkbox" checked={approximate} disabled={busy}
         onChange={event=>{setAllowApproximation(event.currentTarget.checked);setMessage('')}}/>
@@ -1059,44 +1067,49 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         })
       })().catch(error => { if (mounted.current) setMessage(String(error)) })
     }}/></div>}{hasNativeSave ? <button type="button" className="wide-button" onClick={()=>void (async()=>{const saved=await saveSingleExport(exportLeafName(p.name),p.blob,{title:en?'Save exported file':'保存导出文件'});if(saved.status==='ok'){setRevealToken(saved.revealToken??null);setMessage(en?`Saved ${saved.displayName}`:`已保存 ${saved.displayName}`)}else if(saved.status==='error')setMessage(saved.message)})()}>{en ? `Save ${p.name}…` : `保存 ${p.name}…`}</button> : <a href={p.url} download={p.name}>{p.name}</a>}</div>)}
-    <div className="node-export-html-handoff" style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-      <button
-        type="button"
-        className="text-button"
-        disabled={busy}
-        style={{ flex: 1 }}
-        onClick={() => void (async () => {
-          try {
-            await copyDesignHtml(editor.state.doc, { pageId: editor.state.page, nodeIds: [node.id] })
-            setMessage(en ? 'Copied HTML + CSS (approximate layout)' : '已复制 HTML + CSS（近似语义布局）')
-          } catch (error) {
-            setMessage(error instanceof Error ? error.message : String(error))
-          }
-        })()}
-      >
-        {en ? 'Copy as HTML' : '复制为 HTML'}
-      </button>
-      <button
-        type="button"
-        className="text-button"
-        disabled={busy}
-        style={{ flex: 1 }}
-        onClick={() => void (async () => {
-          try {
-            const out = await exportDesignHtmlZip(editor.state.doc, node.name || 'layer', { pageId: editor.state.page, nodeIds: [node.id] })
-            if (out.status === 'cancelled') setMessage(en ? 'Export cancelled' : '已取消导出')
-            else {
-              if (out.revealToken) setRevealToken(out.revealToken)
-              setMessage(en ? `Exported ${out.displayName ?? 'layer-html.zip'}` : `已导出 ${out.displayName ?? 'layer-html.zip'}`)
+    {(() => {
+      const handoffButtons = <div className="node-export-html-handoff" style={{ display: 'flex', gap: 6, marginTop: figmaMode ? 4 : 8 }}>
+        <button
+          type="button"
+          className="text-button"
+          disabled={busy}
+          style={{ flex: 1 }}
+          onClick={() => void (async () => {
+            try {
+              await copyDesignHtml(editor.state.doc, { pageId: editor.state.page, nodeIds: [node.id] })
+              setMessage(en ? 'Copied HTML + CSS (approximate layout)' : '已复制 HTML + CSS（近似语义布局）')
+            } catch (error) {
+              setMessage(error instanceof Error ? error.message : String(error))
             }
-          } catch (error) {
-            setMessage(error instanceof Error ? error.message : String(error))
-          }
-        })()}
-      >
-        {en ? 'HTML ZIP' : '导出 HTML 包'}
-      </button>
-    </div>
+          })()}
+        >
+          {en ? 'Copy as HTML' : '复制为 HTML'}
+        </button>
+        <button
+          type="button"
+          className="text-button"
+          disabled={busy}
+          style={{ flex: 1 }}
+          onClick={() => void (async () => {
+            try {
+              const out = await exportDesignHtmlZip(editor.state.doc, node.name || 'layer', { pageId: editor.state.page, nodeIds: [node.id] })
+              if (out.status === 'cancelled') setMessage(en ? 'Export cancelled' : '已取消导出')
+              else {
+                if (out.revealToken) setRevealToken(out.revealToken)
+                setMessage(en ? `Exported ${out.displayName ?? 'layer-html.zip'}` : `已导出 ${out.displayName ?? 'layer-html.zip'}`)
+              }
+            } catch (error) {
+              setMessage(error instanceof Error ? error.message : String(error))
+            }
+          })()}
+        >
+          {en ? 'HTML ZIP' : '导出 HTML 包'}
+        </button>
+      </div>
+      return figmaMode
+        ? <details className="node-export-handoff-disclosure"><summary>{en ? 'HTML handoff' : 'HTML 交付'}</summary>{handoffButtons}</details>
+        : handoffButtons
+    })()}
   </section>
 }
 

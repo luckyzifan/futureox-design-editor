@@ -153,20 +153,33 @@ function getPage(doc: DesignDocument, id: unknown): Page {
   if (!p) fail('not_found', `Page ${key} does not exist`)
   return p
 }
-function assertUnlocked(doc: DesignDocument, id: string, allowOwnUnlock = false, parents = allParents(doc)): void {
+function assertUnlocked(
+  doc: DesignDocument,
+  id: string,
+  allowOwnUnlock = false,
+  parents = allParents(doc),
+  allowLockedIds?: ReadonlySet<string>,
+): void {
   let current: string | undefined = id
   while (current && doc.nodes[current]) {
-    if (doc.nodes[current].locked && !(current === id && allowOwnUnlock)) fail('locked_node', `Node ${current} is locked`)
+    if (doc.nodes[current].locked && !(current === id && allowOwnUnlock) && !allowLockedIds?.has(current))
+      fail('locked_node', `Node ${current} is locked`)
     current = parents.get(current)
   }
 }
-function childList(doc: DesignDocument, parent: string, write = true, parents?: Map<string, string>): string[] {
+function childList(
+  doc: DesignDocument,
+  parent: string,
+  write = true,
+  parents?: Map<string, string>,
+  allowLockedIds?: ReadonlySet<string>,
+): string[] {
   const page = doc.pages.find(p => p.id === parent)
   if (page) return page.children
   const n = getNode(doc, parent)
   if (!container(n)) fail('invalid_parent', `Node ${parent} cannot contain children`)
   if (write) {
-    assertUnlocked(doc, parent, false, parents ?? allParents(doc))
+    assertUnlocked(doc, parent, false, parents ?? allParents(doc), allowLockedIds)
     if (n.instance || n.instanceOrigin) fail('instance_structure', 'Detach the instance before editing its child structure')
   }
   return n.children
@@ -193,23 +206,29 @@ function subtree(doc: DesignDocument, selected: string[], parents?: Map<string, 
   roots(doc, selected, parents ?? allParents(doc)).forEach(visit)
   return found
 }
-function patchNode(doc: DesignDocument, n: DesignNode, value: unknown, parents = allParents(doc)): void {
+function patchNode(
+  doc: DesignDocument,
+  n: DesignNode,
+  value: unknown,
+  parents = allParents(doc),
+  allowLockedIds?: ReadonlySet<string>,
+): void {
   const patch = record(value, 'patch')
-  assertUnlocked(doc, n.id, Object.keys(patch).length === 1 && patch.locked === false, parents)
+  assertUnlocked(doc, n.id, Object.keys(patch).length === 1 && patch.locked === false, parents, allowLockedIds)
   for (const key of Object.keys(patch)) if (!NODE_FIELDS.has(key)) fail('invalid_params', `Node property ${key} cannot be updated; use a structural or design-system operation`)
   for (const [key, value] of Object.entries(patch)) {
     if (value === null && OPTIONAL_NODE_FIELDS.has(key)) delete (n as unknown as Record<string, unknown>)[key]
     else (n as unknown as Record<string, unknown>)[key] = structuredClone(value)
   }
 }
-function removeNodes(doc: DesignDocument, selected: string[]): string[] {
+function removeNodes(doc: DesignDocument, selected: string[], allowLockedIds?: ReadonlySet<string>): string[] {
   const parents = allParents(doc), top = roots(doc, selected, parents), removed = subtree(doc, top, parents)
-  removed.forEach(id => assertUnlocked(doc, id, false, parents))
+  removed.forEach(id => assertUnlocked(doc, id, false, parents, allowLockedIds))
   const byParent = new Map<string, { list: string[]; ids: Set<string> }>()
   for (const id of top) {
     const parent = parents.get(id)
     if (!parent) fail('invalid_structure', `Node ${id} has no parent`)
-    const list = childList(doc, parent, !releaseSlotRoot(doc, id), parents)
+    const list = childList(doc, parent, !releaseSlotRoot(doc, id), parents, allowLockedIds)
     const entry = byParent.get(parent)
     if (entry) entry.ids.add(id)
     else byParent.set(parent, { list, ids: new Set([id]) })
@@ -221,21 +240,28 @@ function removeNodes(doc: DesignDocument, selected: string[]): string[] {
   for (const id of removed) delete doc.nodes[id]
   return removed
 }
-function moveNodes(doc: DesignDocument, selected: string[], parent: string, index?: unknown, preserveWorld = true): string[] {
+function moveNodes(
+  doc: DesignDocument,
+  selected: string[],
+  parent: string,
+  index?: unknown,
+  preserveWorld = true,
+  allowLockedIds?: ReadonlySet<string>,
+): string[] {
   const parents = allParents(doc), top = roots(doc, selected, parents), moving = new Set(subtree(doc, top, parents))
   if (moving.has(parent)) fail('cyclic_parent', 'A node cannot be moved into its own subtree')
-  childList(doc, parent, true, parents)
+  childList(doc, parent, true, parents, allowLockedIds)
   const parentWorld = preserveWorld ? worldMatrix(doc, parent, parents) : undefined
   const transforms = new Map<string, Matrix>()
   for (const id of top) {
-    assertUnlocked(doc, id, false, parents)
+    assertUnlocked(doc, id, false, parents, allowLockedIds)
     const previous = parents.get(id)
     if (!previous) fail('invalid_structure', `Node ${id} has no parent`)
-    childList(doc, previous, true, parents)
+    childList(doc, previous, true, parents, allowLockedIds)
     if (preserveWorld) transforms.set(id, reparentedTransform(parentWorld!, worldMatrix(doc, id, parents)))
   }
-  const lists = [...new Set([...top.map(id => parents.get(id)!), parent])].map(owner => ({ parent: owner, children: childList(doc, owner, true, parents) }))
-  const remaining = childList(doc, parent, true, parents).length - top.filter(id => parents.get(id) === parent).length
+  const lists = [...new Set([...top.map(id => parents.get(id)!), parent])].map(owner => ({ parent: owner, children: childList(doc, owner, true, parents, allowLockedIds) }))
+  const remaining = childList(doc, parent, true, parents, allowLockedIds).length - top.filter(id => parents.get(id) === parent).length
   const at = insertionIndex(index, remaining)
   applyChildListPlan(doc, planChildReparent(CORE_SELECTION_PROFILE, top.map(id => ({ id, parent: parents.get(id)! })), lists, parent, at))
   applyTransformPlan(doc, [...transforms].map(([id, transform]) => ({ id, transform })))
@@ -343,19 +369,19 @@ const coreExtensions: AutomationExtension[] = [
     id: stringSchema, kind: { type: 'string', enum: KINDS }, parentId: stringSchema, index: indexSchema,
     x: numberSchema, y: numberSchema, width: { type: 'number', minimum: 0.01, maximum: 1e7 }, height: { type: 'number', minimum: 0.01, maximum: 1e7 }, patch: patchSchema,
   }, ['kind']), true, (doc, p, ctx) => {
-    const parent = p.parentId === undefined ? ctx.pageId : text(p.parentId, 'parentId'), list = childList(doc, parent)
+    const parent = p.parentId === undefined ? ctx.pageId : text(p.parentId, 'parentId'), list = childList(doc, parent, true, undefined, ctx.allowLockedIds)
     const n = node(p.kind as Kind, number(p.x, 0, 'x'), number(p.y, 0, 'y'), number(p.width, 160, 'width'), number(p.height, 120, 'height'))
     n.id = uniqueId(doc, p.id)
-    if (p.patch !== undefined) patchNode(doc, n, p.patch)
+    if (p.patch !== undefined) patchNode(doc, n, p.patch, undefined, ctx.allowLockedIds)
     doc.nodes[n.id] = n; list.splice(insertionIndex(p.index, list.length), 0, n.id)
     ctx.createdIds.push(n.id); return { id: n.id }
   }),
   operation('node.update', 'Set authored properties on explicit nodes; identity and child structure use dedicated operations. Null clears optional properties.', schema({ ids: idsSchema, patch: patchSchema }, ['ids', 'patch']), true,
-    (doc, p) => { const selected = ids(p.ids), parents = allParents(doc); selected.forEach(id => patchNode(doc, getNode(doc, id), p.patch, parents)); return { ids: selected } }),
+    (doc, p, ctx) => { const selected = ids(p.ids), parents = allParents(doc); selected.forEach(id => patchNode(doc, getNode(doc, id), p.patch, parents, ctx.allowLockedIds)); return { ids: selected } }),
   operation('node.delete', 'Delete explicit node subtrees, respecting locked nodes and ancestors.', schema({ ids: idsSchema }, ['ids']), true,
-    (doc, p) => ({ removedIds: removeNodes(doc, ids(p.ids)) })),
+    (doc, p, ctx) => ({ removedIds: removeNodes(doc, ids(p.ids), ctx.allowLockedIds) })),
   operation('node.move', 'Reparent nodes in one atomic operation. index is the final insertion position after removal; world transforms are preserved by default.', schema({ ids: idsSchema, parentId: stringSchema, index: indexSchema, preserveWorld: { type: 'boolean' } }, ['ids', 'parentId']), true,
-    (doc, p) => ({ ids: moveNodes(doc, ids(p.ids), text(p.parentId, 'parentId'), p.index, p.preserveWorld !== false) })),
+    (doc, p, ctx) => ({ ids: moveNodes(doc, ids(p.ids), text(p.parentId, 'parentId'), p.index, p.preserveWorld !== false, ctx.allowLockedIds) })),
   operation('node.duplicate', 'Duplicate with the active layout default. Figma places a page-level or free-section frame or section to the right by the selection world-bounds width plus 40, and leaves other selections in place above the source. Sketch keeps a nested ordinary layer in place with its backup suffix; other Sketch selections step +10,+10. Trusted single-step translation or rotation repeats that placement. Explicit offsetX or offsetY selects world-offset placement; an omitted other axis remains 24. Selects the new roots unless selectCopies is false. Main components retain native linked-instance behavior.', schema({ ids: idsSchema, parentId: stringSchema, index: indexSchema, offsetX: numberSchema, offsetY: numberSchema, selectCopies: { type: 'boolean' } }, ['ids']), true, (doc, p, ctx) => {
     if (p.index !== undefined && p.parentId === undefined) fail('invalid_params', 'index requires parentId')
     if (p.parentId !== undefined) childList(doc, text(p.parentId, 'parentId'))
@@ -608,6 +634,8 @@ export interface AutomationUndoPolicy {
   amendLast?: () => CommittedEditReceipt | undefined
   /** Called only after a mutation commits to editor history (not unchanged or rejected). */
   onMutationCommitted?: (receipt: CommittedEditReceipt) => void
+  /** Host-owned node ids locked by the active Figma plugin session itself (#4628). */
+  allowLockedIds?: () => ReadonlySet<string>
 }
 type MutationExecution = { result: Record<string, unknown>; identity: MutationIdentity }
 type ReceiptReservation = { owner: string; bytes: number; mutationId: string; fingerprint: string }
@@ -673,8 +701,14 @@ export class DesignAutomationApi {
         'Distribution of overlapping/contained intervals', 'Selection geometry with unproven freshness after derived batch edits'] }
   }
   private context(): AutomationContext {
-    return { pageId: this.editor.state.page, selection: [...this.editor.state.selection], createdIds: [],
-      revision: this.editor.state.version, session: this.editor.sessionGeneration }
+    return {
+      pageId: this.editor.state.page,
+      selection: [...this.editor.state.selection],
+      createdIds: [],
+      revision: this.editor.state.version,
+      session: this.editor.sessionGeneration,
+      ...(this.undoPolicy?.allowLockedIds ? { allowLockedIds: this.undoPolicy.allowLockedIds() } : {}),
+    }
   }
   private requireFence(request: AutomationRequest, mutation: boolean): void {
     if (mutation && (request.expectedRevision === undefined || request.documentId === undefined || request.session === undefined))

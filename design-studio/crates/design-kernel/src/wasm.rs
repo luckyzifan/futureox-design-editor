@@ -3,6 +3,8 @@ use js_sys::{Array, Uint8Array};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
+mod sketch_import;
+
 /// Undo the optional native IPC encoding before interpreting any FGSC
 /// fields. The expanded pose retains the existing 32 MiB capture limit.
 #[wasm_bindgen]
@@ -2951,26 +2953,7 @@ pub fn svg_perceptual_stops_json(paint: &str) -> Result<String, JsValue> {
 /// immediately. The JS document is published only after the last node.
 #[wasm_bindgen]
 pub fn import_sketch_document(bytes: &[u8]) -> Result<JsValue, JsValue> {
-    let mut report =
-        interop::import_sketch_report(bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let nodes = std::mem::take(&mut report.document.nodes);
-    let parse = |json: Result<String, serde_json::Error>| {
-        js_sys::JSON::parse(&json.map_err(|e| JsValue::from_str(&e.to_string()))?)
-    };
-    let result = parse(serde_json::to_string(&report))?;
-    let document = js_sys::Reflect::get(&result, &"document".into())?;
-    let entries = Array::new();
-    for (id, node) in nodes {
-        let value = parse(serde_json::to_string(&node))?;
-        entries.push(&Array::of2(&JsValue::from_str(&id), &value));
-    }
-    let table = js_sys::Object::from_entries(&entries)?;
-    if !js_sys::Reflect::set(&document, &"nodes".into(), &table)? {
-        return Err(JsValue::from_str(
-            "Sketch layer table could not be installed",
-        ));
-    }
-    Ok(result)
+    sketch_import::import_sketch_document_streamed(bytes)
 }
 
 #[wasm_bindgen]
