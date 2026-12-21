@@ -1,5 +1,6 @@
 import {defaultSizing,LAYOUT_GAP_LIMIT,type AutoLayout,type Bounds,type DesignDocument,type DesignNode,type GridTrack,type Point,type Sizing} from './model'
 import {apply,boxPoints,bounds,inverse,worldMatrix} from './geometry'
+import {sketchReservesSpace} from './sketch-container-sizing'
 export type LayoutBand={x:number;y:number;width:number;height:number}
 export type LayoutHandle={key:string;point:Point;axis:'x'|'y';padding?:number;property?:'gap'|'lineGap';sign:number;value:number;band:LayoutBand}
 export type GridCellRect={col:number;row:number;x:number;y:number;width:number;height:number;occupied:boolean}
@@ -367,7 +368,7 @@ export function layoutHandles(doc:DesignDocument,id:string):LayoutHandle[]{
     {key:'bottom',point:{x:n.width/2,y:n.height-b},axis:'y',padding:2,sign:-1,value:b,band:{x:0,y:n.height-Math.max(0,b),width:n.width,height:Math.max(0,b)}},
     {key:'left',point:{x:left,y:n.height/2},axis:'x',padding:3,sign:1,value:left,band:{x:0,y:0,width:Math.max(0,left),height:n.height}},
   ]
-  const children=n.children.map(id=>doc.nodes[id]).filter(c=>c.visible&&!c.sizing?.absolute).map(c=>({id:c.id,bounds:transformedBounds(c)}))
+  const children=n.children.map(id=>doc.nodes[id]).filter(c=>c&&(c.visible||sketchReservesSpace(doc,c))&&!c.sizing?.absolute).map(c=>({id:c.id,bounds:transformedBounds(c)}))
   // Adjacent geometric neighbours cover wrapped rows and grid gutters too.
   for(const axis of ['x','y'] as const){
     const length=axis==='x'?'width':'height',cross=axis==='x'?'y':'x',crossLength=axis==='x'?'height':'width',sorted=[...children].sort((a,b)=>a.bounds[axis]-b.bounds[axis])
@@ -393,7 +394,7 @@ export function layoutHandles(doc:DesignDocument,id:string):LayoutHandle[]{
 export function adjustLayoutHandle(layout:AutoLayout,h:LayoutHandle,delta:number,{alt,shift,ctrl,gapMin}:{alt:boolean;shift:boolean;ctrl:boolean;gapMin:number}):AutoLayout{
   let value=h.value+delta*h.sign
   if(!ctrl)value=Math.round(value/(shift&&!alt?10:1))*(shift&&!alt?10:1)
-  value=h.padding===undefined?Math.min(LAYOUT_GAP_LIMIT,Math.max(gapMin,value)):Math.min(1e6,Math.max(0,value))
+  value=h.padding===undefined?Math.min(LAYOUT_GAP_LIMIT,Math.max(gapMin,value)):Math.min(LAYOUT_GAP_LIMIT,Math.max(0,value))
   const next={...layout,padding:[...layout.padding] as AutoLayout['padding']}
   if(h.padding!==undefined){next.padding[h.padding]=value;if(alt)next.padding[(h.padding+2)%4]=value;if(alt&&shift)next.padding=[value,value,value,value]}
   else if(h.property)next[h.property]=value

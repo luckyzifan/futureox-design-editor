@@ -986,6 +986,7 @@ function svgSourceFromAuthored(
   sessionScenes?: WeakMap<DesignDocument, Map<string, PageSceneIndex>>,
   allowCompatibleRamps = false,
   includeIds = false,
+  simplifyStroke = true,
 ) {
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
   if (targetRequiresSpatialRaster(authored, exportSpatialScope(authored, pageId, target)))
@@ -1081,8 +1082,8 @@ function svgSourceFromAuthored(
       {(() => {
         const transparentPageBackground = target.transparentBackground === true
         const content = translateOrigin
-          ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps} transparentPageBackground={transparentPageBackground} markExportLayers={includeIds}/></g>
-          : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps} transparentPageBackground={transparentPageBackground} markExportLayers={includeIds}/>
+          ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} simplifyStroke={simplifyStroke} exportViewport={b} svgRamps={ramps} transparentPageBackground={transparentPageBackground} markExportLayers={includeIds}/></g>
+          : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} simplifyStroke={simplifyStroke} exportViewport={b} svgRamps={ramps} transparentPageBackground={transparentPageBackground} markExportLayers={includeIds}/>
         return target.kind === 'slice' ? <g clipPath="url(#futureox-slice-clip)">{content}</g> : content
       })()}
     </svg>,
@@ -1145,6 +1146,7 @@ export type LayerExportRunOptions = {
   jpegQuality?: number
   svgIncludeId?: boolean
   svgOutlineText?: boolean
+  svgSimplifyStroke?: boolean
 }
 
 export const MAX_RASTER_BATCH_PIXELS = 64e6
@@ -1568,6 +1570,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       sessionScenes,
       false,
       runOptions?.svgIncludeId === true,
+      runOptions?.svgSimplifyStroke !== false,
     )
     if (issues.length)
       throw new Error(`SVG 暂不能无损保留${issues.join('、')}，请导出 PNG；原设计已保留`)

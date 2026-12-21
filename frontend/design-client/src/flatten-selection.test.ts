@@ -160,14 +160,24 @@ test('flatten bakes a nested boolean with its own operation before the outer one
   expect(pointInContours(local(40, 40), rings)).toBe(false)
 })
 
-test('flatten refuses text and reports an empty shape selection', async () => {
-  const text = node('text', 0, 0, 40, 20)
+test('flatten outlines non-empty text into vector paths while refusing slices (#4643)', async () => {
+  const text = node('text', 0, 0, 80, 24)
   text.text = 'Hi'
-  const editor = editorWithGeometry([text])
+  const slice = node('slice', 100, 0, 40, 40)
+  const editor = editorWithGeometry([text, slice])
   editor.select([text.id])
   const before = editor.state.doc
   await editor.flattenSelection()
-  expect(editor.state.doc).toBe(before)
+  const flattened = editor.state.doc.nodes[editor.state.selection[0]]
+  expect(flattened.kind).toBe('vector')
+  expect(flattened.network?.vertices.length).toBeGreaterThan(0)
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+
+  editor.select([slice.id])
+  const beforeSlice = editor.state.doc
+  await editor.flattenSelection()
+  expect(editor.state.doc).toBe(beforeSlice)
   expect(editor.state.message).toContain('不能展平')
 })
 

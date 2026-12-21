@@ -469,18 +469,26 @@ test('paint rows copy, paste and delete a single fill as one undo step each', as
 
 test('selection and fill readouts keep a Display P3 swatch and badge', async () => {
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  let containerId = ''
   editor.change('managed', d => {
     d.schemaVersion = 3
     d.rasterProfile = 'figma'
     d.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3' }
     d.nodes[id].fills[0].color = 'color(display-p3 1 0.15 0.1)'
+    const container = node('frame', 0, 0, 200, 140)
+    container.fills = []
+    container.children = [id]
+    d.nodes[container.id] = container
+    d.pages[0].children = [container.id]
+    containerId = container.id
   })
   await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  expect(mount.querySelector<HTMLInputElement>('input.paint-inline-color')?.value).toBe('1 0.15 0.1')
+  await act(async () => { editor.select([containerId]) })
   const row = mount.querySelector('.selection-color-row')!
   expect(row.querySelector('.color-swatch-trigger')?.getAttribute('style')).toContain('display-p3')
   expect(row.querySelector('[data-gamut="display-p3"]')?.textContent).toBe('P3')
   expect(row.querySelector<HTMLInputElement>('input.color-readout')?.value).toBe('1 0.15 0.1')
-  expect(mount.querySelector<HTMLInputElement>('input.paint-inline-color')?.value).toBe('1 0.15 0.1')
 })
 
 for (const uiMode of ['figma', 'sketch'] as const) test(`${uiMode} gradient stop drag survives a stale capture notification and creates one history step`, async () => {

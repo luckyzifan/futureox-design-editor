@@ -198,7 +198,13 @@ test('Figma docked zoom menu body is a scroll container with a viewport-bounded 
 
 test('selection color hex keeps its own flexible column beside the eyedropper, count and drill-in icons', async () => {
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
-  await mountInspector('figma')
+  const instance = await mountInspector('figma')
+  // #4649: Figma hides Selection colors on a single leaf and shows it on containers or multi-selection.
+  const frameId = instance.state.doc.pages[0].children[0]
+  await act(async () => {
+    instance.select([frameId])
+    root!.render(<PendingEditContext.Provider value={instance}><Inspector editor={instance} /></PendingEditContext.Provider>)
+  })
   const row = document.querySelector<HTMLElement>('.selection-color-row')!
   expect(row).not.toBeNull()
   const readout = row.querySelector<HTMLInputElement>('input.color-readout')!

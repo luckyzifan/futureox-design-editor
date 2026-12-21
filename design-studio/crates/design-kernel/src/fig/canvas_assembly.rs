@@ -1107,6 +1107,9 @@ pub fn document_from_canvas_generated(
                 if single_child && mapped[0].validate().is_ok() {
                     if let Some(child) = nodes.get_mut(&first_cid) {
                         child.repeat = Some(Box::new(mapped[0].clone()));
+                        child
+                            .bindings
+                            .insert("figSourceTransformRepeat".into(), "true".into());
                     }
                     repeat_expanded += factor;
                 } else if let Some(lifted) = lift(&mapped[0])
@@ -1115,6 +1118,9 @@ pub fn document_from_canvas_generated(
                 {
                     if let Some(layer) = nodes.get_mut(&tid) {
                         layer.repeat = Some(Box::new(lifted));
+                        layer
+                            .bindings
+                            .insert("figSourceTransformRepeat".into(), "true".into());
                     }
                     repeat_expanded += factor * layer_snapshot.children.len();
                 }
@@ -1127,9 +1133,15 @@ pub fn document_from_canvas_generated(
             {
                 if let Some(child) = nodes.get_mut(&first_cid) {
                     child.repeat = Some(Box::new(mapped[0].clone()));
+                    child
+                        .bindings
+                        .insert("figSourceTransformRepeat".into(), "true".into());
                 }
                 if let Some(layer) = nodes.get_mut(&tid) {
                     layer.repeat = Some(Box::new(outer));
+                    layer
+                        .bindings
+                        .insert("figSourceTransformRepeat".into(), "true".into());
                 }
                 repeat_expanded += factor;
             }
@@ -1327,8 +1339,7 @@ pub fn document_from_canvas_generated(
     document::import_styles(&mut doc, &records, &importer, &mut document_notes)?;
     components::import(&mut doc, &records, &importer, &mut document_notes)?;
     document_notes.extend(crate::fig_prototype::install_fig_prototype_overrides(
-        &mut doc,
-        &records,
+        &mut doc, &records,
     ));
     normalize_mask_runs(&mut doc)?;
     document::apply_component_sets(&mut doc, &records, &mut document_notes)?;
@@ -1346,16 +1357,12 @@ pub fn document_from_canvas_generated(
     }) {
         version = version.max(4);
     }
-    if doc
-        .nodes
-        .values()
-        .any(|n| {
-            n.arc.is_some()
-                || n.corner_radius != 0.
-                || n.constrain_proportions
-                || n.target_aspect_ratio.is_some()
-        })
-    {
+    if doc.nodes.values().any(|n| {
+        n.arc.is_some()
+            || n.corner_radius != 0.
+            || n.constrain_proportions
+            || n.target_aspect_ratio.is_some()
+    }) {
         version = version.max(7);
     }
     if crate::stroke::has_markers(&doc) || doc.nodes.values().any(|n| !n.export_settings.is_empty())
@@ -1385,18 +1392,19 @@ pub fn document_from_canvas_generated(
     {
         version = version.max(10);
     }
-    // board content (stickies/code blocks/tables/whiteboard shapes) and
-    // connectors are schema-10 facets (scene.rs validate gates)
+    // board content (stickies/code blocks/tables/whiteboard shapes),
+    // connectors and text-on-path are schema-10 facets (scene.rs validate gates)
     if doc
         .nodes
         .values()
-        .any(|n| n.board.is_some() || n.connector.is_some())
+        .any(|n| n.board.is_some() || n.connector.is_some() || n.text_path.is_some())
     {
         version = version.max(10);
     }
     if doc.nodes.values().any(|n| {
         n.vector_brush.is_some()
             || n.dynamic_stroke.is_some()
+            || n.repeat.is_some()
             || n.component.as_ref().is_some_and(|c| !c.slots.is_empty())
             || n.instance
                 .as_ref()
@@ -1694,5 +1702,6 @@ pub fn import_fig_native(bytes: &[u8]) -> Result<Document, Error> {
     {
         doc.name = name;
     }
+    doc.share_repeated_rasters();
     Ok(doc)
 }
