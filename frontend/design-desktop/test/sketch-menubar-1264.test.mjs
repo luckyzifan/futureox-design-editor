@@ -507,6 +507,23 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     assert.equal(syncedShared.find(item => item.label === 'Include Color').checked, false)
     assert.equal(syncedShared.find(item => item.label === 'Include Alignment').checked, true)
 
+    // #4779 pixel preview is a native checkbox synchronized with the editor state.
+    const showPixels = () => top('View').submenu.find(item => item.label === 'Show Pixels on Zoom')
+    assert.equal(showPixels().type, 'checkbox')
+    assert.equal(showPixels().checked, false)
+    assert.deepEqual(await state.invoke('set-sketch-view-options', {
+      commandBar: 'Mod+K', selection: true, highlight: true, guides: true, comments: true, resolved: false,
+      pixelPreview: true,
+    }), { status: 'ok' })
+    assert.equal(showPixels().checked, true)
+    assert.deepEqual(await state.invoke('set-pixel-preview', false), { status: 'ok' })
+    assert.equal(showPixels().checked, false)
+    assert.equal((await state.invoke('set-pixel-preview', 'yes')).status, 'error')
+    // #4778 Sketch outline menu advertises the renderer-owned Shift+O chord.
+    const outlinesItem = top('View').submenu.find(item => item.label === 'Outlines')
+    assert.equal(outlinesItem.accelerator, 'Shift+O')
+    assert.equal(outlinesItem.registerAccelerator, false)
+
     // Every command dispatched from every Sketch menu leaf passes the preload allowlist.
     const leaves = menu => (menu.submenu ?? [])
       .filter(item => item.type !== 'separator')

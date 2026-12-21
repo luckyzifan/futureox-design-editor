@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import { modalKeyDown } from './modal-keyboard'
 import type { Editor } from './engine'
@@ -1704,9 +1704,13 @@ export function AnimationPreview({
     clip.delayMs + clip.durationMs,
     time < clip.delayMs ? time : clip.delayMs + phase,
   )
+  const onTimeRef = useRef(onTime), lastReportedTime = useRef<number | null>(null)
+  onTimeRef.current = onTime
   useEffect(() => {
-    onTime?.(display)
-  }, [display, onTime])
+    if (lastReportedTime.current === display) return
+    lastReportedTime.current = display
+    onTimeRef.current?.(display)
+  }, [display])
   const seek = (t: number) => {
     setEpoch((v) => v + 1)
     clock.current.seek(t, performance.now())
@@ -2171,6 +2175,7 @@ export function AnimationPanel({
   const previewOwner = useRef<AnimationPreviewOwner | null>(null)
   const onPreviewSampleRef = useRef(onPreviewSample)
   onPreviewSampleRef.current = onPreviewSample
+  const emitPreviewRef = useRef<(clipId: string, timeMs: number) => void>(() => {})
   const stampPreviewOwner = (clipId: string) => {
     previewOwner.current = animationPreviewOwner(s.doc, s.page, editor.sessionGeneration, s.version, clipId)
   }
@@ -2188,10 +2193,14 @@ export function AnimationPanel({
     setPreviewTime(timeMs)
     onPreviewSampleRef.current?.({ clipId, timeMs })
   }
+  emitPreviewRef.current = emitPreview
   const panelExportClient = useRef<KernelClient | null>(null)
   const videoStatus = useVideoEncodeStatus()
   const videoReady = videoStatus === 'available'
   const clip = clips.find((c) => c.id === selected) || clips[0]
+  const handlePreviewTime = useCallback((ms: number) => {
+    if (clip) emitPreviewRef.current(clip.id, ms)
+  }, [clip])
 
   useEffect(() => () => {
     panelExportClient.current?.dispose()
@@ -2982,7 +2991,7 @@ export function AnimationPanel({
           document={s.doc}
           clip={clip}
           onClose={() => setPreview(false)}
-          onTime={(ms) => emitPreview(clip.id, ms)}
+          onTime={handlePreviewTime}
         />
       )}
     </section>

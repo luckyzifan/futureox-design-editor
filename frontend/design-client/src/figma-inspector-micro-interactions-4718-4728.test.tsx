@@ -257,6 +257,8 @@ test('#4718 the inspector stylesheets keep the arc sweep, blur card, stroke and 
   expect(figmaCss).toMatch(/\.figma-stroke-advanced-body > input,[^}]*border: 1px solid var\(--workspace-border\)/)
   // #4718-4: the blur card trigger caption wraps instead of ellipsising.
   expect(figmaCss).toMatch(/\.editor-shell\[data-ui-mode="figma"\] \.inspector \.blur-settings-trigger span \{[^}]*white-space: normal/)
-  // #4718-6: the export presets trigger keeps room for its own caption.
-  expect(styles).toMatch(/\.node-export-title-actions \.menu-select-trigger \{ flex: 1 1 0; min-width: 80px/)
+  // #4718-6: in the Figma inspector the export presets trigger keeps room for its own caption;
+  // the shared rule stays shrinkable so the Sketch export header keeps fitting (#3483).
+  expect(styles).toMatch(/\.node-export-title-actions \.menu-select-trigger \{ flex: 1 1 0; min-width: 0; max-width: 100%; \}/)
+  expect(styles).toMatch(/\.editor-shell\[data-ui-mode="figma"\] \.node-export-title-actions \.menu-select-trigger \{ min-width: 80px; overflow: hidden; \}/)
 })

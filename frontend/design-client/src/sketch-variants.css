@@ -71,7 +71,7 @@
 .editor-shell[data-ui-mode="sketch"] .layer-row[data-sketch-variant-set].selected [data-layer-type-icon] { color: inherit; }
 .sketch-template-library { width: calc(100% - 24px); margin: 8px 12px 0; }
 .sketch-frame-template-tools { display: flex; align-items: center; gap: 8px; padding: 8px 12px 4px; flex-wrap: wrap; }
-.sketch-frame-template-tools input[type="text"], .sketch-frame-template-tools input:not([type]) { min-width: 0; flex: 1; }
+.sketch-frame-template-tools input[type="text"], .sketch-frame-template-tools input:not([type]) { width: 100%; min-width: 0; flex: 1 1 100%; box-sizing: border-box; }
 .sketch-frame-template-tools label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .sketch-frame-template-list button {
   display: flex; align-items: center; justify-content: space-between;

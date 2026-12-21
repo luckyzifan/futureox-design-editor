@@ -10,7 +10,7 @@ import { crc32, deflateRawSync } from 'node:zlib'
 import { createDesktopPluginHost } from '../src/ipc-plugin-handlers.mjs'
 import { createLinuxDialogFacade } from '../src/linux-file-dialog.mjs'
 import { PLUGIN_UI_BYTES, createPluginDirectoryHost } from '../src/plugin-package.mjs'
-import { PLUGIN_UI_CSP, createPluginUiHost, wrapPluginUiDocument } from '../src/plugin-ui.mjs'
+import { PLUGIN_UI_CSP, PLUGIN_UI_LOAD_TIMEOUT_MS, createPluginUiHost, wrapPluginUiDocument } from '../src/plugin-ui.mjs'
 import { APP_URL, CSP, resultError } from '../src/security.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -57,7 +57,7 @@ function makeZip(entries) {
   return Buffer.concat([...locals, cd, eocd])
 }
 
-function loadPreloadInMockWindow({ readyState = 'loading', lang = 'en' } = {}) {
+function loadPreloadInMockWindow({ readyState = 'loading', lang = 'en', onTimeoutScheduled = null } = {}) {
   const ipcHandlers = new Map()
   const ipcSent = []
   const ipcInvoked = []
@@ -192,8 +192,16 @@ function loadPreloadInMockWindow({ readyState = 'loading', lang = 'en' } = {}) {
   const prevWindow = globalThis.window
   const prevDocument = globalThis.document
   const prevLoad = Module._load
+  const prevSetTimeout = globalThis.setTimeout
   globalThis.window = mockWindow
   globalThis.document = mockDocument
+  if (onTimeoutScheduled) {
+    globalThis.setTimeout = (fn, delay, ...args) => {
+      const handle = prevSetTimeout(fn, delay, ...args)
+      onTimeoutScheduled(fn, delay, handle)
+      return handle
+    }
+  }
   Module._load = function (request, parent, isMain) {
     if (request === 'electron') return fakeElectron
     return prevLoad.call(this, request, parent, isMain)
@@ -201,6 +209,7 @@ function loadPreloadInMockWindow({ readyState = 'loading', lang = 'en' } = {}) {
   const resolved = Module._resolveFilename(preloadFile, null, false)
   const restore = () => {
     Module._load = prevLoad
+    globalThis.setTimeout = prevSetTimeout
     if (prevWindow === undefined) delete globalThis.window
     else globalThis.window = prevWindow
     if (prevDocument === undefined) delete globalThis.document
@@ -215,6 +224,7 @@ function loadPreloadInMockWindow({ readyState = 'loading', lang = 'en' } = {}) {
     throw error
   } finally {
     Module._load = prevLoad
+    globalThis.setTimeout = prevSetTimeout
   }
 
   return {
@@ -605,5 +615,204 @@ test('#4666: plugin folder/archive dialogs attach to the active parent window an
     assert.equal(mainWin.listenerCount('focus'), 0)
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('#4780: plugin UI CSP allows local blob images only, hidden blob extraction messages round-trip, and load timeout/cancel stay bounded', async () => {
+  const directives = Object.fromEntries(PLUGIN_UI_CSP.split('; ').map(rule => {
+    const space = rule.indexOf(' ')
+    return [rule.slice(0, space), rule.slice(space + 1)]
+  }))
+  assert.equal(directives['default-src'], "'none'")
+  assert.equal(directives['img-src'], 'data: blob:')
+  assert.equal(directives['font-src'], 'data: blob:')
+  assert.equal(directives['connect-src'], "'none'")
+  assert.equal(directives['frame-src'], "'none'")
+  assert.equal(directives['object-src'], "'none'")
+  assert.doesNotMatch(PLUGIN_UI_CSP, /(?:img-src|font-src)[^;]*(?:https?:|\*)/)
+  assert.doesNotMatch(CSP, /'unsafe-eval'/)
+  assert.equal(PLUGIN_UI_LOAD_TIMEOUT_MS, 10_000)
+
+  const wrapped = wrapPluginUiDocument('<!doctype html><html><body>extract</body></html>')
+  assert.ok(wrapped.includes(`content="${PLUGIN_UI_CSP}"`))
+
+  const sent = []
+  const windows = []
+  const listeners = new Map()
+  let requestPolicy
+  let headersPolicy
+  let resolveLoad
+  let deferNext = false
+  let neverNext = false
+  const host = createPluginUiHost({
+    loadTimeoutMs: 40,
+    BrowserWindow: class extends EventEmitter {
+      constructor(options) {
+        super()
+        this.options = options
+        this.webContents = Object.assign(new EventEmitter(), {
+          mainFrame: { url: '' },
+          setWindowOpenHandler() {},
+          send: (...args) => sent.push(args),
+        })
+        this.destroyed = false
+        this.deferLoad = deferNext
+        this.neverLoad = neverNext
+        deferNext = false
+        neverNext = false
+        windows.push(this)
+      }
+      isDestroyed() { return this.destroyed }
+      loadURL(url) {
+        this.url = url
+        this.webContents.mainFrame.url = url
+        if (this.neverLoad) return new Promise(() => {})
+        if (this.deferLoad) return new Promise(resolve => { resolveLoad = resolve })
+        return Promise.resolve()
+      }
+      close() {
+        if (this.destroyed) return
+        this.destroyed = true
+        this.emit('closed')
+      }
+      destroy() {
+        if (this.destroyed) return
+        this.destroyed = true
+        this.emit('closed')
+      }
+    },
+    session: {
+      fromPartition() {
+        return {
+          setPermissionRequestHandler() {},
+          setPermissionCheckHandler() {},
+          setDevicePermissionHandler() {},
+          webRequest: {
+            onBeforeRequest: fn => { requestPolicy = fn },
+            onHeadersReceived: fn => { headersPolicy = fn },
+          },
+        }
+      },
+    },
+    ipcMain: {
+      on: (name, fn) => listeners.set(name, fn),
+      handle: (name, fn) => listeners.set(name, fn),
+    },
+    preloadPath: '/plugin-ui-preload.cjs',
+    send: (channel, value) => sent.push([channel, value]),
+  })
+
+  // Hidden visible:false UI opens, queues the image-bytes post until load finishes,
+  // then delivers the exact bytes for the plugin's blob image extraction.
+  deferNext = true
+  const opening = host.open({ html: '<p>extract</p>', visible: false })
+  const win = windows[0]
+  assert.equal(win.options.show, false)
+  const imageBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+  host.post({ type: 'extract', bytes: imageBytes })
+  assert.equal(sent.length, 0)
+  resolveLoad()
+  await opening
+  const delivered = sent.find(([channel]) => channel === 'design-desktop:plugin-ui-deliver')
+  assert.equal(delivered?.[1]?.pluginMessage?.type, 'extract')
+  assert.deepEqual(Array.from(delivered[1].pluginMessage.bytes), Array.from(imageBytes))
+
+  // Only local blob:null/ image subresources are allowed; remote blobs, frames,
+  // data:text/html, and network images stay blocked with content-free notices.
+  let decision
+  requestPolicy({ url: 'blob:null/11111111-1111-4111-8111-111111111111', resourceType: 'image' }, result => { decision = result })
+  assert.deepEqual(decision, { cancel: false })
+  requestPolicy({ url: 'blob:https://evil.test/11111111-1111-4111-8111-111111111111', resourceType: 'image' }, result => { decision = result })
+  assert.deepEqual(decision, { cancel: true })
+  requestPolicy({ url: 'blob:null/11111111-1111-4111-8111-111111111111', resourceType: 'subFrame' }, result => { decision = result })
+  assert.deepEqual(decision, { cancel: true })
+  requestPolicy({ url: 'data:image/png;base64,iVBORw0KGgo=', resourceType: 'image' }, result => { decision = result })
+  assert.deepEqual(decision, { cancel: false })
+  requestPolicy({ url: 'data:text/html,<script>evil()</script>', resourceType: 'image' }, result => { decision = result })
+  assert.deepEqual(decision, { cancel: true })
+  requestPolicy({ url: 'https://evil.test/pixel.png', resourceType: 'image' }, result => { decision = result })
+  assert.deepEqual(decision, { cancel: true })
+  const notices = sent.filter(([channel]) => channel === 'design-desktop:plugin-ui-notice')
+  assert.ok(notices.some(([, payload]) => payload.kind === 'network-blocked'))
+  assert.equal(JSON.stringify(notices).includes('evil.test'), false)
+
+  let enforcedHeaders
+  headersPolicy({
+    responseHeaders: { 'Content-Security-Policy': ['default-src *'], 'X-Keep': ['1'] },
+  }, result => { enforcedHeaders = result })
+  assert.deepEqual(enforcedHeaders.responseHeaders['Content-Security-Policy'], [PLUGIN_UI_CSP])
+  assert.deepEqual(enforcedHeaders.responseHeaders['X-Keep'], ['1'])
+
+  // UI -> plugin color reply reaches the editor host after extraction.
+  const messageHandler = listeners.get('design-desktop:plugin-ui-message')
+  const trustedEvent = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
+  messageHandler(trustedEvent, { pluginMessage: { type: 'colors', colors: ['#112233', '#445566'] } })
+  assert.deepEqual(sent.at(-1), [
+    'design-desktop:plugin-ui-message',
+    { pluginMessage: { type: 'colors', colors: ['#112233', '#445566'] } },
+  ])
+
+  // Cancelling while loadURL is still pending closes the window, rejects the open,
+  // and drops queued posts even if the stale load later resolves.
+  deferNext = true
+  const cancelledOpening = host.open({ html: '<p>cancel</p>', visible: false })
+  const cancelledWin = windows[1]
+  assert.equal(cancelledWin.destroyed, false)
+  host.post({ type: 'late-after-cancel' })
+  const deliversBeforeCancel = sent.filter(([channel]) => channel === 'design-desktop:plugin-ui-deliver').length
+  host.close()
+  assert.equal(cancelledWin.destroyed, true)
+  await assert.rejects(cancelledOpening, /closed before loading finished/)
+  resolveLoad()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(sent.filter(([channel]) => channel === 'design-desktop:plugin-ui-deliver').length, deliversBeforeCancel)
+
+  // A stalled load fails closed at the host-owned timeout and closes the window.
+  neverNext = true
+  const timedOut = host.open({ html: '<p>timeout</p>', visible: false })
+  const timeoutWin = windows[2]
+  await assert.rejects(timedOut, /host timeout/)
+  assert.equal(timeoutWin.destroyed, true)
+  assert.ok(sent.some(([channel, value]) => channel === 'design-desktop:plugin-ui-closed' && value.closed === true))
+})
+
+test('#4780: hidden plugin UI preload flushes pending host messages when load events are delayed and forwards blob replies', async () => {
+  let fallback = null
+  let fallbackDelay = null
+  const env = loadPreloadInMockWindow({
+    readyState: 'loading',
+    onTimeoutScheduled: (fn, delay) => {
+      if (delay >= 1000) {
+        fallback = fn
+        fallbackDelay = delay
+      }
+    },
+  })
+  try {
+    const received = []
+    env.mockWindow.onmessage = event => { received.push(event.data) }
+    assert.equal(typeof fallback, 'function', 'preload must arm a bounded incoming fallback timer')
+    assert.equal(fallbackDelay, 2000)
+
+    const deliver = env.ipcHandlers.get('design-desktop:plugin-ui-deliver')
+    const imageBytes = new Uint8Array([137, 80, 78, 71])
+    deliver({}, { pluginMessage: { type: 'extract', bytes: imageBytes } })
+    assert.equal(received.length, 0, 'message waits for load/mount while load events are pending')
+
+    fallback()
+    assert.equal(received.length, 1)
+    assert.equal(received[0].pluginMessage.type, 'extract')
+    assert.deepEqual(Array.from(received[0].pluginMessage.bytes), [137, 80, 78, 71])
+
+    // UI replies with extracted colors without self-echoing onto its own onmessage.
+    received.length = 0
+    env.mockWindow.parent.postMessage({ pluginMessage: { type: 'colors', colors: ['#112233'] } }, '*')
+    assert.equal(received.length, 0)
+    assert.deepEqual(env.ipcSent.at(-1), [
+      'design-desktop:plugin-ui-message',
+      { pluginMessage: { type: 'colors', colors: ['#112233'] } },
+    ])
+  } finally {
+    env.restore()
   }
 })

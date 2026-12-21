@@ -49,8 +49,8 @@ fn compactSample(pixel:vec2<i32>,index:u32,width:u32)->f32{
   if(x<span/stride){hi=mid;}else if(x>=span%stride){lo=mid+1u;}else{return 1.;}}
  return 0.;
 }
-fn sampleCoverage(pixel:vec2<i32>,index:u32)->f32{
- let header:vec4<f32>=cvFetch(0u);let offset:vec2<f32>=sampleOffset(index);
+fn sampleCoverageWithHeader(pixel:vec2<i32>,index:u32,header:vec4<f32>)->f32{
+ let offset:vec2<f32>=sampleOffset(index);
  if(header.x==5.){return compactSample(pixel,index,u32(header.z));}
  if(header.x==4.){
   if(sampleInside(pixel.x,offset.x,cvFetch(1u),3u)&&sampleInside(pixel.y,offset.y,cvFetch(2u),5u)){return 1.;}return 0.;
@@ -63,4 +63,7 @@ fn sampleCoverage(pixel:vec2<i32>,index:u32)->f32{
   if(sampleInside(pixel.x,offset.x,range,at+1u)){return 1.;}
  }
  return 0.;
+}
+fn sampleCoverage(pixel:vec2<i32>,index:u32)->f32{
+ return sampleCoverageWithHeader(pixel,index,cvFetch(0u));
 }

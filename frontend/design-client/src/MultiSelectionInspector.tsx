@@ -174,8 +174,14 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     const overlayNodes = Object.create(baseDoc.nodes) as typeof baseDoc.nodes
     for (let i = 0; i < liveNodes.length; i++) {
       const liveNode = liveNodes[i]
-      if (liveGeometry.patches[liveNode.id])
-        Object.defineProperty(overlayNodes, liveNode.id, { value: liveNode, enumerable: true, configurable: true, writable: true })
+      if (liveGeometry.patches[liveNode.id]) {
+        Object.defineProperty(overlayNodes, liveNode.id, {
+          value: liveNode,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        })
+      }
     }
     return { ...baseDoc, nodes: overlayNodes }
   }, [baseDoc, liveGeometry, liveNodes, nodes])
