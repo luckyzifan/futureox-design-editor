@@ -2157,6 +2157,7 @@ fn unpad_readback_slot(mapped: &[u8], slot: &ReadbackSlot) -> Result<Vec<u8>, St
 
 /// Split one mapped staging range into per-rectangle tightly packed bytes.
 /// Rows are unpadded exactly as [`Frame::read_surface_rect`] unpads them.
+#[cfg(test)]
 pub(crate) fn split_mapped_rects(
     mapped: &[u8],
     slots: &[ReadbackSlot],

@@ -434,13 +434,6 @@ impl SaBakeContext {
         Self::default()
     }
 
-    /// A context whose cache holds at most `capacity` plans.
-    pub fn with_cache_capacity(capacity: usize) -> Self {
-        SaBakeContext {
-            registry: SaBakeRegistry::new(),
-            cache: SaPlanCache::new(capacity),
-        }
-    }
 }
 
 /// Sampling state of a live session: the snapshot the plan was baked from

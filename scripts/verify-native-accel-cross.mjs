@@ -20,9 +20,6 @@ export const CROSS_ZIG_TARGETS = Object.freeze([
   'aarch64-windows-gnu',
 ])
 
-// Backwards-compatible alias for callers importing SIMD_SCAN_ZIG_TARGETS.
-export const SIMD_SCAN_ZIG_TARGETS = CROSS_ZIG_TARGETS
-
 export const PORTABLE_C11_UNITS = Object.freeze([
   'cpu_features.c',
   'simd_scan.c',

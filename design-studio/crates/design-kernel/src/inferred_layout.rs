@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 pub const LOOSE_SPACING: f64 = 200.;
 pub const DENSE_SPACING: f64 = 80.;
-pub const NARROW_CONTAINER: f64 = 400.;
 pub const LARGE_CONTAINER: f64 = 1000.;
 pub const PAD_CAP_LARGE: f64 = 180.;
 pub const PAD_CAP_SMALL: f64 = 80.;

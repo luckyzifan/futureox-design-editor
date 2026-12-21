@@ -622,12 +622,17 @@ async fn chat_stream_handler(
     let salt = core.inner.privacy_salt;
     tokio::spawn(async move {
         let _guard = cancel_guard;
+        let switch_db = if candidates.iter().any(|p| p.kind == ProviderKind::CcSwitch) {
+            ccswitch::default_db().await
+        } else {
+            std::path::PathBuf::new()
+        };
         stream::run_routed_stream_step(
             http,
             candidates,
             request,
             cancel,
-            ccswitch::default_db().await,
+            switch_db,
             config,
             known_secrets,
             salt,
@@ -1023,10 +1028,6 @@ fn read_auth_token_from_stdin() -> Result<String, String> {
 
 pub async fn serve(bind: &str) -> Result<(), String> {
     serve_with_options(bind, false, false).await
-}
-
-pub async fn serve_with_stdin_watch(bind: &str, watch_stdin: bool) -> Result<(), String> {
-    serve_with_options(bind, watch_stdin, false).await
 }
 
 pub async fn serve_with_options(bind: &str, watch_stdin: bool, auth_stdin: bool) -> Result<(), String> {

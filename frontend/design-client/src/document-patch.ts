@@ -205,12 +205,6 @@ export function documentTransition(document: DesignDocument): { before: DesignDo
   if (!transition || !before) return
   return { before, structural: transition.structural, references: transition.references }
 }
-/** Parent links are unchanged back to this snapshot. Page membership edits do not qualify. */
-export function nonStructuralPredecessor(document: DesignDocument): DesignDocument | undefined {
-  const link = documentTransition(document)
-  if (!link || link.structural) return
-  return link.before
-}
 function witnessedIds(before: DesignDocument, after: DesignDocument): Set<string> | undefined {
   let cursor = after
   const ids = new Set<string>()

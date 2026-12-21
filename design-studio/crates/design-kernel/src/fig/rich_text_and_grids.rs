@@ -479,13 +479,6 @@ pub(super) fn paragraph_byte_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     paragraphs
 }
 
-#[allow(dead_code)]
-pub(super) fn utf16_prefix(text: &str, byte: usize) -> usize {
-    text.get(..byte)
-        .map(|prefix| prefix.encode_utf16().count())
-        .unwrap_or(0)
-}
-
 pub(super) fn indentation_level(value: &Value, notes: &mut Vec<String>) -> u8 {
     let Some(level) = value.get("indentationLevel").and_then(Value::as_i64) else {
         if value.get("indentationLevel").is_some() {
@@ -588,21 +581,6 @@ pub(super) fn attach_paragraph(
         });
         runs.sort_by_key(|run| run.start);
     }
-}
-
-#[allow(dead_code)]
-pub(super) fn paragraph_coverage(
-    text: &str,
-    range: std::ops::Range<usize>,
-) -> Option<(usize, usize)> {
-    let start = utf16_prefix(text, range.start);
-    if range.end > range.start {
-        let end = utf16_prefix(text, range.end);
-        return (end > start).then_some((start, end));
-    }
-    let next = text.get(range.start..)?.chars().next()?;
-    let end = start + next.len_utf16();
-    (end > start).then_some((start, end))
 }
 
 pub(super) fn apply_line_lists(

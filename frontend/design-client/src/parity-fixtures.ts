@@ -14,18 +14,6 @@ export function parityFixtures(): DesignDocument[] {
     .slice(0, data.interactiveCases)
     .map((c) => c.document)
 }
-export function parityOptions(
-  doc: DesignDocument,
-  index: number,
-  profile: KernelOptions['rasterProfile'],
-): KernelOptions {
-  return {
-    ...structuredClone(data.cases[index].options),
-    pageId: doc.pages[0].id,
-    rasterProfile: profile,
-  }
-}
-
 export function fixture(
   name: string,
   build: (add: (n: DesignNode, parent?: DesignNode) => DesignNode) => void,

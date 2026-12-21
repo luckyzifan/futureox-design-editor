@@ -650,17 +650,16 @@ impl GraphApi {
     /// submission carrying edit provenance. Unknown source classes fail
     /// closed.
     pub fn apply_ops_json(&mut self, json: &str) -> Result<(), Error> {
-        let value: serde_json::Value =
-            serde_json::from_str(json).map_err(|e| Error::Json(e.to_string()))?;
-        let (ops, scope) = match value {
-            serde_json::Value::Array(_) => {
+        let trimmed = json.trim_start_matches([' ', '\t', '\n', '\r']);
+        let (ops, scope) = match trimmed.as_bytes().first() {
+            Some(b'[') => {
                 let ops: Vec<Op> =
-                    serde_json::from_value(value).map_err(|e| Error::Json(e.to_string()))?;
+                    serde_json::from_str(json).map_err(|e| Error::Json(e.to_string()))?;
                 (ops, None)
             }
-            serde_json::Value::Object(_) => {
+            Some(b'{') => {
                 let submission: OpsSubmission =
-                    serde_json::from_value(value).map_err(|e| Error::Json(e.to_string()))?;
+                    serde_json::from_str(json).map_err(|e| Error::Json(e.to_string()))?;
                 let scope = EditScope {
                     source: submission.source.unwrap_or_default(),
                     ignore_undo_redo: submission.ignore_undo_redo,
@@ -669,6 +668,8 @@ impl GraphApi {
                 (submission.ops, Some(scope))
             }
             _ => {
+                serde_json::from_str::<serde::de::IgnoredAny>(json)
+                    .map_err(|e| Error::Json(e.to_string()))?;
                 return Err(Error::Protocol(
                     "ops submission must be an array or an envelope object".into(),
                 ));

@@ -2,6 +2,7 @@ import {serializeNodePacket,serializePropertyPacket,planNodePaste,planPropertyPa
 import type {PropertyKind} from '../property-clipboard'
 import type {DesignDocument} from '../model'
 import {AutomationError,type AutomationExtension} from './types'
+import { utf8ByteLength } from '../shared/encoding'
 const id={type:'string',minLength:1,maxLength:128}
 const ids=(maxItems=64)=>({type:'array',items:id,minItems:1,maxItems,uniqueItems:true})
 const object=(properties:Record<string,unknown>,required:string[])=>({type:'object',properties,required,additionalProperties:false})
@@ -21,7 +22,7 @@ export const clipboardExtensions:AutomationExtension[]=[
    const content=kind==='nodes'?serializeNodePacket(doc,p.nodeIds as string[]):serializePropertyPacket(doc,p.nodeIds as string[],propertyKind)
    const nodePacket=kind==='nodes'?JSON.parse(content):undefined
    return {format:'futureox.design-clipboard.v1',mimeType:'application/vnd.futureox.clipboard',encoding:'text',kind,...(kind==='properties'?{propertyKind}:{}),
-    byteLength:new TextEncoder().encode(content).byteLength,rootCount:nodePacket?nodePacket.roots.length:1,nodeCount:nodePacket?Object.keys(nodePacket.document.nodes).length:1,
+    byteLength:utf8ByteLength(content),rootCount:nodePacket?nodePacket.roots.length:1,nodeCount:nodePacket?Object.keys(nodePacket.document.nodes).length:1,
     sourceDocumentId:doc.id,session:ctx.session,revision:ctx.revision,content}
   }},
  {name:'clipboard.paste',mutates:true,

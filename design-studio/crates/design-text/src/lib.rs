@@ -314,11 +314,6 @@ impl ShapingFace {
     }
 
     #[inline]
-    pub fn skrifa_font(&self) -> &SkrifaFont {
-        &self.font
-    }
-
-    #[inline]
     fn shaper_target_font(&self) -> &SkrifaFont {
         self.untracked_shaper_font.as_ref().unwrap_or(&self.font)
     }
@@ -344,11 +339,6 @@ impl ShapingFace {
                 max_value: axis.max_value(),
             })
             .collect()
-    }
-
-    pub fn has_axis(&self, tag: [u8; 4]) -> bool {
-        let target = Tag::new(&tag);
-        self.font.axes().iter().any(|axis| axis.tag() == target)
     }
 
     fn mvar_offset(&self, tag: [u8; 4]) -> f32 {

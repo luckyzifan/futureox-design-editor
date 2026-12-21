@@ -2,6 +2,7 @@ import type { AnimationClip, AnimationTrack, Easing } from './animation'
 import { cloneValue } from './draft'
 import type { DesignDocument, DesignNode, Stroke } from './model'
 import type { MotionAudioAsset, MotionAudioTrack } from './motion-audio'
+import { utf8ByteLength } from './shared/encoding'
 
 export const MOTION_TRACKS_SCHEMA = 40
 const MAX_PATH_TRIM_COMMANDS = 4096
@@ -227,16 +228,6 @@ export function hasInvalidMotionPathTrim(doc: DesignDocument): boolean {
   return false
 }
 
-export function hasMotionTracks(doc: Pick<DesignDocument, 'animations' | 'designSystem'>): boolean {
-  if (doc.designSystem?.motionTextStyles && Object.keys(doc.designSystem.motionTextStyles).length > 0) return true
-  return !!doc.animations?.some(clip => !!clip.motion && (
-    (clip.motion.pathTrims?.length ?? 0) > 0 ||
-    (clip.motion.textAnimations?.length ?? 0) > 0 ||
-    (clip.motion.audio?.length ?? 0) > 0 ||
-    Object.keys(clip.motion.audioAssets ?? {}).length > 0
-  ))
-}
-
 export function validateMotionTracks(doc: DesignDocument) {
   const styles = doc.designSystem?.motionTextStyles
   if (styles !== undefined) {
@@ -245,7 +236,7 @@ export function validateMotionTracks(doc: DesignDocument) {
     if (entries.length > 0 && (doc.schemaVersion < MOTION_TRACKS_SCHEMA || entries.length > 64))
       throw new Error('Text animation style budget or schema exceeded')
     for (const [id, style] of entries) {
-      if (!id || new TextEncoder().encode(id).length > 128 || !isRecord(style) ||
+      if (!id || utf8ByteLength(id) > 128 || !isRecord(style) ||
         typeof style.name !== 'string' || !style.name.trim() || style.name.length > 200)
         throw new Error('Invalid text animation style identity')
       validateTextMotionEffects(style.effects)
@@ -314,7 +305,7 @@ export function validateMotionTracks(doc: DesignDocument) {
       throw new Error('Motion audio track budget exceeded')
     let clipChars = 0
     for (const [id, asset] of assetEntries) {
-      if (!id || new TextEncoder().encode(id).length > 128 || !isRecord(asset) ||
+      if (!id || utf8ByteLength(id) > 128 || !isRecord(asset) ||
         typeof asset.format !== 'string' || !MOTION_AUDIO_FORMATS.has(asset.format) ||
         typeof asset.data !== 'string' || asset.data.length < 16 || asset.data.length > MAX_MOTION_AUDIO_ASSET_CHARS ||
         asset.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(asset.data) ||

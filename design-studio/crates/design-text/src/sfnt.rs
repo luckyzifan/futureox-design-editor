@@ -372,11 +372,11 @@ pub fn face_name_key_set(
         }
     }
     if let (Some(family), Some(style)) = (&family, &style) {
-        for separator in [" ", ""] {
-            let key = compact_font_name(&format!("{family}{separator}{style}"));
-            if !key.is_empty() {
-                keys.insert(key);
-            }
+        // compact_font_name strips spaces, so "{family} {style}" and
+        // "{family}{style}" normalize to the same key; format once.
+        let key = compact_font_name(&format!("{family}{style}"));
+        if !key.is_empty() {
+            keys.insert(key);
         }
     }
     keys

@@ -7,11 +7,6 @@ import { importDesignBytes, type StructuredImportFormat } from './import-design-
 import { serializeDocumentJson } from './document-compact-json'
 import type { DesignDocument } from './model'
 export { localSave } from './local-store'
-import { localOpen } from './local-store'
-
-export async function localRead(): Promise<DesignDocument | null> {
-  return (await localOpen())?.document || null
-}
 export const download = (name: string, blob: Blob) => {
   const url = URL.createObjectURL(blob),
     a = document.createElement('a')

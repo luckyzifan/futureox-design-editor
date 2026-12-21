@@ -20,10 +20,6 @@ export type SketchDefaultStyle = Readonly<{
   smoothing: number
 }>
 
-const empty: SketchDefaultStyle = Object.freeze({
-  fills: [], strokes: [], effects: [], radii: [0, 0, 0, 0] as const, smoothing: 0,
-})
-
 let snapshot: SketchDefaultStyle | null = null
 let loaded = false
 const listeners = new Set<() => void>()
@@ -139,8 +135,6 @@ export function applySketchDefaultStyle(node: DesignNode): boolean {
   node.smoothing = style.smoothing
   return true
 }
-
-export const EMPTY_SKETCH_DEFAULT_STYLE = empty
 
 let figmaSnapshot: SketchDefaultStyle | null = null
 let figmaLoaded = false

@@ -48,10 +48,6 @@ impl RasterSurface {
         Arc::clone(&self.bytes)
     }
 
-    pub fn into_arc(self) -> Arc<Vec<u8>> {
-        self.bytes
-    }
-
     /// `MSTile.replaceRegion:withBytes:bytesPerRow:` — overwrite one
     /// sub-rectangle from a freshly rasterised byte stream. Regions are
     /// clamped to the surface; a region that lands outside entirely is a

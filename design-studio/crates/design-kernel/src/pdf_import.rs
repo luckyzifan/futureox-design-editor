@@ -221,7 +221,7 @@ impl ToUnicodeMap {
 #[derive(Clone)]
 struct EmbeddedPdfFont {
     font_id: Option<String>,
-    reverse_cmap: Rc<HashMap<u16, String>>,
+    reverse_cmap: Rc<HashMap<u16, char>>,
     supported_chars: Rc<HashSet<char>>,
 }
 
@@ -1259,7 +1259,7 @@ impl Builder {
         let bytes = decoded.as_ref().map(|entry| entry.1.as_slice());
         let parsed = bytes.and_then(|raw| {
             let face = ttf_parser::Face::parse(raw, 0).ok()?;
-            let mut reverse_cmap: HashMap<u16, String> = HashMap::new();
+            let mut reverse_cmap: HashMap<u16, char> = HashMap::new();
             let mut supported_chars: HashSet<char> = HashSet::new();
             if let Some(cmap) = face.tables().cmap {
                 for subtable in cmap.subtables {
@@ -1274,7 +1274,7 @@ impl Builder {
                         {
                             supported_chars.insert(ch);
                             // Lowest codepoint wins so ASCII space (0x20) beats NBSP (0xA0).
-                            reverse_cmap.entry(gid.0).or_insert_with(|| ch.to_string());
+                            reverse_cmap.entry(gid.0).or_insert(ch);
                         }
                     });
                 }
@@ -2067,6 +2067,24 @@ impl<'a, 'f> Runner<'a, 'f> {
         }
     }
 
+    fn finish_decoded_text(
+        text: String,
+        embedded: Option<&EmbeddedPdfFont>,
+    ) -> Option<(String, Option<String>, bool)> {
+        if text.is_empty() || text.chars().any(|c| c.is_control() && c != '\t') {
+            return None;
+        }
+        let use_embedded = embedded.and_then(|emb| {
+            let id = emb.font_id.as_ref()?;
+            let covered = text
+                .chars()
+                .all(|ch| ch.is_whitespace() || emb.supported_chars.contains(&ch));
+            covered.then(|| id.clone())
+        });
+        let substituted = use_embedded.is_none();
+        Some((text, use_embedded, substituted))
+    }
+
     fn decode_text_bytes(
         font: &ResolvedFont,
         bytes: &[u8],
@@ -2099,24 +2117,14 @@ impl<'a, 'f> Runner<'a, 'f> {
                             Some(map) => *map.get(cid as usize)?,
                             None => cid,
                         };
-                        let mapped = emb.reverse_cmap.get(&gid)?;
-                        out.push_str(mapped);
+                        out.push(*emb.reverse_cmap.get(&gid)?);
                     }
                     out
                 } else {
                     return None;
                 };
-                if text.is_empty() || text.chars().any(|c| c.is_control() && c != '\t') {
-                    return None;
-                }
-                let use_embedded = embedded.as_ref().and_then(|emb| {
-                    let id = emb.font_id.as_ref()?;
-                    let covered = text
-                        .chars()
-                        .all(|ch| ch.is_whitespace() || emb.supported_chars.contains(&ch));
-                    covered.then(|| id.clone())
-                });
-                let substituted = use_embedded.is_none();
+                let (text, use_embedded, substituted) =
+                    Self::finish_decoded_text(text, embedded.as_ref())?;
                 Some((text, use_embedded, substituted, false))
             }
             ResolvedFont::SingleByte {
@@ -2136,17 +2144,8 @@ impl<'a, 'f> Runner<'a, 'f> {
                     }
                     out
                 };
-                if text.is_empty() || text.chars().any(|c| c.is_control() && c != '\t') {
-                    return None;
-                }
-                let use_embedded = embedded.as_ref().and_then(|emb| {
-                    let id = emb.font_id.as_ref()?;
-                    let covered = text
-                        .chars()
-                        .all(|ch| ch.is_whitespace() || emb.supported_chars.contains(&ch));
-                    covered.then(|| id.clone())
-                });
-                let substituted = use_embedded.is_none();
+                let (text, use_embedded, substituted) =
+                    Self::finish_decoded_text(text, embedded.as_ref())?;
                 Some((text, use_embedded, substituted, false))
             }
             ResolvedFont::Unsupported => None,

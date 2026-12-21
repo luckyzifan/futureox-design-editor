@@ -1,15 +1,7 @@
 use super::{MAX_REVISION, Result, invalid};
 
 pub(super) fn validate_id(id: &str) -> Result<()> {
-    if id.len() != 36
-        || !id.bytes().enumerate().all(|(i, c)| {
-            if [8, 13, 18, 23].contains(&i) {
-                c == b'-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        })
-    {
+    if !futureox_design_foundation::id::is_uuid_shaped(id) {
         return Err(invalid("Document ID must be a UUID"));
     }
     Ok(())

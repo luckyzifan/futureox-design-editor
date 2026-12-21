@@ -4,7 +4,6 @@
 //! wins. No mmap, detached worker, database runtime or source rewrite is used.
 use std::{collections::HashMap, fs::{self,File,OpenOptions}, io::{self,Read,Seek,SeekFrom,Write},
     path::{Path,PathBuf}, sync::{Mutex,atomic::{AtomicBool,AtomicU64,Ordering}}};
-use sha2::{Digest,Sha256};
 
 const MEMORY_BYTES:usize=4*1024*1024;
 const ROW_BYTES:u64=72;
@@ -39,9 +38,9 @@ impl Symbols {
 }
 fn invalid(message:&str)->io::Error {io::Error::new(io::ErrorKind::InvalidData,message)}
 fn key_hash(key:&str,cancel:&AtomicBool)->io::Result<[u8;32]> {
-    let mut hash=Sha256::new();
+    let mut hash=futureox_design_kernel::native_accel::Sha256Stream::new();
     for bytes in key.as_bytes().chunks(64*1024) {super::check_cancel(cancel)?;hash.update(bytes);}
-    Ok(hash.finalize().into())
+    Ok(hash.finalize())
 }
 fn open_private(path:&Path)->io::Result<File> {
     let mut options=OpenOptions::new();options.create_new(true).read(true).write(true);

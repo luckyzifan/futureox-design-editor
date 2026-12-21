@@ -1,5 +1,5 @@
 import { exportRasterBatch, filename } from './export'
-import { bytesToBase64 } from './shared/encoding'
+import { bytesToDataUrl } from './shared/encoding'
 import { pdfVectorIssues, rotatedFrameViewport } from './export-metadata'
 import { realPages } from './fig-document'
 import { inverse, scene } from './geometry'
@@ -60,10 +60,6 @@ function frameExportError(frame: ExportablePdfFrame) {
     case 'inspection': return `Frame “${frame.name}” could not be checked for PDF export`
     default: return 'Frame cannot be exported to PDF'
   }
-}
-
-function bytesToBase64DataUri(bytes: Uint8Array, mime: string): string {
-  return `data:${mime};base64,${bytesToBase64(bytes)}`
 }
 
 function sortPageReadingOrder(
@@ -277,7 +273,7 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
       const pngBytes = new Uint8Array(await rendered[0].blob.arrayBuffer())
       rasterBytes += pngBytes.length
       if (rasterBytes > MAX_PDF_BOOK_BYTES) throw new Error('Selected raster pages exceed the PDF export size limit')
-      rasterPngDataUri = bytesToBase64DataUri(pngBytes, 'image/png')
+      rasterPngDataUri = bytesToDataUrl(pngBytes, 'image/png')
       rasterFallbackCount += 1
     } else {
       vectorCount += 1

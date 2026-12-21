@@ -470,16 +470,6 @@ fn offset_smooth_coverage(
         points[i] = offset_along_normal(original[at], tangent, delta_at(parameters[k]), center);
     }
 }
-pub fn flatten_cubic(
-    a: Point,
-    b: Point,
-    c: Point,
-    d: Point,
-    tolerance: f64,
-    out: &mut Vec<Point>,
-) -> Result<(), String> {
-    flatten_cubic_guarded(a, b, c, d, tolerance, out, None, None)
-}
 fn flatten_cubic_guarded(
     a: Point,
     b: Point,

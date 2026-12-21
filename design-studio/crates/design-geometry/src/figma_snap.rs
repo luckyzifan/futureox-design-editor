@@ -12,7 +12,6 @@ pub const DOT_GRID_REJECT_RADIUS: f64 = 5.;
 pub const DOT_GRID_ROUNDING_BIAS: f64 = 0.055;
 pub const GRID_DEFAULT_STEP: f32 = 10.;
 pub const GRID_SECONDARY_STEP: f32 = 5.;
-pub const SPATIAL_BUCKET_PAD: f64 = 25.;
 pub const VERTEX_T_MIN: f64 = 1e-6;
 /// Upper t bound. The recovered slice cites the f64 literal
 /// `0x1.ffffde7210be9p-1` and equates it with `1 − 1e-6` = 0.999999

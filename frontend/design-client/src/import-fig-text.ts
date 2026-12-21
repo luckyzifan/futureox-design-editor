@@ -3,6 +3,7 @@ import type { ImportWarningSink } from './import-warnings'
 import { getGraphemeSegmenter, isPrintableAscii } from './intl-text'
 import type { DesignNode, Matrix, TextParagraph, TextRun, TextStyle } from './model'
 import { validRangeAxes } from './model'
+import { utf8ByteLength } from './shared/encoding'
 
 export type FigInstanceTextLayout = {
   owner: string
@@ -167,7 +168,7 @@ export type WeightSlots = {layer?: number; ranges: [number, number, number][]; n
 
 function nativeFace(raw: any): NativeFace | undefined {
   const plain = (v:unknown) => typeof v==='string' && v.trim().length > 0 && v.length<=200
-    && !/\p{Cc}/u.test(v) && new TextEncoder().encode(v).byteLength<=200
+    && !/\p{Cc}/u.test(v) && utf8ByteLength(v)<=200
   if(!plain(raw?.family) || !plain(raw.style) || raw.postscript!=='' && !plain(raw.postscript)) return
   const {family,style,postscript} = raw
   return {family,style,postscript}
@@ -316,7 +317,7 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
     } else if (layer?.weight !== undefined) run.weight ??= named
   }
   if (slots && (names.layer || names.ranges.length)) {
-    if (new TextEncoder().encode(JSON.stringify(names)).byteLength > 64*1024) {
+    if (utf8ByteLength(JSON.stringify(names)) > 64*1024) {
       names.ranges = []
       warnings.add('FIG 文字区段的字体名称超出存储上限。请保留原始 .fig 文件。')
     }

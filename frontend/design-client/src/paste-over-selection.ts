@@ -9,6 +9,7 @@ import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependency
 import { importClipboardDependencies, importDefinitions, insertInstance, remapReferences } from './components'
 import { remapDesignDependencies } from './design-system'
 import type { ShortcutProfile } from './shortcut-profiles'
+import { utf8ByteLength } from './shared/encoding'
 
 const MAX_BYTES = 32 * 1024 * 1024, MAX_TARGETS = 64
 export function planPasteOverSelection(before: DesignDocument, pageId: string, selection: readonly string[], serialized: string, profile: ShortcutProfile) {
@@ -27,7 +28,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
   const targets = unique.filter(id => !interactivePath(before, pageId, id, false, parents).slice(0, -1).some(parent => unique.includes(parent)))
   // Figma paste-over expands to every outer selected target, as Sketch does.
   if (targets.length > MAX_TARGETS) throw Error('一次覆盖粘贴最多支持 64 个目标')
-  const bytes = new TextEncoder().encode(serialized).byteLength
+  const bytes = utf8ByteLength(serialized)
   if (bytes * targets.length > MAX_BYTES) throw Error('覆盖粘贴展开内容超过 32 MiB，请减少目标或剪贴板内容')
   const value = JSON.parse(serialized)
   if (value?.format !== 'forma-nodes' || value.version !== 1 || !Array.isArray(value.roots) || !value.roots.length || value.roots.some((id: unknown) => typeof id !== 'string')) throw Error('不支持的图层剪贴板')

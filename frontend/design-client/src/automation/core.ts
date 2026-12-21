@@ -40,6 +40,7 @@ import { immutableDocument } from '../immutable-document'
 import { AutomationError, type AutomationCapabilities, type AutomationContext, type AutomationExtension,
   type AutomationMethod, type AutomationRequest, type AutomationResponse, type AutomationMutationCompletion } from './types'
 import { createUnsupportedBranchingMergeError, isUnsupportedBranchingMergeMethod } from './collaboration-scope'
+import { utf8ByteLength } from '../shared/encoding'
 
 const RECEIPT_LIMIT = 128, RECEIPT_BYTES = 32 * 1024 * 1024
 const MAX_BATCH = 500, MAX_BYTES = 32 * 1024 * 1024, DEFAULT_MAX_BYTES = 8 * 1024 * 1024, MAX_RESULTS = 1000
@@ -586,8 +587,7 @@ function knownIds(doc: DesignDocument): Set<string> {
     ...Object.keys(doc.designSystem?.styles || {}), ...Object.keys(doc.designSystem?.libraries || {}),
     ...(doc.animations || []).map(clip => clip.id), ...(doc.reviews || []).map(review => review.id)])
 }
-const utf8 = new TextEncoder()
-const jsonBytes = (value: unknown) => utf8.encode(JSON.stringify(value)).byteLength
+const jsonBytes = (value: unknown) => utf8ByteLength(JSON.stringify(value))
 /** Bound actual materialized IDs, not an assumed global node ceiling. Called
  * inside Editor's admission boundary after native resolution, before history.
  * Selection includes both successful navigation and interrupted publication;
@@ -804,8 +804,8 @@ export class DesignAutomationApi {
         }
         if (result !== undefined) {
           const serialized = JSON.stringify(result)
-          JSON.parse(serialized)
-          resultBytes += utf8.encode(serialized).byteLength
+          if (serialized === undefined) throw new Error('Mutation result is not JSON serializable')
+          resultBytes += utf8ByteLength(serialized)
           if (resultBytes > DEFAULT_MAX_BYTES) fail('result_budget', 'Mutation results exceed 8 MiB; split the batch into smaller operations')
         }
         results.push({ method: item.method, result: result ?? null })
@@ -956,7 +956,7 @@ export class DesignAutomationApi {
     try {
       if (this.disposed) fail('disposed', 'The automation session has been closed')
       jsonAdmission(input)
-      const requestBytes = new TextEncoder().encode(JSON.stringify(input)).byteLength
+      const requestBytes = utf8ByteLength(JSON.stringify(input))
       if (requestBytes > MAX_BYTES) fail('request_budget', 'Request exceeds 32 MiB')
       const raw = record(input, 'request')
       for (const key of Object.keys(raw)) if (!['id', 'method', 'params', 'expectedRevision', 'documentId', 'session'].includes(key)) fail('invalid_request', `Unsupported request field: ${key}`)
@@ -1013,7 +1013,7 @@ export class DesignAutomationApi {
           result.receipt = { ...result.receipt as Record<string, unknown>, replayed: true }
           return { ...response(), ok: true, result }
         }
-        if (this.receipts.size + this.reservedReceiptCount >= RECEIPT_LIMIT || this.receiptBytes + this.reservedReceiptBytes + new TextEncoder().encode(fingerprint).byteLength > RECEIPT_BYTES)
+        if (this.receipts.size + this.reservedReceiptCount >= RECEIPT_LIMIT || this.receiptBytes + this.reservedReceiptBytes + utf8ByteLength(fingerprint) > RECEIPT_BYTES)
           fail('receipt_limit', 'The document-session receipt budget is full; read state and start a new document session before submitting another receipted mutation')
       }
       this.requireFence(request, descriptor.mutates || request.method === 'clipboard.export' || request.method === 'document.exportFiles')
@@ -1043,7 +1043,7 @@ export class DesignAutomationApi {
           pageId: owner.pageId, selection: [...owner.selection], ...(completion ? { completion } : {}) }
       } else if (request.method === 'batch.preflight') result = this.preflight(operations!)
       else if (request.method === 'batch.apply') {
-        const execution = this.mutate(request, operations!, params.label === undefined ? 'AI design batch' : text(params.label, 'label', 200), fingerprint === undefined ? undefined : new TextEncoder().encode(fingerprint).byteLength, originalOperations!, observeCommit, reserveReceipt)
+        const execution = this.mutate(request, operations!, params.label === undefined ? 'AI design batch' : text(params.label, 'label', 200), fingerprint === undefined ? undefined : utf8ByteLength(fingerprint), originalOperations!, observeCommit, reserveReceipt)
         result = execution.result; resultIdentity = execution.identity
       } else if (descriptor.mutates) {
         const execution = this.mutate(request, operations!, `AI: ${request.method}`, undefined, originalOperations!, observeCommit, reserveReceipt)
@@ -1063,7 +1063,7 @@ export class DesignAutomationApi {
       if (mutationId && fingerprint) {
         result = { ...result as Record<string, unknown>, receipt: { mutationId, revision: resultIdentity?.revision ?? this.editor.state.version, replayed: false } }
         const saved = structuredClone(result as Record<string, unknown>)
-        const bytes = new TextEncoder().encode(fingerprint).byteLength + new TextEncoder().encode(JSON.stringify(saved)).byteLength
+        const bytes = utf8ByteLength(fingerprint) + utf8ByteLength(JSON.stringify(saved))
         // Other same-owner commits cannot consume this in-flight reservation.
         // A deliberately closed/replaced session still cannot retain old receipts.
         const reserved = reservation

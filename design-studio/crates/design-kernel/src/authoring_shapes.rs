@@ -61,17 +61,7 @@ pub fn rounded_polygon(points: &[Point], radius: f64) -> Path {
     rounded_polygon_with(points, |_|radius, |_|0.)
 }
 
-/// Explicit imported per-vertex circular corners. Zero keeps a sharp vertex.
-pub fn rounded_polygon_radii(points:&[Point],radii:&[f64])->Result<Path,String>{
-    if points.len()!=radii.len() || radii.iter().any(|r|!r.is_finite()||*r<0.) {
-        return Err("Invalid polygon corner radii".into());
-    }
-    if points.len()<3{return Ok(Path::polygon(points,true));}
-    Ok(rounded_polygon_with(points,|i|radii[i], |_|0.))
-}
-
-/// Same fillets as [`rounded_polygon_radii`], with Figma corner smoothing in
-/// `0..=1`. Zero smoothing keeps the circular arc. A positive value starts the
+/// Same fillets with Figma corner smoothing in `0..=1`. Zero smoothing keeps the circular arc. A positive value starts the
 /// curve farther along each edge and lengthens the cubic handles.
 pub fn rounded_polygon_radii_smoothed(points:&[Point],radii:&[f64],smoothing:f64)->Result<Path,String>{
     if !smoothing.is_finite() || !(0. ..=1.).contains(&smoothing) {

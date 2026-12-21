@@ -720,16 +720,6 @@ function noticeRecord(file) {
   return { packagePath: file.path, sha256: file.sha256, bytes: file.bytes }
 }
 
-function indexByHash(files) {
-  const map = new Map()
-  for (const file of files) {
-    const list = map.get(file.sha256) ?? []
-    list.push(file)
-    map.set(file.sha256, list)
-  }
-  return map
-}
-
 function rustNotices(crate, files) {
   const marker = `/cargo/${crate.name}/${crate.version}/`
   const project = !crate.thirdParty || crate.name.startsWith('futureox-design-') || crate.name === 'splash-glyph' || crate.name === 'design-display-probe'

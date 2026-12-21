@@ -6,10 +6,6 @@ export function setRuntimeErrorLocale(locale: RuntimeErrorLocale) {
   activeLocale = locale
 }
 
-export function getRuntimeErrorLocale(): RuntimeErrorLocale {
-  return activeLocale
-}
-
 const EXACT_EN: Readonly<Record<string, string>> = Object.freeze({
   '开发模式只能查看，不能修改文档': 'Dev Mode is view-only; documents cannot be modified.',
   '开发模式只能查看，不能导入图片': 'Dev Mode is view-only; images cannot be imported.',
