@@ -6,7 +6,7 @@ import { importInputStatus, assertImportInputBytes } from './import-input-policy
 import { DraftInput } from './DraftInput'
 import { InputFamily } from './input-diagnostics'
 import { importFailureText } from './import-failure-text'
-import { documentCapacity } from './document-capacity'
+import { documentCapacity, useFileBackedSource } from './document-capacity'
 import { bindImportWarnings } from './import-warnings-bus'
 import { beginImportDiagnostic, ImportStage, ImportFailure, type ImportDiagnostic } from './import-diagnostics'
 import { localizeEditHistoryLabel, translateProfessional } from './professional-dialog-messages'
@@ -955,7 +955,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       editor.notify('当前源画板尚不支持追加保存；已有内容已保留。');return false
     }
     const fileSessionBusy = desktopSession?.status.busy ?? desktopStatus.busy
-    if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&f.size>documentCapacity().documentBytes){
+    if(mode==='open'&&desktopBridge()?.largeDocument&&useFileBackedSource(/\.(json|sketch)$/i.exec(f.name)?.[0].toLowerCase()??'',f.size,documentCapacity().documentBytes)){
       if(!ready||switching||fileSessionBusy||!commitPendingEdits(editor)||editor.interactionActive){editor.notify('请结束当前操作后打开文件');return false}
       setLargeDocument({ file: f, openingToken: beginOpening('import') });return true
     }

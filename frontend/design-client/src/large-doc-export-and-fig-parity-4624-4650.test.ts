@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useFileBackedSource } from './document-capacity'
 import { saveSingleExportBytes } from './export-delivery'
 import { applyFigDocumentSemantics, importFigVariableNodes } from './import-fig-document'
 import { blank, node } from './model'
@@ -117,5 +118,25 @@ describe('#4650 desktop archive save delivery and FIG variable/component-set par
     expect(doc.nodes[v1.id].component?.variants).toEqual({ 'Property 1': 'Menu', 'Property 2': 'Default' })
     expect(doc.nodes[v2.id].component?.variants).toEqual({ 'Property 1': 'Search', 'Property 2': 'Active' })
     expect([...warnings].filter(w => w.includes('kept as a frame'))).toEqual([])
+  })
+
+  it('mirrors host-owned useFileBackedSource so large .sketch files enter disk-backed opening before 300+ MiB JSON hydration', () => {
+    const mib = 1024 * 1024
+    const allowance = 512 * mib
+    for (const [ext, size, expected] of [
+      ['.json', 512 * mib, false],
+      ['.json', 512 * mib + 1, true],
+      ['.sketch', 40 * mib, false],
+      ['.sketch', 109 * mib, false],
+      ['.sketch', 114 * mib, true],
+      ['.sketch', 228 * mib, true],
+      ['.fig', 228 * mib, false],
+      ['', 228 * mib, false],
+    ] as const) {
+      expect(useFileBackedSource(ext, size, allowance)).toBe(expected)
+    }
+    // Scales proportionally with smaller host-pinned allowances (e.g. 16 MiB memory -> 2 MiB allowance).
+    expect(useFileBackedSource('.sketch', 400 * 1024, 2 * mib)).toBe(false)
+    expect(useFileBackedSource('.sketch', 500 * 1024, 2 * mib)).toBe(true)
   })
 })
