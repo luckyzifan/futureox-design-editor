@@ -102,7 +102,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'paste-here', label: '粘贴到此处', group: 'clipboard', disabled: busy },
     { command: 'paste-in-place', label: '粘贴到原位', group: 'clipboard', disabled: busy },
     { command: 'paste-to-replace', label: '粘贴替换', group: 'clipboard', disabled: !mutable },
-    { command: 'paste-over-selection', label: '覆盖粘贴（保留目标）', group: 'clipboard', disabled: !mutable || (context.profile === 'figma-like' && roots.length !== 1) },
+    { command: 'paste-over-selection', label: '覆盖粘贴（保留目标）', group: 'clipboard', disabled: !mutable },
     { command: 'duplicate', label: '创建副本', group: 'clipboard', disabled: !mutable },
     { command: 'delete', label: '删除', group: 'clipboard', disabled: !mutable, danger: true },
     { command:'copy-properties',label:'复制属性',group:'copy-as',disabled:nodes.length!==1||busy },
@@ -122,7 +122,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   )
   if (canUngroupMenuNodes(nodes))
     items.push({ command: 'ungroup', label: '解除编组', group: 'structure', disabled: !mutable })
-  if (nodes.length) items.push({ command: 'flatten', label: '展平', group: 'structure', disabled: !mutable || nodes.some(n => n.kind === 'text' || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet) })
+  if (nodes.length) items.push({ command: 'flatten', label: '展平', group: 'structure', disabled: !mutable || nodes.some(n => (n.kind === 'text' && !n.text.trim().length) || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet) })
   if (nodes.length) items.push({ command: 'auto-layout', label: '添加自动布局', group: 'layout', disabled: !mutable })
   if (nodes.length === 1 && nodes[0].layout?.mode && nodes[0].layout.mode !== 'none') items.push({ command: 'remove-auto-layout', label: '移除自动布局', group: 'layout', disabled: !mutable })
   if (nodes.length) items.push(

@@ -14,8 +14,17 @@ export type AlignCommand =
   | 'align-top'
   | 'align-vcenter'
   | 'align-bottom'
-export type DistributeCommand = 'distribute-horizontal' | 'distribute-vertical'
-export type ArrangeCommand = AlignCommand | DistributeCommand | 'tidy'
+export type DistributeCommand =
+  | 'distribute-horizontal'
+  | 'distribute-vertical'
+  | 'distribute-left'
+  | 'distribute-horizontal-centers'
+  | 'distribute-right'
+  | 'distribute-top'
+  | 'distribute-vertical-centers'
+  | 'distribute-bottom'
+export type PackCommand = 'pack-horizontal' | 'pack-vertical'
+export type ArrangeCommand = AlignCommand | DistributeCommand | PackCommand | 'tidy'
 
 const ALIGN_TARGETS: Record<AlignCommand, { axis: 'x' | 'y'; mode: 'start' | 'center' | 'end' }> = {
   'align-left': { axis: 'x', mode: 'start' },
@@ -107,10 +116,66 @@ export function tidyOffsets(rects: Bounds[]): Point[] | null {
   return deltas
 }
 
+/** Pack layers flush side-by-side (gap 0) along one axis, preserving the
+ * earliest edge in geometric order. Requires at least two layers. */
+export function packOffsets(rects: Bounds[], axis: 'x' | 'y'): Point[] | null {
+  if (rects.length < 2) return null
+  const items = rects.map((r, index) => ({ r, index }))
+  const startOf = (r: Bounds) => (axis === 'x' ? r.x : r.y)
+  const sizeOf = (r: Bounds) => (axis === 'x' ? r.width : r.height)
+  items.sort((a, b) => startOf(a.r) - startOf(b.r) || a.index - b.index)
+  const deltas: Point[] = rects.map(() => ({ x: 0, y: 0 }))
+  let cursor = startOf(items[0].r)
+  for (const { r, index } of items) {
+    const delta = cursor - startOf(r)
+    deltas[index] = axis === 'x' ? { x: delta, y: 0 } : { x: 0, y: delta }
+    cursor += sizeOf(r)
+  }
+  return deltas
+}
+
+/** Equal anchor distribution for left/right/top/bottom edges or centers.
+ * The first and last layers in geometric anchor order stay fixed. */
+export function distributeEdgeOffsets(
+  rects: Bounds[],
+  command: Exclude<DistributeCommand, 'distribute-horizontal' | 'distribute-vertical'>,
+): Point[] | null {
+  if (rects.length < 3) return null
+  const horizontal = command === 'distribute-left' || command === 'distribute-right' || command === 'distribute-horizontal-centers'
+  const anchorOf = (r: Bounds) => {
+    switch (command) {
+      case 'distribute-left': return r.x
+      case 'distribute-right': return r.x + r.width
+      case 'distribute-horizontal-centers': return r.x + r.width / 2
+      case 'distribute-top': return r.y
+      case 'distribute-bottom': return r.y + r.height
+      case 'distribute-vertical-centers': return r.y + r.height / 2
+    }
+  }
+  const items = rects.map((r, index) => ({ r, index, anchor: anchorOf(r) }))
+  items.sort((a, b) => a.anchor - b.anchor || a.index - b.index)
+  const first = items[0].anchor
+  const last = items[items.length - 1].anchor
+  const step = (last - first) / (items.length - 1)
+  const deltas: Point[] = rects.map(() => ({ x: 0, y: 0 }))
+  items.forEach(({ anchor, index }, pos) => {
+    const target = first + step * pos
+    const delta = target - anchor
+    deltas[index] = horizontal ? { x: delta, y: 0 } : { x: 0, y: delta }
+  })
+  return deltas
+}
+
 export function arrangeOffsets(rects: Bounds[], command: ArrangeCommand, container?: Bounds): Point[] | null {
   if (command === 'tidy') return tidyOffsets(rects)
+  if (command === 'pack-horizontal') return packOffsets(rects, 'x')
+  if (command === 'pack-vertical') return packOffsets(rects, 'y')
   if (command === 'distribute-horizontal') return distributeOffsets(rects, 'x')
   if (command === 'distribute-vertical') return distributeOffsets(rects, 'y')
+  if (command === 'distribute-left' || command === 'distribute-right' || command === 'distribute-horizontal-centers' ||
+      command === 'distribute-top' || command === 'distribute-bottom' || command === 'distribute-vertical-centers') {
+    return distributeEdgeOffsets(rects, command)
+  }
   return alignOffsets(rects, command, container)
 }
 
@@ -239,7 +304,10 @@ export function arrangePatches(
   ids: string[],
   command: ArrangeCommand,
 ): Record<string, { transform: Matrix }> | null {
-  if (command !== 'tidy') {
+  const coreManaged = command === 'align-left' || command === 'align-hcenter' || command === 'align-right' ||
+    command === 'align-top' || command === 'align-vcenter' || command === 'align-bottom' ||
+    command === 'distribute-horizontal' || command === 'distribute-vertical'
+  if (coreManaged) {
     if (command !== 'distribute-horizontal' && command !== 'distribute-vertical' && isMultiFrameSelection(doc, ids)) {
       return multiFrameAlignPatches(doc, page, ids, command)
     }

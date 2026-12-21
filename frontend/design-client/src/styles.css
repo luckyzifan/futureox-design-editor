@@ -2231,7 +2231,8 @@ footer button {
 .embedded-design-tools { width: 100%; min-height: 0; overflow: auto; }
 .embedded-design-tools .design-tools { width: 100%; max-width: none; max-height: none; box-shadow: none; border-radius: 0; padding: 12px; overflow: visible; }
 .embedded-design-tools .design-tools section { padding: 0; border: 0; }
-.embedded-design-tools .design-tools input, .embedded-design-tools .design-tools select { width: 100%; max-width: 100%; margin: 4px 0; box-sizing: border-box; }
+.embedded-design-tools .design-tools input:not([type="checkbox"]):not([type="radio"]), .embedded-design-tools .design-tools select { width: 100%; max-width: 100%; margin: 4px 0; box-sizing: border-box; }
+.embedded-design-tools .design-tools input[type="checkbox"], .embedded-design-tools .design-tools input[type="radio"] { width: auto; flex: none; margin: 0; }
 .embedded-design-tools .design-tools h3 { margin-top: 16px; font-size: 11px; }
 .prototype-interactions-heading { min-width: 0; justify-content: flex-start; white-space: nowrap; }
 .prototype-interactions-heading-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3261,8 +3262,16 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .property-color-popover .app-select-trigger { width: 100%; min-height: 28px; padding: 2px 8px; font-size: 11px; }
 .property-color-tools .app-select { flex: none; }
 .property-color-tools .app-select-trigger { width: auto; padding: 0 8px; }
+.property-color-gamut-disclosure { font-size: 11px; }
+.property-color-gamut-disclosure > summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; color: var(--workspace-muted, #6c7280); list-style: none; }
+.property-color-gamut-disclosure > summary::-webkit-details-marker { display: none; }
+.property-color-gamut-disclosure > summary::before { content: '▸'; font-size: 10px; }
+.property-color-gamut-disclosure[open] > summary::before { content: '▾'; }
+.property-color-gamut-disclosure[open] > .property-color-tools { margin-top: 6px; }
+.property-color-gamut-summary-meta { font-size: 10px; opacity: 0.85; }
+.property-color-gamut-note { flex: 1 1 100%; font-size: 10px; line-height: 1.35; color: var(--workspace-muted, #6c7280); }
 .property-color-contrast { margin: 0; font-size: 11px; }
-.property-color-contrast[data-grade="不足"] { color: #8a4b00; }
+.property-color-contrast[data-grade="fail"] { color: #8a4b00; }
 .color-gamut-badge { flex: none; height: 16px; padding: 0 4px; border-radius: 4px; font-size: 9px; font-weight: 650; letter-spacing: .02em; line-height: 16px; background: #e7f3ff; color: #0b5cab; }
 .color-gamut-badge[data-gamut="hdr"] { background: #f3e8ff; color: #5b21b6; }
 .color-gamut-badge[data-out-of-srgb] { background: #fff1e0; color: #8a4b00; }
@@ -3308,10 +3317,12 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .comment-thread-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 12px; }
 .comment-thread-messages { display: grid; gap: 6px; margin-bottom: 8px; font-size: 11px; }
 .comment-thread-messages p { margin: 2px 0 0; }
-.prototype-interaction-popover { position: absolute; z-index: 24; width: 228px; padding: 10px; border-radius: 8px; background: var(--workspace-panel, #fff); color: var(--workspace-text, #1f2329); border: 1px solid var(--workspace-border, #e0e3ea); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16); font-size: 11px; display: grid; gap: 8px; }
+.prototype-interaction-popover { position: absolute; z-index: 24; width: 264px; padding: 10px; border-radius: 8px; background: var(--workspace-panel, #fff); color: var(--workspace-text, #1f2329); border: 1px solid var(--workspace-border, #e0e3ea); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16); font-size: 11px; display: grid; gap: 8px; }
 .prototype-interaction-popover header { display: flex; align-items: center; justify-content: space-between; }
 .prototype-interaction-fields { display: grid; gap: 6px; }
-.prototype-interaction-fields label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.prototype-interaction-fields label { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 8px; }
+.prototype-interaction-fields label > span { color: var(--workspace-muted, #6c7280); white-space: nowrap; }
+.prototype-interaction-fields select, .prototype-interaction-fields input { width: 100%; min-width: 0; height: 24px; padding: 0 6px; font-size: 11px; box-sizing: border-box; }
 .prototype-interaction-actions { display: flex; justify-content: flex-end; }
 .ellipse-arc-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 8px 0; }
 .multi-appearance-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 5px; margin: 8px 0; }
@@ -3326,8 +3337,9 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .multi-color-row .color-swatch-trigger { width: 16px; height: 16px; border-radius: 4px; border: 1px solid #00000022; padding: 0; box-sizing: border-box; }
 .multi-export-actions { align-items: center; }
 .multi-export-list { display: grid; gap: 4px; margin-top: 6px; }
-.multi-export-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 4px; align-items: center; min-height: 28px; }
+.multi-export-row { display: grid; grid-template-columns: auto minmax(44px, 1fr) auto auto auto; gap: 4px; align-items: center; min-height: 28px; }
 .multi-export-row .multi-export-name { min-width: 0; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.multi-export-row .multi-export-suffix { min-width: 0; width: 100%; height: 24px; padding: 0 6px; font-size: 11px; }
 .multi-export-row .multi-export-meta { font-size: 10px; color: var(--workspace-muted); white-space: nowrap; }
 .multi-export-row > button { width: 22px; height: 24px; padding: 0; }
 .multi-export-hint, .multi-export-empty, .multi-export-status, .multi-export-error { margin: 6px 0 0; font-size: 11px; line-height: 1.4; }

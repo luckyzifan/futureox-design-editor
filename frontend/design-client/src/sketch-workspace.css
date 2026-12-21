@@ -798,7 +798,7 @@
       .command-search-dialog, .settings-dialog, .dialog, .modal-card, .import-notice, [role=dialog]:not(.editor-shell)) {
     background-color: var(--sketch-panel); color: var(--sketch-ink); border-color: var(--sketch-line);
     :is(h2,h3,h4,p,summary,label,button:not(.primary):not(:disabled):not([aria-pressed="true"])) { color: inherit; }
-    :is([role="alert"], .property-color-contrast[data-grade="不足"]) { color: #f0a35e; }
+    :is([role="alert"], .property-color-contrast[data-grade="fail"]) { color: #f0a35e; }
     button:disabled, [aria-disabled="true"] { color: #77777f; }
     .sketch-fade-mode button[aria-pressed="true"] { color: #fff; background: #595bff; }
     .property-color-menu .property-color-menu-item[aria-selected="true"],

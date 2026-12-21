@@ -2,7 +2,7 @@ import { MAX_SHAPE_POINTS, defaultLayerExportSetting, defaultSizing, defaultText
 import { regularShapePoints, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
 import { interfacePreference } from './interface-preference'
-import { applySketchDefaultStyle } from './sketch-default-style'
+import { applyFigmaDefaultStyle, applySketchDefaultStyle } from './sketch-default-style'
 
 export type ShapeCreationKind = 'slice' | 'rectangle' | 'ellipse' | 'polygon' | 'star' | 'line' | 'arrow' | 'frame' | 'section' | 'text'
 export type ShapeCreationSeed = DesignNode & { kind: ShapeCreationKind }
@@ -27,12 +27,12 @@ export type ShapeCreationResult = {
 export const SHAPE_CLICK_DISTANCE = 3
 export const CLICK_DEFAULT_SIZE = 100
 
-/** Repeatable creation tools stay armed after a successful drag, matching the
- * shape/frame/sticky tools in Figma. One-shot tools (select handoff, pen
- * completion, text edit) still return to selection at their own call sites.
- * Tables and code blocks are composite text containers, not stamps: they
- * commit once and hand the pointer back to selection so clicking a cell edits
- * it instead of stacking another board on top. */
+/** Freehand drawing and whiteboard stamp tools stay armed after a drag.
+ * Single-use geometric/container tools (Rectangle, Frame, Ellipse, Line, etc.)
+ * return to the Move tool after drawing in both Sketch and default Figma
+ * (matching official Figma 126.13.5 where "Keep Tool Selected After Use" is
+ * disabled by default). Enabling `figmaKeepToolSelected` keeps them armed in
+ * Figma mode only. */
 const armedCreationTools = new Set([
   'rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section',
   'pencil', 'marker', 'brush', 'washi-tape', 'sticky', 'sites-responsive-set',
@@ -40,9 +40,15 @@ const armedCreationTools = new Set([
   'shape-whiteboard-triangle-up', 'shape-whiteboard-triangle-down', 'shape-whiteboard-diamond',
   'connector-straight', 'connector-elbowed',
 ])
-const sketchSingleUse = new Set(['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section'])
-export function creationToolStaysArmed(tool: string, mode: 'figma' | 'sketch' = 'figma') {
-  return armedCreationTools.has(tool) && !(mode === 'sketch' && sketchSingleUse.has(tool))
+const singleUseShapeTools = new Set(['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section'])
+export function creationToolStaysArmed(
+  tool: string,
+  mode: 'figma' | 'sketch' = 'figma',
+  keepToolSelected = mode === 'figma' ? interfacePreference.getSnapshot().figmaKeepToolSelected : false,
+) {
+  if (!armedCreationTools.has(tool)) return false
+  if (singleUseShapeTools.has(tool)) return mode === 'figma' && Boolean(keepToolSelected)
+  return true
 }
 
 export function creationPointCount(current: number, delta: number) {
@@ -78,9 +84,10 @@ export function createShapeSeed(kind: ShapeCreationKind | 'graphic', id: string 
   if (kind === 'polygon' || kind === 'star') seed.points = creationPointCount(points ?? defaultPoints, 0)
   // Sketch's Set as Default Style applies to new shapes, never to frames,
   // sections, slices, or text (which carry their own typography).
-  if (interfacePreference.getSnapshot().uiMode === 'sketch' &&
-      ['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow'].includes(kind)) {
-    applySketchDefaultStyle(seed)
+  const activeMode = interfacePreference.getSnapshot().uiMode
+  if (['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow'].includes(kind)) {
+    if (activeMode === 'sketch') applySketchDefaultStyle(seed)
+    else applyFigmaDefaultStyle(seed)
   }
   return seed
 }

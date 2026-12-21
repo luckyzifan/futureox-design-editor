@@ -143,6 +143,7 @@ import { BufferedAutosave } from './buffered-autosave'
 const DocumentHistoryDialog = lazy(() => import('./DocumentHistoryDialog').then(m => ({ default: m.DocumentHistoryDialog })))
 import { ImportNotice, actionableImportWarnings } from './ImportNotice'
 import { TiffPagePickerDialog, type MultiPageTiffImportRequest } from './TiffPagePickerDialog'
+import { requestLayerFind } from './layer-find-session'
 import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
 import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
@@ -309,6 +310,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showCatalog, setShowCatalog] = useState(false)
   const [showWorkspaceLibrary, setShowWorkspaceLibrary] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
+  const [historyCreateMilestone, setHistoryCreateMilestone] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection | undefined>(undefined)
   useEffect(() => subscribeSettingsSection((section) => {
@@ -1591,7 +1593,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (largeDocument || source) return
       const panel = (event as CustomEvent<{ panel?: CommandPanelTarget }>).detail?.panel
       if (panel === 'variables') { setShowTools('variables') }
-      else if (panel === 'history') { setShowHistory(true) }
+      else if (panel === 'history') { setHistoryCreateMilestone(false); setShowHistory(true) }
       else if (panel === 'export') { setShowExport(true) }
       else if (panel === 'dev-mode') { if (uiMode === 'figma') setFigmaDevMode(!figmaDevMode()) }
       else if (panel === 'toggle-ui') {
@@ -2614,6 +2616,37 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'duplicate-document') void desktopSession.duplicateDocument()
       else if (name === 'new') void createNewDocument(blankForLocale(interfacePreference.getSnapshot().locale))
       else if (name === 'recover') void desktopSession.recover()
+      else if (name === 'show-version-history') {
+        if (!source && !largeDocument && !modalOwnsKeyboard(document.activeElement)) {
+          setHistoryCreateMilestone(false)
+          setShowHistory(true)
+        }
+      }
+      else if (name === 'save-version-history') {
+        if (!source && !largeDocument && !modalOwnsKeyboard(document.activeElement)) {
+          setHistoryCreateMilestone(true)
+          setShowHistory(true)
+        }
+      }
+      else if (name === 'open-layer-find' || name === 'find-and-replace') {
+        if (!shortcutTargetOwnsKeyboard(document.activeElement) && !modalOwnsKeyboard(document.activeElement)) {
+          requestLayerFind(document.activeElement, name === 'find-and-replace' ? 'replace' : 'find')
+        }
+      }
+      else if (name === 'collapse-layers') {
+        if (!shortcutTargetOwnsKeyboard(document.activeElement)) sketchLayersAction.current?.('sketch-collapse-layers')
+      }
+      else if (name === 'minimize-ui') {
+        if (!modalOwnsKeyboard(document.activeElement) && !shortcutTargetOwnsKeyboard(document.activeElement)) {
+          if (uiMode === 'figma') setUiMinimized(value => !value)
+          else setUiMinimized(value => !value)
+        }
+      }
+      else if (name === 'toggle-dev-mode') {
+        if (uiMode === 'figma' && !modalOwnsKeyboard(document.activeElement) && !shortcutTargetOwnsKeyboard(document.activeElement)) {
+          setFigmaDevMode(!figmaDevMode())
+        }
+      }
       else if (name === 'sketch-focus-layers' || name === 'sketch-find-layer' || name === 'sketch-reveal-layer' || name === 'sketch-collapse-layers') {
         if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement)) sketchLayersAction.current?.(name)
       }
@@ -2693,14 +2726,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       const sketchWorkspace = uiMode === 'sketch' && desktopSession?.supportsWorkspace
       const sketchExport = sketchWorkspace && e.altKey && e.shiftKey && e.code === 'KeyS' && !e.getModifierState('AltGraph')
-      const key = sketchExport ? 's' : e.key.toLowerCase()
+      const figmaSaveVersion = uiMode === 'figma' && e.altKey && !e.shiftKey && e.code === 'KeyS' && !e.getModifierState('AltGraph')
+      const key = sketchExport || figmaSaveVersion ? 's' : e.key.toLowerCase()
       const propertySave = key === 's' && ownedPropertyPreviewTarget(editor, e.target)
       if (!ready || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat ||
-          (e.altKey && !sketchExport) || (shortcutTargetOwnsKeyboard(e.target) && !propertySave)) return
+          (e.altKey && !sketchExport && !figmaSaveVersion) || (shortcutTargetOwnsKeyboard(e.target) && !propertySave)) return
       if (shortcutPlatform() === 'mac' ? (!e.metaKey || e.ctrlKey) : (!e.ctrlKey || e.metaKey)) return
       if (key === 's') {
         e.preventDefault()
-        if (desktopSession) command(!e.shiftKey ? 'save' : sketchWorkspace && !e.altKey ? 'duplicate-document' : 'saveAs')
+        if (figmaSaveVersion) command('save-version-history')
+        else if (desktopSession) command(!e.shiftKey ? 'save' : sketchWorkspace && !e.altKey ? 'duplicate-document' : 'saveAs')
         else saveCurrentDesign()
       } else if (uiMode === 'sketch' && settingsMod && e.code === 'Comma' && e.shiftKey) {
         e.preventDefault(); command('sketch-document-settings')
@@ -4103,12 +4138,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <ErrorBoundary variant="panel" label="文档历史" onClose={() => setShowHistory(false)}>
         <Suspense fallback={null}>
         <DocumentHistoryDialog
-          key={s.doc.id}
+          key={`${s.doc.id}:${historyCreateMilestone ? 'create' : 'view'}`}
           session={desktopSession}
           documentId={s.doc.id}
           documentName={s.doc.name}
           currentDocument={s.doc} selection={s.selection}
           unsaved={desktopSession ? desktopStatus.dirty : saver.dirty}
+          initialCreateMilestone={historyCreateMilestone}
           beforeLocalRestore={() => {
             if (hasPendingEdits(editor) || editor.interactionActive || editor.state.busy || switchGate.current)
               throw new Error('请先完成当前输入或操作，再恢复历史版本；当前修改已保留')
@@ -4132,7 +4168,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             if (opened) setShowHistory(false)
             return opened
           }}
-          onClose={() => setShowHistory(false)}
+          onClose={() => { setShowHistory(false); setHistoryCreateMilestone(false) }}
         />
         </Suspense>
         </ErrorBoundary>
