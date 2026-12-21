@@ -10,6 +10,7 @@ import {
   type DesignDocument,
   type DesignNode,
   type Effect,
+  type Network,
   type Paint,
   type Sizing,
   type Stroke,
@@ -292,9 +293,17 @@ function promoteSchemaForNode(target: DesignDocument, n: DesignNode, keys: reado
     n.cornerStyles !== undefined ||
     n.strokeWeights !== undefined ||
     n.strokes.some(s => s.sideWeights !== undefined) ||
+    (keys.includes('fills') && n.fills.some(p => p.colorInterpolation !== undefined || p.mesh !== undefined || p.kind === 'mesh')) ||
+    (keys.includes('strokes') && n.strokes.some(s => s.paint.colorInterpolation !== undefined || s.paint.mesh !== undefined || s.paint.kind === 'mesh')) ||
     Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.'))
   )) {
     target.schemaVersion = 38
+  }
+  if (target.schemaVersion < 42 && (
+    (keys.includes('fills') && n.fills.some(p => p.spreadMethod !== undefined)) ||
+    (keys.includes('strokes') && n.strokes.some(s => s.paint.spreadMethod !== undefined))
+  )) {
+    target.schemaVersion = 42
   }
 }
 
@@ -324,6 +333,53 @@ function shiftIndexedBindings(
     out[`${prefix}.${Number(m[1]) + offset}${m[2]}`] = value
   }
   return out
+}
+
+function remapEffectBindings(
+  bindings: Record<string, string> | undefined,
+  mapping: ReadonlyMap<number, number>,
+): Record<string, string> {
+  if (!bindings) return {}
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(bindings)) {
+    if (!key.startsWith('effects.')) continue
+    const rest = key.slice('effects.'.length)
+    const dot = rest.indexOf('.')
+    const raw = dot < 0 ? rest : rest.slice(0, dot)
+    if (!/^\d+$/.test(raw)) continue
+    const mapped = mapping.get(Number(raw))
+    if (mapped === undefined) continue
+    out[`effects.${mapped}${dot < 0 ? '' : rest.slice(dot)}`] = value
+  }
+  return out
+}
+
+function mergeRemappedEffectBindings(
+  target: DesignNode,
+  oldMapping: ReadonlyMap<number, number>,
+  source: DesignNode,
+  sourceMapping: ReadonlyMap<number, number>,
+) {
+  const next = {
+    ...Object.fromEntries(Object.entries(target.bindings || {}).filter(([key]) => !key.startsWith('effects.'))),
+    ...remapEffectBindings(target.bindings, oldMapping),
+    ...remapEffectBindings(source.bindings, sourceMapping),
+  }
+  if (Object.keys(next).length) target.bindings = next
+  else delete target.bindings
+}
+
+function scaleNetworkGeometry(network: Network, sx: number, sy: number): Network {
+  const point = (p: { x: number; y: number }) => ({ x: p.x * sx, y: p.y * sy })
+  return {
+    ...network,
+    vertices: network.vertices.map(vertex => ({ ...vertex, ...point(vertex) })),
+    edges: network.edges.map(edge => ({
+      ...edge,
+      ...(edge.c1 ? { c1: point(edge.c1) } : {}),
+      ...(edge.c2 ? { c2: point(edge.c2) } : {}),
+    })),
+  }
 }
 
 function filterValidActions(doc: DesignDocument, actions: PrototypeAction[]): PrototypeAction[] {
@@ -398,9 +454,9 @@ export function pasteProperties(
     const keys = allowed.filter(
       key =>
         (!typography.includes(key as any) || n.kind === 'text') &&
-        // Auto layout is container-scoped. A non-container source must never
-        // install layout on a shape or delete a container target's layout.
-        (key !== 'layout' || (container(n) && container(source))) &&
+        // Layout is owned by the structural/Layout-paste command. Copying
+        // appearance must never add, overwrite or delete a container's layout.
+        key !== 'layout' &&
         // Slices own no paint stack. Copying one into a slice always failed
         // document validation after the UI had already promised a paste.
         (n.kind !== 'slice' || !['fills', 'strokes', 'strokeWeights', 'effects', 'sketchFade', 'spatial',
@@ -428,7 +484,7 @@ export function pasteProperties(
     if (packet.kind === 'all' && source.kind === 'text' && n.kind === 'text') delete n.textRuns
     // A fill pasted onto rich text must be visible: per-run colours otherwise
     // keep painting the old blue over the new red fill.
-    if (keys.includes('fills') && n.kind === 'text' && source.kind !== 'text') clearWholeTextRunColor(n)
+    if (keys.includes('fills') && n.kind === 'text') clearWholeTextRunColor(n)
     const bindingKeys = new Set(keys)
     if (copyCorners && sourceIsPrimitive && targetIsBox) bindingKeys.add('radii')
     if (copyCorners && sourceIsBox && targetIsPrimitive) bindingKeys.add('cornerRadius')
@@ -522,6 +578,11 @@ export function pasteSelectiveProperties(
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
+      if (n.network) {
+        const sx = n.width > 0 && Number.isFinite(n.width) ? size.width / n.width : 1
+        const sy = n.height > 0 && Number.isFinite(n.height) ? size.height / n.height : 1
+        n.network = scaleNetworkGeometry(n.network, sx, sy)
+      }
       n.width = size.width
       n.height = size.height
     }
@@ -644,6 +705,7 @@ export function pasteSelectiveProperties(
           delete n.styleRefs.fills
         }
       }
+      if (n.kind === 'text') clearWholeTextRunColor(n)
       if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
       promoteSchemaForNode(target, n, ['fills'])
     }
@@ -698,7 +760,9 @@ export function pasteSelectiveProperties(
   if (isShadows || isInnerShadows) {
     const wantedKind: Effect['kind'] = isShadows ? 'shadow' : 'inner-shadow'
     const append = mode === 'shadows-append' || mode === 'inner-shadows-append'
-    const incoming = source.effects.filter(fx => fx.kind === wantedKind)
+    const incoming = source.effects
+      .map((fx, index) => ({ fx, index }))
+      .filter(entry => entry.fx.kind === wantedKind)
     if (!incoming.length && append) {
       throw Error(isShadows ? '剪贴板中没有阴影' : '剪贴板中没有内阴影')
     }
@@ -706,19 +770,31 @@ export function pasteSelectiveProperties(
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
       if (n.kind === 'slice') throw Error('切片图层不支持效果')
-      const kept = append ? n.effects : n.effects.filter(fx => fx.kind !== wantedKind)
+      const oldEffects = n.effects
+      const oldMapping = new Map<number, number>()
+      let keptIndex = 0
+      oldEffects.forEach((fx, index) => {
+        if (append || fx.kind !== wantedKind) oldMapping.set(index, keptIndex++)
+      })
+      const kept = append ? oldEffects : oldEffects.filter(fx => fx.kind !== wantedKind)
       if (kept.length + incoming.length > MAX_STACK_ITEMS) {
         throw Error(`效果数量超过上限（${MAX_STACK_ITEMS}），无法继续追加`)
       }
-      n.effects = [...kept, ...incoming.map(fx => ({ ...cloneValue(fx), id: uid() }))]
+      const sourceMapping = new Map<number, number>()
+      incoming.forEach((entry, slot) => sourceMapping.set(entry.index, kept.length + slot))
+      n.effects = [...kept, ...incoming.map(entry => ({ ...cloneValue(entry.fx), id: uid() }))]
+      mergeRemappedEffectBindings(n, oldMapping, source, sourceMapping)
       if (!append && n.styleRefs) delete n.styleRefs.effects
+      if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
       promoteSchemaForNode(target, n, ['effects'])
     }
     return
   }
 
   if (isEffects) {
-    const incoming = source.effects.filter(fx => fx.kind !== 'shadow' && fx.kind !== 'inner-shadow')
+    const incoming = source.effects
+      .map((fx, index) => ({ fx, index }))
+      .filter(entry => entry.fx.kind !== 'shadow' && entry.fx.kind !== 'inner-shadow')
     const hasFade = source.sketchFade !== undefined
     const hasSpatial = source.spatial !== undefined
     if (!incoming.length && !hasFade && !hasSpatial) throw Error('剪贴板中没有效果（渐隐/模糊/玻璃/3D）')
@@ -726,11 +802,19 @@ export function pasteSelectiveProperties(
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
       if (n.kind === 'slice') throw Error('切片图层不支持效果')
+      const oldMapping = new Map<number, number>()
+      let keptIndex = 0
+      n.effects.forEach((fx, index) => {
+        if (fx.kind === 'shadow' || fx.kind === 'inner-shadow') oldMapping.set(index, keptIndex++)
+      })
       const preservedShadows = n.effects.filter(fx => fx.kind === 'shadow' || fx.kind === 'inner-shadow')
       if (preservedShadows.length + incoming.length > MAX_STACK_ITEMS) {
         throw Error(`效果数量超过上限（${MAX_STACK_ITEMS}），无法粘贴效果`)
       }
-      n.effects = [...preservedShadows, ...incoming.map(fx => ({ ...cloneValue(fx), id: uid() }))]
+      const sourceMapping = new Map<number, number>()
+      incoming.forEach((entry, slot) => sourceMapping.set(entry.index, preservedShadows.length + slot))
+      n.effects = [...preservedShadows, ...incoming.map(entry => ({ ...cloneValue(entry.fx), id: uid() }))]
+      mergeRemappedEffectBindings(n, oldMapping, source, sourceMapping)
       if (hasFade) n.sketchFade = cloneValue(source.sketchFade)
       else delete n.sketchFade
       if (hasSpatial && source.spatial) {
@@ -747,6 +831,7 @@ export function pasteSelectiveProperties(
         if (target.schemaVersion < minSchema) target.schemaVersion = minSchema
       }
       if (n.styleRefs) delete n.styleRefs.effects
+      if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
       promoteSchemaForNode(target, n, ['effects', 'sketchFade', 'spatial'])
     }
   }

@@ -227,18 +227,28 @@ test.each(['background-blur', 'glass'] as const)(
   },
 )
 
-test('outlining a live Boolean bakes geometry and removes operand descendants atomically', async () => {
+test('outlining a live Boolean preserves its operands and boolean container while outlining the combined stroke', async () => {
   const { editor, a, b } = fixture(true)
   editor.group(false, 'union')
   const booleanId = editor.state.selection[0]
   expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('union')
   await editor.geometry('outline')
   expect(editor.state.message).toBe('矢量几何运算')
-  expect(editor.state.doc.nodes[a.id]).toBeUndefined()
-  expect(editor.state.doc.nodes[b.id]).toBeUndefined()
-  expect(Object.values(editor.state.doc.nodes).some((n) => n.booleanOperation)).toBe(false)
+  expect(editor.state.doc.nodes[a.id]).toBeDefined()
+  expect(editor.state.doc.nodes[b.id]).toBeDefined()
+  const booleanNode = editor.state.doc.nodes[booleanId]
+  expect(booleanNode.booleanOperation).toBe('union')
+  expect(booleanNode.children).toEqual([a.id, b.id])
+  expect(booleanNode.strokes).toEqual([])
+  expect(editor.state.selection.length).toBeGreaterThan(0)
+  for (const id of editor.state.selection) {
+    const outline = editor.state.doc.nodes[id]
+    expect(outline.kind).toBe('vector')
+    expect(outline.network?.edges.length).toBeGreaterThan(0)
+  }
   editor.undo()
   expect(editor.state.doc.nodes[booleanId].booleanOperation).toBe('union')
+  expect(editor.state.doc.nodes[booleanId].strokes.length).toBeGreaterThan(0)
   expect(editor.state.doc.nodes[a.id]).toBeDefined()
   expect(editor.state.doc.nodes[b.id]).toBeDefined()
 })

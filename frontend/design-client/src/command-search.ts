@@ -20,6 +20,7 @@ import { canMakeSketchGrid } from './sketch-make-grid'
 import { isTypographyCommand } from './sketch-typography'
 import { selectedPaintSwap } from './sketch-paint-commands'
 import { container, effect, paint, stroke, type DesignNode, type Effect } from './model'
+import { strokeHasInk } from './stroke-ink'
 import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { canAddSketchEffect } from './blur-settings'
 import { requestOpenPlugins } from './plugins/open-plugins'
@@ -740,8 +741,11 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     }
     const owned = mutable()
     if (owned) return owned
-    if (nodes.some(node => container(node) || node.kind === 'text' || node.kind === 'slice')) return phrase(locale, '请选择形状或矢量图层', 'Select shape or vector layers')
-    if (!nodes.some(node => node.strokes.some(stroke => stroke.visible && stroke.width > 0))) return phrase(locale, '所选图层没有可轮廓化的描边', 'Selected layers have no visible stroke to outline')
+    if (nodes.some(node => node.instanceOrigin || node.kind === 'slice' ||
+        (node.kind === 'text' ? !node.text.trim().length : (node.component || node.instance || node.componentSet))))
+      return phrase(locale, '请选择未锁定的形状、矢量或文字图层', 'Select unlocked shape, vector, or text layers')
+    if (!nodes.some(node => node.kind === 'text' ? node.text.trim().length > 0 : node.strokes.some(stroke => strokeHasInk(node, stroke))))
+      return phrase(locale, '所选图层没有可轮廓化的描边', 'Selected layers have no visible stroke to outline')
     return undefined
   }
   if (command === 'image-expand' || command === 'image-vectorize') {

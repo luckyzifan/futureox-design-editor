@@ -343,8 +343,12 @@ export function applyFrameSizePreset(editor: Editor, size: { width: number; heig
       throw new Error(framePresetRefusalText.stale)
     node.width = size.width
     node.height = size.height
-    if (node.sizing || node.layout && node.layout.mode !== 'none')
-      node.sizing = { ...defaultSizing(), ...node.sizing, width: 'fixed', height: 'fixed' }
+    if (node.sizing || node.layout && node.layout.mode !== 'none') {
+      const sizing = { ...defaultSizing(), ...node.sizing, width: 'fixed' as const, height: 'fixed' as const }
+      delete sizing.widthRatio
+      delete sizing.heightRatio
+      node.sizing = sizing
+    }
     if (interfacePreference.getSnapshot().uiMode === 'sketch' && !sketchFrameAdjustsContent(source, node)) {
       const patches = sketchFrameContentPatches(source, id, { width: size.width, height: size.height, sizing: node.sizing })
       if (patches) for (const [patchId, patch] of Object.entries(patches)) {
