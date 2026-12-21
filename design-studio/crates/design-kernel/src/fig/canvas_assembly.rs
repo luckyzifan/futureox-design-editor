@@ -1339,8 +1339,7 @@ pub fn document_from_canvas_generated(
     document::import_styles(&mut doc, &records, &importer, &mut document_notes)?;
     components::import(&mut doc, &records, &importer, &mut document_notes)?;
     document_notes.extend(crate::fig_prototype::install_fig_prototype_overrides(
-        &mut doc,
-        &records,
+        &mut doc, &records,
     ));
     normalize_mask_runs(&mut doc)?;
     document::apply_component_sets(&mut doc, &records, &mut document_notes)?;
@@ -1358,16 +1357,12 @@ pub fn document_from_canvas_generated(
     }) {
         version = version.max(4);
     }
-    if doc
-        .nodes
-        .values()
-        .any(|n| {
-            n.arc.is_some()
-                || n.corner_radius != 0.
-                || n.constrain_proportions
-                || n.target_aspect_ratio.is_some()
-        })
-    {
+    if doc.nodes.values().any(|n| {
+        n.arc.is_some()
+            || n.corner_radius != 0.
+            || n.constrain_proportions
+            || n.target_aspect_ratio.is_some()
+    }) {
         version = version.max(7);
     }
     if crate::stroke::has_markers(&doc) || doc.nodes.values().any(|n| !n.export_settings.is_empty())

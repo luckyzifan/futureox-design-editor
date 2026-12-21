@@ -937,16 +937,8 @@ fn describe_sketch_entry_bytes_limit(bytes: &[u8]) -> String {
         let mut worst: Option<(u64, u64)> = None;
         for i in 0..archive.len() {
             if let Ok(entry) = archive.by_index_raw(i) {
-                let is_doc = entry
-                    .name()
-                    .ok()
-                    .as_deref()
-                    == Some("document.json");
-                let limit = if is_doc {
-                    doc_limit
-                } else {
-                    default_limit
-                };
+                let is_doc = entry.name().ok().as_deref() == Some("document.json");
+                let limit = if is_doc { doc_limit } else { default_limit };
                 let size = entry.size();
                 if size > limit && worst.is_none_or(|(prev, _)| size > prev) {
                     worst = Some((size, limit));
@@ -2006,16 +1998,12 @@ pub(super) fn import_sketch_parts(
     {
         version = version.max(8);
     }
-    if doc
-        .nodes
-        .values()
-        .any(|n| {
-            n.arc.is_some()
-                || n.corner_radius != 0.
-                || n.constrain_proportions
-                || n.target_aspect_ratio.is_some()
-        })
-    {
+    if doc.nodes.values().any(|n| {
+        n.arc.is_some()
+            || n.corner_radius != 0.
+            || n.constrain_proportions
+            || n.target_aspect_ratio.is_some()
+    }) {
         version = version.max(7);
     }
     if doc.nodes.values().any(|n| {

@@ -1515,8 +1515,16 @@ impl<'a> FigExporter<'a> {
             bx1 = bx1.max(v.x);
             by1 = by1.max(v.y);
         }
-        let bw = if bx1 > bx0 { (bx1 - bx0).max(0.01) } else { 1.0 };
-        let bh = if by1 > by0 { (by1 - by0).max(0.01) } else { 1.0 };
+        let bw = if bx1 > bx0 {
+            (bx1 - bx0).max(0.01)
+        } else {
+            1.0
+        };
+        let bh = if by1 > by0 {
+            (by1 - by0).max(0.01)
+        } else {
+            1.0
+        };
         let net_blob_id = self.push_blob(net_bytes);
         let mut node = Map::new();
         node.insert("guid".into(), guid_json(gid));
@@ -3301,9 +3309,7 @@ impl<'a> FigExporter<'a> {
         }
 
         // Fills & Strokes
-        if source_vector_brush
-            && let Some(brush) = n.vector_brush.as_deref()
-        {
+        if source_vector_brush && let Some(brush) = n.vector_brush.as_deref() {
             let brush_gid = self.ensure_brush_master(brush)?;
             m.insert("fillPaints".into(), Value::Array(Vec::new()));
             let stroke_paint = n
@@ -3354,9 +3360,7 @@ impl<'a> FigExporter<'a> {
         }
         if matches!(fig_type, "TEXT" | "TEXT_PATH") {
             self.encode_text_fields(n, &mut m)?;
-            if source_text_path
-                && let Some(tp) = n.text_path.as_deref()
-            {
+            if source_text_path && let Some(tp) = n.text_path.as_deref() {
                 let blob_id = self.push_blob(encode_network_blob(&tp.network, None)?);
                 m.insert(
                     "vectorData".into(),
@@ -4393,13 +4397,12 @@ impl<'a> FigExporter<'a> {
                         } else {
                             grid_child_align_enum(s.justify_self)
                         };
-                        let v_align = if s.height == SizeMode::Fill
-                            || s.align_self == Some(Align::Stretch)
-                        {
-                            "STRETCH"
-                        } else {
-                            grid_child_align_enum(s.align_self)
-                        };
+                        let v_align =
+                            if s.height == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
+                                "STRETCH"
+                            } else {
+                                grid_child_align_enum(s.align_self)
+                            };
                         m.insert("gridChildHorizontalAlign".into(), json!(h_align));
                         m.insert("gridChildVerticalAlign".into(), json!(v_align));
                     }
@@ -4552,7 +4555,11 @@ impl<'a> FigExporter<'a> {
         self.encode_variable_modes_map(&n.variable_modes, m);
     }
 
-    fn encode_variable_modes_map(&self, modes: &BTreeMap<String, String>, m: &mut Map<String, Value>) {
+    fn encode_variable_modes_map(
+        &self,
+        modes: &BTreeMap<String, String>,
+        m: &mut Map<String, Value>,
+    ) {
         if modes.is_empty() {
             return;
         }
@@ -5030,8 +5037,7 @@ impl<'a> FigExporter<'a> {
                     }
                     "vectorGeometry" => {
                         if let Some(vg) = &scratch.vector_geometry {
-                            let (fill_path, stroke_path) =
-                                vg.paths().map_err(Error::Malformed)?;
+                            let (fill_path, stroke_path) = vg.paths().map_err(Error::Malformed)?;
                             let net = path_to_stroke_network(&stroke_path);
                             let net_blob_id = self.push_blob(encode_network_blob(&net, None)?);
                             ov.insert(
@@ -5045,8 +5051,7 @@ impl<'a> FigExporter<'a> {
                                 }),
                             );
                             if !fill_path.commands.is_empty() {
-                                let cmd_blob_id =
-                                    self.push_blob(encode_commands_blob(&fill_path));
+                                let cmd_blob_id = self.push_blob(encode_commands_blob(&fill_path));
                                 let rule = if vg.fill_rule == "evenodd" {
                                     "ODD"
                                 } else {
@@ -6343,9 +6348,7 @@ pub(super) fn is_fig_source_vector_brush(doc: &Document, node: &Node) -> bool {
 }
 
 pub(super) fn is_fig_source_text_path(doc: &Document, node: &Node) -> bool {
-    node.text_path
-        .as_deref()
-        .is_some_and(|tp| tp.normal == 0.0)
+    node.text_path.as_deref().is_some_and(|tp| tp.normal == 0.0)
         && is_fig_source_doc(doc)
         && has_fig_node_binding(doc, node, "figTextPathStart")
 }

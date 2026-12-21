@@ -133,7 +133,11 @@ fn issue_4624_sketch_repeated_bitmap_deduplication_keeps_json_compact_and_roundt
         .as_ref()
         .expect("design_system present")
         .raster_assets;
-    assert_eq!(assets.len(), 1, "all 14 bitmap fills must share one raster asset");
+    assert_eq!(
+        assets.len(),
+        1,
+        "all 14 bitmap fills must share one raster asset"
+    );
     for idx in 0..14 {
         let node = &doc.nodes[&format!("BMP-{idx:02}")];
         assert!(
@@ -204,7 +208,8 @@ fn issue_4624_fd_raster_in_instance_overrides_and_paint_styles_exports_cleanly()
     }))
     .unwrap();
     doc.validate().expect("valid before export");
-    let fig_bytes = fig::export_fig(&doc).expect("export_fig resolves fd-raster in overrides & styles");
+    let fig_bytes =
+        fig::export_fig(&doc).expect("export_fig resolves fd-raster in overrides & styles");
     let reopened = fig::import_fig_native(&fig_bytes).expect("reopen exported .fig");
     reopened.validate().expect("reopened .fig validates");
     let style = reopened
@@ -292,7 +297,11 @@ fn issue_4650_fig_duplicate_variable_sets_merge_and_disambiguate_names() {
     doc.validate().unwrap();
     let system = doc.design_system.as_ref().unwrap();
     assert_eq!(system.collections.len(), 2);
-    let mut names: Vec<&str> = system.collections.values().map(|c| c.name.as_str()).collect();
+    let mut names: Vec<&str> = system
+        .collections
+        .values()
+        .map(|c| c.name.as_str())
+        .collect();
     names.sort();
     assert_eq!(names, vec!["Typography", "Typography (2)"]);
     let merged = system
@@ -309,9 +318,9 @@ fn issue_4650_fig_duplicate_variable_sets_merge_and_disambiguate_names() {
         .cloned()
         .unwrap_or_default();
     assert!(
-        !notes
-            .iter()
-            .any(|n| n.as_str().is_some_and(|s| s.contains("duplicate VARIABLE_SET"))),
+        !notes.iter().any(|n| n
+            .as_str()
+            .is_some_and(|s| s.contains("duplicate VARIABLE_SET"))),
         "duplicate VARIABLE_SET snapshots must merge quietly without spam notes: {notes:?}"
     );
 }
@@ -484,22 +493,34 @@ fn issue_4650_fig_draw_features_and_vector_geometry_override_strict_roundtrip() 
     let reopened = fig::import_fig_native(&bytes).expect("reopen strict Draw .fig");
     reopened.validate().expect("reopened Draw .fig validates");
     assert!(
-        reopened.nodes.values().any(|n| n.name == "Curved Label" && n.text_path.is_some()),
+        reopened
+            .nodes
+            .values()
+            .any(|n| n.name == "Curved Label" && n.text_path.is_some()),
         "TEXT_PATH must survive strict .fig roundtrip"
     );
     assert!(
-        reopened.nodes.values().any(|n| n.name == "Brushed Stroke" && n.vector_brush.is_some()),
+        reopened
+            .nodes
+            .values()
+            .any(|n| n.name == "Brushed Stroke" && n.vector_brush.is_some()),
         "BRUSH parametric stroke must survive strict .fig roundtrip"
     );
     assert!(
-        reopened.nodes.values().any(|n| n.name == "Tile" && n.repeat.is_some()),
+        reopened
+            .nodes
+            .values()
+            .any(|n| n.name == "Tile" && n.repeat.is_some()),
         "TRANSFORM repeat must survive strict .fig roundtrip"
     );
 
     // Relaxed export must report zero discarded features for .fig-source Draw nodes.
     let (_relaxed_bytes, discarded) =
         fig::export_fig_relaxed(&doc, None).expect("relaxed export_fig");
-    assert!(discarded.is_empty(), "expected no discards, got: {discarded:?}");
+    assert!(
+        discarded.is_empty(),
+        "expected no discards, got: {discarded:?}"
+    );
 
     // Conversely, newly authored Futureox repeat (without .fig provenance) must STILL
     // fail closed under strict export_fig (preserving #4404 contract).
@@ -562,5 +583,8 @@ fn issue_4650_fig_export_stores_images_uncompressed() {
             );
         }
     }
-    assert!(found_image, "expected at least one images/* entry in exported .fig");
+    assert!(
+        found_image,
+        "expected at least one images/* entry in exported .fig"
+    );
 }

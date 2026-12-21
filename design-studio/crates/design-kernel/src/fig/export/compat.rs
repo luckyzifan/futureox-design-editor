@@ -1,10 +1,10 @@
+use super::super::blank_paint;
+use super::easing;
+use super::override_path::{instance_override_swaps, resolve_override_template_lazy};
 use super::{
     Document, fig_hidden_sketch_outline, is_fig_source_repeat, is_fig_source_text_path,
     is_fig_source_vector_brush,
 };
-use super::super::blank_paint;
-use super::override_path::{instance_override_swaps, resolve_override_template_lazy};
-use super::easing;
 use crate::prototype::Action;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -135,19 +135,19 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
     {
         discarded.insert("discarded-display-p3-compositing-space".to_owned());
     }
-    let discard_effects =
-        |effects: &mut Vec<crate::scene::Effect>, discarded: &mut BTreeSet<String>| {
-            effects.retain(|effect| {
-                let note = match effect.kind.as_str() {
-                    "motion-blur" => "discarded-motion-blur-effect",
-                    "zoom-blur" => "discarded-zoom-blur-effect",
-                    "color-controls" => "discarded-color-controls-effect",
-                    _ => return true,
-                };
-                discarded.insert(note.to_owned());
-                false
-            });
-        };
+    let discard_effects = |effects: &mut Vec<crate::scene::Effect>,
+                           discarded: &mut BTreeSet<String>| {
+        effects.retain(|effect| {
+            let note = match effect.kind.as_str() {
+                "motion-blur" => "discarded-motion-blur-effect",
+                "zoom-blur" => "discarded-zoom-blur-effect",
+                "color-controls" => "discarded-color-controls-effect",
+                _ => return true,
+            };
+            discarded.insert(note.to_owned());
+            false
+        });
+    };
     if let Some(system) = &mut doc.design_system {
         for style in system.styles.values_mut() {
             discard_effects(&mut style.effects, &mut discarded);
@@ -285,4 +285,3 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
     }
     discarded
 }
-

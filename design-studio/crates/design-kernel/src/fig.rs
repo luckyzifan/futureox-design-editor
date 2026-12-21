@@ -9,9 +9,9 @@
 //! The format crate owns the Kiwi schema, compression and message codecs.
 mod components;
 mod document;
-mod mixed_vector;
 mod export;
 pub(crate) mod face;
+mod mixed_vector;
 mod properties;
 mod singular;
 mod spatial;
@@ -777,9 +777,7 @@ impl FigImporter<'_> {
                                     if inv.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
                                         && inv.inverse().is_ok() =>
                                 {
-                                    if scale_mode == Some("CROP")
-                                        || inv != Transform::default()
-                                    {
+                                    if scale_mode == Some("CROP") || inv != Transform::default() {
                                         paint.transform = Some(inv);
                                     }
                                 }
@@ -1031,8 +1029,8 @@ impl FigImporter<'_> {
         node.locked = bool_of(change, "locked").unwrap_or(false);
         node.target_aspect_ratio =
             properties::fig_target_aspect_ratio(change.get("targetAspectRatio"));
-        node.constrain_proportions = bool_of(change, "proportionsConstrained")
-            .unwrap_or(node.target_aspect_ratio.is_some());
+        node.constrain_proportions =
+            bool_of(change, "proportionsConstrained").unwrap_or(node.target_aspect_ratio.is_some());
         node.opacity = change.get("opacity").and_then(Value::as_f64).unwrap_or(1.);
         node.blend = change
             .get("blendMode")
@@ -1651,21 +1649,31 @@ impl FigImporter<'_> {
                                 } else {
                                     0.001
                                 };
-                                untranslated.push(format!("bevelSize={value} clamped to {clamped}"));
+                                untranslated
+                                    .push(format!("bevelSize={value} clamped to {clamped}"));
                                 clamped
                             }
                         });
-                        let splay = e.get("reflectionDistance").and_then(Value::as_f64).and_then(|value| {
-                            if value == 0. {
-                                None
-                            } else if value.is_finite() && (0. ..=1.).contains(&value) {
-                                Some(value)
-                            } else {
-                                let clamped = if value.is_finite() { value.clamp(0., 1.) } else { 0. };
-                                untranslated.push(format!("reflectionDistance={value} clamped to {clamped}"));
-                                (clamped != 0.).then_some(clamped)
-                            }
-                        });
+                        let splay = e
+                            .get("reflectionDistance")
+                            .and_then(Value::as_f64)
+                            .and_then(|value| {
+                                if value == 0. {
+                                    None
+                                } else if value.is_finite() && (0. ..=1.).contains(&value) {
+                                    Some(value)
+                                } else {
+                                    let clamped = if value.is_finite() {
+                                        value.clamp(0., 1.)
+                                    } else {
+                                        0.
+                                    };
+                                    untranslated.push(format!(
+                                        "reflectionDistance={value} clamped to {clamped}"
+                                    ));
+                                    (clamped != 0.).then_some(clamped)
+                                }
+                            });
                         Some(crate::scene::GlassParameters {
                             bevel_size,
                             splay,
@@ -2132,8 +2140,7 @@ impl FigImporter<'_> {
                     {
                         node.bindings.insert("figTextPathStart".into(), raw);
                     } else {
-                        node.bindings
-                            .insert("figTextPathStart".into(), "{}".into());
+                        node.bindings.insert("figTextPathStart".into(), "{}".into());
                     }
                     untranslated.retain(|u| u != "TEXT_PATH imported as editable text");
                 }

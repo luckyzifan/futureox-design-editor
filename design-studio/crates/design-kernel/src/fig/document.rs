@@ -694,8 +694,7 @@ pub(super) fn import_variables(
         let mut all_external = true;
         for (idx, (id, record)) in group.into_iter().enumerate() {
             let parsed = super::fig_collection_modes(record);
-            let is_external = str_of(record, "sourceLibraryKey")
-                .is_some_and(|k| !k.is_empty());
+            let is_external = str_of(record, "sourceLibraryKey").is_some_and(|k| !k.is_empty());
             all_external &= is_external;
             mode_names.extend(parsed.mode_names.clone());
             set_to_collection.insert(id.clone(), collection_id.clone());
@@ -1040,9 +1039,9 @@ fn scaled_fig_opacity_variable(
     }
     // A shared variable bound to non-opacity fields keeps its authored unit
     // scale; an alias used only for opacity resolves to those same units.
-    let shared_non_opacity = uses.get(id).is_some_and(|fields| {
-        fields.iter().any(|field| !opacity_binding_path(field))
-    });
+    let shared_non_opacity = uses
+        .get(id)
+        .is_some_and(|fields| fields.iter().any(|field| !opacity_binding_path(field)));
     if shared_non_opacity && unit_range_number_variable(&source) {
         stack.remove(id);
         memo.insert(id.to_string(), id.to_string());
@@ -1431,11 +1430,7 @@ fn cubic_easing(x1: f64, y1: f64, x2: f64, y2: f64) -> Option<String> {
     }
     let part = |value: f64| {
         let f = value as f32;
-        if f == 0. {
-            "0".into()
-        } else {
-            format!("{f}")
-        }
+        if f == 0. { "0".into() } else { format!("{f}") }
     };
     let curve = format!(
         "cubic-bezier({}, {}, {}, {})",
@@ -2580,9 +2575,12 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
         spatial_band = spatial_band.max(if effects.preserve3d { 25 } else { 24 });
     }
     if doc.animations.iter().any(|clip| {
-        clip.tracks
-            .iter()
-            .any(|track| track.keyframes.iter().any(|key| key.value.spatial.is_some()))
+        clip.tracks.iter().any(|track| {
+            track
+                .keyframes
+                .iter()
+                .any(|key| key.value.spatial.is_some())
+        })
     }) {
         spatial_band = spatial_band.max(24);
     }
@@ -2619,9 +2617,9 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
             n.layout
                 .as_ref()
                 .is_some_and(|l| l.align_content.is_some() || l.has_grid_tracks())
-                || n.sizing.as_ref().is_some_and(|s| {
-                    s.has_grid_placement() || s.justify_self.is_some()
-                })
+                || n.sizing
+                    .as_ref()
+                    .is_some_and(|s| s.has_grid_placement() || s.justify_self.is_some())
         })
     {
         *version = (*version).max(38);

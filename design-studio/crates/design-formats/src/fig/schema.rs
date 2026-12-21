@@ -2135,7 +2135,11 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                     "OverlayBackgroundInteraction",
                     false,
                 ),
-                ("overlayBackgroundAppearance", "OverlayBackgroundAppearance", false),
+                (
+                    "overlayBackgroundAppearance",
+                    "OverlayBackgroundAppearance",
+                    false,
+                ),
             ]);
     }
     if draw_features {
