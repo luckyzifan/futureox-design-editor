@@ -87,7 +87,9 @@ test('#3275 Chinese Sketch sizing, style and pin submenus have no English labels
   const rows = layerMenu('zh-CN')
   for (const name of ['宽度', '高度']) {
     const sizing = rows.find(row => row.label === name)
-    assert.deepEqual(sizing.submenu.map(row => row.label), ['固定', '适应', '填充', '相对'])
+    assert.deepEqual(sizing.submenu.filter(row => row.label).map(row => row.label), [
+      '固定', '适应', '填充', '相对', '调整尺寸以适应', '调整为填充',
+    ])
   }
   const style = rows.find(row => row.label === '样式').submenu
   for (const label of ['将填充移到色调', '将填充复制到色调', '设为默认样式']) assert.ok(style.some(row => row.label === label), label)
