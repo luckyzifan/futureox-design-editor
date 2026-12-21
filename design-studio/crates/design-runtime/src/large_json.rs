@@ -2,10 +2,35 @@
 //! representation, not a second scene model or a document-admission bypass.
 //! Offsets are UTF-8 byte offsets (u64), including on wasm32. Only selected
 //! fragments enter the ordinary typed scene/transaction implementation.
+use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
+
+/// Two independent random foldhash seeds produce a 128-bit duplicate-key
+/// fingerprint. Any collision can only reject a valid document (fail-closed),
+/// never admit a duplicate or corrupt index; it is never persisted.
+struct KeyFingerprint {
+    first: foldhash::quality::RandomState,
+    second: foldhash::quality::RandomState,
+}
+impl Default for KeyFingerprint {
+    fn default() -> Self {
+        Self {
+            first: foldhash::quality::RandomState::default(),
+            second: foldhash::quality::RandomState::default(),
+        }
+    }
+}
+impl KeyFingerprint {
+    #[inline]
+    fn of(&self, key: &str) -> u128 {
+        let first = self.first.hash_one(key);
+        let second = self.second.hash_one(key);
+        (u128::from(first) << 64) | u128::from(second)
+    }
+}
 
 /// Exact cross-process byte offsets, not a file-admission allowance. Native
 /// callers supply a storage-derived policy; fragments stay independently bounded.
@@ -100,11 +125,14 @@ struct ObjectFrame {
     /// lifetime of the frame, so it is derived once instead of per field.
     keep_keys: bool,
     common_keys: u64,
-    keys: HashSet<[u8; 32]>,
-    fragment_keys: BTreeSet<Box<str>>,
+    keys: HashSet<u128>,
+    fragment_keys: HashSet<Box<str>>,
     fragment_key_bytes: usize,
     field_bytes: usize,
     first: bool,
+    id_set: bool,
+    name_set: bool,
+    kind_set: bool,
 }
 struct ValueFrame {
     depth: usize,
@@ -136,6 +164,7 @@ struct Scanner<R, F> {
     fragment_keys: Option<FragmentKeyBudget>,
     compact_keys: bool,
     short_names: HashMap<String, u8>,
+    key_fingerprint: KeyFingerprint,
 }
 impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
     fn peek(&mut self) -> io::Result<Option<u8>> {
@@ -458,12 +487,23 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
         self.string(true, max).map(|key| key.unwrap())
     }
     fn finish_field(&mut self, object: &mut ObjectFrame, mut field: Field, text: Option<String>) {
+        let (mut id_set, mut name_set, mut kind_set) =
+            (object.id_set, object.name_set, object.kind_set);
         if let Some(item) = &mut object.entry {
             if let Some(text) = text {
                 match field.key.as_str() {
-                    "do_objectID" | "id" => item.id = text,
-                    "name" => item.name = text,
-                    "_class" | "kind" => item.kind = text,
+                    "do_objectID" | "id" => {
+                        item.id = text;
+                        id_set = true;
+                    }
+                    "name" => {
+                        item.name = text;
+                        name_set = true;
+                    }
+                    "_class" | "kind" => {
+                        item.kind = text;
+                        kind_set = true;
+                    }
                     _ => {}
                 }
             }
@@ -480,6 +520,9 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
         } else if self.fragment_keys.is_some() {
             object.fragment_keys.insert(field.key.into_boxed_str());
         }
+        object.id_set = id_set;
+        object.name_set = name_set;
+        object.kind_set = kind_set;
         object.first = false;
     }
     fn close_object(&mut self, object: ObjectFrame) -> io::Result<()> {
@@ -488,6 +531,15 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
             budget.release(object.fragment_key_bytes, object.fragment_keys.len())?;
         }
         if let Some(mut item) = object.entry {
+            if !object.id_set {
+                item.id = format!("json:{}", object.start);
+            }
+            if !object.name_set {
+                item.name = object.label;
+            }
+            if !object.kind_set {
+                item.kind = "object".into();
+            }
             item.span = Span {
                 start: object.start,
                 end: self.at,
@@ -563,9 +615,9 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                                     .ok_or_else(|| invalid("JSON index address overflow"))?;
                                 self.fragment_keys.is_none().then(|| Entry {
                                     member: Span::default(),
-                                    id: format!("json:{start}"),
-                                    name: value.label.clone(),
-                                    kind: "object".into(),
+                                    id: String::new(),
+                                    name: String::new(),
+                                    kind: String::new(),
                                     parent: value.parent,
                                     depth: value.depth,
                                     span: Span::default(),
@@ -594,10 +646,13 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                                 keep_keys,
                                 common_keys: 0,
                                 keys: HashSet::new(),
-                                fragment_keys: BTreeSet::new(),
+                                fragment_keys: HashSet::new(),
                                 fragment_key_bytes: 0,
                                 field_bytes: 0,
                                 first: true,
+                                id_set: false,
+                                name_set: false,
+                                kind_set: false,
                             }));
                         }
                         Some(b'[') => {
@@ -691,18 +746,16 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                             } else {
                                 None
                             };
-                            let duplicate =
-                                if let Some(slot) = slot {
-                                    let bit = 1u64 << slot;
-                                    let present = object.common_keys & bit != 0;
-                                    object.common_keys |= bit;
-                                    present
-                                } else {
-                                    object.keys.try_reserve(1).map_err(io::Error::other)?;
-                                    !object.keys.insert(
-                                        futureox_design_native_accel::sha256_digest(key.as_bytes()),
-                                    )
-                                };
+                            let duplicate = if let Some(slot) = slot {
+                                let bit = 1u64 << slot;
+                                let present = object.common_keys & bit != 0;
+                                object.common_keys |= bit;
+                                present
+                            } else {
+                                let fingerprint = self.key_fingerprint.of(&key);
+                                object.keys.try_reserve(1).map_err(io::Error::other)?;
+                                !object.keys.insert(fingerprint)
+                            };
                             if duplicate {
                                 return Err(invalid("Duplicate indexed JSON object key"));
                             }
@@ -807,6 +860,7 @@ fn scan_at<R: Read, F: FnMut(usize, Entry) -> io::Result<()>>(
         fragment_keys: None,
         compact_keys: true,
         short_names: HashMap::new(),
+        key_fingerprint: KeyFingerprint::default(),
     };
     scanner.value(depth, None, true, "JSON", true, None)?;
     scanner.whitespace()?;
@@ -837,6 +891,7 @@ pub fn validate_fragment(bytes: &[u8]) -> io::Result<()> {
         entries: 0,
         compact_keys: false,
         short_names: HashMap::new(),
+        key_fingerprint: KeyFingerprint::default(),
         fragment_keys: Some(FragmentKeyBudget {
             limit: bytes.len(),
             bytes: 0,
@@ -931,10 +986,15 @@ impl Changes {
     /// None is a JSON array separator. The host validates both the typed topology
     /// and the new virtual JSON before publishing the result.
     pub fn compose_spans(&self, source_bytes: u64, ranges: &[Option<Span>]) -> io::Result<Self> {
-        let old = self.pieces(source_bytes);
+        let pristine = [Piece {
+            start: 0,
+            length: source_bytes,
+            added: None,
+        }];
+        let old: &[Piece] = self.pieces.as_deref().unwrap_or(&pristine);
         let mut ends = Vec::with_capacity(old.len());
         let mut end = 0u64;
-        for piece in &old {
+        for piece in old {
             end = end
                 .checked_add(piece.length)
                 .ok_or_else(|| invalid("JSON piece overflow"))?;
@@ -1042,10 +1102,17 @@ impl Changes {
         if next_len > MAX_SOURCE_OFFSET {
             return Err(invalid("JSON expanded-byte limit exceeded after edit"));
         }
+        let old = self.pieces.take().unwrap_or_else(|| {
+            vec![Piece {
+                start: 0,
+                length: source_bytes,
+                added: None,
+            }]
+        });
         let mut pieces = Vec::new();
         let mut at = 0;
         let mut inserted = false;
-        for piece in self.pieces(source_bytes) {
+        for piece in old {
             let end = at + piece.length;
             if end <= span.start || at >= span.end {
                 if !inserted && at >= span.end {
@@ -1244,6 +1311,7 @@ mod tests {
                 fragment_keys: None,
                 compact_keys,
                 short_names: HashMap::new(),
+                key_fingerprint: KeyFingerprint::default(),
             };
             scanner.value(0, None, true, "JSON", true, None).unwrap();
             scanner.whitespace().unwrap();
@@ -1423,6 +1491,7 @@ mod tests {
                     fragment_keys: None,
                     compact_keys: true,
                     short_names: HashMap::new(),
+                    key_fingerprint: KeyFingerprint::default(),
                 };
                 let result = scanner
                     .value(0, None, true, "JSON", true, None)
@@ -1475,6 +1544,23 @@ mod tests {
         // One seek to validate the source length in reader(), then one seek
         // for the first source read; every subsequent read is contiguous.
         assert_eq!(reader.seeks, 2);
+    }
+    #[test]
+    fn indexed_metadata_defaults_only_fill_missing_fields() {
+        let source = br#"{"layers":[{"id":"","name":"","_class":""},{}]}"#;
+        let indexed = index(source.as_slice(), MAX_EXPANDED_BYTES).unwrap();
+        let mut children: Vec<_> = indexed
+            .entries
+            .iter()
+            .filter(|entry| entry.parent.is_some())
+            .collect();
+        children.sort_by_key(|entry| entry.span.start);
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0].id, "");
+        assert_eq!(children[0].name, "");
+        assert_eq!(children[0].kind, "");
+        assert_eq!(children[1].id, format!("json:{}", children[1].span.start));
+        assert_eq!(children[1].kind, "object");
     }
     #[test]
     fn exact_byte_budget_and_bounded_fragments() {

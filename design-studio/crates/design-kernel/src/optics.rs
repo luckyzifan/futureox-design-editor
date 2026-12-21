@@ -1142,27 +1142,6 @@ pub fn glass_tint(
     crate::color::pixel(settings, tint, 1.).map(Some)
 }
 
-/// Apply a premultiplied tint atop the glass lens while preserving its alpha.
-/// Identical to `Pixel::tint_atop(tint, Normal)`; absent tint is a bitwise
-/// no-op so existing untinted documents keep their exact output.
-fn apply_glass_tint(pixel: Pixel, tint: Option<Pixel>) -> Pixel {
-    let Some(tint) = tint else {
-        return pixel;
-    };
-    let alpha = tint.0[3];
-    if alpha <= 0. || pixel.0[3] <= 0. {
-        return pixel;
-    }
-    let inverse = 1. - alpha;
-    let da = pixel.0[3];
-    Pixel([
-        tint.0[0] * da + pixel.0[0] * inverse,
-        tint.0[1] * da + pixel.0[1] * inverse,
-        tint.0[2] * da + pixel.0[2] * inverse,
-        da,
-    ])
-}
-
 pub fn render(
     backdrop: &Surface,
     shape: GlassShape,
@@ -1376,7 +1355,7 @@ pub(crate) fn render_region_with_tint_and_raster(
             } else {
                 shade(params, dispersion, false, ray)
             };
-            let pixel = apply_glass_tint(pixel, tint);
+            let pixel = crate::effects::tint_atop(pixel, tint);
             result.pixels[output.index(x, y).expect("glass output")] = if linear {
                 pixel
             } else {
@@ -1649,7 +1628,7 @@ pub fn render_captured_tint_with_raster(
                     crate::glass_capture::sample_with_raster(&source, plan.coordinate(p), software)
                 };
                 let pixel = shade(params, glass.chromatic_aberration(), true, ray);
-                let pixel = apply_glass_tint(pixel, tint);
+                let pixel = crate::effects::tint_atop(pixel, tint);
                 let encoded = encode_with_raster(pixel, software);
                 if debug_glass {
                     let raw = ray(1.);

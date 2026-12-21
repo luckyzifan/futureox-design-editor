@@ -71,21 +71,53 @@ export const DEFAULT_SKETCH_COMMAND_BAR = 'Mod+K'
 export const RESERVED_SKETCH_COMMAND_BAR_KEYS: ReadonlySet<string> = new Set(['Q', 'W', 'H', 'M', 'N', 'O', 'S', 'T'])
 export const RESERVED_SKETCH_COMMAND_BAR_COMBOS: ReadonlySet<string> = new Set([
   'Mod+A', 'Mod+B', 'Mod+C', 'Mod+D', 'Mod+E', 'Mod+F', 'Mod+G', 'Mod+I', 'Mod+J', 'Mod+L', 'Mod+P', 'Mod+R', 'Mod+U', 'Mod+V', 'Mod+X', 'Mod+Y', 'Mod+Z',
-  'Mod+Shift+A', 'Mod+Shift+C', 'Mod+Shift+D', 'Mod+Shift+F', 'Mod+Shift+G', 'Mod+Shift+H', 'Mod+Shift+I', 'Mod+Shift+J', 'Mod+Shift+K', 'Mod+Shift+L', 'Mod+Shift+M', 'Mod+Shift+N', 'Mod+Shift+O', 'Mod+Shift+P', 'Mod+Shift+R', 'Mod+Shift+V', 'Mod+Shift+X', 'Mod+Shift+Y', 'Mod+Shift+Z',
+  'Mod+Shift+A', 'Mod+Shift+C', 'Mod+Shift+D', 'Mod+Shift+F', 'Mod+Shift+G', 'Mod+Shift+H', 'Mod+Shift+I', 'Mod+Shift+J', 'Mod+Shift+K', 'Mod+Shift+L', 'Mod+Shift+M', 'Mod+Shift+O', 'Mod+Shift+P', 'Mod+Shift+R', 'Mod+Shift+V', 'Mod+Shift+X', 'Mod+Shift+Y', 'Mod+Shift+Z',
   'Mod+Alt+A', 'Mod+Alt+B', 'Mod+Alt+C', 'Mod+Alt+F', 'Mod+Alt+J', 'Mod+Alt+L', 'Mod+Alt+O', 'Mod+Alt+P', 'Mod+Alt+R', 'Mod+Alt+T', 'Mod+Alt+V', 'Mod+Alt+Y',
   'Mod+Alt+Shift+F', 'Mod+Alt+Shift+Y',
   'Mod+Ctrl+A', 'Mod+Ctrl+C', 'Mod+Ctrl+F', 'Mod+Ctrl+G', 'Mod+Ctrl+H', 'Mod+Ctrl+L', 'Mod+Ctrl+R', 'Mod+Ctrl+V', 'Mod+Ctrl+X',
   'Mod+Ctrl+Alt+V',
 ])
+const SHORTCUT_MODIFIERS = new Set(['Mod', 'Ctrl', 'Alt', 'Shift', 'Meta'])
+const SHORTCUT_KEY_PATTERN = /^(?:[A-Z0-9]|Space|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2])|[\/.,\[\]\\;'`\-=])$/
+export function isShortcutCombo(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 64) return false
+  const parts = value.split('+')
+  const key = parts.pop() ?? ''
+  if (!parts.length || parts.some(part => !SHORTCUT_MODIFIERS.has(part)) || new Set(parts).size !== parts.length) return false
+  return SHORTCUT_KEY_PATTERN.test(key)
+}
+function isSketchCommandBarCombo(value: string) {
+  if (!isShortcutCombo(value)) return false
+  const parts = value.split('+')
+  const key = parts.pop()!
+  if (!/^[A-Z0-9]$/.test(key) && !['/', '.', ',', '[', ']', '\\', "'", '-', '=', 'Space'].includes(key)) return false
+  if (!parts.includes('Mod') || parts.some(part => !['Mod', 'Ctrl', 'Alt', 'Shift'].includes(part))) return false
+  return !isReservedSketchCommandBarCombo(value)
+}
 export function isReservedSketchCommandBarCombo(combo: string): boolean {
   if (combo === DEFAULT_SKETCH_COMMAND_BAR) return false
-  const key = combo.slice(combo.lastIndexOf('+') + 1)
-  return RESERVED_SKETCH_COMMAND_BAR_KEYS.has(key) || RESERVED_SKETCH_COMMAND_BAR_COMBOS.has(combo)
+  if (RESERVED_SKETCH_COMMAND_BAR_COMBOS.has(combo)) return true
+  const parts = combo.split('+')
+  const key = parts.pop() ?? ''
+  // Only an unmodified Command+letter system chord is reserved by its letter.
+  // Chords with an extra Control/Option/Shift modifier are checked against
+  // real command bindings by the recorder instead of their last letter.
+  if (parts.length !== 1 || parts[0] !== 'Mod') return false
+  return RESERVED_SKETCH_COMMAND_BAR_KEYS.has(key)
 }
 export function sketchCommandBarCombo(value: unknown) {
-  if (typeof value !== 'string' || !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value))
+  if (typeof value !== 'string' || !isSketchCommandBarCombo(value))
     return DEFAULT_SKETCH_COMMAND_BAR
-  return isReservedSketchCommandBarCombo(value) ? DEFAULT_SKETCH_COMMAND_BAR : value
+  return value
+}
+export type ShortcutOverrides = Readonly<Record<string, string>>
+function readShortcutOverrides(value: unknown): ShortcutOverrides {
+  if (!value || typeof value !== 'object') return Object.freeze({})
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter((entry): entry is [string, string] =>
+      /^[a-z][a-z0-9-]{1,64}$/.test(entry[0]) && isShortcutCombo(entry[1]))
+    .slice(0, 256)
+  return Object.freeze(Object.fromEntries(entries))
 }
 export type SketchAppearance = 'system' | 'light' | 'dark'
 export type MarqueeContainMode = 'intersect' | 'contain'
@@ -125,9 +157,9 @@ export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance
   sketchSelectionColorsAutoCollapse: boolean; sketchSelectionColorsExpanded: boolean | null; sketchSelectionColorsCombineOpacity: boolean;
   sketchComments: boolean; sketchResolved: boolean; sketchPrototyping: boolean; sketchPreserveInstanceSize: boolean; sketchCommandBar: string; sketchOutlines: boolean; sketchHighlights: boolean; sketchGuides: boolean; leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean;
   sketchAnimateZoom: boolean; sketchZoomSelection: boolean; sketchZoomBack: boolean; sketchInvertScroll: boolean; sketchGuideColor: string;
-  letterSpacingUnits: LetterSpacingUnits }>
+  letterSpacingUnits: LetterSpacingUnits; shortcutOverrides: ShortcutOverrides }>
 export const INTERFACE_PREFERENCE_KEY = 'forma.interface-preferences.v1'
-export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, figmaKeepToolSelected: false, figmaRightClickDragToPan: false, figmaShowSlices: true, figmaFrameOutlines: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS })
+export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, figmaKeepToolSelected: false, figmaRightClickDragToPan: false, figmaShowSlices: true, figmaFrameOutlines: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS, shortcutOverrides: Object.freeze({}) })
 export function panelWidth(value: number, side: 'left' | 'right') { return Math.round(Math.min(RIGHT_PANEL_MAX, Math.max(side === 'left' ? 208 : RIGHT_PANEL_MIN, value))) }
 function finiteLeft(value: unknown, fallback: number) {
   return typeof value === 'number' && Number.isFinite(value) ? panelWidth(value, 'left') : fallback
@@ -212,6 +244,7 @@ export function createInterfacePreference(
       sketchInvertScroll: value.sketchInvertScroll === true,
       sketchGuideColor: guideColorValue(value.sketchGuideColor),
       letterSpacingUnits: readLetterSpacingUnits(value.letterSpacingUnits),
+      shortcutOverrides: readShortcutOverrides(value.shortcutOverrides),
     })
   }
   const read = () => {

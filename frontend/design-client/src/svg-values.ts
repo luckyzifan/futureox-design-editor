@@ -2,6 +2,7 @@
 const numberSource = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?'
 const number = new RegExp(`^${numberSource}$`)
 const token = new RegExp(numberSource, 'y')
+const separator = /[\t\n\r ]*(?:,[\t\n\r ]*)?/y
 const length = new RegExp(`^(${numberSource})(px|in|cm|mm|q|pt|pc)?$`, 'i')
 const relativeLength = new RegExp(`^(${numberSource})(%|em|rem)$`, 'i')
 const scales: Record<string, number> = { px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, pt: 96 / 72, pc: 16 }
@@ -30,9 +31,10 @@ export function svgNumberList(value: string, label: string, adjacent = false): n
     if (values.length > 6) throw new Error(`SVG ${label} 参数数量超限`)
     at = token.lastIndex
     if (at === source.length) break
-    const separator = /^[\t\n\r ]*(?:,[\t\n\r ]*)?/.exec(source.slice(at))![0]
-    if (!separator && !adjacent) throw new Error(`SVG ${label} 数值列表缺少分隔符`)
-    at += separator.length
+    separator.lastIndex = at
+    const gap = separator.exec(source)![0]
+    if (!gap && !adjacent) throw new Error(`SVG ${label} 数值列表缺少分隔符`)
+    at += gap.length
     if (at === source.length) throw new Error(`SVG ${label} 数值列表不能以逗号结尾`)
   }
   return values

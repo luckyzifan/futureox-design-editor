@@ -48,10 +48,6 @@ impl RasterSurface {
         Arc::clone(&self.bytes)
     }
 
-    pub fn into_arc(self) -> Arc<Vec<u8>> {
-        self.bytes
-    }
-
     /// `MSTile.replaceRegion:withBytes:bytesPerRow:` — overwrite one
     /// sub-rectangle from a freshly rasterised byte stream. Regions are
     /// clamped to the surface; a region that lands outside entirely is a
@@ -132,12 +128,10 @@ impl RasterSurface {
         }
         let bytes = Arc::make_mut(&mut self.bytes);
         for row in dy0..dy1 {
-            let src = ((sy as usize) + (row - dy0)) * source.width as usize * 4
-                + sx as usize * 4;
+            let src = ((sy as usize) + (row - dy0)) * source.width as usize * 4 + sx as usize * 4;
             let dst = row * self.width as usize * 4 + dx0 * 4;
             let span = (dx1 - dx0) * 4;
-            bytes[dst..dst + span]
-                .copy_from_slice(&source.bytes[src..src + span]);
+            bytes[dst..dst + span].copy_from_slice(&source.bytes[src..src + span]);
         }
         Ok(())
     }
@@ -270,9 +264,11 @@ mod tests {
             .replace_region((-1, -1, 4, 4), &[0u8; 4 * 4 * 4], 4 * 4)
             .expect("clamped region");
         assert!(surface.bytes().iter().all(|&b| b == 0));
-        assert!(surface
-            .replace_region((0, 0, 2, 2), &[0u8; 4], 2 * 4)
-            .is_err());
+        assert!(
+            surface
+                .replace_region((0, 0, 2, 2), &[0u8; 4], 2 * 4)
+                .is_err()
+        );
         // Entirely outside is a no-op, not an error.
         surface
             .replace_region((8, 8, 1, 1), &[0u8; 4], 4)
@@ -302,9 +298,11 @@ mod tests {
         }
         // Outside the blit destination the surface stays untouched.
         assert!(destination.bytes()[..8].iter().all(|&b| b == 0));
-        assert!(destination
-            .blit_from(&source, (3, 3, 2, 2), (0, 0))
-            .is_err());
+        assert!(
+            destination
+                .blit_from(&source, (3, 3, 2, 2), (0, 0))
+                .is_err()
+        );
     }
 
     #[test]

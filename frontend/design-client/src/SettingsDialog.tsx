@@ -7,6 +7,7 @@ import { InterfaceSettings } from './AdaptivePanels'
 import { interfacePreference, useInterfacePreferences, validSketchGuideColor, type InterfacePreferences, type SketchAppearance } from './interface-preference'
 import { LocalDiagnosticsPanel } from './LocalDiagnosticsPanel'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { modalPopoverOwnsNode, modalTabStops } from './modal-keyboard'
@@ -24,17 +25,10 @@ import { ExportPresetsManager } from './ExportPresetsManager'
 import { exportPresetsPreference } from './export-presets'
 import { ColorInput } from './ColorInput'
 import { AppSelect } from './AppSelect'
+import { requestSettingsSection, subscribeSettingsSection, type SettingsSection } from './settings-section'
 import './settings-dialog.css'
 
-export type SettingsSection = 'input' | 'canvas' | 'layers' | 'accessibility' | 'exports' | 'saving' | 'agent' | 'diagnostics'
-const settingsSectionListeners = new Set<(section: SettingsSection) => void>()
-export function requestSettingsSection(section: SettingsSection) {
-  for (const listener of settingsSectionListeners) listener(section)
-}
-export function subscribeSettingsSection(listener: (section: SettingsSection) => void): () => void {
-  settingsSectionListeners.add(listener)
-  return () => { settingsSectionListeners.delete(listener) }
-}
+export { requestSettingsSection, subscribeSettingsSection, type SettingsSection }
 const commonSections: { id: SettingsSection; label: InterfaceMessageKey }[] = [
   { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'accessibility', label: 'accessibilityTab' }, { id: 'exports', label: 'exportsTab' }, { id: 'saving', label: 'savingTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
 ]
@@ -65,7 +59,15 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const sections: typeof commonSections = uiMode === 'sketch'
     ? [...commonSections.slice(0, 2), { id: 'layers', label: 'layersTab' }, ...commonSections.slice(2)]
     : [...commonSections]
-  const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  const state = useEditorPanelSlice(editor, panel => ({
+    scrollWheelZoom: panel.scrollWheelZoom,
+    snap: panel.snap,
+    snapPixels: panel.snapPixels,
+    pixelGrid: panel.pixelGrid,
+    rulers: panel.rulers,
+    checkerboard: panel.checkerboard,
+    grid: panel.grid,
+  }))
   const persistence = useSettingsPersistence()
   const layerPreferences = useSketchLayerPreferences()
   const memoryTier = useRenderMemoryTier()

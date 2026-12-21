@@ -65,10 +65,6 @@ deflated_lut!(positive_exp_1_bytes, "positive-exponent-1-3bit.bin", 8);
 deflated_lut!(rsqrt_residual_bytes, "rsqrt-residual.bin", 9);
 
 pub const LUT_BYTES: usize = 2_097_156;
-/// Shared immutable numerical data for backend upload; decompressed lazily once.
-pub fn sine_table_bytes() -> &'static [u8] {
-    sinc_bytes()
-}
 pub const LUT_SHA256: &str = "7700b8984942195a45b7e9b4fa9b571666c44cad67013521d851cb5af5654622";
 pub const SEED_PLAN_SHA256: &str =
     "fc76acc1fe985f718afcdbc27f9ae4a4d778a48ca2bc187eb5bf2ad7546457d3";

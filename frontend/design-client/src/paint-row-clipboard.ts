@@ -161,12 +161,6 @@ export function reconcilePaintRowBindings(node: DesignNode, field: PaintRowField
   })
 }
 
-/** Clear every stop binding for a paint row (gradient -> solid and similar). */
-export function clearPaintStopBindings(node: DesignNode, field: PaintRowField, index: number) {
-  const prefix = paintStopPrefix(field, index)
-  removeBindingsWhere(node, path => path.startsWith(prefix))
-}
-
 /** Drop bindings whose indexed row/stop no longer exists after structural edits. */
 export function pruneInvalidIndexedBindings(node: DesignNode) {
   removeBindingsWhere(node, path => {

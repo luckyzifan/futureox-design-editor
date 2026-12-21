@@ -77,7 +77,8 @@ export async function prepareDesignInWorker(file: File, format: PreparedImportFo
     if (typeof requestIdleCallback === 'function') requestIdleCallback(write, { timeout: 3000 })
     else setTimeout(write, 500)
   } : undefined
-  return { prepared: ownDocument(result.document, result.validatedJson), warnings: result.warnings, saveConversion }
+  return { prepared: ownDocument(result.document, result.validatedJson), warnings: result.warnings,
+    ...(result.droppedOccurrences !== undefined ? { droppedOccurrences: result.droppedOccurrences } : {}), saveConversion }
 }
 
 /** Normalize every adoption path through the private ownership boundary.

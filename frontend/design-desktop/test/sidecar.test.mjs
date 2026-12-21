@@ -312,6 +312,17 @@ test('aggregate resource rejection occurs before JSON serialization allocation',
  }finally{await client.stop()}
 })
 
+test('video encode sidecar deadline keeps headroom over the Rust encode timeout', async () => {
+  const fixture = fake({ respond: true })
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, timeoutMs: 20 })
+  try {
+    assert.equal(client.executionTimeout('video.encode'), 190_000)
+    assert.ok(client.executionTimeout('video.encode') > 180_000)
+  } finally {
+    await client.stop()
+  }
+})
+
 test('scene preparation and commit share long-job deadlines before and after scheduling receipts', async () => {
   for (const method of ['large.scene', 'large.sceneCommit']) {
     const fixture = fake({ respond: false })

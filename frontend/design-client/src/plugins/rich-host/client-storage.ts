@@ -1,6 +1,7 @@
 import { PluginApiError } from './errors'
 import { imageContentId } from './images'
 import { PLUGIN_LIMITS } from './limits'
+import { utf8ByteLength } from '../../shared/encoding'
 
 export type PluginStorage = {
   get(key: string): string | null
@@ -144,10 +145,10 @@ function readItems(storage: PluginStorage, pluginId: string): Record<string, Ent
 }
 
 function entryBytes(key: string, entry: Entry) {
-  const keyBytes = new TextEncoder().encode(key).byteLength
+  const keyBytes = utf8ByteLength(key)
   if (entry.t === 'u') return keyBytes
   if (entry.t === 'b') return keyBytes + entry.n
-  return keyBytes + new TextEncoder().encode(JSON.stringify(entry.v)).byteLength
+  return keyBytes + utf8ByteLength(JSON.stringify(entry.v))
 }
 
 function writeItems(storage: PluginStorage, pluginId: string, items: Record<string, Entry>) {

@@ -12,11 +12,6 @@ export { figmaPositionOffset } from './sketch-frame-distance'
 export function commonValue<T>(values: T[]): T | undefined {
   return values.length && values.every((value) => Object.is(value, values[0])) ? values[0] : undefined
 }
-/** Use live descendant bounds, but the caller's current transform (which may
- * already be an edited draft). Never substitute the snapshot's old transform. */
-export function selectionPropertyBounds(node: DesignNode, doc?: DesignDocument) {
-  return doc ? selectionParentBounds(doc, node.id, node.transform) : parentBounds(node)
-}
 /** Handle intent is explicit; a zero movement in one axis of a corner drag
  * still authors both axes. For a world-axis multi-selection edge, map that
  * axis to each node's local dimension directions. */

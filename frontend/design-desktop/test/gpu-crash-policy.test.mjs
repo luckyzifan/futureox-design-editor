@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createGpuCrashTracker, gpuExitReasonCode } from './gpu-crash-policy.mjs'
+import { createGpuCrashTracker, gpuExitReasonCode } from '../src/gpu-crash-policy.mjs'
 
 test('gpu crash tracker ignores clean exits and shutdowns', () => {
   let clock = 1000

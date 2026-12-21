@@ -213,14 +213,6 @@ fn displacement(
         (m.0[1] * dx + m.0[3] * dy) as f32,
     ])
 }
-pub fn texture_field(
-    rect: Rect,
-    amount: f64,
-    t: &TextureParameters,
-    m: Transform,
-) -> Result<Vec<f32>, String> {
-    texture_field_at(rect, amount, t, m, [0.; 2])
-}
 pub fn texture_field_at(
     rect: Rect,
     amount: f64,

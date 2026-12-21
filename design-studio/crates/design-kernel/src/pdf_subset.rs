@@ -7,7 +7,7 @@
 //! Non-TrueType (CFF/OTF/TTC) or malformed fonts return `None` so callers fall
 //! back safely to whole-font embedding.
 
-use sha2::{Digest, Sha256};
+use futureox_design_native_accel::sha256_digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 const SFNT_TRUETYPE_1: u32 = 0x0001_0000;
@@ -244,7 +244,7 @@ fn build_minimal_cmap(kept: &BTreeSet<u16>, to_unicode: &BTreeMap<u16, String>) 
 }
 
 fn deterministic_subset_tag(bytes: &[u8]) -> [u8; 6] {
-    let digest = Sha256::digest(bytes);
+    let digest = sha256_digest(bytes);
     let mut acc = u64::from_be_bytes([
         digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
     ]);

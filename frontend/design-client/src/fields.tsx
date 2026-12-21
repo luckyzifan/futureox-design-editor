@@ -7,6 +7,20 @@ import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import { nudgePreference } from './nudge-preference'
 import { shortcutPlatform } from './shortcut-profiles'
 
+const selectionKeyCache = new WeakMap<readonly string[], string>()
+function selectionKey(selection: readonly string[]): string {
+  let key = selectionKeyCache.get(selection)
+  if (key === undefined) {
+    key = JSON.stringify(selection)
+    selectionKeyCache.set(selection, key)
+  }
+  return key
+}
+/** Injective target key for doc/page/selection without re-stringifying per render. */
+function transformTargetKey(editor: { state: { doc: { id: string }; page: string; selection: readonly string[] } }): string {
+  const { doc, page, selection } = editor.state
+  return `${doc.id.length}:${doc.id}${page.length}:${page}${selectionKey(selection)}`
+}
 // A single window pair tracks the Option/Alt scrub cursor for every field; the
 // attribute ships the intent to CSS without per-input key listeners.
 let altScrubUsers = 0
@@ -72,7 +86,7 @@ function fieldTarget(editor: { state: { doc: { id: string }; page: string; selec
   const state = editor.state
   let target = fieldTargets.get(state)
   if (target === undefined) {
-    target = JSON.stringify([state.doc.id, state.page, state.selection])
+    target = transformTargetKey(editor)
     fieldTargets.set(state, target)
   }
   return target

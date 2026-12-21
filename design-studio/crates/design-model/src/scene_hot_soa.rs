@@ -282,23 +282,6 @@ impl SceneHotSoA {
     pub fn is_empty(&self) -> bool {
         self.node_ids.is_empty()
     }
-
-    #[inline]
-    pub fn aligned_bounds_blocks(
-        &self,
-    ) -> (
-        &[CacheLineF32x16],
-        &[CacheLineF32x16],
-        &[CacheLineF32x16],
-        &[CacheLineF32x16],
-    ) {
-        (
-            &self.aligned_min_x,
-            &self.aligned_min_y,
-            &self.aligned_max_x,
-            &self.aligned_max_y,
-        )
-    }
 }
 
 /// 32-byte flat LBVH node (`2` nodes fit in one 64-byte CPU cache line).
@@ -710,11 +693,6 @@ impl TwoLevelLbvh {
         });
         ranked.sort_unstable_by_key(|&(rank, _)| rank);
         ranked.into_iter().map(|(_, id)| id).collect()
-    }
-
-    #[inline]
-    pub fn cluster_count(&self) -> usize {
-        self.clusters.len()
     }
 }
 

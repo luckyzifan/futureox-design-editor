@@ -1,6 +1,6 @@
 import type { EditorCommand } from './editor-commands'
 import { TOOL_COMMANDS } from './tool-registry'
-import { interfacePreference, isReservedSketchCommandBarCombo, type FigmaKeyboardLayout, type UiMode } from './interface-preference'
+import { interfacePreference, isReservedSketchCommandBarCombo, isShortcutCombo, type FigmaKeyboardLayout, type UiMode } from './interface-preference'
 import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean-commands'
 
 export type ShortcutProfile = 'figma-like' | 'sketch-like'
@@ -173,9 +173,12 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const figmaDraw = layout.figmaDraw === true
   const keyboardLayout = context.keyboardLayout ?? (uiMode === 'figma' ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
   const symbols = figmaLayoutSymbols(keyboardLayout, platform)
+  const preferences = interfacePreference.getSnapshot()
   const commandBar = profile === 'sketch-like' && platform === 'mac'
-    ? interfacePreference.getSnapshot().sketchCommandBar : 'Mod+K'
-  const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}:${layout.vectorEdit ? 'vector-edit' : 'design'}:${layout.figjam ? 'figjam' : 'design'}:${layout.profileExplicit ? 'explicit' : 'layout'}`
+    ? preferences.sketchCommandBar : 'Mod+K'
+  const overrideSignature = Object.entries(preferences.shortcutOverrides).sort(([a], [b]) => a.localeCompare(b))
+    .map(([command, combo]) => `${command}=${combo}`).join(',')
+  const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}:${layout.vectorEdit ? 'vector-edit' : 'design'}:${layout.figjam ? 'figjam' : 'design'}:${layout.profileExplicit ? 'explicit' : 'layout'}:${overrideSignature}`
   const cached = bindingCache.get(cacheKey)
   if (cached) return cached
   const tools = new Map<string, string | undefined>(TOOL_COMMANDS.filter(c => c.tool && c.shortcut).map(c => [c.id, c.shortcut]))
@@ -507,8 +510,10 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   // Section in Sketch 2026.4 and Slice in Figma.
   // The keyboard-layout table also opens Quick Actions with Mod+/ on
   // US/Generic, remapped to Mod+, for German QWERTZ. Mod+K stays.
-  bindings.push({ command: 'open-command-search', combo: commandBar, ...(commandBar.includes('Alt+') ?
-    { physicalCode: 'Key' + commandBar.at(-1) } : {}) })
+  const commandBarPhysicalCode = commandBar.includes('Alt+')
+    ? shortcutPhysicalCodeForKey(parseShortcutCombo(commandBar).key) : undefined
+  bindings.push({ command: 'open-command-search', combo: commandBar,
+    ...(commandBarPhysicalCode ? { physicalCode: commandBarPhysicalCode } : {}) })
   if (profile === 'figma-like') bindings.push(
     { command: 'open-command-search', combo: 'Mod+/', physicalCode: 'Slash' },
   )
@@ -549,11 +554,45 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       step('decrease-letter-spacing', 'Ctrl+Alt+T', 'KeyT'), step('increase-letter-spacing', 'Ctrl+Alt+L', 'KeyL'),
     )
   }
-  const result = Object.freeze(bindings.map(binding => Object.freeze(
-    profile === 'figma-like' ? layoutBinding(binding, symbols) : binding,
-  )))
+  const overrides = preferences.shortcutOverrides
+  const emittedOverrides = new Set<string>()
+  const resolved: ShortcutBinding[] = []
+  for (const binding of bindings) {
+    if (binding.command !== 'open-command-search' && binding.combo === commandBar) continue
+    const layoutResolved = profile === 'figma-like' ? layoutBinding(binding, symbols) : binding
+    const override = Object.prototype.hasOwnProperty.call(overrides, layoutResolved.command)
+      ? overrides[layoutResolved.command] : undefined
+    let next: ShortcutBinding
+    if (override) {
+      if (emittedOverrides.has(layoutResolved.command)) continue
+      emittedOverrides.add(layoutResolved.command)
+      next = { ...layoutResolved, combo: override }
+    } else next = { ...layoutResolved }
+    const { key } = parseShortcutCombo(next.combo)
+    const needsPhysicalCode = override
+      ? next.combo.includes('Alt+') || !/^[A-Za-z0-9]$/.test(key)
+      : profile === 'sketch-like' && next.combo.includes('Alt+') && /^[A-Z]$/.test(key)
+    if (next.physicalCode === undefined && needsPhysicalCode) {
+      const physicalCode = shortcutPhysicalCodeForKey(key)
+      if (physicalCode) next.physicalCode = physicalCode
+    } else if (override && !needsPhysicalCode) {
+      delete next.physicalCode
+    }
+    resolved.push(Object.freeze(next))
+  }
+  const result = Object.freeze(resolved)
   bindingCache.set(cacheKey, result)
   return result
+}
+export function shortcutPhysicalCodeForKey(key: string): string | undefined {
+  if (/^[A-Z]$/.test(key)) return `Key${key}`
+  if (/^[0-9]$/.test(key)) return `Digit${key}`
+  const mapped: Readonly<Record<string, string>> = {
+    '/': 'Slash', '.': 'Period', ',': 'Comma', '[': 'BracketLeft', ']': 'BracketRight',
+    '\\': 'Backslash', "'": 'Quote', ';': 'Semicolon', '-': 'Minus', '=': 'Equal', '`': 'Backquote',
+    Space: 'Space', ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight',
+  }
+  return mapped[key]
 }
 /** '+' and 'Mod++' are the plus key. A slash chord such as 'Mod+/' is not. */
 function splitShortcutCombo(combo: string): { modifiers: string[]; key: string } {
@@ -683,23 +722,47 @@ function matchesResolved(event: ShortcutKey, { binding, key, meta, ctrl, alt, sh
   }
   return false
 }
+const NATIVE_SKETCH_MENU_COMBOS: ReadonlySet<string> = new Set([
+  'Mod+,', 'Mod+Shift+,', 'Mod+Shift+O', 'Mod+Shift+S', 'Mod+Alt+Shift+S', 'Mod+Shift+W',
+])
+const CODE_KEYS: Readonly<Record<string, string>> = Object.freeze({
+  Slash: '/', Period: '.', Comma: ',', BracketLeft: '[', BracketRight: ']', Backslash: '\\',
+  Quote: "'", Semicolon: ';', Minus: '-', Equal: '=', Space: 'Space', Backquote: '`',
+  ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight',
+})
+export function shortcutKeyFromKeyEvent(event: Pick<ShortcutKey, 'key' | 'code'>): string | undefined {
+  if (/^Key[A-Z]$/.test(event.code)) return event.code.slice(3)
+  if (/^Digit[0-9]$/.test(event.code)) return event.code.slice(5)
+  if (/^F(?:[1-9]|1[0-2])$/.test(event.code)) return event.code
+  if (CODE_KEYS[event.code]) return CODE_KEYS[event.code]
+  if (event.key === ' ') return 'Space'
+  if (event.key.length === 1 && /^[A-Za-z0-9\/.,\[\]\\;'`\-=]$/.test(event.key)) return event.key.toUpperCase()
+  if (/^Arrow(?:Up|Down|Left|Right)$|^F(?:[1-9]|1[0-2])$/.test(event.key)) return event.key
+  return undefined
+}
 // Native file, inspector and workspace actions don't all go through the
 // editor registry. Never assign a competing command-bar chord to them.
 export function recordSketchCommandBar(event: ShortcutKey): string | undefined {
   if (!event.metaKey || event.repeat || event.isComposing || event.keyCode === 229 ||
-      event.getModifierState?.('AltGraph') || !/^Key[A-Z]$/.test(event.code)) return
-  const key = event.code.slice(3)
+      event.getModifierState?.('AltGraph')) return
+  const key = shortcutKeyFromKeyEvent(event)
+  if (!key) return
   const combo = ['Mod', ...(event.ctrlKey ? ['Ctrl'] : []), ...(event.altKey ? ['Alt'] : []),
     ...(event.shiftKey ? ['Shift'] : []), key].join('+')
+  if (!isShortcutCombo(combo)) return
   if (combo === 'Mod+K') return combo
-  if (isReservedSketchCommandBarCombo(combo)) return
+  if (isReservedSketchCommandBarCombo(combo) || NATIVE_SKETCH_MENU_COMBOS.has(combo)) return
   const bindings = shortcutBindings({ profile:'sketch-like', platform:'mac', desktop:true, uiMode:'sketch' })
   const physical = { metaKey:true, ctrlKey:event.ctrlKey, altKey:event.altKey, shiftKey:event.shiftKey,
     key, code:event.code, repeat:false, isComposing:false, defaultPrevented:false }
   const index = modifierIndexFor(bindings, 'mac')
-  // The recorded chord is Mod+…, so only a Mod bucket can collide.
+  // The recorded chord is Mod+…, so only a Mod bucket can collide. Boolean
+  // geometry shortcuts share Option+Command+letter on macOS and were the
+  // reported false intercept for Option+Command+S; keep those assignable here
+  // while other registered commands and native menu accelerators stay blocked.
   for (const resolved of index.get(modifierSlot(true, event.ctrlKey, event.altKey)) ?? []) {
-    if (resolved.binding.command !== 'open-command-search' && matchesResolved(physical, resolved, 'mac')) return
+    if (resolved.binding.command === 'open-command-search' || resolved.binding.command.startsWith('boolean-')) continue
+    if (matchesResolved(physical, resolved, 'mac')) return
   }
   return combo
 }

@@ -2043,7 +2043,7 @@ struct PdfFontRecord {
     to_unicode_number: usize,
     type0_number: usize,
     widths: BTreeMap<u16, u32>,
-    reverse_cmap: BTreeMap<u16, String>,
+    reverse_cmap: BTreeMap<u16, char>,
     to_unicode: BTreeMap<u16, String>,
 }
 
@@ -2289,7 +2289,7 @@ impl Pdf {
                     record
                         .reverse_cmap
                         .get(&gid)
-                        .cloned()
+                        .map(|ch| ch.to_string())
                         .or_else(|| fallback_unicode.and_then(|m| m.get(&gid)).cloned())
                         .unwrap_or_default()
                 });
@@ -2298,7 +2298,7 @@ impl Pdf {
         }
         let face =
             ttf_parser::Face::parse(bytes, 0).map_err(|_| format!("Corrupt font resource {id}"))?;
-        let mut reverse_cmap: BTreeMap<u16, String> = BTreeMap::new();
+        let mut reverse_cmap: BTreeMap<u16, char> = BTreeMap::new();
         if let Some(cmap) = face.tables().cmap {
             for subtable in cmap.subtables {
                 if !subtable.is_unicode() {
@@ -2310,7 +2310,7 @@ impl Pdf {
                         && let Some(gid) = subtable.glyph_index(cp)
                         && gid.0 != 0
                     {
-                        reverse_cmap.entry(gid.0).or_insert_with(|| ch.to_string());
+                        reverse_cmap.entry(gid.0).or_insert(ch);
                     }
                 });
             }
@@ -2319,7 +2319,7 @@ impl Pdf {
         for &gid in widths.keys() {
             if let Some(text) = reverse_cmap
                 .get(&gid)
-                .cloned()
+                .map(|ch| ch.to_string())
                 .or_else(|| fallback_unicode.and_then(|m| m.get(&gid)).cloned())
                 && !text.is_empty()
             {
@@ -2820,11 +2820,8 @@ fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
     if !crate::raster_import::has_embedded_image_prefix(uri) {
         return Err("Unsupported image URI".into());
     }
-    use base64::Engine as _;
     let (_, encoded) = uri.split_once(',').ok_or("Invalid image URI")?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|_| "Invalid image data")?;
+    let bytes = crate::data_uri::decode_base64_exact(encoded).map_err(|_| "Invalid image data")?;
     let stream = |dictionary: String, data: Vec<u8>| {
         let header = format!("<< {dictionary} /Length {} >>\nstream\n", data.len());
         let mut object = Vec::with_capacity(header.len() + data.len() + b"\nendstream".len());

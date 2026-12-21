@@ -14,7 +14,6 @@ import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchOffsetPathPanel } from './SketchOffsetPathPanel'
 import { SketchStyleSections } from './SketchStyleSections'
 import { SketchFadeSection, canUseSketchFade, defaultSketchFade } from './SketchFadeSection'
-import { BlurEffectPanel } from './BlurEffectPanel'
 import { EffectsAddMenu } from './EffectsAddMenu'
 import { canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, setProgressiveMode } from './blur-settings'
 import { GlassEffectPanel, createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
@@ -45,14 +44,10 @@ import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-styl
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
-import { getLiveTextGeometry, subscribeLiveTextGeometry } from './live-text-geometry'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
 import { clearWholeTextRunColor, setWholeTextFontSize, wholeTextRunValues } from './text'
-import { selectionParentBounds, rotateNode, rotateNodeAroundWorld, selectionLocalBounds } from './canvas-view'
-import { formatAngleDegrees } from './selection-handles'
-import { nodeDegreesForPanelAngle, panelRotationDegrees, type LiveRotation } from './rotation-field'
-import { selectionPivotWorld } from './selection-pivot'
+import { selectionParentBounds } from './canvas-view'
 import { canAutoPinChild, figmaGroupConstraintMembers, nextConstraint } from './layout-constraints'
 import { isEffectivelyLocked } from './layer-lock'
 import { SketchPinControls } from './SketchPinControls'
@@ -62,7 +57,7 @@ import { CornerRadiusFields } from './corner-radius-fields'
 import { SketchCornerControls } from './SketchCornerControls'
 import { VectorCornerFields } from './VectorCornerFields'
 import { MixedNumberField } from './MixedNumberField'
-import { CalculatedDimension, NumberField } from './fields'
+import { NumberField } from './fields'
 import { LayerVariableModes } from './LayerVariableModes'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { setPageVariableMode } from './design-system'
@@ -93,8 +88,19 @@ import {
 } from './sketch-image-commands'
 import { SketchPointControls } from './SketchPointControls'
 import { FigmaVectorPointControls } from './FigmaVectorPointControls'
-import { frameEdgeDisplayLocal, sketchFrameDistance, sketchFrameEdges, sketchNestedFramePins } from './sketch-frame-distance'
-import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { frameEdgeDisplayLocal, sketchFrameDistance, sketchNestedFramePins } from './sketch-frame-distance'
+import { useEditorPanelSlice } from './editor-selectors'
+import {
+  LiveBlurEffectPanel,
+  LiveDimensionField,
+  LiveFrameEdgeFields,
+  LiveGradientBlurFields,
+  LivePositionFields,
+  LiveZoomBlurCenterFields,
+  RotationAngleField,
+  RotationOriginButton,
+} from './inspector-live-controls'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, Palette, Crosshair } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
@@ -159,10 +165,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const shortcutProfile = useShortcutProfile()
   const shortcutProfileMode = useShortcutProfileMode()
   const { locale, tr } = usePropertyText()
-  const subscribeLiveText = useCallback(
-    (listener: () => void) => subscribeLiveTextGeometry(editor, listener),
-    [editor],
-  )
   const [context, setContext] = useState<{ x: number; y: number } | null>(null)
   const [rowContext, setRowContext] = useState<
     | { kind: 'paint'; field: StyleField; index: number; itemId: string; x: number; y: number }
@@ -172,40 +174,20 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const [presetFrameId, setPresetFrameId] = useState<string | null>(null)
   const [blurToOpen, setBlurToOpen] = useState<string | null>(null)
   const [spatialOpen, setSpatialOpen] = useState<SpatialKind | null>(null)
-  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot),
-    ids = s.selection,
-    n = s.doc.nodes[ids[0]]
+  const s = useEditorPanelSlice(editor, panel => ({
+    doc: panel.doc,
+    selection: panel.selection,
+    page: panel.page,
+    tool: panel.tool,
+    busy: panel.busy,
+    grid: panel.grid,
+    snap: panel.snap,
+    pencil: panel.pencil,
+    frameCrop: panel.frameCrop,
+  }))
+  const ids = s.selection
+  const n = s.doc.nodes[ids[0]]
   const activeNodeId = ids.length === 1 ? ids[0] : undefined
-  const liveText = useSyncExternalStore(editor.subscribeLiveRotation, () => {
-    const live = editor.liveRotation as LiveRotation | null
-    return activeNodeId && live && editor.interactionActive
-      && live.session === editor.sessionGeneration && live.page === s.page && live.documentId === s.doc.id
-      ? live.textById[activeNodeId] : undefined
-  })
-  const selectionPivot = useSyncExternalStore(editor.subscribeSelectionPivot, () => editor.selectionPivot)
-  const blurReadout = useSyncExternalStore(editor.subscribeLiveBlur, () => {
-    const liveBlur = editor.liveBlur
-    return activeNodeId && liveBlur && editor.interactionActive
-      && liveBlur.session === editor.sessionGeneration && liveBlur.page === s.page
-      && liveBlur.documentId === s.doc.id && liveBlur.nodeId === activeNodeId
-      ? liveBlur : undefined
-  })
-  // A move/resize/scale transaction holds the panel snapshot. The inspector
-  // reads the pointer-sampled patch for this layer so X/Y/W/H stay live.
-  const livePatch = useSyncExternalStore(editor.subscribeLiveGeometry, () => {
-    const liveGeometry = editor.liveGeometry
-    return activeNodeId && liveGeometry && editor.interactionActive
-      && liveGeometry.session === editor.sessionGeneration && liveGeometry.page === s.page
-      && liveGeometry.documentId === s.doc.id
-      ? liveGeometry.patches[activeNodeId] : undefined
-  })
-  const liveTextGeometry = useSyncExternalStore(subscribeLiveText, () => {
-    const live = getLiveTextGeometry(editor)
-    return activeNodeId && live && !editor.interactionActive
-      && live.session === editor.sessionGeneration && live.page === s.page
-      && live.documentId === s.doc.id && live.nodeId === activeNodeId
-      ? live : undefined
-  })
   const editTargets = (targets: string[], fn: Parameters<Editor['updateProperties']>[1], label: string) =>
     editor.updateProperties(targets, (node, doc) => {
       const styleEdit = sketchStyles ? undefined : beginSharedStyleEdit(node)
@@ -279,10 +261,14 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     () => (n ? nodeRelaunchActions(s.doc, n.id) : pageRelaunchActions(s.doc, s.page)),
     [s.doc, n, s.page],
   )
+  const selectedNodes = useMemo(
+    () => (ids.length > 1 ? ids.map((id) => s.doc.nodes[id]).filter(Boolean) : []),
+    [ids, s.doc.nodes],
+  )
   if (s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
   if (sketchStyles && s.tool === 'graphic') return <GraphicTemplatePanel editor={editor} />
   if (s.tool === 'scale') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />
-  if (ids.length > 1) return <MultiSelectionInspector editor={editor} nodes={ids.map((id) => s.doc.nodes[id]).filter(Boolean)} />
+  if (ids.length > 1) return <MultiSelectionInspector editor={editor} nodes={selectedNodes} />
   if (!n) {
     const space = s.doc.colorManagement?.documentSpace
     const defaultProfile = s.doc.designSystem?.sketchContainers?.sketchDocumentColorSpace === 1 ? 'sRGB' : tr('sRGB（默认）')
@@ -447,14 +433,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     : (hasAutoLayout ? '移除自动布局' : '添加自动布局'))
   const parents = editor.parentMap(s.doc)
   const layerLocked = isEffectivelyLocked(s.doc, n.id, parents)
-  const activeLive = livePatch ?? liveTextGeometry
-  const liveNode = activeLive ? {
-    ...n,
-    ...(activeLive.transform ? { transform: activeLive.transform } : {}),
-    ...(activeLive.width !== undefined ? { width: activeLive.width } : {}),
-    ...(activeLive.height !== undefined ? { height: activeLive.height } : {}),
-  } : n
-  const geometryDocument = liveNode === n ? s.doc : { ...s.doc, nodes: { ...s.doc.nodes, [n.id]: liveNode } }
   const sketchPropertyLock = uiMode === 'sketch' && layerLocked
   const sketchLocked = sketchPropertyLock
   const presetGate = frameSizePresetGate(s.doc, s.page, ids, parents)
@@ -465,7 +443,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     onClick={() => { if (commitPendingEdits(editor) && frameSizePresetGate(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap()) === 'ready') setPresetFrameId(n.id) }}>
     {uiMode === 'sketch' ? <><FrameGlyph size={15} aria-hidden/><span className="sr-only">{tr('选择模板')}</span></> : tr('画框尺寸预设')}
   </button> : null
-  const units = propertyUnits(geometryDocument, n.id, parents)
+  const units = propertyUnits(s.doc, n.id, parents)
   const authoredFills = editor.authoredDocument.nodes[n.id]?.fills ?? n.fills
   const visibleFills = authoredFills.filter(paint => paint.visible && paint.opacity > 0)
   const opaqueFill = visibleFills.length === 1 && visibleFills[0].kind === 'solid'
@@ -473,10 +451,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     && /^#[0-9a-f]{6}$/i.test(visibleFills[0].color) ? visibleFills[0] : undefined
   const activeBackdrop = opaqueFill && backdropEffect(n.effects)
   const styleDescription = styleUnitDescription(s.doc, [n.id], parents)
-  const angle = liveText !== undefined ? Number(liveText) : panelRotationDegrees(n.transform, uiMode),
-    position = selectionParentBounds(geometryDocument, n.id)
-  // A visible custom rotation origin owns every angle edit of this selection.
-  const anglePivot = selectionPivot?.visible ? selectionPivotWorld(editor) : null
   const constraintParent = s.doc.nodes[parents.get(n.id) || '']
   const frameDistance = uiMode === 'sketch' ? sketchFrameDistance(s.doc, n.id, parents) : undefined
   const frameNode = frameDistance ? s.doc.nodes[frameDistance.frameId] : undefined
@@ -561,70 +535,36 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       : frameEdgeDisplayLocal(edges[suffix.anchor], amount, box, distance, frame, units.parentX, units.parentY).displayLocal
     return { value: local + shift, commit: () => updateBounds(node => setNodePosition(node, axis, local, doc, units)) }
   }
-  const positionFields = <>
-    <NumberField historyLabel="X" diagnosticFamily={2} unit="length" label="X" value={(position.x + positionOffset.x) * units.parentX}
-      resolveInput={uiMode === 'sketch' ? resolvePositionInput('x') : undefined}
-      onChange={v => updateBounds(node => setNodePosition(node, 'x', v - positionOffset.x * units.parentX, editor.state.doc, units))} />
-    <NumberField historyLabel="Y" diagnosticFamily={2} unit="length" label="Y" value={(position.y + positionOffset.y) * units.parentY}
-      resolveInput={uiMode === 'sketch' ? resolvePositionInput('y') : undefined}
-      onChange={v => updateBounds(node => setNodePosition(node, 'y', v - positionOffset.y * units.parentY, editor.state.doc, units))} />
-  </>
+  const positionFields = <LivePositionFields
+    editor={editor} node={n} doc={s.doc} page={s.page} activeNodeId={activeNodeId}
+    parents={parents} positionOffset={positionOffset} sketch={sketchStyles}
+    resolveX={sketchStyles ? resolvePositionInput('x') : undefined}
+    resolveY={sketchStyles ? resolvePositionInput('y') : undefined}
+    updateBounds={updateBounds} />
   const writeFrameEdge = (edge: 'right' | 'bottom', value: number) => updateBounds(node => {
     const doc = editor.state.doc
     const distance = sketchFrameDistance(doc, node.id, parents)
     const frame = distance && doc.nodes[distance.frameId]
     if (!distance || !frame) throw new Error('当前图层没有可写的画框距离')
     const box = selectionParentBounds(doc, node.id, node.transform)
-    const { axis, displayLocal } = frameEdgeDisplayLocal(edge, value, box, distance, frame, units.parentX, units.parentY)
-    setNodePosition(node, axis, displayLocal, doc, units)
+    const freshUnits = propertyUnits(doc, node.id, parents)
+    const { axis, displayLocal } = frameEdgeDisplayLocal(edge, value, box, distance, frame, freshUnits.parentX, freshUnits.parentY)
+    setNodePosition(node, axis, displayLocal, doc, freshUnits)
   })
-  const frameEdges = frameDistance && frameNode ? sketchFrameEdges(position, frameDistance, frameNode) : undefined
   const sketchPoints = sketchStyles && (s.tool === 'vector' || s.tool === 'paint-bucket' || s.tool === 'cut') && ids.length === 1 && vectorPointKinds.includes(n.kind)
   const figmaVectorPoints = !sketchStyles && s.tool === 'vector' && ids.length === 1 && vectorPointKinds.includes(n.kind)
   const booleanParentId = parents.get(n.id)
   const booleanParent = booleanParentId ? s.doc.nodes[booleanParentId] : undefined
   const insideBooleanParent = booleanParent?.booleanOperation ? booleanParent : undefined
   const positionFixedByStack = constraintFlow && !n.sizing?.absolute
-  const frameEdgeFields = frameEdges ? <fieldset className="geometry-frame-edges" disabled={positionFixedByStack}>
-    <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label={tr("距画框右边")} caption={locale === 'en' ? 'R' : '右'}
-      value={frameEdges.right * units.parentX} onChange={value => writeFrameEdge('right', value)} />
-    <NumberField historyLabel="距画框下边" diagnosticFamily={2} unit="length" label={tr("距画框下边")} caption={locale === 'en' ? 'B' : '下'}
-      value={frameEdges.bottom * units.parentY} onChange={value => writeFrameEdge('bottom', value)} />
-  </fieldset> : null
-  const angleField = <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={tr("旋转 °")}
-    caption="∠" formatValue={formatAngleDegrees} value={angle}
-    onChange={v => update(node => anglePivot
-      ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForPanelAngle(v, uiMode), anglePivot, parents)
-      : rotateNode(node, nodeDegreesForPanelAngle(v, uiMode), selectionLocalBounds(editor.state.doc, node.id)))} />
-  const dimensionField = (field: 'width' | 'height') => {
-    const label = field === 'width' ? 'W' : 'H', value = selectionMetric(liveNode, field, geometryDocument, units)
-    if (field === 'height' && n.board?.kind === 'code-block') return <CalculatedDimension label={label} value={value} />
-    if (n.sizing?.[field] === 'relative' && !n.sizing.absolute &&
-        (constraintParent?.layout?.mode === 'horizontal' || constraintParent?.layout?.mode === 'vertical'))
-      return <CalculatedDimension label={label} value={value} />
-    return <NumberField historyLabel={label} diagnosticFamily={field === 'width' ? 3 : 4} unit="length" label={label}
-      value={value} min={0.01} liveDimensionSteps={uiMode === 'sketch'}
-      resolveInput={uiMode === 'sketch' ? (text, original) => {
-        const suffix = sketchNumericAnchor(text, field)
-        if (!suffix) {
-          // A bare percentage sizes a fixed child against the enclosing frame.
-          // Relative operations (*50%, /2, +=10%) still use the child's value.
-          if (constraintParent?.kind === 'frame' && !constraintFlow && /^\s*(?:\d+(?:\.\d*)?|\.\d+)\s*%\s*$/.test(text)) {
-            const scale = field === 'width' ? units.parentX : units.parentY
-            return { value: propertyExpression(text, constraintParent[field] * scale, 'length') }
-          }
-          return
-        }
-        if (suffix.anchor && constraintFlow && !n.sizing?.absolute)
-          throw new Error('层叠布局控制该图层的位置')
-        return { value: propertyExpression(suffix.expression, original, 'length'),
-          commit: v => updateBounds(node => resizeNodeDimension(node, field, v, editor.state.doc, undefined, suffix.anchor)) }
-      } : undefined}
-      onChange={v => updateBounds(node => {
-        const pins = uiMode === 'sketch' && constraintParent && canAutoPinChild(constraintParent, node) ? node.constraints : undefined
-        resizeNodeDimension(node, field, v, editor.state.doc, undefined, pins)
-      })} />
-  }
+  const frameEdgeFields = frameDistance && frameNode ? <LiveFrameEdgeFields
+    editor={editor} node={n} doc={s.doc} page={s.page} activeNodeId={activeNodeId} parents={parents}
+    frameDistance={frameDistance} frameNode={frameNode} disabled={positionFixedByStack} writeFrameEdge={writeFrameEdge} /> : null
+  const angleField = <RotationAngleField editor={editor} node={n} activeNodeId={activeNodeId} page={s.page}
+    documentId={s.doc.id} parents={parents} uiMode={uiMode} label={tr("旋转 °")} update={update} />
+  const dimensionField = (field: 'width' | 'height') => <LiveDimensionField
+    editor={editor} node={n} doc={s.doc} page={s.page} activeNodeId={activeNodeId} parents={parents}
+    field={field} uiMode={uiMode} constraintParent={constraintParent} constraintFlow={constraintFlow} updateBounds={updateBounds} />
   const changeOrientation = locale === 'en' ? 'Change Orientation' : '更改方向'
   const orientationWidth = sketchStyles && removeStacks ? selectionMetric(n, 'width', s.doc, units) : 0
   const orientationHeight = sketchStyles && removeStacks ? selectionMetric(n, 'height', s.doc, units) : 0
@@ -1065,10 +1005,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   disabled={s.busy || editor.interactionActive || layerLocked}
                   onClick={() => void dispatchEditorCommand(editor, 'rotate-90-right')}><RotateCw size={15} /></button>
                 <FlipControls editor={editor} />
-                <button type="button" aria-label={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
-                  aria-pressed={!!selectionPivot?.visible}
+                <RotationOriginButton editor={editor} ariaLabel={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
-                  onClick={() => void dispatchEditorCommand(editor, 'toggle-rotation-origin')}><Crosshair size={14} /></button>
+                  onClick={() => void dispatchEditorCommand(editor, 'toggle-rotation-origin')}><Crosshair size={14} /></RotationOriginButton>
               </div>
             </div>}
           </div> : <>
@@ -1084,12 +1023,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   {figmaPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr("顺时针旋转 90°")}</span>}
                 </button>
                 <FlipControls editor={editor} />
-                <button type="button" aria-label={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
-                  aria-pressed={!!selectionPivot?.visible}
+                <RotationOriginButton editor={editor} ariaLabel={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
                   onClick={() => void dispatchEditorCommand(editor, 'toggle-rotation-origin')}><Crosshair size={14} />
                   {figmaPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr("切换自定义旋转中心")}</span>}
-                </button>
+                </RotationOriginButton>
               </div>
             </div>}
           </>}
@@ -1824,10 +1762,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           })}
         </section>
         {uiMode === 'figma' && n.sketchFade && <SketchFadeSection editor={editor} key={n.id} doc={s.doc} node={n} update={update} />}
-        {(sketchStyles as boolean) ? <SketchStyleSections editor={editor} node={n} doc={s.doc} update={update}
+        {(sketchStyles as boolean) ? <SketchStyleSections editor={editor} node={n} doc={s.doc} pageId={s.page} update={update}
           removeStacks={removeStacks} units={units} styleDescription={styleDescription}
           blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={onSelectBlurStop}
-          onEditBlur={onEditBlur} blurReadout={blurReadout} backdropFillNotice={backdropFillNotice}
+          onEditBlur={onEditBlur} backdropFillNotice={backdropFillNotice}
           glassToOpen={glassToOpen} setGlassToOpen={setGlassToOpen}
           blurToOpen={blurToOpen} setBlurToOpen={setBlurToOpen} /> : <section data-property-section="effects">
           <h3>{tr("效果")}<span className="inspector-heading-actions">{quick3DButton}{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : uiMode === 'figma'
@@ -1850,7 +1788,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
 
           {n.effects.map((fx, i) => <PaintRowShell key={`${uiMode}:${fx.id}`} {...paintRowProps('effects', i, fx.id)}>
           {nativeBlurSettings(fx.kind) || usesSketchRamp(fx) ?
-            <BlurEffectPanel effect={fx} layer={n}
+            <LiveBlurEffectPanel editor={editor} activeNodeId={activeNodeId} page={s.page} documentId={s.doc.id} effectId={fx.id}
+              effect={fx} layer={n}
               label={uiMode === 'sketch' && isMotionZoomBlur(fx.kind) ? '运动和缩放模糊' :
                 uiMode === 'sketch' && fx.kind === 'gaussian-blur' ? effects.blur : effects[fx.kind]}
               sketchModes={usesSketchRamp(fx) || fx.kind === 'gaussian-blur' || (uiMode === 'sketch' && isSketchProgressiveBlur(fx.kind))}
@@ -1859,7 +1798,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               styleScale={units.style} coordinateScale={[units.x, units.y]} styleDescription={styleDescription}
               openOnCreate={fx.id === blurToOpen} onOpened={() => setBlurToOpen(null)}
               editing={blurEffectIndex === i}
-              readout={blurReadout?.effectId === fx.id ? blurReadout : undefined}
               onEdit={onEditBlur && (enable => onEditBlur(enable ? i : null))}
               onChange={(label, apply) => update((node, document) => {
                 const current = node.effects.find(effect => effect.id === fx.id)
@@ -2081,7 +2019,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               </div>}
               {fx.zoomBlur && <div className="field-grid effect-fields">
                 <NumberField label={tr('缩放模糊强度')} historyLabel="缩放模糊强度" unit="number" diagnosticFamily={2} min={0} max={1000} value={fx.zoomBlur.amount} onChange={v=>update(n=>{n.effects[i].zoomBlur!.amount=v})}/>
-                {([0,1] as const).map(axis=><NumberField key={axis} label={tr(axis===0?'焦点 X %':'焦点 Y %')} historyLabel="缩放模糊焦点" unit="number" diagnosticFamily={2} min={-1e8} max={1e8} value={(blurReadout?.effectId === fx.id && blurReadout.zoomCenter ? blurReadout.zoomCenter : fx.zoomBlur!.center)[axis]*100} onChange={v=>update(n=>{n.effects[i].zoomBlur!.center[axis]=v/100})}/>)}
+                <LiveZoomBlurCenterFields editor={editor} activeNodeId={activeNodeId} page={s.page} documentId={s.doc.id} effectId={fx.id}
+                  center={fx.zoomBlur.center} onChange={(axis, value) => update(n => { n.effects[i].zoomBlur!.center[axis] = value / 100 })} />
               </div>}
               {fx.kind === 'motion-blur' && <NumberField label={tr('方向 °')} historyLabel="运动模糊方向" unit="angle" diagnosticFamily={2} min={-1e7} max={1e7} value={fx.motionAngle??0} onChange={v=>update(n=>{n.effects[i].motionAngle=v})}/>}
               {(fx.kind === 'blur' || fx.kind === 'background-blur') && <>
@@ -2089,10 +2028,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   setProgressiveMode(n.effects[i], e.target.checked, n.width, n.height)
                 })}/>{tr("渐变模糊")}</label>
                 {fx.gradientBlur && <div className="field-grid effect-fields">
-                  {(['start','end'] as const).flatMap(anchor=>([0,1] as const).map(axis=>{
-                    const gradient = blurReadout?.effectId === fx.id && blurReadout.gradient ? blurReadout.gradient : fx.gradientBlur!
-                    return <UnitNumberField historyLabel={`${anchor==='start'?'起点':'终点'} ${axis?'Y':'X'}`} unit="length" diagnosticFamily={2} key={`${anchor}:${axis}`} unitScale={axis?units.y:units.x} label={`${tr(anchor==='start'?'起点':'终点')} ${axis?'Y':'X'}`} value={gradient[anchor][axis]} onChange={v=>update(n=>{n.effects[i].gradientBlur![anchor][axis]=v})}/>
-                  }))}
+                  <LiveGradientBlurFields editor={editor} activeNodeId={activeNodeId} page={s.page} documentId={s.doc.id} effectId={fx.id}
+                    gradient={fx.gradientBlur} units={units}
+                    onChange={(anchor, axis, value) => update(n => { n.effects[i].gradientBlur![anchor][axis] = value })} />
                   {(['startCount','endCount'] as const).map(key=><NumberField historyLabel={key==='startCount'?'起点强度':'终点强度'} unit="number" diagnosticFamily={2} key={key} label={tr(key==='startCount'?'起点强度':'终点强度')} min={0} max={64} step={.1} value={fx.gradientBlur![key]} onChange={v=>update(n=>{n.effects[i].gradientBlur![key]=v})}/>)}
                   <label><input aria-label={tr("平滑渐变模糊")} type="checkbox" checked={fx.gradientBlur.smooth} onChange={e=>update(n=>{n.effects[i].gradientBlur!.smooth=e.target.checked})}/>{tr("平滑权重")}</label>
                 </div>}

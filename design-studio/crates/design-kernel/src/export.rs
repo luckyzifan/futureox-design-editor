@@ -1,7 +1,5 @@
 //! Lossless sRGB PNG export with bounded raster working surfaces.
-use crate::{
-    Engine, RenderOptions, fidelity::RasterProfile, math::Rect, measurement, renderer::Stats,
-};
+use crate::{Engine, RenderOptions, fidelity::RasterProfile, math::Rect, renderer::Stats};
 use std::io::Write;
 mod backdrop_demand;
 mod trim;
@@ -994,18 +992,6 @@ pub fn svg_paths(
         stroke: stroke.svg_data(),
         layers,
     })
-}
-
-/// Calculate measurements for a target node (hover distance display).
-///
-/// Returns measurements to the nearest parent edges and sibling nodes,
-/// sorted by distance (closest first), limited to 8 measurements.
-pub fn calculate_node_measurements(
-    engine: &mut Engine,
-    target_id: &str,
-) -> Result<Vec<measurement::Measurement>, String> {
-    let doc = engine.doc.as_ref().ok_or("No document loaded")?;
-    measurement::calculate_measurements(doc, target_id)
 }
 
 /// A single backdrop stage over local solid paints has no transitive spatial

@@ -1,8 +1,8 @@
 import { PluginApiError } from './errors'
 import { PLUGIN_LIMITS } from './limits'
+import { utf8ByteLength } from '../../shared/encoding'
 
 const MAX_COCOA_IMPORT_DEPTH = 16
-const encoder = new TextEncoder()
 
 /**
  * Resolve a CocoaScript `@import 'rel/path'` target strictly within the
@@ -160,7 +160,7 @@ export function expandSketchCocoaImports(
     }
     const directives = scanCocoaImports(code)
     if (directives.length === 0) {
-      budgetUsed += encoder.encode(code).byteLength
+      budgetUsed += utf8ByteLength(code)
       if (budgetUsed > maxBytes) {
         throw new PluginApiError('plugin_too_large', `${entryPath} exceeds plugin script budget after @import expansion`)
       }
@@ -170,7 +170,7 @@ export function expandSketchCocoaImports(
     let cursor = 0
     for (const directive of directives) {
       const slice = code.slice(cursor, directive.start)
-      budgetUsed += encoder.encode(slice).byteLength
+      budgetUsed += utf8ByteLength(slice)
       if (budgetUsed > maxBytes) {
         throw new PluginApiError('plugin_too_large', `${entryPath} exceeds plugin script budget after @import expansion`)
       }
@@ -185,7 +185,7 @@ export function expandSketchCocoaImports(
       cursor = directive.end
     }
     const tail = code.slice(cursor)
-    budgetUsed += encoder.encode(tail).byteLength
+    budgetUsed += utf8ByteLength(tail)
     if (budgetUsed > maxBytes) {
       throw new PluginApiError('plugin_too_large', `${entryPath} exceeds plugin script budget after @import expansion`)
     }

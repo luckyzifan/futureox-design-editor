@@ -1,4 +1,5 @@
 import { PluginApiError } from './errors'
+import { utf8ByteLength } from '../../shared/encoding'
 
 /** Bounded in-memory Sketch session variables (never persisted to storage or documents). */
 export const SKETCH_SESSION_VARIABLE_LIMITS = {
@@ -15,7 +16,6 @@ type ScopeStore = { values: Map<string, StoredVariable>; bytes: number }
 type DocumentStore = { scopes: Map<string, ScopeStore>; bytes: number }
 
 const documents = new WeakMap<object, DocumentStore>()
-const encoder = new TextEncoder()
 
 function keyOf(raw: unknown): string {
   const key = typeof raw === 'string' ? raw : typeof raw === 'number' && Number.isFinite(raw) ? String(raw) : ''
@@ -93,7 +93,7 @@ export function handleSketchSessionVariable(
     throw new PluginApiError('invalid_value', 'Sketch session variable could not be serialized')
   }
   if (json === undefined) throw new PluginApiError('invalid_value', 'Sketch session variable could not be serialized')
-  const bytes = encoder.encode(json).byteLength
+  const bytes = utf8ByteLength(json)
   if (bytes > SKETCH_SESSION_VARIABLE_LIMITS.valueBytes) {
     throw new PluginApiError('plugin_limit', 'Sketch session variable exceeds the local session memory limit')
   }

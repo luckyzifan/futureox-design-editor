@@ -23,7 +23,7 @@ import {
 import { individualStrokeWeights } from '../stroke-profile'
 import { createScssColorSession } from './scss-export'
 import { cssLinearGradient, cssRadialGradient } from './css-gradient'
-import { base64ToBytes, bytesToBase64 } from '../shared/encoding'
+import { base64ToBytes, bytesToBase64, utf8ByteLength } from '../shared/encoding'
 import { svgColorWithAlphaParser } from '../svg-color'
 import { twTextDecoration } from '../tailwind-code-utils'
 
@@ -88,8 +88,8 @@ function stableJson(value: unknown): string {
 }
 export function exportNativeDocument(document: DesignDocument) {
   const content = stableJson(document)
-  const bytes = new TextEncoder().encode(content).byteLength
-  if (new TextEncoder().encode(JSON.stringify(content)).byteLength > EXPORT_LIMITS.nativeBytes) throw new AutomationError('invalid_params', 'Native document exceeds the 32 MiB automation transfer budget (64 KiB reserved); use the existing native file export')
+  const bytes = utf8ByteLength(content)
+  if (utf8ByteLength(JSON.stringify(content)) > EXPORT_LIMITS.nativeBytes) throw new AutomationError('invalid_params', 'Native document exceeds the 32 MiB automation transfer budget (64 KiB reserved); use the existing native file export')
   return { format: 'futureox.design-document.v1', nativeFormat: 'native-json', encoding: 'utf8', mimeType: 'application/json', filename: 'design.json', content, bytes, schemaVersion: document.schemaVersion, lossless: true }
 }
 export function exportBinaryDocument(document: DesignDocument) {
@@ -126,7 +126,7 @@ export function decodeNativeImportDocument(params: Record<string, unknown>): unk
     if (params.base64 !== undefined || (params.content === undefined) === (params.document === undefined)) throw new AutomationError('invalid_params', 'Provide exactly one of content or document for native-json')
     if (params.content !== undefined && typeof params.content !== 'string') throw new AutomationError('invalid_params', 'content must be native JSON text')
     const encoded = params.content as string | undefined ?? JSON.stringify(params.document)
-    if (!encoded || new TextEncoder().encode(encoded).byteLength > EXPORT_LIMITS.nativeBytes) throw new AutomationError('invalid_params', 'Import exceeds the 32 MiB transfer budget (64 KiB reserved)')
+    if (!encoded || utf8ByteLength(encoded) > EXPORT_LIMITS.nativeBytes) throw new AutomationError('invalid_params', 'Import exceeds the 32 MiB transfer budget (64 KiB reserved)')
     try { value = parseDocumentJson(encoded) } catch { throw new AutomationError('invalid_params', 'Import is not valid JSON') }
   }
   assertSafeImportTree(value)
@@ -1340,7 +1340,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   const scssResult = scssSession?.render(rules.map(rule => ({ scss: rule.scss, nodeId: rule.nodeId })), entries)
   if (scssResult) for (const warning of scssResult.warnings) warn(warning.code, warning.message, warning.nodeId)
   const result = { format: 'futureox.design-code.v1', language: 'html-css', html, css, ...(scssResult ? { scss: scssResult.scss } : {}), nodeIdMap, assets, warnings, fidelity: 'approximate', sourceDocumentId: document.id, pageId: page.id, bounds: { x: sceneOrigin.x, y: sceneOrigin.y, width: sceneWidth, height: sceneHeight } }
-  if (new TextEncoder().encode(JSON.stringify(result)).byteLength > EXPORT_LIMITS.bytes) throw new AutomationError('invalid_params', 'Code export exceeds 8 MiB; select a smaller subtree')
+  if (utf8ByteLength(JSON.stringify(result)) > EXPORT_LIMITS.bytes) throw new AutomationError('invalid_params', 'Code export exceeds 8 MiB; select a smaller subtree')
   return result
 }
 
@@ -1502,10 +1502,10 @@ export function exportDesignSvg(document: DesignDocument, input: CodeExportOptio
   let result: ReturnType<typeof svgSource>
   try { result = svgSource(resolved, selected.page.id, target, svgOptions.scale, svgOptions.precision, svgOptions.textMode, svgOptions.fontMode, svgOptions.fontEmbeddingAllowed) } catch (error) { throw new AutomationError('invalid_params', String(error)) }
   if (result.issues.length) throw new AutomationError('unsupported_fidelity', 'SVG cannot faithfully represent this scope; use preview.capture or native document export', { issues: result.issues })
-  if (new TextEncoder().encode(result.source).byteLength > EXPORT_LIMITS.bytes) throw new AutomationError('response_limit', 'SVG exceeds 8 MiB')
+  if (utf8ByteLength(result.source) > EXPORT_LIMITS.bytes) throw new AutomationError('response_limit', 'SVG exceeds 8 MiB')
   const payload = svgOptions.compression === 'gzip' ? { filename: 'design.svgz', encoding: 'base64', base64: bytesToBase64(svgFileBytes(result.source, 'gzip')) } : { filename: 'design.svg', encoding: 'utf8', content: result.source }
   const output = { format: 'futureox.design-vector.v1', mimeType: 'image/svg+xml', ...payload, options: svgOptions, precisionLossy: svgOptions.precision !== undefined, bounds: result.box, sourceNodeIds: selected.roots, warnings: [...(svgOptions.textMode === 'editable' ? [{ code: 'SVG_EDITABLE_TEXT', message: svgOptions.fontMode === 'embed' ? EMBEDDED_FONT_WARNING : EDITABLE_TEXT_WARNING }] : []), ...(svgOptions.precision === undefined ? [] : [{ code: 'SVG_PRECISION_LOSS', message: 'Opt-in decimal rounding changes geometry and may merge nearby points; this is not lossless native export.' }]), { code: 'SVG_NODE_MAPPING', message: 'Source root IDs identify this export scope. Native SVG path and definition IDs are internal and are not a DOM editing API.' }] }
-  if (new TextEncoder().encode(JSON.stringify(output)).byteLength > EXPORT_LIMITS.bytes) throw new AutomationError('response_limit', 'SVG response exceeds 8 MiB including encoding and metadata')
+  if (utf8ByteLength(JSON.stringify(output)) > EXPORT_LIMITS.bytes) throw new AutomationError('response_limit', 'SVG response exceeds 8 MiB including encoding and metadata')
   return output
 }
 
@@ -1587,7 +1587,7 @@ export async function captureDesignPreview(document: DesignDocument, options: Pr
       ? 'Bitmap PDF from the product CPU export. Its embedded raster represents the selected design content.'
       : 'Product CPU raster export of design content. Does not capture app chrome, selection overlays or the displayed GPU canvas; GPU/display pixel equivalence is not asserted.' }] as DesignAutomationWarning[],
   }
-  if (new TextEncoder().encode(JSON.stringify(preview)).byteLength > PREVIEW_LIMITS.responseBytes - PREVIEW_LIMITS.envelopeBytes) throw new AutomationError('response_limit', 'Preview metadata and encoded pixels exceed the transport budget; lower scale or narrow the selection')
+  if (utf8ByteLength(JSON.stringify(preview)) > PREVIEW_LIMITS.responseBytes - PREVIEW_LIMITS.envelopeBytes) throw new AutomationError('response_limit', 'Preview metadata and encoded pixels exceed the transport budget; lower scale or narrow the selection')
   options.signal?.throwIfAborted()
   return preview
 }

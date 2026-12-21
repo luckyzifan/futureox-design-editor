@@ -16,6 +16,7 @@ import {
   type PropertyKeyframe,
 } from './animation'
 import type { CurveCommand, DesignDocument, Network, Paint, VectorGeometry } from './model'
+import { crc32 } from './shared/checksums'
 
 export type AnimationCssExport = {
   css: string
@@ -1308,23 +1309,6 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
 // ---------------------------------------------------------------------------
 
 const PNG_SIG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256)
-  for (let n = 0; n < 256; n++) {
-    let c = n
-    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
-    table[n] = c >>> 0
-  }
-  return table
-})()
-
-function crc32(bytes: Uint8Array): number {
-  let c = 0xffffffff
-  for (let i = 0; i < bytes.length; i++) {
-    c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8)
-  }
-  return (c ^ 0xffffffff) >>> 0
-}
 
 function u32be(v: number): Uint8Array {
   return new Uint8Array([(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff])

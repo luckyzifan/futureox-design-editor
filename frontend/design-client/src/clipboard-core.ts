@@ -12,16 +12,17 @@ import {captureClipboardSemantics,clipboardDependencyNodes,applyClipboardSemanti
 import {remapPrototypeClipIds} from './prototype-clip-remap'
 import {copyProperties,readProperties,pasteProperties,PROPERTY_PREFIX,type PropertyKind} from './property-clipboard'
 import {sanitizeDocumentColorsForUnmanaged} from './unmanaged-colors'
+import { utf8ByteLength } from './shared/encoding'
 
 export const MAX_PACKET_BYTES=32*1024*1024
 export const MAX_PROPERTY_TARGETS=64
 export const MAX_NODE_ROOTS=64
-const encodedBytes=(s:string)=>new TextEncoder().encode(s).byteLength
+const encodedBytes=(s:string)=>utf8ByteLength(s)
 function bounded(s:string){if(typeof s!=='string'||s.length>MAX_PACKET_BYTES||encodedBytes(s)>MAX_PACKET_BYTES)throw Error('Clipboard packet exceeds 32 MiB');return s}
 function keys(value:unknown,allowed:string[]){if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!allowed.includes(k)))throw Error('Unsupported clipboard fields')}
 function ids(value:unknown):asserts value is string[]{if(!Array.isArray(value)||!value.length||value.length>20000||value.some(v=>typeof v!=='string'||!v))throw Error('Explicit nonempty node IDs required')}
 /** Bound arbitrary JSON nesting before schema recursion, including unknown fields. */
-function json(source:string){const value=JSON.parse(bounded(source));const pending:[unknown,number][]=[[value,0]];while(pending.length){const [v,depth]=pending.pop()!;if(depth>256)throw Error('Clipboard JSON too deep');if(typeof v==='number'&&!Number.isFinite(v))throw Error('Nonfinite clipboard number');if(v&&typeof v==='object')for(const child of Object.values(v))pending.push([child,depth+1])}return value}
+function json(source:string){const value=JSON.parse(bounded(source));const values:unknown[]=[value],depths:number[]=[0];while(values.length){const v=values.pop()!,depth=depths.pop()!;if(depth>256)throw Error('Clipboard JSON too deep');if(typeof v==='number'&&!Number.isFinite(v))throw Error('Nonfinite clipboard number');if(v&&typeof v==='object')for(const key of Object.keys(v)){values.push((v as Record<string,unknown>)[key]);depths.push(depth+1)}}return value}
 
 export function captureNodeGraph(source:DesignDocument,nodeIds:string[]){
   validateDocument(source);ids(nodeIds);source=cloneValue(source)
@@ -251,7 +252,7 @@ export function planNodePaste(snapshot:DesignDocument,serialized:string,options:
   return {candidate,createdRoots:content.roots.map(id=>finalRoots.get(id)!),selection:content.selection.map(id=>mapping.get(id)!),nativeAdmissionRequired:true}
 }
 
-function canonical(value:unknown):string {if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';if(value&&typeof value==='object')return '{'+Object.entries(value).filter(([,v])=>v!==undefined).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>JSON.stringify(k)+':'+canonical(v)).join(',')+'}';return JSON.stringify(value)}
+function canonical(value:unknown):string {if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';if(value&&typeof value==='object'){const entries=Object.entries(value).filter(([,v])=>v!==undefined).sort(([a],[b])=>a<b?-1:a>b?1:0);let out='{';for(let i=0;i<entries.length;i++){if(i)out+=',';out+=JSON.stringify(entries[i][0])+':'+canonical(entries[i][1])}return out+'}'}return JSON.stringify(value)}
 /** Reprojection whitelist: reject hidden text, interactions, animations, unknown
  * carrier fields and unreferenced dictionaries instead of merely ignoring them. */
 export function parsePropertyPacket(serialized:string){

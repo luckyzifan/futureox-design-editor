@@ -41,11 +41,8 @@ test('text replacement preserves surrounding runs and inherits inserted text sty
   n.text = 'abcdef'
   n.textRuns = [{ start: 1, end: 5, weight: 700 }]
   replaceText(n, 'abXYZef')
-  expect(n.textRuns).toEqual([
-    { start: 1, end: 2, weight: 700 },
-    { start: 2, end: 5, weight: 700 },
-    { start: 5, end: 6, weight: 700 },
-  ])
+  // Adjacent pieces with identical style normalize into one run.
+  expect(n.textRuns).toEqual([{ start: 1, end: 6, weight: 700 }])
   const d = blank()
   d.nodes[n.id] = n
   d.pages[0].children = [n.id]
@@ -70,9 +67,10 @@ test('explicit insertion uses the right-hand style, layer defaults in gaps, and 
     const n = node('text'); n.text = 'abcd'
     n.textRuns = [{ start: 0, end: 1, weight: 100 }, { start: 1, end: 2, weight: 200 }, { start: 3, end: 4, weight: 400 }]
     replaceTextRange(n, position, position, 'XY')
-    const inserted = n.textRuns?.find(run => run.start === position && run.end === position + 2)
-    expect(inserted?.weight).toBe(weight)
-    if (weight === undefined) expect(inserted).toBeUndefined()
+    const effectiveWeight = (offset: number) => n.textRuns?.find(run => run.start <= offset && offset < run.end)?.weight
+    expect(n.text).toBe('abcd'.slice(0, position) + 'XY' + 'abcd'.slice(position))
+    expect(effectiveWeight(position)).toBe(weight)
+    expect(effectiveWeight(position + 1)).toBe(weight)
     const d = blank(); d.nodes[n.id] = n; d.pages[0].children = [n.id]
     expect(validateDocument(d)).toBe(d)
   }
@@ -86,7 +84,7 @@ test('explicit replacement preserves mixed outside attributes and is a true no-o
   replaceTextRange(n, 1, 5, 'bcde'); expect(n).toEqual(before)
   replaceTextRange(n, 1, 5, 'XY')
   expect(n.text).toBe('aXYf')
-  expect(n.textRuns).toEqual([{ start: 0, end: 1, weight: 700, underline: true }, { start: 1, end: 3, weight: 700, underline: true }, { start: 3, end: 4, link: 'https://example.com' }])
+  expect(n.textRuns).toEqual([{ start: 0, end: 3, weight: 700, underline: true }, { start: 3, end: 4, link: 'https://example.com' }])
 })
 test('explicit replacement rejects grapheme splits, cross-edge joins and malformed or oversized text before mutating', () => {
   const cases: [string, number, number, string][] = [

@@ -3,15 +3,10 @@ import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { assertDocumentBytes } from './document-capacity'
 import { forma_encode_json } from './generated/design-kernel/design_kernel'
 import { exportFdInWorker, importFileInWorker } from './import-file-worker'
-import { importDesignBytes, type StructuredImportFormat } from './import-design-bytes'
+import type { StructuredImportFormat } from './import-design-bytes'
 import { serializeDocumentJson } from './document-compact-json'
 import type { DesignDocument } from './model'
 export { localSave } from './local-store'
-import { localOpen } from './local-store'
-
-export async function localRead(): Promise<DesignDocument | null> {
-  return (await localOpen())?.document || null
-}
 export const download = (name: string, blob: Blob) => {
   const url = URL.createObjectURL(blob),
     a = document.createElement('a')
@@ -53,6 +48,7 @@ export async function readDesignFile(file:File, signal?:AbortSignal, diagnostic?
   const bytes=new Uint8Array(await (diagnostic ? diagnostic.wait(ImportStage.read, () => file.arrayBuffer()) : file.arrayBuffer()))
   diagnostic?.stage(ImportStage.decode)
   const format = file.name.slice(file.name.lastIndexOf('.') + 1).toLowerCase() as StructuredImportFormat
+  const { importDesignBytes } = await import('./import-design-bytes')
   const result = await importDesignBytes(bytes, format, file.name.replace(/\.[^.]+$/, ''), file.type, signal)
   diagnostic?.stage(ImportStage.validate)
   return result

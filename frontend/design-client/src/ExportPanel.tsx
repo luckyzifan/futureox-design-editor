@@ -53,12 +53,10 @@ import {
 import {
   APPROXIMATE_HTML_NOTICE_EN,
   APPROXIMATE_HTML_NOTICE_ZH,
-  copyDesignHtml,
-  exportDesignHtmlZip,
   fitHtmlPreview,
   HTML_PREVIEW_FALLBACK_WIDTH,
   sandboxedCodePreview,
-} from './html-handoff'
+} from './html-handoff-utils'
 import { copyDesignTailwindHtml, exportDesignTailwindZip } from './tailwind-handoff'
 import { exportDesignCode, type CodeExportOptions } from './automation/export'
 import { KernelClient } from './kernel/client'
@@ -1757,6 +1755,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 onClick={() => void (async () => {
                   try {
                     const options = htmlScopeOptions()
+                    const { copyDesignHtml } = await import('./html-handoff')
                     await copyDesignHtml(s.doc, options)
                     setStatus(tx('已复制 HTML + CSS 代码到剪贴板（近似语义交付）', 'Copied approximate HTML + CSS to clipboard.'))
                   } catch (error) {
@@ -1773,6 +1772,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   try {
                     const options = htmlScopeOptions()
                     const base = htmlZipBaseName(options)
+                    const { exportDesignHtmlZip } = await import('./html-handoff')
                     const out = await exportDesignHtmlZip(s.doc, base, options)
                     if (out.status === 'cancelled') {
                       setStatus(tx('已取消导出 HTML 包', 'HTML bundle export cancelled.'))

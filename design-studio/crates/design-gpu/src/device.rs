@@ -238,8 +238,7 @@ fn plane_fusion_from_env() -> bool {
 /// non-DX12 backends. Defaults off because synchronous Metal pipeline creation
 /// per mode causes multi-second open and mid-gesture stalls on Apple Silicon.
 fn per_mode_compose_from_env() -> bool {
-    env_switch("FUTUREOX_NATIVE_PER_MODE_COMPOSE")
-        && !env_switch("FUTUREOX_NATIVE_GENERIC_COMPOSE")
+    env_switch("FUTUREOX_NATIVE_PER_MODE_COMPOSE") && !env_switch("FUTUREOX_NATIVE_GENERIC_COMPOSE")
 }
 
 fn use_per_mode_compose(backend: wgpu::Backend, lazy_dx12: bool, opt_in: bool) -> bool {
@@ -2157,6 +2156,7 @@ fn unpad_readback_slot(mapped: &[u8], slot: &ReadbackSlot) -> Result<Vec<u8>, St
 
 /// Split one mapped staging range into per-rectangle tightly packed bytes.
 /// Rows are unpadded exactly as [`Frame::read_surface_rect`] unpads them.
+#[cfg(test)]
 pub(crate) fn split_mapped_rects(
     mapped: &[u8],
     slots: &[ReadbackSlot],

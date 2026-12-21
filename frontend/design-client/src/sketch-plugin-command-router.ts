@@ -6,8 +6,6 @@ import { requestSketchRunScript } from './sketch-run-script-session'
 import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
 import { copySketchLayerIds, showSketchPluginsFolder } from './sketch-plugin-actions'
 
-export { SketchRunScriptDialog } from './SketchRunScriptDialog'
-
 type PluginLaunch = { grant?: string; pluginId?: string; command?: string; token: number }
 
 /** Routes Sketch plugin menu commands to the existing local panel/editor actions. */

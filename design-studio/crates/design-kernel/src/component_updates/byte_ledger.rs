@@ -5,6 +5,11 @@ use crate::{editing, scene::Document};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_LEDGER_BYTES: usize = 16 * 1024 * 1024;
+/// Resident bytes charged per entry: a `String` header and an `Entry` take
+/// 40 bytes of a B-tree slot. A node keeps at least five of its eleven slots
+/// and takes at most 552 bytes, so a slot costs at most 110 bytes, and the
+/// id's own heap allocation takes at least 16 bytes.
+const LEDGER_ENTRY_BYTES: usize = 128;
 #[derive(Clone, Copy)]
 struct Entry { key: usize, value: usize }
 pub(super) struct Ledger { entries: BTreeMap<String, Entry>, bytes: usize, pages_bytes: usize, storage:usize }
@@ -16,12 +21,16 @@ fn value_size<T: serde::Serialize>(value: &T,limit:usize) -> Result<usize, Strin
     editing::count_json_bytes(value, limit)
         .map_err(|e| format!("document_budget: {e}"))
 }
+/// Conservative cache estimate, not a source/node admission ceiling. An
+/// estimate past `budget` (or one that overflows) declines the cache, which
+/// leaves the existing full budget path in place.
+fn storage_estimate(doc: &Document, budget: usize) -> Option<usize> {
+    doc.nodes.keys().try_fold(0usize,|sum,id|sum.checked_add(id.len())?.checked_add(LEDGER_ENTRY_BYTES))
+        .filter(|bytes|*bytes<=budget)
+}
 impl Ledger {
     pub(super) fn new(doc: &Document) -> Result<Option<Self>, String> {
-        // Conservative cache estimate, not a source/node admission ceiling.
-        // Declining the cache leaves the existing full budget path in place.
-        let estimate=doc.nodes.keys().try_fold(0usize,|sum,id|sum.checked_add(id.len())?.checked_add(256));
-        if estimate.is_none_or(|bytes|bytes>MAX_LEDGER_BYTES) { return Ok(None); }
+        let Some(storage)=storage_estimate(doc,MAX_LEDGER_BYTES) else { return Ok(None) };
         let bytes=editing::serialized_size(doc).map_err(|e|e.to_string())?;
         let pages_bytes=editing::serialized_size(&doc.pages).map_err(|e|e.to_string())?;
         let mut entries=BTreeMap::new();
@@ -29,7 +38,7 @@ impl Ledger {
             entries.insert(id.clone(),Entry { key:editing::serialized_size(id).map_err(|e|e.to_string())?.checked_add(1).ok_or_else(overflow)?,
                 value:editing::serialized_size(node).map_err(|e|e.to_string())? });
         }
-        Ok(Some(Self { entries, bytes, pages_bytes, storage:estimate.unwrap() }))
+        Ok(Some(Self { entries, bytes, pages_bytes, storage }))
     }
     /// The caller owns a validated scoped plan: fields (except `pages` when
     /// `pages_changed` is true) and all nodes outside `affected` are unchanged.
@@ -53,11 +62,11 @@ impl Ledger {
         let mut count=self.entries.len();let mut storage=self.storage;let mut entries=Vec::with_capacity(affected.len());
         for id in affected {
             let old=self.entries.get(id);
-            if let Some(old)=old { bytes=bytes.checked_sub(old.key).and_then(|n|n.checked_sub(old.value)).ok_or_else(overflow)?;count=count.checked_sub(1).ok_or_else(overflow)?;storage=storage.checked_sub(id.len()+256).ok_or_else(overflow)?; }
+            if let Some(old)=old { bytes=bytes.checked_sub(old.key).and_then(|n|n.checked_sub(old.value)).ok_or_else(overflow)?;count=count.checked_sub(1).ok_or_else(overflow)?;storage=storage.checked_sub(id.len()).and_then(|n|n.checked_sub(LEDGER_ENTRY_BYTES)).ok_or_else(overflow)?; }
             let next=doc.nodes.get(id).map(|node| -> Result<Entry,String> {
                 Ok(Entry { key:match old {Some(old)=>old.key,None=>value_size(id,limit)?.checked_add(1).ok_or_else(overflow)?},value:value_size(node,limit)? })
             }).transpose()?;
-            if let Some(next)=next {bytes=bytes.checked_add(next.key).and_then(|n|n.checked_add(next.value)).ok_or_else(overflow)?;count=count.checked_add(1).ok_or_else(overflow)?;storage=storage.checked_add(id.len()).and_then(|n|n.checked_add(256)).ok_or_else(overflow)?;}
+            if let Some(next)=next {bytes=bytes.checked_add(next.key).and_then(|n|n.checked_add(next.value)).ok_or_else(overflow)?;count=count.checked_add(1).ok_or_else(overflow)?;storage=storage.checked_add(id.len()).and_then(|n|n.checked_add(LEDGER_ENTRY_BYTES)).ok_or_else(overflow)?;}
             entries.push((id.clone(),next));
         }
         if count!=doc.nodes.len() {return Err(crate::error_codes::DERIVED_STATE_STALE.into());}
@@ -113,6 +122,43 @@ mod tests {
         doc.pages[0].children.push("child".into());
         let update=ledger.prepare_with_pages(&doc,&BTreeSet::from(["frame".into(),"child".into()]),true).unwrap();
         assert!(ledger.commit(update));
+        assert_eq!(ledger.bytes(),serde_json::to_vec(&doc).unwrap().len());
+    }
+    fn sample(id: &str) -> crate::scene::Node { crate::facet::sample_node(id,"rectangle") }
+    #[test]
+    fn storage_estimate_charges_the_id_and_one_entry_per_node_within_the_budget(){
+        let mut doc:Document=serde_json::from_value(serde_json::json!({"schemaVersion":16,"id":"d","name":"ledger","pages":[{"id":"p","name":"p","children":[],"background":"#fff"}],"nodes":{}})).unwrap();
+        assert_eq!(storage_estimate(&doc,0),Some(0));
+        doc.nodes.insert("a".to_owned(),sample("a"));
+        let one=1+LEDGER_ENTRY_BYTES;
+        assert_eq!(storage_estimate(&doc,one),Some(one));
+        assert_eq!(storage_estimate(&doc,one-1),None);
+        doc.nodes.insert("bb".to_owned(),sample("bb"));
+        let both=one+2+LEDGER_ENTRY_BYTES;
+        assert_eq!(storage_estimate(&doc,both),Some(both));
+        assert_eq!(storage_estimate(&doc,both-1),None);
+    }
+    #[test]
+    fn large_documents_keep_exact_incremental_accounting_within_the_budget(){
+        // 70,000 ids of 11 bytes: the former 256-byte charge came to about
+        // 17.8 MiB and declined the ledger, so every scoped update counted the
+        // whole document. The 128-byte charge is about 9.3 MiB and admits it.
+        const FORMER_ENTRY_BYTES:usize=256;
+        const COUNT:usize=70_000;
+        assert!(COUNT*(11+FORMER_ENTRY_BYTES)>MAX_LEDGER_BYTES);
+        assert!(COUNT*(11+LEDGER_ENTRY_BYTES)<=MAX_LEDGER_BYTES);
+        let mut doc:Document=serde_json::from_value(serde_json::json!({"schemaVersion":16,"id":"d","name":"ledger","pages":[{"id":"p","name":"p","children":[],"background":"#fff"}],"nodes":{}})).unwrap();
+        for i in 0..COUNT { let id=format!("node-{i:06}");doc.nodes.insert(id.clone(),sample(&id)); }
+        let mut ledger=Ledger::new(&doc).unwrap().expect("within the ledger budget");
+        assert_eq!(ledger.bytes(),serde_json::to_vec(&doc).unwrap().len());
+        let id="node-042000";
+        doc.nodes.get_mut(id).unwrap().name="edited \" 中文 😀".into();
+        assert!(ledger.commit(ledger.prepare(&doc,&BTreeSet::from([id.to_owned()])).unwrap()));
+        assert_eq!(ledger.bytes(),serde_json::to_vec(&doc).unwrap().len());
+        doc.nodes.remove(id);
+        let added="node-999999";
+        doc.nodes.insert(added.to_owned(),sample(added));
+        assert!(ledger.commit(ledger.prepare(&doc,&BTreeSet::from([id.to_owned(),added.to_owned()])).unwrap()));
         assert_eq!(ledger.bytes(),serde_json::to_vec(&doc).unwrap().len());
     }
 }

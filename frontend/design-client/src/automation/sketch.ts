@@ -5,7 +5,7 @@ import { kernelModuleReady } from '../kernel/module'
 import { uid, validateDocument, type DesignDocument } from '../model'
 import { emptySystem } from '../design-system'
 import { importNativeDocument } from './export'
-import { bytesToBase64 } from '../shared/encoding'
+import { base64ToBytes, bytesToBase64, canonicalBase64DecodedLength } from '../shared/encoding'
 import { AutomationError, type AutomationContext, type AutomationExtension } from './types'
 import type { DesignAutomationWarning } from './context'
 
@@ -40,10 +40,9 @@ function decodeArchive(value: unknown): Uint8Array {
   const paddingAt = value.indexOf('=')
   if (paddingAt !== -1 && !['=', '=='].includes(value.slice(paddingAt)))
     throw new AutomationError('invalid_params', 'Sketch base64 has invalid padding')
-  const binary = atob(value)
   // Reject noncanonical padding bits, not just non-base64 characters.
-  if (btoa(binary) !== value) throw new AutomationError('invalid_params', 'Sketch base64 has noncanonical padding bits')
-  const bytes = Uint8Array.from(binary, char => char.charCodeAt(0))
+  if (canonicalBase64DecodedLength(value) === null) throw new AutomationError('invalid_params', 'Sketch base64 has noncanonical padding bits')
+  const bytes = base64ToBytes(value)
   if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 3 || bytes[3] !== 4)
     throw new AutomationError('invalid_document', 'Sketch input must be a real .sketch ZIP archive; SVG, JSON and .fig bytes are not Sketch files')
   return bytes

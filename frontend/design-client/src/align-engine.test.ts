@@ -173,6 +173,61 @@ test('spacingSnap: vertical axis, threshold stays exclusive, distant rows ignore
   expect(spacingSnap(rect(37, 0, 5, 10), guides, 5)).toEqual(NO_SNAP)
 })
 
+test('#4819 spacingSnap preserves pairwise bracket/gap results and prunes linearly on large sibling sets', () => {
+  const naive = (moving: Bounds, siblings: Bounds[], threshold: number): SmartSnapResult => {
+    if (!Number.isFinite(threshold) || threshold <= 0) return NO_SNAP
+    const EPS = 1e-9
+    const snapAxis = (axis: 'x' | 'y') => {
+      const m = axis === 'x'
+        ? { start: moving.x, end: moving.x + moving.width, crossStart: moving.y, crossEnd: moving.y + moving.height }
+        : { start: moving.y, end: moving.y + moving.height, crossStart: moving.x, crossEnd: moving.x + moving.width }
+      const size = m.end - m.start
+      const near = (a: typeof m, b: typeof m) => a.crossStart <= b.crossEnd + threshold && b.crossStart <= a.crossEnd + threshold
+      const list = siblings.filter(s => s.width > 0 && s.height > 0).map(s => axis === 'x'
+        ? { start: s.x, end: s.x + s.width, crossStart: s.y, crossEnd: s.y + s.height }
+        : { start: s.y, end: s.y + s.height, crossStart: s.x, crossEnd: s.x + s.width }).filter(s => near(s, m)).sort((a, b) => a.start - b.start)
+      const gaps: number[] = []
+      for (let i = 1; i < list.length; i++) {
+        if (!near(list[i - 1], list[i])) continue
+        const g = list[i].start - list[i - 1].end
+        if (g >= 0 && !gaps.some(v => Math.abs(v - g) < 1e-6)) gaps.push(g)
+      }
+      let best: { delta: number; position: number; start: number; end: number } | undefined
+      const consider = (delta: number, position: number, others: typeof list) => {
+        if (!Number.isFinite(delta) || Math.abs(delta) < EPS || Math.abs(delta) >= threshold) return
+        if (best && Math.abs(delta) >= Math.abs(best.delta)) return
+        best = { delta, position, start: Math.min(m.crossStart, ...others.map(o => o.crossStart)), end: Math.max(m.crossEnd, ...others.map(o => o.crossEnd)) }
+      }
+      for (const s of list) for (const g of gaps) {
+        consider(s.end + g - m.start, s.end, [s])
+        consider(s.start - g - size - m.start, s.start, [s])
+      }
+      for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+        const a = list[i], b = list[j], span = b.start - a.end
+        if (span < size - EPS || m.start < a.end - EPS || m.end > b.start + EPS) continue
+        consider(a.end + (span - size) / 2 - m.start, a.end, [a, b])
+      }
+      return best ? { delta: best.delta, guide: { axis, position: best.position, start: best.start, end: best.end } } : null
+    }
+    const x = snapAxis('x'), y = snapAxis('y')
+    return { dx: x?.delta ?? 0, dy: y?.delta ?? 0, guides: [x?.guide ?? null, y?.guide ?? null] }
+  }
+  let seed = 0x4819
+  const random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 0xffffffff }
+  for (let trial = 0; trial < 120; trial++) {
+    const siblings: Bounds[] = Array.from({ length: 7 }, () => rect(
+      Math.floor(random() * 90), Math.floor(random() * 50), 4 + Math.floor(random() * 22), 4 + Math.floor(random() * 20),
+    ))
+    const moving = rect(Math.floor(random() * 90), Math.floor(random() * 50), 4 + Math.floor(random() * 18), 4 + Math.floor(random() * 18))
+    expect(spacingSnap(moving, siblings, 6)).toEqual(naive(moving, siblings, 6))
+  }
+  // 2,000 evenly spaced siblings keep the expected local gap snap.
+  const wide = Array.from({ length: 2000 }, (_, index) => rect(index * 20, 0, 10, 10))
+  const snap = spacingSnap(rect(2000 * 20 + 2, 0, 5, 10), wide, 5)
+  expect(snap.dx).toBe(-2)
+  expect(snap.guides[0]?.position).toBe(1999 * 20 + 10)
+})
+
 test('dragSnap: spacing beats edge snapping only when its correction is smaller', () => {
   const siblings = [rect(0, 0, 10, 10), rect(20, 0, 10, 10)]
   const moving = rect(37, 0, 5, 10) // spacing candidate delta +3

@@ -1,4 +1,4 @@
-import { requestSettingsSection } from './SettingsDialog'
+import { requestSettingsSection } from './settings-section'
 import { editableNetwork } from './editable-network'
 import { deleteSketchSelection, detachSketchSymbols } from './sketch-detach'
 import { autoLinkLabel } from './sketch-auto-link'
@@ -54,7 +54,6 @@ import { toggleSketchThumbnail } from './sketch-thumbnail'
 import { applyLastBatchRename, requestBatchRename } from './batch-rename-session'
 import {activateTool} from './tool-activation'
 import { armSketchShapePreset, clearSketchShapePreset, isSketchShapeToolPreset } from './sketch-shape-tool-presets'
-import { copySelectionAsset } from './clipboard-export'
 import { modalOwnsKeyboard, editableOwnsKeyboard } from './modal-keyboard'
 import { requestSketchSelectionReplacement, sketchReplaceCommands } from './sketch-replace-selection'
 import { requestSketchSymbolDialog } from './sketch-symbol'
@@ -1145,6 +1144,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     }
     if (command === 'sketch-copy-css') {
       if (interfacePreference.getSnapshot().uiMode === 'sketch' && editor.state.selection.length) {
+        const { copySelectionAsset } = await import('./clipboard-export')
         await copySelectionAsset(editor, 'css')
         action.result(ActionOutcome.observed)
       }
@@ -1152,6 +1152,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     }
     if (command === 'copy-as-css') {
       if (editor.state.selection.length) {
+        const { copySelectionAsset } = await import('./clipboard-export')
         await copySelectionAsset(editor, 'css')
         action.result(ActionOutcome.observed)
       }
@@ -1164,6 +1165,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           : command === 'copy-as-html' ? 'html'
             : command === 'copy-as-tailwind' ? 'tailwind'
               : command === 'copy-as-swiftui' ? 'swiftui' : 'compose'
+      const { copySelectionAsset } = await import('./clipboard-export')
       await copySelectionAsset(editor, format)
       action.result(ActionOutcome.observed)
       return
@@ -1229,6 +1231,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       let normalized: string | undefined
       let pastedPlainText: { width: number; height: number } | undefined
       let importedWarnings: string[] | undefined
+      let importedDroppedOccurrences: number | undefined
       const versionBeforePaste = editor.state.version
       if (content) {
         if(content.text?.startsWith(PROPERTY_PREFIX)){
@@ -1259,6 +1262,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             p.children.length > 0 && p.name !== 'Internal Only Canvas' && !hidden.has(p.id))
           if (!sourcePage) throw new Error('剪贴板 Figma 数据不包含可粘贴图层')
           if (imported.warnings.length) importedWarnings = imported.warnings
+          if (imported.droppedOccurrences !== undefined) importedDroppedOccurrences = imported.droppedOccurrences
           normalized = JSON.stringify({ format: 'forma-nodes', version: 1, document: imported.document, roots: sourcePage.children })
         }
         else if (
@@ -1333,7 +1337,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
         try { editor.change('覆盖粘贴', draft => applyPasteOverPlan(draft, before, plan.document), plan.selection) }
         finally { activateDocumentFonts(editor.state.doc) }
-        if (importedWarnings?.length && editor.state.version !== versionBeforePaste) reportImportWarnings(editor, importedWarnings)
+        if (importedWarnings?.length && editor.state.version !== versionBeforePaste) reportImportWarnings(editor, importedWarnings, importedDroppedOccurrences)
         return
       }
       const reuseSessionClipboard = !!normalized &&
@@ -1359,7 +1363,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if(command==='paste' || command==='paste-to-replace') editor.pasteToSelection(command==='paste-to-replace')
       else if (command === 'paste-in-place' && interfacePreference.getSnapshot().uiMode === 'sketch') editor.pasteToSelection(false, true)
       else editor.paste(command === 'paste-in-place', command === 'paste-here' ? options.worldPoint : undefined)
-      if (importedWarnings?.length && editor.state.version !== versionBeforePaste) reportImportWarnings(editor, importedWarnings)
+      if (importedWarnings?.length && editor.state.version !== versionBeforePaste) reportImportWarnings(editor, importedWarnings, importedDroppedOccurrences)
       return
     }
     if (command === 'eraser-or-prototype' || command === 'zoom-next-frame' || command === 'zoom-previous-frame' || command === 'next-page' || command === 'previous-page' || command === 'jump-to-node') {

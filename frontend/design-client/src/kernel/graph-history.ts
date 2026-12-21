@@ -12,5 +12,3 @@ export const createEditingHistory = createGraphHistory
 export function createGraphHistory(document: DesignDocument) {
   return createGraphHistoryState(document, Graph.open(augmentedDocumentJson(document, currentPreparedDocumentJson(document))))
 }
-
-export type GraphHistory = ReturnType<typeof createGraphHistory>

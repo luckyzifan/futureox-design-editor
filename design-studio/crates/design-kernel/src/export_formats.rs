@@ -593,12 +593,12 @@ fn png_straight_rgba8(png: &[u8], label: &str) -> Result<(u32, u32, Vec<u8>), St
 /// Round a big-endian 16-bit sample to 8-bit: `(v * 255 + 32767) / 65535`.
 /// Alpha is coverage and uses the same integer map, not a transfer curve.
 fn quantize_be_u16(samples: &[u8]) -> Result<Vec<u8>, String> {
-    if samples.len() % 2 != 0 {
+    if !samples.len().is_multiple_of(2) {
         return Err("Truncated 16-bit PNG samples".into());
     }
     let mut out = Vec::with_capacity(samples.len() / 2);
-    for pair in samples.chunks_exact(2) {
-        let value = u16::from_be_bytes([pair[0], pair[1]]);
+    for pair in samples.as_chunks::<2>().0 {
+        let value = u16::from_be_bytes(*pair);
         out.push(((u32::from(value) * 255 + 32767) / 65535) as u8);
     }
     Ok(out)
@@ -1430,9 +1430,15 @@ mod webp_tag_parity_tests {
         let cases = [
             (riff_file(&[(b"VP8 ", &vp8)]), false),
             (riff_file(&[(b"VP8L", &vp8l)]), true),
-            (riff_file(&[(b"VP8X", &vp8x_odd), (b"VP8L", &vp8l), (b"ANIM", &vp8)]), false),
+            (
+                riff_file(&[(b"VP8X", &vp8x_odd), (b"VP8L", &vp8l), (b"ANIM", &vp8)]),
+                false,
+            ),
             (riff_file(&[(b"VP8X", &vp8x_even), (b"VP8 ", &vp8)]), true),
-            (riff_file(&[(b"VP8X", &vp8x_even), (b"ICCP", &iccp), (b"VP8 ", &vp8)]), false),
+            (
+                riff_file(&[(b"VP8X", &vp8x_even), (b"ICCP", &iccp), (b"VP8 ", &vp8)]),
+                false,
+            ),
         ];
         for (webp, alpha) in cases {
             let expected = legacy_tag_webp_srgb(&webp, 321, 123, &icc, alpha);

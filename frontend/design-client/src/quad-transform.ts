@@ -125,13 +125,6 @@ export function quadTransformPatch(node: DesignNode, quad: Quad): Partial<Design
   }
 }
 
-/** Current four corners in parent space. */
-export function nodeQuad(node: DesignNode): Quad {
-  const [a, b, c, d, e, f] = node.transform
-  const point = (x: number, y: number) => ({ x: a * x + c * y + e, y: b * x + d * y + f })
-  return [point(0, 0), point(node.width, 0), point(node.width, node.height), point(0, node.height)]
-}
-
 export function movedQuad(quad: Quad, index: number, point: Point): Quad {
   return quad.map((corner, at) => at === index ? point : corner) as unknown as Quad
 }

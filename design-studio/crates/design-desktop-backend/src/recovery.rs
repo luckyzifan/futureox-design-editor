@@ -385,10 +385,22 @@ impl RecoveryStore {
             ));
         }
         let bytes = document_bytes(document)?;
-        let old = storage::file_hash(&path, recovery_byte_limit())?;
-        let prior_sequence = if old.is_some() {
+        let old_bytes = match storage::read_bounded(&path, recovery_byte_limit()) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.code == "NOT_FOUND" => None,
+            Err(error) => return Err(error),
+        };
+        let old = old_bytes.as_deref().map(hash);
+        let prior_sequence = if let Some(previous) = old_bytes.as_deref() {
             // Do not silently overwrite a corrupt recovery copy with new data.
-            self.read_entry(id)?.sequence
+            let entry = self.validated_entry(previous)?;
+            if entry.recovery_id != id {
+                return Err(BackendError::new(
+                    "INVALID_RECOVERY",
+                    "Recovery metadata/hash mismatch; snapshot retained unchanged",
+                ));
+            }
+            entry.sequence
         } else {
             if self.files()?.len() >= MAX_RECOVERIES {
                 return Err(BackendError::new(
@@ -398,6 +410,7 @@ impl RecoveryStore {
             }
             0
         };
+        drop(old_bytes);
         let mut entry = RecoveryEntry {
             recovery_id: id.to_owned(),
             document_id: document["id"].as_str().unwrap_or_default().to_owned(),

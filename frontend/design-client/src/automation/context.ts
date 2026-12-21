@@ -3,6 +3,7 @@ import { kernelLayout, kernelTextLayout } from '../kernel/picking'
 import { validateDocument } from '../model'
 import type { DesignDocument, DesignNode, Paint } from '../model'
 import { AutomationError, type AutomationExtension } from './types'
+import { utf8ByteLength } from '../shared/encoding'
 
 export type DesignAutomationWarning = { code: string; message: string; nodeId?: string }
 export type ContextOptions = {
@@ -273,7 +274,7 @@ export function getDesignContext(document: DesignDocument, options: ContextOptio
     warnings: warnings.slice(0, CONTEXT_LIMITS.warnings), warningCount: warnings.length,
   })
   let result = makeResult()
-  while (new TextEncoder().encode(JSON.stringify(result)).byteLength > 1024 * 1024) {
+  while (utf8ByteLength(JSON.stringify(result)) > 1024 * 1024) {
     if (page.length <= 1) throw new AutomationError('response_limit', 'A single node context exceeds 1 MiB; use canonical document export')
     page = page.slice(0, Math.max(1, Math.floor(page.length / 2)))
     end = offset + page.length

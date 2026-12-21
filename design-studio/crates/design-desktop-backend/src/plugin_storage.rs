@@ -1,7 +1,6 @@
 //! Local plugin preferences. The desktop main process owns scope admission.
 //! The worker validates byte/key quotas and applies one key operation atomically.
 use crate::{BackendError, Result};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{
@@ -134,10 +133,15 @@ impl Entry {
                     if part.len() > 200_000 {
                         return Err(limit());
                     }
-                    length += STANDARD
-                        .decode(part)
-                        .map_err(|_| invalid("Invalid plugin storage bytes"))?
-                        .len();
+                    let decoded = if part.is_empty() {
+                        0
+                    } else {
+                        futureox_design_kernel::native_accel::canonical_base64_decoded_len(
+                            part.as_bytes(),
+                        )
+                        .ok_or_else(|| invalid("Invalid plugin storage bytes"))?
+                    };
+                    length += decoded;
                     if length > *raw_bytes {
                         return Err(invalid("Incorrect plugin storage byte length"));
                     }

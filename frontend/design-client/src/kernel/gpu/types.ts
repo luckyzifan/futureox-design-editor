@@ -286,7 +286,6 @@ export type Texture = {
   framebuffer?: WebGLFramebuffer
   bytes: number
 }
-export type ImageTexture = { texture: Texture; rect: Rect }
 export type PreviewPresentation = {
   width: number
   height: number
@@ -679,32 +678,6 @@ export function intersect(a: Rect, b: Rect): Rect {
     Math.max(0, Math.min(a.x + a.w, b.x + b.w) - x),
     Math.max(0, Math.min(a.y + a.h, b.y + b.h) - y),
   )
-}
-export function fillParameters(
-  u: Float32Array,
-  output: Rect,
-  a: Rect = output,
-  b: Rect = output,
-  c: Rect = output,
-): Float32Array {
-  u.fill(0)
-  u[0] = output.x
-  u[1] = output.y
-  u[2] = output.w
-  u[3] = output.h
-  u[4] = a.x
-  u[5] = a.y
-  u[6] = a.w
-  u[7] = a.h
-  u[8] = b.x
-  u[9] = b.y
-  u[10] = b.w
-  u[11] = b.h
-  u[12] = c.x
-  u[13] = c.y
-  u[14] = c.w
-  u[15] = c.h
-  return u
 }
 export function parameters(
   output: Rect,

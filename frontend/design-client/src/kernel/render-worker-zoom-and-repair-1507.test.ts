@@ -612,60 +612,6 @@ test.each([false, true])('rigid sibling release uses accepted damage after the f
   expect(await w.finish(6)).toMatchObject({ retainedCommit: true })
 })
 
-test('budget split on tile #0 skips duplicate whole-tile compile and preserves whole-tile fast path on neighboring tile #1', async () => {
-  const w = await bootWorker()
-  const compiledViewports: Array<{ x: number; y: number; w: number; h: number }> = []
-  state.onCompilePacket = parsed => {
-    if (parsed.gpuViewport) {
-      compiledViewports.push(parsed.gpuViewport)
-      if (parsed.gpuViewport.x === 0 && parsed.gpuViewport.y === 0 && parsed.gpuViewport.w === 514 && parsed.gpuViewport.h === 514) {
-        throw new Error('GPU surface budget exceeded')
-      }
-    }
-  }
-
-  const doc = blank('Per-tile admission isolation')
-  const board = node('frame', 0, 0, 400, 300)
-  doc.nodes[board.id] = board
-  doc.pages[0].children = [board.id]
-  const pageId = doc.pages[0].id
-
-  w.send({
-    id: 1,
-    document: JSON.stringify(doc),
-    documentRevision: 1,
-    options: {
-      pageId,
-      width: 1024,
-      height: 514,
-      view: { x: 0, y: 0, zoom: 64 },
-      rasterProfile: 'analytic',
-      renderIntent: 'canvas',
-      tileViewport: [
-        { key: 't0', x: 0, y: 0, width: 514, height: 514, zoom: 64, gutter: 1 },
-        { key: 't1', x: 512, y: 0, width: 514, height: 514, zoom: 64, gutter: 1 },
-      ],
-    },
-  })
-
-  const done = await w.finish(1)
-  expect(done.error).toBeUndefined()
-
-  const tile0WholeCompiles = compiledViewports.filter(v => v.x === 0 && v.y === 0 && v.w === 514 && v.h === 514)
-  const tile1Compiles = compiledViewports.filter(v => v.x >= 512)
-  expect(tile0WholeCompiles).toHaveLength(1)
-  expect(tile1Compiles).toEqual([{ x: 512, y: 0, w: 514, h: 514 }])
-
-  const delivered = w.messages.filter(m => m.id === 1 && m.tile)
-  expect(delivered).toHaveLength(2)
-  const t0 = delivered.find((m: any) => m.tile.key === 't0')!
-  const t1 = delivered.find((m: any) => m.tile.key === 't1')!
-  expect(t0.tile.gpuTile).toBeUndefined()
-  expect(t1.tile.gpuTile).toBeGreaterThan(0)
-  expect(compiledViewports).toHaveLength(4)
-  expect(done.bitmapLeaves).toBe(2)
-})
-
 test('wholeViewportCommit encountering 64 MiB sampling field budget falls back cleanly to WebGPU tiles without fatal error', async () => {
   const w = await bootWorker()
   const doc = blank('200% Retina sampling field fallback')

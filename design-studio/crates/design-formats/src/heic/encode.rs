@@ -125,44 +125,15 @@ fn assemble(
         .concat(),
     );
     let hdlr = hdlr_box();
-    let pitm = full_box(b"pitm", 0, 0, &1u16.to_be_bytes());
+    let pitm = pitm_box();
     let iinf = iinf_box();
     let iref = iref_box();
-    let ispe = ispe_box(width, height);
-    let pixi_color = pixi_box(&[8, 8, 8]);
-    let colr = iso_box(b"colr", &[b"prof".as_slice(), icc].concat());
-    let hvcc_color = hvcc_box(
-        &color.profile,
-        color.chroma,
-        &[&color.vps, &color.sps, &color.pps],
-    )?;
-    let pixi_alpha = pixi_box(&[8]);
-    let hvcc_alpha = hvcc_box(
-        &alpha.profile,
-        alpha.chroma,
-        &[&alpha.vps, &alpha.sps, &alpha.pps],
-    )?;
-    let aux = aux_box();
-    let ipco = container(
-        b"ipco",
-        &[
-            ispe, pixi_color, colr, hvcc_color, pixi_alpha, hvcc_alpha, aux,
-        ],
-    );
-    // Property indexes are 1-based. Colour: ispe, pixi, colr (descriptive, essential=0),
-    // hvcC (essential=1). Alpha reuses ispe and adds pixi (descriptive, essential=0),
-    // hvcC and auxC (essential=1), per ISO/IEC 23008-12 §6.5.3-§6.5.6.
-    let ipma = ipma_box(&[
-        (1, &[(1, false), (2, false), (3, false), (4, true)]),
-        (2, &[(1, false), (5, false), (6, true), (7, true)]),
-    ]);
-    let iprp = container(b"iprp", &[ipco, ipma]);
-
+    let iprp = iprp_box(width, height, icc, color, alpha)?;
     let color_extent = 4 + color.slice.len();
     let alpha_extent = 4 + alpha.slice.len();
     let iloc_template = iloc_box(&[(1, 0, color_extent as u32), (2, 0, alpha_extent as u32)]);
-    let meta_body = [hdlr, pitm, iloc_template.clone(), iinf, iref, iprp].concat();
-    let meta_len = 12 + meta_body.len();
+    let meta_len =
+        12 + hdlr.len() + pitm.len() + iloc_template.len() + iinf.len() + iref.len() + iprp.len();
     let color_at = ftyp.len() + meta_len + 8;
     let alpha_at = color_at + color_extent;
     if color_at > u32::MAX as usize || alpha_at > u32::MAX as usize {
@@ -175,15 +146,14 @@ fn assemble(
     if iloc.len() != iloc_template.len() {
         return Err("HEIC item location box changed size".into());
     }
-    // `meta_body` sized the box with a zero offset. The final children are
-    // the same boxes with the real file offsets patched into `iloc`.
     let meta = full_box(b"meta", 0, 0, &{
-        let mut body = hdlr_box();
-        body.extend(pitm_box());
+        let mut body = Vec::with_capacity(meta_len - 12);
+        body.extend(hdlr);
+        body.extend(pitm);
         body.extend(iloc);
-        body.extend(iinf_box());
-        body.extend(iref_box());
-        body.extend(iprp_box(width, height, icc, color, alpha)?);
+        body.extend(iinf);
+        body.extend(iref);
+        body.extend(iprp);
         body
     });
     if meta.len() != meta_len {
@@ -270,6 +240,17 @@ fn aux_box() -> Vec<u8> {
     )
 }
 
+fn colr_box(icc: &[u8]) -> Vec<u8> {
+    let size = 12 + icc.len();
+    assert!(size <= u32::MAX as usize, "ISO box exceeds 4 GiB");
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(&(size as u32).to_be_bytes());
+    out.extend_from_slice(b"colr");
+    out.extend_from_slice(b"prof");
+    out.extend_from_slice(icc);
+    out
+}
+
 fn iprp_box(
     width: u32,
     height: u32,
@@ -279,7 +260,7 @@ fn iprp_box(
 ) -> Result<Vec<u8>, String> {
     let ispe = ispe_box(width, height);
     let pixi_color = pixi_box(&[8, 8, 8]);
-    let colr = iso_box(b"colr", &[b"prof".as_slice(), icc].concat());
+    let colr = colr_box(icc);
     let hvcc_color = hvcc_box(
         &color.profile,
         color.chroma,

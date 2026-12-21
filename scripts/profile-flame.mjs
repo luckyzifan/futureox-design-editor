@@ -60,7 +60,6 @@ export const RUST_PROFILING_BINARIES = Object.freeze([
   ['futureox-design-agent', 'futureox-design-agent'],
 ])
 
-export const FORCE_FRAME_POINTERS = '-C force-frame-pointers=yes'
 export const XCTRACE_TEMPLATE = 'Metal System Trace'
 export const DEFAULT_SAMPLE_RATE_HZ = 1000
 
