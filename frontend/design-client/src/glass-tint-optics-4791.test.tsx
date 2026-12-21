@@ -78,6 +78,19 @@ describe('#4791 glass tint transparency and depth normalization', () => {
     expect(validColor(glassTintColor('#172033'), false)).toBe(true)
   })
 
+function openGlassPopover(host: HTMLElement) {
+  const trigger = host.querySelector<HTMLButtonElement>('.glass-settings-trigger')!
+  const popover = host.querySelector<HTMLElement>('.glass-settings-popover')!
+  let open = false
+  const matches = popover.matches.bind(popover)
+  popover.matches = (selector: string) => selector === ':popover-open' ? open : matches(selector)
+  Object.defineProperties(popover, {
+    showPopover: { configurable: true, value: () => { open = true; popover.dispatchEvent(new Event('toggle')) } },
+    hidePopover: { configurable: true, value: () => { open = false; popover.dispatchEvent(new Event('toggle')) } },
+  })
+  act(() => { trigger.click() })
+}
+
   it('switches Sketch glass to Tinted with translucent alpha and exposes opacity editing', () => {
     const fx = { ...effect('glass'), glass: { ...effect('glass').glass! } }
     const host = mount(
@@ -90,6 +103,7 @@ describe('#4791 glass tint transparency and depth normalization', () => {
         onChange={apply => apply(fx)}
       />,
     )
+    openGlassPopover(host)
     const material = host.querySelector<HTMLSelectElement>('select[aria-label="Glass material"]')!
     act(() => { setInputValue(material, 'tinted') })
     expect(fx.glass.material).toBe('tinted')
@@ -150,6 +164,7 @@ describe('#4791 glass tint transparency and depth normalization', () => {
         onChange={apply => apply(figma)}
       />,
     )
+    openGlassPopover(host)
     const depth = host.querySelector<HTMLInputElement>('input[aria-label="Depth"]')!
     const slider = host.querySelector<HTMLInputElement>('input[aria-label="Depth slider"]')!
     expect(Number(depth.value)).toBe(100)
