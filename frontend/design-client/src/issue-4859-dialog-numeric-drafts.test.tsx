@@ -513,7 +513,8 @@ test('#4859 prototype popover measures height, focuses, and dismisses on outside
       size={{ width: 800, height: 600 }} uiMode="figma" rulers={false} locale="en" onClose={onClose} />)
   })
   const pop = document.querySelector<HTMLElement>('[data-testid="prototype-interaction-popover"]')!
-  expect(pop.style.top).toBe('116px')
+  const placedTop = pop.style.transform.match(/translate3d\([^,]+,\s*([-0-9.]+)px/)?.[1] ?? pop.style.top.replace(/px$/, '')
+  expect(Number(placedTop)).toBe(116)
   expect(pop.contains(document.activeElement)).toBe(true)
   await act(async () => { document.body.dispatchEvent(new window.Event('pointerdown', { bubbles: true })) })
   expect(onClose).toHaveBeenCalledTimes(1)
