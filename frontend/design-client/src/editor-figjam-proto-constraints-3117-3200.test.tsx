@@ -472,11 +472,11 @@ describe('Batch 6A: Editor core, FigJam, Text-on-Path, Constraints, Prototyping 
     }
   })
 
-  test('#3168 Sketch Pin to None command writes center/center (unpinned) instead of top-left start/start', async () => {
+  test('#3168/#4619 Sketch Pin to None writes proportional unpinned scale/scale + sketchFixedUnpinnedAxes instead of start/start', async () => {
     interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
     const doc = blank('PinNone')
-    const frame = node('frame', 0, 0, 400, 300)
-    const rect = node('rectangle', 40, 40, 100, 80)
+    const frame = node('frame', 0, 0, 200, 200)
+    const rect = node('rectangle', 20, 30, 40, 50)
     frame.children = [rect.id]
     doc.nodes[frame.id] = frame
     doc.nodes[rect.id] = rect
@@ -485,8 +485,15 @@ describe('Batch 6A: Editor core, FigJam, Text-on-Path, Constraints, Prototyping 
     try {
       editor.select([rect.id])
       await dispatchEditorCommand(editor, 'pin-none')
-      expect(editor.state.doc.nodes[rect.id].constraints?.horizontal).toBe('center')
-      expect(editor.state.doc.nodes[rect.id].constraints?.vertical).toBe('center')
+      expect(editor.state.doc.nodes[rect.id].constraints?.horizontal).toBe('scale')
+      expect(editor.state.doc.nodes[rect.id].constraints?.vertical).toBe('scale')
+      expect(editor.state.doc.nodes[rect.id].bindings?.sketchFixedUnpinnedAxes).toBe('[true,true]')
+      editor.update([frame.id], target => { target.width = 300; target.height = 400 }, 'Resize frame')
+      const resized = editor.state.doc.nodes[rect.id]
+      expect(resized.transform[4]).toBeCloseTo(40, 6)
+      expect(resized.transform[5]).toBeCloseTo(85, 6)
+      expect(resized.width).toBeCloseTo(40, 6)
+      expect(resized.height).toBeCloseTo(50, 6)
     } finally {
       editor.dispose()
     }

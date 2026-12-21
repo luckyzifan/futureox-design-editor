@@ -259,7 +259,7 @@ body[data-ui-mode="figma"] :is(
   -webkit-app-region: drag;
 }
 
-body[data-window-controls="inset"] :is(.modal-backdrop, .settings-backdrop, .feature-backdrop:not(.prototype-present-stage)) {
+body[data-window-controls="inset"] :is(.modal-backdrop, .settings-backdrop, .plugin-panel-backdrop, .check-designs-backdrop, .feature-backdrop:not(.prototype-present-stage)) {
   padding-top: 42px;
 }
 
@@ -2089,7 +2089,18 @@ fieldset.dialog-card > legend + * {
   color: var(--workspace-text, #1e1e1e);
   font-size: 11.5px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
+}
+
+.figma-font-import-plus {
+  flex: none;
+}
+
+.figma-font-import-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .figma-font-import-btn:hover:not(:disabled) {

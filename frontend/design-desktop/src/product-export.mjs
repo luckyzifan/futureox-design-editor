@@ -12,6 +12,10 @@ export const FD_EXPORT_BYTE_LIMIT = 512 * 1024 * 1024
 export const HTML_ZIP_BYTE_LIMIT = 8 * 1024 * 1024
 export const ASSET_ZIP_BYTE_LIMIT = 64 * 1024 * 1024
 const PDF_EXPORT_BYTE_LIMIT = 64 * 1024 * 1024
+const MOTION_EXPORT_BYTE_LIMIT = 64 * 1024 * 1024
+const MOTION_SVG_BYTE_LIMIT = 16 * 1024 * 1024
+const MOTION_VIDEO_BYTE_LIMIT = 128 * 1024 * 1024
+const MAX_MOTION_PNG_ZIP_ENTRIES = 1801
 const MAX_PDF_SET_FILES = 512
 const PRODUCT_TYPES = new Map([
   ['fd', { extension: '.fd', filename: 'design.fd', limit: FD_EXPORT_BYTE_LIMIT }],
@@ -19,6 +23,14 @@ const PRODUCT_TYPES = new Map([
   ['tailwind-zip', { extension: '.zip', filename: 'design-tailwind.zip', limit: HTML_ZIP_BYTE_LIMIT }],
   ['assets-zip', { extension: '.zip', filename: 'design-assets.zip', limit: ASSET_ZIP_BYTE_LIMIT }],
   ['pdf', { extension: '.pdf', filename: 'design.pdf', limit: PDF_EXPORT_BYTE_LIMIT }],
+  ['motion-gif', { extension: '.gif', filename: 'motion.gif', limit: MOTION_EXPORT_BYTE_LIMIT }],
+  ['motion-apng', { extension: '.png', filename: 'motion.png', limit: MOTION_EXPORT_BYTE_LIMIT }],
+  ['motion-svg', { extension: '.svg', filename: 'motion.svg', limit: MOTION_SVG_BYTE_LIMIT }],
+  ['motion-png-zip', { extension: '.zip', filename: 'motion-frames.zip', limit: MOTION_EXPORT_BYTE_LIMIT }],
+  ['motion-mp4', { extension: '.mp4', filename: 'motion.mp4', limit: MOTION_VIDEO_BYTE_LIMIT }],
+  ['motion-webm', { extension: '.webm', filename: 'motion.webm', limit: MOTION_VIDEO_BYTE_LIMIT }],
+  ['motion-css', { extension: '.css', filename: 'motion.css', limit: HTML_ZIP_BYTE_LIMIT }],
+  ['motion-lottie', { extension: '.json', filename: 'motion.lottie.json', limit: MOTION_SVG_BYTE_LIMIT }],
 ])
 const MAX_ZIP_ENTRIES = 503
 export const MAX_ASSET_ZIP_ENTRIES = 2001
@@ -361,6 +373,31 @@ function validateZip(bytes, limit, validateBundle, minEntries, maxEntries = MAX_
   return files
 }
 
+function assertMotionPngZipBundle(files) {
+  const manifestBytes = files.get('manifest.json')
+  if (!manifestBytes) reject('bundle')
+  let manifest
+  try { manifest = JSON.parse(text(manifestBytes)) }
+  catch { reject('bundle') }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) reject('bundle')
+  if (typeof manifest.name !== 'string' || !Number.isFinite(manifest.fps) || manifest.fps < 1 || manifest.fps > 120) reject('bundle')
+  if (!Number.isSafeInteger(manifest.frameCount) || manifest.frameCount < 1 || manifest.frameCount > MAX_MOTION_PNG_ZIP_ENTRIES - 1) reject('bundle')
+  if (!Number.isFinite(manifest.durationMs) || manifest.durationMs < 0) reject('bundle')
+  if (files.size !== manifest.frameCount + 1) reject('entries')
+  for (const [name, data] of files) {
+    if (name === 'manifest.json') continue
+    if (!/^frame_\d{4,5}\.png$/.test(name) || !imageBytes(name, data)) reject('entries')
+  }
+}
+
+function validateMotionSvg(bytes) {
+  const svg = text(bytes).trim()
+  if (!svg || svg.includes('\0')) reject('container')
+  if (!/^(?:<\?xml\b[^>]*>\s*)?<svg\b/i.test(svg) || !/<\/svg>\s*$/i.test(svg)) reject('container')
+  if (/<!(?:DOCTYPE|ENTITY)\b|<script\b|<foreignObject\b|\bjavascript:|\bon[a-z]+\s*=/i.test(svg)) reject('container')
+  return bytes
+}
+
 export function validateProductExport(kind, value, limit = productLimit(kind)) {
   if (!Number.isSafeInteger(limit) || limit < 1) reject('size')
   const bounded = Math.min(limit, productLimit(kind))
@@ -374,7 +411,37 @@ export function validateProductExport(kind, value, limit = productLimit(kind)) {
         bytes.toString('latin1', offset, offset + 5) !== 'xref\n') reject('container')
     return bytes
   }
-  if (kind === 'tailwind-zip') validateZip(bytes, bounded, assertTailwindBundle, TAILWIND_REQUIRED.length, TAILWIND_REQUIRED.length)
+  if (kind === 'motion-gif') {
+    if (!imageBytes('motion.gif', bytes)) reject('container')
+    return bytes
+  }
+  if (kind === 'motion-apng') {
+    if (!imageBytes('motion.png', bytes)) reject('container')
+    return bytes
+  }
+  if (kind === 'motion-svg') return validateMotionSvg(bytes)
+  if (kind === 'motion-mp4') {
+    if (bytes.length < 12 || !bytes.subarray(0, 64).includes(Buffer.from('ftyp'))) reject('container')
+    return bytes
+  }
+  if (kind === 'motion-webm') {
+    if (bytes.length < 4 || bytes[0] !== 0x1a || bytes[1] !== 0x45 || bytes[2] !== 0xdf || bytes[3] !== 0xa3) reject('container')
+    return bytes
+  }
+  if (kind === 'motion-css') {
+    const css = text(bytes)
+    if (css.includes('\0')) reject('container')
+    return bytes
+  }
+  if (kind === 'motion-lottie') {
+    let parsed
+    try { parsed = JSON.parse(text(bytes)) }
+    catch { reject('container') }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) reject('container')
+    return bytes
+  }
+  if (kind === 'motion-png-zip') validateZip(bytes, bounded, assertMotionPngZipBundle, 2, MAX_MOTION_PNG_ZIP_ENTRIES)
+  else if (kind === 'tailwind-zip') validateZip(bytes, bounded, assertTailwindBundle, TAILWIND_REQUIRED.length, TAILWIND_REQUIRED.length)
   else if (kind === 'html-zip') validateZip(bytes, bounded, assertBundle, REQUIRED.length, MAX_ZIP_ENTRIES)
   else validateZip(bytes, bounded, assertAssetBundle, 2, MAX_ASSET_ZIP_ENTRIES)
   return bytes

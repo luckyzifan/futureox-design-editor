@@ -111,8 +111,11 @@ export async function readDesignClipboard(clipboard,maxBytes) {
       if(bytes.length>24*1024*1024)throw fail()
       return {image:'data:image/png;base64,'+bytes.toString('base64'),pngScale:2}
     }
-    if(item.types.includes('image/svg+xml'))return{svg:await text('image/svg+xml')}
-    // Bounded HTML data carrier (Forma nodes, Figma clipboard, inline SVG, legacy PNG); never rendered as HTML UI.
+    // Check structured design payloads in text/html (Forma nodes, official Figma
+    // clipboard) BEFORE image/svg+xml so fallback SVG alongside Figma HTML never
+    // downgrades structured Figma layers to flat SVG (#4678). Bounded carrier only;
+    // never rendered as HTML UI.
+    let inlineSvg
     let htmlPng
     if(item.types.includes('text/html')){
       const html=await text('text/html')
@@ -120,10 +123,11 @@ export async function readDesignClipboard(clipboard,maxBytes) {
       if(graph)return{forma:Buffer.from(graph,'base64').toString('utf8')}
       const figma=extractFigmaClipboard(html)
       if(figma)return figma
-      const inlineSvg=extractInlineSvg(html)
-      if(inlineSvg)return{svg:inlineSvg}
+      inlineSvg=extractInlineSvg(html)
       htmlPng=/data-forma-png=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1]
     }
+    if(item.types.includes('image/svg+xml'))return{svg:await text('image/svg+xml')}
+    if(inlineSvg)return{svg:inlineSvg}
     for(const mime of RASTER_MIMES){
       if(item.types.includes(mime)){
         const bytes=Buffer.from(await(await read(mime)).arrayBuffer())

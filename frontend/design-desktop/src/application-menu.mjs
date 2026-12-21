@@ -41,7 +41,7 @@ function sketchAlignments(platform = 'darwin') {
   ]
 }
 
-export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, sendCommand }) {
+export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', sendCommand }) {
   // The Assets View tabs own their contextual keyboard shortcuts.
   const assetViewItems = sketchMenu ? [
     { label: 'Components', click: () => sendCommand('sketch-assets-symbols') },
@@ -167,6 +167,14 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
       { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => sendCommand('zoomOut') },
       { type: 'separator' },
       {
+        label: 'Appearance',
+        submenu: [
+          { id: 'appearance-system', label: 'System Default', type: 'radio', checked: appearance === 'system', click: () => sendCommand('appearance-system') },
+          { id: 'appearance-light', label: 'Light', type: 'radio', checked: appearance === 'light', click: () => sendCommand('appearance-light') },
+          { id: 'appearance-dark', label: 'Dark', type: 'radio', checked: appearance === 'dark', click: () => sendCommand('appearance-dark') },
+        ],
+      },
+      {
         label: 'Interface Scale',
         submenu: [
           { label: 'Make Bigger', ...(figmaMenu ? { accelerator: crossPlatformAccelerator('Alt+Shift+Command+=', 'Ctrl+Shift+Alt+=', platform) } : {}), registerAccelerator: false, click: () => sendCommand('interface-scale-in') },
@@ -262,12 +270,18 @@ export function buildSketchMenus({
         { label: 'Fit', click: () => sendCommand('sketch-width-fit') },
         { label: 'Fill', click: () => sendCommand('sketch-width-fill') },
         { label: 'Relative', click: () => sendCommand('sketch-width-relative') },
+        { type: 'separator' },
+        { label: 'Size to Fit', click: () => sendCommand('fit-frame-width') },
+        { label: 'Size to Fill', click: () => sendCommand('size-to-fill-width') },
       ] },
       { label: 'Height', submenu: [
         { label: 'Fixed', click: () => sendCommand('sketch-height-fixed') },
         { label: 'Fit', click: () => sendCommand('sketch-height-fit') },
         { label: 'Fill', click: () => sendCommand('sketch-height-fill') },
         { label: 'Relative', click: () => sendCommand('sketch-height-relative') },
+        { type: 'separator' },
+        { label: 'Size to Fit', click: () => sendCommand('fit-frame-height') },
+        { label: 'Size to Fill', click: () => sendCommand('size-to-fill-height') },
       ] },
       { label: 'Create Component', accelerator: crossPlatformAccelerator('CmdOrCtrl+Y', 'CmdOrCtrl+Alt+K', platform), registerAccelerator: false, click: () => sendCommand('create-component') },
       { label: 'Component', submenu: [

@@ -1,4 +1,5 @@
 import type { CanvasProps } from './canvas-props'
+import { prototypeCanvasInteractions, removePrototypeCanvasAction } from './prototype'
 import { useLazyRef } from './use-lazy-ref'
 import { isEffectivelyLocked } from './layer-lock'
 import { blurStopOffset } from './blur-settings'
@@ -109,6 +110,7 @@ import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pending
 
 import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
+import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
 import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, selectionChromeLocalBounds, vectorPointSnaps, type LiveGeometryPatch, type ResizeDimensionMatch } from './canvas-view'
 import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
@@ -1251,12 +1253,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (!Number.isInteger(eventIdx) || !Number.isInteger(actionIdx)) return
         event.preventDefault(); event.stopPropagation()
         editor.change(interfacePreference.getSnapshot().locale === 'en' ? 'Remove prototype link' : '删除原型连线', draft => {
-          const list = draft.prototype?.interactions[sourceId]
-          const ev = list?.[eventIdx]
-          if (!ev) return
-          ev.actions.splice(actionIdx, 1)
-          if (!ev.actions.length) list!.splice(eventIdx, 1)
-          if (!list!.length) delete draft.prototype!.interactions[sourceId]
+          removePrototypeCanvasAction(draft, sourceId, eventIdx, actionIdx, true)
         })
         setSelectedLinkId(null)
       }
@@ -1545,7 +1542,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   [sketchInteraction, entries, state.doc])
   const links = useMemo(() => {
     if (!figmaPrototype && !sketchInteraction) return []
-    return prototypeLinks(state.doc, state.page, entries)
+    return prototypeLinks(state.doc, state.page, entries, figmaPrototype)
   }, [figmaPrototype, sketchInteraction, state.doc, state.page, entries, uiMode, sketchFrameOrder])
   const gridFrameId = state.selection.length === 1 && state.doc.nodes[state.selection[0]]?.kind === 'frame' &&
     state.doc.nodes[state.selection[0]].layout?.mode === 'grid' ? state.selection[0] : undefined
@@ -2380,6 +2377,23 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if(utility.preview){const preview=utility.preview;return kernelLayout({...state.doc,schemaVersion:Math.max(10,state.doc.schemaVersion) as typeof state.doc.schemaVersion,fonts:previewFonts,nodes:{...state.doc.nodes,...Object.fromEntries(preview.nodes.map(n=>[n.id,n]))},pages:state.doc.pages.map(p=>p.id===state.page?{...p,children:[...p.children,preview.root]}:p)})}
     return !drawingPreview?state.doc:withPreviewNode(state.doc,state.page,drawingPreview,drawingPreview.kind==='slice'?10:2)
   },[state.doc,state.page,drawingPreview,utility.preview,textEdit,textPreview,previewFonts])
+  useLayoutEffect(() => {
+    if (!textEdit || textPreview?.node.id !== textEdit) {
+      clearLiveTextGeometry(editor)
+      return
+    }
+    const resolved = renderedDocument.nodes[textEdit]
+    if (!resolved) return
+    setLiveTextGeometry(editor, {
+      nodeId: textEdit,
+      session: editor.sessionGeneration,
+      page: state.page,
+      documentId: state.doc.id,
+      width: resolved.width,
+      height: resolved.height,
+      transform: resolved.transform,
+    })
+  }, [editor, textEdit, textPreview, renderedDocument, state.page, state.doc.id])
   const exactOverlayMatches = editPreviewVisible || (presentationScopeMatches && presented.document === renderedDocument)
   // Small SDR pages can show the committed node through CanvasEditPreview
   // before the raster handoff. Painting it twice would darken markers.
@@ -7156,7 +7170,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (!link) return null
         const parts = link.id.split(':')
         const actionIdx = Number(parts.pop()), eventIdx = Number(parts.pop()), sourceId = parts.join(':')
-        const interaction = state.doc.prototype?.interactions[sourceId]?.[eventIdx]
+        const interaction = prototypeCanvasInteractions(state.doc, sourceId, figmaPrototype)?.[eventIdx]
         const action = interaction?.actions[actionIdx]
         if (!interaction || !action) return null
         return <CanvasPrototypeInteractionPopover

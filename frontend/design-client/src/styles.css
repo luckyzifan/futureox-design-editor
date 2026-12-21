@@ -212,6 +212,65 @@
 .text-style-panel label:not(.labeled-select) > .menu-select-trigger {
   flex: 0 1 auto;
 }
+.text-path-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.text-path-controls .number-field {
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 8px;
+}
+.text-path-controls .number-field > .number-scrub {
+  flex: 1 1 auto;
+  min-width: max-content;
+  overflow: visible;
+  text-overflow: clip;
+}
+.text-path-controls .number-field input {
+  flex: 0 0 64px;
+  width: 64px;
+  min-width: 48px;
+  text-align: right;
+}
+.text-path-controls .text-path-reverse-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+  font-size: 11px;
+  color: var(--workspace-text);
+  cursor: pointer;
+}
+.text-path-controls .text-path-reverse-row input[type="checkbox"] {
+  margin: 0;
+  flex: none;
+}
+.text-path-controls .text-path-detach-btn {
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+}
+.text-path-controls .text-path-detach-btn:hover:not(:disabled) {
+  background: var(--workspace-hover);
+}
+.rich-text-format-underline {
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+}
+.rich-text-format-strike {
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
 .canvas-text-error {
   position: absolute;
   z-index: 25;
@@ -5150,9 +5209,11 @@ input[type="checkbox"][role="switch"]:disabled {
   padding: 0 1px;
 }
 .asset-source-filter {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  margin-left: auto;
+  width: 100%;
+  margin: 0 0 8px;
+  box-sizing: border-box;
 }
 .asset-source-filter select,
 .sketch-insert-source select {
@@ -5164,8 +5225,9 @@ input[type="checkbox"][role="switch"]:disabled {
   background: var(--workspace-field);
   color: var(--workspace-text);
 }
-.asset-source-filter .app-select { max-width: 100%; }
+.asset-source-filter .app-select { width: 100%; max-width: 100%; min-width: 0; }
 .asset-source-filter .app-select-trigger {
+  width: 100%;
   height: 24px;
   min-height: 24px;
   padding: 0 6px;
@@ -5192,11 +5254,43 @@ input[type="checkbox"][role="switch"]:disabled {
 .sketch-insert-hide-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-start;
+  gap: 8px;
   margin-top: 8px;
   font-size: 11px;
   color: var(--workspace-muted);
   cursor: pointer;
+}
+.sketch-insert-hide-toggle input[type="checkbox"] {
+  flex: none;
+  margin: 0;
+}
+.sketch-offset-path-panel {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 8px;
+  background: var(--workspace-field);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sketch-offset-path-panel[data-active-tool="true"] {
+  border-color: var(--workspace-accent);
+  background: color-mix(in srgb, var(--workspace-accent) 7%, var(--workspace-panel));
+}
+.sketch-offset-path-panel > legend {
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--workspace-text);
+}
+.sketch-offset-path-panel .sketch-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  font-size: 11.5px;
 }
 
 /* Windows High Contrast (forced-colors) chrome legibility while keeping

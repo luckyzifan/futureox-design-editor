@@ -133,3 +133,73 @@ test('#3208 Linux prototype preview window opens frameless (no OS native titleba
   assert.equal(seenOptions[0].opts.autoHideMenuBar, true)
   assert.equal(seenOptions[0].opts.webPreferences.v8CacheOptions, 'bypassHeatCheck')
 })
+
+test('#4687 prototype preview window syncs sketchAppearance and validated backgroundColor across open, update, and system theme', async () => {
+  const seenOptions = [], handlers = new Map()
+  let child
+  const parent = {
+    isDestroyed: () => false, show() {},
+    webContents: { mainFrame: { url: APP_URL }, send() {} },
+  }
+  const nativeTheme = { shouldUseDarkColors: false }
+  const host = createPrototypeWindow({
+    nativeTheme,
+    session: { fromPartition: () => ({
+      setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, on() {},
+      protocol: { handle() {} }, webRequest: { onBeforeRequest() {} },
+    }) },
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+    shell: { async openExternal() {} },
+    BrowserWindow: class extends EventEmitter {
+      constructor(opts) {
+        super()
+        child = this
+        this.options = opts
+        this.backgroundColors = [opts.backgroundColor]
+        seenOptions.push(opts)
+        this.webContents = Object.assign(new EventEmitter(), {
+          mainFrame: {}, send() {}, setIgnoreMenuShortcuts() {}, setWindowOpenHandler() {},
+        })
+      }
+      destroyed = false
+      isDestroyed() { return this.destroyed }
+      isMinimized() { return false }
+      loadURL(url) { this.webContents.mainFrame.url = url }
+      show() {}
+      setBackgroundColor(color) { this.backgroundColors.push(color) }
+      destroy() { this.destroyed = true; this.emit('closed') }
+    },
+    getWindow: () => parent, isSketch: () => true,
+  })
+  const base = { owner: randomUUID(), revision: 1, page: 'p', start: 'a', selection: 'a',
+    follow: true, floating: false, locale: 'zh-CN', snapshot: '{}' }
+
+  await assert.rejects(host.open({ ...base, sketchAppearance: 'neon' }), /Unsupported Sketch appearance/)
+
+  await host.open({ ...base, sketchAppearance: 'dark' })
+  const sender = { sender: child.webContents, senderFrame: child.webContents.mainFrame }
+  const read = handlers.get('design-prototype:read')
+  assert.equal(seenOptions[0].backgroundColor, '#191919')
+  assert.equal(read(sender, null).sketchAppearance, 'dark')
+
+  assert.throws(() => host.update({ ...base, sketchAppearance: 'midnight', snapshot: undefined }), /Unsupported Sketch appearance/)
+
+  host.update({ ...base, sketchAppearance: 'light', snapshot: undefined })
+  assert.equal(read(sender, 1).sketchAppearance, 'light')
+  assert.equal(child.backgroundColors.at(-1), '#eeeeef')
+
+  nativeTheme.shouldUseDarkColors = true
+  host.update({ ...base, sketchAppearance: 'system', snapshot: undefined })
+  assert.equal(read(sender, 1).sketchAppearance, 'system')
+  assert.equal(child.backgroundColors.at(-1), '#191919')
+
+  host.close()
+  await host.open({ ...base, owner: randomUUID(), sketchAppearance: 'system' })
+  assert.equal(seenOptions[1].backgroundColor, '#191919')
+  host.close()
+
+  nativeTheme.shouldUseDarkColors = false
+  await host.open({ ...base, owner: randomUUID(), sketchAppearance: 'system' })
+  assert.equal(seenOptions[2].backgroundColor, '#eeeeef')
+  host.close()
+})

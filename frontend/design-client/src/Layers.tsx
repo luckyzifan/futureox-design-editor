@@ -333,6 +333,42 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const findWasOpen = useRef(false)
   const findDocument = useRef({ editor, session: renderSession, id: s.doc.id, uiMode })
   const searchField = useRef<HTMLInputElement>(null), searchToggle = useRef<HTMLButtonElement>(null)
+  const filterDetailsRef = useRef<HTMLDetailsElement>(null)
+  const [filterPopoverOpen, setFilterPopoverOpen] = useState(false)
+  useEffect(() => {
+    if (uiMode !== 'sketch') setFilterPopoverOpen(false)
+  }, [uiMode, editor.sessionGeneration])
+  useEffect(() => {
+    if (!filterPopoverOpen) return
+    const close = (focusSummary: boolean) => {
+      const details = filterDetailsRef.current
+      if (!details?.open) { setFilterPopoverOpen(false); return }
+      details.open = false
+      setFilterPopoverOpen(false)
+      if (focusSummary) details.querySelector('summary')?.focus()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      const details = filterDetailsRef.current
+      if (!details?.open) return
+      if (document.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
+      event.preventDefault()
+      event.stopPropagation()
+      close(true)
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      const details = filterDetailsRef.current
+      if (!details?.open) return
+      if (event.target instanceof Node && details.contains(event.target)) return
+      close(false)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+    }
+  }, [filterPopoverOpen])
   const [revealSerial, setRevealSerial] = useState(0)
   const expansion = useMemo(() => ({ rootFramesOpen: uiMode === 'sketch', overrides: disclosure[uiMode] }), [disclosure, uiMode])
   const rowHeight = uiMode === 'sketch' ? 25 : 32
@@ -1742,16 +1778,21 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       </div>
       {uiMode === 'sketch' && <div className="sketch-layer-search" role="search" aria-label={text.searchLayers}>
         <div className="layer-search">
-          <details className="sketch-layer-filters" onBlur={event => {
+          <details ref={filterDetailsRef} className="sketch-layer-filters" onToggle={event => {
+            setFilterPopoverOpen(event.currentTarget.open)
+          }} onBlur={event => {
             // Clicking the popover's own padding blurs to the document body.
             // Keep it open while the pointer is still over the control.
-            if (!event.currentTarget.contains(event.relatedTarget) && !event.currentTarget.matches(':hover'))
+            if (!event.currentTarget.contains(event.relatedTarget) && !event.currentTarget.matches(':hover')) {
               event.currentTarget.open = false
+              setFilterPopoverOpen(false)
+            }
           }} onKeyDown={event => {
             if (event.key !== 'Escape' || !event.currentTarget.open) return
             event.preventDefault()
             event.stopPropagation()
             event.currentTarget.open = false
+            setFilterPopoverOpen(false)
             event.currentTarget.querySelector('summary')?.focus()
           }}>
             <summary aria-label={filterLabel} title={filterLabel} data-active={activeTypeFilters || undefined}>
@@ -1760,7 +1801,8 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
             <div className="sketch-layer-filter-options" role="group" aria-label={filterLabel}>
               {SKETCH_LAYER_FILTERS.map(([key, zh, en]) => <button key={key} type="button"
                 className="sketch-layer-filter-pill" data-layer-filter={key} aria-pressed={typeFilters.has(key)}
-                onClick={() => {
+                onClick={event => {
+                  event.currentTarget.focus({ preventScroll: true })
                   setTypeFilters(previous => {
                     const next = new Set(previous)
                     if (next.has(key)) next.delete(key)

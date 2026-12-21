@@ -185,94 +185,7 @@ pub(crate) use sketch_styles::{
     sketch_style_miter_limit, sketch_vertical_alignment,
 };
 #[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-fn repeated_archive_image_references_share_exact_encoded_bytes() {
-    let mut image = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-        2,
-        2,
-        image::Rgba([16, 128, 240, 255]),
-    ))
-    .write_to(&mut image, image::ImageFormat::Png)
-    .unwrap();
-    let bytes = image.into_inner();
-    let files = BTreeMap::from([("images/asset".into(), bytes.clone())]);
-    let page = json!({"_class":"page","do_objectID":"p","name":"p","layers":[
-        {"_class":"bitmap","do_objectID":"a","name":"a","frame":{"x":0,"y":0,"width":2,"height":2},"image":{"_ref":"asset"}},
-        {"_class":"bitmap","do_objectID":"b","name":"b","frame":{"x":4,"y":0,"width":2,"height":2},"image":{"_ref":"images/asset"}}
-    ]});
-    let result = import_sketch_source_parts(
-        &files,
-        &json!({"version":136}),
-        &json!({"pages":[{"_ref":"pages/p"}]}),
-        &BTreeMap::from([("p".into(), page)]),
-    )
-    .unwrap();
-    let a = result
-        .document
-        .nodes
-        .values()
-        .find(|n| n.name == "a")
-        .unwrap()
-        .fills[0]
-        .image
-        .as_ref()
-        .unwrap();
-    let b = result
-        .document
-        .nodes
-        .values()
-        .find(|n| n.name == "b")
-        .unwrap()
-        .fills[0]
-        .image
-        .as_ref()
-        .unwrap();
-    assert!(std::sync::Arc::ptr_eq(a, b));
-    assert_eq!(a.as_ref(), image_data_uri(&bytes));
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-fn classic_tiff_bitmap_bytes_keep_a_tiff_data_uri() {
-    let bytes = b"II*\x00\x08\x00\x00\x00".to_vec();
-    assert!(image_data_uri(&bytes).starts_with("data:image/tiff;base64,"));
-    assert_eq!(sniff_image_mime(b"MM\x00*"), "image/tiff");
-    assert_eq!(sniff_image_mime(b"GIF89a"), "image/gif");
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-fn parsed_source_size_bound_falls_back_without_changing_escaped_entry_limit() {
-    let pages = BTreeMap::from([(
-        "p".into(),
-        json!({"_class":"page","do_objectID":"p","name":"p","layers":[]}),
-    )]);
-    let mut document =
-        json!({"pages":[{"_ref":"pages/p"}],"unknownSourceSizeProbe":"x".repeat(12*1024*1024)});
-    assert!(source_size::upper_bound(&document, 64 * 1024 * 1024).is_some());
-    assert!(
-        import_sketch_source_parts(&BTreeMap::new(), &json!({"version":136}), &document, &pages)
-            .is_ok()
-    );
-    // Eleven MiB of controls serialize beyond the unchanged64MiBentry cap.
-    document["unknownSourceSizeProbe"] = json!("\0".repeat(11 * 1024 * 1024));
-    assert!(
-        import_sketch_source_parts(&BTreeMap::new(), &json!({"version":136}), &document, &pages)
-            .is_err()
-    );
-    // The numeric bound can still overestimate an otherwise valid entry.
-    // Keep the original exact-count fallback at the real admission boundary.
-    document["unknownSourceSizeProbe"] = json!("");
-    document["numberProbe"] = json!(0.5);
-    let overhead = serde_json::to_vec(&document).unwrap().len();
-    document["unknownSourceSizeProbe"] = json!("x".repeat(64 * 1024 * 1024 - overhead - 1));
-    assert!(source_size::upper_bound(&document, 64 * 1024 * 1024).is_none());
-    assert!(
-        import_sketch_source_parts(&BTreeMap::new(), &json!({"version":136}), &document, &pages)
-            .is_ok()
-    );
-}
+mod archive_image_tests;
 
 /// Read the encoded extent without decoding/allocating the bitmap. Sampling
 /// still uses the ordinary image admission and decoder in the renderer.
@@ -1890,7 +1803,17 @@ impl<'a> Importer<'a> {
                 1 => crate::layout::Flow::Vertical,
                 _ => crate::layout::Flow::Horizontal,
             };
-            let justify = |code: i64| match code {
+            let justify_main = |code: i64| match code {
+                // Official Sketch 2026.4.2 uses signed overflow alignment for
+                // Stack Center (1) and End (2) rather than leading-edge clamp (#4616).
+                1 => crate::layout::Align::UnsafeCenter,
+                2 => crate::layout::Align::UnsafeEnd,
+                3 => crate::layout::Align::SpaceBetween,
+                4 => crate::layout::Align::SpaceAround,
+                5 => crate::layout::Align::SpaceEvenly,
+                _ => crate::layout::Align::Start,
+            };
+            let justify_wrap = |code: i64| match code {
                 1 => crate::layout::Align::Center,
                 2 => crate::layout::Align::End,
                 3 => crate::layout::Align::SpaceBetween,
@@ -1901,8 +1824,8 @@ impl<'a> Importer<'a> {
             let wrap = bool_at(group_layout, "wrappingEnabled");
             let align_code = f64_at(group_layout, "alignItems");
             let align = match align_code as i64 {
-                1 => crate::layout::Align::Center,
-                2 => crate::layout::Align::End,
+                1 => crate::layout::Align::UnsafeCenter,
+                2 => crate::layout::Align::UnsafeEnd,
                 3 if align_code == 3. && !wrap => crate::layout::Align::Stretch,
                 _ => crate::layout::Align::Start,
             };
@@ -1911,9 +1834,6 @@ impl<'a> Importer<'a> {
                 Some(1) => Some(crate::layout::StackingOrder::LastOnTop),
                 _ => None,
             };
-            // Sketch stacks keep overflowing lines on the leading edge for
-            // both wrapped and unwrapped center/end. Allow-overflow is a
-            // Figma alignment; a saved hint must not place children outside.
             node.layout = Some(Box::new(crate::layout::Layout {
                 mode,
                 gap: f64_at(group_layout, "allGuttersGap"),
@@ -1936,40 +1856,42 @@ impl<'a> Importer<'a> {
                 },
                 borders_affect_layout: bool_at(group_layout, "bordersAffectLayout"),
                 stacking_order,
-                justify: justify(f64_at(group_layout, "justifyContent") as i64),
+                justify: justify_main(f64_at(group_layout, "justifyContent") as i64),
                 // Lines and items have separate cross-axis alignments. Older
                 // archives omit alignContent and retain their existing fallback.
                 sketch_wrap_alignment: group_layout["alignContent"]
                     .as_i64()
                     .filter(|code| (wrap || *code != 0) && (0..=5).contains(code))
-                    .map(justify),
+                    .map(justify_wrap),
                 align,
                 ..crate::layout::Layout::default()
             }));
-            // Our own archives keep the overflow intent Sketch cannot express:
-            // a native center/end clamps to the leading edge once the stack
-            // content overflows its frame. Restore only the two unsafe
-            // variants, and only while the archived code still agrees, so an
-            // edit made in Sketch keeps winning (#3776).
+            let mut is_figma_stack = false;
+            // Our own archives record Figma-specific stack semantics (such as
+            // safe leading-edge Center/End clamping or Figma overflow rules)
+            // only while the archived native Sketch code still matches, so any
+            // subsequent edit made in Sketch itself wins (#3776, #4616).
             if let Some(saved) =
                 layer.pointer("/userInfo/com.futureox.design-kernel/stackAlignment")
                 && let Some(layout) = node.layout.as_mut()
             {
+                let justify_code = f64_at(group_layout, "justifyContent") as i64;
                 let restore = |code: i64, value: Option<&Value>| match value.and_then(|value| {
                     serde_json::from_value::<crate::layout::Align>(value.clone()).ok()
                 }) {
+                    Some(crate::layout::Align::Center) if code == 1 => {
+                        Some(crate::layout::Align::Center)
+                    }
                     Some(crate::layout::Align::UnsafeCenter) if code == 1 => {
                         Some(crate::layout::Align::UnsafeCenter)
                     }
+                    Some(crate::layout::Align::End) if code == 2 => Some(crate::layout::Align::End),
                     Some(crate::layout::Align::UnsafeEnd) if code == 2 => {
                         Some(crate::layout::Align::UnsafeEnd)
                     }
                     _ => None,
                 };
-                if let Some(next) = restore(
-                    f64_at(group_layout, "justifyContent") as i64,
-                    saved.get("justify"),
-                ) {
+                if let Some(next) = restore(justify_code, saved.get("justify")) {
                     layout.justify = next;
                 }
                 if let Some(next) = restore(align_code as i64, saved.get("align")) {
@@ -1984,6 +1906,13 @@ impl<'a> Importer<'a> {
                         layout.sketch_wrap_alignment = None;
                     }
                 }
+                if saved.get("figmaStack").and_then(Value::as_bool) == Some(true) {
+                    is_figma_stack = true;
+                }
+            }
+            if !is_figma_stack {
+                node.bindings
+                    .insert(SKETCH_STACK_LAYOUT.into(), "true".into());
             }
         } else if let Some(group_layout) = layer.get("groupLayout")
             && matches!(
@@ -3770,7 +3699,10 @@ impl<'a> Importer<'a> {
                                 }
                                 _ => None,
                             }
-                            .filter(|n| (0. ..=1.).contains(n))
+                            .filter(|n| {
+                                n.is_finite()
+                                    && (0. ..=crate::layout::MAX_RELATIVE_RATIO).contains(n)
+                            })
                         } else {
                             None
                         };
@@ -3861,21 +3793,28 @@ impl<'a> Importer<'a> {
                     );
                 }
             }
-            // Sketch 2026.3 stack min/max bounds live on the layer, not inside
-            // flexItem. Missing axes are unconstrained.
+            // Sketch 2026.3+ stack min/max bounds live on the layer as NSSize
+            // strings "{w, h}" (0 = unconstrained per axis). Also accept legacy
+            // JSON objects {"width", "height"} from older Futureox archives (#4615).
             for (key, is_min) in [("minSize", true), ("maxSize", false)] {
-                let Some(value) = layer.get(key).filter(|value| value.is_object()) else {
+                let Some(value) = layer.get(key) else {
                     continue;
                 };
-                let size = |axis: &str, floor: f64, ceiling: f64| {
-                    value
-                        .get(axis)
-                        .and_then(Value::as_f64)
-                        .filter(|n| n.is_finite() && *n >= 0. && *n <= ceiling)
-                        .map(|n| n.max(floor))
+                let (width, height) = if let Some([w, h]) = sketch_point(value) {
+                    let valid = |n: f64| (n.is_finite() && n > 0. && n <= 1e7).then(|| n.max(0.01));
+                    (valid(w), valid(h))
+                } else if value.is_object() {
+                    let size = |axis: &str| {
+                        value
+                            .get(axis)
+                            .and_then(Value::as_f64)
+                            .filter(|n| n.is_finite() && *n >= 0. && *n <= 1e7)
+                            .map(|n| n.max(0.01))
+                    };
+                    (size("width"), size("height"))
+                } else {
+                    continue;
                 };
-                let width = size("width", if is_min { 0.01 } else { 0.01 }, 1e7);
-                let height = size("height", if is_min { 0.01 } else { 0.01 }, 1e7);
                 if width.is_none() && height.is_none() {
                     continue;
                 }
@@ -3889,10 +3828,10 @@ impl<'a> Importer<'a> {
                     }
                 } else {
                     if let Some(value) = width {
-                        sizing.max_width = value;
+                        sizing.max_width = value.max(sizing.min_width);
                     }
                     if let Some(value) = height {
-                        sizing.max_height = value;
+                        sizing.max_height = value.max(sizing.min_height);
                     }
                 }
             }

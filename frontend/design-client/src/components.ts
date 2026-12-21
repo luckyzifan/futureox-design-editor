@@ -1650,8 +1650,20 @@ export function remapReferences(
     }
   }
 }
-export function variantSet(d: DesignDocument, ids: string[], page: string, locale?: 'en' | 'zh-CN', destination?: { parentId?: string; index?: number }): string {
+const VARIANT_COPY = {
+  'zh-CN': { setSuffix: '组件集', axis: '状态', initial: '默认', variantPrefix: '变体 ' },
+  en: { setSuffix: 'Component set', axis: 'State', initial: 'Default', variantPrefix: 'Variant ' },
+} as const
+export function variantSet(
+  d: DesignDocument,
+  ids: string[],
+  page: string,
+  locale?: 'en' | 'zh-CN',
+  destination?: { parentId?: string; index?: number; uiLocale?: 'en' | 'zh-CN' },
+): string {
   const sketch = !!locale
+  const uiLocale: 'en' | 'zh-CN' = destination?.uiLocale ?? locale ?? 'zh-CN'
+  const copy = VARIANT_COPY[uiLocale]
   if (!ids.length || ids.some((id) => !d.nodes[id]?.component)) throw new Error('请选择主组件')
   const parents = allParents(d)
   const parent = destination?.parentId ?? parents.get(ids[0]) ?? page
@@ -1677,7 +1689,8 @@ export function variantSet(d: DesignDocument, ids: string[], page: string, local
     left = sketch ? SKETCH_SECTION_PADDING : 24, top = sketch ? SKETCH_SECTION_PADDING : 48,
     set = node('section', 0, 0, b.width + 2 * left, b.height + top + left)
   const naming = sketch ? sketchVariantNames(ids.map(id => d.nodes[id].name), locale === 'en') : undefined
-  set.name = naming?.name ?? `${d.nodes[ids[0]].name} 组件集`
+  const baseName = d.nodes[ids[0]].name.trim()
+  set.name = naming?.name ?? (baseName ? `${baseName} ${copy.setSuffix}` : copy.setSuffix)
   set.fills = []
   set.componentSet = true
   set.transform = multiply(inverse(pm), translate(b.x - left, b.y - top))
@@ -1702,7 +1715,7 @@ export function variantSet(d: DesignDocument, ids: string[], page: string, local
   ids.forEach((id, i) => {
     d.nodes[id].transform = multiply(invWm, worldMatrix(d, id, parents))
     if (naming) d.nodes[id].name = Object.values(naming.properties[i]).join('/')
-    d.nodes[id].component!.variants = naming?.properties[i] ?? { 状态: i === 0 ? '默认' : `变体 ${i + 1}` }
+    d.nodes[id].component!.variants = naming?.properties[i] ?? { [copy.axis]: i === 0 ? copy.initial : `${copy.variantPrefix}${i + 1}` }
     if (!d.nodes[id].mask) delete d.nodes[id].maskChain
   })
   set.children = [...ids]
@@ -1762,48 +1775,49 @@ export function variantSet(d: DesignDocument, ids: string[], page: string, local
   }
   return set.id
 }
-export function addVariant(d: DesignDocument, id: string, page: string, locale?: 'en' | 'zh-CN') {
+export function addVariant(d: DesignDocument, id: string, page: string, locale?: 'en' | 'zh-CN', uiLocale?: 'en' | 'zh-CN') {
   const sketch = !!locale
-  const setId = family(d, id)?.id || variantSet(d, [id], page, locale)
+  const copy = VARIANT_COPY[uiLocale ?? locale ?? 'zh-CN']
+  const setId = family(d, id)?.id || variantSet(d, [id], page, locale, uiLocale ? { uiLocale } : undefined)
   stampKeys(d, id)
-  const copy = cloneTree(d, id),
-    n = d.nodes[copy],
+  const copyNode = cloneTree(d, id),
+    n = d.nodes[copyNode],
     set = d.nodes[setId],
-    axis = Object.keys(n.component!.variants)[0] || (sketch ? 'Property 1' : '状态')
+    axis = Object.keys(n.component!.variants)[0] || (sketch ? 'Property 1' : copy.axis)
   if (!n.mask) delete n.maskChain
-  // Propagate set-level property target bindings from source variant `id` to cloned variant `copy`.
+  // Propagate set-level property target bindings from source variant `id` to cloned variant `copyNode`.
   if (set.componentSetProperties) {
-    const copyTargets = templateMap(d, copy)
+    const copyTargets = templateMap(d, copyNode)
     for (const prop of Object.values(set.componentSetProperties)) {
       const srcKeys = prop.variantTargets?.[id]
       if (!srcKeys?.length) continue
       const matching = srcKeys.filter(k => copyTargets.has(k))
       if (matching.length) {
-        prop.variantTargets = { ...prop.variantTargets, [copy]: matching }
+        prop.variantTargets = { ...prop.variantTargets, [copyNode]: matching }
       }
     }
   }
   if (sketch) {
-    if (!retainSketchVariantCopy(d,set,id,copy,page,locale==='en')) {
+    if (!retainSketchVariantCopy(d,set,id,copyNode,page,locale==='en')) {
       const values = n.component!.variants
       const taken = new Set(variantMembers(d,set).map(child => d.nodes[child].component!.variants[axis]))
       values[axis] = nextSketchVariantValue(values[axis] || 'Value 1', taken)
       n.name = Object.values(values).join('/')
     }
     const section = d.nodes[allParents(d).get(id) ?? setId] ?? set
-    section.children.push(copy)
-    tileSketchSection(d, section.id, [copy])
-    return copy
+    section.children.push(copyNode)
+    tileSketchSection(d, section.id, [copyNode])
+    return copyNode
   }
   let index = set.children.length + 1
-  while (variantMembers(d,set).some((id) => d.nodes[id].component!.variants[axis] === `变体 ${index}`))
+  while (variantMembers(d,set).some((memberId) => d.nodes[memberId].component!.variants[axis] === `${copy.variantPrefix}${index}`))
     index++
-  n.component!.variants[axis] = `变体 ${index}`
-  n.name = `${d.nodes[id].name} / 变体 ${index}`
+  n.component!.variants[axis] = `${copy.variantPrefix}${index}`
+  n.name = `${d.nodes[id].name} / ${copy.variantPrefix}${index}`
   n.transform[4] += n.width + 32
   set.width = Math.max(set.width, n.transform[4] + n.width + 24)
-  set.children.push(copy)
-  return copy
+  set.children.push(copyNode)
+  return copyNode
 }
 /** A copied variant member stays a main component inside its owning set. Give it
  * a unique variant combination/name and carry set-property target bindings so

@@ -1058,7 +1058,7 @@ register('set-interface-locale', async value => {
   return { status: 'ok' }
 }, false)
 const prototypeWindow = createPrototypeWindow({
-  session, BrowserWindow, ipcMain, shell, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
+  session, BrowserWindow, ipcMain, shell, nativeTheme, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
   root: rendererRoot, preload: path.join(here, 'prototype-preload.cjs'), mime: MIME,
 })
 const assistantWindow = createAssistantWindow({
@@ -1287,14 +1287,29 @@ register('pet-configure', mode => getPetHost().configure(mode), false)
 register('pet-event', event => petHost ? petHost.event(event) : { ok: true, accepted: false }, false)
 // Renderer appearance is presentation-only. The host validates it and owns
 // `nativeTheme.themeSource`; no renderer value can select another theme API.
+const appearanceState = () => ({
+  shouldUseDarkColors: nativeTheme?.shouldUseDarkColors === true,
+  themeSource: nativeTheme?.themeSource === 'light' || nativeTheme?.themeSource === 'dark' ? nativeTheme.themeSource : 'system',
+})
+const broadcastAppearance = () => {
+  const payload = appearanceState()
+  const targets = typeof BrowserWindow?.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : (window ? [window] : [])
+  for (const target of targets) {
+    if (target && !target.isDestroyed()) {
+      target.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
+      target.webContents?.send?.('design-desktop:appearance-updated', payload)
+    }
+  }
+  return payload
+}
+register('appearance-get', () => ({ status: 'ok', ...appearanceState() }), false)
 register('appearance-set', value => {
   if (value !== 'light' && value !== 'dark' && value !== 'system')
     return resultError({ code: 'INVALID' }, interfaceLocale)
   nativeTheme.themeSource = value
-  for (const target of BrowserWindow.getAllWindows()) {
-    if (!target.isDestroyed()) target.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
-  }
-  return { status: 'ok' }
+  const payload = broadcastAppearance()
+  rebuildApplicationMenu()
+  return { status: 'ok', ...payload }
 }, false)
 // Host-owned AC/battery state for render budgets. Only powerMonitor (trusted
 // main process) feeds it; the switch and the state never come from renderers.
@@ -3237,6 +3252,7 @@ async function buildWindow() {
       figmaPropertyLabels,
       figmaReview,
       guidesLocked,
+      appearance: appearanceState().themeSource,
       sendCommand,
     })
     const menu = Menu.buildFromTemplate(buildApplicationMenuTemplate({
@@ -3404,7 +3420,7 @@ else {
       screen.on('display-removed', constrainWindow)
       screen.on('display-metrics-changed', constrainWindow)
       nativeTheme?.on?.('updated', () => {
-        if (window && !window.isDestroyed()) window.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
+        broadcastAppearance()
       })
       refreshWindowsJumpList()
       await createWindow()

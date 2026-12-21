@@ -1880,6 +1880,9 @@ impl Node {
             && self.font_size == other.font_size
             && self.text_style == other.text_style
             && self.text_runs == other.text_runs
+            && self.text_path == other.text_path
+            && self.path_offset == other.path_offset
+            && self.sizing.as_ref().map(|s| s.height) == other.sizing.as_ref().map(|s| s.height)
     }
 }
 

@@ -33,7 +33,14 @@ export function bytesToBase64(bytes: Uint8Array): string {
 /** Decode standard base64 to raw bytes, preferring native Uint8Array.fromBase64 when available. */
 export function base64ToBytes(encoded: string): Uint8Array<ArrayBuffer> {
   const ctor = Uint8Array as typeof Uint8Array & { fromBase64?: (b64: string) => Uint8Array<ArrayBuffer> }
-  if (typeof ctor.fromBase64 === 'function') return ctor.fromBase64(encoded)
+  if (typeof ctor.fromBase64 === 'function') {
+    try { return ctor.fromBase64(encoded) }
+    catch (error) {
+      // The native decoder reports malformed padding as SyntaxError.
+      // Recheck only malformed input with atob to preserve its DOMException.
+      if (!(error instanceof SyntaxError)) throw error
+    }
+  }
   const binary = atob(encoded)
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)

@@ -21,7 +21,7 @@ import type { CommittedEditReceipt, Editor } from '../../engine'
 import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import {
-  defaultLayout, defaultSizing, defaultTextStyle, uid, LAYOUT_GAP_LIMIT,
+  defaultLayout, defaultSizing, defaultTextStyle, stroke, uid, LAYOUT_GAP_LIMIT,
   type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type LayoutGrid, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
 import {
@@ -81,6 +81,7 @@ import {
   type ParsedFigmaExportRow,
 } from './figma-export-settings'
 import { resolvePageInsert } from './figma-page-order'
+import { listSketchSourceOverrides, sketchSourceOverrideExtension, sketchSourceOverrideParams } from './sketch-source-override-plugin'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { SKETCH_FILL_ENABLED_KEY, applySketchFillEnabledAssignment, handleSketchFillHostOp } from './sketch-fills'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
@@ -93,6 +94,7 @@ type Command =
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'exportSettings'; id: string; rows: ParsedFigmaExportRow[] }
   | { type: 'sketchTextSpacing'; id: string; mode: ReturnType<typeof requireSketchTextSpacing> }
+  | { type: 'sketchSourceOverride'; params: ReturnType<typeof sketchSourceOverrideParams> }
   | { type: 'sketchMask'; params: Record<string, unknown> }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'constraintGeometry'; id: string; patch: GroupFitPatch }
@@ -113,7 +115,9 @@ type Command =
   | { type: 'collectionCreate'; id: string; name: string; modes: string[] }
   | { type: 'collectionAddMode'; id: string; mode: string }
   | { type: 'collectionRenameMode'; id: string; mode: string; name: string }
+  | { type: 'collectionRemoveMode'; id: string; mode: string }
   | { type: 'variableCreate'; id: string; name: string; collectionId: string; kind: 'color' | 'number' | 'boolean' | 'string'; values: Record<string, unknown> }
+  | { type: 'variableUpdateMeta'; id: string; description?: string; scopes?: string[]; codeSyntax?: Record<string, string | null> }
   | { type: 'variableSet'; id: string; mode: string; value: unknown }
   | { type: 'variableBind'; nodeId: string; path: string; variableId: string | null }
 
@@ -130,6 +134,10 @@ type Working = {
   layout: AutoLayout | null
   counterAxisLinked: boolean
   sizing: Sizing | null
+  pendingPrimaryAxisSizing?: 'fixed' | 'hug'
+  pendingCounterAxisSizing?: 'fixed' | 'hug'
+  explicitSize?: boolean
+  handleMirroring?: 'NONE' | 'ANGLE' | 'ANGLE_AND_LENGTH'
   constraints: Constraints | null
   textStyle: TextStyle | null
   fontSize: number
@@ -247,7 +255,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
-    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
   ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
@@ -334,6 +342,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const workingPreview = new Map<string, Working>()
   const pageSelections = new Map<string, string[]>()
   const committedStrokePrefs = new Map<string, StrokeStylePrefs>()
+  const committedHandleMirroring = new Map<string, 'NONE' | 'ANGLE' | 'ANGLE_AND_LENGTH'>()
   const modeAliases = new Map<string, Map<string, string>>()
   const pendingExpanded = new Map<string, boolean>()
   const flushedGroupPrecompensated = new Set<string>()
@@ -788,11 +797,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function defaults(kind: Kind, id?: string): Working {
     const [width, height] = CREATE_SIZE[kind] ?? [100, 100]
+    const autoTextSizing = kind === 'text' && !options.sketchCompatibility
+      ? { ...defaultSizing(), width: 'hug' as const, height: 'hug' as const }
+      : null
+    const defaultStrokes = kind === 'line' || kind === 'vector' ? [stroke()] : []
     return {
-      kind, mask: false, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: [], fills: [],
+      kind, mask: false, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: defaultStrokes, fills: [],
       strokePrefs: id ? { ...(committedStrokePrefs.get(id) ?? {}) } : {},
-      layout: null, counterAxisLinked: false, sizing: null, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
+      layout: null, counterAxisLinked: false, sizing: autoTextSizing, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
       fontSize: 28, text: '', italic: false, textDecoration: 'NONE',
+      ...(kind === 'vector' ? { handleMirroring: id ? (committedHandleMirroring.get(id) ?? 'NONE') : 'NONE' } : {}),
     }
   }
   function workingFromNode(id: string, node: DesignNode): Working {
@@ -824,6 +838,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       layout: node.layout ? structuredClone(node.layout) : null,
       counterAxisLinked: counterAxisSpacingLinked(pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument), id),
       sizing: node.sizing ? structuredClone(node.sizing) : null,
+      explicitSize: true,
+      ...(node.kind === 'vector' ? { handleMirroring: committedHandleMirroring.get(id) ?? 'NONE' } : {}),
       constraints: node.constraints ? structuredClone(node.constraints) : null,
       textStyle: node.textStyle ? structuredClone(node.textStyle) : null,
       fontSize: node.fontSize,
@@ -850,7 +866,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     else if (key === 'x') working.transform[4] = finite(value, 'x', -1e7, 1e7)
     else if (key === 'y') working.transform[5] = finite(value, 'y', -1e7, 1e7)
     else if (key === 'rotation') working.transform = withRotation(working.transform, finite(value, 'rotation', -1e6, 1e6))
-    else if (key === 'width') working.width = finite(value, 'width', 0.01, 1e7)
+    else if (key === 'width') { working.width = finite(value, 'width', 0.01, 1e7); working.explicitSize = true }
     else if (key === 'height') {
       if (working.kind === 'line') {
         const h = finite(value, 'height', 0, 1e7)
@@ -858,6 +874,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       } else {
         working.height = finite(value, 'height', 0.01, 1e7)
       }
+      working.explicitSize = true
     } else if (key === 'visible') patch.visible = boolean(value, 'visible')
     else if (key === 'locked') patch.locked = boolean(value, 'locked')
     else if (key === 'opacity') patch.opacity = finite(value, 'opacity', 0, 1)
@@ -1010,17 +1027,42 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         throw new PluginApiError('invalid_kind', `${key} is only available on frames`)
       }
       if (!working.layout) {
-        if (key !== 'layoutMode' && key !== 'horizontalPadding' && key !== 'verticalPadding') {
-          throw new PluginApiError('invalid_value', 'Set layoutMode before other auto-layout properties')
-        }
-        working.layout = defaultLayout()
+        working.layout = key === 'layoutMode'
+          ? defaultLayout()
+          : { ...defaultLayout(), mode: 'none', padding: [0, 0, 0, 0], gap: 0, lineGap: 0 }
       }
       if (key === 'layoutMode') {
         const modes: Record<string, AutoLayout['mode']> = { NONE: 'none', HORIZONTAL: 'horizontal', VERTICAL: 'vertical', GRID: 'grid' }
         const mode = modes[String(value)]
         if (!mode) throw new PluginApiError('unsupported_api', `layoutMode ${String(value)} is not available`)
+        const prevMode = working.layout.mode
         working.layout.mode = mode
         if (mode !== 'horizontal' && working.layout.align === 'baseline') working.layout.align = 'start'
+        if (mode === 'horizontal' || mode === 'vertical') {
+          const horizontal = mode === 'horizontal'
+          const primaryKey = horizontal ? 'width' : 'height'
+          const counterKey = horizontal ? 'height' : 'width'
+          const pendingPrimary = working.pendingPrimaryAxisSizing
+          const pendingCounter = working.pendingCounterAxisSizing
+          const defaultPrimaryHug = prevMode !== 'horizontal' && prevMode !== 'vertical' &&
+            pendingPrimary === undefined && !working.explicitSize && !working.sizing
+          if (pendingPrimary || pendingCounter || defaultPrimaryHug) {
+            working.sizing = { ...(working.sizing ?? defaultSizing()) }
+            if (pendingPrimary) working.sizing[primaryKey] = pendingPrimary
+            else if (defaultPrimaryHug) working.sizing[primaryKey] = 'hug'
+            if (pendingCounter) working.sizing[counterKey] = pendingCounter
+            delete working.pendingPrimaryAxisSizing
+            delete working.pendingCounterAxisSizing
+            patch.sizing = { ...working.sizing }
+          }
+        } else if (mode === 'none' && working.kind !== 'text' && working.sizing && (working.sizing.width === 'hug' || working.sizing.height === 'hug')) {
+          working.sizing = {
+            ...working.sizing,
+            width: working.sizing.width === 'hug' ? 'fixed' : working.sizing.width,
+            height: working.sizing.height === 'hug' ? 'fixed' : working.sizing.height,
+          }
+          patch.sizing = { ...working.sizing }
+        }
       } else if (key === 'gridColumnCount' || key === 'gridRowCount' || key === 'gridColumns' || key === 'gridRows') {
         if (working.layout.mode !== 'grid') {
           throw new PluginApiError('invalid_value', 'Set layoutMode to GRID before editing grid track properties')
@@ -1092,15 +1134,27 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
     } else if (key === 'relativeTransform') working.transform = relativeMatrix(value)
     else if (key === 'primaryAxisSizingMode' || key === 'counterAxisSizingMode') {
-      if (!working.layout || working.layout.mode === 'none') throw new PluginApiError('invalid_value', 'Set layoutMode before axis sizing')
       const mode = String(value) === 'AUTO' ? 'hug' : String(value) === 'FIXED' ? 'fixed' : ''
       if (!mode) throw new PluginApiError('unsupported_api', `${key} ${String(value)} is not available`)
-      const horizontal = working.layout.mode === 'horizontal'
-      const widthAxis = key === 'primaryAxisSizingMode' ? horizontal : !horizontal
-      working.sizing = { ...(working.sizing ?? defaultSizing()) }
-      if (widthAxis) working.sizing.width = mode
-      else working.sizing.height = mode
-      patch.sizing = { ...working.sizing }
+      if (!working.layout || working.layout.mode === 'none' || working.layout.mode === 'grid') {
+        if (key === 'primaryAxisSizingMode') working.pendingPrimaryAxisSizing = mode
+        else working.pendingCounterAxisSizing = mode
+      } else {
+        const horizontal = working.layout.mode === 'horizontal'
+        const widthAxis = key === 'primaryAxisSizingMode' ? horizontal : !horizontal
+        working.sizing = { ...(working.sizing ?? defaultSizing()) }
+        if (widthAxis) working.sizing.width = mode
+        else working.sizing.height = mode
+        patch.sizing = { ...working.sizing }
+      }
+    } else if (key === 'handleMirroring') {
+      if (working.kind !== 'vector') throw new PluginApiError('invalid_kind', 'handleMirroring is only available on vectors')
+      const mirroring = String(value)
+      if (mirroring !== 'NONE' && mirroring !== 'ANGLE' && mirroring !== 'ANGLE_AND_LENGTH') {
+        throw new PluginApiError('invalid_value', `handleMirroring ${mirroring} is not valid`)
+      }
+      working.handleMirroring = mirroring
+      if (nodeId && !_dryRun) committedHandleMirroring.set(nodeId, mirroring)
     } else if (key === 'layoutWrap' || key === 'counterAxisSpacing' || key === 'counterAxisAlignContent') {
       if (!working.layout || working.layout.mode === 'none') throw new PluginApiError('invalid_value', 'Set layoutMode before wrap or counter-axis properties')
       if (key === 'layoutWrap') {
@@ -1199,7 +1253,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (command.type === 'create') {
         const working = defaults(command.kind, command.id)
         const listAssignments = command.kind === 'text'
-          ? [{ key: 'characters', value: '' }, ...command.assignments]
+          ? [
+              { key: 'characters', value: '' },
+              ...(!options.sketchCompatibility ? [{ key: 'textAutoResize', value: 'WIDTH_AND_HEIGHT' }] : []),
+              ...command.assignments,
+            ]
           : command.assignments
         parentById.set(command.id, page)
         const patch = compileAssignments(working, listAssignments, command.id, parentLayoutModeOf(command.id))
@@ -1264,6 +1322,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         working.textStyle = sketchTextSpacingStyle(working, command.mode) ?? null
         synthetic.set(command.id, working)
         ops.push({ method: 'plugin.sketch.textSpacing', params: { id: command.id, mode: command.mode } })
+      } else if (command.type === 'sketchSourceOverride') {
+        ops.push({ method: sketchSourceOverrideExtension.name, params: command.params })
       } else if (command.type === 'sketchMask') {
         ops.push({ method: 'plugin.sketch.setMask', params: command.params })
       } else if (command.type === 'sketchFitGeometry') {
@@ -1359,7 +1419,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       else if (command.type === 'collectionCreate') ops.push({ method: 'collection.create', params: { id: command.id, name: command.name, modes: command.modes, defaultMode: command.modes[0] } })
       else if (command.type === 'collectionAddMode') ops.push({ method: 'collection.addMode', params: { collectionId: command.id, mode: command.mode } })
       else if (command.type === 'collectionRenameMode') ops.push({ method: 'collection.renameMode', params: { collectionId: command.id, mode: command.mode, name: command.name } })
+      else if (command.type === 'collectionRemoveMode') ops.push({ method: 'collection.deleteMode', params: { collectionId: command.id, mode: command.mode } })
       else if (command.type === 'variableCreate') ops.push({ method: 'variable.create', params: { id: command.id, name: command.name, collectionId: command.collectionId, kind: command.kind, values: command.values } })
+      else if (command.type === 'variableUpdateMeta') {
+        const params: Record<string, unknown> = { variableId: command.id }
+        if (command.description !== undefined) params.description = command.description
+        if (command.scopes !== undefined) params.scopes = command.scopes
+        if (command.codeSyntax !== undefined) params.codeSyntax = command.codeSyntax
+        ops.push({ method: 'variable.update', params })
+      }
       else if (command.type === 'variableSet') ops.push({ method: 'variable.setValue', params: { variableId: command.id, mode: command.mode, value: command.value } })
       else if (command.type === 'variableBind') ops.push(command.variableId
         ? { method: 'variable.bind', params: { nodeId: command.nodeId, path: command.path, variableId: command.variableId } }
@@ -1606,8 +1674,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       layoutAlign: sizing?.alignSelf ? (ALIGN_TO_FIGMA[sizing.alignSelf] || 'INHERIT') : 'INHERIT',
       layoutGrow: parentVertical ? (sizing?.height === 'fill' ? 1 : 0) : (sizing?.width === 'fill' ? 1 : 0),
       layoutPositioning: sizing?.absolute ? 'ABSOLUTE' : 'AUTO',
-      primaryAxisSizingMode: axisSizing(layout, sizing, 'primary'),
-      counterAxisSizingMode: axisSizing(layout, sizing, 'counter'),
+      primaryAxisSizingMode: !layout || layout.mode === 'none' || layout.mode === 'grid'
+        ? (workingPreview.get(id)?.pendingPrimaryAxisSizing === 'hug' ? 'AUTO' : 'FIXED')
+        : axisSizing(layout, sizing, 'primary'),
+      counterAxisSizingMode: !layout || layout.mode === 'none' || layout.mode === 'grid'
+        ? (workingPreview.get(id)?.pendingCounterAxisSizing === 'hug' ? 'AUTO' : 'FIXED')
+        : axisSizing(layout, sizing, 'counter'),
+      ...(node.kind === 'vector' ? { handleMirroring: workingPreview.get(id)?.handleMirroring ?? committedHandleMirroring.get(id) ?? 'NONE' } : {}),
       layoutWrap: layout?.wrap ? 'WRAP' : 'NO_WRAP',
       counterAxisSpacing: counterAxisIsLinked ? null : layout?.lineGap ?? 0,
       counterAxisAlignContent: layout?.alignContent === 'space-between' ? 'SPACE_BETWEEN' : 'AUTO',
@@ -1881,7 +1954,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const found = variables[id]
     if (!exposedVariableKind(found.kind)) return null
     const resolvedType = pluginVariableType[found.kind]
-    const info = { id, name: found.name, collectionId: found.collection, resolvedType }
+    const info = {
+      id,
+      name: found.name,
+      description: found.description ?? '',
+      scopes: found.scopes ? [...found.scopes] : ['ALL_SCOPES'],
+      codeSyntax: found.codeSyntax ? { ...found.codeSyntax } : {},
+      collectionId: found.collection,
+      resolvedType,
+    }
     if (!includeValues) return info
     const valuesByMode = Object.fromEntries(Object.entries(found.values).map(([modeName, value]) => {
       if (typeof value === 'object') return [modeName, { type: 'VARIABLE_ALIAS', id: value.alias }]
@@ -2180,6 +2261,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'meta') return {
         pluginId, command: options.command ?? null, editorType: pluginEditorType(mode), mode, fileKey: options.fileKey ?? null,
         currentUser: LOCAL_USER, permissions, parameters, locale: options.locale ?? 'en-US',
+        ...(options.sketchCompatibility ? { sketchCompatibility: true } : {}),
         ...(options.sketchActionContext ? { actionContext: options.sketchActionContext } : {}),
         limits: {
           imageBytes: hostLimits.imageBytes,
@@ -2869,6 +2951,34 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         write: (id, key, value) => write(id, key, value),
       })
       if (sketchFill.handled) return sketchFill.value
+      if (op === 'listSketchSourceOverrides' || op === 'writeSketchSourceOverrideEditable') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        if (op === 'listSketchSourceOverrides') {
+          return listSketchSourceOverrides(stagedView().document, shortText(body.id, 'Symbol Source id', 80))
+        }
+        requireDesignWrite()
+        const params = sketchSourceOverrideParams(body)
+        const current = listSketchSourceOverrides(stagedView().document, params.id).find(row => row.id === params.overrideId)
+        if (current?.editable === params.editable) return null
+        if (commands.length >= PLUGIN_LIMITS.batchOps)
+          throw new PluginApiError('plugin_limit', 'Sketch override edits exceed the plugin edit batch limit')
+        const command: Command = { type: 'sketchSourceOverride', params }
+        api.preview(compile([...commands, command], editor.state.page))
+        commands.push(command)
+        markCommandsDirty()
+        return null
+      }
+      if (op === 'readSketchTextSharedStyle') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const key = shortText(body.id, 'id', 80)
+        const doc = stagedView().document
+        const layer = Object.hasOwn(doc.nodes, key) ? doc.nodes[key] : undefined
+        const id = layer?.kind === 'text' ? layer.styleRefs?.textStyle : undefined
+        const styles = doc.designSystem?.styles
+        const style = id && styles && Object.hasOwn(styles, id) ? styles[id] : undefined
+        if (!id || style?.kind !== 'text') return null
+        return { id, name: style.name, styleType: 'Text' }
+      }
       if (op === 'readSketchTextFragments') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)
@@ -2892,6 +3002,30 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         workingPreview.set(id, workingFromNode(id, preview.document.nodes[id]))
         return null
+      }
+      if (op === 'readSketchExportableLayers') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        const doc = stagedView().document
+        const page = doc.pages.find(p => p.id === id)
+        if (!page) return []
+        const checkBudget = (count: number) => {
+          if (count > hostLimits.findNodes) throw new PluginApiError('plugin_limit', 'Sketch exportable layer search exceeds the plugin node limit')
+        }
+        checkBudget(page.children.length)
+        const stack = [...page.children].reverse()
+        const ids: string[] = []
+        let discovered = stack.length
+        while (stack.length) {
+          const key = stack.pop()!
+          if (!Object.hasOwn(doc.nodes, key)) continue
+          const layer = doc.nodes[key]
+          if (layer.kind === 'slice' || layer.exportSettings?.length) ids.push(key)
+          discovered += layer.children.length
+          checkBudget(discovered)
+          for (let i = layer.children.length - 1; i >= 0; i--) stack.push(layer.children[i])
+        }
+        return ids
       }
       if (op === 'fitSketchGroup') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
@@ -3022,6 +3156,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         write(id, 'width', body.width)
         write(id, 'height', body.height)
+        if (!options.sketchCompatibility && targetWorking.kind === 'text') {
+          write(id, 'textAutoResize', 'NONE')
+        }
         for (const entry of childPatches) {
           ensureRoom()
           const childWorking = cloneWorking(workingForValidation(entry.id))
@@ -3382,6 +3519,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         return null
       }
+      if (op === 'collectionRemoveMode') {
+        const id = shortText(body.id, 'id', 128)
+        const rawMode = shortText(body.mode, 'mode', 80)
+        const currentMode = resolveModeName(id, rawMode)
+        const modes = collectionModes(id)
+        if (!modes.includes(currentMode)) throw new PluginApiError('invalid_value', `Unknown mode ${rawMode}`)
+        ensureRoom()
+        commands.push({ type: 'collectionRemoveMode', id, mode: currentMode })
+        markCommandsDirty()
+        return null
+      }
       if (op === 'collectionDelete') {
         flushQueued()
         execute('collection.delete', { collectionId: shortText(body.id, 'id', 128) }, true)
@@ -3417,6 +3565,47 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'variableRename') {
         flushQueued()
         execute('variable.update', { variableId: shortText(body.id, 'id', 128), name: shortText(body.name, 'name', 200) }, true)
+        return null
+      }
+      if (op === 'variableUpdateMeta') {
+        const id = shortText(body.id, 'id', 128)
+        variableInfoOf(id)
+        const cmd: Extract<Command, { type: 'variableUpdateMeta' }> = { type: 'variableUpdateMeta', id }
+        if (body.description !== undefined) {
+          if (typeof body.description !== 'string' || body.description.length > 4096) {
+            throw new PluginApiError('invalid_value', 'Variable description must be a string up to 4096 characters')
+          }
+          cmd.description = body.description
+        }
+        if (body.scopes !== undefined) {
+          if (!Array.isArray(body.scopes) || body.scopes.some(item => typeof item !== 'string')) {
+            throw new PluginApiError('invalid_value', 'Variable scopes must be an array of scope names')
+          }
+          cmd.scopes = body.scopes as string[]
+        }
+        if (body.codeSyntaxPlatform !== undefined) {
+          const platform = String(body.codeSyntaxPlatform)
+          if (platform !== 'WEB' && platform !== 'ANDROID' && platform !== 'iOS') {
+            throw new PluginApiError('invalid_value', `Unsupported codeSyntax platform ${platform}`)
+          }
+          if (body.removeCodeSyntax === true) {
+            cmd.codeSyntax = { [platform]: null }
+          } else {
+            if (typeof body.codeSyntaxValue !== 'string' || body.codeSyntaxValue.length > 256) {
+              throw new PluginApiError('invalid_value', 'Variable codeSyntax value must be a string up to 256 characters')
+            }
+            cmd.codeSyntax = { [platform]: body.codeSyntaxValue }
+          }
+        }
+        ensureRoom()
+        commands.push(cmd)
+        try { stagedView() }
+        catch (error) {
+          commands.pop()
+          markCommandsDirty()
+          throw error
+        }
+        markCommandsDirty()
         return null
       }
       if (op === 'variableSet') {

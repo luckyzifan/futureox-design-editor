@@ -1,16 +1,75 @@
 import { useSyncExternalStore } from 'react'
+import { desktopBridge } from './desktop'
 import type { DesignDocument } from './model'
 import { useInterfacePreferences } from './interface-preference'
 import { registerPaperPageProjection } from './paper-page-projection'
 import { sketchPageColor } from './sketch-page-color'
 
+type NativeAppearanceEvent = { shouldUseDarkColors: boolean; themeSource: 'system' | 'light' | 'dark' }
+
 const media = () => typeof window === 'undefined' ? undefined : window.matchMedia?.('(prefers-color-scheme: dark)')
-const subscribe = (notify: () => void) => {
-  const query = media()
-  query?.addEventListener?.('change', notify)
-  return () => query?.removeEventListener?.('change', notify)
+
+// Host-owned nativeTheme state (when Electron reports it) takes precedence over
+// matchMedia because Chromium's prefers-color-scheme can lag or miss programmatic
+// nativeTheme.themeSource updates on macOS.
+const listeners = new Set<() => void>()
+let hostSystemDark: boolean | null = null
+let activeCleanup: (() => void) | null = null
+
+function emitAppearanceChange() {
+  for (const listener of listeners) listener()
 }
-const systemIsDark = () => media()?.matches === true
+
+export function applyNativeSystemAppearance(value: NativeAppearanceEvent | { shouldUseDarkColors?: unknown } | null | undefined) {
+  if (!value || typeof value.shouldUseDarkColors !== 'boolean') return
+  if (hostSystemDark === value.shouldUseDarkColors) return
+  hostSystemDark = value.shouldUseDarkColors
+  emitAppearanceChange()
+}
+
+function attachSystemListeners() {
+  if (activeCleanup) return
+  const query = media()
+  const onMediaChange = (event?: MediaQueryListEvent) => {
+    const matches = typeof event?.matches === 'boolean' ? event.matches : media()?.matches === true
+    if (hostSystemDark !== null) hostSystemDark = matches
+    emitAppearanceChange()
+  }
+  query?.addEventListener?.('change', onMediaChange)
+  const legacyListener = query && !query.addEventListener && typeof query.addListener === 'function'
+  if (legacyListener) query.addListener(onMediaChange)
+  const bridge = desktopBridge()
+  let cancelled = false
+  const unsubscribeHost = bridge?.onSystemAppearanceChange?.(value => {
+    if (!cancelled) applyNativeSystemAppearance(value)
+  })
+  if (bridge?.getSystemAppearance) {
+    void bridge.getSystemAppearance().then(
+      result => {
+        if (!cancelled && result.status === 'ok') applyNativeSystemAppearance(result)
+      },
+      () => undefined,
+    )
+  }
+  activeCleanup = () => {
+    cancelled = true
+    query?.removeEventListener?.('change', onMediaChange)
+    if (legacyListener) query?.removeListener?.(onMediaChange)
+    unsubscribeHost?.()
+    hostSystemDark = null
+    activeCleanup = null
+  }
+}
+
+const subscribe = (notify: () => void) => {
+  listeners.add(notify)
+  attachSystemListeners()
+  return () => {
+    listeners.delete(notify)
+    if (listeners.size === 0) activeCleanup?.()
+  }
+}
+const systemIsDark = () => (hostSystemDark !== null ? hostSystemDark : media()?.matches === true)
 export function useSketchAppearance() {
   const { sketchAppearance, sketchCanvas, uiMode } = useInterfacePreferences()
   const systemDark = useSyncExternalStore(subscribe, systemIsDark, () => false)

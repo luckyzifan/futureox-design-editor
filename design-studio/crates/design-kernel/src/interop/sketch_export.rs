@@ -2861,29 +2861,32 @@ pub(super) fn export_prepared_layer(
             );
         }
         // Sketch 2026.3+ stack items expose optional per-axis min/max bounds at
-        // the layer level. Unconstrained axes are omitted so Sketch's native
-        // inspector never displays synthetic 0.01 or 1e7 bounds.
-        if has_sizing_limits && !has_modern_field("minSize") && !has_modern_field("maxSize") {
-            let mut min_obj = Map::new();
-            if sizing.min_width > 0.01 {
-                min_obj.insert("width".into(), json!(sizing.min_width));
-            }
-            if sizing.min_height > 0.01 {
-                min_obj.insert("height".into(), json!(sizing.min_height));
-            }
-            if !min_obj.is_empty() {
-                layer.insert("minSize".into(), Value::Object(min_obj));
-            }
-            let mut max_obj = Map::new();
-            if sizing.max_width < 1e7 {
-                max_obj.insert("width".into(), json!(sizing.max_width));
-            }
-            if sizing.max_height < 1e7 {
-                max_obj.insert("height".into(), json!(sizing.max_height));
-            }
-            if !max_obj.is_empty() {
-                layer.insert("maxSize".into(), Value::Object(max_obj));
-            }
+        // the layer level as NSSize strings "{w, h}" (0 = unconstrained) (#4615).
+        if (sizing.min_width > 0.01 || sizing.min_height > 0.01) && !has_modern_field("minSize") {
+            let w = if sizing.min_width > 0.01 {
+                sizing.min_width
+            } else {
+                0.
+            };
+            let h = if sizing.min_height > 0.01 {
+                sizing.min_height
+            } else {
+                0.
+            };
+            layer.insert("minSize".into(), json!(format!("{{{w}, {h}}}")));
+        }
+        if (sizing.max_width < 1e7 || sizing.max_height < 1e7) && !has_modern_field("maxSize") {
+            let w = if sizing.max_width < 1e7 {
+                sizing.max_width
+            } else {
+                0.
+            };
+            let h = if sizing.max_height < 1e7 {
+                sizing.max_height
+            } else {
+                0.
+            };
+            layer.insert("maxSize".into(), json!(format!("{{{w}, {h}}}")));
         }
         // Sketch 2025 modern layout fields return verbatim under their
         // original archived spelling (plain/`_`/`__`), overriding the
@@ -4708,16 +4711,18 @@ pub(super) fn export_prepared_layer(
                     json!(u8::from(class == "artboard" || class == "canvasFrame")),
                 );
             }
-            // converter logic: asymmetric padding selects INDIVIDUAL (2),
-            // anything else PAIRED (1)
+            // Sketch 2026.4.2 paddingSelection: 0 = uniform (all 4 equal),
+            // 1 = paired (top==bottom & left==right), 2 = individual (#4615).
             layer.insert(
                 "paddingSelection".into(),
                 json!(if (l.padding[0] - l.padding[2]).abs() > 1e-9
                     || (l.padding[3] - l.padding[1]).abs() > 1e-9
                 {
                     2
-                } else {
+                } else if (l.padding[0] - l.padding[3]).abs() > 1e-9 {
                     1
+                } else {
+                    0
                 }),
             );
         } else if n
@@ -5134,17 +5139,27 @@ pub(super) fn export_prepared_layer(
             user_info.insert("geometryUnits".into(), json!("normalized"));
         }
         if let Some(l) = &n.layout {
-            use crate::layout::Align::{UnsafeCenter, UnsafeEnd};
-            if l.wrap
-                || matches!(l.justify, UnsafeCenter | UnsafeEnd)
-                || matches!(l.align, UnsafeCenter | UnsafeEnd)
-            {
+            use crate::layout::Align::{Center, End, UnsafeCenter, UnsafeEnd};
+            let sketch_stack = is_sketch_stack(doc, n);
+            let linked_wrap = l.wrap
+                && l.align_content.is_none()
+                && l.sketch_wrap_alignment.is_none()
+                && matches!(l.align, UnsafeCenter | UnsafeEnd);
+            // Record a stackAlignment receipt for Figma-origin stacks so
+            // Figma-specific distribution/safe-clamping/AABB rules round-trip
+            // cleanly through .sketch, and for wrapped Sketch stacks whose
+            // lines share alignItems. Plain unwrapped Sketch stacks emit no
+            // synthetic hint because Sketch 2026.4.2 native codes are exact.
+            let needs_hint = !sketch_stack
+                || linked_wrap
+                || matches!(l.justify, Center | End)
+                || matches!(l.align, Center | End);
+            if needs_hint {
                 let mut saved = json!({"align":l.align,"justify":l.justify});
-                if l.wrap
-                    && l.align_content.is_none()
-                    && l.sketch_wrap_alignment.is_none()
-                    && matches!(l.align, UnsafeCenter | UnsafeEnd)
-                {
+                if !sketch_stack {
+                    saved["figmaStack"] = json!(true);
+                }
+                if linked_wrap {
                     saved["linkedLines"] = json!(true);
                 }
                 user_info.insert("stackAlignment".into(), saved);

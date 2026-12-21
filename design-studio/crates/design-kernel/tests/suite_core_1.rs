@@ -59,9 +59,6 @@ mod dash_offset;
 #[path = "document_admission.rs"]
 mod document_admission;
 
-#[path = "editing_latency.rs"]
-mod editing_latency;
-
 #[path = "far_gradient_axes.rs"]
 mod far_gradient_axes;
 

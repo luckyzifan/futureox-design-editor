@@ -15,6 +15,7 @@ export type ExactPresentation = {
   pixelRatio: number
   grid?: boolean
   checkerboard?: boolean
+  transparent?: boolean
   pixelPreview?: 0 | 1 | 2
   rasterProfile?: KernelOptions['rasterProfile']
   animation?: KernelOptions['animation']
@@ -38,6 +39,7 @@ export function presentationMatches(frame: ExactPresentation | null, requested: 
     frame.height === requested.height && frame.pixelRatio === requested.pixelRatio &&
     frame.view.x === requested.view.x && frame.view.y === requested.view.y &&
     frame.view.zoom === requested.view.zoom && !!frame.grid === !!requested.grid && !!frame.checkerboard === !!requested.checkerboard &&
+    !!frame.transparent === !!requested.transparent &&
     (frame.pixelPreview || 0) === (requested.pixelPreview || 0) &&
     effectiveRasterProfile(frame) === effectiveRasterProfile(requested) &&
     // Playback can finish behind the clock; seeks/replacements have an epoch.

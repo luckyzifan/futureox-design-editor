@@ -23,9 +23,13 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
   const { dark } = useSketchAppearance()
   useLayoutEffect(() => {
     const root = document.documentElement
+    root.setAttribute('data-prototype-window', 'true')
     if (dark) root.setAttribute('data-sketch-appearance', 'dark')
     else root.removeAttribute('data-sketch-appearance')
-    return () => { root.removeAttribute('data-sketch-appearance') }
+    return () => {
+      root.removeAttribute('data-sketch-appearance')
+      root.removeAttribute('data-prototype-window')
+    }
   }, [dark])
   // Browser-initiated key events may skip Electron's native accelerator
   // route. Cmd/Ctrl+W closes immediately; Escape closes overlays first via
@@ -80,18 +84,24 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
       if (waiting) return
       waiting = true
       try {
-        await ensureKernelLayoutEngine()
         while (dirty && mounted) {
           dirty = false
           try {
             const { snapshot, ...value } = await host.read(previous?.revision ?? null)
+            if (!mounted) return
+            interfacePreference.set({
+              uiMode: 'sketch',
+              locale: value.locale,
+              sketchFrameOrder: value.frameOrder ?? 'ltr',
+              sketchAppearance: value.sketchAppearance ?? 'system',
+            })
+            await ensureKernelLayoutEngine()
             if (!mounted) return
             const doc = snapshot === undefined ? previous?.doc : prepareDocumentJsonForEditing(snapshot)
             if (!doc || doc.nodes[value.start]?.kind !== 'frame') throw new Error('Missing prototype start frame')
             const frameName = doc.nodes[value.start]?.name?.trim()
             const suffix = value.locale === 'en' ? 'Preview' : '预览'
             document.title = frameName ? `${frameName} — ${suffix}` : suffix
-            interfacePreference.set({ uiMode: 'sketch', locale: value.locale, sketchFrameOrder:value.frameOrder ?? 'ltr' })
             const replay = previous?.playbackRequest !== value.playbackRequest
             let target = replay ? value.start : current.current ?? value.start
             // A deliberate Play is independent of Follow Selection.
