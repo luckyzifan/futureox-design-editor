@@ -1253,6 +1253,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (result.status === 'committed') noteMutationCommitted(editor.committedEditReceipt(result))
     return result
   }
+  function panelHeight(value: unknown) {
+    const height = finite(value, 'height', 0, 10000)
+    return height === 0 ? 0 : clampSize(height, 40, 800)
+  }
   function publishUi(next: PluginUiState) {
     ui = next
     uiShown = true
@@ -2022,7 +2026,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           title: body.title === undefined ? pluginName : shortText(body.title, 'title', 80),
           visible,
           width: clampSize(finite(body.width ?? ui?.width ?? 300, 'width', 1, 10000), 80, 800),
-          height: clampSize(finite(body.height ?? ui?.height ?? 200, 'height', 1, 10000), 40, 800),
+          height: panelHeight(body.height ?? ui?.height ?? 200),
         })
         return null
       }
@@ -2030,8 +2034,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!ui) throw new PluginApiError('missing_ui', 'showUI has not been called')
         const next = { ...ui }
         if (op === 'uiResize') {
-          next.width = clampSize(finite(body.width, 'width', 1, 10000), 80, 800)
-          next.height = clampSize(finite(body.height, 'height', 1, 10000), 40, 800)
+          next.height = panelHeight(body.height)
+          // Legacy plugins use resize(0, 0) to collapse a panel without closing it.
+          next.width = clampSize(finite(body.width, 'width', next.height === 0 ? 0 : 1, 10000), 80, 800)
         } else {
           next.visible = op === 'uiShow'
           if (op === 'uiClose') next.closed = true
