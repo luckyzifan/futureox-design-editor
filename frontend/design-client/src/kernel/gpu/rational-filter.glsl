@@ -120,86 +120,16 @@ float rfChannel(vec2 point,vec2 axis,uint channel) {
    if(less){height=height-1;}
   }
  }
- // The stage loop leaves divisor = D_eff << 23. Shift it down once so the
- // quotient is words / D_eff directly. A floating estimate proposes a quotient;
- // exact multiword multiply-subtract corrects and certifies every accepted
- // result. Inaccurate estimates fall back to the original 24-step division.
- for(uint j=0u;j<aw;j=j+1u){
-  uint next=divisor[j]>>23u;uint carry=0u;
-  if(j+1u<aw){carry=divisor[j+1u]<<9u;}
-  divisor[j]=next|carry;
- }
- uint quotient=0u;bool fastAccepted=false;
- uint numeratorWord=last;
- int denominatorBit=int((cw-1u)*32u+bsHigh(denominatorHigh))+int(max(height-23,0));
- uint denominatorWord=uint(denominatorBit>>5);
- float numeratorFloat=float(words[numeratorWord]);
- if(numeratorWord>=1u){numeratorFloat=numeratorFloat+float(words[numeratorWord-1u])*2.3283064365386963e-10;}
- if(numeratorWord>=2u){numeratorFloat=numeratorFloat+float(words[numeratorWord-2u])*5.421010862427522e-20;}
- if(numeratorWord>=3u){numeratorFloat=numeratorFloat+float(words[numeratorWord-3u])*1.2621774483536189e-29;}
- float denominatorFloat=float(divisor[denominatorWord]);
- if(denominatorWord>=1u){denominatorFloat=denominatorFloat+float(divisor[denominatorWord-1u])*2.3283064365386963e-10;}
- if(denominatorWord>=2u){denominatorFloat=denominatorFloat+float(divisor[denominatorWord-2u])*5.421010862427522e-20;}
- if(denominatorWord>=3u){denominatorFloat=denominatorFloat+float(divisor[denominatorWord-3u])*1.2621774483536189e-29;}
- float estimate=numeratorFloat/denominatorFloat;
- int wordDifference=int(numeratorWord)-int(denominatorWord);
- if(wordDifference>0){for(int k=0;k<wordDifference;k=k+1){estimate=estimate*4294967296.0;}}
- if(wordDifference<0){for(int k=0;k>wordDifference;k=k-1){estimate=estimate*2.3283064365386963e-10;}}
- if(estimate>=0.0&&estimate<=16777216.0){
-  uint candidate=min(uint(estimate),16777215u);
-  for(uint attempt=0u;attempt<=8u;attempt=attempt+1u){
-   uint multiplicationCarry=0u;uint borrow=0u;
-   for(uint j=0u;j<aw;j=j+1u){
-    uvec2 product=bsMultiply(divisor[j],candidate);
-    uint low=product.x+multiplicationCarry;
-    multiplicationCarry=product.y+rfSelect(0u,1u,low<product.x);
-    uint old=words[j];
-    uint partial=old-low;
-    uint next=partial-borrow;
-    borrow=rfSelect(0u,1u,old<low||partial<borrow);
-    words[j]=next;
-   }
-   bool overshot=multiplicationCarry!=0u||borrow!=0u;
-   if(!overshot){
-    bool less=false;
-    for(uint j=aw;j>0u;j=j-1u){if(words[j-1u]!=divisor[j-1u]){less=words[j-1u]<divisor[j-1u];break;}}
-    if(less){fastAccepted=true;quotient=candidate;break;}
-   }
-   uint restoreCarry=0u;uint additionCarry=0u;
-   for(uint j=0u;j<aw;j=j+1u){
-    uvec2 product=bsMultiply(divisor[j],candidate);
-    uint low=product.x+restoreCarry;
-    restoreCarry=product.y+rfSelect(0u,1u,low<product.x);
-    uint old=words[j];
-    uint sum=old+low;
-    uint carry=rfSelect(0u,1u,sum<old);
-    uint next=sum+additionCarry;
-    uint nextCarry=rfSelect(0u,1u,next<sum);
-    words[j]=next;
-    additionCarry=rfSelect(0u,1u,carry!=0u||nextCarry!=0u);
-   }
-   if(attempt==8u){break;}
-   if(overshot){
-    if(candidate==0u){break;}
-    candidate=candidate-1u;
-   }else{
-    if(candidate==16777215u){break;}
-    candidate=candidate+1u;
-   }
+ uint quotient=0u;
+ for(int bit=23;bit>=0;bit=bit-1){
+  bool less=false;
+  for(uint j=aw;j>0u;j=j-1u){if(words[j-1u]!=divisor[j-1u]){less=words[j-1u]<divisor[j-1u];break;}}
+  if(!less){
+   uint borrow=0u;
+   for(uint j=0u;j<aw;j=j+1u){uint old=words[j];uint partial=old-divisor[j];uint next=partial-borrow;borrow=rfSelect(0u,1u,old<divisor[j]||partial<borrow);words[j]=next;}
+   quotient=quotient|(1u<<uint(bit));
   }
- }
- if(!fastAccepted){
-  for(uint j=aw;j>0u;j=j-1u){uint k=j-1u;uint value=divisor[k]<<23u;if(k>0u){value=value|(divisor[k-1u]>>9u);}divisor[k]=value;}
-  for(int bit=23;bit>=0;bit=bit-1){
-   bool less=false;
-   for(uint j=aw;j>0u;j=j-1u){if(words[j-1u]!=divisor[j-1u]){less=words[j-1u]<divisor[j-1u];break;}}
-   if(!less){
-    uint borrow=0u;
-    for(uint j=0u;j<aw;j=j+1u){uint old=words[j];uint partial=old-divisor[j];uint next=partial-borrow;borrow=rfSelect(0u,1u,old<divisor[j]||partial<borrow);words[j]=next;}
-    quotient=quotient|(1u<<uint(bit));
-   }
-   if(bit>0){for(uint j=0u;j<aw;j=j+1u){uint next=divisor[j]>>1u;uint carry=0u;if(j+1u<aw){carry=divisor[j+1u]<<31u;}divisor[j]=next|carry;}}
-  }
+  if(bit>0){for(uint j=0u;j<aw;j=j+1u){uint next=divisor[j]>>1u;uint carry=0u;if(j+1u<aw){carry=divisor[j+1u]<<31u;}divisor[j]=next|carry;}}
  }
  uint carry=0u;
  for(uint j=0u;j<aw;j=j+1u){uint old=words[j];words[j]=(old<<1u)|carry;carry=old>>31u;}

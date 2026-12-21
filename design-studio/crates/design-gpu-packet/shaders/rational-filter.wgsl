@@ -117,86 +117,16 @@ fn rfChannel(point:vec2<f32>,axis:vec2<f32>,channel:u32)->f32 {
    if(less){height=height-1;}
   }
  }
- // The stage loop leaves divisor = D_eff << 23. Shift it down once so the
- // quotient is words / D_eff directly. A floating estimate proposes a quotient;
- // exact multiword multiply-subtract corrects and certifies every accepted
- // result. Inaccurate estimates fall back to the original 24-step division.
- for(var j:u32=0u;j<aw;j=j+1u){
-  let next:u32=divisor[j]>>23u;var carry:u32=0u;
-  if(j+1u<aw){carry=divisor[j+1u]<<9u;}
-  divisor[j]=next|carry;
- }
- var quotient:u32=0u;var fastAccepted:bool=false;
- let numeratorWord:u32=last;
- let denominatorBit:i32=i32((cw-1u)*32u+bsHigh(denominatorHigh))+i32(max(height-23,0));
- let denominatorWord:u32=u32(denominatorBit>>5);
- var numeratorFloat:f32=f32(words[numeratorWord]);
- if(numeratorWord>=1u){numeratorFloat=numeratorFloat+f32(words[numeratorWord-1u])*2.3283064365386963e-10;}
- if(numeratorWord>=2u){numeratorFloat=numeratorFloat+f32(words[numeratorWord-2u])*5.421010862427522e-20;}
- if(numeratorWord>=3u){numeratorFloat=numeratorFloat+f32(words[numeratorWord-3u])*1.2621774483536189e-29;}
- var denominatorFloat:f32=f32(divisor[denominatorWord]);
- if(denominatorWord>=1u){denominatorFloat=denominatorFloat+f32(divisor[denominatorWord-1u])*2.3283064365386963e-10;}
- if(denominatorWord>=2u){denominatorFloat=denominatorFloat+f32(divisor[denominatorWord-2u])*5.421010862427522e-20;}
- if(denominatorWord>=3u){denominatorFloat=denominatorFloat+f32(divisor[denominatorWord-3u])*1.2621774483536189e-29;}
- var estimate:f32=numeratorFloat/denominatorFloat;
- let wordDifference:i32=i32(numeratorWord)-i32(denominatorWord);
- if(wordDifference>0){for(var k:i32=0;k<wordDifference;k=k+1){estimate=estimate*4294967296.0;}}
- if(wordDifference<0){for(var k:i32=0;k>wordDifference;k=k-1){estimate=estimate*2.3283064365386963e-10;}}
- if(estimate>=0.0&&estimate<=16777216.0){
-  var candidate:u32=min(u32(estimate),16777215u);
-  for(var attempt:u32=0u;attempt<=8u;attempt=attempt+1u){
-   var multiplicationCarry:u32=0u;var borrow:u32=0u;
-   for(var j:u32=0u;j<aw;j=j+1u){
-    let product:vec2<u32>=bsMultiply(divisor[j],candidate);
-    let low:u32=product.x+multiplicationCarry;
-    multiplicationCarry=product.y+select(0u,1u,low<product.x);
-    let old:u32=words[j];
-    let partial:u32=old-low;
-    let next:u32=partial-borrow;
-    borrow=select(0u,1u,old<low||partial<borrow);
-    words[j]=next;
-   }
-   let overshot:bool=multiplicationCarry!=0u||borrow!=0u;
-   if(!overshot){
-    var less:bool=false;
-    for(var j:u32=aw;j>0u;j=j-1u){if(words[j-1u]!=divisor[j-1u]){less=words[j-1u]<divisor[j-1u];break;}}
-    if(less){fastAccepted=true;quotient=candidate;break;}
-   }
-   var restoreCarry:u32=0u;var additionCarry:u32=0u;
-   for(var j:u32=0u;j<aw;j=j+1u){
-    let product:vec2<u32>=bsMultiply(divisor[j],candidate);
-    let low:u32=product.x+restoreCarry;
-    restoreCarry=product.y+select(0u,1u,low<product.x);
-    let old:u32=words[j];
-    let sum:u32=old+low;
-    let carry:u32=select(0u,1u,sum<old);
-    let next:u32=sum+additionCarry;
-    let nextCarry:u32=select(0u,1u,next<sum);
-    words[j]=next;
-    additionCarry=select(0u,1u,carry!=0u||nextCarry!=0u);
-   }
-   if(attempt==8u){break;}
-   if(overshot){
-    if(candidate==0u){break;}
-    candidate=candidate-1u;
-   }else{
-    if(candidate==16777215u){break;}
-    candidate=candidate+1u;
-   }
+ var quotient:u32=0u;
+ for(var bit:i32=23;bit>=0;bit=bit-1){
+  var less:bool=false;
+  for(var j:u32=aw;j>0u;j=j-1u){if(words[j-1u]!=divisor[j-1u]){less=words[j-1u]<divisor[j-1u];break;}}
+  if(!less){
+   var borrow:u32=0u;
+   for(var j:u32=0u;j<aw;j=j+1u){let old:u32=words[j];let partial:u32=old-divisor[j];let next:u32=partial-borrow;borrow=select(0u,1u,old<divisor[j]||partial<borrow);words[j]=next;}
+   quotient=quotient|(1u<<u32(bit));
   }
- }
- if(!fastAccepted){
-  for(var j:u32=aw;j>0u;j=j-1u){let k:u32=j-1u;var value:u32=divisor[k]<<23u;if(k>0u){value=value|(divisor[k-1u]>>9u);}divisor[k]=value;}
-  for(var bit:i32=23;bit>=0;bit=bit-1){
-   var less:bool=false;
-   for(var j:u32=aw;j>0u;j=j-1u){if(words[j-1u]!=divisor[j-1u]){less=words[j-1u]<divisor[j-1u];break;}}
-   if(!less){
-    var borrow:u32=0u;
-    for(var j:u32=0u;j<aw;j=j+1u){let old:u32=words[j];let partial:u32=old-divisor[j];let next:u32=partial-borrow;borrow=select(0u,1u,old<divisor[j]||partial<borrow);words[j]=next;}
-    quotient=quotient|(1u<<u32(bit));
-   }
-   if(bit>0){for(var j:u32=0u;j<aw;j=j+1u){let next:u32=divisor[j]>>1u;var carry:u32=0u;if(j+1u<aw){carry=divisor[j+1u]<<31u;}divisor[j]=next|carry;}}
-  }
+  if(bit>0){for(var j:u32=0u;j<aw;j=j+1u){let next:u32=divisor[j]>>1u;var carry:u32=0u;if(j+1u<aw){carry=divisor[j+1u]<<31u;}divisor[j]=next|carry;}}
  }
  var carry:u32=0u;
  for(var j:u32=0u;j<aw;j=j+1u){let old:u32=words[j];words[j]=(old<<1u)|carry;carry=old>>31u;}
