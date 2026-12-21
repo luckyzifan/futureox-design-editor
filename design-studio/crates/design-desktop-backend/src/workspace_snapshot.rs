@@ -639,7 +639,10 @@ async fn decode_inner(
         "WORKSPACE_CORRUPT",
     )?;
     for reference in &envelope.resources {
-        if allowed.as_ref().and_then(|allowed| allowed.get(&reference.pointer)) != Some(&reference.kind)
+        if allowed
+            .as_ref()
+            .and_then(|allowed| allowed.get(&reference.pointer))
+            != Some(&reference.kind)
             || !pointers.insert(&reference.pointer)
             || envelope.document.pointer(&reference.pointer) != Some(&Value::Null)
             || reference.hash.len() != 64

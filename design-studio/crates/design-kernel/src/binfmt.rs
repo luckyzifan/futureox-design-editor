@@ -128,7 +128,10 @@ impl<'a> Writer<'a> {
             out: Vec::with_capacity(body_bytes),
             strings: Vec::with_capacity(unique_strings),
             string_table_bytes: 0,
-            index: std::collections::HashMap::with_capacity_and_hasher(unique_strings, foldhash::quality::RandomState::default()),
+            index: std::collections::HashMap::with_capacity_and_hasher(
+                unique_strings,
+                foldhash::quality::RandomState::default(),
+            ),
         }
     }
 

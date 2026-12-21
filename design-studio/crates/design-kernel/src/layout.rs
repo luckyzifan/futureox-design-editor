@@ -671,20 +671,19 @@ fn size_text_cached<F: TextMetrics>(
     {
         return Ok(false);
     }
-    let measure_cached =
-        |node: &Node,
-         constraint: Option<f64>,
-         cache: &mut rustc_hash::FxHashMap<(String, Option<u64>), (f64, f64)>|
-         -> Result<(f64, f64), String> {
-            let key = (node.id.clone(), constraint.map(f64::to_bits));
-            if let Some(&dims) = cache.get(&key) {
-                return Ok(dims);
-            }
-            let measured = fonts.measure_text(node, constraint)?;
-            let dims = (measured.width, measured.height);
-            cache.insert(key, dims);
-            Ok(dims)
-        };
+    let measure_cached = |node: &Node,
+                          constraint: Option<f64>,
+                          cache: &mut rustc_hash::FxHashMap<(String, Option<u64>), (f64, f64)>|
+     -> Result<(f64, f64), String> {
+        let key = (node.id.clone(), constraint.map(f64::to_bits));
+        if let Some(&dims) = cache.get(&key) {
+            return Ok(dims);
+        }
+        let measured = fonts.measure_text(node, constraint)?;
+        let dims = (measured.width, measured.height);
+        cache.insert(key, dims);
+        Ok(dims)
+    };
     let vertical = n
         .text_style
         .as_ref()
@@ -2534,7 +2533,10 @@ pub(crate) fn reflow_animated_stacks<F: TextMetrics>(
         return Ok(());
     }
     let ordered: Vec<String> = {
-        let mut parent = rustc_hash::FxHashMap::<&str, &str>::with_capacity_and_hasher(doc.nodes.len(), Default::default());
+        let mut parent = rustc_hash::FxHashMap::<&str, &str>::with_capacity_and_hasher(
+            doc.nodes.len(),
+            Default::default(),
+        );
         for (id, node) in &doc.nodes {
             for child in &node.children {
                 parent.insert(child.as_str(), id.as_str());

@@ -126,7 +126,10 @@ impl Images {
         if self.cache.is_empty() {
             return;
         }
-        fn paints<'a>(out: &mut HashSet<&'a str, foldhash::quality::RandomState>, values: impl Iterator<Item = &'a Paint>) {
+        fn paints<'a>(
+            out: &mut HashSet<&'a str, foldhash::quality::RandomState>,
+            values: impl Iterator<Item = &'a Paint>,
+        ) {
             for p in values {
                 if p.kind == "image"
                     && let Some(uri) = &p.image
@@ -151,7 +154,8 @@ impl Images {
                 }
             }
         }
-        let mut referenced: HashSet<&str, foldhash::quality::RandomState> = HashSet::with_hasher(Default::default());
+        let mut referenced: HashSet<&str, foldhash::quality::RandomState> =
+            HashSet::with_hasher(Default::default());
         for n in doc.nodes.values() {
             paints(
                 &mut referenced,
