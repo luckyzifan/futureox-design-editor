@@ -7,6 +7,8 @@ import { planArrangement, type ArrangementMode } from './arrangement-plan'
 import { planChildReparent, planContainerPlacement, type TransformPatch } from './structure-plan'
 import { applyChildListPlan, applyTransformPlan } from './apply-plan'
 import { CORE_SELECTION_PROFILE } from './profiles'
+import type { AlignCommand } from '../align-engine'
+import { isMultiFrameSelection, multiFrameAlignPatches } from '../multi-edit'
 
 /** Internal command facts, not caller-supplied authority or an API version.
  * A mutable batch draft is fresh only before its first operation. A later
@@ -99,6 +101,14 @@ function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParen
   assertStructuralParent(doc, targetParent, index.parents)
   if (section && doc.nodes[targetParent] && (doc.nodes[targetParent].kind !== 'section' || doc.nodes[targetParent].componentSet))
     reject('invalid_parent', 'Sections must be on a page or inside another section')
+  if (!section) {
+    for (let at: string | undefined = targetParent; at && doc.nodes[at]; at = index.parents.get(at)) {
+      const ancestor = doc.nodes[at]
+      if (ancestor.componentSet)
+        reject('instance_structure', 'Component sets only contain main components and nested sections')
+      if (ancestor.component || ancestor.instance || ancestor.instanceOrigin) break
+    }
+  }
   if (!allowLayoutParent && activeLayout(doc.nodes[targetParent]))
     reject('unsupported_layout_topology', 'Grouping in auto-layout requires a layout-aware command')
   if (doc.nodes[targetParent]?.booleanOperation)
@@ -120,7 +130,7 @@ function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParen
   }
   for (const id of index.ids) {
     const n = doc.nodes[id]
-    if (n.instanceOrigin || !section && (n.component || n.componentSet || n.instance))
+    if (n.instanceOrigin)
       reject('instance_structure', 'Component and instance containers require their dedicated structural operations')
   }
   return targetParent
@@ -217,6 +227,12 @@ export function prepareSelectionArrangement(doc: DesignDocument, selected: reado
   const index = indexSelection(doc, selected); assertPositionable(doc, index)
   if (mode === 'distribute' && index.ids.length < 2) reject('invalid_params', 'Distribution requires at least two nodes')
   if (mode === 'distribute' && index.ids.length === 2) return { ids: index.ids, patches: [] }
+  if (!target && mode !== 'distribute' && isMultiFrameSelection(doc, index.ids)) {
+    const command: AlignCommand = axis === 'x' ? (mode === 'start' ? 'align-left' : mode === 'center' ? 'align-hcenter' : 'align-right')
+      : (mode === 'start' ? 'align-top' : mode === 'center' ? 'align-vcenter' : 'align-bottom')
+    const patches = multiFrameAlignPatches(doc, index.pageId, index.ids, command)
+    return { ids: index.ids, patches: Object.entries(patches ?? {}).map(([id, patch]) => ({ id, transform: patch.transform })) }
+  }
   const single = index.ids.length === 1, parent = index.parents.get(index.ids[0])!, parentNode = doc.nodes[parent]
   if (single && !parentNode) reject('invalid_parent', 'Single-node alignment requires a finite node parent')
   // Build the parent basis once; the geometry reader independently memoizes

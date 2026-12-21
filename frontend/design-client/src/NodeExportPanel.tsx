@@ -9,7 +9,7 @@ import { applyExportPresetToNode, useExportPresets } from './export-presets'
 import {
   defaultLayerExportSetting,
   nextLayerExportSetting,
-  formatLayerExportStem,
+  formatLayerExportPath,
   fitSketchExport,
   readLayerExportOptions,
   readSketchExportSize,
@@ -73,6 +73,7 @@ import { commitPendingEdits } from './pending-edits'
 import { ColorSwatchPicker } from './ColorInput'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { desktopBridge } from './desktop'
+import { exportLeafName } from './export-names'
 import { revealSavedExport, saveMultipleExports, saveSingleExport } from './export-delivery'
 import {
   DEFAULT_JPEG_MATTE,
@@ -339,7 +340,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       // Ordinary sRGB uses the same explicit clip encoding as the top bar.
       // Wide-gamut, HDR and negative channels stay blocked until that choice
       // is made; the working space is not an implicit uint16 conversion.
-      const {exportImage,compatibleSketchSvg,layerExportTarget,rasterExportBounds,filename}=await import('./export')
+      const {exportImage,compatibleSketchSvg,layerExportTarget,rasterExportBounds}=await import('./export')
       const batch = settings.map((setting, i) => {
         const format = layerExportEncoder(setting.format, figmaMode)
         if (format === 'eps') throw new Error(SKETCH_EPS_REASON)
@@ -385,7 +386,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           document = { ...source, designSystem: { ...source.designSystem, sketchContainers: rest } }
         }
         const fitted = format === 'svg' || format === 'pdf-vector' ? target : fitSketchExport(target, size, remaining + pixels)
-        const effectiveJpegQuality = jpegQuality < 100 ? jpegQuality : rowOpts.jpegQuality
+        const effectiveJpegQuality = figmaMode ? jpegQuality : rowOpts.jpegQuality
         const rasterOpts = {
           jpegQuality: effectiveJpegQuality,
           jpegMatteColor,
@@ -420,12 +421,12 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         if(!request.isCurrent())throw new Error('导出已取消：图层或文档已变化')
         const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
         const naming = size.unit === 'x' && !(figmaMode && (format === 'svg' || format === 'pdf-vector')) ? setting : { ...setting, scale: 1 }
-        const name=filename(formatLayerExportStem(layer.name,naming,affixMode))+'.'+(setting.format==='jpeg'?'jpg':setting.format==='pdf-vector'?'pdf':setting.format)
+        const name=formatLayerExportPath(layer.name,naming,affixMode)
         const url=URL.createObjectURL(blob);urls.current.push(url)
-        if(next.some(p=>p.name===name))throw new Error('导出设置生成了同名文件，请填写不同后缀')
+        if(next.some(p=>p.name.normalize('NFC').toLowerCase()===name.normalize('NFC').toLowerCase()))throw new Error('导出设置生成了同名文件，请填写不同后缀')
         next.push({name,url,blob,pdf:format==='pdf'||format==='pdf-vector',pdfVector:format==='pdf-vector'&&!rawAsset.fallback,tiff:format==='tiff',heic:format==='heic'})
         if(save === 'single'){
-          const saved = await saveSingleExport(name, blob, { title: en ? 'Export layer' : '导出图层', objectUrl: url })
+          const saved = await saveSingleExport(exportLeafName(name), blob, { title: en ? 'Export layer' : '导出图层', objectUrl: url })
           if (saved.status === 'cancelled') {
             release()
             setMessage(en ? 'Export cancelled' : '导出已取消')
@@ -789,32 +790,16 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               </label>
             )}
             {isJpeg && (
-              <>
-                <label className="check-row">
-                  <input
-                    type="checkbox"
-                    aria-label={en ? 'Progressive JPG' : '渐进式 JPG'}
-                    checked={rowOptions.progressiveJpeg}
-                    disabled={busy || exportLocked}
-                    onChange={e => patchRow({ progressiveJpeg: e.currentTarget.checked })}
-                  />
-                  {en ? 'Progressive JPG' : '渐进式 JPG'}
-                </label>
-                <label className="node-export-quality-row" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 }}>
-                  <span>{en ? 'Quality' : '质量'}</span>
-                  <input
-                    type="range"
-                    aria-label={indexed('预设 JPG 质量', 'Preset JPG quality', i)}
-                    min={1}
-                    max={100}
-                    step={1}
-                    value={rowOptions.jpegQuality}
-                    disabled={busy || exportLocked}
-                    onChange={e => patchRow({ jpegQuality: Number(e.currentTarget.value) })}
-                  />
-                  <span>{rowOptions.jpegQuality}%</span>
-                </label>
-              </>
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  aria-label={en ? 'Progressive JPG' : '渐进式 JPG'}
+                  checked={rowOptions.progressiveJpeg}
+                  disabled={busy || exportLocked}
+                  onChange={e => patchRow({ progressiveJpeg: e.currentTarget.checked })}
+                />
+                {en ? 'Progressive JPG' : '渐进式 JPG'}
+              </label>
             )}
           </div>
         })()}
@@ -952,21 +937,23 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       : '兼容 SVG 支持有界 sRGB 的线性或径向渐变，可用于简单填充或无填充矩形的单条居中描边。请保留此图层的 Sketch 文件。'}</p>}
     {hasJpegSetting && (
       <div className="node-export-quality" style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '8px 0' }}>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-          <span>{en ? 'JPEG quality' : 'JPEG 质量'}</span>
-          <input
-            aria-label={en ? 'Layer JPEG quality' : '图层 JPEG 质量'}
-            type="range"
-            min={1}
-            max={100}
-            step={1}
-            value={jpegQuality}
-            disabled={busy}
-            style={{ flex: 1 }}
-            onChange={event => setJpegQuality(Math.max(1, Math.min(100, Number(event.target.value) || 100)))}
-          />
-          <span style={{ minWidth: 32, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{jpegQuality}%</span>
-        </label>
+        {figmaMode && (
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+            <span>{en ? 'JPEG quality' : 'JPEG 质量'}</span>
+            <input
+              aria-label={en ? 'Layer JPEG quality' : '图层 JPEG 质量'}
+              type="range"
+              min={1}
+              max={100}
+              step={1}
+              value={jpegQuality}
+              disabled={busy}
+              style={{ flex: 1 }}
+              onChange={event => setJpegQuality(Math.max(1, Math.min(100, Number(event.target.value) || 100)))}
+            />
+            <span style={{ minWidth: 32, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{jpegQuality}%</span>
+          </label>
+        )}
         <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
           <span>{en ? 'Matte color' : '透明底色'}</span>
           <ColorSwatchPicker
@@ -1066,12 +1053,12 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       void (async () => {
         const bytes = new Uint8Array(await p.blob.arrayBuffer())
         const mime = p.blob.type || 'image/png'
-        await deliverExportDrag([{ filename: p.name, bytes, mime }], {
+        await deliverExportDrag([{ filename: exportLeafName(p.name), bytes, mime }], {
           iconPng: mime === 'image/png' ? bytes : undefined,
           dataTransfer: event.dataTransfer,
         })
       })().catch(error => { if (mounted.current) setMessage(String(error)) })
-    }}/></div>}{hasNativeSave ? <button type="button" className="wide-button" onClick={()=>void (async()=>{const saved=await saveSingleExport(p.name,p.blob,{title:en?'Save exported file':'保存导出文件'});if(saved.status==='ok'){setRevealToken(saved.revealToken??null);setMessage(en?`Saved ${saved.displayName}`:`已保存 ${saved.displayName}`)}else if(saved.status==='error')setMessage(saved.message)})()}>{en ? `Save ${p.name}…` : `保存 ${p.name}…`}</button> : <a href={p.url} download={p.name}>{p.name}</a>}</div>)}
+    }}/></div>}{hasNativeSave ? <button type="button" className="wide-button" onClick={()=>void (async()=>{const saved=await saveSingleExport(exportLeafName(p.name),p.blob,{title:en?'Save exported file':'保存导出文件'});if(saved.status==='ok'){setRevealToken(saved.revealToken??null);setMessage(en?`Saved ${saved.displayName}`:`已保存 ${saved.displayName}`)}else if(saved.status==='error')setMessage(saved.message)})()}>{en ? `Save ${p.name}…` : `保存 ${p.name}…`}</button> : <a href={p.url} download={p.name}>{p.name}</a>}</div>)}
     <div className="node-export-html-handoff" style={{ display: 'flex', gap: 6, marginTop: 8 }}>
       <button
         type="button"

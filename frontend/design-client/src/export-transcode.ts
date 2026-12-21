@@ -154,25 +154,29 @@ export async function transcodePngBlob(
   scale: number,
   options: RasterEncodeOptions = {},
 ): Promise<{ blob: Blob; lossyApplied: boolean; usedLosslessFallback: boolean }> {
-  const pngBytes = await readBlobBytes(pngBlob)
-  const colorSpace = options.colorSpace ?? detectPngColorSpaceTag(pngBytes)
-  if (colorSpace === 'display-p3' && options.saveForWeb && (format === 'png' || format === 'jpeg' || format === 'webp'))
-    throw new Error(SAVE_FOR_WEB_P3_UNSUPPORTED)
+  let cachedPngBytes: Uint8Array | undefined
+  const getPngBytes = async () => (cachedPngBytes ??= await readBlobBytes(pngBlob))
+  const getColorSpace = async () => options.colorSpace ?? detectPngColorSpaceTag(await getPngBytes())
+  if (options.saveForWeb && (format === 'png' || format === 'jpeg' || format === 'webp')) {
+    if ((await getColorSpace()) === 'display-p3') throw new Error(SAVE_FOR_WEB_P3_UNSUPPORTED)
+  }
   if (format === 'png') {
     if (!needsCustomPngTranscode(options)) {
       return { blob: pngBlob, lossyApplied: false, usedLosslessFallback: false }
     }
+    const pngBytes = await getPngBytes()
     const bytes = kernelTranscodeExportPngFull(pngBytes, 'png', scale, {
       saveForWeb: options.saveForWeb,
       interlacePng: options.interlacePng,
     })
     return {
-      blob: new Blob([new Uint8Array(bytes)], { type: 'image/png' }),
+      blob: new Blob([bytes], { type: 'image/png' }),
       lossyApplied: false,
       usedLosslessFallback: false,
     }
   }
   if (format === 'jpeg') {
+    const pngBytes = await getPngBytes()
     const quality = clampExportQuality(options.jpegQuality, 100)
     const matte = parseHexRgb(options.jpegMatteColor)
     const isWhiteMatte = matte[0] === 255 && matte[1] === 255 && matte[2] === 255
@@ -187,23 +191,25 @@ export async function transcodePngBlob(
         ? kernelTranscodeExportPngWithQuality(pngBytes, 'jpeg', scale, quality)
         : kernelTranscodeExportPngWithOptions(pngBytes, 'jpeg', scale, quality, matte)
     return {
-      blob: new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }),
+      blob: new Blob([bytes], { type: 'image/jpeg' }),
       lossyApplied: true,
       usedLosslessFallback: false,
     }
   }
   const wantsLossy = options.webpLossless === false && clampExportQuality(options.webpQuality, 90) < 100
   if (wantsLossy) {
+    const colorSpace = await getColorSpace()
     if (colorSpace === 'display-p3') throw new Error(LOSSY_WEBP_P3_UNSUPPORTED)
     const quality = clampExportQuality(options.webpQuality, 90)
     const lossy = await encodeLossyWebpFromPng(pngBlob, quality, colorSpace)
     if (lossy) return { blob: lossy, lossyApplied: true, usedLosslessFallback: false }
   }
+  const pngBytes = await getPngBytes()
   const losslessBytes = options.saveForWeb
     ? kernelTranscodeExportPngFull(pngBytes, 'webp', scale, { saveForWeb: true })
     : kernelTranscodeExportPng(pngBytes, 'webp', scale)
   return {
-    blob: new Blob([new Uint8Array(losslessBytes)], { type: 'image/webp' }),
+    blob: new Blob([losslessBytes], { type: 'image/webp' }),
     lossyApplied: false,
     usedLosslessFallback: wantsLossy,
   }

@@ -39,6 +39,7 @@ import { reportDesktopProgress } from './desktop-progress'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { AppSelect } from './AppSelect'
 import { applyExportPresetToNode, useExportPresets, type ExportPreset } from './export-presets'
+import { uniqueExportPath } from './export-names'
 import { commitPendingEdits } from './pending-edits'
 import { ColorSwatchPicker } from './ColorInput'
 import { revealSavedExport, saveMultipleExports, saveSingleExport } from './export-delivery'
@@ -103,6 +104,7 @@ export function exportRequestKey(input: {
   svgCompression?: string
   svgTextMode?: string
   svgEmbedFonts?: boolean
+  transparentBackground?: boolean
 }): string {
   return JSON.stringify({
     kind: input.kind,
@@ -126,6 +128,7 @@ export function exportRequestKey(input: {
     svg: input.format === 'svg'
       ? [input.svgScale, input.svgPrecision, input.svgCompression, input.svgTextMode, input.svgEmbedFonts]
       : '',
+    ...(input.transparentBackground ? { transparentBackground: true } : {}),
   })
 }
 
@@ -306,7 +309,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [showPresetManager, setShowPresetManager] = useState(false)
   const exportPresets = useExportPresets()
   const applyPresetInDialog = (preset: ExportPreset) => {
-    if (s.selection.length && commitPendingEdits(editor)) {
+    if (kind === 'selection' && s.selection.length && commitPendingEdits(editor)) {
       editor.updateProperties(s.selection, (target, doc) => {
         applyExportPresetToNode(doc, target, preset)
       }, '应用导出预设')
@@ -314,7 +317,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     const nextScales = [...new Set(preset.items.map(item => item.scale).filter(v => Number.isFinite(v) && v >= 0.001 && v <= 128))]
     if (nextScales.length) setScales(nextScales)
     const firstFmt = preset.items[0]?.format
-    if (firstFmt && ['png', 'jpeg', 'webp', 'tiff', 'heic', 'pdf', 'pdf-vector', 'svg'].includes(firstFmt)) {
+    if (firstFmt && ['png', 'jpeg', 'webp', 'avif', 'tiff', 'heic', 'pdf', 'pdf-vector', 'svg'].includes(firstFmt)) {
       setFormat(firstFmt)
     }
     setStatus(tx(`已应用导出预设「${preset.name}」`, `Applied export preset "${preset.name}".`))
@@ -375,6 +378,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     svgCompression: compression,
     svgTextMode: textMode,
     svgEmbedFonts: embedFonts,
+    transparentBackground: transparentBackground && format !== 'jpeg',
   })
   const motionKey = motionExportRequestKey({
     documentId: s.doc.id,
@@ -524,6 +528,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       scales,
       padding,
       region,
+      sliceTransform: selectedSliceTransform,
       gamut,
       jpegQuality,
       figmaTarget,
@@ -535,6 +540,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       svgCompression: compression,
       svgTextMode: textMode,
       svgEmbedFonts: embedFonts,
+      transparentBackground: transparentBackground && format !== 'jpeg',
     })
     setBusy(true)
     reportDesktopProgress(0.15)
@@ -640,7 +646,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       let document = typeof snapshotExportDocument === 'function' ? snapshotExportDocument(committed.doc) : structuredClone(committed.doc)
       const page = committed.page
       const selection = [...committed.selection]
-      const target: ExportTarget =
+      let target: ExportTarget =
         kind === 'page'
           ? { kind, padding: Number(padding) }
           : kind === 'selection'
@@ -661,17 +667,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       if (kind === 'slice' && Object.values(region).some((value) => !value.trim()))
         throw new Error(tx('请填写完整的切片坐标和尺寸', 'Enter the full slice position and size.'))
       if (kind === 'page' && !padding.trim()) throw new Error(tx('请填写页面留白', 'Enter the page padding.'))
+      if (transparentBackground && format !== 'jpeg') target = { ...target, transparentBackground: true }
       const exportModule = await import('./export')
-      if (transparentBackground && format !== 'jpeg') {
-        if (kind === 'selection' && 'withTransparentSelectedFrames' in exportModule && typeof exportModule.withTransparentSelectedFrames === 'function') {
-          document = exportModule.withTransparentSelectedFrames(document, selection)
-        } else if (kind === 'page' || kind === 'slice') {
-          document = {
-            ...document,
-            pages: document.pages.map(p => p.id === page ? { ...p, background: 'transparent' } : p),
-          }
-        }
-      }
       if (format === 'svg') {
         if (!svgScale.trim()) throw new Error(tx('请填写 SVG 视口倍率', 'Enter the SVG viewport scale.'))
         const options = validateSvgOptions({ scale: Number(svgScale), precision: precision === '' ? undefined : Number(precision), compression, textMode, fontMode: textMode === 'editable' && embedFonts ? 'embed' : 'references', ...(embedFonts && textMode === 'editable' ? {fontEmbeddingAllowed: true} : {}) })
@@ -772,10 +769,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           artboardResults.push(...part)
         }
+        const usedArtboardNames = new Set<string>()
         const next: Asset[] = artboardResults.map(asset => {
           const url = URL.createObjectURL(asset.blob)
           urls.current.push(url)
-          return { name: asset.name, url, blob: asset.blob, width: asset.width, height: asset.height, scale: asset.scale, pdf: false, pdfVector: false }
+          return {
+            name: uniqueExportPath(asset.name, usedArtboardNames),
+            url, blob: asset.blob, width: asset.width, height: asset.height, scale: asset.scale, pdf: false, pdfVector: false,
+          }
         })
         trace.result(ActionOutcome.observed)
         desktopPet.event('export')
@@ -1025,25 +1026,31 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   }
   const previewTarget = useMemo((): ExportTarget | null => {
     if (kind === 'assets') return null
+    let target: ExportTarget | null = null
     if (separateArtboardsActive) {
-      return checkedArtboards.length ? { kind: 'selection', nodeIds: checkedArtboards } : null
-    }
-    if (kind === 'page') {
+      target = checkedArtboards.length ? { kind: 'selection', nodeIds: checkedArtboards } : null
+    } else if (kind === 'page') {
       const pad = Number(padding)
-      return { kind: 'page', padding: Number.isFinite(pad) ? pad : 0 }
+      target = { kind: 'page', padding: Number.isFinite(pad) ? pad : 0 }
+    } else if (kind === 'selection') {
+      target = s.selection.length ? selectionExportTarget(s.doc, s.selection, uiMode === 'figma') : null
+    } else {
+      const bounds = { x: Number(region.x), y: Number(region.y), width: Number(region.width), height: Number(region.height) }
+      if ([bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) && bounds.width > 0 && bounds.height > 0) {
+        target = sliceRegionTarget(s.doc, bounds, {
+          transform: selectedSliceTransform,
+          selectedSliceId,
+          hasGroup: Boolean(selectedSliceInfo?.hasGroup),
+          groupOnly: sliceGroupOnly,
+          backgroundColor: sliceUseBg ? normalizeMatteHex(sliceBgColor) : undefined,
+          format,
+        })
+      }
     }
-    if (kind === 'selection') return s.selection.length ? selectionExportTarget(s.doc, s.selection, uiMode === 'figma') : null
-    const bounds = { x: Number(region.x), y: Number(region.y), width: Number(region.width), height: Number(region.height) }
-    if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) || bounds.width <= 0 || bounds.height <= 0) return null
-    return sliceRegionTarget(s.doc, bounds, {
-      transform: selectedSliceTransform,
-      selectedSliceId,
-      hasGroup: Boolean(selectedSliceInfo?.hasGroup),
-      groupOnly: sliceGroupOnly,
-      backgroundColor: sliceUseBg ? normalizeMatteHex(sliceBgColor) : undefined,
-      format,
-    })
-  }, [kind, separateArtboardsActive, checkedArtboards, padding, region, s.doc, s.selection, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceUseBg, sliceBgColor, format])
+    return target && transparentBackground && format !== 'jpeg'
+      ? { ...target, transparentBackground: true }
+      : target
+  }, [kind, separateArtboardsActive, checkedArtboards, padding, region, s.doc, s.selection, uiMode, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceUseBg, sliceBgColor, transparentBackground, format])
   const previewColorOutput = useMemo(
     () => (gamut === 'display-p3' ? { space: 'display-p3' as const, toneMap: 'clip' as const } : undefined),
     [gamut],
@@ -1602,7 +1609,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   )}
                 </div>
               )}
-              {(format === 'png' || format === 'webp' || format === 'svg' || format === 'tiff' || format === 'heic' || format === 'pdf' || format === 'pdf-vector') && (
+              {(format === 'png' || format === 'webp' || format === 'avif' || format === 'svg' || format === 'tiff' || format === 'heic' || format === 'pdf' || format === 'pdf-vector') && (
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12 }}>
                   <input
                     type="checkbox"

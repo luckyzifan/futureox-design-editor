@@ -44,6 +44,7 @@ import {
   defaultPatternTile,
 } from './model'
 import { imageData, GIF_FIRST_FRAME_RULE, RASTER_MIME_ACCEPT } from './image-import'
+import { dataUrlImageSize, materializedImageTransform, rotateImageTransform } from './image-crop'
 import { kernelNoiseFillPreset } from './kernel/picking'
 import { executeDesignSystemOperation } from './automation/design-system'
 import { requestImageAssistant } from './design-ai/image-assistant-session'
@@ -184,7 +185,13 @@ export function PaintEditor({
       setStopAtState(canvasGradient.selectedStop)
     }
   }, [canvasGradient, p.id, stopsLength])
-  const ownerNode = nodeId && editor ? editor.state.doc.nodes[nodeId] : undefined
+  const ownerNode = editor
+    ? nodeId
+      ? editor.state.doc.nodes[nodeId]
+      : editor.state.selection.length === 1
+        ? editor.state.doc.nodes[editor.state.selection[0]]
+        : undefined
+    : undefined
   const nodeSize = ownerNode ? { width: ownerNode.width, height: ownerNode.height } : undefined
   const [videoError, setVideoError] = useState('')
   const [videoLoading, setVideoLoading] = useState(false)
@@ -319,7 +326,7 @@ export function PaintEditor({
       {videoError && <p role="alert">{tr(videoError)}</p>}
       {imageError && <p role="alert">{tr(imageError)}</p>}
       {videoLoading && <p role="status">{tr('正在解码视频首帧')}</p>}
-      <div className="paint-color-row" data-inline-solid={!gradientKind && inline || undefined} data-compact-readout={compactInlineReadout ? '' : undefined} data-gradient={!!gradientKind || undefined} onPointerDownCapture={() => rememberPaintChannel(editor, channel)}>
+      <div className="paint-color-row" data-inline-solid={!gradientKind && inline || undefined} data-compact-readout={compactInlineReadout ? '' : undefined} data-gradient={!!gradientKind || undefined} onPointerDownCapture={() => { rememberPaintChannel(editor, channel); rememberGradientStop(editor, null) }}>
         {gradientKind ? <>
           <button ref={gradientTrigger} type="button" className="color-swatch-trigger" aria-label={tr('颜色')} aria-haspopup="dialog"
             aria-expanded={!!gradientPicker && !gradientPicker.focusOpacity} style={{ background: swatch }}
@@ -415,6 +422,7 @@ export function PaintEditor({
                 </div>
               )}
               <ImageModeControls p={p} onChange={onChange} editor={editor} />
+              <ImageRotateButtons p={p} onChange={onChange} editor={editor} width={nodeSize?.width ?? 0} height={nodeSize?.height ?? 0} />
           {editor && <ImageAiQuickActions editor={editor} />}
               {p.image && !p.video && <ImageAdjustControls paint={p} onChange={onChange} editor={editor} />}
             </div>
@@ -439,7 +447,7 @@ export function PaintEditor({
         })()}
       </div>
       {gradientKind && gradientPicker && <GradientPaintDialog trigger={gradientPicker.focusOpacity ? gradientOpacityTrigger : gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
-        nodeSize={nodeSize}
+        nodeSize={nodeSize} channel={channel}
         blend={p.blend} onBlend={blend => onChange({ ...p, blend })}
         onCreateStyle={editor ? name => {
           const { page, selection } = editor.state
@@ -788,7 +796,6 @@ export function PaintEditor({
               <button type="button" onClick={() => requestImageAssistant(editor, 'vectorize')}>{tr("位图转可编辑矢量…")}</button>
             </div>
           )}
-          <ImageModeControls p={p} onChange={onChange} editor={editor} />
           {editor && <ImageAiQuickActions editor={editor} />}
           <AppSelect<'cover' | 'contain' | 'stretch'>
             ariaLabel={tr("图片适应方式")}
@@ -807,6 +814,7 @@ export function PaintEditor({
               } else onChange(applyImageFillMode(p, fit === 'contain' ? 'fit' : 'fill'))
             }}
           />
+          <ImageRotateButtons p={p} onChange={onChange} editor={editor} width={nodeSize?.width ?? 0} height={nodeSize?.height ?? 0} />
           {!!p.tile && p.tile.mode !== 'none' && <section className="pattern-tile" data-testid="pattern-tile-controls">
             <div className="image-adjust-heading">{tr("图案平铺")}</div>
             <div className="field-grid">
@@ -1105,6 +1113,43 @@ function TileNumberInput({ value, min, placeholder, label, hint, onCommit }: {
   />
 }
 
+function ImageRotateButtons({ p, onChange, editor, width, height }: {
+  p: Paint
+  onChange: (next: Paint) => void
+  editor?: Editor | null
+  width: number
+  height: number
+}) {
+  const { tr } = usePropertyText()
+  const disabled = !p.image || !!p.video || (!!p.tile && p.tile.mode !== 'none')
+  const rotate = (clockwise: boolean) => {
+    if (disabled || !p.image) return
+    const natural = p.transform ? undefined : dataUrlImageSize(p.image)
+    const frameWidth = width > 0 ? width : natural?.width ?? 1
+    const frameHeight = height > 0 ? height : natural?.height ?? 1
+    const base = p.transform ?? (() => {
+      try {
+        return materializedImageTransform(p, frameWidth, frameHeight, natural)
+      } catch {
+        return [1, 0, 0, 1, 0, 0] as Matrix
+      }
+    })()
+    const next = rotateImageTransform(base, frameWidth, frameHeight, clockwise)
+    if (editor) releaseImageCropSession(editor)
+    const rotated: Paint = { ...p, transform: next }
+    if (rotated.tile) delete rotated.tile
+    onChange(rotated)
+  }
+  return (
+    <div className="image-rotate-actions" role="group" aria-label={tr('图片旋转')} data-testid="image-rotate-actions" style={{ display: 'flex', gap: 6 }}>
+      <button type="button" data-testid="image-rotate-left" aria-label={tr('逆时针旋转图片 90°')}
+        title={tr('逆时针旋转 90°')} disabled={disabled} onClick={() => rotate(false)}>⟲</button>
+      <button type="button" data-testid="image-rotate-right" aria-label={tr('顺时针旋转图片 90°')}
+        title={tr('顺时针旋转 90°')} disabled={disabled} onClick={() => rotate(true)}>⟳</button>
+    </div>
+  )
+}
+
 function ImageModeControls({ p, onChange, editor }: { p: Paint; onChange: (next: Paint) => void; editor?: Editor | null }) {
   const { tr } = usePropertyText()
   const cropTarget = useSyncExternalStore(subscribeImageCrop, imageCropSnapshot)
@@ -1121,7 +1166,7 @@ function ImageModeControls({ p, onChange, editor }: { p: Paint; onChange: (next:
           onClick={() => {
             if (id === 'crop') {
               if (editor && selectedId && p.image) {
-                if (!requestImageCrop(editor, selectedId, p.id)) editor.notify('请选中可裁剪的图片图层')
+                if (!requestImageCrop(editor, selectedId, p.id)) editor.notify(tr('请选中可裁剪的图片图层'))
               }
             } else {
               if (editor) releaseImageCropSession(editor)

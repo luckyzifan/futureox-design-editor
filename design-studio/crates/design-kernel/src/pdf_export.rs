@@ -45,8 +45,10 @@ use std::{collections::BTreeMap, fmt::Write as _, io::Write as _};
 
 #[path = "pdf_fade.rs"]
 mod fade;
+mod num;
 mod text_source;
 use fade::coverage_alpha;
+use num::{join_nums, num};
 #[path = "pdf_gradient.rs"]
 mod gradient;
 
@@ -739,7 +741,7 @@ fn write_rect_group(
                     continue;
                 }
                 let (width, height) = (col[1] - col[0], row[1] - row[0]);
-                if num(width)? == "0" || num(height)? == "0" {
+                if num(width)?.as_str() == "0" || num(height)?.as_str() == "0" {
                     return Ok(false);
                 }
                 cells.push((
@@ -1476,11 +1478,7 @@ fn write_native_center_stroke(
             .push_str(&format!("{} M\n", num(s.miter_limit)?));
     }
     if let Some((values, phase)) = dash_pattern {
-        let pattern = values
-            .iter()
-            .map(|v| num(*v))
-            .collect::<Result<Vec<_>, _>>()?
-            .join(" ");
+        let pattern = join_nums(&values)?;
         let _ = writeln!(pdf.content, "[{pattern}] {} d", num(phase)?);
     }
     write_path(&mut pdf.content, path)?;
@@ -1769,8 +1767,13 @@ fn emit_gs(content: &mut String, gs: &str) {
 }
 
 fn write_transform(out: &mut String, m: Transform) -> Result<(), String> {
-    let values = m.0.iter().map(|v| num(*v)).collect::<Result<Vec<_>, _>>()?;
-    let _ = writeln!(out, "{} cm", values.join(" "));
+    for (index, value) in m.0.iter().enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        let _ = write!(out, "{}", num(*value)?);
+    }
+    let _ = writeln!(out, " cm");
     Ok(())
 }
 
@@ -1937,22 +1940,6 @@ fn color(
         [straight[0], straight[1], straight[2]].map(|v| v.clamp(0., 1.)),
         straight[3].clamp(0., 1.),
     ))
-}
-
-/// Compact fixed-precision token; every exported number passes through here,
-/// which doubles as the finite-value gate for the whole file.
-fn num(v: f64) -> Result<String, String> {
-    if !v.is_finite() {
-        return Err("PDF export encountered a non-finite number".into());
-    }
-    let mut token = format!("{v:.4}");
-    if token.contains('.') {
-        token = token.trim_end_matches('0').trim_end_matches('.').to_owned();
-    }
-    if token == "-0" {
-        token = "0".into();
-    }
-    Ok(token)
 }
 
 /// Hand-written object table: objects 1-2 are catalog and pages, followed by
@@ -2159,10 +2146,11 @@ impl Pdf {
                     component(last.1[2])?
                 )
             } else {
-                let bounds = stops[1..stops.len() - 1]
+                let offsets: Vec<f64> = stops[1..stops.len() - 1]
                     .iter()
-                    .map(|(offset, _)| num(*offset))
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .map(|(offset, _)| *offset)
+                    .collect();
+                let bounds = join_nums(&offsets)?;
                 let mut functions = Vec::with_capacity(stops.len() - 1);
                 for pair in stops.windows(2) {
                     functions.push(format!(
@@ -2181,7 +2169,7 @@ impl Pdf {
                     num(first.0)?,
                     num(last.0)?,
                     functions.join(" "),
-                    bounds.join(" "),
+                    bounds,
                     encode.trim_end()
                 )
             }

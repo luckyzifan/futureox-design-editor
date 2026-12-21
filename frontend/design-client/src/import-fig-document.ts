@@ -179,7 +179,8 @@ export function applyFigDocumentSemantics(
   const internalPages = internalPageIds.size
     ? doc.pages.filter(page => internalPageIds.has(page.id)).map(page => page.id)
     : []
-  if (typeof document?.name === 'string' && document.name.trim() && document.name.length <= 200 && document.name !== 'Document')
+  const genericName = typeof document?.name === 'string' && /^(?:untitled|未命名(?:设计)?|document)$/i.test(document.name.trim())
+  if (typeof document?.name === 'string' && !genericName && document.name.trim() && document.name.length <= 200)
     doc.name = document.name
   else if (typeof document?.name === 'string' && document.name.length > 200)
     remember(notes, `document name exceeds 200 UTF-16 code units and was kept as ${tools.fallbackName}`)

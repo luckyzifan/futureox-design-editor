@@ -2,11 +2,12 @@ import { pruneAnimations } from './animation'
 import { cloneValue } from './draft'
 import { immutableDocument } from './immutable-document'
 import { svgEmbeddedFonts } from './svg-font-embedding'
+import { applySvgLayerIds } from './svg-layer-ids'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { expandRepeats, repeatSourceId, hasRepeats } from './repeat-transforms'
 import { prunePrototypeReferences } from './prototype'
 import { roundSvgCoordinates } from './export-options'
-import { filename } from './export-names'
+import { exportFileName, filename } from './export-names'
 import { AVIF_P3_UNSUPPORTED, detectPngColorSpaceTag } from './export-transcode'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Scene } from './Renderer'
@@ -875,6 +876,7 @@ function svgSourceFromAuthored(
   embeddedFonts?: DesignDocument['fonts'],
   sessionScenes?: WeakMap<DesignDocument, Map<string, PageSceneIndex>>,
   allowCompatibleRamps = false,
+  includeIds = false,
 ) {
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
   if (targetRequiresSpatialRaster(authored, exportSpatialScope(authored, pageId, target)))
@@ -918,7 +920,7 @@ function svgSourceFromAuthored(
     // An omitted frame fill still contributes to Sketch's SVG viewport.
     for (const { id } of roots) {
       const n = doc.nodes[id]
-      if (n.kind === 'frame' && !isSketchFrameFillIncludedInExport(doc, n))
+      if (n.kind === 'frame' && (target.transparentBackground || !isSketchFrameFillIncludedInExport(doc, n)))
         doc.nodes[id] = { ...n, fills: [] }
     }
     if (!trim && !clip && !target.bounds && target.boundsMode !== 'layer-box' && target.nodeIds.length === 1) {
@@ -954,7 +956,7 @@ function svgSourceFromAuthored(
   // inside an SVG filter primitive or silently drops the blend.
   const blocking = issues.find(issue => issue === '线性加深/减淡混合' || issue === '投影混合模式')
   if (blocking) throw new Error(`SVG 暂不能保留${blocking}，请导出 PNG`)
-  const source = renderToStaticMarkup(
+  let source = renderToStaticMarkup(
     <svg
       xmlns="http://www.w3.org/2000/svg"
       width={dimension(b.width * scale)}
@@ -967,13 +969,18 @@ function svgSourceFromAuthored(
       {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(entries.filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
       {target.kind === 'slice' && <defs><clipPath id="futureox-slice-clip"><rect width={dimension(b.width)} height={dimension(b.height)} /></clipPath></defs>}
       {(() => {
+        const transparentPageBackground = target.transparentBackground === true
         const content = translateOrigin
-          ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps}/></g>
-          : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps}/>
+          ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps} transparentPageBackground={transparentPageBackground} markExportLayers={includeIds}/></g>
+          : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps} transparentPageBackground={transparentPageBackground} markExportLayers={includeIds}/>
         return target.kind === 'slice' ? <g clipPath="url(#futureox-slice-clip)">{content}</g> : content
       })()}
     </svg>,
   )
+  if (includeIds) {
+    const rootNodeId = target.kind === 'selection' && target.nodeIds.length === 1 ? target.nodeIds[0] : undefined
+    source = applySvgLayerIds(source, id => doc.nodes[id]?.name, rootNodeId)
+  }
   return { source: roundSvgCoordinates(source, precision), box: b, issues }
 }
 
@@ -1096,17 +1103,18 @@ export async function encodePngBytesToAvifBlob(pngBytes: Uint8Array): Promise<Bl
 }
 
 function targetCacheKey(pageId: string, target: ExportTarget): string {
-  if (target.kind === 'page') return `page:${pageId}:${target.padding ?? 40}`
+  const transparent = target.transparentBackground ? ':transparent=1' : ''
+  if (target.kind === 'page') return `page:${pageId}:${target.padding ?? 40}${transparent}`
   if (target.kind === 'slice') {
     const b = target.bounds
     const t = target.transform ? target.transform.join(',') : ''
-    const pbg = target.includePageBackground ? ':pbg=1' : ''
+    const pbg = target.includePageBackground && !target.transparentBackground ? ':pbg=1' : ''
     const g = target.exportGroupContentsOnly && target.groupNodeId ? `:grp=${target.groupNodeId}` : ''
     const bg = target.backgroundColor ? `:bg=${target.backgroundColor}` : ''
-    return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}${pbg}${g}${bg}`
+    return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}${pbg}${g}${bg}${transparent}`
   }
   const region = target.bounds ? `:${target.bounds.x},${target.bounds.y},${target.bounds.width},${target.bounds.height}` : ''
-  return `sel:${pageId}:${target.boundsMode ?? ''}:${target.nodeIds.join('\0')}${region}`
+  return `sel:${pageId}:${target.boundsMode ?? ''}:${target.nodeIds.join('\0')}${region}${transparent}`
 }
 
 /** Shared export session for multi-task batches (such as All Assets).
@@ -1199,7 +1207,10 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     if (!scales.length || scales.length > 16 || new Set(scales).size !== scales.length)
       throw new Error('请选择 1–16 个不重复的导出倍率')
     if (pageRegion && target.kind !== 'page') throw new Error('页面区域必须从完整页面内容导出')
-    const { authored } = await ensurePrepared()
+    const { authored: preparedAuthored } = await ensurePrepared()
+    const authored = target.transparentBackground && target.kind === 'selection'
+      ? withTransparentSelectedFrames(preparedAuthored, target.nodeIds)
+      : preparedAuthored
     const clipboardPng = format === 'clipboard-png'
     if (clipboardPng && (colorOutput?.space !== 'srgb' || colorOutput.toneMap !== 'clip'))
       throw new Error('Clipboard PNG requires explicit sRGB encoding')
@@ -1272,7 +1283,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     // would keep the old scale and double the physical page, so the PDF path
     // keeps the authored scale and trims the raster without refitting.
     const fitTrimmed = omittedFrameFill || format === 'pdf' ? undefined : target.fitTrimmed
-    const includePageBackground = resolvedTarget.kind === 'slice' && !!resolvedTarget.includePageBackground
+    const includePageBackground = resolvedTarget.kind === 'slice' && !!resolvedTarget.includePageBackground && !resolvedTarget.transparentBackground
     const requestedDepth = pngDepth ?? colorOutput?.bitDepth ?? (clipboardPng ? 8 : undefined)
     const wireColorOutput = colorOutput ? { space: colorOutput.space, toneMap: colorOutput.toneMap } : undefined
     const client = ensureKernel()
@@ -1313,7 +1324,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         ? await encodePngBytesToAvifBlob(new Uint8Array(result.bytes))
         : new Blob([new Uint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${clipboardPng ? 'png' : format}` })
       assets.push({
-        name: `${filename(targetName(exportDoc, resolvedTarget))}${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x.${extension}`,
+        name: exportFileName(targetName(exportDoc, resolvedTarget), extension, `${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x`),
         blob,
         backend: 'cpu',
         width: result.exportSize?.width ?? plan.width,
@@ -1328,7 +1339,10 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     pageId,
     target = { kind: 'page' },
   ) => {
-    const { authored, repeatedVisual } = await ensurePrepared()
+    const { authored: preparedAuthored, repeatedVisual } = await ensurePrepared()
+    const authored = target.transparentBackground && target.kind === 'selection'
+      ? withTransparentSelectedFrames(preparedAuthored, target.nodeIds)
+      : preparedAuthored
     const originalTarget = target
     const output = authored.colorManagement?.compositingSpace === 'display-p3'
       ? {space:'display-p3',toneMap:'none'} as const : undefined
@@ -1442,18 +1456,12 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       4 * 1024 * 1024,
       undefined,
       sessionScenes,
+      false,
+      runOptions?.svgIncludeId === true,
     )
     if (issues.length)
       throw new Error(`SVG 暂不能无损保留${issues.join('、')}，请导出 PNG；原设计已保留`)
-    let source = rawSource
-    if (runOptions?.svgIncludeId && target.kind === 'selection' && target.nodeIds.length === 1) {
-      const layer = authored.nodes[target.nodeIds[0]]
-      if (layer?.name) {
-        const safeId = layer.name.replace(/[^A-Za-z0-9_.-]+/g, '_').replace(/^[^A-Za-z_]/, '_$&')
-        source = source.replace(/<svg\b/, `<svg id="${safeId}"`)
-      }
-    }
-    return { name: `${filename(targetName(authored, target))}.svg`, blob: new Blob([source], { type: 'image/svg+xml' }) }
+    return { name: `${filename(targetName(authored, target))}.svg`, blob: new Blob([rawSource], { type: 'image/svg+xml' }) }
   }
 
   return {

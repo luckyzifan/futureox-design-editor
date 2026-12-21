@@ -26,6 +26,7 @@ import { desktopBridge } from './desktop'
 import { reportDesktopProgress } from './desktop-progress'
 import { ColorSwatchPicker } from './ColorInput'
 import { revealSavedExport, saveMultipleExports, saveSingleExport } from './export-delivery'
+import { exportLeafName } from './export-names'
 import { DEFAULT_JPEG_MATTE, normalizeMatteHex } from './export-transcode'
 import { dispatchEditorCommand } from './editor-commands'
 
@@ -259,7 +260,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   }
   async function saveSingleItem(path: string, bytes: Uint8Array) {
     try {
-      const saved = await saveSingleExport(path, bytesBlob(bytes), { title: text('保存资产文件', 'Save asset file') })
+      const saved = await saveSingleExport(exportLeafName(path) || path, bytesBlob(bytes), { title: text('保存资产文件', 'Save asset file') })
       if (saved.status === 'ok') {
         setRevealToken(saved.revealToken ?? null)
         setProgress(text(`已保存 ${saved.displayName}`, `Saved ${saved.displayName}`))

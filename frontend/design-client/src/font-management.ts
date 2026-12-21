@@ -79,11 +79,12 @@ export function fontTargets(doc: DesignDocument, scope: FontScope, options: Font
   return result
 }
 
-/** Read only identities the document operation is allowed to change. Locked,
- * shared-style and inherited-only fields must not consume the resource cap. */
+/** Read only identities the document operation is allowed to change. Locked
+ * and inherited-only fields must not consume the resource cap; shared styles
+ * are editable through their shared definition or explicit detach. */
 export function unmatchedEditableSourceFontRequests(doc: DesignDocument): SourceFontRequest[] {
   const requests: SourceFontRequest[] = []
-  for (const target of fontTargets(doc, { kind: 'document' }).targets) {
+  for (const target of fontTargets(doc, { kind: 'document' }, { detachSharedStyle: true }).targets) {
     const n = doc.nodes[target.id], source = sourceFonts(doc, n), base = n.textStyle?.fontId ?? 'default'
     if (target.style && typeof source.style === 'string' && base === 'default' && !sourceNameResolved(source, source.style))
       requests.push({ name: source.style, ...(source.digest ? { digest: source.digest } : {}) })
@@ -98,7 +99,7 @@ export function unmatchedEditableSourceFontRequests(doc: DesignDocument): Source
 }
 export function unmatchedEditableSourceFonts(doc: DesignDocument): string[] {
   const names = new Set<string>()
-  for (const target of fontTargets(doc, { kind: 'document' }).targets) {
+  for (const target of fontTargets(doc, { kind: 'document' }, { detachSharedStyle: true }).targets) {
     const n = doc.nodes[target.id], source = sourceFonts(doc, n), base = n.textStyle?.fontId ?? 'default'
     if (target.style && typeof source.style === 'string' && base === 'default' && !sourceNameResolved(source, source.style)) names.add(source.style)
     if (target.runs) for (const [index, name] of Object.entries(source.runs || {})) {
@@ -108,10 +109,33 @@ export function unmatchedEditableSourceFonts(doc: DesignDocument): string[] {
   }
   return [...names]
 }
-function detachStyle(node: DesignNode) {
+export function detachTextStyle(node: DesignNode) {
   if (!node.styleRefs?.textStyle) return
   delete node.styleRefs.textStyle
   if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+}
+/** Keep a linked shared text style in sync with a confirmed replacement or
+ * source-font match. resolve_node derives the effective layer fontId from the
+ * shared definition, so updating only the node snapshot would be overwritten. */
+export function applySharedTextStyleFont(doc: DesignDocument, styleId: string, fontId: string): boolean {
+  const style = doc.designSystem?.styles?.[styleId]
+  if (!style || style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) return false
+  const value = style.value as Record<string, unknown>
+  const current = typeof value.fontId === 'string' ? value.fontId : 'default'
+  const changed = current !== fontId
+  if (changed) value.fontId = fontId
+  const fidelity = doc.designSystem?.sketchContainers?.sharedStyleFidelity as
+    | Record<string, { model?: { value?: unknown } }>
+    | undefined
+  const modelValue = fidelity?.[styleId]?.model?.value
+  if (modelValue && typeof modelValue === 'object' && !Array.isArray(modelValue)) {
+    const record = modelValue as Record<string, unknown>
+    if (record.fontId !== fontId) {
+      record.fontId = fontId
+      return true
+    }
+  }
+  return changed
 }
 function assertFont(doc: DesignDocument, id: string) {
   if (id !== 'default' && !Object.hasOwn(doc.fonts || {}, id)) throw Error('字体资源不存在，请重新选择')
@@ -214,7 +238,7 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
         ((n.textStyle?.italic ?? false) !== nextItalic || !!n.textRuns?.some(run => run.italic !== undefined))
       if (!resolvedSource && !weightChanged && !italicChanged && (n.textStyle?.fontId ?? 'default') === fontId && !n.textRuns?.some(run => run.fontId !== undefined) && !(options.detachSharedStyle && n.styleRefs?.textStyle)) continue
       changedNodes++; changedReferences++
-      if (options.detachSharedStyle) detachStyle(n)
+      if (options.detachSharedStyle) detachTextStyle(n)
       if (n.textStyle) {
         n.textStyle.fontId = fontId
         if (nextWeight !== undefined) n.textStyle.weight = nextWeight
@@ -272,7 +296,7 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
         if (run.fontId === from) { run.fontId = to; changed++ }
       }
       if (changed) {
-        if (options.detachSharedStyle) detachStyle(n)
+        if (options.detachSharedStyle) detachTextStyle(n)
         changedNodes++; changedReferences += changed
       }
     }
@@ -284,7 +308,7 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
 
 /** Match source identities only on authored fields and existing instance overrides. */
 export function matchSourceFontsInDocument(doc: DesignDocument, matches: Map<string, { id: string; resource: FontResource }>) {
-  const targets = fontTargets(doc, { kind: 'document' })
+  const targets = fontTargets(doc, { kind: 'document' }, { detachSharedStyle: true })
   let changed = 0, deferredInherited = 0
   const install = (match: { id: string; resource: FontResource }) => {
     doc.fonts ??= {}
@@ -325,6 +349,7 @@ export function matchSourceFontsInDocument(doc: DesignDocument, matches: Map<str
         n.textStyle.fontId = match.id
         if (weight !== undefined) n.textStyle.weight = weight
       } else n.textStyle = { ...defaultTextStyle(), fontId: match.id, ...(weight !== undefined ? { weight } : {}) }
+      if (n.styleRefs?.textStyle) applySharedTextStyleFont(doc, n.styleRefs.textStyle, match.id)
     }
   }
   return { ...targets, changed, deferredInherited }

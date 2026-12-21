@@ -269,6 +269,28 @@ export type PickSelectionColorOptions = {
   stopContext?: GradientStopContext | null
 }
 
+/** Resolve selected containers to paint leaves. Figma paints a group's leaves,
+ * not the group itself: a group fill is a Sketch Tint that would recolor every
+ * child through one material. Eyedropper click, drag, and screen picks share
+ * this target resolution so drag cannot paint the container after a click. */
+export function samplePaintTargetIds(editor: Editor, ids: readonly string[] = editor.topSelection()): string[] {
+  const paintTargets = new Set<string>()
+  const seen = new Set<string>()
+  const collect = (id: string) => {
+    if (seen.has(id)) return
+    seen.add(id)
+    const node = editor.state.doc.nodes[id]
+    if (!node) return
+    if (node.kind === 'group' && node.children.length) {
+      for (const child of node.children) collect(child)
+      return
+    }
+    paintTargets.add(id)
+  }
+  for (const id of ids) collect(id)
+  return [...paintTargets]
+}
+
 export async function pickSelectionColor(editor: Editor, signal?: AbortSignal, options?: PickSelectionColorOptions) {
   if(!commitPendingEdits(editor))return
   const session=editor.sessionGeneration,version=editor.state.version,page=editor.state.page,
@@ -286,17 +308,8 @@ export async function pickSelectionColor(editor: Editor, signal?: AbortSignal, o
     ? claimed.stopContext
     : options?.stopContext !== undefined ? options.stopContext : rememberedGradientStop(editor)
   if(ids.length) {
-    // Figma paints the group's leaves, not the group itself (a group fill is
-    // a Sketch Tint and would recolour every child as one material).
-    const paintTargets = new Set<string>()
-    const collect = (id: string) => {
-      const node = editor.state.doc.nodes[id]
-      if (!node) return
-      if (node.kind === 'group' && node.children.length) { for (const child of node.children) collect(child); return }
-      paintTargets.add(id)
-    }
-    for (const id of ids) collect(id)
-    if (paintTargets.size) editor.updateProperties([...paintTargets], n => {
+    const paintTargets = samplePaintTargetIds(editor, ids)
+    if (paintTargets.length) editor.updateProperties(paintTargets, n => {
       applySampledColorToNode(n, picked, channel, stopContext)
     }, '画布取色')
     recentColorsStore.record(picked)
@@ -363,6 +376,7 @@ function locatePublished(host: HTMLElement, x: number, y: number) {
     if (!canvas.width || !canvas.height || !rect.width || !rect.height || x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom || !visible(canvas)) continue
     return {
       canvas,
+      rect,
       ix: Math.min(canvas.width - 1, Math.max(0, Math.floor((x - rect.left) * canvas.width / rect.width))),
       iy: Math.min(canvas.height - 1, Math.max(0, Math.floor((y - rect.top) * canvas.height / rect.height))),
     }
@@ -393,15 +407,89 @@ function readDeviceBlock(canvas: HTMLCanvasElement, x: number, y: number, width:
   context.drawImage(canvas, x0, y0, sw, sh, dx, dy, sw, sh)
   return context.getImageData(0, 0, width, height).data
 }
+function publishedGridFromHit(hit: NonNullable<ReturnType<typeof locatePublished>>, span: number): string[] {
+  const radius = (span - 1) >> 1
+  const pixels = readDeviceBlock(hit.canvas, hit.ix - radius, hit.iy - radius, span, span)
+  const layers = backdropLayers(hit.canvas)
+  return Array.from({ length: span * span }, (_, index) => compositeHex(pixels.subarray(index * 4, index * 4 + 4), layers))
+}
+
+async function contentPlaneCaptureGrid(hit: NonNullable<ReturnType<typeof locatePublished>>, reader: NonNullable<ReturnType<typeof contentPlane>>, x: number, y: number, span: number): Promise<string[] | null> {
+  const radius = (span - 1) >> 1
+  const pixels = new Uint8ClampedArray(span * span * 4)
+  let capture: Awaited<ReturnType<typeof reader.capture>> | undefined
+  try {
+    capture = await reader.capture()
+    const bitmap = capture.bitmap
+    if (!bitmap?.width || !bitmap?.height) throw new Error('Content capture has no pixels')
+    const probe = document.createElement('canvas')
+    probe.width = span
+    probe.height = span
+    const context = probe.getContext('2d', { willReadFrequently: true })
+    if (!context) throw new Error('Content capture probe unavailable')
+    const u = Math.min(1, Math.max(0, (x - hit.rect.left) / hit.rect.width))
+    const v = Math.min(1, Math.max(0, (y - hit.rect.top) / hit.rect.height))
+    const cx = Math.min(bitmap.width - 1, Math.max(0, Math.floor(u * bitmap.width)))
+    const cy = Math.min(bitmap.height - 1, Math.max(0, Math.floor(v * bitmap.height)))
+    context.clearRect(0, 0, span, span)
+    context.drawImage(bitmap, -(cx - radius), -(cy - radius))
+    pixels.set(context.getImageData(0, 0, span, span).data)
+  } catch {
+    return null
+  } finally {
+    if (capture?.bitmap && typeof capture.bitmap.close === 'function') capture.bitmap.close()
+  }
+  const layers = backdropLayers(hit.canvas)
+  return Array.from({ length: span * span }, (_, index) => compositeHex(pixels.subarray(index * 4, index * 4 + 4), layers))
+}
+
+async function contentPlanePixelGrid(hit: NonNullable<ReturnType<typeof locatePublished>>, reader: NonNullable<ReturnType<typeof contentPlane>>, span: number): Promise<string[]> {
+  const radius = (span - 1) >> 1
+  const pixels = new Uint8ClampedArray(span * span * 4)
+  const { canvas, ix, iy } = hit
+  for (let row = 0; row < span; row++) {
+    const sy = iy - radius + row
+    if (sy < 0 || sy >= canvas.height) continue
+    for (let col = 0; col < span; col++) {
+      const sx = ix - radius + col
+      if (sx < 0 || sx >= canvas.width) continue
+      const sample = await reader.pixel((sx + 0.5) / canvas.width, (sy + 0.5) / canvas.height)
+      if (!sample || sample.length < 3) continue
+      const at = (row * span + col) * 4
+      pixels[at] = sample[0] ?? 0
+      pixels[at + 1] = sample[1] ?? 0
+      pixels[at + 2] = sample[2] ?? 0
+      pixels[at + 3] = sample[3] ?? 255
+    }
+  }
+  const layers = backdropLayers(hit.canvas)
+  return Array.from({ length: span * span }, (_, index) => compositeHex(pixels.subarray(index * 4, index * 4 + 4), layers))
+}
+
 /** Magnified published pixels around the pointer. The center cell is the sampled pixel. */
 export function canvasPixelGrid(host: HTMLElement, x: number, y: number, span = LOUPE_SPAN): string[] {
   const hit = locatePublished(host, x, y)
   if (hit === null) throw new Error(pickerText('请在画布内取色', 'Sample a color inside the canvas'))
   if (!hit) throw new Error(pickerText('当前画面尚无可读取的 sRGB 像素；请等待绘制完成', 'No readable sRGB pixels yet; wait for the canvas to finish rendering'))
-  const radius = (span - 1) >> 1
-  const pixels = readDeviceBlock(hit.canvas, hit.ix - radius, hit.iy - radius, span, span)
-  const layers = backdropLayers(hit.canvas)
-  return Array.from({ length: span * span }, (_, index) => compositeHex(pixels.subarray(index * 4, index * 4 + 4), layers))
+  return publishedGridFromHit(hit, span)
+}
+
+/** Async magnifier readback for resident/offscreen canvases that publish through
+ * a content-plane reader instead of a directly copyable 2D backing store. */
+export async function canvasContentPixelGrid(host: HTMLElement, x: number, y: number, span = LOUPE_SPAN): Promise<string[]> {
+  const hit = locatePublished(host, x, y)
+  if (hit === null) throw new Error(pickerText('请在画布内取色', 'Sample a color inside the canvas'))
+  if (!hit) throw new Error(pickerText('当前画面尚无可读取的 sRGB 像素；请等待绘制完成', 'No readable sRGB pixels yet; wait for the canvas to finish rendering'))
+  const reader = contentPlane(hit.canvas)
+  if (!reader) return publishedGridFromHit(hit, span)
+  const captured = await contentPlaneCaptureGrid(hit, reader, x, y, span)
+  if (captured) return captured
+  if (!hit.canvas.dataset.compositor) {
+    let copyable = false
+    try { copyable = !!hit.canvas.getContext('2d') } catch { copyable = false }
+    if (copyable) return publishedGridFromHit(hit, span)
+  }
+  return contentPlanePixelGrid(hit, reader, span)
 }
 export async function canvasContentPixelAt(host: HTMLElement, x: number, y: number, documentSpace?: string): Promise<string> {
   const viewport = host.getBoundingClientRect()
@@ -512,7 +600,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       if (expectedRequest !== undefined && currentRequest() !== expectedRequest) return null
       const centerHex = displayCell(color)
       let cells: string[]
-      try { cells = canvasPixelGrid(target, x, y) } catch { cells = Array(LOUPE_SPAN * LOUPE_SPAN).fill(centerHex) }
+      try { cells = await canvasContentPixelGrid(target, x, y) } catch { cells = Array(LOUPE_SPAN * LOUPE_SPAN).fill(centerHex) }
       cells[(LOUPE_SPAN * LOUPE_SPAN - 1) / 2] = centerHex
       const r = target.getBoundingClientRect()
       const rawX = x - r.left, rawY = y - r.top
@@ -671,8 +759,20 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       const target=event.target
       const targetEl = target as Element | null
       if (targetEl?.closest?.('[data-property-preview]')) return
+      const onCanvasSurface = isCanvasColorSampleTarget(host.current, target)
+      if (!onCanvasSurface) {
+        // UI chrome inside or outside the canvas host keeps its normal click
+        // behavior; never hijack toolbar/layer/inspector clicks into OS screen
+        // sampling. Standalone I picking exits cleanly so the click can apply.
+        queued=null; setHover(null)
+        if (pending.get(editor)?.lease) return
+        if (drag) finishDrag(false)
+        cancelCanvasColorPicker(editor)
+        if (editor.state.tool === 'eyedropper') editor.set({ tool: 'select' })
+        return
+      }
       const rect = host.current.getBoundingClientRect()
-      const outside = !host.current.contains(target as Node) || event.clientX < rect.left || event.clientY < rect.top || event.clientX >= rect.right || event.clientY >= rect.bottom
+      const outside = event.clientX < rect.left || event.clientY < rect.top || event.clientX >= rect.right || event.clientY >= rect.bottom
       if (outside) {
         if (supportsScreenEyeDropper()) {
           event.preventDefault(); event.stopImmediatePropagation()
@@ -687,7 +787,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
               if (!requestOwner.onPreview) selectionTargetOverrides.set(editor, { requestId: requestOwner.id, channel: screenChannel, stopContext: screenStopContext })
               acceptCanvasColorFor(editor, requestOwner, picked)
             } else if (!pending.has(editor) && session === editor.sessionGeneration && version === editor.state.version && page === editor.state.page && editor.state.tool === 'eyedropper') {
-              const ids = editor.topSelection()
+              const ids = samplePaintTargetIds(editor)
               if (ids.length) {
                 editor.updateProperties(ids, n => applySampledColorToNode(n, picked, screenChannel, screenStopContext), '屏幕取色')
               }
@@ -697,11 +797,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
           return
         }
         if (pending.get(editor)?.lease) return
-        cancelCanvasColorPicker(editor)
-        if (editor.state.tool === 'eyedropper') editor.set({ tool: 'select' })
-        return
-      }
-      if (!isCanvasColorSampleTarget(host.current, target)) {
+        if (drag) finishDrag(false)
         cancelCanvasColorPicker(editor)
         if (editor.state.tool === 'eyedropper') editor.set({ tool: 'select' })
         return
@@ -744,7 +840,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       if (!requestOwner.onPreview) selectionTargetOverrides.set(editor, {
         requestId: requestOwner.id, channel: requestedChannel, stopContext: requestedStopContext,
       })
-      const ids = editor.topSelection()
+      const ids = samplePaintTargetIds(editor)
       const channel = requestedChannel
       const stopContext = requestedStopContext
       const session = editor.sessionGeneration

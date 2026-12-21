@@ -4,11 +4,19 @@ import { scene, worldMatrix, apply, bounds, boxPoints, intersectBounds, type Sce
 import { stablePixelEdge } from './commands/affine'
 import { kernelSpatialDocument, kernelTextLayout } from './kernel/picking'
 import { defaultLayerExportSetting, maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
-import { filename, MAX_EXPORT_STEM_LENGTH } from './export-names'
+import {
+  assetPathSegments,
+  filename,
+  MAX_ASSET_PATH_LENGTH,
+  MAX_EXPORT_FILENAME_LENGTH,
+  MAX_EXPORT_STEM_LENGTH,
+  truncateExportStem,
+} from './export-names'
 import type { ColorOutput } from './color'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { rectangularGradientBorder } from './stroke-profile'
 import { figReceipt } from './fig-document'
+import { immutableDocument } from './immutable-document'
 
 export { defaultLayerExportSetting } from './model'
 export type SketchExportSize = { unit: 'x' | 'w' | 'h'; value: number }
@@ -27,7 +35,7 @@ export type ExportTarget = (
       groupNodeId?: string
       backgroundColor?: string
     }
-) & { fitTrimmed?: FitTrimmed }
+) & { fitTrimmed?: FitTrimmed; transparentBackground?: boolean }
 
 export type ExportAffixMode = 'suffix' | 'prefix'
 export type SketchExportPresetId = 'ios' | 'android' | 'web'
@@ -192,6 +200,23 @@ export type LayerExportFormatOptions = {
   progressiveJpeg: boolean
 }
 
+function layerExportRegionFlags(fields: Record<string, unknown> | undefined, legacyBounds = false) {
+  return {
+    contentsOnly: fields?.contentsOnly !== false,
+    useAbsoluteBounds: typeof fields?.useAbsoluteBounds === 'boolean' ? fields.useAbsoluteBounds : legacyBounds,
+  }
+}
+
+/** Snapshot all preset region flags without reparsing the same metadata per row. */
+export function readLayerExportRegionFlags(doc: DesignDocument, node: DesignNode) {
+  const fieldsByIndex = new Map<number, Record<string, unknown>>()
+  for (const entry of parseSketchExportFormatEntries(doc, node)) {
+    if (!fieldsByIndex.has(entry.index)) fieldsByIndex.set(entry.index, entry.fields)
+  }
+  return (node.exportSettings ?? []).map((row, index) =>
+    layerExportRegionFlags(fieldsByIndex.get(index), row?.includeBoundingBox === true))
+}
+
 export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, index: number): LayerExportFormatOptions {
   const fields = parseSketchExportFormatEntries(doc, node).find(entry => entry.index === index)?.fields
   const profile = fields?.colorProfile === 'SRGB' || fields?.colorProfile === 'DISPLAY_P3' ? fields.colorProfile : 'DOCUMENT'
@@ -201,8 +226,7 @@ export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, in
     ? Math.max(1, Math.min(100, Math.round(rawCompression <= 1 ? rawCompression * 100 : rawCompression)))
     : 100
   return {
-    contentsOnly: fields?.contentsOnly !== false,
-    useAbsoluteBounds: fields?.useAbsoluteBounds === true,
+    ...layerExportRegionFlags(fields),
     colorProfile: profile,
     svgIncludeId: fields?.svgIncludeId === true,
     svgOutlineText: fields?.svgOutlineText !== false,
@@ -273,10 +297,17 @@ export function removeSketchExportFormatIndex(doc: DesignDocument, node: DesignN
   commitSketchExportFormatEntries(doc, node, entries)
 }
 
-export function clearSketchExportFormats(doc: DesignDocument, node: DesignNode) {
-  if (!node.exportSettings?.length) return
-  node.exportSettings = []
+export function clearSketchExportFormatFields(doc: DesignDocument, node: DesignNode) {
   commitSketchExportFormatEntries(doc, node, [])
+}
+
+export function clearSketchExportFormats(doc: DesignDocument, node: DesignNode) {
+  if (!node.exportSettings?.length) {
+    clearSketchExportFormatFields(doc, node)
+    return
+  }
+  node.exportSettings = []
+  clearSketchExportFormatFields(doc, node)
 }
 
 export function applySketchExportPreset(doc: DesignDocument, node: DesignNode, presetId: SketchExportPresetId) {
@@ -311,6 +342,40 @@ export function formatLayerExportStem(
     mode === 'prefix' ? `${setting.scale}x_` : `@${setting.scale}x`)
   const name = nodeName.slice(0, MAX_EXPORT_STEM_LENGTH - affix.length).replace(/[\ud800-\udbff]$/, '')
   return mode === 'prefix' ? `${affix}${name}` : `${name}${affix}`
+}
+
+/** Structured relative export path preserving authored sketch prefix folders
+ * and slash-separated layer names. Each leaf stays within the host basename
+ * limit and every path stays within the host relative path limit. */
+export function formatLayerExportPath(
+  nodeName: string,
+  setting: Pick<ExportSetting, 'format' | 'scale' | 'suffix'>,
+  mode: ExportAffixMode = 'suffix',
+): string {
+  const extension = setting.format === 'jpeg' || setting.format === 'jpg'
+    ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
+  const segments = assetPathSegments(nodeName)
+  const leaf = segments.pop() ?? 'design'
+  let directories = segments
+  let rawLeafStem: string
+  if (mode === 'prefix' && setting.suffix.includes('/')) {
+    const lastSlash = setting.suffix.lastIndexOf('/')
+    const leafPrefix = setting.suffix.slice(lastSlash + 1)
+    directories = [...assetPathSegments(setting.suffix.slice(0, lastSlash)), ...segments]
+    rawLeafStem = leafPrefix
+      ? formatLayerExportStem(leaf, { scale: setting.scale, suffix: leafPrefix }, 'prefix')
+      : leaf
+  } else {
+    rawLeafStem = formatLayerExportStem(leaf, setting, mode)
+  }
+  const directoryPrefix = directories.length ? `${directories.join('/')}/` : ''
+  const leafBudget = Math.max(1, Math.min(
+    MAX_EXPORT_FILENAME_LENGTH,
+    MAX_ASSET_PATH_LENGTH - directoryPrefix.length,
+  ))
+  const stemBudget = Math.max(1, leafBudget - extension.length - 1)
+  const leafName = `${truncateExportStem(rawLeafStem, stemBudget)}.${extension}`
+  return `${directoryPrefix}${leafName}`
 }
 
 export function nextLayerExportSetting(doc: DesignDocument, node: DesignNode): ExportSetting {
@@ -561,16 +626,25 @@ export function orderedSketchMask(n: DesignNode) {
   )
 }
 
+const sketchMaskCoverage = new WeakMap<DesignDocument, DesignDocument>()
+
 /** Sketch progressive fade ramps still sample an alpha mask when hidden;
  * ordinary hidden Figma/non-shape masks remain inactive. */
 export function withSketchMaskCoverage(doc: DesignDocument) {
+  const cacheable = immutableDocument(doc)
+  if (cacheable) {
+    const cached = sketchMaskCoverage.get(doc)
+    if (cached) return cached
+  }
   const hidden = Object.values(doc.nodes).filter(
     n => !n.visible && !!n.sketchFade?.enabled && n.maskType === 'alpha' && orderedSketchMask(n),
   )
   if (!hidden.length) return doc
   const nodes = {...doc.nodes}
   for (const n of hidden) nodes[n.id] = {...n, visible:true}
-  return {...doc, nodes}
+  const wrapped = {...doc, nodes}
+  if (cacheable) sketchMaskCoverage.set(doc, wrapped)
+  return wrapped
 }
 
 // Matches the operator set in the Rust mask projection. Mask materials
