@@ -8,7 +8,8 @@ import type { Editor } from './engine'
 import type { DesignDocument, Matrix } from './model'
 import { interactivePath } from './selection-hierarchy'
 
-export const MAX_GRID_CELLS = 256
+import { resourceLimits } from './resource-budget'
+export const MAX_GRID_CELLS = resourceLimits().maxGridCells
 const GRID_TOLERANCE = 0.01
 const DEFAULT_GRID_GAP = 16
 

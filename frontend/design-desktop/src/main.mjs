@@ -107,7 +107,7 @@ import { handleQuerySessionEnd } from './session-end.mjs'
 import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legacy-user-data.mjs'
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
-import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
+import { selectGpuWorkingBudgetMiB, maxGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'; import { hostResourceLimits, sampleHostDiskBudget } from './resource-budget.mjs'
 import { createPowerHost } from './power-policy.mjs'
 import { startDesktopMemoryGovernor, selectMemoryGovernorPolicy } from './memory-policy.mjs'
 import { DesktopTransferBudget } from './transfer-budget.mjs'
@@ -195,7 +195,7 @@ const linuxNoHardwareGpu = selectLinuxNoHardwareGpuFallback(process.env.CORE_LIN
 })
 const cpuOnly = process.argv.includes('--core-cpu-only') || smoke || linuxNoHardwareGpu
 if (smoke && process.platform === 'darwin') app.setActivationPolicy('accessory')
-const gpuBudgetSetting = process.env.CORE_GPU_WORKING_BUDGET_MIB
+const hostDiskBudget = sampleHostDiskBudget(); const gpuBudgetMaxMiB = maxGpuWorkingBudgetMiB(STARTUP_MEMORY); const gpuBudgetSetting = process.env.CORE_GPU_WORKING_BUDGET_MIB
 const gpuBudgetHost = { platform: process.platform, arch: process.arch, ...STARTUP_MEMORY }
 // Validate explicit configuration before IPC registration. Display geometry
 // becomes available only after Electron is ready.
@@ -636,10 +636,10 @@ const IMPORT_DESIGN_EXTENSIONS = new Set(['.json', '.svg', '.svgz', '.fig', '.ja
 const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.tif', '.tiff', '.heic', '.heif'])
 const IMPORT_FONT_EXTENSIONS = new Set(['.ttf', '.otf', '.ttc', '.otc', '.woff', '.woff2'])
 const RASTER_IMPORT_BYTE_LIMIT = 8 * 1024 * 1024
-const IMPORT_FONT_BYTE_LIMIT = 20 * 1024 * 1024
-const IMPORT_PICKED_FONT_COUNT_LIMIT = 32
-const IMPORT_PICKED_FONT_TOTAL_BYTES = 64 * 1024 * 1024
-const SVG_IMPORT_BYTE_LIMIT = 48 * 1024 * 1024
+const IMPORT_FONT_BYTE_LIMIT = hostResourceLimits().maxDocumentFontBytes
+const IMPORT_PICKED_FONT_COUNT_LIMIT = hostResourceLimits().maxDocumentFonts
+const IMPORT_PICKED_FONT_TOTAL_BYTES = hostResourceLimits().maxDocumentFontTotalBytes
+const SVG_IMPORT_BYTE_LIMIT = hostResourceLimits().maxExportFileBytes
 const IMPORT_INPUT_MAX_BYTES = 1024 ** 3
 const PERMANENT_PENDING_ERROR_CODES = new Set([
   'NOT_FOUND',
@@ -1709,10 +1709,10 @@ register('workspace-reveal-library', async (value) => {
   return revealWorkspaceLibrary(shell, workspaceRoots.config(root).workspaceDb)
 }, false)
 register('workspace-list', async (value) => {
-  const r = value === undefined ? {} : record(value, ['includeDeleted', 'limit'])
+  const r = value === undefined ? {} : record(value, ['includeDeleted', 'limit', 'beforeUpdatedAt', 'beforeId', 'deletedOnly'])
   if (r.includeDeleted !== undefined && typeof r.includeDeleted !== 'boolean') throw new Error('Invalid workspace filter')
-  if (r.limit !== undefined && (!Number.isSafeInteger(r.limit) || r.limit < 1 || r.limit > 10000)) throw new Error('Invalid workspace list limit')
-  return { status: 'ok', ...await backend.request('workspace.list', r) }
+  if ((r.limit !== undefined && (!Number.isSafeInteger(r.limit) || r.limit < 1 || r.limit > 10000)) || (r.deletedOnly !== undefined && typeof r.deletedOnly !== 'boolean')) throw new Error('Invalid workspace list filter')
+  if ((r.beforeUpdatedAt === undefined) !== (r.beforeId === undefined) || (r.beforeUpdatedAt !== undefined && (!Number.isSafeInteger(r.beforeUpdatedAt) || r.beforeUpdatedAt < 0))) throw new Error('Invalid workspace list cursor'); if (r.beforeId !== undefined) workspaceIdentity(r.beforeId); return { status: 'ok', ...await backend.request('workspace.list', r) }
 }, false)
 registerWorkspaceReads(register, (method, params) => backend.request(method, params), workspaceIdentity, workspaceRevision, workspacePublic)
 // Large document writes share the same off-thread validation and framing.
@@ -1877,11 +1877,11 @@ register('text-command', async (value) => {
 }, false)
 register('clipboard-read', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
-  return {status:'ok',...await readDesignClipboard(clipboard,32 * 1024 * 1024)}
+  return {status:'ok',...await readDesignClipboard(clipboard,hostResourceLimits().maxClipboardPacketBytes)}
 }, false)
 register('clipboard-write', async (value) => {
   const r=record(value,['forma','text','svg','image'])
-  await writeDesignClipboard(clipboard,ClipboardItem,nativeImage,r,32 * 1024 * 1024)
+  await writeDesignClipboard(clipboard,ClipboardItem,nativeImage,r,hostResourceLimits().maxClipboardPacketBytes)
   return {status:'ok'}
 }, false)
 
@@ -2181,7 +2181,7 @@ async function readPickedFontFile(selected) {
     throw Object.assign(new Error('Invalid font file size'), { code: 'INVALID_PATH' })
   }
   if (fileSize > IMPORT_FONT_BYTE_LIMIT) {
-    throw Object.assign(new Error('Selected font exceeds the 20 MB import limit'), { code: 'FONT_TOO_LARGE' })
+    throw Object.assign(new Error(`Selected font exceeds the ${Math.round(IMPORT_FONT_BYTE_LIMIT / 1024 / 1024)} MB import limit`), { code: 'FONT_TOO_LARGE' })
   }
   const openFlags = fsConstants.O_RDONLY | (process.platform === 'win32' ? 0 : (fsConstants.O_NOFOLLOW || 0))
   const file = await open(verified, openFlags).catch(error => {
@@ -3055,7 +3055,7 @@ async function buildWindow() {
       preload: path.join(here, 'preload.cjs'),
       additionalArguments: [
         ...(explicitInterfaceLocale ? [`--core-interface-locale=${interfaceLocale}`] : []),
-        `--core-document-memory-bytes=${DOCUMENT_MEMORY_BYTES}`,
+        `--core-document-memory-bytes=${DOCUMENT_MEMORY_BYTES}`, ...(hostDiskBudget === undefined ? [] : [`--core-host-disk-available-bytes=${hostDiskBudget.availableBytes}`, `--core-host-disk-total-bytes=${hostDiskBudget.totalBytes}`]),
         `--core-cpu-tile-workers=${desktopMemoryPolicy.cpuTileWorkers}`,
         ...(cpuOnly ? ['--core-cpu-only'] : []),
         ...(gpuPreference === undefined || cpuOnly ? [] : [`--core-gpu-adapter-preference=${gpuPreference}`]),
@@ -3065,7 +3065,7 @@ async function buildWindow() {
         ...displayFrequencyArgument(windowDisplay),
         ...(tileFrameBudgetMs === undefined ? [] : [`--core-tile-frame-budget-ms=${tileFrameBudgetMs}`]),
         ...displayProbeArguments(displayProbe),
-        ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
+        ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]), ...(gpuBudgetMaxMiB > 4096 ? [`--core-gpu-budget-max-mib=${gpuBudgetMaxMiB}`] : []),
         ...(gpuColdStartFallbackMs === undefined || cpuOnly ? [] : [`--core-gpu-cold-start-fallback-ms=${gpuColdStartFallbackMs}`]),
         ...(gpuColdStartReference && !cpuOnly ? ['--core-gpu-cold-start-reference'] : []),
         ...(gpuColdStartPrograms && !cpuOnly ? ['--core-gpu-cold-start-programs'] : []),

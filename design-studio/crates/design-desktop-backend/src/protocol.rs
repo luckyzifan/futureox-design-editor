@@ -311,16 +311,22 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                 #[serde(default)]
                 include_deleted: bool,
                 limit: Option<i64>,
+                before_updated_at: Option<i64>,
+                before_id: Option<String>,
+                #[serde(default)]
+                deleted_only: bool,
             }
             let request = parse_params::<List>(params)?;
-            let workspace = backend.workspace()?;
-            if request.limit.is_some() {
-                workspace
-                    .list_limited(request.include_deleted, request.limit)
-                    .await
-            } else {
-                workspace.list(request.include_deleted).await
-            }
+            backend
+                .workspace()?
+                .list_request(crate::workspace::list::ListRequest {
+                    include_deleted: request.include_deleted,
+                    limit: request.limit,
+                    before_updated_at: request.before_updated_at,
+                    before_id: request.before_id,
+                    deleted_only: request.deleted_only,
+                })
+                .await
         }
         "workspace.head" => {
             #[derive(Deserialize)]

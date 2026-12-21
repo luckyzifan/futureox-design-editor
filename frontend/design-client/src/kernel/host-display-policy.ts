@@ -154,10 +154,17 @@ export function cssDisplaySignals(): { p3: boolean; high: boolean } {
   return media ? { p3: media[0].matches, high: media[1].matches } : { p3: false, high: false }
 }
 
+const bridgeCapabilities = new WeakMap<object, HostDisplayCapability | undefined>()
+
 /** Host capability from the immutable preload bridge, if this host reports one. */
 export function bridgeDisplayCapability(): HostDisplayCapability | undefined {
   if (typeof window === 'undefined') return undefined
-  return hostDisplayCapability(window.coreDesktop?.renderPolicy?.display)
+  const raw = window.coreDesktop?.renderPolicy?.display
+  if (!raw || typeof raw !== 'object') return hostDisplayCapability(raw)
+  if (bridgeCapabilities.has(raw)) return bridgeCapabilities.get(raw)
+  const capability = hostDisplayCapability(raw)
+  bridgeCapabilities.set(raw, capability)
+  return capability
 }
 
 export function currentDisplayPresentation(): DisplayPresentation {

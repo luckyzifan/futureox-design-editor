@@ -6,7 +6,7 @@ import { blank, defaultTextStyle, node } from './model'
 import { emptySystem } from './design-system'
 import { Editor } from './engine'
 import { suggestDocumentFont, substituteMissingFonts } from './font-substitution'
-import { BUNDLED_CJK_FONTS, bundledCjkFontId, documentFontBudgetAllows, MAX_DOCUMENT_FONT_TOTAL_BYTES } from './bundled-cjk-fonts'
+import { BUNDLED_CJK_FONTS, bundledCjkFontId, documentFontBudgetAllows, MAX_DOCUMENT_FONTS, MAX_DOCUMENT_FONT_TOTAL_BYTES } from './bundled-cjk-fonts'
 import { loadBundledCjkTypeface } from './bundled-import-fonts'
 import { activateDocumentFonts, kernelSvgPaths } from './kernel/picking'
 
@@ -39,14 +39,14 @@ test('document font budget mirrors the kernel limit for a regional face', () => 
   const wire = (bytes: number) => 'A'.repeat(Math.ceil((bytes * 4) / 3))
   expect(documentFontBudgetAllows({ a: { data: wire(MAX_DOCUMENT_FONT_TOTAL_BYTES - face.bytes) } }, face)).toBe(true)
   expect(documentFontBudgetAllows({ a: { data: wire(MAX_DOCUMENT_FONT_TOTAL_BYTES - face.bytes + 8) } }, face)).toBe(false)
-  // A batch queues bytes that are not in the document yet: TC + JP fits at
-  // ~21.5 MB, TC + JP + KR exceeds the kernel's 24 MiB cap, and 32 queued
-  // resources trip the count limit even before bytes are summed.
+  // A batch queues bytes that are not in the document yet: the total byte
+  // budget rejects when exceeded and the derived count trips before summing.
   const hk = faceOf('Noto Sans HK'), jp = faceOf('Noto Sans JP'), kr = faceOf('Noto Sans KR')
   expect(documentFontBudgetAllows(undefined, jp, face.bytes, 1)).toBe(true)
-  expect(documentFontBudgetAllows(undefined, hk, 0, 30)).toBe(true)
-  expect(documentFontBudgetAllows(undefined, kr, face.bytes + jp.bytes, 2)).toBe(false)
-  expect(documentFontBudgetAllows(undefined, hk, 0, 32)).toBe(false)
+  expect(documentFontBudgetAllows(undefined, hk, 0, MAX_DOCUMENT_FONTS - 1)).toBe(true)
+  expect(documentFontBudgetAllows(undefined, kr, 0, 2)).toBe(face.bytes + jp.bytes + kr.bytes <= MAX_DOCUMENT_FONT_TOTAL_BYTES)
+  expect(documentFontBudgetAllows(undefined, kr, MAX_DOCUMENT_FONT_TOTAL_BYTES, 2)).toBe(false)
+  expect(documentFontBudgetAllows(undefined, hk, 0, MAX_DOCUMENT_FONTS)).toBe(false)
 })
 
 test('the WASM kernel shapes Traditional Han from the bundled TC face, not the built-in SC default', async () => {

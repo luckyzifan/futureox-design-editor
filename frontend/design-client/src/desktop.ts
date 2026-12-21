@@ -121,7 +121,7 @@ export interface WorkspaceBridge {
   nodes?(request: { id: string; revision: number; nodeIds: readonly string[] }): Promise<DesktopResult<{
     id: string; revision: number; nodes: Readonly<Record<string, import('./model').DesignNode>>
   }>>
-  list(request?: { includeDeleted?: boolean; limit?: number }): Promise<DesktopResult<{ documents: WorkspaceDocument[] }>>
+  list(request?: { includeDeleted?: boolean; limit?: number; beforeUpdatedAt?: number; beforeId?: string; deletedOnly?: boolean }): Promise<DesktopResult<{ documents: WorkspaceDocument[]; hasMore?: boolean; nextBeforeUpdatedAt?: number | null; nextBeforeId?: string | null }>>
   head?(request: { id: string }): Promise<DesktopResult<WorkspaceDocument>>
   open(request: { id: string; revision?: number }): Promise<DesktopResult<WorkspaceOpened>>
   openCurrent?(request: { id: string; revision: number; hash: string }): Promise<DesktopResult<WorkspaceDocument & { documentJson?: string }>>
@@ -619,6 +619,7 @@ export interface DesktopBridge {
   }
   readonly plugins?: PluginBridge
   readonly documentCapacity?: Readonly<{ memoryBytes: number }>
+  readonly resourceBudget?: Readonly<{ memoryBytes?: number; diskAvailableBytes?: number; diskTotalBytes?: number }>
   readonly renderPolicy: Readonly<{
     cpuOnly: boolean
     /** Host launch configuration for HDR/float display payloads. Defaults off;

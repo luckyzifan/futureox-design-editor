@@ -75,9 +75,6 @@ fn solidAreaCovered(pixel:vec2<i32>,sample:u32,base:u32)->bool{
  solidAreaProgram=base;
  return sampleCoverage(pixel,sample)>=0.5;
 }
-fn solidAreaCoveredWithHeader(pixel:vec2<i32>,sample:u32,header:vec4<f32>)->bool{
- return sampleCoverageWithHeader(pixel,sample,header)>=0.5;
-}
 struct SolidVertex { @builtin(position) position:vec4<f32>, @location(0) @interpolate(flat) item:u32 }
 struct SolidPlanes { @location(0) plane0:vec4<f32>, @location(1) plane1:vec4<f32>, @location(2) plane2:vec4<f32>, @location(3) plane3:vec4<f32> }
 @vertex fn solidQuad(@builtin(vertex_index) vertex:u32,@builtin(instance_index) instance:u32)->SolidVertex {
@@ -156,7 +153,7 @@ fn windingFor4(baseQ:vec2<f32>,offsets:array<vec2<f32>,4>,span:vec2<f32>,bands:v
  let minY=q0.y;let maxY=q3.y;
  var w=vec4<i32>(0);
  for(var i=0u;i<count;i=i+1u){
-  var base=first+i*4u;if(bands.y>0.){base=u32(curves[first+i/4u][i%4u]);}
+  var base=first+i*4u;if(bands.y>0.){base=u32(curves[first+(i>>2u)][i&3u]);}
   let range=curves[base+3u];
   if(maxY<range.z||minY>=range.w){continue;}
   let segmentInfo=curves[base];let a=curves[base+1u];
@@ -183,10 +180,11 @@ fn solidAreaPlane(tex:texture_2d<f32>,p:vec2<f32>,rect:vec4<f32>,clip:bool,color
  if(shapeInfo.w>=4.){
   let pixel=vec2<i32>(floor(p-r.xy));solidAreaProgram=u32(shapeInfo.x);
   let header:vec4<f32>=cvFetch(0u);
-  out.plane0=solidAreaPlane(sourceA,p,u(1),clip,color,solidAreaCoveredWithHeader(pixel,0u,header));
-  out.plane1=solidAreaPlane(sourceB,p,u(2),clip,color,solidAreaCoveredWithHeader(pixel,1u,header));
-  out.plane2=solidAreaPlane(sourceC,p,u(3),clip,color,solidAreaCoveredWithHeader(pixel,2u,header));
-  out.plane3=solidAreaPlane(sourceD,p,u(1),clip,color,solidAreaCoveredWithHeader(pixel,3u,header));
+  let coverage:vec4<f32>=sampleCoverage4WithHeader(pixel,header);
+  out.plane0=solidAreaPlane(sourceA,p,u(1),clip,color,coverage.x>=0.5);
+  out.plane1=solidAreaPlane(sourceB,p,u(2),clip,color,coverage.y>=0.5);
+  out.plane2=solidAreaPlane(sourceC,p,u(3),clip,color,coverage.z>=0.5);
+  out.plane3=solidAreaPlane(sourceD,p,u(1),clip,color,coverage.w>=0.5);
   return out;
  }
  let baseQ=p-r.xy-0.5;

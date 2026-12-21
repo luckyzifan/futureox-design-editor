@@ -16,7 +16,7 @@ import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBu
 import { FigmaFontPicker, FigmaFontStyleSelect, type ResolvedFontSelection } from './FigmaFontPicker'
 import { ColorSwatchPicker } from './ColorInput'
 import { splitFamilyAndStyle } from './font-family-groups'
-import { boundedBatchFacesForDocument, parseImportedFontFiles, pickPrimaryImportedFace } from './font-file-import'
+import { boundedBatchFacesForDocument, MAX_DOCUMENT_FONT_RESOURCES, parseImportedFontFiles, pickPrimaryImportedFace } from './font-file-import'
 import { FontFaceOptions } from './FontFaceOptions'
 import { withFontResource } from './font-management'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
@@ -723,7 +723,7 @@ export function CanvasTextEditor({
       const primaryCandidate = pickPrimaryImportedFace(faces, currentWeight, false)!
       const existingMerged = { ...editor.state.doc.fonts, ...draftFonts.current }
       const { accepted } = boundedBatchFacesForDocument(existingMerged, faces, primaryCandidate.id)
-      if (accepted.length === 0) throw new Error(translateProperty('字体资源超过 32 项', locale))
+      if (accepted.length === 0) throw new Error(translateProperty(`字体资源超过 ${MAX_DOCUMENT_FONT_RESOURCES} 项`, locale))
       let nextDraftFonts = { ...(draftFonts.current ?? {}) }
       for (const face of accepted) {
         const check = { ...editor.state.doc.fonts, ...nextDraftFonts }

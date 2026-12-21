@@ -321,12 +321,15 @@ pub(super) fn repeat_column<const C: usize>(
     let a = &source[start - height..start];
     let b = &source[start..start + height];
     let bits = |row: &[f32; C]| row.map(f32::to_bits);
+    if bits(&a[height / 2]) != bits(&b[height / 2]) {
+        return false;
+    }
     let all_equal = a.iter().zip(b).all(|(left, right)| {
         left.iter()
             .zip(right)
             .all(|(x, y)| x.to_bits() == y.to_bits())
     });
-    if bits(&a[height / 2]) != bits(&b[height / 2]) || !all_equal {
+    if !all_equal {
         return false;
     }
     dest.copy_within(start - height..start, start);

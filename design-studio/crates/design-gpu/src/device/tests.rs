@@ -403,23 +403,14 @@ fn issue_2028_adapter_preference_limits_and_surface_budget_align_with_renderer()
         base.max_texture_dimension_2d
     );
 
-    assert_eq!(native_surface_budget_bytes(None), Ok(256 * 1024 * 1024));
-    assert_eq!(
-        native_surface_budget_bytes(Some("auto")),
-        Ok(256 * 1024 * 1024)
-    );
-    assert_eq!(
-        native_surface_budget_bytes(Some("384")),
-        Ok(384 * 1024 * 1024)
-    );
-    assert_eq!(
-        native_surface_budget_bytes(Some("512")),
-        Ok(512 * 1024 * 1024)
-    );
-    assert_eq!(
-        native_surface_budget_bytes(Some("2048")),
-        Ok(512 * 1024 * 1024)
-    );
+    let memory = futureox_design_kernel::capacity::memory_budget_bytes();
+    let default_surface = (memory / 2).clamp(256 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
+    let ceiling = (memory / 2).clamp(512 * 1024 * 1024, 4 * 1024 * 1024 * 1024);
+    assert_eq!(native_surface_budget_bytes(None), Ok(default_surface));
+    assert_eq!(native_surface_budget_bytes(Some("auto")), Ok(default_surface));
+    assert_eq!(native_surface_budget_bytes(Some("384")), Ok((384 * 1024 * 1024).min(ceiling)));
+    assert_eq!(native_surface_budget_bytes(Some("512")), Ok((512 * 1024 * 1024).min(ceiling)));
+    assert_eq!(native_surface_budget_bytes(Some("2048")), Ok((2048 * 1024 * 1024).min(ceiling)));
     assert!(native_surface_budget_bytes(Some("128")).is_err());
     assert!(native_surface_budget_bytes(Some("0512")).is_err());
 }

@@ -33,21 +33,31 @@ fn sampleOffset(index:u32)->vec2<f32>{
 fn firstSpan(pixel:i32,first:u32,count:u32)->u32{
  if(count<16u){return 0u;}
  var lo:u32=0u;var hi:u32=count;
- while(lo<hi){let mid:u32=lo+(hi-lo)/2u;
+ while(lo<hi){let mid:u32=lo+((hi-lo)>>1u);
   if(i32(cvFetch(first+mid*3u).y)<pixel){lo=mid+1u;}else{hi=mid;}
  }
  return lo;
 }
-fn spanWord(i:u32)->u32{return u32(cvFetch(i/4u)[i%4u]);}
-fn inPackedSpan(x:u32,span:u32,stride:u32)->bool{return x>=span/stride&&x<span%stride;}
-fn compactSample(pixel:vec2<i32>,index:u32,width:u32)->f32{
- let row=i32(cvFetch(1u+u32(pixel.y))[index]);if(row==0){return 0.;}if(row== -1){return 1.;}
- let x=u32(pixel.x);let stride=width+1u;
+fn spanWord(i:u32)->u32{return u32(cvFetch(i>>2u)[i&3u]);}
+fn inPackedSpan(x:u32,span:u32,stride:u32)->bool{
+ let start:u32=span/stride;let end:u32=span-start*stride;
+ return x>=start&&x<end;
+}
+fn compactSampleRow(x:u32,row:i32,width:u32)->f32{
+ if(row==0){return 0.;}if(row== -1){return 1.;}
+ let stride:u32=width+1u;
  if(row<0){return select(0.,1.,inPackedSpan(x,u32(-row-2),stride));}
- let at=u32(row);var lo=0u;var hi=spanWord(at);
- while(lo<hi){let mid=lo+(hi-lo)/2u;let span=spanWord(at+1u+mid);
-  if(x<span/stride){hi=mid;}else if(x>=span%stride){lo=mid+1u;}else{return 1.;}}
+ let at:u32=u32(row);var lo:u32=0u;var hi:u32=spanWord(at);
+ while(lo<hi){
+  let mid:u32=lo+((hi-lo)>>1u);let span:u32=spanWord(at+1u+mid);
+  let start:u32=span/stride;let end:u32=span-start*stride;
+  if(x<start){hi=mid;}else if(x>=end){lo=mid+1u;}else{return 1.;}
+ }
  return 0.;
+}
+fn compactSample(pixel:vec2<i32>,index:u32,width:u32)->f32{
+ let row:i32=i32(cvFetch(1u+u32(pixel.y))[index]);
+ return compactSampleRow(u32(pixel.x),row,width);
 }
 fn sampleCoverageWithHeader(pixel:vec2<i32>,index:u32,header:vec4<f32>)->f32{
  let offset:vec2<f32>=sampleOffset(index);
@@ -63,6 +73,31 @@ fn sampleCoverageWithHeader(pixel:vec2<i32>,index:u32,header:vec4<f32>)->f32{
   if(sampleInside(pixel.x,offset.x,range,at+1u)){return 1.;}
  }
  return 0.;
+}
+fn sampleCoverage4WithHeader(pixel:vec2<i32>,header:vec4<f32>)->vec4<f32>{
+ if(header.x==5.){
+  let width:u32=u32(header.z);let row:vec4<f32>=cvFetch(1u+u32(pixel.y));let x:u32=u32(pixel.x);
+  return vec4<f32>(
+   compactSampleRow(x,i32(row[0]),width),
+   compactSampleRow(x,i32(row[1]),width),
+   compactSampleRow(x,i32(row[2]),width),
+   compactSampleRow(x,i32(row[3]),width));
+ }
+ if(header.x==4.){
+  let xr:vec4<f32>=cvFetch(1u);let yr:vec4<f32>=cvFetch(2u);
+  let o0:vec2<f32>=sampleOffset(0u);let o1:vec2<f32>=sampleOffset(1u);
+  let o2:vec2<f32>=sampleOffset(2u);let o3:vec2<f32>=sampleOffset(3u);
+  return vec4<f32>(
+   select(0.,1.,sampleInside(pixel.x,o0.x,xr,3u)&&sampleInside(pixel.y,o0.y,yr,5u)),
+   select(0.,1.,sampleInside(pixel.x,o1.x,xr,3u)&&sampleInside(pixel.y,o1.y,yr,5u)),
+   select(0.,1.,sampleInside(pixel.x,o2.x,xr,3u)&&sampleInside(pixel.y,o2.y,yr,5u)),
+   select(0.,1.,sampleInside(pixel.x,o3.x,xr,3u)&&sampleInside(pixel.y,o3.y,yr,5u)));
+ }
+ return vec4<f32>(
+  sampleCoverageWithHeader(pixel,0u,header),
+  sampleCoverageWithHeader(pixel,1u,header),
+  sampleCoverageWithHeader(pixel,2u,header),
+  sampleCoverageWithHeader(pixel,3u,header));
 }
 fn sampleCoverage(pixel:vec2<i32>,index:u32)->f32{
  return sampleCoverageWithHeader(pixel,index,cvFetch(0u));

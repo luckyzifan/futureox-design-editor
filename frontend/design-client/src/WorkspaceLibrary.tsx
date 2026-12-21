@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { History, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { FileMark } from './chrome-icons'
 import type { DesktopSession } from './desktop-session'
@@ -6,34 +7,86 @@ import type { WorkspaceDocument } from './desktop'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { formatLocalTimestamp, libraryHistoryTitle, libraryVersionLine, useProfessionalDialogText } from './professional-dialog-messages'
 
+const PAGE_SIZE = 50
+
+type LibraryCursor = { updatedAt: number; id: string }
+type TrashConfirm = { kind: 'empty' } | { kind: 'purge'; document: WorkspaceDocument }
+
 export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession; onClose: () => void }) {
   const { locale, tr } = useProfessionalDialogText()
   const [documents, setDocuments] = useState<WorkspaceDocument[]>([])
   const [history, setHistory] = useState<{ document: WorkspaceDocument; revisions: WorkspaceDocument[]; nextBeforeRevision?: number } | null>(null)
   const [query, setQuery] = useState(''), [trash, setTrash] = useState(false)
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
+  const [hasMore, setHasMore] = useState(false), [cursor, setCursor] = useState<LibraryCursor | undefined>(undefined)
+  const [confirm, setConfirm] = useState<TrashConfirm | null>(null)
   const panel = useRef<HTMLElement>(null), search = useRef<HTMLInputElement>(null), heading = useId()
+  const confirmDialog = useRef<HTMLElement>(null), confirmCancel = useRef<HTMLButtonElement>(null), confirmTitle = useId(), confirmBody = useId()
+  const confirmReturn = useRef<HTMLElement | null>(null)
   const visibleDocuments = documents.filter(d => d.deleted === trash && d.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
-  useModalOwnership(panel, search)
-  const refresh = async () => {
-    const result = await session.listWorkspace(true)
+  const canPurge = typeof session.purgeWorkspaceFile === 'function'
+  const canEmptyTrash = typeof session.emptyWorkspaceTrash === 'function'
+  useModalOwnership(panel, search, undefined, !confirm)
+  useModalOwnership(confirmDialog, confirmCancel, confirmReturn.current, !!confirm)
+
+  async function readPage(activeTrash = trash, before?: LibraryCursor) {
+    const result = await session.listWorkspace(activeTrash, PAGE_SIZE, before, activeTrash)
     if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '读取已取消' : result.message)
-    setDocuments(result.documents)
+    const more = result.hasMore === true
+    const next = more && typeof result.nextBeforeUpdatedAt === 'number' && typeof result.nextBeforeId === 'string'
+      ? { updatedAt: result.nextBeforeUpdatedAt, id: result.nextBeforeId }
+      : undefined
+    if (more && !next) throw new Error('本地文档列表分页游标无效')
+    return { documents: result.documents, hasMore: more, cursor: next }
   }
-  useEffect(() => { let alive = true; session.listWorkspace(true).then(r => {
-    if (!alive) return
-    if (r.status === 'ok') setDocuments(r.documents)
-    else if (r.status !== 'cancelled') setError(r.message)
-  }).catch(e => { if (alive) setError(String(e)) }); return () => { alive = false } }, [session])
+
+  useEffect(() => {
+    let alive = true
+    setDocuments([]); setHasMore(false); setCursor(undefined); setHistory(null); setError('')
+    session.listWorkspace(trash, PAGE_SIZE, undefined, trash).then(r => {
+      if (!alive) return
+      if (r.status === 'ok') {
+        const more = r.hasMore === true
+        const next = more && typeof r.nextBeforeUpdatedAt === 'number' && typeof r.nextBeforeId === 'string'
+          ? { updatedAt: r.nextBeforeUpdatedAt, id: r.nextBeforeId }
+          : undefined
+        if (more && !next) { setError('本地文档列表分页游标无效'); return }
+        setDocuments(r.documents); setHasMore(more); setCursor(next)
+      } else if (r.status !== 'cancelled') setError(r.message)
+    }).catch(e => { if (alive) setError(String(e)) })
+    return () => { alive = false }
+  }, [session, trash])
+
   async function action(work: () => Promise<void>) {
     if (busy) return
     setBusy(true); setError('')
     try { await work() } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
     finally { setBusy(false) }
   }
-  return <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
+
+  async function refreshCurrent() {
+    const page = await readPage()
+    setDocuments(page.documents); setHasMore(page.hasMore); setCursor(page.cursor)
+  }
+
+  async function loadMore() {
+    if (!cursor || !hasMore) return
+    const page = await readPage(trash, cursor)
+    setDocuments(previous => {
+      const seen = new Set(previous.map(item => item.id))
+      return [...previous, ...page.documents.filter(item => !seen.has(item.id))]
+    })
+    setHasMore(page.hasMore); setCursor(page.cursor)
+  }
+
+  const confirmTitleText = tr('确认永久删除')
+  const confirmBodyText = confirm?.kind === 'empty'
+    ? tr('永久删除回收站中的全部设计？此操作无法撤销。')
+    : tr('永久删除该设计及其历史记录？此操作无法撤销。')
+
+  return <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget && !busy && !confirm) onClose() }}>
     <section ref={panel} className="remote-modal dialog-structured workspace-library" role="dialog" aria-modal="true" aria-labelledby={heading} aria-busy={busy}
-      tabIndex={-1} onKeyDown={event => modalKeyDown(event, () => { if (!busy) onClose() })}>
+      tabIndex={-1} onKeyDown={event => modalKeyDown(event, () => { if (!busy && !confirm) onClose() })}>
       <header className="dialog-header">
         <div className="dialog-header-title">
           <h2 id={heading}>{tr('本机文档库')}</h2>
@@ -44,8 +97,15 @@ export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession
       <div className="dialog-body">
         <div className="dialog-toolbar">
           <label className="library-search"><Search size={14} aria-hidden="true" /><input ref={search} aria-label={tr('搜索本机设计')} placeholder={tr('搜索设计名称')} value={query} onChange={e => setQuery(e.target.value)} /></label>
-          <button type="button" className="secondary" aria-pressed={trash} disabled={busy} onClick={() => { setTrash(v => !v); setHistory(null) }}><Trash2 size={14} aria-hidden="true" />{trash ? tr('全部设计') : tr('回收站')}</button>
-          <button type="button" className="secondary" disabled={busy} onClick={() => void action(refresh)}><RefreshCw size={14} aria-hidden="true" />{tr('刷新')}</button>
+          <button type="button" className="secondary" aria-pressed={trash} disabled={busy} onClick={() => {
+            setDocuments([]); setHasMore(false); setCursor(undefined); setHistory(null); setError('')
+            setTrash(v => !v)
+          }}><Trash2 size={14} aria-hidden="true" />{trash ? tr('全部设计') : tr('回收站')}</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => void action(refreshCurrent)}><RefreshCw size={14} aria-hidden="true" />{tr('刷新')}</button>
+          {trash && <button type="button" className="danger" data-destructive="true" data-testid="library-empty-trash" disabled={busy || !documents.length || !canEmptyTrash} onClick={event => {
+            confirmReturn.current = event.currentTarget
+            setConfirm({ kind: 'empty' })
+          }}><Trash2 size={14} aria-hidden="true" />{tr('清空回收站')}</button>}
         </div>
         {error && <p role="alert">{tr(error)}</p>}
         <div className="library-section-heading" style={{ padding: '2px 0' }}>
@@ -65,11 +125,16 @@ export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession
             <button type="button" className="dialog-btn library-row-action" disabled={busy || d.id === session.activeDocumentId} title={d.id === session.activeDocumentId ? tr('正在编辑的设计') : undefined} onClick={() => void action(async () => {
               const r = await session.trashWorkspace(d, !d.deleted)
               if (r.status !== 'ok') throw new Error(r.status === 'cancelled' ? '已取消' : r.message)
-              await refresh()
+              await refreshCurrent()
             })}>{d.deleted ? tr('恢复') : tr('移入回收站')}</button>
+            {d.deleted && canPurge && <button type="button" className="dialog-btn library-row-action danger" data-destructive="true" disabled={busy} onClick={event => {
+              confirmReturn.current = event.currentTarget
+              setConfirm({ kind: 'purge', document: d })
+            }}>{tr('永久删除')}</button>}
           </div>)}
           {!visibleDocuments.length && <div className="library-empty">{query ? <Search size={26} aria-hidden="true" /> : trash ? <Trash2 size={26} aria-hidden="true" /> : <FileMark size={26} kind="fd" />}<strong>{query ? tr('没有匹配的设计') : trash ? tr('回收站为空') : tr('你的设计从这里开始')}</strong><p>{query ? tr('试试其他名称，或清空搜索。') : trash ? tr('移入回收站的设计可以在这里恢复。') : tr('编辑设计后会自动保存到这里。')}</p></div>}
         </div>
+        {hasMore && <div className="library-load-more"><button type="button" className="secondary" data-testid="library-load-more" disabled={busy} onClick={() => void action(loadMore)}>{tr('加载更多')}</button></div>}
         {history && !history.document.deleted && <section className="dialog-card library-history" style={{ marginTop: 4 }} aria-label={tr('文档历史版本')}>
           <h3>{libraryHistoryTitle(history.document.name, locale)}</h3>
           <p className="dialog-status-note">{tr('恢复会创建新版本，保留现有历史。')}</p>
@@ -86,5 +151,38 @@ export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession
         </section>}
       </div>
     </section>
+    {confirm && createPortal(<div className="modal-backdrop" data-library-trash-confirm="true" role="presentation"
+      onPointerDown={event => {
+        event.stopPropagation()
+        if (event.target === event.currentTarget && !busy) setConfirm(null)
+      }}>
+      <section ref={confirmDialog} className="remote-modal dialog-compact-alert" role="alertdialog" aria-modal="true"
+        aria-labelledby={confirmTitle} aria-describedby={confirmBody} tabIndex={-1}
+        onKeyDown={event => modalKeyDown(event, () => { if (!busy) setConfirm(null) })}>
+        <h2 id={confirmTitle}>{confirmTitleText}</h2>
+        <p id={confirmBody}>{confirmBodyText}</p>
+        <div className="remote-actions">
+          <button ref={confirmCancel} type="button" disabled={busy} onClick={() => setConfirm(null)}>{tr('取消')}</button>
+          <button type="button" className="danger" data-testid="library-confirm-purge" disabled={busy} onClick={() => {
+            const choice = confirm
+            setConfirm(null)
+            void action(async () => {
+              if (choice.kind === 'empty') {
+                const result = await session.emptyWorkspaceTrash()
+                if (result.purged < 0) throw new Error('本机文档库响应无效')
+                if (history) setHistory(null)
+                await refreshCurrent()
+                return
+              }
+              const result = await session.purgeWorkspaceFile(choice.document)
+              if (result.status === 'cancelled') return
+              if (result.status !== 'ok') throw new Error(result.message)
+              if (history?.document.id === choice.document.id) setHistory(null)
+              await refreshCurrent()
+            })
+          }}>{tr('永久删除')}</button>
+        </div>
+      </section>
+    </div>, document.body)}
   </div>
 }

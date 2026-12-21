@@ -1,8 +1,10 @@
 import type { ImageAdjust, Paint, PatternTile } from './model'
+import { resourceLimits } from './resource-budget'
 
-export const MAX_FIG_IMAGE_URI_BYTES = 12 * 1024 * 1024
-const MAX_FIG_IMAGE_DIM = 8192
-const MAX_FIG_IMAGE_PIXELS = 16_777_216
+const figImageLimits = resourceLimits()
+export const MAX_FIG_IMAGE_URI_BYTES = figImageLimits.maxFigImageBytes
+const MAX_FIG_IMAGE_DIM = figImageLimits.maxFigImageDimension
+const MAX_FIG_IMAGE_PIXELS = figImageLimits.maxFigImagePixels
 
 // Import marks the solid placeholder that replaces a missing or undecodable
 // FIG image fill so callers (instance overrides) can tell it apart from an
@@ -40,11 +42,11 @@ export class UnreadableFigImage extends Error {
 function assertDimensions(width: number, height: number) {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
       width > MAX_FIG_IMAGE_DIM || height > MAX_FIG_IMAGE_DIM) {
-    const message = 'FIG 嵌入图片尺寸无效或超过 8192×8192 上限'
+    const message = `FIG 嵌入图片尺寸无效或超过 ${MAX_FIG_IMAGE_DIM}×${MAX_FIG_IMAGE_DIM} 上限`
     throw new UnreadableFigImage(message, message)
   }
   if (width * height > MAX_FIG_IMAGE_PIXELS) {
-    const message = 'FIG 嵌入图片像素总数超过 16M 上限'
+    const message = `FIG 嵌入图片像素总数超过 ${Math.round(MAX_FIG_IMAGE_PIXELS / 1_000_000)}M 上限`
     throw new UnreadableFigImage(message, message)
   }
 }

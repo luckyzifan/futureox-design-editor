@@ -7,6 +7,7 @@ import {
   type TextStyle,
 } from './model'
 import { cloneValue } from './draft'
+import { resourceLimits } from './resource-budget'
 import { defaultColorSettings } from './color'
 import { equalValue } from './document-patch'
 import { installSketchResources, inheritSketchTypography, syncInstanceOverrideTextStyle, syncInstanceOverrideSharedCorners } from './sketch-library-resources'
@@ -643,7 +644,7 @@ export function createExtendedCollection(
   const nextModes = modes ? modes.map(m => m.trim()) : [...parent.modes]
   if (
     !nextModes.length ||
-    nextModes.length > 32 ||
+    nextModes.length > resourceLimits().maxVariableModes ||
     nextModes.some(m => !validCollectionName(m)) ||
     new Set(nextModes).size !== nextModes.length
   ) {

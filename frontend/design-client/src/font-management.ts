@@ -3,6 +3,7 @@ import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-font
 import type { Editor } from './engine'
 import { defaultTextStyle, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { resourceLimits } from './resource-budget'
 import { explicitWeightSlots, hasExplicitRunWeight, lookupMatchedFont, namedInstanceWeight, preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved, type FontResource, type SourceFontRequest } from './font-matching'
 
 export const FONT_PAGE_SIZE = 40
@@ -146,7 +147,7 @@ export function withFontResource(fonts: DesignDocument['fonts'], id: string, res
   if (existing && (existing.data !== resource.data || (existing.index || 0) !== (resource.index || 0)))
     throw Error('字体标识冲突，原字体已保留')
   if (fonts && existing?.family === resource.family && existing.postscript === resource.postscript) return fonts
-  if (!existing && Object.keys(fonts ?? {}).length >= 32) throw Error('字体资源超过 32 项')
+  if (!existing && Object.keys(fonts ?? {}).length >= resourceLimits().maxDocumentFonts) throw Error(`字体资源超过 ${resourceLimits().maxDocumentFonts} 项`)
   return { ...fonts, [id]: resource }
 }
 

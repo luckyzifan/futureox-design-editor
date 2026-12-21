@@ -37,12 +37,13 @@ pub struct MeshGradient {
 
 impl MeshGradient {
     pub fn validate(&self, settings: Option<ColorSettings>) -> Result<(), String> {
-        if !(MIN_MESH_AXIS..=MAX_MESH_AXIS).contains(&self.rows)
-            || !(MIN_MESH_AXIS..=MAX_MESH_AXIS).contains(&self.columns)
+        let axis = crate::capacity::mesh_axis_limit();
+        if !(MIN_MESH_AXIS..=axis).contains(&self.rows)
+            || !(MIN_MESH_AXIS..=axis).contains(&self.columns)
             || self.points.len() != self.rows * self.columns
         {
             return Err(format!(
-                "Mesh gradient requires 2–8 rows/columns and rows*columns points (got {}x{}, {} points)",
+                "Mesh gradient requires 2–{axis} rows/columns and rows*columns points (got {}x{}, {} points)",
                 self.rows,
                 self.columns,
                 self.points.len()
@@ -148,10 +149,11 @@ impl MeshGradient {
             settings.validate()?;
         }
         self.validate(settings)?;
-        if !(MIN_MESH_AXIS..=MAX_MESH_AXIS).contains(&rows)
-            || !(MIN_MESH_AXIS..=MAX_MESH_AXIS).contains(&columns)
+        let axis = crate::capacity::mesh_axis_limit();
+        if !(MIN_MESH_AXIS..=axis).contains(&rows)
+            || !(MIN_MESH_AXIS..=axis).contains(&columns)
         {
-            return Err("Mesh gradient requires 2–8 rows and columns".into());
+            return Err(format!("Mesh gradient requires 2–{axis} rows and columns"));
         }
         let patches = self.patches(settings)?;
         // Sampled colours are stored in the document's picker-supported
@@ -588,9 +590,6 @@ impl MeshSampler {
 
 const EXTENDED_HDR_CHUNK_TYPE: [u8; 4] = *b"foXf";
 const EXTENDED_HDR_MAGIC: [u8; 4] = *b"FXF1";
-const MAX_MESH_BAKE_DIM: u32 = 2048;
-const MAX_MESH_DATA_URI_BYTES: usize = 12 * 1024 * 1024;
-
 use futureox_design_formats::png_crc32;
 
 fn insert_png_chunk_before_iend(
@@ -793,8 +792,9 @@ pub fn rasterize_mesh_png_data_uri(
     width: u32,
     height: u32,
 ) -> Result<String, String> {
-    let mut w = width.clamp(8, MAX_MESH_BAKE_DIM);
-    let mut h = height.clamp(8, MAX_MESH_BAKE_DIM);
+    let max_dim = crate::capacity::mesh_bake_dimension_limit();
+    let mut w = width.clamp(8, max_dim);
+    let mut h = height.clamp(8, max_dim);
     loop {
         let sampler = MeshSampler::new(
             paint,
@@ -849,7 +849,7 @@ pub fn rasterize_mesh_png_data_uri(
             encoded
         };
         let uri = format!("data:image/png;base64,{}", STANDARD.encode(&encoded));
-        if uri.len() <= MAX_MESH_DATA_URI_BYTES || (w <= 64 && h <= 64) {
+        if uri.len() <= crate::capacity::mesh_data_uri_limit() || (w <= 64 && h <= 64) {
             return Ok(uri);
         }
         w = (w / 2).max(64);

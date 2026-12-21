@@ -424,6 +424,27 @@ export async function localSelect(id: string) {
     db.close()
   }
 }
+export type LocalListCursor = { updatedAt: number; id: string }
+export type LocalListPage = { entries: LocalEntry[]; hasMore: boolean; nextCursor?: LocalListCursor }
+export type LocalListPageRequest = { limit?: number; cursor?: LocalListCursor; includeDeleted?: boolean; deletedOnly?: boolean }
+const LOCAL_LIST_DEFAULT_LIMIT = 48
+const LOCAL_LIST_MAX_LIMIT = 10_000
+/** Keyset page with the same `(updatedAt DESC, id ASC)` ordering as SQLite. */
+export function paginateLocalEntries(entries: readonly LocalEntry[], request: LocalListPageRequest = {}): LocalListPage {
+  const limit = request.limit ?? LOCAL_LIST_DEFAULT_LIMIT
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > LOCAL_LIST_MAX_LIMIT) throw new Error('本地文档列表分页上限无效')
+  const cursor = request.cursor
+  if (cursor && (!Number.isSafeInteger(cursor.updatedAt) || cursor.updatedAt < 0 || typeof cursor.id !== 'string' || !cursor.id)) throw new Error('本地文档列表分页游标无效')
+  const filtered = entries.filter(entry => request.deletedOnly ? entry.deleted : request.includeDeleted ? true : !entry.deleted)
+  const sorted = [...filtered].sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  const after = cursor
+    ? sorted.filter(entry => entry.updatedAt < cursor.updatedAt || (entry.updatedAt === cursor.updatedAt && entry.id > cursor.id))
+    : sorted
+  const page = after.slice(0, limit)
+  const hasMore = after.length > limit
+  const last = page.at(-1)
+  return { entries: page, hasMore, ...(hasMore && last ? { nextCursor: { updatedAt: last.updatedAt, id: last.id } } : {}) }
+}
 export async function localList(): Promise<LocalEntry[]> {
   const db = await openLocalDatabase()
   try {
@@ -435,6 +456,9 @@ export async function localList(): Promise<LocalEntry[]> {
   } finally {
     db.close()
   }
+}
+export async function localListPage(request: LocalListPageRequest = {}): Promise<LocalListPage> {
+  return paginateLocalEntries(await localList(), request)
 }
 export async function localTrash(id: string, deleted: boolean) {
   const db = await openLocalDatabase()

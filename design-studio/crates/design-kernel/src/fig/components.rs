@@ -2986,11 +2986,11 @@ pub(super) fn import(
             continue;
         };
         let component_id = sd.get("symbolID").map(guid_string).unwrap_or_default();
-        let Some(component_ref) = doc
+        let Some((properties, comp_slots)) = doc
             .nodes
             .get(&component_id)
             .and_then(|n| n.component.as_ref())
-            .cloned()
+            .map(|component| (component.properties.clone(), component.slots.clone()))
         else {
             // External / published library component whose main SYMBOL is not embedded in this .fig:
             // degrade to a regular frame while preserving cached children and applying $root visual overrides.
@@ -3036,8 +3036,6 @@ pub(super) fn import(
             ));
             continue;
         };
-        let properties = component_ref.properties.clone();
-        let comp_slots = component_ref.slots.clone();
         let mut property_values = BTreeMap::new();
         for assignment in record
             .get("componentPropAssignments")

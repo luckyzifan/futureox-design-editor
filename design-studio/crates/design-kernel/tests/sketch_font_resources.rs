@@ -363,12 +363,13 @@ fn thirty_four_declarations_with_file_fonts_preserve_bytes_and_installed_metadat
         assert!(parse(&corrupt).is_err());
     }
     let mut too_many = source;
-    too_many["fontReferences"] = json!(vec![too_many["fontReferences"][0].clone(); 33]);
+    let font_limit = futureox_design_kernel::capacity::document_font_count_limit();
+    too_many["fontReferences"] = json!(vec![too_many["fontReferences"][0].clone(); font_limit + 1]);
     assert!(
         parse(&too_many)
             .err()
             .unwrap()
             .to_string()
-            .contains("32 embedded")
+            .contains(&format!("{font_limit} embedded"))
     );
 }

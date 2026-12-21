@@ -10,6 +10,7 @@ import { gamutMark, paintReadout } from './color-field'
 import type { InterfaceLocale } from './interface-preference'
 import { bindingHeading, collectionModeLabel, copyModeOption, deleteModeLabel, deleteVariableLabel, exportModeLabel, layerModeLabel, modeCapacity, modePageStatus, removalMore, removalReferences, removalTitle, renameModeLabel, translateProfessional, useProfessionalDialogText, variableCountStatus, variableDetailsLabel, variablePageStatus, variableQualifiedLabel } from './professional-dialog-messages'
 import { commitPendingEdits, registerPendingEdit } from './pending-edits'
+import { resourceLimits } from './resource-budget'
 import {
   clearCollectionOverride,
   createExtendedCollection,
@@ -404,7 +405,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     }
   }
   const duplicateMode = (mode: string) => {
-    if (!collection || collection.modes.length >= 32) return
+    if (!collection || collection.modes.length >= resourceLimits().maxVariableModes) return
     const copyName = nextCopyModeName(mode, collection.modes)
     if (run('复制变量模式', d => {
       addVariableMode(d, collectionId, copyName, mode)
@@ -440,7 +441,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     }
   }
   const addMode = () => {
-    if (!collection || !validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= 32) return
+    if (!collection || !validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= resourceLimits().maxVariableModes) return
     if (run('新增变量模式', d => addVariableMode(d, collectionId, newMode, copyFrom !== null && collection.modes.includes(copyFrom) ? copyFrom : collection.defaultMode))) {
       setNewMode('')
       setModePage(Math.floor(collection.modes.length / MODE_PAGE_SIZE))
@@ -663,7 +664,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
           <div className="variables-add-mode"><input aria-label={tr('新增模式名称')} placeholder={tr('新增模式')} value={newMode} onChange={e => setNewMode(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); addMode() } }} />
             <select aria-label={tr('复制模式值来源')} value={copyFrom !== null && collection.modes.includes(copyFrom) ? copyFrom : collection.defaultMode} onChange={e => setCopyFrom(e.target.value)}>{collection.modes.map(mode => <option key={mode} value={mode}>{copyModeOption(mode, locale)}</option>)}</select>
-            <button type="button" disabled={!validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= 32} onClick={addMode}>{tr('添加模式')}</button><small>{modeCapacity(collection.modes.length, locale)}</small></div>
+            <button type="button" disabled={!validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= resourceLimits().maxVariableModes} onClick={addMode}>{tr('添加模式')}</button><small>{modeCapacity(collection.modes.length, locale)}</small></div>
           <div className="variables-search"><input ref={searchInputRef} type="search" aria-label={tr('搜索变量')} placeholder={tr('搜索变量名称或分组')} value={query} onChange={e => navigate(() => { setQuery(e.target.value); setRowPage(0) })} />
             <select aria-label={tr('变量类型筛选')} value={kind} onChange={e => navigate(() => { setKind(e.target.value); setRowPage(0) })}><option value="all">{tr('全部类型')}</option>{variableKinds.map(kind => <option key={kind} value={kind}>{kindName(kind, locale)}</option>)}</select>
             <span role="status">{variableCountStatus(filtered.length, variables.length, locale)}</span></div>
@@ -884,7 +885,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               type="button"
               role="menuitem"
               style={itemStyle}
-              disabled={!collection || collection.modes.length >= 32}
+              disabled={!collection || collection.modes.length >= resourceLimits().maxVariableModes}
               onClick={() => duplicateMode(mode)}
             >
               {locale === 'en' ? 'Duplicate Mode' : '复制模式'}

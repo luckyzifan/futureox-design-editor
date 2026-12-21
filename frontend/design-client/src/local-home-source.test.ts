@@ -32,6 +32,30 @@ test('web-local and file-only Home stay metadata-only without per-entry operatio
  expect(localHomeSource(null,web()).ops).toBeUndefined()
  expect(localHomeSource(desktop(false),web()).ops).toBeUndefined()
 })
+test('workspace list pages forward keyset cursors and trash filter, rejecting incomplete cursors',async()=>{
+ const base=desktop()
+ const listWorkspace=vi.fn(async(includeDeleted:boolean, _limit?:number, _cursor?:{updatedAt:number;id:string}, _deletedOnly?:boolean)=>({
+  status:'ok' as const,
+  documents:includeDeleted?[{...entries[0],deleted:true}]:entries,
+  hasMore:true,
+  nextBeforeUpdatedAt:includeDeleted?90:123,
+  nextBeforeId:includeDeleted?'local-trash-next':'local-a-next',
+ }))
+ const native={...base,listWorkspace} as unknown as Parameters<typeof localHomeSource>[0]
+ const source=localHomeSource(native,web())
+ expect(await source.listPage!({limit:1})).toEqual({entries,hasMore:true,nextCursor:{updatedAt:123,id:'local-a-next'}})
+ expect(listWorkspace).toHaveBeenLastCalledWith(false,1,undefined)
+ const cursor={updatedAt:123,id:'local-a-next'}
+ expect(await source.listPage!({limit:2,cursor})).toMatchObject({hasMore:true,nextCursor:{updatedAt:123,id:'local-a-next'}})
+ expect(listWorkspace).toHaveBeenLastCalledWith(false,2,cursor)
+ const deleted=await source.listDeletedPage!({limit:3})
+ expect(deleted.entries).toEqual([{...entries[0],deleted:true}])
+ expect(deleted.nextCursor).toEqual({updatedAt:90,id:'local-trash-next'})
+ expect(listWorkspace).toHaveBeenLastCalledWith(true,3,undefined,true)
+ vi.mocked(listWorkspace).mockResolvedValueOnce({status:'ok',documents:[],hasMore:true} as never)
+ await expect(source.listPage!({limit:1})).rejects.toThrow('游标无效')
+})
+
 test('open-in-new-tab routes only when the tab model advertises addWorkspaceTab',async()=>{
  const base=desktop()
  expect(localHomeSource(base,web()).openInNewTab).toBeUndefined()

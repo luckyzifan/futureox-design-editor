@@ -28,6 +28,7 @@ import { SketchAppearancePreviewToggle } from './SketchSwatchActions'
 import { clearStyleStack } from './style-stack'
 import { filterEffectRows, reconcilePaintRowBindings, removeEffectRow, removePaintRow } from './paint-row-clipboard'
 import { StylePropertyRow, useSketchStyleReorder } from './StylePropertyRow'
+import { resourceLimits } from './resource-budget'
 import { clearWholeTextRunColor } from './text'
 import { UnitNumberField } from './UnitNumberField'
 import { noiseSettings, patchNoiseSettings } from './effect-noise'
@@ -340,12 +341,12 @@ export function SketchStyleSections({
   }
 
   const addBlurKind = (kind: typeof SKETCH_BLUR_ADD_KINDS[number]) => {
-    if (n.effects.length >= 16 || !canAddSketchEffect(kind, n.effects)) return
+    if (n.effects.length >= resourceLimits().maxEffectsPerLayer || !canAddSketchEffect(kind, n.effects)) return
     const added = kind === 'glass' ? createGlassEffect('sketch') : effect(kind)
     if (kind === 'background-blur') added.sketchBackdrop = true
     if (nativeBlurSettings(kind)) added.radius = 10
     update((target, document) => {
-      if (target.effects.length >= 16 || !canAddSketchEffect(kind, target.effects)) return
+      if (target.effects.length >= resourceLimits().maxEffectsPerLayer || !canAddSketchEffect(kind, target.effects)) return
       if (added.glass) {
         prepareGlassFill(target, 'sketch')
         if (document.schemaVersion < 5) document.schemaVersion = 5
@@ -362,7 +363,7 @@ export function SketchStyleSections({
     update((target, document) => {
       let fx = target.effects.find(item => item.kind === 'color-controls')
       if (!fx) {
-        if (target.effects.length >= 16) return
+        if (target.effects.length >= resourceLimits().maxEffectsPerLayer) return
         fx = effect('color-controls')
         target.effects.push(fx)
       }
@@ -392,7 +393,7 @@ export function SketchStyleSections({
                 type="button"
                 aria-label={removeStacks ? (en ? 'Remove all tints' : '移除全部色调') : (en ? 'Add tint' : '添加色调')}
                 title={removeStacks ? (en ? 'Remove all tints' : '移除全部色调') : (en ? 'Add tint' : '添加色调')}
-                disabled={removeStacks ? !tintEntries.length : (n.instance ? tintEntries.length >= 1 : n.fills.length >= 16)}
+                disabled={removeStacks ? !tintEntries.length : (n.instance ? tintEntries.length >= 1 : n.fills.length >= resourceLimits().maxFillsPerLayer)}
                 onClick={() => update(target => {
                   if (removeStacks) {
                     target.fills = target.instance
@@ -402,7 +403,7 @@ export function SketchStyleSections({
                     if (!target.fills.some(entry => entry.id === 'sketch-instance-tint')) {
                       target.fills.push({ ...paint('#007aff'), id: 'sketch-instance-tint' })
                     }
-                  } else if (target.fills.length < 16) {
+                  } else if (target.fills.length < resourceLimits().maxFillsPerLayer) {
                     target.fills.push(paint('#007aff'))
                   }
                   clearWholeTextRunColor(target)
@@ -508,10 +509,10 @@ export function SketchStyleSections({
               type="button"
               aria-label={removeStacks ? (en ? 'Remove all shadows' : '移除全部阴影') : (en ? 'Add shadow' : '添加阴影')}
               title={removeStacks ? (en ? 'Remove all shadows' : '移除全部阴影') : (en ? 'Add shadow' : '添加阴影')}
-              disabled={removeStacks ? !shadows.length : n.effects.length >= 16}
+              disabled={removeStacks ? !shadows.length : n.effects.length >= resourceLimits().maxEffectsPerLayer}
               onClick={() => update(target => {
                 if (removeStacks) filterEffectRows(target, item => item.kind !== 'shadow')
-                else if (target.effects.length < 16) target.effects.push(effect('shadow'))
+                else if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect('shadow'))
               }, removeStacks ? '移除全部阴影' : '添加阴影')}
             >
               {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
@@ -534,10 +535,10 @@ export function SketchStyleSections({
               type="button"
               aria-label={removeStacks ? (en ? 'Remove all inner shadows' : '移除全部内阴影') : (en ? 'Add inner shadow' : '添加内阴影')}
               title={removeStacks ? (en ? 'Remove all inner shadows' : '移除全部内阴影') : (en ? 'Add inner shadow' : '添加内阴影')}
-              disabled={removeStacks ? !innerShadows.length : n.effects.length >= 16}
+              disabled={removeStacks ? !innerShadows.length : n.effects.length >= resourceLimits().maxEffectsPerLayer}
               onClick={() => update(target => {
                 if (removeStacks) filterEffectRows(target, item => item.kind !== 'inner-shadow')
-                else if (target.effects.length < 16) target.effects.push(effect('inner-shadow'))
+                else if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect('inner-shadow'))
               }, removeStacks ? '移除全部内阴影' : '添加内阴影')}
             >
               {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
@@ -564,7 +565,7 @@ export function SketchStyleSections({
               className="sketch-style-check"
               aria-label={en ? 'Enable blur' : '启用模糊'}
               checked={!!primaryBlur?.visible}
-              disabled={!primaryBlur && n.effects.length >= 16}
+              disabled={!primaryBlur && n.effects.length >= resourceLimits().maxEffectsPerLayer}
               onChange={event => {
                 const checked = event.currentTarget.checked
                 if (!primaryBlur) {
@@ -744,7 +745,7 @@ export function SketchStyleSections({
             <AppSelect
               ariaLabel={en ? 'Add Noise or Texture' : '添加噪声或纹理'}
               value=""
-              disabled={n.effects.length >= 16}
+              disabled={n.effects.length >= resourceLimits().maxEffectsPerLayer}
               options={[
                 { value: '', label: tr('＋ 添加') },
                 { value: 'noise', label: tr('噪声') },
@@ -753,7 +754,7 @@ export function SketchStyleSections({
               onChange={value => {
                 if (value === 'noise' || value === 'texture') {
                   update(target => {
-                    if (target.effects.length < 16) target.effects.push(effect(value))
+                    if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect(value))
                   }, '添加效果')
                   setOpenSections(current => ({ ...current, noiseTexture: true }))
                 }
@@ -1030,14 +1031,14 @@ export function SketchStyleSections({
               className="sketch-style-check"
               aria-label={en ? 'Enable color adjust' : '启用色彩调整'}
               checked={!!colorAdjust?.visible}
-              disabled={!colorAdjust && n.effects.length >= 16}
+              disabled={!colorAdjust && n.effects.length >= resourceLimits().maxEffectsPerLayer}
               onChange={event => {
                 const checked = event.currentTarget.checked
                 update((target, document) => {
                   const existing = target.effects.find(item => item.kind === 'color-controls')
                   if (existing) {
                     existing.visible = checked
-                  } else if (checked && target.effects.length < 16) {
+                  } else if (checked && target.effects.length < resourceLimits().maxEffectsPerLayer) {
                     target.effects.push(effect('color-controls'))
                     if (document.schemaVersion < 17) document.schemaVersion = 17
                   }

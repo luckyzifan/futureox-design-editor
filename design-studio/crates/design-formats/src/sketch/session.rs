@@ -55,9 +55,16 @@ pub struct Applied {
     pub revision: u64,
     pub request_id: String,
 }
-/// Bounds cover retained ZIP payload bytes (not allocator or live-document memory).
+/// Baseline bounds for retained ZIP payload bytes; runtime limits derive from
+/// the trusted host memory allowance (capacity::sketch_history_*).
 pub const MAX_HISTORY_ENTRIES: usize = 32;
 pub const MAX_HISTORY_BYTES: usize = 64 * 1024 * 1024;
+pub fn max_history_entries() -> usize {
+    crate::capacity::sketch_history_entries_limit()
+}
+pub fn max_history_bytes() -> usize {
+    crate::capacity::sketch_history_bytes_limit()
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct HistoryStatus {
     pub undo_count: usize,
@@ -91,8 +98,8 @@ impl Session {
             document,
             document_id,
             session_epoch,
-            MAX_HISTORY_ENTRIES,
-            MAX_HISTORY_BYTES,
+            max_history_entries(),
+            max_history_bytes(),
         )
     }
     pub fn with_history_limits(
@@ -103,9 +110,9 @@ impl Session {
         max_bytes: usize,
     ) -> Result<Self> {
         if max_entries == 0
-            || max_entries > MAX_HISTORY_ENTRIES
+            || max_entries > max_history_entries()
             || max_bytes == 0
-            || max_bytes > MAX_HISTORY_BYTES
+            || max_bytes > max_history_bytes()
         {
             return Err(Error::Invalid("history limits".into()));
         }

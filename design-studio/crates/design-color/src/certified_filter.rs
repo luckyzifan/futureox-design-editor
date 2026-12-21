@@ -145,6 +145,8 @@ pub fn blur_owned(
         let _prefix = current.reserve_scratch::<[Prefix; 4]>((end - start + 1) as usize * 2)?;
         let mut sums = vec![[Prefix::default(); 4]; (end - start + 1) as usize];
         let mut moments = sums.clone();
+        let mut left_samples = vec![Pixel::default(); boundary.len()];
+        let mut right_samples = vec![Pixel::default(); boundary.len()];
         let mut out = current.new_like(current.rect)?;
         for line in 0..lines {
             crate::render_cancellation::checkpoint()?;
@@ -172,15 +174,24 @@ pub fn blur_owned(
                 let lo = (at - interior).max(start);
                 let hi = (at + interior + 1).min(end);
                 let mid = (at - start) as usize;
+                let center_sample = sample(at);
+                let coordinate = Interval::point(f64::from(at));
+                for ((left, right), &(d, _)) in left_samples
+                    .iter_mut()
+                    .zip(&mut right_samples)
+                    .zip(&boundary)
+                {
+                    *left = sample(at - d);
+                    *right = sample(at + d);
+                }
                 let mut output = [0.; 4];
                 for c in 0..4 {
-                    let mut value = Interval::point(f64::from(sample(at).0[c])).times(center);
+                    let mut value = Interval::point(f64::from(center_sample.0[c])).times(center);
                     if interior > 0 {
                         let ls = sums[mid][c].difference(sums[(lo - start) as usize][c]);
                         let lm = moments[mid][c].difference(moments[(lo - start) as usize][c]);
                         let rs = sums[(hi - start) as usize][c].difference(sums[mid + 1][c]);
                         let rm = moments[(hi - start) as usize][c].difference(moments[mid + 1][c]);
-                        let coordinate = Interval::point(f64::from(at));
                         value = value.plus(
                             r.minus(coordinate)
                                 .times(ls)
@@ -190,10 +201,12 @@ pub fn blur_owned(
                                 .over(square),
                         );
                     }
-                    for &(d, weight) in &boundary {
+                    for ((left, right), &(_, weight)) in
+                        left_samples.iter().zip(&right_samples).zip(&boundary)
+                    {
                         value = value.plus(
-                            Interval::point(f64::from(sample(at - d).0[c]))
-                                .plus(Interval::point(f64::from(sample(at + d).0[c])))
+                            Interval::point(f64::from(left.0[c]))
+                                .plus(Interval::point(f64::from(right.0[c])))
                                 .times(weight),
                         );
                     }
@@ -320,15 +333,12 @@ fn prepare_channel(
         };
     }
     scratch.values.reserve(line.len());
-    for pixel in line {
-        scratch
-            .values
-            .push(scaled_sample(pixel.0[channel], minimum));
-    }
     scratch.sums.resize(line.len() + 1, 0);
     scratch.moments.resize(line.len() + 1, 0);
     let mut alive = true;
-    for (index, &value) in scratch.values.iter().enumerate() {
+    for (index, pixel) in line.iter().enumerate() {
+        let value = scaled_sample(pixel.0[channel], minimum);
+        scratch.values.push(value);
         let Some(sum) = scratch.sums[index].checked_add(value) else {
             alive = false;
             break;

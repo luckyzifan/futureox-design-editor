@@ -2,10 +2,12 @@ import { useEffect, useRef } from 'react'
 import type { AnimationClip, PlaybackClock } from './animation'
 import { desktopBridge } from './desktop'
 import { base64ToBytes, bytesToBase64 } from './shared/encoding'
+import { resourceLimits } from './resource-budget'
 
 export const AUDIO_SAMPLE_RATE = 48_000
-export const MAX_MOTION_AUDIO_BYTES = 6 * 1024 * 1024
-const MAX_DECODED_AUDIO_BYTES = 256 * 1024 * 1024
+const audioLimits = resourceLimits()
+export const MAX_MOTION_AUDIO_BYTES = audioLimits.maxMotionAudioBytes
+const MAX_DECODED_AUDIO_BYTES = audioLimits.maxDecodedAudioBytes
 export const motionAudioFormats = ['aac', 'mpa', 'mp3', 'wav'] as const
 export type MotionAudioAsset = { format: typeof motionAudioFormats[number]; data: string; durationMs: number }
 export type MotionAudioTrack = {
@@ -80,7 +82,7 @@ function decode(context: BaseAudioContext, asset: MotionAudioAsset) {
 
 export async function importMotionAudio(file: File): Promise<MotionAudioAsset> {
   const format = motionAudioFormats.find(item => file.name.toLowerCase().endsWith('.' + item))
-  if (!format || file.size < 12 || file.size > MAX_MOTION_AUDIO_BYTES) throw Error('Select an AAC, MPA, MP3, or WAV file up to 6 MiB')
+  if (!format || file.size < 12 || file.size > MAX_MOTION_AUDIO_BYTES) throw Error(`Select an AAC, MPA, MP3, or WAV file up to ${Math.round(MAX_MOTION_AUDIO_BYTES / 1024 / 1024)} MiB`)
   const bytes = new Uint8Array(await file.arrayBuffer())
   if (!hasSupportedAudioHeader(format, bytes)) throw Error('The audio format does not match the file')
   const context = new OfflineAudioContext(2, 1, AUDIO_SAMPLE_RATE)

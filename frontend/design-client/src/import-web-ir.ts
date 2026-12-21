@@ -17,6 +17,7 @@
  */
 
 import { isEmbeddedRasterUri } from './embedded-raster'
+import { resourceLimits } from './resource-budget'
 import { parseCssColorEntry } from './color-field'
 import { base64ToBytes, truncateCodePoints } from './shared/encoding'
 import type { ImportedDesign } from './import-svg'
@@ -36,10 +37,11 @@ import {
 } from './model'
 
 export const WEB_CLIPPER_IR_VERSION = 1 as const
-export const MAX_WEB_IR_NODES = 10_000
+const webIrLimits = resourceLimits()
+export const MAX_WEB_IR_NODES = webIrLimits.maxWebIrNodes
 export const MAX_WEB_IR_DEPTH = 64
-export const MAX_WEB_IR_DATA_URI_BYTES = 12 * 1024 * 1024
-export const MAX_WEB_IR_TEXT_CHARS = 100_000
+export const MAX_WEB_IR_DATA_URI_BYTES = webIrLimits.maxWebIrDataUriBytes
+export const MAX_WEB_IR_TEXT_CHARS = webIrLimits.maxWebIrTextChars
 
 export interface WebIrColorObject {
   readonly r: number

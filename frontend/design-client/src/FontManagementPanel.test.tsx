@@ -16,6 +16,7 @@ import * as fonts from './font-management'
 import { font_faces_json } from './generated/design-kernel/design_kernel'
 import type { DesktopFontData } from './desktop'
 import { fontTestBytes } from './font-test-fixtures'
+import { resourceLimits } from './resource-budget'
 
 const bootstrap = await vi.hoisted(async () => {
   // @ts-expect-error jsdom is a test-only runtime dependency.
@@ -73,9 +74,9 @@ function choose(name: string, value: string) {
 }
 async function settle(check: () => boolean) { for (let i = 0; i < 100 && !check(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) }); expect(check()).toBe(true) }
 async function render(editor: Editor, extra?: React.ReactNode) { await act(async () => root.render(<>{extra}<FontManagementPanel editor={editor} /></>)) }
-function nativeCatalog(read?: () => Promise<any>) {
+function nativeCatalog(read?: () => Promise<any>, count = 121) {
   const face = JSON.parse(font_faces_json(fontBytes))[0]
-  const catalog = Array.from({ length: 121 }, (_, i) => ({ id: `native-${i}`, family: 'Noto Sans SC', style: `Test style ${String(i).padStart(3, '0')}`, postscript: `Test-${i}`, index: 0 }))
+  const catalog = Array.from({ length: count }, (_, i) => ({ id: `native-${i}`, family: 'Noto Sans SC', style: `Test style ${String(i).padStart(3, '0')}`, postscript: `Test-${i}`, index: 0 }))
   const data: DesktopFontData = { font: { id: 'returned-face', family: face.family, style: face.style, postscript: face.postscript, index: 0 }, data: latin.data, index: 0, sourceIndex: 4, extracted: true }
   const list = vi.fn(async () => ({ status: 'ok', fonts: catalog, truncated: false, skippedCollections: 0 }))
   const reader = vi.fn(read || (async () => ({ status: 'ok', ...data })))
@@ -232,7 +233,8 @@ test('the single-text font picker shares the explicit detach choice with font ma
 
 test('original-font matching bounds retained font bytes before an oversized catalog can enter the document', async () => {
   const { emptySystem } = await import('./design-system')
-  const { editor, ids } = fixture(100), host = nativeCatalog()
+  const limit = resourceLimits().maxDocumentFonts
+  const { editor, ids } = fixture(limit + 1), host = nativeCatalog(undefined, limit + 1)
   editor.change('Original font identities', doc => { doc.designSystem = emptySystem(); doc.designSystem.fontSources = Object.fromEntries(ids.map((id, index) => [id, { style: `Test-${index}` }])) })
   let readIndex = 0
   host.read.mockImplementation(async () => {
@@ -242,10 +244,10 @@ test('original-font matching bounds retained font bytes before an oversized cata
   })
   await render(editor); const before = editor.state.doc, version = editor.state.version
   click(button('匹配文档原字体'))
-  await settle(() => host.read.mock.calls.length >= 33 && !button('匹配文档原字体').disabled)
-  expect(host.read).toHaveBeenCalledTimes(33)
+  await settle(() => host.read.mock.calls.length >= limit + 1 && !button('匹配文档原字体').disabled)
+  expect(host.read).toHaveBeenCalledTimes(limit + 1)
   expect(editor.state.doc).toBe(before); expect(editor.state.version).toBe(version)
-  expect(mount.textContent).toContain('文档最多支持 32 个字体资源')
+  expect(mount.textContent).toContain(`文档最多支持 ${limit} 个字体资源`)
 })
 
 test('skipped locked original-font references must not consume the matching resource cap', async () => {

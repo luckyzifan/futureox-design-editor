@@ -1,6 +1,7 @@
 import { usePropertyText, fontEditStatus, propertyStatusText, type PropertyStatus } from './property-interface-messages'
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { desktopBridge, type DesktopFontData } from './desktop'
+import { resourceLimits } from './resource-budget'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { ImportOwner, importStep } from './import-ownership'
@@ -28,7 +29,7 @@ export function fontAccessStatus(error: unknown): PropertyStatus {
 
 export async function browserFontResource(font: BrowserFont): Promise<FontResource> {
   const blob = await font.blob()
-  if (blob.size > 20 * 1024 * 1024) throw new Error('字体资源超过 20 MiB')
+  if (blob.size > resourceLimits().maxDocumentFontBytes) throw new Error(`字体资源超过 ${Math.round(resourceLimits().maxDocumentFontBytes / 1024 / 1024)} MiB`)
   const bytes = new Uint8Array(await blob.arrayBuffer())
   await initializeKernelModule()
   const faces = JSON.parse(font_faces_json(bytes)) as Array<{ postscript: string; index: number }>
@@ -97,8 +98,9 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
         noticeEnglishParts.push(`skipped ${result.skippedCollections} unreadable font collections`)
       }
       if (result.skippedTooLarge) {
-        noticeParts.push(`跳过 ${result.skippedTooLarge} 个超过 20 MiB 上限的字体`)
-        noticeEnglishParts.push(`skipped ${result.skippedTooLarge} fonts exceeding the 20 MiB limit`)
+        const limitMiB = Math.round(resourceLimits().maxDocumentFontBytes / 1024 / 1024)
+        noticeParts.push(`跳过 ${result.skippedTooLarge} 个超过 ${limitMiB} MiB 上限的字体`)
+        noticeEnglishParts.push(`skipped ${result.skippedTooLarge} fonts exceeding the ${limitMiB} MiB limit`)
       }
       return { fonts: result.fonts, notice: noticeParts.join('；'), noticeEnglish: noticeEnglishParts.join('; ') }
     }
@@ -116,7 +118,7 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
       if (isStaleDesktopFontError(result)) invalidateDesktopHostFontCache(native)
       throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
     }
-    if (result.data.length > Math.ceil(20 * 1024 * 1024 / 3) * 4) throw new Error('字体资源超过 20 MiB')
+    if (result.data.length > Math.ceil(resourceLimits().maxDocumentFontBytes / 3) * 4) throw new Error(`字体资源超过 ${Math.round(resourceLimits().maxDocumentFontBytes / 1024 / 1024)} MiB`)
     return nativeFontResource(result)
   }
   const load = async (fresh = false) => {
@@ -174,7 +176,7 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
             if (!cached) {
               // Admission allows 32 resources. Retain at most that many plus
               // the single face currently being identified; aliases reuse bytes.
-              if (loaded.size >= 32) throw Error('文档最多支持 32 个字体资源；请先缩小原字体匹配范围')
+              if (loaded.size >= resourceLimits().maxDocumentFonts) throw Error(`文档最多支持 ${resourceLimits().maxDocumentFonts} 个字体资源；请先缩小原字体匹配范围`)
               cached = { id, resource }; loaded.set(id, cached)
             }
             faces.set(font.id, cached)

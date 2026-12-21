@@ -11,13 +11,14 @@ import {
   twSpacingClass,
   twTextDecoration,
 } from './tailwind-code-utils'
+import { resourceLimits } from './resource-budget'
 
 export type DevCodePlatform = 'css' | 'scss' | 'tailwind' | 'react-tailwind' | 'swiftui' | 'compose'
 export type DevCodeUnit = 'px' | 'rem' | 'pt' | 'dp'
 
 export const DEV_CODEGEN_LIMITS = {
-  maxDepth: 16,
-  maxNodes: 200,
+  maxDepth: resourceLimits().maxCodegenDepth,
+  maxNodes: resourceLimits().maxCodegenNodes,
 } as const
 
 export type DevCodeOptions = {
@@ -1410,8 +1411,8 @@ export function generateDevCode(document: DesignDocument, options: DevCodeOption
   }
   const nodes = options.nodeIds.map(id => document.nodes[id]).filter(Boolean)
   if (!nodes.length) return ''
-  const maxDepth = Math.max(1, Math.min(32, Math.floor(options.maxDepth ?? DEV_CODEGEN_LIMITS.maxDepth)))
-  const maxNodes = Math.max(1, Math.min(1000, Math.floor(options.maxNodes ?? DEV_CODEGEN_LIMITS.maxNodes)))
+  const maxDepth = Math.max(1, Math.min(resourceLimits().maxCodegenDepth, Math.floor(options.maxDepth ?? DEV_CODEGEN_LIMITS.maxDepth)))
+  const maxNodes = Math.max(1, Math.min(resourceLimits().maxCodegenNodes * 4, Math.floor(options.maxNodes ?? DEV_CODEGEN_LIMITS.maxNodes)))
   const ctx: TraversalContext = {
     document,
     unit: webUnit(options.unit),

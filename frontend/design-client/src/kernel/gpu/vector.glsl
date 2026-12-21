@@ -1021,12 +1021,29 @@ vec4 materialGlass(vec2 p){
  float d=linearDistance(p);float gx=addRN(linearDistance(p+vec2(1,0)),-linearDistance(p-vec2(1,0)));float gy=addRN(linearDistance(p+vec2(0,1)),-linearDistance(p-vec2(0,1)));
  float len=max(sqrtRN(addRN(mulRN(gx,gx),mulRN(gy,gy))),1e-5);float nx=divideRN(gx,len);float ny=divideRN(gy,len);
  float depth=max(u[9].x,1e-5);float bevel=max(u[11].x,1e-4);float dIn=max(d,0.);
- float t=clamp(divideRN(addRN(addRN(depth,bevel),-dIn),depth),0.,1.);
- float curve=mulRN(mulRN(depth,mulRN(mulRN(mulRN(t,t),t),sqrtRN(t))),u[9].y);
- float limit=mulRN(depth,0.999);float body=clamp(curve,-limit,limit);
- float rimMag=mulRN(mulRN(u[9].y,0.2),limit);
- float trans=clamp(divideRN(addRN(addRN(bevel,0.0001),-dIn),addRN(mulRN(bevel,0.7),0.0001)),0.,1.);
- float shift=addRN(body,mulRN(addRN(rimMag,-body),trans));
+ bool sketch=u[10].w>1.5;
+ float shift=0.;
+ if(sketch){
+  vec2 center=u[11].zw;
+  float rx=addRN(p.x,-center.x);float ry=addRN(p.y,-center.y);
+  float rlen=sqrtRN(addRN(mulRN(rx,rx),mulRN(ry,ry)));
+  if(rlen>0.){nx=divideRN(-rx,rlen);ny=divideRN(-ry,rlen);}else{nx=0.;ny=0.;}
+  float unit=max(u[12].x,1e-4);
+  float inside=max(addRN(d,-mulRN(addRN(1.,unit),0.5)),0.);
+  float width=addRN(mulRN(depth,1.5),unit);
+  float su=divideRN(inside,width);
+  if(su<1.){
+   float poly=addRN(addRN(mulRN(2.0815,su),mulRN(5.1511,mulRN(su,su))),-mulRN(0.1975,mulRN(su,mulRN(su,su))));
+   shift=mulRN(mulRN(u[9].y,58.17),exp(-poly));
+  }
+ }else{
+  float t=clamp(divideRN(addRN(addRN(depth,bevel),-dIn),depth),0.,1.);
+  float curve=mulRN(mulRN(depth,mulRN(mulRN(mulRN(t,t),t),sqrtRN(t))),u[9].y);
+  float limit=mulRN(depth,0.999);float body=clamp(curve,-limit,limit);
+  float rimMag=mulRN(mulRN(u[9].y,0.2),limit);
+  float trans=clamp(divideRN(addRN(addRN(bevel,0.0001),-dIn),addRN(mulRN(bevel,0.7),0.0001)),0.,1.);
+  shift=addRN(body,mulRN(addRN(rimMag,-body),trans));
+ }
  float disp=u[10].x;
  vec4 result=vec4(0);
  if(disp<0.001||shift==0.){
@@ -1048,12 +1065,18 @@ vec4 materialGlass(vec2 p){
   }
   result=vec4(divideRN(result.x,weights),divideRN(result.y,weights),divideRN(result.z,weights),divideRN(result.w,weights));
  }
- float alignment=addRN(mulRN(nx,u[10].y),mulRN(ny,u[10].z));
- float edge=glassSmoothstep(0.,1.,clamp(divideRN(addRN(addRN(bevel,0.001),-dIn),addRN(mulRN(bevel,0.8),0.001)),0.,1.));
- float broad=clamp(divideRN(addRN(depth,-dIn),max(addRN(addRN(depth,-bevel),0.0001),1e-4)),0.,1.);
- float lightStart=mulRN(0.35,addRN(1.,-clamp(u[11].y,0.,1.)));
- float spec=addRN(glassSmoothstep(lightStart,1.,-alignment),mulRN(0.6,glassSmoothstep(lightStart,1.,alignment)));
- float lightAmt=mulRN(u[9].z,addRN(mulRN(edge,spec),mulRN(mulRN(mulRN(alignment,broad),broad),0.05)));
+ float lightAmt=0.;
+ if(sketch){
+  float unit=max(u[12].x,1e-4);
+  if(d<addRN(unit,0.5)){lightAmt=mulRN(u[9].z,divideRN(32.,255.));}else{lightAmt=0.;}
+ }else{
+  float alignment=addRN(mulRN(nx,u[10].y),mulRN(ny,u[10].z));
+  float edge=glassSmoothstep(0.,1.,clamp(divideRN(addRN(addRN(bevel,0.001),-dIn),addRN(mulRN(bevel,0.8),0.001)),0.,1.));
+  float broad=clamp(divideRN(addRN(depth,-dIn),max(addRN(addRN(depth,-bevel),0.0001),1e-4)),0.,1.);
+  float lightStart=mulRN(0.35,addRN(1.,-clamp(u[11].y,0.,1.)));
+  float spec=addRN(glassSmoothstep(lightStart,1.,-alignment),mulRN(0.6,glassSmoothstep(lightStart,1.,alignment)));
+  lightAmt=mulRN(u[9].z,addRN(mulRN(edge,spec),mulRN(mulRN(mulRN(alignment,broad),broad),0.05)));
+ }
  float lift=clamp(lightAmt,0.,1.);
  float alphaLift=0.;
  if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}

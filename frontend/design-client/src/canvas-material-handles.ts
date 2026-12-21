@@ -295,11 +295,23 @@ export function gradientCenterPoint(width: number, height: number, transform?: M
   return { x: center.x * safeWidth, y: center.y * safeHeight }
 }
 
-export function gradientAngleFromLocal(width: number, height: number, local: Point, snap: boolean, fallback: number): number {
+export function gradientAngleFromLocal(
+  width: number, height: number, local: Point, snap: boolean, fallback: number,
+  kind: Paint['kind'] = 'linear',
+): number {
   const dx = local.x - width / 2
   const dy = local.y - height / 2
   if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return fallback
-  let angle = Math.atan2(dy, dx) * 180 / Math.PI
+  // Radial handles are laid out in pixel-metric space by crossBasis; linear,
+  // diamond and angular handles parameterize the normalized object box.
+  let angle: number
+  if (kind === 'radial') {
+    angle = Math.atan2(dy, dx) * 180 / Math.PI
+  } else {
+    const safeWidth = Number.isFinite(width) && width > 0 ? width : 1
+    const safeHeight = Number.isFinite(height) && height > 0 ? height : 1
+    angle = Math.atan2(dy / safeHeight, dx / safeWidth) * 180 / Math.PI
+  }
   if (snap) angle = Math.round(angle / 15) * 15
   return angle
 }
@@ -378,16 +390,50 @@ export function readGradientCrossRadius(width: number, height: number, angle: nu
 }
 
 /** Paint transform that places t=1 on the cross-axis handle.
- * The default radius writes no transform, so existing pixels stay on the angle path. */
-export function gradientEllipseTransform(width: number, height: number, angle: number, uvRadius: number): Matrix | undefined {
+ * Without a base transform the default radius writes no transform, so existing
+ * pixels stay on the angle path. With an imported base transform, preserve its
+ * centre and tangent scale while only adjusting the dragged cross-axis radius. */
+export function gradientEllipseTransform(
+  width: number, height: number, angle: number, uvRadius: number, base?: Matrix,
+): Matrix | undefined {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return undefined
   if (!Number.isFinite(angle) || !Number.isFinite(uvRadius)) return undefined
   const radius = Math.max(0.05, Math.min(3, uvRadius))
-  if (Math.abs(radius - 0.5) <= 1e-4) return undefined
-  const { primary, normal } = crossBasis(width, height, angle)
-  const basis: Matrix = [primary.x, primary.y, normal.x, normal.y, 0, 0]
-  const scale: Matrix = [1, 0, 0, radius / 0.5, 0, 0]
-  return around({ x: 0.5, y: 0.5 }, multiply(basis, multiply(scale, inverse(basis))))
+  if (!base) {
+    if (Math.abs(radius - 0.5) <= 1e-4) return undefined
+    const { primary, normal } = crossBasis(width, height, angle)
+    const basis: Matrix = [primary.x, primary.y, normal.x, normal.y, 0, 0]
+    const scale: Matrix = [1, 0, 0, radius / 0.5, 0, 0]
+    return around({ x: 0.5, y: 0.5 }, multiply(basis, multiply(scale, inverse(basis))))
+  }
+  const det = base[0] * base[3] - base[1] * base[2]
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) {
+    return gradientEllipseTransform(width, height, angle, radius)
+  }
+  const center = apply(base, { x: 0.5, y: 0.5 })
+  const { normal } = crossBasis(width, height, angle)
+  // Solve base linear part * v = normal so the dragged ray corresponds to the
+  // unit-circle direction v; preserve the perpendicular tangent mapping.
+  const ux = (base[3] * normal.x - base[2] * normal.y) / det
+  const uy = (-base[1] * normal.x + base[0] * normal.y) / det
+  const ulen = Math.hypot(ux, uy)
+  if (!Number.isFinite(ulen) || ulen < 1e-12) {
+    return gradientEllipseTransform(width, height, angle, radius)
+  }
+  const vx = ux / ulen, vy = uy / ulen
+  const wx = -vy, wy = vx
+  const awx = base[0] * wx + base[2] * wy
+  const awy = base[1] * wx + base[3] * wy
+  const avx = normal.x * (2 * radius), avy = normal.y * (2 * radius)
+  const m0 = avx * vx + awx * wx
+  const m1 = avy * vx + awy * wx
+  const m2 = avx * vy + awx * wy
+  const m3 = avy * vy + awy * wy
+  const tx = center.x - (m0 * 0.5 + m2 * 0.5)
+  const ty = center.y - (m1 * 0.5 + m3 * 0.5)
+  const next: Matrix = [m0, m1, m2, m3, tx, ty]
+  if (!next.every(Number.isFinite)) return undefined
+  return nearMatrix(next, [1, 0, 0, 1, 0, 0]) ? undefined : next
 }
 
 export function gradientCrossHandle(width: number, height: number, angle: number, uvRadius = 0.5, transform?: Matrix): Point {

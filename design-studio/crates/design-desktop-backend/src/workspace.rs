@@ -24,17 +24,23 @@ mod reserve;
 mod write_lock;
 
 pub(crate) mod blocks;
+mod capacity;
 mod incremental;
+pub(crate) mod list;
 mod node_ranges;
-pub const SCHEMA_VERSION: i64 = 9;
+pub(crate) mod snapshot_refs;
+mod trash;
+pub(crate) use capacity::{delta_head_cache_limit_bytes, document_limit_for_available, heads_cache_limit_bytes, retention_policy_for_available, retention_valid_for_available, volume_available};
+pub const SCHEMA_VERSION: i64 = 10;
 pub const COMPATIBLE_SCHEMA_VERSION: i64 = 8;
 pub const MAX_DOCUMENTS: i64 = 10_000;
-/// Host-owned default retention cap for automatic (non-milestone) revisions per document.
+/// Host-owned baseline retention floors; actual limits scale with the backing
+/// volume's available space, never with document metadata or caller requests.
 pub const MAX_AUTO_REVISIONS: i64 = 50;
-/// Host-owned upper bound for named milestone revisions preserved per document.
 pub const MAX_MILESTONE_REVISIONS: i64 = 100;
-const MAX_AUTO_REVISIONS_CEILING: i64 = 1_000;
-const MAX_MILESTONE_REVISIONS_CEILING: i64 = 500;
+pub(crate) const MAX_AUTO_REVISIONS_CEILING: i64 = 10_000;
+pub(crate) const MAX_MILESTONE_REVISIONS_CEILING: i64 = 5_000;
+pub(crate) const MAX_DOCUMENTS_CEILING: i64 = 1_000_000;
 const MAX_REVISION: i64 = 9_007_199_254_740_991;
 const HISTORY_PAGE: i64 = 1000;
 const FIRST_REVISIONS: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,m.title AS milestone_title,m.note AS milestone_note FROM revisions r LEFT JOIN revision_milestones m ON m.document_id=r.document_id AND m.revision=r.revision WHERE r.document_id=? ORDER BY r.revision DESC LIMIT ?";
@@ -50,28 +56,18 @@ pub struct RetentionPolicy {
 
 impl Default for RetentionPolicy {
     fn default() -> Self {
-        Self {
-            max_auto_revisions: MAX_AUTO_REVISIONS,
-            max_milestone_revisions: MAX_MILESTONE_REVISIONS,
-        }
+        Self { max_auto_revisions: MAX_AUTO_REVISIONS, max_milestone_revisions: MAX_MILESTONE_REVISIONS }
     }
 }
 
 impl RetentionPolicy {
     pub fn validate(self) -> Result<Self> {
-        if !(1..=MAX_AUTO_REVISIONS_CEILING).contains(&self.max_auto_revisions)
-            || !(1..=MAX_MILESTONE_REVISIONS_CEILING).contains(&self.max_milestone_revisions)
-        {
-            return Err(invalid("Invalid workspace revision retention policy"));
-        }
-        Ok(self)
+        retention_valid_for_available(self, u64::MAX).then_some(self).ok_or_else(|| invalid("Invalid workspace revision retention policy"))
+    }
+    fn validate_for_available(self, available: u64) -> Result<Self> {
+        retention_valid_for_available(self, available).then_some(self).ok_or_else(|| invalid("Invalid workspace revision retention policy"))
     }
 }
-// Optional, store-local metadata only. Never retain document snapshot BLOBs.
-const MAX_HEADS_CACHE_BYTES: usize = 4 * 1024 * 1024;
-// Single-slot active delta base cache; validated against live SQLite head metadata
-// before reuse and cleared on full commit, trash, restore, or close.
-const MAX_DELTA_HEAD_CACHE_BYTES: usize = 128 * 1024 * 1024;
 /// Live local window presence expires after this long without an observe poll.
 const PRESENCE_TTL_MS: i64 = 15_000;
 /// Unchanged idle polls coalesce their durable heartbeat inside this interval.
@@ -113,7 +109,7 @@ pub struct NodeDelta {
     locked: Option<bool>,
 }
 impl WorkspaceDelta {
-    fn apply(&self, document: &mut Value) -> Result<()> {
+    fn apply(&mut self, document: &mut Value) -> Result<()> {
         let upserted_len = self.upserted_nodes.as_ref().map_or(0, BTreeMap::len);
         let deleted_len = self.deleted_nodes.as_ref().map_or(0, Vec::len);
         let total_node_ops = self
@@ -134,8 +130,8 @@ impl WorkspaceDelta {
         if let Some(schema_version) = self.schema_version {
             document["schemaVersion"] = json!(schema_version);
         }
-        if let Some(pages) = &self.pages {
-            document["pages"] = Value::Array(pages.clone());
+        if let Some(pages) = &mut self.pages {
+            document["pages"] = Value::Array(std::mem::take(pages));
         }
         let nodes = document
             .get_mut("nodes")
@@ -148,14 +144,14 @@ impl WorkspaceDelta {
                 }
             }
         }
-        if let Some(upserted) = &self.upserted_nodes {
-            for (id, next_node) in upserted {
+        if let Some(upserted) = &mut self.upserted_nodes {
+            for (id, next_node) in upserted.iter_mut() {
                 if !next_node.is_object()
                     || next_node.get("id").and_then(Value::as_str) != Some(id.as_str())
                 {
                     return Err(invalid("Invalid workspace delta upserted node"));
                 }
-                nodes.insert(id.clone(), next_node.clone());
+                nodes.insert(id.clone(), std::mem::take(next_node));
             }
         }
         for (id, delta) in &self.nodes {
@@ -272,16 +268,15 @@ pub(crate) fn journal_unavailable() -> BackendError {
         "This location cannot provide the write-ahead journal the local document library requires. Move the library to a local disk and reopen it.",
     )
 }
-/// Read-side performance pragmas applied to every pooled connection. A bounded
-/// 256 MiB memory map lets SQLite serve hot pages without a read syscall per
-/// page, a 32 MiB page cache keeps multi-project B-tree and overflow pages
-/// resident across tab switches, and an in-memory temp store keeps sort/scratch
-/// work off disk. None of these change durability: `synchronous=FULL` and the
-/// WAL remain authoritative.
+/// Read-side performance pragmas applied to every pooled connection. The mmap
+/// and page-cache bounds derive from trusted memory; an in-memory temp store
+/// keeps sort/scratch work off disk. `synchronous=FULL` and WAL remain authoritative.
 async fn performance_pragmas(
     connection: &mut sqlx::SqliteConnection,
 ) -> std::result::Result<(), sqlx::Error> {
-    sqlx::query("PRAGMA mmap_size=268435456")
+    let mmap = futureox_design_kernel::capacity::sqlite_mmap_limit();
+    let cache_kib = futureox_design_kernel::capacity::sqlite_cache_limit() / 1024;
+    sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA mmap_size={mmap}")))
         .execute(&mut *connection)
         .await?;
     sqlx::query("PRAGMA temp_store=MEMORY")
@@ -290,7 +285,7 @@ async fn performance_pragmas(
     // Best-effort page cache enlargement: `PRAGMA cache_size` touches the pager
     // and can return SQLITE_READONLY on a 0o555 WAL directory, which must be
     // surfaced by schema/write queries rather than timing out in `after_connect`.
-    let _ = sqlx::query("PRAGMA cache_size=-32768")
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA cache_size=-{cache_kib}")))
         .execute(&mut *connection)
         .await;
     Ok(())
@@ -746,6 +741,8 @@ pub struct WorkspaceStore {
     read_only: bool,
     reserve: Mutex<Option<fs::File>>,
     retention: Mutex<RetentionPolicy>,
+    disk_available: u64,
+    document_limit: i64,
 }
 
 #[derive(Default)]
@@ -994,6 +991,7 @@ impl WorkspaceStore {
                 return Err(error);
             }
         };
+        let disk_available = volume_available(path);
         Ok(Self {
             pool: AsyncMutex::new(pool),
             database: path.to_path_buf(),
@@ -1002,7 +1000,9 @@ impl WorkspaceStore {
             schema_version,
             read_only: false,
             reserve: Mutex::new(None),
-            retention: Mutex::new(RetentionPolicy::default()),
+            retention: Mutex::new(retention_policy_for_available(disk_available)),
+            disk_available,
+            document_limit: document_limit_for_available(disk_available),
         })
     }
     async fn open_immutable(path: &Path, options: SqliteConnectOptions) -> Result<Self> {
@@ -1053,6 +1053,7 @@ impl WorkspaceStore {
                 "Workspace upgrade did not finish; the previous schema and documents are unchanged. Free space and reopen to retry the upgrade.",
             ));
         }
+        let disk_available = volume_available(path);
         Ok(Self {
             pool: AsyncMutex::new(pool),
             database: path.to_path_buf(),
@@ -1061,7 +1062,9 @@ impl WorkspaceStore {
             schema_version: version,
             read_only: true,
             reserve: Mutex::new(None),
-            retention: Mutex::new(RetentionPolicy::default()),
+            retention: Mutex::new(retention_policy_for_available(disk_available)),
+            disk_available,
+            document_limit: document_limit_for_available(disk_available),
         })
     }
     async fn inspect(pool: &SqlitePool) -> Result<i64> {
@@ -1125,6 +1128,9 @@ impl WorkspaceStore {
             if version >= 9 {
                 blocks::inspect(pool).await?;
             }
+            if version >= 10 {
+                snapshot_refs::inspect(pool).await?;
+            }
             if version >= 8 {
                 sqlx::query("SELECT mutation_id,request_hash,document_id,revision,purged_at FROM purge_receipts LIMIT 1")
                     .fetch_optional(pool)
@@ -1153,7 +1159,7 @@ impl WorkspaceStore {
                 .await;
             return Ok(current);
         }
-        if current == COMPATIBLE_SCHEMA_VERSION && !upgrade_blocks {
+        if current >= COMPATIBLE_SCHEMA_VERSION && current < SCHEMA_VERSION && !upgrade_blocks {
             return Ok(current);
         }
         let mut tx = pool
@@ -1273,6 +1279,9 @@ impl WorkspaceStore {
         };
         if version < target && target == SCHEMA_VERSION {
             blocks::migrate(&mut tx).await?;
+            if version < 10 {
+                snapshot_refs::migrate(&mut tx).await?;
+            }
         }
         if target == SCHEMA_VERSION {
             node_ranges::ensure(&mut tx).await?;
@@ -1454,28 +1463,6 @@ impl WorkspaceStore {
             Err(no_reopen_reserve())
         }
     }
-    pub async fn list(&self, include_deleted: bool) -> Result<Value> {
-        self.list_limited(include_deleted, None).await
-    }
-
-    pub(crate) async fn list_limited(
-        &self,
-        include_deleted: bool,
-        limit: Option<i64>,
-    ) -> Result<Value> {
-        let limit = limit.unwrap_or(10_000);
-        if !(1..=10_000).contains(&limit) {
-            return Err(invalid("Invalid workspace list limit"));
-        }
-        Ok(json!({"documents":self.list_entries(include_deleted, limit).await?}))
-    }
-    async fn list_entries(&self, include_deleted: bool, limit: i64) -> Result<Vec<Entry>> {
-        // Drive from compact `documents` (one row per project) into the covering
-        // metadata index on `revisions`, avoiding scanning all historical rows.
-        let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d CROSS JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE (? OR r.deleted=0) ORDER BY r.updated_at DESC,d.id LIMIT ?")
-            .bind(include_deleted).bind(limit).fetch_all(&self.sqlite().await).await.map_err(db)?;
-        rows.iter().map(entry).collect()
-    }
     fn observe_heads(
         &self,
         entries: Vec<Entry>,
@@ -1511,8 +1498,9 @@ impl WorkspaceStore {
         let hash = hash(&bytes);
         let response = (hash != view_hash).then(|| documents["documents"].take());
         let retained_bytes = HeadsSnapshot::retained_bytes(&entries, &hash);
+        let heads_limit = heads_cache_limit_bytes();
         let snapshot = retained_bytes
-            .filter(|bytes| *bytes <= MAX_HEADS_CACHE_BYTES)
+            .filter(|bytes| *bytes <= heads_limit)
             .map(|_| {
                 Arc::new(HeadsSnapshot {
                     entries,
@@ -1530,7 +1518,7 @@ impl WorkspaceStore {
                 cache.work.hash_calls += 1;
                 cache.work.serialized_bytes += bytes.len();
                 cache.work.cache_bytes = retained_bytes
-                    .filter(|bytes| *bytes <= MAX_HEADS_CACHE_BYTES)
+                    .filter(|bytes| *bytes <= heads_limit)
                     .unwrap_or(0);
             }
             let retired = std::mem::replace(&mut cache.snapshot, snapshot);
@@ -1626,7 +1614,7 @@ impl WorkspaceStore {
     }
     /// Configure host-owned revision retention bounds for this workspace store.
     pub fn set_retention_policy(&self, policy: RetentionPolicy) -> Result<()> {
-        let validated = policy.validate()?;
+        let validated = policy.validate_for_available(self.disk_available)?;
         let mut slot = self
             .retention
             .lock()
@@ -1647,6 +1635,7 @@ impl WorkspaceStore {
         id: &str,
         head_revision: i64,
         policy: RetentionPolicy,
+        schema_version: i64,
     ) -> Result<()> {
         let keep_auto = policy.max_auto_revisions.max(1);
         let stale: Vec<i64> = sqlx::query_scalar(
@@ -1672,6 +1661,21 @@ impl WorkspaceStore {
         }
         let mut candidate_assets = BTreeSet::<String>::new();
         for rev in &to_prune {
+            if schema_version >= SCHEMA_VERSION {
+                let referenced: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM revision_snapshot_refs WHERE document_id=? AND source_revision=?)",
+                )
+                .bind(id)
+                .bind(rev)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db)?;
+                if referenced {
+                    // A retained metadata revision still points at this concrete
+                    // snapshot. Keep it rather than leaving a dangling reference.
+                    continue;
+                }
+            }
             let hashes: Vec<String> = sqlx::query_scalar(
                 "SELECT asset_hash FROM revision_assets WHERE document_id=? AND revision=?",
             )
@@ -1693,6 +1697,16 @@ impl WorkspaceStore {
                 .execute(&mut **tx)
                 .await
                 .map_err(db)?;
+            if schema_version >= SCHEMA_VERSION {
+                sqlx::query(
+                    "DELETE FROM revision_snapshot_refs WHERE document_id=? AND revision=?",
+                )
+                .bind(id)
+                .bind(rev)
+                .execute(&mut **tx)
+                .await
+                .map_err(db)?;
+            }
             sqlx::query("DELETE FROM revisions WHERE document_id=? AND revision=?")
                 .bind(id)
                 .bind(rev)
@@ -1780,6 +1794,7 @@ impl WorkspaceStore {
         mutation: &str,
         request_hash: &str,
         verified_assets: &BTreeSet<(String, AssetKind)>,
+        document_limit: i64,
     ) -> Result<Entry> {
         let StagedRevision {
             id,
@@ -1808,7 +1823,7 @@ impl WorkspaceStore {
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(db)?;
-            if count >= MAX_DOCUMENTS {
+            if count >= document_limit {
                 return Err(BackendError::new(
                     "WORKSPACE_FULL",
                     "Local document capacity reached; existing documents retained",
@@ -2050,6 +2065,7 @@ impl WorkspaceStore {
             encoding,
         ) = tokio::task::spawn_blocking(move || {
             let mut base = base;
+            let mut delta = delta;
             if let Some(cache) = &mut encoding {
                 cache.resume(&mut base.document)?;
             }
@@ -2115,12 +2131,13 @@ impl WorkspaceStore {
             verified_assets,
             pointer_assets: next_pointers,
         };
-        if let Some((bytes, head)) = head.fit(MAX_DELTA_HEAD_CACHE_BYTES).await {
+        let delta_limit = delta_head_cache_limit_bytes();
+        if let Some((bytes, head)) = head.fit(delta_limit).await {
             self.delta_head.lock().await.insert(
                 committed.id.clone(),
                 bytes,
                 head,
-                MAX_DELTA_HEAD_CACHE_BYTES,
+                delta_limit,
             );
         }
         Ok(committed)
@@ -2157,10 +2174,17 @@ impl WorkspaceStore {
             mutation,
             request_hash,
             verified_assets,
+            self.document_limit,
         )
         .await?;
-        Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy())
-            .await?;
+        Self::prune_excess_revisions(
+            &mut tx,
+            &entry.id,
+            entry.revision,
+            self.retention_policy(),
+            self.schema_version,
+        )
+        .await?;
         tx.commit().await.map_err(db)?;
         Ok(entry)
     }
@@ -2337,6 +2361,7 @@ impl WorkspaceStore {
             mutation,
             &request_hash,
             &verified_assets,
+            self.document_limit,
         )
         .await?;
         sqlx::query(
@@ -2350,7 +2375,14 @@ impl WorkspaceStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        Self::prune_excess_revisions(&mut tx, &committed.id, committed.revision, policy).await?;
+        Self::prune_excess_revisions(
+            &mut tx,
+            &committed.id,
+            committed.revision,
+            policy,
+            self.schema_version,
+        )
+        .await?;
         tx.commit().await.map_err(db)?;
         Ok(committed)
     }
@@ -2424,6 +2456,7 @@ impl WorkspaceStore {
             mutation,
             &request_hash,
             &verified_assets,
+            self.document_limit,
         )
         .await?;
         tx.commit().await.map_err(db)?;
@@ -2431,224 +2464,6 @@ impl WorkspaceStore {
         Ok(Opened {
             entry: committed,
             document: source.document,
-        })
-    }
-    pub async fn trash(
-        &self,
-        id: &str,
-        expected: i64,
-        mutation: &str,
-        deleted: bool,
-    ) -> Result<Entry> {
-        validate_id(id)?;
-        validate_revision(expected)?;
-        validate_mutation(mutation)?;
-        self.require_reopen_reserve().await?;
-        self.delta_head.lock().await.clear();
-        let request_payload = serde_json::to_vec(&json!(["trash", id, expected, deleted])).unwrap();
-        let request_hash = hash(&request_payload);
-        let mut tx = self.begin_immediate().await?;
-        if let Some(replayed) =
-            Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
-        {
-            tx.commit().await.map_err(db)?;
-            return Ok(replayed.entry);
-        }
-        let (old, verified_assets) = Self::head_with_assets(&mut tx, id, Some(expected)).await?;
-        let old = old.ok_or_else(not_found)?;
-        // Snapshot re-encoding for the trash/undelete revision runs on the
-        // blocking pool, off the SQLite driver thread.
-        let schema = self.schema_version;
-        let staged = tokio::task::spawn_blocking(move || {
-            StagedRevision::from_owned(schema, old.document, old.entry.hash)
-        })
-        .await
-        .map_err(|e| {
-            BackendError::new(
-                "WORKSPACE_ERROR",
-                format!("Snapshot encode task failed: {e}"),
-            )
-        })??;
-        let entry = Self::write_revision(
-            &mut tx,
-            staged,
-            Some(expected),
-            deleted,
-            mutation,
-            &request_hash,
-            &verified_assets,
-        )
-        .await?;
-        Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy())
-            .await?;
-        tx.commit().await.map_err(db)?;
-        Ok(entry)
-    }
-    /// Permanently remove a trashed document, every revision, its mutation
-    /// receipts and unreferenced assets. An active document must be trashed
-    /// first so a stray request cannot destroy history without that step.
-    pub async fn purge(&self, id: &str, expected: i64, mutation: &str) -> Result<Entry> {
-        validate_id(id)?;
-        validate_revision(expected)?;
-        validate_mutation(mutation)?;
-        self.require_reopen_reserve().await?;
-        self.delta_head.lock().await.clear();
-        let request_payload = serde_json::to_vec(&json!(["purge", id, expected])).unwrap();
-        let request_hash = hash(&request_payload);
-        let mut tx = self.begin_immediate().await?;
-        if let Some(entry) =
-            Self::replay_purge(&mut tx, mutation, &request_hash, &request_payload).await?
-        {
-            tx.commit().await.map_err(db)?;
-            return Ok(entry);
-        }
-        let row = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE d.id=?")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db)?
-            .ok_or_else(not_found)?;
-        let head = entry(&row)?;
-        if head.revision != expected {
-            return Err(conflict());
-        }
-        if !head.deleted {
-            return Err(BackendError::new(
-                "WORKSPACE_NOT_TRASHED",
-                "Move the document to the trash before deleting it permanently",
-            ));
-        }
-        Self::delete_document_rows(&mut tx, id).await?;
-        sqlx::query("INSERT INTO purge_receipts(mutation_id,request_hash,document_id,revision,name,hash,updated_at,purged_at) VALUES(?,?,?,?,?,?,?,?)")
-            .bind(mutation)
-            .bind(&request_hash)
-            .bind(&head.id)
-            .bind(head.revision)
-            .bind(&head.name)
-            .bind(&head.hash)
-            .bind(head.updated_at)
-            .bind(now()?)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        tx.commit().await.map_err(db)?;
-        let _ = self.fold_wal().await;
-        Ok(head)
-    }
-
-    async fn replay_purge(
-        tx: &mut Transaction<'_, Sqlite>,
-        mutation: &str,
-        request_hash: &str,
-        request_payload: &[u8],
-    ) -> Result<Option<Entry>> {
-        let row = sqlx::query("SELECT request_hash,document_id,revision,name,hash,updated_at FROM purge_receipts WHERE mutation_id=?")
-            .bind(mutation)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(db)?;
-        let Some(row) = row else { return Ok(None) };
-        let stored: String = row.try_get("request_hash").map_err(db)?;
-        if stored != request_hash && stored != crate::legacy_hash(request_payload) {
-            return Err(BackendError::new(
-                "WORKSPACE_MUTATION_CONFLICT",
-                "mutationId was already used for different content; retry the identical request or choose a new mutationId",
-            ));
-        }
-        Ok(Some(Entry {
-            id: row.try_get("document_id").map_err(db)?,
-            name: row.try_get("name").map_err(db)?,
-            revision: row.try_get("revision").map_err(db)?,
-            hash: row.try_get("hash").map_err(db)?,
-            updated_at: row.try_get("updated_at").map_err(db)?,
-            deleted: true,
-        }))
-    }
-
-    pub async fn restore(
-        &self,
-        id: &str,
-        revision: i64,
-        expected: i64,
-        mutation: &str,
-    ) -> Result<Opened> {
-        validate_id(id)?;
-        validate_revision(revision)?;
-        validate_revision(expected)?;
-        validate_mutation(mutation)?;
-        self.require_reopen_reserve().await?;
-        self.delta_head.lock().await.clear();
-        let request_payload =
-            serde_json::to_vec(&json!(["restore", id, revision, expected])).unwrap();
-        let request_hash = hash(&request_payload);
-        let mut tx = self.begin_immediate().await?;
-        if let Some(replayed) =
-            Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
-        {
-            tx.commit().await.map_err(db)?;
-            return Ok(replayed);
-        }
-        let (head_doc, mut verified_assets) =
-            Self::head_with_assets(&mut tx, id, Some(expected)).await?;
-        let head_doc = head_doc.ok_or_else(not_found)?;
-        if head_doc.entry.deleted {
-            return Err(BackendError::new(
-                "WORKSPACE_DELETED",
-                "Restore this deleted document from the trash before restoring a revision",
-            ));
-        }
-        let row = sqlx::query("SELECT document_id,revision,name,hash,updated_at,deleted,encoding,CASE WHEN length(snapshot)<=? THEN snapshot ELSE NULL END AS snapshot FROM revisions WHERE document_id=? AND revision=?")
-            .bind(crate::workspace_snapshot::snapshot_byte_limit() as i64).bind(id)
-            .bind(revision)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db)?
-            .ok_or_else(not_found)?;
-        let (source, source_assets) = opened_with_assets(&mut tx, &row).await?;
-        verified_assets.extend(source_assets);
-        // Re-encode the restored revision in place on the blocking pool; the owned
-        // source document moves in and back out for the reply without a tree clone.
-        let schema = self.schema_version;
-        let (staged, source_document, verified_assets) = tokio::task::spawn_blocking(move || {
-            let mut source = source;
-            #[cfg(test)]
-            lifetime_tests::before_encode(&source.document);
-            let digest = source.entry.hash.clone();
-            let (staged, _) = StagedRevision::from_in_place_with_known(
-                schema,
-                &mut source.document,
-                digest,
-                None,
-                &BTreeMap::new(),
-                &verified_assets,
-                |_| false,
-            )?;
-            Ok::<_, BackendError>((staged, source.document, verified_assets))
-        })
-        .await
-        .map_err(|e| {
-            BackendError::new(
-                "WORKSPACE_ERROR",
-                format!("Snapshot encode task failed: {e}"),
-            )
-        })??;
-        let entry = Self::write_revision(
-            &mut tx,
-            staged,
-            Some(expected),
-            false,
-            mutation,
-            &request_hash,
-            &verified_assets,
-        )
-        .await?;
-        Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy())
-            .await?;
-        tx.commit().await.map_err(db)?;
-        let _ = self.fold_wal().await;
-        Ok(Opened {
-            entry,
-            document: source_document,
         })
     }
 }

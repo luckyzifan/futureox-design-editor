@@ -26,6 +26,9 @@ fn sdr_glass_materializes_refraction_and_light_before_integer_source_over() {
             direction: [0., 0.],
             splay: 0.,
             modern: false,
+            sketch: false,
+            center: [f32::NAN; 2],
+            device_scale: 1.,
         },
         true,
     )
@@ -196,7 +199,10 @@ fn glass_distance_fields_and_result_copy_share_the_same_budget() {
                 dispersion: 0.,
                 direction: [0., 0.],
                 splay: 0.,
-                modern: false
+                modern: false,
+                sketch: false,
+                center: [f32::NAN; 2],
+                device_scale: 1.,
             },
             false
         )

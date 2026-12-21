@@ -3,12 +3,14 @@ import { cloneValue } from './draft'
 import type { DesignDocument, DesignNode, Stroke } from './model'
 import type { MotionAudioAsset, MotionAudioTrack } from './motion-audio'
 import { utf8ByteLength } from './shared/encoding'
+import { resourceLimits } from './resource-budget'
 
 export const MOTION_TRACKS_SCHEMA = 40
 const MAX_PATH_TRIM_COMMANDS = 4096
-const MAX_MOTION_AUDIO_ASSET_CHARS = 8 * 1024 * 1024
-const MAX_MOTION_AUDIO_CLIP_CHARS = 24 * 1024 * 1024
-const MAX_MOTION_AUDIO_DOC_CHARS = 32 * 1024 * 1024
+const motionAudioAssetChars = Math.ceil(resourceLimits().maxMotionAudioBytes * 4 / 3)
+const MAX_MOTION_AUDIO_ASSET_CHARS = motionAudioAssetChars
+const MAX_MOTION_AUDIO_CLIP_CHARS = motionAudioAssetChars * 3
+const MAX_MOTION_AUDIO_DOC_CHARS = motionAudioAssetChars * 4
 const NAMED_EASINGS = new Set([
   'ease-in-sine', 'ease-out-sine', 'ease-in-out-sine',
   'ease-in-quad', 'ease-out-quad', 'ease-in-out-quad',

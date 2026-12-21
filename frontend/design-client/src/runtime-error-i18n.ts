@@ -84,7 +84,7 @@ const FIG_REASON_EN: Readonly<Record<string, string>> = Object.freeze({
 })
 
 function translateFigReason(reason: string): string {
-  const direct = FIG_REASON_EN[reason]
+  const direct = Object.hasOwn(FIG_REASON_EN, reason) ? FIG_REASON_EN[reason] : undefined
   if (direct) return direct
   const countMatch = /^文件数量超过 (\d+)$/.exec(reason)
   if (countMatch) return `Entry count exceeds ${countMatch[1]}`
@@ -97,7 +97,7 @@ function translateFigReason(reason: string): string {
 
 export function translateRuntimeError(message: string, locale: RuntimeErrorLocale = activeLocale): string {
   if (locale !== 'en' || typeof message !== 'string' || !message) return message
-  const direct = EXACT_EN[message]
+  const direct = Object.hasOwn(EXACT_EN, message) ? EXACT_EN[message] : undefined
   if (direct) return direct
   const figMatch = /^无效 FIG 归档：([\s\S]+)$/.exec(message)
   if (figMatch) return `Invalid FIG archive: ${translateFigReason(figMatch[1])}`

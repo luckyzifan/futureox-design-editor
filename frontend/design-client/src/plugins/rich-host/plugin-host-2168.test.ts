@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from '../../engine'
 import { blank } from '../../model'
+import { resourceLimits } from '../../resource-budget'
 import { openPlugin, parsePluginManifest, PLUGIN_LIMITS, resolvePluginHostLimits, type PluginBundle } from './index'
 
 const editors: Editor[] = []
@@ -63,8 +64,10 @@ describe('Plugin rich host fixes (#2168)', () => {
   })
 
   it('raises host-owned image & export caps while enforcing narrowing-only host overrides', async () => {
-    expect(PLUGIN_LIMITS.imageBytes).toBe(8 * 1024 * 1024)
-    expect(PLUGIN_LIMITS.exportBase64Chars).toBe(12 * 1024 * 1024)
+    const imageLimit = resourceLimits().maxPluginImageBytes
+    expect(PLUGIN_LIMITS.imageBytes).toBe(imageLimit)
+    expect(imageLimit).toBeGreaterThanOrEqual(8 * 1024 * 1024)
+    expect(PLUGIN_LIMITS.exportBase64Chars).toBe(imageLimit + Math.ceil(imageLimit / 3))
 
     // Host policy helper narrows only and never widens above PLUGIN_LIMITS.
     const widened = resolvePluginHostLimits({ imageBytes: 512 * 1024 * 1024, exportBase64Chars: 512 * 1024 * 1024 })
@@ -73,7 +76,7 @@ describe('Plugin rich host fixes (#2168)', () => {
     const narrowed = resolvePluginHostLimits({ imageBytes: 128 * 1024 })
     expect(narrowed.imageBytes).toBe(128 * 1024)
 
-    // Real >256 KiB PNG succeeds under the new 8 MiB bounded host cap.
+    // Real >256 KiB PNG succeeds under the memory-derived host cap.
     const png320k = makePaddedPng(320 * 1024)
     const b64 = Buffer.from(png320k).toString('base64')
     const current = makeEditor()

@@ -1,8 +1,9 @@
 import { desktopBridge, type DesktopClipboard } from './desktop'
 import { base64ToBytes, bytesToDataUrl, readBlobBytes, utf8ByteLength } from './shared/encoding'
+import { resourceLimits } from './resource-budget'
 
-export const MAX_CLIPBOARD_BYTES = 32 * 1024 * 1024
-export const MAX_CLIPBOARD_IMAGE_BYTES = 24 * 1024 * 1024
+export const MAX_CLIPBOARD_BYTES = resourceLimits().maxClipboardPacketBytes
+export const MAX_CLIPBOARD_IMAGE_BYTES = resourceLimits().maxFigImageBytes
 export const CLIPBOARD_TEXT_PREFIX = 'FORMA-NODES-V1\n'
 export const CLIPBOARD_FORMA_TYPE = 'web application/x-forma-nodes-v1'
 const nativePngType = 'web application/x-forma-png-v1'
@@ -77,11 +78,11 @@ function extractHtmlClipboard(html: string): DesktopClipboard | { htmlSvg: strin
 }
 
 export function assertClipboardSize(value: string) {
-  if (utf8ByteLength(value) > MAX_CLIPBOARD_BYTES) throw new Error('剪贴板内容超过 32 MiB')
+  if (utf8ByteLength(value) > MAX_CLIPBOARD_BYTES) throw new Error(`剪贴板内容超过 ${Math.round(MAX_CLIPBOARD_BYTES / 1024 / 1024)} MiB`)
 }
 function unsupported(error: unknown) { return error instanceof Error && error.name === 'NotSupportedError' }
 async function imageDataUrl(blob: Blob, mime: string) {
-  if (blob.size > MAX_CLIPBOARD_IMAGE_BYTES) throw new Error('剪贴板图像超过 24 MiB')
+  if (blob.size > MAX_CLIPBOARD_IMAGE_BYTES) throw new Error(`剪贴板图像超过 ${Math.round(MAX_CLIPBOARD_IMAGE_BYTES / 1024 / 1024)} MiB`)
   return bytesToDataUrl(await readBlobBytes(blob), mime)
 }
 
@@ -111,7 +112,7 @@ export async function readEditorClipboard(): Promise<DesktopClipboard | null> {
       const item = items.find(item => item.types.includes(mime))
       if (!item) continue
       const blob = await item.getType(mime)
-      if (blob.size > MAX_CLIPBOARD_BYTES) throw new Error('剪贴板内容超过 32 MiB')
+      if (blob.size > MAX_CLIPBOARD_BYTES) throw new Error(`剪贴板内容超过 ${Math.round(MAX_CLIPBOARD_BYTES / 1024 / 1024)} MiB`)
       // A MIME declaration must agree with the Blob; custom web types carry
       // their underlying type, so the exact custom type need not match.
       if (!mime.startsWith('web ') && blob.type && blob.type !== mime) throw new Error('剪贴板 MIME 类型不一致')

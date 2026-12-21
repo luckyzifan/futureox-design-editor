@@ -38,8 +38,10 @@ export function macosAvailableMemoryBytes(text: string): number | undefined {
   const bytes = (free + inactive) * BigInt(page)
   return bytes > 0n && bytes <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(bytes) : undefined
 }
+let cachedNodeAvailableMemory: { resolved: boolean; bytes: number | undefined } | undefined
 function nodeAvailableMemoryBytes(): number | undefined {
   if (typeof process === 'undefined' || process.release?.name !== 'node') return undefined
+  if (cachedNodeAvailableMemory?.resolved) return cachedNodeAvailableMemory.bytes
   if (process.platform === 'darwin') {
     // Node's free-memory reading omits reclaimable inactive queues on macOS.
     // Match capacity.rs and document-capacity.mjs using the fixed OS executable.
@@ -48,27 +50,31 @@ function nodeAvailableMemoryBytes(): number | undefined {
       const childProcess = getBuiltin?.('node:child_process') as { execFileSync?: (file: string, args: string[], options: object) => string } | undefined
       const out = childProcess?.execFileSync?.('/usr/bin/vm_stat', [], { encoding: 'utf8', env: { LC_ALL: 'C' }, timeout: 1000, maxBuffer: 16 * 1024 })
       const available = out ? macosAvailableMemoryBytes(out) : undefined
-      if (available) return available
+      if (available) {
+        cachedNodeAvailableMemory = { resolved: true, bytes: available }
+        return available
+      }
     } catch { /* Fall back to process.availableMemory when vm_stat is unavailable. */ }
   }
   const available = process.availableMemory?.()
-  return Number.isSafeInteger(available) && available! > 0 ? available : undefined
+  const bytes = Number.isSafeInteger(available) && available! > 0 ? available : undefined
+  cachedNodeAvailableMemory = { resolved: true, bytes }
+  return bytes
 }
-export function documentCapacity(): DocumentCapacity {
-  if (pinned) return pinned
+function detectDocumentCapacity(): DocumentCapacity {
   const bridge = typeof window === 'undefined' ? undefined : window.coreDesktop
-  if (bridge?.documentCapacity) return pinDocumentCapacity(bridge.documentCapacity.memoryBytes, 'desktop-startup-resource-budget')
+  if (bridge?.documentCapacity) return capacityFromMemory(bridge.documentCapacity.memoryBytes, 'desktop-startup-resource-budget')
   // Node is used by actual WASM/Editor tests and other trusted local hosts.
   // No browser process shim or document-supplied object is consulted.
   if (typeof process !== 'undefined' && process.release?.name === 'node') {
     const override = process.env.CORE_DOCUMENT_MEMORY_BYTES
-    if (override !== undefined) return pinDocumentCapacity(Number(override), 'trusted-launch')
+    if (override !== undefined) return capacityFromMemory(Number(override), 'trusted-launch')
     const available = nodeAvailableMemoryBytes()
     if (available !== undefined) {
       // Match design-desktop/src/document-capacity.mjs: keep half on constrained
       // hosts, and as availability grows reserve at least 1 GiB and one third.
       const reserve = Math.max(Math.ceil(available / 3), Math.min(1024 * 1024 * 1024, Math.ceil(available / 2)))
-      return pinDocumentCapacity(Math.max(DOCUMENT_REPRESENTATION_RESERVE, Math.min(WASM_ADDRESS_BYTES, available - reserve)), 'runtime-available-memory')
+      return capacityFromMemory(Math.max(DOCUMENT_REPRESENTATION_RESERVE, Math.min(WASM_ADDRESS_BYTES, available - reserve)), 'runtime-available-memory')
     }
   }
   const hints: number[] = []
@@ -76,9 +82,20 @@ export function documentCapacity(): DocumentCapacity {
   if (heap && Number.isSafeInteger(heap) && heap > 0) hints.push(heap)
   const deviceGiB = typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { deviceMemory?: number }).deviceMemory
   if (deviceGiB && Number.isFinite(deviceGiB) && deviceGiB > 0) hints.push(Math.floor(deviceGiB * 1024 ** 3))
-  if (hints.length) return pinDocumentCapacity(Math.max(16, Math.min(WASM_ADDRESS_BYTES, Math.floor(Math.min(...hints) / 2))), 'browser-reported-resource-headroom')
+  if (hints.length) return capacityFromMemory(Math.max(16, Math.min(WASM_ADDRESS_BYTES, Math.floor(Math.min(...hints) / 2))), 'browser-reported-resource-headroom')
   // This is deliberately fail-safe, not a claim that wasm32 has 4 GiB free.
-  return pinDocumentCapacity(UNKNOWN_RUNTIME_MEMORY_BYTES, 'unknown-runtime-conservative-fallback')
+  return capacityFromMemory(UNKNOWN_RUNTIME_MEMORY_BYTES, 'unknown-runtime-conservative-fallback')
+}
+/** Side-effect-free capacity snapshot for module-load callers before a worker
+ * or test host pins its trusted startup budget via `pinDocumentCapacity`. */
+export function peekDocumentCapacity(): Readonly<{ capacity: DocumentCapacity; pinned: boolean }> {
+  if (pinned) return { capacity: pinned, pinned: true }
+  return { capacity: detectDocumentCapacity(), pinned: false }
+}
+export function documentCapacity(): DocumentCapacity {
+  if (pinned) return pinned
+  const detected = detectDocumentCapacity()
+  return pinDocumentCapacity(detected.memoryBytes, detected.source)
 }
 const utf8Encoder = typeof TextEncoder === 'function' ? new TextEncoder() : undefined
 let utf8Scratch: Uint8Array | undefined

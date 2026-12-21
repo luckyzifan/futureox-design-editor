@@ -519,7 +519,7 @@ async fn exercise_backing(bytes: usize, force_limit: Option<usize>) {
                 .unwrap()["nodes"][node],
             doc["nodes"][node]
         );
-        let limit = force_limit.unwrap_or(crate::workspace::MAX_DELTA_HEAD_CACHE_BYTES);
+        let limit = force_limit.unwrap_or_else(crate::workspace::delta_head_cache_limit_bytes);
         if force_limit.is_some() {
             let slot = store.delta_head.lock().await.take(ID).unwrap();
             let (size, slot) = slot.fit(limit).await.unwrap();
@@ -561,4 +561,84 @@ async fn spilled_delta_rehydrates_evicted_model_and_validates_both_asset_views()
 #[ignore = "writes several large temporary snapshots, run explicitly with local capacity"]
 async fn real_over_budget_incremental_encoding() {
     exercise_backing(48 * THRESHOLD, None).await;
+}
+
+#[tokio::test]
+async fn schema_nine_stays_compatible_and_host_upgrade_adds_metadata_references() {
+    let fixture = Fixture::new();
+    let store = fixture.open().await;
+    let doc = json!({
+        "schemaVersion": 6,
+        "id": ID,
+        "name": "schema nine compatibility",
+        "pages": [{
+            "id": "10000000-0000-4000-8000-000000000002",
+            "name": "Page",
+            "background": "#ffffff",
+            "children": []
+        }],
+        "nodes": {}
+    });
+    store.commit(&doc, None, "compat-c1").await.unwrap();
+    let pool = store.sqlite().await;
+    sqlx::query("DROP TABLE revision_snapshot_refs")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version=9")
+        .execute(&pool)
+        .await
+        .unwrap();
+    store.close().await;
+    let compatible = fixture.open().await;
+    assert_eq!(scalar(&compatible, "PRAGMA user_version").await, 9);
+    let trashed = compatible.trash(ID, 1, "compat-trash", true).await.unwrap();
+    assert_eq!(trashed.revision, 2);
+    assert!(
+        scalar(
+            &compatible,
+            "SELECT length(snapshot) FROM revisions WHERE revision=2"
+        )
+        .await
+            > 16
+    );
+    assert_eq!(
+        scalar(
+            &compatible,
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='revision_snapshot_refs'"
+        )
+        .await,
+        0
+    );
+    compatible.close().await;
+    let upgraded = WorkspaceStore::open_storage(&fixture.0.join("workspace.sqlite3"), true)
+        .await
+        .unwrap();
+    assert_eq!(
+        scalar(&upgraded, "PRAGMA user_version").await,
+        SCHEMA_VERSION
+    );
+    assert_eq!(
+        scalar(
+            &upgraded,
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='revision_snapshot_refs'"
+        )
+        .await,
+        1
+    );
+    let undeleted = upgraded
+        .trash(ID, 2, "upgrade-undelete", false)
+        .await
+        .unwrap();
+    assert_eq!(undeleted.revision, 3);
+    assert_eq!(
+        scalar(
+            &upgraded,
+            "SELECT source_revision FROM revision_snapshot_refs WHERE revision=3"
+        )
+        .await,
+        2
+    );
+    assert_eq!(upgraded.read(ID, None).await.unwrap().document, doc);
+    upgraded.close().await;
 }
