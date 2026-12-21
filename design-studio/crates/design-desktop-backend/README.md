@@ -101,7 +101,7 @@ file/recovery operations.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `workspace.list` | `{includeDeleted?: boolean}` | `{documents: [summary]}` |
+| `workspace.list` | `{includeDeleted?: boolean, limit?: number, beforeUpdatedAt?: number, beforeId?: string, deletedOnly?: boolean}` | `{documents: [summary], hasMore, nextBeforeUpdatedAt, nextBeforeId}` keyset page ordered by `(updatedAt DESC, id ASC)` |
 | `workspace.open` | `{id, revision?: number}` | `{...summary, document}`; omitted revision selects head |
 | `workspace.nodes` | `{id, revision, nodeIds: string[]}` | `{...summary, nodes}` for 1–128 distinct node UUIDs at a fixed revision |
 | `workspace.commit` | `{document, expectedRevision: number \| null, mutationId}` | `summary` |
@@ -130,17 +130,22 @@ dirty. A failed or disconnected write must not be displayed as successfully save
 
 ### Transaction, preservation and resource contract
 
-- SQLite schema 9 has `documents` heads, immutable application-owned `revisions`,
+- SQLite schema 10 has `documents` heads, immutable application-owned `revisions`,
   mutation receipts, content-addressed `assets` and `revision_assets` references.
   Creation/migration is transactional. Existing schema 1 snapshot BLOBs retain
   their original bytes and use legacy encoding 1; only new revisions use encoding
-  2. New workspaces start at schema 9. Existing schema 1–8 workspaces stay
-  compatible with schema 8 by default, including subsequent large saves.
-  A trusted desktop launch with `CORE_WORKSPACE_UPGRADE_BLOCKS=1` explicitly
-  opts into the schema 9 migration for the workspaces it opens for writing.
-  Existing snapshot bytes are preserved. Older clients reject schema 9.
+  2. Trash, undelete and history restore in schema 10 add metadata-only revisions:
+  the revision row stores a tiny private marker and `revision_snapshot_refs`
+  points at an existing concrete snapshot revision, so changing `deleted` never
+  copies the document bytes or block directory. Retention keeps a referenced
+  concrete revision alive until no metadata revision references it. New
+  workspaces start at schema 10. Existing schema 1–9 workspaces stay compatible
+  with their current schema (8 or 9) by default, including subsequent large
+  saves. A trusted desktop launch with `CORE_WORKSPACE_UPGRADE_BLOCKS=1`
+  explicitly opts into the schema 10 migration for the workspaces it opens for
+  writing. Existing snapshot bytes are preserved. Older clients reject schema 10.
   Back up the complete workspace before enabling this one-way upgrade.
-  Read-only access to schemas 8 and 9 remains supported. Read-only integrity and version
+  Read-only access to schemas 8, 9 and 10 remains supported. Read-only integrity and version
   preflight occur before changing journal mode. Corrupt, unversioned
   nonempty, unsupported future schema and missing-revision databases are retained
   and rejected, never silently reset.

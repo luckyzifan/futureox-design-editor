@@ -10,7 +10,7 @@ import { UiModeSwitch } from './UiModeSwitch'
 import { formatLocalTimestamp, translateProfessional } from './professional-dialog-messages'
 import { shortcutPlatform } from './shortcut-profiles'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
-import type { HomeEntry,HomeSource } from './local-home-source'
+import type { HomeEntry,HomeListCursor,HomeSource } from './local-home-source'
 import { specificationText } from './specifications'
 import { homeTemplates } from './home-templates'
 import {
@@ -33,6 +33,10 @@ const RECENT_LIMIT = 48
 const PREVIEW_LIMIT = 12
 const MENU_VIEWPORT_PAD = 8
 const SECTIONS: HomeSection[] = ['recent','drafts','starred','projects','templates','libraries','trash']
+function mergeHomeEntries(previous:HomeEntry[],next:HomeEntry[]):HomeEntry[]{
+ const seen=new Set(previous.map(entry=>entry.id))
+ return [...previous,...next.filter(entry=>!seen.has(entry.id))]
+}
 
 /** Clamp a floating menu box inside all four viewport edges, flipping above
  * an anchor when requested and capping height when the menu is taller than the viewport. */
@@ -87,7 +91,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const [organization,setOrganization]=useState<HomeOrganization>(()=>loadHomeOrganization(typeof localStorage==='undefined'?null:localStorage))
  const [selected,setSelected]=useState<string[]>([])
  const [loading,setLoading]=useState(false),[working,setWorking]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('')
- const [partial,setPartial]=useState(false)
+ const [hasMore,setHasMore]=useState(false),[nextCursor,setNextCursor]=useState<HomeListCursor|null>(null),[loadingMore,setLoadingMore]=useState(false)
+ const [deletedHasMore,setDeletedHasMore]=useState(false),[deletedNextCursor,setDeletedNextCursor]=useState<HomeListCursor|null>(null)
  const [menu,setMenu]=useState<{id:string;anchor:'cursor'|'button';x:number;y:number}|null>(null)
  const [renaming,setRenaming]=useState<{id:string;name:string}|null>(null)
  const [folderDraft,setFolderDraft]=useState<string|null>(null)
@@ -95,7 +100,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const folderCommit=useRef(false)
  const confirmTrashReturn=useRef<HTMLElement|null>(null)
  const [previews,setPreviews]=useState<Record<string,string>>({})
- const root=useRef<HTMLElement>(null),search=useRef<HTMLInputElement>(null),alive=useRef(false),ticket=useRef(0),operation=useRef(false)
+ const root=useRef<HTMLElement>(null),search=useRef<HTMLInputElement>(null),alive=useRef(false),ticket=useRef(0),deletedTicket=useRef(0),operation=useRef(false)
  const latest=useRef(source),composing=useRef(false),sectionRef=useRef(section),anchor=useRef<string|null>(null),shift=useRef(false)
  const entryMenu=useRef<HTMLDivElement>(null),entryMenuTrigger=useRef<HTMLButtonElement|null>(null)
  const previewAttempts=useRef(new Map<string,number>()),previewSeen=useRef(new Set<string>())
@@ -162,32 +167,53 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   setOrganization(next)
   try{if(typeof localStorage!=='undefined')saveHomeOrganization(localStorage,next)}catch{setNotice(text.homeOrganizationUnsaved)}
  }
- async function refresh(keepError=false,limit?:number,background=false){
+ async function refresh(keepError=false,background=false,cursor?:HomeListCursor){
   const own=++ticket.current;if(!background)setLoading(true);if(!keepError)setError('')
-  try{const values=await latest.current.list(limit);if(alive.current&&ticket.current===own){
-   setEntries(values)
-   setPartial(limit!==undefined&&values.length===limit)
-  }}
+  try{
+   const current=latest.current
+   let values:HomeEntry[],more=false,next:HomeListCursor|undefined
+   if(current.listPage){const page=await current.listPage({limit:RECENT_LIMIT,...(cursor?{cursor}:{})});values=page.entries;more=page.hasMore;next=page.nextCursor}
+   else values=await current.list(current.kind==='desktop-workspace'?RECENT_LIMIT:undefined)
+   if(alive.current&&ticket.current===own){
+    setEntries(previous=>cursor?mergeHomeEntries(previous,values):values)
+    setHasMore(more);setNextCursor(next??null)
+   }
+  }
   catch(e){if(alive.current&&ticket.current===own)setError(e instanceof Error?e.message:'读取本机设计失败')}
   finally{if(alive.current&&ticket.current===own)setLoading(false)}
  }
- async function reloadDeleted(){
-  const listDeleted=latest.current.listDeleted ?? latest.current.listTrash
-  if(!listDeleted)return
-  try{const values=await listDeleted();if(alive.current)setDeletedEntries(values)}
-  catch(e){if(alive.current)setError(e instanceof Error?e.message:'读取本机设计失败')}
+ async function reloadDeleted(cursor?:HomeListCursor){
+  const current=latest.current
+  const listDeletedPage=current.listDeletedPage
+  const listDeleted=current.listDeleted ?? current.listTrash
+  if(!listDeletedPage&&!listDeleted)return
+  const own=++deletedTicket.current
+  try{
+   let values:HomeEntry[],more=false,next:HomeListCursor|undefined
+   if(listDeletedPage){const page=await listDeletedPage({limit:RECENT_LIMIT,...(cursor?{cursor}:{})});values=page.entries;more=page.hasMore;next=page.nextCursor}
+   else values=listDeleted?await listDeleted():[]
+   if(alive.current&&deletedTicket.current===own){
+    setDeletedEntries(previous=>cursor?mergeHomeEntries(previous,values):values)
+    setDeletedHasMore(more);setDeletedNextCursor(next??null)
+   }
+  }
+  catch(e){if(alive.current&&deletedTicket.current===own)setError(e instanceof Error?e.message:'读取本机设计失败')}
+ }
+ async function loadMore(){
+  if(loadingMore||loading||working)return
+  const cursor=sectionRef.current==='trash'?deletedNextCursor:nextCursor
+  const more=sectionRef.current==='trash'?deletedHasMore:hasMore
+  if(!cursor||!more)return
+  setLoadingMore(true)
+  try{if(sectionRef.current==='trash')await reloadDeleted(cursor);else await refresh(true,true,cursor)}
+  finally{if(alive.current)setLoadingMore(false)}
  }
  const listReady=ready||source.kind==='desktop-workspace'
- useEffect(()=>{if(listReady)void refresh(false,source.kind==='desktop-workspace'?RECENT_LIMIT:undefined)},[listReady,source.kind])
+ useEffect(()=>{if(listReady)void refresh(false)},[listReady,source.kind])
  useEffect(()=>{
-  if(!partial||!ready)return
-  const timer=setTimeout(()=>void refresh(true,undefined,true),query?80:650)
-  return()=>clearTimeout(timer)
- },[partial,ready,query])
- useEffect(()=>{
-  if(section!=='trash'||!listReady||!(source.listDeleted ?? source.listTrash))return
+  if(section!=='trash'||!listReady||!(source.listDeletedPage??source.listDeleted??source.listTrash))return
   void reloadDeleted()
- },[section,listReady,source.listDeleted,source.listTrash])
+ },[section,listReady,source.listDeleted,source.listDeletedPage,source.listTrash])
  async function run(work:()=>Promise<boolean|'pending'>){
   if(operation.current||busy||!ready)return
   operation.current=true;setWorking(true);setError('');setNotice('')
@@ -265,7 +291,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   // it only leaves the search input, and Home stays mounted.
   if(document.activeElement===search.current)search.current?.blur()
  }
- const pool=(section==='trash'&&(source.listDeleted ?? source.listTrash)?deletedEntries:entries).map(entry =>
+ const pool=(section==='trash'&&(source.listDeletedPage ?? source.listDeleted ?? source.listTrash)?deletedEntries:entries).map(entry =>
    entry.format || !homeMeta.formats[entry.id] ? entry : { ...entry, format: homeMeta.formats[entry.id] }
  )
  const ordered=visibleHomeEntries(pool,{section,folderId,query,format,sort,direction,organization,locale})
@@ -280,6 +306,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   })
   if(anchor.current&&!visibleSet.has(anchor.current))anchor.current=null
  },[orderedIdsKey])
+ const currentHasMore=section==='trash'?deletedHasMore:hasMore
  const newest=[...entries].filter(entry=>!entry.deleted).sort((a,b)=>b.updatedAt-a.updatedAt)[0]
  const continueName=onContinue&&newest?newest.name:currentName
  const continueLabel = locale === 'en' ? `Continue editing · ${continueName}` : `继续编辑 · ${continueName}`
@@ -441,8 +468,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     <button type="button" disabled={disabled} onClick={()=>void run(onOpenFile)}><FolderOpen size={17}/>{text.openDesignFile}</button>
    </div>
    {section==='trash'&&<div className="local-home-actions">
-    <button type="button" data-testid="home-empty-trash" disabled={disabled||!deletedEntries.length||!source.ops?.emptyTrash}
-      onClick={event=>{confirmTrashReturn.current=event.currentTarget;setConfirmTrash({kind:'empty'})}}>{locale==='en'?'Empty trash':'清空废纸篓'}</button>
+    <button type="button" className="danger local-home-empty-trash" data-destructive="true" data-testid="home-empty-trash" disabled={disabled||!deletedEntries.length||!source.ops?.emptyTrash}
+      onClick={event=>{confirmTrashReturn.current=event.currentTarget;setConfirmTrash({kind:'empty'})}}>{text.homeEmptyTrashAction}</button>
    </div>}
    {confirmTrash&&<HomeTrashConfirm kind={confirmTrash.kind} locale={locale} returnFocus={confirmTrashReturn.current}
      onCancel={()=>setConfirmTrash(null)} onConfirm={()=>{
@@ -474,7 +501,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    </div>}
    {showFiles&&visibleSelected.length>0&&<div className="local-home-batch" role="toolbar" aria-label={text.homeBatchActions}><span>{locale==='en'?`${visibleSelected.length} selected`:`已选 ${visibleSelected.length}`}</span>{section==='trash'?<button type="button" disabled={disabled||!source.ops?.restore} onClick={()=>void operate(()=>trashIds(visibleSelected,true))}>{text.homeBatchRestore}</button>:<button type="button" disabled={disabled||!source.ops?.trash} onClick={()=>void operate(()=>trashIds(visibleSelected,false))}>{text.homeBatchTrash}</button>}{section!=='trash'&&organization.folders.length>0&&<select aria-label={text.homeMoveToFolder} defaultValue="" disabled={disabled} onChange={e=>{const value=e.target.value;e.currentTarget.value='';if(!value)return;commitOrganization(moveHomeEntries(organization,visibleSelected,value==='drafts'?null:value));setSelected([])}}><option value="">{text.homeMoveToFolder}</option><option value="drafts">{text.homeRemoveFromFolder}</option>{organization.folders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}</div>}
    {showFiles&&activeFolder&&<p className="local-home-folder-path"><button type="button" onClick={()=>openFolder(null)}>{text.homeAllFolders}</button><span>{activeFolder.name}</span></p>}
-   {showFiles&&listReady&&(loading&&!entries.length&&section!=='trash'?(ready&&<p className="activity-line" role="status">{shown("正在读取本机设计…")}<span className="activity-track" aria-hidden="true"><i/></span></p>):<div className={`local-home-files ${layout}`} aria-label={text.recentDesignList}>{ordered.map(entry=>{
+   {showFiles&&listReady&&(loading&&!entries.length&&section!=='trash'?(ready&&<p className="activity-line" role="status">{shown("正在读取本机设计…")}<span className="activity-track" aria-hidden="true"><i/></span></p>):<><div className={`local-home-files ${layout}`} aria-label={text.recentDesignList}>{ordered.map(entry=>{
     const when = formatLocalTimestamp(entry.updatedAt, locale)
     const meta = locale === 'en' ? `Version ${entry.revision} · Updated ${when}` : `版本 ${entry.revision} · 更新于 ${when}`
     const editing = renaming?.id === entry.id ? renaming : null
@@ -536,7 +563,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      {!entry.deleted&&ops?.trash&&<button type="button" role="menuitem" tabIndex={-1} disabled={current} title={current?text.trashCurrentDesignHint:undefined} aria-description={current?text.trashCurrentDesignHint:undefined}
       onClick={()=>{if(current)return;setMenu(null);void operate(async()=>{const ok=await ops.trash!(entry.id,entry.revision);if(ok)setSelected(current=>current.filter(id=>id!==entry.id));return ok})}}>{text.trashDesignEntry}</button>}
     </div>}
-   </div>})}{!ordered.length&&!partial&&ready&&<div className="local-home-empty-state">
+   </div>})}{!ordered.length&&!currentHasMore&&ready&&<div className="local-home-empty-state">
     <p className="local-home-empty">{query?text.noMatchingDesigns:section==='trash'?text.homeEmptyTrash:section==='starred'?text.homeEmptyStarred:section==='drafts'?text.homeEmptyDrafts:section==='projects'?text.homeEmptyFolder:source.kind==='desktop-files'?text.desktopFilesEmpty:text.noSavedDesigns}</p>
     {!query&&<div className="local-home-empty-actions">
       {section==='trash'
@@ -544,7 +571,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
         : <><button type="button" disabled={disabled} onClick={()=>void run(onNew)}>{text.newDesign}</button>
           <button type="button" disabled={disabled} onClick={()=>void run(onOpenFile)}>{text.openDesignFile}</button></>}
     </div>}
-   </div>}</div>)}
+   </div>}</div>{currentHasMore&&<div className="local-home-load-more"><button type="button" data-testid="home-load-more" disabled={disabled||loadingMore} onClick={()=>void loadMore()}>{text.homeLoadMore}</button></div>}</>)}
   </div>
  </section>
 }

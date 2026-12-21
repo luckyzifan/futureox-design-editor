@@ -195,7 +195,7 @@ import { DesktopSession, type DesktopStatus, type LeaveDecision, type LeaveReaso
 import { blankForLocale, demo, uid, copyName, duplicateName, type DesignDocument } from './model'
 import {
   localOpen,
-  localList,
+  localList, localListPage,
   localSelect,
   localTrash,
   localPurge,
@@ -3015,8 +3015,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   const homeSource = showHome ? (() => {
     const fileSource = localHomeSource(desktopSession, {
-      list: localList,
-      listDeleted: async () => (await localList()).filter(entry => entry.deleted),
+      list: localList, listPage: localListPage,
+      listDeleted: async () => (await localList()).filter(entry => entry.deleted), listDeletedPage: async request => localListPage({ ...request, deletedOnly: true }),
       ops: {
         purge: async (id, revision) => {
           const entry = (await localList()).find(item => item.id === id)

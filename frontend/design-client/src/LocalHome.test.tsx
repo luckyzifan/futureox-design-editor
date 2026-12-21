@@ -40,6 +40,42 @@ test('default local admin home reads metadata only, filters/searches, and toggle
  expect([...document.querySelectorAll('.local-home-file strong')].map(n=>n.textContent)).toEqual(['Beta','Alpha']);expect(document.querySelector('[aria-label="搜索最近设计"]')).toBe(document.activeElement)
  await fill('alpha');expect(document.querySelectorAll('.local-home-file')).toHaveLength(1);await act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="列表显示"]')!.click());expect(document.querySelector('.local-home-files.list')).not.toBeNull()
 })
+test('paginated Home loads more on demand and keeps trash terminology danger-styled', async () => {
+ const alpha={id:'a',name:'Alpha',revision:1,updatedAt:3000,deleted:false}
+ const beta={id:'b',name:'Beta',revision:1,updatedAt:2500,deleted:false}
+ const trashed={id:'c',name:'Trashed',revision:2,updatedAt:2000,deleted:true}
+ const trashedOlder={id:'d',name:'Trashed two',revision:2,updatedAt:1900,deleted:true}
+ const listPage=vi.fn(async (request:{limit:number;cursor?:{updatedAt:number;id:string}})=>
+  request.cursor?{entries:[beta],hasMore:false}:{entries:[alpha],hasMore:true,nextCursor:{updatedAt:3000,id:'a'}})
+ const listDeletedPage=vi.fn(async (request:{limit:number;cursor?:{updatedAt:number;id:string}})=>
+  request.cursor?{entries:[trashedOlder],hasMore:false}:{entries:[trashed],hasMore:true,nextCursor:{updatedAt:2000,id:'c'}})
+ source={...source,listPage,listDeletedPage,ops:{...ops(),emptyTrash:vi.fn(async()=>({purged:0,reclaimedBytes:0}))}}
+ await render()
+ expect(names()).toEqual(['Alpha'])
+ expect(listPage).toHaveBeenCalledWith({limit:48})
+ expect(source.list).not.toHaveBeenCalled()
+ const more=document.querySelector<HTMLButtonElement>('[data-testid="home-load-more"]')!
+ expect(more.textContent).toBe('加载更多')
+ await act(async()=>{more.click();await Promise.resolve();await Promise.resolve()})
+ expect(listPage).toHaveBeenLastCalledWith({limit:48,cursor:{updatedAt:3000,id:'a'}})
+ expect(names()).toEqual(['Alpha','Beta'])
+ expect(document.querySelector('[data-testid="home-load-more"]')).toBeNull()
+ await act(async()=>button('回收站').click())
+ await act(async()=>{for(let i=0;i<12;i++)await Promise.resolve()})
+ expect(listDeletedPage).toHaveBeenCalledWith({limit:48})
+ expect(names()).toEqual(['Trashed'])
+ const empty=document.querySelector<HTMLButtonElement>('[data-testid="home-empty-trash"]')!
+ expect(empty.textContent).toBe('清空回收站')
+ expect(empty.className).toContain('danger')
+ expect(empty.className).toContain('local-home-empty-trash')
+ expect(empty.getAttribute('data-destructive')).toBe('true')
+ expect(empty.disabled).toBe(false)
+ const moreTrash=document.querySelector<HTMLButtonElement>('[data-testid="home-load-more"]')!
+ await act(async()=>{moreTrash.click();for(let i=0;i<12;i++)await Promise.resolve()})
+ expect(listDeletedPage).toHaveBeenLastCalledWith({limit:48,cursor:{updatedAt:2000,id:'c'}})
+ expect(names()).toEqual(['Trashed','Trashed two'])
+ expect(document.querySelector('[data-testid="home-load-more"]')).toBeNull()
+})
 test('the startup chooser can switch layouts without opening or creating a document', async () => {
  const before = editor.state
  const preferences = interfacePreference.getSnapshot()

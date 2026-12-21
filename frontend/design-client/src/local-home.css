@@ -209,3 +209,8 @@
 .local-home-empty-actions button:first-child:hover:not(:disabled) { background: var(--workspace-accent-hover, var(--workspace-accent)); color: #fff; }
 .local-home-empty-actions button:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 2px; }
 .local-home-empty-actions button:disabled { cursor: default; opacity: .55; }
+.local-home-actions button.local-home-empty-trash { background: var(--workspace-panel); border-color: color-mix(in srgb, var(--workspace-danger) 55%, var(--workspace-border)); color: var(--workspace-danger); }
+.local-home-actions button.local-home-empty-trash:not(:disabled):hover { background: color-mix(in srgb, var(--workspace-danger) 10%, var(--workspace-panel)); border-color: var(--workspace-danger); color: var(--workspace-danger); }
+.local-home-load-more { display: flex; justify-content: center; margin: 18px 0; }
+.local-home-load-more button { min-height: 36px; padding: 0 14px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-panel); color: var(--workspace-text); }
+.local-home-load-more button:not(:disabled):hover { background: var(--workspace-hover); }

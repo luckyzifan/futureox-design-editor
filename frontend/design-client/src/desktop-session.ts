@@ -356,9 +356,9 @@ export class DesktopSession {
   get supportsWorkspace() { return !!this.bridge.workspace }
   get activeDocumentId() { return this.currentDocument.id }
 
-  listWorkspace(includeDeleted = false, limit?: number) {
+  listWorkspace(includeDeleted = false, limit?: number, cursor?: { updatedAt: number; id: string }, deletedOnly = false) {
     if (!this.bridge.workspace) throw new Error('本机文档库不可用')
-    return this.bridge.workspace.list(limit === undefined ? { includeDeleted } : { includeDeleted, limit })
+    return this.bridge.workspace.list({ includeDeleted, ...(limit === undefined ? {} : { limit }), ...(cursor ? { beforeUpdatedAt: cursor.updatedAt, beforeId: cursor.id } : {}), ...(deletedOnly ? { deletedOnly } : {}) })
   }
   listRevisions(id: string, beforeRevision?: number) {
     if (!this.bridge.workspace) throw new Error('本机文档库不可用')

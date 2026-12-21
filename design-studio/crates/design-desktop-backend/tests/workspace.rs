@@ -1,4 +1,7 @@
-use futureox_design_desktop_backend::{Backend, protocol, workspace::WorkspaceStore};
+use futureox_design_desktop_backend::{
+    Backend, protocol,
+    workspace::{SCHEMA_VERSION, WorkspaceStore},
+};
 use serde_json::{Value, json};
 use sqlx::{
     Connection, Executor,
@@ -1102,4 +1105,238 @@ async fn workspace_beyond_delta_lru_reopens_after_equal_and_variable_length_writ
         132 * 1024 * 1024
     );
     reopened.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workspace_list_cursor_pages_ties_and_filters_trash() {
+    let f = Fixture::new();
+    let store = WorkspaceStore::open(&f.db()).await.unwrap();
+    let ids = [
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-000000000002",
+        "00000000-0000-4000-8000-000000000003",
+        "00000000-0000-4000-8000-000000000004",
+        "00000000-0000-4000-8000-000000000005",
+        "00000000-0000-4000-8000-000000000006",
+    ];
+    for (index, id) in ids.iter().enumerate() {
+        let mut doc = document();
+        doc["id"] = json!(id);
+        doc["name"] = json!(format!("Paged {index}"));
+        store
+            .commit(&doc, None, &format!("page-create-{index}"))
+            .await
+            .unwrap();
+    }
+    store.trash(ids[3], 1, "page-trash", true).await.unwrap();
+    store.close().await;
+    let mut connection = f.connection().await;
+    for (id, updated_at) in [
+        (ids[0], 300),
+        (ids[1], 200),
+        (ids[2], 200),
+        (ids[3], 100),
+        (ids[4], 200),
+        (ids[5], 50),
+    ] {
+        sqlx::query("UPDATE revisions SET updated_at=? WHERE document_id=? AND revision=(SELECT head_revision FROM documents WHERE id=?)")
+            .bind(updated_at)
+            .bind(id)
+            .bind(id)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    connection.close().await.unwrap();
+    let store = WorkspaceStore::open(&f.db()).await.unwrap();
+    let backend = Arc::new(
+        Backend::new(&f.0.join("recovery"))
+            .unwrap()
+            .with_workspace(store),
+    );
+    let document_ids = |value: &Value| -> Vec<String> {
+        value["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let first = request(backend.clone(), "workspace.list", json!({"limit": 2}))
+        .await
+        .result
+        .unwrap();
+    assert_eq!(document_ids(&first), vec![ids[0], ids[1]]);
+    assert_eq!(first["hasMore"], true);
+    assert_eq!(first["nextBeforeUpdatedAt"], 200);
+    assert_eq!(first["nextBeforeId"], ids[1]);
+    let second = request(
+        backend.clone(),
+        "workspace.list",
+        json!({"limit": 2, "beforeUpdatedAt": first["nextBeforeUpdatedAt"], "beforeId": first["nextBeforeId"]}),
+    )
+    .await
+    .result
+    .unwrap();
+    assert_eq!(document_ids(&second), vec![ids[2], ids[4]]);
+    assert_eq!(second["hasMore"], true);
+    assert_eq!(second["nextBeforeUpdatedAt"], 200);
+    assert_eq!(second["nextBeforeId"], ids[4]);
+    let third = request(
+        backend.clone(),
+        "workspace.list",
+        json!({"limit": 2, "beforeUpdatedAt": second["nextBeforeUpdatedAt"], "beforeId": second["nextBeforeId"]}),
+    )
+    .await
+    .result
+    .unwrap();
+    assert_eq!(document_ids(&third), vec![ids[5]]);
+    assert_eq!(third["hasMore"], false);
+    assert!(third["nextBeforeUpdatedAt"].is_null());
+    assert!(third["nextBeforeId"].is_null());
+    let trash = request(
+        backend.clone(),
+        "workspace.list",
+        json!({"limit": 1, "deletedOnly": true}),
+    )
+    .await
+    .result
+    .unwrap();
+    assert_eq!(document_ids(&trash), vec![ids[3]]);
+    assert_eq!(trash["hasMore"], false);
+    for params in [
+        json!({"limit": 2, "beforeUpdatedAt": 200}),
+        json!({"limit": 2, "beforeUpdatedAt": 200, "beforeId": "not-a-uuid"}),
+        json!({"limit": 0}),
+        json!({"limit": 1, "deletedOnly": "yes"}),
+    ] {
+        assert_eq!(
+            request(backend.clone(), "workspace.list", params)
+                .await
+                .error
+                .unwrap()
+                .code,
+            "INVALID_REQUEST"
+        );
+    }
+    backend.close_stores().await;
+}
+
+#[tokio::test]
+async fn trash_and_restore_metadata_revisions_share_snapshot_without_copying() {
+    let f = Fixture::new();
+    let store = WorkspaceStore::open(&f.db()).await.unwrap();
+    store.commit(&document(), None, "meta-c1").await.unwrap();
+    let mut edited = document();
+    edited["name"] = json!("metadata edited");
+    store.commit(&edited, Some(1), "meta-c2").await.unwrap();
+    let mut connection = f.connection().await;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let snapshot_len: i64 = sqlx::query_scalar(
+        "SELECT length(snapshot) FROM revisions WHERE document_id=? AND revision=2",
+    )
+    .bind(ID)
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(snapshot_len > 16);
+    let trashed = store.trash(ID, 2, "meta-trash", true).await.unwrap();
+    assert_eq!(trashed.revision, 3);
+    let trashed_len: i64 = sqlx::query_scalar(
+        "SELECT length(snapshot) FROM revisions WHERE document_id=? AND revision=3",
+    )
+    .bind(ID)
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    let trashed_source: i64 = sqlx::query_scalar(
+        "SELECT source_revision FROM revision_snapshot_refs WHERE document_id=? AND revision=3",
+    )
+    .bind(ID)
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(trashed_len <= 16 && trashed_len < snapshot_len);
+    assert_eq!(trashed_source, 2);
+    assert_eq!(store.read(ID, Some(3)).await.unwrap().document, edited);
+    assert!(store.read(ID, None).await.unwrap().entry.deleted);
+    let undeleted = store.trash(ID, 3, "meta-undelete", false).await.unwrap();
+    assert_eq!(undeleted.revision, 4);
+    assert!(!undeleted.deleted);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT length(snapshot) FROM revisions WHERE document_id=? AND revision=4",
+        )
+        .bind(ID)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap(),
+        12
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT source_revision FROM revision_snapshot_refs WHERE document_id=? AND revision=4",
+        )
+        .bind(ID)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap(),
+        2
+    );
+    let restored = store.restore(ID, 1, 4, "meta-restore").await.unwrap();
+    assert_eq!(restored.entry.revision, 5);
+    assert_eq!(restored.document, document());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT source_revision FROM revision_snapshot_refs WHERE document_id=? AND revision=5",
+        )
+        .bind(ID)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT length(snapshot) FROM revisions WHERE document_id=? AND revision=5",
+        )
+        .bind(ID)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap(),
+        12
+    );
+    store
+        .set_retention_policy(
+            futureox_design_desktop_backend::workspace::RetentionPolicy {
+                max_auto_revisions: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let pruned_head = store.trash(ID, 5, "meta-prune", true).await.unwrap();
+    assert_eq!(pruned_head.revision, 6);
+    assert_eq!(store.read(ID, None).await.unwrap().document, document());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM revisions WHERE document_id=? AND revision=1",
+        )
+        .bind(ID)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap(),
+        1
+    );
+    store.purge(ID, 6, "meta-purge").await.unwrap();
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM revision_snapshot_refs")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+    connection.close().await.unwrap();
+    store.close().await;
 }

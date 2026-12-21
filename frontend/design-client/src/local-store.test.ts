@@ -1,7 +1,28 @@
 import { expect, test, vi } from 'vitest'
-import { SaveCoordinator, type LocalRecord, type SaveStatus } from './local-store'
+import { SaveCoordinator, paginateLocalEntries, type LocalRecord, type SaveStatus } from './local-store'
 import { blank } from './model'
 
+test('local listing pages use keyset order and exclude trash unless requested', () => {
+  const entries = [
+    { id: 'b', name: 'B', revision: 1, updatedAt: 200, deleted: false },
+    { id: 'a', name: 'A', revision: 1, updatedAt: 200, deleted: false },
+    { id: 'z', name: 'Z', revision: 1, updatedAt: 300, deleted: true },
+    { id: 'c', name: 'C', revision: 1, updatedAt: 100, deleted: false },
+  ]
+  const first = paginateLocalEntries(entries, { limit: 2 })
+  expect(first.entries.map(entry => entry.id)).toEqual(['a', 'b'])
+  expect(first.hasMore).toBe(true)
+  expect(first.nextCursor).toEqual({ updatedAt: 200, id: 'b' })
+  const second = paginateLocalEntries(entries, { limit: 2, cursor: first.nextCursor })
+  expect(second.entries.map(entry => entry.id)).toEqual(['c'])
+  expect(second.hasMore).toBe(false)
+  expect(second.nextCursor).toBeUndefined()
+  const trash = paginateLocalEntries(entries, { limit: 10, deletedOnly: true })
+  expect(trash.entries.map(entry => entry.id)).toEqual(['z'])
+  expect(paginateLocalEntries(entries, { includeDeleted: true }).entries.map(entry => entry.id)).toEqual(['z', 'a', 'b', 'c'])
+  expect(() => paginateLocalEntries(entries, { limit: 0 })).toThrow('分页上限')
+  expect(() => paginateLocalEntries(entries, { cursor: { updatedAt: -1, id: 'a' } })).toThrow('分页游标')
+})
 test('an older durable save cannot clear newer dirty state or another document state', async () => {
   const pending: {
     finish: (r: LocalRecord) => void
