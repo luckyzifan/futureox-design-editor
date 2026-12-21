@@ -1218,6 +1218,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       let normalized: string | undefined
       let pastedPlainText: { width: number; height: number } | undefined
       let importedWarnings: string[] | undefined
+      let importedDroppedOccurrences: number | undefined
       const versionBeforePaste = editor.state.version
       if (content) {
         if(content.text?.startsWith(PROPERTY_PREFIX)){
@@ -1248,6 +1249,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             p.children.length > 0 && p.name !== 'Internal Only Canvas' && !hidden.has(p.id))
           if (!sourcePage) throw new Error('剪贴板 Figma 数据不包含可粘贴图层')
           if (imported.warnings.length) importedWarnings = imported.warnings
+          if (imported.droppedOccurrences !== undefined) importedDroppedOccurrences = imported.droppedOccurrences
           normalized = JSON.stringify({ format: 'forma-nodes', version: 1, document: imported.document, roots: sourcePage.children })
         }
         else if (
@@ -1322,7 +1324,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
         try { editor.change('覆盖粘贴', draft => applyPasteOverPlan(draft, before, plan.document), plan.selection) }
         finally { activateDocumentFonts(editor.state.doc) }
-        if (importedWarnings?.length && editor.state.version !== versionBeforePaste) reportImportWarnings(editor, importedWarnings)
+        if (importedWarnings?.length && editor.state.version !== versionBeforePaste) reportImportWarnings(editor, importedWarnings, importedDroppedOccurrences)
         return
       }
       const reuseSessionClipboard = !!normalized &&
@@ -1348,7 +1350,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if(command==='paste' || command==='paste-to-replace') editor.pasteToSelection(command==='paste-to-replace')
       else if (command === 'paste-in-place' && interfacePreference.getSnapshot().uiMode === 'sketch') editor.pasteToSelection(false, true)
       else editor.paste(command === 'paste-in-place', command === 'paste-here' ? options.worldPoint : undefined)
-      if (importedWarnings?.length && editor.state.version !== versionBeforePaste) reportImportWarnings(editor, importedWarnings)
+      if (importedWarnings?.length && editor.state.version !== versionBeforePaste) reportImportWarnings(editor, importedWarnings, importedDroppedOccurrences)
       return
     }
     if (command === 'eraser-or-prototype' || command === 'zoom-next-frame' || command === 'zoom-previous-frame' || command === 'next-page' || command === 'previous-page' || command === 'jump-to-node') {

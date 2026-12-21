@@ -270,4 +270,20 @@ test('CSS layout and z-index contracts stay intact across stylesheets', () => {
   expect(sketchCss).toContain('.property-color-popover')
 
   expect(localHomeCss).toMatch(/^\.local-home-sort\s+button\s*\{/m)
+
+  // #4819: component variant card metadata spans the card and clips only at
+  // its own right edge; the default 720px variables window fits two mode
+  // columns plus the manage column; the command palette reserves bottom room.
+  const figmaCss = fs.readFileSync(path.join(srcDir, 'figma-editor-workspace.css'), 'utf8')
+  const variablesCss = fs.readFileSync(path.join(srcDir, 'VariablesPanel.css'), 'utf8')
+  const commandCss = fs.readFileSync(path.join(srcDir, 'command-search.css'), 'utf8')
+  expect(figmaCss).toMatch(/\.component-asset-meta\s*\{[^}]*width:\s*100%[^}]*min-width:\s*0[^}]*text-align:\s*left/s)
+  expect(styles).toMatch(/\.component-asset-meta\s*\{[^}]*width:\s*100%[^}]*min-width:\s*0[^}]*text-align:\s*left/s)
+  const workspaceAside = Number(/\.variables-workspace \.variables-layout\s*\{[^}]*grid-template-columns:\s*(\d+)px/.exec(variablesCss)?.[1])
+  expect(workspaceAside).toBeLessThanOrEqual(168)
+  expect(variablesCss).toMatch(/\.variables-panel \.variables-table th, \.variables-panel \.variables-table td\s*\{[^}]*min-width:\s*104px/)
+  expect(variablesCss).toMatch(/\.variables-panel \.variables-table td:first-child\s*\{[^}]*min-width:\s*136px/)
+  expect(variablesCss).toMatch(/\.variables-panel \.variables-table th:last-child, \.variables-panel \.variables-table td:last-child\s*\{[^}]*min-width:\s*64px/)
+  expect(commandCss).toMatch(/\.command-search-dialog\s*\{[^}]*max-height:\s*min\(480px,\s*calc\(100dvh - 12vh - 48px\)\)/)
+  expect(commandCss).toMatch(/\.command-search-list\s*\{[^}]*min-height:\s*0[^}]*padding:\s*4px 4px 12px/s)
 })

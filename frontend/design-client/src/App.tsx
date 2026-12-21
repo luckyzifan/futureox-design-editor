@@ -279,7 +279,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const sourceBrowsing = !!source && !source.showLayers
   const tools = useMemo(() => toolItems.map(tool => ({ ...tool, label: localizedToolLabel(tool.id, locale, tool.label), key: toolShortcutLabel(tool.id, shortcutContext) })), [shortcutContext, locale])
   const utilityTools = useMemo(() => utilityToolItems.map(tool => ({ ...tool, label: localizedToolLabel(tool.id, locale, tool.label), key: toolShortcutLabel(tool.id, shortcutContext) })), [shortcutContext, locale])
-  const [importReport, setImportReport] = useState<{ documentId: string; warnings: string[] } | null>(null)
+  const [importReport, setImportReport] = useState<{ documentId: string; warnings: string[]; droppedOccurrences?: number } | null>(null)
   const [showHome, setShowHome] = useState(!source)
   const [specification, setSpecification] = useState<SpecificationSession | null>(null)
   const [newDocumentTab, setNewDocumentTab] = useState<'selected' | 'parked' | null>(null)
@@ -997,7 +997,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           : /\.fd$/i.test(f.name)
             ? 'fd'
             : undefined
-      const open = async (document: DesignDocument | PreparedDocument, warnings: string[]) => {
+      const open = async (document: DesignDocument | PreparedDocument, warnings: string[], droppedOccurrences?: number) => {
         const opened = await diagnostic.wait(ImportStage.open, () => switchDocument(document, undefined, true, request, showImportedCanvas))
         if (opened) {
           trace.result(ActionOutcome.observed)
@@ -1012,7 +1012,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             : '导入的设计未能打开。当前文档已保留；请结束当前操作后重新导入。')
         const actionable = actionableImportWarnings(warnings)
         if (opened && request.isLatest() && editor.state.doc.id === document.id && actionable.length) {
-          setImportReport({ documentId: document.id, warnings: actionable })
+          setImportReport({ documentId: document.id, warnings: actionable, ...(droppedOccurrences !== undefined ? { droppedOccurrences } : {}) })
           editor.notify('导入完成，可以继续编辑', { key: 'designImportComplete' })
         }
         return opened
@@ -1031,10 +1031,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           ? warmImportCanvas(editor, request) : undefined
         let opened = false
         try {
-          const { prepared, warnings, saveConversion } = await importStep(request, () =>
+          const { prepared, warnings, droppedOccurrences, saveConversion } = await importStep(request, () =>
             prepareDesignInWorker(f, format, runtime, request.signal, request.isCurrent, diagnostic))
           warm?.bind(prepared.id)
-          opened = await open(prepared, warnings)
+          opened = await open(prepared, warnings, droppedOccurrences)
           if (opened && request.isLatest()) saveConversion?.()
         } finally { warm?.finish(opened) }
         return opened
@@ -1050,11 +1050,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (editor.state.version !== revision) showImportedCanvas()
         trace.result(editor.state.version !== revision ? ActionOutcome.committed : ActionOutcome.unchanged)
         const actionable = actionableImportWarnings(imported.warnings)
-        setImportReport(actionable.length ? { documentId: editor.state.doc.id, warnings: actionable } : null)
+        setImportReport(actionable.length ? { documentId: editor.state.doc.id, warnings: actionable, ...(imported.droppedOccurrences !== undefined ? { droppedOccurrences: imported.droppedOccurrences } : {}) } : null)
         editor.notify(`已追加 ${roots.length} 组内容，可整体拖动；撤销可移除此轮导入`, { key: 'importedGroupsAppended', count: roots.length })
         return true
       }
-      return await open(document, imported.warnings)
+      return await open(document, imported.warnings, imported.droppedOccurrences)
     } catch (error) {
       const retired = request.signal.aborted || !request.isCurrent()
       const cancelled = diagnostic.fail(error, retired) === ImportFailure.cancelled
@@ -3222,7 +3222,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const checkAvailable = uiMode === 'figma' && !showHome && !source && !largeDocument && !toolbarDisabled && !s.busy
   useEffect(() => bindImportWarnings(editor, report => {
     const actionable = actionableImportWarnings(report.warnings)
-    if (actionable.length) setImportReport({ documentId: report.documentId, warnings: actionable })
+    if (actionable.length) setImportReport({ documentId: report.documentId, warnings: actionable, ...(report.droppedOccurrences !== undefined ? { droppedOccurrences: report.droppedOccurrences } : {}) })
   }), [editor])
   useEffect(() => bindCheckDesignsRequest(editor, scope => {
     if (checkAvailable && commitPendingEdits(editor) && !editor.interactionActive &&
@@ -3628,7 +3628,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           setLibraryGap(null)
           setHomeImportError('')
           const actionable = actionableImportWarnings(imported.warnings)
-          if (actionable.length) setImportReport({ documentId: document.id, warnings: actionable })
+          if (actionable.length) setImportReport({ documentId: document.id, warnings: actionable, ...(imported.droppedOccurrences !== undefined ? { droppedOccurrences: imported.droppedOccurrences } : {}) })
           editor.notify('已按库中的真实 ID 补齐并打开')
         } catch (error) {
           settleOpening(openingToken, 'failed')
@@ -4237,7 +4237,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             </button>
           </div>}
           {source&&<Suspense fallback={null}><SourceDocumentStatus source={source}/></Suspense>}
-          {importReport?.documentId === s.doc.id && <Suspense fallback={null}><ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} /></Suspense>}
+          {importReport?.documentId === s.doc.id && <Suspense fallback={null}><ImportNotice warnings={importReport.warnings} droppedOccurrences={importReport.droppedOccurrences} onClose={() => setImportReport(null)} /></Suspense>}
           <HomeCanvasGate home={showHome}><Suspense fallback={null}><MemoizedCanvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} compactChrome loading={!ready||!!source&&!source.ready}
             fitInitialSession={homeOpenedSession}
             suppressLoadingPlaceholder={openingOverlayActive}
