@@ -1,4 +1,4 @@
-import type { DesignDocument, Effect, Paint, RulerGuide, Stroke } from './model'
+import type { DesignDocument, Effect, Paint, RulerGuide, Stroke, TextStyle } from './model'
 import { defaultTextStyle } from './model'
 import { applyFigTextLayout, figTextCase, parseFigFontStyle } from './import-fig-text'
 import { isFigCodeLayerRecord, isFigShaderPaint } from './import-fig-nodes'
@@ -59,14 +59,13 @@ function variantMap(name: string): Record<string, string> | undefined {
   return count > 0 && count <= 16 ? map : undefined
 }
 
-function weightOf(style: unknown): number | undefined {
-  return typeof style === 'string' ? parseFigFontStyle(style).weight : undefined
-}
-
 function textStyleOf(record: FigRecord, warnings: Warnings) {
-  const fontSize = record.fontSize || 16
-  const style = {
+  const fontSize = typeof record.fontSize === 'number' && Number.isFinite(record.fontSize) && record.fontSize > 0
+    ? Math.max(1, Math.min(4096, record.fontSize))
+    : 16
+  const style: TextStyle & { fontSize?: number } = {
     ...defaultTextStyle(),
+    fontSize,
     wrap: record.textAutoResize !== 'WIDTH_AND_HEIGHT',
     paragraphSpacing: record.paragraphSpacing || 0,
     paragraphIndent: record.paragraphIndent || 0,
@@ -75,8 +74,9 @@ function textStyleOf(record: FigRecord, warnings: Warnings) {
         : record.textAlignHorizontal === 'JUSTIFIED' ? 'justify' as const
           : 'start' as const,
   }
-  const weight = weightOf(record.fontName?.style)
-  if (weight) style.weight = weight
+  const parsedFont = parseFigFontStyle(typeof record.fontName?.style === 'string' ? record.fontName.style : undefined)
+  if (parsedFont.weight) style.weight = parsedFont.weight
+  if (parsedFont.italic) style.italic = true
   if (record.lineHeight?.units === 'PIXELS' && fontSize >= 1 && Number.isFinite(record.lineHeight.value)) {
     style.lineHeight = Math.max(0.1, Math.min(10, record.lineHeight.value / fontSize))
     if (record.lineHeight.value >= 0.1 && record.lineHeight.value <= 40960) {
@@ -395,6 +395,26 @@ export function figConsumptionFieldName(entry: FigRecord | undefined): string {
   return named === 'MISSING' ? named : ''
 }
 
+function figStyleIdAtOffset(text: string, styleIds: readonly unknown[], start: number): number | undefined {
+  if (!styleIds.length || !Number.isFinite(start)) return undefined
+  const offset = Math.max(0, Math.min(text.length, Math.trunc(start)))
+  let index = offset
+  if (styleIds.length < text.length && /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(text)) {
+    index = 0
+    for (let i = 0; i < offset; i++) {
+      const code = text.charCodeAt(i)
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < offset) {
+        const next = text.charCodeAt(i + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) i++
+      }
+      index++
+    }
+  }
+  if (index < 0 || index >= styleIds.length) return undefined
+  const id = styleIds[index]
+  return typeof id === 'number' && Number.isFinite(id) ? id : undefined
+}
+
 const VARIABLE_FIELDS: Record<string, string> = {
   WIDTH: 'width', HEIGHT: 'height', OPACITY: 'opacity', VISIBLE: 'visible',
   TEXT_DATA: 'text', CHARACTERS: 'text', FONT_SIZE: 'fontSize',
@@ -506,7 +526,8 @@ export function figVariableScopes(record: FigRecord, kind: string): string[] | u
 }
 
 function formatUnit(value: number) {
-  const text = String(value)
+  const rounded = Number(value.toPrecision(7))
+  const text = String(Object.is(rounded, -0) ? 0 : rounded)
   return text.endsWith('.0') ? text.slice(0, -2) : text
 }
 
@@ -540,7 +561,7 @@ export function figTimingMillis(value: FigRecord | undefined) {
   const millis = seconds * 1000
   if (millis > 1e7) return
   const rounded = Math.round(millis)
-  return Math.abs(millis - rounded) < 1e-6 ? rounded : millis
+  return Math.abs(millis - rounded) < 1e-3 ? rounded : millis
 }
 
 export function figEasingCurve(data: FigRecord | undefined) {
@@ -821,10 +842,11 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
           if (cTarget && systemDoc.variables[cTarget]?.kind === 'color') styleColorVars.set(entry.styleID, cTarget)
         }
         if (styleColorVars.size) {
-          const styleIds = record.textData.characterStyleIDs as number[]
+          const styleIds = record.textData.characterStyleIDs as unknown[]
+          const text = typeof node.text === 'string' ? node.text : ''
           for (let ri = 0; ri < Math.min(node.textRuns.length, 64); ri++) {
-            const sid = styleIds[node.textRuns[ri].start]
-            const cTarget = styleColorVars.get(sid)
+            const sid = figStyleIdAtOffset(text, styleIds, node.textRuns[ri].start)
+            const cTarget = sid === undefined ? undefined : styleColorVars.get(sid)
             if (cTarget) {
               const path = `textRuns.${ri}.color`
               if (!node.bindings?.[path]) node.bindings = { ...node.bindings, [path]: cTarget }
@@ -897,6 +919,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
               LETTER_SPACING: 'textStyle.letterSpacing',
               PARAGRAPH_SPACING: 'textStyle.paragraphSpacing',
               PARAGRAPH_INDENT: 'textStyle.paragraphIndent',
+              OPACITY: 'opacity',
             } as Record<string, string>)[fieldName]
             if (!path) continue
             const data = unwrapFigConsumptionData(entry?.variableData, false)
@@ -945,9 +968,11 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
   let unresolvedModes = false
   if (ids) {
     for (const [source, record] of records) {
-      const node = doc.nodes[ids.get(source) || '']
       const entries = record.variableModeBySetMap?.entries
-      if (!node || !Array.isArray(entries) || !entries.length) continue
+      if (!Array.isArray(entries) || !entries.length) continue
+      const mapped = ids.get(source) || ''
+      const target = doc.nodes[mapped] ?? doc.pages.find(page => page.id === mapped)
+      if (!target) continue
       const modes: Record<string, string> = {}
       for (const entry of entries) {
         const set = entry?.variableSetID
@@ -958,7 +983,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
         else unresolvedModes = true
       }
       if (Object.keys(modes).length) {
-        node.variableModes = modes
+        target.variableModes = modes
         doc.schemaVersion = Math.max(doc.schemaVersion, 6) as DesignDocument['schemaVersion']
       }
     }
@@ -973,6 +998,7 @@ function opacityBindingPath(path: string) {
 
 function scaledFigOpacityVariable(
   system: NonNullable<DesignDocument['designSystem']>,
+  uses: Map<string, Set<string>>,
   id: string,
   memo: Map<string, string>,
   stack: Set<string>,
@@ -985,12 +1011,19 @@ function scaledFigOpacityVariable(
     memo.set(id, id)
     return id
   }
+  const entries = Object.values(source.values)
+  const sharedNonOpacity = [...(uses.get(id) ?? [])].some(field => !opacityBindingPath(field))
+  if (sharedNonOpacity && entries.length > 0 &&
+      entries.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1)) {
+    memo.set(id, id)
+    return id
+  }
   stack.add(id)
   const values: typeof source.values = {}
   let scaled = false
   for (const [mode, value] of Object.entries(source.values)) {
     if (value && typeof value === 'object' && 'alias' in value) {
-      const next = scaledFigOpacityVariable(system, value.alias, memo, stack)
+      const next = scaledFigOpacityVariable(system, uses, value.alias, memo, stack)
       if (next !== value.alias) scaled = true
       values[mode] = { alias: next }
     } else if (typeof value === 'number' && Number.isFinite(value)) {
@@ -1057,6 +1090,9 @@ export function normalizeFigOpacityBindings(doc: DesignDocument) {
       if (bindings && typeof bindings === 'object' && !Array.isArray(bindings)) take(bindings as Record<string, unknown>)
     }
   }
+  for (const style of Object.values(system.styles)) {
+    if (style.bindings) take(style.bindings)
+  }
   if (!sites.length) return
   const inplace = new Set<string>()
   for (const [id, fields] of uses) {
@@ -1074,7 +1110,7 @@ export function normalizeFigOpacityBindings(doc: DesignDocument) {
   for (const site of sites) {
     const current = site.map[site.field]
     if (typeof current !== 'string' || inplace.has(current)) continue
-    const next = scaledFigOpacityVariable(system, current, memo, stack)
+    const next = scaledFigOpacityVariable(system, uses, current, memo, stack)
     if (next !== current) site.map[site.field] = next
   }
 }

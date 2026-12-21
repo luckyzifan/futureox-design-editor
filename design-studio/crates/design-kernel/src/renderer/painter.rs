@@ -84,6 +84,7 @@ enum TextureBundle {
     Passthrough,
 }
 
+mod glass_optics;
 mod texture_clip_rectangle;
 use texture_clip_rectangle::texture_clip_rectangle;
 
@@ -867,7 +868,7 @@ impl Painter<'_> {
             .backdrop_effect()
             .filter(|_| !omit_optics && !self.concealed_glass.contains(id));
         if let Some(fx) = backdrop {
-            let resolved_glass = fx.evaluated_glass();
+            let (resolved_glass, glass_tint) = self.glass_state(fx)?;
             let optical = crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref());
             let replay = if clean_backdrop.is_none() && self.compatible && self.profile.is_export()
             {
@@ -1206,12 +1207,8 @@ impl Painter<'_> {
                         let geometry = self.resolve_effect_planes(
                             masks.as_ref().expect("legacy glass coverage"),
                         )?;
-                        background = effects::glass_unmasked(
-                            &background,
-                            &geometry,
-                            crate::material::GlassMaterial::new(fx, scale),
-                            self.compatible,
-                        )?;
+                        background =
+                            self.glass_fallback(&background, &geometry, fx, scale, glass_tint)?;
                     }
                 }
                 let sample_x = |x: i32| {
@@ -1246,25 +1243,22 @@ impl Painter<'_> {
                                 if let Some(replay) = &replay {
                                     self.stats.backdrop_reads +=
                                         replay.tiles(r.intersect(self.viewport)).len();
-                                    return crate::optics::render_captured_with_raster(
+                                    return self.glass_captured(
                                         &background,
                                         replay,
                                         shape,
                                         m,
                                         glass,
-                                        sample,
-                                        self.viewport,
-                                        self.profile.is_software(),
+                                        (sample, glass_tint),
                                     );
                                 }
-                                crate::optics::render_with_raster(
+                                self.glass_plane(
                                     &background,
                                     shape,
                                     m,
                                     glass,
                                     Some(sample),
-                                    !self.compatible,
-                                    self.profile.is_software(),
+                                    glass_tint,
                                 )
                             })
                             .transpose()?;
@@ -2843,6 +2837,9 @@ impl Painter<'_> {
                     } else {
                         source.as_ref().try_clone()?
                     };
+                    if fx.kind == "texture" {
+                        out = effects::blend_texture(source.as_ref(), out, fx.effective_blend())?;
+                    }
                     if fx.kind == "noise" {
                         apply_noise_surface(
                             &mut out,
@@ -3725,7 +3722,7 @@ impl Painter<'_> {
         if let Some(fx) = n.backdrop_effect().filter(|fx| {
             apply_effects && !(self.display_degrade && effect_exceeds_display_budget(fx, scale, r))
         }) {
-            let resolved_glass = fx.evaluated_glass();
+            let (resolved_glass, glass_tint) = self.glass_state(fx)?;
             if (fx.sketch_backdrop && fx.kind == "background-blur") || fx.sketch_ramp().is_some() {
                 let rotated = (!self.compatible)
                     .then(|| {
@@ -3969,17 +3966,7 @@ impl Painter<'_> {
                     if output.empty() {
                         blurred.new_like(output)?
                     } else {
-                        crate::optics::render_region_with_raster(
-                            &blurred,
-                            domain,
-                            output,
-                            shape,
-                            m,
-                            glass,
-                            None,
-                            !self.compatible,
-                            false,
-                        )?
+                        self.glass_region(&blurred, (domain, output), shape, m, glass, glass_tint)?
                     }
                 } else if fx.kind == "glass" {
                     let mut geometry = self.allocate(r)?;
@@ -3989,12 +3976,7 @@ impl Painter<'_> {
                                 Pixel([fill.at(x, y); 4]);
                         }
                     }
-                    effects::glass_unmasked(
-                        &blurred,
-                        &geometry,
-                        crate::material::GlassMaterial::new(fx, scale),
-                        self.compatible,
-                    )?
+                    self.glass_fallback(&blurred, &geometry, fx, scale, glass_tint)?
                 } else {
                     blurred
                 };
@@ -4523,7 +4505,7 @@ impl Painter<'_> {
                 }
                 "texture" => {
                     shadow_basis = None;
-                    layer = if let Some(t) = &fx.texture {
+                    let textured = if let Some(t) = &fx.texture {
                         crate::material::texture_at(
                             &layer,
                             fx.texture_amount(),
@@ -4534,7 +4516,8 @@ impl Painter<'_> {
                         )?
                     } else {
                         effects::texture_linear(&layer, fx.amount * fx.opacity * 2., m)?
-                    }
+                    };
+                    layer = effects::blend_texture(&layer, textured, fx.effective_blend())?;
                 }
                 "noise" => {
                     shadow_basis = None;

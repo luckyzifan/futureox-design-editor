@@ -969,7 +969,7 @@ export const effect = (kind: Effect['kind']): Effect => ({
   spread: 0,
   color: '#172033',
   opacity: kind === 'noise' ? 0.2 : kind === 'glass' ? 0.5 : 0.25,
-  amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : 0.65,
+  amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : kind === 'noise' ? 0.5 : 0.65,
   ...(kind === 'zoom-blur' ? {zoomBlur:{amount:10,center:[0.5,0.5] as [number,number]},radius:0,amount:0,opacity:1} : {}),
   ...(kind === 'motion-blur' ? {motionAngle:0} : {}),
   ...(kind === 'color-controls' ? { colorControls: defaultColorControls(), radius: 0, amount: 0, opacity: 1 } : {}),
@@ -1443,6 +1443,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         Array.isArray(t?.keyframes) && t.keyframes.some((k) => hasMaterialParameters(k?.value?.effects)))))
   )) throw new Error('材质参数需要设计文件版本 5')
   validateAnimatedLayoutSpacing(d)
+  validateAnimatedSpatialPose(d)
   validateMotionTracks(d)
   if (d.fonts !== undefined && !validatedFontCatalogues.has(d.fonts)) {
     if (!isObject(d.fonts) ||
@@ -1685,7 +1686,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         if (!isObject(ext) || Object.keys(ext).some(key => !['depth', 'color', 'lighting'].includes(key)) ||
             !inRange(ext.depth, 0, 2000) ||
             (ext.lighting !== undefined && !inRange(ext.lighting, 0, 1)) ||
-            (ext.color !== undefined && (typeof ext.color !== 'string' || !validColor(ext.color, false))))
+            (ext.color !== undefined && (typeof ext.color !== 'string' || !validColor(ext.color, managed))))
           throw new Error('无效的 3D 挤出参数')
       }
       const perspective = spatial.perspective
@@ -1872,6 +1873,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
               finite(e.glass.depth, 0, 1000) &&
               (e.glass.splay === undefined || finite(e.glass.splay, 0, 1)) &&
               (e.glass.bevelSize === undefined || finite(e.glass.bevelSize, 0.001, 1000)) &&
+              (e.glass.material === undefined || ['clear', 'tinted', 'custom'].includes(e.glass.material)) &&
+              (e.glass.tintColor === undefined || color.test(e.glass.tintColor)) &&
               finite(e.glass.lightAngle, -1e7, 1e7) &&
               [e.glass.refraction, e.glass.dispersion, e.glass.lightIntensity].every((v) =>
                 finite(v, 0, 1),
@@ -2181,9 +2184,13 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   return finalizeSpatial()
 }
 
+export function hasAnimatedSpatialPose(d: { animations?: { tracks?: { keyframes?: { value?: { spatial?: unknown } }[] }[] }[] }): boolean {
+  return !!d.animations?.some(clip => clip.tracks?.some(track =>
+    track.keyframes?.some(key => key.value?.spatial !== undefined && key.value?.spatial !== null)))
+}
 function normalizedSpatialSchemaVersion(d: DesignDocument): DesignDocument['schemaVersion'] {
   if (d.schemaVersion !== 24 && d.schemaVersion !== 25) return d.schemaVersion
-  let any = false, shared = false
+  let any = hasAnimatedSpatialPose(d), shared = false
   for (const n of Object.values(d.nodes)) {
     if (!n.spatial) continue
     any = true
@@ -2331,6 +2338,12 @@ export function validateAnimatedLayoutSpacing(d: DesignDocument) {
       if (d.schemaVersion < LAYOUT_SPACING_SCHEMA) throw new Error('自动布局间距关键帧需要设计文件版本 37')
     }
   }
+}
+export function validateAnimatedSpatialPose(d: DesignDocument) {
+  for (const clip of d.animations ?? []) for (const track of clip.tracks ?? [])
+    for (const key of track.keyframes ?? [])
+      if (key.value?.spatial !== undefined && key.value?.spatial !== null && d.schemaVersion < 24)
+        throw new Error('动画 3D 变换需要设计文件版本 24')
 }
 export function hasStrokeMarkers(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const marked = (value: unknown) => Array.isArray(value) && value.some(s => s &&

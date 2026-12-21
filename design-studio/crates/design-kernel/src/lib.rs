@@ -135,7 +135,9 @@ pub use futureox_design_geometry::handles;
 pub use futureox_design_model::image_rows;
 pub use futureox_design_model::raster_import;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod source_bitmap_pixels;
+pub use futureox_design_model::source_bitmap_pixels;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod source_bitmap_pixels_tests;
 pub use futureox_design_color::image_mipmap;
 pub use futureox_design_geometry::image_adjust;
 pub mod inferred_layout;
@@ -206,8 +208,8 @@ pub mod snapshot;
 pub use futureox_design_geometry::software_raster;
 pub mod stroke;
 pub mod text_path;
-pub mod texture_capture;
 pub use futureox_design_geometry::texture_capture_plan;
+pub use futureox_design_model::texture_capture;
 pub use futureox_design_noise as texture_noise;
 pub mod texture_replay;
 pub mod tile_level;
@@ -451,8 +453,17 @@ pub fn hit_test_device(
     }
     let scale = validate_hit_device(point, matrix)?;
     const ERROR: f64 = HIT_DEVICE_ERROR;
-    if ["slice", "frame", "section", "text"].contains(&node.kind.as_str()) {
+    if ["slice", "section", "text"].contains(&node.kind.as_str()) {
         return Ok(box_hit_device(node.width, node.height, point, matrix));
+    }
+    // A frame is selected by its painted geometry, not a solid rectangle:
+    // transparent frames let clicks and deep picks reach layers underneath,
+    // and rounded frames keep their true fill/stroke contour.
+    if node.kind == "frame"
+        && !node.fills.iter().any(|paint| paint.visible)
+        && !individual_stroke::node_has_visible_stroke(node)
+    {
+        return Ok(false);
     }
     node.validate_strokes()?;
     let (fill_path, stroke_path) = node.paths()?;

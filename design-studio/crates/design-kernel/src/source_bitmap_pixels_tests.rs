@@ -1,5 +1,12 @@
-use super::*;
+use crate::source_bitmap_pixels::{Access, Directory};
 use std::time::Instant;
+
+const PREFIX: &str = "design-app://app/source-image/";
+
+fn pose_path(root: &std::path::Path, width: u32, height: u32) -> std::path::PathBuf {
+    root.join("bitmaps")
+        .join(format!("{}-{width}x{height}.png", "ab".repeat(32)))
+}
 
 pub(crate) fn pose_file(
     name: &str,
@@ -34,10 +41,11 @@ pub(crate) fn pose_file(
 fn minified_owned_sketch_bitmap_matches_the_inline_shrink_path() {
     use base64::Engine as _;
     let (root, uri, access) = pose_file("sketch-mip", 24, 18);
-    let asset = access.resolve(&uri).unwrap();
-    let pixels = std::fs::read(asset.base.with_extension("rgba")).unwrap();
+    let _ = access.resolve(&uri).unwrap();
+    let bitmap = pose_path(&root, 24, 18);
+    let pixels = std::fs::read(bitmap.with_extension("rgba")).unwrap();
     let png = crate::export::encode_rgba(24, 18, &pixels).unwrap();
-    std::fs::write(&asset.base, &png).unwrap();
+    std::fs::write(&bitmap, &png).unwrap();
     let inline = format!(
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(png)

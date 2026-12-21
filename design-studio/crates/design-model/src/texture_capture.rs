@@ -4,24 +4,25 @@
 //! substitute painted CPU pixels for GPU execution. Geometry/noise fields may
 //! be shared, while every backend samples and composites its own attachments.
 //! Scene routing and finite source-gradient interpolation are separate work.
-use crate::{
-    blend::{Pixel, Surface},
+use futureox_design_color::blend::{Pixel, Surface};
+use futureox_design_foundation::{
     figma_sampling::{encode_unorm8, fraction_q8, normalize_q4, sample_q8},
     math::Rect,
-    texture_capture_plan::{Affine, Plan},
-    texture_noise,
+    memory::Allocation,
 };
+use futureox_design_geometry::texture_capture_plan::{Affine, Plan};
+use futureox_design_noise as texture_noise;
 
 /// An owned CPU attachment. GPU backends create and render their own color
 /// resources; this buffer is never a substitute for a GPU color pass.
-pub(crate) struct ByteSurface {
+pub struct ByteSurface {
     side: u32,
     pixels: Vec<u8>,
-    _allocation: Option<crate::memory::Allocation>,
+    _allocation: Option<Allocation>,
 }
 
 impl ByteSurface {
-    pub(crate) fn new(template: &Surface, side: u32) -> Result<Self, String> {
+    pub fn new(template: &Surface, side: u32) -> Result<Self, String> {
         let count = (side as usize)
             .checked_mul(side as usize)
             .filter(|&n| side > 0 && n <= 16_777_216)
@@ -42,11 +43,11 @@ impl ByteSurface {
         })
     }
 
-    pub(crate) fn pixels_mut(&mut self) -> &mut [u8] {
+    pub fn pixels_mut(&mut self) -> &mut [u8] {
         &mut self.pixels
     }
 
-    pub(crate) fn as_rgba8(&self) -> Rgba8<'_> {
+    pub fn as_rgba8(&self) -> Rgba8<'_> {
         Rgba8 {
             side: self.side,
             pixels: &self.pixels,
@@ -342,7 +343,7 @@ fn checked_edges(rect: Rect) -> Result<[i32; 4], String> {
 /// Render the independent effect attachment within its integer destination
 /// quad. The callback supplies the actual effect varying; choosing a finite
 /// interpolation approximation remains the replay planner's responsibility.
-pub(crate) fn render_effect(
+pub fn render_effect(
     template: &Surface,
     plan: &Plan,
     expanded: &ByteSurface,
@@ -384,7 +385,7 @@ pub(crate) fn render_effect(
 /// All pixels are staged under the frame memory budget before any parent
 /// mutation, so a coordinate/domain error cannot leave a partially written
 /// parent available to a fallback renderer.
-pub(crate) fn copyback_surface(
+pub fn copyback_surface(
     parent: &mut Surface,
     effect: Rgba8<'_>,
     region: Rect,
@@ -455,7 +456,8 @@ pub(crate) fn copyback_surface(
 #[cfg(test)]
 mod replay_tests {
     use super::*;
-    use crate::{memory::Budget, texture_capture_plan};
+    use futureox_design_foundation::memory::Budget;
+    use futureox_design_geometry::texture_capture_plan;
 
     #[test]
     fn owned_bytes_charge_storage_and_release_the_live_reservation() {

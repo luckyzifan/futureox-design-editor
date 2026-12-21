@@ -102,7 +102,7 @@ function textDraftConflicts(draft: DesignNode, baseline: DesignNode, live: Desig
   return { edited, conflicts }
 }
 
-type TextLine = { start: number; end: number; width: number; y: number; height: number }
+type TextLine = { start: number; end: number; width: number; y: number; height: number; baselineOffset?: number }
 /** Wrapped lines share a boundary (`line[0].end === line[1].start`). A caret at
  * that boundary belongs to the line that starts there, never the previous one. */
 function lineAtOffset(lines: readonly TextLine[], offset: number): TextLine | undefined {
@@ -718,18 +718,31 @@ export function CanvasTextEditor({
     const run = node.textRuns?.find(run => run.start <= start && (start < run.end || start === node.text.length && run.end === start))
     const pending = start === end && typingStyle.current?.offset === start ? typingStyle.current.patch : {}
     const weight = pending.weight ?? run?.weight ?? node.textStyle?.weight ?? 400
-    const italic = Object.hasOwn(pending, 'italic') ? pending.italic : run?.italic
-    const underline = Object.hasOwn(pending, 'underline') ? pending.underline : run?.underline
-    const strikethrough = Object.hasOwn(pending, 'strikethrough') ? pending.strikethrough : run?.strikethrough
     const range = start < end
     const weightMixed = range && mixedSelectionValues(selectionRunValues(node, start, end, candidate => candidate?.weight ?? node.textStyle?.weight ?? 400))
     const italicMixed = range && mixedSelectionValues(selectionRunValues(node, start, end, candidate => !!(candidate?.italic ?? node.textStyle?.italic ?? false)))
     const underlineMixed = range && mixedSelectionValues(selectionRunValues(node, start, end, candidate => !!candidate?.underline))
     const strikeMixed = range && mixedSelectionValues(selectionRunValues(node, start, end, candidate => !!candidate?.strikethrough))
+    const active = (field: 'italic' | 'underline' | 'strikethrough', base: boolean) =>
+      Object.hasOwn(pending, field)
+        ? !!pending[field]
+        : run && Object.hasOwn(run, field) ? !!run[field] : base
+    const toggle = (field: 'italic' | 'underline' | 'strikethrough', base: boolean, mixed: boolean): Partial<TextRun> => {
+      const on = !mixed && active(field, base)
+      // An inherited whole-layer/run style needs an explicit `false` local
+      // override; `undefined` would fall back to the inherited value.
+      let off = base || (run !== undefined && (run.start < start || run.end > end))
+      if (!off) for (const other of node.textRuns ?? []) {
+        if (other === run || (other.end > start && other.start < end)) continue
+        if (Object.hasOwn(other, field) ? !!other[field] : base) { off = true; break }
+      }
+      const value = on ? (off ? false : undefined) : true
+      return field === 'italic' ? { italic: value } : field === 'underline' ? { underline: value } : { strikethrough: value }
+    }
     const patch: Partial<TextRun> = letter === 'b' ? { weight: weightMixed ? 700 : weight >= 600 ? 400 : 700 }
-      : letter === 'i' ? { italic: italicMixed ? true : italic ? undefined : true }
-      : letter === 'x' ? { strikethrough: strikeMixed ? true : strikethrough ? undefined : true }
-      : { underline: underlineMixed ? true : underline ? undefined : true }
+      : letter === 'i' ? toggle('italic', !!node.textStyle?.italic, italicMixed)
+      : letter === 'x' ? toggle('strikethrough', false, strikeMixed)
+      : toggle('underline', false, underlineMixed)
     if (range) style(patch, [start, end])
     else typingStyle.current = { offset: start, patch: { ...pending, ...patch } }
   }
@@ -830,24 +843,30 @@ export function CanvasTextEditor({
     return bindInlineTypography(editor, { field, apply: command => applyTypography(command, field) })
   })
   const point = (offset: number) => {
-    const l = lineAtOffset(layout?.lines ?? [], offset)
+    const lines = layout?.lines ?? []
+    const l = lineAtOffset(lines, offset)
     const lineGlyphs = layout?.glyphs.filter((g) => !!draft.textPath || !l || (g.cluster >= l.start && g.cluster < l.end)) ?? []
-    type ClusterSpan = { cluster: number; clusterEnd: number; rtl: boolean; left: number; right: number; baselineY: number; pathTransform?: Matrix }
+    type ClusterSpan = { cluster: number; clusterEnd: number; rtl: boolean; left: number; right: number; baselineY: number; top?: number; pathTransform?: Matrix }
     const clusters: ClusterSpan[] = []
     for (const g of lineGlyphs) {
       const left = Math.min(g.x, g.x + g.advance), right = Math.max(g.x, g.x + g.advance)
+      const glyphLine = draft.textPath ? lineAtOffset(lines, g.cluster) : l
+      const top = glyphLine
+        ? glyphLine.baselineOffset !== undefined ? glyphLine.baselineOffset - glyphLine.height : glyphLine.y - g.y
+        : undefined
       const prev = clusters[clusters.length - 1]
       if (prev && prev.cluster === g.cluster && prev.clusterEnd === g.clusterEnd && prev.rtl === !!g.rtl) {
         prev.left = Math.min(prev.left, left)
         prev.right = Math.max(prev.right, right)
       } else {
-        clusters.push({ cluster: g.cluster, clusterEnd: g.clusterEnd, rtl: !!g.rtl, left, right, baselineY: g.y, pathTransform: g.pathTransform })
+        clusters.push({ cluster: g.cluster, clusterEnd: g.clusterEnd, rtl: !!g.rtl, left, right, baselineY: g.y, top, pathTransform: g.pathTransform })
       }
     }
     const covering = clusters.find((c) => c.cluster <= offset && offset < c.clusterEnd)
     let x: number
     let pose = covering?.pathTransform,
-      poseY = covering?.baselineY
+      poseY = covering?.baselineY,
+      poseTop = covering?.top
     if (covering) {
       x = covering.rtl ? covering.right : covering.left
     } else {
@@ -859,13 +878,20 @@ export function CanvasTextEditor({
         x = prevCluster.rtl ? prevCluster.left : prevCluster.right
         pose = prevCluster.pathTransform
         poseY = prevCluster.baselineY
+        poseTop = prevCluster.top
       } else {
         const rtl = draft.textStyle?.direction === 'rtl'
         const align = draft.textStyle?.align ?? 'start'
         x = align === 'center' ? draft.width / 2 : (align === 'end' && !rtl) || (align === 'start' && rtl) ? draft.width : 0
       }
     }
-    const flat = { x, y: pose && poseY !== undefined ? poseY : l?.y || 0 }
+    // Path glyphs keep the baseline as y=0 after pathTransform, so overlays
+    // anchor at the line's glyph top relative to that baseline instead of
+    // extending downward from it. Flat horizontal text keeps line.y.
+    let y = l?.y || 0
+    if (pose && poseY !== undefined)
+      y = poseTop ?? (l ? l.baselineOffset !== undefined ? l.baselineOffset - l.height : l.y - poseY : -draft.fontSize * 0.8)
+    const flat = { x, y }
     return { ...(pose ? apply(pose, flat) : flat), flat, height: l?.height || draft.fontSize * 1.35, pose }
   }
   const hit = (event: React.PointerEvent) => {
@@ -980,6 +1006,9 @@ export function CanvasTextEditor({
   const surfaceWidth = Math.max(draft.width, layout?.width || 0),
     surfaceHeight = Math.max(draft.height, layout?.height || 0)
   const displayMatrix = uprightTextMatrix(matrix, surfaceWidth, surfaceHeight)
+  const screenScale = Math.max(1e-9, Math.hypot(displayMatrix[0], displayMatrix[1]), Math.hypot(displayMatrix[2], displayMatrix[3]))
+  const caretWidth = 1 / Math.max(1e-9, Math.hypot(displayMatrix[0], displayMatrix[1]))
+  const borderWidth = 1 / screenScale
   // The run covering the selection start feeds the toolbar defaults; runs
   // without an explicit fontId/weight inherit the node's text style.
   const activeRun = draft.textRuns?.find(
@@ -1353,7 +1382,7 @@ export function CanvasTextEditor({
       <svg
         width={surfaceWidth}
         height={surfaceHeight}
-        style={{ overflow: 'visible', display: 'block', outline: '1px solid #7755dd' }}
+        style={{ overflow: 'visible', display: 'block' }}
         onPointerDown={(e) => {
           if (e.button !== 0) return
           e.preventDefault()
@@ -1393,6 +1422,17 @@ export function CanvasTextEditor({
           setTextContextMenu({ x: e.clientX, y: e.clientY, range: liveRange })
         }}
       >
+        <rect
+          data-testid="canvas-text-edit-border"
+          x={0}
+          y={0}
+          width={surfaceWidth}
+          height={surfaceHeight}
+          fill="none"
+          stroke="#7755dd"
+          strokeWidth={borderWidth}
+          pointerEvents="none"
+        />
         {layout?.glyphs
           .filter((g) => g.cluster < selection[1] && g.clusterEnd > selection[0])
           .map((g, i) => {
@@ -1402,7 +1442,7 @@ export function CanvasTextEditor({
             )
           })}
         {selection[0] === selection[1] && (
-          <rect x={caret.flat.x} y={caret.flat.y} width={1} height={caret.height} transform={caret.pose?matrixString(caret.pose):undefined} fill="#7755dd" />
+          <rect x={caret.flat.x} y={caret.flat.y} width={caretWidth} height={caret.height} transform={caret.pose?matrixString(caret.pose):undefined} fill="#7755dd" />
         )}
       </svg>
       <textarea
@@ -1508,6 +1548,9 @@ export function CanvasTextEditor({
               }
               return
             }
+            // Plain text has no list/table target for Tab. Keep focus in the
+            // field instead of letting the browser move it and blur-commit.
+            e.preventDefault()
             return
           }
           if (primary && !e.altKey && letter === 'z') {

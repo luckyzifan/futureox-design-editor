@@ -8,6 +8,8 @@
 
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod local_sources;
 pub mod sfnt;
 pub mod wrap;
 

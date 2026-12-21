@@ -10,6 +10,9 @@ import { createPluginRuntimeNetwork } from './plugin-ui-network.mjs'
 import { createPluginUiHost } from './plugin-ui.mjs'
 import { record } from './security.mjs'
 import { SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
+import { createHostErrorReporter } from './host-error-log.mjs'
+
+const reportHostError = createHostErrorReporter()
 
 function publicDeclaredPlugin(plugin) {
   return {
@@ -104,7 +107,7 @@ export function createDesktopPluginHost({
           await pluginScan
           if (!isQuitRequested()) await loadDeclaredPlugins()
         } catch {
-          console.warn('Local plugin refresh skipped')
+          reportHostError('plugin-refresh')
         }
       })
       const watchFolders = new Set()
@@ -115,7 +118,7 @@ export function createDesktopPluginHost({
         scanOk = true
       } catch {
         scanned = { plugins: [], skipped: 0, truncated: false }
-        console.warn('Local plugin scan skipped')
+        reportHostError('plugin-scan')
       }
       pluginCatalogWatcher.update(watchFolders)
       const next = pluginDirectoryHost().enableDeclared(scanned.plugins)
@@ -125,7 +128,7 @@ export function createDesktopPluginHost({
         const activeScopes = next.map(plugin => {
           try { return pluginDirectoryHost().storageScope(plugin.grant) } catch { return null }
         }).filter(Boolean)
-        void pluginStorage.reconcileDeclaredScopes(activeScopes).catch(() => {})
+        void pluginStorage.reconcileDeclaredScopes(activeScopes).catch(() => { reportHostError('plugin-storage-reconcile') })
       }
       if (changed) {
         rebuildApplicationMenu()
@@ -133,7 +136,6 @@ export function createDesktopPluginHost({
         // cached list or the native menu and PluginPanel disagree until restart.
         const target = getWindow()
         if (target && !target.isDestroyed()) target.webContents.send('design-desktop:plugins-changed', { changed: true })
-        console.log(`LOCAL_PLUGINS_ENABLED ${localPlugins.length}${scanned.skipped ? ` skipped ${scanned.skipped}` : ''}${scanned.truncated ? ' truncated' : ''}`)
       }
     })().finally(() => { pluginScan = null })
     return pluginScan

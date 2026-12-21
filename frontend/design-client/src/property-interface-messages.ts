@@ -56,6 +56,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "拉伸": "Stretch",
   "图案平铺": "Pattern tiling",
   "平铺模式": "Tile mode",
+  "缩放 %": "Scale %",
   "图片调整": "Image adjustments",
   "重置调整": "Reset adjustments",
   "设计": "Design",

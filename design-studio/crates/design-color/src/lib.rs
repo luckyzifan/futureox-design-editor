@@ -4,6 +4,7 @@ pub use futureox_design_foundation::{math, memory, render_cancellation};
 pub use futureox_design_geometry::sampling;
 
 pub mod blend;
+pub mod box_filter;
 mod certified_filter;
 pub mod color;
 pub mod color_controls;

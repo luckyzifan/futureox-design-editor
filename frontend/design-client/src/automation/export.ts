@@ -42,6 +42,8 @@ export type CodeExportOptions = Pick<ContextOptions, 'pageId' | 'nodeIds'> & {
 }
 export type CodeExportRegion = {
   bounds: Bounds
+  /** Authored slice axes transform; HTML uses the world-aligned AABB and emits the rotation warning. */
+  transform?: Matrix
   sliceId?: string
   groupNodeId?: string
   backgroundColor?: string
@@ -220,13 +222,21 @@ function regionExportScope(region: CodeExportRegion): SliceExportScope {
   const bounds = region.bounds
   if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) || bounds.width <= 0 || bounds.height <= 0)
     throw new AutomationError('invalid_params', 'Export region must have finite positive bounds')
+  // Native exports keep a rotated slice in its own axes; HTML has one
+  // axis-aligned scene rectangle, so it uses the world AABB explicitly.
+  const transform = region.transform
+  const captureBounds = transform
+    ? pointBounds(boxPoints(bounds).map(point => apply(transform, point)))
+    : bounds
+  if (![captureBounds.x, captureBounds.y, captureBounds.width, captureBounds.height].every(Number.isFinite) || captureBounds.width <= 0 || captureBounds.height <= 0)
+    throw new AutomationError('invalid_params', 'Export region must have finite positive bounds')
   return {
     ids: region.sliceId ? [region.sliceId] : [],
-    region: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+    region: { x: captureBounds.x, y: captureBounds.y, width: captureBounds.width, height: captureBounds.height },
     ...(region.backgroundColor ? { backgroundColor: region.backgroundColor } : {}),
     includesPageBackground: Boolean(region.includesPageBackground),
-    captures: [{ bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }, ...(region.groupNodeId ? { groupId: region.groupNodeId } : {}) }],
-    rotated: false,
+    captures: [{ bounds: { x: captureBounds.x, y: captureBounds.y, width: captureBounds.width, height: captureBounds.height }, ...(region.groupNodeId ? { groupId: region.groupNodeId } : {}) }],
+    rotated: Boolean(region.transform),
   }
 }
 

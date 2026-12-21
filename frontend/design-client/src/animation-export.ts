@@ -5,6 +5,7 @@ import {
   sampleEasing,
   sampleEasingCurvePoints,
   sampleTrackPose,
+  semanticTrackKeyframes,
   validateMotionPath,
   type AnimationClip,
   type AnimationTrack,
@@ -209,6 +210,7 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
     transformParts.push(`skewX(${fmt((Math.atan(t.skewX) * 180) / Math.PI)}deg)`)
   }
   decls.push(`transform: ${transformParts.join(' ')}`)
+  decls.push('transform-origin: 0 0')
   decls.push(`width: ${fmt(pose.width)}px`)
   decls.push(`height: ${fmt(pose.height)}px`)
   decls.push(`opacity: ${fmt(pose.opacity)}`)
@@ -426,8 +428,7 @@ function trackChannelStops<T>(
       easing: pk.easing,
     }))
   }
-  const authored = track.keyframes.filter((k) => !k.baked)
-  const source = authored.length ? authored : track.keyframes
+  const source = semanticTrackKeyframes(track)
   return source.map((k) => ({
     timeMs: k.timeMs,
     value: toArray(extractFromPose(k.value)),
@@ -671,6 +672,13 @@ function lottieTextAlignCode(align: string | undefined): number {
   return 0
 }
 
+function lottiePoseCenter(pose: Pose): { x: number; y: number } {
+  const [a, b, c, d, tx, ty] = pose.transform
+  const cx = pose.width * 0.5
+  const cy = pose.height * 0.5
+  return { x: a * cx + c * cy + tx, y: b * cx + d * cy + ty }
+}
+
 /**
  * Deterministically exports an AnimationClip to a valid Lottie v5.7.4 JSON schema.
  * Emits real vector bezier paths (`sh`), Path Trim operators (`tm`), linear/radial
@@ -723,13 +731,13 @@ export function exportAnimationLottieJson(
     const posStops = trackChannelStops(
       track,
       'position',
-      (p) => ({ x: p.transform[4] + p.width / 2, y: p.transform[5] + p.height / 2 }),
+      (p) => lottiePoseCenter(p),
       (v) => [v.x, v.y, 0],
     )
     if (track.properties?.position?.length) {
       for (const stop of posStops) {
-        const poseAtT = sampleTrackPose(track, stop.timeMs)
-        stop.value = [stop.value[0] + poseAtT.width / 2, stop.value[1] + poseAtT.height / 2, 0]
+        const center = lottiePoseCenter(sampleTrackPose(track, stop.timeMs))
+        stop.value = [center.x, center.y, 0]
       }
     }
 
@@ -1068,15 +1076,68 @@ function svgPathFromCurveCommands(commands: readonly CurveCommand[]): string {
   return out.join(' ')
 }
 
-function smilSplineForEasing(easing: Easing): string {
+function clampUnit(value: number): number {
+  if (!Number.isFinite(value)) return value < 0 ? 0 : 1
+  return Math.min(1, Math.max(0, value))
+}
+
+function smilSplineForEasing(easing: Easing, reverse = false, warnings?: Set<string>): string {
+  let values: [number, number, number, number] | null = null
   if (easing.kind === 'cubic') {
-    return `${fmt(Math.min(1, Math.max(0, easing.x1)))} ${fmt(easing.y1)} ${fmt(Math.min(1, Math.max(0, easing.x2)))} ${fmt(easing.y2)}`
+    values = [easing.x1, easing.y1, easing.x2, easing.y2]
+  } else if (easing.kind === 'named') {
+    values = NAMED_CUBIC[easing.name]
   }
-  if (easing.kind === 'named') {
-    const [x1, y1, x2, y2] = NAMED_CUBIC[easing.name]
-    return `${fmt(x1)} ${fmt(y1)} ${fmt(x2)} ${fmt(y2)}`
+  if (!values) return '0 0 1 1'
+  if (reverse) values = [1 - values[2], 1 - values[3], 1 - values[0], 1 - values[1]]
+  const raw = values
+  const clamped: [number, number, number, number] = [
+    clampUnit(raw[0]),
+    clampUnit(raw[1]),
+    clampUnit(raw[2]),
+    clampUnit(raw[3]),
+  ]
+  if (warnings && clamped.some((v, i) => Math.abs(v - raw[i]) > 1e-9)) {
+    warnings.add('SMIL cubic-bezier keySplines are clamped to [0, 1]; overshoot easing is flattened in SVG SMIL export.')
   }
-  return '0 0 1 1'
+  return clamped.map((v) => fmt(v)).join(' ')
+}
+
+function smilTrackStops(track: AnimationTrack, durationMs: number): Array<{ timeMs: number; easing: Easing }> {
+  const base = semanticTrackKeyframes(track)
+  const source = base.length >= 2 ? base : track.keyframes
+  const byTime = new Map<number, Easing>()
+  const add = (timeMs: number, easing: Easing, overwrite = false) => {
+    const clamped = Math.min(Math.max(Number.isFinite(timeMs) ? timeMs : 0, 0), durationMs)
+    if (overwrite || !byTime.has(clamped)) byTime.set(clamped, easing)
+  }
+  for (const key of source) add(key.timeMs, key.easing, true)
+  if (track.properties) {
+    for (const channel of ANIMATION_PROPERTY_CHANNELS) {
+      const list = track.properties[channel]
+      if (!list) continue
+      for (const key of list) add(key.timeMs, key.easing)
+    }
+  }
+  return [...byTime.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([timeMs, easing]) => ({ timeMs, easing }))
+}
+
+function svgPathFromMotionPathReversed(mp: MotionPath): string {
+  const pts = mp.points
+  if (pts.length < 2) return ''
+  const cmds: string[] = [`M ${fmt(pts[pts.length - 1].x)} ${fmt(pts[pts.length - 1].y)}`]
+  for (let i = pts.length - 1; i > 0; i--) {
+    const a = pts[i]
+    const b = pts[i - 1]
+    const c1x = a.inX ?? a.x
+    const c1y = a.inY ?? a.y
+    const c2x = b.outX ?? b.x
+    const c2y = b.outY ?? b.y
+    cmds.push(`C ${fmt(c1x)} ${fmt(c1y)}, ${fmt(c2x)} ${fmt(c2y)}, ${fmt(b.x)} ${fmt(b.y)}`)
+  }
+  return cmds.join(' ')
 }
 
 /**
@@ -1102,7 +1163,8 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
   const vy = Number.isFinite(minY) ? Math.min(0, Math.floor(minY)) : 0
   const vw = Number.isFinite(maxX) && maxX > vx ? Math.max(1, Math.ceil(maxX - vx)) : 800
   const vh = Number.isFinite(maxY) && maxY > vy ? Math.max(1, Math.ceil(maxY - vy)) : 600
-  const dur = `${fmt(Math.max(1, clip.durationMs) / 1000, 3)}s`
+  const alternate = clip.repeat === 'alternate'
+  const dur = `${fmt((Math.max(1, clip.durationMs) * (alternate ? 2 : 1)) / 1000, 3)}s`
   const begin = clip.delayMs > 0 ? ` begin="${fmt(clip.delayMs / 1000, 3)}s"` : ''
   const repeatCount = clip.repeat === 'once' ? '1' : 'indefinite'
   if (clip.repeat === 'alternate') {
@@ -1114,24 +1176,32 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     const node = doc.nodes[track.nodeId]
     const name = node?.name || `Layer ${idx + 1}`
     const initial = sampleTrackPose(track, 0)
-    const keys = track.keyframes.filter((k) => !k.baked)
-    const stops = keys.length >= 2 ? keys : track.keyframes
-    const rawTimes = stops.map((k) => (clip.durationMs > 0 ? Math.min(1, Math.max(0, k.timeMs / clip.durationMs)) : 0))
+    const stops = smilTrackStops(track, clip.durationMs)
     const hasSpring = stops.some((k) => k.easing.kind === 'spring')
     const hasHold = stops.some((k) => k.easing.kind === 'hold')
     if (hasSpring) {
       warnings.add(`Spring easing on "${name}" is sampled into dense linear SMIL keyframes.`)
     }
-    const sampleFracs = hasSpring
-      ? Array.from({ length: 25 }, (_, i) => i / 24)
-      : rawTimes
+    const stopFracs = stops.map((k) => (clip.durationMs > 0 ? Math.min(1, Math.max(0, k.timeMs / clip.durationMs)) : 0))
+    const baseFracs = hasSpring
+      ? [...new Set([...Array.from({ length: 25 }, (_, i) => i / 24), ...stopFracs])].sort((a, b) => a - b)
+      : stopFracs
+    const hasMirror = alternate && baseFracs.length >= 2
+    const sourceFracs = hasMirror
+      ? [...baseFracs, ...baseFracs.slice(0, -1).reverse()]
+      : baseFracs
+    const sampleFracs = hasMirror
+      ? [...baseFracs.map((f) => f / 2), ...baseFracs.slice(0, -1).reverse().map((f) => 1 - f / 2)]
+      : baseFracs
     const keyTimesAttr = sampleFracs.map((f) => fmt(f, 4)).join(';')
-    const calcMode = !hasSpring && hasHold ? 'discrete' : !hasSpring && stops.some((k) => k.easing.kind === 'cubic' || k.easing.kind === 'named') ? 'spline' : 'linear'
+    const calcMode = hasSpring ? 'linear' : hasHold ? 'discrete' : stops.some((k) => k.easing.kind === 'cubic' || k.easing.kind === 'named') ? 'spline' : 'linear'
+    const forwardSplines = stops.slice(0, -1).map((k) => smilSplineForEasing(k.easing, false, warnings))
+    const reverseSplines = stops.slice(0, -1).reverse().map((k) => smilSplineForEasing(k.easing, true, warnings))
     const keySplinesAttr = calcMode === 'spline'
-      ? ` keySplines="${stops.slice(0, -1).map((k) => smilSplineForEasing(k.easing)).join(';')}"`
+      ? ` keySplines="${(hasMirror ? [...forwardSplines, ...reverseSplines] : forwardSplines).join(';')}"`
       : ''
 
-    const sampledPoses = sampleFracs.map((f) => sampleTrackPose(track, f * clip.durationMs))
+    const sampledPoses = sourceFracs.map((f) => sampleTrackPose(track, f * clip.durationMs))
     const decomp = sampledPoses.map((p) => decomposeTransform2d(p.transform))
 
     const fillColor = (p: Pose) => {
@@ -1145,7 +1215,8 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
 
     const anims: string[] = []
     if (track.motionPath && validateMotionPath(track.motionPath)) {
-      const d = svgPathFromMotionPath(track.motionPath)
+      const forward = svgPathFromMotionPath(track.motionPath)
+      const d = alternate ? `${forward} ${svgPathFromMotionPathReversed(track.motionPath)}` : forward
       const rot = track.motionPath.orientToPath ? ' rotate="auto"' : ''
       anims.push(`    <animateMotion dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" path="${xmlEscape(d)}"${rot} />`)
     } else if (sampledPoses.length >= 2) {

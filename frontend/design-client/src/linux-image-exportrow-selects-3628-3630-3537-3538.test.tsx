@@ -303,6 +303,31 @@ test('#3537 color profile keeps English copy', async () => {
   await dismissWithEscape(profile, 'Color profile 1')
 })
 
+test('#4486 image Tile mode exposes scale and rotation controls for kernel fields', async () => {
+  const initial: Paint = {
+    ...paint('#ff0000'), kind: 'image', image: 'data:image/png;base64,AA==',
+    tile: { mode: 'grid', size: [0, 0], offset: [0, 0], scale: 1.25, rotation: 15 },
+  }
+  let latest = initial
+  await render(<ImageFillHarness initial={initial} onValue={next => { latest = next }} />, 'figma')
+  const section = host!.querySelector<HTMLElement>('[data-testid="pattern-tile-controls"]')!
+  expect(section).not.toBeNull()
+  const scale = section.querySelector<HTMLInputElement>('input[aria-label="缩放 %"]')!
+  const rotation = section.querySelector<HTMLInputElement>('input[aria-label="旋转 °"]')!
+  expect(scale.value).toBe('125')
+  expect(rotation.value).toBe('15')
+  const setValue = (input: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  await act(async () => setValue(scale, '250'))
+  await act(async () => scale.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+  expect(latest.tile?.scale).toBeCloseTo(2.5, 6)
+  await act(async () => setValue(rotation, '45'))
+  await act(async () => rotation.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+  expect(latest.tile?.rotation).toBe(45)
+})
+
 test('#4418 image fill renders one fit control, supports non-crop quarter-turn rotation, and localizes crop notice', async () => {
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
   const doc = blank('Image rotate')

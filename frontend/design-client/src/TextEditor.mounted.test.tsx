@@ -99,6 +99,75 @@ test('a wrapped first glyph reports its own line for the caret and selection rec
   expect(Number(caretRect.getAttribute('y'))).toBeCloseTo(layout.lines[1].y, 3)
 })
 
+test('text-on-path caret and selection overlays align to glyph top above the path baseline (#4453)', async () => {
+  editor.update([text.id], n => {
+    n.text = 'Hello path'
+    n.width = 240
+    n.height = 80
+    n.fontSize = 20
+    n.textStyle = { ...defaultTextStyle(), lineHeight: 1.3 }
+    n.textPath = {
+      network: {
+        fillRule: 'nonzero',
+        vertices: [{ id: 'a', x: 0, y: 50 }, { id: 'b', x: 220, y: 50 }],
+        edges: [{ id: 'e', from: 'a', to: 'b' }],
+      },
+      offset: 0, normal: 0, reverse: false,
+    }
+  }, 'path fixture')
+  const pathNode = editor.state.doc.nodes[text.id]
+  const layout = kernelTextLayout(pathNode)
+  expect(layout.glyphs.every(glyph => glyph.pathTransform)).toBe(true)
+  const line = layout.lines[0], baseline = layout.glyphs[0].y
+  const expectedTop = line.baselineOffset !== undefined ? line.baselineOffset - line.height : line.y - baseline
+  expect(expectedTop).toBeLessThan(-8)
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(1, 4)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const selectionRect = mount.querySelector('svg rect[fill="#0d99ff"]')!
+  expect(selectionRect.getAttribute('transform')).toBeTruthy()
+  expect(Number(selectionRect.getAttribute('y'))).toBeCloseTo(expectedTop, 5)
+  expect(Number(selectionRect.getAttribute('y')) + Number(selectionRect.getAttribute('height'))).toBeCloseTo(expectedTop + line.height, 5)
+  await act(async () => {
+    area.setSelectionRange(2, 2)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const caretRect = mount.querySelector('svg rect[fill="#7755dd"]')!
+  expect(caretRect.getAttribute('transform')).toBeTruthy()
+  expect(Number(caretRect.getAttribute('y'))).toBeCloseTo(expectedTop, 5)
+  expect(Number(caretRect.getAttribute('y'))).toBeLessThan(0)
+  expect(Number(caretRect.getAttribute('height'))).toBeCloseTo(line.height, 5)
+})
+
+test('Cmd+I and Cmd+U cancel inherited whole-layer styles on a substring with explicit false (#4453)', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  editor.update([text.id], n => {
+    n.text = 'Hello'
+    n.textStyle = { ...defaultTextStyle(), italic: true }
+    n.textRuns = [{ start: 0, end: 5, underline: true }]
+  }, 'whole layer styles')
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(1, 3)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  type DraftRun = { start: number; end: number; underline?: boolean; italic?: boolean }
+  await act(async () => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', code: 'KeyU', metaKey: true, bubbles: true, cancelable: true })))
+  let runs = preview.mock.calls.at(-1)![0].textRuns as DraftRun[] | undefined
+  expect(runs).toEqual(expect.arrayContaining([expect.objectContaining({ start: 1, end: 3, underline: false })]))
+  expect(runs?.filter(run => run.start < 1 || run.end > 3).every(run => run.underline === true)).toBe(true)
+  await act(async () => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', code: 'KeyI', metaKey: true, bubbles: true, cancelable: true })))
+  runs = preview.mock.calls.at(-1)![0].textRuns as DraftRun[] | undefined
+  expect(runs).toEqual(expect.arrayContaining([expect.objectContaining({ start: 1, end: 3, italic: false })]))
+  expect(runs?.find(run => run.start <= 1 && run.end >= 3)?.italic).toBe(false)
+})
+
 test('Tab indents the edited list instead of moving focus out and closing the editor', async () => {
   editor.update([text.id], n => {
     n.text = 'One\nTwo'
@@ -118,6 +187,34 @@ test('Tab indents the edited list instead of moving focus out and closing the ed
   expect(back.defaultPrevented).toBe(true)
   expect(editor.state.doc.nodes[text.id].textRuns?.every(run => run.paragraph?.listLevel === 0)).toBe(true)
   expect(close).not.toHaveBeenCalled()
+})
+
+test('Tab in plain text is prevented instead of blurring and closing the edit session', async () => {
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => area.focus())
+  const tab = new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true })
+  await act(async () => area.dispatchEvent(tab))
+  expect(tab.defaultPrevented).toBe(true)
+  expect(close).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(area)
+})
+
+test('caret and edit border stay one CSS pixel wide at high zoom', async () => {
+  await render([16, 0, 0, 16, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(0, 0)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const caret = mount.querySelector('svg rect[fill="#7755dd"]')!
+  expect(Number(caret.getAttribute('width'))).toBeCloseTo(1 / 16, 6)
+  const border = mount.querySelector('[data-testid="canvas-text-edit-border"]')!
+  expect(Number(border.getAttribute('stroke-width'))).toBeCloseTo(1 / 16, 6)
+  await render([2, 0, 0, 2, 0, 0])
+  expect(Number(mount.querySelector('svg rect[fill="#7755dd"]')!.getAttribute('width'))).toBeCloseTo(0.5, 6)
+  expect(Number(mount.querySelector('[data-testid="canvas-text-edit-border"]')!.getAttribute('stroke-width'))).toBeCloseTo(0.5, 6)
 })
 
 test('floating underline toggles off and a collapsed caret formats without throwing', async () => {

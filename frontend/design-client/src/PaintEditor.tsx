@@ -23,6 +23,7 @@ import {
   IMAGE_FILL_MODES,
   imageCropSnapshot,
   imageFillMode,
+  replaceImageFill,
   requestImageCrop,
   subscribeImageCrop,
   updateImageAdjustField,
@@ -100,8 +101,8 @@ function VideoFillPreview({ video, image }: { video: string; image: string | und
 }
 
 function stillPaint(paint: Paint): Paint {
-  if (!paint.video) return paint
-  const { video: _video, ...rest } = paint
+  if (!paint.video && !paint.videoSettings) return paint
+  const { video: _video, videoSettings: _videoSettings, ...rest } = paint
   return rest
 }
 
@@ -743,9 +744,9 @@ export function PaintEditor({
                   const image = await imageData(f, maxImagePixels, editor?.state?.doc?.colorManagement)
                   if (!current()) return
                   setImageError('')
-                  const base = stillPaint(latestPaint.current)
-                  const { transform: _transform, tile: _tile, adjust: _adjust, video: _video, ...clean } = base
-                  onChange({ ...clean, image: image.data, fit: 'cover' })
+                  // Replacing the image payload keeps placement mode (Fit/Tile/
+                  // Crop transform) and all seven authored adjustments.
+                  onChange(replaceImageFill(latestPaint.current, image.data))
                 } catch (error) {
                   if (current()) {
                     const detail = error instanceof Error ? error.message : String(error)
@@ -868,6 +869,32 @@ export function PaintEditor({
                   </label>
                 )
               })}
+              <NumberField
+                historyLabel="图案缩放 %"
+                diagnosticFamily={11}
+                unit="percent"
+                label={tr('缩放 %')}
+                value={Number((((p.tile?.scale ?? 1) * 100).toFixed(2)))}
+                min={1}
+                max={1000}
+                onChange={v => onChange({
+                  ...p,
+                  tile: { ...defaultPatternTile(), ...p.tile, scale: Math.max(0.01, Math.min(100, v / 100)) },
+                })}
+              />
+              <NumberField
+                historyLabel="图案旋转 °"
+                diagnosticFamily={11}
+                unit="angle"
+                label={tr('旋转 °')}
+                value={p.tile?.rotation ?? 0}
+                min={-360}
+                max={360}
+                onChange={v => onChange({
+                  ...p,
+                  tile: { ...defaultPatternTile(), ...p.tile, rotation: v },
+                })}
+              />
             </div>
           </section>}
           {p.image && <section className="image-adjust">

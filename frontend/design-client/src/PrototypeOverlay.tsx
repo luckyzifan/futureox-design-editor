@@ -19,7 +19,6 @@ export function Overlay({
   entries,
   box,
   zoom,
-  valuesKey,
   mediaRuntime,
   onRuntimeSync,
   inactive = false,
@@ -35,7 +34,6 @@ export function Overlay({
   entries: ReturnType<typeof scene>
   box: ReturnType<typeof scene>[number]['bounds']
   zoom: number
-  valuesKey: string
   mediaRuntime?: Record<string, PrototypeMediaRuntime>
   onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean; ended?: boolean }) => void
   inactive?: boolean
@@ -99,7 +97,8 @@ export function Overlay({
         if (e.trigger === 'after-delay')
           timers.push(window.setTimeout(() => dispatchRef.current(target, e.trigger, e), e.delayMs || 0))
     return () => timers.forEach(clearTimeout)
-  }, [id, valuesKey, inactive])
+    // One schedule per entry: value/variant/layer changes must not restart it.
+  }, [id, inactive])
   return (
     <div
       className="prototype-overlay"

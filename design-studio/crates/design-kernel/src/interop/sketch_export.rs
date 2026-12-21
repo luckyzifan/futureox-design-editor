@@ -181,8 +181,7 @@ pub(super) fn externalize_userinfo_data_images(value: &mut Value, images: &mut E
 }
 
 pub(super) fn sha1_hex(bytes: &[u8]) -> String {
-    use sha1::Digest;
-    hex(&sha1::Sha1::digest(bytes))
+    crate::native_accel::sha1_hex(bytes)
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {

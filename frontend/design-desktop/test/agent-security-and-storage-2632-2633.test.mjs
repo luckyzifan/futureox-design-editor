@@ -157,7 +157,7 @@ test('issue #2632 & #2633: live Rust design-agent enforces loopback auth, blocks
 
     // #2633: customSecrets can be added, preserved when omitted, and cleared with `[]` (including across restart).
     const addedCfg = await host.setConfig({
-      privacy: { enabled: true, customSecrets: ['ACME-CLEAR-SECRET-42'] },
+      privacy: { enabled: true, customSecrets: ['ACME-CLEAR-SECRET-42'], allowlist: ['sk-proj-keep1234567890abcdef1234'] },
     })
     assert.equal(addedCfg.status, 'ok')
     assert.equal(addedCfg.config.privacy.customSecretCount, 1)
@@ -165,6 +165,34 @@ test('issue #2632 & #2633: live Rust design-agent enforces loopback auth, blocks
       const cfgStat = await stat(configPath)
       assert.equal(cfgStat.mode & 0o777, 0o600, `expected 0o600 for config, got ${(cfgStat.mode & 0o777).toString(8)}`)
     }
+
+    // #4489: appending keeps existing secrets and persists the merged list without append instructions.
+    const appendedCfg = await host.setConfig({
+      privacy: { enabled: true, appendCustomSecrets: ['ACME-APPEND-SECRET-88'] },
+    })
+    assert.equal(appendedCfg.status, 'ok')
+    assert.equal(appendedCfg.config.privacy.customSecretCount, 2)
+    const persistedCfg = JSON.parse(await readFile(configPath, 'utf8'))
+    assert.deepEqual(persistedCfg.privacy.customSecrets, ['ACME-CLEAR-SECRET-42', 'ACME-APPEND-SECRET-88'])
+    assert.equal(Object.hasOwn(persistedCfg.privacy, 'appendCustomSecrets'), false)
+    const mergedTest = await host.testPrivacy({
+      text: 'stored ACME-CLEAR-SECRET-42 appended ACME-APPEND-SECRET-88 typed ACME-TYPED-SECRET-77 keep sk-proj-keep1234567890abcdef1234 mask sk-proj-mask1234567890abcdef1234',
+      baseUrl: 'https://api.openai.com/v1',
+      config: {
+        enabled: true,
+        strictEntropy: false,
+        restoreOnReturn: true,
+        skipLocalhost: true,
+        kindActions: {},
+        customSecrets: ['ACME-TYPED-SECRET-77'],
+      },
+    })
+    assert.equal(mergedTest.status, 'ok')
+    assert.equal(mergedTest.maskedText.includes('ACME-CLEAR-SECRET-42'), false)
+    assert.equal(mergedTest.maskedText.includes('ACME-APPEND-SECRET-88'), false)
+    assert.equal(mergedTest.maskedText.includes('ACME-TYPED-SECRET-77'), false)
+    assert.equal(mergedTest.maskedText.includes('sk-proj-keep1234567890abcdef1234'), true)
+    assert.equal(mergedTest.maskedText.includes('sk-proj-mask1234567890abcdef1234'), false)
 
     const clearedCfg = await host.setConfig({
       privacy: { enabled: true, customSecrets: [] },

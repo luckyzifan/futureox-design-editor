@@ -159,6 +159,7 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
       backgroundColor: '#eeeeef', webPreferences: {
         session: configureSession(), preload, sandbox: true, contextIsolation: true, webSecurity: true,
         nodeIntegration: false, webviewTag: false, navigateOnDragDrop: false, devTools: false,
+        v8CacheOptions: 'bypassHeatCheck',
       },
     })
     const state = { ...input, parent: getWindow(), child, ready: false, playbackRequest: 0 }

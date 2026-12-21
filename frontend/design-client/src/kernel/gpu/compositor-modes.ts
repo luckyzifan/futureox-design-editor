@@ -1,4 +1,5 @@
 import type { GpuScene } from './types'
+import { evaluatedGlass } from '../render-dependency'
 
 /** Shader specialization removes unreachable dispatch branches; it never changes the numeric program. */
 export const baseCompositorModes=[1,2,12,15,19,21,23,24,25,26,27,28,29,30]
@@ -53,7 +54,7 @@ function modesForNodes(scene: GpuScene, nodes: GpuScene['nodes'][string][], filt
         if (effect.shadowKnockout && n.shadowPaintAlpha !== undefined) modes.add(63)
       }
       if (effect.kind === 'glass') {
-        if (n.glassShape && effect.glass) modes.add(34)
+        if (n.glassShape && evaluatedGlass(effect)) modes.add(34)
         else { modes.add(9); modes.add(10); modes.add(11) }
       }
       if (effect.kind === 'noise') modes.add(7)

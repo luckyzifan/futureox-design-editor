@@ -604,47 +604,6 @@ fn linux_wenquanyi_file_name_misses_the_family_and_the_png_uses_the_face() {
     );
     assert_ne!(host_png, noto_png);
 }
-#[test]
-fn mac_roman_name_table_accepts_printable_ascii_and_keeps_unicode_priority() {
-    assert_eq!(
-        mac_roman_name_string(1, 0, b"Helvetica"),
-        Some("Helvetica".to_owned())
-    );
-    assert_eq!(mac_roman_name_string(1, 1, b"Helvetica"), None);
-    assert_eq!(mac_roman_name_string(3, 1, b"Helvetica"), None);
-    assert_eq!(mac_roman_name_string(1, 0, b""), None);
-    assert_eq!(mac_roman_name_string(1, 0, b"   "), None);
-    assert_eq!(mac_roman_name_string(1, 0, b"Helv\x00etica"), None);
-    assert_eq!(mac_roman_name_string(1, 0, b"Helv\x1fetica"), None);
-    assert_eq!(mac_roman_name_string(1, 0, b"Helv\x7fetica"), None);
-    assert_eq!(mac_roman_name_string(1, 0, b"Helv\x8eetica"), None);
-    assert_eq!(
-        mac_roman_name_string(1, 0, &[b'A'; 200])
-            .as_ref()
-            .map(String::len),
-        Some(200)
-    );
-    assert_eq!(mac_roman_name_string(1, 0, &[b'A'; 201]), None);
-
-    let records = vec![
-        NameTableRecord {
-            language: 1,
-            name_id: ttf_parser::name_id::FAMILY,
-            unicode: None,
-            mac_roman: Some("Helvetica-French".to_owned()),
-        },
-        NameTableRecord {
-            language: 0,
-            name_id: ttf_parser::name_id::FAMILY,
-            unicode: None,
-            mac_roman: Some("Helvetica".to_owned()),
-        },
-    ];
-    assert_eq!(
-        pick_name_table_value(&records, &[ttf_parser::name_id::FAMILY], true).as_deref(),
-        Some("Helvetica")
-    );
-}
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_helvetica_ttc_platform_one_name_resolves_and_matches_wasm_local_fonts() {
@@ -1516,10 +1475,30 @@ fn versioned_sketch_source_font_aliases_match_installed_weight_without_aliasing_
             .to_string(),
         )
         .unwrap();
-    assert!(engine.fonts.local_face_id("AlibabaPuHuiTi-2-65-Medium").is_some());
-    assert!(engine.fonts.local_face_id("AlibabaPuHuiTi-3-55-Regular").is_some());
-    assert!(engine.fonts.local_face_id("AlibabaPuHuiTi-Italic").is_none());
-    assert!(engine.fonts.local_face_id("AlibabaPuHuiTi-2-85-Bold").is_none());
+    assert!(
+        engine
+            .fonts
+            .local_face_id("AlibabaPuHuiTi-2-65-Medium")
+            .is_some()
+    );
+    assert!(
+        engine
+            .fonts
+            .local_face_id("AlibabaPuHuiTi-3-55-Regular")
+            .is_some()
+    );
+    assert!(
+        engine
+            .fonts
+            .local_face_id("AlibabaPuHuiTi-Italic")
+            .is_none()
+    );
+    assert!(
+        engine
+            .fonts
+            .local_face_id("AlibabaPuHuiTi-2-85-Bold")
+            .is_none()
+    );
 }
 
 #[test]

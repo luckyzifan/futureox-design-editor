@@ -1,5 +1,6 @@
 import { displayedLayerChildren, layerFlowOrder } from './layer-order'
 import { allParents, type ParentMap } from './geometry'
+import { projectedNode } from './immutable-document'
 import type { DesignDocument, DesignNode } from './model'
 
 const boundary = (node: DesignNode) => node.kind === 'frame' || node.kind === 'section' || node.kind === 'group' ||
@@ -17,7 +18,7 @@ export function marqueeScope(document: DesignDocument, page: string, selection: 
   for (let i = 0; i < paths[0].length; i++) {
     const id = paths[0][i]
     if (!paths.every(path => path[i] === id)) break
-    if (boundary(document.nodes[id])) shared = id
+    if (boundary(projectedNode(document, id))) shared = id
   }
   return shared
 }
@@ -28,7 +29,7 @@ export function interactivePath(document: DesignDocument, page: string, id: stri
   const path: string[] = [], seen = new Set<string>()
   let at: string | undefined = id
   while (at && at !== page) {
-    const node = document.nodes[at]
+    const node = projectedNode(document, at)
     if (!node || !node.visible || (!allowLocked && node.locked) || seen.has(at)) return []
     seen.add(at); path.unshift(at); at = parents.get(at)
   }
@@ -43,7 +44,7 @@ export function structuralPath(document: DesignDocument, page: string, id: strin
   const path: string[] = [], seen = new Set<string>()
   let at: string | undefined = id
   while (at && at !== page) {
-    if (!document.nodes[at] || seen.has(at)) return []
+    if (!projectedNode(document, at) || seen.has(at)) return []
     seen.add(at); path.unshift(at); at = parents.get(at)
   }
   return at === page ? path : []
@@ -66,17 +67,17 @@ export function shallowSelectionHit(document: DesignDocument, selection: readonl
   hit: string, path: readonly string[], parents: ParentMap = allParents(document)): string {
   const entered = new Set<string>()
   for (const id of selection) {
-    const node = document.nodes[id]
+    const node = projectedNode(document, id)
     // A selected nested frame/section is entered: its children take the next
     // click. Groups, components and instances still keep their boundary.
     if (node && (node.kind === 'frame' || node.kind === 'section') &&
         !node.component && !node.instance && !node.componentSet) entered.add(id)
     const ancestors: string[] = []
     let at = parents.get(id)
-    while (at && document.nodes[at]) { ancestors.push(at); at = parents.get(at) }
+    while (at && projectedNode(document, at)) { ancestors.push(at); at = parents.get(at) }
     if (!ancestors.some(parent => selection.includes(parent))) ancestors.forEach(parent => entered.add(parent))
   }
-  return path.find((id, depth) => clickBarrier(document.nodes[id], depth) && !entered.has(id)) || hit
+  return path.find((id, depth) => clickBarrier(projectedNode(document, id), depth) && !entered.has(id)) || hit
 }
 
 function groupClickTarget(node: DesignNode): boolean {
@@ -86,15 +87,16 @@ function groupClickTarget(node: DesignNode): boolean {
 }
 export function deeperSelectionHit(document: DesignDocument, selection: readonly string[],
   hit: string, path: readonly string[], parents?: ParentMap, skipGroupLevels = false): string {
-  const chain = path.filter(id => id === hit || boundary(document.nodes[id]))
+  const chain = path.filter(id => id === hit || boundary(projectedNode(document, id)))
   const selected = chain.findIndex(id => selection.includes(id))
   if (selected >= 0) {
-    const chosen = document.nodes[chain[selected]]
+    const chosen = projectedNode(document, chain[selected])
     if (skipGroupLevels && chosen && groupClickTarget(chosen)) return hit
     return chain[Math.min(selected + 1, chain.length - 1)]
   }
   const shallow = shallowSelectionHit(document, selection, hit, path, parents)
-  if (skipGroupLevels && document.nodes[shallow] && groupClickTarget(document.nodes[shallow])) return hit
+  const shallowNode = projectedNode(document, shallow)
+  if (skipGroupLevels && shallowNode && groupClickTarget(shallowNode)) return hit
   if (shallow === hit) return hit
   const at = path.indexOf(shallow)
   return at >= 0 && at + 1 < path.length ? path[at + 1] : shallow
@@ -105,7 +107,7 @@ function ancestorIds(document: DesignDocument, page: string, id: string, parents
   const seen = new Set<string>()
   let at = parents.get(id)
   while (at && at !== page && !seen.has(at)) {
-    if (!document.nodes[at]) return chain
+    if (!projectedNode(document, at)) return chain
     seen.add(at)
     chain.push(at)
     at = parents.get(at)
@@ -128,11 +130,11 @@ export function selectionFamilyIds(document: DesignDocument, id: string,
   parents: ParentMap = allParents(document)): Set<string> {
   const related = new Set<string>()
   let at = parents.get(id)
-  while (at && document.nodes[at]) { related.add(at); at = parents.get(at) }
+  while (at && projectedNode(document, at)) { related.add(at); at = parents.get(at) }
   const stack = [id]
   while (stack.length) {
     const current = stack.pop()!
-    for (const child of document.nodes[current]?.children ?? []) {
+    for (const child of projectedNode(document, current)?.children ?? []) {
       related.add(child)
       stack.push(child)
     }
@@ -141,15 +143,21 @@ export function selectionFamilyIds(document: DesignDocument, id: string,
   return related
 }
 
+function inLayerOrder(document: DesignDocument, id: string): boolean {
+  const node = projectedNode(document, id)
+  return !!node?.visible && !node.locked
+}
+
 function sketchSiblingSelection(document: DesignDocument, page: string, roots: readonly string[],
   parents: ParentMap, forward: boolean): string[] {
   const selected = new Set(roots)
   const targets = new Map<string, string>()
   const pageChildren = document.pages.find(item => item.id === page)?.children ?? []
   for (const parent of new Set(roots.map(id => parents.get(id)!))) {
-    const children = parent === page ? pageChildren : document.nodes[parent].children
-    const order = forward !== layerFlowOrder(document.nodes[parent], true) ? children : [...children].reverse()
-    const eligible = order.filter(id => document.nodes[id]?.visible && !document.nodes[id].locked)
+    const parentNode = projectedNode(document, parent)
+    const children = parent === page ? pageChildren : parentNode.children
+    const order = forward !== layerFlowOrder(parentNode, true) ? children : [...children].reverse()
+    const eligible = order.filter(id => inLayerOrder(document, id))
     if (!eligible.length) continue
     // Tab visits the previous layer in paint order. When the whole level is
     // selected, Sketch restarts with one layer at the far edge.
@@ -157,7 +165,7 @@ function sketchSiblingSelection(document: DesignDocument, page: string, roots: r
     const allSelected = eligible.every(id => selected.has(id))
     for (const id of order) {
       if (selected.has(id)) targets.set(id, next)
-      if (!allSelected && document.nodes[id]?.visible && !document.nodes[id].locked) next = id
+      if (!allSelected && inLayerOrder(document, id)) next = id
     }
   }
   return excludeSelectionAncestors(document, page, roots.flatMap(id => targets.has(id) ? [targets.get(id)!] : []), parents)
@@ -168,7 +176,7 @@ function sketchSiblingSelection(document: DesignDocument, page: string, roots: r
  * https://www.sketch.com/docs/designing/layer-basics/grouping-layers/ */
 export function sketchDeleteSuccessor(document: DesignDocument, page: string, deletedIds: readonly string[],
   parents: ParentMap = allParents(document)): string[] {
-  const removing = new Set(deletedIds.filter(id => document.nodes[id]))
+  const removing = new Set(deletedIds.filter(id => projectedNode(document, id)))
   for (const id of [...removing]) {
     let at = parents.get(id)
     const seen = new Set<string>()
@@ -186,7 +194,7 @@ export function sketchDeleteSuccessor(document: DesignDocument, page: string, de
     const parent = parents.get(id)
     if (!parent || seenParents.has(parent)) continue
     seenParents.add(parent)
-    const owner = document.nodes[parent]
+    const owner = projectedNode(document, parent)
     const stored = owner ? owner.children : document.pages.find(item => item.id === parent)?.children
     if (!stored) continue
     // Layers always passes visual flow, so a freeform group is front-to-back.
@@ -194,7 +202,7 @@ export function sketchDeleteSuccessor(document: DesignDocument, page: string, de
     let last = -1
     for (let index = 0; index < order.length; index++) if (removing.has(order[index])) last = index
     if (last < 0) continue
-    const keep = (candidate: string) => !!document.nodes[candidate] && !removing.has(candidate)
+    const keep = (candidate: string) => !!projectedNode(document, candidate) && !removing.has(candidate)
     let next: string | undefined
     for (let index = last + 1; index < order.length; index++) if (keep(order[index])) { next = order[index]; break }
     if (!next) for (let index = last - 1; index >= 0; index--) if (keep(order[index])) { next = order[index]; break }
@@ -214,16 +222,16 @@ export function navigateSelection(document: DesignDocument, page: string, select
     // layer list paints, which follows layout flow and front-to-back order.
     const order = (sketch ? children : displayedLayerChildren(undefined, children, true)).filter(canvasEligible)
     const edge = action === 'next' ? order[0] : order.at(-1)
-    return edge && (sketch || document.nodes[edge]) ? [edge] : null
+    return edge && (sketch || projectedNode(document, edge)) ? [edge] : null
   }
   // Shift+Return may start from a hidden or locked layer selected in the tree.
   // A hidden or locked ancestor still blocks the climb.
   const canClimb = (id: string) => {
-    if (!document.nodes[id]) return false
+    if (!projectedNode(document, id)) return false
     const seen = new Set<string>()
     let at = parents.get(id)
     while (at && at !== page) {
-      const parent = document.nodes[at]
+      const parent = projectedNode(document, at)
       if (!parent || !parent.visible || parent.locked || seen.has(at)) return false
       seen.add(at)
       at = parents.get(at)
@@ -241,8 +249,8 @@ export function navigateSelection(document: DesignDocument, page: string, select
     if (action === 'children') {
       // Mac desktop Figma Return selects every direct child, front to back,
       // including visibility-off and locked children. Storage is back to front.
-      const children = [...document.nodes[id].children].reverse().filter(child =>
-        !!document.nodes[child] && parents.get(child) === id)
+      const children = [...projectedNode(document, id).children].reverse().filter(child =>
+        !!projectedNode(document, child) && parents.get(child) === id)
       if (children.length) { consumed = true; return children }
       return [id]
     }
@@ -252,11 +260,12 @@ export function navigateSelection(document: DesignDocument, page: string, select
       return [id]
     }
     const parent = parents.get(id)
-    const stored = document.nodes[parent || '']?.children ||
+    const parentNode = projectedNode(document, parent || '')
+    const stored = parentNode?.children ||
       document.pages.find(value => value.id === parent)?.children || []
     // Tab follows the layer list: layout flow when the container has it,
     // otherwise front-to-back storage.
-    const siblings = displayedLayerChildren(document.nodes[parent || ''], stored, true).filter(canvasEligible)
+    const siblings = displayedLayerChildren(parentNode, stored, true).filter(canvasEligible)
     const at = siblings.indexOf(id)
     if (at < 0 || siblings.length < 2) return [id]
     consumed = true

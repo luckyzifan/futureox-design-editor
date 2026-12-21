@@ -8,7 +8,6 @@ use crate::scene::{Document, Node, Stroke};
 use crate::stroke::Marker;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-
 fn property_value(kind: &PropertyKind, value: &Value) -> Option<Value> {
     match kind {
         PropertyKind::Boolean => value.get("boolValue").filter(|v| v.is_boolean()).cloned(),
@@ -348,7 +347,6 @@ fn binding_path(field: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-
 enum Consumption {
     Paths(Vec<String>),
     Unsupported,
@@ -3493,6 +3491,8 @@ pub(super) fn import(
                             unsupported.insert("arcData".into());
                         }
                     }
+                    "prototypeInteractions" if value.is_array() => { fields.insert(key.clone(), value.clone()); }
+                    "prototypeInteractions" => { unsupported.insert(key.clone()); }
                     "name" | "visible" | "locked" | "mask" => {
                         unsupported.insert(key.clone());
                     }

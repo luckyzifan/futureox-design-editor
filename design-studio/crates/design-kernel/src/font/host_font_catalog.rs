@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashMap;
 
 impl Fonts {
     /// Enable locally owned UI glyphs for the native desktop rendering lanes.

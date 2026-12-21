@@ -348,6 +348,7 @@ pub const FIELDS: &[&str] = &[
     "variableModes",
     "bindings",
     "styleRefs",
+    "prototypeInteractions",
     "booleanOperation",
     "maskType",
     "name",
@@ -389,6 +390,7 @@ pub const FIELDS: &[&str] = &[
     "clip",
     "mask",
     "repeat",
+    "spatial",
 ];
 fn valid_key(s: &str) -> bool {
     !s.is_empty()
@@ -1296,6 +1298,10 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
             "repeat" => {
                 n.repeat = Option::<Box<crate::repeat::Repeat>>::deserialize(v).map_err(err)?;
             }
+            "spatial" => {
+                n.spatial =
+                    Option::<Box<crate::spatial::SpatialEffects>>::deserialize(v).map_err(err)?;
+            }
             _ => {}
         }
     }
@@ -1596,6 +1602,21 @@ impl Builder<'_> {
         fields: Option<&BTreeMap<String, Value>>,
         inherited_modes: &Modes,
     ) -> Result<Modes, String> {
+        let predicted_modes = match fields.and_then(|fields| fields.get("variableModes")) {
+            Some(value) => {
+                BTreeMap::<String, String>::deserialize(value).map_err(|e| e.to_string())?
+            }
+            None => n.variable_modes.clone(),
+        };
+        let predicted = inherited_modes.with(&predicted_modes);
+        let binding_mask = fields.map(|fields| {
+            crate::design_system::override_binding_mask(
+                n,
+                fields,
+                self.source.design_system.as_ref(),
+                &predicted,
+            )
+        });
         apply_fields(n, fields)?;
         let modes = inherited_modes.with(&n.variable_modes);
         // Every materialization must resolve in its own effective ancestry,
@@ -1606,6 +1627,11 @@ impl Builder<'_> {
             n,
             &modes,
             |field| fields.is_some_and(|fields| fields.contains_key(field)),
+            |path| {
+                binding_mask
+                    .as_ref()
+                    .is_some_and(|mask| mask.contains(path))
+            },
             self.styles,
             true,
         )?;
@@ -1726,6 +1752,64 @@ impl Builder<'_> {
             template_keys,
             &spec.component_id,
         )?;
+        let root_key = qualify(prefix, "$root");
+        // componentOverrides.* bindings resolve the instance's property values
+        // before bound overrides project those values onto target layers. The
+        // placement, its $root override and any outer ancestor override can
+        // each carry the binding map.
+        let mut early_mode_map = template.variable_modes.clone();
+        early_mode_map.extend(placement.variable_modes.clone());
+        for fields in [
+            actual.overrides.get("$root"),
+            actual.overrides.get(&root_key),
+            outer.get(&root_key),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(modes) = fields.get("variableModes") {
+                early_mode_map =
+                    BTreeMap::<String, String>::deserialize(modes).map_err(|e| e.to_string())?;
+            }
+        }
+        let early_modes = inherited_modes.with(&early_mode_map);
+        let mut early_bindings: Vec<&BTreeMap<String, String>> = Vec::new();
+        if !placement.bindings.is_empty() {
+            early_bindings.push(&placement.bindings);
+        }
+        for fields in [
+            actual.overrides.get("$root"),
+            actual.overrides.get(&root_key),
+            outer.get(&root_key),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(bindings) = fields.get("bindings") {
+                let parsed: BTreeMap<String, String> =
+                    Deserialize::deserialize(bindings).map_err(|e| e.to_string())?;
+                for (path, id) in &parsed {
+                    crate::design_system::apply_component_override_binding(
+                        self.source.design_system.as_ref(),
+                        &early_modes,
+                        path,
+                        id,
+                        &mut actual.property_values,
+                    )?;
+                }
+            }
+        }
+        for bindings in &early_bindings {
+            for (path, id) in *bindings {
+                crate::design_system::apply_component_override_binding(
+                    self.source.design_system.as_ref(),
+                    &early_modes,
+                    path,
+                    id,
+                    &mut actual.property_values,
+                )?;
+            }
+        }
         let mut overrides = bound_overrides(
             self.source,
             template_keys,
@@ -1744,6 +1828,27 @@ impl Builder<'_> {
             merge(&mut overrides, &local);
         }
         merge(&mut overrides, outer);
+        if !placement.bindings.is_empty() {
+            let mut merged = match overrides
+                .get(&root_key)
+                .and_then(|fields| fields.get("bindings"))
+            {
+                Some(Value::Object(map)) => map.clone(),
+                Some(_) => return Err("Invalid instance override".into()),
+                None => template
+                    .bindings
+                    .iter()
+                    .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                    .collect(),
+            };
+            for (key, value) in &placement.bindings {
+                merged.insert(key.clone(), Value::String(value.clone()));
+            }
+            overrides
+                .entry(root_key.clone())
+                .or_default()
+                .insert("bindings".into(), Value::Object(merged));
+        }
         for (id, roots) in &actual.slot_contents {
             let slot = component.slots.get(id).ok_or("Unknown content slot")?;
             self.slots
@@ -1902,6 +2007,12 @@ impl Builder<'_> {
                 self.source.design_system.as_ref(),
                 &mut visible_placement,
                 &modes,
+                |field| {
+                    field != "visible"
+                        || overrides
+                            .get(&qualify(prefix, "$root"))
+                            .is_some_and(|f| f.contains_key("visible"))
+                },
                 |field| {
                     field != "visible"
                         || overrides
@@ -2193,15 +2304,18 @@ pub(crate) fn resolve_roots_budgeted(
         .nodes
         .values()
         .filter(|n| {
-            n.component
-                .as_ref()
-                .is_some_and(|c| !c.properties.is_empty())
+            n.component.as_ref().is_some_and(|c| !c.properties.is_empty())
+                || validated.sets.get(n.id.as_str()).is_some_and(|set| {
+                    !set.component_set_properties.is_empty()
+                })
         })
         .map(|n| n.id.as_str())
         .collect();
     for id in definitions {
         let keys = &validated.templates[id];
-        let properties = &doc.nodes[id].component.as_ref().unwrap().properties;
+        // Set-level definitions are authoritative across variants; each variant
+        // resolves its own target keys and must also receive the default value.
+        let properties = effective_properties_with_template(doc, &validated.sets, keys, id)?;
         for p in properties.values() {
             if p.unbound {
                 continue;

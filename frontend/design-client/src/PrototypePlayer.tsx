@@ -316,6 +316,7 @@ export function PrototypePlayer({
     }
   }, [sketch, native, inline, hideToolbar, showSidebar])
   const [state, setState] = useState(() => initialPrototype(liveDocument, openingStart, startPage, sketch)),
+    [restartEpoch, setRestartEpoch] = useState(0),
     [flowStart, setFlowStart] = useState(openingStart),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
@@ -636,11 +637,13 @@ export function PrototypePlayer({
     ? Math.max(140, inlineSize.height - 56 - devicePadH)
     : Math.max(120, viewport.height - devicePadH)
   const fitWidth = viewport.width / Math.max(1, screen.width)
+  const previewFrameWidth = device.id === 'none' ? frame.width : device.width
+  const previewFrameHeight = device.id === 'none' ? frame.height : device.height
   const figmaMetrics = sketch
     ? null
     : computeFigmaPreviewMetrics({
-        frameWidth: frame.width,
-        frameHeight: frame.height,
+        frameWidth: previewFrameWidth,
+        frameHeight: previewFrameHeight,
         stageWidth: figmaStageW,
         stageHeight: figmaStageH,
         scaleMode: responsive && inline ? 'actual' : figmaScaleMode,
@@ -751,13 +754,18 @@ export function PrototypePlayer({
     return `${x}%,${y}%`
   }
   const dir = transitionDir(state.transitionStyle)
-  const isOutOnly = !!state.transitionStyle && (state.transitionStyle.startsWith('move-out-') || state.transitionStyle.startsWith('slide-out-'))
-  const isPush = !!state.transitionStyle?.startsWith('push-')
+  const style = state.transitionStyle ?? ''
+  const isSlideIn = style.startsWith('slide-') && !style.startsWith('slide-out-')
+  const isMoveIn = style.startsWith('move-in-')
+  const isOutOnly = style.startsWith('move-out-') || style.startsWith('slide-out-')
+  const isPush = style.startsWith('push-')
+  // Slide-in names its origin edge; move-in and push name the motion direction.
   const slideOffset = animateBaseScreen && directionalTransition && progress < 1 && !isOutOnly
-    ? dirVec(dir, 1 - slideProgress)
+    ? (isSlideIn ? dirVec(dir, 1 - slideProgress)
+      : (isMoveIn || isPush) ? dirVec(dir, slideProgress - 1) : '0%,0%')
     : '0%,0%'
   const previousOffset = animateBaseScreen && directionalTransition && progress < 1 && (isOutOnly || isPush)
-    ? dirVec(dir, isPush ? -slideProgress : slideProgress)
+    ? dirVec(dir, slideProgress)
     : '0%,0%'
   const previous = useMemo(()=> {
     if (state.transitionFrom && settled.nodes[state.transitionFrom]) {
@@ -1271,7 +1279,8 @@ export function PrototypePlayer({
         if (e.trigger === 'after-delay')
           timers.push(window.setTimeout(() => dispatchRef.current(id, e.trigger, e), e.delayMs || 0))
     return () => timers.forEach(clearTimeout)
-  }, [current, valuesKey])
+    // One schedule per entry: value/variant/layer changes must not restart it.
+  }, [current, state.navigation?.serial, restartEpoch])
   useEffect(() => {
     if (!state.scrollTarget) return
     const target = entries.find((e) => e.id === state.scrollTarget)
@@ -1356,6 +1365,8 @@ export function PrototypePlayer({
     [doc, current, scrollX, scrollY, scrolls, sketch],
   )
   const fixedIds = useMemo(() => new Set(fixedViews?.ids ?? []), [fixedViews])
+  const fixedEntries = useMemo(() => fixedViews ? scene(fixedViews.fixed, page.id) : null, [fixedViews, page.id])
+  const fixedEntryTable = useMemo(() => fixedEntries ? new Map(fixedEntries.map(item => [item.id, item])) : undefined, [fixedEntries])
   const stickyBase = fixedViews?.main ?? visibleDoc
   const stickySplit = useMemo(
     () => (scrollX || scrollY) ? prototypeStickySplit(doc, stickyBase, current) : null,
@@ -1383,10 +1394,11 @@ export function PrototypePlayer({
       const hit = layer.layers.find(item => item.id === id && (item.id === layer.id || item.ancestors.includes(layer.id)))
       if (hit) return { ...hit.bounds, x: x + hit.bounds.x - layer.box.x, y: y + hit.bounds.y - layer.box.y }
     }
-    const bounds = descendants.has(id) && entries.find(e => e.id === id)?.bounds
+    const fixed = fixedIds.has(id)
+    const bounds = descendants.has(id) ? (fixed ? fixedEntryTable?.get(id)?.bounds : entries.find(e => e.id === id)?.bounds) : undefined
     if (bounds) return { ...bounds,
-      x: bounds.x - frame.x - (fixedIds.has(id) ? 0 : scrollPosition.left / zoom),
-      y: bounds.y - frame.y - (fixedIds.has(id) ? 0 : scrollPosition.top / zoom) }
+      x: bounds.x - frame.x - (fixed ? 0 : scrollPosition.left / zoom),
+      y: bounds.y - frame.y - (fixed ? 0 : scrollPosition.top / zoom) }
   }
   if (sketch) for (const layer of visibleOverlays) {
     const position = state.overlayPositions?.[layer.index]
@@ -1478,6 +1490,7 @@ export function PrototypePlayer({
     setNestedOffsets({})
     setVideoAsset(null)
     setState(nextState)
+    setRestartEpoch(epoch => epoch + 1)
     setError('')
     scroll.current?.scrollTo(0, 0)
     setScrollPosition({ left: 0, top: 0 })
@@ -2234,12 +2247,12 @@ export function PrototypePlayer({
               return [...stickyVideos, ...stickyHotspots]
             })}
           </div>}
-          {fixedViews && <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2 }}>
+          {fixedViews && <div data-testid="prototype-fixed-layer" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2 }}>
             <div aria-hidden="true" style={{ position: 'absolute', inset: 0 }}>
               <StillFrame document={fixedViews.fixed} pageId={page.id} width={width} height={height}
                 x={-frame.x * zoom} y={-frame.y * zoom} zoom={zoom} />
             </div>
-            {entries
+            {(fixedEntries ?? [])
               .filter((e) => {
                 if (!fixedIds.has(e.id)) return false
                 const node = doc.nodes[e.id]
@@ -2260,15 +2273,15 @@ export function PrototypePlayer({
                     height={Math.max(1, node.height)}
                     transform={`matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - frame.x) * zoom},${(m[5] - frame.y) * zoom})`}
                     opacity={computeEffectiveLayerOpacity(doc, e, current, fill.opacity)}
-                    clipPath={computeVideoLocalClipPath(doc, entryTable, e, current, nested.ranges)}
+                    clipPath={computeVideoLocalClipPath(doc, fixedEntryTable ?? entryTable, e, current, nested.ranges)}
                     radii={node.radii}
                     runtime={state.mediaRuntime?.[e.id]}
                     onRuntimeSync={syncVideoRuntime}
                   />
                 )
               })}
-            {entries
-              .filter((e) => fixedIds.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
+            {(fixedEntries ?? [])
+              .filter((e) => fixedIds.has(e.id) && doc.nodes[e.id]?.visible !== false && effectivePrototypeInteractions(doc, e.id).length > 0)
               .map((e) => (
                 <button
                   type="button"
@@ -2300,9 +2313,17 @@ export function PrototypePlayer({
             // outside closes); a deleted default binding must not disable it.
             const closeOutside = sketch ? overlay?.interaction === 1 : (position?.closeOnOutsideClick !== undefined ? position.closeOnOutsideClick === true : (authoredOverlayBackdrop?.closeOnOutsideClick ?? true))
             const anchored = placed.find(p => p.layer.index === index)
-            const left = anchored ? anchored.x * zoom : origin === 'manual' ? (position?.x || 0) * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
+            const triggerAnchor = (position?.triggerId ? overlayAnchor(position.triggerId) : undefined) ??
+              (position?.triggerAnchor ? {
+                ...position.triggerAnchor,
+                x: position.triggerAnchor.x - (position.triggerId && fixedIds.has(position.triggerId) ? 0 : scrollPosition.left / zoom),
+                y: position.triggerAnchor.y - (position.triggerId && fixedIds.has(position.triggerId) ? 0 : scrollPosition.top / zoom),
+              } : undefined)
+            const manualX = (triggerAnchor?.x ?? 0) + (position?.x || 0)
+            const manualY = (triggerAnchor?.y ?? 0) + (position?.y || 0)
+            const left = anchored ? anchored.x * zoom : origin === 'manual' ? manualX * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
               ? width - box.width * zoom - padding : (width - box.width * zoom) / 2
-            const top = anchored ? anchored.y * zoom : origin === 'manual' ? (position?.y || 0) * zoom : origin.startsWith('top') ? padding : origin.startsWith('bottom')
+            const top = anchored ? anchored.y * zoom : origin === 'manual' ? manualY * zoom : origin.startsWith('top') ? padding : origin.startsWith('bottom')
               ? height - box.height * zoom - padding : (height - box.height * zoom) / 2
             return (
             <div
@@ -2333,7 +2354,7 @@ export function PrototypePlayer({
             >
               <div style={{ position: 'absolute', left, top, pointerEvents: position?.sketchHold ? 'none' : 'auto' }}>
                 <Overlay sketch={sketch} motion={position?.motion} doc={doc} id={id} pageId={pageId}
-                  entries={layers} box={box} zoom={zoom} valuesKey={valuesKey}
+                  entries={layers} box={box} zoom={zoom}
                   mediaRuntime={state.mediaRuntime} onRuntimeSync={syncVideoRuntime}
                   inactive={blockers.some(layer => layer.index > index)} blocked={owner => blockedOwner(owner, index)}
                   dispatch={dispatch} hotspotEvents={hotspotEvents} />

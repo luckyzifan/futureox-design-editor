@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { blank, defaultLayout, node, paint, validateDocument } from './model'
-import { createClip, recordKeyframe, pruneAnimations, PlaybackClock, easeInOut } from './animation'
+import { createClip, recordKeyframe, pruneAnimations, PlaybackClock, easeInOut, sampleEasing, sampleTrackPose, type AnimationTrack, type Pose } from './animation'
 test('whole-board motion records selected roots without thousands of static descendant tracks', () => {
   const d = blank(), roots = Array.from({ length: 3 }, () => node('frame'))
   for (const root of roots) {
@@ -80,4 +80,34 @@ test('playback pause, seek, resume and speed changes preserve absolute elapsed t
   c.pause(1400)
   expect(c.value(2000)).toBe(325)
   expect(() => c.speed(0, 0)).toThrow()
+})
+
+test('spring easing blends to the endpoint continuously like the kernel', () => {
+  const easing = { kind: 'spring' as const, mass: 1, stiffness: 170, damping: 18, velocity: 0 }
+  expect(sampleEasing(easing, 0.5, 100)).toBeCloseTo(0.4319290519905274, 9)
+  expect(sampleEasing(easing, 0.999, 100)).toBeCloseTo(0.9988541509445897, 9)
+  expect(Math.abs(sampleEasing(easing, 0.999, 100) - 1)).toBeLessThan(0.01)
+})
+test('spatial pose interpolation preserves 3D extrusion while tweening', () => {
+  const base: Pose = {
+    kind: 'rectangle', transform: [1, 0, 0, 1, 0, 0], width: 40, height: 40,
+    opacity: 1, radii: [0, 0, 0, 0], smoothing: 0, fills: [], strokes: [], effects: [],
+  }
+  const pose = (rotateY: number, extrusion: { depth: number; color: string; lighting: number }) => ({
+    rotateX: 0, rotateY, rotateZ: 0, depth: 0, origin: [0.5, 0.5] as [number, number],
+    backfaceVisible: true, visible: true, extrusion,
+  })
+  const track: AnimationTrack = {
+    nodeId: 'n', rotationTurns: 0,
+    keyframes: [
+      { timeMs: 0, easing: { kind: 'linear' }, value: { ...base, spatial: pose(0, { depth: 10, color: '#336699', lighting: 0.5 }) } },
+      { timeMs: 1000, easing: { kind: 'linear' }, value: { ...base, spatial: pose(90, { depth: 40, color: '#112233', lighting: 0.8 }) } },
+    ],
+  }
+  const early = sampleTrackPose(track, 250)
+  expect(early.spatial?.rotateY).toBeCloseTo(22.5, 6)
+  expect(early.spatial?.extrusion).toEqual({ depth: 10, color: '#336699', lighting: 0.5 })
+  const late = sampleTrackPose(track, 750)
+  expect(late.spatial?.rotateY).toBeCloseTo(67.5, 6)
+  expect(late.spatial?.extrusion).toEqual({ depth: 40, color: '#112233', lighting: 0.8 })
 })

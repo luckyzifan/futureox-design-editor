@@ -542,13 +542,23 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       }, '分割路径段')
     }
     const deleteHeal = () => {
-      if (!activeVertices.length || state.busy || editor.interactionActive) return
+      if (!activeVertices.length || state.busy || editor.interactionActive || !net) return
       close.current()
-      editor.update([vectorTarget.nodeId], target => {
-        const network = target.network ?? editablePointNetwork(target, !figma)
-        for (const vid of activeVertices) deleteAndHealVertex(network, vid)
-        if (!target.network) Object.assign(target, pointNetworkPatch(target, network))
-      }, '删除并修复路径')
+      // Clone the plain graph before entering the Immer draft: an update draft
+      // Proxy cannot be structured-cloned, and the pure heal helper returns a
+      // new graph rather than mutating its input.
+      let network = structuredClone(net)
+      const ids = activeVertices.filter(vid => network.vertices.some(vertex => vertex.id === vid))
+      if (!ids.length) return
+      for (const vid of ids) network = deleteAndHealVertex(network, vid)
+      if (!network.vertices.length) {
+        editor.removeNodes([vectorTarget.nodeId], '删除并修复路径')
+      } else {
+        editor.update([vectorTarget.nodeId], target => {
+          if (!target.network) Object.assign(target, pointNetworkPatch(target, network))
+          else target.network = network
+        }, '删除并修复路径')
+      }
       editor.set({ editingVertex: null, editingVertices: [] })
     }
     const canOpen = canOpenSelectionPath(editor)

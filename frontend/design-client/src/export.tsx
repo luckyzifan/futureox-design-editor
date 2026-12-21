@@ -8,6 +8,7 @@ import { expandRepeats, repeatSourceId, hasRepeats } from './repeat-transforms'
 import { prunePrototypeReferences } from './prototype'
 import { roundSvgCoordinates } from './export-options'
 import { exportFileName, filename } from './export-names'
+import { AVIF_P3_UNSUPPORTED, detectPngColorSpaceTag } from './export-transcode'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Scene } from './Renderer'
 import {compatibleRamps, type CompatibleRamps} from './svg-perceptual'
@@ -184,20 +185,79 @@ function closeVectorExportSnapshot(shifted: DesignDocument, repeatedVisual: bool
   if (rewritten) shifted.nodes = next
 }
 /** A slice owns only the layers that intersect its explicit viewport. Page
- * siblings outside the slice must not be serialized or veto vector export. */
-function sliceVectorSnapshot(doc: DesignDocument, pageId: string, slice: Bounds, repeatedVisual: boolean) {
+ * siblings outside the slice must not be serialized or veto vector export.
+ * Ancestors of an intersecting overflow child stay in the snapshot (with only
+ * their relevant children) so world transforms, clipping, opacity and group
+ * scoping survive instead of promoting a child with its local transform. */
+function sliceVectorSnapshot(
+  doc: DesignDocument,
+  pageId: string,
+  slice: Bounds,
+  repeatedVisual: boolean,
+  groupNodeId?: string,
+) {
   const page = doc.pages.find((candidate) => candidate.id === pageId)
   if (!page) throw new Error('导出页面不存在')
   const entries = scene(doc, pageId)
-  const inside = new Set(entries.filter((entry) => intersectBounds(entry.bounds, slice)).map((entry) => entry.id))
-  const roots = entries.filter((entry) => inside.has(entry.id) && !entry.ancestors.some((id) => inside.has(id)))
+  const inside = entries.filter((entry) => {
+    const node = doc.nodes[entry.id]
+    if (!node || node.kind === 'slice') return false
+    if (groupNodeId && entry.id !== groupNodeId && !entry.ancestors.includes(groupNodeId)) return false
+    return intersectBounds(entry.bounds, slice) !== null
+  })
+  const keep = new Set<string>()
+  const addAncestors = (entry: SceneEntry) => {
+    for (const ancestor of entry.ancestors) keep.add(ancestor)
+  }
+  for (const entry of inside) {
+    keep.add(entry.id)
+    addAncestors(entry)
+  }
+  // Masks and boolean operands are parts of a kept appearance even when their
+  // own bounds do not intersect the viewport.
+  const addSubtree = (id: string) => {
+    const node = doc.nodes[id]
+    if (!node || keep.has(id)) return
+    keep.add(id)
+    for (const childId of node.children) addSubtree(childId)
+  }
+  const pending = [...keep]
+  while (pending.length) {
+    const id = pending.pop()
+    if (id === undefined) continue
+    const node = doc.nodes[id]
+    if (!node) continue
+    if (node.booleanOperation) {
+      for (const childId of node.children) addSubtree(childId)
+    }
+    if (maskChild(doc, node)) {
+      for (const childId of node.children) {
+        if (doc.nodes[childId]?.mask && !keep.has(childId)) {
+          addSubtree(childId)
+        }
+      }
+    }
+    // A kept container may supply a sibling mask for its kept children.
+    for (const childId of node.children) {
+      if (keep.has(childId)) continue
+      if (doc.nodes[childId]?.mask) addSubtree(childId)
+    }
+  }
+  const nodes = { ...doc.nodes }
+  for (const id of keep) {
+    const node = doc.nodes[id]
+    if (!node) continue
+    const children = node.children.filter((childId) => keep.has(childId))
+    if (children.length !== node.children.length) nodes[id] = { ...node, children }
+  }
+  const roots = page.children.filter((id) => keep.has(id))
   const snapshot: DesignDocument = {
     ...doc,
     // Other pages are not part of this slice; keeping them would leave their
     // children pointing at nodes pruned below, failing document validation.
     pages: doc.pages.filter((candidate) => candidate.id === pageId)
-      .map((candidate) => ({ ...candidate, children: roots.map((entry) => entry.id) })),
-    nodes: { ...doc.nodes },
+      .map((candidate) => ({ ...candidate, children: roots })),
+    nodes,
   }
   closeVectorExportSnapshot(snapshot, repeatedVisual, pageId)
   return snapshot
@@ -778,7 +838,12 @@ function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps,scene
  * vocabulary cannot express the document's compositing contract. */
 export async function exportVisualSvg(doc: DesignDocument, pageId: string, scale = 2) {
   const issues = svgExportIssues(doc, pageId)
-  if (!issues.length) return exportImage(doc, pageId, 'svg', 1)
+  // Projected 3D materials (blends, strokes, extrusions and shared depth) have
+  // no lossless SVG vector form. Embed the exact CPU reference instead of
+  // letting the strict vector writer silently flatten or reject them.
+  const spatialRaster = requiresSpatialRaster(doc, exportSpatialScope(doc, pageId, { kind: 'page' }))
+  if (!issues.length && !spatialRaster) return exportImage(doc, pageId, 'svg', 1)
+  if (!issues.length) issues.push('投影 3D 材质')
   const asset = await exportImage(
     doc,
     pageId,
@@ -820,7 +885,7 @@ function svgSourceFromAuthored(
 ) {
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
   if (targetRequiresSpatialRaster(authored, exportSpatialScope(authored, pageId, target)))
-    throw new Error('3D 混色和投影描边请用 PNG 或保留视觉效果的 SVG 导出')
+    throw new Error('3D 混色、挤出和投影描边请用 PNG 或保留视觉效果的 SVG 导出')
   // Slices always keep their explicit viewport in a Sketch SVG.
   const trim = target.kind === 'selection' && target.nodeIds.length === 1 &&
     !!authored.nodes[target.nodeIds[0]] && sketchTrimsExport(authored, authored.nodes[target.nodeIds[0]])
@@ -829,7 +894,10 @@ function svgSourceFromAuthored(
   const axes = exportAxes(doc, pageId, target)
   if (axes?.transform) doc = projectExportAxes(doc, pageId, axes.transform)
   let b = axes?.transform && target.kind !== 'slice' ? axes.bounds : targetBoundsWithCache(doc, pageId, target, sessionScenes)
-  if (target.kind === 'slice') doc = sliceVectorSnapshot(doc, pageId, target.bounds, hasRepeats(authored))
+  if (target.kind === 'slice') {
+    const groupNodeId = target.exportGroupContentsOnly && target.groupNodeId ? target.groupNodeId : undefined
+    doc = sliceVectorSnapshot(doc, pageId, target.bounds, hasRepeats(authored), groupNodeId)
+  }
   const clip = sketchSiblingClip(doc, target)
   if (clip === 'complex') throw new Error('SVG 暂不能保留此图层的 Sketch 蒙版，请导出 PNG')
   if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
@@ -868,11 +936,13 @@ function svgSourceFromAuthored(
     if (target.exportGroupContentsOnly && target.groupNodeId) {
       const groupEntry = scene(doc, pageId).find(entry => entry.id === target.groupNodeId)
       const page = doc.pages.find(p => p.id === pageId)!
-      if (groupEntry) {
-        doc = { ...doc, pages: [{ ...page, children: [groupEntry.id] }], nodes: { ...doc.nodes } }
-        doc.nodes[groupEntry.id] = { ...doc.nodes[groupEntry.id], transform: [...groupEntry.matrix] }
-        closeVectorExportSnapshot(doc, hasRepeats(authored), pageId)
+      doc = {
+        ...doc,
+        pages: [{ ...page, children: groupEntry ? [groupEntry.id] : [] }],
+        nodes: { ...doc.nodes },
       }
+      if (groupEntry) doc.nodes[groupEntry.id] = { ...doc.nodes[groupEntry.id], transform: [...groupEntry.matrix] }
+      closeVectorExportSnapshot(doc, hasRepeats(authored), pageId)
     }
     if (target.backgroundColor) {
       doc = withExportBackdrop(doc, pageId, b, target.backgroundColor).doc
@@ -1005,6 +1075,7 @@ export type ExportSession = {
 /** Fail-closed AVIF encoder built on top of the exact CPU PNG reference bytes.
  * Never silently substitutes PNG bytes when the host lacks native AVIF encoding. */
 export async function encodePngBytesToAvifBlob(pngBytes: Uint8Array): Promise<Blob> {
+  if (detectPngColorSpaceTag(pngBytes) === 'display-p3') throw new Error(AVIF_P3_UNSUPPORTED)
   if (typeof createImageBitmap !== 'function') {
     throw new Error('当前运行环境不支持 AVIF 编码，请导出 PNG 或 WebP')
   }
@@ -1136,6 +1207,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
   ) => {
     if (format !== 'png' && format !== 'avif' && colorOutput && colorOutput.space !== 'srgb' && colorOutput.space !== 'display-p3')
       throw new Error('JPEG、WebP、TIFF、HEIC 与 PDF 只标记 sRGB 或 Display P3；其他色彩空间请导出 PNG')
+    if (format === 'avif' && colorOutput?.space === 'display-p3') throw new Error(AVIF_P3_UNSUPPORTED)
     assertActive()
     if (!scales.length || scales.length > 16 || new Set(scales).size !== scales.length)
       throw new Error('请选择 1–16 个不重复的导出倍率')
@@ -1289,7 +1361,10 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     doc = cachedProjectAxes(doc, pageId, axes?.transform)
     // Slices serialize only their intersecting subtree and are re-rooted at
     // their own origin, exactly like the SVG path.
-    if (target.kind === 'slice') doc = sliceVectorSnapshot(doc, pageId, target.bounds, repeatedVisual)
+    if (target.kind === 'slice') {
+      const groupNodeId = target.exportGroupContentsOnly && target.groupNodeId ? target.groupNodeId : undefined
+      doc = sliceVectorSnapshot(doc, pageId, target.bounds, repeatedVisual, groupNodeId)
+    }
     const issues = pdfVectorIssues(doc, pageId, target)
     if (issues.includes('扩展 sRGB 预览'))
       throw new Error('矢量 PDF 无法保留扩展 sRGB 分量。请导出 Sketch 保留原始数值。')
@@ -1325,7 +1400,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       // terminate earlier page-level masks even when hidden.
       : page.children.filter(id => doc.nodes[id].visible || (doc.nodes[id].mask && doc.nodes[id].maskType === 'shape') || doc.nodes[id].maskChain === 'break')
         .map(id => ({id, matrix:doc.nodes[id].transform}))
-    if (selected && !roots.length) throw new Error('请选择当前页面的可见图层')
+    if (selected && !roots.length && target.kind === 'selection') throw new Error('请选择当前页面的可见图层')
     let shifted: DesignDocument = {
       ...doc,
       pages: [{ ...page, children: roots.map((entry) => entry.id) }],

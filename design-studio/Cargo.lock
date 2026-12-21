@@ -817,6 +817,7 @@ dependencies = [
  "futureox-design-foundation",
  "futureox-design-geometry",
  "futureox-design-native-accel",
+ "futureox-design-noise",
  "futureox-design-text",
  "image",
  "moxcms",
@@ -833,6 +834,7 @@ dependencies = [
  "cc",
  "futureox-design-foundation",
  "half",
+ "sha1",
  "sha2",
  "unicode-segmentation",
 ]
@@ -874,11 +876,13 @@ dependencies = [
 name = "futureox-design-text"
 version = "0.1.0"
 dependencies = [
+ "futureox-design-native-accel",
  "harfrust",
  "skrifa",
  "ttf-parser",
  "unicode-linebreak",
  "unicode-segmentation",
+ "winreg",
 ]
 
 [[package]]

@@ -131,3 +131,39 @@ async fn coverage64_matches_independent_rational_oracle() {
         "production coverage64 differs from exact oracle"
     );
 }
+
+#[test]
+fn production_exact_helpers_keep_fixed_loops_unrolled_and_constant_divmod_as_bitops() {
+    let coverage = include_str!("../../design-gpu-packet/shaders/coverage64.wgsl");
+    assert!(
+        !coverage.contains("for(") && !coverage.contains("while("),
+        "coverage64 fixed-width loops must stay unrolled"
+    );
+    let sampling = include_str!("../../design-gpu-packet/shaders/sampling.wgsl");
+    for forbidden in ["%32u", "/32u", "/2u"] {
+        assert!(
+            !sampling.contains(forbidden),
+            "sampling constant division/modulo must use exact unsigned bit ops: {forbidden}"
+        );
+    }
+    let bounded = sampling
+        .split_once("// BEGIN BOUNDED BILINEAR")
+        .and_then(|(_, rest)| rest.split_once("// END BOUNDED BILINEAR"))
+        .map(|(body, _)| body)
+        .expect("bounded bilinear markers");
+    assert!(
+        !bounded.contains("for(") && !bounded.contains("while("),
+        "bounded bilinear fixed-width term loops must stay unrolled"
+    );
+    for name in ["bsBilinearWithWeights", "bsBilinear"] {
+        let body = sampling
+            .split_once(&format!("fn {name}("))
+            .and_then(|(_, rest)| rest.split_once("\nfn "))
+            .map(|(body, _)| body)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert!(
+            !body.contains("for(") && !body.contains("while("),
+            "{name} fixed neighbor check must stay unrolled"
+        );
+    }
+}

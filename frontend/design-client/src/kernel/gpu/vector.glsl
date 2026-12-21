@@ -712,12 +712,19 @@ vec4 figmaSpatialResolve(vec2 p){
  return figmaFourPass(figmaDevicePair(sourceA,p,u[1]),figmaDevicePair(sourceB,p,u[2]),
   figmaDevicePair(sourceC,p,u[3]),figmaDevicePair(sourceD,p,u[1]),false);
 }
+vec4 textureBlendPixel(vec4 original,vec4 sampled){
+ int mode=int(u[11].z);
+ if(mode==0){return sampled;}
+ return over(original,sampled,mode);
+}
 vec4 materialTexture(vec2 p){
  vec2 delta=at(sourceB,p,u[2]).xy;vec4 first=materialSample(p,delta);
- if(u[10].w<0.5){return first;}vec4 original=at(sourceA,p,u[1]);if((floatBitsToUint(original.a)&0x7fffffffu)==0u){return vec4(0);}
+ vec4 original=at(sourceA,p,u[1]);
+ if(u[10].w<0.5){return textureBlendPixel(original,first);}
+ if((floatBitsToUint(original.a)&0x7fffffffu)==0u){return vec4(0);}
  float weight=mulRN(materialRoot5(original.a),materialRoot5(first.a));
  vec4 shifted=materialSample(p,vec2(mulRN(delta.x,weight),mulRN(delta.y,weight)));
- if(shifted.a>0.){return shifted;}return original;
+ if(shifted.a>0.){return textureBlendPixel(original,shifted);}return textureBlendPixel(original,original);
 }
 vec4 linearTextureTexel(ivec2 q){
  if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,ivec2(u[1].zw)))){return vec4(0);}
@@ -738,8 +745,8 @@ vec4 legacyTexture(vec2 p,bool linear){
   vec2 device=vec2(u[45].x*delta.x+u[45].z*delta.y,u[45].y*delta.x+u[45].w*delta.y);
   shifted=smp(sourceA,p+device,u[1]);
  }
- if(original.a==1.&&shifted.a<1.){return over(original,shifted,0);}
- return shifted;
+ if(original.a==1.&&shifted.a<1.){shifted=over(original,shifted,0);}
+ return textureBlendPixel(original,shifted);
 }
 float linearDistance(vec2 p){
  vec2 q=decodePoint(at(sourceB,p,u[2]));
@@ -925,6 +932,16 @@ int glassFieldAxis(int index,vec4 fold){
  if(index<bounds.z){return bounds.x+1;}
  return index-bounds.w;
 }
+vec4 applyGlassTint(vec4 result){
+ vec4 tint=u[15];
+ if(tint.a<=0.||result.a<=0.){return result;}
+ float inverse=addRN(1.,-tint.a);
+ return vec4(
+  addRN(mulRN(tint.x,result.a),mulRN(result.x,inverse)),
+  addRN(mulRN(tint.y,result.a),mulRN(result.y,inverse)),
+  addRN(mulRN(tint.z,result.a),mulRN(result.z,inverse)),
+  result.a);
+}
 vec4 analyticGlass(vec2 p){
  // Explicit caller contract: immediate same-pixel mode-3 masked composition.
  // Its zero-alpha source returns the destination before source RGB is used.
@@ -977,6 +994,7 @@ vec4 analyticGlass(vec2 p){
  if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}
  result=addRN4(result,vec4(field.z,field.z,field.z,alphaLift));
  if(alphaLift>0.){result.w=min(result.w,1.);}
+ result=applyGlassTint(result);
  if(softwareRasterByte()){
   result=softwareByteValue(softwareEncodeBytes(result));
   if(u[9].w>0.5){return result;}return mulRN4(result,vec4(at(sourceC,p,u[3]).a));
@@ -1041,6 +1059,7 @@ vec4 materialGlass(vec2 p){
  if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}
  result=addRN4(result,vec4(lightAmt,lightAmt,lightAmt,alphaLift));
  if(alphaLift>0.){result.w=min(result.w,1.);}
+ result=applyGlassTint(result);
  if(u[9].w>0.5){return result;}return mulRN4(result,vec4(at(sourceC,p,u[3]).a));
 }
 // SDR pixel preview has an explicit straight-RGBA8 source boundary. Recreate

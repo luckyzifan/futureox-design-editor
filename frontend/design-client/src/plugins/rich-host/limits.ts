@@ -11,10 +11,13 @@ export const PLUGIN_LIMITS = {
   minIntervalMs: 10,
   intervalCallbacksPerRun: 2_000,
   pendingTurns: 64,
+  pendingFontCatalogJobs: 64,
   hostCalls: 20_000,
   guestMemoryBytes: 64 * 1024 * 1024,
   guestStackBytes: 1024 * 1024,
   findNodes: 10_000,
+  /** Bounded total of unique font family/style entries exposed to plugins. */
+  fontCatalogEntries: 4096,
   batchOps: 400,
   messageBytes: 4 * 1024 * 1024,
   payloadBytes: 1_000_000,

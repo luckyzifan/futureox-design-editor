@@ -42,7 +42,7 @@ struct ImageAdjustParams {
   tone: vec4<f32>,    // thresholdPow, midpoint, edge0, edgeSpan
   lab: vec4<f32>,     // contrastNegative, amount, tintOffset, temperatureOffset
   color: vec4<f32>,   // exposure, highlights, shadows, saturation
-  options: vec4<f32>, // mBase, linear, 0, 0
+  options: vec4<f32>, // mBase, linear (0 = gamma-encoded P3 float, 1 = linear), 0, 0
 }
 @group(0) @binding(0) var<uniform> params: ImageAdjustParams;
 @group(0) @binding(1) var sourceTex: texture_2d<f32>;
@@ -54,7 +54,11 @@ const SRGB_INV_GAMMA: f32 = 0.45454545454545453;
 const CUBE_ROOT_EXP: f32 = 0.3333333333333333;
 const ANCHOR: f32 = 0.75;
 
-fn applyAdjustCore(c: vec3<f32>) -> vec3<f32> {
+fn signedPow(v: vec3<f32>, exponent: f32) -> vec3<f32> {
+  return sign(v) * pow(abs(v), vec3<f32>(exponent));
+}
+
+fn applyAdjustCore(c: vec3<f32>, extended: bool) -> vec3<f32> {
   // highlightShadowDelta: soft highlight/shadow exposure delta.
   let luma = dot(c, LUMA);
   let h = luma - params.tone.x;
@@ -65,15 +69,17 @@ fn applyAdjustCore(c: vec3<f32>) -> vec3<f32> {
   let x0 = (0.4124564 * c.x + 0.3575761 * c.y + 0.1804375 * c.z) / 0.95047;
   let x1 = 0.2126729 * c.x + 0.7151522 * c.y + 0.072175 * c.z;
   let x2 = (0.0193339 * c.x + 0.119192 * c.y + 0.9503041 * c.z) / 1.08883;
-  let f0 = pow(max(x0, 0.0), CUBE_ROOT_EXP);
-  let f1 = pow(max(x1, 0.0), CUBE_ROOT_EXP);
-  let f2 = pow(max(x2, 0.0), CUBE_ROOT_EXP);
+  let f = signedPow(vec3<f32>(x0, x1, x2), CUBE_ROOT_EXP);
+  let f0 = f.x;
+  let f1 = f.y;
+  let f2 = f.z;
   var lab0 = 116.0 * f1 - 16.0;
   let lab1 = 500.0 * (f0 - f1) + params.lab.z;
   let lab2 = 200.0 * (f1 - f2) + params.lab.w;
   let darkTarget = (lab0 - params.tone.y) * 0.2 + 50.0;
   let t = clamp((lab0 - params.tone.z) / params.tone.w, 0.0, 1.0);
-  let brightTarget = t * t * t * (t * (t * 6.0 - 15.0) + 10.0) * 100.0;
+  let smoothTarget = t * t * t * (t * (t * 6.0 - 15.0) + 10.0) * 100.0;
+  let brightTarget = select(smoothTarget, lab0, lab0 > 100.0);
   let amount = params.lab.y;
   lab0 = select(
     lab0 + (brightTarget - lab0) * amount,
@@ -86,28 +92,35 @@ fn applyAdjustCore(c: vec3<f32>) -> vec3<f32> {
   let rx0 = rf0 * rf0 * rf0 * 0.95047;
   let rx1 = rf1 * rf1 * rf1;
   let rx2 = rf2 * rf2 * rf2 * 1.08883;
-  var rgb = clamp(vec3<f32>(
+  var rgb = vec3<f32>(
     3.2404542 * rx0 - 1.5371385 * rx1 - 0.4985314 * rx2,
     -0.969266 * rx0 + 1.8760108 * rx1 + 0.041556 * rx2,
     0.0556434 * rx0 - 0.2040259 * rx1 + 1.0572252 * rx2,
-  ), vec3<f32>(0.0), vec3<f32>(1.0));
+  );
+  if (!extended) {
+    rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+  }
 
   // exposureAdjust: Reinhard-like around 10^(2j)-1.
   let j = params.color.x + delta;
   let k = pow(10.0, 2.0 * j) - 1.0;
-  var n = dot(rgb, LUMA);
-  let negative = min(0.0, j);
-  let m = params.options.x * (1.0 + (n * n * negative) / (0.2 - negative));
-  rgb = rgb + (vec3<f32>(n) - rgb) * ANCHOR;
-  if (j < 0.0) {
-    let scale = 1.0 + j / 16.0;
-    rgb = rgb * scale;
-    n = n * scale;
-  }
   let kp1 = k + 1.0;
-  rgb = (rgb * kp1) / (rgb * k + vec3<f32>(1.0));
-  n = (n * kp1) / (n * k + 1.0);
-  rgb = clamp(rgb + (rgb - vec3<f32>(n)) * m, vec3<f32>(0.0), vec3<f32>(1.0));
+  if (extended) {
+    rgb = rgb * kp1;
+  } else {
+    var n = dot(rgb, LUMA);
+    let negative = min(0.0, j);
+    let m = params.options.x * (1.0 + (n * n * negative) / (0.2 - negative));
+    rgb = rgb + (vec3<f32>(n) - rgb) * ANCHOR;
+    if (j < 0.0) {
+      let scale = 1.0 + j / 16.0;
+      rgb = rgb * scale;
+      n = n * scale;
+    }
+    rgb = (rgb * kp1) / (rgb * k + vec3<f32>(1.0));
+    n = (n * kp1) / (n * k + 1.0);
+    rgb = clamp(rgb + (rgb - vec3<f32>(n)) * m, vec3<f32>(0.0), vec3<f32>(1.0));
+  }
 
   // saturationAdjust: globalColor.
   let p = params.color.w;
@@ -115,13 +128,19 @@ fn applyAdjustCore(c: vec3<f32>) -> vec3<f32> {
   if (p <= 0.0) {
     rgb = rgb - (vec3<f32>(n2) - rgb) * p;
   } else {
-    let q = n2 / (n2 - min(min(rgb.x, rgb.y), rgb.z) + 1e-6);
-    let rr = (1.0 - n2) / (max(max(rgb.x, rgb.y), rgb.z) - n2 + 1e-6);
-    let k2 = min(1.0 + (min(q, rr) - 1.0) * p, 2.0);
+    var k2 = min(1.0 + p, 2.0);
+    if (!extended) {
+      let q = n2 / (n2 - min(min(rgb.x, rgb.y), rgb.z) + 1e-6);
+      let rr = (1.0 - n2) / (max(max(rgb.x, rgb.y), rgb.z) - n2 + 1e-6);
+      k2 = min(1.0 + (min(q, rr) - 1.0) * p, 2.0);
+    }
     let f = 1.0 - k2;
     rgb = rgb + (vec3<f32>(n2) - rgb) * f;
   }
-  return clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+  if (!extended) {
+    rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+  return rgb;
 }
 
 @compute @workgroup_size(16, 16)
@@ -135,12 +154,13 @@ fn imageAdjust(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(outputTex, coord, vec4<f32>(0.0));
     return;
   }
-  let straight = clamp(src.rgb / alpha, vec3<f32>(0.0), vec3<f32>(1.0));
-  let linearIn = ${srgb ? 'pow(straight, vec3<f32>(SRGB_GAMMA))' : 'straight'};
-  let linearOut = applyAdjustCore(linearIn);
+  let straight = src.rgb / alpha;
+  let linearIn = ${srgb ? 'signedPow(straight, SRGB_GAMMA)' : 'select(signedPow(straight, SRGB_GAMMA), straight, params.options.y > 0.5)'};
+  let extended = any(straight < vec3<f32>(0.0)) || any(straight > vec3<f32>(1.0));
+  let linearOut = applyAdjustCore(linearIn, extended);
   ${srgb
-    ? 'let encoded = pow(linearOut, vec3<f32>(SRGB_INV_GAMMA));\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));'
-    : 'textureStore(outputTex, coord, vec4<f32>(linearOut * alpha, alpha));'}
+    ? 'let encoded = signedPow(linearOut, SRGB_INV_GAMMA);\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));'
+    : 'let storageOut = select(signedPow(linearOut, SRGB_INV_GAMMA), linearOut, params.options.y > 0.5);\n  textureStore(outputTex, coord, vec4<f32>(storageOut * alpha, alpha));'}
 }
 `
 }
