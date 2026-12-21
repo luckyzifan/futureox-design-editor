@@ -1,8 +1,11 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::{
-    DEFAULT_FIG2SKETCH, Error, Result, SketchImportReport, archive_limit, archive_limits,
-    import_sketch_report,
+    archive_limit, archive_limits, import_sketch_report, Error, Result, SketchImportReport,
 };
+// The helper path constant only exists on macOS (see DEFAULT_FIG2SKETCH); importing
+// it unconditionally broke every other native build (#4759).
+#[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+use super::DEFAULT_FIG2SKETCH;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::Read;
 
