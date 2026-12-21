@@ -907,11 +907,13 @@ pub(crate) fn expand_network_with_zero_seams(
             if idx == 0 {
                 path.commands.push(Command::Move(a));
             }
-            path.commands.push(if c1.is_some() || c2.is_some() {
-                Command::Cubic(c1.unwrap_or(a), c2.unwrap_or(b), b)
-            } else {
-                Command::Line(b)
-            });
+            path.commands.push(
+                if let Some((k1, k2)) = crate::vector_geometry::edge_cubic_controls(a, b, c1, c2) {
+                    Command::Cubic(k1, k2, b)
+                } else {
+                    Command::Line(b)
+                },
+            );
         }
         if closed {
             path.commands.push(Command::Close);

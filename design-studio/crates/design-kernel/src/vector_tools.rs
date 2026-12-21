@@ -30,10 +30,9 @@ pub struct ResultData {
 fn controls_indexed(vertices: &std::collections::HashMap<&str, Point>, e: &Edge) -> Result<[Point; 4], String> {
     let a = *vertices.get(e.from.as_str()).ok_or("Missing vertex")?;
     let b = *vertices.get(e.to.as_str()).ok_or("Missing vertex")?;
-    Ok(if e.c1.is_none() && e.c2.is_none() {
-        [a, a.lerp(b, 1. / 3.), a.lerp(b, 2. / 3.), b]
-    } else {
-        [a, e.c1.unwrap_or(a), e.c2.unwrap_or(b), b]
+    Ok(match crate::vector_geometry::edge_cubic_controls(a, b, e.c1, e.c2) {
+        Some((c1, c2)) => [a, c1, c2, b],
+        None => [a, a.lerp(b, 1. / 3.), a.lerp(b, 2. / 3.), b],
     })
 }
 #[cfg(test)]

@@ -461,15 +461,7 @@ pub(super) fn export_source_paint(
                     radial_matrix.point(crate::math::Point::new(0.5 + 0.5 * cos, 0.5 + 0.5 * sin));
                 ([center.x, center.y], [edge.x, edge.y])
             } else if let Some(matrix) = paint.transform {
-                let inverse = matrix
-                    .inverse()
-                    .map_err(|e| Error::Unsupported(e.to_string()))?;
-                let (a, b, c) = (inverse.0[0], inverse.0[2], inverse.0[4]);
-                let norm = a * a + b * b;
-                let d = [a / norm, b / norm];
-                let t = (a + b) * 0.5 + c;
-                let p = [0.5 - t * d[0], 0.5 - t * d[1]];
-                (p, [p[0] + d[0], p[1] + d[1]])
+                sketch_linear_gradient_endpoints(matrix, size).map_err(Error::Unsupported)?
             } else {
                 let (sin, cos) = paint.angle.to_radians().sin_cos();
                 let length = cos.abs() + sin.abs();
@@ -2384,7 +2376,7 @@ pub(super) fn export_prepared_layer(
         // Admission represents native bitmaps as ordinary image-filled
         // rectangles. Restore that native class while the geometry/paint can
         // still express it, otherwise Sketch ignores bitmap color controls.
-        if n.bindings.contains_key("sketchSourceBitmap")
+        if n.bindings.contains_key(SKETCH_SOURCE_BITMAP)
             && matches!(n.kind.as_str(), "rectangle" | "image")
             && n.children.is_empty()
             && n.radii.iter().all(|r| *r == 0.)
@@ -2410,7 +2402,7 @@ pub(super) fn export_prepared_layer(
                 class = "bitmap";
             }
         }
-        if n.bindings.contains_key("sketchSourceHotspot")
+        if n.bindings.contains_key(SKETCH_SOURCE_HOTSPOT)
             && n.kind == "rectangle"
             && n.fills.is_empty()
             && n.strokes.is_empty()
@@ -4440,7 +4432,10 @@ pub(super) fn export_prepared_layer(
                         "attributes": attributes
                     }),
                 );
-                layer.insert("automaticallyDrawOnUnderlyingPath".into(), json!(false));
+                let on_path = n.text_path.is_some()
+                    || sketch_binding(doc, n, sketch_text_path::SKETCH_TEXT_ON_UNDERLYING_PATH)
+                        == Some("true");
+                layer.insert("automaticallyDrawOnUnderlyingPath".into(), json!(on_path));
                 layer.insert("dontSynchroniseWithSymbol".into(), json!(false));
                 // TextBehaviour is a sizing contract, not a wrap switch. A
                 // node without Sizing has fixed authored extents in the kernel.
@@ -5600,8 +5595,8 @@ pub const SKETCH_EXPORT_PRESET_BINDINGS: [&str; 2] =
 pub const SKETCH_COPIED_NODE_BINDINGS: [&str; 4] = [
     "sketchExportFormatFields",
     SKETCH_TRIM_EXPORT,
-    "sketchSourceBitmap",
-    "sketchSourceHotspot",
+    SKETCH_SOURCE_BITMAP,
+    SKETCH_SOURCE_HOTSPOT,
 ];
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -6586,7 +6581,9 @@ fn encode_sketch(
             .materialize_rasters()
             .map_err(Error::Unsupported)?;
     }
-    if source.nodes.values().any(|node| node.text_path.is_some()) {
+    if source.nodes.values().any(|node| {
+        node.text_path.is_some() && !sketch_text_path::can_export_on_underlying_path(&source, node)
+    }) {
         return Err(Error::Unsupported(
             "Sketch export cannot preserve text on a path; save FD to retain editability or export PNG for visual output".into(),
         ));

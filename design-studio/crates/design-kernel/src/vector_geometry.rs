@@ -106,6 +106,25 @@ impl CornerSource {
 fn point(p: [f64; 2]) -> Point {
     Point::new(p[0], p[1])
 }
+
+/// Evaluate a network edge's control points into exact cubic Bezier controls.
+/// Both handles present -> cubic `C(a, c1, c2, b)`.
+/// Exactly one handle present (Sketch single-handle curve) -> degree-elevated
+/// quadratic Bezier `Q(a, h, b)` = `C(a, a + 2/3*(h-a), b + 2/3*(h-b), b)`.
+/// Neither handle present -> straight line (`None`).
+#[inline]
+pub(crate) fn edge_cubic_controls(
+    a: Point,
+    b: Point,
+    c1: Option<Point>,
+    c2: Option<Point>,
+) -> Option<(Point, Point)> {
+    match (c1, c2) {
+        (Some(c1), Some(c2)) => Some((c1, c2)),
+        (Some(h), None) | (None, Some(h)) => Some((a.lerp(h, 2. / 3.), b.lerp(h, 2. / 3.))),
+        (None, None) => None,
+    }
+}
 pub(crate) fn encode(path: &Path) -> Result<Vec<Curve>, String> {
     path.commands.iter().map(|command| Ok(match *command {
         Command::Move(p) => Curve::Move([p.x,p.y]),
@@ -160,16 +179,15 @@ impl VectorGeometry {
             if edge.from != from.id || edge.to != to.id {
                 return Err("Contour traversal changed".into());
             }
-            path.commands
-                .push(if edge.c1.is_some() || edge.c2.is_some() {
-                    Command::Cubic(
-                        edge.c1.unwrap_or(from.point()),
-                        edge.c2.unwrap_or(to.point()),
-                        to.point(),
-                    )
+            path.commands.push(
+                if let Some((c1, c2)) =
+                    edge_cubic_controls(from.point(), to.point(), edge.c1, edge.c2)
+                {
+                    Command::Cubic(c1, c2, to.point())
                 } else {
                     Command::Line(to.point())
-                });
+                },
+            );
         }
         if closed && count > 0 {
             path.commands.push(Command::Close);

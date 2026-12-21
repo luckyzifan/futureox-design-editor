@@ -253,8 +253,8 @@ fn compile_region(region: &Region) -> Result<CachedRegion, String> {
         let d = *vertices
             .get(edge.to.as_str())
             .ok_or("Invalid Shape Builder preview edge")?;
-        let b = edge.c1.unwrap_or(a);
-        let c = edge.c2.unwrap_or(d);
+        let (b, c) = crate::vector_geometry::edge_cubic_controls(a, d, edge.c1, edge.c2)
+            .unwrap_or((a, d));
         let min_x = a.x.min(b.x).min(c.x).min(d.x);
         let min_y = a.y.min(b.y).min(c.y).min(d.y);
         let max_x = a.x.max(b.x).max(c.x).max(d.x);

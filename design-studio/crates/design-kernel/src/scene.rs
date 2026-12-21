@@ -2079,9 +2079,9 @@ impl Network {
             let e = &self.edges[index];
             let (u, v) = edge_uv[index];
             let (a, b, c) = if reverse {
-                (self.vertices[v].point(), self.vertices[u].point(), e.c2)
+                (self.vertices[v].point(), self.vertices[u].point(), e.c2.or(e.c1))
             } else {
-                (self.vertices[u].point(), self.vertices[v].point(), e.c1)
+                (self.vertices[u].point(), self.vertices[v].point(), e.c1.or(e.c2))
             };
             let tangent = c.filter(|p| (*p - a).length() > 1e-10).unwrap_or(b) - a;
             tangent.y.atan2(tangent.x)
@@ -2121,11 +2121,11 @@ impl Network {
             if a == b && c1.is_none() && c2.is_none() {
                 return;
             }
-            path.commands.push(if c1.is_some() || c2.is_some() {
-                Command::Cubic(c1.unwrap_or(a), c2.unwrap_or(b), b)
-            } else {
-                Command::Line(b)
-            });
+            path.commands.push(
+                if let Some((k1, k2)) = crate::vector_geometry::edge_cubic_controls(a, b, c1, c2) {
+                    Command::Cubic(k1, k2, b)
+                } else { Command::Line(b) },
+            );
         };
         let mut fill = Path::default();
         let mut visited = vec![[false; 2]; m];
