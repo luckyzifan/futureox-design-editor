@@ -95,9 +95,21 @@ struct ClipPath {
 }
 
 impl ClipPath {
-    fn new(id: u64, subpaths: Vec<Subpath>, ctm: Transform, evenodd: bool, flip: Transform) -> Self {
+    fn new(
+        id: u64,
+        subpaths: Vec<Subpath>,
+        ctm: Transform,
+        evenodd: bool,
+        flip: Transform,
+    ) -> Self {
         let rect = clip_rect(&subpaths, ctm, flip);
-        Self { id, subpaths: Rc::new(subpaths), ctm, evenodd, rect }
+        Self {
+            id,
+            subpaths: Rc::new(subpaths),
+            ctm,
+            evenodd,
+            rect,
+        }
     }
 }
 
@@ -643,23 +655,20 @@ fn eval_ps_type4_function(bytes: &[u8], inputs: &[f64]) -> Option<Vec<f64>> {
                         },
                         "and" => match (stack.pop()?, stack.pop()?) {
                             (PsVal::Bool(b), PsVal::Bool(a)) => stack.push(PsVal::Bool(a && b)),
-                            (PsVal::Num(b), PsVal::Num(a)) => {
-                                stack.push(PsVal::Num(((a.trunc() as i64) & (b.trunc() as i64)) as f64))
-                            }
+                            (PsVal::Num(b), PsVal::Num(a)) => stack
+                                .push(PsVal::Num(((a.trunc() as i64) & (b.trunc() as i64)) as f64)),
                             _ => return None,
                         },
                         "or" => match (stack.pop()?, stack.pop()?) {
                             (PsVal::Bool(b), PsVal::Bool(a)) => stack.push(PsVal::Bool(a || b)),
-                            (PsVal::Num(b), PsVal::Num(a)) => {
-                                stack.push(PsVal::Num(((a.trunc() as i64) | (b.trunc() as i64)) as f64))
-                            }
+                            (PsVal::Num(b), PsVal::Num(a)) => stack
+                                .push(PsVal::Num(((a.trunc() as i64) | (b.trunc() as i64)) as f64)),
                             _ => return None,
                         },
                         "xor" => match (stack.pop()?, stack.pop()?) {
                             (PsVal::Bool(b), PsVal::Bool(a)) => stack.push(PsVal::Bool(a ^ b)),
-                            (PsVal::Num(b), PsVal::Num(a)) => {
-                                stack.push(PsVal::Num(((a.trunc() as i64) ^ (b.trunc() as i64)) as f64))
-                            }
+                            (PsVal::Num(b), PsVal::Num(a)) => stack
+                                .push(PsVal::Num(((a.trunc() as i64) ^ (b.trunc() as i64)) as f64)),
                             _ => return None,
                         },
                         "if" => {
@@ -2287,10 +2296,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                     let y_tol = (run.size * 0.05).max(0.5);
                     let em_x = (run.size * run.scale.abs()).max(1e-3);
                     let gap = dx - run.cursor_x;
-                    if dy.abs() <= y_tol
-                        && gap >= -em_x * 0.25
-                        && gap <= em_x * 0.60
-                    {
+                    if dy.abs() <= y_tol && gap >= -em_x * 0.25 && gap <= em_x * 0.60 {
                         if gap > em_x * 0.18
                             && !run.text.ends_with(' ')
                             && !decoded_text.starts_with(' ')
@@ -2544,16 +2550,12 @@ impl<'a, 'f> Runner<'a, 'f> {
             Obj::Array(items)
                 if items.first().is_some_and(|o| o.is_name("DeviceN")) && items.len() >= 4 =>
             {
-                let count = self
-                    .file
-                    .resolve(&items[1])
-                    .ok()
-                    .and_then(|o| match o {
-                        Obj::Array(names) if !names.is_empty() && names.len() <= 16 => {
-                            Some(names.len())
-                        }
-                        _ => None,
-                    });
+                let count = self.file.resolve(&items[1]).ok().and_then(|o| match o {
+                    Obj::Array(names) if !names.is_empty() && names.len() <= 16 => {
+                        Some(names.len())
+                    }
+                    _ => None,
+                });
                 let alternate = match self.resolve_color_space(&items[2]) {
                     Space::Gray => Some(BaseSpace::Gray),
                     Space::Rgb => Some(BaseSpace::Rgb),
@@ -2596,7 +2598,12 @@ impl<'a, 'f> Runner<'a, 'f> {
         }
     }
 
-    fn eval_pdf_function(&mut self, func_obj: &Obj, inputs: &[f64], depth: usize) -> Option<Vec<f64>> {
+    fn eval_pdf_function(
+        &mut self,
+        func_obj: &Obj,
+        inputs: &[f64],
+        depth: usize,
+    ) -> Option<Vec<f64>> {
         if depth > 8 {
             return None;
         }
@@ -2635,7 +2642,8 @@ impl<'a, 'f> Runner<'a, 'f> {
                 if m == 0 || m > 4 || inputs.len() < m {
                     return None;
                 }
-                let sizes: Vec<usize> = size_f.iter().map(|&v| v.round().max(1.) as usize).collect();
+                let sizes: Vec<usize> =
+                    size_f.iter().map(|&v| v.round().max(1.) as usize).collect();
                 let bps = dict.get("BitsPerSample").and_then(Obj::integer)? as usize;
                 if !matches!(bps, 1 | 2 | 4 | 8 | 12 | 16) {
                     return None;
@@ -2649,7 +2657,10 @@ impl<'a, 'f> Runner<'a, 'f> {
                     .get("Encode")
                     .and_then(|o| self.resolve_numbers(o))
                     .unwrap_or_else(|| {
-                        sizes.iter().flat_map(|&s| [0., (s.saturating_sub(1)) as f64]).collect()
+                        sizes
+                            .iter()
+                            .flat_map(|&s| [0., (s.saturating_sub(1)) as f64])
+                            .collect()
                     });
                 let decode = dict
                     .get("Decode")
@@ -2662,8 +2673,15 @@ impl<'a, 'f> Runner<'a, 'f> {
                     let d0 = domain.get(i * 2).copied().unwrap_or(0.);
                     let d1 = domain.get(i * 2 + 1).copied().unwrap_or(1.);
                     let e0 = encode.get(i * 2).copied().unwrap_or(0.);
-                    let e1 = encode.get(i * 2 + 1).copied().unwrap_or((sizes[i].saturating_sub(1)) as f64);
-                    let t = if (d1 - d0).abs() > 1e-12 { (x - d0) / (d1 - d0) } else { 0. };
+                    let e1 = encode
+                        .get(i * 2 + 1)
+                        .copied()
+                        .unwrap_or((sizes[i].saturating_sub(1)) as f64);
+                    let t = if (d1 - d0).abs() > 1e-12 {
+                        (x - d0) / (d1 - d0)
+                    } else {
+                        0.
+                    };
                     let e = (e0 + t * (e1 - e0)).clamp(0., (sizes[i].saturating_sub(1)) as f64);
                     coords.push(e);
                 }
@@ -2784,10 +2802,18 @@ impl<'a, 'f> Runner<'a, 'f> {
                     }
                 }
                 let lo = if idx == 0 { d0 } else { bounds[idx - 1] };
-                let hi = if idx + 1 == funcs.len() { d1 } else { bounds[idx] };
+                let hi = if idx + 1 == funcs.len() {
+                    d1
+                } else {
+                    bounds[idx]
+                };
                 let enc0 = encode.get(idx * 2).copied().unwrap_or(0.);
                 let enc1 = encode.get(idx * 2 + 1).copied().unwrap_or(1.);
-                let t = if (hi - lo).abs() > 1e-12 { (x - lo) / (hi - lo) } else { 0. };
+                let t = if (hi - lo).abs() > 1e-12 {
+                    (x - lo) / (hi - lo)
+                } else {
+                    0.
+                };
                 let sub_in = enc0 + t * (enc1 - enc0);
                 let out = self.eval_pdf_function(&funcs[idx], &[sub_in], depth + 1)?;
                 Some(clamp_out(out))
@@ -2844,11 +2870,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 None => return,
             },
             Space::Rgb => match trailing_numbers::<3>(operands) {
-                Some(v) => [
-                    clamp_unit(v[0]),
-                    clamp_unit(v[1]),
-                    clamp_unit(v[2]),
-                ],
+                Some(v) => [clamp_unit(v[0]), clamp_unit(v[1]), clamp_unit(v[2])],
                 None => return,
             },
             Space::Cmyk => match trailing_numbers::<4>(operands) {
@@ -2857,7 +2879,9 @@ impl<'a, 'f> Runner<'a, 'f> {
             },
             Space::Tint(ref tint) => {
                 let n = tint.components;
-                let Some(tail) = operands.get(operands.len().checked_sub(n).unwrap_or(operands.len())..) else {
+                let Some(tail) =
+                    operands.get(operands.len().checked_sub(n).unwrap_or(operands.len())..)
+                else {
                     return;
                 };
                 if tail.len() != n {
@@ -3513,7 +3537,8 @@ impl<'a, 'f> Runner<'a, 'f> {
         };
         node.opacity = clamp_unit(node_alpha);
         if op.fill {
-            node.fills.push(solid_paint(self.state.fill, fill_paint_alpha));
+            node.fills
+                .push(solid_paint(self.state.fill, fill_paint_alpha));
         }
         if op.stroke {
             let width = if self.state.line_width.is_finite() {
@@ -5642,7 +5667,11 @@ mod r10_pdf_import_tests {
         let page = &doc.nodes[&doc.pages[0].children[0]];
         assert_eq!(page.children.len(), 1);
         let vec = &doc.nodes[&page.children[0]];
-        assert!((vec.opacity - 1.0).abs() < 1e-6, "node opacity={}", vec.opacity);
+        assert!(
+            (vec.opacity - 1.0).abs() < 1e-6,
+            "node opacity={}",
+            vec.opacity
+        );
         assert!(
             (vec.fills[0].opacity - 0.2).abs() < 1e-6,
             "fill opacity={}",
@@ -5713,7 +5742,11 @@ mod r10_pdf_import_tests {
         ]);
         let doc = import_pdf(&pdf).unwrap();
         let page = &doc.nodes[&doc.pages[0].children[0]];
-        assert_eq!(page.children.len(), 3, "expected separation rect, devicen rect, and indexed image");
+        assert_eq!(
+            page.children.len(),
+            3,
+            "expected separation rect, devicen rect, and indexed image"
+        );
         assert_eq!(doc.nodes[&page.children[0]].fills[0].color, "#00ff00");
         assert_eq!(doc.nodes[&page.children[1]].fills[0].color, "#0000ff");
         let img = &doc.nodes[&page.children[2]];

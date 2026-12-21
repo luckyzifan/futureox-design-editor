@@ -132,7 +132,8 @@ fn assemble(
     let color_extent = 4 + color.slice.len();
     let alpha_extent = 4 + alpha.slice.len();
     let iloc_template = iloc_box(&[(1, 0, color_extent as u32), (2, 0, alpha_extent as u32)]);
-    let meta_len = 12 + hdlr.len() + pitm.len() + iloc_template.len() + iinf.len() + iref.len() + iprp.len();
+    let meta_len =
+        12 + hdlr.len() + pitm.len() + iloc_template.len() + iinf.len() + iref.len() + iprp.len();
     let color_at = ftyp.len() + meta_len + 8;
     let alpha_at = color_at + color_extent;
     if color_at > u32::MAX as usize || alpha_at > u32::MAX as usize {

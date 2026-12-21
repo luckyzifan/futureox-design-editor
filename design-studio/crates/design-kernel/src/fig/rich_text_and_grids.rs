@@ -142,8 +142,8 @@ pub(crate) fn styled_text_runs(
             })
             && let Some(color) = paint.get("color")
         {
-            let product = alpha_of(Some(color))
-                * paint.get("opacity").and_then(Value::as_f64).unwrap_or(1.);
+            let product =
+                alpha_of(Some(color)) * paint.get("opacity").and_then(Value::as_f64).unwrap_or(1.);
             let alpha = if product.is_finite() {
                 product.clamp(0., 1.)
             } else {
@@ -237,13 +237,9 @@ pub(crate) fn styled_text_runs(
         if entry.get("paragraphSpacing").is_some_and(|v| !v.is_null())
             && paragraph_spacing.is_none()
         {
-            dropped.push(format!(
-                "paragraphSpacing={}",
-                entry["paragraphSpacing"]
-            ));
+            dropped.push(format!("paragraphSpacing={}", entry["paragraphSpacing"]));
         }
-        if entry.get("paragraphIndent").is_some_and(|v| !v.is_null())
-            && paragraph_indent.is_none()
+        if entry.get("paragraphIndent").is_some_and(|v| !v.is_null()) && paragraph_indent.is_none()
         {
             dropped.push(format!("paragraphIndent={}", entry["paragraphIndent"]));
         }

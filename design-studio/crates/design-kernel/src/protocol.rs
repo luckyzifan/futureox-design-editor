@@ -159,10 +159,14 @@ mod tests {
     #[test]
     fn envelope_round_trips() {
         let ping = serde_json::to_string(&Envelope::Ping).unwrap();
-        assert_eq!(serde_json::from_str::<Envelope>(&ping).unwrap(), Envelope::Ping);
+        assert_eq!(
+            serde_json::from_str::<Envelope>(&ping).unwrap(),
+            Envelope::Ping
+        );
         let ack = serde_json::to_string(&Envelope::Ack).unwrap();
         assert_eq!(ack, r#"{"messageType":"ack"}"#);
-        let mutations = serde_json::to_string(&Envelope::DenormalizedMutations { count: 3 }).unwrap();
+        let mutations =
+            serde_json::to_string(&Envelope::DenormalizedMutations { count: 3 }).unwrap();
         assert!(mutations.contains(r#""messageType":"denormalizedMutations""#));
     }
 
@@ -225,7 +229,8 @@ mod tests {
         let subscribe = serde_json::to_string(&Envelope::Subscribe {
             view_name: "SubscribedLibrariesForFile".into(),
             view_hash: "f25ed3eceb85".into(),
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(
             serde_json::from_str::<Envelope>(&subscribe).unwrap(),
             Envelope::Subscribe {
@@ -235,7 +240,8 @@ mod tests {
         );
         let loaded = serde_json::to_string(&Envelope::ViewLoaded {
             view_name: "CurrentTeamCombinedPermissions".into(),
-        }).unwrap();
+        })
+        .unwrap();
         assert!(loaded.contains(r#""messageType":"viewLoaded""#));
         let presence = serde_json::to_string(&Envelope::Presence { session: 354 }).unwrap();
         assert!(presence.contains(r#""messageType":"presence""#));

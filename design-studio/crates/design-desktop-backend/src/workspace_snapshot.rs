@@ -80,8 +80,7 @@ pub fn asset_hash(kind: Kind, value: &[u8]) -> String {
     digest_hex(&digest.finalize()[..])
 }
 fn base64(value: &str) -> bool {
-    futureox_design_kernel::native_accel::canonical_base64_decoded_len(value.as_bytes())
-        .is_some()
+    futureox_design_kernel::native_accel::canonical_base64_decoded_len(value.as_bytes()).is_some()
 }
 fn valid_resource(kind: Kind, value: &str) -> bool {
     match kind {

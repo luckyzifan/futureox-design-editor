@@ -1,7 +1,5 @@
 //! Lossless sRGB PNG export with bounded raster working surfaces.
-use crate::{
-    Engine, RenderOptions, fidelity::RasterProfile, math::Rect, renderer::Stats,
-};
+use crate::{Engine, RenderOptions, fidelity::RasterProfile, math::Rect, renderer::Stats};
 use std::io::Write;
 mod backdrop_demand;
 mod trim;

@@ -312,7 +312,11 @@ pub fn raster_addresses(
     // A phase-aware resident begins at (address * TILE_SIZE - phase) / zoom.
     // Address the same shifted grid here, including the final row/column when
     // a fractional camera moves its visible edge across a tile boundary.
-    let start = [(bounds[0] * zoom + phase[0]) / tile, (bounds[1] * zoom + phase[1]) / tile].map(f64::floor);
+    let start = [
+        (bounds[0] * zoom + phase[0]) / tile,
+        (bounds[1] * zoom + phase[1]) / tile,
+    ]
+    .map(f64::floor);
     let end = [
         ((bounds[0] + bounds[2]) * zoom + phase[0]) / tile,
         ((bounds[1] + bounds[3]) * zoom + phase[1]) / tile,

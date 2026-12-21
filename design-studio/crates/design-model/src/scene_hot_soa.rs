@@ -282,7 +282,6 @@ impl SceneHotSoA {
     pub fn is_empty(&self) -> bool {
         self.node_ids.is_empty()
     }
-
 }
 
 /// 32-byte flat LBVH node (`2` nodes fit in one 64-byte CPU cache line).
@@ -695,7 +694,6 @@ impl TwoLevelLbvh {
         ranked.sort_unstable_by_key(|&(rank, _)| rank);
         ranked.into_iter().map(|(_, id)| id).collect()
     }
-
 }
 
 #[cfg(test)]

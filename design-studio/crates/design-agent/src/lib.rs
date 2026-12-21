@@ -23,26 +23,28 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use axum::{
+    Json, Router,
     extract::{DefaultBodyLimit, Request, State},
-    http::{header, StatusCode},
+    http::{StatusCode, header},
     middleware::{self, Next},
     response::{
-        sse::{KeepAlive, Sse},
         IntoResponse, Response,
+        sse::{KeepAlive, Sse},
     },
     routing::{get, post},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use tokio::sync::{mpsc, RwLock};
+use serde_json::{Value, json};
+use tokio::sync::{RwLock, mpsc};
 
 pub use ccswitch::SwitchSnapshot as CcSwitchSnapshot;
 pub use items::TurnItem;
 pub use operations::{DesignContext, Operation};
-pub use presets::{provider_presets, PresetCategory, PresetModel, ProviderPreset, ProviderQuirks};
+pub use presets::{PresetCategory, PresetModel, ProviderPreset, ProviderQuirks, provider_presets};
 pub use privacy::{PrivacyAction, PrivacyConfig, PrivacyConfigView, PrivacyHit};
-pub use providers::{FetchedModel, ProbeRequest, ProbeResponse, Provider, ProviderKind, ProviderView, Wire};
+pub use providers::{
+    FetchedModel, ProbeRequest, ProbeResponse, Provider, ProviderKind, ProviderView, Wire,
+};
 pub use router::{CooldownInfo, CooldownTracker, GatewayConfig, GatewayConfigView};
 pub use skills::SkillId;
 pub use stream::{
@@ -111,7 +113,13 @@ impl SessionStore {
             };
             self.entries.remove(&oldest_key);
         }
-        self.entries.insert(session_id, SessionEntry { items, last_used: tick });
+        self.entries.insert(
+            session_id,
+            SessionEntry {
+                items,
+                last_used: tick,
+            },
+        );
     }
 
     #[cfg(test)]
@@ -139,7 +147,9 @@ struct CancelGuard {
 
 impl CancelGuard {
     fn register(cancels: &CancelMap, session_id: String, token: Arc<AtomicBool>) -> Self {
-        let mut map = cancels.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut map = cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         map.insert(session_id.clone(), Arc::clone(&token));
         Self {
             cancels: Arc::clone(cancels),
@@ -151,7 +161,10 @@ impl CancelGuard {
 
 impl Drop for CancelGuard {
     fn drop(&mut self) {
-        let mut map = self.cancels.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut map = self
+            .cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if map
             .get(&self.session_id)
             .is_some_and(|existing| Arc::ptr_eq(existing, &self.token))
@@ -277,11 +290,17 @@ fn build_clients() -> (reqwest::Client, reqwest::Client) {
 fn fresh_salt() -> u64 {
     let bytes = uuid::Uuid::new_v4();
     let raw = bytes.as_bytes();
-    u64::from_le_bytes([raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]])
+    u64::from_le_bytes([
+        raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+    ])
 }
 
 fn fresh_auth_token() -> String {
-    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
 }
 
 fn valid_auth_token(token: &str) -> bool {
@@ -312,7 +331,9 @@ pub fn is_allowed_loopback_host(raw: &str) -> bool {
     let host = raw.trim();
     if host.is_empty()
         || host.len() > 255
-        || host.chars().any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, '@' | '/' | '\\' | '?' | '#'))
+        || host.chars().any(|ch| {
+            ch.is_control() || ch.is_whitespace() || matches!(ch, '@' | '/' | '\\' | '?' | '#')
+        })
     {
         return false;
     }
@@ -320,7 +341,10 @@ pub fn is_allowed_loopback_host(raw: &str) -> bool {
         let Some((addr, after)) = rest.split_once(']') else {
             return false;
         };
-        if !addr.parse::<std::net::Ipv6Addr>().is_ok_and(|v6| v6.is_loopback()) {
+        if !addr
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|v6| v6.is_loopback())
+        {
             return false;
         }
         if after.is_empty() {
@@ -355,19 +379,31 @@ pub fn is_allowed_loopback_host(raw: &str) -> bool {
     lower == "localhost"
 }
 
-async fn enforce_loopback_auth(State(core): State<AgentCore>, req: Request, next: Next) -> Response {
+async fn enforce_loopback_auth(
+    State(core): State<AgentCore>,
+    req: Request,
+    next: Next,
+) -> Response {
     let host_ok = req
         .headers()
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .is_some_and(is_allowed_loopback_host);
     if !host_ok {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden host" }))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "forbidden host" })),
+        )
+            .into_response();
     }
     if let Some(origin) = req.headers().get(header::ORIGIN) {
         let origin_ok = origin.to_str().ok().is_some_and(privacy::is_local_url);
         if !origin_ok {
-            return (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden origin" }))).into_response();
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "forbidden origin" })),
+            )
+                .into_response();
         }
     }
     let auth_ok = req
@@ -375,9 +411,15 @@ async fn enforce_loopback_auth(State(core): State<AgentCore>, req: Request, next
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|raw| raw.strip_prefix("Bearer "))
-        .is_some_and(|supplied| constant_time_eq(supplied.as_bytes(), core.inner.auth_token.as_bytes()));
+        .is_some_and(|supplied| {
+            constant_time_eq(supplied.as_bytes(), core.inner.auth_token.as_bytes())
+        });
     if !auth_ok {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "unauthorized" }))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        )
+            .into_response();
     }
     next.run(req).await
 }
@@ -460,7 +502,10 @@ impl AgentCore {
 
         standard
             .merge(streaming)
-            .layer(middleware::from_fn_with_state(self.clone(), enforce_loopback_auth))
+            .layer(middleware::from_fn_with_state(
+                self.clone(),
+                enforce_loopback_auth,
+            ))
             .with_state(self)
     }
 
@@ -507,7 +552,11 @@ impl AgentCore {
                 .join("\n")
         };
         let cancel = turn::new_cancel();
-        let _cancel_guard = CancelGuard::register(&self.inner.cancels, request.session_id.clone(), Arc::clone(&cancel));
+        let _cancel_guard = CancelGuard::register(
+            &self.inner.cancels,
+            request.session_id.clone(),
+            Arc::clone(&cancel),
+        );
         let outcome = run_turn_with_privacy(
             &self.inner.http,
             &provider,
@@ -524,10 +573,18 @@ impl AgentCore {
         let outcome = outcome?;
         let new_items = outcome.items[prior.len()..].to_vec();
         let stored = compact::compact_session(outcome.items);
-        self.inner.sessions.write().await.insert(request.session_id.clone(), stored);
+        self.inner
+            .sessions
+            .write()
+            .await
+            .insert(request.session_id.clone(), stored);
         Ok(TurnResponse {
             session_id: request.session_id,
-            skills: outcome.skills.iter().map(|skill| skill.as_str().to_string()).collect(),
+            skills: outcome
+                .skills
+                .iter()
+                .map(|skill| skill.as_str().to_string())
+                .collect(),
             items: new_items,
             operations: outcome.operations,
             mutation_id: format!("agent-{}", uuid::Uuid::new_v4().simple()),
@@ -554,7 +611,11 @@ impl AgentCore {
 }
 
 fn valid_session(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
 }
 
 fn health_body(set: &providers::ProviderSet) -> Value {
@@ -581,8 +642,14 @@ async fn list_presets() -> Json<Value> {
     Json(json!({ "presets": presets::provider_presets() }))
 }
 
-async fn turn_handler(State(core): State<AgentCore>, Json(request): Json<TurnRequest>) -> Result<Json<TurnResponse>, ApiError> {
-    core.turn(request).await.map(Json).map_err(ApiError::bad_request)
+async fn turn_handler(
+    State(core): State<AgentCore>,
+    Json(request): Json<TurnRequest>,
+) -> Result<Json<TurnResponse>, ApiError> {
+    core.turn(request)
+        .await
+        .map(Json)
+        .map_err(ApiError::bad_request)
 }
 
 async fn chat_stream_handler(
@@ -590,7 +657,9 @@ async fn chat_stream_handler(
     Json(request): Json<ChatStreamRequest>,
 ) -> Result<Response, ApiError> {
     if !valid_session(&request.session_id) {
-        return Err(ApiError::bad_request("session id must be 1–64 letters, numbers, - or _".into()));
+        return Err(ApiError::bad_request(
+            "session id must be 1–64 letters, numbers, - or _".into(),
+        ));
     }
     let config = core.inner.config.read().await.clone();
     let (candidates, known_secrets) = {
@@ -684,35 +753,61 @@ async fn upsert_provider(
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn activate_provider(State(core): State<AgentCore>, Json(body): Json<Value>) -> Result<Json<Value>, ApiError> {
+async fn activate_provider(
+    State(core): State<AgentCore>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
     let profile = body.get("profile_id").and_then(Value::as_str).unwrap_or("");
-    core.inner.providers.write().await.activate_with_profile(id, profile).map_err(ApiError::bad_request)?;
+    core.inner
+        .providers
+        .write()
+        .await
+        .activate_with_profile(id, profile)
+        .map_err(ApiError::bad_request)?;
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn remove_provider(State(core): State<AgentCore>, Json(body): Json<Value>) -> Result<Json<Value>, ApiError> {
+async fn remove_provider(
+    State(core): State<AgentCore>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
     let mut providers = core.inner.providers.write().await;
     let active = providers.remove(id).map_err(ApiError::bad_request)?;
     Ok(Json(json!({ "ok": true, "active": active })))
 }
 
-async fn probe_provider(State(core): State<AgentCore>, Json(req): Json<ProbeRequest>) -> Json<ProbeResponse> {
+async fn probe_provider(
+    State(core): State<AgentCore>,
+    Json(req): Json<ProbeRequest>,
+) -> Json<ProbeResponse> {
     let fallback = {
         let set = core.inner.providers.read().await;
-        req.provider_id.as_deref().and_then(|id| set.get(id)).cloned()
+        req.provider_id
+            .as_deref()
+            .and_then(|id| set.get(id))
+            .cloned()
     };
     let result = providers::probe_endpoint(&core.inner.http, &req, fallback.as_ref()).await;
     Json(result)
 }
 
-async fn fetch_models_handler(State(core): State<AgentCore>, Json(req): Json<ModelsFetchRequest>) -> Result<Json<Value>, ApiError> {
+async fn fetch_models_handler(
+    State(core): State<AgentCore>,
+    Json(req): Json<ModelsFetchRequest>,
+) -> Result<Json<Value>, ApiError> {
     let saved = {
         let set = core.inner.providers.read().await;
-        req.provider_id.as_deref().and_then(|id| set.get(id)).cloned()
+        req.provider_id
+            .as_deref()
+            .and_then(|id| set.get(id))
+            .cloned()
     };
-    let wire = req.wire.or_else(|| saved.as_ref().map(|p| p.wire)).unwrap_or(Wire::OpenaiChat);
+    let wire = req
+        .wire
+        .or_else(|| saved.as_ref().map(|p| p.wire))
+        .unwrap_or(Wire::OpenaiChat);
     let base = req
         .base_url
         .as_deref()
@@ -724,8 +819,8 @@ async fn fetch_models_handler(State(core): State<AgentCore>, Json(req): Json<Mod
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let using_saved_secret = explicit_secret.is_none()
-        && saved.as_ref().is_some_and(|p| p.has_any_secret());
+    let using_saved_secret =
+        explicit_secret.is_none() && saved.as_ref().is_some_and(|p| p.has_any_secret());
     if using_saved_secret {
         let provider = saved.as_ref().expect("checked is_some_and");
         if !provider.matches_saved_origin(base) {
@@ -741,7 +836,11 @@ async fn fetch_models_handler(State(core): State<AgentCore>, Json(req): Json<Mod
                 if !s.is_empty() {
                     Some(s)
                 } else {
-                    p.secrets.iter().map(String::as_str).map(str::trim).find(|k| !k.is_empty())
+                    p.secrets
+                        .iter()
+                        .map(String::as_str)
+                        .map(str::trim)
+                        .find(|k| !k.is_empty())
                 }
             })
         })
@@ -797,7 +896,14 @@ struct GatewayConfigUpdate {
 async fn get_config(State(core): State<AgentCore>) -> Json<GatewayConfigView> {
     // Snapshot config and release its lock before acquiring cooldowns so these
     // two RwLocks are never nested here.
-    let (auto_fallback, fallback_order, cooldown_secs, default_permission_mode, auto_compact_tokens, privacy) = {
+    let (
+        auto_fallback,
+        fallback_order,
+        cooldown_secs,
+        default_permission_mode,
+        auto_compact_tokens,
+        privacy,
+    ) = {
         let cfg = core.inner.config.read().await;
         (
             cfg.auto_fallback,
@@ -820,8 +926,18 @@ async fn get_config(State(core): State<AgentCore>) -> Json<GatewayConfigView> {
     })
 }
 
-async fn update_config(State(core): State<AgentCore>, Json(update): Json<GatewayConfigUpdate>) -> Json<GatewayConfigView> {
-    let (auto_fallback, fallback_order, cooldown_secs, default_permission_mode, auto_compact_tokens, privacy) = {
+async fn update_config(
+    State(core): State<AgentCore>,
+    Json(update): Json<GatewayConfigUpdate>,
+) -> Json<GatewayConfigView> {
+    let (
+        auto_fallback,
+        fallback_order,
+        cooldown_secs,
+        default_permission_mode,
+        auto_compact_tokens,
+        privacy,
+    ) = {
         let mut guard = core.inner.config.write().await;
         if let Some(auto_fallback) = update.auto_fallback {
             guard.auto_fallback = auto_fallback;
@@ -902,7 +1018,10 @@ async fn update_config(State(core): State<AgentCore>, Json(update): Json<Gateway
     })
 }
 
-async fn test_privacy(State(core): State<AgentCore>, Json(req): Json<PrivacyTestRequest>) -> Json<Value> {
+async fn test_privacy(
+    State(core): State<AgentCore>,
+    Json(req): Json<PrivacyTestRequest>,
+) -> Json<Value> {
     let mut cfg = core.inner.config.read().await.privacy.clone();
     if let Some(override_cfg) = req.config {
         if let Some(enabled) = override_cfg.enabled {
@@ -958,13 +1077,20 @@ async fn reset_usage(State(core): State<AgentCore>) -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
-async fn hydrate_usage(State(core): State<AgentCore>, Json(req): Json<UsageHydrateRequest>) -> Json<Value> {
+async fn hydrate_usage(
+    State(core): State<AgentCore>,
+    Json(req): Json<UsageHydrateRequest>,
+) -> Json<Value> {
     core.inner.usage.write().await.hydrate(req.records);
     Json(json!({ "ok": true }))
 }
 
 async fn ccswitch_handler() -> Json<CcSwitchSnapshot> {
-    Json(ccswitch::load_catalog(&ccswitch::default_db().await).await.snapshot())
+    Json(
+        ccswitch::load_catalog(&ccswitch::default_db().await)
+            .await
+            .snapshot(),
+    )
 }
 
 struct ApiError {
@@ -974,11 +1100,17 @@ struct ApiError {
 
 impl ApiError {
     fn bad_request(message: String) -> Self {
-        Self { status: StatusCode::BAD_REQUEST, message }
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message,
+        }
     }
 
     fn forbidden(message: String) -> Self {
-        Self { status: StatusCode::FORBIDDEN, message }
+        Self {
+            status: StatusCode::FORBIDDEN,
+            message,
+        }
     }
 }
 
@@ -1013,13 +1145,18 @@ fn read_auth_token_from_stdin() -> Result<String, String> {
                 }
                 buf.push(byte[0]);
             }
-            Err(error) => return Err(format!("AGENT_AUTH failed reading bearer token from stdin: {error}")),
+            Err(error) => {
+                return Err(format!(
+                    "AGENT_AUTH failed reading bearer token from stdin: {error}"
+                ));
+            }
         }
     }
     if buf.last() == Some(&b'\r') {
         buf.pop();
     }
-    let token = String::from_utf8(buf).map_err(|_| "AGENT_AUTH bearer token on stdin must be valid UTF-8".to_string())?;
+    let token = String::from_utf8(buf)
+        .map_err(|_| "AGENT_AUTH bearer token on stdin must be valid UTF-8".to_string())?;
     if !valid_auth_token(&token) {
         return Err("AGENT_AUTH missing or invalid bearer token on stdin".into());
     }
@@ -1030,7 +1167,11 @@ pub async fn serve(bind: &str) -> Result<(), String> {
     serve_with_options(bind, false, false).await
 }
 
-pub async fn serve_with_options(bind: &str, watch_stdin: bool, auth_stdin: bool) -> Result<(), String> {
+pub async fn serve_with_options(
+    bind: &str,
+    watch_stdin: bool,
+    auth_stdin: bool,
+) -> Result<(), String> {
     let core = if auth_stdin {
         let token = tokio::task::spawn_blocking(read_auth_token_from_stdin)
             .await
@@ -1081,10 +1222,15 @@ async fn serve_core_until<F>(bind: &str, core: AgentCore, shutdown: F) -> Result
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    if !(bind.starts_with("127.0.0.1:") || bind.starts_with("localhost:") || bind.starts_with("[::1]:")) {
+    if !(bind.starts_with("127.0.0.1:")
+        || bind.starts_with("localhost:")
+        || bind.starts_with("[::1]:"))
+    {
         return Err("the agent only binds to loopback".into());
     }
-    let listener = tokio::net::TcpListener::bind(bind).await.map_err(|error| bind_failure(bind, &error))?;
+    let listener = tokio::net::TcpListener::bind(bind)
+        .await
+        .map_err(|error| bind_failure(bind, &error))?;
     axum::serve(listener, core.router())
         .with_graceful_shutdown(shutdown)
         .await
@@ -1167,7 +1313,10 @@ mod session_tests {
     async fn two_turns(kind: ProviderKind, wire: Wire) -> Vec<Value> {
         let bodies = Arc::new(Mutex::new(Vec::new()));
         let base = serve_script(wire, bodies.clone()).await;
-        let core = AgentCore::from_providers(ProviderSet { items: vec![provider(kind, wire, base)], active: "remote".into() });
+        let core = AgentCore::from_providers(ProviderSet {
+            items: vec![provider(kind, wire, base)],
+            active: "remote".into(),
+        });
         let first = TurnRequest {
             session_id: "sess-history".into(),
             message: "先做咖啡页，标题秋日特惠".into(),
@@ -1183,7 +1332,10 @@ mod session_tests {
             context: DesignContext {
                 current_page_id: "page-1".into(),
                 target_page_id: Some("page-1".into()),
-                pages: vec![operations::PageRef { id: "page-1".into(), name: "秋日特惠".into() }],
+                pages: vec![operations::PageRef {
+                    id: "page-1".into(),
+                    name: "秋日特惠".into(),
+                }],
                 nodes: vec![operations::NodeRef {
                     id: "title".into(),
                     page_id: "page-1".into(),
@@ -1222,7 +1374,10 @@ mod session_tests {
         assert!(bodies.len() >= 3, "{}", bodies.len());
         let follow_up = bodies[1].to_string();
         assert!(follow_up.contains("先做咖啡页"));
-        assert!(follow_up.contains("\"tool_call_id\":\"call_hist_1\""), "{follow_up}");
+        assert!(
+            follow_up.contains("\"tool_call_id\":\"call_hist_1\""),
+            "{follow_up}"
+        );
         assert!(follow_up.contains("\"id\":\"call_hist_1\""));
         let later = bodies[2].to_string();
         assert!(later.contains("先做咖啡页"), "{later}");
@@ -1236,10 +1391,16 @@ mod session_tests {
         assert!(bodies.len() >= 3, "{}", bodies.len());
         let follow_up = bodies[1].to_string();
         assert!(follow_up.contains("先做咖啡页"));
-        assert!(follow_up.contains("\"tool_use_id\":\"toolu_hist_1\""), "{follow_up}");
+        assert!(
+            follow_up.contains("\"tool_use_id\":\"toolu_hist_1\""),
+            "{follow_up}"
+        );
         assert!(follow_up.contains("\"type\":\"tool_use\""));
         let later = bodies[2].to_string();
-        assert!(later.contains("先做咖啡页") && later.contains("把标题改成暖季菜单"), "{later}");
+        assert!(
+            later.contains("先做咖啡页") && later.contains("把标题改成暖季菜单"),
+            "{later}"
+        );
         assert!(later.contains("toolu_hist_1"));
     }
 
@@ -1251,7 +1412,12 @@ mod session_tests {
 
         let primary_app = Router::new().route(
             "/v1/chat/completions",
-            post(|| async { (axum::http::StatusCode::TOO_MANY_REQUESTS, r#"{"error":{"message":"rate limit"}}"#) }),
+            post(|| async {
+                (
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    r#"{"error":{"message":"rate limit"}}"#,
+                )
+            }),
         );
         let backup_app = Router::new().route(
             "/v1/chat/completions",
@@ -1278,8 +1444,27 @@ mod session_tests {
 
         let core = AgentCore::from_providers(ProviderSet {
             items: vec![
-                Provider { id: "p1".into(), name: "Primary".into(), kind: ProviderKind::Api, base_url: format!("http://{a1}/v1"), secret: "k1".into(), model: "gpt-4.1".into(), wire: Wire::OpenaiChat, ..Provider::default() },
-                Provider { id: "p2".into(), name: "Backup".into(), kind: ProviderKind::TokenPlan, base_url: format!("http://{a2}/v1"), secret: "k2".into(), model: "glm-5.3".into(), wire: Wire::OpenaiChat, coding_plan: true, ..Provider::default() },
+                Provider {
+                    id: "p1".into(),
+                    name: "Primary".into(),
+                    kind: ProviderKind::Api,
+                    base_url: format!("http://{a1}/v1"),
+                    secret: "k1".into(),
+                    model: "gpt-4.1".into(),
+                    wire: Wire::OpenaiChat,
+                    ..Provider::default()
+                },
+                Provider {
+                    id: "p2".into(),
+                    name: "Backup".into(),
+                    kind: ProviderKind::TokenPlan,
+                    base_url: format!("http://{a2}/v1"),
+                    secret: "k2".into(),
+                    model: "glm-5.3".into(),
+                    wire: Wire::OpenaiChat,
+                    coding_plan: true,
+                    ..Provider::default()
+                },
             ],
             active: "p1".into(),
         });
@@ -1313,10 +1498,19 @@ mod session_tests {
         let body = resp.text().await.unwrap();
         // Upstream must NEVER see raw secret!
         let sent_upstream = upstream_seen.lock().unwrap().clone();
-        assert!(!sent_upstream.contains(raw_secret), "upstream saw plaintext secret: {sent_upstream}");
-        assert!(sent_upstream.contains("{{API_KEY_"), "upstream did not receive placeholder: {sent_upstream}");
+        assert!(
+            !sent_upstream.contains(raw_secret),
+            "upstream saw plaintext secret: {sent_upstream}"
+        );
+        assert!(
+            sent_upstream.contains("{{API_KEY_"),
+            "upstream did not receive placeholder: {sent_upstream}"
+        );
         // Client stream MUST have restored original value AND reported fallback_from Primary!
-        assert!(body.contains(raw_secret), "client stream did not restore secret: {body}");
+        assert!(
+            body.contains(raw_secret),
+            "client stream did not restore secret: {body}"
+        );
         assert!(body.contains("\"fallback_from\":\"Primary\""), "{body}");
         assert!(body.contains("\"redacted_count\":1"), "{body}");
 
@@ -1330,15 +1524,34 @@ mod session_tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(usage.pointer("/summary/totalCalls").and_then(Value::as_u64), Some(2));
-        assert_eq!(usage.pointer("/summary/okCalls").and_then(Value::as_u64), Some(1));
-        assert_eq!(usage.pointer("/summary/codingPlanCalls").and_then(Value::as_u64), Some(1));
-        assert_eq!(usage.pointer("/summary/redactedTotal").and_then(Value::as_u64), Some(2));
+        assert_eq!(
+            usage.pointer("/summary/totalCalls").and_then(Value::as_u64),
+            Some(2)
+        );
+        assert_eq!(
+            usage.pointer("/summary/okCalls").and_then(Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            usage
+                .pointer("/summary/codingPlanCalls")
+                .and_then(Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            usage
+                .pointer("/summary/redactedTotal")
+                .and_then(Value::as_u64),
+            Some(2)
+        );
     }
 
     #[test]
     fn health_names_local_mode_when_no_external_secret_is_active() {
-        let set = providers::ProviderSet { items: vec![providers::local_provider()], active: "local".into() };
+        let set = providers::ProviderSet {
+            items: vec![providers::local_provider()],
+            active: "local".into(),
+        };
         let body = health_body(&set);
         assert_eq!(body["ok"], true);
         assert_eq!(body["service"], "futureox-design-agent");
@@ -1346,7 +1559,13 @@ mod session_tests {
         assert_eq!(body["label"], "本机模式");
         assert_eq!(body["active"], "local");
         assert_eq!(body["streaming"], true);
-        assert!(body["skills"].as_array().unwrap().iter().any(|skill| skill == "one-click-generate"));
+        assert!(
+            body["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|skill| skill == "one-click-generate")
+        );
         let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
         assert!(bind_failure("127.0.0.1:1", &denied).starts_with("AGENT_BIND 127.0.0.1:1 "));
     }
@@ -1355,8 +1574,13 @@ mod session_tests {
     async fn a_taken_loopback_port_is_reported_as_agent_port() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let error = serve(&format!("127.0.0.1:{port}")).await.expect_err("taken port");
-        assert!(error.starts_with(&format!("AGENT_PORT 127.0.0.1:{port} ")), "{error}");
+        let error = serve(&format!("127.0.0.1:{port}"))
+            .await
+            .expect_err("taken port");
+        assert!(
+            error.starts_with(&format!("AGENT_PORT 127.0.0.1:{port} ")),
+            "{error}"
+        );
     }
 
     #[tokio::test]
@@ -1382,7 +1606,10 @@ mod session_tests {
         assert!(outcome.is_ok(), "unexpected server error: {outcome:?}");
         // Port must be immediately bindable again once shutdown finishes.
         let rebound = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await;
-        assert!(rebound.is_ok(), "port remained occupied after graceful shutdown");
+        assert!(
+            rebound.is_ok(),
+            "port remained occupied after graceful shutdown"
+        );
     }
 
     #[tokio::test]
@@ -1399,9 +1626,33 @@ mod session_tests {
         let client = reqwest::Client::new();
 
         // Unauthenticated requests must fail closed with 401 across all routes.
-        assert_eq!(client.get(format!("http://{addr}/health")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(client.get(format!("http://{addr}/v1/providers")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(client.get(format!("http://{addr}/v1/config")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/health"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/v1/providers"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/v1/config"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
         assert_eq!(
             client
                 .post(format!("http://{addr}/v1/providers/models"))
@@ -1539,7 +1790,11 @@ mod session_tests {
             .await
             .unwrap();
         assert_eq!(probe_resp["ok"], false);
-        assert_eq!(exfil_hits.load(Ordering::SeqCst), 0, "attacker server must never receive stored secret");
+        assert_eq!(
+            exfil_hits.load(Ordering::SeqCst),
+            0,
+            "attacker server must never receive stored secret"
+        );
 
         // 3. /v1/providers upsert changing base_url origin while omitting secret must be rejected.
         let hijack_resp = client
@@ -1644,15 +1899,27 @@ mod session_tests {
             .await
             .unwrap();
         let sent = upstream_seen.lock().unwrap().clone();
-        assert!(!sent.contains(raw_secret), "upstream /v1/turn saw raw secret: {sent}");
-        assert!(sent.contains("{{API_KEY_"), "upstream /v1/turn missing placeholder: {sent}");
-        assert!(masked_turn.summary.contains(raw_secret), "return path should restore secret: {}", masked_turn.summary);
+        assert!(
+            !sent.contains(raw_secret),
+            "upstream /v1/turn saw raw secret: {sent}"
+        );
+        assert!(
+            sent.contains("{{API_KEY_"),
+            "upstream /v1/turn missing placeholder: {sent}"
+        );
+        assert!(
+            masked_turn.summary.contains(raw_secret),
+            "return path should restore secret: {}",
+            masked_turn.summary
+        );
 
         // Now set API_KEY action to Block on /v1/turn -> must block with 0 new upstream calls!
         let hits_before_block = upstream_hits.load(Ordering::SeqCst);
         {
             let mut cfg = turn_core.inner.config.write().await;
-            cfg.privacy.kind_actions.insert("API_KEY".into(), PrivacyAction::Block);
+            cfg.privacy
+                .kind_actions
+                .insert("API_KEY".into(), PrivacyAction::Block);
         }
         let blocked_turn = turn_core
             .turn(TurnRequest {
@@ -1664,8 +1931,15 @@ mod session_tests {
             })
             .await
             .unwrap();
-        assert_eq!(blocked_turn.failure.as_ref().map(|f| f.code.as_str()), Some("privacy_blocked"));
-        assert_eq!(upstream_hits.load(Ordering::SeqCst), hits_before_block, "/v1/turn must not call upstream when blocked");
+        assert_eq!(
+            blocked_turn.failure.as_ref().map(|f| f.code.as_str()),
+            Some("privacy_blocked")
+        );
+        assert_eq!(
+            upstream_hits.load(Ordering::SeqCst),
+            hits_before_block,
+            "/v1/turn must not call upstream when blocked"
+        );
 
         // B. Streaming privacy cannot be bypassed via urls[wire] override, userinfo@ URL, or CC Switch proxy!
         let mut urls_override = HashMap::new();
@@ -1710,7 +1984,9 @@ mod session_tests {
             let mut cfg = stream_core.inner.config.write().await;
             cfg.auto_fallback = false;
             cfg.privacy.skip_localhost = true; // Keep default skip_localhost=true to prove bypasses are closed!
-            cfg.privacy.kind_actions.insert("API_KEY".into(), PrivacyAction::Block);
+            cfg.privacy
+                .kind_actions
+                .insert("API_KEY".into(), PrivacyAction::Block);
         }
         let token = stream_core.auth_token().to_string();
         let agent_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1740,10 +2016,15 @@ mod session_tests {
                 "provider {provider_id} bypassed privacy Block: {body}"
             );
         }
-        assert_eq!(upstream_hits.load(Ordering::SeqCst), hits_before_block, "CC Switch proxy must not receive blocked payload");
+        assert_eq!(
+            upstream_hits.load(Ordering::SeqCst),
+            hits_before_block,
+            "CC Switch proxy must not receive blocked payload"
+        );
 
         // C. CC Switch DB profile pointing to remote cloud URL while outer CC Switch provider has 127.0.0.1:15721
-        let db_dir = std::env::temp_dir().join(format!("ccswitch-privacy-{}", uuid::Uuid::new_v4()));
+        let db_dir =
+            std::env::temp_dir().join(format!("ccswitch-privacy-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&db_dir).unwrap();
         let db_path = db_dir.join("cc-switch.db");
         let sql = r#"CREATE TABLE providers (
@@ -1754,7 +2035,10 @@ mod session_tests {
         let mut block_cfg = GatewayConfig::default();
         block_cfg.auto_fallback = false;
         block_cfg.privacy.skip_localhost = true;
-        block_cfg.privacy.kind_actions.insert("API_KEY".into(), PrivacyAction::Block);
+        block_cfg
+            .privacy
+            .kind_actions
+            .insert("API_KEY".into(), PrivacyAction::Block);
         let cc_provider = Provider {
             id: "ccswitch".into(),
             name: "CC Switch".into(),
@@ -1804,11 +2088,15 @@ mod session_tests {
             sse_out.push_str(&format!("{ev:?}"));
         }
         std::fs::remove_dir_all(&db_dir).ok();
-        assert!(sse_out.contains("privacy_blocked"), "CC Switch DB cloud profile bypassed privacy Block: {sse_out}");
+        assert!(
+            sse_out.contains("privacy_blocked"),
+            "CC Switch DB cloud profile bypassed privacy Block: {sse_out}"
+        );
     }
 
     #[tokio::test]
-    async fn issue_4489_privacy_test_keeps_stored_secrets_and_allowlist_and_append_preserves_existing() {
+    async fn issue_4489_privacy_test_keeps_stored_secrets_and_allowlist_and_append_preserves_existing()
+     {
         let core = AgentCore::from_providers(ProviderSet {
             items: vec![providers::local_provider()],
             active: "local".into(),
@@ -1835,7 +2123,12 @@ mod session_tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(saved.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(1));
+        assert_eq!(
+            saved
+                .pointer("/privacy/customSecretCount")
+                .and_then(Value::as_u64),
+            Some(1)
+        );
 
         let appended: Value = client
             .post(format!("http://{addr}/v1/config"))
@@ -1847,7 +2140,12 @@ mod session_tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(appended.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(2));
+        assert_eq!(
+            appended
+                .pointer("/privacy/customSecretCount")
+                .and_then(Value::as_u64),
+            Some(2)
+        );
 
         let tested: Value = client
             .post(format!("http://{addr}/v1/privacy/test"))
@@ -1869,11 +2167,26 @@ mod session_tests {
             .await
             .unwrap();
         let masked = tested["maskedText"].as_str().unwrap();
-        assert!(!masked.contains("STORED-SECRET-42"), "stored secret must be redacted: {masked}");
-        assert!(!masked.contains("NEW-SECRET-99"), "appended secret must be redacted: {masked}");
-        assert!(!masked.contains("TEMP-SECRET-777"), "transient tester secret must be redacted: {masked}");
-        assert!(masked.contains("sk-proj-keep1234567890abcdef1234"), "stored allowlist must not be masked: {masked}");
-        assert!(!masked.contains("sk-proj-mask1234567890abcdef1234"), "non-allowlisted key must be masked: {masked}");
+        assert!(
+            !masked.contains("STORED-SECRET-42"),
+            "stored secret must be redacted: {masked}"
+        );
+        assert!(
+            !masked.contains("NEW-SECRET-99"),
+            "appended secret must be redacted: {masked}"
+        );
+        assert!(
+            !masked.contains("TEMP-SECRET-777"),
+            "transient tester secret must be redacted: {masked}"
+        );
+        assert!(
+            masked.contains("sk-proj-keep1234567890abcdef1234"),
+            "stored allowlist must not be masked: {masked}"
+        );
+        assert!(
+            !masked.contains("sk-proj-mask1234567890abcdef1234"),
+            "non-allowlisted key must be masked: {masked}"
+        );
     }
 
     #[tokio::test]
@@ -1901,7 +2214,12 @@ mod session_tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(added.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(1));
+        assert_eq!(
+            added
+                .pointer("/privacy/customSecretCount")
+                .and_then(Value::as_u64),
+            Some(1)
+        );
 
         // 2. Omitting customSecrets preserves existing list
         let preserved: Value = client
@@ -1914,7 +2232,12 @@ mod session_tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(preserved.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(1));
+        assert_eq!(
+            preserved
+                .pointer("/privacy/customSecretCount")
+                .and_then(Value::as_u64),
+            Some(1)
+        );
 
         // 3. Explicitly sending customSecrets: [] clears them!
         let cleared: Value = client
@@ -1927,7 +2250,12 @@ mod session_tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(cleared.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(0));
+        assert_eq!(
+            cleared
+                .pointer("/privacy/customSecretCount")
+                .and_then(Value::as_u64),
+            Some(0)
+        );
 
         let fetched: Value = client
             .get(format!("http://{addr}/v1/config"))
@@ -1938,12 +2266,20 @@ mod session_tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(fetched.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(0));
+        assert_eq!(
+            fetched
+                .pointer("/privacy/customSecretCount")
+                .and_then(Value::as_u64),
+            Some(0)
+        );
     }
 
     #[tokio::test]
     async fn issue_2169_sessions_enforce_bounded_lru_eviction() {
-        let set = providers::ProviderSet { items: vec![providers::local_provider()], active: "local".into() };
+        let set = providers::ProviderSet {
+            items: vec![providers::local_provider()],
+            active: "local".into(),
+        };
         let core = AgentCore::from_providers_with_max_sessions(set, 2);
 
         let run_local = |session_id: &str, msg: &str| TurnRequest {
@@ -1957,14 +2293,26 @@ mod session_tests {
         core.turn(run_local("s1", "hello 1")).await.expect("s1");
         core.turn(run_local("s2", "hello 2")).await.expect("s2");
         // Touch s1 so s2 becomes the least-recently-used session.
-        core.turn(run_local("s1", "hello 1 again")).await.expect("s1 touch");
+        core.turn(run_local("s1", "hello 1 again"))
+            .await
+            .expect("s1 touch");
         core.turn(run_local("s3", "hello 3")).await.expect("s3");
 
         let sessions = core.inner.sessions.read().await;
-        assert_eq!(sessions.len(), 2, "sessions must stay bounded by max_sessions");
-        assert!(sessions.contains("s1"), "recently accessed s1 should be retained");
+        assert_eq!(
+            sessions.len(),
+            2,
+            "sessions must stay bounded by max_sessions"
+        );
+        assert!(
+            sessions.contains("s1"),
+            "recently accessed s1 should be retained"
+        );
         assert!(sessions.contains("s3"), "newest s3 should be retained");
-        assert!(!sessions.contains("s2"), "least-recently-used s2 should be evicted");
+        assert!(
+            !sessions.contains("s2"),
+            "least-recently-used s2 should be evicted"
+        );
     }
 
     #[tokio::test]
@@ -2005,8 +2353,10 @@ mod session_tests {
         // 3. Concurrent overlapping session_id: dropping an older guard must NOT erase a newer token.
         let old_token = turn::new_cancel();
         let new_token = turn::new_cancel();
-        let old_guard = CancelGuard::register(&cancels, "sess-shared".into(), Arc::clone(&old_token));
-        let new_guard = CancelGuard::register(&cancels, "sess-shared".into(), Arc::clone(&new_token));
+        let old_guard =
+            CancelGuard::register(&cancels, "sess-shared".into(), Arc::clone(&old_token));
+        let new_guard =
+            CancelGuard::register(&cancels, "sess-shared".into(), Arc::clone(&new_token));
         drop(old_guard);
         assert!(
             cancels
@@ -2118,7 +2468,10 @@ mod session_tests {
         assert_eq!(find_provider(&initial, "api-pool")["key_count"], 2);
 
         // 2. Call POST /v1/providers with clear_secret: true on both providers.
-        for (id, name, model) in [("api-demo", "Demo API", "demo-v2"), ("api-pool", "Pool API", "pool-v2")] {
+        for (id, name, model) in [
+            ("api-demo", "Demo API", "demo-v2"),
+            ("api-pool", "Pool API", "pool-v2"),
+        ] {
             assert_eq!(
                 client
                     .post(format!("http://{addr}/v1/providers"))

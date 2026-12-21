@@ -463,7 +463,10 @@ mod tests {
         }
         assert_eq!(store.get("f1").unwrap().name, "");
         assert!((store.get("f1").unwrap().width - 100.).abs() < 1e-9);
-        assert_eq!(store.get("f2").unwrap().transform.0, [1., 0., 0., 1., 0., 0.]);
+        assert_eq!(
+            store.get("f2").unwrap().transform.0,
+            [1., 0., 0., 1., 0., 0.]
+        );
         assert!(apply_all(&mut store, &ops).len() == ops.len());
         assert_eq!(store.get("f1").unwrap().name, "Renamed");
     }
@@ -476,7 +479,9 @@ mod tests {
             index: 1,
             node: Box::new(sample_node("c1", "rect")),
         };
-        let inverse = apply_all(&mut store, std::slice::from_ref(&insert)).pop().unwrap();
+        let inverse = apply_all(&mut store, std::slice::from_ref(&insert))
+            .pop()
+            .unwrap();
         assert_eq!(store.get("p1").unwrap().children, vec!["f1", "c1", "f2"]);
         inverse.apply(&mut store).unwrap();
         assert_eq!(store.get("p1").unwrap().children, vec!["f1", "f2"]);
@@ -514,7 +519,9 @@ mod tests {
                 padding: [2.; 4],
             },
         };
-        let inverse = apply_all(&mut store, std::slice::from_ref(&op)).pop().unwrap();
+        let inverse = apply_all(&mut store, std::slice::from_ref(&op))
+            .pop()
+            .unwrap();
         assert!(store.get("f1").unwrap().layout.is_some());
         inverse.apply(&mut store).unwrap();
         assert!(store.get("f1").unwrap().layout.is_none());
@@ -548,7 +555,10 @@ mod tests {
             serde_json::from_str::<EditScope>("{}").unwrap(),
             EditScope::default()
         );
-        assert_eq!(EditScope::from_source(EditSource::Ai).source, EditSource::Ai);
+        assert_eq!(
+            EditScope::from_source(EditSource::Ai).source,
+            EditSource::Ai
+        );
     }
 
     #[test]
@@ -566,7 +576,9 @@ mod tests {
             id: "f1".into(),
             node: Box::new(next),
         };
-        let inverse = apply_all(&mut store, std::slice::from_ref(&update)).pop().unwrap();
+        let inverse = apply_all(&mut store, std::slice::from_ref(&update))
+            .pop()
+            .unwrap();
         assert_eq!(store.get("f1").unwrap().name, "Filled");
         assert_eq!(store.get("f1").unwrap().opacity, 0.25);
         assert_eq!(store.get("f1").unwrap().font_size, 12.5);
