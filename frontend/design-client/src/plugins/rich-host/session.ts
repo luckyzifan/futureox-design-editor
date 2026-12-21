@@ -2683,11 +2683,20 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'children') {
         const id = shortText(body.id, 'id', 80)
-        const doc = documentView()
-        const page = doc.pages.find(item => item.id === id)
-        if (page) return { ids: page.childIds }
-        const node = nodeView(id)
-        return { ids: node?.childIds ?? [] }
+        const { document } = stagedView()
+        const page = document.pages.find(item => item.id === id)
+        if (page) return { ids: page.children }
+        const node = document.nodes[id]
+        if (!node) return { ids: [] }
+        // For text and image-backed nodes keep the full node view's font and
+        // image-admission behavior. Structural reads of ordinary nodes need
+        // only the current staged child IDs, in their existing order.
+        if (!Object.hasOwn(document.nodes, id) || node.kind === 'text' ||
+            node.fills.some(fill => fill.kind === 'image') ||
+            node.strokes.some(stroke => stroke.paint.kind === 'image')) {
+          return { ids: nodeView(id)?.childIds ?? [] }
+        }
+        return { ids: node.children ?? [] }
       }
       if (op === 'fonts') {
         if (!systemFonts) return availableFontEntries(families(), null)
