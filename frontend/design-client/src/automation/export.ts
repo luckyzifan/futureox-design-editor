@@ -24,6 +24,7 @@ import { individualStrokeWeights } from '../stroke-profile'
 import { createScssColorSession } from './scss-export'
 import { cssLinearGradient, cssRadialGradient } from './css-gradient'
 import { base64ToBytes, bytesToBase64 } from '../shared/encoding'
+import { svgColorWithAlphaParser } from '../svg-color'
 
 export type CodeExportOptions = Pick<ContextOptions, 'pageId' | 'nodeIds'> & {
   maxNodes?: number; syntax?: 'css' | 'scss'
@@ -313,6 +314,41 @@ function sliceContentSelection(document: DesignDocument, pageId: string, scope: 
   return { roots, includedIds, prunedParents }
 }
 
+/** Resolve an explicit region or selected-slice scope for both the HTML and
+ * Tailwind handoff. The returned roots and included set keep authored page
+ * coordinates while pruning layers outside the captured region. */
+export type CodeExportRegionScope = {
+  pageId: string
+  roots: string[]
+  includedIds: ReadonlySet<string>
+  bounds: Bounds
+  backgroundColor?: string
+  includesPageBackground: boolean
+  sliceIds: string[]
+  pageBackground?: string
+}
+export function resolveCodeExportRegionScope(
+  document: DesignDocument,
+  input: Pick<CodeExportOptions, 'pageId' | 'nodeIds' | 'region'>,
+): CodeExportRegionScope | undefined {
+  const resolved = resolveAutomationLayout(document)
+  const scope = sliceExportScope(resolved, input.nodeIds) ?? (input.region ? regionExportScope(input.region) : undefined)
+  if (!scope) return undefined
+  const page = resolved.pages.find(item => item.id === (input.pageId ?? resolved.pages[0]?.id))
+  if (!page) throw new AutomationError('invalid_params', 'Page does not exist')
+  const selection = sliceContentSelection(resolved, page.id, scope)
+  return {
+    pageId: page.id,
+    roots: selection.roots,
+    includedIds: selection.includedIds,
+    bounds: { ...scope.region },
+    ...(scope.backgroundColor ? { backgroundColor: scope.backgroundColor } : {}),
+    includesPageBackground: scope.includesPageBackground,
+    sliceIds: scope.ids,
+    ...(page.background ? { pageBackground: page.background } : {}),
+  }
+}
+
 /** The menu and the automation export share the same resolved properties.
  * Collect declarations before they are bundled with HTML-only selectors. */
 const resolveAutomationLayout = (document: DesignDocument) =>
@@ -396,13 +432,25 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   const assetIdentities = new Map<string, string>()
   const assets = collectAssetReferences(entries, assetIdentities).map<CodeAsset>(asset => ({ ...asset, path: `assets/${asset.id}.${asset.mediaType?.split('/')[1] === 'jpeg' ? 'jpg' : asset.mediaType?.split('/')[1] ?? 'image'}`, emitted: false }))
   const assetsById = new Map(assets.map(asset => [asset.id, asset]))
+  const portableAssetPath = (asset: CodeAsset | undefined) =>
+    asset?.source === 'embedded' && asset.dataUrl && /^assets\/[A-Za-z0-9][A-Za-z0-9._-]*\.(png|jpg|webp|gif|avif)$/.test(asset.path)
+      ? asset.path : undefined
+  const usePortableAsset = (asset: CodeAsset | undefined) => {
+    const path = portableAssetPath(asset)
+    if (path && asset) asset.emitted = true
+    return path
+  }
   let embeddedBytes = 0
   for (const { node } of entries) for (const paint of [...node.fills, ...node.strokes.map(s => s.paint)]) {
     if (!paint.image) continue
     const asset = assetsById.get(assetReference(paint.image, node.id, paint.id, assetIdentities).id)
-    if (!asset || asset.emitted) continue
-    if (asset.source === 'embedded' && paint.image.length <= EXPORT_LIMITS.embeddedAsset && embeddedBytes + paint.image.length <= EXPORT_LIMITS.embeddedTotal) {
-      asset.dataUrl = paint.image; asset.emitted = true; embeddedBytes += paint.image.length
+    if (!asset) continue
+    if (asset.source === 'embedded') {
+      if (asset.dataUrl !== undefined) continue
+      if (paint.image.length <= EXPORT_LIMITS.embeddedAsset && embeddedBytes + paint.image.length <= EXPORT_LIMITS.embeddedTotal) {
+        asset.dataUrl = paint.image
+        embeddedBytes += paint.image.length
+      } else warn('ASSET_NOT_EMBEDDED', 'Image source is not portable or exceeds inline limits. The manifest identifies the original node/paint; retrieve it from the native document.', node.id)
     } else if (asset.source === 'remote') { asset.emitted = true }
     else warn(asset.source === 'unsafe' ? 'UNSAFE_ASSET_URL' : 'ASSET_NOT_EMBEDDED', 'Image source is not portable or exceeds inline limits. The manifest identifies the original node/paint; retrieve it from the native document.', node.id)
   }
@@ -428,6 +476,23 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       return `color(display-p3 ${p3[1]} ${p3[2]} ${p3[3]} / ${number(Math.round(composed * 1e6) / 1e6)})`
     }
     return `color-mix(in srgb, ${color} ${percent ?? `${number(alpha * 100)}%`}, transparent)`
+  }
+  const parseSvgColor = svgColorWithAlphaParser()
+  const svgColor = (value: string, nodeId: string): string | undefined => {
+    const safe = safeColor(value, nodeId)
+    if (!safe) return undefined
+    try {
+      const parsed = parseSvgColor(safe)
+      if (parsed.alpha === 1) return parsed.color
+      if (parsed.color.startsWith('#')) {
+        const r = parseInt(parsed.color.slice(1, 3), 16), g = parseInt(parsed.color.slice(3, 5), 16), b = parseInt(parsed.color.slice(5, 7), 16)
+        return `rgba(${r},${g},${b},${number(parsed.alpha)})`
+      }
+      return parsed.color.replace(/\)$/, ` / ${number(parsed.alpha)})`)
+    } catch {
+      warn('UNSUPPORTED_COLOR', 'A color outside the strict SVG bundle grammar was omitted.', nodeId)
+      return undefined
+    }
   }
   const scssSession = options.syntax === 'scss' ? createScssColorSession(resolved, cssColor, {
     colorMismatch: () => warn('SCSS_COLOR_MISMATCH', 'A bound fill color did not match its resolved variable, so that declaration stayed a CSS literal.'),
@@ -459,9 +524,11 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     if (paint.kind === 'image') {
       const asset = paint.image && assetsById.get(assetReference(paint.image, nodeId, paint.id, assetIdentities).id)
       if (paint.transform || paint.tile || paint.adjust) warn('IMAGE_TRANSFORM', 'Image transforms, pattern tiling and color adjustments are not reproduced by CSS background sizing.', nodeId)
-      const uri = asset && (asset.dataUrl ?? asset.uri)
-      if (!uri || paint.opacity <= 0) return {}
-      const url = `url(${cssString(uri)})`
+      if (!asset || paint.opacity <= 0) return {}
+      const portablePath = usePortableAsset(asset)
+      const uri = portablePath ?? asset.dataUrl ?? asset.uri
+      if (!uri) return {}
+      const url = portablePath ? `url("${portablePath}")` : `url(${cssString(uri)})`
       const alpha = Math.max(0, Math.min(1, paint.opacity))
       if (alpha === 1) return pair(url)
       // Only Chromium and WebKit fade one background layer, and only through
@@ -581,14 +648,14 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     const blend = blendClass ? ` class="${blendClass}"` : ''
     const alpha = paint.opacity >= 1 ? '' : ` ${kind}-opacity="${number(Math.max(0, paint.opacity))}"`
     if (paint.kind === 'solid') {
-      const color = safeColor(paint.color, nodeId)
+      const color = svgColor(paint.color, nodeId)
       return color ? { attrs: ` ${kind}="${htmlEscape(color)}"${alpha}${blend}` } : undefined
     }
     if (paint.kind === 'linear' || paint.kind === 'radial') {
       warn('GRADIENT_APPROXIMATION', 'SVG gradient coordinates and interpolation can differ from native rendering.', nodeId)
       if (paint.stops.length > 64) { warn('GRADIENT_LIMIT', 'Gradient with more than 64 stops was omitted.', nodeId); return undefined }
       const stops = [...paint.stops].sort((left, right) => left.offset - right.offset).flatMap(stop => {
-        const color = safeColor(stop.color, nodeId)
+        const color = svgColor(stop.color, nodeId)
         return color && Number.isFinite(stop.offset) ? [`<stop offset="${number(stop.offset)}" stop-color="${htmlEscape(color)}"/>`] : []
       })
       if (!stops.length) return undefined
@@ -606,13 +673,17 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       if (kind === 'stroke') { warn('UNSUPPORTED_GRADIENT', 'Image strokes are not supported in semantic HTML export.', nodeId); return undefined }
       if (paint.transform || paint.tile || paint.adjust) warn('IMAGE_TRANSFORM', 'Image transforms, pattern tiling and color adjustments are not reproduced by SVG image placement.', nodeId)
       const asset = paint.image && assetsById.get(assetReference(paint.image, nodeId, paint.id, assetIdentities).id)
-      const uri = asset && (asset.dataUrl ?? asset.uri)
-      if (!uri || paint.opacity <= 0 || !silhouette?.d) return undefined
+      if (!asset || paint.opacity <= 0 || !silhouette?.d) return undefined
+      const portablePath = usePortableAsset(asset)
+      if (!portablePath) {
+        if (asset.source === 'remote') warn('ASSET_NOT_EMBEDDED', 'Remote image paint was omitted from the portable inline vector bundle.', nodeId)
+        return undefined
+      }
       const clip = `${elementId}-${slot}-clip`
       defs.push(`<clipPath id="${clip}" clipPathUnits="userSpaceOnUse"><path d="${htmlEscape(silhouette.d)}" clip-rule="${silhouette.rule}"/></clipPath>`)
       const fit = paint.fit === 'stretch' ? 'none' : paint.fit === 'cover' ? 'xMidYMid slice' : 'xMidYMid meet'
       const imageAlpha = paint.opacity >= 1 ? '' : ` opacity="${number(Math.max(0, paint.opacity))}"`
-      return { element: `<image href="${htmlEscape(uri)}" x="0" y="0" width="${number(width)}" height="${number(height)}" preserveAspectRatio="${fit}" clip-path="url(#${clip})"${imageAlpha}${blend}/>` }
+      return { element: `<image href="${htmlEscape(portablePath)}" x="0" y="0" width="${number(width)}" height="${number(height)}" preserveAspectRatio="${fit}" clip-path="url(#${clip})"${imageAlpha}${blend}/>` }
     }
     warn('UNSUPPORTED_GRADIENT', `${paint.kind} gradients are not supported in semantic HTML export.`, nodeId)
     return undefined
@@ -705,13 +776,14 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       const vertical = { center: 'center', bottom: 'end' }[style.verticalAlign]
       parts.push({ css: `align-content:${vertical}`, scss: `align-content:${vertical}` })
     }
-    if (style?.truncation === 'ending') {
+    const displayable = node?.visible !== false
+    if (style?.truncation === 'ending' && displayable) {
       const lines = style.maxLines ?? 1
       if (lines > 1) parts.push({ css: `display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${Math.round(lines)};overflow:hidden`, scss: `display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${Math.round(lines)};overflow:hidden` })
       else parts.push({ css: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap', scss: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' })
     }
     if (style?.paragraphIndent) parts.push({ css: `text-indent:${px(style.paragraphIndent)}`, scss: `text-indent:${px(style.paragraphIndent)}` })
-    if (style?.list) parts.push({ css: `display:list-item;list-style-type:${style.list === 'ordered' ? 'decimal' : 'disc'}`, scss: `display:list-item;list-style-type:${style.list === 'ordered' ? 'decimal' : 'disc'}` })
+    if (style?.list && displayable) parts.push({ css: `display:list-item;list-style-type:${style.list === 'ordered' ? 'decimal' : 'disc'}`, scss: `display:list-item;list-style-type:${style.list === 'ordered' ? 'decimal' : 'disc'}` })
     if (style?.features?.length) {
       const features = style.features.slice(0, 32).map(feature => {
         const tag = /^[-+]?([A-Za-z0-9]{4})$/.exec(feature)
@@ -736,8 +808,14 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     }
     return parts
   }
-  const cssGridTrack = (track: GridTrack) =>
-    track.mode === 'fixed' ? px(track.value) : track.mode === 'flex' ? `minmax(0,${number(track.value)}fr)` : 'max-content'
+  const cssGridTrack = (track: GridTrack) => {
+    if (track.min !== undefined || track.max !== undefined) {
+      if (track.mode === 'flex') return `minmax(${track.min === undefined ? '0px' : px(track.min)},${number(track.value)}fr)`
+      if (track.mode === 'hug') return `minmax(${track.min === undefined ? 'max-content' : px(track.min)},${track.max === undefined ? 'max-content' : px(track.max)})`
+      return `minmax(${px(track.min ?? track.value)},${px(track.max ?? track.value)})`
+    }
+    return track.mode === 'fixed' ? px(track.value) : track.mode === 'flex' ? `minmax(0,${number(track.value)}fr)` : 'max-content'
+  }
   const isIdentityMatrix = (m: readonly number[]) =>
     m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1 && m[4] === 0 && m[5] === 0
   const strokeRules: { css: string; scss: string }[] = []
@@ -750,10 +828,11 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     const decl = (...css: string[]) => { declarations.push(...css); if (scssSession) scssDeclarations.push(...css) }
     const declPair = (css: string, scss: string) => { declarations.push(css); if (scssSession) scssDeclarations.push(scss) }
     const parent = parentId && !rootSet.has(n.id) ? resolved.nodes[parentId] : undefined
+    const parentLayout = parent?.layout && parent.layout.mode !== 'none' ? parent.layout : undefined
     // If a slice export pruned non-intersecting siblings inside a flex/grid
     // container, emit the remaining children at their exact resolved local
     // coordinates instead of collapsing them in CSS flow.
-    const flow = !!parent?.layout && parent.layout.mode !== 'none' && !n.sizing?.absolute &&
+    const flow = !!parentLayout && !n.sizing?.absolute &&
       !(parentId && slicePrunedParents.has(parentId))
     if (flow) flowIds.add(n.id)
     const parentWrapsInReverse = parent?.layout?.wrap && reversesFlex(parent.layout)
@@ -761,15 +840,18 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       const cssValue = unit === 'px' ? px(value) : number(value)
       return scssSession ? scssSession.number(n, path, value, unit, cssValue) : cssValue
     }
+    const gridFlow = flow && parentLayout?.mode === 'grid'
     const semanticWidthHug = !n.bindings?.width && n.sizing?.width === 'hug' && (flow || (!!n.layout && n.layout.mode !== 'none'))
     const semanticHeightHug = !n.bindings?.height && n.sizing?.height === 'hug' && (flow || (!!n.layout && n.layout.mode !== 'none'))
-    const semanticWidthFillCross = !n.bindings?.width && flow && n.sizing?.width === 'fill' && parent!.layout!.mode === 'vertical'
-    const semanticHeightFillCross = !n.bindings?.height && flow && n.sizing?.height === 'fill' && parent!.layout!.mode === 'horizontal'
+    const semanticWidthFillCross = !n.bindings?.width && flow && n.sizing?.width === 'fill' && parentLayout?.mode === 'vertical'
+    const semanticHeightFillCross = !n.bindings?.height && flow && n.sizing?.height === 'fill' && parentLayout?.mode === 'horizontal'
+    const semanticWidthFillGrid = !n.bindings?.width && gridFlow && n.sizing?.width === 'fill'
+    const semanticHeightFillGrid = !n.bindings?.height && gridFlow && n.sizing?.height === 'fill'
     if (semanticWidthHug) decl('width:fit-content')
-    else if (semanticWidthFillCross) decl('width:100%')
+    else if (semanticWidthFillCross || semanticWidthFillGrid) decl('width:100%')
     else declPair(`width:${px(n.width)}`, `width:${lengthToken('width', n.width, 'px')}`)
     if (semanticHeightHug) decl('height:fit-content')
-    else if (semanticHeightFillCross) decl('height:100%')
+    else if (semanticHeightFillCross || semanticHeightFillGrid) decl('height:100%')
     else declPair(`height:${px(n.height)}`, `height:${lengthToken('height', n.height, 'px')}`)
     if (n.sizing) {
       // 1e7 is the no-limit sentinel; only authored bounds become declarations.
@@ -779,24 +861,35 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       if (n.sizing.maxHeight < 1e7) declPair(`max-height:${px(n.sizing.maxHeight)}`, `max-height:${lengthToken('sizing.maxHeight', n.sizing.maxHeight, 'px')}`)
     }
     declPair(`opacity:${number(n.opacity)}`, `opacity:${lengthToken('opacity', n.opacity, 'none')}`)
-    if (!n.visible || n.kind === 'slice') decl('display:none')
     if (scssSession && n.bindings?.visible) scssSession.boolean(n, 'visible')
     const matrix = [...n.transform]
     if (localOrigin && rootSet.has(n.id)) { matrix[4] -= sceneOrigin.x; matrix[5] -= sceneOrigin.y }
     if (flow) {
       decl('position:relative', 'flex-shrink:0')
       if (parentWrapsInReverse) decl(`order:${-index}`)
-      matrix[4] = 0; matrix[5] = 0
-      if (n.sizing?.width === 'fill' && parent!.layout!.mode === 'horizontal') decl('flex:1 1 0', 'min-width:0')
-      if (n.sizing?.height === 'fill' && parent!.layout!.mode === 'vertical') decl('flex:1 1 0', 'min-height:0')
-      if (n.sizing?.width === 'fill' && parent!.layout!.mode === 'vertical' && !n.sizing?.alignSelf) decl('align-self:stretch')
-      if (n.sizing?.height === 'fill' && parent!.layout!.mode === 'horizontal' && !n.sizing?.alignSelf) decl('align-self:stretch')
+      // Flex places the static box at the resolved slot. Keep the linear part
+      // of a flipped/rotated matrix, but re-anchor its translation to that
+      // slot instead of zeroing it so origin 0 0 never throws the child out.
+      const minX = Math.min(0, matrix[0] * n.width) + Math.min(0, matrix[2] * n.height)
+      const minY = Math.min(0, matrix[1] * n.width) + Math.min(0, matrix[3] * n.height)
+      matrix[4] = -minX; matrix[5] = -minY
+      if (n.sizing?.width === 'fill' && parentLayout?.mode === 'horizontal') {
+        decl('flex:1 1 0')
+        if (!(n.sizing.minWidth > 0.01)) decl('min-width:0')
+      }
+      if (n.sizing?.height === 'fill' && parentLayout?.mode === 'vertical') {
+        decl('flex:1 1 0')
+        if (!(n.sizing.minHeight > 0.01)) decl('min-height:0')
+      }
+      if (n.sizing?.width === 'fill' && parentLayout?.mode === 'vertical' && !n.sizing?.alignSelf) decl('align-self:stretch')
+      if (n.sizing?.height === 'fill' && parentLayout?.mode === 'horizontal' && !n.sizing?.alignSelf) decl('align-self:stretch')
       if (n.sizing?.alignSelf) decl(`align-self:${align[n.sizing.alignSelf]}`)
-      if (parent!.layout!.mode === 'grid') {
+      if (parentLayout?.mode === 'grid') {
         const colPrefix = n.sizing?.columnStart !== undefined ? `${number(n.sizing.columnStart)} / ` : ''
         const rowPrefix = n.sizing?.rowStart !== undefined ? `${number(n.sizing.rowStart)} / ` : ''
         decl(`grid-column:${colPrefix}span ${number(n.sizing?.columnSpan ?? 1)}`, `grid-row:${rowPrefix}span ${number(n.sizing?.rowSpan ?? 1)}`)
         if (n.sizing?.width === 'fill') decl('justify-self:stretch')
+        else if (n.sizing?.justifySelf) decl(`justify-self:${align[n.sizing.justifySelf]}`)
         if (n.sizing?.height === 'fill' && !n.sizing?.alignSelf) decl('align-self:stretch')
       }
     }
@@ -887,7 +980,15 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
           const pad = Math.max(16, ...strokes.map(item => item.width * 3 + 16))
           defs.push(`<mask id="${elementId}-outside" maskUnits="userSpaceOnUse" x="${number(-pad)}" y="${number(-pad)}" width="${number(n.width + pad * 2)}" height="${number(n.height + pad * 2)}"><rect x="${number(-pad)}" y="${number(-pad)}" width="${number(n.width + pad * 2)}" height="${number(n.height + pad * 2)}" fill="#fff"/><path d="${htmlEscape(silhouette.d)}" fill="#000" fill-rule="${silhouette.rule}"/></mask>`)
         }
-        shapeMarkup.set(n.id, `<svg class="design-vector" viewBox="0 0 ${number(n.width)} ${number(n.height)}" width="${number(n.width)}" height="${number(n.height)}" preserveAspectRatio="none" aria-hidden="true" focusable="false">${defs.length ? `<defs>${defs.join('')}</defs>` : ''}${paths.join('')}</svg>`)
+        // A horizontal/vertical Line has a zero-width or zero-height box. An
+        // SVG with a zero dimension or zero-extent viewBox is not rendered at
+        // all, so pad the viewport/box around the authored stroke geometry.
+        const zeroExtent = !(n.width > 0) || !(n.height > 0)
+        const svgPad = zeroExtent ? Math.max(1, ...strokes.map(item => Math.abs(item.width))) : 0
+        const viewX = -svgPad, viewY = -svgPad
+        const viewW = Math.max(n.width, 0) + svgPad * 2, viewH = Math.max(n.height, 0) + svgPad * 2
+        if (zeroExtent) pushRule(`${selector} .design-vector{left:${px(-svgPad)};top:${px(-svgPad)};width:${px(viewW)};height:${px(viewH)}}`)
+        shapeMarkup.set(n.id, `<svg class="design-vector" viewBox="${number(viewX)} ${number(viewY)} ${number(viewW)} ${number(viewH)}" width="${number(viewW)}" height="${number(viewH)}" preserveAspectRatio="none" aria-hidden="true" focusable="false">${defs.length ? `<defs>${defs.join('')}</defs>` : ''}${paths.join('')}</svg>`)
         svgPainted = true
       } catch (error) {
         warn('UNSUPPORTED_SHAPE', `Geometry could not be serialized as SVG: ${String(error)}. The layer falls back to a bounding-box placeholder; use native SVG/image export for its exact shape.`, n.id)
@@ -901,7 +1002,9 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       if (!strokeOutline) decl('outline:1px dashed #999')
     }
     if (n.kind === 'text') {
-      const color = fills.find(item => item.paint.kind === 'solid')
+      // Text paints stack bottom-to-top: the topmost opaque solid fill is the
+      // visible ink; a 0% transparent upper layer must not hide it.
+      const color = [...fills].reverse().find(item => item.paint.kind === 'solid' && item.paint.opacity > 0)
       if (color) {
         const safe = paintCss(color.paint, n.id, n.width, n.height, `fills.${color.index}.color`)
         if (safe.css) declPair(`color:${safe.css}`, `color:${safe.scss ?? safe.css}`)
@@ -961,10 +1064,11 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     }
     let border: string | undefined
     if ((!svgPainted || keepBoxPaint) && stroke?.paint.kind === 'solid') {
-      const color = paintCss(stroke.paint, n.id, n.width, n.height)
+      const strokeIndex = n.strokes.indexOf(stroke)
+      const color = paintCss(stroke.paint, n.id, n.width, n.height, `strokes.${strokeIndex}.paint.color`)
       if (color.css) {
-        const strokeIndex = n.strokes.indexOf(stroke)
         const widthCss = px(stroke.width)
+        const lineStyle = stroke.dash.trim() ? 'dashed' : 'solid'
         const weights = n.kind === 'text' ? undefined : individualStrokeWeights(n, stroke)
         if (n.kind === 'text') {
           // Text ink is stroked along glyph outlines; a box border or outline
@@ -976,27 +1080,27 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
           // Individual side weights are CSS border widths in top/right/bottom/left order.
           const sideCss = weights.map(px).join(' ')
           const sideScss = weights.map((value, index) => lengthToken(`strokeWeights.${index}`, value, 'px')).join(' ')
-          declPair('border-style:solid', 'border-style:solid')
+          declPair(`border-style:${lineStyle}`, `border-style:${lineStyle}`)
           declPair(`border-color:${color.css}`, `border-color:${color.scss ?? color.css}`)
           declPair(`border-width:${sideCss}`, `border-width:${sideScss}`)
           // The declarations above already carry the whole-block border; passing
           // a second shorthand to Copy as CSS duplicated every border property.
           warn('STROKE_SIDES', 'Individual side widths use CSS border widths; joins and alignment remain approximate.', n.id)
         } else {
-          border = `border:${widthCss} solid ${color.css}`
+          border = `border:${widthCss} ${lineStyle} ${color.css}`
           const widthScss = lengthToken(`strokes.${strokeIndex}.width`, stroke.width, 'px')
           const token = color.scss ?? color.css
           if (stroke.align === 'outside') {
-            declPair(`outline:${widthCss} solid ${color.css}`, `outline:${widthScss} solid ${token}`)
+            declPair(`outline:${widthCss} ${lineStyle} ${color.css}`, `outline:${widthScss} ${lineStyle} ${token}`)
           } else {
             const centered = stroke.align === 'center'
             const innerCss = centered ? px(stroke.width / 2) : widthCss
             const innerScss = centered ? widthScss === widthCss ? innerCss : `calc(${widthScss} / 2)` : widthScss
-            if (centered) declPair(`outline:${innerCss} solid ${color.css}`, `outline:${innerScss} solid ${token}`)
+            if (centered) declPair(`outline:${innerCss} ${lineStyle} ${color.css}`, `outline:${innerScss} ${lineStyle} ${token}`)
             // A border on the layer itself shifts its children and shrinks its
             // flex content box. Paint the inner stroke on a separate box.
             const pseudo = `${selector}::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none`
-            strokeRules.push({ css: `${pseudo};border:${innerCss} solid ${color.css}}`, scss: `${pseudo};border:${innerScss} solid ${token}}` })
+            strokeRules.push({ css: `${pseudo};border:${innerCss} ${lineStyle} ${color.css}}`, scss: `${pseudo};border:${innerScss} ${lineStyle} ${token}}` })
           }
         }
       }
@@ -1024,10 +1128,11 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       const crossValue = l.mode === 'vertical' ? l.lineGap : l.gap
       const mainPath = l.mode === 'vertical' ? 'layout.gap' : 'layout.lineGap'
       const crossPath = l.mode === 'vertical' ? 'layout.lineGap' : 'layout.gap'
-      const display = `display:${n.visible ? l.mode === 'grid' ? 'grid' : 'flex' : 'none'}`
-      decl(display)
+      // CSS gap cannot be negative; clamp so the whole declaration stays valid.
+      const mainGap = Math.max(0, mainValue), crossGap = Math.max(0, crossValue)
+      if (n.visible) decl(`display:${l.mode === 'grid' ? 'grid' : 'flex'}`)
       declPair(`padding:${l.padding.map(px).join(' ')}`, `padding:${l.padding.map((value, index) => lengthToken(`layout.padding.${index}`, value, 'px')).join(' ')}`)
-      declPair(`gap:${px(mainValue)} ${px(crossValue)}`, `gap:${lengthToken(mainPath, mainValue, 'px')} ${lengthToken(crossPath, crossValue, 'px')}`)
+      declPair(`gap:${px(mainGap)} ${px(crossGap)}`, `gap:${mainValue < 0 ? px(0) : lengthToken(mainPath, mainValue, 'px')} ${crossValue < 0 ? px(0) : lengthToken(crossPath, crossValue, 'px')}`)
       let justify = align[l.justify]
       if (reverse && !l.wrap) {
         // Rust reverses item order and keeps the original main-axis origin.
@@ -1065,6 +1170,12 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       for (const part of parts) declarations.push(part.css)
       if (scssSession) for (const piece of scssParts) scssDeclarations.push(piece)
       warn('FONT_METRICS', 'HTML uses installed browser fonts; embedded font binaries, native shaping, OpenType features and paragraph metrics are not exported.', n.id)
+    }
+    // Hidden layers and slice markers stay hidden even when later text/list
+    // declarations would otherwise set a display value.
+    if (!n.visible || n.kind === 'slice') {
+      declarations.push('display:none')
+      if (scssSession) scssDeclarations.push('display:none')
     }
     if (collect && rootSet.has(n.id)) {
       if (n.sketchFade?.enabled) warn('UNSUPPORTED_EFFECT','CSS attributes omit Sketch Fade.',n.id)

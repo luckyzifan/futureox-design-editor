@@ -151,7 +151,7 @@ pub fn transcode_with_full_options(
     }
     let rgba = image::load_from_memory_with_format(png, image::ImageFormat::Png)
         .map_err(|e| e.to_string())?
-        .to_rgba8();
+        .into_rgba8();
     let mut bytes = Vec::new();
     match format {
         "webp" => {
@@ -178,18 +178,14 @@ pub fn transcode_with_full_options(
         }
         "jpeg" => {
             let [mr, mg, mb] = matte.unwrap_or([255, 255, 255]);
-            let mut rgb: Vec<u8> = rgba
-                .chunks_exact(4)
-                .flat_map(|p| {
-                    let a = u32::from(p[3]);
-                    let inv = 255 - a;
-                    [
-                        ((u32::from(p[0]) * a + u32::from(mr) * inv + 127) / 255) as u8,
-                        ((u32::from(p[1]) * a + u32::from(mg) * inv + 127) / 255) as u8,
-                        ((u32::from(p[2]) * a + u32::from(mb) * inv + 127) / 255) as u8,
-                    ]
-                })
-                .collect();
+            let mut rgb: Vec<u8> = Vec::with_capacity(rgba.len() / 4 * 3);
+            for p in rgba.chunks_exact(4) {
+                let a = u32::from(p[3]);
+                let inv = 255 - a;
+                rgb.push(((u32::from(p[0]) * a + u32::from(mr) * inv + 127) / 255) as u8);
+                rgb.push(((u32::from(p[1]) * a + u32::from(mg) * inv + 127) / 255) as u8);
+                rgb.push(((u32::from(p[2]) * a + u32::from(mb) * inv + 127) / 255) as u8);
+            }
             let quality = quality.unwrap_or(100);
             if quality == 100 && !options.progressive_jpeg {
                 jpeg_roundtrip_flat_blocks(&mut rgb, w, h)?;
@@ -456,14 +452,19 @@ fn tag_jpeg_srgb(jpeg: &[u8], icc: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(feature = "extra-raster-formats")]
+fn push_riff_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(tag);
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(data);
+    if data.len() % 2 == 1 {
+        out.push(0);
+    }
+}
+
+#[cfg(all(test, feature = "extra-raster-formats"))]
 fn riff_chunk(tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
     let mut chunk = Vec::with_capacity(8 + data.len() + data.len() % 2);
-    chunk.extend_from_slice(tag);
-    chunk.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    chunk.extend_from_slice(data);
-    if data.len() % 2 == 1 {
-        chunk.push(0);
-    }
+    push_riff_chunk(&mut chunk, tag, data);
     chunk
 }
 
@@ -492,27 +493,32 @@ fn tag_webp_srgb(
         if end > webp.len() {
             return Err("Truncated WebP chunk".into());
         }
-        chunks.push((tag, webp[at + 8..end].to_vec()));
+        chunks.push((tag, &webp[at + 8..end]));
         at = end + (size % 2);
     }
     if chunks.iter().any(|(tag, _)| tag == b"ICCP") {
         return Ok(webp.to_vec());
     }
     let mut flags = if alpha { 0x30 } else { 0x20 };
-    let mut body = Vec::new();
+    let mut out = Vec::with_capacity(webp.len() + icc.len() + icc.len() % 2 + 36);
+    out.extend_from_slice(b"RIFF\0\0\0\0WEBP");
     if let Some(index) = chunks.iter().position(|(tag, _)| tag == b"VP8X") {
-        let existing = &chunks[index].1;
+        let existing = chunks[index].1;
         if existing.is_empty() {
             return Err("VP8X chunk is empty".into());
         }
         flags |= existing[0];
-        let mut payload = existing.clone();
-        payload[0] = flags;
-        body.extend(riff_chunk(b"VP8X", &payload));
-        body.extend(riff_chunk(b"ICCP", icc));
+        out.extend_from_slice(b"VP8X");
+        out.extend_from_slice(&(existing.len() as u32).to_le_bytes());
+        out.push(flags);
+        out.extend_from_slice(&existing[1..]);
+        if existing.len() % 2 == 1 {
+            out.push(0);
+        }
+        push_riff_chunk(&mut out, b"ICCP", icc);
         for (i, (tag, data)) in chunks.iter().enumerate() {
             if i != index {
-                body.extend(riff_chunk(tag, data));
+                push_riff_chunk(&mut out, tag, data);
             }
         }
     } else {
@@ -526,16 +532,14 @@ fn tag_webp_srgb(
         canvas[7] = height_m1 as u8;
         canvas[8] = (height_m1 >> 8) as u8;
         canvas[9] = (height_m1 >> 16) as u8;
-        body.extend(riff_chunk(b"VP8X", &canvas));
-        body.extend(riff_chunk(b"ICCP", icc));
+        push_riff_chunk(&mut out, b"VP8X", &canvas);
+        push_riff_chunk(&mut out, b"ICCP", icc);
         for (tag, data) in &chunks {
-            body.extend(riff_chunk(tag, data));
+            push_riff_chunk(&mut out, tag, data);
         }
     }
-    let mut out = b"RIFF".to_vec();
-    out.extend_from_slice(&(body.len() as u32 + 4).to_le_bytes());
-    out.extend_from_slice(b"WEBP");
-    out.extend(body);
+    let riff_size = (out.len() - 8) as u32;
+    out[4..8].copy_from_slice(&riff_size.to_le_bytes());
     Ok(out)
 }
 
@@ -759,11 +763,13 @@ fn pdf(
     scale: f64,
     profile: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let rgb: Vec<u8> = rgba
-        .chunks_exact(4)
-        .flat_map(|p| p[..3].iter().copied())
-        .collect();
-    let alpha: Vec<u8> = rgba.chunks_exact(4).map(|p| p[3]).collect();
+    let pixels = rgba.len() / 4;
+    let mut rgb: Vec<u8> = Vec::with_capacity(pixels * 3);
+    let mut alpha: Vec<u8> = Vec::with_capacity(pixels);
+    for p in rgba.chunks_exact(4) {
+        rgb.extend_from_slice(&p[..3]);
+        alpha.push(p[3]);
+    }
     let w = f64::from(width) / scale;
     let h = f64::from(height) / scale;
     // PDF 1.4 page dimensions are bounded in default user-space units.
@@ -1325,5 +1331,125 @@ mod jpeg_roundtrip_tests {
         let ours =
             decode(&transcode_with_quality(&png(16, 16, &rgba), "jpeg", 1.0, Some(90)).unwrap());
         assert_eq!(ours, standard(&rgba, 16, 16, 90));
+    }
+}
+
+#[cfg(all(test, feature = "extra-raster-formats"))]
+mod webp_tag_parity_tests {
+    use super::tag_webp_srgb;
+
+    fn legacy_tag_webp_srgb(
+        webp: &[u8],
+        width: u32,
+        height: u32,
+        icc: &[u8],
+        alpha: bool,
+    ) -> Result<Vec<u8>, String> {
+        if webp.len() < 12 || &webp[..4] != b"RIFF" || &webp[8..12] != b"WEBP" {
+            return Err("Expected WebP".into());
+        }
+        if !(1..=16_777_216).contains(&width) || !(1..=16_777_216).contains(&height) {
+            return Err("WebP canvas is outside the 24-bit size".into());
+        }
+        let mut chunks = Vec::new();
+        let mut at = 12;
+        while at + 8 <= webp.len() {
+            let tag: [u8; 4] = webp[at..at + 4].try_into().unwrap();
+            let size = u32::from_le_bytes(webp[at + 4..at + 8].try_into().unwrap()) as usize;
+            let end = at + 8 + size;
+            if end > webp.len() {
+                return Err("Truncated WebP chunk".into());
+            }
+            chunks.push((tag, webp[at + 8..end].to_vec()));
+            at = end + (size % 2);
+        }
+        if chunks.iter().any(|(tag, _)| tag == b"ICCP") {
+            return Ok(webp.to_vec());
+        }
+        let mut flags = if alpha { 0x30 } else { 0x20 };
+        let mut body = Vec::new();
+        if let Some(index) = chunks.iter().position(|(tag, _)| tag == b"VP8X") {
+            let existing = &chunks[index].1;
+            if existing.is_empty() {
+                return Err("VP8X chunk is empty".into());
+            }
+            flags |= existing[0];
+            let mut payload = existing.clone();
+            payload[0] = flags;
+            body.extend(super::riff_chunk(b"VP8X", &payload));
+            body.extend(super::riff_chunk(b"ICCP", icc));
+            for (i, (tag, data)) in chunks.iter().enumerate() {
+                if i != index {
+                    body.extend(super::riff_chunk(tag, data));
+                }
+            }
+        } else {
+            let mut canvas = [0_u8; 10];
+            canvas[0] = flags;
+            let width_m1 = width - 1;
+            let height_m1 = height - 1;
+            canvas[4] = width_m1 as u8;
+            canvas[5] = (width_m1 >> 8) as u8;
+            canvas[6] = (width_m1 >> 16) as u8;
+            canvas[7] = height_m1 as u8;
+            canvas[8] = (height_m1 >> 8) as u8;
+            canvas[9] = (height_m1 >> 16) as u8;
+            body.extend(super::riff_chunk(b"VP8X", &canvas));
+            body.extend(super::riff_chunk(b"ICCP", icc));
+            for (tag, data) in &chunks {
+                body.extend(super::riff_chunk(tag, data));
+            }
+        }
+        let mut out = b"RIFF".to_vec();
+        out.extend_from_slice(&(body.len() as u32 + 4).to_le_bytes());
+        out.extend_from_slice(b"WEBP");
+        out.extend(body);
+        Ok(out)
+    }
+
+    fn riff_file(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (tag, data) in chunks {
+            body.extend_from_slice(&super::riff_chunk(tag, data));
+        }
+        let mut out = b"RIFF".to_vec();
+        out.extend_from_slice(&(body.len() as u32 + 4).to_le_bytes());
+        out.extend_from_slice(b"WEBP");
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn streaming_tag_matches_legacy_bytes_for_every_chunk_layout() {
+        let icc: Vec<u8> = (0..=40).map(|v| v as u8).collect();
+        let vp8 = [1u8, 2, 3];
+        let vp8l = [4u8, 5, 6, 7];
+        let vp8x_odd = [0x10u8, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let vp8x_even = [0x04u8; 10];
+        let iccp = [9u8, 8, 7];
+        let cases = [
+            (riff_file(&[(b"VP8 ", &vp8)]), false),
+            (riff_file(&[(b"VP8L", &vp8l)]), true),
+            (riff_file(&[(b"VP8X", &vp8x_odd), (b"VP8L", &vp8l), (b"ANIM", &vp8)]), false),
+            (riff_file(&[(b"VP8X", &vp8x_even), (b"VP8 ", &vp8)]), true),
+            (riff_file(&[(b"VP8X", &vp8x_even), (b"ICCP", &iccp), (b"VP8 ", &vp8)]), false),
+        ];
+        for (webp, alpha) in cases {
+            let expected = legacy_tag_webp_srgb(&webp, 321, 123, &icc, alpha);
+            let actual = tag_webp_srgb(&webp, 321, 123, &icc, alpha);
+            assert_eq!(actual, expected, "alpha={alpha} len={}", webp.len());
+        }
+        let empty_vp8x = riff_file(&[(b"VP8X", &[])]);
+        assert_eq!(
+            tag_webp_srgb(&empty_vp8x, 1, 1, &icc, false),
+            legacy_tag_webp_srgb(&empty_vp8x, 1, 1, &icc, false),
+        );
+        let mut truncated = riff_file(&[(b"VP8 ", &vp8l)]);
+        truncated.truncate(truncated.len() - 2);
+        assert!(tag_webp_srgb(&truncated, 1, 1, &icc, false).is_err());
+        assert_eq!(
+            tag_webp_srgb(&truncated, 1, 1, &icc, false),
+            legacy_tag_webp_srgb(&truncated, 1, 1, &icc, false),
+        );
     }
 }

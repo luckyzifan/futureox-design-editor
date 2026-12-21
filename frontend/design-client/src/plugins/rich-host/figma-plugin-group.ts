@@ -232,10 +232,20 @@ export function runFigmaPluginGroupOp(
   if (selectionHasComponentOrInstance(ctx.doc(), selected)) {
     return { id: ctx.resultId(ctx.batch([{ method: 'plugin.figma.group', params: { ids: selected, parentId, id: groupId, ...(index === undefined ? {} : { index }) } }])) }
   }
+  let insertionIndex = index
+  if (typeof index === 'number' && allSameParent && parents[0] === parentId) {
+    const doc = ctx.doc()
+    const siblings = doc.nodes[parentId]?.children ?? doc.pages.find(page => page.id === parentId)?.children ?? []
+    if (index > siblings.length) throw new PluginApiError('invalid_value', 'group index exceeds the current sibling count')
+    const grouped = new Set(selected)
+    // The Figma argument is a slot among the current children; node.move
+    // receives a slot after both grouping and removal of the group itself.
+    insertionIndex = siblings.slice(0, index).filter(id => !grouped.has(id)).length
+  }
   const needsMove = (allSameParent && parents[0] !== parentId) || index !== undefined
   const groupOps: AutomationOp[] = [{ method: 'node.group', params: { ids: selected, id: groupId } }]
   if (needsMove) {
-    groupOps.push({ method: 'node.move', params: { ids: [groupId], parentId, ...(index === undefined ? {} : { index }), preserveWorld: false } })
+    groupOps.push({ method: 'node.move', params: { ids: [groupId], parentId, ...(insertionIndex === undefined ? {} : { index: insertionIndex }), preserveWorld: false } })
   }
   return { id: ctx.resultId(ctx.batch(groupOps)) }
 }

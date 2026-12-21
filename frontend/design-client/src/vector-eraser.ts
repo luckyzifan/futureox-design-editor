@@ -101,7 +101,9 @@ function insideIntervals(c: Cubic, circles: Circle[], brushBox?: Box, probe?: Br
   }
   const inside = probe ?? ((point: Point) => insidePoint(point, circles))
   const length = distance(c[0], c[1]) + distance(c[1], c[2]) + distance(c[2], c[3])
-  const radius = Math.max(1e-3, Math.min(...circles.map(circle => circle.r)))
+  let minRadius = Infinity
+  for (const circle of circles) if (circle.r < minRadius) minRadius = circle.r
+  const radius = Math.max(1e-3, minRadius)
   const steps = Math.max(8, Math.min(512, Math.ceil(length / (radius * 0.5))))
   const flags: boolean[] = []
   for (let i = 0; i <= steps; i++) flags.push(inside(pointAt(c, i / steps)))
@@ -127,9 +129,20 @@ function insideIntervals(c: Cubic, circles: Circle[], brushBox?: Box, probe?: Br
   return cuts
 }
 
-function edgeCubic(network: Network, edge: Network['edges'][number]): Cubic | null {
-  const a = network.vertices.find(vertex => vertex.id === edge.from)
-  const d = network.vertices.find(vertex => vertex.id === edge.to)
+function vertexLookup(network: Network): Map<string, Network['vertices'][number]> {
+  const vertices = new Map<string, Network['vertices'][number]>()
+  for (const vertex of network.vertices) {
+    if (!vertices.has(vertex.id)) vertices.set(vertex.id, vertex)
+  }
+  return vertices
+}
+
+function edgeCubic(
+  vertices: Map<string, Network['vertices'][number]>,
+  edge: Network['edges'][number],
+): Cubic | null {
+  const a = vertices.get(edge.from)
+  const d = vertices.get(edge.to)
   if (!a || !d) return null
   return [a, edge.c1 || a, edge.c2 || d, d]
 }
@@ -186,6 +199,7 @@ export function eraseStrokeNetwork(
 ): Network | null | 'unchanged' {
   if (!circles.length || !network.edges.length) return 'unchanged'
   const brushBox = circlesBounds(circles)
+  const vertices = vertexLookup(network)
   const next: Network = { vertices: [], edges: [], fillRule: network.fillRule }
   const keep = new Map<string, string>()
   const faceEdges = new Map<string, string[]>()
@@ -193,10 +207,10 @@ export function eraseStrokeNetwork(
   // Record removed spans as global guide fractions so a split stroke can remap
   // them onto the surviving pieces instead of keeping stale positions.
   const edges = network.edges.map(edge => {
-    const cubic = edgeCubic(network, edge)
-    return { edge, cubic, length: cubic ? cubicLength(cubic) : 0 }
+    const cubic = edgeCubic(vertices, edge)
+    return { edge, cubic, length: progress && cubic ? cubicLength(cubic) : 0 }
   })
-  const total = edges.reduce((sum, item) => sum + item.length, 0)
+  const total = progress ? edges.reduce((sum, item) => sum + item.length, 0) : 0
   let traversed = 0
   let changed = false
   const reuse = (id: string, at: Point) => {
@@ -472,9 +486,10 @@ export function eraseFilledNetwork(
   const contours = networkContours(network)
   if (!contours.length) return eraseStrokeNetwork(network, circles)
   const brushBox = circlesBounds(circles)
+  const vertices = vertexLookup(network)
   const probe = space ? (local: Point) => insidePoint(space.toWorld(local), circles) : undefined
   const hitsOutline = network.edges.some(edge => {
-    const cubic = edgeCubic(network, edge)
+    const cubic = edgeCubic(vertices, edge)
     return !!cubic && insideIntervals(cubic, circles, space ? undefined : brushBox, probe).length > 0
   })
   const hitsInterior = circles.some(circle => {
@@ -729,20 +744,23 @@ function eraseOne(
   // stroke even when the brush fill is visible, so route it through the stroke
   // cut instead of subtracting the guide contour from its own fill.
   const filled = !node.vectorBrush && node.fills.some(paint => paint.visible)
-  const progress: EraseProgress = { removed: [] }
+  const remapsProfile = node.strokes.some(stroke => stroke.widthProfile?.length) ||
+    !!node.vectorBrush?.tiltSamples?.length
+  const progress: EraseProgress | undefined = remapsProfile ? { removed: [] } : undefined
   const ink = inkHalfWidth(node)
   const worldInk = ink * Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]))
+  const worldCircles = circles.map(circle => ({ c: circle, r: circle.r + worldInk }))
   const erased = filled
     ? eraseFilledNetwork(source, circles.map(circle => ({ c: circle, r: circle.r })), {
         toLocal: point => apply(inverse(matrix), point),
         toWorld: point => apply(matrix, point),
       })
     : eraseStrokeNetwork(source, localCircles(doc, id, circles, ink), progress,
-        point => insidePoint(apply(matrix, point), circles.map(circle => ({ c: circle, r: circle.r + worldInk }))))
+        point => insidePoint(apply(matrix, point), worldCircles))
   if (erased === 'unchanged') return 'unchanged'
   if (!erased) return { id, kind: 'delete' }
   const next = materializeEditableNetwork(node, erased)
-  if (progress.removed.length) remapErasureProfiles(next, progress.removed)
+  if (progress?.removed.length) remapErasureProfiles(next, progress.removed)
   compactNetworkBounds(next)
   return { id, kind: 'update', node: next }
 }

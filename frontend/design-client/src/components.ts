@@ -1519,15 +1519,22 @@ export function remapReferences(n: DesignNode, ids: Map<string, string>, source:
     }
   }
 }
-export function variantSet(d: DesignDocument, ids: string[], page: string, locale?: 'en' | 'zh-CN'): string {
+export function variantSet(d: DesignDocument, ids: string[], page: string, locale?: 'en' | 'zh-CN', destination?: { parentId?: string; index?: number }): string {
   const sketch = !!locale
-  if (!ids.length || ids.some((id) => !d.nodes[id].component)) throw new Error('请选择主组件')
-  const parents = allParents(d),
-    parent = parents.get(ids[0]) || page
-  if (ids.some((id) => (parents.get(id) || page) !== parent))
+  if (!ids.length || ids.some((id) => !d.nodes[id]?.component)) throw new Error('请选择主组件')
+  const parents = allParents(d)
+  const parent = destination?.parentId ?? parents.get(ids[0]) ?? page
+  if (!destination?.parentId && ids.some((id) => (parents.get(id) || page) !== parent))
     throw new Error('组件必须位于同一容器')
-  const list = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
-  if (d.nodes[parent]?.componentSet) return parent
+  const parentNode = d.nodes[parent]
+  const targetPage = d.pages.find((p) => p.id === parent)
+  if (!parentNode && !targetPage) throw new Error('组件集父容器不存在')
+  if (parentNode?.componentSet && !destination?.parentId) return parent
+  for (let at: string | undefined = parent; at && d.nodes[at]; at = parents.get(at)) {
+    if (ids.includes(at)) throw new Error('组件集不能放入所选组件内部')
+  }
+  const list = parentNode?.children ?? targetPage?.children
+  if (!list) throw new Error('组件集父容器不存在')
   const pm = worldMatrix(d, parent, parents),
     b = bounds(
       ids.flatMap((id) =>
@@ -1543,11 +1550,20 @@ export function variantSet(d: DesignDocument, ids: string[], page: string, local
   set.fills = []
   set.componentSet = true
   set.transform = multiply(inverse(pm), translate(b.x - left, b.y - top))
-  const wm = multiply(pm, set.transform),
-    at = Math.min(...ids.map((id) => list.indexOf(id)))
+  const existingInTarget = ids.map((id) => list.indexOf(id)).filter((index) => index >= 0)
+  const defaultAt = existingInTarget.length ? Math.min(...existingInTarget) : list.length
+  const requestedAt = destination?.index === undefined ? defaultAt : Math.max(0, Math.floor(destination.index))
+  for (const id of ids) {
+    const oldParent = parents.get(id) ?? page
+    const oldList = d.nodes[oldParent]?.children ?? d.pages.find((p) => p.id === oldParent)?.children
+    const position = oldList?.indexOf(id) ?? -1
+    if (oldList && position >= 0) oldList.splice(position, 1)
+  }
+  const wm = multiply(pm, set.transform)
+  const at = Math.max(0, Math.min(list.length, requestedAt))
   const firstVariant = d.nodes[list[at]]
   const brokeSiblingChain = !!firstVariant && !firstVariant.mask && firstVariant.maskChain === 'break'
-  if ((!d.nodes[parent] && hasOpenSiblingMaskChain(d, list, at)) || brokeSiblingChain) {
+  if ((!parentNode && hasOpenSiblingMaskChain(d, list, at)) || brokeSiblingChain) {
     set.maskChain = 'break'
     ensureSchema4(d)
   }
@@ -1557,7 +1573,6 @@ export function variantSet(d: DesignDocument, ids: string[], page: string, local
     if (naming) d.nodes[id].name = Object.values(naming.properties[i]).join('/')
     d.nodes[id].component!.variants = naming?.properties[i] ?? { 状态: i === 0 ? '默认' : `变体 ${i + 1}` }
     if (!d.nodes[id].mask) delete d.nodes[id].maskChain
-    list.splice(list.indexOf(id), 1)
   })
   set.children = [...ids]
   d.nodes[set.id] = set

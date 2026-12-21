@@ -669,6 +669,25 @@ function __createSketchFs(host) {
 
 function __createSketchRuntime(figma) {
   __installSketchNativeTask(host)
+  if (typeof Intl === 'undefined') {
+    const prototype = Date.prototype
+    const getTime = prototype.getTime
+    const getOffset = prototype.getTimezoneOffset
+    const validKeys = { date: ['year', 'month', 'day'], time: ['hour12', 'hour', 'minute', 'second'] }
+    for (const [name, kind] of [['toLocaleDateString', 'date'], ['toLocaleTimeString', 'time']]) {
+      const fallback = prototype[name]
+      Object.defineProperty(prototype, name, { value: function (locale, options) {
+        const shape = options === undefined ? {} : options
+        if ((locale !== undefined && typeof locale !== 'string') || !shape || typeof shape !== 'object' ||
+            Object.keys(shape).some(key => validKeys[kind].indexOf(key) < 0)) {
+          return fallback.call(this, locale, options)
+        }
+        const epoch = getTime.call(this)
+        if (!Number.isFinite(epoch)) return fallback.call(this, locale, options)
+        return host('sketchFormatDate', { kind: kind, epoch: epoch, offset: getOffset.call(this), locale: locale, options: shape })
+      }, configurable: true, writable: true })
+    }
+  }
   const __locale = (function () {
     const raw = typeof __pluginMeta === 'object' && __pluginMeta && typeof __pluginMeta.locale === 'string' ? __pluginMeta.locale.trim() : ''
     const value = raw.replace(/_/g, '-')
@@ -1202,11 +1221,7 @@ function __createSketchRuntime(figma) {
           return paint ? paint.visible !== false : false
         },
         set: function (value) {
-          const paints = Array.isArray(node.fills) ? node.fills : []
-          if (!paints[i]) return
-          node.fills = paints.map(function (paint, index) {
-            return index === i ? Object.assign({}, paint, { visible: Boolean(value) }) : paint
-          })
+          host('setSketchFillEnabled', { id: node.id, index: i, enabled: Boolean(value) })
         },
       })
     }

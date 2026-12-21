@@ -599,3 +599,55 @@ fn multi_page_pdf_book_streams_each_page_content_once_with_valid_xref() {
         assert!(pdf[offset..].starts_with(object.as_bytes()), "{object}");
     }
 }
+
+#[test]
+fn transparent_page_export_transcodes_png_webp_and_pdf_without_parsing_background_as_a_verb() {
+    let doc = json!({
+        "schemaVersion": 3, "id": "transparent", "name": "Transparent",
+        "pages": [{"id": "p", "name": "Page", "children": ["r"], "background": "#f2f2f2"}],
+        "nodes": {
+            "r": {"id": "r", "kind": "rectangle", "width": 30, "height": 20,
+                  "transform": [1, 0, 0, 1, 20, 15],
+                  "fills": [{"kind": "solid", "color": "#ff0000"}]}
+        }
+    });
+    let mut engine = engine(&doc);
+    let opaque = json!({
+        "pageId": "p",
+        "bounds": {"x": 0, "y": 0, "width": 80, "height": 60},
+        "scale": 1.0,
+        "includePageBackground": true
+    });
+    let opaque_img = image::load_from_memory(
+        &engine.render_region_png_json(&opaque.to_string()).unwrap(),
+    )
+    .unwrap()
+    .into_rgba8();
+    assert_eq!(opaque_img.get_pixel(0, 0).0, [242, 242, 242, 255]);
+    assert_eq!(opaque_img.get_pixel(30, 20).0, [255, 0, 0, 255]);
+
+    // Transparent export omits the valid authored page background instead of
+    // replacing it with a non-color token that document validation rejects.
+    let transparent = json!({
+        "pageId": "p",
+        "bounds": {"x": 0, "y": 0, "width": 80, "height": 60},
+        "scale": 1.0
+    });
+    let png = engine.render_region_png_json(&transparent.to_string()).unwrap();
+    let png_img = image::load_from_memory(&png).unwrap().into_rgba8();
+    assert_eq!(png_img.get_pixel(0, 0).0, [0, 0, 0, 0]);
+    assert_eq!(png_img.get_pixel(30, 20).0, [255, 0, 0, 255]);
+
+    let webp = futureox_design_kernel::export_formats::transcode(&png, "webp", 1.).unwrap();
+    assert_eq!(&webp[..4], b"RIFF");
+    assert_eq!(&webp[8..12], b"WEBP");
+    let webp_img = image::load_from_memory(&webp).unwrap().to_rgba8();
+    assert_eq!(webp_img.get_pixel(0, 0).0[3], 0);
+    assert_eq!(webp_img.get_pixel(30, 20).0, [255, 0, 0, 255]);
+
+    let pdf = futureox_design_kernel::export_formats::transcode(&png, "pdf", 1.).unwrap();
+    assert!(pdf.starts_with(b"%PDF-1.4"));
+    let pdf_text = String::from_utf8_lossy(&pdf);
+    assert!(pdf_text.contains("/SMask 6 0 R"), "raster PDF lost alpha mask");
+    assert!(pdf_text.contains("/MediaBox [0 0 80 60]"));
+}

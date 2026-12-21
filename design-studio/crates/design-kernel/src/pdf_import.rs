@@ -80,9 +80,17 @@ struct PatternPaint {
 #[derive(Clone)]
 struct ClipPath {
     id: u64,
-    subpaths: Vec<Subpath>,
+    subpaths: Rc<Vec<Subpath>>,
     ctm: Transform,
     evenodd: bool,
+    rect: Option<[f64; 4]>,
+}
+
+impl ClipPath {
+    fn new(id: u64, subpaths: Vec<Subpath>, ctm: Transform, evenodd: bool, flip: Transform) -> Self {
+        let rect = clip_rect(&subpaths, ctm, flip);
+        Self { id, subpaths: Rc::new(subpaths), ctm, evenodd, rect }
+    }
 }
 
 #[derive(Clone)]
@@ -104,7 +112,7 @@ struct GraphicsState {
     stroke_alpha: f64,
     blend_mode: &'static str,
     text: TextState,
-    clips: Vec<ClipPath>,
+    clips: Rc<Vec<ClipPath>>,
 }
 
 impl Default for GraphicsState {
@@ -128,7 +136,7 @@ impl Default for GraphicsState {
             stroke_alpha: 1.,
             blend_mode: "normal",
             text: TextState::default(),
-            clips: Vec::new(),
+            clips: Rc::new(Vec::new()),
         }
     }
 }
@@ -239,7 +247,7 @@ struct PendingTextRun {
     blend_mode: &'static str,
     base_matrix: Transform,
     cursor_x: f64,
-    clips: Vec<ClipPath>,
+    clips: Rc<Vec<ClipPath>>,
 }
 
 struct TextObject {
@@ -295,17 +303,16 @@ fn to_operand(obj: Obj) -> Operand {
     }
 }
 
-fn trailing_numbers(operands: &[Operand], count: usize) -> Option<Vec<f64>> {
-    if operands.len() < count {
-        return None;
+fn trailing_numbers<const N: usize>(operands: &[Operand]) -> Option<[f64; N]> {
+    let tail = operands.get(operands.len().checked_sub(N)?..)?;
+    let mut out = [0.0; N];
+    for (slot, operand) in out.iter_mut().zip(tail) {
+        match operand {
+            Operand::Num(n) => *slot = *n,
+            _ => return None,
+        }
     }
-    operands[operands.len() - count..]
-        .iter()
-        .map(|o| match o {
-            Operand::Num(n) => Some(*n),
-            _ => None,
-        })
-        .collect()
+    Some(out)
 }
 
 fn clamp_unit(v: f64) -> f64 {
@@ -732,12 +739,12 @@ fn parse_dash_operands(items: &[Obj], phase: f64) -> (Vec<f64>, f64) {
     }
 }
 
-fn clip_rect_in_design_space(clip: &ClipPath, flip: Transform) -> Option<[f64; 4]> {
-    if clip.subpaths.len() != 1 {
+fn clip_rect(subpaths: &[Subpath], ctm: Transform, flip: Transform) -> Option<[f64; 4]> {
+    if subpaths.len() != 1 {
         return None;
     }
-    let sp = &clip.subpaths[0];
-    let total = flip.concat(clip.ctm);
+    let sp = &subpaths[0];
+    let total = flip.concat(ctm);
     let mut pts = Vec::with_capacity(sp.segments.len() + 1);
     let start = total.point(sp.start);
     if !start.finite() {
@@ -1100,12 +1107,8 @@ impl<'a, 'f> Runner<'a, 'f> {
             return;
         }
         self.next_clip_id += 1;
-        self.state.clips.push(ClipPath {
-            id: self.next_clip_id,
-            subpaths,
-            ctm,
-            evenodd,
-        });
+        let clip = ClipPath::new(self.next_clip_id, subpaths, ctm, evenodd, self.flip);
+        Rc::make_mut(&mut self.state.clips).push(clip);
     }
 
     fn execute(&mut self, op: &str, operands: &[Operand]) -> Result<(), String> {
@@ -1125,7 +1128,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
             }
             "cm" => {
-                if let Some(n) = trailing_numbers(operands, 6)
+                if let Some(n) = trailing_numbers::<6>(operands)
                     && n.iter().all(|v| v.is_finite())
                 {
                     let m = Transform([n[0], n[1], n[2], n[3], n[4], n[5]]);
@@ -1134,12 +1137,12 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
             }
             "w" => {
-                if let Some(n) = trailing_numbers(operands, 1) {
+                if let Some(n) = trailing_numbers::<1>(operands) {
                     self.state.line_width = n[0];
                 }
             }
             "J" => {
-                if let Some(n) = trailing_numbers(operands, 1)
+                if let Some(n) = trailing_numbers::<1>(operands)
                     && n[0].is_finite()
                     && n[0].fract() == 0.
                     && (0. ..=2.).contains(&n[0])
@@ -1148,7 +1151,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
             }
             "j" => {
-                if let Some(n) = trailing_numbers(operands, 1)
+                if let Some(n) = trailing_numbers::<1>(operands)
                     && n[0].is_finite()
                     && n[0].fract() == 0.
                     && (0. ..=2.).contains(&n[0])
@@ -1157,7 +1160,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
             }
             "M" => {
-                if let Some(n) = trailing_numbers(operands, 1)
+                if let Some(n) = trailing_numbers::<1>(operands)
                     && n[0].is_finite()
                     && n[0] >= 1.
                 {
@@ -1211,7 +1214,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             "rg" => {
                 if !self.uncolored_pattern_locked
-                    && let Some(n) = trailing_numbers(operands, 3)
+                    && let Some(n) = trailing_numbers::<3>(operands)
                 {
                     self.state.fill = [clamp_unit(n[0]), clamp_unit(n[1]), clamp_unit(n[2])];
                     self.state.fill_space = Space::Rgb;
@@ -1220,7 +1223,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             "RG" => {
                 if !self.uncolored_pattern_locked
-                    && let Some(n) = trailing_numbers(operands, 3)
+                    && let Some(n) = trailing_numbers::<3>(operands)
                 {
                     self.state.stroke = [clamp_unit(n[0]), clamp_unit(n[1]), clamp_unit(n[2])];
                     self.state.stroke_space = Space::Rgb;
@@ -1229,7 +1232,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             "g" => {
                 if !self.uncolored_pattern_locked
-                    && let Some(n) = trailing_numbers(operands, 1)
+                    && let Some(n) = trailing_numbers::<1>(operands)
                 {
                     self.state.fill = rgb_from_gray(clamp_unit(n[0]));
                     self.state.fill_space = Space::Gray;
@@ -1238,7 +1241,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             "G" => {
                 if !self.uncolored_pattern_locked
-                    && let Some(n) = trailing_numbers(operands, 1)
+                    && let Some(n) = trailing_numbers::<1>(operands)
                 {
                     self.state.stroke = rgb_from_gray(clamp_unit(n[0]));
                     self.state.stroke_space = Space::Gray;
@@ -1247,7 +1250,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             "k" => {
                 if !self.uncolored_pattern_locked
-                    && let Some(n) = trailing_numbers(operands, 4)
+                    && let Some(n) = trailing_numbers::<4>(operands)
                 {
                     self.state.fill = rgb_from_cmyk(n[0], n[1], n[2], n[3]);
                     self.state.fill_space = Space::Cmyk;
@@ -1256,7 +1259,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             "K" => {
                 if !self.uncolored_pattern_locked
-                    && let Some(n) = trailing_numbers(operands, 4)
+                    && let Some(n) = trailing_numbers::<4>(operands)
                 {
                     self.state.stroke = rgb_from_cmyk(n[0], n[1], n[2], n[3]);
                     self.state.stroke_space = Space::Cmyk;
@@ -1265,17 +1268,17 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             // path construction
             "m" => {
-                if let Some(n) = trailing_numbers(operands, 2) {
+                if let Some(n) = trailing_numbers::<2>(operands) {
                     self.op_move(Point::new(n[0], n[1]))?;
                 }
             }
             "l" => {
-                if let Some(n) = trailing_numbers(operands, 2) {
+                if let Some(n) = trailing_numbers::<2>(operands) {
                     self.op_line(Point::new(n[0], n[1]))?;
                 }
             }
             "c" => {
-                if let Some(n) = trailing_numbers(operands, 6) {
+                if let Some(n) = trailing_numbers::<6>(operands) {
                     self.op_cubic(
                         Point::new(n[0], n[1]),
                         Point::new(n[2], n[3]),
@@ -1286,19 +1289,19 @@ impl<'a, 'f> Runner<'a, 'f> {
             "v" => {
                 // ISO 32000-1 §8.5.2.1 Table 59: `v` uses the current point as
                 // the first Bézier control point, never a reflected handle.
-                if let Some(n) = trailing_numbers(operands, 4) {
+                if let Some(n) = trailing_numbers::<4>(operands) {
                     let pen = self.pen.unwrap_or_default();
                     self.op_cubic(pen, Point::new(n[0], n[1]), Point::new(n[2], n[3]))?;
                 }
             }
             "y" => {
-                if let Some(n) = trailing_numbers(operands, 4) {
+                if let Some(n) = trailing_numbers::<4>(operands) {
                     let to = Point::new(n[2], n[3]);
                     self.op_cubic(Point::new(n[0], n[1]), to, to)?;
                 }
             }
             "re" => {
-                if let Some(n) = trailing_numbers(operands, 4) {
+                if let Some(n) = trailing_numbers::<4>(operands) {
                     self.op_rect(n[0], n[1], n[2], n[3])?;
                 }
             }
@@ -1385,13 +1388,13 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
             }
             "Tm" => {
-                if let (Some(text), Some(n)) = (&mut self.text, trailing_numbers(operands, 6)) {
+                if let (Some(text), Some(n)) = (&mut self.text, trailing_numbers::<6>(operands)) {
                     text.line_matrix = Transform([n[0], n[1], n[2], n[3], n[4], n[5]]);
                     text.matrix = Some(text.line_matrix);
                 }
             }
             "Td" | "TD" => {
-                if let Some(n) = trailing_numbers(operands, 2) {
+                if let Some(n) = trailing_numbers::<2>(operands) {
                     if op == "TD" {
                         self.state.text.leading = -n[1];
                     }
@@ -2109,12 +2112,12 @@ impl<'a, 'f> Runner<'a, 'f> {
             let num_ops = &operands[..operands.len() - 1];
             let uncolored_color = match space {
                 Space::Pattern(Some(BaseSpace::Gray)) => {
-                    trailing_numbers(num_ops, 1).map(|v| rgb_from_gray(clamp_unit(v[0])))
+                    trailing_numbers::<1>(num_ops).map(|v| rgb_from_gray(clamp_unit(v[0])))
                 }
-                Space::Pattern(Some(BaseSpace::Rgb)) => trailing_numbers(num_ops, 3)
+                Space::Pattern(Some(BaseSpace::Rgb)) => trailing_numbers::<3>(num_ops)
                     .map(|v| [clamp_unit(v[0]), clamp_unit(v[1]), clamp_unit(v[2])]),
                 Space::Pattern(Some(BaseSpace::Cmyk)) => {
-                    trailing_numbers(num_ops, 4).map(|v| rgb_from_cmyk(v[0], v[1], v[2], v[3]))
+                    trailing_numbers::<4>(num_ops).map(|v| rgb_from_cmyk(v[0], v[1], v[2], v[3]))
                 }
                 _ => None,
             };
@@ -2129,23 +2132,23 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             return;
         }
-        let count = match space {
-            Space::Gray => 1,
-            Space::Rgb => 3,
-            Space::Cmyk => 4,
-            Space::Pattern(_) | Space::Unsupported => return,
-        };
-        let Some(values) = trailing_numbers(operands, count) else {
-            return;
-        };
         let color = match space {
-            Space::Gray => rgb_from_gray(clamp_unit(values[0])),
-            Space::Rgb => [
-                clamp_unit(values[0]),
-                clamp_unit(values[1]),
-                clamp_unit(values[2]),
-            ],
-            Space::Cmyk => rgb_from_cmyk(values[0], values[1], values[2], values[3]),
+            Space::Gray => match trailing_numbers::<1>(operands) {
+                Some(v) => rgb_from_gray(clamp_unit(v[0])),
+                None => return,
+            },
+            Space::Rgb => match trailing_numbers::<3>(operands) {
+                Some(v) => [
+                    clamp_unit(v[0]),
+                    clamp_unit(v[1]),
+                    clamp_unit(v[2]),
+                ],
+                None => return,
+            },
+            Space::Cmyk => match trailing_numbers::<4>(operands) {
+                Some(v) => rgb_from_cmyk(v[0], v[1], v[2], v[3]),
+                None => return,
+            },
             Space::Pattern(_) | Space::Unsupported => return,
         };
         if fill {
@@ -2317,7 +2320,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                     segments: source.segments[take..].to_vec(),
                     closed: source.closed,
                 };
-                self.emit_chunk(vec![head], op)?;
+                self.emit_chunk(&[head], op)?;
                 if tail.segments.is_empty() {
                     index += 1;
                 } else {
@@ -2325,8 +2328,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
                 continue;
             }
-            let chunk = subpaths[index..index + count].to_vec();
-            self.emit_chunk(chunk, op)?;
+            self.emit_chunk(&subpaths[index..index + count], op)?;
             index += count;
         }
         Ok(())
@@ -2535,12 +2537,8 @@ impl<'a, 'f> Runner<'a, 'f> {
                 return Ok(());
             }
 
-            let target_clip = ClipPath {
-                id: 0,
-                subpaths: subpaths.to_vec(),
-                ctm: self.state.ctm,
-                evenodd,
-            };
+            let target_clip =
+                ClipPath::new(0, subpaths.to_vec(), self.state.ctm, evenodd, self.flip);
             let Some(mask_id) = self.build_clip_mask_node(&target_clip)? else {
                 self.builder.warnings.insert(PATTERN_UNSUPPORTED);
                 return Ok(());
@@ -2641,18 +2639,13 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             None => Transform::default(),
         };
-        let clip = ClipPath {
-            id: 0,
-            subpaths: subpaths.to_vec(),
-            ctm: self.state.ctm,
-            evenodd,
-        };
+        let clip = ClipPath::new(0, subpaths.to_vec(), self.state.ctm, evenodd, self.flip);
         let outer_clips = self.state.clips.clone();
         let sh_ctm = self.pattern_base_ctm.concat(pat_matrix);
         self.draw_shading_dict(&sh_dict, clip, outer_clips, sh_ctm, PATTERN_UNSUPPORTED)
     }
 
-    fn emit_chunk(&mut self, chunk: Vec<Subpath>, op: PaintOp) -> Result<(), String> {
+    fn emit_chunk(&mut self, chunk: &[Subpath], op: PaintOp) -> Result<(), String> {
         // Local bounds over endpoints and curve controls (conservative for
         // curves; rectangles and lines are exact).
         let mut min = Point::new(f64::INFINITY, f64::INFINITY);
@@ -2667,7 +2660,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             max.y = max.y.max(p.y);
             Ok(())
         };
-        for subpath in &chunk {
+        for subpath in chunk {
             absorb(subpath.start, &mut min, &mut max)?;
             for segment in &subpath.segments {
                 match segment {
@@ -2708,7 +2701,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         let mut vertices: Vec<Vertex> = Vec::new();
         let mut edges: Vec<Edge> = Vec::new();
         let mut next_vertex = 0usize;
-        for subpath in &chunk {
+        for subpath in chunk {
             let start = local(subpath.start)?;
             let start_id = format!("v{next_vertex}");
             next_vertex += 1;
@@ -2888,7 +2881,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             max.y = max.y.max(p.y);
             Ok(())
         };
-        for subpath in &clip.subpaths {
+        for subpath in clip.subpaths.iter() {
             absorb(subpath.start, &mut min, &mut max)?;
             for segment in &subpath.segments {
                 match segment {
@@ -2921,7 +2914,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         let mut vertices = Vec::new();
         let mut edges = Vec::new();
         let mut next_vertex = 0usize;
-        for subpath in &clip.subpaths {
+        for subpath in clip.subpaths.iter() {
             let Some(start) = local(subpath.start) else {
                 return Ok(None);
             };
@@ -3027,7 +3020,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         let effective: Vec<&ClipPath> = clips
             .iter()
             .filter(|clip| {
-                let Some(rect) = clip_rect_in_design_space(clip, self.flip) else {
+                let Some(rect) = clip.rect else {
                     return true;
                 };
                 if rect_covers(rect, page_rect) {
@@ -3259,16 +3252,17 @@ impl<'a, 'f> Runner<'a, 'f> {
         if ![p0, p1, p2, p3].iter().all(|p| p.finite()) {
             return None;
         }
-        Some(ClipPath {
-            id: 0,
-            subpaths: vec![Subpath {
+        Some(ClipPath::new(
+            0,
+            vec![Subpath {
                 start: p0,
                 segments: vec![Segment::Line(p1), Segment::Line(p2), Segment::Line(p3)],
                 closed: true,
             }],
-            ctm: Transform::default(),
-            evenodd: false,
-        })
+            Transform::default(),
+            false,
+            self.flip,
+        ))
     }
 
     fn draw_shading(&mut self, name: &str) -> Result<(), String> {
@@ -3283,10 +3277,10 @@ impl<'a, 'f> Runner<'a, 'f> {
         let (clip, outer_clips) = if let Some(last) = self.state.clips.last().cloned() {
             (
                 last,
-                self.state.clips[..self.state.clips.len() - 1].to_vec(),
+                Rc::new(self.state.clips[..self.state.clips.len() - 1].to_vec()),
             )
         } else if let Some(page_clip) = self.default_page_clip() {
-            (page_clip, Vec::new())
+            (page_clip, Rc::new(Vec::new()))
         } else {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
             return Ok(());
@@ -3299,7 +3293,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         &mut self,
         dict: &Obj,
         clip: ClipPath,
-        mut outer_clips: Vec<ClipPath>,
+        mut outer_clips: Rc<Vec<ClipPath>>,
         sh_ctm: Transform,
         warn_msg: &'static str,
     ) -> Result<(), String> {
@@ -3349,9 +3343,9 @@ impl<'a, 'f> Runner<'a, 'f> {
             );
             if bx1 - bx0 > 1e-6 && by1 - by0 > 1e-6 {
                 self.next_clip_id += 1;
-                outer_clips.push(ClipPath {
-                    id: self.next_clip_id,
-                    subpaths: vec![Subpath {
+                let bbox = ClipPath::new(
+                    self.next_clip_id,
+                    vec![Subpath {
                         start: Point::new(bx0, by0),
                         segments: vec![
                             Segment::Line(Point::new(bx1, by0)),
@@ -3360,9 +3354,11 @@ impl<'a, 'f> Runner<'a, 'f> {
                         ],
                         closed: true,
                     }],
-                    ctm: sh_ctm,
-                    evenodd: false,
-                });
+                    sh_ctm,
+                    false,
+                    self.flip,
+                );
+                Rc::make_mut(&mut outer_clips).push(bbox);
             }
         }
         let sh_domain = dict
@@ -3402,10 +3398,8 @@ impl<'a, 'f> Runner<'a, 'f> {
                 count += 1;
             }
             let take = count.max(1);
-            let chunk = subpaths[index..index + take].to_vec();
-            index += take;
             self.emit_shading_chunk(
-                chunk,
+                &subpaths[index..index + take],
                 clip.ctm,
                 clip.evenodd,
                 &outer_clips,
@@ -3415,6 +3409,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 &coords,
                 &stops,
             )?;
+            index += take;
         }
         self.state.ctm = prev_ctm;
         Ok(())
@@ -3423,7 +3418,7 @@ impl<'a, 'f> Runner<'a, 'f> {
     #[allow(clippy::too_many_arguments)]
     fn emit_shading_chunk(
         &mut self,
-        chunk: Vec<Subpath>,
+        chunk: &[Subpath],
         clip_ctm: Transform,
         evenodd: bool,
         outer_clips: &[ClipPath],
@@ -3445,7 +3440,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             max.y = max.y.max(p.y);
             Ok(())
         };
-        for subpath in &chunk {
+        for subpath in chunk {
             absorb(subpath.start, &mut min, &mut max)?;
             for segment in &subpath.segments {
                 match segment {
@@ -3558,7 +3553,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         let mut vertices: Vec<Vertex> = Vec::new();
         let mut edges: Vec<Edge> = Vec::new();
         let mut next_vertex = 0usize;
-        for subpath in &chunk {
+        for subpath in chunk {
             let start = local(subpath.start)?;
             let start_id = format!("v{next_vertex}");
             next_vertex += 1;

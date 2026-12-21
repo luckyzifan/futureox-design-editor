@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { strToU8, zipSync } from 'fflate'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from '../../engine'
+import { setLayerExportOptions } from '../../export-metadata'
 import { decodeDocumentBinary, encodeDocumentBinary } from '../../kernel/binfmt'
 import { blank, node, paint, validateDocument, type DesignDocument, type Kind } from '../../model'
 import { PLUGIN_LIMITS, openPlugin, pluginBundleFromFiles, pluginBundleFromZip, type PluginFile } from './index'
@@ -443,10 +444,12 @@ describe('Figma plugin compatibility regressions (#4349, #4348, #4345, #4341, #4
     doc.nodes[marked.id] = marked
     doc.nodes[plain.id] = plain
     doc.pages[0].children.push(marked.id, plain.id)
+    setLayerExportOptions(doc, marked, 1, { contentsOnly: false })
 
     const ed = makeEditor(doc)
     const beforeFd = encodeDocumentBinary(ed.authoredDocument)
 
+    const reports: unknown[] = []
     const run = await openPlugin(ed, pluginBundleFromZip(figmaZip(`
       const [m, p] = figma.currentPage.children
       const firstRead = m.exportSettings
@@ -454,23 +457,25 @@ describe('Figma plugin compatibility regressions (#4349, #4348, #4345, #4341, #4
       const secondRead = m.exportSettings
       let writeRejected = null
       try { m.exportSettings = [] } catch (e) { writeRejected = e.message }
-      figma.closePlugin(JSON.stringify({
+      figma.ui.postMessage({
         hasMarked: 'exportSettings' in m,
         hasPlain: 'exportSettings' in p,
         secondRead,
         plainRead: p.exportSettings,
         writeRejected,
-      }))
-    `)))
+      })
+      figma.closePlugin()
+    `)), { onPostMessage: message => reports.push(message) })
     try {
-      const report = JSON.parse(run.closeMessage)
+      expect(reports).toHaveLength(1)
+      const report = reports[0] as { hasMarked: boolean; hasPlain: boolean; secondRead: unknown; plainRead: unknown; writeRejected: string }
       expect(report.hasMarked).toBe(true)
       expect(report.hasPlain).toBe(true)
       expect(report.secondRead).toEqual([
-        { format: 'SVG', suffix: '-icon', contentsOnly: true },
-        { format: 'PNG', suffix: '@2x', contentsOnly: false, constraint: { type: 'SCALE', value: 2 } },
-        { format: 'JPG', suffix: '-photo', contentsOnly: true, constraint: { type: 'SCALE', value: 1.5 } },
-        { format: 'PDF', suffix: '', contentsOnly: true },
+        { format: 'SVG', suffix: '-icon', contentsOnly: true, useAbsoluteBounds: false },
+        { format: 'PNG', suffix: '@2x', contentsOnly: false, useAbsoluteBounds: false, constraint: { type: 'SCALE', value: 2 } },
+        { format: 'JPG', suffix: '-photo', contentsOnly: true, useAbsoluteBounds: false, constraint: { type: 'SCALE', value: 1.5 } },
+        { format: 'PDF', suffix: '', contentsOnly: true, useAbsoluteBounds: false },
       ])
       expect(report.plainRead).toEqual([])
       expect(report.writeRejected).toContain('unsupported_api')

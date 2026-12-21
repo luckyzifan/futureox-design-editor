@@ -2431,9 +2431,9 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
             n.layout
                 .as_ref()
                 .is_some_and(|l| l.align_content.is_some() || l.has_grid_tracks())
-                || n.sizing
-                    .as_ref()
-                    .is_some_and(crate::layout::Sizing::has_grid_placement)
+                || n.sizing.as_ref().is_some_and(|s| {
+                    s.has_grid_placement() || s.justify_self.is_some()
+                })
         })
     {
         *version = (*version).max(38);

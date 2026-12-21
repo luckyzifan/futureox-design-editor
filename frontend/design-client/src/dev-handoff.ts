@@ -4,6 +4,7 @@ import { allParents, type ParentMap } from './geometry'
 import { propertyUnits } from './property-units'
 import { convertDevLength, formatDevCssLength, type DevUnit } from './ruler-units'
 import { maximumStrokeWidth } from './stroke-profile'
+import { decomposeLayerMatrix } from './rotation-field'
 
 export type DevSyntax = 'css' | 'swiftui' | 'compose'
 
@@ -32,11 +33,14 @@ export function devBoxModel(node: DesignNode, document?: DesignDocument, parents
     rawPadding[2] * units.y,
     rawPadding[3] * units.x,
   ]
-  const border = node.strokes.reduce((max, stroke) => stroke.visible && stroke.paint.visible && stroke.width > 0
-    ? Math.max(max, stroke.sideWeights ? Math.max(...stroke.sideWeights) : maximumStrokeWidth(stroke)) : max,
-  node.strokeWeights ? Math.max(...node.strokeWeights) : 0) * units.style
-  const gap = node.layout && (node.layout.mode === 'horizontal' || node.layout.mode === 'vertical')
-    ? node.layout.gap * (node.layout.mode === 'horizontal' ? units.x : units.y)
+  const border = node.strokes.reduce((max, stroke) => {
+    if (!stroke.visible || !stroke.paint.visible || stroke.width <= 0) return max
+    const sides = stroke.sideWeights ?? node.strokeWeights
+    const width = sides ? Math.max(...sides) : maximumStrokeWidth(stroke)
+    return Math.max(max, width)
+  }, 0) * units.style
+  const gap = node.layout && node.layout.mode !== 'none'
+    ? node.layout.gap * (node.layout.mode === 'vertical' ? units.y : units.x)
     : null
   return { width: node.width * units.x, height: node.height * units.y, padding, border, gap }
 }
@@ -135,7 +139,7 @@ function swiftColor(color: SolidRgba, opacity = 1) {
 function composeColor(color: SolidRgba, opacity = 1) {
   const alpha = Math.max(0, Math.min(1, color.a * opacity))
   if (color.p3)
-    return `Color(colorSpace = ColorSpaces.DisplayP3, red = ${num(color.r)}, green = ${num(color.g)}, blue = ${num(color.b)}, alpha = ${num(alpha)}f)`
+    return `Color(colorSpace = ColorSpaces.DisplayP3, red = ${num(color.r)}f, green = ${num(color.g)}f, blue = ${num(color.b)}f, alpha = ${num(alpha)}f)`
   const byte = (value: number) => Math.round(Math.max(0, Math.min(1, value)) * 255)
   const argb = ((byte(alpha) << 24) | (byte(color.r) << 16) | (byte(color.g) << 8) | byte(color.b)) >>> 0
   return `Color(0x${argb.toString(16).toUpperCase().padStart(8, '0')})`
@@ -180,9 +184,13 @@ function composeShape(node: DesignNode, radii: [number, number, number, number],
   return `RoundedCornerShape(topStart = ${convert(radii[0])}.dp, topEnd = ${convert(radii[1])}.dp, bottomEnd = ${convert(radii[2])}.dp, bottomStart = ${convert(radii[3])}.dp)`
 }
 
-function rotationOf(node: DesignNode) {
-  const degrees = Math.atan2(node.transform[1], node.transform[0]) * 180 / Math.PI
-  return Number.isFinite(degrees) && Math.abs(degrees) > 1e-6 ? Math.round(degrees * 1000) / 1000 : 0
+function transformOf(node: DesignNode) {
+  const { rotation, flipH, flipV } = decomposeLayerMatrix(node.transform)
+  return {
+    rotation: Number.isFinite(rotation) && Math.abs(rotation) > 1e-6 ? Math.round(rotation * 1000) / 1000 : 0,
+    flipH,
+    flipV,
+  }
 }
 
 function tokenComments(document: DesignDocument, node: DesignNode, syntax: 'swiftui' | 'compose') {
@@ -199,8 +207,12 @@ function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit
   const gap = node.layout && flow ? convertDevLength(node.layout.gap, unit) : 0
   const lines: string[] = []
   if (flow) {
-    const stack = node.layout!.mode === 'horizontal' ? 'HStack' : 'VStack'
-    lines.push(`${stack}(alignment: .${node.layout!.align === 'center' ? 'center' : node.layout!.align === 'end' ? 'bottom' : 'top'}, spacing: ${num(gap)}) {`)
+    const horizontal = node.layout!.mode === 'horizontal'
+    const stack = horizontal ? 'HStack' : 'VStack'
+    const align = node.layout!.align === 'center' ? '.center'
+      : node.layout!.align === 'end' ? (horizontal ? '.bottom' : '.trailing')
+        : (horizontal ? '.top' : '.leading')
+    lines.push(`${stack}(alignment: ${align}, spacing: ${num(gap)}) {`)
     for (const child of children) lines.push(...swiftSnippet(document, child, unit, parents, depth + 1).split('\n').map(line => '    ' + line))
     lines.push('}')
   } else {
@@ -228,6 +240,10 @@ function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit 
   const fill = paintFill(document, node, 'swiftui')
   const children = swiftChildren(document, node, unit, parents, depth)
   const container = children.length > 0
+  const paddingLine = box.padding.some(value => value > 0)
+    ? `    .padding(EdgeInsets(top: ${num(convert(box.padding[0]))}, leading: ${num(convert(box.padding[3]))}, bottom: ${num(convert(box.padding[2]))}, trailing: ${num(convert(box.padding[1]))}))`
+    : null
+  const frameLine = `    .frame(width: ${num(convert(box.width))}, height: ${num(convert(box.height))})`
   if (node.kind === 'text') {
     const body = sourceLiteral(node.text, 'swiftui')
     lines.push(`Text(verbatim: ${body})`, `    .font(.system(size: ${num(convert(node.fontSize * units.style))}))`)
@@ -239,15 +255,18 @@ function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit 
     if (node.textStyle?.align === 'center') lines.push('    .multilineTextAlignment(.center)')
     else if (node.textStyle?.align === 'end') lines.push('    .multilineTextAlignment(.trailing)')
     if (node.textStyle?.maxLines && node.textStyle.maxLines < Number.MAX_SAFE_INTEGER) lines.push(`    .lineLimit(${node.textStyle.maxLines})`)
-    lines.push(`    .frame(width: ${num(convert(box.width))}, height: ${num(convert(box.height))})`)
+    if (paddingLine) lines.push(paddingLine)
+    lines.push(frameLine)
   } else if (container) {
     lines.push(...children)
-    lines.push(`    .frame(width: ${num(convert(box.width))}, height: ${num(convert(box.height))})`)
+    if (paddingLine) lines.push(paddingLine)
+    lines.push(frameLine)
     if (fill) lines.push(`    .background(${shape}.fill(${fill}))`)
   } else {
     lines.push(`    ${shape}`)
     if (fill) lines.push(`    .fill(${fill})`)
-    lines.push(`    .frame(width: ${num(convert(box.width))}, height: ${num(convert(box.height))})`)
+    if (paddingLine) lines.push(paddingLine)
+    lines.push(frameLine)
   }
   const stroke = node.strokes.find(item => item.visible && item.paint.visible && item.width > 0)
   if (stroke) {
@@ -261,12 +280,12 @@ function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit 
   }
   const blur = node.effects.find(effect => effect.visible && (effect.kind === 'blur' || effect.kind === 'gaussian-blur'))
   if (blur) lines.push(`    .blur(radius: ${num(convert(blur.radius * units.style))})`)
-  if (box.padding.some(value => value > 0)) {
-    lines.push(`    .padding(EdgeInsets(top: ${num(convert(box.padding[0]))}, leading: ${num(convert(box.padding[3]))}, bottom: ${num(convert(box.padding[2]))}, trailing: ${num(convert(box.padding[1]))}))`)
-  }
   if (node.opacity < 1) lines.push(`    .opacity(${num(node.opacity)})`)
-  const rotation = rotationOf(node)
-  if (rotation) lines.push(`    .rotationEffect(.degrees(${num(rotation)}))`)
+  const transform = transformOf(node)
+  if (transform.rotation) lines.push(`    .rotationEffect(.degrees(${num(transform.rotation)}))`)
+  if (transform.flipH || transform.flipV) {
+    lines.push(`    .scaleEffect(x: ${transform.flipH ? -1 : 1}, y: ${transform.flipV ? -1 : 1})`)
+  }
   lines.push(...tokenComments(document, node, 'swiftui'))
   return lines.join('\n')
 }
@@ -278,8 +297,8 @@ function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUn
   const gap = node.layout && flow ? convertDevLength(node.layout.gap, unit) : 0
   const lines: string[] = []
   if (flow) {
-    const stack = node.layout!.mode === 'horizontal' ? 'Row' : 'Column'
-    lines.push(`${stack}(horizontalArrangement = Arrangement.spacedBy(${num(gap)}.dp)) {`)
+    if (node.layout!.mode === 'horizontal') lines.push(`Row(horizontalArrangement = Arrangement.spacedBy(${num(gap)}.dp)) {`)
+    else lines.push(`Column(verticalArrangement = Arrangement.spacedBy(${num(gap)}.dp)) {`)
     for (const child of children) {
       const nested = composeSnippet(document, child, unit, parents, depth + 1).split('\n')
       lines.push(...nested.map(line => '    ' + line))
@@ -288,9 +307,10 @@ function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUn
   } else {
     lines.push('Box {')
     for (const child of children) {
-      const nested = composeSnippet(document, child, unit, parents, depth + 1).split('\n')
-      const last = nested.length - 1
-      nested[last] = `${nested[last]}\n        .offset(x = ${num(convertDevLength(child.transform[4], unit))}.dp, y = ${num(convertDevLength(child.transform[5], unit))}.dp)`
+      const nested = composeSnippet(document, child, unit, parents, depth + 1, {
+        x: convertDevLength(child.transform[4], unit),
+        y: convertDevLength(child.transform[5], unit),
+      }).split('\n')
       lines.push(...nested.map(line => '    ' + line))
     }
     lines.push('}')
@@ -298,7 +318,7 @@ function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUn
   return lines
 }
 
-function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit = 'px', parents?: ParentMap, depth = 0) {
+function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit = 'px', parents?: ParentMap, depth = 0, offset?: { x: number; y: number }) {
   const units = document.nodes[node.id] ? propertyUnits(document, node.id, parents) : { x: 1, y: 1, style: 1 }
   const convert = (px: number) => convertDevLength(px, unit)
   const box = devBoxModel(node, document, parents)
@@ -310,6 +330,9 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
     ? `\n    .padding(start = ${num(convert(box.padding[3]))}.dp, top = ${num(convert(box.padding[0]))}.dp, end = ${num(convert(box.padding[1]))}.dp, bottom = ${num(convert(box.padding[2]))}.dp)`
     : ''
   const modifiers: string[] = [`size(${num(convert(box.width))}.dp, ${num(convert(box.height))}.dp)`]
+  if (offset && (offset.x !== 0 || offset.y !== 0)) {
+    modifiers.push(`offset(x = ${num(offset.x)}.dp, y = ${num(offset.y)}.dp)`)
+  }
   if (fill) {
     const background = fill.startsWith('Brush.') ? `background(${fill}, ${shape})` : `background(${fill}${shape === 'RectangleShape' ? '' : `, ${shape}`})`
     modifiers.push(background)
@@ -324,8 +347,11 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
   const blur = node.effects.find(effect => effect.visible && (effect.kind === 'blur' || effect.kind === 'gaussian-blur'))
   if (blur) modifiers.push(`blur(${num(convert(blur.radius * units.style))}.dp)`)
   if (node.opacity < 1) modifiers.push(`alpha(${num(node.opacity)}f)`)
-  const rotation = rotationOf(node)
-  if (rotation) modifiers.push(`rotate(${num(rotation)}f)`)
+  const transform = transformOf(node)
+  if (transform.rotation) modifiers.push(`rotate(${num(transform.rotation)}f)`)
+  if (transform.flipH || transform.flipV) {
+    modifiers.push(`scale(scaleX = ${transform.flipH ? -1 : 1}f, scaleY = ${transform.flipV ? -1 : 1}f)`)
+  }
   const note = tokenComments(document, node, 'compose').map(line => `\n${line}`).join('')
   if (node.kind === 'text') {
     const body = sourceLiteral(node.text, 'compose')
@@ -343,7 +369,7 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
   const modifier = `modifier = Modifier\n        .${modifiers.join('\n        .')}${padding}`
   return container
     ? `// ${layerName(node.name)}${note}\nBox(\n    ${modifier}\n) {\n${children.join('\n')}\n}`
-    : `// ${layerName(node.name)}${note}\nBox(\n    ${modifier}\n)`
+    : `// ${layerName(node.name)}${note}\nBox(\n    ${modifier}\n) {\n}`
 }
 
 function scaleNodeForStandaloneCss(node: DesignNode, scaleX: number, scaleY: number, scaleStyle: number): DesignNode {
@@ -455,8 +481,9 @@ export function devHandoffCode(document: DesignDocument, pageId: string, nodeIds
     try {
       const targetDoc = applyAncestorScaleForDevCss(document, nodes.map(node => node.id), parents)
       let css = exportDesignCode(targetDoc, { pageId, nodeIds: nodes.map(node => node.id), maxNodes: EXPORT_LIMITS.nodes, keepBoxPaint: true }).css
-      if (unit !== 'px') {
-        css = css.replace(/(-?(?:\d+(?:\.\d+)?|\.\d+))px\b/g, (_match, raw) => formatDevCssLength(Number(raw), unit))
+      const cssUnit: DevUnit = unit === 'dp' ? 'px' : unit
+      if (cssUnit !== 'px') {
+        css = css.replace(/(-?(?:\d+(?:\.\d+)?|\.\d+))px\b/g, (_match, raw) => formatDevCssLength(Number(raw), cssUnit))
       }
       return { text: css }
     } catch (error) {
