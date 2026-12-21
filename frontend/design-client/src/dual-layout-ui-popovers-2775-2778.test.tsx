@@ -834,7 +834,7 @@ describe('#2777 Click Popovers 1:1 Parity & Zero Native <input type="color">', (
     expect(mount.querySelector('.sketch-layer-style-update')).toBeNull()
     editor.select([rect.id])
 
-    // 5. VariablesPanel modeMenu closes on outside pointerdown.
+    // 5. VariablesPanel mounts its mode menu in a body portal; outside pointerdown closes it.
     await renderNode(
       <PendingEditContext.Provider value={editor}>
         <VariablesPanel editor={editor} onReturnToCanvas={() => {}} />
@@ -842,9 +842,9 @@ describe('#2777 Click Popovers 1:1 Parity & Zero Native <input type="color">', (
     )
     const modeHeader = mount.querySelector<HTMLInputElement>('th input[value="Light"]')!.closest('th')!
     await act(async () => modeHeader.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
-    expect(mount.querySelector('[role="menu"]')).not.toBeNull()
+    expect(document.body.querySelector('[data-testid="variables-mode-context-menu"]')).not.toBeNull()
     await act(async () => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
-    expect(mount.querySelector('[role="menu"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="variables-mode-context-menu"]')).toBeNull()
 
     // 6. PropertyVariableSlot inline VariablePicker closes on outside pointerdown.
     await renderNode(
