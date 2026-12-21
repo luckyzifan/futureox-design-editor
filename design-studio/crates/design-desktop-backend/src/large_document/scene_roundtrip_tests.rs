@@ -679,6 +679,10 @@ fn native_canvas_snapshot_has_one_artboard_and_keeps_all_original_subtrees() {
         assert_eq!(node.transform.0[4], item["placed"]["x"].as_f64().unwrap());
         assert_eq!(node.transform.0[5], item["placed"]["y"].as_f64().unwrap());
     }
+    let layout_pointer = {
+        let slot = f.sessions.current.read().unwrap();
+        std::sync::Arc::as_ptr(slot.as_ref().unwrap().canvas_layout.as_ref().unwrap()) as usize
+    };
     assert_eq!(
         f.call(&status, "large.canvasSnapshot", json!({})).unwrap(),
         result
@@ -686,6 +690,9 @@ fn native_canvas_snapshot_has_one_artboard_and_keeps_all_original_subtrees() {
     {
         let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
+        let layout = s.canvas_layout.as_ref().unwrap();
+        assert_eq!(std::sync::Arc::as_ptr(layout) as usize, layout_pointer);
+        assert_eq!(std::sync::Arc::strong_count(layout), 1);
         assert_eq!(s.snapshot_account.builds, 1);
         assert_eq!(s.snapshot_account.scene_writes, 1);
         assert_eq!(s.snapshot_account.descriptor_hits, 1);
