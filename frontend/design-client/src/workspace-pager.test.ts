@@ -49,9 +49,34 @@ describe('WorkspacePager (Linux-style two-tier RAM + compressed Zswap)', () => {
     const restored = pager.get('a', 1)
     expect(restored).toBeDefined()
     expect(restored?.revision).toBe(1)
-    const text = await restored?.snapshot.read()
+    const pending = restored?.snapshot.read()
+    expect(pending).toBeInstanceOf(Promise)
+    const text = await pending
     expect(text?.json).toBe(docJson)
     expect(pager.stats().swapPageIns).toBe(1)
+  })
+
+  test('raw-deflate swap falls back to synchronous inflate when DecompressionStream is unavailable', async () => {
+    const json = JSON.stringify({ note: '布局🙂', payload: 'x'.repeat(4096) })
+    const pager = new WorkspacePager<string>({
+      ramMaxEntries: 1,
+      ramMaxBytes: 1024 * 1024,
+      swapMaxEntries: 4,
+      swapMaxBytes: 512 * 1024,
+    })
+    pager.put('a', makeEntry('a', json, 1))
+    pager.put('b', makeEntry('b', json, 1))
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'DecompressionStream')
+    Object.defineProperty(globalThis, 'DecompressionStream', { value: undefined, configurable: true, writable: true })
+    try {
+      const restored = pager.get('a', 1)
+      expect(restored).toBeDefined()
+      const text = await restored?.snapshot.read()
+      expect(text?.json).toBe(json)
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'DecompressionStream', original)
+      else delete (globalThis as { DecompressionStream?: unknown }).DecompressionStream
+    }
   })
 
   test('2-bit S3-FIFO / CLOCK counter shields hot projects from one-hit tab scans', () => {
@@ -95,9 +120,11 @@ describe('WorkspacePager (Linux-style two-tier RAM + compressed Zswap)', () => {
 
     const loneSurrogate = '\uD800' + 'x'.repeat(2048)
     pager.put('surrogate', makeEntry('surrogate', loneSurrogate, 1))
+    pager.put('bom', makeEntry('bom', '\uFEFF' + json, 1))
     pager.put('other', makeEntry('other', json, 1))
-    // Lone surrogate is never pushed through UTF-8 zswap.
+    // Lone surrogates and a BOM are never pushed through UTF-8 zswap.
     expect(pager.get('surrogate', 1)).toBeUndefined()
+    expect(pager.get('bom', 1)).toBeUndefined()
     pager.clear()
     expect(pager.ramBytes).toBe(0)
     expect(pager.swapBytes).toBe(0)

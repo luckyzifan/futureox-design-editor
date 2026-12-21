@@ -4,10 +4,12 @@ import { randomUUID } from 'node:crypto'
 import { open, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { renameWithRetry } from './atomic-replace.mjs'
+import { createHostErrorReporter } from './host-error-log.mjs'
 import { isSupportedLaunchFilePath } from './release-launch.mjs'
 
 export const MAX_RECENT_DOCUMENTS = 10
 const MAX_RECENT_FILE_BYTES = 64 * 1024
+const reportDefaultRecentError = createHostErrorReporter()
 
 function canonicalKey(filePath, platform) {
   return platform === 'win32' ? filePath.replaceAll('/', '\\').toLowerCase() : filePath
@@ -45,19 +47,29 @@ export function recentMenuItemLabel(filePath, allPaths = [], platform = process.
   return `${base} (${!parent || ambiguous ? directory : parent})`
 }
 
-export async function readRecentDocuments(filename, platform = process.platform) {
+export async function readRecentDocuments(filename, platform = process.platform, reportError = () => {}) {
   let file
   try {
     file = await open(filename, 'r')
     const stat = await file.stat()
-    if (!stat.isFile() || stat.size > MAX_RECENT_FILE_BYTES) return []
+    if (!stat.isFile() || stat.size > MAX_RECENT_FILE_BYTES) {
+      reportError('recent-documents-read')
+      return []
+    }
     const buffer = Buffer.alloc(MAX_RECENT_FILE_BYTES + 1)
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
-    if (bytesRead > MAX_RECENT_FILE_BYTES) return []
+    if (bytesRead > MAX_RECENT_FILE_BYTES) {
+      reportError('recent-documents-read')
+      return []
+    }
     const parsed = JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'))
-    if (parsed?.version !== 1 || !Array.isArray(parsed.paths)) return []
+    if (parsed?.version !== 1 || !Array.isArray(parsed.paths)) {
+      reportError('recent-documents-read')
+      return []
+    }
     return sanitizeRecentDocuments(parsed.paths, platform)
-  } catch {
+  } catch (error) {
+    if (error?.code !== 'ENOENT') reportError('recent-documents-read')
     return []
   } finally {
     await file?.close()
@@ -86,15 +98,18 @@ export async function writeRecentDocuments(filename, paths, platform = process.p
 export class RecentDocumentsStore {
   #entries = []
   #writes = Promise.resolve()
+  #queued = undefined
+  #writing = false
 
-  constructor({ filePath, platform = process.platform, getSystemRecent } = {}) {
+  constructor({ filePath, platform = process.platform, getSystemRecent, reportError = reportDefaultRecentError } = {}) {
     this.filePath = filePath
     this.platform = platform
     this.getSystemRecent = getSystemRecent
+    this.reportError = reportError
   }
 
   async load() {
-    const persisted = this.filePath ? await readRecentDocuments(this.filePath, this.platform) : []
+    const persisted = this.filePath ? await readRecentDocuments(this.filePath, this.platform, this.reportError) : []
     let fromSystem = []
     try {
       const candidate = this.getSystemRecent?.()
@@ -135,8 +150,18 @@ export class RecentDocumentsStore {
 
   #persist(snapshot) {
     if (!this.filePath) return
-    this.#writes = this.#writes
-      .then(() => writeRecentDocuments(this.filePath, snapshot, this.platform))
-      .catch(() => {})
+    this.#queued = snapshot
+    if (this.#writing) return
+    this.#writing = true
+    this.#writes = (async () => {
+      try {
+        while (this.#queued !== undefined) {
+          const next = this.#queued
+          this.#queued = undefined
+          try { await writeRecentDocuments(this.filePath, next, this.platform) }
+          catch { try { this.reportError('recent-documents-persist') } catch (failure) { void failure } }
+        }
+      } finally { this.#writing = false }
+    })()
   }
 }

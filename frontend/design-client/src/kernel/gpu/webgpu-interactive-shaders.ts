@@ -5,6 +5,7 @@ import { hardwareLinearDisplayFilterWgsl, writeHardwareLinearDisplayTaps } from 
 import type { FilterSourceWindow } from './filter-source-window'
 import { gaussianReductionHardwareLinearWgsl } from './gaussian-reduction'
 import { imageAdjustActive } from './image-adjust'
+import { reportOptionalRenderFallback } from './fallback-diagnostics'
 import { createImageAdjustPipeline, IMAGE_ADJUST_UNIFORM_BYTES, packImageAdjustUniforms, type ImageAdjustGpuPipeline } from './image-adjust-shader'
 import type { RenderBundleCache } from './render-bundle-cache'
 import type { GpuScene, Rect, Texture } from './types'
@@ -171,7 +172,7 @@ export class WebGpuInteractiveShaders {
       this.hardwareLinearDisplayFilter = pipeline
     } catch (error) {
       this.hardwareLinearDisplayFilterFailed = true
-      console.warn('Hardware-linear display filter unavailable; using paired display filter', error)
+      reportOptionalRenderFallback('Hardware-linear display filter unavailable; using paired display filter', error)
     }
   }
 

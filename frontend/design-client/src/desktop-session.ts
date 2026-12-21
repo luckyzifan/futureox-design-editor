@@ -597,7 +597,9 @@ export class DesktopSession {
       this.assertWorkspace(document, result, request.id)
       if (this.tabRequest !== request || !this.authorized(approved)) return false
       if (diskPreview) this.rememberWorkspacePreview(diskPreview)
-      return finishAdoption(this.adoptWorkspace(document, { ...result, documentJson }, false, true, true, confirmed?.snapshot))
+      // Retain a cached swap snapshot only when it certifies this same revision.
+      const retained = confirmed && result.revision === confirmed.revision ? confirmed.snapshot : undefined
+      return finishAdoption(this.adoptWorkspace(document, { ...result, documentJson }, false, true, true, retained))
     }).then(opened => {
       if (this.pendingTab !== request) this.settleTabRequest(request, Boolean(opened))
       return opened
@@ -952,9 +954,14 @@ export class DesktopSession {
     this.forgetWorkspaceSnapshot(opened.id)
     if (opened.deleted) return
     if (opened.id === this.currentDocument.id) this.previewHead = opened
-    const plainSwapSource: WorkspacePageText['swapSource'] = encoding.documentDeflate
+    const encodedSwapSource: WorkspacePageText['swapSource'] = encoding.documentDeflate
       ? { kind: 'deflate', bytes: encoding.documentDeflate }
-      : { kind: 'json', json: encoding.json }
+      : encoding.json
+        ? { kind: 'json', json: encoding.json }
+        : undefined
+    const retainedSnapshot: WorkspaceText | undefined = retained
+      ? (retained.swapSource || !encodedSwapSource ? retained : { ...retained, swapSource: encodedSwapSource })
+      : undefined
     if (prepared && immutableDocument(prepared.document)) {
       const jsonText = prepared.validatedJson ?? (hasMaterializedDocumentJson(encoding) ? (encoding.json || undefined) : undefined)
       const utf8Size = jsonText ? utf8Bytes(jsonText) : undefined
@@ -972,11 +979,16 @@ export class DesktopSession {
         const extraJsonBytes = keptJson !== undefined ? keptJson.length * 2 : 0
         const bytes = modelBytes + extraJsonBytes + deflateBytes
         if (bytes > 0 && bytes <= WORKSPACE_CACHE_BYTES) {
+          const fallbackSnapshot: WorkspaceText = {
+            bytes: 0,
+            read: () => this.encodeText(effectivePrepared.document),
+            ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}),
+          }
           const snapshot: WorkspaceText = retainedDeflate && deflateBytes > 0
-            ? { ...retainedDeflate, swapSource: plainSwapSource }
+            ? { ...retainedDeflate, ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
             : keptJson !== undefined
-              ? { bytes: extraJsonBytes, read: () => ({ json: keptJson }), swapSource: plainSwapSource }
-              : { bytes: 0, read: () => this.encodeText(effectivePrepared.document), swapSource: plainSwapSource }
+              ? { bytes: extraJsonBytes, read: () => ({ json: keptJson }), ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
+              : retainedSnapshot ?? fallbackSnapshot
           this.workspacePager.put(opened.id, {
             revision: opened.revision,
             name: opened.name,
@@ -991,9 +1003,8 @@ export class DesktopSession {
       }
       prepared = undefined
     }
-    let snapshot: WorkspaceText = retained
-      ? (retained.swapSource ? retained : { ...retained, swapSource: plainSwapSource })
-      : { ...retainDocumentText(encoding), swapSource: plainSwapSource }
+    let snapshot: WorkspaceText = retainedSnapshot
+      ?? { ...retainDocumentText(encoding), ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
     if (snapshot.bytes + (prepared?.bytes || 0) > WORKSPACE_CACHE_BYTES) prepared = undefined
     const compactBytes = !prepared && !retained ? compactWorkspaceSize(encoding, snapshot.bytes) : undefined
     const bytes = (compactBytes ?? snapshot.bytes) + (prepared?.bytes || 0)
