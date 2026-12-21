@@ -48,13 +48,12 @@ test.each([
   expect(editor.state.doc.nodes[shape.id].opacity).toBe(expected)
 })
 
-test('Figma retains separate undo entries for a quick opacity pair', () => {
+test('Figma coalesces a quick opacity pair into one undo and redo (#4643)', () => {
   const { editor, shape, advance } = fixture('figma')
   applyOpacityDigit(editor, 2); advance(65); applyOpacityDigit(editor, 5)
   expect(editor.state.doc.nodes[shape.id].opacity).toBe(.25)
-  editor.undo(); expect(editor.state.doc.nodes[shape.id].opacity).toBe(.2)
   editor.undo(); expect(editor.state.doc.nodes[shape.id].opacity).toBe(1)
-  editor.redo(); expect(editor.state.doc.nodes[shape.id].opacity).toBe(.2)
+  expect(editor.canUndo).toBe(false)
   editor.redo(); expect(editor.state.doc.nodes[shape.id].opacity).toBe(.25)
 })
 

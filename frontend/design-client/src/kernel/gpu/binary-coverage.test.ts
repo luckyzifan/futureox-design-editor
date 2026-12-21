@@ -111,6 +111,23 @@ test('proven opaque coverage stores exactly one in all four channels', () => {
   expect(Array.from(driver.pass.mock.calls[0][1].slice(48, 52))).toEqual([1, 1, 1, 1])
 })
 
+test('deferred binary paint falls back to the exact coverage mask for proven opaque coverage', () => {
+  const { state, driver, path } = fixture()
+  state.curveBits = new Uint32Array(new Float32Array([0, 0, 0, 0]).buffer)
+  Object.assign(driver, { binaryCoveragePipelineReady: false })
+  const node = {
+    id: 'opaque',
+    children: [],
+    opaqueCoverage: true,
+    rect: path.rect,
+    fill: path,
+  } as unknown as GpuNode
+  const result = state.nodeMask(node)
+  expect(driver.pass).not.toHaveBeenCalled()
+  expect(driver.mask).toHaveBeenCalledWith(path, result.texture, undefined)
+  expect(result.texture.binaryCoverage).toBeUndefined()
+})
+
 test('shared immutable float targets stay owned until every distinct consumer releases them', () => {
   const { state, path } = fixture()
   const renderer = state as State & { retain(surface: Surface): Surface }

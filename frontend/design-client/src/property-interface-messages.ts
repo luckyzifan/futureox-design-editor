@@ -379,6 +379,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "沿路径偏移": "Offset along path",
   "路径基线偏移": "Path baseline offset",
   "反向路径": "Reverse path",
+  "从路径移除": "Remove from path",
   "在图层树选择原图形可继续修改；组合会重新计算。": "Select the original shapes in the layer tree to edit them; the combination will be recalculated.",
   "路径偏移距离": "Path offset distance",
   "＋ 添加": "＋ Add",
@@ -859,7 +860,8 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "授权读取电脑已安装字体": "Grant access to installed system fonts",
   "字体家族列表": "Font family list",
   "没有匹配的字体，可尝试搜索其他名称或直接导入字体文件": "No matching fonts. Try another query or import font files directly.",
-  "导入字体文件 (.ttf / .otf / .ttc，可多选)": "Import font files (.ttf / .otf / .ttc, multi-select)",
+  "导入字体文件 (.ttf / .otf / .ttc，可多选)": "Import fonts (.ttf, .otf, .ttc)",
+  "导入字体文件 (.ttf / .otf / .ttc，可多选) 提示": "Import font files (.ttf / .otf / .ttc, multi-select)",
   "导入 TTF / OTF / TTC 字体（可多选）": "Import TTF / OTF / TTC fonts (multi-select)",
   "字体资源超过 32 项": "A document supports at most 32 font resources",
   "添加 3D 效果": "Add 3D effect",
@@ -893,6 +895,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "超 sRGB": "Outside sRGB",
   "CSS 颜色": "CSS color",
   "相对页面背景": "Against the page background",
+  "相对背景图层": "Against background layer",
   "AA 大字": "AA large text",
   "不足": "Below AA",
   "AA": "AA",
@@ -1001,13 +1004,20 @@ const booleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: 
   exclude: ['排除', 'Exclude'],
 })
 
+const sketchBooleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: string]>> = Object.freeze({
+  union: ['合并', 'Union'],
+  subtract: ['减去', 'Subtract'],
+  intersect: ['交集', 'Intersect'],
+  exclude: ['差集', 'Exclude'],
+})
+
 export function blendModeLabel(mode: string, locale: InterfaceLocale) {
   const pair = blendModeLabels[mode]
   return pair ? pair[locale === 'en' ? 1 : 0] : mode
 }
 
-export function booleanOperationLabel(op: string, locale: InterfaceLocale) {
-  const pair = booleanOperationLabels[op]
+export function booleanOperationLabel(op: string, locale: InterfaceLocale, uiMode?: UiMode) {
+  const pair = (uiMode === 'sketch' ? sketchBooleanOperationLabels[op] : undefined) ?? booleanOperationLabels[op]
   return pair ? pair[locale === 'en' ? 1 : 0] : op
 }
 export function propertyOwnerLabel(name: string, locale: InterfaceLocale) { return locale === 'en' ? `Properties for ${name}` : `${name} 属性` }

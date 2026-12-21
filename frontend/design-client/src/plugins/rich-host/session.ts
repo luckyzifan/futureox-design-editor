@@ -21,7 +21,7 @@ import type { CommittedEditReceipt, Editor } from '../../engine'
 import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import {
-  defaultLayout, defaultSizing, defaultTextStyle, uid, LAYOUT_GAP_LIMIT,
+  defaultLayout, defaultSizing, defaultTextStyle, stroke, uid, LAYOUT_GAP_LIMIT,
   type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type LayoutGrid, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
 import {
@@ -44,7 +44,7 @@ import {
   BLEND_TO_FIGMA, FIGMA_TO_BLEND, blankStroke, mapEffects, mapFills, mapNodeFills, mapStrokePaint,
   toFigmaEffects, toFigmaFills, type PluginImage,
 } from './figma-paints'
-import { PluginApiError, PluginClosed, textReviewUnavailable } from './errors'
+import { PluginApiError, PluginClosed, PluginPromptSuspend, textReviewUnavailable } from './errors'
 import { createSketchHostSupport } from './sketch-host'
 import { handleSketchSessionVariable } from './sketch-session-variables'
 import type { SketchProcessRunner } from './sketch-process'
@@ -82,6 +82,7 @@ import {
   type ParsedFigmaExportRow,
 } from './figma-export-settings'
 import { resolvePageInsert } from './figma-page-order'
+import { listSketchSourceOverrides, sketchSourceOverrideExtension, sketchSourceOverrideParams } from './sketch-source-override-plugin'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { SKETCH_FILL_ENABLED_KEY, applySketchFillEnabledAssignment, handleSketchFillHostOp } from './sketch-fills'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
@@ -96,6 +97,7 @@ type Command =
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'exportSettings'; id: string; rows: ParsedFigmaExportRow[] }
   | { type: 'sketchTextSpacing'; id: string; mode: ReturnType<typeof requireSketchTextSpacing> }
+  | { type: 'sketchSourceOverride'; params: ReturnType<typeof sketchSourceOverrideParams> }
   | { type: 'sketchMask'; params: Record<string, unknown> }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'constraintGeometry'; id: string; patch: GroupFitPatch }
@@ -116,7 +118,9 @@ type Command =
   | { type: 'collectionCreate'; id: string; name: string; modes: string[] }
   | { type: 'collectionAddMode'; id: string; mode: string }
   | { type: 'collectionRenameMode'; id: string; mode: string; name: string }
+  | { type: 'collectionRemoveMode'; id: string; mode: string }
   | { type: 'variableCreate'; id: string; name: string; collectionId: string; kind: 'color' | 'number' | 'boolean' | 'string'; values: Record<string, unknown> }
+  | { type: 'variableUpdateMeta'; id: string; description?: string; scopes?: string[]; codeSyntax?: Record<string, string | null> }
   | { type: 'variableSet'; id: string; mode: string; value: unknown }
   | { type: 'variableBind'; nodeId: string; path: string; variableId: string | null }
 
@@ -133,6 +137,10 @@ type Working = {
   layout: AutoLayout | null
   counterAxisLinked: boolean
   sizing: Sizing | null
+  pendingPrimaryAxisSizing?: 'fixed' | 'hug'
+  pendingCounterAxisSizing?: 'fixed' | 'hug'
+  explicitSize?: boolean
+  handleMirroring?: 'NONE' | 'ANGLE' | 'ANGLE_AND_LENGTH'
   constraints: Constraints | null
   textStyle: TextStyle | null
   fontSize: number
@@ -184,6 +192,8 @@ export type PluginSessionOptions = {
   limits?: PluginHostLimitOverrides
   /** Optional host-owned interactive prompt handler (e.g. Sketch UI.getInputFromUser). Absent fails closed. */
   onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
+  /** Host-internal recorded outcomes replayed synchronously for Sketch UI.getInputFromUser passes. */
+  resolvedPrompts?: readonly PluginPromptOutcome[]
   /** Optional host-owned synchronous process bridge for Sketch package resource executables. */
   runSketchCommand?: SketchProcessRunner
   /** Optional serializable Sketch action context for an action-launched command. */
@@ -204,6 +214,19 @@ const FIGMA_TO_ALIGN: Record<string, Constraints['horizontal']> = { MIN: 'start'
 /** There is no account or collaboration session; the plugin still sees a stable local identity. */
 const LOCAL_USER = Object.freeze({ id: 'local', name: 'Local user', color: '#0D99FF', photoUrl: null })
 
+export type PluginPromptOutcome =
+  | { ok: true; value: string }
+  | { ok: false; code: string; message: string }
+
+const IRREVERSIBLE_REPLAY_OPS = new Set([
+  'postMessage', 'showUI', 'uiResize', 'uiShow', 'uiHide', 'uiClose',
+  'viewportZoom', 'sketchCanvasZoom', 'viewportCenter', 'viewportReveal',
+  'fetch', 'sketchProcessExec', 'sketchTextSupplyApply',
+  'clientStorageSet', 'clientStorageDelete',
+  'sketchSessionVariableSet', 'sketchSessionVariableDelete',
+  'timerSchedule', 'export', 'loadFont',
+])
+
 export type PluginSession = ReturnType<typeof createPluginSession>
 
 export function createPluginSession(editor: Editor, options: PluginSessionOptions) {
@@ -218,12 +241,35 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     undoGroupTail = receipt
     if (!continuingCompletedTurn) turnRollbackTail = receipt
   }
+  // Host-owned tracking of nodes that THIS Figma plugin session itself locked
+  // (e.g. live canvas preview clones in Easing Gradients, #4628). Pre-existing
+  // user-locked nodes are never admitted here and still fail with locked_node.
+  const selfLockedIds = new Set<string>()
+  const turnSelfLockedAdds = new Set<string>()
+  const syncSelfLockedIds = (commitAdds: boolean) => {
+    if (commitAdds) {
+      for (const id of turnSelfLockedAdds) selfLockedIds.add(id)
+    }
+    turnSelfLockedAdds.clear()
+    for (const id of [...selfLockedIds]) {
+      const target = editor.authoredDocument.nodes[id]
+      if (!target || !target.locked) selfLockedIds.delete(id)
+    }
+  }
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
-    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
   ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
+    ...(options.sketchCompatibility ? {} : {
+      allowLockedIds: () => {
+        if (!turnSelfLockedAdds.size) return selfLockedIds
+        const combined = new Set(selfLockedIds)
+        for (const id of turnSelfLockedAdds) combined.add(id)
+        return combined
+      },
+    }),
   })
   const pluginName = options.name
   const pluginId = options.pluginId
@@ -245,6 +291,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const fontCatalogJobs: { id: string }[] = []
   const exportJobs: PluginExportJob[] = []
   const promptJobs: PluginPromptJob[] = []
+  const resolvedPrompts = options.resolvedPrompts ?? []
+  let promptReplayCursor = 0
+  let suspendedPrompt: PluginPromptRequest | null = null
+  let irreversibleSideEffect = false
   const timers = new Map<number, { due: number; period: number | null }>()
   const systemFonts = options.systemFonts
   const systemFontAliases = new Map<string, string>()
@@ -295,6 +345,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const workingPreview = new Map<string, Working>()
   const pageSelections = new Map<string, string[]>()
   const committedStrokePrefs = new Map<string, StrokeStylePrefs>()
+  const committedHandleMirroring = new Map<string, 'NONE' | 'ANGLE' | 'ANGLE_AND_LENGTH'>()
   const modeAliases = new Map<string, Map<string, string>>()
   const pendingExpanded = new Map<string, boolean>()
   const flushedGroupPrecompensated = new Set<string>()
@@ -475,6 +526,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const bindings = key === 'fills' && Array.isArray(value)
       ? fillBindingWrites(value, editor.authoredDocument.nodes[id]?.bindings) : undefined
     workingPreview.set(id, candidate)
+    if (!options.sketchCompatibility && key === 'locked' && value === true) {
+      const authored = editor.authoredDocument.nodes[id]
+      if (!authored || !authored.locked || selfLockedIds.has(id)) {
+        turnSelfLockedAdds.add(id)
+      }
+    }
     ensureRoom()
     bucket(id).assignments.push({ key, value })
     if (current.counterAxisLinked !== candidate.counterAxisLinked) {
@@ -579,13 +636,28 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function familyOf(fontId: string) { return fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || 'Noto Sans SC' }
   function resolveFamilyDoc(family: string): string | null {
     const wanted = family.trim()
-    if (wanted.toLowerCase() === 'noto sans sc') return 'default'
-    for (const [id, font] of Object.entries(families()))
-      if (font.family === wanted || font.family.toLowerCase() === wanted.toLowerCase()) return id
+    const lower = wanted.toLowerCase()
+    if (lower === 'noto sans sc') return 'default'
+    const entries = Object.entries(families())
+    for (const [id, font] of entries) {
+      if (font.family === wanted || font.family.toLowerCase() === lower) return id
+    }
+    // Embedded document fonts imported via planFontImport may carry a trailing
+    // style token (e.g. "Roboto Mono Regular"). Match only when the suffix is a
+    // recognized font style so distinct families like "Inter Display" never match.
+    const prefix = `${lower} `
+    for (const [id, font] of entries) {
+      const candidate = font.family.trim().toLowerCase()
+      if (candidate.startsWith(prefix) && parseFontStyle(candidate.slice(prefix.length))) return id
+    }
     return null
   }
   /** Session imports alias per family+weight+italic so static families keep separate
    * faces per weight/slant while variable families share one embedded face. */
+  function exactAliasFor(family: string, weight: number, italic = false): string | null {
+    const key = family.trim().toLowerCase()
+    return systemFontAliases.get(`${key}|${weight}|${italic ? 'i' : 'n'}`) ?? null
+  }
   function aliasFor(family: string, weight: number, italic = false): string | null {
     const key = family.trim().toLowerCase()
     return (
@@ -594,17 +666,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       null
     )
   }
-  function familyLoaded(family: string, italic = false): string | null {
-    const key = family.trim().toLowerCase()
-    if (italic) {
-      const italicPrefix = `${key}|`
-      for (const [entryKey, fontId] of systemFontAliases) {
-        if (entryKey.startsWith(italicPrefix) && entryKey.endsWith('|i')) return fontId
-      }
-    }
-    const prefix = `${key}|`
-    for (const [entryKey, fontId] of systemFontAliases) if (entryKey.startsWith(prefix)) return fontId
-    return resolveFamilyDoc(family)
+  /** Reuse a variable font face already imported in this session when a second
+   * weight/style of the same family is requested (#4667), without re-reading
+   * bytes from disk. */
+  function reuseImportedSystemFont(job: PluginFontJob, face: PluginSystemFontFace): boolean {
+    const fontId = systemFaceImports.get(face.id)
+    if (!fontId) return false
+    const parsed = parseFontStyle(job.style) ?? { weight: 400, italic: false }
+    const key = job.family.trim().toLowerCase()
+    systemFontAliases.set(`${key}|${parsed.weight}|${parsed.italic ? 'i' : 'n'}`, fontId)
+    if (!parsed.italic) systemFontAliases.set(`${key}|${parsed.weight}`, fontId)
+    return true
   }
   /** Registers catalog bytes through the same `font.import` admission as any
    * other caller: face parsing, embedding rights, and the 24 MiB document
@@ -745,11 +817,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function defaults(kind: Kind, id?: string): Working {
     const [width, height] = CREATE_SIZE[kind] ?? [100, 100]
+    const autoTextSizing = kind === 'text' && !options.sketchCompatibility
+      ? { ...defaultSizing(), width: 'hug' as const, height: 'hug' as const }
+      : null
+    const defaultStrokes = kind === 'line' || kind === 'vector' ? [stroke()] : []
     return {
-      kind, mask: false, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: [], fills: [],
+      kind, mask: false, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: defaultStrokes, fills: [],
       strokePrefs: id ? { ...(committedStrokePrefs.get(id) ?? {}) } : {},
-      layout: null, counterAxisLinked: false, sizing: null, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
+      layout: null, counterAxisLinked: false, sizing: autoTextSizing, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
       fontSize: 28, text: '', italic: false, textDecoration: 'NONE',
+      ...(kind === 'vector' ? { handleMirroring: id ? (committedHandleMirroring.get(id) ?? 'NONE') : 'NONE' } : {}),
     }
   }
   function workingFromNode(id: string, node: DesignNode): Working {
@@ -781,6 +858,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       layout: node.layout ? structuredClone(node.layout) : null,
       counterAxisLinked: counterAxisSpacingLinked(pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument), id),
       sizing: node.sizing ? structuredClone(node.sizing) : null,
+      explicitSize: true,
+      ...(node.kind === 'vector' ? { handleMirroring: committedHandleMirroring.get(id) ?? 'NONE' } : {}),
       constraints: node.constraints ? structuredClone(node.constraints) : null,
       textStyle: node.textStyle ? structuredClone(node.textStyle) : null,
       fontSize: node.fontSize,
@@ -807,7 +886,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     else if (key === 'x') working.transform[4] = finite(value, 'x', -1e7, 1e7)
     else if (key === 'y') working.transform[5] = finite(value, 'y', -1e7, 1e7)
     else if (key === 'rotation') working.transform = withRotation(working.transform, finite(value, 'rotation', -1e6, 1e6))
-    else if (key === 'width') working.width = finite(value, 'width', 0.01, 1e7)
+    else if (key === 'width') { working.width = finite(value, 'width', 0.01, 1e7); working.explicitSize = true }
     else if (key === 'height') {
       if (working.kind === 'line') {
         const h = finite(value, 'height', 0, 1e7)
@@ -815,6 +894,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       } else {
         working.height = finite(value, 'height', 0.01, 1e7)
       }
+      working.explicitSize = true
     } else if (key === 'visible') patch.visible = boolean(value, 'visible')
     else if (key === 'locked') patch.locked = boolean(value, 'locked')
     else if (key === 'opacity') patch.opacity = finite(value, 'opacity', 0, 1)
@@ -967,17 +1047,42 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         throw new PluginApiError('invalid_kind', `${key} is only available on frames`)
       }
       if (!working.layout) {
-        if (key !== 'layoutMode' && key !== 'horizontalPadding' && key !== 'verticalPadding') {
-          throw new PluginApiError('invalid_value', 'Set layoutMode before other auto-layout properties')
-        }
-        working.layout = defaultLayout()
+        working.layout = key === 'layoutMode'
+          ? defaultLayout()
+          : { ...defaultLayout(), mode: 'none', padding: [0, 0, 0, 0], gap: 0, lineGap: 0 }
       }
       if (key === 'layoutMode') {
         const modes: Record<string, AutoLayout['mode']> = { NONE: 'none', HORIZONTAL: 'horizontal', VERTICAL: 'vertical', GRID: 'grid' }
         const mode = modes[String(value)]
         if (!mode) throw new PluginApiError('unsupported_api', `layoutMode ${String(value)} is not available`)
+        const prevMode = working.layout.mode
         working.layout.mode = mode
         if (mode !== 'horizontal' && working.layout.align === 'baseline') working.layout.align = 'start'
+        if (mode === 'horizontal' || mode === 'vertical') {
+          const horizontal = mode === 'horizontal'
+          const primaryKey = horizontal ? 'width' : 'height'
+          const counterKey = horizontal ? 'height' : 'width'
+          const pendingPrimary = working.pendingPrimaryAxisSizing
+          const pendingCounter = working.pendingCounterAxisSizing
+          const defaultPrimaryHug = prevMode !== 'horizontal' && prevMode !== 'vertical' &&
+            pendingPrimary === undefined && !working.explicitSize && !working.sizing
+          if (pendingPrimary || pendingCounter || defaultPrimaryHug) {
+            working.sizing = { ...(working.sizing ?? defaultSizing()) }
+            if (pendingPrimary) working.sizing[primaryKey] = pendingPrimary
+            else if (defaultPrimaryHug) working.sizing[primaryKey] = 'hug'
+            if (pendingCounter) working.sizing[counterKey] = pendingCounter
+            delete working.pendingPrimaryAxisSizing
+            delete working.pendingCounterAxisSizing
+            patch.sizing = { ...working.sizing }
+          }
+        } else if (mode === 'none' && working.kind !== 'text' && working.sizing && (working.sizing.width === 'hug' || working.sizing.height === 'hug')) {
+          working.sizing = {
+            ...working.sizing,
+            width: working.sizing.width === 'hug' ? 'fixed' : working.sizing.width,
+            height: working.sizing.height === 'hug' ? 'fixed' : working.sizing.height,
+          }
+          patch.sizing = { ...working.sizing }
+        }
       } else if (key === 'gridColumnCount' || key === 'gridRowCount' || key === 'gridColumns' || key === 'gridRows') {
         if (working.layout.mode !== 'grid') {
           throw new PluginApiError('invalid_value', 'Set layoutMode to GRID before editing grid track properties')
@@ -1049,15 +1154,27 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
     } else if (key === 'relativeTransform') working.transform = relativeMatrix(value)
     else if (key === 'primaryAxisSizingMode' || key === 'counterAxisSizingMode') {
-      if (!working.layout || working.layout.mode === 'none') throw new PluginApiError('invalid_value', 'Set layoutMode before axis sizing')
       const mode = String(value) === 'AUTO' ? 'hug' : String(value) === 'FIXED' ? 'fixed' : ''
       if (!mode) throw new PluginApiError('unsupported_api', `${key} ${String(value)} is not available`)
-      const horizontal = working.layout.mode === 'horizontal'
-      const widthAxis = key === 'primaryAxisSizingMode' ? horizontal : !horizontal
-      working.sizing = { ...(working.sizing ?? defaultSizing()) }
-      if (widthAxis) working.sizing.width = mode
-      else working.sizing.height = mode
-      patch.sizing = { ...working.sizing }
+      if (!working.layout || working.layout.mode === 'none' || working.layout.mode === 'grid') {
+        if (key === 'primaryAxisSizingMode') working.pendingPrimaryAxisSizing = mode
+        else working.pendingCounterAxisSizing = mode
+      } else {
+        const horizontal = working.layout.mode === 'horizontal'
+        const widthAxis = key === 'primaryAxisSizingMode' ? horizontal : !horizontal
+        working.sizing = { ...(working.sizing ?? defaultSizing()) }
+        if (widthAxis) working.sizing.width = mode
+        else working.sizing.height = mode
+        patch.sizing = { ...working.sizing }
+      }
+    } else if (key === 'handleMirroring') {
+      if (working.kind !== 'vector') throw new PluginApiError('invalid_kind', 'handleMirroring is only available on vectors')
+      const mirroring = String(value)
+      if (mirroring !== 'NONE' && mirroring !== 'ANGLE' && mirroring !== 'ANGLE_AND_LENGTH') {
+        throw new PluginApiError('invalid_value', `handleMirroring ${mirroring} is not valid`)
+      }
+      working.handleMirroring = mirroring
+      if (nodeId && !_dryRun) committedHandleMirroring.set(nodeId, mirroring)
     } else if (key === 'layoutWrap' || key === 'counterAxisSpacing' || key === 'counterAxisAlignContent') {
       if (!working.layout || working.layout.mode === 'none') throw new PluginApiError('invalid_value', 'Set layoutMode before wrap or counter-axis properties')
       if (key === 'layoutWrap') {
@@ -1156,7 +1273,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (command.type === 'create') {
         const working = defaults(command.kind, command.id)
         const listAssignments = command.kind === 'text'
-          ? [{ key: 'characters', value: '' }, ...command.assignments]
+          ? [
+              { key: 'characters', value: '' },
+              ...(!options.sketchCompatibility ? [{ key: 'textAutoResize', value: 'WIDTH_AND_HEIGHT' }] : []),
+              ...command.assignments,
+            ]
           : command.assignments
         parentById.set(command.id, page)
         const patch = compileAssignments(working, listAssignments, command.id, parentLayoutModeOf(command.id))
@@ -1197,7 +1318,20 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         ) {
           groupPositionPrecompensated.add(command.id)
         }
-        if (Object.keys(patch).length) ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
+        if (Object.keys(patch).length) {
+          // If a guest unlocked a node and edited other fields in the same turn
+          // (e.g. `node.locked = false; node.visible = true`), unlock first so
+          // automation's single-key unlock rule accepts the subsequent write (#4628).
+          const unlockedFirst = patch.locked === false && Object.keys(patch).length > 1 &&
+            command.assignments.some(a => a.key === 'locked' && a.value === false)
+          if (unlockedFirst) {
+            const { locked: _unlocked, ...rest } = patch
+            ops.push({ method: 'node.update', params: { ids: [command.id], patch: { locked: false } } })
+            ops.push({ method: 'node.update', params: { ids: [command.id], patch: rest } })
+          } else {
+            ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
+          }
+        }
       } else if (command.type === 'exportSettings') {
         ops.push({ method: 'plugin.figma.setExportSettings', params: { id: command.id, rows: command.rows } })
       } else if (command.type === 'rescaleGeometry') {
@@ -1208,6 +1342,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         working.textStyle = sketchTextSpacingStyle(working, command.mode) ?? null
         synthetic.set(command.id, working)
         ops.push({ method: 'plugin.sketch.textSpacing', params: { id: command.id, mode: command.mode } })
+      } else if (command.type === 'sketchSourceOverride') {
+        ops.push({ method: sketchSourceOverrideExtension.name, params: command.params })
       } else if (command.type === 'sketchMask') {
         ops.push({ method: 'plugin.sketch.setMask', params: command.params })
       } else if (command.type === 'sketchFitGeometry') {
@@ -1303,7 +1439,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       else if (command.type === 'collectionCreate') ops.push({ method: 'collection.create', params: { id: command.id, name: command.name, modes: command.modes, defaultMode: command.modes[0] } })
       else if (command.type === 'collectionAddMode') ops.push({ method: 'collection.addMode', params: { collectionId: command.id, mode: command.mode } })
       else if (command.type === 'collectionRenameMode') ops.push({ method: 'collection.renameMode', params: { collectionId: command.id, mode: command.mode, name: command.name } })
+      else if (command.type === 'collectionRemoveMode') ops.push({ method: 'collection.deleteMode', params: { collectionId: command.id, mode: command.mode } })
       else if (command.type === 'variableCreate') ops.push({ method: 'variable.create', params: { id: command.id, name: command.name, collectionId: command.collectionId, kind: command.kind, values: command.values } })
+      else if (command.type === 'variableUpdateMeta') {
+        const params: Record<string, unknown> = { variableId: command.id }
+        if (command.description !== undefined) params.description = command.description
+        if (command.scopes !== undefined) params.scopes = command.scopes
+        if (command.codeSyntax !== undefined) params.codeSyntax = command.codeSyntax
+        ops.push({ method: 'variable.update', params })
+      }
       else if (command.type === 'variableSet') ops.push({ method: 'variable.setValue', params: { variableId: command.id, mode: command.mode, value: command.value } })
       else if (command.type === 'variableBind') ops.push(command.variableId
         ? { method: 'variable.bind', params: { nodeId: command.nodeId, path: command.path, variableId: command.variableId } }
@@ -1317,7 +1461,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const list = commands.splice(0)
     const dirty = pluginStoreDirty
     const queuedNotices = pendingNotifications.splice(0)
-    const pending = [...pendingFonts.values()]
+    // Only flush preloaded fonts alongside authored document mutations (#4664).
+    // Pure selection / page-switch / viewport-reveal flushes must not embed
+    // unused fonts into the document or create font-only undo entries.
+    const hasAuthoredMutation = dirty || list.some(command => command.type !== 'selection' && command.type !== 'setPage')
+    const pending = hasAuthoredMutation ? [...pendingFonts.values()] : []
     const nextPageSelections = new Map(pageSelections)
     const nextPrecompensated = new Set(flushedGroupPrecompensated)
     try {
@@ -1325,6 +1473,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       ops.push(...compile(list, editor.state.page, nextPageSelections, nextPrecompensated))
       if (dirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
       if (ops.length) batch(ops)
+      syncSelfLockedIds(true)
       for (const message of queuedNotices) {
         notifications.push(message)
         editor.notify(message)
@@ -1352,6 +1501,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       // The batch is atomic: none of this turn's deferred fonts were written.
       for (const font of pending) pendingFonts.delete(font.id)
       dropPendingFontState(pending.map(font => font.id))
+      syncSelfLockedIds(false)
       // Never re-queue a failed batch onto commands[]; clear transient preview so
       // subsequent valid writes in a try/catch block can proceed cleanly.
       pendingNotifications.length = 0
@@ -1544,8 +1694,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       layoutAlign: sizing?.alignSelf ? (ALIGN_TO_FIGMA[sizing.alignSelf] || 'INHERIT') : 'INHERIT',
       layoutGrow: parentVertical ? (sizing?.height === 'fill' ? 1 : 0) : (sizing?.width === 'fill' ? 1 : 0),
       layoutPositioning: sizing?.absolute ? 'ABSOLUTE' : 'AUTO',
-      primaryAxisSizingMode: axisSizing(layout, sizing, 'primary'),
-      counterAxisSizingMode: axisSizing(layout, sizing, 'counter'),
+      primaryAxisSizingMode: !layout || layout.mode === 'none' || layout.mode === 'grid'
+        ? (workingPreview.get(id)?.pendingPrimaryAxisSizing === 'hug' ? 'AUTO' : 'FIXED')
+        : axisSizing(layout, sizing, 'primary'),
+      counterAxisSizingMode: !layout || layout.mode === 'none' || layout.mode === 'grid'
+        ? (workingPreview.get(id)?.pendingCounterAxisSizing === 'hug' ? 'AUTO' : 'FIXED')
+        : axisSizing(layout, sizing, 'counter'),
+      ...(node.kind === 'vector' ? { handleMirroring: workingPreview.get(id)?.handleMirroring ?? committedHandleMirroring.get(id) ?? 'NONE' } : {}),
       layoutWrap: layout?.wrap ? 'WRAP' : 'NO_WRAP',
       counterAxisSpacing: counterAxisIsLinked ? null : layout?.lineGap ?? 0,
       counterAxisAlignContent: layout?.alignContent === 'space-between' ? 'SPACE_BETWEEN' : 'AUTO',
@@ -1819,7 +1974,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const found = variables[id]
     if (!exposedVariableKind(found.kind)) return null
     const resolvedType = pluginVariableType[found.kind]
-    const info = { id, name: found.name, collectionId: found.collection, resolvedType }
+    const info = {
+      id,
+      name: found.name,
+      description: found.description ?? '',
+      scopes: found.scopes ? [...found.scopes] : ['ALL_SCOPES'],
+      codeSyntax: found.codeSyntax ? { ...found.codeSyntax } : {},
+      collectionId: found.collection,
+      resolvedType,
+    }
     if (!includeValues) return info
     const valuesByMode = Object.fromEntries(Object.entries(found.values).map(([modeName, value]) => {
       if (typeof value === 'object') return [modeName, { type: 'VARIABLE_ALIAS', id: value.alias }]
@@ -1980,6 +2143,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       pendingNotifications.length = 0
       pendingExpanded.clear()
       flushedGroupPrecompensated.clear()
+      syncSelfLockedIds(false)
       pluginStoreDirty = false
       workingPreview.clear()
       markCommandsDirty()
@@ -2023,15 +2187,25 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     takeExportJobs: () => exportJobs.shift() ?? null,
     hasPromptJobs: () => promptJobs.length > 0,
     takePromptJob: () => promptJobs.shift() ?? null,
+    hasSuspendedPrompt: () => suspendedPrompt !== null,
+    takeSuspendedPrompt: () => {
+      const request = suspendedPrompt
+      suspendedPrompt = null
+      return request
+    },
     limits: hostLimits,
     matchSystemFont,
+    reuseImportedSystemFont,
+    hasDocumentFamily: (family: string) => resolveFamilyDoc(family) !== null,
     importSystemFont,
     captureRasterExport,
     call(op: string, payload: unknown): unknown {
       if (closed) throw new PluginClosed(closeMessage)
+      if (suspendedPrompt) throw new PluginPromptSuspend()
       failIfReplaced()
       calls += 1
       if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
+      if (IRREVERSIBLE_REPLAY_OPS.has(op)) irreversibleSideEffect = true
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
       if (op === 'sketchFormatDate') {
         if (!formatSketchDate) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
@@ -2107,6 +2281,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'meta') return {
         pluginId, command: options.command ?? null, editorType: pluginEditorType(mode), mode, fileKey: options.fileKey ?? null,
         currentUser: LOCAL_USER, permissions, parameters, locale: options.locale ?? 'en-US',
+        ...(options.sketchCompatibility ? { sketchCompatibility: true } : {}),
         ...(options.sketchActionContext ? { actionContext: options.sketchActionContext } : {}),
         limits: {
           imageBytes: hostLimits.imageBytes,
@@ -2174,10 +2349,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (uiBytes > PLUGIN_LIMITS.uiBytes)
           throw new PluginApiError('plugin_too_large', `Plugin UI is too large (${uiBytes} bytes; the local plugin UI panel limit is ${PLUGIN_LIMITS.uiBytes} bytes)`)
         const visible = body.visible === undefined ? true : boolean(body.visible, 'visible')
+        const themeColors = body.themeColors === undefined ? false : boolean(body.themeColors, 'themeColors')
         publishUi({
           html,
           title: body.title === undefined ? pluginName : shortText(body.title, 'title', 80),
           visible,
+          ...(themeColors ? { themeColors: true } : {}),
           width: clampSize(finite(body.width ?? ui?.width ?? 300, 'width', 1, 10000), 80, 800),
           height: panelHeight(body.height ?? ui?.height ?? 200),
         })
@@ -2221,6 +2398,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         editor.set({ view: { x: vp.width / 2 - center.x * zoom, y: vp.height / 2 - center.y * zoom, zoom } })
         return null
       }
+      if (op === 'sketchCanvasZoom') {
+        if (!options.sketchCompatibility) {
+          throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        }
+        const zoom = finite(body.zoom, 'zoom', 0.01, 256)
+        const center = worldCenter()
+        const vp = viewportSize()
+        editor.set({ view: { x: vp.width / 2 - center.x * zoom, y: vp.height / 2 - center.y * zoom, zoom } })
+        return null
+      }
       if (op === 'viewportCenter') {
         const x = finite(body.x, 'center.x', -1e7, 1e7)
         const y = finite(body.y, 'center.y', -1e7, 1e7)
@@ -2245,7 +2432,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         editor.requestReveal(targetIds)
         return null
       }
-      if (op === 'promptInputBegin') {
+      if (op === 'promptInputBegin' || op === 'promptInputSync') {
+        if (op === 'promptInputSync' && !options.sketchCompatibility) {
+          throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        }
         if (!options.onPromptInput) {
           throw new PluginApiError('ui_input_unavailable', 'Interactive input prompt is not available in this host')
         }
@@ -2258,6 +2448,18 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           ...(Array.isArray(opts.possibleValues)
             ? { possibleValues: opts.possibleValues.slice(0, 100).map(v => String(v)) }
             : {}),
+        }
+        if (op === 'promptInputSync') {
+          if (promptReplayCursor < resolvedPrompts.length) {
+            const outcome = resolvedPrompts[promptReplayCursor]
+            promptReplayCursor += 1
+            return { resolved: true, outcome }
+          }
+          if (flushes === 0 && !irreversibleSideEffect && resolvedPrompts.length < 16) {
+            suspendedPrompt = request
+            throw new PluginPromptSuspend()
+          }
+          return { resolved: false, fallbackAsync: true }
         }
         promptJobSerial += 1
         const id = `prompt-${promptJobSerial}`
@@ -2466,18 +2668,78 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         fontCatalogJobs.push({ id })
         return { pending: id }
       }
+      if (op === 'getSelectionColors') {
+        const { document: doc, selection } = stagedView()
+        const colorSpace = figmaDocumentColorSpace(doc)
+        const docStyles = doc.designSystem?.styles ?? {}
+        const visited = new Set<string>()
+        const paintKeys = new Set<string>()
+        const paints: unknown[] = []
+        const styleIds: string[] = []
+        const seenStyles = new Set<string>()
+        const stack = [...selection].reverse()
+        let examined = 0
+        while (stack.length > 0) {
+          const nodeId = stack.pop()!
+          if (visited.has(nodeId)) continue
+          const node = doc.nodes[nodeId]
+          if (!node) continue
+          visited.add(nodeId)
+          examined += 1
+          if (examined > hostLimits.findNodes) return null
+          const fillStyleId = node.styleRefs?.fills
+          if (fillStyleId && Object.hasOwn(docStyles, fillStyleId) && docStyles[fillStyleId].kind === 'paint') {
+            if (!seenStyles.has(fillStyleId)) {
+              seenStyles.add(fillStyleId)
+              styleIds.push(fillStyleId)
+            }
+          } else if (node.fills.length) {
+            const visibleFills = node.fills.filter(item => item.visible !== false)
+            for (const mapped of toFigmaFills(visibleFills, images, imageUrls, undefined, colorSpace)) {
+              const key = JSON.stringify(mapped)
+              if (!paintKeys.has(key)) {
+                paintKeys.add(key)
+                paints.push(mapped)
+              }
+            }
+          }
+          const strokeStyleId = node.styleRefs?.strokes
+          if (strokeStyleId && Object.hasOwn(docStyles, strokeStyleId) && docStyles[strokeStyleId].kind === 'paint') {
+            if (!seenStyles.has(strokeStyleId)) {
+              seenStyles.add(strokeStyleId)
+              styleIds.push(strokeStyleId)
+            }
+          } else if (node.strokes.length) {
+            const visibleStrokes = node.strokes.filter(item => item.paint.visible !== false).map(item => item.paint)
+            for (const mapped of toFigmaFills(visibleStrokes, images, imageUrls, undefined, colorSpace)) {
+              const key = JSON.stringify(mapped)
+              if (!paintKeys.has(key)) {
+                paintKeys.add(key)
+                paints.push(mapped)
+              }
+            }
+          }
+          for (let i = node.children.length - 1; i >= 0; i--) {
+            stack.push(node.children[i])
+          }
+        }
+        return { paints, styleIds }
+      }
       if (op === 'loadFont') {
         const family = shortText(body.family, 'family', 200)
         const style = shortText(body.style ?? 'Regular', 'style', 80)
         const parsed = parseFontStyle(style)
         if (!parsed) throw new PluginApiError('font_unavailable', `Font style ${style} is not available`)
-        if (familyLoaded(family, parsed.italic)) return { loaded: true }
+        if (family.trim().toLowerCase() === 'noto sans sc' || exactAliasFor(family, parsed.weight, parsed.italic)) {
+          return { loaded: true }
+        }
         if (systemFonts) {
           fontJobSerial += 1
           const id = `font-${fontJobSerial}`
           fontJobs.push({ id, family, style })
           return { pending: id }
         }
+        if (resolveFamilyDoc(family)) return { loaded: true }
         throw new PluginApiError('font_unavailable', `Font ${family} is not loaded in this document`)
       }
       if (op === 'sketchSectionAttach') {
@@ -2709,6 +2971,34 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         write: (id, key, value) => write(id, key, value),
       })
       if (sketchFill.handled) return sketchFill.value
+      if (op === 'listSketchSourceOverrides' || op === 'writeSketchSourceOverrideEditable') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        if (op === 'listSketchSourceOverrides') {
+          return listSketchSourceOverrides(stagedView().document, shortText(body.id, 'Symbol Source id', 80))
+        }
+        requireDesignWrite()
+        const params = sketchSourceOverrideParams(body)
+        const current = listSketchSourceOverrides(stagedView().document, params.id).find(row => row.id === params.overrideId)
+        if (current?.editable === params.editable) return null
+        if (commands.length >= PLUGIN_LIMITS.batchOps)
+          throw new PluginApiError('plugin_limit', 'Sketch override edits exceed the plugin edit batch limit')
+        const command: Command = { type: 'sketchSourceOverride', params }
+        api.preview(compile([...commands, command], editor.state.page))
+        commands.push(command)
+        markCommandsDirty()
+        return null
+      }
+      if (op === 'readSketchTextSharedStyle') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const key = shortText(body.id, 'id', 80)
+        const doc = stagedView().document
+        const layer = Object.hasOwn(doc.nodes, key) ? doc.nodes[key] : undefined
+        const id = layer?.kind === 'text' ? layer.styleRefs?.textStyle : undefined
+        const styles = doc.designSystem?.styles
+        const style = id && styles && Object.hasOwn(styles, id) ? styles[id] : undefined
+        if (!id || style?.kind !== 'text') return null
+        return { id, name: style.name, styleType: 'Text' }
+      }
       if (op === 'readSketchTextFragments') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)
@@ -2732,6 +3022,30 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         workingPreview.set(id, workingFromNode(id, preview.document.nodes[id]))
         return null
+      }
+      if (op === 'readSketchExportableLayers') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        const doc = stagedView().document
+        const page = doc.pages.find(p => p.id === id)
+        if (!page) return []
+        const checkBudget = (count: number) => {
+          if (count > hostLimits.findNodes) throw new PluginApiError('plugin_limit', 'Sketch exportable layer search exceeds the plugin node limit')
+        }
+        checkBudget(page.children.length)
+        const stack = [...page.children].reverse()
+        const ids: string[] = []
+        let discovered = stack.length
+        while (stack.length) {
+          const key = stack.pop()!
+          if (!Object.hasOwn(doc.nodes, key)) continue
+          const layer = doc.nodes[key]
+          if (layer.kind === 'slice' || layer.exportSettings?.length) ids.push(key)
+          discovered += layer.children.length
+          checkBudget(discovered)
+          for (let i = layer.children.length - 1; i >= 0; i--) stack.push(layer.children[i])
+        }
+        return ids
       }
       if (op === 'fitSketchGroup') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
@@ -2798,9 +3112,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           ? (finite(body.height, 'height', 0, 1e7) === 0 ? 0.01 : finite(body.height, 'height', 0, 1e7))
           : finite(body.height, 'height', 0.01, 1e7)
         const applyConstraints = body.applyConstraints !== false
-        const docBefore = !options.sketchCompatibility && targetWorking.kind !== 'line' && targetWorking.kind !== 'section'
-          ? stagedView().document
-          : null
+        // Only containers that can currently hold children need constraint
+        // propagation on resize; leaf nodes (text, rectangle, line, etc.) and
+        // freshly created empty containers skip stagedView() so bulk table/grid
+        // creation stays O(N) instead of O(N^2) (#4652).
+        const mayHaveChildren =
+          !options.sketchCompatibility &&
+          (targetWorking.kind === 'frame' || targetWorking.kind === 'group') &&
+          ((editor.authoredDocument.nodes[id]?.children.length ?? 0) > 0 ||
+            commands.some(cmd => cmd.type === 'move' && cmd.parentId === id))
+        const docBefore = mayHaveChildren ? stagedView().document : null
         const parentBefore = docBefore?.nodes[id]
         const childPatches: Array<{ id: string; patch: GroupFitPatch }> = []
         if (docBefore && parentBefore && parentBefore.children.length > 0) {
@@ -2855,6 +3176,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         write(id, 'width', body.width)
         write(id, 'height', body.height)
+        if (!options.sketchCompatibility && targetWorking.kind === 'text') {
+          write(id, 'textAutoResize', 'NONE')
+        }
         for (const entry of childPatches) {
           ensureRoom()
           const childWorking = cloneWorking(workingForValidation(entry.id))
@@ -3215,6 +3539,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         return null
       }
+      if (op === 'collectionRemoveMode') {
+        const id = shortText(body.id, 'id', 128)
+        const rawMode = shortText(body.mode, 'mode', 80)
+        const currentMode = resolveModeName(id, rawMode)
+        const modes = collectionModes(id)
+        if (!modes.includes(currentMode)) throw new PluginApiError('invalid_value', `Unknown mode ${rawMode}`)
+        ensureRoom()
+        commands.push({ type: 'collectionRemoveMode', id, mode: currentMode })
+        markCommandsDirty()
+        return null
+      }
       if (op === 'collectionDelete') {
         flushQueued()
         execute('collection.delete', { collectionId: shortText(body.id, 'id', 128) }, true)
@@ -3250,6 +3585,47 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'variableRename') {
         flushQueued()
         execute('variable.update', { variableId: shortText(body.id, 'id', 128), name: shortText(body.name, 'name', 200) }, true)
+        return null
+      }
+      if (op === 'variableUpdateMeta') {
+        const id = shortText(body.id, 'id', 128)
+        variableInfoOf(id)
+        const cmd: Extract<Command, { type: 'variableUpdateMeta' }> = { type: 'variableUpdateMeta', id }
+        if (body.description !== undefined) {
+          if (typeof body.description !== 'string' || body.description.length > 4096) {
+            throw new PluginApiError('invalid_value', 'Variable description must be a string up to 4096 characters')
+          }
+          cmd.description = body.description
+        }
+        if (body.scopes !== undefined) {
+          if (!Array.isArray(body.scopes) || body.scopes.some(item => typeof item !== 'string')) {
+            throw new PluginApiError('invalid_value', 'Variable scopes must be an array of scope names')
+          }
+          cmd.scopes = body.scopes as string[]
+        }
+        if (body.codeSyntaxPlatform !== undefined) {
+          const platform = String(body.codeSyntaxPlatform)
+          if (platform !== 'WEB' && platform !== 'ANDROID' && platform !== 'iOS') {
+            throw new PluginApiError('invalid_value', `Unsupported codeSyntax platform ${platform}`)
+          }
+          if (body.removeCodeSyntax === true) {
+            cmd.codeSyntax = { [platform]: null }
+          } else {
+            if (typeof body.codeSyntaxValue !== 'string' || body.codeSyntaxValue.length > 256) {
+              throw new PluginApiError('invalid_value', 'Variable codeSyntax value must be a string up to 256 characters')
+            }
+            cmd.codeSyntax = { [platform]: body.codeSyntaxValue }
+          }
+        }
+        ensureRoom()
+        commands.push(cmd)
+        try { stagedView() }
+        catch (error) {
+          commands.pop()
+          markCommandsDirty()
+          throw error
+        }
+        markCommandsDirty()
         return null
       }
       if (op === 'variableSet') {

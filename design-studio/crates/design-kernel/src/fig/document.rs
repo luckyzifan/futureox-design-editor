@@ -523,15 +523,32 @@ pub(super) fn apply_component_sets(
             ));
             continue;
         }
-        let axes: Vec<String> = parsed[0].1.keys().cloned().collect();
+        let mut all_axes: BTreeSet<String> = BTreeSet::new();
+        for (_, variants) in &parsed {
+            for axis in variants.keys() {
+                all_axes.insert(axis.clone());
+            }
+        }
+        if all_axes.is_empty() || all_axes.len() > 16 {
+            notes.push(format!(
+                "component set {name} was kept as a frame; variant axes or combinations do not match"
+            ));
+            continue;
+        }
+        // Figma allows individual variants inside a COMPONENT_SET to omit an
+        // axis present on sibling variants; fill missing axes with "Default"
+        // before checking uniqueness so valid official sets stay promoted.
+        for (_, variants) in &mut parsed {
+            for axis in &all_axes {
+                variants
+                    .entry(axis.clone())
+                    .or_insert_with(|| "Default".to_string());
+            }
+        }
         let mut combinations = BTreeSet::new();
-        if parsed
-            .iter()
-            .any(|(_, variants)| variants.keys().cloned().collect::<Vec<_>>() != axes)
-            || parsed.iter().any(|(_, variants)| {
-                !combinations.insert(serde_json::to_string(variants).unwrap_or_default())
-            })
-        {
+        if parsed.iter().any(|(_, variants)| {
+            !combinations.insert(serde_json::to_string(variants).unwrap_or_default())
+        }) {
             notes.push(format!(
                 "component set {name} was kept as a frame; variant axes or combinations do not match"
             ));
@@ -646,42 +663,102 @@ pub(super) fn import_variables(
     let mut mode_names: BTreeMap<String, String> = BTreeMap::new();
     let mut set_to_collection: BTreeMap<String, String> = BTreeMap::new();
     let mut collections: BTreeMap<String, Collection> = BTreeMap::new();
+    let parse_fig_version = |record: &Value| -> (u64, u64) {
+        str_of(record, "version")
+            .and_then(|raw| raw.split_once(':'))
+            .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+            .unwrap_or((0, 0))
+    };
+    let mut grouped_sets: BTreeMap<String, Vec<(&String, &Value)>> = BTreeMap::new();
     for (id, record) in records {
         if str_of(record, "type") != Some("VARIABLE_SET") {
             continue;
         }
-        let parsed = super::fig_collection_modes(record);
         let collection_id = str_of(record, "key")
             .filter(|key| !key.is_empty())
             .unwrap_or(id)
             .to_string();
-        let collection_name = str_of(record, "name").unwrap_or("Variables");
-        if parsed.truncated {
-            notes.push(format!(
-                "variable collection {collection_name} has more than 32 modes; modes after the first 32 were not imported"
+        grouped_sets
+            .entry(collection_id)
+            .or_default()
+            .push((id, record));
+    }
+    let mut push_unique_note = |note: String| {
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    };
+    let mut used_collection_names: BTreeMap<String, usize> = BTreeMap::new();
+    for (collection_id, group) in grouped_sets {
+        let mut parsed_group = Vec::with_capacity(group.len());
+        let mut all_external = true;
+        for (idx, (id, record)) in group.into_iter().enumerate() {
+            let parsed = super::fig_collection_modes(record);
+            let is_external = str_of(record, "sourceLibraryKey").is_some_and(|k| !k.is_empty());
+            all_external &= is_external;
+            mode_names.extend(parsed.mode_names.clone());
+            set_to_collection.insert(id.clone(), collection_id.clone());
+            if let Some(key) = str_of(record, "key").filter(|key| !key.is_empty()) {
+                set_to_collection.insert(key.to_string(), collection_id.clone());
+            }
+            parsed_group.push((idx, record, parsed));
+        }
+        let best_idx = parsed_group
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, (idx, record, parsed))| {
+                (parsed.names.len(), parse_fig_version(record), *idx)
+            })
+            .map(|(pos, _)| pos)
+            .unwrap_or(0);
+        let (_, best_record, best_parsed) = &parsed_group[best_idx];
+        let base_name = str_of(best_record, "name").unwrap_or("Variables");
+        let mut merged_modes = best_parsed.names.clone();
+        let mut truncated = best_parsed.truncated;
+        let mut duplicate_names = best_parsed.duplicate_names;
+        for (_, _, parsed) in &parsed_group {
+            truncated |= parsed.truncated;
+            duplicate_names |= parsed.duplicate_names;
+            for mode in &parsed.names {
+                if !merged_modes.contains(mode) {
+                    if merged_modes.len() < 32 {
+                        merged_modes.push(mode.clone());
+                    } else {
+                        truncated = true;
+                    }
+                }
+            }
+        }
+        if truncated {
+            push_unique_note(format!(
+                "variable collection {base_name} has more than 32 modes; modes after the first 32 were not imported"
             ));
         }
-        if parsed.duplicate_names {
-            notes.push(format!(
-                "variable collection {collection_name} repeats a mode name; values for that name share one mode"
+        if duplicate_names {
+            push_unique_note(format!(
+                "variable collection {base_name} repeats a mode name; values for that name share one mode"
             ));
         }
-        if collections.contains_key(&collection_id) {
-            notes.push(format!(
+        if parsed_group.len() > 1 && !all_external {
+            push_unique_note(format!(
                 "variable collection {collection_id} was defined more than once; the later mode list was kept"
             ));
         }
-        mode_names.extend(parsed.mode_names);
-        set_to_collection.insert(id.clone(), collection_id.clone());
-        if let Some(key) = str_of(record, "key").filter(|key| !key.is_empty()) {
-            set_to_collection.insert(key.to_string(), collection_id.clone());
-        }
+        let count = used_collection_names
+            .entry(base_name.to_string())
+            .or_insert(0);
+        *count += 1;
+        let display_name = if *count > 1 && all_external {
+            format!("{base_name} ({count})")
+        } else {
+            base_name.to_string()
+        };
         collections.insert(
             collection_id,
             Collection {
-                name: collection_name.to_string(),
-                default_mode: parsed.default_mode.clone(),
-                modes: parsed.names,
+                name: display_name,
+                default_mode: best_parsed.default_mode.clone(),
+                modes: merged_modes,
                 extends_collection_id: None,
                 overrides: BTreeMap::new(),
             },
@@ -962,9 +1039,9 @@ fn scaled_fig_opacity_variable(
     }
     // A shared variable bound to non-opacity fields keeps its authored unit
     // scale; an alias used only for opacity resolves to those same units.
-    let shared_non_opacity = uses.get(id).is_some_and(|fields| {
-        fields.iter().any(|field| !opacity_binding_path(field))
-    });
+    let shared_non_opacity = uses
+        .get(id)
+        .is_some_and(|fields| fields.iter().any(|field| !opacity_binding_path(field)));
     if shared_non_opacity && unit_range_number_variable(&source) {
         stack.remove(id);
         memo.insert(id.to_string(), id.to_string());
@@ -1353,11 +1430,7 @@ fn cubic_easing(x1: f64, y1: f64, x2: f64, y2: f64) -> Option<String> {
     }
     let part = |value: f64| {
         let f = value as f32;
-        if f == 0. {
-            "0".into()
-        } else {
-            format!("{f}")
-        }
+        if f == 0. { "0".into() } else { format!("{f}") }
     };
     let curve = format!(
         "cubic-bezier({}, {}, {}, {})",
@@ -2502,9 +2575,12 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
         spatial_band = spatial_band.max(if effects.preserve3d { 25 } else { 24 });
     }
     if doc.animations.iter().any(|clip| {
-        clip.tracks
-            .iter()
-            .any(|track| track.keyframes.iter().any(|key| key.value.spatial.is_some()))
+        clip.tracks.iter().any(|track| {
+            track
+                .keyframes
+                .iter()
+                .any(|key| key.value.spatial.is_some())
+        })
     }) {
         spatial_band = spatial_band.max(24);
     }
@@ -2541,9 +2617,9 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
             n.layout
                 .as_ref()
                 .is_some_and(|l| l.align_content.is_some() || l.has_grid_tracks())
-                || n.sizing.as_ref().is_some_and(|s| {
-                    s.has_grid_placement() || s.justify_self.is_some()
-                })
+                || n.sizing
+                    .as_ref()
+                    .is_some_and(|s| s.has_grid_placement() || s.justify_self.is_some())
         })
     {
         *version = (*version).max(38);

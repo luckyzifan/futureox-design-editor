@@ -10,7 +10,7 @@
 //! v1 scope (declared fallbacks):
 //! - Plain text exports as native text operators (BT/Tf/Tm/Tj) through a
 //!   Type0 CID font (Identity-H) with the whole font file embedded
-//!   (/FontFile2 TrueType or /FontFile3 OpenType-CFF), never subsetted.
+//!   (/FontFile2 deterministically subsetted TrueType or /FontFile3 OpenType-CFF).
 //!   Path text, rotated Latin runs inside vertical writing and
 //!   underline/strikethrough runs fall back to glyph outlines, as do text
 //!   nodes with non-solid fills, strokes or clip usage. Embedded variable
@@ -936,10 +936,9 @@ fn subtree_has_non_normal_blend(doc: &Document, node: &Node, depth: usize) -> bo
             .fills
             .iter()
             .any(|p| p.visible && p.opacity > 0. && p.blend != "normal")
-            || child
-                .strokes
-                .iter()
-                .any(|s| crate::individual_stroke::stroke_has_ink(child, s) && s.paint.blend != "normal")
+            || child.strokes.iter().any(|s| {
+                crate::individual_stroke::stroke_has_ink(child, s) && s.paint.blend != "normal"
+            })
         {
             return true;
         }
@@ -2031,9 +2030,18 @@ struct PdfFontRecord {
     base: String,
     cff: bool,
     upem: f64,
+    raw_bytes: Vec<u8>,
+    bbox: [i64; 4],
+    italic: f64,
+    flags: u32,
+    ascender: i64,
+    descender: i64,
+    cap_height: i64,
+    file_number: usize,
     descriptor_number: usize,
     descendant_number: usize,
     to_unicode_number: usize,
+    type0_number: usize,
     widths: BTreeMap<u16, u32>,
     reverse_cmap: BTreeMap<u16, String>,
     to_unicode: BTreeMap<u16, String>,
@@ -2261,14 +2269,11 @@ impl Pdf {
     }
 
     /// Embeds one font resource as a Type0 (Identity-H) CID font and returns
-    /// its resource name. The whole font file is embedded, never subsetted
-    /// (declared trade-off): document font resources already carry a 24 MB
-    /// decoded budget in `Fonts::with_resources`, and whole-file embedding
-    /// keeps cmap recovery and future re-use exact. TrueType outlines embed
-    /// as /FontFile2 with a CIDFontType2 descendant; OpenType-CFF as
-    /// /FontFile3 /Subtype/OpenType with CIDFontType0. /W lists the used
-    /// glyphs' advances in 1000-unit glyph space, matching the shaped
-    /// variation instance.
+    /// its resource name. TrueType faces are deterministically subsetted to
+    /// the document's used glyph IDs (preserving original GIDs for
+    /// `/CIDToGIDMap/Identity`, `/W` widths and `ToUnicode` CMaps) when
+    /// `Pdf::finish_pages` serializes the font objects; OpenType-CFF faces
+    /// embed whole as `/FontFile3 /Subtype/OpenType` with `CIDFontType0`.
     fn font(
         &mut self,
         bytes: &[u8],
@@ -2322,62 +2327,27 @@ impl Pdf {
             }
         }
         let upem = f64::from(face.units_per_em().max(1));
-        // Font-unit metrics rescale into glyph space (1000 units per em).
         let glyph_units = |value: f64| (value * 1000. / upem).round() as i64;
         let base = postscript_name(&face, id);
-        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(bytes, 6);
         let cff = face.tables().cff.is_some();
-        let file_dictionary = if cff {
-            format!(
-                "/Subtype/OpenType/Filter/FlateDecode/Length1 {}/Length {}",
-                bytes.len(),
-                compressed.len()
-            )
-        } else {
-            format!(
-                "/Filter/FlateDecode/Length1 {}/Length {}",
-                bytes.len(),
-                compressed.len()
-            )
-        };
-        let mut file = format!("<< {file_dictionary} >>\nstream\n").into_bytes();
-        file.extend_from_slice(&compressed);
-        file.extend_from_slice(b"\nendstream");
-        let file_number = self.add_object(file);
         let bbox = face.global_bounding_box();
         let italic = face
             .tables()
             .post
             .map_or(0., |post| f64::from(post.italic_angle));
-        // Symbolic (4) plus italic (64) when the face says so (italic or oblique).
         let flags = 4 | (u32::from(face.is_italic() || face.is_oblique()) * 64);
         let cap = face
             .tables()
             .os2
             .and_then(|os2| os2.capital_height())
             .unwrap_or_else(|| face.ascender());
-        let descriptor = format!(
-            "<< /Type/FontDescriptor/FontName/{base}/Flags {flags}/FontBBox [{} {} {} {}]/ItalicAngle {}/Ascent {}/Descent {}/CapHeight {}/StemV 80/FontFile{} {file_number} 0 R >>",
-            glyph_units(f64::from(bbox.x_min)),
-            glyph_units(f64::from(bbox.y_min)),
-            glyph_units(f64::from(bbox.x_max)),
-            glyph_units(f64::from(bbox.y_max)),
-            num(italic)?,
-            glyph_units(f64::from(face.ascender())),
-            glyph_units(f64::from(face.descender())),
-            glyph_units(f64::from(cap)),
-            if cff { 3 } else { 2 },
-        );
-        let descriptor_number = self.add_object(descriptor.into_bytes());
-        // Reserve the CIDFont descendant and ToUnicode CMap objects now; both
-        // are serialized in `Pdf::finish_pages` after every text node has
-        // merged its glyph advances and Unicode mappings.
+        // Reserve all five font objects; `Pdf::finish_pages` subsets TrueType
+        // faces across every page's merged glyph set before serializing them.
+        let file_number = self.add_object(Vec::new());
+        let descriptor_number = self.add_object(Vec::new());
         let descendant_number = self.add_object(Vec::new());
         let to_unicode_number = self.add_object(Vec::new());
-        let type0 = format!(
-            "<< /Type/Font/Subtype/Type0/BaseFont/{base}/Encoding/Identity-H/DescendantFonts [{descendant_number} 0 R]/ToUnicode {to_unicode_number} 0 R >>"
-        );
-        let type0_number = self.add_object(type0.into_bytes());
+        let type0_number = self.add_object(Vec::new());
         let name = format!("/F{}", self.font_list.len());
         let record_index = self.font_records.len();
         self.font_records.push(PdfFontRecord {
@@ -2385,9 +2355,23 @@ impl Pdf {
             base,
             cff,
             upem,
+            raw_bytes: bytes.to_vec(),
+            bbox: [
+                glyph_units(f64::from(bbox.x_min)),
+                glyph_units(f64::from(bbox.y_min)),
+                glyph_units(f64::from(bbox.x_max)),
+                glyph_units(f64::from(bbox.y_max)),
+            ],
+            italic,
+            flags,
+            ascender: glyph_units(f64::from(face.ascender())),
+            descender: glyph_units(f64::from(face.descender())),
+            cap_height: glyph_units(f64::from(cap)),
+            file_number,
             descriptor_number,
             descendant_number,
             to_unicode_number,
+            type0_number,
             widths: widths.clone(),
             reverse_cmap,
             to_unicode,
@@ -2440,6 +2424,64 @@ impl Pdf {
         }
         debug_assert_eq!(self.first_resource_object, 3 + 2 * pages.len());
         for record in &self.font_records {
+            let used_gids: std::collections::BTreeSet<u16> =
+                record.widths.keys().copied().collect();
+            let subset = (!record.cff)
+                .then(|| {
+                    crate::pdf_subset::subset_truetype(
+                        &record.raw_bytes,
+                        &used_gids,
+                        &record.to_unicode,
+                    )
+                })
+                .flatten();
+            let (embed_bytes, font_name): (&[u8], String) = match subset.as_ref() {
+                Some(sub) => (
+                    sub.bytes.as_slice(),
+                    format!("{}+{}", sub.tag_str(), record.base),
+                ),
+                None => (record.raw_bytes.as_slice(), record.base.clone()),
+            };
+            let compressed = miniz_oxide::deflate::compress_to_vec_zlib(embed_bytes, 6);
+            let file_dictionary = if record.cff {
+                format!(
+                    "/Subtype/OpenType/Filter/FlateDecode/Length1 {}/Length {}",
+                    embed_bytes.len(),
+                    compressed.len()
+                )
+            } else {
+                format!(
+                    "/Filter/FlateDecode/Length1 {}/Length {}",
+                    embed_bytes.len(),
+                    compressed.len()
+                )
+            };
+            let mut file = format!("<< {file_dictionary} >>\nstream\n").into_bytes();
+            file.extend_from_slice(&compressed);
+            file.extend_from_slice(b"\nendstream");
+            self.objects[record.file_number - self.first_resource_object] = file;
+            let descriptor = format!(
+                "<< /Type/FontDescriptor/FontName/{font_name}/Flags {}/FontBBox [{} {} {} {}]/ItalicAngle {}/Ascent {}/Descent {}/CapHeight {}/StemV 80/FontFile{} {} 0 R >>",
+                record.flags,
+                record.bbox[0],
+                record.bbox[1],
+                record.bbox[2],
+                record.bbox[3],
+                num(record.italic)?,
+                record.ascender,
+                record.descender,
+                record.cap_height,
+                if record.cff { 3 } else { 2 },
+                record.file_number,
+            );
+            self.objects[record.descriptor_number - self.first_resource_object] =
+                descriptor.into_bytes();
+            let type0 = format!(
+                "<< /Type/Font/Subtype/Type0/BaseFont/{font_name}/Encoding/Identity-H/DescendantFonts [{} 0 R]/ToUnicode {} 0 R >>",
+                record.descendant_number, record.to_unicode_number,
+            );
+            self.objects[record.type0_number - self.first_resource_object] = type0.into_bytes();
+
             let glyph_units = |value: f64| (value * 1000. / record.upem).round() as i64;
             let gids: Vec<u16> = record.widths.keys().copied().collect();
             let mut w = String::from("/W [");
@@ -2458,9 +2500,8 @@ impl Pdf {
             }
             w.push(']');
             let descendant = format!(
-                "<< /Type/Font/Subtype/CIDFontType{}/BaseFont/{}/CIDSystemInfo <</Registry (Adobe)/Ordering (Identity)/Supplement 0>>/FontDescriptor {} 0 R/DW 1000 {w}{} >>",
+                "<< /Type/Font/Subtype/CIDFontType{}/BaseFont/{font_name}/CIDSystemInfo <</Registry (Adobe)/Ordering (Identity)/Supplement 0>>/FontDescriptor {} 0 R/DW 1000 {w}{} >>",
                 if record.cff { 0 } else { 2 },
-                record.base,
                 record.descriptor_number,
                 if record.cff {
                     ""

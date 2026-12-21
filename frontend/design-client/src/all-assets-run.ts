@@ -124,6 +124,7 @@ export async function encodeAllAssetTask(
     jpegQuality: format === 'jpeg' ? rowOptions.jpegQuality : undefined,
     svgIncludeId: format === 'svg' ? rowOptions.svgIncludeId : undefined,
     svgOutlineText: format === 'svg' ? rowOptions.svgOutlineText : undefined,
+    svgSimplifyStroke: format === 'svg' ? rowOptions.svgSimplifyStroke : undefined,
   } : undefined
   const effectiveEncoding = rowOptions?.colorProfile === 'DISPLAY_P3' ? 'display-p3'
     : rowOptions?.colorProfile === 'SRGB' ? 'srgb' : encoding

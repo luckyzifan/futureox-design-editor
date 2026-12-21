@@ -120,7 +120,7 @@ function scaledSpatial(spatial: NonNullable<DesignNode['spatial']>, factor: numb
     } : {}),
   }
 }
-function bakedStyle(n: DesignNode, factor: number): Partial<DesignNode> {
+function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAncestorScaled = false): Partial<DesignNode> {
   const patch: Partial<DesignNode> = { width: n.width * factor, height: n.height * factor }
   if (n.pathOffset !== undefined) patch.pathOffset = clamp(n.pathOffset * factor, -10000, 10000)
   if (n.textPath) patch.textPath = {
@@ -189,18 +189,37 @@ function bakedStyle(n: DesignNode, factor: number): Partial<DesignNode> {
     // 1e7 is the "no maximum" sentinel, not an authored dimension.
     const max = (value: number, floor: number) =>
       value >= 1e7 ? 1e7 : clamp(value * factor, floor, 1e7)
-    patch.sizing = {
+    const nextSizing: NonNullable<DesignNode['sizing']> = {
       ...sizing,
       minWidth, minHeight,
       maxWidth: max(sizing.maxWidth, minWidth),
       maxHeight: max(sizing.maxHeight, minHeight),
     }
+    // When scaling a layer whose parent did not scale, relative percentages
+    // must scale by `factor` so layout resolution keeps the baked size. Ratios
+    // above 100% exceed schema bounds, so switch that axis to fixed.
+    if (!parentScaled) {
+      if (sizing.width === 'relative' && sizing.widthRatio !== undefined) {
+        const nextRatio = sizing.widthRatio * factor
+        if (Number.isFinite(nextRatio) && nextRatio >= 0 && nextRatio <= 1) nextSizing.widthRatio = nextRatio
+        else { nextSizing.width = 'fixed'; delete nextSizing.widthRatio }
+      }
+      if (sizing.height === 'relative' && sizing.heightRatio !== undefined) {
+        const nextRatio = sizing.heightRatio * factor
+        if (Number.isFinite(nextRatio) && nextRatio >= 0 && nextRatio <= 1) nextSizing.heightRatio = nextRatio
+        else { nextSizing.height = 'fixed'; delete nextSizing.heightRatio }
+      }
+    }
+    patch.sizing = nextSizing
   }
   if (n.constraints) {
-    patch.constraints = {
-      ...n.constraints,
-      ...(n.constraints.referenceWidth != null ? { referenceWidth: clamp(n.constraints.referenceWidth * factor, 0.01, 1e7) } : {}),
-      ...(n.constraints.referenceHeight != null ? { referenceHeight: clamp(n.constraints.referenceHeight * factor, 0.01, 1e7) } : {}),
+    const scaleReference = n.constraints.frameScoped ? frameAncestorScaled : parentScaled
+    if (scaleReference) {
+      patch.constraints = {
+        ...n.constraints,
+        ...(n.constraints.referenceWidth != null ? { referenceWidth: clamp(n.constraints.referenceWidth * factor, 0.01, 1e7) } : {}),
+        ...(n.constraints.referenceHeight != null ? { referenceHeight: clamp(n.constraints.referenceHeight * factor, 0.01, 1e7) } : {}),
+      }
     }
   }
   if (n.strokes.length) patch.strokes = n.strokes.map(stroke => ({
@@ -271,20 +290,31 @@ function overriddenNode(base: DesignNode, ...sources: Array<Record<string, unkno
     if ((field === 'sizing' || field === 'layout' || field === 'textStyle' || field === 'spatial') &&
         value && typeof value === 'object' && !Array.isArray(value) &&
         current && typeof current === 'object' && !Array.isArray(current)) {
-      node[field] = { ...(current as Record<string, unknown>), ...(value as Record<string, unknown>) }
+      const merged = { ...(current as Record<string, unknown>), ...(value as Record<string, unknown>) }
+      if (field === 'sizing') {
+        if (merged.width !== 'relative') delete merged.widthRatio
+        if (merged.height !== 'relative') delete merged.heightRatio
+      }
+      node[field] = merged
     } else node[field] = value
   }
   return node as unknown as DesignNode
 }
 function scaledOverrideFields(node: DesignNode, factor: number): Record<string, unknown> {
   const fields: Record<string, unknown> = {}
-  for (const [field, value] of Object.entries(bakedStyle(node, factor)))
+  for (const [field, value] of Object.entries(bakedStyle(node, factor, true, true)))
     if (INSTANCE_SCALE_FIELDS.has(field) && value !== undefined) fields[field] = value
   const t = node.transform
   fields.transform = [t[0], t[1], t[2], t[3], t[4] * factor, t[5] * factor]
   return fields
 }
-function scaledInstanceSubtree(doc: DesignDocument, n: DesignNode, factor: number): DesignNode['instance'] | undefined {
+function scaledInstanceSubtree(
+  doc: DesignDocument,
+  n: DesignNode,
+  factor: number,
+  parentScaled = false,
+  frameAncestorScaled = false,
+): DesignNode['instance'] | undefined {
   const source = n.instance
   if (!source) return undefined
   const template = doc.nodes[source.componentId]
@@ -329,7 +359,7 @@ function scaledInstanceSubtree(doc: DesignDocument, n: DesignNode, factor: numbe
   if (!source.overrides.$root || !Object.hasOwn(source.overrides.$root, 'width')) rootBase.width = n.width
   if (!source.overrides.$root || !Object.hasOwn(source.overrides.$root, 'height')) rootBase.height = n.height
   const root: Record<string, unknown> = { ...(source.overrides.$root ?? {}) }
-  for (const [field, value] of Object.entries(bakedStyle(rootBase, factor)))
+  for (const [field, value] of Object.entries(bakedStyle(rootBase, factor, parentScaled, frameAncestorScaled)))
     if (INSTANCE_SCALE_FIELDS.has(field) && value !== undefined) root[field] = value
   return {
     ...source,
@@ -343,19 +373,20 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
   if (!Number.isFinite(factor) || factor <= 0 || factor < .01 || factor > 1e4) throw Error('缩放倍率应在 0.01 到 10000 之间')
   if (![anchorWorld.x, anchorWorld.y].every(Number.isFinite)) throw Error('缩放锚点无效')
   const parents = allParents(doc), patches: Record<string, Partial<DesignNode>> = {}
-  const visit = (id: string, translate: number, root: boolean, shift?: Point) => {
+  const visit = (id: string, translate: number, root: boolean, shift?: Point, frameAncestorScaled = false) => {
     const n = doc.nodes[id]
     if (!n || patches[id]) return
     if (!root && n.locked) return
+    const parentScaled = !root
     const t = n.transform
     patches[id] = {
-      ...bakedStyle(n, factor),
+      ...bakedStyle(n, factor, parentScaled, frameAncestorScaled),
       transform: [t[0], t[1], t[2], t[3], t[4] * translate + (shift?.x ?? 0), t[5] * translate + (shift?.y ?? 0)],
     }
     // Instances render derived children; scale their authored overrides so
     // labels and icons follow the instance box as well.
     if (n.instance) {
-      const instance = scaledInstanceSubtree(doc, n, factor)
+      const instance = scaledInstanceSubtree(doc, n, factor, parentScaled, frameAncestorScaled)
       if (instance) patches[id] = { ...patches[id], instance }
       const rootOverrides = n.instance.overrides.$root ?? {}
       const rootSpatial = instance?.overrides.$root?.spatial
@@ -368,7 +399,8 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
       return
     }
     if (n.instanceOrigin) return
-    for (const child of n.children) visit(child, factor, false)
+    const childFrameScaled = frameAncestorScaled || n.kind !== 'group'
+    for (const child of n.children) visit(child, factor, false, undefined, childFrameScaled)
   }
   for (const id of ids) {
     if (!doc.nodes[id] || patches[id]) continue

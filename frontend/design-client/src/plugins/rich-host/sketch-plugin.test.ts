@@ -55,6 +55,31 @@ describe('Sketch plugin compatibility fixes (#2168)', () => {
     for (const ed of editors.splice(0)) ed.dispose()
   })
 
+  it.each(['root', 'ui'])('rejects legacy synchronous prompts consistently from %s without writing', async namespace => {
+    const editor = makeEditor()
+    const before = encodeDocumentBinary(editor.authoredDocument)
+    let prompts = 0
+    const source = sketchBundle(`
+      function onRun() {
+        const shortcut = require(${JSON.stringify(namespace === 'ui' ? 'sketch/ui' : 'sketch')})
+        const input = shortcut.getStringFromUser('Explicit input', 'do not apply this default')
+        const sketch = require('sketch')
+        new sketch.ShapePath({ parent: sketch.getSelectedDocument().selectedPage, name: input,
+          frame: { x: 0, y: 0, width: 10, height: 10 } })
+      }
+    `)
+    await expect(openPlugin(editor, source, { onPromptInput: () => {
+      prompts++
+      return { cancelled: false, value: 'never applied' }
+    } })).rejects.toMatchObject({
+      code: 'unsupported_api',
+      message: expect.stringContaining('use UI.getInputFromUser'),
+    })
+    expect(prompts).toBe(0)
+    expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
+    expect(editor.canUndo).toBe(false)
+  })
+
   it('UI.getInputFromUser receives host prompt input, handles cancellation, and fails closed without prompt handler', async () => {
     const prompts: PluginPromptRequest[] = []
     const ed1 = makeEditor()

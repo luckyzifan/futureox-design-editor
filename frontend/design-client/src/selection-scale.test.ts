@@ -3,7 +3,9 @@ import { Editor } from './engine'
 import { blank, node, paint, stroke, effect, validateDocument, defaultLayout, defaultSizing, type DesignDocument, type DesignNode } from './model'
 import { scaleAnchor, scaleInputFactor, scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
 import { insertInstance, stampKeys } from './components'
-import { VectorEngine } from './generated/design-kernel/design_kernel'
+import { zipSync, strToU8 } from 'fflate'
+import { parseDocumentJson } from './document-compact-json'
+import { VectorEngine, import_sketch_json } from './generated/design-kernel/design_kernel'
 const editors: Editor[] = []
 afterEach(() => editors.splice(0).forEach(e => e.dispose()))
 test('scale input distinguishes a 1px dimension from a multiplier and rejects invalid arithmetic', () => {
@@ -405,5 +407,221 @@ test('Editor scaleSelection commits valid scaled 3D spatial parameters', () => {
   expect(spatial?.pose?.depth).toBe(1e6)
   expect(spatial?.pose?.extrusion?.depth).toBe(40)
   expect(spatial?.perspective?.distance).toBe(20)
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+})
+
+test('#4685 scaling a relative-sized Sketch child updates widthRatio/heightRatio without snapping back', () => {
+  const doc = blank('sketch relative scale')
+  doc.schemaVersion = 29
+  const artboard = node('frame', 0, 0, 300, 300)
+  artboard.fills = []
+  const child = node('vector', 30, 25, 80, 60)
+  child.network = {
+    fillRule: 'evenodd',
+    vertices: [
+      { id: 'v0', x: 0, y: 0 },
+      { id: 'v1', x: 80, y: 0 },
+      { id: 'v2', x: 80, y: 60 },
+      { id: 'v3', x: 0, y: 60 },
+    ],
+    edges: [
+      { id: 'e0', from: 'v0', to: 'v1' },
+      { id: 'e1', from: 'v1', to: 'v2' },
+      { id: 'e2', from: 'v2', to: 'v3' },
+      { id: 'e3', from: 'v3', to: 'v0' },
+    ],
+  }
+  child.strokes = [{ ...stroke('#000000', 4), width: 4 }]
+  child.effects = [
+    { ...effect('shadow'), x: 4, y: 8, radius: 12, spread: 2 },
+    { ...effect('blur'), radius: 6 },
+  ]
+  child.sizing = {
+    ...defaultSizing(),
+    width: 'relative',
+    height: 'relative',
+    widthRatio: 80 / 300,
+    heightRatio: 60 / 300,
+  }
+  child.constraints = {
+    horizontal: 'scale',
+    vertical: 'scale',
+    referenceWidth: 300,
+    referenceHeight: 300,
+  }
+  artboard.children = [child.id]
+  doc.nodes = { [artboard.id]: artboard, [child.id]: child }
+  doc.pages[0].children = [artboard.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([child.id])
+  const before = editor.state.doc
+
+  expect(editor.scaleSelection(2, 4)).toBe(true)
+  const scaled = editor.state.doc.nodes[child.id]
+  expect(scaled.width).toBeCloseTo(160, 8)
+  expect(scaled.height).toBeCloseTo(120, 8)
+  expect(scaled.transform[4]).toBeCloseTo(-10, 8)
+  expect(scaled.transform[5]).toBeCloseTo(-5, 8)
+  expect(scaled.network?.vertices.map(v => [v.x, v.y])).toEqual([[0, 0], [160, 0], [160, 120], [0, 120]])
+  expect(scaled.strokes[0].width).toBe(8)
+  expect(scaled.effects[0]).toMatchObject({ x: 8, y: 16, radius: 24, spread: 4 })
+  expect(scaled.effects[1].radius).toBe(12)
+  expect(scaled.sizing).toMatchObject({ width: 'relative', height: 'relative' })
+  expect(scaled.sizing?.widthRatio).toBeCloseTo(160 / 300, 10)
+  expect(scaled.sizing?.heightRatio).toBeCloseTo(120 / 300, 10)
+  expect(scaled.constraints).toMatchObject({ referenceWidth: 300, referenceHeight: 300 })
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+})
+
+test('#4685 scaling a relative child beyond 100% converts that axis to fixed and keeps exact geometry', () => {
+  const doc = blank('sketch relative overflow scale')
+  doc.schemaVersion = 29
+  const artboard = node('frame', 0, 0, 160, 160)
+  const curve4 = node('rectangle', 15, 15, 130, 130)
+  curve4.strokes = [{ ...stroke('#000000', 2), width: 2 }]
+  curve4.sizing = {
+    ...defaultSizing(),
+    width: 'relative',
+    height: 'relative',
+    widthRatio: 130 / 160,
+    heightRatio: 130 / 160,
+  }
+  curve4.constraints = {
+    horizontal: 'scale',
+    vertical: 'scale',
+    referenceWidth: 160,
+    referenceHeight: 160,
+  }
+  artboard.children = [curve4.id]
+  doc.nodes = { [artboard.id]: artboard, [curve4.id]: curve4 }
+  doc.pages[0].children = [artboard.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([curve4.id])
+  const before = editor.state.doc
+
+  expect(editor.scaleSelection(2, 4)).toBe(true)
+  const scaled = editor.state.doc.nodes[curve4.id]
+  expect(scaled.width).toBeCloseTo(260, 8)
+  expect(scaled.height).toBeCloseTo(260, 8)
+  expect(scaled.transform[4]).toBeCloseTo(-50, 8)
+  expect(scaled.transform[5]).toBeCloseTo(-50, 8)
+  expect(scaled.sizing?.width).toBe('fixed')
+  expect(scaled.sizing?.height).toBe('fixed')
+  expect(scaled.sizing?.widthRatio).toBeUndefined()
+  expect(scaled.sizing?.heightRatio).toBeUndefined()
+  expect(scaled.constraints).toMatchObject({ referenceWidth: 160, referenceHeight: 160 })
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+})
+
+test('#4685 scaling a parent frame keeps child relative ratios invariant and scales referenceWidth', () => {
+  const doc = blank('sketch parent scale with relative child')
+  doc.schemaVersion = 29
+  const artboard = node('frame', 0, 0, 300, 300)
+  const child = node('rectangle', 30, 30, 90, 60)
+  child.sizing = {
+    ...defaultSizing(),
+    width: 'relative',
+    height: 'relative',
+    widthRatio: 0.3,
+    heightRatio: 0.2,
+  }
+  child.constraints = {
+    horizontal: 'scale',
+    vertical: 'scale',
+    referenceWidth: 300,
+    referenceHeight: 300,
+  }
+  artboard.children = [child.id]
+  doc.nodes = { [artboard.id]: artboard, [child.id]: child }
+  doc.pages[0].children = [artboard.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([artboard.id])
+
+  expect(editor.scaleSelection(2, 0)).toBe(true)
+  expect(editor.state.doc.nodes[artboard.id].width).toBeCloseTo(600, 8)
+  const scaledChild = editor.state.doc.nodes[child.id]
+  expect(scaledChild.width).toBeCloseTo(180, 8)
+  expect(scaledChild.height).toBeCloseTo(120, 8)
+  expect(scaledChild.sizing?.width).toBe('relative')
+  expect(scaledChild.sizing?.widthRatio).toBeCloseTo(0.3, 10)
+  expect(scaledChild.sizing?.heightRatio).toBeCloseTo(0.2, 10)
+  expect(scaledChild.constraints).toMatchObject({ referenceWidth: 600, referenceHeight: 600 })
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+})
+
+test('#4685 real imported Sketch artboard child with default relative sizing scales 2x cleanly', () => {
+  const docId = '11111111-1111-4111-8111-111111114685'
+  const pageId = '22222222-2222-4222-8222-222222224685'
+  const boardId = '33333333-3333-4333-8333-333333334685'
+  const rectId = '44444444-4444-4444-8444-444444444685'
+  const sketchBytes = zipSync({
+    'meta.json': strToU8(JSON.stringify({ app: 'com.bohemiancoding.sketch3', appVersion: '2026.4.2', version: 168 })),
+    'document.json': strToU8(JSON.stringify({ _class: 'document', do_objectID: docId, colorSpace: 1, pages: [{ _ref: `pages/${pageId}` }] })),
+    [`pages/${pageId}.json`]: strToU8(JSON.stringify({
+      _class: 'page',
+      do_objectID: pageId,
+      name: 'Page 1',
+      layers: [{
+        _class: 'artboard',
+        do_objectID: boardId,
+        name: 'Artboard',
+        frame: { x: 0, y: 0, width: 300, height: 300 },
+        layers: [{
+          _class: 'rectangle',
+          do_objectID: rectId,
+          name: 'ScaledRect',
+          frame: { x: 30, y: 25, width: 80, height: 60 },
+          resizingConstraint: 63,
+          horizontalSizing: 3,
+          verticalSizing: 3,
+          style: {
+            borders: [{
+              _class: 'border',
+              isEnabled: true,
+              fillType: 0,
+              thickness: 4,
+              position: 0,
+              color: { red: 0, green: 0, blue: 0, alpha: 1 },
+            }],
+            shadows: [{
+              _class: 'shadow',
+              isEnabled: true,
+              offsetX: 4,
+              offsetY: 8,
+              blurRadius: 12,
+              spread: 2,
+              color: { red: 0, green: 0, blue: 0, alpha: 0.5 },
+            }],
+            blur: { _class: 'blur', isEnabled: true, radius: 6, type: 0 },
+          },
+        }],
+      }],
+    })),
+  })
+  const imported = parseDocumentJson(import_sketch_json(sketchBytes)).document as DesignDocument
+  expect(imported.nodes[rectId].sizing).toMatchObject({ width: 'relative', height: 'relative' })
+  const editor = new Editor(imported)
+  editors.push(editor)
+  editor.select([rectId])
+  expect(editor.scaleSelection(2, 4)).toBe(true)
+  const after = editor.state.doc.nodes[rectId]
+  expect(after.width).toBeCloseTo(160, 8)
+  expect(after.height).toBeCloseTo(120, 8)
+  expect(after.transform[4]).toBeCloseTo(-10, 8)
+  expect(after.transform[5]).toBeCloseTo(-5, 8)
+  expect(after.strokes[0].width).toBeCloseTo(8, 8)
+  expect(after.sizing?.width).toBe('relative')
+  expect(after.sizing?.height).toBe('relative')
+  expect(after.sizing?.widthRatio).toBeCloseTo(160 / 300, 10)
+  expect(after.sizing?.heightRatio).toBeCloseTo(120 / 300, 10)
   expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
 })

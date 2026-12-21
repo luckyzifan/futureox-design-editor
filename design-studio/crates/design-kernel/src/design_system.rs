@@ -462,9 +462,7 @@ pub fn validate_collection_inheritance(system: &DesignSystem) -> Result<(), Stri
                     .get(var_id)
                     .ok_or("Missing overridden variable")?;
                 if !ancestors.contains(v.collection.as_str()) {
-                    return Err(
-                        "Overridden variable must belong to an ancestor collection".into(),
-                    );
+                    return Err("Overridden variable must belong to an ancestor collection".into());
                 }
                 for (mode, raw_val) in mode_map {
                     if !c.modes.contains(mode) {
@@ -624,7 +622,11 @@ pub fn create_extended_collection(
     name: String,
     modes: Option<Vec<String>>,
 ) -> Result<(), String> {
-    if id.is_empty() || system.collections.contains_key(&id) || name.trim().is_empty() || name.len() > 512 {
+    if id.is_empty()
+        || system.collections.contains_key(&id)
+        || name.trim().is_empty()
+        || name.len() > 512
+    {
         return Err("Invalid collection id or name".into());
     }
     let chain = collection_inheritance_chain(system, parent_id)?;
@@ -1352,6 +1354,7 @@ fn is_sketch_layout_receipt_key(key: &str) -> bool {
         crate::sketch_smart_layout::MODEL_BINDING
             | "sketchLegacyConstraints"
             | "sketchFixedUnpinnedAxes"
+            | "sketchStack"
             | "sketchModernLayout"
             | "sketchSourceTransform"
     )
@@ -2422,14 +2425,62 @@ pub(crate) fn resolve_node_with_cache(
                     // Shared text styles keep their source font size beside the
                     // typography payload. It is a node-level field, so applying the
                     // style must write `fontSize` as well as `textStyle` (#2622).
+                    let shared_font_size = shared
+                        .value
+                        .get("fontSize")
+                        .and_then(Value::as_f64)
+                        .filter(|size| size.is_finite() && *size > 0. && *size <= 1e7);
                     if !overridden("fontSize")
-                        && let Some(size) = shared
-                            .value
-                            .get("fontSize")
-                            .and_then(Value::as_f64)
-                            .filter(|size| size.is_finite() && *size > 0. && *size <= 1e7)
+                        && let Some(size) = shared_font_size
                     {
                         n.font_size = size;
+                    }
+                    let shared_color = shared
+                        .value
+                        .get("color")
+                        .and_then(Value::as_str)
+                        .filter(|c| !c.is_empty());
+                    let style_ref_overridden = overridden("styleRefs");
+                    if !overridden("fills")
+                        && let Some(color) = shared_color
+                        && (style_ref_overridden || n.fills.is_empty())
+                    {
+                        let mut paint = crate::scene::Paint::blank("solid");
+                        paint.color = color.to_owned();
+                        n.fills = vec![paint];
+                    }
+                    // When an instance overrides `styleRefs.textStyle` (e.g.
+                    // Sketch `_textStyle` override), sync baked template
+                    // `text_runs` so the shared text style's font/size/color
+                    // actually takes effect instead of being masked by the
+                    // master's run attributes (#4657).
+                    if style_ref_overridden && !overridden("textRuns") && n.kind == "text" {
+                        let shared_underline =
+                            shared.value.get("underline").and_then(Value::as_bool);
+                        let shared_strike =
+                            shared.value.get("strikethrough").and_then(Value::as_bool);
+                        for run in &mut n.text_runs {
+                            if let Some(color) = shared_color {
+                                run.color = Some(color.to_owned());
+                            }
+                            if let Some(size) = shared_font_size {
+                                run.font_size = Some(size);
+                            }
+                            if let Some(ts) = n.text_style.as_deref() {
+                                if ts.font_id != "default" {
+                                    run.font_id = Some(ts.font_id.clone());
+                                }
+                                run.weight = Some(ts.weight);
+                                run.italic = ts.italic;
+                                run.letter_spacing = None;
+                            }
+                            if let Some(u) = shared_underline {
+                                run.underline = u;
+                            }
+                            if let Some(st) = shared_strike {
+                                run.strikethrough = st;
+                            }
+                        }
                     }
                 }
                 "effects" => {

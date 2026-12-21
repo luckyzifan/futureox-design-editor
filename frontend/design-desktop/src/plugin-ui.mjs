@@ -1,23 +1,194 @@
+import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { copyFile, lstat, rename, stat, unlink } from 'node:fs/promises'
+import path from 'node:path'
+import { desktopText } from './native-locale.mjs'
 import { PLUGIN_UI_BYTES } from './plugin-package.mjs'
 import { createPluginUiNetwork } from './plugin-ui-network.mjs'
 
 export const PLUGIN_MESSAGE_BYTES = 4 * 1024 * 1024
 const MAX_MESSAGE_DEPTH = 32
 const MAX_PENDING_POSTS = 64
+const MAX_PLUGIN_DOWNLOAD_BYTES = 64 * 1024 * 1024
+const DEFERRED_CLOSE_MS = 5000
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const SAFE_PLUGIN_DOWNLOAD_EXTENSIONS = new Set([
+  '.zip', '.json', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.pdf',
+  '.css', '.scss', '.less', '.txt', '.csv', '.xml', '.md', '.yaml', '.yml', '.tokens',
+])
 
+// Isolated plugin UI sandbox only (#4665): allow runtime template compilers
+// (e.g. Vue 2 `new Function`) and local blob assets while keeping all remote
+// scripts, frames, objects, forms, and raw network connections blocked.
 export const PLUGIN_UI_CSP = [
   "default-src 'none'",
-  'img-src data:',
+  'img-src data: blob:',
   "style-src 'unsafe-inline'",
-  'font-src data:',
-  "script-src 'unsafe-inline'",
+  'font-src data: blob:',
+  "script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'",
   "base-uri 'none'",
   "form-action 'none'",
   "connect-src 'none'",
   "frame-src 'none'",
   "object-src 'none'",
 ].join('; ')
+
+// Standard Figma themeColors token sheet injected only when a plugin passes
+// `{ themeColors: true }` to `figma.showUI` (#4633).
+const FIGMA_THEME_COLORS_CSS = [
+  'html { height: 100%; }',
+  ':root, .figma-light {',
+  '  --figma-color-bg: #ffffff;',
+  '  --figma-color-bg-secondary: #f5f5f5;',
+  '  --figma-color-bg-tertiary: #e6e6e6;',
+  '  --figma-color-bg-hover: #f5f5f5;',
+  '  --figma-color-bg-pressed: #e6e6e6;',
+  '  --figma-color-bg-selected: #e5f4ff;',
+  '  --figma-color-bg-selected-hover: #cde9ff;',
+  '  --figma-color-bg-selected-pressed: #b6dfff;',
+  '  --figma-color-bg-selected-secondary: #f2f9ff;',
+  '  --figma-color-bg-selected-strong: #0d99ff;',
+  '  --figma-color-bg-selected-tertiary: #f2f9ff;',
+  '  --figma-color-bg-brand: #0d99ff;',
+  '  --figma-color-bg-brand-hover: #007be5;',
+  '  --figma-color-bg-brand-pressed: #007be5;',
+  '  --figma-color-bg-brand-secondary: #0768cf;',
+  '  --figma-color-bg-brand-tertiary: #e5f4ff;',
+  '  --figma-color-bg-component: #9747ff;',
+  '  --figma-color-bg-component-hover: #8638e5;',
+  '  --figma-color-bg-component-pressed: #8638e5;',
+  '  --figma-color-bg-component-secondary: #7c2bda;',
+  '  --figma-color-bg-component-tertiary: #f1e5ff;',
+  '  --figma-color-bg-danger: #f24822;',
+  '  --figma-color-bg-danger-hover: #dc3412;',
+  '  --figma-color-bg-danger-pressed: #dc3412;',
+  '  --figma-color-bg-danger-secondary: #bd2915;',
+  '  --figma-color-bg-danger-tertiary: #ffe2e0;',
+  '  --figma-color-bg-disabled: #d9d9d9;',
+  '  --figma-color-bg-disabled-secondary: #b3b3b3;',
+  '  --figma-color-bg-inverse: #2c2c2c;',
+  '  --figma-color-bg-onselected: #bde3ff;',
+  '  --figma-color-bg-success: #14ae5c;',
+  '  --figma-color-bg-warning: #ffcd29;',
+  '  --figma-color-text: rgba(0, 0, 0, 0.9);',
+  '  --figma-color-text-secondary: rgba(0, 0, 0, 0.5);',
+  '  --figma-color-text-tertiary: rgba(0, 0, 0, 0.3);',
+  '  --figma-color-text-disabled: rgba(0, 0, 0, 0.3);',
+  '  --figma-color-text-hover: rgba(0, 0, 0, 0.9);',
+  '  --figma-color-text-selected: #007be5;',
+  '  --figma-color-text-brand: #007be5;',
+  '  --figma-color-text-brand-secondary: #007be5;',
+  '  --figma-color-text-brand-tertiary: #007be5;',
+  '  --figma-color-text-component: #8638e5;',
+  '  --figma-color-text-danger: #dc3412;',
+  '  --figma-color-text-onbrand: #ffffff;',
+  '  --figma-color-text-onbrand-secondary: rgba(255, 255, 255, 0.8);',
+  '  --figma-color-text-onbrand-tertiary: rgba(255, 255, 255, 0.4);',
+  '  --figma-color-text-oncomponent: #ffffff;',
+  '  --figma-color-text-ondanger: #ffffff;',
+  '  --figma-color-text-ondisabled: #ffffff;',
+  '  --figma-color-text-oninverse: rgba(255, 255, 255, 0.9);',
+  '  --figma-color-text-onselected: rgba(0, 0, 0, 0.9);',
+  '  --figma-color-text-onselected-strong: #ffffff;',
+  '  --figma-color-text-success: #009951;',
+  '  --figma-color-text-warning: #975102;',
+  '  --figma-color-icon: rgba(0, 0, 0, 0.9);',
+  '  --figma-color-icon-secondary: rgba(0, 0, 0, 0.5);',
+  '  --figma-color-icon-tertiary: rgba(0, 0, 0, 0.3);',
+  '  --figma-color-icon-disabled: rgba(0, 0, 0, 0.3);',
+  '  --figma-color-icon-hover: rgba(0, 0, 0, 0.9);',
+  '  --figma-color-icon-pressed: #007be5;',
+  '  --figma-color-icon-selected: #007be5;',
+  '  --figma-color-icon-brand: #007be5;',
+  '  --figma-color-icon-component: #8638e5;',
+  '  --figma-color-icon-danger: #f24822;',
+  '  --figma-color-icon-onbrand: #ffffff;',
+  '  --figma-color-icon-oncomponent: #ffffff;',
+  '  --figma-color-icon-ondanger: #ffffff;',
+  '  --figma-color-icon-ondisabled: #ffffff;',
+  '  --figma-color-icon-oninverse: rgba(255, 255, 255, 0.9);',
+  '  --figma-color-icon-onselected: rgba(0, 0, 0, 0.9);',
+  '  --figma-color-icon-onselected-strong: #ffffff;',
+  '  --figma-color-border: #e6e6e6;',
+  '  --figma-color-border-strong: #2c2c2c;',
+  '  --figma-color-border-disabled: #e6e6e6;',
+  '  --figma-color-border-disabled-strong: rgba(0, 0, 0, 0.3);',
+  '  --figma-color-border-selected: #0d99ff;',
+  '  --figma-color-border-selected-strong: #007be5;',
+  '  --figma-color-border-brand: #bde3ff;',
+  '  --figma-color-border-brand-strong: #007be5;',
+  '  --figma-color-border-component: #e4ccff;',
+  '  --figma-color-border-component-strong: #8638e5;',
+  '  --figma-color-border-danger: #ffc7c2;',
+  '  --figma-color-border-danger-strong: #dc3412;',
+  '  --figma-color-border-onbrand: #007be5;',
+  '  --figma-color-border-onbrand-strong: #ffffff;',
+  '  --figma-color-border-onselected: #bde3ff;',
+  '  --figma-color-border-onselected-strong: rgba(0, 0, 0, 0.9);',
+  '}',
+  '.figma-dark {',
+  '  --figma-color-bg: #2c2c2c;',
+  '  --figma-color-bg-secondary: #383838;',
+  '  --figma-color-bg-tertiary: #444444;',
+  '  --figma-color-bg-hover: #383838;',
+  '  --figma-color-bg-pressed: #444444;',
+  '  --figma-color-bg-selected: #4a5878;',
+  '  --figma-color-bg-selected-strong: #0c8ce9;',
+  '  --figma-color-bg-brand: #0c8ce9;',
+  '  --figma-color-bg-brand-hover: #0a6dc2;',
+  '  --figma-color-bg-brand-pressed: #0a6dc2;',
+  '  --figma-color-bg-danger: #e03e1a;',
+  '  --figma-color-bg-disabled: #757575;',
+  '  --figma-color-bg-inverse: #ffffff;',
+  '  --figma-color-text: #ffffff;',
+  '  --figma-color-text-secondary: rgba(255, 255, 255, 0.7);',
+  '  --figma-color-text-tertiary: rgba(255, 255, 255, 0.4);',
+  '  --figma-color-text-disabled: rgba(255, 255, 255, 0.4);',
+  '  --figma-color-text-brand: #7cc4f8;',
+  '  --figma-color-text-danger: #fca397;',
+  '  --figma-color-text-onbrand: #ffffff;',
+  '  --figma-color-text-ondanger: #ffffff;',
+  '  --figma-color-text-oninverse: rgba(0, 0, 0, 0.9);',
+  '  --figma-color-icon: #ffffff;',
+  '  --figma-color-icon-secondary: rgba(255, 255, 255, 0.7);',
+  '  --figma-color-icon-tertiary: rgba(255, 255, 255, 0.4);',
+  '  --figma-color-icon-disabled: rgba(255, 255, 255, 0.4);',
+  '  --figma-color-icon-brand: #7cc4f8;',
+  '  --figma-color-icon-danger: #e03e1a;',
+  '  --figma-color-icon-onbrand: #ffffff;',
+  '  --figma-color-border: #444444;',
+  '  --figma-color-border-strong: rgba(255, 255, 255, 0.9);',
+  '  --figma-color-border-selected: #0c8ce9;',
+  '  --figma-color-border-brand: #105688;',
+  '  --figma-color-border-brand-strong: #7cc4f8;',
+  '  --figma-color-border-danger: #7c2619;',
+  '  --figma-color-border-danger-strong: #fca397;',
+  '}',
+].join('\n')
+
+function sanitizePluginDownloadFilename(raw) {
+  if (typeof raw !== 'string') return null
+  const base = path.basename(raw.replaceAll('\\', '/')).replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  if (!base || base === '.' || base === '..' || base.startsWith('.') || base.length > 180) return null
+  const ext = path.extname(base).toLowerCase()
+  if (!ext || !SAFE_PLUGIN_DOWNLOAD_EXTENSIONS.has(ext)) return null
+  return { filename: base, ext }
+}
+
+function isAllowedPluginDownloadUrl(raw) {
+  if (typeof raw !== 'string') return false
+  const lower = raw.toLowerCase()
+  return lower.startsWith('blob:null/') || lower.startsWith('data:')
+}
+
+async function moveFileAcrossDevices(sourcePath, targetPath) {
+  try {
+    await rename(sourcePath, targetPath)
+  } catch (error) {
+    if (error?.code !== 'EXDEV') throw error
+    await copyFile(sourcePath, targetPath)
+  }
+}
 
 function clonePluginValue(value, budget, seen, depth) {
   if (depth > MAX_MESSAGE_DEPTH) throw new Error('Plugin message exceeds maximum nesting depth')
@@ -157,10 +328,15 @@ function matchStartTagAt(html, pos, tagName) {
   return readTagEnd(html, nameEnd)
 }
 
-export function wrapPluginUiDocument(html) {
+export function wrapPluginUiDocument(html, { themeColors = false, theme = 'light' } = {}) {
   if (typeof html !== 'string') throw new TypeError('Plugin UI must be a string')
   if (Buffer.byteLength(html, 'utf8') > PLUGIN_UI_BYTES) throw new Error(`Plugin UI exceeds ${PLUGIN_UI_BYTES} UTF-8 bytes`)
   const csp = `<meta http-equiv="Content-Security-Policy" content="${PLUGIN_UI_CSP}">`
+  const themeClass = theme === 'dark' ? 'figma-dark' : 'figma-light'
+  const themeInjection = themeColors === true
+    ? `<style id="figma-style">${FIGMA_THEME_COLORS_CSS}</style><script>document.documentElement.classList.add(${JSON.stringify(themeClass)});</script>`
+    : ''
+  const injected = `${csp}${themeInjection}`
   let pos = skipHtmlPrologueNoise(html, 0)
   let doctypeEnd = -1
   const dt = matchDoctypeAt(html, pos)
@@ -175,13 +351,26 @@ export function wrapPluginUiDocument(html) {
     pos = skipHtmlPrologueNoise(html, h)
   }
   const headEnd = matchStartTagAt(html, pos, 'head')
-  if (headEnd >= 0) return `${html.slice(0, headEnd)}${csp}${html.slice(headEnd)}`
-  if (htmlEnd >= 0) return `${html.slice(0, htmlEnd)}<head>${csp}</head>${html.slice(htmlEnd)}`
-  if (doctypeEnd >= 0) return `${html.slice(0, doctypeEnd)}<head>${csp}</head>${html.slice(doctypeEnd)}`
-  return `<!doctype html><html><head>${csp}</head><body>${html}</body></html>`
+  if (headEnd >= 0) return `${html.slice(0, headEnd)}${injected}${html.slice(headEnd)}`
+  if (htmlEnd >= 0) return `${html.slice(0, htmlEnd)}<head>${injected}</head>${html.slice(htmlEnd)}`
+  if (doctypeEnd >= 0) return `${html.slice(0, doctypeEnd)}<head>${injected}</head>${html.slice(doctypeEnd)}`
+  return `<!doctype html><html><head>${injected}</head><body>${html}</body></html>`
 }
 
-export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPath, send, network = createPluginUiNetwork, platform = process.platform, reportError = null }) {
+export function createPluginUiHost({
+  BrowserWindow,
+  session,
+  ipcMain,
+  preloadPath,
+  send,
+  network = createPluginUiNetwork,
+  platform = process.platform,
+  reportError = null,
+  dialog = null,
+  getParent = null,
+  getLocale = () => 'zh-CN',
+  recoveryDir = null,
+}) {
   let child = null
   let pluginSession = null
   let listening = false
@@ -192,6 +381,53 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
   const navigatedAway = new WeakSet()
   const ready = new WeakSet()
   const pendingPosts = new WeakMap()
+  const networkNoticeSent = new WeakSet()
+  const activeDownloads = new WeakMap()
+  const closingDownloads = new Set()
+  const deferredTimers = new WeakMap()
+
+  function forceCloseWindow(target) {
+    if (!target || target.isDestroyed()) return
+    try { target.close?.() } catch {}
+    if (!target.isDestroyed()) {
+      try { target.destroy?.() } catch {}
+    }
+  }
+
+  function releaseDeferredClose(target) {
+    if (!closingDownloads.has(target)) return
+    if ((activeDownloads.get(target) ?? 0) > 0) return
+    closingDownloads.delete(target)
+    const timer = deferredTimers.get(target)
+    if (timer) {
+      clearTimeout(timer)
+      deferredTimers.delete(target)
+    }
+    forceCloseWindow(target)
+  }
+
+  function findDownloadWindow(webContents) {
+    if (child && !child.isDestroyed() && !navigatedAway.has(child)) {
+      if (!webContents || child.webContents === webContents) return child
+    }
+    for (const candidate of closingDownloads) {
+      if (!candidate.isDestroyed() && !navigatedAway.has(candidate) && candidate.webContents === webContents) {
+        return candidate
+      }
+    }
+    return null
+  }
+
+  function notifyNetworkBlocked(owner) {
+    if (!owner || owner.isDestroyed() || navigatedAway.has(owner) || networkNoticeSent.has(owner)) return
+    networkNoticeSent.add(owner)
+    const rawLocale = getLocale?.()
+    const locale = Object.hasOwn(desktopText, rawLocale) ? rawLocale : 'zh-CN'
+    send('design-desktop:plugin-ui-notice', { kind: 'network-blocked' })
+    try {
+      owner.webContents?.send?.('design-desktop:plugin-ui-notice', { kind: 'network-blocked', locale })
+    } catch {}
+  }
 
   function flushPending(target) {
     if (!target || target.isDestroyed() || navigatedAway.has(target) || child !== target) return
@@ -227,9 +463,103 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
     pluginSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     pluginSession.setPermissionCheckHandler?.(() => false)
     pluginSession.setDevicePermissionHandler?.(() => false)
-    pluginSession.on?.('will-download', (event, item) => {
-      event?.preventDefault?.()
-      item?.cancel?.()
+    pluginSession.on?.('will-download', (event, item, webContents) => {
+      const owner = findDownloadWindow(webContents)
+      // Fail closed when no host Save dialog or staging root is configured (#2765).
+      if (!dialog?.showSaveDialog || typeof recoveryDir !== 'function' || !owner) {
+        event?.preventDefault?.()
+        item?.cancel?.()
+        return
+      }
+      const downloadUrl = item?.getURL?.()
+      const safeFile = sanitizePluginDownloadFilename(item?.getFilename?.())
+      const totalBytes = typeof item?.getTotalBytes === 'function' ? item.getTotalBytes() : 0
+      if (
+        !isAllowedPluginDownloadUrl(downloadUrl) ||
+        !safeFile ||
+        (Number.isFinite(totalBytes) && totalBytes > MAX_PLUGIN_DOWNLOAD_BYTES) ||
+        typeof item?.setSavePath !== 'function'
+      ) {
+        event?.preventDefault?.()
+        item?.cancel?.()
+        send('design-desktop:plugin-ui-notice', { kind: 'download-rejected' })
+        return
+      }
+      let stagingPath
+      try {
+        const stagingDir = path.join(recoveryDir(), 'pending-plugin-downloads')
+        mkdirSync(stagingDir, { recursive: true, mode: 0o700 })
+        stagingPath = path.join(stagingDir, `${randomUUID()}${safeFile.ext}`)
+        item.setSavePath(stagingPath)
+      } catch {
+        event?.preventDefault?.()
+        item?.cancel?.()
+        send('design-desktop:plugin-ui-notice', { kind: 'download-rejected' })
+        return
+      }
+      activeDownloads.set(owner, (activeDownloads.get(owner) ?? 0) + 1)
+      item.on?.('updated', () => {
+        if ((item.getReceivedBytes?.() ?? 0) > MAX_PLUGIN_DOWNLOAD_BYTES) {
+          item.cancel?.()
+        }
+      })
+      item.once?.('done', (_doneEvent, state) => {
+        void (async () => {
+          const remaining = Math.max(0, (activeDownloads.get(owner) ?? 1) - 1)
+          activeDownloads.set(owner, remaining)
+          releaseDeferredClose(owner)
+          try {
+            if (state !== 'completed') {
+              send('design-desktop:plugin-ui-notice', { kind: 'download-rejected' })
+              return
+            }
+            const stagedStat = await lstat(stagingPath)
+            if (!stagedStat.isFile() || stagedStat.isSymbolicLink() || stagedStat.size > MAX_PLUGIN_DOWNLOAD_BYTES) {
+              send('design-desktop:plugin-ui-notice', { kind: 'download-rejected' })
+              return
+            }
+            const text = desktopText[getLocale?.()] ?? desktopText['zh-CN']
+            const extName = safeFile.ext.slice(1)
+            const saveOptions = {
+              title: text.savePluginDownload,
+              defaultPath: safeFile.filename,
+              filters: [{ name: `${extName.toUpperCase()} (${safeFile.ext})`, extensions: [extName] }],
+            }
+            const parentWin = getParent?.()
+            const chosen = parentWin && !parentWin.isDestroyed?.()
+              ? await dialog.showSaveDialog(parentWin, saveOptions)
+              : await dialog.showSaveDialog(saveOptions)
+            if (chosen?.canceled || typeof chosen?.filePath !== 'string' || !chosen.filePath) {
+              send('design-desktop:plugin-ui-notice', { kind: 'download-cancelled' })
+              return
+            }
+            const targetPath = chosen.filePath
+            try {
+              const existing = await lstat(targetPath)
+              if (existing.isSymbolicLink() || !existing.isFile()) {
+                send('design-desktop:plugin-ui-notice', { kind: 'download-rejected' })
+                return
+              }
+            } catch (error) {
+              if (error?.code !== 'ENOENT') {
+                send('design-desktop:plugin-ui-notice', { kind: 'download-rejected' })
+                return
+              }
+            }
+            await moveFileAcrossDevices(stagingPath, targetPath)
+            const savedStat = await stat(targetPath)
+            if (!savedStat.isFile()) {
+              send('design-desktop:plugin-ui-notice', { kind: 'download-rejected' })
+              return
+            }
+            send('design-desktop:plugin-ui-notice', { kind: 'download-saved', filename: path.basename(targetPath) })
+          } catch {
+            send('design-desktop:plugin-ui-notice', { kind: 'download-rejected' })
+          } finally {
+            await unlink(stagingPath).catch(() => {})
+          }
+        })()
+      })
     })
     pluginSession.webRequest.onBeforeRequest((details, callback) => {
       const url = typeof details?.url === 'string' ? details.url : ''
@@ -243,11 +573,18 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
         callback({ cancel: false })
         return
       }
+      if (!isFrame && lower.startsWith('blob:null/')) {
+        callback({ cancel: false })
+        return
+      }
       if (!isFrame && lower.startsWith('data:') &&
           !lower.startsWith('data:text/html') &&
           !lower.startsWith('data:application/xhtml')) {
         callback({ cancel: false })
         return
+      }
+      if (lower.startsWith('http://') || lower.startsWith('https://')) {
+        notifyNetworkBlocked(child)
       }
       callback({ cancel: true })
     })
@@ -299,17 +636,21 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
         const response = await scopes.get(owner).fetch(value)
         if (owner === child && !owner.isDestroyed() && !navigatedAway.has(owner)) return { ok: true, response }
       } catch (error) {
-        return { ok: false, error: (error instanceof Error ? error.message : 'Plugin UI request failed').slice(0, 180) }
+        const message = (error instanceof Error ? error.message : 'Plugin UI request failed').slice(0, 180)
+        if (error?.code === 'PLUGIN_NETWORK_DENIED' || /allowed|denied|permission|not allowed/i.test(message)) {
+          notifyNetworkBlocked(owner)
+        }
+        return { ok: false, error: message }
       }
       return { ok: false, error: 'Plugin UI closed during the request' }
     })
   }
   return {
-    open({ html, width, height, title, visible = true, parent, allowedDomains }) {
+    open({ html, width, height, title, visible = true, parent, allowedDomains, themeColors = false, theme = 'light' }) {
       ensure()
       this.close()
       const size = pluginUiSize(width, height)
-      const document = wrapPluginUiDocument(html)
+      const document = wrapPluginUiDocument(html, { themeColors: themeColors === true, theme })
       const scope = network(allowedDomains)
       const url = `data:text/html;charset=utf-8;base64,${Buffer.from(document, 'utf8').toString('base64')}`
       const opened = new BrowserWindow({
@@ -323,7 +664,7 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
         // titlebar and OS window buttons on Linux, matching the other app-owned
         // frameless windows (prototype preview and Linux file dialog).
         ...(platform === 'linux' ? { frame: false } : {}),
-        backgroundColor: '#ffffff',
+        backgroundColor: themeColors === true && theme === 'dark' ? '#2c2c2c' : '#ffffff',
         webPreferences: {
           sandbox: true,
           contextIsolation: true,
@@ -359,6 +700,12 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
       opened.on('closed', () => {
         scope.close()
         pendingPosts.delete(opened)
+        closingDownloads.delete(opened)
+        const timer = deferredTimers.get(opened)
+        if (timer) {
+          clearTimeout(timer)
+          deferredTimers.delete(opened)
+        }
         if (child === opened) {
           child = null
           activeUrl = null
@@ -400,7 +747,22 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
       activeUrl = null
       pendingPosts.delete(closing)
       scopes.get(closing)?.close()
-      closing.close()
+      if ((activeDownloads.get(closing) ?? 0) > 0) {
+        // Defer destroying the window briefly while a staged export finishes
+        // writing to disk (e.g. Export .zip calling figma.closePlugin right
+        // after `<a download>.click()`, #4629).
+        closing.hide?.()
+        closingDownloads.add(closing)
+        const timer = setTimeout(() => {
+          closingDownloads.delete(closing)
+          deferredTimers.delete(closing)
+          forceCloseWindow(closing)
+        }, DEFERRED_CLOSE_MS)
+        timer.unref?.()
+        deferredTimers.set(closing, timer)
+        return
+      }
+      forceCloseWindow(closing)
     },
   }
 }

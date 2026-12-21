@@ -78,6 +78,26 @@
     > * { min-width: 0; overflow: auto; }
   }
   .sketch-asset-folders { padding: 0 8px 40px; }
+  .sketch-asset-folders .asset-source-filter {
+    display: flex;
+    width: 100%;
+    margin: 0 0 8px;
+    padding-inline: 2px;
+    box-sizing: border-box;
+    .app-select { width: 100%; min-width: 0; }
+    .app-select-trigger {
+      width: 100%;
+      height: 26px;
+      min-height: 26px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid var(--workspace-border);
+      background: var(--workspace-field);
+      color: var(--workspace-text);
+      font-size: 11.5px;
+      justify-content: space-between;
+    }
+  }
   .asset-directory {
     position: relative; display: flex; align-items: center; border-radius: 7px; height: 25px;
     &:hover { background: var(--workspace-hover); }

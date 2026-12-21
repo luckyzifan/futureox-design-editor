@@ -42,6 +42,7 @@ export function createDesktopPluginHost({
   getProfileRoot = () => app.getPath('userData'),
   getInterfaceLocale,
   getInterfaceMode = () => 'figma',
+  getTheme = () => 'light',
   isRendererReady,
   isClosingOrQuitting,
   isQuitRequested,
@@ -148,6 +149,10 @@ export function createDesktopPluginHost({
       ipcMain,
       preloadPath: path.join(here, 'plugin-ui-preload.cjs'),
       reportError: reportHostError,
+      dialog,
+      getParent: getWindow,
+      getLocale: () => getInterfaceLocale?.() === 'en' ? 'en' : 'zh-CN',
+      recoveryDir: typeof app?.getPath === 'function' ? () => path.join(app.getPath('userData'), 'recovery') : null,
       send: (channel, value) => {
         const win = getWindow()
         if (win && !win.isDestroyed()) win.webContents.send(channel, value)
@@ -162,9 +167,15 @@ export function createDesktopPluginHost({
     const sketch = typeof getInterfaceMode === 'function' && getInterfaceMode() === 'sketch'
     return { text, sketch }
   }
+  function openPluginDialog(options) {
+    const parent = getWindow?.()
+    return parent && !parent.isDestroyed?.()
+      ? dialog.showOpenDialog(parent, options)
+      : dialog.showOpenDialog(options)
+  }
   register('plugins-pick', async () => {
     const { text, sketch } = pluginDialogText()
-    const selected = await dialog.showOpenDialog({
+    const selected = await openPluginDialog({
       title: text[sketch ? 'openPluginFolderSketch' : 'openPluginFolderFigma'],
       properties: ['openDirectory'],
     })
@@ -173,7 +184,7 @@ export function createDesktopPluginHost({
   }, false)
   register('plugins-pick-archive', async () => {
     const { text, sketch } = pluginDialogText()
-    const selected = await dialog.showOpenDialog({
+    const selected = await openPluginDialog({
       title: text[sketch ? 'openPluginArchiveSketch' : 'openPluginArchiveFigma'],
       properties: ['openFile'],
       filters: [{ name: text.pluginArchiveFilter, extensions: ['zip', 'figma', 'sketchplugin', 'nativeplugin'] }],
@@ -306,9 +317,12 @@ export function createDesktopPluginHost({
   }, false)
   register('plugins-ui-open', async value => {
     // Host-owned policy: never accept caller-supplied allowedDomains. Derive strictly from grant manifest.
-    record(value, ['html', 'width', 'height', 'title', 'visible', 'grant'])
+    record(value, ['html', 'width', 'height', 'title', 'visible', 'grant', 'themeColors'])
     if (value.visible !== undefined && typeof value.visible !== 'boolean') {
       throw new Error('Plugin UI visibility must be boolean')
+    }
+    if (value.themeColors !== undefined && typeof value.themeColors !== 'boolean') {
+      throw new Error('Plugin UI themeColors must be boolean')
     }
     const allowedDomains = value.grant !== undefined
       ? pluginDirectoryHost().allowedDomains(value.grant)
@@ -319,6 +333,8 @@ export function createDesktopPluginHost({
       height: value.height,
       title: value.title,
       visible: value.visible,
+      themeColors: value.themeColors === true,
+      theme: getTheme?.() === 'dark' ? 'dark' : 'light',
       parent: getWindow(),
       allowedDomains,
     })

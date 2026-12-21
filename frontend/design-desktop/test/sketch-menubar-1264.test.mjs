@@ -700,6 +700,31 @@ test('Sketch 2026 text, canvas display grid and rename entries (#2203, #2204, #2
     await state.invoke('set-sketch-view-options', { commandBar: 'Mod+K', selection: true, highlight: true, guides: true, comments: true, resolved: false, renameFormat: true })
     assert.equal(lastFormat().enabled, true)
     assert.equal(click(top('Edit'), 'Rename with Last Format'), 'rename-with-last-format')
+
+    // #4621: Layer > Width and Layer > Height expose Size to Fit and Size to Fill alongside sizing modes.
+    for (const [axisLabel, fitCmd, fillCmd] of [
+      ['Width', 'fit-frame-width', 'size-to-fill-width'],
+      ['Height', 'fit-frame-height', 'size-to-fill-height'],
+    ]) {
+      const submenu = leaf(top('Layer'), axisLabel)
+      assert.ok(submenu?.submenu, `Layer > ${axisLabel}`)
+      assert.deepEqual(
+        submenu.submenu.filter(item => item.label).map(item => item.label),
+        ['Fixed', 'Fit', 'Fill', 'Relative', 'Size to Fit', 'Size to Fill'],
+      )
+      assert.equal(click(submenu, 'Size to Fit'), fitCmd)
+      assert.equal(click(submenu, 'Size to Fill'), fillCmd)
+    }
+
+    await state.invoke('set-interface-locale', 'zh-CN')
+    const zhLayer = state.menu.find(item => item.label === '图层')
+    for (const axisLabel of ['宽度', '高度']) {
+      const submenu = zhLayer.submenu.find(item => item.label === axisLabel)
+      assert.ok(submenu?.submenu, `图层 > ${axisLabel}`)
+      const labels = submenu.submenu.filter(item => item.label).map(item => item.label)
+      assert.ok(labels.includes('调整尺寸以适应'), `图层 > ${axisLabel} includes 调整尺寸以适应`)
+      assert.ok(labels.includes('调整为填充'), `图层 > ${axisLabel} includes 调整为填充`)
+    }
   } finally {
     await state.dispose()
   }

@@ -264,6 +264,7 @@ export function applyFigFacet(
   }
   if (record.type === 'TEXT_PATH') {
     if (record.textPathStart !== undefined) figPreserveRaw(receipts, node.id, 'figTextPathStart', record.textPathStart)
+    else if (node.textPath) figPreserveRaw(receipts, node.id, 'figTextPathStart', {})
     if (!node.textPath) figNote(receipts, node.id, 'TEXT_PATH imported as editable text')
   }
   if (record.pluginData !== undefined) figPreserveRaw(receipts, node.id, 'figPluginData', record.pluginData)

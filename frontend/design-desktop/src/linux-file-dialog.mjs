@@ -1050,6 +1050,7 @@ export function createLinuxDialogFacade({
     const state = active
     if (!state) return
     active = null
+    state.cleanupParentFocus?.()
     if (!state.child.isDestroyed?.()) state.child.destroy()
     state.resolve(result)
   }
@@ -1064,6 +1065,7 @@ export function createLinuxDialogFacade({
     ipcMain.handle('design-linux-dialog:list', async (event, targetPath) => {
       const state = assertDialogSender(event)
       const res = await listDialogDirectory(targetPath)
+      if (active === state && !state.child.isDestroyed?.()) state.child.moveTop?.()
       if (!res.ok) return { ok: false, error: state.text.unreadableDir }
       return res
     })
@@ -1196,12 +1198,25 @@ export function createLinuxDialogFacade({
         },
       })
       child.setMenuBarVisibility?.(false)
+      const hasParent = !!parent && !parent.isDestroyed?.()
+      const raiseChild = () => {
+        if (active === state && !child.isDestroyed?.()) {
+          child.moveTop?.()
+          child.focus?.()
+        }
+      }
       const state = {
         attempt: 0,
         mode,
         child,
         text,
         resolve,
+        cleanupParentFocus: hasParent && typeof parent.on === 'function'
+          ? () => {
+              parent.removeListener?.('focus', raiseChild)
+              parent.off?.('focus', raiseChild)
+            }
+          : null,
         initPayload: {
           mode,
           locale,
@@ -1218,6 +1233,7 @@ export function createLinuxDialogFacade({
           text,
         },
       }
+      if (hasParent && typeof parent.on === 'function') parent.on('focus', raiseChild)
       active = state
       const contents = child.webContents
       contents.setWindowOpenHandler?.(() => ({ action: 'deny' }))
@@ -1229,7 +1245,11 @@ export function createLinuxDialogFacade({
       child.on?.('closed', () => { if (active === state) finishActive(cancelResult) })
       contents.on?.('render-process-gone', () => { if (active === state) finishActive(cancelResult) })
       Promise.resolve(child.loadURL(DIALOG_HTML_URL)).then(() => {
-        if (active === state && !child.isDestroyed?.()) child.show?.()
+        if (active === state && !child.isDestroyed?.()) {
+          child.show?.()
+          child.moveTop?.()
+          child.focus?.()
+        }
       }).catch(() => {
         if (active === state) finishActive(cancelResult)
       })

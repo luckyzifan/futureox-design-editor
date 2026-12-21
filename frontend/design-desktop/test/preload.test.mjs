@@ -56,6 +56,8 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'platform',
       'plugins',
       'setAppearance',
+      'getSystemAppearance',
+      'onSystemAppearanceChange',
       'prototypePreview',
       'assistantWindow',
       'petConfigure',
@@ -248,6 +250,8 @@ test('preload request methods map only to the fixed desktop IPC allowlist', asyn
   const { api, calls } = load()
   const cases = [
     ['petConfigure', 'pet-configure', 'active'],
+    ['setAppearance', 'appearance-set', 'dark'],
+    ['getSystemAppearance', 'appearance-get', undefined],
     ['petEvent', 'pet-event', 'save'],
     ['rendererReady', 'renderer-ready', undefined],
     ['revealWorkspaceLibrary', 'workspace-reveal-library', { id: 'document' }],

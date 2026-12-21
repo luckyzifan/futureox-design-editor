@@ -41,7 +41,7 @@ function sketchAlignments(platform = 'darwin') {
   ]
 }
 
-export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, sendCommand }) {
+export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', sendCommand }) {
   // The Assets View tabs own their contextual keyboard shortcuts.
   const assetViewItems = sketchMenu ? [
     { label: 'Components', click: () => sendCommand('sketch-assets-symbols') },
@@ -73,6 +73,8 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
           click: item => { if (item) item.checked = figmaReview.annotations; sendCommand('figma-show-annotations') } },
         { label: 'Outlines', accelerator: platform === 'darwin' ? 'Shift+Command+O' : 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
         { label: 'Mask Outlines', click: () => sendCommand('toggle-mask-outlines') },
+        { label: 'Frame Outlines', click: () => sendCommand('toggle-frame-outlines') },
+        { label: 'Show Slices', click: () => sendCommand('toggle-show-slices') },
         { label: 'Accessibility Settings…', click: () => sendCommand('accessibility-settings') },
         { label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
           click: item => { if (item) item.checked = figmaPropertyLabels === true; sendCommand('toggle-property-labels') } },
@@ -81,6 +83,8 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Show Minimap', click: () => sendCommand('toggle-overview') },
         { label: 'Show Pixels on Zoom', click: () => sendCommand('toggle-pixel-preview') },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
+        { label: 'Minimize UI', accelerator: 'Shift+\\', registerAccelerator: false, click: () => sendCommand('minimize-ui') },
+        { label: 'Switch to Dev Mode', accelerator: 'Shift+D', registerAccelerator: false, click: () => sendCommand('toggle-dev-mode') },
         { type: 'separator' },
       ] : []),
       { label: 'Center Selection', click: () => sendCommand('center-selection') },
@@ -162,6 +166,14 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
       { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus', click: () => sendCommand('zoomIn') },
       { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => sendCommand('zoomOut') },
       { type: 'separator' },
+      {
+        label: 'Appearance',
+        submenu: [
+          { id: 'appearance-system', label: 'System Default', type: 'radio', checked: appearance === 'system', click: () => sendCommand('appearance-system') },
+          { id: 'appearance-light', label: 'Light', type: 'radio', checked: appearance === 'light', click: () => sendCommand('appearance-light') },
+          { id: 'appearance-dark', label: 'Dark', type: 'radio', checked: appearance === 'dark', click: () => sendCommand('appearance-dark') },
+        ],
+      },
       {
         label: 'Interface Scale',
         submenu: [
@@ -258,12 +270,18 @@ export function buildSketchMenus({
         { label: 'Fit', click: () => sendCommand('sketch-width-fit') },
         { label: 'Fill', click: () => sendCommand('sketch-width-fill') },
         { label: 'Relative', click: () => sendCommand('sketch-width-relative') },
+        { type: 'separator' },
+        { label: 'Size to Fit', click: () => sendCommand('fit-frame-width') },
+        { label: 'Size to Fill', click: () => sendCommand('size-to-fill-width') },
       ] },
       { label: 'Height', submenu: [
         { label: 'Fixed', click: () => sendCommand('sketch-height-fixed') },
         { label: 'Fit', click: () => sendCommand('sketch-height-fit') },
         { label: 'Fill', click: () => sendCommand('sketch-height-fill') },
         { label: 'Relative', click: () => sendCommand('sketch-height-relative') },
+        { type: 'separator' },
+        { label: 'Size to Fit', click: () => sendCommand('fit-frame-height') },
+        { label: 'Size to Fill', click: () => sendCommand('size-to-fill-height') },
       ] },
       { label: 'Create Component', accelerator: crossPlatformAccelerator('CmdOrCtrl+Y', 'CmdOrCtrl+Alt+K', platform), registerAccelerator: false, click: () => sendCommand('create-component') },
       { label: 'Component', submenu: [
@@ -629,14 +647,48 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
       { label: 'Italic', accelerator: 'CmdOrCtrl+I', registerAccelerator: false, click: () => sendCommand('text-italic') },
       { label: 'Underline', accelerator: 'CmdOrCtrl+U', registerAccelerator: false, click: () => sendCommand('text-underline') },
       { label: 'Strikethrough', accelerator: 'CmdOrCtrl+Shift+X', registerAccelerator: false, click: () => sendCommand('text-strikethrough') },
+      { label: 'Create Link', click: () => sendCommand('text-create-link') },
+      { type: 'separator' },
+      { label: 'Bulleted List', accelerator: 'CmdOrCtrl+Shift+8', registerAccelerator: false, click: () => sendCommand('text-bullet-list') },
+      { label: 'Numbered List', accelerator: 'CmdOrCtrl+Shift+7', registerAccelerator: false, click: () => sendCommand('text-numbered-list') },
       { type: 'separator' },
       { label: 'Text Align Left', click: () => sendCommand('text-align-left') },
       { label: 'Text Align Center', click: () => sendCommand('text-align-center') },
       { label: 'Text Align Right', click: () => sendCommand('text-align-right') },
+      { label: 'Text Align Justified', click: () => sendCommand('text-align-justify') },
+      { type: 'separator' },
+      { label: 'Text Align Top', click: () => sendCommand('text-align-top') },
+      { label: 'Text Align Middle', click: () => sendCommand('text-align-middle') },
+      { label: 'Text Align Bottom', click: () => sendCommand('text-align-bottom') },
+      { type: 'separator' },
+      { label: 'Case', submenu: [
+        { label: 'Original', click: () => sendCommand('text-case-none') },
+        { label: 'Uppercase', click: () => sendCommand('text-case-upper') },
+        { label: 'Lowercase', click: () => sendCommand('text-case-lower') },
+      ] },
+      { label: 'Adjust', submenu: [
+        { label: 'Increase Font Size', accelerator: 'CmdOrCtrl+Shift+.', registerAccelerator: false, click: () => sendCommand('increase-font-size') },
+        { label: 'Decrease Font Size', accelerator: 'CmdOrCtrl+Shift+,', registerAccelerator: false, click: () => sendCommand('decrease-font-size') },
+        { type: 'separator' },
+        { label: 'Increase Font Weight', click: () => sendCommand('increase-font-weight') },
+        { label: 'Decrease Font Weight', click: () => sendCommand('decrease-font-weight') },
+        { type: 'separator' },
+        { label: 'Increase Line Height', click: () => sendCommand('increase-line-height') },
+        { label: 'Decrease Line Height', click: () => sendCommand('decrease-line-height') },
+        { type: 'separator' },
+        { label: 'Increase Letter Spacing', click: () => sendCommand('increase-letter-spacing') },
+        { label: 'Decrease Letter Spacing', click: () => sendCommand('decrease-letter-spacing') },
+      ] },
+      { label: 'Text Direction', submenu: [
+        { label: 'Left to Right', click: () => sendCommand('text-direction-ltr') },
+        { label: 'Right to Left', click: () => sendCommand('text-direction-rtl') },
+      ] },
     ],
   }, {
     label: 'Arrange',
     submenu: [
+      { label: 'Round to Pixel', click: () => sendCommand('round-to-pixel') },
+      { type: 'separator' },
       { label: 'Bring to Front', accelerator: ']', registerAccelerator: false, click: () => sendCommand('bring-to-front') },
       { label: 'Bring Forward', accelerator: 'CmdOrCtrl+]', registerAccelerator: false, click: () => sendCommand('bring-forward') },
       { label: 'Send Backward', accelerator: 'CmdOrCtrl+[', registerAccelerator: false, click: () => sendCommand('send-backward') },
@@ -649,9 +701,18 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
       { label: 'Align Vertical Centers', accelerator: 'Alt+V', registerAccelerator: false, click: () => sendCommand('align-vertical-center') },
       { label: 'Align Bottom', accelerator: 'Alt+S', registerAccelerator: false, click: () => sendCommand('align-bottom') },
       { type: 'separator' },
+      { label: 'Tidy Up', click: () => sendCommand('tidy-up') },
+      { label: 'Pack Horizontal', click: () => sendCommand('pack-horizontal') },
+      { label: 'Pack Vertical', click: () => sendCommand('pack-vertical') },
+      { type: 'separator' },
       { label: 'Distribute Horizontal Spacing', click: () => sendCommand('distribute-horizontal') },
       { label: 'Distribute Vertical Spacing', click: () => sendCommand('distribute-vertical') },
-      { label: 'Tidy Up', click: () => sendCommand('tidy-up') },
+      { label: 'Distribute Left', click: () => sendCommand('distribute-left') },
+      { label: 'Distribute Horizontal Centers', click: () => sendCommand('distribute-horizontal-centers') },
+      { label: 'Distribute Right', click: () => sendCommand('distribute-right') },
+      { label: 'Distribute Top', click: () => sendCommand('distribute-top') },
+      { label: 'Distribute Vertical Centers', click: () => sendCommand('distribute-vertical-centers') },
+      { label: 'Distribute Bottom', click: () => sendCommand('distribute-bottom') },
     ],
   }, {
     label: 'Vector',

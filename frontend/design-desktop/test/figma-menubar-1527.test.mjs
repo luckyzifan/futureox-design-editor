@@ -313,7 +313,10 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
     const textLabels = top('Text').submenu.filter(item => item.label).map(item => item.label)
     assert.deepEqual(textLabels, [
       'Bold', 'Italic', 'Underline', 'Strikethrough',
+      'Create Link', 'Bulleted List', 'Numbered List',
       'Text Align Left', 'Text Align Center', 'Text Align Right',
+      'Text Align Justified', 'Text Align Top', 'Text Align Middle', 'Text Align Bottom',
+      'Case', 'Adjust', 'Text Direction',
     ])
 
     const arrangeLabels = top('Arrange').submenu.filter(item => item.label).map(item => item.label)

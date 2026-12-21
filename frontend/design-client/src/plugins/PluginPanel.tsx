@@ -40,6 +40,10 @@ const copy = {
     intro: '示例会在当前页面创建三个带标签的矩形。桌面版会扫描本机 plugins 文件夹。也可以手动加载含 manifest.json 的文件夹或 .zip / .figma 压缩包。',
     desktopUi: '插件界面在单独的沙箱窗口中打开。',
     webUi: '插件主程序已运行。插件界面窗口只在桌面版提供。',
+    uiNetworkBlocked: '本机离线沙箱策略已阻止插件界面访问外部网络资源。',
+    downloadRejected: '插件导出下载未通过安全校验或已失败，未保存文件。',
+    downloadCancelled: '已取消保存插件导出文件。',
+    downloadSaved: (name: string) => `已保存插件导出文件：${name}`,
     matrix: 'API 覆盖',
     coverageSummary: (supported: number, partial: number, unsupported: number) =>
       `API 覆盖：${supported} 项已支持、${partial} 项部分支持、${unsupported} 项未支持`,
@@ -122,6 +126,10 @@ const copy = {
     intro: 'The sample creates three labeled rectangles on the current page. The desktop app scans its local plugins folder. You can also load a folder with manifest.json or a .zip / .figma archive.',
     desktopUi: 'The plugin interface opens in its own sandboxed window.',
     webUi: 'The plugin main script ran. The plugin UI window is available in the desktop app.',
+    uiNetworkBlocked: 'Local sandbox policy blocked the plugin UI from accessing external network resources.',
+    downloadRejected: 'The plugin export download was rejected or failed; no file was saved.',
+    downloadCancelled: 'Plugin export save was cancelled.',
+    downloadSaved: (name: string) => `Saved plugin export: ${name}`,
     matrix: 'API coverage',
     coverageSummary: (supported: number, partial: number, unsupported: number) =>
       `API coverage: ${supported} supported, ${partial} partial, ${unsupported} unsupported`,
@@ -268,7 +276,11 @@ function formatPluginError(message: string, locale: 'zh-CN' | 'en'): string {
     'Plugin archive is missing manifest.json': '插件压缩包缺少 manifest.json',
     'Plugin source compilation cancelled': '已取消插件源码编译',
   }
-  return zh[message] ?? message
+  if (zh[message]) return zh[message]
+  if (/^Plugin UI is too large\b/i.test(message) || /exceeds the \d+ KiB plugin UI limit/i.test(message) || /Plugin UI exceeds \d+ UTF-8 bytes/i.test(message)) {
+    return '插件界面文件超过 512 KiB 大小限制。'
+  }
+  return message
 }
 
 /**
@@ -459,33 +471,66 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const lastMode = useRef(mode)
   const lastEditor = useRef(editor)
 
-  function stop() {
+  function stop(clearStatus = false) {
     generation.current += 1
-    if (promptResolveRef.current) {
-      const resolve = promptResolveRef.current
-      promptResolveRef.current = null
-      resolve({ cancelled: true })
-    }
-    setPromptState(null)
-    runAbort.current?.abort()
+    // Capture and clear every ref before invoking cleanup so a failure in
+    // QuickJS teardown or storage/drop cleanup can never leave the plugin
+    // running, the UI window open, or load buttons disabled (#4651, #4652).
+    const promptResolve = promptResolveRef.current
+    promptResolveRef.current = null
+    const abortController = runAbort.current
     runAbort.current = null
-    endStorage.current?.()
+    const releaseStorage = endStorage.current
     endStorage.current = null
-    unbindDrop.current?.()
+    const releaseDrop = unbindDrop.current
     unbindDrop.current = null
-    controller.current?.close()
+    const activeController = controller.current
     controller.current = null
+    const releaseListeners = unlisten.current
+    unlisten.current = null
     uiOpen.current = false
     uiState.current = null
-    unlisten.current?.()
-    unlisten.current = null
-    void desktop?.plugins?.closeUi?.()
+    if (promptResolve) {
+      try { promptResolve({ cancelled: true }) } catch {}
+    }
+    setPromptState(null)
+    try { abortController?.abort() } catch {}
+    try { releaseStorage?.() } catch {}
+    try { releaseDrop?.() } catch {}
+    try { activeController?.close() } catch {}
+    try { releaseListeners?.() } catch {}
+    try { void desktop?.plugins?.closeUi?.() } catch {}
     setPending(null)
     setCodegen([])
     setRunning(false)
+    if (clearStatus) {
+      setStatus('')
+    } else {
+      setStatus(current => (current === text.desktopUi || current === text.webUi ? '' : current))
+    }
   }
 
-  useEffect(() => stop, [desktop])
+  useEffect(() => () => { stop() }, [desktop])
+  useEffect(() => {
+    const offNotice = desktop?.plugins?.onUiNotice?.(notice => {
+      if (notice.kind === 'download-saved') {
+        setStatus(notice.filename ? text.downloadSaved(notice.filename) : text.downloadSaved('export'))
+        return
+      }
+      if (notice.kind === 'download-cancelled') {
+        setStatus(text.downloadCancelled)
+        return
+      }
+      if (notice.kind === 'download-rejected') {
+        setError(text.downloadRejected)
+        return
+      }
+      if (notice.kind === 'network-blocked') {
+        setWarnings(prev => prev.includes(text.uiNetworkBlocked) ? prev : [...prev, text.uiNetworkBlocked])
+      }
+    })
+    return () => { offNotice?.() }
+  }, [desktop, text])
   stopRef.current = stop
   useEffect(() => {
     if (lastMode.current === mode) return
@@ -804,7 +849,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           }
           deliverDrop(activePlugin, message.pluginDrop)
         })
-        const offClosed = plugins.onUiClosed(() => { if (token === generation.current) stop() })
+        const offClosed = plugins.onUiClosed(() => { if (token === generation.current) stop(true) })
         unlisten.current = () => { offMessage(); offDrop?.(); offClosed() }
       }
       setStatus(manifest.name)
@@ -872,6 +917,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             height: ui.height,
             title: ui.title,
             ...(!visible ? { visible: false } : {}),
+            ...(ui.themeColors ? { themeColors: true } : {}),
             ...(grant ? { grant } : {}),
           }).then(opened => {
             if (token !== generation.current) return
@@ -1529,7 +1575,6 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             <p>{text.none}</p>
             <div className="plugin-empty-actions">
               <button type="button" onClick={() => setRescan(value => value + 1)}>{text.rescan}</button>
-              <button type="button" disabled={running} onClick={() => void pickDesktopArchive()}>{text.archive}</button>
             </div>
           </div> : null}
           {warnings.map(warning => <p key={warning}>{warning}</p>)}
@@ -1585,7 +1630,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             }} />
           </div>
           <div className="dialog-footer-end">
-            <button type="button" disabled={!running} onClick={stop}>{text.stop}</button>
+            <button type="button" disabled={!running} onClick={() => stop(true)}>{text.stop}</button>
             <button type="button" className="plugin-panel-primary" disabled={running || mode === 'inspect'} onClick={() => void runSample()}>{text.sample}</button>
           </div>
         </footer>

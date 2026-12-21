@@ -123,17 +123,25 @@ async function dataUrl(blob: Blob) {
   return bytesToDataUrl(await readBlobBytes(blob), 'image/png')
 }
 
-/** Generate Sketch external clipboard representations (vector SVG + 2× PNG)
- * for normal ⌘C/⌘X so pasting into Keynote/Slack/Figma yields crisp vector
- * or 2× bitmap art while keeping internal `forma` lossless (#3146). */
+/** Generate cross-app clipboard representations (vector SVG + 2× PNG) for
+ * normal ⌘C/⌘X in both Figma and Sketch modes so pasting into Figma Desktop,
+ * Keynote, Slack, Preview, or browsers yields crisp vector or 2× bitmap art
+ * while keeping internal `forma` lossless (#3146, #4678). */
 export async function renderSketchClipboardRepresentations(
   doc: DesignDocument,
   pageId: string,
   selection: readonly string[],
 ): Promise<{ svg?: string; image?: string }> {
   if (!selection.length) return {}
-  const target = selection.length === 1 && doc.nodes[selection[0]]?.kind === 'slice'
+  const figmaMode = interfacePreference.getSnapshot().uiMode === 'figma'
+  const firstNode = doc.nodes[selection[0]]
+  const slice = selection.length === 1 && firstNode?.kind === 'slice'
     ? sliceExportTarget(doc, selection[0])
+    : undefined
+  const target = slice
+    ? (slice.kind === 'slice' && figmaSliceIncludesPageBackground(doc, firstNode, figmaMode)
+      ? { ...slice, includePageBackground: true }
+      : slice)
     : { kind: 'selection' as const, nodeIds: [...selection] }
   let svg: string | undefined
   let image: string | undefined
