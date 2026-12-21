@@ -3674,7 +3674,7 @@ export class Editor {
         const name = uiMode === 'sketch' && !mask ? (locale === 'en' ? 'Combined Shape' : '形状结合') : undefined
         const plan = prepareBooleanCreate(base, this.state.selection, { operation: booleanOperation, ...(name ? { name } : {}) }, { fresh: true }, 'existing-fill')
         if (mask && plan.wrap.ids.length < 2) throw new SelectionCommandError('invalid_params', 'Mask grouping requires at least two nodes')
-        const label = mask ? '创建蒙版' : booleanOperation ? booleanOperationLabel(booleanOperation) : kind === 'frame' ? (uiMode === 'sketch' ? '编组画框' : '创建选区画板') : '编组'
+        const label = mask ? '创建蒙版' : booleanOperation ? booleanOperationLabel(booleanOperation, locale) : kind === 'frame' ? (uiMode === 'sketch' ? '编组画框' : '创建选区画板') : '编组'
         return this.change(label, draft => {
           if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
             throw new SelectionCommandError('superseded', 'Selection owner changed before boolean grouping')
