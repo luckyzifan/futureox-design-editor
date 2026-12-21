@@ -1,14 +1,40 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { SlidersHorizontal, X } from 'lucide-react'
-import { defaultColorControls, effect, type ColorControls, type DesignNode, type Effect } from './model'
+import { GLASS_DEFAULT_TINT_OPACITY, defaultColorControls, effect, type ColorControls, type DesignNode, type Effect } from './model'
 import { NumberField } from './fields'
 import { ColorInput } from './ColorInput'
+import { splitColorAlpha, combineColorAlpha } from './ColorPickerPopover'
 import { UnitNumberField } from './UnitNumberField'
 import { AngleDial } from './AngleDial'
 import type { UiMode } from './interface-preference'
 import { usePropertyText } from './property-interface-messages'
 
 const sketchDepthScale = 16
+const sketchDepthMax = 100
+const figmaDepthMax = 1000
+
+const clampNumber = (value: number, min: number, max: number) =>
+  Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : min
+
+/** Sketch stores depth as a 0..1 optical unit (16 document px); Figma stores
+ * document px up to 1000. Clamp reads and writes to the active panel's range
+ * so cross-mode documents never show or emit an overflowing value. */
+export function glassDepthForDisplay(mode: UiMode, depth: number) {
+  const scale = mode === 'sketch' ? 100 / sketchDepthScale : 1
+  return clampNumber(depth * scale, 0, mode === 'sketch' ? sketchDepthMax : figmaDepthMax)
+}
+
+export function glassDepthForModel(mode: UiMode, shown: number) {
+  const scale = mode === 'sketch' ? 100 / sketchDepthScale : 1
+  return clampNumber(shown, 0, mode === 'sketch' ? sketchDepthMax : figmaDepthMax) / scale
+}
+
+/** Encode the editable tint alpha into the authored color string shared by
+ * every backend; opaque and transparent tints stay explicit user choices. */
+export function glassTintColor(color: string, alpha = GLASS_DEFAULT_TINT_OPACITY) {
+  const clamped = clampNumber(alpha, 0, 1)
+  return combineColorAlpha(color || '#ffffff', String(clamped * 100))
+}
 
 export function createGlassEffect(mode: UiMode): Effect {
   const preset = effect('glass')
@@ -112,6 +138,11 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
     { key: 'dispersion', label: '色散 %', factor: 100 },
   ] as const
   const frostLabel = mode === 'sketch' ? '模糊' : '磨砂'
+  const tintValue = glass.tintColor ?? glassTintColor(splitColorAlpha(fx.color || '#ffffff').color)
+  const tintParts = splitColorAlpha(tintValue)
+  const tintBase = tintParts.color
+  const tintOpacity = clampNumber(Number(tintParts.opacity), 0, 100)
+  const tintAlpha = tintOpacity / 100
   return <>
     <button ref={button} type="button" className="glass-settings-trigger"
       aria-haspopup="dialog" aria-expanded={expanded} aria-controls={id} aria-label={tr('玻璃设置')} title={tr('玻璃设置')}
@@ -136,7 +167,8 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
         {settings.map(setting => {
           const { key, label, factor } = setting
           const angle = key === 'lightAngle'
-          const distance = mode === 'figma' && key === 'depth'
+          const depth = key === 'depth'
+          const distance = mode === 'figma' && depth
           const field = <UnitNumberField key={key} label={tr(label)} historyLabel={label}
             unit={angle ? 'angle' : distance ? 'length' : key === 'lightIntensity' ? 'percent' : 'number'}
             unitScale={distance ? styleScale : 1}
@@ -144,8 +176,10 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
             sliderLabel={'sliderLabel' in setting ? setting.sliderLabel : undefined}
             sliderStep={mode === 'sketch' ? 'any' : undefined}
             sliderResetValue={'reset' in setting ? setting.reset : undefined}
-            value={glass[key] * factor} min={angle ? -360 : 0} max={distance ? 1000 : angle ? 360 : 100}
-            onChange={value => changeGlass(key, value / factor)}/>
+            value={depth ? glassDepthForDisplay(mode, glass.depth) : glass[key] * factor}
+            min={angle ? -360 : 0}
+            max={depth ? (mode === 'sketch' ? sketchDepthMax : figmaDepthMax) : angle ? 360 : 100}
+            onChange={value => changeGlass(key, depth ? glassDepthForModel(mode, value) : value / factor)}/>
           if (!angle) return field
           return <div key={key} className="angle-field-row">
             <AngleDial value={glass.lightAngle} zeroOffsetDeg={90} label={tr('光线角度旋钮')}
@@ -180,7 +214,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
                   if (material === 'clear') {
                     delete effect.glass.tintColor
                   } else if (material === 'tinted' && !effect.glass.tintColor) {
-                    effect.glass.tintColor = effect.color || '#ffffff'
+                    effect.glass.tintColor = glassTintColor(effect.color || '#ffffff')
                   }
                 })
               }}
@@ -191,15 +225,38 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
             </select>
           </label>
           {(glass.material ?? 'custom') !== 'clear' && (
-            <div data-testid="sketch-glass-tint">
+            <div data-testid="sketch-glass-tint" className="sketch-glass-tint">
               <ColorInput
                 label={locale === 'en' ? 'Glass tint' : '玻璃染色'}
-                value={glass.tintColor ?? fx.color ?? '#ffffff'}
-                onChange={color => onChange(effect => {
-                  if (!effect.glass) return
-                  effect.glass.tintColor = color
-                  effect.color = color
-                })}
+                value={tintBase}
+                opacity={tintAlpha}
+                onChange={(color, nextOpacity) => {
+                  const alpha = nextOpacity !== undefined && Number.isFinite(nextOpacity) ? nextOpacity : tintAlpha
+                  const tint = glassTintColor(color, alpha)
+                  onChange(effect => {
+                    if (!effect.glass) return
+                    effect.glass.tintColor = tint
+                    effect.color = tint
+                  })
+                }}
+              />
+              <NumberField
+                label={tr('染色不透明度 %')}
+                historyLabel="染色不透明度 %"
+                diagnosticFamily={2}
+                testId="sketch-glass-tint-opacity"
+                unit="percent"
+                min={0}
+                max={100}
+                value={tintOpacity}
+                onChange={value => {
+                  const tint = glassTintColor(tintBase, value / 100)
+                  onChange(effect => {
+                    if (!effect.glass) return
+                    effect.glass.tintColor = tint
+                    effect.color = tint
+                  })
+                }}
               />
             </div>
           )}
