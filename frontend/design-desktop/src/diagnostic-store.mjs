@@ -90,6 +90,9 @@ export function createDiagnosticStore({adapter, now = Date.now, random = () => g
     },
     snapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+    clear() {
+      records = []; dropped = 0; dirty = true; status = 'pending'; notify(); schedule()
+    },
     exportJSON: () => JSON.stringify({schema:1, exportedAt:now(), dropped, records}, null, 2),
   }
 }

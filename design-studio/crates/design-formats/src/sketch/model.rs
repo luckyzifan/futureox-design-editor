@@ -256,6 +256,7 @@ impl Layer {
 pub struct NativePage {
     archive_path: String,
     root: Layer,
+    dirty: bool,
 }
 impl NativePage {
     pub fn root(&self) -> &Layer {
@@ -272,7 +273,6 @@ pub struct Document {
     native_document: Value,
     pages: Vec<NativePage>,
     legacy_transparent_artboards: bool,
-    dirty_pages: HashSet<String>,
 }
 impl Document {
     pub fn from_sketch(bytes: &[u8]) -> Result<Self> {
@@ -333,6 +333,7 @@ impl Document {
                 pages.push(NativePage {
                     archive_path: path,
                     root,
+                    dirty: false,
                 });
             } else if reference.get("_class").and_then(Value::as_str) == Some("page") {
                 let inline_id = reference
@@ -356,6 +357,7 @@ impl Document {
                 pages.push(NativePage {
                     archive_path: path,
                     root,
+                    dirty: false,
                 });
             } else {
                 return Err(Error::Missing("page _ref".into()));
@@ -366,7 +368,6 @@ impl Document {
             native_document,
             pages,
             legacy_transparent_artboards,
-            dirty_pages: HashSet::new(),
         })
     }
     pub fn uses_legacy_transparent_artboards(&self) -> bool {
@@ -390,18 +391,14 @@ impl Document {
         self.pages.iter().find_map(|p| p.root.find(id))
     }
     fn layer_mut(&mut self, id: &str) -> Option<&mut Layer> {
-        let index = self
-            .pages
-            .iter()
-            .position(|page| page.root.find(id).is_some())?;
-        let path = self.pages[index].archive_path.clone();
-        self.dirty_pages.insert(path);
+        let index = self.pages.iter().position(|p| p.root.find(id).is_some())?;
+        self.pages[index].dirty = true;
         self.pages[index].root.find_mut(id)
     }
     pub fn to_sketch(&self) -> Result<Vec<u8>> {
         let mut overrides = BTreeMap::new();
         for page in &self.pages {
-            if !self.dirty_pages.contains(&page.archive_path) {
+            if !page.dirty {
                 continue;
             }
             // Preserve exact bytes for unedited JSON parts, including whitespace.

@@ -463,19 +463,22 @@ fn feed_curve_bits(scene: &GpuScene, node: &GpuNode, mut emit: impl FnMut(&[u8])
         }
     }
     let mut spread_rects: Vec<[i32; 4]> = Vec::new();
-    for fx in &node.effects {
-        if fx.visible {
-            let key = futureox_design_kernel::sketch_shadow_optics::spread_path_key(&node.id, fx);
-            if let Some(path) = scene.shadow_spread_paths.get(&key) {
-                if let Some(area) = &path.area {
-                    push(area.first, area.count);
+    if !scene.shadow_spread_paths.is_empty() {
+        for fx in &node.effects {
+            if fx.visible {
+                let key =
+                    futureox_design_kernel::sketch_shadow_optics::spread_path_key(&node.id, fx);
+                if let Some(path) = scene.shadow_spread_paths.get(&key) {
+                    if let Some(area) = &path.area {
+                        push(area.first, area.count);
+                    }
+                    spread_rects.push([
+                        path.rect.x,
+                        path.rect.y,
+                        path.rect.w as i32,
+                        path.rect.h as i32,
+                    ]);
                 }
-                spread_rects.push([
-                    path.rect.x,
-                    path.rect.y,
-                    path.rect.w as i32,
-                    path.rect.h as i32,
-                ]);
             }
         }
     }
@@ -877,7 +880,7 @@ fn tile_key(global: &Key, influence: &InfluenceIndex<'_>, node_keys: &[Key], til
 /// Split a presented full-frame buffer into per-tile cache entries.
 fn split_frame(
     tiles: &[Tile],
-    mut key_for: impl FnMut(usize, Tile) -> Key,
+    key_for: impl Fn(usize, &Tile) -> Key,
     width: u32,
     rgba: &[u8],
     linear: Option<&[f32]>,
@@ -897,7 +900,7 @@ fn split_frame(
         entries.insert(
             (tile.col, tile.row),
             CachedTile {
-                key: key_for(index, *tile),
+                key: key_for(index, tile),
                 rgba: tile_rgba,
                 linear: tile_linear,
             },
@@ -1181,13 +1184,12 @@ impl TileCache {
             return Ok(key);
         }
         let key = node_key_with_curves(node, &scratch[curve_bytes_start..])?;
-        self.witness_scratch = scratch;
-        self.remember(id, key);
+        self.remember(id, key, scratch);
         Ok(key)
     }
 
-    fn remember(&mut self, id: &str, key: Key) {
-        let Some(charge) = fingerprint_charge(id.len(), self.witness_scratch.len()) else {
+    fn remember(&mut self, id: &str, key: Key, mut scratch: Vec<u8>) {
+        let Some(charge) = fingerprint_charge(id.len(), scratch.len()) else {
             self.forget(id);
             return;
         };
@@ -1202,17 +1204,18 @@ impl TileCache {
         }
         self.fingerprint_bytes = self.fingerprint_bytes.saturating_sub(old) + charge;
         if let Some(entry) = self.fingerprints.get_mut(id) {
-            // Reuse existing String key & witness Vec allocation in place.
-            entry.witness.clear();
-            entry.witness.extend_from_slice(&self.witness_scratch);
+            // Swap the newly serialized bytes in and keep the old witness
+            // buffer as the next scratch allocation.
+            std::mem::swap(&mut entry.witness, &mut scratch);
             entry.key = key;
             entry.epoch = self.fingerprint_epoch;
             entry.charge = charge;
+            self.witness_scratch = scratch;
         } else {
             self.fingerprints.insert(
                 id.to_owned(),
                 NodeFingerprint {
-                    witness: self.witness_scratch.clone(),
+                    witness: scratch,
                     key,
                     epoch: self.fingerprint_epoch,
                     charge,
@@ -2076,10 +2079,13 @@ impl TileCache {
         };
 
         if full_frame {
-            debug_assert_eq!(dirty.len(), tiles.len());
             self.entries = split_frame(
                 &tiles,
-                |index, _| dirty[index].1,
+                |index, tile| {
+                    let (key_tile, key) = &dirty[index];
+                    debug_assert_eq!((key_tile.col, key_tile.row), (tile.col, tile.row));
+                    *key
+                },
                 options.width,
                 &rgba,
                 linear.as_deref(),
@@ -2171,6 +2177,9 @@ impl TileCache {
     }
 
     /// Stitch cached and freshly presented tiles into frame buffers.
+    /// `tiles` always comes from `tiles_for`, whose row-major complete
+    /// partition lets row slices append directly without zero-filling the
+    /// whole frame first.
     fn assemble(
         &self,
         tiles: &[Tile],
@@ -2179,33 +2188,48 @@ impl TileCache {
         fresh: &TileFrames,
         managed: bool,
     ) -> (Vec<u8>, Option<Vec<f32>>) {
-        let mut rgba = vec![0u8; width as usize * height as usize * 4];
-        let mut linear = managed.then(|| vec![0f32; width as usize * height as usize * 4]);
-        for tile in tiles {
-            let address = (tile.col, tile.row);
-            let (bytes, values) = match fresh.get(&address) {
-                Some(presented) => (presented.0.as_slice(), presented.1.as_deref()),
-                None => {
-                    let entry = self
-                        .entries
-                        .get(&address)
-                        .expect("tile either fresh or cached");
-                    (entry.rgba.as_slice(), entry.linear.as_deref())
-                }
-            };
-            for row in 0..tile.rect.h as usize {
-                let src = row * tile.rect.w as usize * 4;
-                let dst =
-                    ((tile.rect.y as usize + row) * width as usize + tile.rect.x as usize) * 4;
-                rgba[dst..dst + tile.rect.w as usize * 4]
-                    .copy_from_slice(&bytes[src..src + tile.rect.w as usize * 4]);
-                if let Some(out) = linear.as_mut() {
-                    let values = values.expect("managed frames keep linear bytes per tile");
-                    out[dst..dst + tile.rect.w as usize * 4]
-                        .copy_from_slice(&values[src..src + tile.rect.w as usize * 4]);
+        let sources: Vec<_> = tiles
+            .iter()
+            .map(|tile| {
+                let address = (tile.col, tile.row);
+                let (bytes, values) = match fresh.get(&address) {
+                    Some(presented) => (presented.0.as_slice(), presented.1.as_deref()),
+                    None => {
+                        let entry = self
+                            .entries
+                            .get(&address)
+                            .expect("tile either fresh or cached");
+                        (entry.rgba.as_slice(), entry.linear.as_deref())
+                    }
+                };
+                (tile, bytes, values)
+            })
+            .collect();
+        let bytes_len = width as usize * height as usize * 4;
+        let mut rgba = Vec::with_capacity(bytes_len);
+        let mut linear = managed.then(|| Vec::with_capacity(bytes_len));
+        let mut next = 0;
+        while next < sources.len() {
+            let row = sources[next].0.row;
+            let start = next;
+            while next < sources.len() && sources[next].0.row == row {
+                next += 1;
+            }
+            let group = &sources[start..next];
+            for row_in_tile in 0..group[0].0.rect.h as usize {
+                for &(tile, bytes, values) in group {
+                    let row_bytes = tile.rect.w as usize * 4;
+                    let src = row_in_tile * row_bytes;
+                    rgba.extend_from_slice(&bytes[src..src + row_bytes]);
+                    if let Some(out) = linear.as_mut() {
+                        let values = values.expect("managed frames keep linear bytes per tile");
+                        out.extend_from_slice(&values[src..src + row_bytes]);
+                    }
                 }
             }
         }
+        debug_assert_eq!(rgba.len(), bytes_len);
+        debug_assert_eq!(linear.as_ref().map(Vec::len), managed.then_some(bytes_len));
         (rgba, linear)
     }
 }

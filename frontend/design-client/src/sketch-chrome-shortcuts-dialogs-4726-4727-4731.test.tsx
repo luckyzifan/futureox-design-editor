@@ -197,6 +197,28 @@ test('#4731b the find/replace opacity input explains non-numeric and out-of-rang
   expect(alerts().some(text => text.includes('Opacity must be a number from 0 to 100.'))).toBe(true)
 })
 
+test('#4860 Enter applies Sketch find and replace color', async () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch' })
+  const doc = blank('Find color enter')
+  doc.schemaVersion = 38
+  const layer = node('rectangle', 0, 0, 20, 20)
+  layer.fills = [paint('#00aa88')]
+  doc.nodes[layer.id] = layer
+  doc.pages[0].children = [layer.id]
+  editor = new Editor(doc)
+  editor.select([layer.id])
+  mount()
+  const close = vi.fn()
+  await render(<SketchFindColor editor={editor} doc={editor.state.doc} close={close} />)
+  const replaceColor = document.body.querySelector<HTMLInputElement>('input[aria-label="替换为颜色"]')!
+  await type(replaceColor, '#0000ff')
+  const dialog = document.body.querySelector<HTMLElement>('[role="dialog"].sketch-find-color')!
+  expect(dialog.querySelector('[role="status"]')?.textContent).toContain('将更改 1 处')
+  await act(async () => { dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(editor.state.doc.nodes[layer.id].fills[0].color).toBe('#0000ff')
+})
+
 test('#4727a the Document Settings fonts tab follows the live selection', async () => {
   const doc = blank('Doc settings')
   const text = node('text', 0, 0, 120, 24)

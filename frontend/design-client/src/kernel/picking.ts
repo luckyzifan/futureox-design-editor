@@ -29,7 +29,7 @@ import {
 } from '../generated/design-kernel/design_kernel'
 import { initializeKernelModule, validateKernelDocument, kernelModuleResourceIdentity, kernelResourceSha256 } from './module'
 import { documentStage, DocumentStage } from '../document-lifecycle-diagnostics'
-import { admitDocumentSync, admitDocumentJsonSync } from '../document-admission'
+import { admitDocumentSync, admitDocumentJsonSync, admittedDocumentJson } from '../document-admission'
 import { InitializationGate, readKernelAsset } from './initialization'
 import { loadKernelResourcePair } from './kernel-resources'
 import type { DesignNode, Point, DesignDocument, Bounds, Matrix, VectorGeometry } from '../model'
@@ -430,6 +430,7 @@ export function kernelScaleGeometry(geometry: NonNullable<DesignNode['vectorGeom
 }
 const initialization = new InitializationGate()
 const cache = new WeakMap<DesignNode, string>()
+const textPathJsonCache = new WeakMap<DesignNode, string>()
 const boundsCache = new WeakMap<DesignNode, { key: string; value: Bounds | null }>()
 const textInkBoundsCache = new WeakMap<DesignNode, { key: string; epoch: object; value: Bounds | null }>()
 const geometryCache = new WeakMap<DesignNode, string>()
@@ -440,6 +441,7 @@ const layoutWire = new WeakMap<DesignDocument, string>()
 const certifiedPreparedJson = new WeakMap<DesignDocument, () => string | undefined>()
 export function invalidateGeometry(n: DesignNode) {
   cache.delete(n)
+  textPathJsonCache.delete(n)
   boundsCache.delete(n)
   textInkBoundsCache.delete(n)
   geometryCache.delete(n)
@@ -879,6 +881,16 @@ function prepareAdmittedDocument(original: DesignDocument, captureValidatedJson?
     schemaVersion: Math.max(2, original.schemaVersion) as DesignDocument['schemaVersion'],
     rasterProfile: original.rasterProfile || (original.colorManagement ? 'figma' : 'analytic'),
   }))
+  if (designSystem === original.designSystem &&
+      Math.max(2, original.schemaVersion) === original.schemaVersion &&
+      (original.rasterProfile || (original.colorManagement ? 'figma' : 'analytic')) === original.rasterProfile) {
+    const admitted = admittedDocumentJson(original)
+    const keys = Object.keys(prepared) as (keyof DesignDocument)[]
+    if (admitted !== undefined && keys.length === Object.keys(original).length &&
+        keys.every(key => Object.hasOwn(original, key) && Object.is(original[key], prepared[key]))) {
+      layoutWire.set(prepared, admitted)
+    }
+  }
   // Reject an invalid derived offset before adopting a persisted/imported scene.
   // Otherwise the first synchronous bounds/selection query can tear down React.
   documentStage(DocumentStage.derivedValidation, () => {
@@ -1739,10 +1751,15 @@ export function kernelHitWorld(
   if (!ready) return false
   try {
     if (n.textPath && layoutEngine) {
+      let json = textPathJsonCache.get(n)
+      if (!json) {
+        json = JSON.stringify(n)
+        textPathJsonCache.set(n, json)
+      }
       const binEngine = layoutEngine as BinaryVectorEngine
       if (typeof binEngine.text_hit_device_f64 === 'function') {
         return binEngine.text_hit_device_f64(
-          JSON.stringify(n),
+          json,
           matrix[0] * zoom,
           matrix[1] * zoom,
           matrix[2] * zoom,
@@ -1755,7 +1772,7 @@ export function kernelHitWorld(
         )
       }
       return JSON.parse(
-        layoutEngine.text_geometry(JSON.stringify(n), deviceHitMatrix(point, matrix, zoom), 0, 0, tolerance),
+        layoutEngine.text_geometry(json, deviceHitMatrix(point, matrix, zoom), 0, 0, tolerance),
       ).hit
     }
     return callHitDevice(hitNodeJson(n), point, matrix, zoom, tolerance)

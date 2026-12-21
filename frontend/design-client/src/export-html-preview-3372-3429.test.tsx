@@ -262,9 +262,12 @@ test('#3428 ExportPanel custom-region canvas slice constrains HTML preview, clip
   const root = await renderPanel(<ExportPanel editor={editor} onClose={() => {}} />)
   try {
     await act(async () => { targetRadio('自定义区域').click() })
-    const sliceSelect = document.querySelector<HTMLSelectElement>('[aria-label="选择画布切片"]')!
-    expect(sliceSelect).toBeTruthy()
-    await changeSelect(sliceSelect, slice.id)
+    const sliceTrigger = document.querySelector<HTMLButtonElement>('button[aria-label="选择画布切片"]')!
+    expect(sliceTrigger).toBeTruthy()
+    await act(async () => { sliceTrigger.click() })
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="选择画布切片"] [role="option"][data-value="${slice.id}"]`)!.click()
+    })
 
     await act(async () => { buttonByText('预览 HTML').click() })
     const iframe = document.querySelector('iframe')!

@@ -341,6 +341,7 @@ export function RoutingPrivacySection({
   const [customSecretsInput, setCustomSecretsInput] = useState('')
   const [clearCustomSecrets, setClearCustomSecrets] = useState(false)
   const [allowlistInput, setAllowlistInput] = useState('')
+  const [clearAllowlist, setClearAllowlist] = useState(false)
   const [saving, setSaving] = useState(false)
   const [testInput, setTestInput] = useState(() =>
     locale === 'en'
@@ -422,7 +423,7 @@ export function RoutingPrivacySection({
             kindActions: config.privacy.kindActions,
             ...(customSecrets.length ? { appendCustomSecrets: customSecrets } : {}),
             ...(clearCustomSecrets ? { customSecrets: [] } : {}),
-            ...(allowlist.length ? { allowlist } : {}),
+            ...(clearAllowlist || allowlist.length ? { allowlist } : {}),
           },
         },
         desktop,
@@ -434,6 +435,8 @@ export function RoutingPrivacySection({
         setAutoCompactDraft(String(res.config.autoCompactTokens))
         setCustomSecretsInput('')
         setClearCustomSecrets(false)
+        setAllowlistInput('')
+        setClearAllowlist(false)
         onNotify('status', tr('已保存网关路由与外发隐私保护配置（仅存于本机）。'))
       }
     } finally {
@@ -728,6 +731,16 @@ export function RoutingPrivacySection({
             disabled={saving}
           />
           <span>{tr("保存时清空已登记的自定义敏感词（仅保留本次新增）")}</span>
+        </label>
+        <label className="nomi-inline-check">
+          <input
+            type="checkbox"
+            aria-label={tr("清空已登记的脱敏白名单")}
+            checked={clearAllowlist}
+            onChange={e => setClearAllowlist(e.target.checked)}
+            disabled={saving}
+          />
+          <span>{tr("保存时清空已登记的脱敏白名单（仅保留本次新增）")}</span>
         </label>
 
         <div className="nomi-privacy-tester">
@@ -1703,6 +1716,12 @@ export function MemorySection({
             placeholder={tr("搜索记忆关键词…")}
             value={query}
             onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.key !== 'Escape' || !query) return
+              e.preventDefault()
+              e.stopPropagation()
+              setQuery('')
+            }}
           />
         </div>
 

@@ -85,37 +85,64 @@ pub(crate) fn fig_collection_modes(record: &Value) -> FigCollectionModes {
 }
 
 pub(super) fn normalize_mask_runs(doc: &mut Document) -> Result<(), Error> {
-    let parents: Vec<_> = doc
-        .nodes
-        .keys()
-        .map(|id| (id.clone(), false))
-        .chain(doc.pages.iter().map(|page| (page.id.clone(), true)))
-        .collect();
-    for (id, page) in parents {
-        let page_index = page.then(|| doc.pages.iter().position(|page| page.id == id).unwrap());
-        let children = if let Some(index) = page_index {
-            &doc.pages[index].children
-        } else {
-            &doc.nodes[&id].children
+    struct Pending {
+        id: String,
+        page_index: Option<usize>,
+        indices: Vec<u32>,
+    }
+    let mut pending: Vec<Pending> = Vec::new();
+    {
+        let consider = |id: &str,
+                        page_index: Option<usize>,
+                        children: &[String],
+                        pending: &mut Vec<Pending>|
+         -> Result<(), Error> {
+            if children.is_empty()
+                || !children
+                    .iter()
+                    .any(|id| doc.nodes.get(id).is_some_and(|n| n.mask && n.visible))
+            {
+                return Ok(());
+            }
+            let flags: Vec<u8> = children
+                .iter()
+                .map(|id| {
+                    u8::from(
+                        doc.nodes
+                            .get(id)
+                            .is_some_and(|node| node.mask && node.visible),
+                    )
+                })
+                .collect();
+            let indices = crate::fig_geometry::mask_suffixes(&flags).map_err(Error::Malformed)?;
+            let Some(first) = indices.last() else {
+                return Ok(());
+            };
+            if page_index.is_none() && indices.len() == 1 && *first == 0 {
+                return Ok(());
+            }
+            pending.push(Pending {
+                id: id.to_owned(),
+                page_index,
+                indices,
+            });
+            Ok(())
         };
-        let flags: Vec<u8> = children
-            .iter()
-            .map(|id| {
-                u8::from(
-                    doc.nodes
-                        .get(id)
-                        .is_some_and(|node| node.mask && node.visible),
-                )
-            })
-            .collect();
-        let indices = crate::fig_geometry::mask_suffixes(&flags).map_err(Error::Malformed)?;
-        let Some(first) = indices.last().map(|index| *index as usize) else {
-            continue;
-        };
-        if !page && indices.len() == 1 && first == 0 {
-            continue;
+        for (id, node) in &doc.nodes {
+            consider(id, None, &node.children, &mut pending)?;
         }
-        if !page
+        for (index, page) in doc.pages.iter().enumerate() {
+            consider(&page.id, Some(index), &page.children, &mut pending)?;
+        }
+    }
+    for Pending {
+        id,
+        page_index,
+        indices,
+    } in pending
+    {
+        let first = *indices.last().unwrap() as usize;
+        if page_index.is_none()
             && (doc.nodes[&id].boolean_operation.is_some()
                 || doc.nodes[&id]
                     .layout
@@ -135,17 +162,17 @@ pub(super) fn normalize_mask_runs(doc: &mut Document) -> Result<(), Error> {
             );
             continue;
         }
-        let length = children.len();
         let (width, height, children) = if let Some(index) = page_index {
             (1., 1., std::mem::take(&mut doc.pages[index].children))
         } else {
-            let (width, height) = {
-                let parent = &doc.nodes[&id];
-                (parent.width, parent.height)
-            };
-            let children = std::mem::take(&mut doc.nodes.get_mut(&id).unwrap().children);
-            (width, height, children)
+            let parent = doc.nodes.get_mut(&id).unwrap();
+            (
+                parent.width,
+                parent.height,
+                std::mem::take(&mut parent.children),
+            )
         };
+        let length = children.len();
         let mut source = children.into_iter();
         let mut scoped: Vec<_> = source.by_ref().take(first).collect();
         let mut masks = indices
@@ -177,12 +204,8 @@ pub(super) fn normalize_mask_runs(doc: &mut Document) -> Result<(), Error> {
             scoped.push(key.clone());
             doc.nodes.insert(key, group);
         }
-        if page {
-            doc.pages
-                .iter_mut()
-                .find(|page| page.id == id)
-                .unwrap()
-                .children = scoped;
+        if let Some(index) = page_index {
+            doc.pages[index].children = scoped;
         } else {
             doc.nodes.get_mut(&id).unwrap().children = scoped;
         }
@@ -1153,12 +1176,13 @@ pub fn document_from_canvas_generated(
             }
         }
     }
-    let brush_targets: Vec<(String, Value)> = records
+    let brush_targets: Vec<&String> = records
         .iter()
         .filter(|(_, record)| record.get("strokeBrushGuid").is_some())
-        .map(|(id, record)| (id.clone(), record.clone()))
+        .map(|(id, _)| id)
         .collect();
-    for (id, record) in &brush_targets {
+    for id in brush_targets {
+        let record = &records[id];
         let brush_id = record.get("strokeBrushGuid").map(guid_string);
         let brush_pair = brush_id
             .as_ref()

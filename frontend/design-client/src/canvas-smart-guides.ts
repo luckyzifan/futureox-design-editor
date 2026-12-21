@@ -197,7 +197,7 @@ export function smartGuideTargets(
     if (!first) first = entry
     else if (entry.parent !== first.parent) sharedSourceParent = false
   }
-  const parentId = ids.length === 1 && first?.depth ? first.parent : undefined
+  const parentId = first?.depth && sharedSourceParent ? first.parent : undefined
   const sources = spacing && first ? sourceSet : undefined
   const spacingTargets: Bounds[] | undefined = sources ? [] : undefined
   const filterPeers = peerOnly && !!first && sharedSourceParent

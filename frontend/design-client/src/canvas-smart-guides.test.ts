@@ -236,8 +236,10 @@ test('movingSubtreeIds reproduces the ancestor-chain filters exactly on random t
         const targets = smartGuideTargets(rows, ids, originalIds, true)
         expect(targets.siblings).toEqual(expected.others.map(entry => entry.bounds))
         expect(targets.excluded).toEqual(expected.moving)
-        expect(targets.parent).toEqual(ids.length === 1
-          ? entries.find(entry => entry.id === movingEntry?.ancestors.at(-1))?.bounds : undefined)
+        const sourceEntries = entries.filter(entry => new Set(originalIds.length ? originalIds : ids).has(entry.id))
+        const sharedSourceParent = sourceEntries.length > 0 && sourceEntries.every(entry => entry.parent === sourceEntries[0].parent)
+        expect(targets.parent).toEqual(sharedSourceParent
+          ? entries.find(entry => entry.id === sourceEntries[0]?.parent)?.bounds : undefined)
         expect(targets.spacingTargets).toEqual(spacingTargetsOf(entries, expected.others, movingEntry, originalIds)?.map(entry => entry.bounds))
       }
     }
@@ -308,4 +310,27 @@ test('layout grid column boundaries join smart-guide snapping as zero-width targ
   const uniform = layoutGridSnapTargets(doc, [frame.id])
   expect(uniform.some(target => target.width === 0 && target.height === 200)).toBe(true)
   expect(uniform.some(target => target.height === 0 && target.width === 300)).toBe(true)
+})
+
+
+test('Sketch multi-selection snaps to its shared parent frame and ignores mixed parents', () => {
+  const frame = node('frame', 100, 50, 300, 200)
+  const first = node('rectangle', 120, 80, 40, 40)
+  const second = node('rectangle', 220, 80, 40, 40)
+  const other = node('rectangle', 500, 80, 40, 40)
+  first.transform = [1, 0, 0, 1, 120, 80]
+  second.transform = [1, 0, 0, 1, 220, 80]
+  other.transform = [1, 0, 0, 1, 500, 80]
+  frame.children = [first.id, second.id]
+  const rows: { id: string; parent: string; depth: number; bounds: Bounds }[] = [
+    { id: frame.id, parent: 'page', depth: 0, bounds: { x: 100, y: 50, width: 300, height: 200 } },
+    { id: first.id, parent: frame.id, depth: 1, bounds: { x: 120, y: 80, width: 40, height: 40 } },
+    { id: second.id, parent: frame.id, depth: 1, bounds: { x: 220, y: 80, width: 40, height: 40 } },
+    { id: other.id, parent: 'page', depth: 0, bounds: { x: 500, y: 80, width: 40, height: 40 } },
+  ]
+  const shared = smartGuideTargets(rows, [first.id, second.id], undefined, true, true)
+  expect(shared.parent).toEqual(rows[0].bounds)
+  expect(shared.siblings).toEqual([])
+  const mixed = smartGuideTargets(rows, [first.id, other.id], undefined, true, true)
+  expect(mixed.parent).toBeUndefined()
 })

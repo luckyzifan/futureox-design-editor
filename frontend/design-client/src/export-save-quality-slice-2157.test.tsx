@@ -142,11 +142,11 @@ test('ExportPanel routes desktop single/folder saves to native dialogs, shows ma
     // Switch to custom region / slice target: canvas slice selector & group-contents-only appear
     const sliceRadio = [...document.querySelectorAll<HTMLInputElement>('input[name="export-target"]')][2]
     await act(async () => { sliceRadio.click() })
-    const sliceSelect = document.querySelector<HTMLSelectElement>('select[aria-label="选择画布切片"]')!
-    expect(sliceSelect).toBeTruthy()
+    const sliceTrigger = document.querySelector<HTMLButtonElement>('button[aria-label="选择画布切片"]')!
+    expect(sliceTrigger).toBeTruthy()
+    await act(async () => { sliceTrigger.click() })
     await act(async () => {
-      sliceSelect.value = slice.id
-      sliceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="选择画布切片"] [role="option"][data-value="${slice.id}"]`)!.click()
     })
     const groupOnly = document.querySelector<HTMLInputElement>('input[aria-label="仅导出组内内容"]')!
     expect(groupOnly).toBeTruthy()

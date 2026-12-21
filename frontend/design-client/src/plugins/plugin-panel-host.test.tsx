@@ -366,3 +366,109 @@ test('closing the plugin UI during async startup stops the run and releases list
   expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'AfterUiClosed')).toBe(false)
   expect(document.querySelector('[role="alert"]')?.textContent ?? '').toBe('')
 })
+
+test('#4879 loading a plugin folder refreshes the installed list and can run the installed plugin again', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const grant = '00000000-0000-4000-8000-000000000487'
+  const manifest = JSON.stringify({
+    name: 'Folder Local', id: 'local.folder.4879', api: '1.0.0', main: 'code.js', editorType: ['figma'],
+  })
+  let installed = false
+  let listCalls = 0
+  const reads: unknown[] = []
+  const desktop = {
+    plugins: {
+      list: async () => {
+        listCalls += 1
+        return { status: 'ok' as const, plugins: installed ? [{ grant, manifestText: manifest }] : [] }
+      },
+      pick: async () => {
+        installed = true
+        return { status: 'ok' as const, grant, manifestText: manifest, displayName: 'Folder Local' }
+      },
+      read: async (value: unknown) => {
+        reads.push(value)
+        return {
+          status: 'ok' as const,
+          files: { 'code.js': "figma.createRectangle().name = 'FolderRun'; figma.closePlugin('Folder run done')" },
+        }
+      },
+      closeUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {},
+      onUiClosed: () => () => {},
+      onLaunch: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  await act(async () => {
+    root.render(<PluginPanel editor={editor} desktop={desktop} onClose={() => {}} />)
+  })
+  await act(async () => { await vi.waitFor(() => expect(listCalls).toBeGreaterThanOrEqual(1)) })
+  const load = [...document.querySelectorAll('button')].find(button => button.textContent === 'Load plugin folder…')
+  expect(load).toBeTruthy()
+  await act(async () => { load!.click() })
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(reads).toHaveLength(1)
+      expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'FolderRun')).toBe(true)
+      expect(document.body.textContent).toContain('Folder Local')
+      expect(document.querySelectorAll('.plugin-local-list li')).toHaveLength(1)
+    }, { timeout: 20_000 })
+  })
+  expect(listCalls).toBeGreaterThanOrEqual(2)
+  expect(reads[0]).toEqual({ grant, paths: ['code.js'] })
+  await act(async () => {
+    await vi.waitFor(() => {
+      const run = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run') as HTMLButtonElement | undefined
+      expect(run?.disabled).toBe(false)
+    }, { timeout: 20_000 })
+  })
+  const run = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run')
+  expect(run).toBeTruthy()
+  await act(async () => { run!.click() })
+  await act(async () => {
+    await vi.waitFor(() => expect(reads).toHaveLength(2), { timeout: 20_000 })
+  })
+  expect(reads[1]).toEqual({ grant, paths: ['code.js'] })
+})
+
+test('#4879 folder install errors and success status use localized copy', async () => {
+  interfacePreference.set({ locale: 'zh-CN' })
+  const grant = '00000000-0000-4000-8000-000000000488'
+  const manifest = JSON.stringify({
+    name: '本地文件夹插件', id: 'local.folder.err', api: '1.0.0', main: 'code.js', editorType: ['figma'],
+  })
+  let shouldFail = true
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [] }),
+      pick: async () => shouldFail
+        ? { status: 'error' as const, code: 'PLUGIN_INSTALL_INVALID', message: 'unsafe /private/secret detail' }
+        : { status: 'ok' as const, grant, manifestText: manifest, displayName: '本地文件夹插件' },
+      read: async () => ({ status: 'error' as const, code: 'PLUGIN_GRANT', message: '测试停止' }),
+      closeUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {},
+      onUiClosed: () => () => {},
+      onLaunch: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  await act(async () => {
+    root.render(<PluginPanel editor={editor} desktop={desktop} onClose={() => {}} />)
+  })
+  const load = () => [...document.querySelectorAll('button')].find(button => button.textContent === '加载插件文件夹…')
+  expect(load()).toBeTruthy()
+  await act(async () => { load()!.click() })
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="alert"]')?.textContent).toBe('所选文件夹不是有效的插件，未安装插件，已有插件保持不变。')
+    })
+  })
+  expect(document.body.textContent).not.toContain('/private/secret')
+
+  shouldFail = false
+  await act(async () => { load()!.click() })
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('已安装插件：本地文件夹插件')
+    })
+  })
+})

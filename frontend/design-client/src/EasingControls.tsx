@@ -175,8 +175,7 @@ export function EasingControls({
             y={toSvgY(1)}
             width={PLOT_W}
             height={toSvgY(0) - toSvgY(1)}
-            fill="none"
-            stroke="#e5e7eb"
+            className="animation-curve-frame"
             strokeWidth="1"
           />
           <line
@@ -184,7 +183,7 @@ export function EasingControls({
             y1={toSvgY(0)}
             x2={toSvgX(1)}
             y2={toSvgY(1)}
-            stroke="#d1d5db"
+            className="animation-curve-diagonal"
             strokeDasharray="3 3"
             strokeWidth="1"
           />
@@ -193,7 +192,7 @@ export function EasingControls({
             y1={toSvgY(1)}
             x2={toSvgX(1)}
             y2={toSvgY(1)}
-            stroke="#cbd5e1"
+            className="animation-curve-baseline"
             strokeDasharray="2 2"
             strokeWidth="1"
           />
@@ -204,7 +203,7 @@ export function EasingControls({
                 y1={toSvgY(0)}
                 x2={toSvgX(active.x1)}
                 y2={toSvgY(active.y1)}
-                stroke="#94a3b8"
+                className="animation-curve-handle-line"
                 strokeWidth="1.25"
               />
               <line
@@ -212,30 +211,27 @@ export function EasingControls({
                 y1={toSvgY(1)}
                 x2={toSvgX(active.x2)}
                 y2={toSvgY(active.y2)}
-                stroke="#94a3b8"
+                className="animation-curve-handle-line"
                 strokeWidth="1.25"
               />
             </>
           )}
           <path
             d={pathD}
-            fill="none"
-            stroke="#2563eb"
+            className="animation-curve-path"
             strokeWidth="2"
             data-testid="easing-curve-path"
           />
-          <circle cx={toSvgX(0)} cy={toSvgY(0)} r="3" fill="#475569" />
-          <circle cx={toSvgX(1)} cy={toSvgY(1)} r="3" fill="#475569" />
+          <circle cx={toSvgX(0)} cy={toSvgY(0)} r="3" className="animation-curve-anchor" />
+          <circle cx={toSvgX(1)} cy={toSvgY(1)} r="3" className="animation-curve-anchor" />
           {isCubic(active) && (
             <>
               <circle
                 cx={toSvgX(active.x1)}
                 cy={toSvgY(active.y1)}
                 r="5.5"
-                fill="#ffffff"
-                stroke="#2563eb"
                 strokeWidth="2"
-                className="animation-curve-handle"
+                className="animation-curve-handle animation-curve-knob"
                 data-testid="easing-handle-p1"
                 role="slider"
                 tabIndex={0}
@@ -260,10 +256,8 @@ export function EasingControls({
                 cx={toSvgX(active.x2)}
                 cy={toSvgY(active.y2)}
                 r="5.5"
-                fill="#ffffff"
-                stroke="#0f766e"
                 strokeWidth="2"
-                className="animation-curve-handle"
+                className="animation-curve-handle animation-curve-knob-secondary"
                 data-testid="easing-handle-p2"
                 role="slider"
                 tabIndex={0}

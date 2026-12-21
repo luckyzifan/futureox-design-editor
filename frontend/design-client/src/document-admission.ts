@@ -4,6 +4,11 @@ import { validateDocument, type DesignDocument } from './model'
 import { documentStage, DocumentStage } from './document-lifecycle-diagnostics'
 import { initializeKernelModule, validateKernelDocument } from './kernel/module'
 
+const admittedJsonByDocument = new WeakMap<DesignDocument, string>()
+export function admittedDocumentJson(document: DesignDocument): string | undefined {
+  return admittedJsonByDocument.get(document)
+}
+
 function captureDocument(value: unknown) {
   validateDocument(value)
   const json = serializeDocumentJson(value)
@@ -11,6 +16,7 @@ function captureDocument(value: unknown) {
   // Use the exact serialized snapshot validated by Rust, never a caller-owned
   // object which can change while module initialization or storage is awaited.
   const document = validateDocument(parseDocumentJson(json))
+  admittedJsonByDocument.set(document, json)
   return { json, document }
 }
 
@@ -47,6 +53,15 @@ function isJsonRoundtripStable(value: unknown): boolean {
     if (typeof current === 'number') {
       if (!Number.isFinite(current) || Object.is(current, -0)) return false
     } else if (current !== null && typeof current === 'object') {
+      if (Array.isArray(current)) {
+        for (let i = 0; i < current.length; i++) {
+          const child = current[i]
+          if (typeof child === 'number') {
+            if (!Number.isFinite(child) || Object.is(child, -0)) return false
+          } else if (child !== null && typeof child === 'object') pending.push(child)
+        }
+        continue
+      }
       for (const key in current) if (Object.hasOwn(current, key)) {
         const child = (current as Record<string, unknown>)[key]
         if (typeof child === 'number') {
@@ -89,6 +104,7 @@ export function admitDocumentJsonSync(source: string, syntaxFailureAttempt?: obj
     const json = serializeDocumentJson(parsed)
     assertDocumentJson(json)
     const snapshot = isJsonRoundtripStable(parsed) ? document : validateDocument(parseDocumentJson(json))
+    admittedJsonByDocument.set(snapshot, json)
     validateKernelDocument(json)
     return snapshot
   })
