@@ -1430,9 +1430,15 @@ mod webp_tag_parity_tests {
         let cases = [
             (riff_file(&[(b"VP8 ", &vp8)]), false),
             (riff_file(&[(b"VP8L", &vp8l)]), true),
-            (riff_file(&[(b"VP8X", &vp8x_odd), (b"VP8L", &vp8l), (b"ANIM", &vp8)]), false),
+            (
+                riff_file(&[(b"VP8X", &vp8x_odd), (b"VP8L", &vp8l), (b"ANIM", &vp8)]),
+                false,
+            ),
             (riff_file(&[(b"VP8X", &vp8x_even), (b"VP8 ", &vp8)]), true),
-            (riff_file(&[(b"VP8X", &vp8x_even), (b"ICCP", &iccp), (b"VP8 ", &vp8)]), false),
+            (
+                riff_file(&[(b"VP8X", &vp8x_even), (b"ICCP", &iccp), (b"VP8 ", &vp8)]),
+                false,
+            ),
         ];
         for (webp, alpha) in cases {
             let expected = legacy_tag_webp_srgb(&webp, 321, 123, &icc, alpha);

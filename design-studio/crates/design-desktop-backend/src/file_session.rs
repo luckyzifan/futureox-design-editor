@@ -274,10 +274,9 @@ impl FileSessions {
     /// Read-lock fast path for `poll`: succeeds without acquiring a write lock
     /// whenever the tracked lock state already matches the filesystem state.
     pub(crate) fn poll_read_only(&self, prepared: &PreparedPoll) -> Result<Option<PollSnapshot>> {
-        let session = self
-            .open
-            .get(&prepared.path)
-            .ok_or_else(|| BackendError::new("NOT_FOUND", "That file is not open in this window"))?;
+        let session = self.open.get(&prepared.path).ok_or_else(|| {
+            BackendError::new("NOT_FOUND", "That file is not open in this window")
+        })?;
         let steady = if prepared.mode_readonly {
             session.readonly
                 && session.immutable == prepared.immutable
@@ -300,10 +299,9 @@ impl FileSessions {
     }
 
     pub(crate) fn poll_update(&mut self, prepared: &PreparedPoll) -> Result<PollSnapshot> {
-        let session = self
-            .open
-            .get_mut(&prepared.path)
-            .ok_or_else(|| BackendError::new("NOT_FOUND", "That file is not open in this window"))?;
+        let session = self.open.get_mut(&prepared.path).ok_or_else(|| {
+            BackendError::new("NOT_FOUND", "That file is not open in this window")
+        })?;
         if prepared.mode_readonly {
             session.readonly = true;
             session.immutable = prepared.immutable;

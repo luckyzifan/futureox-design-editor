@@ -209,7 +209,6 @@ impl RenderingTelemetry {
     }
 }
 
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FigmaGpuMemoryAxes {
@@ -303,14 +302,18 @@ mod tests {
     #[test]
     fn timed_spans_sum_and_one_missing_clock_clears_the_total() {
         let mut telemetry = RenderingTelemetry::new(8);
-        telemetry.rasterisation_statistics.push_back(RasterStatistic {
-            pixel_count: 4,
-            duration_ms: Some(1.25),
-        });
-        telemetry.rasterisation_statistics.push_back(RasterStatistic {
-            pixel_count: 8,
-            duration_ms: Some(2.5),
-        });
+        telemetry
+            .rasterisation_statistics
+            .push_back(RasterStatistic {
+                pixel_count: 4,
+                duration_ms: Some(1.25),
+            });
+        telemetry
+            .rasterisation_statistics
+            .push_back(RasterStatistic {
+                pixel_count: 8,
+                duration_ms: Some(2.5),
+            });
         telemetry.overlay_statistics.push_back(OverlayStatistic {
             item_count: 1,
             duration_ms: Some(0.5),
@@ -325,10 +328,12 @@ mod tests {
         assert_eq!(report.overlay_duration_ms, Some(0.75));
         assert_eq!(report.overlay_item_count, 3);
 
-        telemetry.rasterisation_statistics.push_back(RasterStatistic {
-            pixel_count: 1,
-            duration_ms: None,
-        });
+        telemetry
+            .rasterisation_statistics
+            .push_back(RasterStatistic {
+                pixel_count: 1,
+                duration_ms: None,
+            });
         telemetry.overlay_statistics.push_back(OverlayStatistic {
             item_count: 1,
             duration_ms: None,
@@ -355,7 +360,9 @@ mod tests {
             assert_eq!(report.rasterisation_duration_ms, None);
             assert_eq!(report.overlay_duration_ms, None);
         } else {
-            let raster = report.rasterisation_duration_ms.expect("native raster clock");
+            let raster = report
+                .rasterisation_duration_ms
+                .expect("native raster clock");
             let overlay = report.overlay_duration_ms.expect("native overlay clock");
             assert!(raster.is_finite() && raster >= 0.);
             assert!(overlay.is_finite() && overlay >= 0.);

@@ -37,8 +37,7 @@ const BAKE_CONFLICT_KIND: u32 = 2;
 const BAKE_CONFLICT_TAG: &str = "bake";
 /// The engine's exact conflict message
 /// (`FGSmartAnimateTransitionBake.cpp:189`).
-const BAKE_CONFLICT_MESSAGE: &str =
-    "A bake in flight already uses the start or destination frame";
+const BAKE_CONFLICT_MESSAGE: &str = "A bake in flight already uses the start or destination frame";
 
 /// Lock a registry/cache mutex, recovering a poisoned lock deliberately: the
 /// guarded state is a plain set whose mutations are panic-safe, and letting
@@ -46,7 +45,9 @@ const BAKE_CONFLICT_MESSAGE: &str =
 /// populated forever (rejecting every overlapping bake). The original panic
 /// is not hidden — it already unwound the caller that caused it.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// A frame reference participating in a bake: node id plus edit generation.
@@ -500,7 +501,14 @@ impl SaBakeSession {
         revision: u64,
     ) -> Result<(), BakeConflict> {
         self.baked = None;
-        let plan = PlanTree::bake(old_doc, new_doc, old_root, new_root, &self.context, revision)?;
+        let plan = PlanTree::bake(
+            old_doc,
+            new_doc,
+            old_root,
+            new_root,
+            &self.context,
+            revision,
+        )?;
         self.baked = Some(SaBakedSample {
             document: new_doc.clone(),
             from: old_root.to_string(),

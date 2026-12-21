@@ -1398,7 +1398,11 @@ mod newline_scan_tests {
                 if newline < len {
                     bytes[newline] = b'\n';
                 }
-                assert_eq!(find_newline(&bytes), scalar(&bytes), "len={len} newline={newline}");
+                assert_eq!(
+                    find_newline(&bytes),
+                    scalar(&bytes),
+                    "len={len} newline={newline}"
+                );
             }
         }
         let mut seed = 0x1234_5678u32;
@@ -1411,7 +1415,11 @@ mod newline_scan_tests {
                 seed ^= seed << 5;
                 bytes.push(alphabet[seed as usize % alphabet.len()]);
             }
-            assert_eq!(find_newline(&bytes), scalar(&bytes), "adversarial len={len}");
+            assert_eq!(
+                find_newline(&bytes),
+                scalar(&bytes),
+                "adversarial len={len}"
+            );
         }
     }
 }
