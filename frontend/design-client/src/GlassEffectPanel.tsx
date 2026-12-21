@@ -86,12 +86,15 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
   useEffect(() => {
     if (glass.lightIntensity !== 0) setSpecularEnabled(true)
   }, [glass.lightIntensity])
+  const isPopoverOpen = (panel: HTMLElement | null) => {
+    try { return !!panel?.matches(':popover-open') } catch { return false }
+  }
   const place = useCallback(() => {
     const panel = popup.current
     const anchor = button.current?.getBoundingClientRect()
-    if (!panel?.matches(':popover-open') || !anchor) return
+    if (!panel || !isPopoverOpen(panel) || !anchor) return
     if (!anchor.width || !anchor.height) {
-      panel.hidePopover()
+      panel?.hidePopover?.()
       return
     }
     const dockLeft = inspectorDockLeft(anchor.left, window.innerWidth)
@@ -101,8 +104,9 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
   }, [])
   const open = () => {
     const panel = popup.current
-    if (!panel || panel.matches(':popover-open')) return
-    panel.showPopover()
+    if (!panel || isPopoverOpen(panel)) return
+    setExpanded(true)
+    panel.showPopover?.()
     place()
   }
   useEffect(() => {
@@ -113,7 +117,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
     // Native `popover=auto` light-dismiss closes on Escape; consume the key in
     // capture so the canvas does not clear the selection behind the panel.
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && popup.current?.matches(':popover-open')) event.stopPropagation()
+      if (event.key === 'Escape' && isPopoverOpen(popup.current)) event.stopPropagation()
     }
     document.addEventListener('keydown', escape, true)
     return () => document.removeEventListener('keydown', escape, true)
@@ -156,23 +160,31 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
   const tintBase = tintParts.color
   const tintOpacity = clampNumber(Number(tintParts.opacity), 0, 100)
   const tintAlpha = tintOpacity / 100
+  // Closed popovers keep no NumberField DOM/subscriptions alive. Static SSR
+  // keeps the markup for non-interactive snapshots where no popover can open.
+  const mounted = expanded || typeof window === 'undefined'
   return <>
     <button ref={button} type="button" className="glass-settings-trigger"
       aria-haspopup="dialog" aria-expanded={expanded} aria-controls={id} aria-label={tr('玻璃设置')} title={tr('玻璃设置')}
-      onClick={() => popup.current?.matches(':popover-open') ? popup.current.hidePopover() : open()}>
+      onClick={() => {
+        if (isPopoverOpen(popup.current)) { popup.current?.hidePopover?.(); setExpanded(false) }
+        else open()
+      }}>
       <SlidersHorizontal size={15} />
     </button>
     <div ref={popup} id={id} popover="auto" className="glass-settings-popover" data-ui-mode={mode} role="dialog" aria-label={tr('玻璃设置')}
       onToggle={event => {
-        const isOpen = event.currentTarget.matches(':popover-open')
+        const isOpen = isPopoverOpen(event.currentTarget)
         setExpanded(isOpen)
         // A dismissed popover must release any incomplete field draft.
         if (!isOpen) setSettingsRevision(value => value + 1)
       }}>
+      {mounted && <>
       <div className="glass-settings-header">
         <strong>{tr('玻璃')}</strong>
         <button type="button" aria-label={tr('关闭')} onClick={() => {
-          popup.current?.hidePopover()
+          popup.current?.hidePopover?.()
+          setExpanded(false)
           button.current?.focus()
         }}><X size={15}/></button>
       </div>
@@ -299,6 +311,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
           )}
         </>}
       </div>
+      </>}
     </div>
   </>
 }

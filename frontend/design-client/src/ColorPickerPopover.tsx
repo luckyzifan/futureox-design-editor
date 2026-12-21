@@ -1005,13 +1005,17 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   const channelNotation = notation === 'RGB' || notation === 'HSL' || notation === 'HSB' || notation === 'OKLCH' ? notation : null
   const channels = editable && channelNotation ? notationReadout(draft.color, channelNotation, depth, heldHue, documentSpace) : null
   const effectiveNodeId = targetNodeId ?? (editor?.state.selection.length === 1 ? editor.state.selection[0] : undefined)
-  const pageBackground = editor?.state.doc.pages.find(page => page.id === editor.state.page)?.background ?? ''
+  // The backdrop behind the target does not change while a live property
+  // preview repaints the target itself. Reading the authored tree keeps the
+  // full-page scene()/WCAG boundary out of 60Hz drag updates.
+  const contrastDocument = editor?.authoredDocument ?? editor?.state.doc
+  const pageBackground = contrastDocument?.pages.find(page => page.id === editor?.state.page)?.background ?? ''
   const backdropInfo = useMemo(() => {
-    const resolved = effectiveContrastBackgroundRgb(editor?.state.doc, editor?.state.page, effectiveNodeId, targetFillIndex, documentSpace)
+    const resolved = effectiveContrastBackgroundRgb(contrastDocument, editor?.state.page, effectiveNodeId, targetFillIndex, documentSpace)
     if (resolved) return resolved
     const fallback = pageBackgroundRgb(pageBackground, documentSpace)
     return fallback ? { rgb: fallback, againstLayer: false } : null
-  }, [editor?.state.doc, editor?.state.page, effectiveNodeId, targetFillIndex, pageBackground, documentSpace])
+  }, [contrastDocument, editor?.state.page, effectiveNodeId, targetFillIndex, pageBackground, documentSpace])
   const backgroundRgb = backdropInfo?.rgb ?? null
   const contrast = editable && parsed && backgroundRgb ? contrastAgainst(parsed, backgroundRgb) : null
   const colorSpace = editable ? parsed?.space : undefined

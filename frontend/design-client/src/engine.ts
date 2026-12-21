@@ -973,9 +973,8 @@ export class Editor {
   panelSnapshot = () => {
     const state = this.state
     if (this.panelState && this.panelStateSource === state && this.panelReleaseState === undefined) return this.panelState
-    // A canvas preview transaction keeps the last authored Layers/Inspector
-    // tree until release, undo, or a selection/page/tool change. Property
-    // preview still publishes because the inspector owns that draft.
+    // A canvas preview transaction or live property draft keeps the authored
+    // Layers/Inspector tree; the color picker owns its draft, so panels do not re-render per sample.
     // Angle, blur endpoints, and zoom focus use their live readouts, not this snapshot.
     // Keep panel controls on the authored document while a transient hover preview
     // is active so inspector pickers never flicker or reset on pointer move.
@@ -984,7 +983,7 @@ export class Editor {
       state.selection === this.panelState.selection && state.tool === this.panelState.tool &&
       state.renamingLayer === this.panelState.renamingLayer &&
       state.doc.id === this.panelState.doc.id) return this.panelState
-    if (this.transaction && !this.propertyPreview && this.panelState &&
+    if (this.transaction && this.panelState &&
       state.page === this.panelState.page &&
       state.selection === this.panelState.selection && state.tool === this.panelState.tool &&
       state.renamingLayer === this.panelState.renamingLayer &&
@@ -1356,6 +1355,7 @@ export class Editor {
     this.tabHistories.delete(id)
     if (this.state.doc.id !== id) cached.core.free()
   }
+  reclaimInactiveTabHistories() { for (const cached of this.tabHistories.values()) if (cached.core !== this.historyCore) cached.core.free(); this.tabHistories.clear() }
   private history(label: string): History {
     return {
       doc: this.state.doc,
@@ -1736,7 +1736,7 @@ export class Editor {
         this.transaction.previewBase = resolved
         renewComponentResolution(resolved)
         this.lastChangeOutcome = 'committed'
-        this.set({ doc: resolved, selection: selection ?? this.state.selection.filter(id => !!resolved.nodes[id]), message: label })
+        this.set({ doc: resolved, selection: selection ?? (this.state.selection.every(id => !!resolved.nodes[id]) ? this.state.selection : this.state.selection.filter(id => !!resolved.nodes[id])), message: label })
         return { status: 'preview' as const, revision: this.state.version }
       }
       const committedSelection = selection ?? this.state.selection.filter((id) => !!resolved.nodes[id])
@@ -5433,7 +5433,7 @@ export class Editor {
     this.clearTransientPreview()
     if (this.propertyPreview) this.cancelProperty(this.propertyPreview.lease)
     this.disposed = true
-    this.historyCore?.free()
+    this.reclaimInactiveTabHistories(); this.historyCore?.free()
     this.historyCore = null
     this.clearDeferredPanelCommit()
     closeCanvasActions(this)

@@ -1730,13 +1730,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     return null
   }, [presentationScopeMatches, editPreviewVisible, presented, state.doc, state.page, displayView, size.width, size.height, editor.sessionGeneration, sourceTransitionActive])
-  // Exact displayed ownership changes as frames arrive. Figma can defer
-  // building the corresponding hit-test scene until an interaction needs it.
-  const displayedScene = snapshots.displayedScene(displayedSnapshot?.document, displayedSnapshot?.pageId, uiMode !== 'figma')
-  const eagerDisplayedIndex = uiMode !== 'figma' ? displayedScene?.index ?? null : null
+  // Exact displayed ownership changes as frames arrive. Both layouts defer
+  // building the corresponding hit-test scene/index until an interaction needs
+  // it, so presenting a Sketch frame does not synchronously index the page.
+  const displayedScene = snapshots.displayedScene(displayedSnapshot?.document, displayedSnapshot?.pageId, false)
   const getDisplayedScene = () => displayedScene ?? (displayedSnapshot
     ? snapshots.displayedScene(displayedSnapshot.document, displayedSnapshot.pageId) : null)
-  const getDisplayedIndex = () => eagerDisplayedIndex ?? getDisplayedScene()?.index ?? null
+  const getDisplayedIndex = () => getDisplayedScene()?.index ?? null
   const hitOutline = (point: Point, deep = false, eligible?: (node: DesignNode) => boolean, includeLocked = false) =>
     hitOutlineTarget(outlineScene, point, displayViewRef.current.zoom, editor.state.selection,
       editor.parentMap(), deep, eligible, includeLocked)
@@ -1879,7 +1879,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }, hoverRefreshDelayMs(currentPowerSnapshot(), currentTileSchedulePolicy().displayFrequencyHz))
       return () => clearTimeout(timer)
     } else refreshHover.current()
-  }, [editor, view, presented, eagerDisplayedIndex, displayedSnapshot?.document, textEdit, state.tool, measureKeys.deep, figmaHandHoverSuspended, devInspect])
+  }, [editor, view, presented, displayedSnapshot?.document, textEdit, state.tool, measureKeys.deep, figmaHandHoverSuspended, devInspect])
   // A camera-free pan commit does not render, so it suspends navigation hover
   // from the camera publication itself and keeps the view the layout effect
   // compares against current. That effect picks the pointer again once the
@@ -3747,7 +3747,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !selectionFeedback.readOnly &&
         (!kind || kind === 'resize' || kind === 'rotate') && s.selection.length === 1 && displayedSnapshot) {
       const id = s.selection[0], document = displayedSnapshot.document
-      const node = document.nodes[id], entry = displayedScene?.entry(id)
+      const node = document.nodes[id], entry = getDisplayedScene()?.entry(id)
       if (entry && node && ['line', 'arrow', 'vector'].includes(node.kind) &&
           node.strokes.some(stroke => stroke.visible && stroke.paint.visible && stroke.width > 0)) {
         const corners = selectionMemberCorners(document, id, entry.matrix)

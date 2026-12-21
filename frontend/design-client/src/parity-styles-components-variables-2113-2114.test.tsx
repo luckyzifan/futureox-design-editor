@@ -131,6 +131,7 @@ describe('PR 3 (#2113): Styles, Effects, Gradient, Glass & Plus-Darker parity', 
         onChange={apply => apply(fx)}
       />,
     )
+    act(() => { host.querySelector<HTMLButtonElement>('.glass-settings-trigger')!.click() })
     const materialSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Glass material"]')!
     expect(materialSelect).toBeTruthy()
     expect(materialSelect.value).toBe('clear')
