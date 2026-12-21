@@ -1309,10 +1309,19 @@ mod tests {
             id: "u1".into(),
             text: prompt.into(),
         }];
-        let turn = local_turn(prompt, "", &items, &[crate::skills::SkillId::DetailAdjust], &ctx);
+        let turn = local_turn(
+            prompt,
+            "",
+            &items,
+            &[crate::skills::SkillId::DetailAdjust],
+            &ctx,
+        );
         assert!(turn.tool_calls.is_empty());
         let message = turn.message.unwrap();
-        assert!(message.contains("需先在设计助手设置中配置模型连接"), "{message}");
+        assert!(
+            message.contains("需先在设计助手设置中配置模型连接"),
+            "{message}"
+        );
         assert!(!message.contains("这只讨论设计"), "{message}");
         let context = design_context_text(&ctx);
         assert!(context.contains("矩形（矩形）"), "{context}");
