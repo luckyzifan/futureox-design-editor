@@ -452,4 +452,110 @@ mod tests {
             assert_eq!(actual, expected, "trial {trial}");
         }
     }
+
+    #[test]
+    fn dct8x8_quantize_zigzag_matches_scalar_on_edges_ties_and_nonfinite_inputs() {
+        let mut cos_tab = [[0.0f64; 8]; 8];
+        let mut cos_tab_t = [[0.0f64; 8]; 8];
+        for k in 0..8 {
+            let alpha = if k == 0 {
+                (1.0 / 8.0f64).sqrt()
+            } else {
+                (2.0 / 8.0f64).sqrt()
+            };
+            for n in 0..8 {
+                let c =
+                    alpha * ((2 * n + 1) as f64 * (k as f64) * std::f64::consts::PI / 16.0).cos();
+                cos_tab[k][n] = c;
+                cos_tab_t[n][k] = c;
+            }
+        }
+        let specials = [
+            0.0_f64,
+            -0.0,
+            0.5,
+            -0.5,
+            1.5,
+            -1.5,
+            127.0,
+            -128.0,
+            1023.0,
+            -1023.0,
+            1023.5,
+            -1023.5,
+            1024.0,
+            -1024.0,
+            1e300,
+            -1e300,
+            f64::NAN,
+            -f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MIN_POSITIVE,
+            f64::from_bits(1),
+        ];
+        let mut seed = 0x1357_9BDFu32;
+        for trial in 0..256 {
+            let mut block = [0.0f64; 64];
+            let mut quant = [1u8; 64];
+            for i in 0..64 {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                block[i] = if trial % 3 == 0 {
+                    specials[(seed as usize) % specials.len()]
+                } else {
+                    f64::from((seed & 255) as i32 - 128)
+                };
+                quant[i] = match trial % 6 {
+                    0 => 1,
+                    1 => 255,
+                    2 => 0,
+                    _ => (seed >> 8) as u8,
+                };
+            }
+            let expected = scalar_dct8x8_quantize_zigzag_f64(&block, &cos_tab, &quant);
+            let actual = dct8x8_quantize_zigzag_f64(&block, &cos_tab, &cos_tab_t, &quant);
+            assert_eq!(actual, expected, "trial {trial}");
+        }
+        for trial in 0..64 {
+            let mut block = [0.0f64; 64];
+            let mut weird_cos = [[0.0f64; 8]; 8];
+            let mut weird_cos_t = [[0.0f64; 8]; 8];
+            let mut quant = [1u8; 64];
+            for i in 0..64 {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                block[i] = if seed & 4 == 0 {
+                    specials[(seed as usize) % specials.len()]
+                } else {
+                    f64::from(((seed >> 8) & 255) as i32 - 128)
+                };
+                let c = match trial % 5 {
+                    0 => specials[(seed as usize) % specials.len()],
+                    1 => f64::from_bits((u64::from(seed) << 32) | u64::from(seed.rotate_left(7))),
+                    2 => f64::from((seed & 255) as i32 - 128) * 0.01,
+                    3 => {
+                        if i % 2 == 0 {
+                            0.0
+                        } else {
+                            -0.0
+                        }
+                    }
+                    _ => match i % 3 {
+                        0 => f64::NAN,
+                        1 => f64::INFINITY,
+                        _ => -1.0,
+                    },
+                };
+                weird_cos[i / 8][i % 8] = c;
+                weird_cos_t[i % 8][i / 8] = c;
+                quant[i] = seed as u8;
+            }
+            let expected = scalar_dct8x8_quantize_zigzag_f64(&block, &weird_cos, &quant);
+            let actual = dct8x8_quantize_zigzag_f64(&block, &weird_cos, &weird_cos_t, &quant);
+            assert_eq!(actual, expected, "weird cos trial {trial}");
+        }
+    }
 }

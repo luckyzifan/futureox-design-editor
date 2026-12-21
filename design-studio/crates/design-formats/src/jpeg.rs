@@ -474,4 +474,24 @@ mod tests {
         }
         assert!(encode_progressive_jpeg(&source, 2, 1, 90).is_err());
     }
+
+    #[test]
+    fn progressive_jpeg_matches_pinned_reference_bytes() {
+        let (width, height) = (24u32, 16u32);
+        let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                rgb.push((x * 17 + y * 29) as u8);
+                rgb.push((x * 7 + y * 13 + 40) as u8);
+                rgb.push((x * 31 + y * 11 + 80) as u8);
+            }
+        }
+        let output = encode_progressive_jpeg(&rgb, width, height, 85).unwrap();
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for &byte in &output {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        assert_eq!((output.len(), hash), (1173usize, 0x9357_b52b_a46f_e5e7u64));
+    }
 }
