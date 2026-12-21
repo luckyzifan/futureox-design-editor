@@ -2,12 +2,13 @@ import type { InterfaceLocale } from './interface-preference'
 import { localizedToolCommands, unavailableReason } from './tool-registry'
 /** Ephemeral UI metadata only. Never serialize into a document or history label. */
 export type OperationStatus =
-  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' }
+  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' | 'saveBlockedObserver' }
   | { key: 'importedGroupsAppended'; count: number }
   | { key: 'layersMovedToPage'; pageName: string; layerName?: string; count: number }
   | { key: 'imageImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed'; error: string }
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
   | { key: 'emptyClipboard' }
+  | { key: 'codeCopied'; format: 'tailwind' | 'swiftui' | 'compose' }
   | { key: 'sketchLibrarySourceUnavailable' | 'sketchLibraryWorkspaceUnavailable' | 'sketchLibraryImported' | 'sketchLibraryUpdated' }
   | { key: 'sketchLibraryImportFailed' | 'sketchLibraryUninstallFailed'; error?: string }
   | { key: 'sizingSetToFixed'; axis: 'width' | 'height'; layerName: string }
@@ -19,6 +20,7 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
   const status = presentation.status
   switch (status?.key) {
     case 'emptyClipboard': return 'The clipboard has no layers, images, or text to paste'
+    case 'codeCopied': return `Copied ${status.format === 'tailwind' ? 'Tailwind CSS HTML' : status.format === 'swiftui' ? 'SwiftUI code' : 'Jetpack Compose code'}.`
     case 'sketchLibrarySourceUnavailable': return 'The library source file is not available. Relocate the .sketch file first.'
     case 'sketchLibraryWorkspaceUnavailable': return 'Editing a library requires the local desktop workspace.'
     case 'sketchLibraryImported': return 'Library imported'
@@ -72,6 +74,7 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'instanceDetachHint': return 'Instance content derives from its main component: use “Detach instance” on the context menu to edit child layers'
     case 'devModeReadOnly': return 'Dev Mode is view-only; documents cannot be modified.'
     case 'devModeCannotImportImages': return 'Dev Mode is view-only; images cannot be imported.'
+    case 'saveBlockedObserver': return 'Another window is editing this design. The current document is read-only; reload or take over editing before saving.'
     default: return raw
   }
 }

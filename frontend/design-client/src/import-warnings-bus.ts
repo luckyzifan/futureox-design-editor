@@ -1,6 +1,6 @@
 import type { Editor } from './engine'
 
-export type ImportWarningReport = { documentId: string; warnings: string[] }
+export type ImportWarningReport = { documentId: string; warnings: string[]; droppedOccurrences?: number }
 
 const listeners = new WeakMap<Editor, (report: ImportWarningReport) => void>()
 
@@ -11,9 +11,9 @@ export function bindImportWarnings(editor: Editor, listener: (report: ImportWarn
   }
 }
 
-export function reportImportWarnings(editor: Editor, warnings: readonly string[]) {
+export function reportImportWarnings(editor: Editor, warnings: readonly string[], droppedOccurrences?: number) {
   if (!warnings.length) return
   const listener = listeners.get(editor)
   if (!listener) return
-  listener({ documentId: editor.state.doc.id, warnings: [...warnings] })
+  listener({ documentId: editor.state.doc.id, warnings: [...warnings], ...(droppedOccurrences !== undefined ? { droppedOccurrences } : {}) })
 }

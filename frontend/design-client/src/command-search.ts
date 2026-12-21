@@ -69,6 +69,7 @@ import {
   type SelectionAiAction,
 } from './design-ai/selection-ai-actions'
 import type { DeclaredPlugin } from './plugins/catalog'
+import { pinyinSearchText } from './pinyin-search'
 
 export { OPEN_PANEL_EVENT, requestOpenPanel, commandSearchText, commandSearchCopy, type CommandPanelTarget } from './command-search-copy'
 import { commandSearchText, requestOpenPanel, type CommandPanelTarget } from './command-search-copy'
@@ -155,7 +156,7 @@ const catalog: readonly Spec[] = [
   { command: 'convert-groups-to-frames', layout: 'sketch', zh: '将编组转换为画框…', en: 'Convert Groups to Frames…', group: 'structure', aliases: ['convert groups to frames', '转换为画框', '批量转换画框'] },
   { command: 'style-add-tint', layout: 'sketch', zh: '添加色调', en: 'Add Tint', group: 'style', aliases: ['色调', 'tint', 'add tint'] },
   { command: 'style-add-border', layout: 'sketch', zh: '添加描边', en: 'Add Border', group: 'style', aliases: ['描边', 'border', 'add border'] },
-  { command: 'style-add-shadow', layout: 'sketch', zh: '添加阴影', en: 'Add Shadow', group: 'style', aliases: ['阴影', 'shadow'] },
+  { command: 'style-add-shadow', layout: 'sketch', zh: '添加阴影', en: 'Add Shadow', group: 'style', aliases: ['阴影', '投影', 'shadow', 'drop shadow'] },
   { command: 'style-add-inner-shadow', layout: 'sketch', zh: '添加内阴影', en: 'Add Inner Shadow', group: 'style', aliases: ['内阴影', 'inner shadow'] },
   { command: 'toggle-sketch-fills', layout: 'sketch', zh: '切换填充', en: 'Toggle Fills', group: 'style', aliases: ['toggle fills', '⇧F'] },
   { command: 'toggle-sketch-borders', layout: 'sketch', zh: '切换描边', en: 'Toggle Borders', group: 'style', aliases: ['toggle borders', '⇧B'] },
@@ -273,8 +274,11 @@ const catalog: readonly Spec[] = [
   { command: 'copy-effects', layout: 'figma', zh: '复制效果', en: 'Copy effects', group: 'clipboard' },
   { command: 'copy-as-png', zh: '复制为 PNG', en: 'Copy as PNG', group: 'clipboard' },
   { command: 'copy-as-svg', zh: '复制为 SVG', en: 'Copy as SVG', group: 'clipboard' },
-  { command: 'copy-as-css', layout: 'figma', zh: '复制为 CSS', en: 'Copy as CSS', group: 'clipboard' },
+  { command: 'copy-as-css', zh: '复制为 CSS', en: 'Copy as CSS', group: 'clipboard', aliases: ['css', '复制 CSS', 'Copy CSS', '导出 CSS'] },
   { command: 'copy-as-html', zh: '复制为 HTML', en: 'Copy as HTML', group: 'clipboard', aliases: ['html', 'css', '复制 HTML', 'Copy HTML', '导出 HTML'] },
+  { command: 'copy-as-tailwind', zh: '复制 Tailwind CSS', en: 'Copy Tailwind CSS', group: 'clipboard', aliases: ['tailwind', 'tailwind css', 'tailwindcss', '复制 Tailwind', 'Copy Tailwind', '导出 Tailwind', 'Copy Tailwind HTML'] },
+  { command: 'copy-as-swiftui', zh: '复制 SwiftUI 代码', en: 'Copy SwiftUI Code', group: 'clipboard', aliases: ['swiftui', 'swift', 'ios', '复制 SwiftUI', 'Copy SwiftUI'] },
+  { command: 'copy-as-compose', zh: '复制 Jetpack Compose 代码', en: 'Copy Jetpack Compose Code', group: 'clipboard', aliases: ['compose', 'jetpack compose', 'android', '复制 Compose', 'Copy Compose'] },
   { command: 'bring-to-front', zh: '置于顶层', en: 'Bring to front', group: 'order' },
   { command: 'bring-forward', zh: '向上一层', en: 'Bring forward', group: 'order' },
   { command: 'send-backward', zh: '向下一层', en: 'Send backward', group: 'order' },
@@ -657,7 +661,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (command === 'previous-page' && index <= 0) return phrase(locale, '已经是第一页', 'Already on the first page')
     return undefined
   }
-  if (command === 'copy' || command === 'copy-as-png' || command === 'copy-as-svg' || command === 'copy-as-css' || command === 'copy-as-html')
+  if (command === 'copy' || command === 'copy-as-png' || command === 'copy-as-svg' || command === 'copy-as-css' ||
+      command === 'copy-as-html' || command === 'copy-as-tailwind' || command === 'copy-as-swiftui' || command === 'copy-as-compose')
     return nodes.length ? undefined : none
   if (command === 'copy-properties' || command === 'copy-fills' || command === 'copy-strokes' || command === 'copy-effects')
     return nodes.length === 1 ? undefined : phrase(locale, '请选择一个来源图层', 'Select one source layer')
@@ -884,8 +889,24 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     }
     return undefined
   }
-  if (['toggle-rotation-origin', 'style-add-tint', 'sketch-remove-unused-styles', 'convert-groups-to-frames'].includes(command) && !nodes.length)
+  if ((command as string) === 'toggle-outlines' && (context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch')
+    return phrase(locale, 'Sketch 模式没有轮廓视图', 'Outline view is not available in Sketch mode')
+  if (['toggle-rotation-origin', 'style-add-tint', 'style-add-fill', 'style-add-border', 'style-add-shadow', 'style-add-inner-shadow', 'sketch-remove-unused-styles', 'convert-groups-to-frames'].includes(command) && !nodes.length)
     return none
+  if (command === 'style-add-shadow' || command === 'style-add-inner-shadow') {
+    const owned = mutable()
+    if (owned) return owned
+    const kind = command === 'style-add-shadow' ? 'shadow' : 'inner-shadow'
+    if ((context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch' &&
+        nodes.every(node => !canAddSketchEffect(kind, node.effects))) {
+      return phrase(locale, '当前图层已存在同类效果', 'This effect kind is already applied')
+    }
+    return undefined
+  }
+  if (command === 'style-add-tint' || command === 'style-add-fill' || command === 'style-add-border') {
+    const owned = mutable()
+    if (owned) return owned
+  }
   if (command === 'sketch-transform') {
     if (nodes.length !== 1) return phrase(locale, '请选择单个图层', 'Select one layer')
     if (nodes[0].kind === 'slice') return phrase(locale, '切片不支持变换', 'Slices cannot be transformed')
@@ -1205,6 +1226,10 @@ export function commandSearchEntries(
   ]
   for (const item of quickEffects) {
     if (item.layout && item.layout !== mode) continue
+    // Sketch's native Style menu already owns Add Shadow / Add Inner Shadow
+    // through the catalog. Keeping the generic Figma effect rows too produced
+    // two entries for the same action with conflicting disabled states.
+    if (mode === 'sketch' && (item.id === 'effect-add-drop-shadow' || item.id === 'effect-add-inner-shadow')) continue
     push({ id: item.id, label: phrase(locale, item.zh, item.en), aliases: [item.zh, item.en, ...item.aliases], group: 'effects', action: { kind: 'effect', effectKind: item.effectKind } })
   }
   const quickPaints: readonly { id: string; target: 'fill' | 'stroke'; op: 'add' | 'clear'; zh: string; en: string; aliases: readonly string[] }[] = [
@@ -1262,6 +1287,10 @@ export function commandSearchEntries(
       action: { kind: 'image-ai', action },
     })
   }
+  // The Sketch command bar indexes the document's local components/symbols,
+  // just like the unified native command bar. Keep the insertion action shared
+  // with Quick Insert so both surfaces edit through the same transaction.
+  if (mode === 'sketch') for (const row of componentSearchRows(editor, locale, mode, entries.length)) entries.push(row)
   // The Sketch menu and the shared catalog can expose the same visible row
   // (for example Underline on ⌘U). Keep the first presentation only.
   entries.push(...librarySearchRows(editor, locale))
@@ -1269,33 +1298,42 @@ export function commandSearchEntries(
   const seenIds = new Set<string>()
   return entries.filter(entry => {
     const key = `${entry.label}\u0000${entry.combo ?? entry.shortcut ?? ''}`
-    if (seenIds.has(entry.id) || seenRows.has(key)) return false
+    const componentRow = entry.id.startsWith('insert-')
+    if (seenIds.has(entry.id) || (!componentRow && seenRows.has(key))) return false
     seenIds.add(entry.id)
-    seenRows.add(key)
+    if (!componentRow) seenRows.add(key)
     return true
   })
 }
 
-export function quickInsertEntries(editor: Editor, locale: InterfaceLocale): CommandSearchEntry[] {
+function componentSearchRows(editor: Editor, locale: InterfaceLocale, mode: UiMode, orderStart = 0): CommandSearchEntry[] {
   const { doc, page, busy } = editor.state
   const parents = editor.parentMap()
   const libraries = new Map<string, string>()
   for (const library of Object.values(doc.designSystem?.libraries ?? {})) {
     for (const id of [...library.componentIds, ...Object.values(library.nodeMap)]) libraries.set(id, library.name)
   }
-  const candidates = interfacePreference.getSnapshot().uiMode === 'sketch' ? sketchComponentEntries(doc) : componentSources(doc)
-  const rows = candidates.map(({ id, name }, order): CommandSearchEntry => {
+  const candidates = mode === 'sketch' ? sketchComponentEntries(doc, undefined, parents) : componentSources(doc)
+  const sketch = mode === 'sketch'
+  return candidates.map(({ id, name }, index): CommandSearchEntry => {
     const node = doc.nodes[id]
     const parent = doc.nodes[parents.get(node.id) ?? '']
     const source = libraries.get(node.id) || phrase(locale, '本地组件', 'Local component')
     const variant = Object.values(node.component!.variants).join(' / ')
+    const aliases = [source, parent?.componentSet ? parent.name : '', variant]
+    if (sketch) aliases.push('symbol', 'symbols', 'component', 'components', '符号', '组件')
     return {
-      id: `insert-${node.id}`, label: name, aliases: [source, parent?.componentSet ? parent.name : '', variant],
-      detail: variant ? `${source} · ${variant}` : source, group: 'component', order,
+      id: `insert-${node.id}`, label: name, aliases,
+      detail: variant ? `${source} · ${variant}` : source, group: 'component', order: orderStart + index,
       disabled: busy || editor.interactionActive,
       action: { kind: 'insert-component', id: node.id, session: editor.sessionGeneration, page },
     }
   })
+}
+
+export function quickInsertEntries(editor: Editor, locale: InterfaceLocale): CommandSearchEntry[] {
+  const mode = interfacePreference.getSnapshot().uiMode
+  const rows = componentSearchRows(editor, locale, mode)
   // Styles, variables and templates are insertable/runnable from the same
   // dialog in current Figma and Sketch.
   const offset = rows.length
@@ -1326,6 +1364,7 @@ type FoldedCommandEntry = {
   compactLabel: string
   compactAliases: string[]
   fuzzy: { compact: string; initials: string }[]
+  pinyin: { full: string; initials: string }[]
 }
 const foldedEntryCache = new WeakMap<CommandSearchEntry, FoldedCommandEntry>()
 function foldedEntry(entry: CommandSearchEntry): FoldedCommandEntry {
@@ -1342,6 +1381,7 @@ function foldedEntry(entry: CommandSearchEntry): FoldedCommandEntry {
     compactLabel: '',
     compactAliases: [],
     fuzzy: [],
+    pinyin: [],
   }
   folded.compactLabel = folded.label.replace(/ /g, '')
   folded.compactAliases = folded.aliases.map(alias => alias.replace(/ /g, ''))
@@ -1349,6 +1389,7 @@ function foldedEntry(entry: CommandSearchEntry): FoldedCommandEntry {
     compact: fold(candidate).replace(/ /g, ''),
     initials: fold(initials(candidate)),
   }))
+  folded.pinyin = [entry.label, ...entry.aliases].map(candidate => pinyinSearchText(candidate))
   foldedEntryCache.set(entry, folded)
   return folded
 }
@@ -1356,8 +1397,10 @@ function foldedEntry(entry: CommandSearchEntry): FoldedCommandEntry {
 export function filterCommandSearch(entries: readonly CommandSearchEntry[], query: string): CommandSearchEntry[] {
   const normalized = fold(query)
   if (!normalized) {
-    // Recently run rows come first on an empty query; the catalog order breaks ties.
-    return [...entries].sort((a, b) => commandRecentRank(a.id) - commandRecentRank(b.id) || a.order - b.order)
+    // Recently run rows come first on an empty query; runnable rows always
+    // lead disabled ones and the catalog order breaks remaining ties.
+    return [...entries].sort((a, b) => Number(a.disabled) - Number(b.disabled) ||
+      commandRecentRank(a.id) - commandRecentRank(b.id) || a.order - b.order)
   }
   const tokens = normalized.split(' ').filter(Boolean)
   const compact = normalized.replace(/ /g, '')
@@ -1372,11 +1415,19 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
     const tokenHit = tokens.every(token => folded.label.includes(token) || folded.aliases.some(alias => alias.includes(token)))
     const fuzzyHit = !!compact && folded.fuzzy.some(candidate =>
       isSubsequence(compact, candidate.compact) || isSubsequence(compact, candidate.initials))
-    if (!shortcutHit && !tokenHit && !compactHit && !fuzzyHit) continue
+    // Pinyin queries (`juxing`, `duiqi`, `zujian`) match Chinese labels and
+    // aliases by full syllable spelling or initials.
+    const pinyinHit = compact.length >= 2 && folded.pinyin.some(candidate =>
+      candidate.full.includes(compact) || candidate.initials.includes(compact))
+    if (!shortcutHit && !tokenHit && !compactHit && !fuzzyHit && !pinyinHit) continue
+    const pinyinExact = compact.length >= 2 && folded.pinyin.some(candidate => candidate.full === compact)
+    const pinyinPrefix = compact.length >= 2 && folded.pinyin.some(candidate => candidate.full.startsWith(compact))
     const exactHit = shortcutHit || folded.label === normalized || folded.aliases.includes(normalized)
-    const rank = exactHit ? -1 : folded.label.startsWith(normalized) ? 0 : folded.label.includes(normalized) ? 1
-      : folded.aliases.some(alias => alias.startsWith(normalized)) ? 2 : compactHit ? 3 : 4
-    ranked.push({ entry, rank: fuzzyHit && !compactHit && !exactHit ? Math.max(rank, 5) : rank })
+    const baseRank = exactHit ? -1 : folded.label.startsWith(normalized) ? 0 : folded.label.includes(normalized) ? 1
+      : folded.aliases.some(alias => alias.startsWith(normalized)) ? 2
+        : compactHit || pinyinExact || pinyinPrefix || tokenHit ? 3 : 4
+    const fuzzyOnly = fuzzyHit && !shortcutHit && !tokenHit && !compactHit && !pinyinHit && !exactHit
+    ranked.push({ entry, rank: fuzzyOnly ? Math.max(baseRank, 5) : baseRank })
   }
   ranked.sort((a, b) => Number(a.entry.disabled) - Number(b.entry.disabled) ||
     a.rank - b.rank || commandRecentRank(a.entry.id) - commandRecentRank(b.entry.id) || a.entry.order - b.entry.order)

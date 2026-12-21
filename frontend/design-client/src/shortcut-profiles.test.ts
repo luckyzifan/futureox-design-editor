@@ -6,7 +6,7 @@ import { editorCommands } from './editor-commands'
 import { closeCommandSearch, commandSearchSnapshot } from './command-search-session'
 import { closeLayerFind } from './layer-find-session'
 import { dispatchEditorShortcut } from './editor-shortcuts'
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, isReservedSketchCommandBarCombo, sketchCommandBarCombo } from './interface-preference'
 import { canvasMenuItems } from './canvas-menu-model'
 import { createShortcutPreference, SHORTCUT_PROFILE_KEY } from './shortcut-preference'
 import { formatShortcutCombo, recordSketchCommandBar, resolveShortcut, shortcutBindings, shortcutLabel, shortcutLabels, shortcutPlatform, toolShortcutLabel, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
@@ -831,6 +831,36 @@ test('Figma ⌘J maps to Join Selection without changing Sketch agent shortcuts'
   expect(resolveShortcut(chord, figma)?.command).toBe('join-paths')
   expect(shortcutLabel('join-paths', figma)).toBe('⌘J')
   expect(resolveShortcut(chord, sketch)?.command).toBe('sketch-start-agent-session')
+})
+
+test('#4825 Sketch command bar recorder accepts extra-modifier chords and punctuation and records physicalCode', () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN', sketchCommandBar: 'Mod+K', shortcutOverrides: {} })
+  try {
+    expect(isReservedSketchCommandBarCombo('Mod+Ctrl+W')).toBe(false)
+    expect(isReservedSketchCommandBarCombo('Mod+Alt+S')).toBe(false)
+    expect(isReservedSketchCommandBarCombo('Mod+/')).toBe(false)
+    expect(recordSketchCommandBar(key('w', { code: 'KeyW', metaKey: true, ctrlKey: true }))).toBe('Mod+Ctrl+W')
+    expect(recordSketchCommandBar(key('s', { code: 'KeyS', metaKey: true, altKey: true }))).toBe('Mod+Alt+S')
+    expect(recordSketchCommandBar(key('/', { code: 'Slash', metaKey: true }))).toBe('Mod+/')
+    expect(recordSketchCommandBar(key('.', { code: 'Period', metaKey: true }))).toBe('Mod+.')
+    expect(recordSketchCommandBar(key(' ', { code: 'Space', metaKey: true }))).toBe('Mod+Space')
+    // Existing registered commands and native accelerators stay protected.
+    expect(recordSketchCommandBar(key('r', { code: 'KeyR', metaKey: true, altKey: true }))).toBeUndefined()
+    expect(recordSketchCommandBar(key('s', { code: 'KeyS', metaKey: true, shiftKey: true }))).toBeUndefined()
+    expect(sketchCommandBarCombo('Mod+Alt+S')).toBe('Mod+Alt+S')
+    expect(sketchCommandBarCombo('Mod+Ctrl+W')).toBe('Mod+Ctrl+W')
+    expect(sketchCommandBarCombo('Mod+/')).toBe('Mod+/')
+    expect(sketchCommandBarCombo('Mod+Alt+P')).toBe('Mod+K')
+    interfacePreference.set({ sketchCommandBar: 'Mod+Alt+S' })
+    const mac: ShortcutContext = { profile: 'sketch-like', platform: 'mac', uiMode: 'sketch', desktop: true }
+    const commandBar = shortcutBindings(mac).find(binding => binding.command === 'open-command-search')
+    expect(commandBar).toMatchObject({ combo: 'Mod+Alt+S', physicalCode: 'KeyS' })
+    expect(resolveShortcut(key('Dead', { code: 'KeyS', metaKey: true, altKey: true }), mac)?.command).toBe('open-command-search')
+    expect(shortcutBindings(mac).filter(binding => binding.combo === 'Mod+Alt+S')).toHaveLength(1)
+  } finally {
+    interfacePreference.set({ sketchCommandBar: 'Mod+K' })
+    interfacePreference.reset()
+  }
 })
 
 test('#4752 Sketch drops Figma-only common chords and command-bar recording accepts them', () => {

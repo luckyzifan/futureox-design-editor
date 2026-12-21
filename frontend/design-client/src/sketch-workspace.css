@@ -891,15 +891,17 @@
     .figma-font-import-btn { background: #2e2e30 !important; color: #ededee; border-color: #424247 !important; }
     .figma-font-status { color: #a8a8b0; }
   }
-  .shape-builder-canvas-hud button { background: #2e2e30; color: #ededee; border-color: #424247; }
-  .shape-builder-canvas-hud button:hover:not(:disabled) { background: #3a3a3e; color: #ffffff; }
   .canvas-context-menu[data-ui-mode="sketch"] button:not(:disabled):is(:focus-visible,:hover,[aria-expanded=true]) {
     background-color: var(--menu-accent); color: white;
   }
   /* Error banners inside every modal/portal share the dark semantic palette.
      The light #fef3f2 background with #ededee text measured 1.08:1. */
   :is(.remote-modal, .design-tools, .plugin-panel, .frame-preset-panel, .batch-rename-dialog,
-      .shape-builder-dialog, .modal-backdrop, .settings-dialog, .dialog, .modal-card, [role=dialog]) [role="alert"] {
+      .shape-builder-dialog, .specification-editor, .check-designs-panel, .nomi-settings-modal,
+      .modal-backdrop, .settings-backdrop, .feature-backdrop, .plugin-panel-backdrop,
+      .batch-rename-backdrop, .shape-builder-backdrop, .frame-preset-backdrop,
+      .specification-backdrop, .check-designs-backdrop, .nomi-settings-backdrop,
+      .settings-dialog, .dialog, .modal-card, [role=dialog]) [role="alert"] {
     background: #3b1619; border-color: #7f2a2f; color: #ffb4b4;
   }
   .properties-tab-buttons > [role=tab][aria-selected=true] {

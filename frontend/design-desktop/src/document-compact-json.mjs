@@ -242,33 +242,101 @@ export function serializeLayoutDocument(value) {
 }
 
 function encode(value, validate, initialMode, fig, layout = false) {
-  const modes = new WeakMap()
-  const setMode = (candidate, mode) => {
-    if (isObjectValue(candidate)) modes.set(candidate, mode)
-  }
   // Only the first call is the synthetic root. Raw metadata may also use an empty key.
   // Pasted FIG text boxes can live in a document without FIG provenance.
   const figSource = fig ?? (value?.designSystem?.sketchContainers?.figDocument?.source === 'figma')
-  let atRoot = true
-  const replacer = function (key, fieldValue) {
-    validate?.(this, key)
-    if (atRoot) {
-      atRoot = false
-      setMode(fieldValue, initialMode ?? rootCompactMode(fieldValue))
-      return fieldValue
-    }
-    const holder = isObjectValue(this) ? this : undefined
-    const mode = holder ? modes.get(holder) || 'raw' : 'raw'
-    if (mode === 'raw') {
-      setMode(fieldValue, 'raw')
-      return fieldValue
-    }
-    if (layout && key === 'stops' && mode === 'paint') return fieldValue
-    if ((key !== 'format' || figSource) && isDefaultOmission(mode, key, fieldValue, holder)) return undefined
-    setMode(fieldValue, compactChildMode(mode, key, fieldValue, holder))
-    return fieldValue
+  const options = { validate, figSource, layout }
+  const rootHolder = { '': value }
+  validate?.(rootHolder, '')
+  let rootValue = value
+  if (rootValue !== null && (typeof rootValue === 'object' || typeof rootValue === 'function' || typeof rootValue === 'bigint')) {
+    const toJSON = rootValue.toJSON
+    if (typeof toJSON === 'function') rootValue = toJSON.call(rootValue, '')
   }
-  const json = JSON.stringify(value, replacer)
+  const mode = initialMode ?? rootCompactMode(rootValue)
+  const json = JSON.stringify(projectValue(rootValue, mode, options, new Set()))
   if (typeof json !== 'string') throw new TypeError('Design document cannot be serialized as JSON')
   return json
+}
+
+function toJsonValue(value, key) {
+  if (value !== null && (typeof value === 'object' || typeof value === 'function' || typeof value === 'bigint')) {
+    const toJSON = value.toJSON
+    if (typeof toJSON === 'function') return toJSON.call(value, key)
+  }
+  return value
+}
+
+function validateRawSubtree(value, validate, ancestors) {
+  if (!validate || value === null || typeof value !== 'object') return
+  if (ancestors.has(value)) return
+  ancestors.add(value)
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const key = String(i)
+        validate(value, key)
+        validateRawSubtree(value[i], validate, ancestors)
+      }
+    } else {
+      for (const key of Object.keys(value)) {
+        validate(value, key)
+        validateRawSubtree(value[key], validate, ancestors)
+      }
+    }
+  } finally {
+    ancestors.delete(value)
+  }
+}
+
+function defineProjectedKey(target, key, value) {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true })
+  } else {
+    target[key] = value
+  }
+}
+
+function projectChild(holder, key, parentMode, options, ancestors) {
+  options.validate?.(holder, key)
+  const value = toJsonValue(holder[key], key)
+  if (parentMode === 'raw') {
+    validateRawSubtree(value, options.validate, ancestors)
+    return value
+  }
+  if (options.layout && key === 'stops' && parentMode === 'paint') {
+    validateRawSubtree(value, options.validate, ancestors)
+    return value
+  }
+  if ((key !== 'format' || options.figSource) &&
+    isDefaultOmission(parentMode, key, value, holder)) return undefined
+  const childMode = compactChildMode(parentMode, key, value, holder)
+  return projectValue(value, childMode, options, ancestors)
+}
+
+function projectValue(value, mode, options, ancestors) {
+  if (value === null || typeof value !== 'object') return value
+  if (mode === 'raw') {
+    validateRawSubtree(value, options.validate, ancestors)
+    return value
+  }
+  if (ancestors.has(value)) throw new TypeError('Converting circular structure to JSON')
+  ancestors.add(value)
+  try {
+    if (Array.isArray(value)) {
+      const out = new Array(value.length)
+      for (let i = 0; i < value.length; i++) {
+        out[i] = projectChild(value, String(i), mode, options, ancestors)
+      }
+      return out
+    }
+    const out = {}
+    for (const key of Object.keys(value)) {
+      const projected = projectChild(value, key, mode, options, ancestors)
+      if (projected !== undefined) defineProjectedKey(out, key, projected)
+    }
+    return out
+  } finally {
+    ancestors.delete(value)
+  }
 }

@@ -14,11 +14,12 @@ test('stable IDs classify additions, removals, movement, text and style field va
   expect(changes).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: text.id, kind: 'text', before: 'Before', after: 'After' }),
     expect.objectContaining({ id: text.id, kind: 'style', field: '填充.0.color', before: '#ff0000', after: '#0000ff' }),
-    expect.objectContaining({ id: text.id, kind: 'move', field: '位置 / 变换.4', after: '42' }),
-    expect.objectContaining({ id: text.id, kind: 'move', field: '所属容器 / 顺序' }),
+    expect.objectContaining({ id: text.id, kind: 'move', field: '位置 / 变换.X', after: '42' }),
     expect.objectContaining({ id: removed.id, kind: 'delete' }),
     expect.objectContaining({ id: added.id, kind: 'add' }),
   ]))
+  // Adding and removing siblings must not report the unchanged text layer as moved.
+  expect(changes.some(change => change.id === text.id && change.field === '所属容器 / 顺序')).toBe(false)
   expect(diffDocuments(a, structuredClone(a))).toEqual([])
 })
 test('asset payloads never appear in diff; key ordering is immaterial', () => {
@@ -42,8 +43,9 @@ test('reordered node keys still report changed fields, parent moves and added pa
   expect(diffDocuments(a, b)).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: second.id, field: '名称', after: 'Moved child' }),
     expect.objectContaining({ id: second.id, field: '不透明度', after: '0.25' }),
-    expect.objectContaining({ id: second.id, kind: 'move', field: '所属容器 / 顺序' }),
     expect.objectContaining({ id: first.id, kind: 'move', field: '所属容器 / 顺序' }),
     expect.objectContaining({ id: 'page-2', kind: 'add', field: '页面' }),
   ]))
+  // A single sibling swap reports the one moved layer, not every shifted sibling.
+  expect(diffDocuments(a, b).filter(change => change.field === '所属容器 / 顺序')).toHaveLength(1)
 })

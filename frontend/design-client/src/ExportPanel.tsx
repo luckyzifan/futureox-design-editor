@@ -1746,8 +1746,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
             </div>
           </fieldset>}
 
-          {kind !== 'assets' && <fieldset className="dialog-card" disabled={busy}>
-            <legend>{tx('HTML / CSS 代码转化 (Flex / Grid)', 'HTML / CSS Handoff (Flex / Grid)')}</legend>
+          <fieldset className="dialog-card" disabled={busy}>
+            <legend>{tx('HTML / CSS / Tailwind 代码转化 (Flex / Grid)', 'HTML / CSS / Tailwind Handoff (Flex / Grid)')}</legend>
             <div className="dialog-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <button
                 type="button"
@@ -1846,7 +1846,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 height={htmlPreview.height}
               />
             )}
-          </fieldset>}
+          </fieldset>
 
           {kind !== 'assets' && !!assets.length && <div className="export-assets-grid export-assets">
             {assets.map((asset) => (
