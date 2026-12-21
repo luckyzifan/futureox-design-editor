@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { dispatchEditorShortcut } from './editor-shortcuts'
 import { interfaceLayoutFromShortcut } from './interface-layout'
-import { adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindExclusions, layerFindResults, layerFindType, locateLayerFindResult, replaceLayerFindText, type LayerFindOptions } from './layer-find'
+import { adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindExclusions, layerFindResults, layerFindType, locateLayerFindResult, replaceLayerFindText, replaceLayerFindTextDetailed, type LayerFindOptions } from './layer-find'
 import { topPerformanceFindDocument } from './layer-find-fixture'
 import { closeLayerFind, layerFindRefocus, layerFindSnapshot } from './layer-find-session'
 import { emptySystem } from './design-system'
@@ -291,4 +291,36 @@ test('find exclusions combine hidden pages, portable library closure and cached 
   expect(canReplaceLayerFindTarget(doc, shape.id, parents, exclusions)).toBe(false)
   expect(layerFindResults(doc, options(doc, { query: 'Needle', scope: 'file' })).map(result => result.id))
     .toEqual([shape.id, lockedText.id, userText.id])
+})
+
+test('replace detaches text variables, updates auto layer titles, and reports same-text no-ops as editable', () => {
+  const fixture = topPerformanceFindDocument()
+  fixture.doc.schemaVersion = 4
+  fixture.doc.nodes[fixture.textId].bindings = { text: 'label' }
+  fixture.doc.designSystem = emptySystem()
+  fixture.doc.designSystem.collections.c = { name: 'C', modes: ['Mode 1'], defaultMode: 'Mode 1' }
+  fixture.doc.designSystem.variables.label = {
+    name: 'Label', collection: 'c', kind: 'string', values: { 'Mode 1': 'Top Performance' },
+  }
+  fixture.doc.nodes[fixture.otherTextId].text = 'top performance'
+  fixture.doc.nodes[fixture.otherTextId].name = 'top performance'
+  const editor = editorFor(fixture.doc)
+  const outcome = replaceLayerFindTextDetailed(
+    editor, [{ id: fixture.textId }], 'Top Performance', 'Best', false, false, 'one',
+  )
+  expect(outcome).toMatchObject({ changed: 1, editable: 1 })
+  expect(editor.state.doc.nodes[fixture.textId].text).toBe('Best')
+  expect(editor.state.doc.nodes[fixture.textId].name).toBe('Best')
+  expect(editor.state.doc.nodes[fixture.textId].bindings?.text).toBeUndefined()
+
+  // Same text under case-insensitive matching changes nothing but is not locked.
+  const noop = replaceLayerFindTextDetailed(
+    editor, [{ id: fixture.otherTextId }], 'TOP', 'top', false, false, 'one',
+  )
+  expect(noop).toEqual({ changed: 0, editable: 1 })
+  expect(editor.state.doc.nodes[fixture.otherTextId].text).toBe('top performance')
+  const locked = replaceLayerFindTextDetailed(
+    editor, [{ id: 'missing' }], 'Top', 'Best', false, false, 'one',
+  )
+  expect(locked).toEqual({ changed: 0, editable: 0 })
 })

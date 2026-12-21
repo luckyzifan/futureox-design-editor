@@ -38,7 +38,7 @@ import {
   type SvgStyle,
 } from './svg-presentation'
 import { parseSvgViewBox, svgViewportTransform } from './import-svg-viewport'
-import { pathNetwork } from './path-network'
+import { networkFromCommands, parseSvgPathCommands } from './path-network'
 import { svgAbsoluteLength, svgLength, svgNumber, svgNumberList, svgFraction, svgStrokeDasharray, type SvgLengthContext } from './svg-values'
 import { assignSvgProfile, svgColorWithAlphaParser, svgStopOpacity } from './svg-color'
 import { svgGradientParser } from './svg-gradient'
@@ -51,6 +51,7 @@ import {
   rectSubpath,
   singleSubpathToNetwork,
   subpathArcLength,
+  subpathsFromCommands,
   subpathsToVectorGeometry,
   svgPathMarkerPlacements,
   transformSubpaths,
@@ -2160,7 +2161,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       const fillRule: 'evenodd' | 'nonzero' =
         (style['fill-rule'] || '').trim().toLowerCase() === 'evenodd' ? 'evenodd' : 'nonzero'
       const resolvedFillForGeom = resolveContextPaintValue(style.fill || '#000000', style)
-      const parsedSubpaths = parseSvgPathSubpaths(data)
+      const pathCommands = parseSvgPathCommands(data)
+      const parsedSubpaths = subpathsFromCommands(pathCommands)
       const useOpenFillGeometry =
         (tag === 'path' || tag === 'polyline') &&
         !isSvgNone(resolvedFillForGeom) &&
@@ -2183,7 +2185,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           n.vectorGeometry = rawGeom
         }
       } else {
-        n.network = pathNetwork(data)
+        n.network = networkFromCommands(pathCommands)
         n.network.fillRule = fillRule
         // The import worker initializes WASM before loading layout fonts.
         // Its picking context may not exist yet. Query the same exact path

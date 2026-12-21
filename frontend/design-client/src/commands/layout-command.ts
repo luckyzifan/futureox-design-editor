@@ -48,19 +48,24 @@ function layoutAffectedAdmission(doc: DesignDocument, ids: readonly string[], in
     if (++count > 10000) reject('request_budget', 'Layout affected subtree exceeds 10000 nodes')
     const n = doc.nodes[id]
     if (!propertyIntent) assertUnlocked(doc, id, index.parents)
-    // Editing an existing master frame's layout preserves its identity/tree.
-    // Rust materializes dependent instances after this normal property edit.
-    // Wrapping/retyping masters and changing instance internals remain separate
-    // structural intents and must not be admitted by this exception.
-    const masterProperty = propertyIntent && index.ids.includes(id) && n.kind === 'frame' && !!n.component
-    if (n.component && !masterProperty || n.componentSet || n.instance || n.instanceOrigin)
+    // Layout edits may wrap a whole instance/component/set or lay out a plain
+    // frame containing instances. Only generated instance internals remain
+    // off-limits; their placement roots participate as ordinary items.
+    if (n.instanceOrigin)
       reject('instance_structure', 'Layout commands cannot restructure components or edit instance internals')
     if (boundGeometry(n, intent) || n.board || n.connector || n.textPath) reject('unsupported_layout_topology', 'Bound or dependent layout geometry is not supported by this command')
     if (!n.transform.every(Number.isFinite) || Math.abs(n.transform[0] * n.transform[3] - n.transform[1] * n.transform[2]) < 1e-12 || !Number.isFinite(n.width) || !Number.isFinite(n.height)) reject('unsupported_transform', 'Layout geometry must have a finite invertible basis')
+    // Instance internals are materialized by the master and never authored or
+    // restructured by a layout edit on an ancestor/placement root.
+    if (n.instance) return
     for (const child of n.children) visit(child)
   }
   for (const id of index.ids) {
-    assertStructuralParent(doc, id, index.parents)
+    const node = doc.nodes[id]
+    if (node?.instanceOrigin)
+      reject('instance_structure', 'Layout commands cannot restructure components or edit instance internals')
+    const parent = index.parents.get(id)
+    if (parent && doc.nodes[parent]) assertStructuralParent(doc, parent, index.parents)
     visit(id)
   }
   return index

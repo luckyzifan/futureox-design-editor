@@ -22,7 +22,6 @@ export function figmaDocumentColorProfile(doc: DesignDocument): FigmaDocumentCol
   if (received === 'SRGB') return 'SRGB'
   return null
 }
-
 /** Active encoded color space for Figma RGB/RGBA channels returned to plugins. */
 export function figmaDocumentColorSpace(doc: DesignDocument): FigmaColorSpace {
   return figmaDocumentColorProfile(doc) === 'DISPLAY_P3' ? 'display-p3' : 'srgb'

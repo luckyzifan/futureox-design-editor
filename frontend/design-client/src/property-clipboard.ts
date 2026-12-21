@@ -20,6 +20,7 @@ import { clearWholeTextRunColor, importFonts } from './text'
 import { allParents } from './geometry'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
+import { prototypeInteractionNeedsSchema38 } from './schema-features'
 import { hasLogic } from './prototype-logic'
 import type { PrototypeAction } from './prototype'
 type PrototypeEvent = NonNullable<DesignDocument['prototype']>['interactions'][string][number]
@@ -391,6 +392,9 @@ export function pasteProperties(
     const keys = allowed.filter(
       key =>
         (!typography.includes(key as any) || n.kind === 'text') &&
+        // Auto layout is container-scoped. A non-container source must never
+        // install layout on a shape or delete a container target's layout.
+        (key !== 'layout' || (container(n) && container(source))) &&
         // Slices own no paint stack. Copying one into a slice always failed
         // document validation after the UI had already promised a paste.
         (n.kind !== 'slice' || !['fills', 'strokes', 'strokeWeights', 'effects', 'sketchFade', 'spatial',
@@ -555,6 +559,9 @@ export function pasteSelectiveProperties(
       target.schemaVersion = PROTOTYPE_TRIGGER_SCHEMA
     }
     for (const event of valid) {
+      if (prototypeInteractionNeedsSchema38(event) && target.schemaVersion < 38) {
+        target.schemaVersion = 38
+      }
       if ((hasLogic(event.actions) || (event.endActions && hasLogic(event.endActions))) && target.schemaVersion < 15) {
         target.schemaVersion = 15
       }

@@ -92,6 +92,31 @@ export function hasSchema41Features(d: DesignDocument, nodes = Object.values(d.n
   return false
 }
 
+type PrototypeActionLike = { kind?: unknown; thenActions?: unknown; elseActions?: unknown }
+function hasSchema38PrototypeAction(value: unknown): boolean {
+  if (!Array.isArray(value)) return false
+  return value.some(action => {
+    if (!action || typeof action !== 'object') return false
+    const a = action as PrototypeActionLike
+    if (a.kind === 'media' || a.kind === 'set-visibility' || a.kind === 'swap-with' ||
+        a.kind === 'play-animation' || a.kind === 'pause-animation' || a.kind === 'stop-animation') return true
+    return hasSchema38PrototypeAction(a.thenActions) || hasSchema38PrototypeAction(a.elseActions)
+  })
+}
+
+/** Media actions/triggers, swap-with and animation bridge actions require schema 38 (mirrors Rust prototype::validate). */
+export function prototypeInteractionNeedsSchema38(event: unknown): boolean {
+  if (!event || typeof event !== 'object') return false
+  const e = event as { trigger?: unknown; actions?: unknown; endActions?: unknown }
+  return e.trigger === 'on-media-hit' || e.trigger === 'on-media-end' ||
+    hasSchema38PrototypeAction(e.actions) || hasSchema38PrototypeAction(e.endActions)
+}
+
+export function prototypeNeedsSchema38(doc: Pick<DesignDocument, 'prototype'>): boolean {
+  return Object.values(doc.prototype?.interactions || {}).some(events =>
+    Array.isArray(events) && events.some(prototypeInteractionNeedsSchema38))
+}
+
 export function hasSchema38Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   if (Object.keys(d.designSystem?.sketchDatasets ?? {}).length) return true
   const hasBinding = (bindings: unknown) =>
@@ -124,6 +149,7 @@ export function hasSchema38Features(d: DesignDocument, nodes = Object.values(d.n
       (n.layout?.gridRows?.length ?? 0) > 0 ||
       n.sizing?.columnStart !== undefined ||
       n.sizing?.rowStart !== undefined ||
+      n.sizing?.justifySelf != null ||
       hasBinding(n.bindings)
     ) return true
     if (n.instance?.overrides) {
@@ -132,7 +158,7 @@ export function hasSchema38Features(d: DesignDocument, nodes = Object.values(d.n
           const ovFills = (ov as { fills?: unknown[] }).fills
           const ovStrokes = (ov as { strokes?: { paint?: unknown }[] }).strokes
           const ovLayout = (ov as { layout?: { alignContent?: unknown; sketchWrapAlignment?: unknown; gridColumns?: unknown[]; gridRows?: unknown[] } }).layout
-          const ovSizing = (ov as { sizing?: { columnStart?: unknown; rowStart?: unknown } }).sizing
+          const ovSizing = (ov as { sizing?: { columnStart?: unknown; rowStart?: unknown; justifySelf?: unknown } }).sizing
           if (
             Object.hasOwn(ov, 'strokeWeights') || Object.hasOwn(ov, 'cornerStyle') || Object.hasOwn(ov, 'cornerStyles') || Object.hasOwn(ov, 'autoCorners') ||
             (Array.isArray(ovFills) && ovFills.some(paintRequires38)) ||
@@ -143,6 +169,7 @@ export function hasSchema38Features(d: DesignDocument, nodes = Object.values(d.n
             (ovLayout?.gridRows?.length ?? 0) > 0 ||
             ovSizing?.columnStart !== undefined ||
             ovSizing?.rowStart !== undefined ||
+            ovSizing?.justifySelf != null ||
             hasBinding((ov as { bindings?: unknown }).bindings)
           ) return true
         }
@@ -162,14 +189,5 @@ export function hasSchema38Features(d: DesignDocument, nodes = Object.values(d.n
   if (d.animations?.some(clip => clip.tracks.some(t => t.keyframes.some(kf =>
     kf.value.fills.some(paintRequires38) || kf.value.strokes.some(strokeHas38)
   )))) return true
-  const hasAction38 = (actions: unknown): boolean =>
-    Array.isArray(actions) && actions.some(a =>
-      !!a && typeof a === 'object' && (
-        (a as { kind?: unknown }).kind === 'media' ||
-        (a as { kind?: unknown }).kind === 'set-visibility' ||
-        hasAction38((a as { thenActions?: unknown }).thenActions) ||
-        hasAction38((a as { elseActions?: unknown }).elseActions)
-      ))
-  return Object.values(d.prototype?.interactions || {}).some(events =>
-    events.some(ev => hasAction38(ev.actions) || hasAction38(ev.endActions)))
+  return prototypeNeedsSchema38(d)
 }

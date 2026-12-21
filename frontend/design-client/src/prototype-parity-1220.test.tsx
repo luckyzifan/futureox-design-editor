@@ -23,6 +23,12 @@ import {
 import { PrototypePlayer } from './PrototypePlayer'
 import { DesignTools } from './DesignTools'
 
+const bootstrapDom = await vi.hoisted(async () => {
+  const { installDom } = await import('./test-dom')
+  return installDom(['window', 'document', 'navigator'])
+})
+bootstrapDom.window.close()
+
 vi.mock('./kernel/Surface', () => ({
   KernelSurface: () => React.createElement('div', { 'data-testid': 'mock-kernel-surface' }),
 }))
@@ -429,6 +435,232 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
       expect(host.querySelector<HTMLSelectElement>('[data-testid="prototype-animation-clip-select"]')?.value).toBe(clip.id)
     } finally {
       await act(async () => root.unmount())
+      dom.window.close()
+    }
+  })
+
+  test('DesignTools keeps swap-with/animation/media actions and triggers, promotes schema 38, and reports rejected mutations', async () => {
+    const { dom, host, root } = mountDom()
+    const doc = blank('Schema 38 panel')
+    doc.schemaVersion = 4
+    const pageId = doc.pages[0].id
+    const f1 = node('frame', 0, 0, 390, 844)
+    f1.name = 'Screen 1'
+    const f2 = node('frame', 450, 0, 390, 844)
+    f2.name = 'Screen 2'
+    doc.nodes[f1.id] = f1
+    doc.nodes[f2.id] = f2
+    doc.pages[0].children = [f1.id, f2.id]
+    const clip = createClip(doc, pageId, [f1.id], false)
+    clip.name = 'Hero Timeline'
+    doc.animations = [clip]
+    doc.prototype = {
+      interactions: {
+        [f1.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: f2.id }] }],
+      },
+    }
+    const editor = new Editor(doc)
+    editor.select([f1.id])
+    const changeSelect = async (label: string, value: string) => {
+      const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)
+      if (!select) throw new Error(`Missing select ${label}`)
+      await act(async () => {
+        select.value = value
+        select.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+      })
+    }
+    try {
+      await act(async () => {
+        root.render(<DesignTools editor={editor} initialTab="prototype" onClose={() => {}} />)
+      })
+      const actions = () => editor.state.doc.prototype?.interactions[f1.id][0].actions ?? []
+      const event = () => editor.state.doc.prototype?.interactions[f1.id][0]
+      await changeSelect('交互动作', 'swap-with')
+      expect(actions()[0]?.kind).toBe('swap-with')
+      expect(editor.state.doc.schemaVersion).toBeGreaterThanOrEqual(38)
+      await changeSelect('交互动作', 'play-animation')
+      expect(actions()[0]).toMatchObject({ kind: 'play-animation', clipId: clip.id })
+      await changeSelect('交互触发', 'on-media-hit')
+      expect(event()).toMatchObject({ trigger: 'on-media-hit', mediaHitTimeMs: 0 })
+      expect(host.querySelector('[data-testid="prototype-media-hit-time"]')).not.toBeNull()
+      await changeSelect('交互动作', 'pause-animation')
+      expect(actions()[0]).toMatchObject({ kind: 'pause-animation', clipId: clip.id })
+      await changeSelect('交互触发', 'on-media-end')
+      expect(event()?.trigger).toBe('on-media-end')
+      expect(event()?.mediaHitTimeMs).toBeUndefined()
+      expect(editor.state.doc.schemaVersion).toBeGreaterThanOrEqual(38)
+      // A genuinely impossible change-to (no component) fails visibly and atomically.
+      await changeSelect('交互动作', 'change-to')
+      expect(actions()[0]?.kind).toBe('pause-animation')
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain('Action target not found')
+    } finally {
+      await act(async () => root.unmount())
+      editor.dispose()
+      dom.window.close()
+    }
+  })
+
+  test('DesignTools open-link URL field keeps a draft and commits safe URLs on Enter/blur', async () => {
+    const { dom, host, root } = mountDom()
+    const doc = blank('Open link draft')
+    doc.schemaVersion = 38
+    const f1 = node('frame', 0, 0, 390, 844)
+    const f2 = node('frame', 450, 0, 390, 844)
+    doc.nodes[f1.id] = f1
+    doc.nodes[f2.id] = f2
+    doc.pages[0].children = [f1.id, f2.id]
+    doc.prototype = {
+      interactions: {
+        [f1.id]: [{ trigger: 'click', actions: [{ kind: 'open-link', url: 'https://example.com', openInNewTab: true }] }],
+      },
+    }
+    const editor = new Editor(doc)
+    editor.select([f1.id])
+    const input = () => host.querySelector<HTMLInputElement>('[data-testid="prototype-open-link-url"]')
+    const setUrl = async (value: string) => {
+      const field = input()
+      if (!field) throw new Error('Missing URL field')
+      const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')?.set
+      await act(async () => {
+        setter?.call(field, value)
+        field.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+      })
+    }
+    const url = () => editor.state.doc.prototype?.interactions[f1.id][0].actions[0].url
+    try {
+      await act(async () => {
+        root.render(<DesignTools editor={editor} initialTab="prototype" onClose={() => {}} />)
+      })
+      await setUrl('')
+      expect(input()?.value).toBe('')
+      expect(url()).toBe('https://example.com')
+      const empty = input()
+      if (!empty) throw new Error('Missing URL field')
+      await act(async () => {
+        empty.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      expect(url()).toBe('https://example.com')
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain('Invalid external prototype URL or target')
+      await setUrl('https://example.org/path')
+      const committed = input()
+      if (!committed) throw new Error('Missing URL field')
+      await act(async () => {
+        committed.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      expect(url()).toBe('https://example.org/path')
+      expect(host.querySelector('[role="alert"]')).toBeNull()
+      await setUrl('javascript:alert(1)')
+      const invalid = input()
+      if (!invalid) throw new Error('Missing URL field')
+      await act(async () => {
+        invalid.focus()
+        invalid.blur()
+      })
+      expect(url()).toBe('https://example.org/path')
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain('Invalid external prototype URL or target')
+      await setUrl('mailto:team@example.org')
+      const mail = input()
+      if (!mail) throw new Error('Missing URL field')
+      await act(async () => {
+        mail.focus()
+        mail.blur()
+      })
+      expect(url()).toBe('mailto:team@example.org')
+      expect(host.querySelector('[role="alert"]')).toBeNull()
+    } finally {
+      await act(async () => root.unmount())
+      editor.dispose()
+      dom.window.close()
+    }
+  })
+
+  test('DesignTools shows overlay/change-to transitions, preserves imported directions, deletes one action, and scopes page targets', async () => {
+    const { dom, host, root } = mountDom()
+    const doc = blank('Panel actions')
+    doc.schemaVersion = 39
+    const f1 = node('frame', 0, 0, 200, 200)
+    f1.name = 'Page 1 Frame'
+    const f2 = node('frame', 0, 0, 200, 200)
+    f2.name = 'Page 2 Frame A'
+    const f3 = node('frame', 260, 0, 200, 200)
+    f3.name = 'Page 2 Frame B'
+    const comp = node('frame', 520, 0, 100, 100)
+    comp.name = 'Page 2 Variant'
+    comp.component = { variants: { State: 'On' }, properties: {} }
+    for (const item of [f1, f2, f3, comp]) doc.nodes[item.id] = item
+    doc.pages[0].children = [f1.id]
+    const page2 = { id: '22222222-2222-4222-8222-222222222222', name: 'Page 2', background: '#ffffff', children: [f2.id, f3.id, comp.id] }
+    doc.pages.push(page2)
+    doc.prototype = {
+      interactions: {
+        [f2.id]: [{
+          trigger: 'click',
+          actions: [
+            { kind: 'overlay', target: f3.id, transitionStyle: 'slide-left', durationMs: 200 },
+            { kind: 'change-to', target: comp.id, transitionStyle: 'dissolve', durationMs: 150 },
+          ],
+        }],
+      },
+    }
+    const editor = new Editor(doc)
+    editor.switchPage(page2.id)
+    editor.select([f2.id])
+    const transitions = () => [...host.querySelectorAll<HTMLSelectElement>('select[aria-label="过渡方式"]')]
+    const cards = () => [...host.querySelectorAll<HTMLElement>('.interaction-card')]
+    const deletes = () => [...host.querySelectorAll<HTMLButtonElement>('button[aria-label="删除动作"]')]
+    try {
+      await act(async () => {
+        root.render(<DesignTools editor={editor} initialTab="prototype" onClose={() => {}} />)
+      })
+      expect(transitions()).toHaveLength(2)
+      expect(transitions().map(select => select.value)).toEqual(['slide-left', 'dissolve'])
+      expect([...transitions()[0].options].map(option => option.value)).toEqual(expect.arrayContaining(['slide-left', 'push-right']))
+      expect([...transitions()[1].options].map(option => option.value)).toEqual(['', 'dissolve', 'none'])
+      await act(async () => {
+        const overlayStyle = transitions()[0]
+        overlayStyle.value = 'push-right'
+        overlayStyle.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+      })
+      expect(editor.state.doc.prototype?.interactions[f2.id][0].actions.map(action => action.transitionStyle)).toEqual(['push-right', 'dissolve'])
+      expect(deletes()).toHaveLength(2)
+      await act(async () => deletes()[0].click())
+      expect(editor.state.doc.prototype?.interactions[f2.id][0].actions).toEqual([
+        { kind: 'change-to', target: comp.id, transitionStyle: 'dissolve', durationMs: 150 },
+      ])
+      const addButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('添加交互'))
+      if (!addButton) throw new Error('Missing add interaction button')
+      await act(async () => addButton.click())
+      const created = editor.state.doc.prototype?.interactions[f2.id][1]
+      expect(created?.actions[0]?.target).toBe(f3.id)
+      const secondCard = cards()[1]
+      const targetSelect = secondCard.querySelector<HTMLSelectElement>('select[aria-label="动作目标"]')
+      if (!targetSelect) throw new Error('Missing target select')
+      expect(targetSelect.value).toBe(f3.id)
+      const targetValues = [...targetSelect.options].map(option => option.value)
+      expect(targetValues).toContain(f2.id)
+      expect(targetValues).not.toContain(f1.id)
+      const actionSelect = secondCard.querySelector<HTMLSelectElement>('select[aria-label="交互动作"]')
+      if (!actionSelect) throw new Error('Missing action select')
+      await act(async () => {
+        actionSelect.value = 'overlay'
+        actionSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+      })
+      expect(editor.state.doc.prototype?.interactions[f2.id][1].actions[0]?.kind).toBe('overlay')
+      expect(cards()[1].querySelector('select[aria-label="过渡方式"]')).not.toBeNull()
+      const overlayActionSelect = cards()[1].querySelector<HTMLSelectElement>('select[aria-label="交互动作"]')
+      if (!overlayActionSelect) throw new Error('Missing action select')
+      await act(async () => {
+        overlayActionSelect.value = 'change-to'
+        overlayActionSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+      })
+      const changed = editor.state.doc.prototype?.interactions[f2.id][1].actions[0]
+      expect(changed).toMatchObject({ kind: 'change-to', target: comp.id })
+      const changeToTransition = cards()[1].querySelector<HTMLSelectElement>('select[aria-label="过渡方式"]')
+      expect(changeToTransition).not.toBeNull()
+      expect([...(changeToTransition?.options ?? [])].map(option => option.value)).toEqual(['', 'dissolve', 'none'])
+    } finally {
+      await act(async () => root.unmount())
+      editor.dispose()
       dom.window.close()
     }
   })

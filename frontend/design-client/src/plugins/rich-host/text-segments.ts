@@ -97,7 +97,24 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
     }),
     paragraphSpacing: (run?: TextRun) => run?.paragraph?.spacing ?? style?.paragraphSpacing ?? 0,
     paragraphIndent: (run?: TextRun) => run?.paragraph?.indent ?? style?.paragraphIndent ?? 0,
+    fillStyleId: () => node.styleRefs?.fills ?? '',
+    textStyleId: () => node.styleRefs?.textStyle ?? '',
   }
+}
+
+const MIXED_TEXT_FIELDS = [
+  'fontSize', 'fontName', 'fills', 'textDecoration', 'letterSpacing', 'lineHeight', 'fillStyleId', 'textStyleId',
+] as const
+
+/** Figma exposes figma.mixed for whole-node text properties when runs differ. */
+export function mixedTextProperties(node: DesignNode, helpers?: TextSegmentHelpers): string[] {
+  if (node.kind !== 'text' || !node.text.length || !node.textRuns?.length) return []
+  const segments = styledTextSegments(node, MIXED_TEXT_FIELDS, 0, node.text.length, helpers)
+  if (segments.length <= 1) return []
+  return MIXED_TEXT_FIELDS.filter(field => {
+    const first = JSON.stringify((segments[0] as Record<string, unknown>)[field])
+    return segments.some(segment => JSON.stringify((segment as Record<string, unknown>)[field]) !== first)
+  })
 }
 
 export function styledTextSegments(
