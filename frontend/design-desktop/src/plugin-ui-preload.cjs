@@ -2,8 +2,10 @@
 const { contextBridge, ipcRenderer } = require('electron')
 if (window.top === window && window.location.protocol === 'data:') {
   const MAX_PENDING_INCOMING = 64
+  const INCOMING_FALLBACK_MS = 2000
   let incomingReady = typeof document === 'undefined' || !document
   let readyTimer = null
+  let fallbackTimer = null
   const pendingIncoming = []
   // Capture native postMessage before executeInMainWorld wraps main-world window.postMessage.
   const nativeIsolatedPostMessage = window.postMessage.bind(window)
@@ -12,13 +14,22 @@ if (window.top === window && window.location.protocol === 'data:') {
     nativeIsolatedPostMessage({ pluginMessage }, '*')
   }
 
-  const flushIncoming = () => {
-    if (incomingReady) return
-    incomingReady = true
-    if (readyTimer !== null && typeof clearTimeout === 'function') {
+  const clearIncomingTimers = () => {
+    if (typeof clearTimeout !== 'function') return
+    if (readyTimer !== null) {
       clearTimeout(readyTimer)
       readyTimer = null
     }
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer)
+      fallbackTimer = null
+    }
+  }
+
+  const flushIncoming = () => {
+    if (incomingReady) return
+    incomingReady = true
+    clearIncomingTimers()
     while (pendingIncoming.length > 0) {
       deliverIncoming(pendingIncoming.shift())
     }
@@ -45,10 +56,17 @@ if (window.top === window && window.location.protocol === 'data:') {
   }
 
   if (!incomingReady) {
+    // Hard bound for hidden windows whose load/DOMContentLoaded events are
+    // throttled or delayed by a stalled subresource (#4780). Normal windows
+    // flush well before this via load + rAF + the mount timer above.
+    if (typeof setTimeout === 'function') {
+      fallbackTimer = setTimeout(flushIncoming, INCOMING_FALLBACK_MS)
+    }
     if (document.readyState === 'complete') {
       scheduleReadyAfterMount()
     } else {
       window.addEventListener('load', scheduleReadyAfterMount, { once: true })
+      window.addEventListener('DOMContentLoaded', scheduleReadyAfterMount, { once: true })
     }
   }
 

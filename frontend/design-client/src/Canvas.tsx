@@ -95,7 +95,7 @@ import { useUtilityTools, translateVertices, type BoardPlacement } from './utili
 import { boardObjects, boardTextEntryTarget, nextStickyNoteBounds, stickyNoteRootForText } from './board-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
-import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
+import { getShortcutProfile, isShortcutProfileExplicit, useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { shortcutReferenceChord } from './shortcut-reference-chord'
 import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from './shortcut-reference-session'
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
@@ -223,6 +223,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const view = cameraFreeFlag ? editor.state.view : (shell.state as EditorState).view
   const state = cameraFreeFlag ? { ...shell.state, view } as EditorState : shell.state
   const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder, figmaMaskOutlines } = useInterfacePreferences()
+  const shortcutProfile = useShortcutProfile(), shortcutProfileMode = useShortcutProfileMode()
+  const outlineExitKey = shortcutLabel('toggle-outlines', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' })
   const { paper } = useSketchAppearance()
   const hideSelection = uiMode === 'sketch' && !sketchOutlines
   const componentDrag = useSyncExternalStore(subscribeComponentDrag, componentDragSnapshot, componentDragSnapshot)
@@ -6756,7 +6758,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             type="button"
             onClick={() => editor.set({ outlines: false })}
           >
-            {locale === 'en' ? 'Exit (Shift+O)' : '退出 (Shift+O)'}
+            {locale === 'en' ? 'Exit' : '退出'}{outlineExitKey ? ` (${outlineExitKey})` : ''}
           </button>
         </div>
       )}

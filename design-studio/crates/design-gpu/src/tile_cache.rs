@@ -363,14 +363,6 @@ fn copy_packed<T: Copy>(
     true
 }
 
-fn digest(parts: &[&[u8]]) -> Key {
-    let mut hasher = Sha256::new();
-    for part in parts {
-        hasher.update(part);
-    }
-    hasher.finalize().into()
-}
-
 fn f64_key(v: f64) -> [u8; 8] {
     v.to_bits().to_le_bytes()
 }
@@ -379,38 +371,41 @@ fn f64_key(v: f64) -> [u8; 8] {
 /// compared bit-exactly so a camera nudge never borrows stale tiles.
 fn global_key(scene: &GpuScene) -> Result<Key, String> {
     // Top-level painter order is not contained in any node's own command.
-    let roots = serde_json::to_vec(&scene.roots).map_err(|e| e.to_string())?;
-    let managed = scene
-        .color_management
-        .as_ref()
-        .map(|settings| serde_json::to_string(settings).map_err(|e| e.to_string()))
-        .transpose()?;
-    let color: &[u8] = managed.as_deref().map_or(b"none", |s| s.as_bytes());
-    Ok(digest(&[
-        b"global-v2",
-        &scene.width.to_le_bytes(),
-        &scene.height.to_le_bytes(),
-        &scene.extent.x.to_le_bytes(),
-        &scene.extent.y.to_le_bytes(),
-        &scene.extent.w.to_le_bytes(),
-        &scene.extent.h.to_le_bytes(),
-        &f64_key(scene.view.x),
-        &f64_key(scene.view.y),
-        &f64_key(scene.view.zoom),
-        scene.background.as_bytes(),
-        &[u8::from(scene.transparent), u8::from(scene.grid)],
-        &[u8::from(scene.checkerboard)],
-        &scene.checkerboard_size.to_le_bytes(),
-        &roots,
-        &[
-            u8::from(scene.float_compositing),
-            u8::from(scene.coherent_samples),
-            u8::from(scene.backdrop_samples),
-            u8::from(scene.integrated_blur),
-            u8::from(scene.software_raster),
-        ],
-        color,
-    ]))
+    // Stream both JSON fragments into the hasher without allocating strings.
+    let mut hasher = Sha256::new();
+    hasher.update(b"global-v2");
+    hasher.update(&scene.width.to_le_bytes());
+    hasher.update(&scene.height.to_le_bytes());
+    hasher.update(&scene.extent.x.to_le_bytes());
+    hasher.update(&scene.extent.y.to_le_bytes());
+    hasher.update(&scene.extent.w.to_le_bytes());
+    hasher.update(&scene.extent.h.to_le_bytes());
+    hasher.update(&f64_key(scene.view.x));
+    hasher.update(&f64_key(scene.view.y));
+    hasher.update(&f64_key(scene.view.zoom));
+    hasher.update(scene.background.as_bytes());
+    hasher.update(&[u8::from(scene.transparent), u8::from(scene.grid)]);
+    hasher.update(&[u8::from(scene.checkerboard)]);
+    hasher.update(&scene.checkerboard_size.to_le_bytes());
+    {
+        let mut writer = Sha256Writer::new(&mut hasher);
+        serde_json::to_writer(&mut writer, &scene.roots).map_err(|e| e.to_string())?;
+    }
+    hasher.update(&[
+        u8::from(scene.float_compositing),
+        u8::from(scene.coherent_samples),
+        u8::from(scene.backdrop_samples),
+        u8::from(scene.integrated_blur),
+        u8::from(scene.software_raster),
+    ]);
+    match &scene.color_management {
+        Some(settings) => {
+            let mut writer = Sha256Writer::new(&mut hasher);
+            serde_json::to_writer(&mut writer, settings).map_err(|e| e.to_string())?;
+        }
+        None => hasher.update(b"none"),
+    }
+    Ok(hasher.finalize())
 }
 
 /// Capture region of a backdrop-sampling node: its own rect union the

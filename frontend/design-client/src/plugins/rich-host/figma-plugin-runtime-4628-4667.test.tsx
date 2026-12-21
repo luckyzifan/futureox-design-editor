@@ -431,6 +431,51 @@ describe('Figma plugin runtime regressions (#4628-#4667)', () => {
     expect(monoNode.textStyle?.weight).toBe(700)
     expect(medNode.textStyle?.weight).toBe(500)
   })
+
+  it('#4780: hidden image-only UI round-trips blob extraction bytes, creates a palette and closes, while abort cancels a UI wait', async () => {
+    const editor = makeEditor(blank('Dominant Color 4780'))
+    const uiStates: Array<{ html: string; visible: boolean }> = []
+    const posted: Array<{ type?: string; bytes?: Uint8Array }> = []
+    const bundle = await zipBundle('Dominant Color Toolkit', `
+      figma.showUI(__html__, { visible: false })
+      const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+      figma.ui.postMessage({ type: 'extract', bytes })
+      figma.ui.onmessage = msg => {
+        if (msg.type === 'colors') {
+          const palette = figma.createFrame()
+          palette.name = 'Palette'
+          figma.closePlugin('Palette generated')
+        }
+      }
+    `, '<p>Dominant Color</p>')
+    const run = await openPlugin(editor, bundle, {
+      onUi: ui => { uiStates.push({ html: ui.html, visible: ui.visible }) },
+      onPostMessage: message => { posted.push(message as { type?: string; bytes?: Uint8Array }) },
+    })
+    expect(run.closed).toBe(false)
+    expect(uiStates.at(-1)).toMatchObject({ visible: false })
+    const extract = posted[0]
+    expect(extract?.type).toBe('extract')
+    expect(extract?.bytes).toBeInstanceOf(Uint8Array)
+    expect(Array.from(extract?.bytes ?? [])).toEqual([137, 80, 78, 71, 13, 10, 26, 10])
+
+    await run.deliver({ type: 'colors', colors: ['#112233'] })
+    expect(run.closed).toBe(true)
+    expect(run.closeMessage).toBe('Palette generated')
+    expect(Object.values(editor.authoredDocument.nodes).some(node => node.name === 'Palette')).toBe(true)
+
+    const abort = new AbortController()
+    const waiting = await openPlugin(editor, bundle, {
+      signal: abort.signal,
+      onUi: () => {},
+      onPostMessage: () => {},
+    })
+    expect(waiting.closed).toBe(false)
+    abort.abort()
+    await vi.waitFor(() => {
+      expect(() => waiting.deliver({ type: 'colors', colors: [] })).toThrowError(/plugin_closed|finished/)
+    })
+  })
 })
 
 describe('PluginPanel regressions (#4629, #4631, #4633, #4634, #4651)', () => {

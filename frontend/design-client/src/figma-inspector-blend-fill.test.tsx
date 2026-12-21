@@ -69,27 +69,18 @@ test('#1458: Chinese Figma inspector localizes blend modes (separating pass-thro
   // Every blend option is localized in Chinese (no raw ASCII kebab-case values).
   expect(blendOptions.every(([, text]) => text && !/^[a-z-]+$/.test(text))).toBe(true)
 
-  // #3603 #3605: boolean operation picker is an in-app listbox, not a native <select>.
+  // #3603 #3605 #4792: standard boolean operations use only the segmented strip;
+  // the app listbox is reserved for compound paths and never duplicated below it.
   expect(container.querySelector('select[aria-label="布尔运算"]')).toBeNull()
-  const boolTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="布尔运算"]')!
-  expect(boolTrigger).toBeTruthy()
-  expect(boolTrigger.getAttribute('role')).toBe('combobox')
-  expect(boolTrigger.textContent).toContain('联集')
-  act(() => { boolTrigger.click() })
-  const boolMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="布尔运算"]')!
-  expect(boolMenu).toBeTruthy()
-  const boolOptions = [...boolMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')].map((o) => [o.dataset.value, o.textContent])
-  expect(boolOptions).toEqual([
-    ['compoundNonzero', '复合路径（非零绕组）'],
-    ['compoundEvenodd', '复合路径（奇偶规则）'],
+  expect(container.querySelector('button[aria-label="布尔运算"]')).toBeNull()
+  const boolStrip = [...container.querySelectorAll<HTMLButtonElement>('.boolean-op-strip button')]
+  expect(boolStrip.map(button => [button.dataset.booleanOp, button.textContent])).toEqual([
     ['union', '联集'],
     ['subtract', '减去'],
     ['intersect', '相交'],
     ['exclude', '排除'],
   ])
-  expect(boolMenu.querySelector('[data-value="union"]')?.getAttribute('aria-selected')).toBe('true')
-  act(() => { boolTrigger.click() })
-  expect(document.querySelector('[role="listbox"][aria-label="布尔运算"]')).toBeNull()
+  expect(boolStrip[0].getAttribute('aria-pressed')).toBe('true')
 
   // Switching to multiply updates the authored model and renders multiply compositing.
   act(() => { blendOptionElements[2].click() })

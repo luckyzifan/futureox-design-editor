@@ -2616,7 +2616,7 @@
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   margin: 4px 0;
 }
 .node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo {
@@ -2656,15 +2656,16 @@
   display: none;
 }
 .node-export-panel[data-ui-mode="figma"] .node-export-setting > .node-export-affix-input {
-  flex: 1 1 48px;
-  min-width: 36px;
+  flex: 1 1 36px;
+  min-width: 32px;
 }
 .node-export-panel[data-ui-mode="figma"] .node-export-setting > .menu-select-trigger:not(.node-export-scale-preset) {
   flex: 0 0 auto;
-  min-width: 52px;
-  padding-inline: 5px;
+  width: auto;
+  min-width: 58px;
+  padding-inline: 4px;
 }
-.node-export-panel[data-ui-mode="figma"] .node-export-setting > button {
+.node-export-panel[data-ui-mode="figma"] .node-export-setting > button:not(.menu-select-trigger) {
   flex: 0 0 22px;
   width: 22px;
   min-width: 22px;

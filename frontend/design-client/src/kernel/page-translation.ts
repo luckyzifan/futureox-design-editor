@@ -20,6 +20,13 @@ function viewportBounds({ view, width, height }: { view: CanvasCamera; width: nu
   return { x: -view.x / view.zoom, y: -view.y / view.zoom, width: width / view.zoom, height: height / view.zoom }
 }
 
+const pageTranslationIds = new WeakMap<InteractionPlan, ReadonlySet<string>>()
+function selectionIds(plan: InteractionPlan): ReadonlySet<string> {
+  let ids = pageTranslationIds.get(plan)
+  if (!ids) { ids = new Set(plan.ids); pageTranslationIds.set(plan, ids) }
+  return ids
+}
+
 /** Positive-area intersection. Touching edges are not coverage. */
 export function intersectBounds(a: Bounds, b: Bounds): Bounds | undefined {
   const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y)
@@ -289,10 +296,10 @@ if (this.clippedInputClosed) return null
     covers: (document, ids) =>
       !!this.plan &&
       ids.length === this.plan.ids.length &&
-      ids.every((id) => this.plan!.ids.includes(id)) &&
+      ids.every((id) => selectionIds(this.plan!).has(id)) &&
       !!this.delta(document),
     apply: (document, patches, _trace, guides) => {
-      if (this.clippedInputClosed || !this.plan || Object.keys(patches).some((id) => !this.plan!.ids.includes(id))) return null
+      if (this.clippedInputClosed || !this.plan || Object.keys(patches).some((id) => !selectionIds(this.plan!).has(id))) return null
       if (!this.delta(document)) return null
       // The editor document is immutable during a retained move. Validate it
       // once by identity; pointer samples only need the selected transforms.
@@ -398,7 +405,7 @@ if (this.clippedInputClosed) return null
       // authored document. Do not rebind its invalid pixel fast path.
       const sameCapture = !this.canShowHandoff || !!camera && sameBoardViewport(this.srgbBoard!.camera, camera)
       if (allowed && sameCapture && this.plan && props?.epoch === this.epoch && source === this.plan.document &&
-          props?.selection.length === this.plan.ids.length && props.selection.every(id => this.plan!.ids.includes(id))) return false
+          props?.selection.length === this.plan.ids.length && props.selection.every(id => selectionIds(this.plan!).has(id))) return false
       this.clear()
     }
     // Pointer down temporarily replaces the viewport plan before the first
@@ -494,7 +501,7 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
     notify = true,
   ) {
     if (!this.phaseRevoked || this.clippedInputClosed || !this.canShowHandoff || !this.plan) return false
-    if (Object.keys(patches).some(id => !this.plan!.ids.includes(id)) || !this.delta(document)) return false
+    if (Object.keys(patches).some(id => !selectionIds(this.plan!).has(id)) || !this.delta(document)) return false
     let offset: { x: number; y: number } | undefined
     for (const id of this.plan.ids) {
       const patch = patches[id], before = this.plan.document.nodes[id].transform

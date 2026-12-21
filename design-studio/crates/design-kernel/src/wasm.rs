@@ -500,10 +500,10 @@ pub fn encode_float_rgba8(values: &[f32]) -> Result<Vec<u8>, JsValue> {
     {
         return Err(JsValue::from_str("Invalid floating sRGB buffer"));
     }
-    Ok(values
-        .chunks_exact(4)
-        .flat_map(|p| blend::Pixel([p[0], p[1], p[2], p[3]]).straight_rgba8())
-        .collect())
+    let mut out = vec![0u8; values.len()];
+    let (pixels, _) = values.as_chunks::<4>();
+    crate::native_accel::premul_f32_to_rgba8(pixels, &mut out);
+    Ok(out)
 }
 #[wasm_bindgen]
 pub fn export_region_plan_json(bounds: &str, scale: f64) -> Result<String, JsValue> {

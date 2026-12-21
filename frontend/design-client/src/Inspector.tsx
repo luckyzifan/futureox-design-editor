@@ -279,7 +279,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     () => (n ? nodeRelaunchActions(s.doc, n.id) : pageRelaunchActions(s.doc, s.page)),
     [s.doc, n, s.page],
   )
-  if (sketchStyles && s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
+  if (s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
   if (sketchStyles && s.tool === 'graphic') return <GraphicTemplatePanel editor={editor} />
   if (s.tool === 'scale') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />
   if (ids.length > 1) return <MultiSelectionInspector editor={editor} nodes={ids.map((id) => s.doc.nodes[id]).filter(Boolean)} />
@@ -1505,7 +1505,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 </button>
               ))}
             </div>
-            {(uiMode !== 'sketch' || n.booleanOperation === 'compoundNonzero' || n.booleanOperation === 'compoundEvenodd') && (
+            {(n.booleanOperation === 'compoundNonzero' || n.booleanOperation === 'compoundEvenodd') && (
               <AppSelect<NonNullable<DesignNode['booleanOperation']>>
                 ariaLabel={tr("布尔运算")}
                 minMenuWidth={180}

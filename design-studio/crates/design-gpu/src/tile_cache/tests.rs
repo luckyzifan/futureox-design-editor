@@ -339,6 +339,57 @@ fn partition_guard_allows_shadows_on_pointwise_children() {
 }
 
 #[test]
+fn streamed_global_key_matches_serialized_digest() {
+    let mut scene = scene();
+    let managed = serde_json::from_value(json!({
+        "documentSpace": "display-p3",
+        "compositingSpace": "display-p3",
+        "referenceWhiteNits": 203,
+        "peakLuminanceNits": 1000
+    }))
+    .unwrap();
+    for color in [None, Some(managed)] {
+        scene.color_management = color;
+        let roots = serde_json::to_vec(&scene.roots).unwrap();
+        let managed = scene
+            .color_management
+            .as_ref()
+            .map(|settings| serde_json::to_string(settings).unwrap());
+        let color_bytes = managed.as_deref().map_or(b"none".as_slice(), str::as_bytes);
+        let mut hasher = Sha256::new();
+        for part in [
+            b"global-v2".as_slice(),
+            scene.width.to_le_bytes().as_slice(),
+            scene.height.to_le_bytes().as_slice(),
+            scene.extent.x.to_le_bytes().as_slice(),
+            scene.extent.y.to_le_bytes().as_slice(),
+            scene.extent.w.to_le_bytes().as_slice(),
+            scene.extent.h.to_le_bytes().as_slice(),
+            f64_key(scene.view.x).as_slice(),
+            f64_key(scene.view.y).as_slice(),
+            f64_key(scene.view.zoom).as_slice(),
+            scene.background.as_bytes(),
+            &[u8::from(scene.transparent), u8::from(scene.grid)],
+            &[u8::from(scene.checkerboard)],
+            scene.checkerboard_size.to_le_bytes().as_slice(),
+            roots.as_slice(),
+            &[
+                u8::from(scene.float_compositing),
+                u8::from(scene.coherent_samples),
+                u8::from(scene.backdrop_samples),
+                u8::from(scene.integrated_blur),
+                u8::from(scene.software_raster),
+            ],
+            color_bytes,
+        ] {
+            hasher.update(part);
+        }
+        let expected: Key = hasher.finalize().into();
+        assert_eq!(global_key(&scene).unwrap(), expected);
+    }
+}
+
+#[test]
 fn global_key_tracks_root_painter_order() {
     let mut scene = scene();
     let before = global_key(&scene).unwrap();

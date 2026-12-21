@@ -487,7 +487,7 @@ export class InteractionRenderer {
         const committedHandoff=!!this.endedDocument||!!this.handoff
         this.endedDocument = undefined
         const r = this.resident
-        if (!r || this.error && (!r.tiles.length || r.live && !r.retainedFallback) || Object.keys(patches).some(id => !r.plan.ids.includes(id))) { this.poseEvent(7,!r?11:this.error?5:13,0,0,trace);return null }
+        if (!r || this.error && (!r.tiles.length || r.live && !r.retainedFallback) || Object.keys(patches).some(id => !this.selectionIds(r.plan).has(id))) { this.poseEvent(7,!r?11:this.error?5:13,0,0,trace);return null }
         const fast=import.meta.env.VITE_DESIGN_POSE_PATCHES!=='0'
         const offsets = interactionPatchedOffsets(r.plan, document, patches,fast?this.baseOffsets(r.plan,document):undefined)
         const affineBase = document === r.plan.document || this.affineBase?.plan === r.plan && this.affineBase.document === document
@@ -895,7 +895,7 @@ export class InteractionRenderer {
     // Uniform translation preserves local bounds/size labels. Affine AABBs,
     // measured distances and dependency edits require their own Canvas snapshot.
     if(!source||!source.uiIdentity||!commands||resident.affine||!ids.length||commands.measurements?.length||
-        !owners||owners.length!==ids.length||new Set(owners).size!==owners.length||owners.some(id=>!ids.includes(id))||
+        !owners||owners.length!==ids.length||new Set(owners).size!==owners.length||owners.some(id=>!this.selectionIds(resident.plan).has(id))||
         source.document!==this.props?.document||source.epoch!==this.sessionEpoch)return
     if(source.document!==document&&!interactionTransformsOnly(resident.plan,source.document))return
     const offsets=source.document===resident.plan.document?planOffsets:

@@ -23,6 +23,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "深海": "Ocean",
   "蜜桃": "Peach",
   "网格渐变控制面板": "Mesh gradient pad",
+  "网格渐变预设": "Mesh gradient presets",
   "网格顶点": "Mesh vertex",
   "网格顶点颜色": "Mesh vertex color",
   "顶点 X %": "Vertex X %",
