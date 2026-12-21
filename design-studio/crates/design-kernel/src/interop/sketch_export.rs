@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 /// Handles bound by the native source session to existing archive members.
 /// The source layer codec can preserve a link without opening its pixels.
 pub type SketchImageLinks = BTreeMap<String, (String, [u32; 2])>;
@@ -37,6 +38,7 @@ pub(super) struct ExportedImages {
     pub(super) color_settings: Option<ColorSettings>,
     pub(super) entries: Vec<(String, Vec<u8>)>,
     pub(super) seen: std::collections::HashSet<String>,
+    uri_cache: HashMap<[u8; 32], (String, Option<[f64; 2]>)>,
 }
 
 impl ExportedImages {
@@ -66,6 +68,17 @@ impl ExportedImages {
             }
             return Ok(None);
         }
+        use sha2::Digest;
+        let cache_key: Option<[u8; 32]> = if uri.len() >= 1024 {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&sha2::Sha256::digest(uri.as_bytes()));
+            if let Some(hit) = self.uri_cache.get(&key) {
+                return Ok(Some(hit.clone()));
+            }
+            Some(key)
+        } else {
+            None
+        };
         let Some((_, bytes)) = data_uri_bytes(uri) else {
             return Ok(None);
         };
@@ -74,6 +87,9 @@ impl ExportedImages {
         let member = format!("images/{name}");
         if self.seen.insert(name) {
             self.entries.push((member.clone(), bytes));
+        }
+        if let Some(key) = cache_key {
+            self.uri_cache.insert(key, (member.clone(), extent));
         }
         Ok(Some((member, extent)))
     }
@@ -5443,6 +5459,7 @@ pub fn export_sketch_layer_fields_with_links(
         color_settings: doc.color_management,
         entries: Vec::new(),
         seen: Default::default(),
+        uri_cache: HashMap::new(),
     };
     let parent = sketch_parent_transform(doc, id);
     export_layer_impl(doc, id, parent, &mut images, false)
@@ -6732,6 +6749,7 @@ fn encode_sketch(
         color_settings: doc.color_management,
         entries: Vec::new(),
         seen: Default::default(),
+        uri_cache: HashMap::new(),
     };
     let mut page_refs = Vec::new();
     let mut pages_and_artboards = Map::new();

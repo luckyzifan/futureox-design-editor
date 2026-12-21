@@ -55,6 +55,7 @@ struct ExportSchemaFeatures {
     sketch_semantics: bool,
     frame_overlay: bool,
     target_aspect_ratio: bool,
+    draw_features: bool,
 }
 
 const SKETCH_SEMANTIC_HINTS: [(&str, &str); 5] = [
@@ -90,6 +91,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         sketch_semantics,
         frame_overlay,
         target_aspect_ratio,
+        draw_features,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         (
@@ -2133,11 +2135,104 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                     "OverlayBackgroundInteraction",
                     false,
                 ),
-                (
-                    "overlayBackgroundAppearance",
-                    "OverlayBackgroundAppearance",
-                    false,
-                ),
+                ("overlayBackgroundAppearance", "OverlayBackgroundAppearance", false),
+            ]);
+    }
+    if draw_features {
+        if let Some(node_type) = raw.iter_mut().find(|(name, _, _)| *name == "NodeType") {
+            node_type.2.extend([
+                ("TEXT_PATH", "", false),
+                ("BRUSH", "", false),
+                ("TRANSFORM", "", false),
+            ]);
+        }
+        raw.push((
+            "TextPathStart",
+            2,
+            vec![("tValue", "float", false), ("forward", "bool", false)],
+        ));
+        raw.push((
+            "BrushType",
+            0,
+            vec![("STRETCH", "", false), ("SCATTER", "", false)],
+        ));
+        raw.push((
+            "BrushOrientation",
+            0,
+            vec![("FORWARD", "", false), ("REVERSE", "", false)],
+        ));
+        raw.push((
+            "ScatterStrokeSettings",
+            2,
+            vec![
+                ("gap", "float", false),
+                ("wiggle", "float", false),
+                ("angularJitter", "float", false),
+                ("rotation", "float", false),
+                ("sizeJitter", "float", false),
+            ],
+        ));
+        raw.push((
+            "StretchStrokeSettings",
+            2,
+            vec![("orientation", "BrushOrientation", false)],
+        ));
+        raw.push((
+            "TransformModifierType",
+            0,
+            vec![
+                ("REPEAT", "", false),
+                ("SYMMETRY", "", false),
+                ("SKEW", "", false),
+            ],
+        ));
+        raw.push((
+            "RepeatType",
+            0,
+            vec![("LINEAR", "", false), ("RADIAL", "", false)],
+        ));
+        raw.push((
+            "EffectAxis",
+            0,
+            vec![("X", "", false), ("Y", "", false), ("X_AND_Y", "", false)],
+        ));
+        raw.push((
+            "UnitType",
+            0,
+            vec![("PIXELS", "", false), ("RELATIVE", "", false)],
+        ));
+        raw.push((
+            "RepeatOrder",
+            0,
+            vec![("FORWARD", "", false), ("REVERSE", "", false)],
+        ));
+        raw.push((
+            "TransformModifier",
+            2,
+            vec![
+                ("type", "TransformModifierType", false),
+                ("offset", "Vector", false),
+                ("visible", "bool", false),
+                ("count", "uint", false),
+                ("repeatType", "RepeatType", false),
+                ("axis", "EffectAxis", false),
+                ("unitType", "UnitType", false),
+                ("order", "RepeatOrder", false),
+                ("skewX", "float", false),
+                ("skewY", "float", false),
+            ],
+        ));
+        raw.iter_mut()
+            .find(|(name, _, _)| *name == "NodeChange")
+            .unwrap()
+            .2
+            .extend([
+                ("textPathStart", "TextPathStart", false),
+                ("strokeBrushGuid", "GUID", false),
+                ("scatterStrokeSettings", "ScatterStrokeSettings", false),
+                ("stretchStrokeSettings", "StretchStrokeSettings", false),
+                ("brushType", "BrushType", false),
+                ("transformModifiers", "TransformModifier", true),
             ]);
     }
 
@@ -2208,6 +2303,15 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "fontVariations") => 260,
                         ("NodeChange", "listSpacing") => 264,
                         ("NodeChange", "bordersTakeSpace") => 294,
+                        ("NodeType", "TEXT_PATH") => 41,
+                        ("NodeType", "BRUSH") => 46,
+                        ("NodeType", "TRANSFORM") => 48,
+                        ("NodeChange", "textPathStart") => 432,
+                        ("NodeChange", "strokeBrushGuid") => 446,
+                        ("NodeChange", "scatterStrokeSettings") => 449,
+                        ("NodeChange", "stretchStrokeSettings") => 450,
+                        ("NodeChange", "brushType") => 452,
+                        ("NodeChange", "transformModifiers") => 455,
                         ("NodeChange", "targetAspectRatio") => 423,
                         ("NodeChange", "variableConsumptionMap") => 307,
                         ("NodeChange", "variableSetModes") => 312,
@@ -2545,6 +2649,18 @@ pub fn encode_snapshot(
         if n.get("futureoxStrokeCap").is_some() {
             features.futureox_stroke_cap = true;
         }
+        if n.get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| matches!(t, "TEXT_PATH" | "BRUSH" | "TRANSFORM"))
+            || n.get("textPathStart").is_some()
+            || n.get("strokeBrushGuid").is_some()
+            || n.get("brushType").is_some()
+            || n.get("scatterStrokeSettings").is_some()
+            || n.get("stretchStrokeSettings").is_some()
+            || n.get("transformModifiers").is_some()
+        {
+            features.draw_features = true;
+        }
     });
     let types = build_export_schema(features);
     let schema_bytes = encode_schema(&types);
@@ -2594,6 +2710,7 @@ mod schema_ordinals {
             sketch_semantics: true,
             frame_overlay: true,
             target_aspect_ratio: true,
+            draw_features: true,
         });
         types
             .iter()
@@ -2745,6 +2862,15 @@ mod schema_ordinals {
         assert_eq!(ordinal("VariableScope", "COLOR_OPACITY"), 23);
 
         assert_eq!(ordinal("NodeChange", "targetAspectRatio"), 423);
+        assert_eq!(ordinal("NodeType", "TEXT_PATH"), 41);
+        assert_eq!(ordinal("NodeType", "BRUSH"), 46);
+        assert_eq!(ordinal("NodeType", "TRANSFORM"), 48);
+        assert_eq!(ordinal("NodeChange", "textPathStart"), 432);
+        assert_eq!(ordinal("NodeChange", "strokeBrushGuid"), 446);
+        assert_eq!(ordinal("NodeChange", "scatterStrokeSettings"), 449);
+        assert_eq!(ordinal("NodeChange", "stretchStrokeSettings"), 450);
+        assert_eq!(ordinal("NodeChange", "brushType"), 452);
+        assert_eq!(ordinal("NodeChange", "transformModifiers"), 455);
         assert_eq!(ordinal("NodeChange", "variableWidthPoints"), 447);
         assert_eq!(ordinal("NodeChange", "dynamicStrokeSettings"), 448);
         assert_eq!(ordinal("NodeChange", "strokeSeed"), 482);
@@ -2802,6 +2928,7 @@ mod schema_ordinals {
             sketch_semantics: true,
             frame_overlay: true,
             target_aspect_ratio: true,
+            draw_features: true,
         }) {
             let mut seen_ordinals = HashSet::new();
             let mut seen_names = HashSet::new();

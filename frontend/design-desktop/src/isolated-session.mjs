@@ -9,8 +9,10 @@ import { resolveAuthenticatedOfflineFont } from './offline-font-pack.mjs'
 const ALLOWED_DOWNLOAD_EXTENSIONS = new Set([
   '.png', '.svg', '.svgz', '.jpg', '.jpeg', '.webp', '.tiff', '.tif', '.heic', '.pdf', '.json', '.fdlib', '.sketch', '.fig', '.jam', '.deck', '.md',
 ])
+const ARCHIVE_DOWNLOAD_EXTENSIONS = new Set(['.sketch', '.fig', '.jam', '.deck'])
 const MOTION_DOWNLOAD_MIME = new Map([['.mp4', 'video/mp4'], ['.webm', 'video/webm']])
 const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+const MAX_ARCHIVE_DOWNLOAD_BYTES = 512 * 1024 * 1024
 const IMMUTABLE_ASSET_RE = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|woff2?|ttf)$/
 const HASHED_FONT_OR_KERNEL_RE = /^\/fonts\/[A-Za-z0-9_./-]+\.ttf$/
 const SHA256_RE = /^[0-9a-f]{64}$/
@@ -44,8 +46,17 @@ export async function configureIsolatedSession({
   serveSourceBitmap,
   bitmapOwner,
   recoveryDir,
+  maxArchiveDownloadBytes = MAX_ARCHIVE_DOWNLOAD_BYTES,
   onProtocolFailure,
 }) {
+  const archiveDownloadCap = Number.isSafeInteger(maxArchiveDownloadBytes) && maxArchiveDownloadBytes > MAX_DOWNLOAD_BYTES
+    ? Math.min(maxArchiveDownloadBytes, MAX_ARCHIVE_DOWNLOAD_BYTES)
+    : MAX_DOWNLOAD_BYTES
+  const downloadLimitFor = extension => (ARCHIVE_DOWNLOAD_EXTENSIONS.has(extension) ? archiveDownloadCap : MAX_DOWNLOAD_BYTES)
+  const tooLargeMessage = (text, limitBytes) => {
+    const mib = Math.max(1, Math.round(limitBytes / (1024 * 1024)))
+    return typeof text.exportTooLargeForLimit === 'function' ? text.exportTooLargeForLimit(mib) : text.exportTooLarge
+  }
   isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   isolated.setPermissionCheckHandler(() => false)
   isolated.setDevicePermissionHandler(() => false)
@@ -74,10 +85,16 @@ export async function configureIsolatedSession({
       void dialog.showMessageBox(currentWindow, { type: 'error', message: text.rejectedDownload(extension) })
       return
     }
+    const downloadLimit = downloadLimitFor(extension)
     const total = item.getTotalBytes()
-    if (!Number.isSafeInteger(total) || total <= 0 || total > MAX_DOWNLOAD_BYTES) {
+    if (!Number.isSafeInteger(total) || total <= 0) {
       event.preventDefault()
       void dialog.showMessageBox(currentWindow, { type: 'error', message: text.exportUnknownSize })
+      return
+    }
+    if (total > downloadLimit) {
+      event.preventDefault()
+      void dialog.showMessageBox(currentWindow, { type: 'error', message: tooLargeMessage(text, downloadLimit) })
       return
     }
     // Existing React export buttons use Blob downloads. Retain them behind a Save
@@ -158,10 +175,13 @@ export async function configureIsolatedSession({
       }
     })
     item.on('updated', () => {
-      if (!sizeFailed && (item.getReceivedBytes() > MAX_DOWNLOAD_BYTES || item.getTotalBytes() > MAX_DOWNLOAD_BYTES)) {
+      if (!sizeFailed && (item.getReceivedBytes() > downloadLimit || item.getTotalBytes() > downloadLimit)) {
         sizeFailed = true
         item.cancel()
-        void dialog.showMessageBox(getWindow(), { type: 'error', message: desktopText[getLocale()].exportTooLarge })
+        void dialog.showMessageBox(getWindow(), {
+          type: 'error',
+          message: tooLargeMessage(desktopText[getLocale()], downloadLimit),
+        })
       }
     })
   })

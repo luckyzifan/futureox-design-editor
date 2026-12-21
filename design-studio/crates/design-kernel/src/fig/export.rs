@@ -1190,6 +1190,10 @@ struct FigExporter<'a> {
     component_templates: HashMap<&'a str, HashMap<&'a str, TemplateMember<'a>>>,
     component_parents: HashMap<&'a str, &'a Node>,
     images: BTreeMap<String, Vec<u8>>,
+    image_hash_cache: HashMap<[u8; 32], [u8; 20]>,
+    brush_guids: HashMap<[u8; 32], (u32, u32)>,
+    brush_changes: Vec<Value>,
+    brush_carrier: Option<((u32, u32), usize)>,
     blobs: Vec<Vec<u8>>,
     omitted_preset_formats: BTreeSet<String>,
     /// Content-free names of authored settings this archive cannot carry.
@@ -1251,6 +1255,10 @@ impl<'a> FigExporter<'a> {
             component_templates: HashMap::new(),
             component_parents: HashMap::new(),
             images: BTreeMap::new(),
+            image_hash_cache: HashMap::new(),
+            brush_guids: HashMap::new(),
+            brush_changes: Vec::new(),
+            brush_carrier: None,
             blobs: Vec::new(),
             omitted_preset_formats: BTreeSet::new(),
             fidelity_notes: BTreeSet::new(),
@@ -1270,10 +1278,15 @@ impl<'a> FigExporter<'a> {
         {
             exp.note_fidelity("sketch-stack-preserve-space-when-hidden-not-expressible-in-fig");
         }
-        let wants_internal_assets = doc
-            .design_system
-            .as_ref()
-            .is_some_and(|system| !system.collections.is_empty() || !system.styles.is_empty());
+        let has_source_brushes = doc
+            .nodes
+            .values()
+            .any(|n| is_fig_source_vector_brush(doc, n));
+        let wants_internal_assets = has_source_brushes
+            || doc
+                .design_system
+                .as_ref()
+                .is_some_and(|system| !system.collections.is_empty() || !system.styles.is_empty());
         let imported_internal_pages: HashSet<&str> = doc
             .design_system
             .as_ref()
@@ -1447,11 +1460,111 @@ impl<'a> FigExporter<'a> {
     }
 
     fn register_image(&mut self, data_url: &str) -> Result<Vec<Value>, Error> {
+        use sha2::Digest;
+        let cache_key = if data_url.len() >= 1024 {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&sha2::Sha256::digest(data_url.as_bytes()));
+            if let Some(&hash20) = self.image_hash_cache.get(&key) {
+                return Ok(hash20.iter().map(|&b| Value::from(b as u64)).collect());
+            }
+            Some(key)
+        } else {
+            None
+        };
         let bytes = decode_data_url_image(data_url)?;
         let hash20 = crate::native_accel::sha1_digest(&bytes);
         let hex = futureox_design_foundation::hex::encode_lower(&hash20);
         self.images.entry(hex).or_insert(bytes);
+        if let Some(key) = cache_key {
+            self.image_hash_cache.insert(key, hash20);
+        }
         Ok(hash20.iter().map(|&b| Value::from(b as u64)).collect())
+    }
+
+    fn ensure_brush_master(
+        &mut self,
+        brush: &crate::vector_brush::VectorBrush,
+    ) -> Result<(u32, u32), Error> {
+        use sha2::Digest;
+        let net_bytes = encode_network_blob(&brush.source, None)?;
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(brush.mode.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(&net_bytes);
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&hasher.finalize());
+        if let Some(&gid) = self.brush_guids.get(&key) {
+            return Ok(gid);
+        }
+        let gid = self.alloc_guid(1);
+        let (carrier_gid, next_child) = self
+            .brush_carrier
+            .as_mut()
+            .ok_or_else(|| Error::Unsupported("missing internal canvas for brush master".into()))?;
+        let carrier = *carrier_gid;
+        let pos = figma_sort_position(*next_child);
+        *next_child += 1;
+        let (fill_path, _) = brush.source.paths().map_err(Error::Malformed)?;
+        let mut bx0 = f64::INFINITY;
+        let mut by0 = f64::INFINITY;
+        let mut bx1 = f64::NEG_INFINITY;
+        let mut by1 = f64::NEG_INFINITY;
+        for v in &brush.source.vertices {
+            bx0 = bx0.min(v.x);
+            by0 = by0.min(v.y);
+            bx1 = bx1.max(v.x);
+            by1 = by1.max(v.y);
+        }
+        let bw = if bx1 > bx0 { (bx1 - bx0).max(0.01) } else { 1.0 };
+        let bh = if by1 > by0 { (by1 - by0).max(0.01) } else { 1.0 };
+        let net_blob_id = self.push_blob(net_bytes);
+        let mut node = Map::new();
+        node.insert("guid".into(), guid_json(gid));
+        node.insert("phase".into(), json!("CREATED"));
+        node.insert(
+            "parentIndex".into(),
+            json!({ "guid": guid_json(carrier), "position": pos }),
+        );
+        node.insert("type".into(), json!("BRUSH"));
+        node.insert("name".into(), json!("Brush"));
+        node.insert("visible".into(), json!(false));
+        node.insert("opacity".into(), json!(1.0));
+        node.insert("blendMode".into(), json!("PASS_THROUGH"));
+        node.insert("size".into(), json!({ "x": bw, "y": bh }));
+        node.insert("transform".into(), matrix_json(Transform::default()));
+        node.insert("strokeWeight".into(), json!(0.0));
+        node.insert("strokeAlign".into(), json!("CENTER"));
+        node.insert("strokeJoin".into(), json!("BEVEL"));
+        node.insert(
+            "brushType".into(),
+            json!(if brush.mode == "stretch" {
+                "STRETCH"
+            } else {
+                "SCATTER"
+            }),
+        );
+        node.insert(
+            "vectorData".into(),
+            json!({
+                "vectorNetworkBlob": net_blob_id,
+                "normalizedSize": { "x": bw, "y": bh },
+            }),
+        );
+        if !fill_path.commands.is_empty() {
+            let cmd_blob_id = self.push_blob(encode_commands_blob(&fill_path));
+            let rule = if brush.source.fill_rule == "evenodd" {
+                "ODD"
+            } else {
+                "NONZERO"
+            };
+            node.insert(
+                "fillGeometry".into(),
+                json!([{ "windingRule": rule, "commandsBlob": cmd_blob_id, "styleID": 0 }]),
+            );
+        }
+        self.brush_guids.insert(key, gid);
+        self.brush_changes.push(Value::Object(node));
+        Ok(gid)
     }
 
     fn encode_paint(&mut self, p: &Paint, bound_var: Option<&str>) -> Result<Value, Error> {
@@ -2560,12 +2673,49 @@ impl<'a> FigExporter<'a> {
             return Ok(());
         }
         let gid = self.node_guids[node_id];
+        let repeat_wrapper_gid = if is_fig_source_repeat(self.doc, n)
+            && let Some(rep) = n.repeat.as_deref()
+        {
+            let wrap_gid = self.alloc_guid(1);
+            let mut wrap = Map::new();
+            wrap.insert("guid".into(), guid_json(wrap_gid));
+            wrap.insert("phase".into(), json!("CREATED"));
+            wrap.insert(
+                "parentIndex".into(),
+                json!({ "guid": guid_json(parent_guid), "position": position_key(pos_idx) }),
+            );
+            wrap.insert("type".into(), json!("TRANSFORM"));
+            wrap.insert("name".into(), json!(n.name));
+            wrap.insert("visible".into(), json!(true));
+            wrap.insert("opacity".into(), json!(1.0));
+            wrap.insert("blendMode".into(), json!("PASS_THROUGH"));
+            wrap.insert(
+                "size".into(),
+                json!({ "x": n.width.max(0.01), "y": n.height.max(0.01) }),
+            );
+            wrap.insert("transform".into(), matrix_json(Transform::default()));
+            wrap.insert("strokeWeight".into(), json!(0.0));
+            wrap.insert("strokeAlign".into(), json!("CENTER"));
+            wrap.insert("strokeJoin".into(), json!("BEVEL"));
+            wrap.insert(
+                "transformModifiers".into(),
+                Value::Array(vec![encode_repeat_modifier(rep)]),
+            );
+            out.push(Value::Object(wrap));
+            Some(wrap_gid)
+        } else {
+            None
+        };
+        let (effective_parent_guid, effective_pos_idx) = match repeat_wrapper_gid {
+            Some(wrap_gid) => (wrap_gid, 0usize),
+            None => (parent_guid, pos_idx),
+        };
         let mut m = Map::new();
         m.insert("guid".into(), guid_json(gid));
         m.insert("phase".into(), json!("CREATED"));
         m.insert(
             "parentIndex".into(),
-            json!({ "guid": guid_json(parent_guid), "position": position_key(pos_idx) }),
+            json!({ "guid": guid_json(effective_parent_guid), "position": position_key(effective_pos_idx) }),
         );
         if n.component_key.is_some() || enclosing_component.is_some() {
             m.insert("overrideKey".into(), guid_json(gid));
@@ -2607,13 +2757,17 @@ impl<'a> FigExporter<'a> {
             ));
         }
 
+        let source_text_path = is_fig_source_text_path(self.doc, n);
+        let source_vector_brush = is_fig_source_vector_brush(self.doc, n);
         let fig_type = if n.component.is_some() {
             "SYMBOL"
         } else if n.instance.is_some() {
             "INSTANCE"
         } else if n.boolean_operation.is_some() || n.kind == "boolean" {
             "BOOLEAN_OPERATION"
-        } else if line_needs_vector || cut_corner_vector {
+        } else if source_text_path {
+            "TEXT_PATH"
+        } else if source_vector_brush || line_needs_vector || cut_corner_vector {
             // An authored non-horizontal line keeps its real endpoints in the
             // network. A FIG LINE record always runs from the origin along +x
             // and would flatten vertical or diagonal arrows, so export the
@@ -3147,12 +3301,83 @@ impl<'a> FigExporter<'a> {
         }
 
         // Fills & Strokes
-        self.encode_fill_fields(n, &mut m)?;
-        if !n.strokes.is_empty() || n.dynamic_stroke.is_some() {
-            self.encode_stroke_fields(n, &n.id, endpoint_styles.is_some(), &mut m)?;
+        if source_vector_brush
+            && let Some(brush) = n.vector_brush.as_deref()
+        {
+            let brush_gid = self.ensure_brush_master(brush)?;
+            m.insert("fillPaints".into(), Value::Array(Vec::new()));
+            let stroke_paint = n
+                .fills
+                .first()
+                .or_else(|| n.strokes.first().map(|s| &s.paint));
+            if let Some(paint) = stroke_paint {
+                let mut sp = self.encode_paint(paint, None)?;
+                if let Some(obj) = sp.as_object_mut() {
+                    obj.insert("visible".into(), json!(true));
+                }
+                m.insert("strokePaints".into(), Value::Array(vec![sp]));
+            }
+            m.insert("strokeWeight".into(), json!(brush.width.max(0.001)));
+            m.insert("strokeAlign".into(), json!("CENTER"));
+            m.insert("strokeCap".into(), json!("NONE"));
+            m.insert("strokeJoin".into(), json!("ROUND"));
+            m.insert("strokeBrushGuid".into(), guid_json(brush_gid));
+            m.insert("strokeSeed".into(), json!(brush.seed as u64));
+            if brush.mode == "stretch" {
+                let orient = if brush.direction.as_deref() == Some("backward") {
+                    "REVERSE"
+                } else {
+                    "FORWARD"
+                };
+                m.insert(
+                    "stretchStrokeSettings".into(),
+                    json!({ "orientation": orient }),
+                );
+            } else {
+                let width = brush.width.max(0.001);
+                m.insert(
+                    "scatterStrokeSettings".into(),
+                    json!({
+                        "gap": (brush.spacing / width).max(0.001),
+                        "wiggle": (brush.scatter / width).max(0.0),
+                        "angularJitter": brush.rotation_variance.to_degrees(),
+                        "rotation": brush.rotation.to_degrees(),
+                        "sizeJitter": brush.scale_variance.clamp(0.0, 0.99),
+                    }),
+                );
+            }
+        } else {
+            self.encode_fill_fields(n, &mut m)?;
+            if !n.strokes.is_empty() || n.dynamic_stroke.is_some() {
+                self.encode_stroke_fields(n, &n.id, endpoint_styles.is_some(), &mut m)?;
+            }
         }
-        if fig_type == "TEXT" {
+        if matches!(fig_type, "TEXT" | "TEXT_PATH") {
             self.encode_text_fields(n, &mut m)?;
+            if source_text_path
+                && let Some(tp) = n.text_path.as_deref()
+            {
+                let blob_id = self.push_blob(encode_network_blob(&tp.network, None)?);
+                m.insert(
+                    "vectorData".into(),
+                    json!({
+                        "vectorNetworkBlob": blob_id,
+                        "normalizedSize": {
+                            "x": n.width.max(0.01),
+                            "y": n.height.max(0.01),
+                        },
+                    }),
+                );
+                let t_value = crate::text_path::Baseline::new(tp)
+                    .ok()
+                    .filter(|b| b.length > 1e-6)
+                    .map(|b| (tp.offset / b.length).clamp(0.0, 1.0))
+                    .unwrap_or(0.0);
+                m.insert(
+                    "textPathStart".into(),
+                    json!({ "tValue": t_value, "forward": !tp.reverse }),
+                );
+            }
         }
 
         // Auto-layout & child sizing/constraints
@@ -4358,7 +4583,13 @@ impl<'a> FigExporter<'a> {
         key_path: &str,
         swaps: &BTreeMap<String, String>,
     ) -> Option<(Vec<Value>, &'a Node)> {
-        let (path, target) = resolve_override_template(self.doc, root_comp_id, key_path, swaps)?;
+        let (path, target) = resolve_override_template_cached(
+            self.doc,
+            &self.component_templates,
+            root_comp_id,
+            key_path,
+            swaps,
+        )?;
         let mut out = Vec::with_capacity(path.len());
         for node in path {
             let gid = *self.node_guids.get(&node.id)?;
@@ -4385,7 +4616,21 @@ impl<'a> FigExporter<'a> {
         fields: &BTreeMap<String, Value>,
         path: &str,
     ) -> Result<Node, Error> {
-        let mut value = serde_json::to_value(target).map_err(|_| {
+        let mut slim = target.clone();
+        // Strip heavy unrelated fields (multi-MiB embedded image fills, vector
+        // networks) before JSON merging so overriding e.g. `visible` or `text`
+        // never re-serializes megabytes of untouched payload.
+        if !fields.contains_key("fills") {
+            slim.fills.clear();
+        }
+        if !fields.contains_key("strokes") && !fields.contains_key("strokeWeights") {
+            slim.strokes.clear();
+        }
+        if !fields.contains_key("network") && !fields.contains_key("vectorGeometry") {
+            slim.network = None;
+            slim.vector_geometry = None;
+        }
+        let mut value = serde_json::to_value(&slim).map_err(|_| {
             Error::Unsupported(format!("FIG cannot preserve component override {path}"))
         })?;
         let Some(object) = value.as_object_mut() else {
@@ -4432,6 +4677,8 @@ impl<'a> FigExporter<'a> {
                     | "fixedToViewport"
                     | "stickyScroll"
                     | "layoutGrids"
+                    | "network"
+                    | "vectorGeometry"
             ) {
                 object.insert(key.clone(), field.clone());
             }
@@ -4457,7 +4704,34 @@ impl<'a> FigExporter<'a> {
                 .ok_or_else(|| {
                     Error::Unsupported(format!("FIG cannot locate component override {path}"))
                 })?;
-            let scratch = self.override_scratch(target, fields, path)?;
+            let needs_scratch = fields.keys().any(|k| {
+                matches!(
+                    k.as_str(),
+                    "fills"
+                        | "strokes"
+                        | "strokeWeights"
+                        | "effects"
+                        | "fontSize"
+                        | "text"
+                        | "textStyle"
+                        | "textRuns"
+                        | "layout"
+                        | "sizing"
+                        | "constraints"
+                        | "transform"
+                        | "clip"
+                        | "blend"
+                        | "layoutGrids"
+                        | "network"
+                        | "vectorGeometry"
+                )
+            });
+            let scratch_owned = if needs_scratch {
+                Some(self.override_scratch(target, fields, path)?)
+            } else {
+                None
+            };
+            let scratch = scratch_owned.as_ref().unwrap_or(target);
             let unsupported = |key: &str| {
                 Error::Unsupported(format!(
                     "FIG cannot preserve component override {path}.{key}"
@@ -4738,6 +5012,52 @@ impl<'a> FigExporter<'a> {
                     }
                     "layoutGrids" => {
                         self.encode_override_layout_grids(&scratch, &mut ov)?;
+                    }
+                    "network" => {
+                        if let Some(net) = scratch.network.as_deref() {
+                            let blob_id = self.push_blob(encode_network_blob(net, None)?);
+                            ov.insert(
+                                "vectorData".into(),
+                                json!({
+                                    "vectorNetworkBlob": blob_id,
+                                    "normalizedSize": {
+                                        "x": scratch.width.max(0.01),
+                                        "y": scratch.height.max(0.01),
+                                    },
+                                }),
+                            );
+                        }
+                    }
+                    "vectorGeometry" => {
+                        if let Some(vg) = &scratch.vector_geometry {
+                            let (fill_path, stroke_path) =
+                                vg.paths().map_err(Error::Malformed)?;
+                            let net = path_to_stroke_network(&stroke_path);
+                            let net_blob_id = self.push_blob(encode_network_blob(&net, None)?);
+                            ov.insert(
+                                "vectorData".into(),
+                                json!({
+                                    "vectorNetworkBlob": net_blob_id,
+                                    "normalizedSize": {
+                                        "x": scratch.width.max(0.01),
+                                        "y": scratch.height.max(0.01),
+                                    },
+                                }),
+                            );
+                            if !fill_path.commands.is_empty() {
+                                let cmd_blob_id =
+                                    self.push_blob(encode_commands_blob(&fill_path));
+                                let rule = if vg.fill_rule == "evenodd" {
+                                    "ODD"
+                                } else {
+                                    "NONZERO"
+                                };
+                                ov.insert(
+                                    "fillGeometry".into(),
+                                    json!([{ "windingRule": rule, "commandsBlob": cmd_blob_id, "styleID": 0 }]),
+                                );
+                            }
+                        }
                     }
                     "swapComponent" => {
                         let id = value.as_str().ok_or_else(|| unsupported(key))?;
@@ -5977,7 +6297,95 @@ fn finish_fig_owned(
 }
 
 mod override_path;
-use override_path::{instance_override_swaps, resolve_override_template};
+use override_path::{instance_override_swaps, resolve_override_template_cached};
+
+fn is_fig_source_doc(doc: &Document) -> bool {
+    doc.design_system
+        .as_ref()
+        .and_then(|s| s.sketch_containers.get("figDocument"))
+        .and_then(|r| r.get("source"))
+        .and_then(Value::as_str)
+        == Some("figma")
+}
+
+fn has_fig_node_binding(doc: &Document, node: &Node, key: &str) -> bool {
+    node.bindings.contains_key(key)
+        || doc
+            .design_system
+            .as_ref()
+            .and_then(|s| s.sketch_containers.get("nodeMetadata"))
+            .and_then(|m| m.get(&node.id))
+            .and_then(|entry| entry.get("bindings"))
+            .and_then(|b| b.get(key))
+            .is_some()
+}
+
+fn has_fig_node_untranslated(doc: &Document, node: &Node, needle: &str) -> bool {
+    doc.design_system
+        .as_ref()
+        .and_then(|s| s.sketch_containers.get("nodeMetadata"))
+        .and_then(|m| m.get(&node.id))
+        .and_then(|entry| entry.get("untranslated"))
+        .and_then(Value::as_array)
+        .is_some_and(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .any(|item| item.contains(needle))
+        })
+}
+
+pub(super) fn is_fig_source_vector_brush(doc: &Document, node: &Node) -> bool {
+    node.vector_brush.is_some()
+        && node.network.is_some()
+        && is_fig_source_doc(doc)
+        && (has_fig_node_binding(doc, node, "figSourceBrush")
+            || has_fig_node_untranslated(doc, node, "strokeBrushGuid="))
+}
+
+pub(super) fn is_fig_source_text_path(doc: &Document, node: &Node) -> bool {
+    node.text_path
+        .as_deref()
+        .is_some_and(|tp| tp.normal == 0.0)
+        && is_fig_source_doc(doc)
+        && has_fig_node_binding(doc, node, "figTextPathStart")
+}
+
+pub(super) fn is_fig_source_repeat(doc: &Document, node: &Node) -> bool {
+    node.repeat.is_some()
+        && is_fig_source_doc(doc)
+        && (has_fig_node_binding(doc, node, "figSourceTransformRepeat")
+            || has_fig_node_binding(doc, node, "figTransformModifiers"))
+}
+
+fn encode_repeat_modifier(rep: &crate::repeat::Repeat) -> Value {
+    if rep.rotation.abs() > 1e-6 {
+        json!({
+            "type": "REPEAT",
+            "repeatType": "RADIAL",
+            "visible": true,
+            "count": rep.count.max(2) as u64,
+            "order": if rep.rotation < 0.0 { "REVERSE" } else { "FORWARD" },
+        })
+    } else {
+        let axis = if rep.translation.y.abs() > 1e-6 && rep.translation.x.abs() <= 1e-6 {
+            "Y"
+        } else if rep.translation.x.abs() > 1e-6 && rep.translation.y.abs() > 1e-6 {
+            "X_AND_Y"
+        } else {
+            "X"
+        };
+        json!({
+            "type": "REPEAT",
+            "repeatType": "LINEAR",
+            "visible": true,
+            "count": rep.count.max(2) as u64,
+            "offset": { "x": rep.translation.x, "y": rep.translation.y },
+            "axis": axis,
+            "unitType": "PIXELS",
+            "order": "FORWARD",
+        })
+    }
+}
 
 /// Encode an explicit compatibility `.fig` copy. Returns the archive, preset
 /// formats, fidelity notes and discarded-feature notes, in that order.
@@ -6145,19 +6553,31 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
             "FIG export cannot preserve editable Sketch Data bindings or datasets".into(),
         ));
     }
-    if let Some(node) = doc.nodes.values().find(|n| n.vector_brush.is_some()) {
+    if let Some(node) = doc
+        .nodes
+        .values()
+        .find(|n| n.vector_brush.is_some() && !is_fig_source_vector_brush(doc, n))
+    {
         return Err(Error::Unsupported(format!(
             "FIG export cannot preserve editable vector brush on layer `{}`",
             node.id
         )));
     }
-    if let Some(node) = doc.nodes.values().find(|n| n.text_path.is_some()) {
+    if let Some(node) = doc
+        .nodes
+        .values()
+        .find(|n| n.text_path.is_some() && !is_fig_source_text_path(doc, n))
+    {
         return Err(Error::Unsupported(format!(
             "FIG export cannot preserve path text on layer `{}`",
             node.id
         )));
     }
-    if let Some(node) = doc.nodes.values().find(|n| n.repeat.is_some()) {
+    if let Some(node) = doc
+        .nodes
+        .values()
+        .find(|n| n.repeat.is_some() && !is_fig_source_repeat(doc, n))
+    {
         return Err(Error::Unsupported(format!(
             "FIG export cannot preserve repeat group on layer `{}`",
             node.id
@@ -6292,10 +6712,15 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     // Figma's canonical `Internal Only Canvas` (`guid = (0, 2)`, `internalOnly = true`,
     // `position = "~"`) emitted before user page layers so every local GUID is
     // registered before any layer references it.
-    let wants_internal_assets = doc
-        .design_system
-        .as_ref()
-        .is_some_and(|system| !system.collections.is_empty() || !system.styles.is_empty());
+    let has_source_brushes = doc
+        .nodes
+        .values()
+        .any(|n| is_fig_source_vector_brush(doc, n));
+    let wants_internal_assets = has_source_brushes
+        || doc
+            .design_system
+            .as_ref()
+            .is_some_and(|system| !system.collections.is_empty() || !system.styles.is_empty());
     let carrier = if wants_internal_assets {
         if let Some(page) = doc
             .pages
@@ -6334,11 +6759,16 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     if let Some((gid, mut next_child)) = carrier {
         exporter.build_variable_changes(&mut node_changes, gid, &mut next_child)?;
         exporter.build_style_changes(&mut node_changes, gid, &mut next_child)?;
+        exporter.brush_carrier = Some((gid, next_child));
     }
+    let brush_insert_pos = node_changes.len();
     for (canvas_gid, page) in page_trees {
         for (ci, child_id) in page.children.iter().enumerate() {
             exporter.encode_node_tree(child_id, canvas_gid, ci, None, None, &mut node_changes)?;
         }
+    }
+    if !exporter.brush_changes.is_empty() {
+        node_changes.splice(brush_insert_pos..brush_insert_pos, exporter.brush_changes);
     }
 
     export_checkpoint()?;

@@ -2106,6 +2106,38 @@ impl FigImporter<'_> {
             }
             node.network = decoded.network.map(Into::into);
             node.vector_geometry = decoded.vector_geometry;
+            if fig_type == "TEXT_PATH"
+                && let Some(net) = node.network.take()
+            {
+                let mut candidate = crate::text_path::TextPath {
+                    network: std::sync::Arc::unwrap_or_clone(net),
+                    offset: 0.0,
+                    normal: 0.0,
+                    reverse: change
+                        .get("textPathStart")
+                        .and_then(|s| bool_of(s, "forward"))
+                        == Some(false),
+                };
+                if let Ok(baseline) = crate::text_path::Baseline::new(&candidate) {
+                    let raw_t = change
+                        .get("textPathStart")
+                        .and_then(|s| s.get("tValue"))
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0);
+                    candidate.offset = (raw_t * baseline.length).clamp(0.0, 1e7);
+                    node.text_path = Some(Box::new(candidate));
+                    if let Some(start) = change.get("textPathStart")
+                        && let Ok(raw) = serde_json::to_string(start)
+                    {
+                        node.bindings.insert("figTextPathStart".into(), raw);
+                    } else {
+                        node.bindings
+                            .insert("figTextPathStart".into(), "{}".into());
+                    }
+                    untranslated.retain(|u| u != "TEXT_PATH imported as editable text");
+                }
+            }
             let has_endpoint_caps =
                 decoded.start_stroke_cap.is_some() || decoded.end_stroke_cap.is_some();
             if let Some(name) = decoded.stroke_cap.as_deref() {
@@ -2876,6 +2908,7 @@ impl FigImporter<'_> {
             node.network = Some(guide.into());
             node.vector_geometry = None;
             node.vector_brush = Some(Box::new(brush));
+            node.bindings.insert("figSourceBrush".into(), "true".into());
             return Some(Vec::new());
         }
         let dyn_stroke = node.dynamic_stroke.take();
@@ -2905,6 +2938,9 @@ impl FigImporter<'_> {
         stroke_child.strokes = vec![hidden_stroke];
         stroke_child.network = Some(guide.into());
         stroke_child.vector_brush = Some(Box::new(brush));
+        stroke_child
+            .bindings
+            .insert("figSourceBrush".into(), "true".into());
         stroke_child.dynamic_stroke = dyn_stroke;
 
         node.kind = "group".into();

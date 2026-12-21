@@ -229,7 +229,8 @@ import { bindPrintDialogRequest } from './print-request'
 import { reportDesktopProgress } from './desktop-progress'
 import { guidesLockedPreference } from './guides-preferences'
 import { refreshSketchData } from './sketch-data'
-import { download, exportDocument, exportDocumentAsync, readDesignFile } from './persistence'
+import { exportDocument, exportDocumentAsync, readDesignFile } from './persistence'
+import { saveSingleExportBytes } from './export-delivery'
 import { createImportedCopy } from './import-identity'
 import { exportFigInWorker, exportFigRelaxedInWorker, exportSketchBakedInWorker, exportSketchImageAppearanceInWorker, exportSketchReportInWorker } from './import-file-worker'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
@@ -698,7 +699,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       editor.notify('正在生成 Sketch 兼容文件…', { key: 'sketchExportGenerating' })
       const { bytes, notices } = await exportSketchReportInWorker(sketchDocument, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-      download(`${request.document.name}.sketch`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
+      const saved = await saveSingleExportBytes(`${request.document.name}.sketch`, bytes, { locale })
+      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+      if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+      if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
       trace.result(ActionOutcome.observed)
       desktopPet.event('export')
       const nodes=Object.values(request.document.nodes)
@@ -777,7 +781,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
       const {bytes, affectedLayers} = await exportSketchImageAppearanceInWorker(prompt.document, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-      download(`${prompt.document.name}.sketch`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
+      const saved = await saveSingleExportBytes(`${prompt.document.name}.sketch`, bytes, { locale })
+      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+      if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+      if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
       setSketchImageAppearance(current => current === prompt ? {...current, completed: affectedLayers} : current)
       editor.notify(locale === 'en'
         ? `Sketch appearance copy generated for ${affectedLayers.length} layer(s); the editable source is unchanged.`
@@ -836,7 +843,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
         if (!approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
       }
-      download(`${request.document.name || 'design'}.fig`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
+      const saved = await saveSingleExportBytes(`${request.document.name || 'design'}.fig`, bytes, { locale })
+      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+      if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+      if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
       trace.result(ActionOutcome.observed)
       desktopPet.event('export')
       editor.notify(omittedPresetFormats.length
@@ -889,7 +899,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         const approved = await figReview.approve([...discardedFeatures, ...(fidelityNotes ?? [])], request.signal)
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
         if (!approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-        download(`${prompt.label || 'design'}.fig`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
+        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.fig`, bytes, { locale })
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+        if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
         trace.result(ActionOutcome.observed)
         desktopPet.event('export')
         const summary = locale === 'en' ? 'Compatibility .fig copy exported.' : '已导出兼容 .fig 副本。'
@@ -897,7 +910,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       } else {
         const { bytes, baked } = await exportSketchBakedInWorker(prompt.document, request.signal)
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        download(`${prompt.label || 'design'}.sketch`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
+        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.sketch`, bytes, { locale })
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+        if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
         trace.result(ActionOutcome.observed)
         desktopPet.event('export')
         setExportRefusalChoice(null)

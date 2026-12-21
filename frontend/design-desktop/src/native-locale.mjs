@@ -287,9 +287,10 @@ const en = {
     ? `The selected file is ${actual}; this export only writes ${expected}.`
     : `This export only writes ${expected}; the selected location is not a usable file path.`,
   exportAppendedExists: extension => `Adding ${extension} would replace an existing file. Choose that file in the save dialog to confirm replacement.`,
-  exportUnknownSize: 'The export has an unknown size or exceeds the 64 MiB desktop limit.',
+  exportUnknownSize: 'The export has an unknown or invalid size and was not written.',
   exportInterrupted: 'The export was interrupted and was not completed. Please export again.',
   exportTooLarge: 'The export exceeds the 64 MiB desktop limit.',
+  exportTooLargeForLimit: mib => `The export exceeds the ${mib} MiB desktop limit.`,
   tooManyPendingFiles: 'At most 16 design files can wait to open. Process the current files before opening more.',
   chooseExportFolder: 'Choose a folder to export assets',
   rendererOutOfMemoryTitle: 'Canvas ran out of memory',
@@ -414,9 +415,10 @@ const zhCN = {
     ? `所选文件是 ${actual}，此导出只能写入 ${expected}。`
     : `此导出只能写入 ${expected}，所选位置不是可用的文件路径。`,
   exportAppendedExists: extension => `补充 ${extension} 后会替换已有文件。请在保存对话框中直接选择该文件以确认替换。`,
-  exportUnknownSize: '导出大小未知，或超过桌面端 64 MiB 的限制。',
+  exportUnknownSize: '导出大小未知或无效，未写入文件。',
   exportInterrupted: '导出中断，尚未完成。请重新导出。',
   exportTooLarge: '导出超过桌面端 64 MiB 的限制。',
+  exportTooLargeForLimit: mib => `导出超过桌面端 ${mib} MiB 的限制。`,
   tooManyPendingFiles: '最多同时等待打开 16 个设计文件，请先处理当前文件后再打开。',
   chooseExportFolder: '选择导出资产的目标文件夹',
   rendererOutOfMemoryTitle: '画布内存不足',
