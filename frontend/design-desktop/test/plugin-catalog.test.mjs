@@ -283,6 +283,87 @@ test('pure catalog parsers bound public metadata and keep download links interna
   assert.throws(() => parseFigmaPluginCatalog('# Not a catalog'), error => error.code === 'PLUGIN_CATALOG_INVALID')
 })
 
+test('Figma catalog keeps distinct community plugins in a shared repository and scopes archives by source path (#4919)', async () => {
+  const markdown = [
+    '# Open Source Resources for Figma Plugins',
+    '',
+    '## Plugins',
+    '',
+    '### Misc',
+    '',
+    '#### GridGen',
+    '[SOURCE CODE](https://github.com/shared-owner/figma-plugins/tree/master/packages/figma-gridgen) · [PLUGIN](https://www.figma.com/c/plugin/796759972238579874/GridGen) · [MIT](https://github.com/shared-owner/figma-plugins/blob/master/LICENSE)',
+    '',
+    'Generates tables.',
+    '',
+    '---',
+    '',
+    '#### Retro Snake',
+    '[SOURCE CODE](https://github.com/shared-owner/figma-plugins/tree/master/packages/figma-retro-snake) · [PLUGIN](https://www.figma.com/community/plugin/812994090875519300/Retro-Snake) · [MIT](https://github.com/shared-owner/figma-plugins/blob/master/LICENSE)',
+    '',
+    'Plays Snake.',
+    '',
+    '---',
+    '',
+    '#### Retro Snake duplicate link',
+    '[SOURCE CODE](https://github.com/shared-owner/figma-plugins/tree/master/packages/figma-retro-snake) · [PLUGIN](https://www.figma.com/community/plugin/812994090875519300/another-slug) · [MIT](https://github.com/shared-owner/figma-plugins/blob/master/LICENSE)',
+    '',
+    'Duplicate community plugin link.',
+    '',
+    '---',
+  ].join('\n')
+  const parsed = parseFigmaPluginCatalog(markdown)
+  assert.equal(parsed.items.length, 2)
+  const [gridgen, retro] = parsed.items
+  assert.equal(gridgen.title, 'GridGen')
+  assert.equal(retro.title, 'Retro Snake')
+  assert.notEqual(gridgen.id, retro.id)
+  assert.equal(gridgen.homepage, 'https://github.com/shared-owner/figma-plugins')
+  assert.equal(gridgen.communityUrl, 'https://www.figma.com/c/plugin/796759972238579874/GridGen')
+  assert.equal(parsed.lookup.get(gridgen.id).githubRepo.path, 'packages/figma-gridgen')
+  assert.equal(parsed.lookup.get(retro.id).githubRepo.path, 'packages/figma-retro-snake')
+
+  await withTempRoot(async (root) => {
+    const archiveUrl = 'https://github.com/shared-owner/figma-plugins/archive/HEAD.zip'
+    const archive = buildZip({
+      'figma-plugins-master/README.md': 'monorepo',
+      'figma-plugins-master/packages/figma-gridgen/manifest.json': JSON.stringify({
+        name: 'GridGen', id: 'catalog.gridgen.demo', api: '1.0.0', main: 'code.js',
+      }),
+      'figma-plugins-master/packages/figma-gridgen/code.js': "figma.closePlugin('gridgen')",
+      'figma-plugins-master/packages/figma-retro-snake/manifest.json': JSON.stringify({
+        name: 'Retro Snake', id: 'catalog.retro.snake', api: '1.0.0', main: 'code.js',
+      }),
+      'figma-plugins-master/packages/figma-retro-snake/code.js': "figma.closePlugin('snake')",
+      'figma-plugins-master/packages/other-plugin/manifest.json': JSON.stringify({
+        name: 'Other', id: 'catalog.other.plugin', api: '1.0.0', main: 'code.js',
+      }),
+    })
+    const network = makeNetwork(input => {
+      if (input.url === FIGMA_URL) return Buffer.from(markdown)
+      if (input.url === archiveUrl) return archive
+      throw new Error(`Unexpected URL ${input.url}`)
+    })
+    const catalog = createPluginCatalog({ profileRoot: root, network })
+    const listed = await catalog.list({ source: 'figma' })
+    const grid = listed.items.find(item => item.title === 'GridGen')
+    const snake = listed.items.find(item => item.title === 'Retro Snake')
+    assert.ok(grid && snake)
+    const gridResult = await catalog.install({ source: 'figma', id: grid.id })
+    const snakeResult = await catalog.install({ source: 'figma', id: snake.id })
+    assert.equal(gridResult.pluginId, 'catalog.gridgen.demo')
+    assert.equal(snakeResult.pluginId, 'catalog.retro.snake')
+    const gridDir = path.join(root, 'plugins', `catalog-figma-${grid.id.slice('figma:'.length)}`)
+    const snakeDir = path.join(root, 'plugins', `catalog-figma-${snake.id.slice('figma:'.length)}`)
+    assert.notEqual(gridDir, snakeDir)
+    assert.equal(await readFile(path.join(gridDir, 'code.js'), 'utf8'), "figma.closePlugin('gridgen')")
+    assert.equal(await readFile(path.join(snakeDir, 'code.js'), 'utf8'), "figma.closePlugin('snake')")
+    await assert.rejects(() => lstat(path.join(gridDir, 'README.md')))
+    const scanned = await scanDeclaredPlugins(path.join(root, 'plugins'))
+    assert.deepEqual(scanned.plugins.map(plugin => plugin.id).sort(), ['catalog.gridgen.demo', 'catalog.retro.snake'])
+  })
+})
+
 test('catalog list uses fixed sources, caches for five minutes, dedupes concurrent loads and truncates', async () => {
   await withTempRoot(async (root) => {
     let clock = 1_700_000_000_000
