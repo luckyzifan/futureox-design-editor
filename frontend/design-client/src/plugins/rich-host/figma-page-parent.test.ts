@@ -29,12 +29,14 @@ it.each([0, 1])('returns the same document parent for page %s without writes', a
       figma.closePlugin(JSON.stringify({
         same: roundTrip === page && page.parent === root && root === figma.root,
         kind: page.parent?.type, parentHasPage: page.parent?.children.includes(page),
+        parentEnumerable: Object.keys(page).includes('parent'),
         layerParentSame: root.children[0].children[0].parent === root.children[0],
         otherPage: page.id !== figma.currentPage.id,
       }));
     ` })
     expect(JSON.parse(run.closeMessage!)).toEqual({
       same: true, kind: 'DOCUMENT', parentHasPage: true, layerParentSame: true, otherPage: index === 1,
+      parentEnumerable: false,
     })
     expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
     run.close()

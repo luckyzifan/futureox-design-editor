@@ -97,7 +97,6 @@ function pageProxy(id) {
   const page = {
     get id() { return id },
     get type() { return 'PAGE' },
-    get parent() { pageRecord(id); return figma.root },
     get name() { return pageRecord(id).name },
     set name(value) { host('renamePage', { id: id, name: value }) },
     get documentColorProfile() { return readDocumentColorProfile() },
@@ -130,6 +129,12 @@ function pageProxy(id) {
     getRelaunchData: relaunch.getRelaunchData,
     setRelaunchData: relaunch.setRelaunchData,
   }
+  // Keep direct PageNode.parent access, but do not enumerate the root backlink
+  // into otherwise ordinary panel payloads containing a page reference.
+  Object.defineProperty(page, 'parent', {
+    get: function () { pageRecord(id); return figma.root },
+    configurable: true,
+  })
   pageProxies.set(id, page)
   return page
 }
