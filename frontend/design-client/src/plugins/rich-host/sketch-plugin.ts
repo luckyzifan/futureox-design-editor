@@ -1654,6 +1654,19 @@ function __createSketchRuntime(figma) {
         }
       },
       get symbolId() { return node.type === 'COMPONENT' ? node.id : node.mainComponent ? node.mainComponent.id : undefined },
+      get overrides() {
+        if (node.type !== 'COMPONENT') return undefined
+        return host('listSketchSourceOverrides', { id: node.id }).map(function (row) {
+          return {
+            id: row.id, path: row.path, property: row.property,
+            get editable() { return row.editable },
+            set editable(value) {
+              host('writeSketchSourceOverrideEditable', { id: node.id, overrideId: row.id, editable: value })
+              row.editable = value
+            },
+          }
+        })
+      },
       getLibrary: function () { return undefined },
       createNewInstance: function () {
         if (node.type !== 'COMPONENT') throw new Error('createNewInstance requires a SymbolMaster')
