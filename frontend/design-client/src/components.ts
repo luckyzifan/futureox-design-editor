@@ -1897,14 +1897,14 @@ export function switchVariant(d: DesignDocument, instanceId: string, axis: strin
   // must apply to it exactly like the component dropdown (#2623).
   swapInstance(d, instanceId, candidates[0], sketch, keepSize)
 }
-export function instanceReferences(doc: DesignDocument, n: DesignNode): string[] {
+export function instanceReferences(doc: DesignDocument, n: DesignNode, parents?: ParentMap): string[] {
   if (!n.instance) return []
   const refs = new Set([n.instance.componentId])
   const add = (v: unknown) => {
     if (typeof v === 'string' && doc.nodes[v]?.component) refs.add(v)
   }
   const addValues = (values: Record<string, unknown>, componentId: string | undefined) => {
-    const properties = componentId ? effectiveComponentProperties(doc, componentId) : {}
+    const properties = componentId ? effectiveComponentProperties(doc, componentId, parents) : {}
     for (const [id, value] of Object.entries(values))
       if (properties[id]?.kind === 'instance-swap') add(value)
   }

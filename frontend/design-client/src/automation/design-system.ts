@@ -377,7 +377,7 @@ export function validateDesignSystemDocument(d: DesignDocument): void {
         }
         if (property.kind === 'instance-swap') refs.add(String(property.defaultValue))
       }
-      for (const id of keys.values()) Components.instanceReferences(d, d.nodes[id]).forEach(ref => refs.add(ref))
+      for (const id of keys.values()) Components.instanceReferences(d, d.nodes[id], parents).forEach(ref => refs.add(ref))
       dependencies.set(n.id, refs)
     }
     if (n.componentSet) {
