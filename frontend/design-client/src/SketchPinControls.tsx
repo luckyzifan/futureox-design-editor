@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { ActionContextMenu } from './ActionContextMenu'
 import { dispatchEditorCommand } from './editor-commands'
 import type { Editor } from './engine'
+import { allParents } from './geometry'
 import { editSketchPin, setSketchPinPreset } from './layout-constraints'
+import { applyNodeSizing } from './layout-sizing'
 import type { DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
 
@@ -58,17 +60,29 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
     })}
     <button type="button" className="constraint-edge edge-center" aria-label={tr('自动固定选区')}
       title={tr('自动固定选区')} onClick={autoPin} disabled={disabled}><span aria-hidden="true">A</span></button>
-    {/* Sketch pins keep the layer size fixed on each axis. Expose the native
-        sizing switches in the free corners of the pin box, clear of the edge
-        pins and Auto Pin (#2933). */}
-    {(['width', 'height'] as const).map(axis => <button type="button" key={axis}
-      className={`pin-sizing-toggle pin-sizing-${axis}`}
-      aria-pressed={(node.sizing?.[axis] ?? 'fixed') === 'fixed'}
-      aria-label={axis === 'width' ? tr('固定宽度') : tr('固定高度')}
-      title={axis === 'width' ? tr('固定宽度') : tr('固定高度')} disabled={disabled}
-      onClick={() => editor.updateProperties([node.id], target => {
-        target.sizing = { ...target.sizing, [axis]: 'fixed' } as NonNullable<typeof target.sizing>
-      }, '修改尺寸模式')}>{axis === 'width' ? 'W' : 'H'}</button>)}
+    {/* Sketch pins toggle fixed ↔ relative sizing on each axis in the free
+        corners of the pin box, clear of edge pins and Auto Pin (#2933, #4619, #4620). */}
+    {(['width', 'height'] as const).map(axis => {
+      const isFixed = (node.sizing?.[axis] ?? 'fixed') === 'fixed'
+      const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
+      return <button type="button" key={axis}
+        className={`pin-sizing-toggle pin-sizing-${axis}`}
+        aria-pressed={isFixed}
+        aria-label={axis === 'width' ? tr('固定宽度') : tr('固定高度')}
+        title={axis === 'width' ? tr('固定宽度') : tr('固定高度')} disabled={disabled}
+        onClick={() => editor.updateProperties([node.id], (target, doc) => {
+          const current = target.sizing?.[axis] ?? 'fixed'
+          if (current === 'fixed') {
+            const parent = doc.nodes[allParents(doc).get(target.id) || '']
+            const parentSpan = parent?.[axis] ?? 0
+            const ratio = parentSpan > 0 ? target[axis] / parentSpan : NaN
+            if (!Number.isFinite(ratio) || ratio < 0 || ratio > 100) return
+            applyNodeSizing(doc, target, { [axis]: 'relative', [ratioKey]: ratio })
+          } else {
+            applyNodeSizing(doc, target, { [axis]: 'fixed' })
+          }
+        }, '修改尺寸模式')}>{axis === 'width' ? 'W' : 'H'}</button>
+    })}
     {activeMenu && <ActionContextMenu point={activeMenu.point} label={tr('钉扎操作')}
       returnFocus={activeMenu.trigger} onClose={() => setMenu(null)}>
       <button type="button" role="menuitem" onClick={() => menuAction(autoPin)}>{tr('自动固定选区')}</button>

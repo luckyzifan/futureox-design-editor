@@ -529,14 +529,15 @@ fn sketch_start_center_end_and_distribution_keep_their_geometry() {
 }
 
 #[test]
-fn sketch_overflow_center_and_end_stay_on_the_leading_edge() {
+fn sketch_overflow_center_and_end_use_signed_overflow_while_figma_safe_clamps() {
     let fonts = Fonts::new();
-    let stack = |width: f64, gap: f64, justify: &str| {
+    let stack = |width: f64, gap: f64, justify: &str, sketch: bool| {
         serde_json::from_value(json!({
             "schemaVersion": 29, "id": "d", "name": "Sketch stack overflow",
             "pages": [{"id":"p","name":"Page","background":"#ffffff","children":["stack"]}],
             "nodes": {
                 "stack": {"id":"stack","kind":"frame","width":width,"height":40,"children":["a","b"],
+                    "bindings": if sketch { json!({"sketchStack": "true"}) } else { json!({}) },
                     "layout":{"mode":"horizontal","gap":gap,"padding":[0,0,0,0],
                         "justify":justify,"align":"start"}},
                 "a": {"id":"a","kind":"rectangle","width":80,"height":10},
@@ -544,40 +545,72 @@ fn sketch_overflow_center_and_end_stay_on_the_leading_edge() {
             }
         })).unwrap()
     };
-    let mut overflowing = stack(100., 0., "center");
-    layout::resolve(&mut overflowing, &fonts).unwrap();
-    assert_eq!(box_at(&overflowing, "a"), [0., 0., 80., 10.]);
-    assert_eq!(box_at(&overflowing, "b"), [80., 0., 80., 10.]);
-    let mut end = stack(100., 0., "end");
-    layout::resolve(&mut end, &fonts).unwrap();
-    assert_eq!(box_at(&end, "a"), [0., 0., 80., 10.]);
-    assert_eq!(box_at(&end, "b"), [80., 0., 80., 10.]);
+    // Plain Figma safe center/end keep leading-edge clamping.
+    let mut figma_overflow = stack(100., 0., "center", false);
+    layout::resolve(&mut figma_overflow, &fonts).unwrap();
+    assert_eq!(box_at(&figma_overflow, "a"), [0., 0., 80., 10.]);
+    assert_eq!(box_at(&figma_overflow, "b"), [80., 0., 80., 10.]);
+    let mut figma_end = stack(100., 0., "end", false);
+    layout::resolve(&mut figma_end, &fonts).unwrap();
+    assert_eq!(box_at(&figma_end, "a"), [0., 0., 80., 10.]);
+    assert_eq!(box_at(&figma_end, "b"), [80., 0., 80., 10.]);
 
-    let mut fitting = stack(200., 10., "center");
+    // Figma stack round-trips safe clamping through stackAlignment.figmaStack.
+    let figma_archive = export_sketch(&figma_overflow).unwrap();
+    let figma_layer = first_sketch_layer(&figma_archive);
+    assert_eq!(figma_layer["groupLayout"]["justifyContent"], 1);
+    assert_eq!(
+        figma_layer["userInfo"]["com.futureox.design-kernel"]["stackAlignment"]["figmaStack"],
+        json!(true)
+    );
+    let mut figma_reopened = import_sketch_report(&figma_archive).unwrap().document;
+    layout::resolve(&mut figma_reopened, &fonts).unwrap();
+    assert_eq!(
+        figma_reopened.nodes["stack"]
+            .layout
+            .as_ref()
+            .unwrap()
+            .justify,
+        layout::Align::Center
+    );
+    assert_eq!(box_at(&figma_reopened, "a"), [0., 0., 80., 10.]);
+    assert_eq!(box_at(&figma_reopened, "b"), [80., 0., 80., 10.]);
+
+    // Native Sketch 2026.4.2 stacks use signed overflow and need no synthetic hint (#4616).
+    let mut sketch_overflow = stack(100., 0., "unsafe-center", true);
+    layout::resolve(&mut sketch_overflow, &fonts).unwrap();
+    assert_eq!(box_at(&sketch_overflow, "a"), [-30., 0., 80., 10.]);
+    assert_eq!(box_at(&sketch_overflow, "b"), [50., 0., 80., 10.]);
+    let sketch_archive = export_sketch(&sketch_overflow).unwrap();
+    let sketch_layer = first_sketch_layer(&sketch_archive);
+    assert_eq!(sketch_layer["groupLayout"]["justifyContent"], 1);
+    assert!(
+        sketch_layer["userInfo"]["com.futureox.design-kernel"]["stackAlignment"].is_null(),
+        "native Sketch signed center must not write a synthetic stackAlignment hint"
+    );
+    let mut sketch_reopened = import_sketch_report(&sketch_archive).unwrap().document;
+    layout::resolve(&mut sketch_reopened, &fonts).unwrap();
+    assert_eq!(
+        sketch_reopened.nodes["stack"]
+            .layout
+            .as_ref()
+            .unwrap()
+            .justify,
+        layout::Align::UnsafeCenter
+    );
+    assert_eq!(box_at(&sketch_reopened, "a"), [-30., 0., 80., 10.]);
+    assert_eq!(box_at(&sketch_reopened, "b"), [50., 0., 80., 10.]);
+
+    let mut fitting = stack(200., 10., "unsafe-center", true);
     layout::resolve(&mut fitting, &fonts).unwrap();
     assert_eq!(box_at(&fitting, "a"), [15., 0., 80., 10.]);
     assert_eq!(box_at(&fitting, "b"), [105., 0., 80., 10.]);
 
-    let archive = export_sketch(&overflowing).unwrap();
-    let layer = first_sketch_layer(&archive);
-    assert_eq!(layer["groupLayout"]["justifyContent"], 1);
-    assert!(
-        layer["userInfo"]["com.futureox.design-kernel"]["stackAlignment"].is_null(),
-        "normal safe Sketch center must not write an allow-overflow stackAlignment hint"
-    );
-    let mut reopened = import_sketch_report(&archive).unwrap().document;
-    layout::resolve(&mut reopened, &fonts).unwrap();
-    assert_eq!(
-        reopened.nodes["stack"].layout.as_ref().unwrap().justify,
-        layout::Align::Center
-    );
-    assert_eq!(box_at(&reopened, "a"), [0., 0., 80., 10.]);
-    assert_eq!(box_at(&reopened, "b"), [80., 0., 80., 10.]);
-
-    // Cross-axis safe center and end also clamp oversized items to y=0.
-    for align in ["center", "end"] {
-        let mut cross_overflow: Document = serde_json::from_value(json!({
-            "schemaVersion": 29, "id": "d", "name": "Sketch cross overflow",
+    // Cross-axis Figma safe center and end clamp oversized items to y=0, while
+    // native Sketch stacks center/trail with signed negative overflow (#4616).
+    for (align, sketch_y) in [("center", -10.), ("end", -20.)] {
+        let mut figma_cross: Document = serde_json::from_value(json!({
+            "schemaVersion": 29, "id": "d", "name": "Figma cross overflow",
             "pages": [{"id":"p","name":"Page","background":"#ffffff","children":["stack"]}],
             "nodes": {
                 "stack": {"id":"stack","kind":"frame","width":200,"height":40,"children":["a","b"],
@@ -588,18 +621,47 @@ fn sketch_overflow_center_and_end_stay_on_the_leading_edge() {
             }
         }))
         .unwrap();
-        layout::resolve(&mut cross_overflow, &fonts).unwrap();
-        assert_eq!(box_at(&cross_overflow, "a"), [15., 0., 80., 60.], "{align}");
+        layout::resolve(&mut figma_cross, &fonts).unwrap();
         assert_eq!(
-            box_at(&cross_overflow, "b"),
+            box_at(&figma_cross, "a"),
+            [15., 0., 80., 60.],
+            "figma {align}"
+        );
+        assert_eq!(
+            box_at(&figma_cross, "b"),
             [105., 0., 80., 60.],
-            "{align}"
+            "figma {align}"
+        );
+
+        let mut sketch_cross: Document = serde_json::from_value(json!({
+            "schemaVersion": 29, "id": "d", "name": "Sketch cross overflow",
+            "pages": [{"id":"p","name":"Page","background":"#ffffff","children":["stack"]}],
+            "nodes": {
+                "stack": {"id":"stack","kind":"frame","width":200,"height":40,"children":["a","b"],
+                    "bindings":{"sketchStack":"true"},
+                    "layout":{"mode":"horizontal","gap":10,"padding":[0,0,0,0],
+                        "justify":"unsafe-center","align":if align == "center" { "unsafe-center" } else { "unsafe-end" }}},
+                "a": {"id":"a","kind":"rectangle","width":80,"height":60},
+                "b": {"id":"b","kind":"rectangle","width":80,"height":60}
+            }
+        }))
+        .unwrap();
+        layout::resolve(&mut sketch_cross, &fonts).unwrap();
+        assert_eq!(
+            box_at(&sketch_cross, "a"),
+            [15., sketch_y, 80., 60.],
+            "sketch {align}"
+        );
+        assert_eq!(
+            box_at(&sketch_cross, "b"),
+            [105., sketch_y, 80., 60.],
+            "sketch {align}"
         );
     }
 }
 
 #[test]
-fn wrapped_sketch_center_and_end_keep_overflow_on_the_leading_edge() {
+fn wrapped_sketch_center_and_end_match_sketch_2026_signed_overflow() {
     let fonts = Fonts::new();
     let oversized = |justify: &str| {
         serde_json::from_value(json!({
@@ -613,7 +675,10 @@ fn wrapped_sketch_center_and_end_keep_overflow_on_the_leading_edge() {
         }
     })).unwrap()
     };
-    for justify in ["center", "end"] {
+    for (justify, expected_align, expected_x) in [
+        ("center", layout::Align::UnsafeCenter, -30.),
+        ("end", layout::Align::UnsafeEnd, -60.),
+    ] {
         let doc: Document = oversized(justify);
         let archive = export_sketch(&doc).unwrap();
         let native = with_first_sketch_layer(&archive, |layer| {
@@ -625,47 +690,56 @@ fn wrapped_sketch_center_and_end_keep_overflow_on_the_leading_edge() {
         let mut reopened = import_sketch_report(&native).unwrap().document;
         let layout = reopened.nodes["stack"].layout.as_ref().unwrap();
         assert!(layout.wrap, "{justify}");
-        assert_eq!(
-            layout.justify,
-            if justify == "center" {
-                layout::Align::Center
-            } else {
-                layout::Align::End
-            }
-        );
-        assert_eq!(layout.align, layout::Align::Center);
+        assert_eq!(layout.justify, expected_align);
+        assert_eq!(layout.align, layout::Align::UnsafeCenter);
         layout::resolve(&mut reopened, &fonts).unwrap();
-        // 160×80 inside 100×40 used to center on both axes and leave the frame.
-        assert_eq!(box_at(&reopened, "a"), [0., 0., 160., 80.], "{justify}");
+        // alignContent defaults to Start (0), so cross block stays at y=0 while main axis uses signed overflow.
+        assert_eq!(
+            box_at(&reopened, "a"),
+            [expected_x, 0., 160., 80.],
+            "{justify}"
+        );
+
+        let centered_lines = with_first_sketch_layer(&native, |layer| {
+            layer["groupLayout"]["alignContent"] = json!(1);
+        });
+        let mut centered = import_sketch_report(&centered_lines).unwrap().document;
+        layout::resolve(&mut centered, &fonts).unwrap();
+        // With alignContent=1 (Center), cross block also centers with signed overflow (y=-20).
+        assert_eq!(
+            box_at(&centered, "a"),
+            [expected_x, -20., 160., 80.],
+            "{justify} alignContent=1"
+        );
     }
 }
 
 #[test]
-fn sketch_stack_receipt_restores_overflow_only_while_native_alignment_matches() {
+fn sketch_stack_receipt_restores_figma_alignment_only_while_native_alignment_matches() {
     let fonts = Fonts::new();
     let mut doc: Document = serde_json::from_value(json!({
-        "schemaVersion": 29, "id": "d", "name": "Sketch overflow center",
+        "schemaVersion": 29, "id": "d", "name": "Figma overflow center",
         "pages": [{"id":"p","name":"Page","background":"#ffffff","children":["stack"]}],
         "nodes": {
             "stack": {"id":"stack","kind":"frame","width":100,"height":40,"children":["a","b"],
                 "layout":{"mode":"horizontal","gap":10,"padding":[0,0,0,0],
-                    "justify":"unsafe-center","align":"unsafe-center"}},
+                    "justify":"center","align":"center"}},
             "a": {"id":"a","kind":"rectangle","width":80,"height":10},
             "b": {"id":"b","kind":"rectangle","width":80,"height":10}
         }
     }))
     .unwrap();
     layout::resolve(&mut doc, &fonts).unwrap();
-    // Keep the signed source geometry while the native alignment still matches.
+    // Figma safe center keeps the leading edge while the native Sketch code still matches.
     let original = [box_at(&doc, "a"), box_at(&doc, "b")];
-    assert_eq!(original[0][0], -35.);
+    assert_eq!(original[0], [0., 15., 80., 10.]);
     let archive = export_sketch(&doc).unwrap();
     let layer = first_sketch_layer(&archive);
     assert_eq!(layer["groupLayout"]["justifyContent"], 1);
     assert_eq!(layer["groupLayout"]["alignItems"], 1);
     assert_eq!(
         layer["userInfo"]["com.futureox.design-kernel"]["stackAlignment"]["justify"],
-        "unsafe-center"
+        "center"
     );
     let mut reopened = import_sketch_report(&archive).unwrap();
     assert!(
@@ -675,8 +749,8 @@ fn sketch_stack_receipt_restores_overflow_only_while_native_alignment_matches() 
             .any(|warning| warning.contains("stack-align-not-supported"))
     );
     let layout = reopened.document.nodes["stack"].layout.as_ref().unwrap();
-    assert_eq!(layout.justify, layout::Align::UnsafeCenter);
-    assert_eq!(layout.align, layout::Align::UnsafeCenter);
+    assert_eq!(layout.justify, layout::Align::Center);
+    assert_eq!(layout.align, layout::Align::Center);
     layout::resolve(&mut reopened.document, &fonts).unwrap();
     assert_eq!(
         [
@@ -686,7 +760,7 @@ fn sketch_stack_receipt_restores_overflow_only_while_native_alignment_matches() 
         original
     );
 
-    // A native archive without the receipt still clamps at the leading edge.
+    // A native Sketch archive without the Futureox receipt uses Sketch 2026.4.2 signed overflow.
     let native = with_first_sketch_layer(&archive, |layer| {
         layer["userInfo"]["com.futureox.design-kernel"]
             .as_object_mut()
@@ -696,19 +770,20 @@ fn sketch_stack_receipt_restores_overflow_only_while_native_alignment_matches() 
     let mut plain = import_sketch_report(&native).unwrap().document;
     assert_eq!(
         plain.nodes["stack"].layout.as_ref().unwrap().justify,
-        layout::Align::Center
+        layout::Align::UnsafeCenter
     );
     layout::resolve(&mut plain, &fonts).unwrap();
-    assert_eq!(box_at(&plain, "a"), [0., 15., 80., 10.]);
-    assert_eq!(box_at(&plain, "b"), [90., 15., 80., 10.]);
+    assert_eq!(box_at(&plain, "a"), [-35., 15., 80., 10.]);
+    assert_eq!(box_at(&plain, "b"), [55., 15., 80., 10.]);
 
+    // A subsequent edit made directly in Sketch (justifyContent -> 2) overrides the stale receipt.
     let edited = with_first_sketch_layer(&archive, |layer| {
         layer["groupLayout"]["justifyContent"] = json!(2);
     });
     let changed = import_sketch_report(&edited).unwrap().document;
     assert_eq!(
         changed.nodes["stack"].layout.as_ref().unwrap().justify,
-        layout::Align::End
+        layout::Align::UnsafeEnd
     );
 
     reopened.document.nodes.get_mut("stack").unwrap().width = 200.;

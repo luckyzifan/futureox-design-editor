@@ -18,10 +18,10 @@ export function applyNodeSizing(
   options: SizingEditOptions = {},
 ): SizingNotice | undefined {
   const next = { ...defaultSizing(), ...node.sizing, ...patch }
-  // A fixed axis must not keep an orphan ratio that later locks the schema
-  // floor and overrides the authored width.
-  if (patch.width === 'fixed') delete next.widthRatio
-  if (patch.height === 'fixed') delete next.heightRatio
+  // Any non-relative axis must not keep an orphan ratio that later locks the
+  // schema floor, alters Sketch export, or overrides authored sizing (#4620).
+  if (next.width !== 'relative') delete next.widthRatio
+  if (next.height !== 'relative') delete next.heightRatio
   if (node.kind === 'text' && patch.width !== undefined && options.wrapText !== false) {
     applyWholeTextStyle(node, { wrap: next.width !== 'hug' })
   }

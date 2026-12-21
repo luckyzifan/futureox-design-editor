@@ -1,5 +1,5 @@
 //! Container-axis projection, quarter-turn mapping, and aspect-locked fitting.
-use super::{SizeMode, metrics, mode, projected_outset_span, resize, resize_axis};
+use super::{SizeMode, box_metrics, mode, projected_outset_span, resize, resize_axis};
 use crate::scene::Node;
 
 #[derive(Clone, Copy)]
@@ -103,6 +103,25 @@ pub(super) fn fit_axis(n: &mut Node, axis: usize, extent: f64, border: [f64; 4])
     }
 }
 
+pub(super) fn box_fit_axis(
+    n: &mut Node,
+    axis: usize,
+    extent: f64,
+    border: [f64; 4],
+    sketch_stack: bool,
+) {
+    if sketch_stack {
+        let local_border = if axis == 0 {
+            border[3] + border[1]
+        } else {
+            border[0] + border[2]
+        };
+        resize_axis_fitted(n, axis, (extent - local_border).max(0.01));
+    } else {
+        fit_axis(n, axis, extent, border);
+    }
+}
+
 pub(super) fn limits(n: &Node, axis: usize, border: [f64; 4]) -> (f64, f64) {
     let s = n.sizing_ref();
     let p = axis_projection(n, axis, border);
@@ -117,13 +136,33 @@ pub(super) fn limits(n: &Node, axis: usize, border: [f64; 4]) -> (f64, f64) {
     )
 }
 
-pub(super) fn fill_sizes(
+pub(super) fn box_limits(
+    n: &Node,
+    axis: usize,
+    border: [f64; 4],
+    sketch_stack: bool,
+) -> (f64, f64) {
+    if sketch_stack {
+        let s = n.sizing_ref();
+        let (min, max, local_border) = if axis == 0 {
+            (s.min_width, s.max_width, border[3] + border[1])
+        } else {
+            (s.min_height, s.max_height, border[0] + border[2])
+        };
+        (min + local_border, max + local_border)
+    } else {
+        limits(n, axis, border)
+    }
+}
+
+pub(super) fn box_fill_sizes(
     nodes: &crate::scene::DocumentNodes,
     ids: &[String],
     axis: usize,
     available: f64,
     gap: f64,
     outset: impl Fn(&str) -> [f64; 4],
+    sketch_stack: bool,
 ) -> Vec<f64> {
     let mut active = Vec::new();
     let mut sizes: Vec<_> = ids
@@ -132,17 +171,28 @@ pub(super) fn fill_sizes(
         .map(|(index, id)| {
             let n = &nodes[id];
             let sizing = n.sizing_ref();
+            let border = outset(id);
             if mode(&sizing, axis) == SizeMode::Fill {
-                let p = axis_projection(n, axis, outset(id));
-                let (min, max) = if p.local_axis == 0 {
-                    (sizing.min_width, sizing.max_width)
+                if sketch_stack {
+                    let (min, max, local_border) = if axis == 0 {
+                        (sizing.min_width, sizing.max_width, border[3] + border[1])
+                    } else {
+                        (sizing.min_height, sizing.max_height, border[0] + border[2])
+                    };
+                    active.push((index, min, max));
+                    local_border
                 } else {
-                    (sizing.min_height, sizing.max_height)
-                };
-                active.push((index, p.coeff * min, p.coeff * max));
-                p.other + p.outset
+                    let p = axis_projection(n, axis, border);
+                    let (min, max) = if p.local_axis == 0 {
+                        (sizing.min_width, sizing.max_width)
+                    } else {
+                        (sizing.min_height, sizing.max_height)
+                    };
+                    active.push((index, p.coeff * min, p.coeff * max));
+                    p.other + p.outset
+                }
             } else {
-                metrics(n, outset(id))[axis + 2]
+                box_metrics(n, border, sketch_stack)[axis + 2]
             }
         })
         .collect();

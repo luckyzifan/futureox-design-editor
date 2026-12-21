@@ -1998,7 +1998,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         throw new Error('响应式尺寸参数无效')
       for (const [mode, ratio] of [[z.width, z.widthRatio], [z.height, z.heightRatio]] as const) {
         if ((mode === 'relative' || ratio !== undefined) &&
-            (d.schemaVersion < 29 || !finite(ratio, 0, 1)))
+            (d.schemaVersion < 29 || !finite(ratio, 0, 100)))
           throw new Error('相对尺寸需要有效的百分比及设计文件版本 29')
       }
       if (

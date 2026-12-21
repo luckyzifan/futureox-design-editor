@@ -1137,6 +1137,7 @@ const SKETCH_ISLAND_RECEIPT_KEYS = [
   'sketchSmartLayout',
   'sketchLegacyConstraints',
   'sketchFixedUnpinnedAxes',
+  'sketchStack',
   'sketchModernLayout',
   'sketchSourceTransform',
 ] as const
