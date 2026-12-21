@@ -457,6 +457,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const unbindDrop = useRef<(() => void) | null>(null)
   const stopRef = useRef<() => void>(() => {})
   const lastMode = useRef(mode)
+  const lastEditor = useRef(editor)
 
   function stop() {
     generation.current += 1
@@ -496,6 +497,16 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }, [mode])
 
   useEffect(() => {
+    if (lastEditor.current === editor) return
+    lastEditor.current = editor
+    setPending(null)
+    setStatus('')
+    setError('')
+    setWarnings([])
+    stopRef.current()
+  }, [editor])
+
+  useEffect(() => {
     if (typeof editor.subscribe !== 'function') return
     let watch = {
       pageId: editor.state.page, selection: editor.state.selection.join('\0'), revision: editor.state.version,
@@ -513,6 +524,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       const active = controller.current
       if (next.documentId !== previous.documentId || next.session !== previous.session) {
         if (active || discovery.current) stopRef.current()
+        setError('')
+        setStatus('')
+        setWarnings([])
+        setPending(null)
         return
       }
       if (!active || active.closed) return
