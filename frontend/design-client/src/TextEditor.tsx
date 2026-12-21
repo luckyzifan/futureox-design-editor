@@ -31,7 +31,7 @@ import { findTableCellContext, stepTableCellTextId } from './board-tools'
 import { growStickyNoteToText } from './sticky-note-sizing'
 import { ActionContextMenu } from './ActionContextMenu'
 import { dispatchEditorCommand } from './editor-commands'
-import { applyWholeTextStyle, updateTextLayerTitle } from './text'
+import { applyWholeTextStyle, baselineTextStylePatch, updateTextLayerTitle } from './text'
 
 const INSPECTOR_EDIT_TARGETS = '.properties-workspace, .properties-content, .inspector, .inspector-scroll, .text-style-panel, [data-property-section]'
 const TEXT_EDITOR_POPOVER_TARGETS = '.property-color-popover, .figma-font-popover, .figma-shared-style-popover'
@@ -555,6 +555,10 @@ export function CanvasTextEditor({
     try {
       const n = structuredClone(latest.current)
       const fonts = styleTextRange(n, ...range, patch, editedSource.current ?? originalSource)
+      // A whole-text range edit also normalizes the baseline style and retires
+      // the now-redundant runs, exactly like applyWholeTextStyle in the
+      // non-editing shortcuts (#4729). Partial ranges keep producing runs.
+      if (range[0] === 0 && range[1] === n.text.length) applyWholeTextStyle(n, baselineTextStylePatch(patch))
       if (patch.fontId && resource) {
         const current = { ...editor.state.doc.fonts, ...draftFonts.current }
         if (withFontResource(current, patch.fontId, resource) !== current)

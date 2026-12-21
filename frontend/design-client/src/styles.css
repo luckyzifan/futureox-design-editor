@@ -3773,6 +3773,9 @@ html[data-reduced-motion=true] .animation-modal * {
 /* The zh-CN audit summary carries the count and size on one line at the 240px
    inspector width (#3338 #3339). */
 :root:lang(zh-CN) .editor-shell .properties-content .inspector .font-management-panel .embedded-fonts-audit-summary { white-space: nowrap; font-size: 9.5px; }
+/* The en audit summary is longer than the zh line and clipped at the default
+   inspector width (#4730), so it wraps instead of sharing the zh one-line fit. */
+:root:lang(en) .editor-shell .properties-content .inspector .font-management-panel .embedded-fonts-audit-summary { white-space: normal; overflow-wrap: anywhere; }
 /* The embedded badge stays on one line while the family name yields width
    (#3342 #3343). */
 .font-management-panel .font-audit-family { min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
