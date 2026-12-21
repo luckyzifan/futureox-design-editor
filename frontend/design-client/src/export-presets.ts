@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import {
+  clearSketchExportFormatFields,
   setSketchExportAffixMode,
   type ExportAffixMode,
 } from './export-metadata'
@@ -20,6 +21,7 @@ export const EXPORT_PRESET_FORMATS = [
   'png',
   'jpeg',
   'webp',
+  'avif',
   'svg',
   'pdf',
   'pdf-vector',
@@ -374,6 +376,7 @@ export function applyExportPresetToNode(
   target: DesignNode,
   preset: ExportPreset,
 ): void {
+  clearSketchExportFormatFields(doc, target)
   target.exportSettings = preset.items.map(item => ({
     id: uid(),
     format: item.format as ExportSetting['format'],

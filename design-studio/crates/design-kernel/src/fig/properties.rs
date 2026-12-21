@@ -1,5 +1,55 @@
-use crate::{prototype::Overflow, scene::{ExportSetting, LayoutGrid, MAX_LAYOUT_GRIDS}};
-use serde_json::Value;
+use crate::{
+    layout::{Align, Layout},
+    prototype::Overflow,
+    scene::{ExportSetting, LayoutGrid, MAX_LAYOUT_GRIDS, Node},
+};
+use serde_json::{Map, Value};
+
+/// Parse Figma `targetAspectRatio: { value: { x, y } }` (or the model array).
+pub(super) fn fig_target_aspect_ratio(value: Option<&Value>) -> Option<[f64; 2]> {
+    let raw = value?;
+    let (x, y) = if let Some(items) = raw.as_array() {
+        if items.len() != 2 {
+            return None;
+        }
+        (items[0].as_f64()?, items[1].as_f64()?)
+    } else {
+        let vec = raw.get("value").unwrap_or(raw);
+        (vec.get("x")?.as_f64()?, vec.get("y")?.as_f64()?)
+    };
+    (x.is_finite() && y.is_finite() && x > 0. && y > 0.).then_some([x, y])
+}
+
+pub(super) fn fig_target_aspect_ratio_json([x, y]: [f64; 2]) -> Value {
+    serde_json::json!({ "value": { "x": x, "y": y } })
+}
+
+pub(super) fn exported_target_aspect_ratio(n: &Node) -> Option<[f64; 2]> {
+    if let Some(ratio) = n
+        .target_aspect_ratio
+        .filter(|[x, y]| x.is_finite() && y.is_finite() && *x > 0. && *y > 0.)
+    {
+        return Some(ratio);
+    }
+    (n.constrain_proportions
+        && n.width.is_finite()
+        && n.height.is_finite()
+        && n.width > 0.
+        && n.height > 0.)
+        .then_some([n.width, n.height])
+}
+
+pub(super) fn write_proportion_fields(n: &Node, m: &mut Map<String, Value>) {
+    if n.constrain_proportions {
+        m.insert("proportionsConstrained".into(), Value::Bool(true));
+    }
+    if let Some(ratio) = exported_target_aspect_ratio(n) {
+        m.insert(
+            "targetAspectRatio".into(),
+            fig_target_aspect_ratio_json(ratio),
+        );
+    }
+}
 
 pub(super) fn export_settings(value: &Value) -> (Vec<ExportSetting>, Vec<Value>, bool) {
     export_settings_impl(value, true)
@@ -141,5 +191,78 @@ pub(super) fn prototype_overflow(value: &Value) -> Option<Overflow> {
         "VERTICAL" | "VERTICAL_SCROLLING" => Some(Overflow::Vertical),
         "BOTH" | "BOTH_DIRECTIONS" | "HORIZONTAL_AND_VERTICAL" | "HORIZONTAL_AND_VERTICAL_SCROLLING" => Some(Overflow::Both),
         _ => None,
+    }
+}
+
+/// Fields that place node proportions need schema 7 when an instance
+/// override carries either carrier.
+pub(super) fn has_locked_aspect_fields(fields: &std::collections::BTreeMap<String, Value>) -> bool {
+    fields.get("constrainProportions") == Some(&Value::Bool(true))
+        || fields.contains_key("targetAspectRatio")
+}
+
+pub(super) fn import_proportion_override(
+    key: &str,
+    value: &Value,
+    fields: &mut std::collections::BTreeMap<String, Value>,
+    unsupported: &mut std::collections::BTreeSet<String>,
+) {
+    match key {
+        "proportionsConstrained" => match value.as_bool() {
+            Some(constrained) => {
+                fields.insert("constrainProportions".into(), Value::Bool(constrained));
+            }
+            None => {
+                unsupported.insert("proportionsConstrained".into());
+            }
+        },
+        "targetAspectRatio" => match fig_target_aspect_ratio(Some(value)) {
+            Some(ratio) => {
+                fields.insert("targetAspectRatio".into(), serde_json::json!(ratio));
+            }
+            None if value.is_null() => {
+                fields.insert("targetAspectRatio".into(), Value::Null);
+            }
+            None => {
+                unsupported.insert("targetAspectRatio".into());
+            }
+        },
+        _ => {}
+    }
+}
+
+pub(super) fn export_proportion_override(
+    key: &str,
+    value: &Value,
+    out: &mut Map<String, Value>,
+) -> Result<(), ()> {
+    match key {
+        "constrainProportions" => {
+            let flag = value.as_bool().ok_or(())?;
+            out.insert("proportionsConstrained".into(), Value::Bool(flag));
+            Ok(())
+        }
+        "targetAspectRatio" => {
+            let ratio = fig_target_aspect_ratio(Some(value)).ok_or(())?;
+            out.insert("targetAspectRatio".into(), fig_target_aspect_ratio_json(ratio));
+            Ok(())
+        }
+        _ => Err(()),
+    }
+}
+
+/// Whether a wrapping FIG stack's single cross alignment, which places the
+/// whole line group, can carry this line-group alignment without a warning.
+pub(super) fn wrap_line_alignment_representable(layout: &Layout, alignment: Align) -> bool {
+    if layout.align_content.is_some() {
+        return matches!(alignment, Align::Start)
+            || (alignment == Align::SpaceBetween && layout.wrap);
+    }
+    match alignment {
+        Align::Start => true,
+        Align::SpaceBetween => layout.wrap,
+        Align::Center => matches!(layout.align, Align::Center | Align::UnsafeCenter),
+        Align::End => matches!(layout.align, Align::End | Align::UnsafeEnd),
+        _ => false,
     }
 }

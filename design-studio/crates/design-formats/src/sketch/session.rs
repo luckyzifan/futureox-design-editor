@@ -2,6 +2,7 @@
 use crate::sketch::{DOCUMENT_SCHEMA, Document, Error, KERNEL_ID, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,8 +65,8 @@ pub struct HistoryStatus {
     pub retained_bytes: usize,
 }
 struct HistoryEntry {
-    before: Vec<u8>,
-    after: Vec<u8>,
+    before: Arc<Vec<u8>>,
+    after: Arc<Vec<u8>>,
 }
 impl HistoryEntry {
     fn bytes(&self) -> usize {
@@ -82,6 +83,7 @@ pub struct Session {
     history_bytes: usize,
     max_entries: usize,
     max_bytes: usize,
+    last_after: Option<Arc<Vec<u8>>>,
 }
 impl Session {
     pub fn new(document: Document, document_id: String, session_epoch: u64) -> Result<Self> {
@@ -129,6 +131,7 @@ impl Session {
             history_bytes: 0,
             max_entries,
             max_bytes,
+            last_after: None,
         })
     }
     pub fn history_status(&self) -> HistoryStatus {
@@ -184,6 +187,7 @@ impl Session {
                 let entry = self.undo.pop_back().expect("checked undo entry");
                 self.redo.push(entry);
                 self.document = restored;
+                self.last_after = None;
             }
             SketchCommand::Redo => {
                 let entry = self
@@ -194,6 +198,7 @@ impl Session {
                 let entry = self.redo.pop().expect("checked redo entry");
                 self.undo.push_back(entry);
                 self.document = restored;
+                self.last_after = None;
             }
             command => {
                 // Prepare the complete native edit and both snapshots before any
@@ -232,8 +237,11 @@ impl Session {
                         unreachable!("handled history commands")
                     }
                 }
-                let before = self.document.to_sketch()?;
-                let after = candidate.to_sketch()?;
+                let before = match &self.last_after {
+                    Some(cached) => Arc::clone(cached),
+                    None => Arc::new(self.document.to_sketch()?),
+                };
+                let after = Arc::new(candidate.to_sketch()?);
                 let bytes = before
                     .len()
                     .checked_add(after.len())
@@ -243,7 +251,9 @@ impl Session {
                 }
                 // Ensure the captured states satisfy native archive read limits;
                 // an edit must never commit an undo/redo state we cannot restore.
-                Document::from_sketch(&before)?;
+                if self.last_after.is_none() {
+                    Document::from_sketch(&before)?;
+                }
                 Document::from_sketch(&after)?;
                 for old in self.redo.drain(..) {
                     self.history_bytes -= old.bytes();
@@ -257,9 +267,13 @@ impl Session {
                         .expect("history budget invariant")
                         .bytes();
                 }
-                self.undo.push_back(HistoryEntry { before, after });
+                self.undo.push_back(HistoryEntry {
+                    before,
+                    after: Arc::clone(&after),
+                });
                 self.history_bytes += bytes;
                 self.document = candidate;
+                self.last_after = Some(after);
             }
         }
         self.revision = next;

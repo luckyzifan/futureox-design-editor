@@ -235,7 +235,8 @@ pub(crate) fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
             "Only regular files are supported",
         ));
     }
-    let mut bytes = Vec::new();
+    let capacity = usize::try_from(opened.len().min(limit as u64)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| BackendError::io("Cannot read file", e))?;
