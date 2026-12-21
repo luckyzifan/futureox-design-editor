@@ -78,6 +78,7 @@ import {
   commitFolderExport,
   folderExportFailure,
   designCopyDefaultName,
+  exportFileByteLimit,
   inspectFolderExportTargets,
   normalizeSingleExportChoice,
   publishSingleExportFile,
@@ -2500,13 +2501,18 @@ register('save-export-file', async value => {
   let safeName
   let safeBytes
   let safeFilters
+  let byteLimit = undefined
   try {
     safeName = sanitizeDefaultExportName(params.defaultName)
-    safeBytes = validateExportBytes(params.bytes)
+    byteLimit = exportFileByteLimit(safeName.ext, DOCUMENT_BYTE_LIMIT)
+    safeBytes = validateExportBytes(params.bytes, byteLimit)
     safeFilters = validateExportFilters(params.filters, safeName.ext, text.exportFileFilter)
   } catch (error) {
     if (error?.code === 'EXPORT_SAVE_REJECTED') {
-      return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message: text.exportSaveRejected }
+      const message = error.reason === 'size' && Number.isSafeInteger(byteLimit)
+        ? text.exportTooLargeForLimit(Math.max(1, Math.round(byteLimit / (1024 * 1024))))
+        : text.exportSaveRejected
+      return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message }
     }
     throw error
   }
@@ -2919,6 +2925,7 @@ async function buildWindow() {
       serveSourceBitmap,
       bitmapOwner: owner => largeDocuments.bitmapOwner(owner),
       recoveryDir: () => workspaceRoots.config(workspaceRoots.current).recoveryDir,
+      maxArchiveDownloadBytes: exportFileByteLimit('fig', DOCUMENT_BYTE_LIMIT),
       onProtocolFailure: () => { if (smoke) smokeProtocolFailures++ },
     })
     sessionConfigured = true
