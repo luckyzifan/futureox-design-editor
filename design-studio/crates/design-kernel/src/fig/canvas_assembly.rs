@@ -87,16 +87,15 @@ pub(crate) fn fig_collection_modes(record: &Value) -> FigCollectionModes {
 pub(super) fn normalize_mask_runs(doc: &mut Document) -> Result<(), Error> {
     struct Pending {
         id: String,
-        page: bool,
-        children: Vec<String>,
+        page_index: Option<usize>,
         indices: Vec<u32>,
     }
     let mut pending: Vec<Pending> = Vec::new();
     {
         let consider = |id: &str,
-                            page: bool,
-                            children: &[String],
-                            pending: &mut Vec<Pending>|
+                        page_index: Option<usize>,
+                        children: &[String],
+                        pending: &mut Vec<Pending>|
          -> Result<(), Error> {
             if children.is_empty()
                 || !children
@@ -119,33 +118,31 @@ pub(super) fn normalize_mask_runs(doc: &mut Document) -> Result<(), Error> {
             let Some(first) = indices.last() else {
                 return Ok(());
             };
-            if !page && indices.len() == 1 && *first == 0 {
+            if page_index.is_none() && indices.len() == 1 && *first == 0 {
                 return Ok(());
             }
             pending.push(Pending {
                 id: id.to_owned(),
-                page,
-                children: children.to_vec(),
+                page_index,
                 indices,
             });
             Ok(())
         };
         for (id, node) in &doc.nodes {
-            consider(id, false, &node.children, &mut pending)?;
+            consider(id, None, &node.children, &mut pending)?;
         }
-        for page in &doc.pages {
-            consider(&page.id, true, &page.children, &mut pending)?;
+        for (index, page) in doc.pages.iter().enumerate() {
+            consider(&page.id, Some(index), &page.children, &mut pending)?;
         }
     }
     for Pending {
         id,
-        page,
-        children,
+        page_index,
         indices,
     } in pending
     {
         let first = *indices.last().unwrap() as usize;
-        if !page
+        if page_index.is_none()
             && (doc.nodes[&id].boolean_operation.is_some()
                 || doc.nodes[&id]
                     .layout
@@ -165,10 +162,15 @@ pub(super) fn normalize_mask_runs(doc: &mut Document) -> Result<(), Error> {
             );
             continue;
         }
-        let (width, height) = if page {
-            (1., 1.)
+        let (width, height, children) = if let Some(index) = page_index {
+            (1., 1., std::mem::take(&mut doc.pages[index].children))
         } else {
-            (doc.nodes[&id].width, doc.nodes[&id].height)
+            let parent = doc.nodes.get_mut(&id).unwrap();
+            (
+                parent.width,
+                parent.height,
+                std::mem::take(&mut parent.children),
+            )
         };
         let length = children.len();
         let mut source = children.into_iter();
@@ -202,12 +204,8 @@ pub(super) fn normalize_mask_runs(doc: &mut Document) -> Result<(), Error> {
             scoped.push(key.clone());
             doc.nodes.insert(key, group);
         }
-        if page {
-            doc.pages
-                .iter_mut()
-                .find(|page| page.id == id)
-                .unwrap()
-                .children = scoped;
+        if let Some(index) = page_index {
+            doc.pages[index].children = scoped;
         } else {
             doc.nodes.get_mut(&id).unwrap().children = scoped;
         }
@@ -254,43 +252,48 @@ pub(super) fn import_fig_annotations(doc: &mut Document, records: &BTreeMap<Stri
             .annotation_categories = categories;
     }
 
-    let mut node_to_page: BTreeMap<String, String> = BTreeMap::new();
-    for page in &doc.pages {
-        let mut stack: Vec<&str> = page.children.iter().map(String::as_str).collect();
-        while let Some(nid) = stack.pop() {
-            if node_to_page
-                .insert(nid.to_string(), page.id.clone())
-                .is_none()
-                && let Some(node) = doc.nodes.get(nid)
-            {
-                for child in &node.children {
-                    stack.push(child.as_str());
-                }
-            }
-        }
-    }
-    let page_ids: std::collections::HashSet<&str> =
-        doc.pages.iter().map(|p| p.id.as_str()).collect();
-
+    let mut node_to_page: Option<BTreeMap<String, usize>> = None;
+    let mut page_ids: Option<std::collections::HashSet<String>> = None;
     let mut serial = 0usize;
     for (id, record) in records {
-        let target: Option<(String, Option<String>)> = if let Some(pid) = node_to_page.get(id) {
-            Some((pid.clone(), Some(id.clone())))
-        } else if page_ids.contains(id.as_str()) {
-            Some((id.clone(), None))
+        let annotations = record
+            .get("annotations")
+            .and_then(Value::as_array)
+            .filter(|entries| !entries.is_empty());
+        let single = record.get("annotation").filter(|entry| !entry.is_null());
+        if annotations.is_none() && single.is_none() {
+            continue;
+        }
+        let node_page = node_to_page.get_or_insert_with(|| {
+            let mut map = BTreeMap::new();
+            for (index, page) in doc.pages.iter().enumerate() {
+                let mut stack: Vec<&str> = page.children.iter().map(String::as_str).collect();
+                while let Some(nid) = stack.pop() {
+                    if map.insert(nid.to_string(), index).is_none()
+                        && let Some(node) = doc.nodes.get(nid)
+                    {
+                        for child in &node.children {
+                            stack.push(child.as_str());
+                        }
+                    }
+                }
+            }
+            map
+        });
+        let ids =
+            page_ids.get_or_insert_with(|| doc.pages.iter().map(|page| page.id.clone()).collect());
+        let (page_id, node_id) = if let Some(&index) = node_page.get(id) {
+            (doc.pages[index].id.clone(), Some(id.clone()))
+        } else if ids.contains(id.as_str()) {
+            (id.clone(), None)
         } else {
-            None
-        };
-        let Some((page_id, node_id)) = target else {
             continue;
         };
         let mut raw_entries: Vec<&Value> = Vec::new();
-        if let Some(arr) = record.get("annotations").and_then(Value::as_array) {
+        if let Some(arr) = annotations {
             raw_entries.extend(arr.iter());
         }
-        if let Some(single) = record.get("annotation")
-            && !single.is_null()
-        {
+        if let Some(single) = single {
             raw_entries.push(single);
         }
         for entry in raw_entries {
@@ -1246,6 +1249,12 @@ pub fn document_from_canvas_generated(
         }
     }
     for (id, record) in &records {
+        if nodes
+            .get(id)
+            .is_none_or(|node| node.boolean_operation.is_none())
+        {
+            continue;
+        }
         let Some(mut node) = nodes.remove(id) else {
             continue;
         };

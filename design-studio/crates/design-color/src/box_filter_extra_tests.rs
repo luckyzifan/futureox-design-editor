@@ -212,7 +212,7 @@ fn repeated_scanlines_require_bit_identical_samples() {
     assert!(same_row(&pixels, &rows[9..]));
     assert!(repeat_column(&rows, &mut output, 1, 9));
     assert_eq!(output[..9], output[9..]);
-    for offset in [0, 4, 8] {
+    for offset in [0, 3, 4, 8] {
         for value in [-0.0, f32::from_bits(1)] {
             rows[9 + offset][1] = value;
             assert!(!same_row(&pixels, &rows[9..]));

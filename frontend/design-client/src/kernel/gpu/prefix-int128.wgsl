@@ -4,23 +4,26 @@
 alias PrefixInt = vec4<u32>;
 
 fn prefix_add(a:PrefixInt,b:PrefixInt)->PrefixInt {
- var result=PrefixInt(0u);var carry=0u;
- for(var i=0u;i<4u;i=i+1u){let sum=a[i]+b[i];let value=sum+carry;
-  carry=select(0u,1u,sum<a[i]||value<sum);result[i]=value;}
- return result;
+ let s0=a.x+b.x;let v0=s0;let c0=select(0u,1u,s0<a.x||v0<s0);
+ let s1=a.y+b.y;let v1=s1+c0;let c1=select(0u,1u,s1<a.y||v1<s1);
+ let s2=a.z+b.z;let v2=s2+c1;let c2=select(0u,1u,s2<a.z||v2<s2);
+ let s3=a.w+b.w;let v3=s3+c2;
+ return PrefixInt(v0,v1,v2,v3);
 }
 fn prefix_sub(a:PrefixInt,b:PrefixInt)->PrefixInt {
- var result=PrefixInt(0u);var borrow=0u;
- for(var i=0u;i<4u;i=i+1u){let part=a[i]-b[i];let value=part-borrow;
-  borrow=select(0u,1u,a[i]<b[i]||part<borrow);result[i]=value;}
- return result;
+ let p0=a.x-b.x;let v0=p0;let b0=select(0u,1u,a.x<b.x);
+ let p1=a.y-b.y;let v1=p1-b0;let b1=select(0u,1u,a.y<b.y||p1<b0);
+ let p2=a.z-b.z;let v2=p2-b1;let b2=select(0u,1u,a.z<b.z||p2<b1);
+ let p3=a.w-b.w;let v3=p3-b2;
+ return PrefixInt(v0,v1,v2,v3);
 }
 fn prefix_neg(a:PrefixInt)->PrefixInt{return prefix_add(~a,PrefixInt(1u,0u,0u,0u));}
 fn prefix_mul_u32(a:PrefixInt,k:u32)->PrefixInt {
- var result=PrefixInt(0u);var carry=0u;
- for(var i=0u;i<4u;i=i+1u){let product=bsMultiply(a[i],k);let value=product.x+carry;
-  carry=product.y+select(0u,1u,value<product.x);result[i]=value;}
- return result;
+ let p0=bsMultiply(a.x,k);let v0=p0.x;let c0=p0.y+select(0u,1u,v0<p0.x);
+ let p1=bsMultiply(a.y,k);let v1=p1.x+c0;let c1=p1.y+select(0u,1u,v1<p1.x);
+ let p2=bsMultiply(a.z,k);let v2=p2.x+c1;let c2=p2.y+select(0u,1u,v2<p2.x);
+ let p3=bsMultiply(a.w,k);let v3=p3.x+c2;
+ return PrefixInt(v0,v1,v2,v3);
 }
 fn prefix_mul_i32(a:PrefixInt,k:i32)->PrefixInt {
  if(k<0){return prefix_neg(prefix_mul_u32(a,u32(-k)));}
@@ -30,24 +33,42 @@ fn prefix_mul(a:PrefixInt,b:PrefixInt)->PrefixInt {
  var result=PrefixInt(0u);
  // Exact zero words contribute nothing modulo 2^128. Rational coefficient
  // words are shared by the pass, so this also avoids uniform zero work.
- for(var i=0u;i<4u;i=i+1u){if(b[i]==0u){continue;}result=prefix_add(result,prefix_shl(prefix_mul_u32(a,b[i]),i*32u));}
+ if(b[0u]!=0u){result=prefix_add(result,prefix_shl(prefix_mul_u32(a,b[0u]),0u));}
+ if(b[1u]!=0u){result=prefix_add(result,prefix_shl(prefix_mul_u32(a,b[1u]),32u));}
+ if(b[2u]!=0u){result=prefix_add(result,prefix_shl(prefix_mul_u32(a,b[2u]),64u));}
+ if(b[3u]!=0u){result=prefix_add(result,prefix_shl(prefix_mul_u32(a,b[3u]),96u));}
  return result;
 }
 fn prefix_shl(a:PrefixInt,shift:u32)->PrefixInt {
  if(shift==0u){return a;}if(shift>=128u){return PrefixInt(0u);}
- let words=shift/32u;let bits=shift%32u;var result=PrefixInt(0u);
- for(var i=0u;i<4u;i=i+1u){if(i<words){continue;}let sourceIndex=i-words;
-  result[i]=a[sourceIndex]<<bits;
-  if(bits!=0u&&sourceIndex>0u){result[i]=result[i]|(a[sourceIndex-1u]>>(32u-bits));}
+ let words=shift>>5u;let bits=shift&31u;
+ if(words==0u){
+  if(bits==0u){return a;}
+  return PrefixInt(a.x<<bits,(a.y<<bits)|(a.x>>(32u-bits)),(a.z<<bits)|(a.y>>(32u-bits)),(a.w<<bits)|(a.z>>(32u-bits)));
  }
- return result;
+ if(words==1u){
+  if(bits==0u){return PrefixInt(0u,a.x,a.y,a.z);}
+  return PrefixInt(0u,a.x<<bits,(a.y<<bits)|(a.x>>(32u-bits)),(a.z<<bits)|(a.y>>(32u-bits)));
+ }
+ if(words==2u){
+  if(bits==0u){return PrefixInt(0u,0u,a.x,a.y);}
+  return PrefixInt(0u,0u,a.x<<bits,(a.y<<bits)|(a.x>>(32u-bits)));
+ }
+ if(bits==0u){return PrefixInt(0u,0u,0u,a.x);}
+ return PrefixInt(0u,0u,0u,a.x<<bits);
 }
 fn prefix_compare(a:PrefixInt,b:PrefixInt)->i32 {
- for(var i=3;i>=0;i=i-1){if(a[u32(i)]<b[u32(i)]){return -1;}if(a[u32(i)]>b[u32(i)]){return 1;}}
+ if(a.w<b.w){return -1;}if(a.w>b.w){return 1;}
+ if(a.z<b.z){return -1;}if(a.z>b.z){return 1;}
+ if(a.y<b.y){return -1;}if(a.y>b.y){return 1;}
+ if(a.x<b.x){return -1;}if(a.x>b.x){return 1;}
  return 0;
 }
 fn prefix_high(a:PrefixInt)->i32 {
- for(var i=3;i>=0;i=i-1){if(a[u32(i)]!=0u){return i*32+i32(bsHigh(a[u32(i)]));}}
+ if(a.w!=0u){return 96+i32(bsHigh(a.w));}
+ if(a.z!=0u){return 64+i32(bsHigh(a.z));}
+ if(a.y!=0u){return 32+i32(bsHigh(a.y));}
+ if(a.x!=0u){return i32(bsHigh(a.x));}
  return -1;
 }
 // Exact finite binary32 to signed integer at quantum Emin-150. Call only after

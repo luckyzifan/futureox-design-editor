@@ -38,10 +38,11 @@ struct AreaSamples {
  var out:AreaSamples;
  if(outside){return out;}
  let header:vec4<f32>=cvFetch(0u);
- out.phase0=vec4<f32>(sampleCoverageWithHeader(pixel,0u,header));
- out.phase1=vec4<f32>(sampleCoverageWithHeader(pixel,1u,header));
- out.phase2=vec4<f32>(sampleCoverageWithHeader(pixel,2u,header));
- out.phase3=vec4<f32>(sampleCoverageWithHeader(pixel,3u,header));
+ let samples:vec4<f32>=sampleCoverage4WithHeader(pixel,header);
+ out.phase0=vec4<f32>(samples.x);
+ out.phase1=vec4<f32>(samples.y);
+ out.phase2=vec4<f32>(samples.z);
+ out.phase3=vec4<f32>(samples.w);
  return out;
 }
 @fragment fn areaSamplesFragmentSparse(@builtin(position) p:vec4<f32>)->AreaSamples {

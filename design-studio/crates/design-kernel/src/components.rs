@@ -2450,6 +2450,13 @@ pub(crate) fn resolve_roots_budgeted(
     } else {
         0
     };
+    if roots.is_empty() {
+        drop(roots);
+        if let Cow::Owned(source) = source {
+            *doc = source;
+        }
+        return Ok(());
+    }
     // Builders always read the immutable source. The result owns only rebuilt
     // nodes, so unrelated images, paths, text and metadata are never deep-cloned.
     // Do not publish either removals or replacements until every check succeeds.

@@ -180,6 +180,34 @@ impl Layer {
         }
         Value::Object(fields)
     }
+    fn matches_native(&self, original: &Value) -> bool {
+        let Some(fields) = original.as_object() else {
+            return false;
+        };
+        let mut count = self.fields.len();
+        if self
+            .fields
+            .iter()
+            .any(|(key, value)| fields.get(key) != Some(value))
+        {
+            return false;
+        }
+        if let Some(children) = &self.children {
+            count += 1;
+            let Some(layers) = fields.get("layers").and_then(Value::as_array) else {
+                return false;
+            };
+            if layers.len() != children.len()
+                || !children
+                    .iter()
+                    .zip(layers)
+                    .all(|(child, layer)| child.matches_native(layer))
+            {
+                return false;
+            }
+        }
+        fields.len() == count
+    }
     pub fn resizing_constraints(&self) -> Result<Option<PinConstraints>> {
         let Some(value) = self.fields.get("resizingConstraint") else {
             return Ok(None);
@@ -373,11 +401,10 @@ impl Document {
             if !page.dirty {
                 continue;
             }
-            let value = page.root.to_native_value();
             // Preserve exact bytes for unedited JSON parts, including whitespace.
             let original: Value = serde_json::from_slice(&self.files[&page.archive_path])
                 .map_err(|e| Error::Invalid(e.to_string()))?;
-            if value != original {
+            if !page.root.matches_native(&original) {
                 overrides.insert(
                     page.archive_path.clone(),
                     page.root.to_native_json()?.get().as_bytes().to_vec(),

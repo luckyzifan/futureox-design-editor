@@ -35,21 +35,31 @@ vec2 sampleOffset(uint index){
 uint firstSpan(int pixel,uint first,uint count){
  if(count<16u){return 0u;}
  uint lo=0u;uint hi=count;
- while(lo<hi){uint mid=lo+(hi-lo)/2u;
+ while(lo<hi){uint mid=lo+((hi-lo)>>1u);
   if(int(cvFetch(first+mid*3u).y)<pixel){lo=mid+1u;}else{hi=mid;}
  }
  return lo;
 }
-uint spanWord(uint i){return uint(cvFetch(i/4u)[i%4u]);}
-bool inPackedSpan(uint x,uint span,uint stride){return x>=span/stride&&x<span%stride;}
-float compactSample(ivec2 pixel,uint index,uint width){
- int row=int(cvFetch(1u+uint(pixel.y))[index]);if(row==0){return 0.;}if(row== -1){return 1.;}
- uint x=uint(pixel.x);uint stride=width+1u;
+uint spanWord(uint i){return uint(cvFetch(i>>2u)[i&3u]);}
+bool inPackedSpan(uint x,uint span,uint stride){
+ uint start=span/stride;uint end=span-start*stride;
+ return x>=start&&x<end;
+}
+float compactSampleRow(uint x,int row,uint width){
+ if(row==0){return 0.;}if(row== -1){return 1.;}
+ uint stride=width+1u;
  if(row<0){return rfSelect(0.,1.,inPackedSpan(x,uint(-row-2),stride));}
  uint at=uint(row);uint lo=0u;uint hi=spanWord(at);
- while(lo<hi){uint mid=lo+(hi-lo)/2u;uint span=spanWord(at+1u+mid);
-  if(x<span/stride){hi=mid;}else if(x>=span%stride){lo=mid+1u;}else{return 1.;}}
+ while(lo<hi){
+  uint mid=lo+((hi-lo)>>1u);uint span=spanWord(at+1u+mid);
+  uint start=span/stride;uint end=span-start*stride;
+  if(x<start){hi=mid;}else if(x>=end){lo=mid+1u;}else{return 1.;}
+ }
  return 0.;
+}
+float compactSample(ivec2 pixel,uint index,uint width){
+ int row=int(cvFetch(1u+uint(pixel.y))[index]);
+ return compactSampleRow(uint(pixel.x),row,width);
 }
 float sampleCoverageWithHeader(ivec2 pixel,uint index,vec4 header){
  vec2 offset=sampleOffset(index);
@@ -65,6 +75,31 @@ float sampleCoverageWithHeader(ivec2 pixel,uint index,vec4 header){
   if(sampleInside(pixel.x,offset.x,range,at+1u)){return 1.;}
  }
  return 0.;
+}
+vec4 sampleCoverage4WithHeader(ivec2 pixel,vec4 header){
+ if(header.x==5.){
+  uint width=uint(header.z);vec4 row=cvFetch(1u+uint(pixel.y));uint x=uint(pixel.x);
+  return vec4(
+   compactSampleRow(x,int(row[0]),width),
+   compactSampleRow(x,int(row[1]),width),
+   compactSampleRow(x,int(row[2]),width),
+   compactSampleRow(x,int(row[3]),width));
+ }
+ if(header.x==4.){
+  vec4 xr=cvFetch(1u);vec4 yr=cvFetch(2u);
+  vec2 o0=sampleOffset(0u);vec2 o1=sampleOffset(1u);
+  vec2 o2=sampleOffset(2u);vec2 o3=sampleOffset(3u);
+  return vec4(
+   rfSelect(0.,1.,sampleInside(pixel.x,o0.x,xr,3u)&&sampleInside(pixel.y,o0.y,yr,5u)),
+   rfSelect(0.,1.,sampleInside(pixel.x,o1.x,xr,3u)&&sampleInside(pixel.y,o1.y,yr,5u)),
+   rfSelect(0.,1.,sampleInside(pixel.x,o2.x,xr,3u)&&sampleInside(pixel.y,o2.y,yr,5u)),
+   rfSelect(0.,1.,sampleInside(pixel.x,o3.x,xr,3u)&&sampleInside(pixel.y,o3.y,yr,5u)));
+ }
+ return vec4(
+  sampleCoverageWithHeader(pixel,0u,header),
+  sampleCoverageWithHeader(pixel,1u,header),
+  sampleCoverageWithHeader(pixel,2u,header),
+  sampleCoverageWithHeader(pixel,3u,header));
 }
 float sampleCoverage(ivec2 pixel,uint index){
  return sampleCoverageWithHeader(pixel,index,cvFetch(0u));
@@ -87,7 +122,8 @@ float areaCoverage(ivec2 pixel){
  if(header.x==2.){return 0.;}
  if(header.x==3.||header.x==4.||header.x==5.){
   int selected=cvSampleIndex();if(selected>0){return sampleCoverageWithHeader(pixel,uint(selected-1),header);}
-  float sum=0.;for(uint i=0u;i<4u;i=i+1u){sum=sum+sampleCoverageWithHeader(pixel,i,header);}
+  vec4 samples=sampleCoverage4WithHeader(pixel,header);
+  float sum=0.;for(uint i=0u;i<4u;i=i+1u){sum=sum+samples[i];}
   return sum*0.25;
  }
  if(header.x==1.){

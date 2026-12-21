@@ -1362,12 +1362,10 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   // This is not a cached validity certificate for mutable document objects.
   // A page scope validates the edited nodes only. The caller has already proved
   // the previous snapshot and that this edit did not retarget cold pages.
-  const entries = scope
-    ? scope.ids.filter(id => d.nodes[id]).map(id => [id, d.nodes[id]] as [string, DesignNode])
-    : Object.entries(d.nodes)
-  const nodes = entries.map(([, node]) => node)
-  const featureDoc = scope ? { ...d, nodes: Object.fromEntries(entries) } as DesignDocument : d
-  const nodeIds=entries.map(([id])=>id)
+  const nodeIds = scope ? scope.ids.filter(id => d.nodes[id]) : Object.keys(d.nodes)
+  const nodes = new Array<DesignNode>(nodeIds.length)
+  for (let index = 0; index < nodeIds.length; index++) nodes[index] = d.nodes[nodeIds[index]]
+  const featureDoc = scope ? { ...d, nodes: Object.fromEntries(nodeIds.map((id, index) => [id, nodes[index]])) } as DesignDocument : d
   let guideCount=0
   const validateGuides=(guides:unknown,frame=true)=>{
     if(guides===undefined)return
@@ -1486,7 +1484,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       )) throw new Error('字体资源无效或超过限制')
     if (immutableDocument(d.fonts)) validatedFontCatalogues.add(d.fonts)
   }
-  assertDocumentStructure(scope ? Math.max(entries.length, 1) : entries.length, d.pages.length)
+  assertDocumentStructure(scope ? Math.max(nodeIds.length, 1) : nodeIds.length, d.pages.length)
   const seen = new Set<string>()
   if (
     d.colorManagement !== undefined &&
