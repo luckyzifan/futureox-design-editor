@@ -98,7 +98,6 @@ function pageProxy(id) {
   const page = {
     get id() { return id },
     get type() { return 'PAGE' },
-    get parent() { pageRecord(id); return figma.root },
     get name() { return pageRecord(id).name },
     set name(value) { host('renamePage', { id: id, name: value }) },
     get documentColorProfile() { return readDocumentColorProfile() },
@@ -131,6 +130,7 @@ function pageProxy(id) {
     getRelaunchData: relaunch.getRelaunchData,
     setRelaunchData: relaunch.setRelaunchData,
   }
+  Object.defineProperty(page, 'parent', { get: function () { pageRecord(id); return figma.root }, enumerable: false, configurable: true })
   pageProxies.set(id, page)
   __consoleFormat.label(page, 'PageNode')
   return page
