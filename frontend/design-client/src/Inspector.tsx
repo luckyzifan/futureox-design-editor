@@ -676,7 +676,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       else movePaintRow(node, field as PaintRowField, from, to)
     }, `调整${stackNames[field]}顺序`),
     onCopy: () => { const item = n[field][index]; if (field !== 'effects' && item) copyPaintRow(field, item as Paint | Stroke) },
-    onPaste: () => { if (field !== 'effects') rowEdit(node => { appendCopiedPaintRow(node, field as PaintRowField) }, `粘贴${stackNames[field]}`) },
+    onPaste: () => { if (field !== 'effects') rowEdit((node, doc) => { appendCopiedPaintRow(node, field as PaintRowField, !!doc.colorManagement) }, `粘贴${stackNames[field]}`) },
     onDuplicate: () => { rowEdit(node => { if (field === 'effects') duplicateEffectRow(node, index); else duplicatePaintRow(node, field as PaintRowField, index) }, `复制${stackNames[field]}`) },
     onDelete: () => rowEdit(node => {
       if (field === 'effects') removeEffectRowById(node, id)

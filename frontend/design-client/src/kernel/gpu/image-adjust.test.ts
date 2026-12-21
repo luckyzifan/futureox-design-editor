@@ -5,6 +5,7 @@ import {
   adjustRgba8Premultiplied,
   adjustLinearPremultiplied,
   imageAdjustActive,
+  imageAdjustLinearDomain,
   imageAdjustTag,
 } from './image-adjust'
 
@@ -148,4 +149,30 @@ test('cache tags separate slider values but not equal ones', () => {
   expect(imageAdjustTag(adjust({ exposure: 0.5 }))).toBe(
     imageAdjustTag(adjust({ exposure: 0.5, highlightShadowThreshold: 0.5 })),
   )
+})
+
+
+test('extended-range linear P3/HDR inputs are not clamped and encoded P3 selects the gamma domain', () => {
+  expect(imageAdjustLinearDomain(undefined)).toBe(true)
+  expect(imageAdjustLinearDomain({ compositingSpace: undefined })).toBe(true)
+  expect(imageAdjustLinearDomain({ compositingSpace: 'display-p3' })).toBe(false)
+  const p3Red = [1.2249, -0.0421, -0.0196]
+  const hdr = [4, 4, 4]
+  for (const a of [
+    adjust({ exposure: 0.3 }),
+    adjust({ color: 0.4 }),
+    adjust({ contrast: 0.25 }),
+  ]) {
+    const red = applyImageAdjust(p3Red, a, true)
+    expect(red.some(v => v < 0 || v > 1)).toBe(true)
+    expect(red[0]).toBeGreaterThan(1)
+    expect(red.every(Number.isFinite)).toBe(true)
+    const white = applyImageAdjust(hdr, a, true)
+    expect(white[0]).toBeGreaterThan(1)
+  }
+  const exposure = adjust({ exposure: 0.23 })
+  const encoded = adjustLinearPremultiplied(new Float32Array([0.5, 0.5, 0.5, 1]), exposure, false)
+  const linear = adjustLinearPremultiplied(new Float32Array([0.5, 0.5, 0.5, 1]), exposure, true)
+  expect(encoded[0]).toBeCloseTo(applyImageAdjust([0.5, 0.5, 0.5], exposure, false)[0], 6)
+  expect(Math.abs(encoded[0] - linear[0])).toBeGreaterThan(0.05)
 })

@@ -2793,7 +2793,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     return this.interactiveShaders.adjustImage({
       device: this.device, lost: this.lost, disposed: this.disposed, textures: this.textures, bindingCache: this.bindingCache,
       createFormat: (w, h, format, storage) => this.createFormat(w, h, format, storage),
-      destroy: (t) => this.destroy(t), noteDraw: (m, d, px) => this.noteDraw(m, d, px), source, adjust,
+      destroy: (t) => this.destroy(t), noteDraw: (m, d, px) => this.noteDraw(m, d, px), source, adjust, encodedP3: this.encodedP3,
     })
   }
   variableFilterMode(mode: number) {

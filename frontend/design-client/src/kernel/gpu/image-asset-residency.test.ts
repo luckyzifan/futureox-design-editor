@@ -4,6 +4,7 @@ import { WebGpuDriver } from './webgpu'
 import type { Driver, GpuScene, Texture } from './types'
 import { DecodedImageCache, createDecodedImageOwner, decodedImageScope } from '../decoded-image-cache'
 import { imageLoaderResidencyOwner, imageResidencyOwnerCurrent, managedSceneImageLoader, type ImageContext } from '../scene-image-hydration'
+import { applyImageAdjust } from './image-adjust'
 
 afterEach(() => vi.unstubAllEnvs())
 const A = 'data:image/png;base64,QQ==', B = 'data:image/png;base64,Qg=='
@@ -495,4 +496,28 @@ test('sourceImageWindow admits bounded visible windows from oversize source dime
   const win = sourceImageWindow(axes, { x: 0, y: 0, w: 512, h: 512 }, 3840, 19_686, 256, 4_194_304, 16_384)
   expect(win).toEqual({ x: 0, y: 17_920, w: 768, h: 768 })
   expect(sourceImageWindow(axes, { x: 0, y: 0, w: 512, h: 512 }, 3840, 19_686, 256, 4_194_304, 512)).toBeUndefined()
+})
+
+
+test('#4486 encoded Display P3 float images use the encoded gamma adjustment domain', () => {
+  const f = fixture()
+  const straight = new Float32Array([0.5, 0.5, 0.5, 1, 0.25, 0.75, 0.4, 1, 0.8, 0.2, 0.6, 1, 0.1, 0.2, 0.3, 1])
+  f.renderer.managedImageLoader = () => ({ width: 2, height: 2, pixels: straight.slice() })
+  const adjust = { exposure: 0.23, contrast: 0, temperature: 0, tint: 0, highlights: 0, shadows: 0, color: 0, highlightShadowThreshold: 0.5 }
+  const encodedScene = { ...scene([A]), colorManagement: { documentSpace: 'display-p3', compositingSpace: 'display-p3', referenceWhiteNits: 203, peakLuminanceNits: 1000 } }
+  f.renderer.scene = encodedScene as unknown as GpuScene
+  f.renderer.uploadImage(A, 0, false, adjust)
+  const expectedEncoded = new Float32Array(straight.length)
+  for (let i = 0; i < straight.length; i += 4) {
+    const out = applyImageAdjust([straight[i], straight[i + 1], straight[i + 2]], adjust, false)
+    expectedEncoded.set([out[0], out[1], out[2], straight[i + 3]], i)
+  }
+  for (let i = 0; i < straight.length; i++) expect(f.uploaded[0].pixels[i]).toBeCloseTo(expectedEncoded[i], 5)
+  const linear = applyImageAdjust([straight[0], straight[1], straight[2]], adjust, true)
+  expect(Math.abs(f.uploaded[0].pixels[0] - linear[0])).toBeGreaterThan(0.03)
+  f.renderer.scene = { ...scene([A]), colorManagement: { documentSpace: 'display-p3', referenceWhiteNits: 203, peakLuminanceNits: 1000 } } as unknown as GpuScene
+  f.renderer.uploadImage(A, 0, false, adjust)
+  const expectedLinear = applyImageAdjust([straight[0], straight[1], straight[2]], adjust, true)
+  for (let c = 0; c < 3; c++) expect(f.uploaded[1].pixels[c]).toBeCloseTo(expectedLinear[c], 5)
+  f.renderer.dispose()
 })

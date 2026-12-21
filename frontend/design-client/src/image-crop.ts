@@ -117,6 +117,19 @@ export function materializedImageTransform(
   return imageUvTransform({ fit: fill.fit === 'contain' ? 'contain' : 'cover' }, width, height, natural)
 }
 
+/** Composite matrix mapping image-local handle axes through the placed image
+ * transform and node world matrix to world axes for cursor selection. */
+export function imageCursorMatrix(world: Matrix, transform: Matrix, width: number, height: number): Matrix {
+  const pixels = imagePixelMatrix(transform, width, height)
+  return [
+    world[0] * pixels[0] + world[2] * pixels[1],
+    world[1] * pixels[0] + world[3] * pixels[1],
+    world[0] * pixels[2] + world[2] * pixels[3],
+    world[1] * pixels[2] + world[3] * pixels[3],
+    0, 0,
+  ]
+}
+
 /** Width and height of the image rectangle in node pixels. */
 export function imageFrameSize(transform: Matrix, width: number, height: number): { width: number; height: number } {
   const pixels = imagePixelMatrix(transform, width, height)
@@ -159,9 +172,12 @@ export function rotateImageTransform(
   const top = Math.min(...corners.map(point => point.y)), bottom = Math.max(...corners.map(point => point.y))
   const spanX = right - left, spanY = bottom - top
   if (!(spanX > 1e-8) || !(spanY > 1e-8)) return transform
-  const sx = width / spanX, sy = height / spanY
+  // Cover the fixed crop frame with one uniform scale so the image keeps its
+  // aspect ratio. Per-axis sx/sy (width/spanX, height/spanY) stretched a 16:9
+  // Fill image 3.56x when turned 90 degrees in a wide container.
+  const scale = Math.max(width / spanX, height / spanY)
   const centerX = (left + right) / 2, centerY = (top + bottom) / 2
-  const place = (point: Point) => ({ x: cx + (point.x - centerX) * sx, y: cy + (point.y - centerY) * sy })
+  const place = (point: Point) => ({ x: cx + (point.x - centerX) * scale, y: cy + (point.y - centerY) * scale })
   const origin = place(turn(mapPixel(pixels, 0, 0)))
   const alongU = place(turn(mapPixel(pixels, 1, 0)))
   const alongV = place(turn(mapPixel(pixels, 0, 1)))

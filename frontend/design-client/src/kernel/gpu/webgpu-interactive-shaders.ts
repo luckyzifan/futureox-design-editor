@@ -307,8 +307,9 @@ export class WebGpuInteractiveShaders {
     noteDraw: (mode: number, draws: number, pixels: number) => void
     source: Texture
     adjust: ImageAdjust
+    encodedP3?: boolean
   }): Texture | undefined {
-    const { device, lost, disposed, textures, bindingCache, createFormat, destroy, noteDraw, source, adjust } = args
+    const { device, lost, disposed, textures, bindingCache, createFormat, destroy, noteDraw, source, adjust, encodedP3 } = args
     const program = this.imageAdjustPipeline
     if (!this.imageAdjustRequested || !program || lost || disposed ||
         !textures.has(source) || source.binaryCoverage || source.scalarCoverage ||
@@ -321,7 +322,10 @@ export class WebGpuInteractiveShaders {
         size: IMAGE_ADJUST_UNIFORM_BYTES,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       })
-      const uniformData = packImageAdjustUniforms(adjust, program.format === 'rgba32float')
+      // Encoded Display P3 float textures use the gamma 2.2 bookends, not the
+      // linear working-space core (which would overexpose midtones by ~113/255).
+      const linear = program.format === 'rgba32float' && !encodedP3
+      const uniformData = packImageAdjustUniforms(adjust, linear)
       device.queue.writeBuffer(this.imageAdjustUniform, 0, uniformData)
       const group = device.createBindGroup({
         layout: program.layout,

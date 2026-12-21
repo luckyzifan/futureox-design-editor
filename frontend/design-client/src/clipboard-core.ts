@@ -11,6 +11,7 @@ import {copySketchOrdinaryGroupBinding} from './sketch-node-bindings'
 import {captureClipboardSemantics,clipboardDependencyNodes,applyClipboardSemantics,hasClipboardSemantics} from './clipboard-semantics'
 import {remapPrototypeClipIds} from './prototype-clip-remap'
 import {copyProperties,readProperties,pasteProperties,PROPERTY_PREFIX,type PropertyKind} from './property-clipboard'
+import {sanitizeDocumentColorsForUnmanaged} from './unmanaged-colors'
 
 export const MAX_PACKET_BYTES=32*1024*1024
 export const MAX_PROPERTY_TARGETS=64
@@ -165,6 +166,7 @@ export function planNodePaste(snapshot:DesignDocument,serialized:string,options:
   if(options.mode!=='inPlace'&&options.mode!=='here')throw Error('Unsupported paste mode')
   if(options.mode==='inPlace'&&Object.hasOwn(options,'position'))throw Error('inPlace forbids position')
   const content=parsePortablePacket(serialized),candidate=cloneValue(snapshot)
+  const sanitizeCandidate=()=>{if(!candidate.colorManagement)sanitizeDocumentColorsForUnmanaged(candidate,false)}
   // A caller-chosen document UUID is never same-session authority. Disable the
   // existing same-document dependency fast paths for every portable import.
   do{content.document.id=uid()}while(content.document.id===candidate.id)
@@ -184,7 +186,7 @@ export function planNodePaste(snapshot:DesignDocument,serialized:string,options:
     const created=Components.insertInstance(candidate,componentId,options.pageId,{x:source.transform[4]+delta.x,y:source.transform[5]+delta.y})
     // Explicit page-root coordinate semantics retain rotation/scale, unlike UI smart paste.
     candidate.nodes[created].transform=multiply(translate(delta.x,delta.y),source.transform)
-    validateDocument(candidate);bounded(JSON.stringify(candidate));return {candidate,createdRoots:[created],selection:[created],nativeAdmissionRequired:true}
+    sanitizeCandidate();validateDocument(candidate);bounded(JSON.stringify(candidate));return {candidate,createdRoots:[created],selection:[created],nativeAdmissionRequired:true}
   }
   const mapping=new Map(Object.keys(content.nodes).map(id=>[id,uid()]))
   const dependencies=Components.importClipboardDependencies(candidate,content.document,clipboardDependencyNodes(Object.values(content.nodes),semantics),mapping)
@@ -198,7 +200,7 @@ export function planNodePaste(snapshot:DesignDocument,serialized:string,options:
   }
   candidate.pages.find(p=>p.id===options.pageId)!.children.push(...content.roots.map(id=>mapping.get(id)!))
   const finalRoots=applyClipboardSemantics(candidate,content.document,content.roots,dependencies.nodeIds,dependencies.designSystem,semantics,options.pageId,delta,{internal:false})
-  validateDocument(candidate);bounded(JSON.stringify(candidate))
+  sanitizeCandidate();validateDocument(candidate);bounded(JSON.stringify(candidate))
   return {candidate,createdRoots:content.roots.map(id=>finalRoots.get(id)!),selection:content.selection.map(id=>mapping.get(id)!),nativeAdmissionRequired:true}
 }
 

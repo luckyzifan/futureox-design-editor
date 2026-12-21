@@ -173,10 +173,12 @@ test('#2726 crop rotation and flips stay representable in the image transform', 
   expect(flip).toEqual([-1, 0, 0, 1, 1, 0])
   const tall = rotateImageTransform([1, 0, 0, 1, 0, 0], 200, 100, true)
   const box = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => ({ x: tall[0] * u + tall[2] * v + tall[4], y: tall[1] * u + tall[3] * v + tall[5] }))
+  // Uniform cover scale preserves the 2:1 image aspect (200x400 placed
+  // image) and centers the overflow vertically instead of stretching it.
   expect(Math.min(...box.map(point => point.x))).toBeCloseTo(0, 9)
   expect(Math.max(...box.map(point => point.x))).toBeCloseTo(1, 9)
-  expect(Math.min(...box.map(point => point.y))).toBeCloseTo(0, 9)
-  expect(Math.max(...box.map(point => point.y))).toBeCloseTo(1, 9)
+  expect(Math.min(...box.map(point => point.y))).toBeCloseTo(-1.5, 9)
+  expect(Math.max(...box.map(point => point.y))).toBeCloseTo(2.5, 9)
 })
 
 test('#2727 Shift-click samples the stroke channel even when the paint row remembered fill', () => {
