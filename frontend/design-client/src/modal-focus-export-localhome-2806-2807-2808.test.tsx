@@ -770,5 +770,5 @@ test('#2808.6: timestamps follow active interface locale and local-home.css fixe
   expect(css).toMatch(/\.local-home-files\.list \.local-home-entry-menu \{ position: static;/)
   expect(css).toMatch(/\.local-home-folder > button:not\(:first-child\) \{[^}]*border: 1px solid var\(--workspace-border\)/)
   expect(css).toMatch(/\.local-home-libraries \.local-home-folder \{[^}]*border: 1px solid var\(--workspace-border\)/)
-  expect(css).toMatch(/\.local-home-batch select \{[^}]*border: 1px solid var\(--workspace-border\)/)
+  expect(css).toMatch(/\.local-home-batch \.app-select > \.app-select-trigger \{[^}]*border: 1px solid var\(--workspace-border\)/)
 })

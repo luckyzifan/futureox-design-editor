@@ -185,6 +185,37 @@ export class DesktopSession {
     this.tabListeners.forEach(listener => listener())
     return true
   }
+  /** Flush every open tab for a host-mediated window merge. Returns the
+   * workspace documents that must remain reachable as tabs in the primary
+   * window, or false when any tab cannot be saved (fail closed: the host keeps
+   * the peer window open when preparation is rejected). */
+  async prepareWorkspaceMerge(): Promise<Array<{ id: string; name: string }> | false> {
+    if (this.disposed || this.closeSnapshot !== undefined || this.active || !this.bridge.workspace) return false
+    if (this.editor.interactionActive || this.editor.state.busy) return false
+    if (!commitPendingEdits(this.editor)) return false
+    const inactive = this.tabsValue.filter(tab => tab.id !== this.currentDocument.id)
+    for (const tab of inactive) {
+      if (!this.tabNeedsConfirmation(tab.id)) continue
+      if (this.active || this.disposed) return false
+      const saved = await this.run('save', () => this.saveInactiveWorkspaceTab(tab.id))
+      if (!saved) return false
+    }
+    const activeId = this.currentDocument.id
+    const pristineBlank = this.isPristineBlank && !this.workspaceHeads.has(activeId)
+    if (!pristineBlank && (!this.workspaceHeads.has(activeId) || this.dirty || this.sourceDirty)) {
+      if (this.active || this.disposed) return false
+      if (!(await this.save()) || this.dirty || this.sourceDirty) return false
+    }
+    if (this.editor.interactionActive || hasPendingEdits(this.editor)) return false
+    this.publish()
+    const documents: Array<{ id: string; name: string }> = []
+    for (const tab of this.tabsValue) {
+      if (tab.id === activeId && pristineBlank) continue
+      if (!tab.persisted) return false
+      documents.push({ id: tab.id, name: tab.name.slice(0, 200) })
+    }
+    return documents
+  }
   // A tab that leaves the workspace reopens at the default fit unless the user
   // asked to remember each document's view. Switching between open tabs is unaffected.
   private forgetTabView(id: string) {
@@ -371,19 +402,7 @@ export class DesktopSession {
     if (!store) throw new Error('本机文档库不可用')
     const id = document.id
     if (id === this.currentDocument.id) throw new Error('请先打开其他设计，再移入回收站')
-    const openTab = this.tabsValue.find(tab => tab.id === id)
-    if (deleted && openTab && this.tabNeedsConfirmation(id)) {
-      if (this.active || this.closeSnapshot !== undefined) throw new Error('另一个文件操作正在进行中，请稍后重试')
-      const decision = await this.promptLeave('tab', openTab.name)
-      if (decision === 'cancel') {
-        trace.result(ActionOutcome.cancelled, ActionReason.none)
-        return { status: 'cancelled' as const }
-      }
-      if (decision === 'save') {
-        const saved = await this.run('save', () => this.saveInactiveWorkspaceTab(id))
-        if (!saved) throw new Error(this.error ?? '保存失败')
-      }
-    }
+    if (deleted && this.tabsValue.some(tab => tab.id === id)) throw new Error('该设计已在标签页中打开，请先关闭标签页后再移入回收站')
     const expectedRevision = Math.max(document.revision, this.workspaceHeads.get(id) ?? 0)
     const result = await store.trash({ id, expectedRevision, mutationId: crypto.randomUUID(), deleted })
     if (result.status === 'ok' && deleted) {
@@ -446,6 +465,7 @@ export class DesktopSession {
     const trimmed = name.trim()
     if (!trimmed) throw new Error('名称不能为空')
     if (id === this.currentDocument.id) throw new Error('当前打开的设计请用编辑器标题重命名')
+    if (this.tabsValue.some(tab => tab.id === id)) throw new Error('该设计已在标签页中打开，请先关闭标签页后再重命名')
     const store = this.bridge.workspace
     if (!store) throw new Error('本机文档库不可用')
     return this.run('save', async () => {

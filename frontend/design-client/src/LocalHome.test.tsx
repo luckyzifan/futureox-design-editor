@@ -498,3 +498,83 @@ test('#4451 trash refresh reloads deleted entries instead of the active design l
  expect(vi.mocked(source.list).mock.calls.length).toBe(activeListCalls)
  expect(names()).toEqual(['Trashed again'])
 })
+
+
+test('#4862 folder rename, delete confirmation, undo, and AppSelect batch move', async () => {
+ const entryOps = ops()
+ source = { ...source, ops: entryOps }
+ localStorage.setItem('futureox.home.organization.v1', JSON.stringify({ folders: [{ id: 'f1', name: 'Client' }], membership: { a: 'f1' }, starred: [] }))
+ await render()
+ await act(async () => { document.querySelector<HTMLButtonElement>('[data-home-section="projects"]')!.click() })
+ const org = () => JSON.parse(localStorage.getItem('futureox.home.organization.v1') || '{}')
+ await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="重命名文件夹 · Client"]')!.click() })
+ const input = document.querySelector<HTMLInputElement>('[aria-label="文件夹名称 · Client"]')!
+ Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, 'Archive')
+ await act(async () => { input.dispatchEvent(new Event('input', { bubbles: true })) })
+ await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+ expect(document.querySelector('.local-home-folders')?.textContent).toContain('Archive')
+ expect(org().folders[0].name).toBe('Archive')
+
+ await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="删除文件夹 · Archive"]')!.click() })
+ expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+ expect(document.querySelector('.local-home-folders')?.textContent).toContain('Archive')
+ const cancel = [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find(button => button.textContent === '取消')!
+ await act(async () => { cancel.click() })
+ expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+ expect(org().folders.map((folder: { name: string }) => folder.name)).toEqual(['Archive'])
+
+ await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="删除文件夹 · Archive"]')!.click() })
+ await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="home-confirm-folder-delete"]')!.click() })
+ expect(document.querySelector('.local-home-folders')?.textContent).not.toContain('Archive')
+ expect(document.querySelector('[role="status"]')?.textContent).toContain('已删除文件夹')
+ expect(org().folders).toEqual([])
+ expect(org().membership.a).toBeUndefined()
+ await act(async () => { document.querySelector<HTMLButtonElement>('[data-home-command="undo-folder-delete"]')!.click() })
+ expect(document.querySelector('.local-home-folders')?.textContent).toContain('Archive')
+ expect(org().folders.map((folder: { name: string }) => folder.name)).toEqual(['Archive'])
+ expect(org().membership.a).toBe('f1')
+
+ await act(async () => { document.querySelector<HTMLButtonElement>('[data-home-section="recent"]')!.click() })
+ const beta = document.querySelector<HTMLInputElement>('[aria-label="选择 Beta"]')!
+ await act(async () => { beta.click() })
+ expect(document.querySelector('.local-home-batch select')).toBeNull()
+ await act(async () => { document.querySelector<HTMLButtonElement>('.local-home-batch [role="combobox"]')!.click() })
+ const option = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="移动到文件夹"] [data-value="f1"]')!
+ expect(option).not.toBeNull()
+ await act(async () => { option.click() })
+ expect(org().membership.b).toBe('f1')
+})
+
+test('#4862 every open tab document is write-protected from Home rename, trash, and batch trash', async () => {
+ const entryOps = ops()
+ const openIds = ['a', 'b']
+ source = { ...source, currentId: 'a', openIdsSnapshot: () => openIds, ops: entryOps }
+ await render()
+ await act(async () => entryMenu('Beta').click())
+ const rename = menuItem('重命名')
+ const trash = menuItem('移入回收站')
+ expect(rename.disabled).toBe(true)
+ expect(rename.title).toBe('当前打开的设计请用编辑器标题重命名')
+ expect(trash.disabled).toBe(true)
+ expect(trash.title).toBe('当前打开的设计不能移入回收站；请先打开或切换到其他设计')
+ await act(async () => { document.querySelector<HTMLButtonElement>('.local-home-select[aria-label="选择 Beta"]')!.click() })
+ await act(async () => {
+  document.querySelector<HTMLButtonElement>('.local-home-batch button')!.click()
+  await Promise.resolve()
+ })
+ expect(entryOps.trash).not.toHaveBeenCalled()
+ expect(document.querySelector('[role="status"]')?.textContent).toContain('当前打开的设计不能移入回收站')
+})
+
+test('#4862 card action menu z-index clears the macOS drag strip and disables drag', async () => {
+ const css = (await import('node:fs')).readFileSync(new URL('./local-home.css', import.meta.url), 'utf8')
+ const menuRule = css.match(/\.local-home-entry-actions\s*\{([^}]*)\}/)
+ const dragRule = css.match(/\.editor-shell\[data-window-controls="inset"\]:not\(\[data-document-chooser\]\) > \.local-home::after\s*\{([^}]*)\}/)
+ expect(menuRule).not.toBeNull()
+ expect(dragRule).not.toBeNull()
+ const menuZ = Number(menuRule![1].match(/z-index:\s*(\d+)/)?.[1])
+ const dragZ = Number(dragRule![1].match(/z-index:\s*(\d+)/)?.[1])
+ expect(menuZ).toBeGreaterThan(dragZ)
+ expect(menuRule![1]).toContain('-webkit-app-region: no-drag')
+ expect(css).toMatch(/\.local-home-batch \.app-select > \.app-select-trigger \{[^}]*border: 1px solid var\(--workspace-border\)/)
+})

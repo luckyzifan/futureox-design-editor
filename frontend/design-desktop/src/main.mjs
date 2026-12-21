@@ -34,7 +34,7 @@ import { isSupportedLaunchFilePath, launchFilesFromArgv, resolveAcceptanceProfil
 import { cleanupLocalWindowProfile, createLocalWindowProfile, resolvePrimaryUserDataProfile, seedLocalWindowProfile, sweepOrphanedLocalWindowProfiles } from './local-window-profile.mjs'
 import { createGpuCrashTracker } from './gpu-crash-policy.mjs'
 import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from './deep-link.mjs'
-import { parsePeerLifecycleMessage, requestPeerChildrenQuit, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'
+import { mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizePeerMergeDocuments, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
@@ -581,6 +581,9 @@ let closeAcknowledgedState = null
 let closeRequestId
 let closeTimer
 let parentQuitRequestId = null
+let pendingParentMergeId = null
+let approvedMergeRequestId = null
+let mergeAllPending = false
 let childrenQuitPending = false
 let recoveryId = randomUUID()
 let shutdownPromise
@@ -1561,9 +1564,49 @@ if (peerWindowId !== undefined && process.connected) {
       if (window && !window.isDestroyed()) window.close()
       else if (windowOpening) void windowOpening.then(() => (window && !window.isDestroyed() ? window.close() : shutdown()), () => shutdown())
       else void shutdown()
+    } else if (lifecycle?.type === 'merge-request') {
+      if (pendingParentMergeId !== null || approvedMergeRequestId !== null || closePending || closeFinalizing ||
+          pendingWorkspaceRoot || quitRequested || shutdownComplete || !rendererReady || !window || window.isDestroyed()) {
+        sendPeerLifecycleMessage(process, 'merge-response', lifecycle.requestId, { ok: false })
+        return
+      }
+      pendingParentMergeId = lifecycle.requestId
+      window.webContents.send('design-desktop:merge-request', { requestId: lifecycle.requestId })
+    } else if (lifecycle?.type === 'merge-abort') {
+      if (pendingParentMergeId === lifecycle.requestId) pendingParentMergeId = null
+      if (approvedMergeRequestId === lifecycle.requestId) approvedMergeRequestId = null
+    } else if (lifecycle?.type === 'merge-commit') {
+      if (approvedMergeRequestId !== lifecycle.requestId || !window || window.isDestroyed()) return
+      approvedMergeRequestId = null
+      const committingWindow = window
+      void (async () => {
+        if (!(await sketchSessions.beforeWindowClose())) return
+        if (!(await commitWorkspaceSwitch())) return
+        if (window !== committingWindow || committingWindow.isDestroyed()) return
+        permitClose = true
+        committingWindow.close()
+      })().catch(() => hostErrors('peer-merge-commit'))
     }
   })
 }
+register('merge-response', value => {
+  if (peerWindowId === undefined) return { accepted: false }
+  const answer = record(value, ['requestId', 'ok', 'documents'])
+  if (typeof answer.requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(answer.requestId) ||
+      typeof answer.ok !== 'boolean') throw new TypeError('Invalid merge response')
+  if (pendingParentMergeId === null || answer.requestId !== pendingParentMergeId) return { accepted: false }
+  if (!answer.ok) {
+    pendingParentMergeId = null
+    sendPeerLifecycleMessage(process, 'merge-response', answer.requestId, { ok: false })
+    return { accepted: true }
+  }
+  const documents = sanitizePeerMergeDocuments(answer.documents)
+  if (!documents) throw new TypeError('Invalid merge documents')
+  pendingParentMergeId = null
+  approvedMergeRequestId = answer.requestId
+  sendPeerLifecycleMessage(process, 'merge-response', answer.requestId, { ok: true, documents })
+  return { accepted: true }
+}, false)
 register('live-claim-write',async value=>{
   const request=record(value,['documentId']);workspaceIdentity(request.documentId)
   const result=await backend.request('workspace.claimWrite',{id:localSessionId,documentId:request.documentId})
@@ -1635,6 +1678,28 @@ register('live-new-window',async value=>{
     return {status:'ok',windowId:id}
   } finally { pendingPeerLaunches-- }
 })
+register('merge-all-windows', async value => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  const text = desktopText[interfaceLocale]
+  if (peerWindowId !== undefined) return { status: 'error', code: 'MERGE_UNAVAILABLE', message: text.mergeUnavailable }
+  if (closePending || closeFinalizing || pendingWorkspaceRoot || quitRequested || shutdownComplete ||
+      pendingPeerLaunches > 0 || mergeAllPending) {
+    return { status: 'error', code: 'BUSY', message: text.mergeBusy }
+  }
+  mergeAllPending = true
+  try {
+    const children = [...localChildren].filter(child =>
+      child.exitCode === null && child.signalCode === null && child.connected && typeof child.send === 'function')
+    if (!children.length) return { status: 'ok', documents: [] }
+    const merged = await mergePeerWindows(children, { timeoutMs: 30_000 })
+    if (!merged.ok) {
+      if (merged.cancelled) return { status: 'cancelled' }
+      return { status: 'error', code: merged.timedOut ? 'MERGE_TIMEOUT' : 'MERGE_FAILED',
+        message: merged.timedOut ? text.mergeTimeout : text.mergeFailed }
+    }
+    return { status: 'ok', documents: merged.documents }
+  } finally { mergeAllPending = false }
+}, false)
 register('workspace-reveal-library', async (value) => {
   const params = value === undefined ? {} : record(value, ['id'])
   if (params.id !== undefined) workspaceIdentity(params.id)
@@ -3202,6 +3267,8 @@ async function buildWindow() {
     clearTimeout(closeTimer)
     closeTimer = undefined
     closeAcknowledgedState = null
+    pendingParentMergeId = null
+    approvedMergeRequestId = null
     clearTimeout(windowStateTimer)
     window = undefined
     rendererReady = false
