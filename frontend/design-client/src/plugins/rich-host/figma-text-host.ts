@@ -1,5 +1,6 @@
 import { defaultTextStyle, type DesignDocument, type DesignNode, type Paint, type TextRun, type TextStyle } from '../../model'
-import { hexToFigmaColor } from './colors'
+import { figmaTextRunColor } from './colors'
+import { figmaDocumentColorSpace } from './document-color-profile'
 import { PluginApiError } from './errors'
 import {
   applyPluginTextEdit,
@@ -92,11 +93,10 @@ export function handleFigmaTextHostOp(op: string, body: Record<string, unknown>,
         throw new PluginApiError('unsupported_api', 'Range text fills currently support SOLID paints')
       const visibleSolid = mapped.find(p => p.visible !== false)
       if (visibleSolid) {
-        // Runs already persist and render explicit sRGB alpha. Keep opaque
-        // colors in their existing hex form, including on an opaque overwrite.
+        // Runs already persist explicit alpha in the document space; opaque
+        // sRGB colors keep their existing hex form.
         const { color, opacity } = visibleSolid
-        const { r, g, b } = hexToFigmaColor(color)
-        patch.color = opacity === 1 ? color : `color(srgb ${r} ${g} ${b} / ${opacity})`
+        patch.color = figmaTextRunColor(color, opacity, figmaDocumentColorSpace(ctx.stagedDocument()))
       } else {
         patch.color = undefined
       }
