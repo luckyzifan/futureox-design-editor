@@ -6,7 +6,7 @@ use crate::mask_key::MaskKey;
 use futureox_design_kernel::{
     blend::Pixel,
     gpu::{GpuNode, GpuPaint, GpuPath, GpuScene},
-    math::Rect,
+    math::{Point, Rect},
     paint::Images,
     scene::{Effect, effect_paint_offset, has_blended_outer_shadow},
     sketch_layer_gaussian::SketchLayerGaussian,
@@ -873,7 +873,6 @@ fn adjusted_image_pixels(
         })
         .collect()
 }
-
 /// Selects the fourth texture-replay input for one capture tile. The shader
 /// returns before sampling the measured clip-weight atlas when unclipped, so
 /// those tiles bind the frame's transparent placeholder and the 4 MiB table is
@@ -1479,7 +1478,6 @@ impl<'c> Compositor<'_, '_, 'c> {
         }
         Ok(())
     }
-
     // The device export contract has byte tie corrections and a folded
     // dither that the ordinary display tent does not implement. As for
     // gradient blur, bridge only the resolved layer, in absolute coordinates.
@@ -1514,7 +1512,6 @@ impl<'c> Compositor<'_, '_, 'c> {
         }
         self.frame.upload(input.rect, &bytes)
     }
-
     fn gradient_blur(
         &mut self,
         sharp: Surface,
@@ -1644,6 +1641,7 @@ impl<'c> Compositor<'_, '_, 'c> {
             step /= 2;
         }
         let scale = n.matrix.max_scale();
+        let center = n.matrix.point(Point::new(n.size[0] * 0.5, n.size[1] * 0.5));
         let next = self
             .frame
             .run(11., n.rect, &[background, field, geometry], |u| {
@@ -1654,10 +1652,11 @@ impl<'c> Compositor<'_, '_, 'c> {
                     f32::from(unmasked),
                 ]);
                 if fx.evaluated_glass().is_some() {
-                    let values =
-                        futureox_design_kernel::material::GlassMaterial::new(fx, scale).uniforms();
+                    let values = futureox_design_kernel::material::GlassMaterial::new(fx, scale)
+                        .with_center([center.x, center.y])
+                        .uniforms();
                     u[36..39].copy_from_slice(&values[..3]);
-                    u[40..46].copy_from_slice(&values[4..10]);
+                    u[40..49].copy_from_slice(&values[4..13]);
                 }
                 u[60..64].copy_from_slice(&tint);
             })?;
@@ -2034,7 +2033,6 @@ impl<'c> Compositor<'_, '_, 'c> {
             },
         )
     }
-
     fn backdrop_capture_uniforms(n: &GpuNode, scalar: bool, u: &mut [f32; 256]) {
         let Some(bounds) = n.rotated_backdrop_bounds else {
             return;
@@ -4476,6 +4474,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                 step /= 2;
             }
             let scale = n.matrix.max_scale();
+            let center = n.matrix.point(Point::new(n.size[0] * 0.5, n.size[1] * 0.5));
             let tint = glass_tint(self.scene, fx)?;
             let next = self
                 .frame
@@ -4489,9 +4488,10 @@ impl<'c> Compositor<'_, '_, 'c> {
                     if fx.evaluated_glass().is_some() {
                         let values =
                             futureox_design_kernel::material::GlassMaterial::new(fx, scale)
+                                .with_center([center.x, center.y])
                                 .uniforms();
                         u[36..39].copy_from_slice(&values[..3]);
-                        u[40..46].copy_from_slice(&values[4..10]);
+                        u[40..49].copy_from_slice(&values[4..13]);
                     }
                     u[60..64].copy_from_slice(&tint);
                 })?;

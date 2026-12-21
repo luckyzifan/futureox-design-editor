@@ -128,6 +128,9 @@ fn optimized_jump_flood_and_distance_map_match_the_scalar_reference_bits() {
             direction: [0., 0.],
             splay: 0.,
             modern: false,
+            sketch: false,
+            center: [f32::NAN; 2],
+            device_scale: 1.,
         },
         crate::material::GlassMaterial {
             scale: 2.25,
@@ -138,6 +141,22 @@ fn optimized_jump_flood_and_distance_map_match_the_scalar_reference_bits() {
             direction: [0.6, -0.8],
             splay: 0.25,
             modern: true,
+            sketch: false,
+            center: [f32::NAN; 2],
+            device_scale: 2.25,
+        },
+        crate::material::GlassMaterial {
+            scale: 2.25,
+            depth: 7.,
+            refraction: 0.8,
+            light: 0.3,
+            dispersion: 0.16,
+            direction: [0., 0.],
+            splay: 0.,
+            modern: true,
+            sketch: true,
+            center: [15.5, 12.5],
+            device_scale: 2.25,
         },
     ];
     for (w, h, origin) in [(17, 13, (-3, 5)), (32, 19, (11, -7)), (9, 9, (0, 0))] {

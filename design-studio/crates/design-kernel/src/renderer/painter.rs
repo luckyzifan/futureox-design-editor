@@ -1208,7 +1208,7 @@ impl Painter<'_> {
                             masks.as_ref().expect("legacy glass coverage"),
                         )?;
                         background =
-                            self.glass_fallback(&background, &geometry, fx, scale, glass_tint)?;
+                            self.glass_fallback(&background, &geometry, fx, scale, n, glass_tint)?;
                     }
                 }
                 let sample_x = |x: i32| {
@@ -3979,7 +3979,7 @@ impl Painter<'_> {
                                 Pixel([fill.at(x, y); 4]);
                         }
                     }
-                    self.glass_fallback(&blurred, &geometry, fx, scale, glass_tint)?
+                    self.glass_fallback(&blurred, &geometry, fx, scale, n, glass_tint)?
                 } else {
                     blurred
                 };

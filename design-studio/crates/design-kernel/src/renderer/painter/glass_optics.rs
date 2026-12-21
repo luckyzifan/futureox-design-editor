@@ -17,19 +17,20 @@ impl Painter<'_> {
         mask: &Surface,
         fx: &crate::scene::Effect,
         scale: f64,
+        node: &crate::scene::Node,
         tint: Option<Pixel>,
     ) -> Result<Surface, String> {
-        let material = crate::material::GlassMaterial::new(fx, scale);
+        let matrix = self
+            .prepared
+            .get(&node.id)
+            .map_or(Transform::default(), |p| p.matrix);
+        let center = matrix.point(crate::math::Point::new(node.width * 0.5, node.height * 0.5));
+        let material =
+            crate::material::GlassMaterial::new(fx, scale).with_center([center.x, center.y]);
         if tint.is_none() {
             crate::effects::glass_unmasked(backdrop, mask, material, self.compatible)
         } else {
-            crate::effects::glass_unmasked_tinted(
-                backdrop,
-                mask,
-                material,
-                self.compatible,
-                tint,
-            )
+            crate::effects::glass_unmasked_tinted(backdrop, mask, material, self.compatible, tint)
         }
     }
 

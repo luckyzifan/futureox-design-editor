@@ -103,10 +103,29 @@ mod tests {
         let coverage = include_str!("dx12/coverage64.wgsl");
         let as_crlf = |source: &str| source.replace("\r\n", "\n").replace('\n', "\r\n");
         let lf = sources_from(vector, coverage).expect("LF overrides compose");
-        let windows = sources_from(&as_crlf(vector), &as_crlf(coverage))
-            .expect("CRLF overrides compose");
+        let windows =
+            sources_from(&as_crlf(vector), &as_crlf(coverage)).expect("CRLF overrides compose");
         assert_eq!(windows.vector, lf.vector);
         assert_eq!(windows.byte_vector, lf.byte_vector);
         assert_eq!(windows.area, lf.area);
+    }
+
+    #[test]
+    fn dx12_vector_overrides_tint_glass_and_keep_sketch_material_optics() {
+        let composed = sources().expect("DX12 sources compose");
+        let override_source = include_str!("dx12/vector.wgsl");
+        assert!(override_source.contains("fn applyGlassTint(result:vec4<f32>)"));
+        assert!(override_source.contains("let tint=u(15);"));
+        for shader in [&composed.vector, &composed.byte_vector] {
+            assert!(
+                shader.matches("result=applyGlassTint(result);").count() >= 2,
+                "DX12 glass outputs must apply u(15) tint in both glass modes"
+            );
+            assert!(shader.contains("result=applyGlassTint(result);"));
+            // Overridden materialGlass implements the Sketch radial optics branch.
+            assert!(shader.contains("fn materialGlass"));
+            assert!(shader.contains("u(10).w>1.5"));
+            assert!(shader.contains("u(12).x"));
+        }
     }
 }

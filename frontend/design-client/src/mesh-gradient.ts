@@ -16,6 +16,15 @@ export type MeshGradient = {
 
 export type MeshPresetId = 'aurora' | 'sunset' | 'ocean' | 'peach'
 
+
+/** Canvas and inspector share the mesh vertex interaction bounds. */
+export const MESH_COORDINATE_MIN = -0.25
+export const MESH_COORDINATE_MAX = 1.25
+export function clampMeshCoordinate(value: number): number {
+  if (!Number.isFinite(value)) return 0
+  return Math.max(MESH_COORDINATE_MIN, Math.min(MESH_COORDINATE_MAX, Math.round(value * 1000) / 1000))
+}
+
 const PRESET_PALETTES: Record<MeshPresetId, string[][]> = {
   aurora: [
     ['#4f46e5', '#06b6d4', '#10b981'],

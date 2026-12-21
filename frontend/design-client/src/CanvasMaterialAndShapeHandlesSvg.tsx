@@ -21,7 +21,7 @@ import {
 import { shapeParameters, type Drag, type GradientStopKeyboardTarget } from './canvas-types'
 import type { Editor, EditorState } from './engine'
 import { apply, inverse, regularShapeCountHandlePoint } from './geometry'
-import { gradientCanvasEditing, selectGradientCanvasStop, type gradientCanvasEdit } from './gradient-canvas-edit'
+import { gradientCanvasEditing, selectGradientCanvasMeshPoint, selectGradientCanvasStop, type gradientCanvasEdit } from './gradient-canvas-edit'
 import type { DesignDocument, Matrix, Point } from './model'
 import {
   ellipseArcClosed,
@@ -480,8 +480,12 @@ export function CanvasMaterialAndShapeHandlesSvg({
                       fill={point.color}
                       stroke={selectionColor}
                       strokeWidth={1 / zoom}
+                      data-selected={gradientEdit?.selectedMeshPoint === index || undefined}
                       style={{ cursor: 'move' }}
-                      onPointerDown={(event) => beginMaterial(event, 'meshPoint', index, '调整网格渐变', gradient.index, undefined, gradient.channel)}
+                      onPointerDown={(event) => {
+                        selectGradientCanvasMeshPoint(index)
+                        beginMaterial(event, 'meshPoint', index, '调整网格渐变', gradient.index, undefined, gradient.channel)
+                      }}
                     >
                       <title>{chromeCopy.meshPoint}</title>
                     </circle>
@@ -494,7 +498,15 @@ export function CanvasMaterialAndShapeHandlesSvg({
             const startPoint = worldPoint(ends.start)
             const endPoint = worldPoint(ends.end)
             const anglePoint = worldPoint(gradientAngleHandle(n.width, n.height, gradient.paint.angle, 14 / zoom, gradient.paint.kind, gradient.paint.transform))
-            const addStop = (event: React.PointerEvent<SVGLineElement>) => {
+            const angularAxis = gradient.paint.kind === 'angular' ? (() => {
+              const offsets = new Set<number>([0, 1])
+              for (let i = 0; i < 96; i++) offsets.add(i / 96)
+              for (const stop of gradient.paint.stops) offsets.add(Math.max(0, Math.min(1, stop.offset)))
+              const points = [...offsets].sort((a, b) => a - b).map(offset =>
+                worldPoint(gradientStopPoint(n.width, n.height, gradient.paint.angle, offset, 'angular', gradient.paint.transform)))
+              return points.length ? `M ${points.map(point => `${point.x} ${point.y}`).join(' L ')} Z` : ''
+            })() : null
+            const addStop = (event: React.PointerEvent<SVGElement>) => {
               if (event.button !== 0 || editor.interactionActive) return
               event.stopPropagation()
               const local = apply(inverse(chromeSelected[0].matrix), world(event))
@@ -533,20 +545,36 @@ export function CanvasMaterialAndShapeHandlesSvg({
             marks.push(
               <g key="gradient" data-canvas-gradient-handles="true" data-gradient-channel={gradient.channel}>
                 <line data-testid="gradient-line" x1={startPoint.x} y1={startPoint.y} x2={endPoint.x} y2={endPoint.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />
-                <line
-                  data-testid="gradient-stop-axis"
-                  x1={startPoint.x}
-                  y1={startPoint.y}
-                  x2={endPoint.x}
-                  y2={endPoint.y}
-                  stroke="transparent"
-                  strokeWidth={12 / zoom}
-                  pointerEvents="stroke"
-                  style={{ cursor: 'copy' }}
-                  onPointerDown={addStop}
-                >
-                  <title>{chromeCopy.gradientAddStop}</title>
-                </line>
+                {angularAxis !== null ? (
+                  <path
+                    data-testid="gradient-stop-axis"
+                    d={angularAxis}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={12 / zoom}
+                    strokeLinejoin="round"
+                    pointerEvents="stroke"
+                    style={{ cursor: 'copy' }}
+                    onPointerDown={addStop}
+                  >
+                    <title>{chromeCopy.gradientAddStop}</title>
+                  </path>
+                ) : (
+                  <line
+                    data-testid="gradient-stop-axis"
+                    x1={startPoint.x}
+                    y1={startPoint.y}
+                    x2={endPoint.x}
+                    y2={endPoint.y}
+                    stroke="transparent"
+                    strokeWidth={12 / zoom}
+                    pointerEvents="stroke"
+                    style={{ cursor: 'copy' }}
+                    onPointerDown={addStop}
+                  >
+                    <title>{chromeCopy.gradientAddStop}</title>
+                  </line>
+                )}
                 {crossPoint && (
                   <line
                     data-testid="gradient-cross-axis"
@@ -594,6 +622,7 @@ export function CanvasMaterialAndShapeHandlesSvg({
                     gradientEdit?.selectedStop === stopIndex ||
                     (gradientKeyboardTarget?.nodeId === n.id &&
                       gradientKeyboardTarget.paintId === gradient.paint.id &&
+                      (gradientKeyboardTarget.channel ?? 'fill') === gradient.channel &&
                       gradientKeyboardTarget.index === stopIndex &&
                       gradientKeyboardTarget.session === editor.sessionGeneration &&
                       gradientKeyboardTarget.page === state.page &&

@@ -6,6 +6,7 @@ export type GradientCanvasEdit = {
   session: number
   page: string
   selectedStop?: number
+  selectedMeshPoint?: number
 }
 
 type EditorSlice = { sessionGeneration: number; state: { page: string } }
@@ -31,14 +32,24 @@ export function beginGradientCanvasEdit(editor: EditorSlice, nodeId: string, pai
   const same = current && current.nodeId === nodeId && current.paintId === paintId &&
     current.session === editor.sessionGeneration && current.page === editor.state.page
   const nextStop = selectedStop ?? (same ? current?.selectedStop : undefined)
-  if (same && current?.selectedStop === nextStop) return
-  current = { nodeId, paintId, session: editor.sessionGeneration, page: editor.state.page, selectedStop: nextStop }
+  const nextMeshPoint = same ? current?.selectedMeshPoint : undefined
+  if (same && current?.selectedStop === nextStop && current?.selectedMeshPoint === nextMeshPoint) return
+  current = {
+    nodeId, paintId, session: editor.sessionGeneration, page: editor.state.page,
+    selectedStop: nextStop, selectedMeshPoint: nextMeshPoint,
+  }
   emit()
 }
 
 export function selectGradientCanvasStop(index: number) {
   if (!current || !Number.isInteger(index) || index < 0 || current.selectedStop === index) return
   current = { ...current, selectedStop: index }
+  emit()
+}
+
+export function selectGradientCanvasMeshPoint(index: number) {
+  if (!current || !Number.isInteger(index) || index < 0 || current.selectedMeshPoint === index) return
+  current = { ...current, selectedMeshPoint: index }
   emit()
 }
 
