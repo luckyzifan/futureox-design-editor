@@ -110,6 +110,7 @@ import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pending
 
 import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
+import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
 import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, selectionChromeLocalBounds, vectorPointSnaps, type LiveGeometryPatch, type ResizeDimensionMatch } from './canvas-view'
 import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
@@ -2376,6 +2377,23 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if(utility.preview){const preview=utility.preview;return kernelLayout({...state.doc,schemaVersion:Math.max(10,state.doc.schemaVersion) as typeof state.doc.schemaVersion,fonts:previewFonts,nodes:{...state.doc.nodes,...Object.fromEntries(preview.nodes.map(n=>[n.id,n]))},pages:state.doc.pages.map(p=>p.id===state.page?{...p,children:[...p.children,preview.root]}:p)})}
     return !drawingPreview?state.doc:withPreviewNode(state.doc,state.page,drawingPreview,drawingPreview.kind==='slice'?10:2)
   },[state.doc,state.page,drawingPreview,utility.preview,textEdit,textPreview,previewFonts])
+  useLayoutEffect(() => {
+    if (!textEdit || textPreview?.node.id !== textEdit) {
+      clearLiveTextGeometry(editor)
+      return
+    }
+    const resolved = renderedDocument.nodes[textEdit]
+    if (!resolved) return
+    setLiveTextGeometry(editor, {
+      nodeId: textEdit,
+      session: editor.sessionGeneration,
+      page: state.page,
+      documentId: state.doc.id,
+      width: resolved.width,
+      height: resolved.height,
+      transform: resolved.transform,
+    })
+  }, [editor, textEdit, textPreview, renderedDocument, state.page, state.doc.id])
   const exactOverlayMatches = editPreviewVisible || (presentationScopeMatches && presented.document === renderedDocument)
   // Small SDR pages can show the committed node through CanvasEditPreview
   // before the raster handoff. Painting it twice would darken markers.

@@ -212,6 +212,65 @@
 .text-style-panel label:not(.labeled-select) > .menu-select-trigger {
   flex: 0 1 auto;
 }
+.text-path-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.text-path-controls .number-field {
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 8px;
+}
+.text-path-controls .number-field > .number-scrub {
+  flex: 1 1 auto;
+  min-width: max-content;
+  overflow: visible;
+  text-overflow: clip;
+}
+.text-path-controls .number-field input {
+  flex: 0 0 64px;
+  width: 64px;
+  min-width: 48px;
+  text-align: right;
+}
+.text-path-controls .text-path-reverse-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+  font-size: 11px;
+  color: var(--workspace-text);
+  cursor: pointer;
+}
+.text-path-controls .text-path-reverse-row input[type="checkbox"] {
+  margin: 0;
+  flex: none;
+}
+.text-path-controls .text-path-detach-btn {
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+}
+.text-path-controls .text-path-detach-btn:hover:not(:disabled) {
+  background: var(--workspace-hover);
+}
+.rich-text-format-underline {
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+}
+.rich-text-format-strike {
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
 .canvas-text-error {
   position: absolute;
   z-index: 25;

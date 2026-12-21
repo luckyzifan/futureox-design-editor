@@ -9,6 +9,7 @@ export type OperationStatus =
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
   | { key: 'emptyClipboard' }
   | { key: 'sizingSetToFixed'; axis: 'width' | 'height'; layerName: string }
+  | { key: 'pdfFramesExported'; delivered: string; output: 'book' | 'separate'; count: number; rasterCount: number; rasterScale: number }
 export type MessagePresentation = Readonly<{ raw: string; status: OperationStatus }>
 /** Only explicitly tagged producers localize; arbitrary text is never interpreted. */
 export function operationStatusText(raw: string, presentation: MessagePresentation | undefined, locale: InterfaceLocale): string {
@@ -17,6 +18,13 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
   switch (status?.key) {
     case 'emptyClipboard': return 'The clipboard has no layers, images, or text to paste'
     case 'sizingSetToFixed': return `${status.axis === 'width' ? 'Width' : 'Height'} set to Fixed for ${status.layerName}`
+    case 'pdfFramesExported': {
+      const countText = status.output === 'book'
+        ? `${status.count} ${status.count === 1 ? 'page' : 'pages'}`
+        : `${status.count} ${status.count === 1 ? 'PDF file' : 'PDF files'}`
+      const rasterText = status.rasterCount > 0 ? `, ${status.rasterCount} raster at ${status.rasterScale}×` : ''
+      return `Exported ${status.delivered} (${countText}${rasterText}).`
+    }
     case 'exportPreviewGenerating': return 'Generating export preview…'
     case 'exportFileReady': return 'Export file ready'
     case 'figExportGenerating': return 'Generating native .fig archive…'
