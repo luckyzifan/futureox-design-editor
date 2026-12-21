@@ -3,6 +3,7 @@ import { interfacePreference, useInterfacePreferences, type InterfaceLocale, typ
 import { getDateTimeFormat } from './intl-text'
 import { translateRuntimeError } from './runtime-error-i18n'
 import { surfaceEnglish } from './surface-dialog-catalog'
+import { translateAgentRuntimeText } from './design-ai/agent-runtime-i18n'
 /** Display-only allowlist. Never translate authored names, history labels or core identifiers. */
 const english: Readonly<Record<string, string>> = Object.freeze({
   "溢出滚动": "Overflow",
@@ -228,6 +229,8 @@ export function translateProfessional(source: string, locale: InterfaceLocale = 
   // before paying for all dynamic regex patterns.
   const phrase = presentChromePhrase(source)
   if (phrase !== undefined) return phrase
+  const runtime = translateAgentRuntimeText(source, locale)
+  if (runtime !== source) return runtime
   if (!hasHan(source)) return source
   for (const { pattern, format } of dynamicPatterns) {
     const match = pattern.exec(source)
