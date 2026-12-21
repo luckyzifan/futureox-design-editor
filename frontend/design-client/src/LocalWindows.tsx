@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Users } from 'lucide-react'
+import { AppWindow } from 'lucide-react'
 import { AnchoredMenu } from './anchored-menu'
 import type { Editor } from './engine'
 import type { DesktopSession } from './desktop-session'
@@ -245,7 +245,9 @@ export function LocalWindowControl({
           }
         }}
       >
-        <Users size={16} aria-hidden="true"/><span>{live.windowCount}</span>
+        {/* AppWindow reads as a local window; Users suggested multi-user presence (#4731). */}
+        <AppWindow size={16} aria-hidden="true"/><span className="local-window-count">{live.windowCount}</span>
+        <span className="local-window-control-label" aria-hidden="true">{localWindowTitle(live.windowCount, locale)}</span>
       </button>
       {open && createPortal(
         <AnchoredMenu anchor={trigger.current} className="local-window-popover" prefer="below" role="dialog" label={tr('本机多窗口')} onKeyDown={onPopoverKeyDown}>

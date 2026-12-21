@@ -100,8 +100,13 @@
     display: grid; grid-template-columns: 28px minmax(0,1fr) 58px auto;
     gap: 5px; align-items: center;
     input { min-width: 0; padding: 0 6px; height: 27px; font-variant-numeric: tabular-nums; }
+    /* Invalid opacity keeps the typed text visible but marks the field (#4731). */
+    input[aria-invalid] { border: 1px solid #b23b53; }
     input[type=color], .color-swatch-trigger { padding: 0; width: 27px; height: 27px; border-radius: 6px; border: 1px solid var(--workspace-border, #d0d5dd); cursor: pointer; }
   }
+  /* Inline reason for a non-numeric or out-of-range opacity instead of a
+     silent "0 changes" status; Replace stays disabled (#4731). */
+  .sketch-find-percent-error { margin: 2px 0 0; color: #b23b53; font-weight: 600; }
   fieldset select { margin-top: 6px; width: 100%; height: 28px; padding: 0 6px; }
   fieldset .app-select { margin-top: 6px; width: 100%; }
   fieldset .app-select > .app-select-trigger { width: 100%; height: 28px; min-height: 28px; padding: 0 6px; }

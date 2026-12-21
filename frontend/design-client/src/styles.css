@@ -2650,6 +2650,12 @@ footer button {
 .workspace-actions-menu { position: absolute; top: 38px; right: 0; z-index: 65; width: 220px; padding: 6px; background: var(--workspace-panel); color: var(--workspace-text); border: 1px solid var(--workspace-border); border-radius: 9px; box-shadow: 0 8px 24px #0002; }
 .workspace-actions-menu button { display: flex; width: 100%; justify-content: flex-start; min-height: 32px; font-size: 12px; }
 .workspace-actions-menu button:hover { background: var(--workspace-selected); color: var(--workspace-accent); }
+/* The Sketch More-Actions menu is text-first (#4731): reveal the collapse and
+   local-window labels that the compact header hides, and drop the bare count. */
+.workspace-actions-menu .ui-collapse-toggle-label { display: inline; }
+.workspace-actions-menu .local-window-control-label { display: inline; }
+.workspace-actions-menu .local-window-control .local-window-count { display: none; }
+.workspace-actions-menu .local-window-control > button { font-size: 12px; height: auto; min-height: 32px; padding: 4px 8px; }
 .editor-shell .properties-tabs { height: 32px; padding: 0 8px; gap: 0; justify-content: space-between; overflow: visible; }
 .properties-tab-buttons { display: flex; min-width: 0; }
 .editor-shell .properties-tabs button { padding: 5px 8px; }
@@ -2899,6 +2905,10 @@ footer button {
 
 .local-window-control{position:relative;font-size:11px}.local-window-popover{position:absolute;right:0;top:32px;width:250px;padding:12px;background:white;border:1px solid #e5e5e5;border-radius:8px;box-shadow:0 6px 24px #0002;z-index:100}.local-window-popover button{display:block;width:100%;text-align:left;padding:8px}.local-window-popover p{font-size:11px;color:#777;line-height:1.5}
 .local-window-control{flex:none}.local-window-control>button{display:flex;align-items:center;gap:3px;height:32px;padding:4px;white-space:nowrap;font-size:10px}
+/* Compact chrome shows the icon and count only; the full label is a menu row
+   affordance re-enabled inside .workspace-actions-menu (#4731). */
+.local-window-control-label{display:none}
+.ui-collapse-toggle-label{display:none}
 /* Wide export is the label plus the menu chevron. The download glyph is hidden
    here and returns in the desk band, where the label is set to 0px. */
 .editor-shell .header-right>.primary>svg:first-child,
@@ -3749,6 +3759,14 @@ html[data-reduced-motion=true] .animation-modal * {
 .editor-shell .header-right .locale-switch .menu-select-trigger { min-width: 84px; max-width: none; }
 .figma-constraints-badge { white-space: nowrap; flex-shrink: 0; }
 .figma-wrap-gap-mode { width: 100%; margin-top: 6px; }
+/* The panel used to run the apply button, its hint and the local-font picker
+   buttons together inline (#4727). A column keeps one hierarchy in the
+   inspector and in the Document Settings modal, where the two picker buttons
+   share one row and the picker status and list take the full width. */
+.font-management-panel { display: flex; flex-direction: column; gap: 8px; }
+.font-management-panel .font-management-picker-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.font-management-panel .font-management-picker-row > p { flex-basis: 100%; }
+.font-management-panel .font-management-picker-row > section { flex-basis: 100%; }
 .font-management-panel label.font-management-search { display: grid; gap: 4px; width: 100%; }
 .font-management-panel label.font-management-search input { width: 100%; min-width: 0; }
 /* A document-settings modal styles bare labels as blocks with a full-width
