@@ -1,11 +1,16 @@
 export const AUTOSAVE_IDLE_MS = 3000
+export const AUTOSAVE_RETRY_BASE_MS = 500
+export const AUTOSAVE_RETRY_MAX_MS = 8000
+export const AUTOSAVE_MAX_RETRIES = 5
 
 /** Keep one trailing save request while the current snapshot is being written. */
 export class BufferedAutosave {
   private timer?: ReturnType<typeof setTimeout>
   private idleHandle?: number
+  private retryTimer?: ReturnType<typeof setTimeout>
   private ready = false
   private writing = false
+  private retries = 0
 
   constructor(
     private readonly save: () => Promise<void>,
@@ -25,11 +30,24 @@ export class BufferedAutosave {
   cancel() {
     clearTimeout(this.timer)
     this.timer = undefined
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
     if (this.idleHandle !== undefined && typeof cancelIdleCallback === 'function') {
       cancelIdleCallback(this.idleHandle)
     }
     this.idleHandle = undefined
     this.ready = false
+    this.retries = 0
+  }
+
+  private scheduleRetry() {
+    if (this.retryTimer !== undefined) return
+    const delay = Math.min(AUTOSAVE_RETRY_MAX_MS, AUTOSAVE_RETRY_BASE_MS * 2 ** this.retries)
+    this.retries += 1
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined
+      if (this.ready) this.scheduleIdleDrain()
+    }, delay)
   }
 
   private scheduleIdleDrain() {
@@ -65,11 +83,16 @@ export class BufferedAutosave {
     this.writing = true
     try {
       await this.save()
+      this.retries = 0
     } catch (error) {
       this.onError(error)
+      if (this.retries < AUTOSAVE_MAX_RETRIES) {
+        this.ready = true
+        this.scheduleRetry()
+      }
     } finally {
       this.writing = false
-      if (this.ready) this.scheduleIdleDrain()
+      if (this.ready && this.retryTimer === undefined) this.scheduleIdleDrain()
     }
   }
 }

@@ -28,10 +28,14 @@ import {
   apply,
   type ParentMap,
 } from './geometry'
+/** Instance override fields shared with the kernel's `components::FIELDS`.
+ * Most map to a DesignNode property; `prototypeInteractions` is stored by the
+ * dedicated prototype subsystem (see `documentStoredOverrideFields`). */
 export const overrideFields = [
   'bindings',
   'styleRefs',
   'variableModes',
+  'prototypeInteractions',
   'booleanOperation',
   'maskType',
   'name',
@@ -75,6 +79,13 @@ export const overrideFields = [
   'repeat',
   'spatial',
 ] as const
+/** Valid instance override fields whose authoritative storage is a dedicated
+ * document table rather than a DesignNode property. `prototypeInteractions`
+ * is persisted on instance overrides for FIG-compatible instance shadows and
+ * played by `prototype.ts`; it is never captured as a node-field diff and must
+ * not be promoted onto a main-component node by `pushInstanceChanges`. */
+export const documentStoredOverrideFields = ['prototypeInteractions'] as const
+const documentStoredOverrideFieldSet = new Set<string>(documentStoredOverrideFields)
 const same = (a: unknown, b: unknown) => Object.is(a, b) || JSON.stringify(a) === JSON.stringify(b)
 export type PropertyEditScope = { before: DesignDocument; after: DesignDocument; ids: string[]; parents: ParentMap; definitions: Set<string> }
 /** Complete authored diff, before any draft cleanup. These edits cannot remove
@@ -420,6 +431,8 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
     if (!legalSlotEdit && !same(remaining, next.children) && !(old.instance && next.children.every(id => old.children.includes(id) || isSlotHost(d, id)))) throw new Error('实例内部结构由主组件控制，请先分离实例')
     const changed: Record<string, unknown> = {}
     for (const field of overrideFields) {
+      // Prototype interactions have dedicated document storage, not a node field.
+      if (field === 'prototypeInteractions') continue
       if (key === '$root' && ['transform', 'visible', 'locked', 'constraints', 'variableModes'].includes(field))
         continue
       if (field === 'variableModes' && old.instanceOrigin && !modeRenames &&
@@ -1239,7 +1252,10 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
         if (typeof value !== 'string' || !d.nodes[targetId].instance || !d.nodes[value]?.component) continue
         swaps.set(targetId, value)
       } else {
-        if (!allowed.has(field) || field === 'variableModes' || field === 'bindings') continue
+        // Prototype reactions are owned by the document prototype store (or
+        // an instance-local FIG shadow), never by a main-component node field.
+        if (!allowed.has(field) || field === 'variableModes' || field === 'bindings' ||
+            documentStoredOverrideFieldSet.has(field)) continue
         addPatch(targetId, field, value)
       }
       delete remaining.overrides[key][field]

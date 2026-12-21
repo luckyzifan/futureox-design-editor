@@ -344,6 +344,10 @@ pub fn has_components(d: &Document) -> bool {
             || n.component_set
     })
 }
+/// Fields accepted in an instance override map. Most are materialized as Node
+/// fields by `apply_fields`; `prototypeInteractions` is preserved for FIG
+/// instance-override compatibility and played from the dedicated document
+/// prototype store, never baked onto the materialized layer.
 pub const FIELDS: &[&str] = &[
     "variableModes",
     "bindings",
@@ -1302,6 +1306,9 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
                 n.spatial =
                     Option::<Box<crate::spatial::SpatialEffects>>::deserialize(v).map_err(err)?;
             }
+            // Dedicated document prototype storage (or a FIG instance-override
+            // shadow) owns prototype reactions; there is no Node field to bake.
+            "prototypeInteractions" => {}
             _ => {}
         }
     }

@@ -76,11 +76,11 @@ test('#3274 Linux Sketch Copy submenu uses consistent terminology without changi
   const template = applicationMenu('zh-CN')
   const copy = template.find(row => row.label === '编辑').submenu.find(row => row.label === '拷贝')
   assert.ok(copy)
-  assert.deepEqual(copy.submenu.filter(row => row.label).map(row => row.label), ['拷贝', '拷贝属性', '拷贝 CSS 代码', '拷贝 SVG 代码', '拷贝为 PNG'])
+  assert.deepEqual(copy.submenu.filter(row => row.label).map(row => row.label), ['拷贝', '拷贝属性', '拷贝 CSS 代码', '拷贝为 HTML', '拷贝 Tailwind CSS', '拷贝 SwiftUI 代码', '拷贝 Compose 代码', '拷贝 SVG 代码', '拷贝为 PNG'])
   assert.equal(copy.submenu[0].id, 'editor-copy')
   assert.equal(copy.submenu[1].id, 'editor-copy-properties')
   const english = applicationMenu('en').find(row => row.label === 'Edit').submenu.find(row => row.label === 'Copy')
-  assert.deepEqual(english.submenu.filter(row => row.label).map(row => row.label), ['Copy', 'Copy Properties', 'Copy CSS Code', 'Copy SVG Code', 'Copy as PNG'])
+  assert.deepEqual(english.submenu.filter(row => row.label).map(row => row.label), ['Copy', 'Copy Properties', 'Copy CSS Code', 'Copy as HTML', 'Copy Tailwind CSS', 'Copy SwiftUI Code', 'Copy Compose Code', 'Copy SVG Code', 'Copy as PNG'])
 })
 
 test('#3275 Chinese Sketch sizing, style and pin submenus have no English labels', () => {

@@ -17,10 +17,12 @@
 }
 .command-search-dialog {
   width: min(560px, 100%);
-  max-height: min(480px, calc(100dvh - 12vh - 32px));
+  max-height: min(480px, calc(100dvh - 12vh - 48px));
+  box-sizing: border-box;
   position: relative;
   display: flex;
   flex-direction: column;
+  padding-bottom: 6px;
   /* The nested filter menu must be able to extend past the compact dialog
      rather than being clipped by rounded-corner overflow. */
   overflow: visible;
@@ -33,7 +35,7 @@
 }
 .command-search-dialog[data-ui-mode="sketch"] {
   width: min(626px, 100%);
-  max-height: min(500px, calc(100dvh - 10vh - 32px));
+  max-height: min(500px, calc(100dvh - 10vh - 48px));
   border-radius: 12px;
   /* The surface is opaque; filtering the canvas behind it only cost GPU time. */
   box-shadow: 0 18px 48px #0f172a28, 0 2px 8px #0f172a14;
@@ -128,17 +130,24 @@
   color: var(--workspace-text);
 }
 .command-search-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(360px, calc(100dvh - 12vh - 132px));
   overflow: auto;
   margin: 0;
-  padding: 4px;
+  padding: 4px 4px 12px;
   list-style: none;
   overscroll-behavior: contain;
+  scroll-padding-block: 6px 12px;
 }
+.command-search-list-spacer { flex: none; pointer-events: none; }
 .command-search-option {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 2px 12px;
   width: 100%;
+  box-sizing: border-box;
+  align-content: center;
   padding: 7px 10px;
   border-radius: 8px;
   text-align: left;

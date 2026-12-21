@@ -8665,7 +8665,7 @@ mod image_payload_owner_tests;
 fn integer_page_root_device_shift(
     source: &Document,
     transforms: &std::collections::BTreeMap<String, Transform>,
-    page_roots: &HashSet<String>,
+    page_roots: &HashSet<String, foldhash::quality::RandomState>,
     zoom: Option<f64>,
 ) -> Option<(i32, i32)> {
     let zoom = zoom.filter(|zoom| zoom.is_finite() && *zoom > 0.)?;

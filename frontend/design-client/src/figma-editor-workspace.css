@@ -1185,9 +1185,12 @@
   overflow: hidden;
 }
 .component-asset-meta {
+  width: 100%;
+  max-width: 100%;
   min-width: 0;
   flex: 1;
   overflow: hidden;
+  text-align: left;
 }
 .component-asset-meta strong,
 .component-asset-meta small {
@@ -1307,10 +1310,13 @@
   cursor: pointer;
 }
 .figma-shared-style-row-actions {
-  display: inline-flex;
+  display: none;
   align-items: center;
   gap: 2px;
   flex: none;
+}
+.figma-shared-style-row:is(:hover, :focus-within) > .figma-shared-style-row-actions {
+  display: inline-flex;
 }
 .figma-shared-style-row-actions button,
 .figma-shared-style-rename button {

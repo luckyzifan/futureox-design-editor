@@ -3206,10 +3206,23 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .canvas-edit-status { position:absolute; left:12px; bottom:12px; pointer-events:none; font-size:11px; color:#667085; background:rgba(255,255,255,.92); padding:4px 8px; border-radius:4px; }
 .layer-row[data-search-context="true"] { color:var(--muted, #8b93a2); }
 
-.keyboard-profile-settings { display: grid; gap: 7px; padding: 12px; border-top: 1px solid var(--border, #e6e6e6); max-width: 320px; }
+.keyboard-profile-settings { display: grid; gap: 7px; padding: 12px; border-top: 1px solid var(--border, #e6e6e6); width: 100%; max-width: 560px; min-width: 0; }
 .keyboard-profile-settings label { font-weight: 600; }
 .keyboard-profile-settings select { width: 100%; min-height: 32px; }
 .keyboard-profile-settings small { line-height: 1.5; color: var(--text-muted, #666); }
+.keyboard-shortcut-reference { display: grid; gap: 6px; min-width: 0; margin-top: 4px; }
+.keyboard-shortcut-reference-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.keyboard-shortcut-reference-head strong { font-size: 12px; font-weight: 600; }
+.keyboard-shortcut-reference-head input { flex: 1 1 140px; min-width: 0; min-height: 28px; padding: 4px 8px; border: 1px solid var(--workspace-border, #ddd); border-radius: 6px; background: var(--workspace-field, #fff); color: inherit; }
+.keyboard-shortcut-list { display: grid; gap: 2px; max-height: 260px; overflow: auto; padding: 4px; border: 1px solid var(--workspace-border, #ddd); border-radius: 7px; background: var(--workspace-panel, #fff); }
+.keyboard-shortcut-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 4px 6px; min-width: 0; padding: 4px 6px; border-radius: 5px; }
+.keyboard-shortcut-row:hover { background: var(--workspace-hover, #f5f5f5); }
+.keyboard-shortcut-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.keyboard-shortcut-keys { color: var(--workspace-muted, #666); font-size: 11px; white-space: nowrap; }
+.keyboard-shortcut-row button { min-height: 24px; padding: 2px 6px; border: 1px solid var(--workspace-border, #ddd); border-radius: 5px; font-size: 11px; white-space: nowrap; background: var(--workspace-field, #fff); color: inherit; cursor: pointer; }
+.keyboard-shortcut-row button[data-shortcut-recorder] { border-color: var(--workspace-accent, #7755dd); background: var(--workspace-selected, #efebff); }
+.keyboard-shortcut-error { grid-column: 1 / -1; color: #bc2b3d; font-size: 11px; line-height: 1.4; }
+.keyboard-shortcut-empty { margin: 4px; color: var(--workspace-muted, #666); font-size: 12px; }
 
 /* Original vector brand: never recolor or crop the shared app icon. */
 .brand-mark, .editor-header .brand-mark { display: block; width: 28px; height: 28px; object-fit: contain; flex-shrink: 0; background: transparent; border-radius: 0; }
@@ -3861,8 +3874,9 @@ html[data-reduced-motion=true] .animation-modal * {
 .layers-tabpanel[hidden] { display: none !important; }
 .layer-footer { flex: none; }
 .layer-footer button { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-.component-asset { min-width: 0; box-sizing: border-box; }
-.component-asset strong, .component-asset small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.component-asset { min-width: 0; box-sizing: border-box; text-align: left; }
+.component-asset-meta { width: 100%; max-width: 100%; min-width: 0; overflow: hidden; text-align: left; }
+.component-asset strong, .component-asset small { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .color-readout { font-size: 12px; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; white-space: nowrap; }
 .empty-inspector { padding-block: 8px 0 !important; text-align: left !important; }
 .empty-inspector p { max-width: none; margin: 0; }
@@ -5965,7 +5979,7 @@ html[data-reduced-motion="true"] :is(
   border-color: var(--workspace-muted, #a1a1aa);
 }
 .mesh-gradient-editor .mesh-preset-button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 16%, #fff);
+  background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 16%, var(--workspace-panel));
   border-color: var(--workspace-accent, #0d99ff);
   color: var(--workspace-accent, #0d99ff);
   font-weight: 600;
