@@ -108,8 +108,8 @@
     border: 0;
     border-radius: 22px;
     padding: 0 4px;
-    background: rgb(255 255 255 / 74%);
-    backdrop-filter: saturate(180%) blur(18px);
+    background: rgb(255 255 255 / 92%);
+    backdrop-filter: none;
     box-shadow: inset 0 1px 0 #ffffffd9, inset 0 0 0 1px #ffffff8a, 0 0 0 1px rgb(0 0 0 / 12%), 0 2px 9px #14141f12;
   }
   .sketch-window-tools .tool-group:empty { display: none; }
@@ -752,7 +752,7 @@
     .editor-header .sketch-window-zoom .view-menu > summary,
     .sketch-prototype-actions, .editor-header .sketch-asset-switch,
     .editor-header .sketch-workspace-switch .ui-mode-switch {
-      background: #1a1a1ac4; color: var(--sketch-ink); backdrop-filter: saturate(150%) blur(18px);
+      background: #1a1a1ae6; color: var(--sketch-ink); backdrop-filter: none;
       box-shadow: inset 0 1px 0 #ffffff1f, inset 0 0 0 1px #ffffff24, 0 2px 8px #0003;
     }
     .editor-header .floating-toolbar.sketch-window-tools :is(.tool-group > button, .tool-popover > button),

@@ -86,6 +86,7 @@ import {
 import { buildLayerDragExportFiles, deliverExportDrag } from './export-drag'
 import { copyDesignHtml, exportDesignHtmlZip } from './html-handoff'
 import { presentExportError } from './export-error-text'
+import { EXPORT_PREVIEW_DEBOUNCE_MS } from './export-preview-debounce'
 import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
 import { breakOpenPageMaskChain } from './shape-creation'
@@ -205,17 +206,14 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const vector = hasVectorPreset || !!p3Svg || extendedPreview && node.exportSettings?.some(s=>s.format==='svg')
   const blocked = busy || (explicit && !selected) || (!!vector && !!colorNotice) || (svgMode!=='none' && !approximate)
   const release=()=>{for(const url of urls.current)URL.revokeObjectURL(url);urls.current=[]}
-  useEffect(()=>{mounted.current=true;const manager=owner.current;manager.activate(editor);return()=>{mounted.current=false;manager.dispose();release()}},[editor,node.id])
+  const revokeLive=()=>{
+    if(livePreviewUrl.current){URL.revokeObjectURL(livePreviewUrl.current);livePreviewUrl.current=null}
+  }
+  useEffect(()=>{mounted.current=true;const manager=owner.current;manager.activate(editor);return()=>{mounted.current=false;manager.dispose();release();revokeLive()}},[editor,node.id])
   useEffect(()=>{setEncoding(explicit?'':'srgb')},[node.id,explicit])
   useEffect(()=>{release();setPreviews([]);setMessage('')},[node,editor.state.doc,editor.state.page,approximate,selectedSampling,selected,figmaMode])
   useEffect(()=>{setOpenOptionsId(null)},[node.id,figmaMode])
   useEffect(() => {
-    const revokeLive = () => {
-      if (livePreviewUrl.current) {
-        URL.revokeObjectURL(livePreviewUrl.current)
-        livePreviewUrl.current = null
-      }
-    }
     if (!showLivePreview || !hasSettings) {
       revokeLive()
       setLivePreview(null)
@@ -227,44 +225,60 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       setLivePreview(null)
       return
     }
-    const setting = node.exportSettings![firstIndex]
+    const setting = node.exportSettings?.[firstIndex]
+    if (!setting) {
+      revokeLive()
+      setLivePreview(null)
+      return
+    }
     const size = readSketchExportSize(editor.state.doc, node, firstIndex)
     if (size.value === 0) {
       revokeLive()
       setLivePreview(null)
       return
     }
-    const controller = new AbortController()
     let active = true
-    void (async () => {
-      try {
-        const { exportImage, layerExportTarget, rasterExportBounds } = await import('./export')
-        const row = readLayerExportOptions(editor.state.doc, node, firstIndex)
-        const target = (!row.contentsOnly || row.useAbsoluteBounds)
-          ? layerExportTarget(editor.state.doc, editor.state.page, node, firstIndex)
-          : layerPresetTarget(editor.state.doc, node, setting, figmaMode)
-        const box = rasterExportBounds(editor.state.doc, editor.state.page, target, setting.format)
-        const scale = sketchExportScale(size, box)
-        const out = layerPreviewCaptionSize(editor.state.doc, node, target, box, scale)
-        const outW = out.width, outH = out.height
-        const previewScale = Math.min(scale, 240 / Math.max(1, Math.max(box.width, box.height)))
-        const previewFormat = setting.format === 'svg' ? 'svg' : 'png'
-        const rowEnc = row.colorProfile === 'SRGB' ? 'srgb' : row.colorProfile === 'DISPLAY_P3' ? 'display-p3' : selected
-        const colorOutput = layerExportColorOutput(editor.state.doc, node.id, rowEnc)
-        const asset = await exportImage(editor.state.doc, editor.state.page, previewFormat, Math.max(0.05, previewScale), colorOutput, controller.signal, target)
-        if (!active || controller.signal.aborted) return
-        revokeLive()
-        const url = URL.createObjectURL(asset.blob)
-        livePreviewUrl.current = url
-        setLivePreview({ url, width: outW, height: outH, label: `${outW} × ${outH}` })
-      } catch {
-        if (active) setLivePreview(null)
-      }
-    })()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let controller: AbortController | undefined
+    timer = setTimeout(() => {
+      if (!active) return
+      controller = new AbortController()
+      const { signal } = controller
+      void (async () => {
+        try {
+          const { exportImage, layerExportTarget, rasterExportBounds } = await import('./export')
+          if (!active || signal.aborted) return
+          const row = readLayerExportOptions(editor.state.doc, node, firstIndex)
+          const target = (!row.contentsOnly || row.useAbsoluteBounds)
+            ? layerExportTarget(editor.state.doc, editor.state.page, node, firstIndex)
+            : layerPresetTarget(editor.state.doc, node, setting, figmaMode)
+          const box = rasterExportBounds(editor.state.doc, editor.state.page, target, setting.format)
+          const scale = sketchExportScale(size, box)
+          const out = layerPreviewCaptionSize(editor.state.doc, node, target, box, scale)
+          const outW = out.width, outH = out.height
+          const previewScale = Math.min(scale, 240 / Math.max(1, Math.max(box.width, box.height)))
+          const previewFormat = setting.format === 'svg' ? 'svg' : 'png'
+          const rowEnc = row.colorProfile === 'SRGB' ? 'srgb' : row.colorProfile === 'DISPLAY_P3' ? 'display-p3' : selected
+          const colorOutput = layerExportColorOutput(editor.state.doc, node.id, rowEnc)
+          const asset = await exportImage(editor.state.doc, editor.state.page, previewFormat, Math.max(0.05, previewScale), colorOutput, signal, target)
+          if (!active || signal.aborted) return
+          revokeLive()
+          const url = URL.createObjectURL(asset.blob)
+          livePreviewUrl.current = url
+          setLivePreview({ url, width: outW, height: outH, label: `${outW} × ${outH}` })
+        } catch {
+          if (active) {
+            revokeLive()
+            setLivePreview(null)
+          }
+        }
+      })()
+    }, EXPORT_PREVIEW_DEBOUNCE_MS)
     return () => {
       active = false
-      controller.abort()
-      revokeLive()
+      if (timer !== undefined) clearTimeout(timer)
+      controller?.abort()
+      if (!mounted.current) revokeLive()
     }
   }, [showLivePreview, hasSettings, node, editor.state.doc, editor.state.page, selected, figmaMode])
   const exportLocked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())

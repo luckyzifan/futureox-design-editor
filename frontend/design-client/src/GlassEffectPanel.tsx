@@ -63,6 +63,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
   const open = () => {
     const panel = popup.current
     if (!panel || panel.matches(':popover-open')) return
+    setExpanded(true)
     panel.showPopover()
     place()
   }
@@ -112,10 +113,16 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
     { key: 'dispersion', label: '色散 %', factor: 100 },
   ] as const
   const frostLabel = mode === 'sketch' ? '模糊' : '磨砂'
+  // Closed popovers keep no NumberField DOM/subscriptions alive. Static SSR
+  // keeps the markup for non-interactive snapshots where no popover can open.
+  const mounted = expanded || typeof window === 'undefined'
   return <>
     <button ref={button} type="button" className="glass-settings-trigger"
       aria-haspopup="dialog" aria-expanded={expanded} aria-controls={id} aria-label={tr('玻璃设置')} title={tr('玻璃设置')}
-      onClick={() => popup.current?.matches(':popover-open') ? popup.current.hidePopover() : open()}>
+      onClick={() => {
+        if (popup.current?.matches(':popover-open')) { popup.current.hidePopover(); setExpanded(false) }
+        else open()
+      }}>
       <SlidersHorizontal size={15} />
     </button>
     <div ref={popup} id={id} popover="auto" className="glass-settings-popover" data-ui-mode={mode} role="dialog" aria-label={tr('玻璃设置')}
@@ -125,10 +132,12 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
         // A dismissed popover must release any incomplete field draft.
         if (!isOpen) setSettingsRevision(value => value + 1)
       }}>
+      {mounted && <>
       <div className="glass-settings-header">
         <strong>{tr('玻璃')}</strong>
         <button type="button" aria-label={tr('关闭')} onClick={() => {
           popup.current?.hidePopover()
+          setExpanded(false)
           button.current?.focus()
         }}><X size={15}/></button>
       </div>
@@ -228,6 +237,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
           </>}
         </>}
       </div>
+      </>}
     </div>
   </>
 }

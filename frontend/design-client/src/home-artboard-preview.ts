@@ -1,9 +1,11 @@
+import { documentCapacity } from './document-capacity'
 import { serializeDocumentJson } from './document-compact-json'
 import { targetBounds } from './export'
-import { VectorEngine } from './generated/design-kernel/design_kernel'
-import { initializeKernelModule } from './kernel/module'
+import { initializeKernelModule, kernelModuleShareDescriptor, renderRegionPngSync } from './kernel/module'
+import { postKernelModuleShare } from './kernel/module-sharing'
 import type { DesignDocument } from './model'
 import type { HomeEntry } from './local-home-source'
+import type { HomeArtboardPreviewReply, HomeArtboardPreviewRequest } from './home-artboard-preview-worker'
 
 const MAX_EDGE = 480
 const CACHE_LIMIT = 48
@@ -71,9 +73,61 @@ function previewScale(width: number, height: number) {
   return Math.max(0.05, Math.min(1, Math.round((MAX_EDGE / edge) * 100) / 100))
 }
 
-/** One CPU PNG of the first artboard. This uses the software engine directly so a
- * closed native-preparation process cannot block the home grid. Callers must
- * not do this while listing. */
+let previewWorkerSequence = 0
+function renderInWorker(documentJson: string, requestJson: string, signal?: AbortSignal): Promise<Uint8Array | undefined> {
+  if (signal?.aborted) return Promise.resolve(undefined)
+  return new Promise(resolve => {
+    const id = `home-preview-${++previewWorkerSequence}-${Date.now()}`
+    let worker: Worker | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let settled = false
+    const finish = (bytes?: Uint8Array) => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      if (worker) {
+        worker.onmessage = null
+        worker.onerror = null
+        worker.onmessageerror = null
+        worker.terminate()
+      }
+      resolve(bytes)
+    }
+    const abort = () => finish(undefined)
+    signal?.addEventListener('abort', abort, { once: true })
+    try {
+      worker = new Worker(new URL('./home-artboard-preview-worker.ts', import.meta.url), { type: 'module' })
+      worker.onmessage = event => {
+        const reply = event.data as HomeArtboardPreviewReply
+        if (!reply || reply.protocol !== 1 || reply.id !== id) return
+        if (reply.error !== undefined || !reply.bytes) { finish(undefined); return }
+        finish(new Uint8Array(reply.bytes))
+      }
+      worker.onerror = event => { event.preventDefault(); finish(undefined) }
+      worker.onmessageerror = () => finish(undefined)
+      timer = setTimeout(() => finish(undefined), 120_000)
+      postKernelModuleShare(worker, kernelModuleShareDescriptor())
+      const request: HomeArtboardPreviewRequest = {
+        protocol: 1, id, documentJson, requestJson, memoryBytes: documentCapacity().memoryBytes,
+      }
+      worker.postMessage(request)
+    } catch (error) {
+      void error
+      finish(undefined)
+    }
+  })
+}
+
+async function renderWithKernel(documentJson: string, requestJson: string, signal?: AbortSignal): Promise<Uint8Array | undefined> {
+  await initializeKernelModule()
+  if (signal?.aborted) return
+  return renderRegionPngSync(documentJson, requestJson)
+}
+
+/** One CPU PNG of the first artboard. The Electron renderer runs the software
+ * engine in a one-shot worker so workspace thumbnails cannot block the main
+ * thread; hosts without Worker retain the direct software fallback. */
 export async function renderHomeArtboardPreview(document: DesignDocument, signal?: AbortSignal): Promise<Blob | undefined> {
   const target = homeArtboardTarget(document)
   if (!target || signal?.aborted) return
@@ -83,22 +137,19 @@ export async function renderHomeArtboardPreview(document: DesignDocument, signal
   const bounds = targetBounds(document, target.pageId, exportTarget)
   if (!(bounds.width > 0) || !(bounds.height > 0)) return
   const scale = previewScale(bounds.width, bounds.height)
-  const engine = new VectorEngine()
-  try {
-    engine.load_document(serializeDocumentJson(document))
-    const rendered = engine.render_region_png(JSON.stringify({
-      pageId: target.pageId,
-      bounds,
-      scale,
-      rasterProfile: document.rasterProfile ?? 'analytic',
-      ...(target.nodeId ? { nodeIds: [target.nodeId] } : {}),
-    }))
-    const bytes = rendered instanceof Uint8Array ? rendered : new Uint8Array(rendered)
-    if (signal?.aborted || bytes.byteLength < 32 || bytes.byteLength > 1_048_576) return
-    return new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' })
-  } finally {
-    engine.free()
-  }
+  const documentJson = serializeDocumentJson(document)
+  const requestJson = JSON.stringify({
+    pageId: target.pageId,
+    bounds,
+    scale,
+    rasterProfile: document.rasterProfile ?? 'analytic',
+    ...(target.nodeId ? { nodeIds: [target.nodeId] } : {}),
+  })
+  const bytes = typeof Worker === 'function'
+    ? await renderInWorker(documentJson, requestJson, signal)
+    : await renderWithKernel(documentJson, requestJson, signal)
+  if (!bytes || signal?.aborted || bytes.byteLength < 32 || bytes.byteLength > 1_048_576) return
+  return new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' })
 }
 
 export async function loadHomeArtboardPreview(entry: Pick<HomeEntry, 'id' | 'revision'>, read: () => Promise<DesignDocument | undefined>, signal?: AbortSignal) {

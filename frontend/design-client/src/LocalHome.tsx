@@ -315,25 +315,30 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   // that work while kernel/editor startup is still on the first-frame path.
   if(!ready||!latest.current.preview||section==='templates'||section==='libraries')return
   let cancelled=false
+  let pumping=false
   const entries=ordered.slice(0,PREVIEW_LIMIT)
   const settled=()=>entries.every(entry=>{
    const key=`${entry.id}:${entry.revision}`
    return previewSeen.current.has(key)||(previewAttempts.current.get(key)||0)>=8
   })
   const pump=async()=>{
-   const preview=latest.current.preview
-   if(!preview||cancelled)return
-   for(const entry of entries){
-    if(cancelled)return
-    const key=`${entry.id}:${entry.revision}`
-    if(previewSeen.current.has(key)||(previewAttempts.current.get(key)||0)>=8)continue
-    previewAttempts.current.set(key,(previewAttempts.current.get(key)||0)+1)
-    const url=await preview(entry).catch(()=>undefined)
-    if(cancelled||!url)continue
-    previewSeen.current.add(key)
-    if(alive.current)setPreviews(current=>({...current,[key]:url}))
-   }
-   if(!cancelled&&settled())clearInterval(interval)
+   if(pumping)return
+   pumping=true
+   try{
+    const preview=latest.current.preview
+    if(!preview||cancelled)return
+    for(const entry of entries){
+     if(cancelled)return
+     const key=`${entry.id}:${entry.revision}`
+     if(previewSeen.current.has(key)||(previewAttempts.current.get(key)||0)>=8)continue
+     previewAttempts.current.set(key,(previewAttempts.current.get(key)||0)+1)
+     const url=await preview(entry).catch(()=>undefined)
+     if(cancelled||!url)continue
+     previewSeen.current.add(key)
+     if(alive.current)setPreviews(current=>({...current,[key]:url}))
+    }
+    if(!cancelled&&settled())clearInterval(interval)
+   }finally{pumping=false}
   }
   const timer=setTimeout(()=>{void pump()},300)
   const interval=setInterval(()=>{void pump()},2000)

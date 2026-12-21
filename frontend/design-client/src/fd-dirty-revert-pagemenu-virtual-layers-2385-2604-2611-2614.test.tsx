@@ -630,6 +630,7 @@ describe('#2614: 3,060-layer virtual scroll tabindex=0 keyboard reachability, co
     Object.defineProperty(listEl, 'scrollTop', { value: 76000, writable: true, configurable: true })
     await act(async () => {
       listEl.dispatchEvent(new Event('scroll', { bubbles: true }))
+      await new Promise(resolve => setTimeout(resolve, 0))
     })
 
     const renderedAfterScroll = listEl.querySelectorAll<HTMLElement>('[role="treeitem"]')

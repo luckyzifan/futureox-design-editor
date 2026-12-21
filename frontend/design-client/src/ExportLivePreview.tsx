@@ -4,6 +4,7 @@ import type { ExportTarget } from './export-metadata'
 import { buildPreviewDragExportFile, deliverExportDrag } from './export-drag'
 import { presentExportError } from './export-error-text'
 import { exportPixelSize, previewRasterScale } from './export-pixel-size'
+import { EXPORT_PREVIEW_DEBOUNCE_MS } from './export-preview-debounce'
 import type { DesignDocument } from './model'
 
 export function ExportLivePreview({
@@ -41,55 +42,58 @@ export function ExportLivePreview({
     setSize(null)
     setSrc('')
     setNote('')
-    void (async () => {
-      try {
-        const exportModule = await import('./export')
-        if (abort.signal.aborted || !('rasterExportBounds' in exportModule)) return
-        const { rasterExportBounds } = exportModule
-        if (typeof rasterExportBounds !== 'function') return
-        const bounds = rasterExportBounds(doc, pageId, target, format)
-        const pixels = exportPixelSize(bounds, scale)
-        if (abort.signal.aborted) return
-        setSize(pixels)
-        if (
-          import.meta.env.MODE === 'test' &&
-          (typeof Worker === 'undefined' || typeof FileReader === 'undefined')
-        ) {
-          return
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const exportModule = await import('./export')
+          if (abort.signal.aborted || !('rasterExportBounds' in exportModule)) return
+          const { rasterExportBounds } = exportModule
+          if (typeof rasterExportBounds !== 'function') return
+          const bounds = rasterExportBounds(doc, pageId, target, format)
+          const pixels = exportPixelSize(bounds, scale)
+          if (abort.signal.aborted) return
+          setSize(pixels)
+          if (
+            import.meta.env.MODE === 'test' &&
+            (typeof Worker === 'undefined' || typeof FileReader === 'undefined')
+          ) {
+            return
+          }
+          if (!('exportImage' in exportModule)) return
+          const { exportImage } = exportModule
+          if (typeof exportImage !== 'function') return
+          const fitted = previewRasterScale(bounds)
+          if (fitted === undefined) {
+            setNote(label('导出区域过大，已跳过实时缩略图预览。', 'Export area is too large for a live thumbnail preview.'))
+            return
+          }
+          const previewScale = Math.min(scale, fitted)
+          const output = colorSpace && colorToneMap
+            ? { space: colorSpace, toneMap: colorToneMap }
+            : undefined
+          const image = await exportImage(
+            doc,
+            pageId,
+            previewFormat,
+            previewScale,
+            output,
+            abort.signal,
+            target,
+            previewQuality,
+          )
+          if (abort.signal.aborted) return
+          reader = new FileReader()
+          reader.onload = () => {
+            if (!abort.signal.aborted && typeof reader?.result === 'string') setSrc(reader.result)
+          }
+          reader.readAsDataURL(image.blob)
+        } catch (error) {
+          if (!abort.signal.aborted) setNote(error instanceof Error ? error.message : String(error))
         }
-        if (!('exportImage' in exportModule)) return
-        const { exportImage } = exportModule
-        if (typeof exportImage !== 'function') return
-        const fitted = previewRasterScale(bounds)
-        if (fitted === undefined) {
-          setNote(label('导出区域过大，已跳过实时缩略图预览。', 'Export area is too large for a live thumbnail preview.'))
-          return
-        }
-        const previewScale = Math.min(scale, fitted)
-        const output = colorSpace && colorToneMap
-          ? { space: colorSpace, toneMap: colorToneMap }
-          : undefined
-        const image = await exportImage(
-          doc,
-          pageId,
-          previewFormat,
-          previewScale,
-          output,
-          abort.signal,
-          target,
-          previewQuality,
-        )
-        if (abort.signal.aborted) return
-        reader = new FileReader()
-        reader.onload = () => {
-          if (!abort.signal.aborted && typeof reader?.result === 'string') setSrc(reader.result)
-        }
-        reader.readAsDataURL(image.blob)
-      } catch (error) {
-        if (!abort.signal.aborted) setNote(error instanceof Error ? error.message : String(error))
-      }
-    })()
+      })()
+    }, EXPORT_PREVIEW_DEBOUNCE_MS)
     return () => {
+      clearTimeout(timer)
       abort.abort()
       reader?.abort()
     }
