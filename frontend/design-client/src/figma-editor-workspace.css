@@ -438,9 +438,12 @@
   box-shadow: none;
 }
 .editor-shell[data-ui-mode="figma"] .properties-zoom details > summary {
-  color: var(--workspace-text);
+  color: #5d6673;
   font-variant-numeric: tabular-nums;
   border-radius: 6px;
+}
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .properties-zoom details > summary {
+  color: var(--workspace-muted);
 }
 .editor-shell[data-ui-mode="figma"] .properties-zoom details > summary:hover {
   background: var(--workspace-field);

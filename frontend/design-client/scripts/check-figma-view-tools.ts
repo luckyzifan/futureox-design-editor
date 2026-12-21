@@ -1,5 +1,6 @@
-/** Headed layout measurement for the Figma hand/zoom group above the bottom pill.
- *  DOM presence is not a pass: the control center must hit itself at 1440×960, 1440×600 and 1000×640. */
+/** Headed layout measurement for the Figma hand group above the bottom pill and
+ *  the zoom entry at the top-right of the right sidebar (header fallback when collapsed).
+ *  DOM presence is not a pass: control centers must hit themselves at 1440×960, 1440×600 and 1000×640. */
 import { chromium, expect, type Browser, type Page } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -27,6 +28,9 @@ type Probe = {
   zoomOk: boolean
   aboveCount: number
   zoomInInspector: boolean
+  zoomInHeader: boolean
+  zoomInViewTools: boolean
+  zoomTopRight: boolean
   panels: { left: number; right: number }
 }
 
@@ -129,6 +133,15 @@ try {
     })
     const handHit = hitOf(hand)
     const zoomHit = hitOf(zoom)
+    const tabs = zoom.closest<HTMLElement>('.properties-tabs')
+    const tabButtons = tabs?.querySelector<HTMLElement>('.properties-tab-buttons')
+    const tabsBox = tabs?.getBoundingClientRect()
+    const buttonsBox = tabButtons?.getBoundingClientRect()
+    const zoomBox = zoom.getBoundingClientRect()
+    const zoomTopRight = !!tabsBox && !!buttonsBox &&
+      zoomBox.left >= buttonsBox.right - 1 &&
+      Math.abs(zoomBox.right - tabsBox.right) <= 24 &&
+      zoomBox.top >= tabsBox.top - 1 && zoomBox.bottom <= tabsBox.bottom + 1
     return {
       dpr: window.devicePixelRatio,
       viewport: { w: window.innerWidth, h: window.innerHeight },
@@ -143,7 +156,10 @@ try {
       handOk: handHit.ok,
       zoomOk: zoomHit.ok,
       aboveCount: buttons.length,
-      zoomInInspector: !!zoom.closest('.properties-tabs,.properties-zoom'),
+      zoomInInspector: !!zoom.closest('.properties-tabs'),
+      zoomInHeader: !!zoom.closest('.editor-header'),
+      zoomInViewTools: !!zoom.closest('[data-testid="figma-view-tools"]'),
+      zoomTopRight,
       panels: {
         left: document.querySelector('.adaptive-layers-shell')?.getBoundingClientRect().width || 0,
         right: document.querySelector('.properties-workspace')?.getBoundingClientRect().width || 0,
@@ -159,17 +175,44 @@ try {
     await expect.poll(async () => page!.locator('.editor-shell').getAttribute('data-ui-mode')).toBe('figma')
     const rightToggle = page.locator('.canvas-panel-toggle.right')
     if (await rightToggle.getAttribute('aria-expanded') === 'false') await rightToggle.click()
-    await expect(page.locator('[data-testid="figma-view-tools"] [data-testid="zoom-readout"]')).toBeVisible()
+    await expect(page.locator('.properties-tabs [data-testid="zoom-readout"]')).toBeVisible()
     const expanded = await measure()
-    if (!('pill' in expanded) || expanded.pill.h > 70 || expanded.zoomInInspector || !expanded.handOk || !expanded.zoomOk ||
-        [expanded.hand, expanded.zoom].some(box => {
+    if (!('pill' in expanded) || expanded.pill.h > 70 || !expanded.zoomInInspector || !expanded.zoomTopRight ||
+        expanded.zoomInHeader || expanded.zoomInViewTools || !expanded.handOk || !expanded.zoomOk ||
+        !insideViewport(expanded.zoom, size.width, size.height) ||
+        !insideViewport(expanded.hand, size.width, size.height) ||
+        expanded.hand.x >= expanded.pill.x + expanded.pill.w || expanded.hand.x + expanded.hand.w <= expanded.pill.x ||
+        [expanded.hand].some(box => {
           const gap = expanded.pill.y - box.y - box.h
-          return gap < 4 || gap > 20 || !insideViewport(box, size.width, size.height) ||
-            box.x >= expanded.pill.x + expanded.pill.w || box.x + box.w <= expanded.pill.x
-        })) failures.push(`${size.width}x${size.height} navigation misplaced or covered with inspector open`)
+          return gap < 4 || gap > 20
+        })) failures.push(`${size.width}x${size.height} navigation misplaced or covered with inspector open: ${JSON.stringify(expanded)}`)
+    let zoomClicks: Record<string, string> = {}
+    try {
+      await page.getByTestId('zoom-readout').click({ timeout: 5_000 })
+      const dockedMenu = page.locator('.properties-zoom .view-menu-body')
+      await expect(dockedMenu).toBeVisible()
+      const dockedBox = await dockedMenu.evaluate(element => {
+        const rect = element.getBoundingClientRect()
+        return { x: +rect.x.toFixed(2), y: +rect.y.toFixed(2), w: +rect.width.toFixed(2), h: +rect.height.toFixed(2) }
+      })
+      if (!insideViewport(dockedBox, size.width, size.height)) failures.push(`${size.width}x${size.height} docked zoom menu clipped ${JSON.stringify(dockedBox)}`)
+      const preset = dockedMenu.getByRole('button', { name: '缩放到 100%', exact: true })
+      const presetHit = await preset.evaluate(element => {
+        const rect = element.getBoundingClientRect()
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+        return !!hit && (hit === element || element.contains(hit))
+      })
+      if (!presetHit) failures.push(`${size.width}x${size.height} docked zoom preset center is covered`)
+      else zoomClicks = { docked: 'menu' }
+      await page.keyboard.press('Escape')
+      await expect(dockedMenu).toBeHidden()
+    } catch (error) {
+      failures.push(`${size.width}x${size.height} docked zoom menu: ${String(error).split('\n')[0]}`)
+      await page.keyboard.press('Escape').catch(() => undefined)
+    }
     await rightToggle.click()
     await expect(rightToggle).toHaveAttribute('aria-expanded', 'false')
-    await expect(page.locator('[data-testid="figma-view-tools"] [data-testid="zoom-readout"]')).toBeVisible()
+    await expect(page.locator('.editor-header .properties-zoom [data-testid="zoom-readout"]')).toBeVisible()
     const hit = await measure() as Probe | { missing: Record<string, boolean> }
     if (!('pill' in hit)) {
       failures.push(`${size.width}x${size.height} missing ${JSON.stringify(hit)}`)
@@ -189,6 +232,7 @@ try {
     for (const [name, box] of [['hand', hit.hand], ['zoom', hit.zoom]] as const) {
       if (!insideViewport(box, size.width, size.height)) problems.push(`${name} outside ${JSON.stringify(box)}`)
       if (intersects(box, pill)) problems.push(`${name} intersects pill`)
+      if (name === 'zoom') continue
       const space = gap(box)
       if (space < 4 || space > 20) problems.push(`${name} gap ${space}`)
       if (pill.y - box.y > 80) problems.push(`${name} farther than 80px`)
@@ -197,7 +241,7 @@ try {
     if (!hit.handOk) problems.push(`hand hit ${hit.handHit}`)
     if (!hit.zoomOk) problems.push(`zoom hit ${hit.zoomHit}`)
     if (hit.aboveCount < 1) problems.push(`above count ${hit.aboveCount}`)
-    if (hit.zoomInInspector) problems.push('zoom still in inspector')
+    if (!hit.zoomInHeader || hit.zoomInInspector || hit.zoomInViewTools) problems.push(`zoom not in header fallback inspector=${hit.zoomInInspector} viewTools=${hit.zoomInViewTools}`)
     if (!/%$/.test(hit.zoomText)) problems.push(`zoom text ${hit.zoomText}`)
     if (hit.panels.right > 4) problems.push(`inspector not collapsed ${hit.panels.right}`)
     const shot = join(output, `figma-${size.width}x${size.height}.png`)
@@ -209,22 +253,21 @@ try {
         await page.locator('[data-testid="figma-view-tools"] > button').click({ timeout: 5_000 })
         await expect(page.locator('[data-testid="figma-view-tools"] > button')).toHaveAttribute('aria-pressed', 'true')
         clicks.hand = 'pressed'
-        await page.getByTestId('zoom-readout').click({ timeout: 5_000 })
-        const menuLocator = page.locator('.figma-view-tools .view-menu-body')
+        await page.locator('.editor-header .properties-zoom [data-testid="zoom-readout"]').click({ timeout: 5_000 })
+        const menuLocator = page.locator('.editor-header .properties-zoom .view-menu-body')
         await expect(menuLocator).toBeVisible()
         menu = await menuLocator.evaluate(element => {
           const rect = element.getBoundingClientRect()
           return { x: +rect.x.toFixed(2), y: +rect.y.toFixed(2), w: +rect.width.toFixed(2), h: +rect.height.toFixed(2) }
         })
         if (!insideViewport(menu, size.width, size.height)) problems.push(`menu clipped ${JSON.stringify(menu)}`)
-        if (menu.y + menu.h > pill.y + 0.5) problems.push(`menu opens into the pill ${menu.y + menu.h} > ${pill.y}`)
         const preset = menuLocator.getByRole('button', { name: '缩放到 100%', exact: true })
         const presetHit = await preset.evaluate(element => {
           const rect = element.getBoundingClientRect()
           const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
           return !!hit && (hit === element || element.contains(hit))
         })
-        if (!presetHit) problems.push('zoom preset center is covered')
+        if (!presetHit) problems.push('header zoom preset center is covered')
         else clicks.zoom = 'menu'
         await page.keyboard.press('Escape')
         await expect(menuLocator).toBeHidden()
@@ -236,7 +279,7 @@ try {
     }
     await rightToggle.click()
     await expect(rightToggle).toHaveAttribute('aria-expanded', 'true')
-    await expect(page.locator('[data-testid="figma-view-tools"] [data-testid="zoom-readout"]')).toBeVisible()
+    await expect(page.locator('.properties-tabs [data-testid="zoom-readout"]')).toBeVisible()
     await page.getByRole('button', { name: 'Sketch', exact: true }).click()
     await expect.poll(async () => page!.locator('.editor-shell').getAttribute('data-ui-mode')).toBe('sketch')
     const sketch = await page.evaluate(() => {
