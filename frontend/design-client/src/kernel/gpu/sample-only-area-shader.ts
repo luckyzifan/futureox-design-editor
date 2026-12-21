@@ -16,10 +16,10 @@ fn cvFetch(index:u32)->vec4<f32>{return curves[u32(params.values[9].x)+index];}
 }
 fn sampleCoverageSparse(pixel:vec2<i32>,index:u32)->f32{
  let header:vec4<f32>=cvFetch(0u);
- if(header.x==4.||header.x==5.){return sampleCoverage(pixel,index);}
+ if(header.x==4.||header.x==5.){return sampleCoverageWithHeader(pixel,index,header);}
  let record:vec4<f32>=cvFetch(u32(header.y)+u32(pixel.y)*4u+index);
  if(record.z==1.){return 1.;}
- return sampleCoverage(pixel,index);
+ return sampleCoverageWithHeader(pixel,index,header);
 }
 @fragment fn areaSampleFragmentSparse(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{
  let pixel=vec2<i32>(floor(p.xy))+vec2<i32>(params.values[10].xy);
@@ -37,10 +37,11 @@ struct AreaSamples {
  let outside=any(pixel<vec2<i32>(0))||any(pixel>=vec2<i32>(params.values[10].zw));
  var out:AreaSamples;
  if(outside){return out;}
- out.phase0=vec4<f32>(sampleCoverage(pixel,0u));
- out.phase1=vec4<f32>(sampleCoverage(pixel,1u));
- out.phase2=vec4<f32>(sampleCoverage(pixel,2u));
- out.phase3=vec4<f32>(sampleCoverage(pixel,3u));
+ let header:vec4<f32>=cvFetch(0u);
+ out.phase0=vec4<f32>(sampleCoverageWithHeader(pixel,0u,header));
+ out.phase1=vec4<f32>(sampleCoverageWithHeader(pixel,1u,header));
+ out.phase2=vec4<f32>(sampleCoverageWithHeader(pixel,2u,header));
+ out.phase3=vec4<f32>(sampleCoverageWithHeader(pixel,3u,header));
  return out;
 }
 @fragment fn areaSamplesFragmentSparse(@builtin(position) p:vec4<f32>)->AreaSamples {
