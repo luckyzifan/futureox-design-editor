@@ -106,6 +106,8 @@ export type Keyframe = {
 export type AnimationTrack = {
   nodeId: string
   keyframes: Keyframe[]
+  /** Semantic authored whole-pose keyframes preserved while property channels bake composite frames into `keyframes`. */
+  authoredKeyframes?: Keyframe[]
   rotationTurns: number
   /** Optional independent per-property keyframe channels (staggered times & per-segment easings). */
   properties?: PropertyTrackMap
@@ -850,14 +852,44 @@ function sampleKeyframesPoseWithProgress(
   return { pose: cloneValue(last.value), pathProgress: 1 }
 }
 
+function copySemanticKeyframe(key: Keyframe): Keyframe {
+  const copy: Keyframe = {
+    timeMs: key.timeMs,
+    value: cloneValue(key.value),
+    easing: cloneValue(key.easing),
+  }
+  if (key.property) copy.property = key.property
+  if (key.properties) copy.properties = [...key.properties]
+  return copy
+}
+
+function hasActivePropertyChannels(track: AnimationTrack): boolean {
+  return ANIMATION_PROPERTY_CHANNELS.some((ch) => (track.properties?.[ch]?.length ?? 0) > 0)
+}
+
+/** Returns the authored whole-pose keyframes, excluding synthetic baked composite samples. */
+export function semanticTrackKeyframes(track: AnimationTrack): Keyframe[] {
+  if (track.authoredKeyframes?.length) return track.authoredKeyframes
+  const authored = track.keyframes.filter((k) => !k.baked)
+  return authored.length ? authored : track.keyframes
+}
+
+function ensureAuthoredKeyframes(track: AnimationTrack): Keyframe[] {
+  if (!track.authoredKeyframes?.length) {
+    const authored = track.keyframes.filter((k) => !k.baked)
+    const base = authored.length ? authored : track.keyframes.slice(0, 1)
+    track.authoredKeyframes = base.map(copySemanticKeyframe)
+  }
+  return track.authoredKeyframes
+}
+
 /**
  * Evaluates a track's effective Pose at `timeMs`, evaluating each independent
  * property channel in `track.properties` using its own keyframe times and
  * per-segment easings without clobbering unrelated properties.
  */
 export function sampleTrackPose(track: AnimationTrack, timeMs: number): Pose {
-  const authored = track.keyframes.filter((k) => !k.baked)
-  const baseKeys = authored.length ? authored : track.keyframes
+  const baseKeys = semanticTrackKeyframes(track)
   const { pose: result, pathProgress } = sampleKeyframesPoseWithProgress(baseKeys, timeMs, track.rotationTurns)
   if (track.properties) {
     for (const channel of ANIMATION_PROPERTY_CHANNELS) {
@@ -900,24 +932,34 @@ const MAX_COMPOSITE_KEYFRAMES = 240
  * while respecting Rust's unique-increasing-time and <=256-keyframe invariants.
  */
 export function syncTrackCompositeKeyframes(track: AnimationTrack, durationMs: number) {
-  if (!track.properties) return
   const activeChannels = ANIMATION_PROPERTY_CHANNELS.filter(
     (ch) => (track.properties?.[ch]?.length ?? 0) > 0,
   )
   if (!activeChannels.length) {
     delete track.properties
+    if (track.authoredKeyframes) {
+      track.keyframes = track.authoredKeyframes.map(copySemanticKeyframe)
+      delete track.authoredKeyframes
+    } else if (track.keyframes.some((k) => k.baked)) {
+      const cleaned = track.keyframes.filter((k) => !k.baked).map(copySemanticKeyframe)
+      if (cleaned.length) track.keyframes = cleaned
+    }
     return
   }
-  const authored = track.keyframes.filter((k) => !k.baked)
-  const baseKeys = authored.length ? authored : track.keyframes.slice(0, 1)
-  if (!baseKeys.length) return
+  const baseKeys = ensureAuthoredKeyframes(track)
+  if (!baseKeys.length) {
+    track.keyframes = []
+    return
+  }
   const authoredByTime = new Map<number, Keyframe>()
   for (const k of baseKeys) authoredByTime.set(k.timeMs, k)
 
   const anchorSet = new Set<number>()
   for (const k of baseKeys) anchorSet.add(Math.min(Math.max(k.timeMs, 0), durationMs))
   for (const ch of activeChannels) {
-    for (const pk of track.properties[ch]!) {
+    const keys = track.properties?.[ch]
+    if (!keys) continue
+    for (const pk of keys) {
       anchorSet.add(Math.min(Math.max(pk.timeMs, 0), durationMs))
     }
   }
@@ -934,7 +976,8 @@ export function syncTrackCompositeKeyframes(track: AnimationTrack, durationMs: n
     if (span <= 0) continue
     const spanningChannels: Array<{ ch: AnimationPropertyChannel; easing: Easing; exact: boolean }> = []
     for (const ch of activeChannels) {
-      const list = track.properties[ch]!
+      const list = track.properties?.[ch]
+      if (!list) continue
       for (let j = 0; j < list.length - 1; j++) {
         if (list[j].timeMs <= t0 && list[j + 1].timeMs >= t1) {
           spanningChannels.push({
@@ -1104,12 +1147,14 @@ export function recordKeyframe(
       }
       clip.tracks.push(track)
     }
-    const key: Keyframe = { timeMs, value: pose(doc.nodes[nodeId]), easing: cloneValue(easing) },
-      at = track.keyframes.findIndex((k) => k.timeMs === timeMs)
-    if (at < 0) track.keyframes.push(key)
-    else track.keyframes[at] = key
-    track.keyframes.sort((a, b) => a.timeMs - b.timeMs)
-    if (track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
+    const key: Keyframe = { timeMs, value: pose(doc.nodes[nodeId]), easing: cloneValue(easing) }
+    const propertiesActive = hasActivePropertyChannels(track)
+    const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
+    const at = list.findIndex((k) => k.timeMs === timeMs)
+    if (at < 0) list.push(key)
+    else list[at] = key
+    list.sort((a, b) => a.timeMs - b.timeMs)
+    if (propertiesActive || track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
   }
   promoteLayoutSpacingSchema(doc)
 }
@@ -1187,6 +1232,49 @@ export function removePropertyKeyframeAt<C extends AnimationPropertyChannel>(
   return true
 }
 
+/** Moves a semantic whole-pose keyframe while preserving any active property channels. */
+export function moveTrackKeyframeTime(
+  track: AnimationTrack,
+  index: number,
+  timeMs: number,
+  durationMs: number,
+): boolean {
+  const propertiesActive = hasActivePropertyChannels(track)
+  const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
+  if (index < 0 || index >= list.length) return false
+  if (list.some((k, i) => i !== index && k.timeMs === timeMs)) return false
+  const moved = moveKeyframeTime(list, index, timeMs)
+  if (moved === list) return false
+  if (propertiesActive) {
+    track.authoredKeyframes = moved
+    syncTrackCompositeKeyframes(track, durationMs)
+  } else {
+    track.keyframes = moved
+    if (track.properties) syncTrackCompositeKeyframes(track, durationMs)
+  }
+  return true
+}
+
+/** Removes a semantic whole-pose keyframe while preserving any active property channels. */
+export function removeTrackKeyframeAt(
+  track: AnimationTrack,
+  index: number,
+  durationMs: number,
+): boolean {
+  const propertiesActive = hasActivePropertyChannels(track)
+  const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
+  if (index < 0 || index >= list.length) return false
+  const remaining = removeKeyframeAt(list, index)
+  if (propertiesActive) {
+    track.authoredKeyframes = remaining
+    syncTrackCompositeKeyframes(track, durationMs)
+  } else {
+    track.keyframes = remaining
+    if (track.properties) syncTrackCompositeKeyframes(track, durationMs)
+  }
+  return true
+}
+
 /**
  * Updates easing on ONLY the single selected keyframe segment (either a
  * whole-Pose keyframe or a specific property-channel keyframe).
@@ -1208,11 +1296,13 @@ export function setKeyframeEasing(
     syncTrackCompositeKeyframes(track, clip.durationMs)
     return true
   }
-  const target = track.keyframes.find((k) => k.timeMs === timeMs && !k.baked) ??
-    track.keyframes.find((k) => k.timeMs === timeMs)
+  const propertiesActive = hasActivePropertyChannels(track)
+  const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
+  const target = list.find((k) => k.timeMs === timeMs && !k.baked) ??
+    list.find((k) => k.timeMs === timeMs)
   if (!target) return false
   target.easing = cloneValue(easing)
-  if (track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
+  if (propertiesActive || track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
   return true
 }
 
@@ -1237,12 +1327,14 @@ export function setTrackEasing(
       syncTrackCompositeKeyframes(track, clip.durationMs)
       continue
     }
-    for (const k of track.keyframes) {
+    const propertiesActive = hasActivePropertyChannels(track)
+    const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
+    for (const k of list) {
       if (k.baked) continue
       k.easing = cloneValue(easing)
       updated += 1
     }
-    if (track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
+    if (propertiesActive || track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
   }
   return updated
 }
@@ -1252,6 +1344,7 @@ export function scaleClipDuration(clip: AnimationClip, nextDurationMs: number) {
   if (!Number.isFinite(nextDurationMs) || nextDurationMs < 1 || nextDurationMs > 600000) return
   const ratio = nextDurationMs / clip.durationMs
   for (const track of clip.tracks) {
+    if (track.authoredKeyframes) for (const k of track.authoredKeyframes) k.timeMs = k.timeMs * ratio
     for (const k of track.keyframes) k.timeMs = k.timeMs * ratio
     if (track.properties) {
       for (const ch of ANIMATION_PROPERTY_CHANNELS) {
@@ -1385,9 +1478,12 @@ export function duplicateKeyframeAt(
   durationMs: number,
   channel?: AnimationPropertyChannel,
 ): number | null {
+  const propertiesActive = !channel && hasActivePropertyChannels(track)
   const list = channel
     ? (track.properties?.[channel] as Array<{ timeMs: number; value: unknown; easing: Easing }> | undefined)
-    : track.keyframes
+    : propertiesActive
+      ? ensureAuthoredKeyframes(track)
+      : track.keyframes
   if (!list || index < 0 || index >= list.length || durationMs <= 0) return null
   const source = list[index]
   const occupied = new Set(list.map((k) => k.timeMs))
@@ -1414,6 +1510,9 @@ export function duplicateKeyframeAt(
     const nextList = [...(track.properties[channel] as Array<{ timeMs: number; value: unknown; easing: Easing }>), copy]
       .sort((a, b) => a.timeMs - b.timeMs)
     ;(track.properties as Record<string, unknown>)[channel] = nextList
+    syncTrackCompositeKeyframes(track, durationMs)
+  } else if (propertiesActive) {
+    track.authoredKeyframes = [...ensureAuthoredKeyframes(track), copy as Keyframe].sort((a, b) => a.timeMs - b.timeMs)
     syncTrackCompositeKeyframes(track, durationMs)
   } else {
     track.keyframes = [...track.keyframes, copy as Keyframe].sort((a, b) => a.timeMs - b.timeMs)
@@ -1503,7 +1602,7 @@ export function sampleTrackNumericGraph(
   const propKeys = propChannel ? track.properties?.[propChannel] : undefined
   const rawKeys = propKeys?.length
     ? propKeys.map((pk) => ({ timeMs: pk.timeMs, easing: pk.easing }))
-    : track.keyframes.filter((k) => !k.baked).map((k) => ({ timeMs: k.timeMs, easing: k.easing }))
+    : semanticTrackKeyframes(track).map((k) => ({ timeMs: k.timeMs, easing: k.easing }))
   const keyframes = rawKeys.map((k) => ({
     timeMs: k.timeMs,
     value: readNumericGraphValue(sampleTrackPose(track, k.timeMs), channel),

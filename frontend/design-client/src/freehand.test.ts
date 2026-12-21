@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { beforeAll, test, expect } from 'vitest'
 import { readFile } from 'node:fs/promises'
-import { initializePicking, kernelHit } from './kernel/picking'
+import { initializePicking, kernelHit, kernelStrokePaths } from './kernel/picking'
 import { PencilInput, freehandNode, fitFreehand, defaultPencil, defaultBrush } from './freehand'
 import { blank, node, uid, validateDocument } from './model'
 import { Editor } from './engine'
@@ -259,6 +259,44 @@ test('packed binary WASM freehand ABI matches freehand_json across large strokes
   const dot = [{ x: 42.5, y: -17.25, pressure: 0.65 }]
   const expectedDot = JSON.parse(kernel.freehand_json(JSON.stringify({ samples: dot, tolerance: 0.8, pressureTolerance: 0.015 })))
   expect(fitFreehand(dot, 0.8)).toEqual(expectedDot)
+})
+
+test('#4491 pressure brush closed loops align the profile seam and stay stroke-only', () => {
+  const loop = Array.from({ length: 121 }, (_, index) => {
+    const angle = (index / 120) * Math.PI * 2
+    return { x: 50 + Math.cos(angle) * 40, y: 50 + Math.sin(angle) * 40, pressure: 0.2 + 0.6 * index / 120 }
+  })
+  const brush = freehandNode(uid(), loop, { ...defaultBrush(), width: 12, smoothing: 0.05 }, 1, 'brush', 'figma')
+  expect(brush.network!.edges.length).toBeGreaterThan(3)
+  const profile = brush.strokes[0].widthProfile!
+  expect(profile.length).toBeGreaterThan(1)
+  expect(profile[0].left).toBe(profile.at(-1)!.left)
+  expect(profile[0].right).toBe(profile.at(-1)!.right)
+  expect(brush.fills).toEqual([])
+  const doc = blank()
+  doc.nodes[brush.id] = brush
+  doc.pages[0].children = [brush.id]
+  expect(() => validateDocument(doc)).not.toThrow()
+  const editor = new Editor(blank())
+  try {
+    editor.addFreehand(brush)
+    expect(editor.state.doc.nodes[brush.id]).toBeDefined()
+    expect(editor.state.version).toBe(1)
+    expect(kernelStrokePaths(editor.state.doc.nodes[brush.id])[0]?.length ?? 0).toBeGreaterThan(0)
+  } finally { editor.dispose() }
+})
+
+test('#4491 marker and washi tape keep closed-loop paint while a basic brush does not fill', () => {
+  const loop = Array.from({ length: 121 }, (_, index) => {
+    const angle = (index / 120) * Math.PI * 2
+    return { x: 50 + Math.cos(angle) * 40, y: 50 + Math.sin(angle) * 40, pressure: 0.5 }
+  })
+  const marker = freehandNode(uid(), loop, { ...defaultBrush(), pressure: false, smoothing: 0.05 }, 1, 'marker', 'figma')
+  const tape = freehandNode(uid(), loop, { ...defaultBrush(), pressure: false, smoothing: 0.05 }, 1, 'washi-tape', 'figma')
+  expect(marker.fills).toHaveLength(1)
+  expect(tape.fills).toHaveLength(1)
+  const brush = freehandNode(uid(), loop, { ...defaultBrush(), pressure: false, smoothing: 0.05 }, 1, 'brush', 'figma')
+  expect(brush.fills).toEqual([])
 })
 
 test('freehand release nests into a multi-board frame with exact world geometry and rebased epoch', () => {

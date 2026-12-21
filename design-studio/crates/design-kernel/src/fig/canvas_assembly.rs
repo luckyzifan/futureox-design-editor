@@ -612,7 +612,7 @@ pub fn document_from_canvas_generated(
             canvases.push((position, id.clone()));
         } else {
             let mut node = if let Some((layer, regions)) =
-                importer.styled_mixed_vector(record, &mut untranslated)?
+                mixed_vector::styled_mixed_vector(&importer, record, &mut untranslated)?
             {
                 let children = children_of.entry(layer.id.clone()).or_default();
                 for (index, region) in regions.into_iter().enumerate() {

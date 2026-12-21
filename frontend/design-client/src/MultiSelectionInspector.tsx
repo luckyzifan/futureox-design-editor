@@ -8,6 +8,9 @@ import { resolveListedFace } from './font-catalog'
 import { installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
 import { ImportOwner } from './import-ownership'
 import { MultiStylePanel } from './MultiStylePanel'
+import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
+import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
+import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
 import { MultiSelectionExportPanel } from './MultiSelectionExportPanel'
 import { AppSelect } from './AppSelect'
 import {smartSelection,smartSpacing} from './smart-selection'
@@ -183,7 +186,12 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     // Read the current published snapshot when an edit commits, rather than
     // closing over the possibly older panel render or an evolving Immer draft.
     const units = propertyUnitReader(editor.state.doc)
-    editor.updateProperties(targets, node => change(node, units), label)
+    editor.updateProperties(targets, node => {
+      const styleEdit = sketch ? undefined : beginSharedStyleEdit(node)
+      change(node, units)
+      if (styleEdit) detachEditedSharedStyles(node, styleEdit)
+      pruneInvalidIndexedBindings(node)
+    }, label)
   }
   const metric = (field: SelectionMetric, input: number | string) => update('修改所选图层属性', (node, units) => {
     const resolved = field === 'rotation' || field === 'opacity' ? undefined : units(node.id)
@@ -445,9 +453,9 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         {sketch && <>{dimensions}{textSizing}</>}
       </section>
       {!sketch && <section className="layout-panel" data-property-section="layout">
-        <h3>{tr('布局')}<button type="button" disabled={structureDisabled}
+        <h3>{tr('布局')}<span className="inspector-heading-actions">{nodes.some(node => node.kind === 'frame') && <FigmaMultiSharedStylePicker editor={editor} nodes={nodes.filter(node => node.kind === 'frame')} field="layoutGrids" />}<button type="button" disabled={structureDisabled}
           aria-label={tr('添加自动布局')} title={tr('添加自动布局')}
-          onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></h3>
+          onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></span></h3>
         {dimensions}<MultiSelectionLayoutControls editor={editor} nodes={nodes} />{textSizing}
       </section>}
       </fieldset>
@@ -546,7 +554,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       {smart && !spacingBesideTidy && <section><h3>{tr("智能选择")}</h3>{spacingFields}</section>}
       <SelectionColorsPanel editor={editor} />
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}
-      {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}</h3>
+      {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}{!sketch && <FigmaMultiSharedStylePicker editor={editor} nodes={textNodes} field="textStyle" />}</h3>
         <SharedTextFontControl editor={editor} nodes={textNodes} />
         {textNodes.length >= 2 && (
           <label className="multi-edit-text-field">

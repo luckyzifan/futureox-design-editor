@@ -13,7 +13,7 @@ import { selectionErrorNotice } from './selection-error-messages'
 import { prepareBooleanCreate, applyBooleanCreate, booleanOperationLabel } from './commands/boolean-command'
 import { flattenEditableNetworks, flattenMixedOperands } from './commands/flatten-command'
 import { pastePlacementOffset } from './paste-placement'
-import { applyDuplication, prepareDuplication, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
+import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
 import { sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
@@ -67,7 +67,7 @@ import { canActivatePage, canDeletePage, firstRealPageId, pageCountWithoutDivide
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
 import { prepareSelectionScaleBake } from './selection-scale'
-import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
+import { autoLayoutInsertionParent, canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { appendDocument } from './append-document'
@@ -1310,9 +1310,9 @@ export class Editor {
     this.undoStack = result.undoDepth ? this.undoStack.slice(-result.undoDepth) : []
     this.redoStack = []
     const repeat = this.repeatedDuplicate
-    this.repeatedDuplicate = repeat && repeat.document === h.doc && repeat.session === this.sessionGeneration &&
-      repeat.revision === this.state.version && canContinueDuplication(h.doc, result.document, repeat)
-      ? { ...repeat, document: result.document, revision: this.state.version + 1 } : null
+    const continued = repeat && repeat.document === h.doc && repeat.session === this.sessionGeneration && repeat.revision === this.state.version
+      ? continueDuplication(h.doc, result.document, repeat) : null
+    this.repeatedDuplicate = repeat && continued ? { ...repeat, ...continued, document: result.document, revision: this.state.version + 1 } : null
     return result
   }
   /** Scene queries are synchronous. Reject an invalid spatial publication
@@ -2451,9 +2451,9 @@ export class Editor {
       this.redoStack = cachedHistory.redo
       this.historyCore = cachedHistory.core
     } else {
+      if (!restoreHistory) { const stale = this.tabHistories.get(doc.id); if (stale) { this.tabHistories.delete(doc.id); if (stale.core !== this.historyCore) stale.core.free() } }
       if (this.historyCore && this.historyCore !== cachedCore) this.historyCore.free()
-      this.undoStack = []
-      this.redoStack = []
+      this.undoStack = []; this.redoStack = []
       this.historyCore = null
     }
     this.transaction = null
@@ -2690,7 +2690,7 @@ export class Editor {
       excludedMask.set(id, result)
       return result
     }
-    let hovered: SceneEntry | undefined, hoverOwner: string | undefined
+    let hovered: SceneEntry | undefined, hoverOwner: string | undefined, frameFallback: SceneEntry | undefined
     const owner = (entry: SceneEntry) => entry.ancestors.find(id => d.nodes[id].kind === 'frame') ||
       (d.nodes[entry.id].kind === 'frame' ? entry.id :
         entry.ancestors.find(id => d.nodes[id].kind === 'section') || entry.ancestors[0] || entry.id)
@@ -2720,22 +2720,19 @@ export class Editor {
         if (ancestor && rendered.nodes[ancestor]) continue
       }
       let onTarget = kernelHitWorld(n, p, e.matrix, viewZoom)
-      if (!onTarget && shallowMaskGroup && n.mask &&
-          (n.opacity <= 0 || isEmptyLeafAlphaMask(n))) {
-        // An unlocked empty-alpha mask has no visible fill/stroke to hit, yet
-        // its mask group must stay reselectable from the canvas after a
-        // deselection. Fall back to its oriented box, keeping locked fixtures
-        // and mask-chain layers on their existing contracts.
-        onTarget = pointInContours(p, [boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
-          .map(point => apply(e.matrix, point))])
+      const localBoxHit = () => pointInContours(p, [boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(e.matrix, point))])
+      if (!onTarget && n.kind === 'frame' && !n.fills.some(paint => paint.visible) && !n.strokes.some(stroke => stroke.visible) && !n.network && !n.vectorGeometry && n.radii.every(radius => radius === 0) && n.smoothing === 0 && localBoxHit()) {
+        frameFallback ??= e
+        continue
       }
+      if (!onTarget && shallowMaskGroup && n.mask && (n.opacity <= 0 || isEmptyLeafAlphaMask(n))) onTarget = localBoxHit()
       if (!onTarget) continue
       if (priority === 'smallest') { hovered = e; hoverOwner ??= owner(e); continue }
       if (deep) return repeatSourceId(d, e.id)
       const candidate = shallowSelectionHit(d, this.state.selection, e.id, [...e.ancestors, e.id], parents)
       return repeatSourceId(d, live(candidate) ? candidate : e.id)
     }
-    return hovered ? repeatSourceId(d, hovered.id) : null
+    return hovered ? repeatSourceId(d, hovered.id) : frameFallback ? repeatSourceId(d, frameFallback.id) : null
   }
   add(
     kind: Kind,
@@ -2794,7 +2791,7 @@ export class Editor {
     }
     return this.change(label, doc => {
       const target = doc.nodes[id]
-      if (target.kind !== 'vector') Object.assign(target, pointNetworkPatch(target, network))
+      if (target.kind !== 'vector' || target.vectorGeometry) Object.assign(target, pointNetworkPatch(target, network))
       else target.network = network
       after?.(doc, target)
     },
@@ -3203,7 +3200,7 @@ export class Editor {
     const v = this.state.view,
       p = position || { x: (160 - v.x) / v.zoom, y: (140 - v.y) / v.zoom }
     this.change('插入组件实例', (d) => {
-      id = Components.insertInstance(d, componentId, this.state.page, p, parent)
+      id = Components.insertInstance(d, componentId, this.state.page, p, parent ?? autoLayoutInsertionParent(d, this.state.page, p, position ? undefined : this.state.selection))
       if (interfacePreference.getSnapshot().uiMode === 'sketch') {
         const set = Components.family(d, componentId)
         if (set) d.nodes[id].name = set.name
@@ -3564,12 +3561,9 @@ export class Editor {
         }, [plan.wrapper.id])
       }
       const section = kind === 'section'
-      if (section && uiMode !== 'sketch') return
       const plan = prepareSelectionWrap(base, this.state.selection, { fresh: true }, undefined, { stack: options.stack, section })
-      if (!section && uiMode === 'sketch' && plan.ids.some(id => base.nodes[id].kind === 'section'))
-        throw new SelectionCommandError('invalid_parent', 'Sections must be on a page or inside another section')
       if (section) {
-        const padding = SKETCH_SECTION_PADDING
+        const padding = uiMode === 'sketch' ? SKETCH_SECTION_PADDING : 0
         plan.transform = multiply(plan.transform, translate(-padding, -padding))
         plan.width += 2 * padding
         plan.height += 2 * padding
@@ -4257,6 +4251,7 @@ export class Editor {
     }
     const ids = new Map(Object.keys(content.nodes).map((id) => [id, uid()]))
     const roots = content.roots.map((id) => ids.get(id)!)
+    const pastedSelection: string[] = []
     this.change(
       '粘贴图层',
       (d) => {
@@ -4290,8 +4285,9 @@ export class Editor {
         page.children.push(...roots)
         const basis = placeIn && d.nodes[placeIn] ? inverse(worldMatrix(d, placeIn)) : undefined
         const wrapAnimatedRoots = !!basis && basis.some((value, i) => value !== identity()[i])
-        applyClipboardSemantics(d, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem,
+        const pastedRoots = applyClipboardSemantics(d, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem,
           semantics, this.state.page, delta, { internal, wrapAnimatedRoots })
+        pastedSelection.push(...(content.selection ?? content.roots).map(id => pastedRoots.get(id) ?? ids.get(id) ?? id))
         const placed = page.children.filter(id => !existing.has(id))
         if (placeIn && basis && placed.length && !placed.includes(placeIn)) {
           page.children = page.children.filter(id => !placed.includes(id))
@@ -4305,7 +4301,7 @@ export class Editor {
         }
         if (nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, roots)
       },
-      content.selection?.map(id => ids.get(id)!) || roots,
+      pastedSelection,
     )
     if (!inPlace && !position) this.duplicateOffset += 10
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }

@@ -1035,6 +1035,28 @@ test('Sketch Ghent draws sections around complete siblings, remembers size, and 
   expect(editor.state.doc).toEqual(original)
 })
 
+test('Figma section capsule selects, drags, and double-click renames the section', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  const section = node('section', 120, 120, 240, 180)
+  section.name = 'Capsule Section'
+  const doc = await render([section], [section.id])
+  const chip = () => host().querySelector<SVGElement>(`[data-section-chip="${section.id}"]`)
+  expect(chip()).not.toBeNull()
+  await act(async () => pointer('pointerdown', 130, 110, {}, chip()!))
+  expect(editor.state.selection).toEqual([section.id])
+  await act(async () => pointer('pointermove', 160, 140))
+  await act(async () => pointer('pointerup', 160, 140))
+  expect(editor.state.doc.nodes[section.id].transform.slice(4)).toEqual([150, 150])
+  const movedChip = host().querySelector<SVGElement>(`[data-section-chip="${section.id}"]`)!
+  await act(async () => movedChip.dispatchEvent(new MouseEvent('dblclick', {
+    bubbles: true, cancelable: true, button: 0, clientX: 160, clientY: 140,
+  })))
+  const rename = mount.querySelector<HTMLInputElement>('[data-testid="canvas-frame-title-input"]')
+  expect(rename).not.toBeNull()
+  expect(rename?.value).toBe('Capsule Section')
+  expect(doc.nodes[section.id].transform.slice(4)).toEqual([120, 120])
+})
+
 test('Sketch section empty area, Command-click and marquee follow viewport coverage', async () => {
   const section = node('section', 80, 70, 500, 400), child = node('rectangle', 120, 100, 90, 80)
   section.fills = []

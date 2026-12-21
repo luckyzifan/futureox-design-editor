@@ -1,9 +1,10 @@
 import type { DesignNode, Edge, Network, Vertex } from './model'
+import { editablePointNetwork } from './editable-network'
 
 export function splitVectorPaths(node: DesignNode | undefined, cutAt?: string): Network[] | null {
-  if (!node || node.kind !== 'vector' || !node.network || node.children.length ||
+  if (!node || node.kind !== 'vector' || (!node.network && !node.vectorGeometry?.cornerSource) || node.children.length ||
       node.instance || node.instanceOrigin || node.component || node.componentSet) return null
-  const source = node.network
+  const source = node.network ?? editablePointNetwork(node, false)
   const vertices = new Map(source.vertices.map(vertex => [vertex.id, vertex]))
   const incident = new Map(source.vertices.map(vertex => [vertex.id, [] as Edge[]]))
   for (const edge of source.edges) {

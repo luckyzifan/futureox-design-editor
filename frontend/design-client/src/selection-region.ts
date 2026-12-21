@@ -1,0 +1,216 @@
+import {
+  apply,
+  contours,
+  pointInContours,
+  segmentDistance,
+  strokeWalks,
+  vertexIndex,
+  walkPoints,
+  worldMatrix,
+  type ParentMap,
+  type SceneEntry,
+} from './geometry'
+import type { Bounds, DesignDocument, Point } from './model'
+
+export type SelectionFillRule = 'evenodd' | 'nonzero'
+export type SelectionLoop = { points: Point[]; closed: boolean }
+export type SelectionOutline = { loops: SelectionLoop[]; filled: boolean; fillRule: SelectionFillRule }
+export type SelectionConstraint = { loops: Point[][]; fillRule: SelectionFillRule }
+
+const EDGE_EPSILON = 1e-9
+
+function segmentIntersection(a: Point, b: Point, c: Point, d: Point): Point | null {
+  const rx = b.x - a.x, ry = b.y - a.y, sx = d.x - c.x, sy = d.y - c.y
+  const denominator = rx * sy - ry * sx
+  if (Math.abs(denominator) < 1e-12) return null
+  const qx = c.x - a.x, qy = c.y - a.y
+  const t = (qx * sy - qy * sx) / denominator
+  const u = (qx * ry - qy * rx) / denominator
+  if (t < -EDGE_EPSILON || t > 1 + EDGE_EPSILON || u < -EDGE_EPSILON || u > 1 + EDGE_EPSILON) return null
+  return { x: a.x + rx * t, y: a.y + ry * t }
+}
+
+function loopEdges(loop: SelectionLoop): [Point, Point][] {
+  const points = loop.points
+  if (points.length < 2) return []
+  const edges = points.length === 2 ? 1 : loop.closed ? points.length : points.length - 1
+  return Array.from({ length: edges }, (_, index) => [points[index], points[(index + 1) % points.length]])
+}
+
+function onLoopEdges(point: Point, loops: readonly SelectionLoop[]): boolean {
+  for (const loop of loops) {
+    for (const [a, b] of loopEdges(loop))
+      if (segmentDistance(point, a, b) <= EDGE_EPSILON) return true
+  }
+  return false
+}
+
+function pointOnLoops(point: Point, loops: readonly (readonly Point[])[]): boolean {
+  for (const points of loops) {
+    if (points.length < 2) continue
+    const edges = points.length === 2 ? 1 : points.length
+    for (let index = 0; index < edges; index++)
+      if (segmentDistance(point, points[index], points[(index + 1) % points.length]) <= EDGE_EPSILON) return true
+  }
+  return false
+}
+
+function pointInLoops(point: Point, loops: Point[][], rule: SelectionFillRule): boolean {
+  if (!loops.length) return false
+  return pointInContours(point, loops, rule) || pointOnLoops(point, loops)
+}
+
+function closedLoops(outline: SelectionOutline): Point[][] {
+  if (!outline.filled) return []
+  return outline.loops
+    .filter(loop => loop.closed && loop.points.length >= 3)
+    .map(loop => loop.points)
+}
+
+function outlineContainsPoint(outline: SelectionOutline, point: Point): boolean {
+  const filled = closedLoops(outline)
+  if (filled.length && pointInContours(point, filled, outline.fillRule)) return true
+  return onLoopEdges(point, outline.loops)
+}
+
+function boundsLoops(bounds: Bounds): Point[][] {
+  return [[
+    { x: bounds.x, y: bounds.y },
+    { x: bounds.x + bounds.width, y: bounds.y },
+    { x: bounds.x + bounds.width, y: bounds.y + bounds.height },
+    { x: bounds.x, y: bounds.y + bounds.height },
+  ]]
+}
+
+export function areaConstraint(area: Bounds): SelectionConstraint {
+  return { loops: boundsLoops(area), fillRule: 'evenodd' }
+}
+
+export function polygonConstraint(points: readonly Point[]): SelectionConstraint {
+  return { loops: [points.map(point => ({ x: point.x, y: point.y }))], fillRule: 'evenodd' }
+}
+
+export function entryBoundsOutline(entry: SceneEntry): SelectionOutline {
+  return { loops: boundsLoops(entry.bounds).map(points => ({ points, closed: true })), filled: true, fillRule: 'evenodd' }
+}
+
+/** A marquee outline is a list of independent subpaths. Open paths must not be
+ * treated as a closed filled contour, and separate subpaths must not be bridged
+ * into one polygon. Containers contribute their transformed oriented box so a
+ * rotated frame is hit by its actual rectangle, not its larger AABB. */
+export function entryOutline(document: DesignDocument, entry: SceneEntry): SelectionOutline | null {
+  const node = document.nodes[entry.id]
+  if (!node) return null
+  const fillRule: SelectionFillRule = (node.network?.fillRule ?? node.vectorGeometry?.fillRule) === 'nonzero' ? 'nonzero' : 'evenodd'
+  const container = node.kind === 'group' || node.kind === 'frame' || node.kind === 'section' ||
+    node.booleanOperation || node.component || node.instance || node.componentSet
+  if (container) {
+    // Unrotated containers keep the cheaper axis-aligned bounds path.
+    if (entry.matrix[1] === 0 && entry.matrix[2] === 0) return null
+    const corners = [
+      { x: 0, y: 0 }, { x: node.width, y: 0 },
+      { x: node.width, y: node.height }, { x: 0, y: node.height },
+    ].map(point => apply(entry.matrix, point))
+    return { loops: [{ points: corners, closed: true }], filled: true, fillRule }
+  }
+  if (node.kind === 'line' && !node.network)
+    return {
+      loops: [{ points: [{ x: 0, y: 0 }, { x: node.width, y: node.height }].map(point => apply(entry.matrix, point)), closed: false }],
+      filled: false,
+      fillRule,
+    }
+  if (node.network) {
+    const network = node.network
+    const vertices = vertexIndex(network)
+    const loops = strokeWalks(network).map(walk => ({
+      points: walkPoints(network, walk, vertices).map(point => apply(entry.matrix, point)),
+      closed: walk.closed,
+    })).filter(loop => loop.points.length >= 2)
+    if (loops.length) {
+      return {
+        loops,
+        filled: node.fills.some(paint => paint.visible !== false && (paint.opacity ?? 1) > 0),
+        fillRule,
+      }
+    }
+  }
+  const loops = contours(node).map(points => ({ points: points.map(point => apply(entry.matrix, point)), closed: true }))
+  if (!loops.length) return null
+  return { loops, filled: node.fills.some(paint => paint.visible !== false && (paint.opacity ?? 1) > 0), fillRule }
+}
+
+/** Clip regions are the filling geometry of every `clip: true` ancestor, in
+ * world space. Paint visibility never disables a clip. */
+export function entryClipConstraints(document: DesignDocument, entry: SceneEntry, parents: ParentMap,
+  cache?: Map<string, SelectionConstraint>): SelectionConstraint[] {
+  const constraints: SelectionConstraint[] = []
+  for (const id of entry.ancestors) {
+    const node = document.nodes[id]
+    if (!node?.clip) continue
+    let constraint = cache?.get(id)
+    if (!constraint) {
+      const matrix = worldMatrix(document, id, parents)
+      const loops = contours(node)
+        .filter(points => points.length >= 2)
+        .map(points => points.map(point => apply(matrix, point)))
+      constraint = {
+        loops,
+        fillRule: (node.network?.fillRule ?? node.vectorGeometry?.fillRule) === 'nonzero' ? 'nonzero' : 'evenodd',
+      }
+      cache?.set(id, constraint)
+    }
+    constraints.push(constraint)
+  }
+  return constraints
+}
+
+/** Whether an entry's geometry intersects the intersection of all constraints.
+ * Each constraint is a closed region; the outline may be filled or a bare
+ * open/closed path (an unfilled shape only intersects through its path). */
+export function outlineIntersectsConstraints(outline: SelectionOutline, constraints: readonly SelectionConstraint[]): boolean {
+  if (!constraints.length) return false
+  if (constraints.some(constraint => !constraint.loops.some(loop => loop.length >= 2))) return false
+  const insideAll = (point: Point) =>
+    constraints.every(constraint => pointInLoops(point, constraint.loops, constraint.fillRule))
+  for (const loop of outline.loops) {
+    for (const point of loop.points) if (insideAll(point)) return true
+  }
+  for (const loop of outline.loops) {
+    for (const [a, b] of loopEdges(loop)) {
+      for (const constraint of constraints) {
+        for (const points of constraint.loops) {
+          const edges = points.length === 2 ? 1 : points.length
+          for (let index = 0; index < edges; index++) {
+            const intersection = segmentIntersection(a, b, points[index], points[(index + 1) % points.length])
+            if (intersection && insideAll(intersection)) return true
+          }
+        }
+      }
+    }
+  }
+  for (const constraint of constraints) {
+    for (const points of constraint.loops) {
+      for (const point of points) {
+        if (insideAll(point) && outlineContainsPoint(outline, point)) return true
+      }
+    }
+  }
+  for (let first = 0; first < constraints.length; first++) {
+    for (let second = first + 1; second < constraints.length; second++) {
+      for (const firstLoop of constraints[first].loops) {
+        const firstEdges = firstLoop.length === 2 ? 1 : firstLoop.length
+        for (let firstEdge = 0; firstEdge < firstEdges; firstEdge++) {
+          const a = firstLoop[firstEdge], b = firstLoop[(firstEdge + 1) % firstLoop.length]
+          for (const secondLoop of constraints[second].loops) {
+            const secondEdges = secondLoop.length === 2 ? 1 : secondLoop.length
+            for (let secondEdge = 0; secondEdge < secondEdges; secondEdge++) {
+              const intersection = segmentIntersection(a, b, secondLoop[secondEdge], secondLoop[(secondEdge + 1) % secondLoop.length])
+              if (intersection && insideAll(intersection) && outlineContainsPoint(outline, intersection)) return true
+            }
+          }
+        }
+      }
+    }
+  }
+  return false
+}

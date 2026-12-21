@@ -980,6 +980,9 @@ export function CanvasTextEditor({
   const surfaceWidth = Math.max(draft.width, layout?.width || 0),
     surfaceHeight = Math.max(draft.height, layout?.height || 0)
   const displayMatrix = uprightTextMatrix(matrix, surfaceWidth, surfaceHeight)
+  const screenScale = Math.max(1e-9, Math.hypot(displayMatrix[0], displayMatrix[1]), Math.hypot(displayMatrix[2], displayMatrix[3]))
+  const caretWidth = 1 / Math.max(1e-9, Math.hypot(displayMatrix[0], displayMatrix[1]))
+  const borderWidth = 1 / screenScale
   // The run covering the selection start feeds the toolbar defaults; runs
   // without an explicit fontId/weight inherit the node's text style.
   const activeRun = draft.textRuns?.find(
@@ -1353,7 +1356,7 @@ export function CanvasTextEditor({
       <svg
         width={surfaceWidth}
         height={surfaceHeight}
-        style={{ overflow: 'visible', display: 'block', outline: '1px solid #7755dd' }}
+        style={{ overflow: 'visible', display: 'block' }}
         onPointerDown={(e) => {
           if (e.button !== 0) return
           e.preventDefault()
@@ -1393,6 +1396,17 @@ export function CanvasTextEditor({
           setTextContextMenu({ x: e.clientX, y: e.clientY, range: liveRange })
         }}
       >
+        <rect
+          data-testid="canvas-text-edit-border"
+          x={0}
+          y={0}
+          width={surfaceWidth}
+          height={surfaceHeight}
+          fill="none"
+          stroke="#7755dd"
+          strokeWidth={borderWidth}
+          pointerEvents="none"
+        />
         {layout?.glyphs
           .filter((g) => g.cluster < selection[1] && g.clusterEnd > selection[0])
           .map((g, i) => {
@@ -1402,7 +1416,7 @@ export function CanvasTextEditor({
             )
           })}
         {selection[0] === selection[1] && (
-          <rect x={caret.flat.x} y={caret.flat.y} width={1} height={caret.height} transform={caret.pose?matrixString(caret.pose):undefined} fill="#7755dd" />
+          <rect x={caret.flat.x} y={caret.flat.y} width={caretWidth} height={caret.height} transform={caret.pose?matrixString(caret.pose):undefined} fill="#7755dd" />
         )}
       </svg>
       <textarea
@@ -1508,6 +1522,9 @@ export function CanvasTextEditor({
               }
               return
             }
+            // Plain text has no list/table target for Tab. Keep focus in the
+            // field instead of letting the browser move it and blur-commit.
+            e.preventDefault()
             return
           }
           if (primary && !e.altKey && letter === 'z') {

@@ -571,8 +571,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   if (interfacePreference.getSnapshot().uiMode === 'sketch' && command.startsWith('rotate-') &&
       editor.topSelection().some(id => editor.state.doc.nodes[id].kind === 'section')) return
   if (command === 'toggle-outlines') {
-    if (!editor.interactionActive && interfacePreference.getSnapshot().uiMode === 'figma')
-      editor.set({ outlines: !editor.state.outlines })
+    if (!editor.interactionActive) editor.set({ outlines: !editor.state.outlines })
     return
   }
   if (command === 'toggle-pixel-grid') {
@@ -1784,11 +1783,20 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         delete n.graphic
         // Sections have no auto layout.
         delete n.layout
+        if (n.sizing && (n.sizing.width === 'hug' || n.sizing.height === 'hug')) {
+          n.sizing = {
+            ...n.sizing,
+            width: n.sizing.width === 'hug' ? 'fixed' : n.sizing.width,
+            height: n.sizing.height === 'hug' ? 'fixed' : n.sizing.height,
+          }
+        }
         // Frame guides and scrolling are frame-only. Undo restores these
         // along with the original kind and preserves the child geometry.
         delete n.layoutGrid
         delete n.layoutGrids
         delete n.prototypeOverflow
+        delete n.sketchTemplate
+        delete n.spatial
       }, '转换为分区'); break
       case 'move-to-page': {
         const target = before.pages.find(p => p.id === options.pageId && p.id !== page && !pageDivider(p))
@@ -1818,7 +1826,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'sketch-container-group': changeSketchContainerType(editor, 'group'); break
       case 'sketch-container-section': changeSketchContainerType(editor, 'section'); break
       case 'section-selection':
-        if (interfacePreference.getSnapshot().uiMode === 'sketch') editor.group(false, undefined, 'section')
+        editor.group(false, undefined, 'section')
         break
       case 'sketch-choose-smart-layout': chooseSmartLayout(editor); break
       case 'sketch-toggle-smart-layout-pause': editor.toggleSketchSmartLayoutPause(); break

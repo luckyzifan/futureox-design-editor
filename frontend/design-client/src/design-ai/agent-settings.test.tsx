@@ -214,3 +214,100 @@ test('the image settings section mounts the image AI assistant and keeps the key
     editor.dispose()
   }
 })
+
+async function settle() {
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+}
+
+function setValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value)
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  el.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+test('issue #4489: routing settings allow typing 16000 compaction tokens and append or clear custom secrets', async () => {
+  const designAgent = (window as unknown as { coreDesktop: { designAgent: Record<string, unknown> } }).coreDesktop.designAgent
+  const configCalls: Array<Record<string, any>> = []
+  let secretCount = 1
+  let allowlistCount = 1
+  const view = () => ({
+    autoFallback: true,
+    fallbackOrder: [],
+    cooldownSecs: 60,
+    defaultPermissionMode: 'auto' as const,
+    autoCompactTokens: 32_000,
+    privacy: {
+      enabled: true,
+      strictEntropy: false,
+      restoreOnReturn: true,
+      skipLocalhost: true,
+      kindActions: { API_KEY: 'mask', PRIVATE_KEY: 'mask', TOKEN: 'mask', PASSWORD: 'mask', CONNECTION_STRING: 'mask', CUSTOM: 'mask' },
+      customSecretCount: secretCount,
+      allowlistCount,
+    },
+    cooldowns: [],
+  })
+  designAgent.getConfig = async () => ({ status: 'ok' as const, config: view() })
+  designAgent.testPrivacy = async (body: { text: string }) => ({ status: 'ok' as const, maskedText: body.text, hits: [], blockedKinds: [] })
+  designAgent.setConfig = async (body: Record<string, any>) => {
+    configCalls.push(body)
+    if (Array.isArray(body.privacy?.customSecrets)) secretCount = body.privacy.customSecrets.filter((item: string) => item.trim()).length
+    if (Array.isArray(body.privacy?.appendCustomSecrets)) {
+      for (const item of body.privacy.appendCustomSecrets) if (item.trim()) secretCount += 1
+    }
+    if (Array.isArray(body.privacy?.allowlist)) allowlistCount = body.privacy.allowlist.filter((item: string) => item.trim()).length
+    return { status: 'ok' as const, config: { ...view(), autoCompactTokens: body.autoCompactTokens } }
+  }
+  await act(async () => root.render(<AgentSettings initialSection="routing" />))
+  await settle()
+
+  const threshold = document.querySelector<HTMLInputElement>('input[aria-label="上下文自动压缩阈值"]')!
+  expect(threshold.value).toBe('32000')
+  await act(async () => { setValue(threshold, '1') })
+  expect(threshold.value).toBe('1')
+  await act(async () => { setValue(threshold, '16000') })
+  expect(threshold.value).toBe('16000')
+
+  const secrets = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="自定义敏感词"]')!
+  await act(async () => { setValue(secrets, 'INTERNAL-NEW-ONE') })
+  const save = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '保存路由与隐私')!
+  await act(async () => { save().click() })
+  await settle()
+  const appended = configCalls.at(-1)!
+  expect(appended.autoCompactTokens).toBe(16000)
+  expect(appended.privacy.appendCustomSecrets).toEqual(['INTERNAL-NEW-ONE'])
+  expect(Object.hasOwn(appended.privacy, 'customSecrets')).toBe(false)
+  expect(secrets.value).toBe('')
+  expect(secretCount).toBe(2)
+
+  const clear = document.querySelector<HTMLInputElement>('input[aria-label="清空已登记的自定义敏感词"]')!
+  await act(async () => { clear.click() })
+  await act(async () => { save().click() })
+  await settle()
+  const cleared = configCalls.at(-1)!
+  expect(cleared.privacy.customSecrets).toEqual([])
+  expect(secretCount).toBe(0)
+})
+
+test('issue #4489: two different Chinese custom provider names save distinct host-valid ids', async () => {
+  await act(async () => root.render(<AgentSettings />))
+  await settle()
+  const nameInput = () => document.querySelector<HTMLInputElement>('input[aria-label="连接名称"]')!
+  const saveButton = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '保存并使用')!
+  await act(async () => { setValue(nameInput(), '公司网关') })
+  await act(async () => { saveButton().click() })
+  await settle()
+  await act(async () => { setValue(nameInput(), '个人代理') })
+  await act(async () => { saveButton().click() })
+  await settle()
+  const upserts = calls.filter(call => call.method === 'upsert').map(call => call.body as { id: string; name: string })
+  expect(upserts).toHaveLength(2)
+  expect(upserts[0].name).toBe('公司网关')
+  expect(upserts[1].name).toBe('个人代理')
+  expect(upserts[0].id).not.toBe(upserts[1].id)
+  for (const row of upserts) {
+    expect(row.id).toMatch(/^[a-z0-9_-]{1,64}$/)
+    expect(row.id.startsWith('api-')).toBe(true)
+  }
+})

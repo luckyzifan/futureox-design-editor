@@ -3,7 +3,7 @@
 //! canonical envelope, never user-provided JSON pointers or file offsets.
 use super::{
     Entry, Result, WorkspaceStore, corrupt, db, entry, hash, invalid, migration_step, not_found,
-    validate_id, validate_revision,
+    validate_id, validate_node_id, validate_revision,
 };
 use crate::workspace_snapshot::{self, Kind};
 use serde::Deserialize;
@@ -232,7 +232,7 @@ async fn read_group(
     remaining: &mut usize,
 ) -> Result<()> {
     let first: String = row.try_get("first_id").map_err(db)?;
-    validate_id(&first).map_err(|_| damaged())?;
+    validate_node_id(&first).map_err(|_| damaged())?;
     let number = |name: &str| {
         usize::try_from(row.try_get::<i64, _>(name).map_err(db)?).map_err(|_| damaged())
     };
@@ -366,7 +366,7 @@ impl WorkspaceStore {
         }
         let mut requested = BTreeSet::new();
         for node in node_ids {
-            validate_id(&node)?;
+            validate_node_id(&node)?;
             if !requested.insert(node) {
                 return Err(invalid("Duplicate node ID"));
             }
@@ -395,7 +395,7 @@ impl WorkspaceStore {
                 if out.contains_key(node) {
                     continue;
                 }
-                let range=sqlx::query("SELECT CASE WHEN length(first_id)=36 THEN first_id END AS first_id,ordinal,in_block,byte_count,CASE WHEN length(asset_refs)<=? THEN asset_refs END AS asset_refs,CASE WHEN length(proof)=64 THEN proof END AS proof
+                let range=sqlx::query("SELECT CASE WHEN length(first_id) BETWEEN 1 AND 128 THEN first_id END AS first_id,ordinal,in_block,byte_count,CASE WHEN length(asset_refs)<=? THEN asset_refs END AS asset_refs,CASE WHEN length(proof)=64 THEN proof END AS proof
                     FROM revision_node_ranges WHERE document_id=? AND revision=? AND first_id<=? ORDER BY first_id DESC LIMIT 1")
                     .bind(MAX_REFS as i64).bind(id).bind(revision).bind(node).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(not_found)?;
                 read_group(

@@ -52,7 +52,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
   const [expanded, setExpanded] = useState<{ width: number; height: number } | null>(null)
   const generation = useRef(0), request = useRef<string | null>(null)
   const selectedImage = selectedImageNode(editor)
-  const selected = selectedImage?.uri ?? selectedDesignAiImage(editor)
+  const remoteImage = selectedDesignAiImage(editor)
   const expandPreview = selectedImage ? expandedSize(selectedImage.node.width, selectedImage.node.height, expandAspect) : null
 
   const variants = useMemo<DesignAiVariant[]>(() => (result ? normalizeDesignAiVariants(result) : []), [result])
@@ -205,7 +205,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       const anchor = designAiAnchor(editor)
       let output: DesignAiResult
       if (splitTargetUri || mode === 'decompose') {
-        const image = splitTargetUri || selected
+        const image = splitTargetUri || remoteImage
         if (!image) throw new Error('请先选中一个 PNG / JPEG 图片图层。')
         setStage('正在拆分图片…')
         output = await invoke('decompose', splitTargetUri ? '' : prompt, image)
@@ -214,13 +214,13 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
         current(); setInserted(true); setStage(`已添加 ${imported.count} 个独立图层。关闭面板即可继续编辑。`)
         return
       }
-      if (mode === 'edit' && !selected) throw new Error('请先选中一个 PNG / JPEG 图片图层。')
+      if (mode === 'edit' && !remoteImage) throw new Error('请先选中一个未锁定的 PNG / JPEG 图片图层。')
       setStage(
         count > 1
           ? `正在一次生成 ${count} 张设计方案…`
           : mode === 'edit' ? '正在根据描述修改原图…' : '正在生成设计图片…',
       )
-      output = await invoke('generate', prompt, mode === 'edit' ? selected : undefined, count)
+      output = await invoke('generate', prompt, mode === 'edit' ? remoteImage : undefined, count)
       generated = true
       const outVariants = normalizeDesignAiVariants(output)
       setResult(output)
@@ -283,7 +283,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
   }
 
   const runLocalRemoveBackground = async () => {
-    if (!bridge || !selected || busy) return
+    if (!bridge || !remoteImage || busy) return
     const token = ++generation.current
     const owner = captureDesignAiOwner(editor)
     const anchor = designAiAnchor(editor)
@@ -296,7 +296,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
         requestId: id,
         mode: 'remove-background',
         provider: 'local',
-        image: selected,
+        image: remoteImage,
       })
       if (generation.current !== token) return
       if (reply.status === 'cancelled') {
@@ -347,7 +347,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       mode !== 'object-edit' &&
       !localMode &&
       (mode === 'decompose' || prompt.trim()) &&
-      (mode === 'generate' || selected),
+      (mode === 'generate' || remoteImage),
   )
 
   return <div className="design-ai-image-panel">
@@ -403,21 +403,23 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
         {locale === 'en' ? activeUnsupported.messageEn : activeUnsupported.message}
       </div>
     )}
-    {(mode === 'decompose' || mode === 'edit') && <small>{tr(selected ? '将使用选中图层的原始图片；新结果另建画板，保留原图。' : '先关闭面板，选中一个图片图层，再回来操作。')}</small>}
-    {(mode === 'expand' || mode === 'vectorize') && <small>{tr(selected
+    {(mode === 'decompose' || mode === 'edit') && <small>{tr(remoteImage
+      ? '将使用选中图层的原始图片；新结果另建画板，保留原图。'
+      : '先关闭面板，选中一个未锁定的 PNG / JPEG 图片图层，再回来操作（WebP / GIF 仅支持本机扩图与矢量描摹）。')}</small>}
+    {(mode === 'expand' || mode === 'vectorize') && <small>{tr(selectedImage
       ? '本机操作：不调用图片生成服务。扩图可选镜像延伸或透明画布；预览、取消和提交后的撤销都不改变源图层的原始像素。'
-      : '先关闭面板，选中一个 PNG / JPEG / WebP 图片图层，再回来操作。')}</small>}
+      : '先关闭面板，选中一个未锁定的 PNG / JPEG / WebP / GIF 图片图层，再回来操作。')}</small>}
     {mode === 'remove-background' && (
       <div className="design-ai-local-op" data-local-op="remove-background" data-local-vision={localVision ? 'ready' : 'unavailable'}>
         <small role="status">
           {localVision
-            ? (selected
+            ? (remoteImage
               ? (locale === 'en'
                 ? 'On-device macOS Vision is ready. Runs 100% offline with zero cloud uploads; original layer stays untouched.'
                 : 'macOS 本机 Vision 已就绪：全程离线执行、不上传云端，输出透明背景 PNG 新图层，原图保持不变。')
               : (locale === 'en'
-                ? 'Select a layer with an embedded PNG or JPEG fill first.'
-                : '请先选中一个含嵌入式 PNG / JPEG 图片填充的图层。'))
+                ? 'Select an unlocked layer with an embedded PNG or JPEG fill first.'
+                : '请先选中一个未锁定、含嵌入式 PNG / JPEG 图片填充的图层。'))
             : (locale === 'en'
               ? 'Offline background removal requires macOS 14+ with Apple Vision runtime.'
               : '本机离线抠图需要 macOS 14 及以上系统与 Vision 运行时。')}
@@ -427,7 +429,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
             type="button"
             className="primary"
             data-local-action="remove-background"
-            disabled={busy || !localVision || !selected || !bridge}
+            disabled={busy || !localVision || !remoteImage || !bridge}
             onClick={() => void runLocalRemoveBackground()}
           >
             {busy
@@ -453,7 +455,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
         </small>
         <div className="design-ai-expand-preview" aria-label={tr('扩图预览')}
           style={{ aspectRatio: `${expandPreview.width} / ${expandPreview.height}` }}>
-          <img src={selected} alt={tr('扩图预览')} style={{ objectFit: 'contain' }} />
+          <img src={selectedImage.uri} alt={tr('扩图预览')} style={{ objectFit: 'contain' }} />
         </div>
         <div className="design-ai-actions">
           <button type="button" className="primary" disabled={busy} onClick={() => void commitExpand()}>{tr('提交扩图')}</button>
