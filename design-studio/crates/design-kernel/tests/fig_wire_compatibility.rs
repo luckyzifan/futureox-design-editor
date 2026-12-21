@@ -4,11 +4,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 /// Fields the current export schema adds on top of the pinned v106 schema
-/// chunk. `handleMirroring` is Figma's own vertex-style override (#3721) and
+/// chunk. `handleMirroring` is Figma's own vertex-style override (#3721),
 /// `futureoxEffectKind` is our namespace marker for the effect kind that a
-/// single FIG layer blur cannot spell out (#3668). Neither exists in the
-/// legacy chunk, so the projection legitimately cannot carry them.
-const POST_V106_FIELDS: [&str; 2] = ["handleMirroring", "futureoxEffectKind"];
+/// single FIG layer blur cannot spell out (#3668), and `targetAspectRatio`
+/// is the locked-aspect ratio (#4366). None exists in the legacy chunk, so
+/// the projection legitimately cannot carry them.
+const POST_V106_FIELDS: [&str; 3] = ["handleMirroring", "futureoxEffectKind", "targetAspectRatio"];
 
 fn strip_post_v106(value: &mut Value, removed: &mut usize) {
     match value {
@@ -28,6 +29,17 @@ fn strip_post_v106(value: &mut Value, removed: &mut usize) {
             }
         }
         _ => {}
+    }
+}
+
+fn count_field(value: &Value, field: &str) -> usize {
+    match value {
+        Value::Object(map) => {
+            usize::from(map.contains_key(field))
+                + map.values().map(|child| count_field(child, field)).sum::<usize>()
+        }
+        Value::Array(items) => items.iter().map(|item| count_field(item, field)).sum(),
+        _ => 0,
     }
 }
 
@@ -73,6 +85,7 @@ fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
     // The post-v106 additions are removed from the expectation first, because
     // dropping them is the whole point of projecting onto the older schema.
     let mut expected = message.clone();
+    let target_aspect_ratios = count_field(&expected, "targetAspectRatio");
     let mut removed = 0usize;
     strip_post_v106(&mut expected, &mut removed);
     assert_eq!(
@@ -89,5 +102,9 @@ fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
         format!("{:x}", Sha256::digest(&rebuilt)),
         "316aac298d25128f62d7b8413ea8e9e6fb1b9b2c2f83b5f6ff79d8f9cf435b8c"
     );
-    assert_eq!(removed, 252 + 1, "252 handle modes and one Gaussian blur");
+    assert_eq!(
+        removed,
+        252 + 1 + target_aspect_ratios,
+        "252 handle modes, one Gaussian blur, and {target_aspect_ratios} target aspect ratios"
+    );
 }

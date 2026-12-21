@@ -11,8 +11,10 @@ export function TextSizingControls({ editor, nodes, sketch = false }: {
   sketch?: boolean
 }) {
   const { tr } = usePropertyText()
-  const setSizing = (patch: Partial<Sizing>) => editor.updateProperties(nodes.map(node => node.id), node => {
-    node.sizing = { ...defaultSizing(), ...node.sizing, ...patch }
+  const setSizing = (patch: Partial<Sizing> | ((current: Sizing) => Partial<Sizing>)) => editor.updateProperties(nodes.map(node => node.id), node => {
+    const current = { ...defaultSizing(), ...node.sizing }
+    const next = typeof patch === 'function' ? patch(current) : patch
+    node.sizing = { ...current, ...next }
     applyWholeTextStyle(node, { wrap: node.sizing.width !== 'hug' })
   }, '调整文字尺寸模式')
   if (sketch) {
@@ -48,7 +50,11 @@ export function TextSizingControls({ editor, nodes, sketch = false }: {
   ]
   return <label className="labeled-select">{tr('文字尺寸')}
     <MenuSelect label={tr('文字尺寸模式')} value={mode ?? ''} options={options} onChange={next => {
-      setSizing({ width: next === 'width' ? 'hug' : 'fixed', height: next === 'fixed' ? 'fixed' : 'hug' })
+      setSizing(current => next === 'width'
+        ? { width: 'hug', height: 'hug' }
+        : next === 'height'
+          ? { width: current.width === 'hug' ? 'fixed' : current.width, height: 'hug' }
+          : { width: 'fixed', height: 'fixed' })
     }} />
   </label>
 }

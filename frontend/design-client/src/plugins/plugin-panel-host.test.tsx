@@ -4,6 +4,7 @@ import { zipSync, strToU8 } from 'fflate'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { DesktopBridge } from '../desktop'
 import type { Editor } from '../engine'
 import { interfacePreference } from '../interface-preference'
 import { blank } from '../model'
@@ -206,4 +207,162 @@ test('command schema overrides defaults, sends entered values only to the chosen
   await choose('No prompt')
   expect(document.querySelector('[data-testid="plugin-parameters-form"]')).toBeNull()
   await act(async()=>{await vi.waitFor(()=>expect(Object.values(editor.state.doc.nodes).some(n=>n.name==='skip::undefined')).toBe(true))})
+})
+
+test('a one-shot plugin without closePlugin releases the panel, keeps its notification, and allows the next plugin', async () => {
+  await renderPanel()
+  await loadZip(pluginZip({
+    name: 'OneShotNoClose', id: 'local.oneshot.noclose', api: '1.0.0', main: 'code.js', editorType: ['figma'],
+  }, `
+    const rect = figma.createRectangle()
+    rect.name = 'FromPlugin'
+    figma.notify('QA_NOTIFY_DONE')
+  `))
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'FromPlugin')).toBe(true)
+    }, { timeout: 20_000 })
+  })
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="status"]')?.textContent).toBe('QA_NOTIFY_DONE')
+    }, { timeout: 20_000 })
+  })
+  await act(async () => {
+    await vi.waitFor(() => {
+      const sample = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run sample plugin') as HTMLButtonElement | undefined
+      const stop = [...document.querySelectorAll('button')].find(button => button.textContent === 'Stop plugin') as HTMLButtonElement | undefined
+      expect(sample?.disabled).toBe(false)
+      expect(stop?.disabled).toBe(true)
+    }, { timeout: 20_000 })
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  expect(document.querySelector('[role="status"]')?.textContent).toBe('QA_NOTIFY_DONE')
+  await loadZip(pluginZip({
+    name: 'Second plugin', id: 'local.second.after.oneshot', api: '1.0.0', main: 'code.js', editorType: ['figma'],
+  }, `
+    figma.createRectangle().name = 'SecondRun'
+    figma.closePlugin('second done')
+  `))
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'SecondRun')).toBe(true)
+    }, { timeout: 20_000 })
+  })
+})
+
+test('UI messages posted while a plugin is still starting are buffered and delivered after startup', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const grant = '00000000-0000-4000-8000-000000000010'
+  const manifest = JSON.stringify({
+    name: 'Early UI', id: 'local.early.ui', api: '1.0.0', main: 'code.js', ui: 'ui.html', editorType: ['figma'],
+  })
+  let uiMessage: ((message: { pluginMessage: unknown }) => void) | null = null
+  const opened: unknown[] = []
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [{ grant, manifestText: manifest }] }),
+      read: async () => ({
+        status: 'ok' as const,
+        files: {
+          'code.js': `
+            figma.showUI(__html__, { width: 320, height: 200 })
+            figma.ui.onmessage = function (message) {
+              figma.createRectangle().name = 'Early:' + message.name
+              figma.closePlugin('QA early handled')
+            }
+          `,
+          'ui.html': '<!doctype html><p>Early UI</p>',
+        },
+      }),
+      openUi: async (request: unknown) => {
+        opened.push(request)
+        uiMessage?.({ pluginMessage: { name: 'hello' } })
+        return { status: 'ok' as const }
+      },
+      closeUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: (callback: (message: { pluginMessage: unknown }) => void) => {
+        uiMessage = callback
+        return () => { if (uiMessage === callback) uiMessage = null }
+      },
+      onUiClosed: () => () => {},
+      onLaunch: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  await act(async () => {
+    root.render(<PluginPanel editor={editor} desktop={desktop} launch={{ grant, token: 1 }} onClose={() => {}} />)
+  })
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(opened).toHaveLength(1)
+      expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'Early:hello')).toBe(true)
+      expect(document.querySelector('[role="status"]')?.textContent).toBe('QA early handled')
+    }, { timeout: 20_000 })
+  })
+})
+
+test('closing the plugin UI during async startup stops the run and releases listeners and storage', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const grant = '00000000-0000-4000-8000-000000000011'
+  const manifest = JSON.stringify({
+    name: 'Early close', id: 'local.early.close', api: '1.0.0', main: 'code.js', ui: 'ui.html', editorType: ['figma'],
+  })
+  let uiClosed: (() => void) | null = null
+  let uiMessageUnsubscribed = false
+  let storageEnded = false
+  let storageRequested = false
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [{ grant, manifestText: manifest }] }),
+      read: async () => ({
+        status: 'ok' as const,
+        files: {
+          'code.js': `
+            ;(async function () {
+              figma.showUI(__html__, { width: 320, height: 200 })
+              await figma.clientStorage.getAsync('probe')
+              figma.createRectangle().name = 'AfterUiClosed'
+              figma.closePlugin('should not close')
+            })()
+          `,
+          'ui.html': '<!doctype html><p>Early close</p>',
+        },
+      }),
+      storage: {
+        begin: async () => ({ status: 'ok' as const, token: 'storage-token' }),
+        call: async () => {
+          storageRequested = true
+          uiClosed?.()
+          return { status: 'ok' as const, value: null }
+        },
+        end: async () => { storageEnded = true; return { status: 'ok' as const } },
+      },
+      openUi: async () => ({ status: 'ok' as const }),
+      closeUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => { uiMessageUnsubscribed = true },
+      onUiClosed: (callback: () => void) => {
+        uiClosed = callback
+        return () => { if (uiClosed === callback) uiClosed = null }
+      },
+      onLaunch: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  await act(async () => {
+    root.render(<PluginPanel editor={editor} desktop={desktop} launch={{ grant, token: 1 }} onClose={() => {}} />)
+  })
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(storageRequested).toBe(true)
+      expect(storageEnded).toBe(true)
+      expect(uiMessageUnsubscribed).toBe(true)
+      const sample = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run sample plugin') as HTMLButtonElement | undefined
+      const stop = [...document.querySelectorAll('button')].find(button => button.textContent === 'Stop plugin') as HTMLButtonElement | undefined
+      expect(sample?.disabled).toBe(false)
+      expect(stop?.disabled).toBe(true)
+    }, { timeout: 20_000 })
+  })
+  expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'AfterUiClosed')).toBe(false)
+  expect(document.querySelector('[role="alert"]')?.textContent ?? '').toBe('')
 })

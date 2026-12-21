@@ -104,6 +104,20 @@ test('token names with a decimal point round-trip through aliases instead of col
   expect(editor.state.doc.designSystem!.variables.half.values['Mode 1']).toBe(2)
 })
 
+test('explicit empty variable scopes round-trip separately from all scopes', () => {
+  const { doc } = fixture()
+  doc.designSystem!.variables.accent.scopes = []
+  const file = exportVariableModeTokens(doc, 'c', 'Mode 1')
+  const parsed = JSON.parse(file.json)
+  expect(parsed['Accent QA 4'].$extensions['com.figma.scopes']).toEqual([])
+  const target = fixture()
+  target.doc.designSystem!.variables.accent.scopes = ['STROKE_COLOR']
+  const editor = new Editor(target.doc)
+  editors.push(editor)
+  editor.change('导入空范围', draft => importVariableModeTokens(draft, 'c', file.json))
+  expect(editor.state.doc.designSystem!.variables.accent.scopes).toEqual([])
+})
+
 test('DTCG color objects, scopes and native width scopes survive import/export', () => {
   const { doc } = fixture()
   doc.colorManagement = { documentSpace: 'display-p3', referenceWhiteNits: 200, peakLuminanceNits: 1000 }

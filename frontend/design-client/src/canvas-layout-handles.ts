@@ -98,6 +98,8 @@ export function computeGridOccupancy(
     .filter(cid=>cid!==excludeChildId)
     .map(cid=>doc.nodes[cid])
     .filter(c=>c&&c.visible&&!c.sizing?.absolute&&!(c.mask&&c.maskType!=='shape'))
+  const reverses=l.stackingOrder==='first-on-top'||(l.stackingOrder===undefined&&l.reverseFlow===true)
+  const ordered=reverses?[...visibleChildren].reverse():visibleChildren
   const occupied:boolean[][]=[]
   const ensureRows=(need:number)=>{
     while(occupied.length<need)occupied.push(new Array<boolean>(cols).fill(false))
@@ -119,7 +121,7 @@ export function computeGridOccupancy(
     return true
   }
   // Explicit placements first (matching Rust layout.rs).
-  for(const child of visibleChildren){
+  for(const child of ordered){
     const s=child.sizing
     if(s?.columnStart===undefined&&s?.rowStart===undefined)continue
     const span=Math.max(1,Math.min(cols,s?.columnSpan??1))
@@ -141,7 +143,7 @@ export function computeGridOccupancy(
     }
   }
   let cursor=0
-  for(const child of visibleChildren){
+  for(const child of ordered){
     const s=child.sizing
     if(s?.columnStart!==undefined||s?.rowStart!==undefined)continue
     const span=Math.max(1,Math.min(cols,s?.columnSpan??1))
@@ -370,11 +372,13 @@ export function layoutHandles(doc:DesignDocument,id:string):LayoutHandle[]{
   for(const axis of ['x','y'] as const){
     const length=axis==='x'?'width':'height',cross=axis==='x'?'y':'x',crossLength=axis==='x'?'height':'width',sorted=[...children].sort((a,b)=>a.bounds[axis]-b.bounds[axis])
     for(let i=0;i<sorted.length;i++){
-      const a=sorted[i].bounds,aEnd=a[axis]+a[length]
+      const a=sorted[i].bounds
       let b:Bounds|undefined
       for(let j=i+1;j<sorted.length;j++){
         const c=sorted[j].bounds
-        if(c[axis]>=aEnd-.01&&Math.min(a[cross]+a[crossLength],c[cross]+c[crossLength])>Math.max(a[cross],c[cross])+.01){b=c;break}
+        // Negative gaps overlap adjacent children; the next child still starts
+        // after the current one instead of waiting past the current end edge.
+        if(c[axis]>=a[axis]+.01&&Math.min(a[cross]+a[crossLength],c[cross]+c[crossLength])>Math.max(a[cross],c[cross])+.01){b=c;break}
       }
       if(!b)continue
       const main=l.mode==='grid'?axis==='x':axis===(l.mode==='horizontal'?'x':'y')

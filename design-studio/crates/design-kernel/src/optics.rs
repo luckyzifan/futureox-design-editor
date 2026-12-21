@@ -1494,6 +1494,7 @@ pub fn render_captured_with_raster(
 ) -> Result<Surface, String> {
     let geometry =
         Geometry::with_raster(template.rect, shape, matrix, glass, Some(sample), software)?;
+    let debug_glass = std::env::var_os("DESIGN_GLASS_DEBUG").is_some();
     let mut result = template.new_like(template.rect)?;
     // The checked replay recipe is the terminal child of the only plain root
     // frame. There is no later backdrop reader or spatial effect that needs
@@ -1515,10 +1516,10 @@ pub fn render_captured_with_raster(
                     ];
                     crate::glass_capture::sample_with_raster(&source, plan.coordinate(p), software)
                 };
-                let raw = ray(1.);
                 let pixel = shade(params, glass.chromatic_aberration(), true, ray);
                 let encoded = encode_with_raster(pixel, software);
-                if std::env::var_os("DESIGN_GLASS_DEBUG").is_some() {
+                if debug_glass {
+                    let raw = ray(1.);
                     eprintln!(
                         "glass-debug sample={sample} x={x} y={y} params={:08x?} ray={:08x?} shaded={:08x?} byte={:08x?}",
                         params.map(f32::to_bits),

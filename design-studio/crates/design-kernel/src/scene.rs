@@ -363,6 +363,8 @@ pub struct Node {
     pub corner_radius: f64,
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub constrain_proportions: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_aspect_ratio: Option<[f64; 2]>,
     /// Sketch Graphic: the frame owns proportional positioning of its contents.
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub graphic: bool,
@@ -3046,9 +3048,7 @@ impl Document {
             if malformed || bare_zero_scale {
                 return Err("Invalid layer export settings".into());
             }
-            if self.schema_version < 7
-                && (n.arc.is_some() || n.corner_radius != 0. || n.constrain_proportions)
-            {
+            if self.schema_version < 7 && crate::layout::axis::requires_native_shape_schema_7(n) {
                 return Err("Native shape authoring requires schema 7".into());
             }
             crate::authoring_shapes::validate(

@@ -1013,6 +1013,27 @@ pub(crate) struct FrameBuffer {
     limit: usize,
 }
 
+/// First `\n` byte index, scanning eight bytes per iteration. Supported
+/// targets are little-endian, so trailing zeros selects the first lane.
+fn find_newline(bytes: &[u8]) -> Option<usize> {
+    const LANES: u64 = 0x0101_0101_0101_0101;
+    const HIGHS: u64 = 0x8080_8080_8080_8080;
+    let mut chunks = bytes.chunks_exact(8);
+    for (index, chunk) in (&mut chunks).enumerate() {
+        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+        let x = word ^ 0x0a0a_0a0a_0a0a_0a0a;
+        let zero = x.wrapping_sub(LANES) & !x & HIGHS;
+        if zero != 0 {
+            return Some(index * 8 + (zero.trailing_zeros() as usize >> 3));
+        }
+    }
+    let remainder = chunks.remainder();
+    remainder
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .map(|index| bytes.len() - remainder.len() + index)
+}
+
 impl FrameBuffer {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
@@ -1027,7 +1048,7 @@ impl FrameBuffer {
     /// the newline-terminated frame is complete.
     pub(crate) fn feed(&mut self, available: &[u8]) -> (usize, bool) {
         self.saw_data = true;
-        let newline = available.iter().position(|&c| c == b'\n');
+        let newline = find_newline(available);
         let length = newline.unwrap_or(available.len());
         if !self.oversized {
             if length > self.limit.saturating_sub(self.bytes.len()) {
@@ -1247,5 +1268,36 @@ printf '\000\000\000\030ftypisom\000\000\000\000isomavc1' > "$out"
         assert_eq!(response.result.unwrap()["container"], "mp4");
         assert!(output.is_file());
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod newline_scan_tests {
+    use super::find_newline;
+
+    #[test]
+    fn swar_newline_index_matches_scalar_scan_for_every_offset_and_pattern() {
+        let scalar = |bytes: &[u8]| bytes.iter().position(|&byte| byte == b'\n');
+        for len in 0..=80usize {
+            for newline in 0..=len {
+                let mut bytes = vec![0x41u8; len];
+                if newline < len {
+                    bytes[newline] = b'\n';
+                }
+                assert_eq!(find_newline(&bytes), scalar(&bytes), "len={len} newline={newline}");
+            }
+        }
+        let mut seed = 0x1234_5678u32;
+        let alphabet = [0u8, 1, 0x0a, 0x0b, 0x80, 0xff];
+        for len in 0..=96usize {
+            let mut bytes = Vec::with_capacity(len);
+            for _ in 0..len {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                bytes.push(alphabet[seed as usize % alphabet.len()]);
+            }
+            assert_eq!(find_newline(&bytes), scalar(&bytes), "adversarial len={len}");
+        }
     }
 }

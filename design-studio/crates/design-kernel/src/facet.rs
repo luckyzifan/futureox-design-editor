@@ -591,6 +591,7 @@ pub fn sample_node(id: &str, kind: &str) -> Node {
         arc: None,
         corner_radius: 0.,
         constrain_proportions: false,
+        target_aspect_ratio: None,
         graphic: false,
         sketch_template: false,
         sketch_fade: None,

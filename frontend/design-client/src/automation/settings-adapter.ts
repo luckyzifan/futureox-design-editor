@@ -23,7 +23,6 @@ export function createAutomationSettingsAdapter(editor: Editor, options: {
   const storage = options.storage ?? (() => typeof window === 'undefined' ? undefined : window.localStorage)
   let revision = 0, applying = false, disposed = false
   const readKeyboard = options.keyboard ? keyboard.getSnapshot : getShortcutProfile
-  const onKeyboard = options.keyboard ? keyboard.subscribe : interfacePreference.subscribe
   let keyboardProfile = readKeyboard()
   const readValues = (): AutomationSettingsValues => ({
     snap: !!editor.state.snap, snapPixels: !!editor.state.snapPixels, pixelGrid: !!editor.state.pixelGrid,
@@ -38,7 +37,11 @@ export function createAutomationSettingsAdapter(editor: Editor, options: {
     if (CANVAS_SETTING_KEYS.every(key => !!editor.state[key] === snapshot[key]) && !!editor.state.scrollWheelZoom === snapshot.scrollWheelZoom && keyboardProfile === snapshot.shortcutProfile) return
     snapshot = readValues(); revision++
   }
-  const subscriptions = [editor.subscribe(refresh), canvas.subscribe(refresh), onKeyboard(() => { keyboardProfile = readKeyboard(); refresh() })]
+  const syncKeyboard = () => { keyboardProfile = readKeyboard(); refresh() }
+  const keyboardSubscriptions = options.keyboard
+    ? [keyboard.subscribe(syncKeyboard)]
+    : [interfacePreference.subscribe(syncKeyboard), shortcutPreference.subscribe(syncKeyboard)]
+  const subscriptions = [editor.subscribe(refresh), canvas.subscribe(refresh), ...keyboardSubscriptions]
   let receiptOwner: string | undefined
   const receipts = new Map<string, { fingerprint: string; result: AutomationSettingsResult }>()
   const stored = (key: string, value: string, absentAvailable: boolean) => {
@@ -92,8 +95,12 @@ export function createAutomationSettingsAdapter(editor: Editor, options: {
           editor.set(canvasPatch)
         }
         if (patch.shortcutProfile !== undefined) {
-          if (options.keyboard) keyboard.set(patch.shortcutProfile as ShortcutProfile)
-          else applyInterfaceLayout(patch.shortcutProfile === 'sketch-like' ? 'sketch' : 'figma')
+          const profile = patch.shortcutProfile as ShortcutProfile
+          if (options.keyboard) keyboard.set(profile)
+          else if (shortcutPreference.getMode() === 'follow-layout') applyInterfaceLayout(profile === 'sketch-like' ? 'sketch' : 'figma')
+          // An explicit keyboard scheme is decoupled from the UI layout; update
+          // it without silently switching the layout to match.
+          else shortcutPreference.setMode(profile)
         }
         if (patch.scrollWheelZoom !== undefined) editor.setScrollWheelZoom(patch.scrollWheelZoom as boolean)
       } finally { applying = false; refresh() }
