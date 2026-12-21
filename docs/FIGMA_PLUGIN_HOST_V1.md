@@ -227,7 +227,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.on` | partial | The Plugins panel forwards selectionchange, currentpagechange, and local documentchange. Document events include created/removed subtree roots and changed properties for supported authored-node fields, up to 256 changes. The plugin’s own edits do not emit these events. A drop listener can be registered, but the host does not synthesize file-drop events. `figma.on("textreview")` reports `unsupported_api` because Text Review mode is not available. |
 | `figma.skipInvisibleInstanceChildren` | supported | Honored by `findAll`, `findOne`, and `findAllWithCriteria` to skip invisible descendants inside component instances when true. |
 | `setTimeout` | partial | One-shot and repeating timers accept callback arguments, cancellation, and delays up to five seconds. setInterval uses a minimum 10 ms period and a bounded per-run callback budget. |
-| `console` | partial | log, info, debug, warn, error, and clear operate on the current plugin log, with bounded output. |
+| `console` | partial | log, info, debug, warn, error, and clear operate on the current plugin log, with bounded output. Arguments use a bounded safe fallback: host scene-node, page, style, variable, and collection proxies log as stable descriptors, and Symbol, BigInt, cyclic arrays or objects, null/undefined, throwing conversions, and non-string values never abort the plugin. |
 | `fetch` | partial | Main-script fetch uses the manifest policy. Desktop UI fetch proxies public CORS GET/HEAD to explicitly declared HTTPS origins. UI requests are capped at 1 MiB and cannot send credentials or follow redirects. |
 | `figma.loadAllPagesAsync` | supported | Resolves immediately; every page of the local document is always loaded. |
 | `figma.getNodeByIdAsync` | supported | Async form of `getNodeById`. Missing ids resolve null. |
@@ -283,6 +283,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `TextNode.insertCharacters` | supported | Inserts UTF-16 characters on grapheme boundaries with optional `BEFORE` / `AFTER` style inheritance. |
 | `TextNode.deleteCharacters` | supported | Deletes UTF-16 characters on grapheme boundaries while shifting subsequent `TextRun` offsets. |
 | `TextNode.setRangeFontSize` | supported | Writes `fontSize` (1–4096) on `[start, end)` and `getRangeFontSize` reads it back (or `figma.mixed`). |
+| `TextNode.getRangeAllFontNames` | partial | Lists distinct faces in first occurrence order for a nonempty UTF-16 range. Returns authored variation overrides, not unrecorded default axes from the font file. |
 | `TextNode.setRangeFontName` | partial | Writes loaded family/weight on `[start, end)` and `getRangeFontName` reads it back (or `figma.mixed`). |
 | `TextNode.setRangeFills` | partial | Writes `SOLID` fill color on `[start, end)` and `getRangeFills` reads it back (or `figma.mixed`). |
 | `TextNode.setRangeTextDecoration` | supported | Writes `NONE`, `UNDERLINE`, or `STRIKETHROUGH` on `[start, end)` and `getRangeTextDecoration` reads it back. |
