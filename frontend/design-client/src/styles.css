@@ -4101,15 +4101,32 @@ html[data-reduced-motion=true] .animation-modal * {
   transform: translateX(-50%);
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 8px;
+  max-width: calc(100vw - 32px);
   padding: 5px 8px;
   background: var(--workspace-panel);
   border: 1px solid var(--workspace-border);
   border-radius: 8px;
   box-shadow: 0 6px 16px #0002;
 }
-.draw-pencil-tools .number-field { width: 62px; }
-.draw-pencil-tools input[type="range"] { width: 88px; }
+/* The field expands with its localized label (e.g. "Stroke weight") and
+   keeps the numeric value clear of the adjacent slider. */
+.draw-pencil-tools .number-field {
+  width: auto;
+  min-width: 132px;
+  flex: 0 0 auto;
+}
+.draw-pencil-tools .number-field input {
+  width: 42px;
+  min-width: 28px;
+  flex: 1 1 42px;
+}
+.draw-pencil-tools input[type="range"] {
+  width: 88px;
+  flex: 0 0 88px;
+  margin: 0;
+}
 /* Figma Draw keeps one freehand options panel above the bottom toolbelt for
    pencil, brush, marker and washi tape. The canvas-top .pencil-controls is a
    Sketch layout, so switching tools must not move this panel to the top. */

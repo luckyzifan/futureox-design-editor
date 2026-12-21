@@ -762,6 +762,8 @@ const phrases: Record<string, string> = {
   "恢复期间设计有新修改，当前画布与原恢复副本已保留": "The design changed while restoring. The current canvas and the restore copy were kept",
   "绘制铅笔路径": "Draw pencil path",
   "绘制画笔路径": "Draw brush path",
+  "绘制马克笔路径": "Draw marker path",
+  "绘制和纸胶带": "Draw washi tape",
   "绘制形状": "Draw shape",
   "几何运算需要选择同一容器内的图层": "Boolean operations need layers in the same container",
   "精细渲染质量": "Fine render quality",

@@ -2888,5 +2888,5 @@ const StillFrame = memo(function StillFrame({ document, pageId, width, height, x
   animation?: AnimationSample | null
   transparent?: boolean
 }) {
-  return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} suppressLoadingPlaceholder animation={animation ?? undefined} transparent={transparent} />
+  return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} suppressLoadingPlaceholder animation={animation ?? undefined} transparent={transparent} gpuFallbackOnBusy />
 })

@@ -96,7 +96,7 @@ import { invalidatedFlowStarts } from './prototype-flows'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { remapCopiedConnector } from './clipboard-core'
 import { editableNetwork } from './editable-network'
-import { defaultPencil, defaultBrush, defaultMarker, defaultTape, SKETCH_PENCIL_COLOR, type PencilSettings } from './freehand'
+import { defaultPencil, defaultBrush, defaultMarker, defaultTape, freehandToolActionLabel, SKETCH_PENCIL_COLOR, type FreehandTool, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
 import { wrappedInsertion } from './layout-order'
 import { sketchMaskScene } from './render-outline-mask'
@@ -2863,13 +2863,13 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
-  addFreehand(n: DesignNode) {
+  addFreehand(n: DesignNode, tool?: FreehandTool) {
     const action = beginEditorAction(this, CanvasAction.create, ActionSource.unknown, 203)
     try {
       // A pending property edit can settle a different snapshot inside change().
       const source = this.propertyPreview || this.propertyPreviewWrite ? undefined : this.state.doc
       const recipe = freehandRecipe(n, this.state.page, source)
-      this.change('绘制铅笔路径', recipe, [n.id])
+      this.change(freehandToolActionLabel(tool), recipe, [n.id])
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }

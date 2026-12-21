@@ -144,7 +144,7 @@ import {
   requestBitmapEdit,
   subscribeBitmapEdit,
 } from './bitmap-pixel-edit'
-import { PencilInput, freehandNode, type PencilSettings, type FreehandTool } from './freehand'
+import { PencilInput, freehandNode, freehandToolActionLabel, type PencilSettings, type FreehandTool } from './freehand'
 import { FreehandPreview, type FreehandPreviewHandle } from './FreehandPreview'
 import { brushPreviewSettings } from './draw-brush-style'
 import { figmaDrawDocksFreehandOptions } from './app-tool-catalog'
@@ -3802,7 +3802,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         screenToWorld(view, { x: event.clientX - rect.left, y: event.clientY - rect.top })
       const input = new PencilInput(e.pointerId, s[tool].pressure)
       input.append([e.nativeEvent], map)
-      editor.begin(tool === 'pencil' ? '绘制铅笔路径' : '绘制画笔路径')
+      editor.begin(freehandToolActionLabel(tool))
       const settings = tool === 'brush' && uiMode === 'figma' ? { ...s[tool] } : brushPreviewSettings({ ...s[tool] })
       // Sample stretch ink on the fitted guide while the pointer is down.
       // Tape's noise effect and managed pixels still need the kernel.
@@ -5357,7 +5357,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             const geometry = stretchPreparationInput(n)
             if (geometry) prepareStroke.current(geometry)
           }
-          editor.addFreehand(n)
+          editor.addFreehand(n, draft.tool)
           if (draft.localPreview && editor.state.doc.nodes[n.id]) {
             freehandPreview.current?.commit(editor.state.doc.nodes[n.id])
             notifyDocumentCommit('edit')
