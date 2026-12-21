@@ -22,13 +22,32 @@ test('reference catalogue preserves logical sizes, category and searchable names
   expect(framePresets.every(p=>validFrameSize(p.width,p.height))).toBe(true)
 })
 test('legacy preset IDs and searches survive the Figma catalogue update',()=>{
-  for (const previous of sketchFramePresets) {
+  for (const previous of sketchFramePresets.filter(preset => !preset.id.startsWith('sketch-'))) {
     expect(framePresets.find(p => p.id === previous.id)).toMatchObject({width:previous.width,height:previous.height})
   }
   expect(filterFramePresets('iPhone 17 Air','phone')).toMatchObject([{id:'phone-13',name:'iPhone Air'}])
   expect(filterFramePresets('iPhone 17 Air','phone','sketch')).toMatchObject([{id:'phone-13',name:'iPhone 17 Air'}])
   expect(filterFramePresets('iPhone Duo','all','sketch')).toEqual([])
   expect(filterFramePresets('iPhone 13','phone','sketch')).toHaveLength(3)
+})
+test('Sketch phone presets lead with current iPhone 14–17 models and keep legacy IDs stable',()=>{
+  const phone = sketchFramePresets.filter(preset => preset.category === 'phone')
+  expect(phone.slice(0, 16).map(preset => preset.name)).toEqual([
+    'iPhone 17', 'iPhone 17 Air', 'iPhone 17 Pro', 'iPhone 17 Pro Max',
+    'iPhone 16', 'iPhone 16 Plus', 'iPhone 16 Pro', 'iPhone 16 Pro Max',
+    'iPhone 15', 'iPhone 15 Plus', 'iPhone 15 Pro', 'iPhone 15 Pro Max',
+    'iPhone 14', 'iPhone 14 Plus', 'iPhone 14 Pro', 'iPhone 14 Pro Max',
+  ])
+  expect(phone.find(preset => preset.name === 'iPhone 16')).toMatchObject({id:'sketch-phone-iphone-16',width:393,height:852})
+  expect(phone.find(preset => preset.name === 'iPhone 16 Pro')).toMatchObject({width:402,height:874})
+  expect(phone.find(preset => preset.name === 'iPhone 16 Pro Max')).toMatchObject({width:440,height:956})
+  expect(phone.find(preset => preset.name === 'iPhone 15')).toMatchObject({width:393,height:852})
+  expect(phone.find(preset => preset.name === 'iPhone 14')).toMatchObject({width:390,height:844})
+  expect(phone.find(preset => preset.name === 'iPhone 17 Air')).toMatchObject({id:'phone-13',width:420,height:912})
+  expect(new Set(sketchFramePresets.map(preset => preset.id)).size).toBe(sketchFramePresets.length)
+  expect(filterFramePresets('iPhone 16 Pro','phone','sketch').map(preset => preset.name)).toEqual(['iPhone 16 Pro','iPhone 16 Pro Max'])
+  expect(phone.map(preset => preset.name)).toEqual(expect.arrayContaining(['iPhone 15','iPhone 15 Plus','iPhone 15 Pro','iPhone 15 Pro Max']))
+  expect(phone.map(preset => preset.name)).toEqual(expect.arrayContaining(['iPhone 14','iPhone 14 Plus','iPhone 14 Pro','iPhone 14 Pro Max']))
 })
 test('preset creates selected editable frame at page root with one undo/redo, even with locked hidden selection',()=>{
   const doc=blank(), parent=node('frame',500,50,1000,700);parent.locked=true;parent.visible=false;doc.nodes[parent.id]=parent;doc.pages[0].children.push(parent.id)
