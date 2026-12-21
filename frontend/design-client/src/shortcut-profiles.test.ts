@@ -9,7 +9,7 @@ import { dispatchEditorShortcut } from './editor-shortcuts'
 import { interfacePreference } from './interface-preference'
 import { canvasMenuItems } from './canvas-menu-model'
 import { createShortcutPreference, SHORTCUT_PROFILE_KEY } from './shortcut-preference'
-import { formatShortcutCombo, resolveShortcut, shortcutBindings, shortcutLabel, shortcutLabels, shortcutPlatform, toolShortcutLabel, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
+import { formatShortcutCombo, recordSketchCommandBar, resolveShortcut, shortcutBindings, shortcutLabel, shortcutLabels, shortcutPlatform, toolShortcutLabel, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { replaceCodeToolFontCache } from './tool-activation'
 const editors: Editor[] = []
 afterEach(() => { replaceCodeToolFontCache(); closeCommandSearch(); closeLayerFind(); editors.splice(0).forEach(editor => editor.dispose()); vi.unstubAllGlobals() })
@@ -809,6 +809,18 @@ test('Figma ⌘J maps to Join Selection without changing Sketch agent shortcuts'
   expect(resolveShortcut(chord, figma)?.command).toBe('join-paths')
   expect(shortcutLabel('join-paths', figma)).toBe('⌘J')
   expect(resolveShortcut(chord, sketch)?.command).toBe('sketch-start-agent-session')
+})
+
+test('#4752 Sketch drops Figma-only common chords and command-bar recording accepts them', () => {
+  const mac = { profile: 'sketch-like', platform: 'mac', uiMode: 'sketch', desktop: true } as const
+  const bindings = shortcutBindings(mac)
+  expect(bindings.some(binding => binding.combo === 'Mod+Alt+G' || binding.combo === 'Mod+Alt+K')).toBe(false)
+  expect(bindings.find(binding => binding.command === 'create-component')?.combo).toBe('Mod+Y')
+  expect(bindings.find(binding => binding.command === 'frame-selection')?.combo).toBe('Mod+F')
+  expect(bindings.find(binding => binding.command === 'sketch-replace-with-component')?.combo).toBe('Alt+Mod+R')
+  expect(recordSketchCommandBar(key('k', { code: 'KeyK', metaKey: true, altKey: true }))).toBe('Mod+Alt+K')
+  expect(recordSketchCommandBar(key('g', { code: 'KeyG', metaKey: true, altKey: true }))).toBe('Mod+Alt+G')
+  expect(recordSketchCommandBar(key('r', { code: 'KeyR', metaKey: true, altKey: true }))).toBeUndefined()
 })
 
 test('#3052 FigJam context remaps S to Sticky note while Figma Design and Sketch keep their S', async () => {

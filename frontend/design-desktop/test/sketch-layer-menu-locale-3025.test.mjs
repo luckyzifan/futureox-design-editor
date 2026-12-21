@@ -91,8 +91,8 @@ test('#3275 Chinese Sketch sizing, style and pin submenus have no English labels
   }
   const style = rows.find(row => row.label === '样式').submenu
   for (const label of ['将填充移到色调', '将填充复制到色调', '设为默认样式']) assert.ok(style.some(row => row.label === label), label)
-  const pin = rows.find(row => row.label === '钉扎').submenu
+  const pin = rows.find(row => row.label === '固定').submenu
   assert.deepEqual(pin.filter(row => row.label).map(row => row.label), [
-    '自动钉扎', '自动钉扎内容', '钉到左侧', '钉到右侧', '钉到顶部', '钉到底部', '钉到全部', '不钉扎', '将钉扎恢复为默认值',
+    '自动固定', '自动固定内容', '固定到左侧', '固定到右侧', '固定到顶部', '固定到底部', '固定到全部', '不固定', '将固定恢复为默认值',
   ])
 })

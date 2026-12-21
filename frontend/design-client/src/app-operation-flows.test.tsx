@@ -999,7 +999,7 @@ test('Sketch Shift+Command+D duplicates directly behind the original and preserv
   expect(editor!.state.doc.pages[0].children).toEqual([back.id, original.id, editor!.state.selection[0], front.id])
 })
 
-test('Sketch Option+Command+V pastes style preserving target corners while Control+Option+Command+V includes corners', async () => {
+test('Sketch Option+Command+V pastes style including corners while Control+Option+Command+V strips corners', async () => {
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   applyInterfaceLayout('sketch')
   await render()
@@ -1024,7 +1024,7 @@ test('Sketch Option+Command+V pastes style preserving target corners while Contr
   await act(async () => { editor!.load(doc); editor!.select([rectangle.id, polygon.id]); canvas().focus() })
   const before = editor!.authoredDocument, revision = editor!.state.version
   const pasted = (id: string) => editor!.state.doc.nodes[id]
-  await key('v', { code: 'KeyV', metaKey: true, altKey: true })
+  await key('v', { code: 'KeyV', metaKey: true, altKey: true, ctrlKey: true })
   for (const id of [rectangle.id, polygon.id]) {
     expect(pasted(id)).toMatchObject({ fills: source.fills, strokes: source.strokes, effects: source.effects })
   }
@@ -1034,7 +1034,7 @@ test('Sketch Option+Command+V pastes style preserving target corners while Contr
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
   expect(editor!.canUndo).toBe(false)
-  await key('v', { code: 'KeyV', metaKey: true, altKey: true, ctrlKey: true })
+  await key('v', { code: 'KeyV', metaKey: true, altKey: true })
   expect(pasted(rectangle.id)).toMatchObject({ radii: [8, 8, 8, 8], smoothing: source.smoothing })
   expect(pasted(polygon.id).cornerRadius).toBe(8)
 })
@@ -2671,7 +2671,7 @@ test('layout switch keeps style ownership while Sketch and Figma edit it through
   expect(editorInstance.canUndo).toBe(false)
   await act(async () => disclosure.click())
 
-  for (const [index, field, label] of [[0, 'fills', '填充'], [2, 'strokes', '描边'], [3, 'effects', '效果']] as const) {
+  for (const [index, field, label] of [[0, 'fills', '填充'], [2, 'strokes', '边框'], [3, 'effects', '效果']] as const) {
     const checkbox = rows()[index].querySelector<HTMLInputElement>('.sketch-style-check')!
     expect(checkbox.checked).toBe(true)
     await act(async () => checkbox.click())

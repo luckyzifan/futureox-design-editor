@@ -71,14 +71,14 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
       window.removeEventListener('keydown', onKeyDown, true)
     }
   }, [open, editor])
-  const title = text('淡化', 'Fade')
+  const title = text('渐隐', 'Fade')
   if (!supported) {
     if (!fade && !readSketchNodeBinding(doc, node, 'sketchSourceFade')) return null
     return <section data-property-section="fade" aria-label={title}>
       <h3>{title}</h3>
       <p className="muted" role="note">{node.instance || node.instanceOrigin
-        ? text('此实例继承组件源的淡化。请在组件源编辑。', 'Edit the inherited Fade on the component source.')
-        : text('导回 .sketch 会保留淡化。此图层暂不支持淡化编辑、预览和图像导出。',
+        ? text('此实例继承组件源的渐隐。请在组件源编辑。', 'Edit the inherited Fade on the component source.')
+        : text('导回 .sketch 会保留渐隐。此图层暂不支持渐隐编辑、预览和图像导出。',
           'Sketch files retain this Fade. Editing, preview and image exports cannot show Fade on this layer.')}</p>
     </section>
   }
@@ -87,7 +87,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
     update((target, document) => {
       target.sketchFade = defaultSketchFade()
       if (document.schemaVersion < 38) document.schemaVersion = 38
-    }, '添加淡化')
+    }, '添加渐隐')
     editor.set({ sketchFadeEdit: { id: node.id, stop: 0 } })
   }
   const removeFade = () => {
@@ -95,14 +95,14 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
     update((target, document) => {
       delete target.sketchFade
       deleteSketchNodeBinding(document, target, 'sketchSourceFade')
-    }, '移除淡化')
+    }, '移除渐隐')
   }
   const edit = (fn: (fade: SketchFade) => void) => update((target, document) => {
     if (target.sketchFade) {
       fn(target.sketchFade)
       if (document.schemaVersion < 38) document.schemaVersion = 38
     }
-  }, '修改淡化')
+  }, '修改渐隐')
   const select = (stop: number) => editor.set({ sketchFadeEdit: { id:node.id, stop } })
   const button = (label: string, icon: React.ReactNode, click: () => void, disabled = false) =>
     <button type="button" title={label} aria-label={label} disabled={disabled} onClick={click}>{icon}</button>
@@ -112,7 +112,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
         type="checkbox"
         role="switch"
         className="sketch-style-check"
-        aria-label={text('启用淡化', 'Enable Fade')}
+        aria-label={text('启用渐隐', 'Enable Fade')}
         checked={!!fade?.enabled}
         onChange={e => {
           const enabled = e.currentTarget.checked
@@ -129,15 +129,15 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
       </button>
       <span className="sketch-style-section-actions">
         {fade
-          ? button(text('移除淡化', 'Remove Fade'), <Minus size={15} />, removeFade)
-          : button(text('添加淡化', 'Add Fade'), <Plus size={15} />, addFade)}
+          ? button(text('移除渐隐', 'Remove Fade'), <Minus size={15} />, removeFade)
+          : button(text('添加渐隐', 'Add Fade'), <Plus size={15} />, addFade)}
       </span>
     </h3>
   )
   if (!fade) {
     return <section data-property-section="fade" aria-label={title}>
       {header}
-      {sectionOpen && <p className="muted">{text('无淡化', 'No fade')}</p>}
+      {sectionOpen && <p className="muted">{text('无渐隐', 'No fade')}</p>}
     </section>
   }
   const at = Math.min(active?.stop ?? 0, fade.stops.length - 1)
@@ -158,8 +158,8 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
   return <section data-property-section="fade" aria-label={title}>
     {header}
     {sectionOpen && <div className="sketch-fade-row">
-      <button type="button" ref={trigger} aria-expanded={!!open} aria-label={text('编辑淡化','Edit Fade')}
-        onClick={() => open ? close() : select(0)}><i style={{background:bar}}/>{fade.radial ? text('径向淡化','Radial Fade') : text('线性淡化','Linear Fade')}</button>
+      <button type="button" ref={trigger} aria-expanded={!!open} aria-label={text('编辑渐隐','Edit Fade')}
+        onClick={() => open ? close() : select(0)}><i style={{background:bar}}/>{fade.radial ? text('径向渐隐','Radial Fade') : text('线性渐隐','Linear Fade')}</button>
     </div>}
     {open && createPortal(<div ref={popup} className="sketch-fade-popup" data-ui-mode={uiMode} role="dialog" tabIndex={-1} aria-label={title}
       onKeyDown={event => {
@@ -170,18 +170,18 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
         }
       }}>
       <header><strong>{title}</strong>{button(text('关闭','Close'),<X size={13}/>,close)}</header>
-      <div className="sketch-fade-mode" aria-label={text('淡化类型','Fade type')} role="group">
+      <div className="sketch-fade-mode" aria-label={text('渐隐类型','Fade type')} role="group">
         {[false,true].map(radial => <button type="button" key={String(radial)} aria-pressed={fade.radial === radial}
           onClick={() => fade.radial !== radial && edit(v => {
             v.radial = radial; v.from = [radial ? .5 : 0, .5]; v.to = [1, .5]; v.ellipse = radial ? 1 : 0
           })}>{radial ? text('径向','Radial') : text('线性','Linear')}</button>)}
       </div>
       <div className="sketch-fade-strip">
-        {button(text('反转淡化','Invert fade'), <ArrowLeftRight size={14}/>, () => {
+        {button(text('反转渐隐','Invert fade'), <ArrowLeftRight size={14}/>, () => {
           edit(v => { v.stops = v.stops.map(s => ({ ...s, position: 1 - s.position })).reverse() })
           select(fade.stops.length - 1 - at)
         })}
-        <div className="sketch-fade-track" role="group" aria-label={text('淡化色标','Fade stops')}
+        <div className="sketch-fade-track" role="group" aria-label={text('渐隐色标','Fade stops')}
           style={{backgroundImage: bar + ',repeating-conic-gradient(#ddd 0 25%, white 0 50%)'}}
           onClick={e => {
             if (e.target !== e.currentTarget) return
@@ -189,7 +189,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
             add((e.clientX - rect.left)/rect.width)
           }}>
           {fade.stops.map((s,i) => <button key={i} type="button" className="gradient-stop-thumb"
-            aria-label={text('淡化色标 ', 'Fade stop ') + (i+1)} aria-pressed={at === i}
+            aria-label={text('渐隐色标 ', 'Fade stop ') + (i+1)} aria-pressed={at === i}
             style={{left:s.position*100+'%',background:color(s.alpha)}}
             onClick={() => select(i)}
             onPointerDown={e => {
@@ -211,7 +211,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
             onPointerCancel={e => { e.currentTarget.style.left = s.position*100+'%' }}/>
           )}
         </div>
-        {button(text('旋转淡化','Rotate fade'), <RotateCw size={14}/>, () => edit(v => {
+        {button(text('旋转渐隐','Rotate fade'), <RotateCw size={14}/>, () => edit(v => {
           for (const key of ['from','to'] as const) v[key] = [1 - v[key][1], v[key][0]]
         }))}
       </div>
@@ -223,9 +223,9 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
           <NumberField label={text('色标位置','Stop position')} unit="percent" value={100*fade.stops[at].position}
             min={(fade.stops[at-1]?.position ?? 0)*100} max={(fade.stops[at+1]?.position ?? 1)*100}
             onChange={value => edit(v => { v.stops[at].position = value/100 })}/>
-          {button(text('添加淡化色标','Add Fade stop'), <Plus size={14}/>,
+          {button(text('添加渐隐色标','Add Fade stop'), <Plus size={14}/>,
             () => add((fade.stops[midpoint].position + fade.stops[midpoint+1].position)/2), fade.stops.length >= 64)}
-          {button(text('移除淡化色标','Remove Fade stop'), <Trash2 size={14}/>, remove, fade.stops.length <= 2)}
+          {button(text('移除渐隐色标','Remove Fade stop'), <Trash2 size={14}/>, remove, fade.stops.length <= 2)}
         </div>
         <div className="field-grid">
           {(['from','to'] as const).flatMap(key => (['X','Y'] as const).map((axis,i) =>

@@ -3520,7 +3520,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     if (d.creationTool === 'hotspot') {
       const box = result.click && d.hotspotBounds ? d.hotspotBounds : result.bounds
-      result.node.name = '热点'
+      result.node.name = '热区'
       result.node.width = Math.max(.01, box.width)
       result.node.height = Math.max(.01, box.height)
       result.node.transform = [1, 0, 0, 1, box.x, box.y]

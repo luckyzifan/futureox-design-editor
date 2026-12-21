@@ -104,7 +104,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       </select>
     </section>
     return <section className="sketch-interaction-panel"><h3>{english ? 'Create Interaction' : '创建交互'}</h3>
-      <p>{english ? 'Click a layer to link it, or drag on the canvas to draw a hotspot.' : <>点击图层创建交互，<wbr />或在画布上拖动以绘制热点。</>}</p></section>
+      <p>{english ? 'Click a layer to link it, or drag on the canvas to draw a hotspot.' : <>点击图层创建交互，<wbr />或在画布上拖动以绘制热区。</>}</p></section>
   }
   if (layer?.kind === 'section') return null
   const hotspot = layer && isSketchHotspot(doc, layer) ? layer : undefined
@@ -112,7 +112,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     if (!armed) return null
     return <section className="sketch-interaction-panel" aria-label={english ? 'Interaction' : '交互'}>
       <h3>{english ? 'Interaction' : '交互'}</h3>
-      <p>{english ? 'Drag on the canvas to draw a hotspot.' : '在画布上拖动以绘制热点。'}</p>
+      <p>{english ? 'Drag on the canvas to draw a hotspot.' : '在画布上拖动以绘制热区。'}</p>
     </section>
   }
   const title = floating ? (english ? 'Navigation' : '导航') : english ? 'Interaction' : '交互'

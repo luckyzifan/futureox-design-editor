@@ -436,11 +436,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     )
   }
   const layerKind = tr(n.connector ? '连接器' : n.graphic ? '图形容器' : uiMode === 'figma' && n.instance ? '实例' : uiMode === 'figma' && n.componentSet ? '组件集' : uiMode === 'figma' && n.component ? '组件' : {
-    slice: '切片', frame: '画板', section: '分区', group: '编组', rectangle: '矩形', ellipse: '椭圆',
+    slice: '切片', frame: uiMode === 'sketch' ? '画框' : '画板', section: '分区', group: '编组', rectangle: '矩形', ellipse: '椭圆',
     polygon: '多边形', star: '星形', line: '直线', vector: '矢量', text: '文字',
   }[n.kind])
   const hasAutoLayout = n.layout !== undefined && n.layout.mode !== 'none'
-  const autoLayoutLabel = tr(hasAutoLayout ? '移除自动布局' : '添加自动布局')
+  const autoLayoutLabel = tr(uiMode === 'sketch'
+    ? (hasAutoLayout ? '移除层叠布局' : '添加层叠布局')
+    : (hasAutoLayout ? '移除自动布局' : '添加自动布局'))
   const parents = editor.parentMap(s.doc)
   const layerLocked = isEffectivelyLocked(s.doc, n.id, parents)
   const activeLive = livePatch ?? liveTextGeometry
@@ -684,12 +686,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       {tr("裁剪超出内容")}
     </label>}
   </>
+  const fieldName = (field: StyleField) => uiMode === 'sketch' && field === 'strokes' ? '边框' : stackNames[field]
   const clearStack = (field: StyleField) => {
     if (field === 'effects') onEditBlur?.(null)
-    update(node => clearStyleStack(node, field), `移除全部${stackNames[field]}`)
+    update(node => clearStyleStack(node, field), `移除全部${fieldName(field)}`)
   }
   const stackButton = (field: StyleField, add?: () => void) => {
-    const label = tr(`${removeStacks ? '移除全部' : '添加'}${stackNames[field]}`)
+    const label = tr(`${removeStacks ? '移除全部' : '添加'}${fieldName(field)}`)
     return <button type="button" title={label} aria-label={label}
       disabled={removeStacks && !n[field].length && !n.styleRefs?.[field]}
       onClick={() => removeStacks ? clearStack(field) : add?.()}>
@@ -708,20 +711,20 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     onReorder: (from: number, to: number) => rowEdit(node => {
       if (field === 'effects') moveEffectRow(node, from, to)
       else movePaintRow(node, field as PaintRowField, from, to)
-    }, `调整${stackNames[field]}顺序`),
+    }, `调整${fieldName(field)}顺序`),
     onCopy: () => { const item = n[field][index]; if (field !== 'effects' && item) copyPaintRow(field, item as Paint | Stroke) },
-    onPaste: () => { if (field !== 'effects') rowEdit((node, doc) => { appendCopiedPaintRow(node, field as PaintRowField, !!doc.colorManagement) }, `粘贴${stackNames[field]}`) },
-    onDuplicate: () => { rowEdit(node => { if (field === 'effects') duplicateEffectRow(node, index); else duplicatePaintRow(node, field as PaintRowField, index) }, `复制${stackNames[field]}`) },
+    onPaste: () => { if (field !== 'effects') rowEdit((node, doc) => { appendCopiedPaintRow(node, field as PaintRowField, !!doc.colorManagement) }, `粘贴${fieldName(field)}`) },
+    onDuplicate: () => { rowEdit(node => { if (field === 'effects') duplicateEffectRow(node, index); else duplicatePaintRow(node, field as PaintRowField, index) }, `复制${fieldName(field)}`) },
     onDelete: () => rowEdit(node => {
       if (field === 'effects') removeEffectRowById(node, id)
       else removePaintRowById(node, field as PaintRowField, id)
-    }, `删除${stackNames[field]}`),
+    }, `删除${fieldName(field)}`),
     onUndo: () => void dispatchEditorCommand(editor, 'undo'),
     onRedo: () => void dispatchEditorCommand(editor, 'redo'),
   })
   const visibilityCheckbox = (field: StyleField, i: number) => {
     const property = n[field][i]
-    const label = `${tr('启用')} ${tr(stackNames[field])} ${i + 1}`
+    const label = `${tr('启用')} ${tr(fieldName(field))} ${i + 1}`
     return <input type="checkbox" role="switch" className="sketch-style-check" aria-label={label} title={label}
       checked={property.visible} onChange={event => {
         const visible = event.currentTarget.checked
@@ -816,7 +819,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const addEffectChoice = (choice: string) => {
     if (choice === 'fade') {
       if (canUseSketchFade(n) && !n.sketchFade) {
-        update(target => { if (canUseSketchFade(target) && !target.sketchFade) target.sketchFade = defaultSketchFade() }, '添加淡化')
+        update(target => { if (canUseSketchFade(target) && !target.sketchFade) target.sketchFade = defaultSketchFade() }, uiMode === 'sketch' ? '添加渐隐' : '添加淡化')
         editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
       }
       return
@@ -848,7 +851,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       disabled: uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects),
     })),
     ...(canUseSketchFade(n) ? [{
-      value: 'fade', label: locale === 'en' ? 'Fade' : '淡化', disabled: !!n.sketchFade,
+      value: 'fade', label: locale === 'en' ? 'Fade' : uiMode === 'sketch' ? '渐隐' : '淡化', disabled: !!n.sketchFade,
     }] : []),
     ...(allowSpatial ? [
       { value: 'pose', label: locale === 'en' ? '3D transform' : '3D 变换', disabled: !!n.spatial?.pose || ['slice', 'section'].includes(n.kind) },
@@ -1612,7 +1615,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             ) : rawWeightField
             const alignSelect = (
               <AppSelect<Stroke['align']>
-                ariaLabel={tr("描边位置")}
+                ariaLabel={tr(uiMode === 'sketch' ? "边框位置" : "描边位置")}
                 value={st.align}
                 options={[
                   { value: 'center', label: tr("居中") },
@@ -1764,7 +1767,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             }
             return (
               <PaintRowShell key={st.id} {...paintRowProps('strokes', i, st.id)}>
-              <StylePropertyRow sketch={sketchStyles} label={`${tr('描边')}${i + 1}`}
+              <StylePropertyRow sketch={sketchStyles} label={`${tr(uiMode === 'sketch' ? '边框' : '描边')}${i + 1}`}
                 drag={sketchStyles && !sketchPropertyLock && n.strokes.length > 1 ? reorderSketchStyle(n, 'strokes', st.id) : undefined}
                 dragLabel={locale === 'en' ? 'Drag to reorder border' : '拖动排列边框'}
                 blendTooltip={st.paint.blend !== 'normal' ? blendModeLabel(st.paint.blend, locale) : undefined}
@@ -2226,7 +2229,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <ActionContextMenu
               className="inspector-row-context-menu"
               point={{ x: rowContext.x, y: rowContext.y }}
-              label={tr(stackNames[field])}
+              label={tr(fieldName(field))}
               onClose={() => setRowContext(null)}
             >
               <button type="button" role="menuitem" data-menu-command="copy-row" onClick={() => {
@@ -2237,16 +2240,16 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   try { void navigator.clipboard?.writeText?.(JSON.stringify(item)) } catch {}
                 }
               }}>
-                {en ? 'Copy' : '复制'}
+                {en ? 'Copy' : uiMode === 'sketch' ? '拷贝' : '复制'}
               </button>
               <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={n[field].length >= 16} onClick={() => {
                 setRowContext(null)
                 rowEdit(node => {
                   if (field === 'effects') duplicateEffectRow(node, index)
                   else duplicatePaintRow(node, field as PaintRowField, index)
-                }, `复制${stackNames[field]}`)
+                }, `复制${fieldName(field)}`)
               }}>
-                {en ? 'Duplicate' : '创建副本'}
+                {en ? 'Duplicate' : uiMode === 'sketch' ? '复制' : '创建副本'}
               </button>
               <button type="button" role="menuitem" data-menu-command="toggle-row-visibility" onClick={() => {
                 setRowContext(null)
@@ -2267,7 +2270,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 rowEdit(node => {
                   if (field === 'effects') removeEffectRow(node, index)
                   else removePaintRow(node, field as PaintRowField, index)
-                }, `删除${stackNames[field]}`)
+                }, `删除${fieldName(field)}`)
               }}>
                 {en ? 'Delete' : '删除'}
               </button>
@@ -2288,7 +2291,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               setRowContext(null)
               try { void navigator.clipboard?.writeText?.(JSON.stringify(setting)) } catch {}
             }}>
-              {en ? 'Copy' : '复制'}
+              {en ? 'Copy' : uiMode === 'sketch' ? '拷贝' : '复制'}
             </button>
             <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={(n.exportSettings?.length ?? 0) >= 16} onClick={() => {
               setRowContext(null)
@@ -2299,7 +2302,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 }
               }, '复制导出设置')
             }}>
-              {en ? 'Duplicate' : '创建副本'}
+              {en ? 'Duplicate' : uiMode === 'sketch' ? '复制' : '创建副本'}
             </button>
             <div role="separator" />
             <button type="button" role="menuitem" data-menu-command="delete-row" onClick={() => {

@@ -222,12 +222,12 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
           <option value="outside">{t('外部', 'Outside')}</option>
         </select>
       </>)}
-      <section aria-label={t('淡化', 'Fade')} data-shared-style-section="fade">
+      <section aria-label={t('渐隐', 'Fade')} data-shared-style-section="fade">
         <header>
-          <strong>{t('淡化', 'Fade')}</strong>
+          <strong>{t('渐隐', 'Fade')}</strong>
           {sharedFade
-            ? action(<Minus size={14}/>, t('移除淡化', 'Remove Fade'), () => updateFade(() => undefined))
-            : action(<Plus size={14}/>, t('添加淡化', 'Add Fade'), () => updateFade(() => defaultSketchFade()))}
+            ? action(<Minus size={14}/>, t('移除渐隐', 'Remove Fade'), () => updateFade(() => undefined))
+            : action(<Plus size={14}/>, t('添加渐隐', 'Add Fade'), () => updateFade(() => defaultSketchFade()))}
         </header>
         {sharedFade && (
           <div className="asset-style-part">
@@ -235,18 +235,18 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
               <label>
                 <input
                   type="checkbox"
-                  aria-label={t('启用淡化', 'Enable Fade')}
+                  aria-label={t('启用渐隐', 'Enable Fade')}
                   checked={sharedFade.enabled}
                   onChange={e => {
                     const enabled = e.target.checked
                     updateFade(f => f ? { ...f, enabled } : undefined)
                   }}
                 />
-                {t('启用淡化', 'Enable Fade')}
+                {t('启用渐隐', 'Enable Fade')}
               </label>
             </header>
             <select
-              aria-label={t('淡化类型', 'Fade type')}
+              aria-label={t('渐隐类型', 'Fade type')}
               value={sharedFade.radial ? 'radial' : 'linear'}
               onChange={e => {
                 const radial = e.target.value === 'radial'

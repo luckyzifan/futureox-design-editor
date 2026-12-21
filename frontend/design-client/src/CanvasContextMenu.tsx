@@ -79,7 +79,7 @@ const sketchBranches = {
   copy: ['copy-properties', 'sketch-copy-css', 'copy-as-html', 'copy-as-svg', 'copy-as-png'],
   paste: [
     'paste-over-selection', 'paste-as-rich-text', 'paste-in-place',
-    'paste-properties', 'paste-properties-with-corners',
+    'paste-properties', 'paste-properties-no-corners',
     ...sketchSelectivePasteCommandIds,
   ],
   group: ['group', 'frame-selection', 'graphic-selection', 'section-selection', 'ungroup'],

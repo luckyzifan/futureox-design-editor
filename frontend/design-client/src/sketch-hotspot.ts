@@ -11,7 +11,7 @@ export function isSketchHotspot(doc: DesignDocument, node: DesignNode | undefine
 
 /** Use the same paintless layer and metadata the Sketch importer produces. */
 export function authorSketchHotspot(doc: DesignDocument, node: DesignNode) {
-  node.name = '热点'
+  node.name = '热区'
   node.fills = []
   node.strokes = []
   node.sizing = { ...defaultSizing(), absolute: true }

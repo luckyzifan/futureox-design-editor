@@ -47,9 +47,9 @@ export function SketchSourceOverrideSettings({ editor, sources }: { editor: Edit
       return entries.some((entry, i) => entry !== inventory.entries[i]) ? [[source.id, entries] as const] : []
     }))
     if (bySource.size) editor.updateProperties([...bySource.keys()], (source, draft) =>
-      writeSketchSourceOverrides(draft, source, bySource.get(source.id)!), enabled ? '允许组件覆写' : '禁用组件覆写')
+      writeSketchSourceOverrides(draft, source, bySource.get(source.id)!), enabled ? '允许组件覆盖' : '禁用组件覆盖')
   }
-  const title = en ? 'Allow Overrides' : '允许覆写'
+  const title = en ? 'Allow Overrides' : '允许覆盖'
   return <section className="sketch-source-override-settings" aria-label={title}>
     <h3>{title}</h3>
     <div className="component-actions">
