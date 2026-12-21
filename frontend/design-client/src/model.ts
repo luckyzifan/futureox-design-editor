@@ -1443,6 +1443,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         Array.isArray(t?.keyframes) && t.keyframes.some((k) => hasMaterialParameters(k?.value?.effects)))))
   )) throw new Error('材质参数需要设计文件版本 5')
   validateAnimatedLayoutSpacing(d)
+  validateAnimatedSpatialPose(d)
   validateMotionTracks(d)
   if (d.fonts !== undefined && !validatedFontCatalogues.has(d.fonts)) {
     if (!isObject(d.fonts) ||
@@ -2183,9 +2184,13 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   return finalizeSpatial()
 }
 
+export function hasAnimatedSpatialPose(d: { animations?: { tracks?: { keyframes?: { value?: { spatial?: unknown } }[] }[] }[] }): boolean {
+  return !!d.animations?.some(clip => clip.tracks?.some(track =>
+    track.keyframes?.some(key => key.value?.spatial !== undefined && key.value?.spatial !== null)))
+}
 function normalizedSpatialSchemaVersion(d: DesignDocument): DesignDocument['schemaVersion'] {
   if (d.schemaVersion !== 24 && d.schemaVersion !== 25) return d.schemaVersion
-  let any = false, shared = false
+  let any = hasAnimatedSpatialPose(d), shared = false
   for (const n of Object.values(d.nodes)) {
     if (!n.spatial) continue
     any = true
@@ -2333,6 +2338,12 @@ export function validateAnimatedLayoutSpacing(d: DesignDocument) {
       if (d.schemaVersion < LAYOUT_SPACING_SCHEMA) throw new Error('自动布局间距关键帧需要设计文件版本 37')
     }
   }
+}
+export function validateAnimatedSpatialPose(d: DesignDocument) {
+  for (const clip of d.animations ?? []) for (const track of clip.tracks ?? [])
+    for (const key of track.keyframes ?? [])
+      if (key.value?.spatial !== undefined && key.value?.spatial !== null && d.schemaVersion < 24)
+        throw new Error('动画 3D 变换需要设计文件版本 24')
 }
 export function hasStrokeMarkers(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const marked = (value: unknown) => Array.isArray(value) && value.some(s => s &&

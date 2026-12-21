@@ -642,13 +642,12 @@ fn recorded_layout_spacing_reflows_children_and_survives_reopen() {
 }
 
 #[test]
-fn spacing_reflow_keeps_existing_position_tracks() {
+fn spacing_reflow_moves_tracked_children_with_the_sampled_gap() {
     let (mut doc, _, _) = spacing_document();
-    let locked = Pose::from(&doc.nodes["b"]);
-    // The static document is the edited gap-72 layout. Lock the child at that
-    // solved position so the spacing pass must not move it, while the
-    // untracked sibling still follows the keyframed gap.
-    assert!((locked.transform.0[4] - 117.).abs() < 1e-6);
+    let tracked = Pose::from(&doc.nodes["b"]);
+    // Recording descendants creates position tracks for flow children too.
+    // Those tracks must not restore static coordinates over the gap reflow.
+    assert!((tracked.transform.0[4] - 117.).abs() < 1e-6);
     doc.animations[0].tracks.push(Track {
         node_id: "b".into(),
         rotation_turns: 0,
@@ -656,17 +655,17 @@ fn spacing_reflow_keeps_existing_position_tracks() {
         keyframes: vec![
             Keyframe {
                 time_ms: 0.,
-                value: locked.clone(),
+                value: tracked.clone(),
                 easing: Easing::Linear,
             },
             Keyframe {
                 time_ms: 500.,
-                value: locked.clone(),
+                value: tracked.clone(),
                 easing: Easing::Linear,
             },
             Keyframe {
                 time_ms: 1000.,
-                value: locked,
+                value: tracked,
                 easing: Easing::Linear,
             },
         ],
@@ -674,17 +673,121 @@ fn spacing_reflow_keeps_existing_position_tracks() {
     doc.validate().unwrap();
     let at0 = sample(&doc, 0.);
     let at500 = sample(&doc, 500.);
-    assert!((at0.nodes["b"].transform.0[4] - 117.).abs() < 1e-6);
+    assert!((at0.nodes["b"].transform.0[4] - 69.).abs() < 1e-6);
     assert!((at500.nodes["b"].transform.0[4] - 117.).abs() < 1e-6);
-    assert!(
-        (at0.nodes["c"].transform.0[4] - 133.).abs() < 1e-6,
-        "untracked child follows gap 24"
-    );
-    assert!(
-        (at500.nodes["c"].transform.0[4] - 229.).abs() < 1e-6,
-        "untracked child follows gap 72"
-    );
+    assert!((at0.nodes["c"].transform.0[4] - 133.).abs() < 1e-6);
+    assert!((at500.nodes["c"].transform.0[4] - 229.).abs() < 1e-6);
     assert!((doc.nodes["b"].transform.0[4] - 117.).abs() < 1e-6);
+}
+
+#[test]
+fn spacing_reflow_updates_hug_frame_size_with_tracked_children() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 37,
+        "id": "d",
+        "name": "hug-spacing",
+        "pages": [{"id":"p","name":"p","background":"#ffffff","children":["board"]}],
+        "nodes": {
+            "board": {
+                "id":"board","kind":"frame","name":"Board","width":148,"height":40,
+                "transform":[1,0,0,1,0,0],
+                "layout":{"mode":"horizontal","gap":24,"lineGap":0,"padding":[0,0,0,0],"justify":"start","align":"start"},
+                "sizing":{"width":"hug","height":"hug"},
+                "fills":[],"children":["a","b"]
+            },
+            "a":{"id":"a","kind":"rectangle","width":40,"height":40,"fills":[{"kind":"solid","color":"#2244aa"}]},
+            "b":{"id":"b","kind":"rectangle","width":40,"height":40,"fills":[{"kind":"solid","color":"#cc3344"}]}
+        }
+    })).unwrap();
+    let fonts = futureox_design_kernel::font::Fonts::new();
+    futureox_design_kernel::layout::resolve(&mut doc, &fonts).unwrap();
+    assert!((doc.nodes["board"].width - 104.).abs() < 1e-6);
+    let start = Pose::from(&doc.nodes["board"]);
+    let mut middle = start.clone();
+    middle.layout_gap = Some(64.);
+    doc.animations = vec![Clip {
+        id: "move".into(),
+        name: "Spacing".into(),
+        page_id: "p".into(),
+        motion: None,
+        motion_blur: None,
+        duration_ms: 1000.,
+        delay_ms: 0.,
+        repeat: Repeat::Once,
+        tracks: vec![
+            Track {
+                node_id: "board".into(),
+                rotation_turns: 0,
+                motion_path: None,
+                keyframes: vec![
+                    Keyframe { time_ms: 0., value: start, easing: Easing::Linear },
+                    Keyframe { time_ms: 1000., value: middle, easing: Easing::Linear },
+                ],
+            },
+            Track {
+                node_id: "b".into(),
+                rotation_turns: 0,
+                motion_path: None,
+                keyframes: vec![
+                    Keyframe { time_ms: 0., value: Pose::from(&doc.nodes["b"]), easing: Easing::Linear },
+                    Keyframe { time_ms: 1000., value: Pose::from(&doc.nodes["b"]), easing: Easing::Linear },
+                ],
+            },
+        ],
+    }];
+    doc.validate().unwrap();
+    let at0 = sample(&doc, 0.);
+    let at500 = sample(&doc, 500.);
+    assert!((at0.nodes["board"].width - 104.).abs() < 1e-6);
+    assert!((at500.nodes["board"].width - 124.).abs() < 1e-6, "Hug width follows gap 44");
+    assert!((at500.nodes["b"].transform.0[4] - 84.).abs() < 1e-6, "tracked child follows Hug layout");
+}
+
+#[test]
+fn animated_spatial_schema_survives_node_removal_and_round_trips() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 24,
+        "id": "d",
+        "name": "spatial-schema",
+        "pages": [{"id":"p","name":"p","background":"#ffffff","children":["r"]}],
+        "nodes": {"r":{"id":"r","kind":"frame","width":100,"height":80,
+            "spatial":{"pose":{"rotateX":0,"rotateY":20,"rotateZ":0,"depth":0,
+                "origin":[0.5,0.5],"backfaceVisible":true,"visible":true}}}}
+    })).unwrap();
+    let pose = Pose::from(&doc.nodes["r"]);
+    assert!(pose.spatial.is_some());
+    doc.animations = vec![Clip {
+        id: "move".into(),
+        name: "Move".into(),
+        page_id: "p".into(),
+        motion: None,
+        motion_blur: None,
+        duration_ms: 1000.,
+        delay_ms: 0.,
+        repeat: Repeat::Once,
+        tracks: vec![Track {
+            node_id: "r".into(),
+            rotation_turns: 0,
+            motion_path: None,
+            keyframes: vec![
+                Keyframe { time_ms: 0., value: pose.clone(), easing: Easing::Linear },
+                Keyframe { time_ms: 1000., value: pose, easing: Easing::Linear },
+            ],
+        }],
+    }];
+    // Deleting the last layer's spatial effect leaves the animated pose behind.
+    doc.nodes.get_mut("r").unwrap().spatial = None;
+    doc.validate().unwrap();
+    assert_eq!(doc.spatial_schema_version(), 24);
+    assert!(!doc.normalize_spatial_schema());
+    assert_eq!(doc.schema_version, 24);
+    let encoded = futureox_design_kernel::binfmt::encode(&doc);
+    let decoded = futureox_design_kernel::binfmt::decode(&encoded).unwrap();
+    assert_eq!(decoded.schema_version, 24);
+    decoded.validate().unwrap();
+    doc.animations.clear();
+    assert!(doc.normalize_spatial_schema());
+    assert_eq!(doc.schema_version, 23);
 }
 
 #[test]

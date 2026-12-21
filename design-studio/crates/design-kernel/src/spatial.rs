@@ -614,6 +614,16 @@ pub(crate) fn outline_geometry(
 pub(crate) fn has_spatial(doc: &Document) -> bool {
     doc.schema_version >= 24 && doc.nodes.values().any(|n| n.spatial.is_some())
 }
+pub(crate) fn has_animated_spatial(doc: &Document) -> bool {
+    doc.animations.iter().any(|clip| {
+        clip.tracks.iter().any(|track| {
+            track
+                .keyframes
+                .iter()
+                .any(|key| key.value.spatial.is_some())
+        })
+    })
+}
 
 #[cfg(test)]
 pub(crate) fn projections(doc: &Document) -> Result<BTreeMap<String, Projection>, String> {

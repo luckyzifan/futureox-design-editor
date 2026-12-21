@@ -816,6 +816,88 @@ fn instance_root_gradient_paints_over_a_wrapped_full_bleed_rectangle() {
     assert_ne!(bottom, [217, 217, 217, 255], "the wrapped source fill must not cover the override");
 }
 
+#[test]
+fn spatial_overrides_survive_resolution_inheritance_and_clearing() {
+    let mut d = basic();
+    d.schema_version = 24;
+    let master_spatial: Box<futureox_design_kernel::spatial::SpatialEffects> =
+        serde_json::from_value(json!({
+            "pose": {"rotateX":0,"rotateY":20,"rotateZ":0,"depth":0,
+                "origin":[0.5,0.5],"backfaceVisible":true,"visible":true}
+        }))
+        .unwrap();
+    d.nodes.get_mut("main").unwrap().spatial = Some(master_spatial);
+    let set_override = |d: &mut Document, key: &str, value: Value| {
+        d.nodes
+            .get_mut("i")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides
+            .entry(key.to_owned())
+            .or_default()
+            .insert("spatial".into(), value);
+    };
+    set_override(
+        &mut d,
+        "$root",
+        json!({"pose":{"rotateX":0,"rotateY":30,"rotateZ":0,"depth":0,
+            "origin":[0.5,0.5],"backfaceVisible":true,"visible":true}}),
+    );
+    set_override(
+        &mut d,
+        "label",
+        json!({"pose":{"rotateX":0,"rotateY":15,"rotateZ":0,"depth":0,
+            "origin":[0.5,0.5],"backfaceVisible":true,"visible":true}}),
+    );
+    resolve(&mut d);
+    assert_eq!(
+        d.nodes["i"].spatial.as_ref().unwrap().pose.as_ref().unwrap().rotate_y,
+        30.
+    );
+    assert_eq!(
+        d.nodes["main"].spatial.as_ref().unwrap().pose.as_ref().unwrap().rotate_y,
+        20.
+    );
+    let child = generated(&d, "i", "label");
+    assert_eq!(
+        d.nodes[&child].spatial.as_ref().unwrap().pose.as_ref().unwrap().rotate_y,
+        15.
+    );
+    // Updating the master keeps the explicit instance overrides.
+    d.nodes.get_mut("main").unwrap().spatial.as_mut().unwrap().pose.as_mut().unwrap().rotate_y =
+        45.;
+    resolve(&mut d);
+    assert_eq!(
+        d.nodes["i"].spatial.as_ref().unwrap().pose.as_ref().unwrap().rotate_y,
+        30.
+    );
+    // A null override clears the instance effect; removing the override
+    // restores inheritance from the master.
+    set_override(&mut d, "$root", Value::Null);
+    resolve(&mut d);
+    assert!(d.nodes["i"].spatial.is_none());
+    d.nodes
+        .get_mut("i")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .overrides
+        .get_mut("$root")
+        .unwrap()
+        .remove("spatial");
+    resolve(&mut d);
+    assert_eq!(
+        d.nodes["i"].spatial.as_ref().unwrap().pose.as_ref().unwrap().rotate_y,
+        45.
+    );
+    assert_eq!(
+        d.nodes[&generated(&d, "i", "label")].spatial.as_ref().unwrap().pose.as_ref().unwrap().rotate_y,
+        15.
+    );
+}
 
 #[test]
 fn compound_override_keeps_unrelated_variable_binding_live() {

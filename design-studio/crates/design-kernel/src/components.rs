@@ -389,6 +389,7 @@ pub const FIELDS: &[&str] = &[
     "clip",
     "mask",
     "repeat",
+    "spatial",
 ];
 fn valid_key(s: &str) -> bool {
     !s.is_empty()
@@ -1295,6 +1296,10 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
             }
             "repeat" => {
                 n.repeat = Option::<Box<crate::repeat::Repeat>>::deserialize(v).map_err(err)?;
+            }
+            "spatial" => {
+                n.spatial =
+                    Option::<Box<crate::spatial::SpatialEffects>>::deserialize(v).map_err(err)?;
             }
             _ => {}
         }
