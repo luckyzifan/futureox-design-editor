@@ -83,6 +83,7 @@ impl WorkspaceStore {
             mutation,
             &request_hash,
             &verified_assets,
+            self.document_limit,
         )
         .await?;
         Self::prune_excess_revisions(
@@ -282,6 +283,7 @@ impl WorkspaceStore {
             mutation,
             &request_hash,
             &verified_assets,
+            self.document_limit,
         )
         .await?;
         Self::prune_excess_revisions(

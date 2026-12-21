@@ -26,6 +26,7 @@ import { propertyUnits, dashInUnits, styleUnitDescription } from './property-uni
 import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
 import { NodeExportPanel } from './NodeExportPanel'
+import { resourceLimits } from './resource-budget'
 import { nodeRelaunchActions, pageRelaunchActions } from './plugins/rich-host/plugin-data'
 import { setMaskMode } from './mask-mode'
 import { DesignStatusToggle } from './DesignStatusToggle'
@@ -795,14 +796,14 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       return
     }
     const kind = choice as Effect['kind'] | ''
-    if (!kind || n.effects.length >= 16) return
+    if (!kind || n.effects.length >= resourceLimits().maxEffectsPerLayer) return
     if (uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects)) return
     const added = kind === 'glass' ? createGlassEffect(uiMode) : effect(kind)
     if (uiMode === 'figma' && kind === 'shadow') added.showShadowBehindNode = false
     if (uiMode === 'sketch' && kind === 'background-blur') added.sketchBackdrop = true
     if (nativeBlurSettings(kind) && kind !== 'zoom-blur') added.radius = uiMode === 'figma' ? 4 : 10
     update(target => {
-      if (target.effects.length >= 16 || uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects)) return
+      if (target.effects.length >= resourceLimits().maxEffectsPerLayer || uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects)) return
       if (added.glass) prepareGlassFill(target, uiMode)
       target.effects.push(added)
     }, '添加效果')
@@ -1498,7 +1499,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {n.kind!=='slice' && <>
         {!n.spatial?.preserve3d && <section data-property-section="fill">
           <h3>{tr("填充")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="fills" />}{stackButton('fills', () => update(node => {
-            if (node.fills.length < 16) {
+            if (node.fills.length < resourceLimits().maxFillsPerLayer) {
               node.fills.push(paint(sketchStyles && !node.fills.length &&
                 (node.kind === 'frame' || node.kind === 'section') ? '#ffffff' : undefined))
               clearWholeTextRunColor(node)
@@ -1552,7 +1553,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </section>}
         <section data-property-section="stroke">
           <h3>{tr(uiMode === 'sketch' ? '边框' : '描边')}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
-            if (node.strokes.length < 16) node.strokes.push(stroke())
+            if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(stroke())
           }, '添加描边'))}</span></h3>
 
           {n.strokes.map((st, i) => {
@@ -2212,7 +2213,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               }}>
                 {en ? 'Copy' : uiMode === 'sketch' ? '拷贝' : '复制'}
               </button>
-              <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={n[field].length >= 16} onClick={() => {
+              <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={n[field].length >= (field === 'effects' ? resourceLimits().maxEffectsPerLayer : field === 'strokes' ? resourceLimits().maxStrokesPerLayer : resourceLimits().maxFillsPerLayer)} onClick={() => {
                 setRowContext(null)
                 rowEdit(node => {
                   if (field === 'effects') duplicateEffectRow(node, index)
@@ -2263,11 +2264,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             }}>
               {en ? 'Copy' : uiMode === 'sketch' ? '拷贝' : '复制'}
             </button>
-            <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={(n.exportSettings?.length ?? 0) >= 16} onClick={() => {
+            <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={(n.exportSettings?.length ?? 0) >= resourceLimits().maxNodeExportSettings} onClick={() => {
               setRowContext(null)
               rowEdit(node => {
                 const list = node.exportSettings
-                if (list && list[exportIndex] && list.length < 16) {
+                if (list && list[exportIndex] && list.length < resourceLimits().maxNodeExportSettings) {
                   list.splice(exportIndex + 1, 0, { ...(JSON.parse(JSON.stringify(list[exportIndex])) as NonNullable<DesignNode['exportSettings']>[number]), id: uid() })
                 }
               }, '复制导出设置')

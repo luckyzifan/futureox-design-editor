@@ -3,11 +3,12 @@ import type { DesignDocument } from './model'
 import { base64ToBytes } from './shared/encoding'
 import { svgFontFaceCss, type SvgFaceMetrics } from './svg-font-face'
 import { utf8ByteLength } from './shared/encoding'
+import { resourceLimits } from './resource-budget'
 
 export const EMBEDDED_FONT_WARNING = 'Caller-authorized local fonts are embedded whole, without subsetting. OS/2 flags are checked but do not establish a legal license. Hosts may ignore SVG embedded fonts; unavailable default/fallback fonts and shaping differences can still change appearance. Outlines remain the visual-fidelity default.'
 export const SVG_FONT_BYTES = 4 * 1024 * 1024
 export function inspectSvgFont(data: string, index = 0, maxBytes = SVG_FONT_BYTES) {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 24 * 1024 * 1024) throw new Error('Invalid SVG font byte budget')
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > resourceLimits().maxDocumentFontTotalBytes) throw new Error('Invalid SVG font byte budget')
   if (typeof data !== 'string' || !data.length || data.length > Math.ceil(maxBytes / 3) * 4 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new Error('SVG font exceeds its byte budget or has invalid base64')
   const bytes = base64ToBytes(data)
   if (bytes.length > maxBytes) throw new Error('SVG embedded fonts exceed their byte budget')
@@ -54,7 +55,7 @@ export function readSvgEmbeddedFonts(root: Element, existing: DesignDocument['fo
     if (allowClassStyles && style.getAttribute('data-svg-font') !== '1' && !style.children.length) continue
     if (style.parentElement?.localName !== 'defs' || style.getAttribute('data-svg-font') !== '1' || style.children.length || Array.from(style.attributes).some(a => !['data-svg-font', 'data-font-id', 'data-font-family'].includes(a.name))) throw new Error('Unsupported SVG stylesheet')
     const id = style.getAttribute('data-font-id') || '', family = style.getAttribute('data-font-family') || '', css = style.textContent || ''
-    if (!id || ['default','__proto__','constructor','prototype'].includes(id) || utf8ByteLength(id) > 128 || (!Object.hasOwn(fonts, id) && Object.keys(fonts).length >= 32)) throw new Error('Invalid embedded SVG font ID or budget')
+    if (!id || ['default','__proto__','constructor','prototype'].includes(id) || utf8ByteLength(id) > 128 || (!Object.hasOwn(fonts, id) && Object.keys(fonts).length >= resourceLimits().maxDocumentFonts)) throw new Error('Invalid embedded SVG font ID or budget')
     const match = /url\("data:font\/(?:ttf|otf);base64,([A-Za-z0-9+/]+={0,2})"\)/.exec(css)
     if (!match) throw new Error('SVG fonts require local TTF/OTF data URIs')
     const checked = svgFontCss(family, match[1], 0, maxBytes); total += checked.bytes

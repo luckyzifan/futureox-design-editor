@@ -496,7 +496,10 @@ export function NativeSourceSurface(props:Props){
       if(!alive||!initialized||failed||suspended||latest.current.parked)return
       if(useCpu){try{paintCpu()}catch(error){fail(error)};return}
       try{
-        const {p,ratio,tiles,keys,exact,raster,focal}=plan(),done=tiles.filter(tile=>cache.has(tile.key)).length
+        const {p,ratio,tiles,keys,exact,raster,focal}=plan()
+        const residentPlan: Tile[]=[]
+        for(const tile of tiles){const hit=cache.get(tile.key);if(hit)residentPlan.push(hit)}
+        const done=residentPlan.length
         const complete=done===tiles.length&&exact&&!focal
         if(window.coreDesktop?.renderDiagnostics){
           element.dataset.sourceDemandScale=String(raster.scale)
@@ -528,14 +531,6 @@ export function NativeSourceSurface(props:Props){
         // A zoom-out must not wait for the whole target lattice. Publish the
         // coarse overview together with any sharper residents as soon as that
         // union covers the viewport; until then the previous image stays.
-        const cachedTiles = (planned: readonly { key: string }[]) => {
-          const out: Tile[] = []
-          for (const tile of planned) {
-            const hit = cache.get(tile.key)
-            if (hit) out.push(hit)
-          }
-          return out
-        }
         const residentTiles = (requirePlacement: boolean) => {
           const out: Tile[] = []
           for (const tile of cache.values()) {
@@ -566,7 +561,6 @@ export function NativeSourceSurface(props:Props){
         // A ready finer tile has to land on this frame. Waiting for the whole
         // lattice is what leaves the low-density bitmap stretched across it.
         // This reads the cache only. It does not start a page raster.
-        const residentPlan=cachedTiles(tiles)
         const planIsNative=!refining&&densityCertifiesDemand(residentPlan,p.view.zoom*ratio)
         // While the lattice is in flight, any twice-finer cached region can
         // replace the stretched backing. Once that lattice is cached it is
@@ -1049,9 +1043,11 @@ export function NativeSourceSurface(props:Props){
         if(actual.zoomUnderlay)element.dataset.sourceZoomUnderlay='true'
         else delete element.dataset.sourceZoomUnderlay
         const p=latest.current
-        const newlyVisible=shownTiles.filter(t=>!backingTiles.some(old=>old.gpuTile===t.gpuTile&&old.key===t.key)&&
-          tileIntersectsView(t,actual.view,actual)&&tileIntersectsView(t,p.view,p))
-        const scale=Math.max(0,...newlyVisible.map(t=>t.zoom))
+        let scale=0
+        for(const tile of shownTiles)
+          if(!backingTiles.some(old=>old.gpuTile===tile.gpuTile&&old.key===tile.key)&&
+            tileIntersectsView(tile,actual.view,actual)&&tileIntersectsView(tile,p.view,p))
+            scale=Math.max(scale,tile.zoom)
         if(window.coreDesktop?.renderDiagnostics){
           element.dataset.sourceShownSequence=String(sequence)
           element.dataset.sourceShownNewScale=String(scale)
@@ -1100,9 +1096,14 @@ export function NativeSourceSurface(props:Props){
       }
       element.dataset.sourcePresentation=String(sequence)
       element.dataset.sourceTargetScale=String(expected.scale)
-      const visibleTiles=[...cache.values()].filter(t=>ids.has(t.gpuTile!)&&tileIntersectsView(t,actual.view,actual))
-      const hasRequestedDensity=visibleTiles.some(t=>t.zoom===expected.scale)
-      element.dataset.sourceRenderScale=String(Math.max(0,...visibleTiles.map(t=>t.zoom)))
+      let renderScale=0
+      let hasRequestedDensity=false
+      for(const tile of cache.values())
+        if(ids.has(tile.gpuTile!)&&tileIntersectsView(tile,actual.view,actual)){
+          renderScale=Math.max(renderScale,tile.zoom)
+          if(tile.zoom===expected.scale)hasRequestedDensity=true
+        }
+      element.dataset.sourceRenderScale=String(renderScale)
       element.dataset.sourceVisibleDemandScale=hasRequestedDensity?String(expected.scale):''
         const scaleMatches=previewCameraScaleWithinLimit(actual.view.zoom,p.view.zoom)
         const densityMatches=densityCertifiesDemand(shownTiles,p.view.zoom*actual.dpr)

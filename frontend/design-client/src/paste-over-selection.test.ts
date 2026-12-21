@@ -16,6 +16,7 @@ import { createClip } from './animation'
 import { emptySystem } from './design-system'
 import { stampKeys } from './components'
 import { shortcutPreference } from './shortcut-preference'
+import { resourceLimits } from './resource-budget'
 const editors: Editor[] = []
 function editor(doc: DesignDocument) { const e = new Editor(doc); editors.push(e); return e }
 afterEach(() => { editors.splice(0).forEach(e => e.dispose()); vi.unstubAllGlobals(); shortcutPreference.set('figma-like') })
@@ -123,11 +124,14 @@ test('auto-layout insertion uses absolute sizing and preserves original target g
   for(const id of f.e.state.selection)expect(f.e.state.doc.nodes[id].sizing).toMatchObject({absolute:true,width:'fixed',height:'fixed'})
   expect(f.e.state.doc.nodes[f.a.id].transform).toEqual(before.nodes[f.a.id].transform);expect(f.e.state.doc.nodes[f.b.id].transform).toEqual(before.nodes[f.b.id].transform)
 })
-test('64-target and expansion budgets reject before any graph changes',()=>{
+test('host-derived target and expansion budgets reject before any graph changes',()=>{
+  const limits=resourceLimits()
   const f=fixture(),s=source(),d=structuredClone(f.e.state.doc),ids:string[]=[]
-  for(let i=0;i<65;i++){const n=node('rectangle',i*5,0,1,1);d.nodes[n.id]=n;d.pages[0].children.push(n.id);ids.push(n.id)}
-  expect(()=>planPasteOverSelection(d,d.pages[0].id,ids,s.packet,'sketch-like')).toThrow('64')
-  expect(()=>planPasteOverSelection(d,d.pages[0].id,ids.slice(0,64),' '.repeat(524289),'sketch-like')).toThrow('32 MiB')
+  for(let i=0;i<Math.max(65,limits.maxBatchPasteRoots+1);i++){const n=node('rectangle',i*5,0,1,1);d.nodes[n.id]=n;d.pages[0].children.push(n.id);ids.push(n.id)}
+  expect(()=>planPasteOverSelection(d,d.pages[0].id,ids,s.packet,'sketch-like')).toThrow(`${limits.maxBatchPasteRoots}`)
+  const targets=ids.slice(0,limits.maxBatchPasteRoots)
+  const serialized=' '.repeat(Math.floor(limits.maxClipboardPacketBytes/targets.length)+2)
+  expect(()=>planPasteOverSelection(d,d.pages[0].id,targets,serialized,'sketch-like')).toThrow(Math.round(limits.maxClipboardPacketBytes/1024/1024)+' MiB')
   // Existing admitted content does not consume a separate 20k business quota.
   for(let i=0;i<20001;i++){const n=node('rectangle',0,0,1,1);d.nodes[n.id]=n;d.pages[0].children.push(n.id)}
   const planned=planPasteOverSelection(d,d.pages[0].id,[ids[0]],s.packet,'sketch-like')

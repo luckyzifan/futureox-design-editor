@@ -8,7 +8,14 @@ const MIB = 1024 * 1024
 
 export const MIN_DESKTOP_MEMORY_BUDGET_MIB = 512
 export const MAX_DESKTOP_MEMORY_BUDGET_MIB = 8192
+export const MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB = 65536
 const MAX_DOCUMENT_MEMORY_BYTES = 4 * 1024 * MIB
+export function desktopMemoryBudgetCeilingMib({ total, available } = {}) {
+  if (!Number.isSafeInteger(total) || total <= 0) return MAX_DESKTOP_MEMORY_BUDGET_MIB
+  const usable = Number.isSafeInteger(available) && available > 0 ? available : total
+  const derived = Math.floor(Math.min(total / 4, usable * 0.75) / MIB)
+  return Math.max(MAX_DESKTOP_MEMORY_BUDGET_MIB, Math.min(MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB, derived))
+}
 export const RENDERER_BUDGET_DOCUMENT_MULTIPLIER = 2
 export const ELEVATED_PRESSURE_RATIO = 0.8
 export const MIN_MEMORY_SAMPLE_INTERVAL_MS = 15_000
@@ -21,8 +28,11 @@ export const DEFAULT_MEMORY_SIGNAL_COOLDOWN_MS = 120_000
 export function selectMemoryGovernorPolicy({ documentMemoryBytes, configured, total, available, constrained } = {}) {
   if (!Number.isSafeInteger(documentMemoryBytes) || documentMemoryBytes < MIB || documentMemoryBytes > MAX_DOCUMENT_MEMORY_BYTES)
     throw new TypeError('Invalid trusted document memory allowance')
-  const ceiling = Math.min(MAX_DESKTOP_MEMORY_BUDGET_MIB * MIB,
-    Math.max(MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB, documentMemoryBytes * RENDERER_BUDGET_DOCUMENT_MULTIPLIER))
+  const memoryCeilingMib = desktopMemoryBudgetCeilingMib({ total, available })
+  const sampleHeadroom = [total, available, constrained].filter(value => Number.isSafeInteger(value) && value > 0)
+  const hostShare = sampleHeadroom.length ? Math.floor(Math.min(...sampleHeadroom) * 0.25) : 0
+  const ceiling = Math.min(memoryCeilingMib * MIB,
+    Math.max(MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB, documentMemoryBytes * RENDERER_BUDGET_DOCUMENT_MULTIPLIER, hostShare))
   let budgetBytes = ceiling
   if (configured !== undefined && configured !== '') {
     if (!/^[1-9][0-9]*$/.test(configured))
@@ -37,7 +47,7 @@ export function selectMemoryGovernorPolicy({ documentMemoryBytes, configured, to
   // it. The renderer-only threshold still applies independently.
   const sample = [total, available, constrained].filter(value => Number.isSafeInteger(value) && value > 0)
   const groupBudgetBytes = Math.max(MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB, Math.min(
-    MAX_DESKTOP_MEMORY_BUDGET_MIB * MIB, Math.floor(1.5 * budgetBytes),
+    memoryCeilingMib * MIB, Math.floor(1.5 * budgetBytes),
     Math.floor(Math.min(...sample) * 0.75)))
   return Object.freeze({
     rendererBudgetBytes: budgetBytes,
@@ -86,10 +96,10 @@ export function createMemoryGovernor({ policy, metrics, processId, notify, onLev
   const budgetBytes = policy?.rendererBudgetBytes
   const groupBudget = policy?.groupBudgetBytes
   if (groupBudget !== undefined) validateInterval(groupBudget, MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB,
-    MAX_DESKTOP_MEMORY_BUDGET_MIB * MIB, 'Invalid desktop aggregate budget')
+    MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB * MIB, 'Invalid desktop aggregate budget')
   const sampleIntervalMs = policy?.sampleIntervalMs
   const signalCooldownMs = policy?.signalCooldownMs
-  validateInterval(budgetBytes, MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB, MAX_DESKTOP_MEMORY_BUDGET_MIB * MIB,
+  validateInterval(budgetBytes, MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB, MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB * MIB,
     'Invalid desktop renderer memory budget')
   validateInterval(sampleIntervalMs, MIN_MEMORY_SAMPLE_INTERVAL_MS, MAX_MEMORY_SAMPLE_INTERVAL_MS,
     'Invalid desktop memory sample interval')

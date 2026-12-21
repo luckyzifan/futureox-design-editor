@@ -173,12 +173,42 @@ pub fn tile_uv(pattern: &PatternTile, point: Point, size: [f64; 2]) -> Point {
     tile_sample(pattern, point, size).unwrap_or(Point::new(0., 0.))
 }
 
+const ROTATION_CACHE_SLOTS: usize = 4;
+thread_local! {
+    static ROTATION_CACHE: std::cell::RefCell<[Option<(u64, f64, f64)>; ROTATION_CACHE_SLOTS]> =
+        const { std::cell::RefCell::new([None; ROTATION_CACHE_SLOTS]) };
+    static ROTATION_NEXT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn rotation_trig(degrees: f64) -> (f64, f64) {
+    let key = degrees.to_bits();
+    ROTATION_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, sin, cos)) = cache
+            .iter()
+            .find(|entry| matches!(entry, Some((stored, _, _)) if *stored == key))
+            .copied()
+            .flatten()
+        {
+            return (sin, cos);
+        }
+        let rad = -degrees.to_radians();
+        let (sin, cos) = rad.sin_cos();
+        let slot = ROTATION_NEXT.with(|next| {
+            let index = next.get();
+            next.set((index + 1) % ROTATION_CACHE_SLOTS);
+            index
+        });
+        cache[slot] = Some((key, sin, cos));
+        (sin, cos)
+    })
+}
+
 fn rotate_pattern_sample(point: Point, degrees: f64) -> Point {
     if degrees == 0. {
         return point;
     }
-    let rad = -degrees.to_radians();
-    let (sin, cos) = rad.sin_cos();
+    let (sin, cos) = rotation_trig(degrees);
     Point::new(cos * point.x - sin * point.y, sin * point.x + cos * point.y)
 }
 
@@ -275,4 +305,35 @@ fn sample_placed(pattern: &PatternTile, point: Point, size: [f64; 2]) -> Option<
         fx * size[0] / content[0],
         fy * size[1] / content[1],
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_cache_preserves_exact_trig_bits_and_evicts_bounded_entries() {
+        for degrees in [
+            15.0f64,
+            -33.5,
+            90.0,
+            180.25,
+            f64::from_bits(0x7ff8_0000_0000_0001),
+            f64::INFINITY,
+        ] {
+            let expected = (-degrees.to_radians()).sin_cos();
+            let actual = rotation_trig(degrees);
+            assert_eq!(actual.0.to_bits(), expected.0.to_bits());
+            assert_eq!(actual.1.to_bits(), expected.1.to_bits());
+            let again = rotation_trig(degrees);
+            assert_eq!(again.0.to_bits(), expected.0.to_bits());
+            assert_eq!(again.1.to_bits(), expected.1.to_bits());
+        }
+        for degrees in [1.0f64, 2.0, 3.0, 4.0, 5.0, 6.0] {
+            let expected = (-degrees.to_radians()).sin_cos();
+            let actual = rotation_trig(degrees);
+            assert_eq!(actual.0.to_bits(), expected.0.to_bits());
+            assert_eq!(actual.1.to_bits(), expected.1.to_bits());
+        }
+    }
 }

@@ -7,7 +7,7 @@ import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { GradientPaintDialog, LoosePaintColor, SolidFillColorInput, gradientKindText, gradientPreview, isEditableGradient, paintSummaryLabel } from './ColorPickerPopover'
 import { AngleDial } from './AngleDial'
-import { beginGradientCanvasEdit, gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
+import { beginGradientCanvasEdit, gradientCanvasEdit, selectGradientCanvasMeshPoint, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
 import { LOCAL_VIDEO_ACCEPT, localVideoObjectUrl, readLocalVideoFill } from './local-video-fill'
@@ -182,6 +182,18 @@ export function PaintEditor({
       setStopAtState(canvasGradient.selectedStop)
     }
   }, [canvasGradient, p.id, stopsLength])
+  const meshPointsLength = p.mesh?.points.length ?? 0
+  useEffect(() => {
+    if (canvasGradient && p.id && canvasGradient.paintId === p.id && canvasGradient.selectedMeshPoint !== undefined &&
+        canvasGradient.selectedMeshPoint >= 0 && canvasGradient.selectedMeshPoint < meshPointsLength) {
+      setMeshPointIndex(canvasGradient.selectedMeshPoint)
+    }
+  }, [canvasGradient, p.id, meshPointsLength])
+  const selectMeshPoint = (index: number) => {
+    setMeshPointIndex(index)
+    const active = gradientCanvasEdit()
+    if (active && latestPaint.current.id && active.paintId === latestPaint.current.id) selectGradientCanvasMeshPoint(index)
+  }
   const ownerNode = editor
     ? nodeId
       ? editor.state.doc.nodes[nodeId]
@@ -380,7 +392,7 @@ export function PaintEditor({
                     border: idx === selectedMeshIdx ? '2px solid var(--workspace-accent)' : '1px solid var(--workspace-border)',
                     background: pt.color, cursor: 'pointer',
                   }}
-                  onClick={() => setMeshPointIndex(idx)}
+                  onClick={() => selectMeshPoint(idx)}
                 />
               ))}
             </div>

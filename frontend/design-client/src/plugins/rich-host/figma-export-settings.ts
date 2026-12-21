@@ -18,6 +18,7 @@ import {
   type SketchExportSize,
 } from '../../export-metadata'
 import { PluginApiError } from './errors'
+import { resourceLimits } from '../../resource-budget'
 import { boolean, finite, record } from './value-guards'
 
 export type FigmaExportConstraint =
@@ -87,7 +88,7 @@ export function toFigmaExportSettings(doc: DesignDocument, node: DesignNode): Fi
 
 export function parseFigmaExportSettings(value: unknown): ParsedFigmaExportRow[] {
   if (!Array.isArray(value)) throw new PluginApiError('invalid_value', 'exportSettings must be an array')
-  if (value.length > 16) throw new PluginApiError('invalid_value', 'exportSettings supports at most 16 items')
+  if (value.length > resourceLimits().maxNodeExportSettings) throw new PluginApiError('invalid_value', `exportSettings supports at most ${resourceLimits().maxNodeExportSettings} items`)
   return value.map((raw, index) => {
     const item = record(raw, `exportSettings[${index}]`)
     const formatRaw = item.format === undefined ? 'PNG' : item.format

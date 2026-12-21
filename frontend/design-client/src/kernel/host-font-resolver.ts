@@ -6,13 +6,7 @@ export type HostFontSource = (
   document?: DesignDocument,
 ) => Promise<Uint8Array | string | null | undefined> | Uint8Array | string | null | undefined
 
-const MAX_HOST_FONT_BYTES = 20 * 1024 * 1024
-const MAX_HOST_FONT_PAYLOAD_BYTES = 24 * 1024 * 1024
-const MAX_HOST_FONTS = 16
-const MAX_WIRE_HOST_FONT_BYTES = 48 * 1024 * 1024
-// A native host transfers up to 92 MiB of platform faces; their base64 JSON
-// (~123 MiB) must stay inside the preparation frame's 128 MiB binary bound.
-const MAX_WIRE_PLATFORM_FONT_BYTES = 128 * 1024 * 1024
+import { resourceLimits } from '../resource-budget'
 
 type RawSourceNames = {
   style?: unknown
@@ -132,7 +126,7 @@ function toLocalFontPayloadItem(read: DesktopFontData, sketchSystemFallback = fa
   if (!Number.isSafeInteger(read.index) || read.index < 0 || (read.extracted && read.index !== 0)) return undefined
   if (typeof read.data !== 'string' || read.data.length === 0) return undefined
   const estimatedBytes = Math.floor((read.data.length * 3) / 4)
-  if (estimatedBytes <= 0 || estimatedBytes > MAX_HOST_FONT_BYTES) return undefined
+  if (estimatedBytes <= 0 || estimatedBytes > resourceLimits().maxHostFontBytes) return undefined
   const family = (read.font?.family || '').trim().slice(0, 128)
   const postscript = (read.font?.postscript || '').trim().slice(0, 128)
   if (!family) return undefined
@@ -153,7 +147,8 @@ export function decodeHostFontPayload(
   source: 'document' | 'platform' = 'document',
 ): string | undefined {
   if (payload == null) return undefined
-  const limit = source === 'platform' ? MAX_WIRE_PLATFORM_FONT_BYTES : MAX_WIRE_HOST_FONT_BYTES
+  const limits = resourceLimits()
+  const limit = source === 'platform' ? limits.maxPlatformFontWireBytes : limits.maxHostFontWireBytes
   if (typeof payload === 'string') {
     return payload.length <= limit ? payload : undefined
   }
@@ -529,8 +524,9 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
           )
         }
       }
+      const maxHostFonts = resourceLimits().maxHostFonts
       if (bestFont) {
-        if (selectedIds.length < MAX_HOST_FONTS && !seenIds.has(bestFont.id)) {
+        if (selectedIds.length < maxHostFonts && !seenIds.has(bestFont.id)) {
           seenIds.add(bestFont.id)
           selectedIds.push(bestFont.id)
         }
@@ -540,8 +536,9 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
     }
 
     if (unresolvedCount > 0) {
+      const maxHostFonts = resourceLimits().maxHostFonts
       for (const fallback of [indexed.latinFallback, indexed.cjkFallback]) {
-        if (!fallback || selectedIds.length >= MAX_HOST_FONTS || seenIds.has(fallback.id)) continue
+        if (!fallback || selectedIds.length >= maxHostFonts || seenIds.has(fallback.id)) continue
         seenIds.add(fallback.id)
         fallbackIds.add(fallback.id)
         selectedIds.push(fallback.id)
@@ -589,7 +586,8 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
       const serialized = JSON.stringify(parsed.entry)
       const nextDecoded = decodedBytes + parsed.estimatedBytes
       const nextWire = wireBytes + (items.length > 0 ? 1 : 0) + serialized.length
-      if (nextDecoded > MAX_HOST_FONT_PAYLOAD_BYTES || nextWire > MAX_WIRE_HOST_FONT_BYTES) break
+      const hostLimits = resourceLimits()
+      if (nextDecoded > hostLimits.maxHostFontPayloadBytes || nextWire > hostLimits.maxHostFontWireBytes) break
       decodedBytes = nextDecoded
       wireBytes = nextWire
       items.push(parsed.entry)

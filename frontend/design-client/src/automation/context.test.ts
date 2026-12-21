@@ -6,7 +6,7 @@ import { blank, node, paint, defaultLayout } from '../model'
 import { emptySystem } from '../design-system'
 import { captureImmutable } from '../immutable-document'
 import { componentFixture } from '../component-fixtures'
-import { getDesignContext, checkDesign, contextEntries, safeWebUrl, referenceHash, contextExtensions } from './context'
+import { getDesignContext, checkDesign, contextEntries, safeWebUrl, referenceHash, contextExtensions, CONTEXT_LIMITS } from './context'
 
 function fixture() {
   const document = blank('Context fixture'), frame = node('frame'), text = node('text', 12, 10, 100, 30)
@@ -109,7 +109,7 @@ describe('bounded design context', () => {
     const shallow = getDesignContext(document, { nodeIds: [frame.id, text.id], maxDepth: 0 })
     expect(shallow.rootIds).toEqual([frame.id]); expect(shallow.nodes).toHaveLength(1)
     expect(shallow.warnings[0].code).toBe('DEPTH_LIMIT')
-    for (const limit of [0, -1, 501, 2.5, NaN]) expect(() => getDesignContext(document, { limit })).toThrow()
+    for (const limit of [0, -1, CONTEXT_LIMITS.nodes + 1, 2.5, NaN]) expect(() => getDesignContext(document, { limit })).toThrow()
     expect(() => contextEntries(document, { nodeIds: [] })).toThrow()
     expect(() => getDesignContext(document, { nodeIds: ['missing'] })).toThrow('selected page')
     text.children = [frame.id]

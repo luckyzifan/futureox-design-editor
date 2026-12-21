@@ -143,6 +143,15 @@ test('start and stop are idempotent and wiring is validated', () => {
   assert.throws(() => createMemoryGovernor({ policy: { rendererBudgetBytes: 512 * MiB, sampleIntervalMs: 15000, signalCooldownMs: 30000 }, metrics: () => [], processId: () => 7 }), TypeError)
 })
 
+test('large host memory widens the desktop budget ceiling while constrained hosts stay conservative', () => {
+  const big = selectMemoryGovernorPolicy({ documentMemoryBytes: 4 * GiB, available: 64 * GiB, total: 128 * GiB })
+  assert.equal(big.rendererBudgetBytes, 16 * GiB)
+  assert.equal(big.groupBudgetBytes, 24 * GiB)
+  const medium = selectMemoryGovernorPolicy({ documentMemoryBytes: 4 * GiB, available: 16 * GiB, total: 32 * GiB })
+  assert.equal(medium.rendererBudgetBytes, 8 * GiB)
+  assert.throws(() => selectMemoryGovernorPolicy({ documentMemoryBytes: 4 * GiB, available: 64 * GiB, total: 128 * GiB, configured: '32769' }), TypeError)
+})
+
 test('startup limits only narrow the opt-in CPU tile pool and bound aggregate headroom', () => {
   const ample = selectMemoryGovernorPolicy({ documentMemoryBytes: 4 * GiB, available: 16 * GiB, total: 32 * GiB })
   assert.equal(ample.cpuTileWorkers, 8)

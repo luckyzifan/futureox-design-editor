@@ -10,6 +10,7 @@ import { importStep, type ImportOwner, type ImportRequest } from './import-owner
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { uid, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { resourceLimits } from './resource-budget'
 import { bindLibraryActions, librarySource, registerLibrarySource, type LinkedAsset } from './sketch-library-links'
 import type { SketchComponentCategory as Category } from './SketchComponentsView'
 import {
@@ -222,7 +223,8 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
       const sourceFile = lib.file
       if (sourceFile) await importStep(request, () => sourceFile.slice(0, 1).arrayBuffer())
       const bytes = await importStep(request, () => exportSketchInWorker({ ...doc, id: lib.id }, request.signal))
-      if (bytes.byteLength > 32 * 1024 * 1024) throw Error(en ? 'The library exceeds 32 MB' : '组件库超过 32 MB')
+      const libraryLimit = resourceLimits().maxSketchLibrarySaveBytes
+      if (bytes.byteLength > libraryLimit) throw Error(en ? `The library exceeds ${Math.round(libraryLimit / 1024 / 1024)} MB` : `组件库超过 ${Math.round(libraryLimit / 1024 / 1024)} MB`)
       const fileName = lib.file?.name ?? `${doc.name || 'Library'}.sketch`
       const file = new File([new Uint8Array(bytes).buffer], fileName, { type: 'application/zip' })
       const loaded = await importStep(request, () =>

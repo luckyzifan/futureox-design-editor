@@ -23,6 +23,7 @@ import { applyWholeTextStyle } from '../text'
 import { font_faces_json } from '../generated/design-kernel/design_kernel'
 import { AutomationError, type AutomationContext, type AutomationExtension } from './types'
 import { utf8ByteLength } from '../shared/encoding'
+import { resourceLimits } from '../resource-budget'
 
 type Params = Record<string, unknown>
 type Variable = DesignSystem['variables'][string]
@@ -310,7 +311,7 @@ export function validateDesignSystemDocument(d: DesignDocument): void {
     for (const [id, c] of Object.entries(s.collections)) {
       key(id); key(c.name, 'collection name', 512)
       const modes = strings(c.modes, 'modes')
-      if (modes.length > 32 || !modes.includes(c.defaultMode)) throw new Error('Invalid collection default mode')
+      if (modes.length > resourceLimits().maxVariableModes || !modes.includes(c.defaultMode)) throw new Error('Invalid collection default mode')
     }
     for (const [id, mode] of Object.entries(s.activeModes)) if (!resource(s.collections, id, 'collection').modes.includes(mode)) throw new Error('Unknown active variable mode')
     for (const [id, v] of Object.entries(s.variables)) {
@@ -476,25 +477,26 @@ export function listDocumentFonts(d: DesignDocument) {
   })
   return {
     scope: 'document', fonts,
-    limits: { maxInlineBytes: 20 * 1024 * 1024, maxFontBytes: 20 * 1024 * 1024, maxDocumentFontBytes: 24 * 1024 * 1024, maxFonts: 32 },
+    limits: { maxInlineBytes: FONT_BYTES, maxFontBytes: FONT_BYTES, maxDocumentFontBytes: DOCUMENT_FONT_BYTES, maxFonts: FONT_LIMIT },
     missingReferences: fonts.filter(f => f.source === 'missing'),
     unresolvedSources: Object.values(d.nodes).filter(n => n.kind === 'text').flatMap(n => {
       const sourceNames = unmatchedSourceFonts(d, n)
       return sourceNames.length ? [{ nodeId: n.id, sourceNames, fallbackFontId: 'default' }] : []
     }),
-    notes: ['Used weights are authored requests, not a list of supported font faces.', 'Operating-system fonts and embedding permissions are not inspected.', 'Inline imports use the bounded 32 MiB font-import transport envelope; decoded font bytes remain limited to 20 MiB.'],
+    notes: ['Used weights are authored requests, not a list of supported font faces.', 'Operating-system fonts and embedding permissions are not inspected.', 'Inline imports use the bounded font-import transport envelope; decoded font bytes follow the host-derived document font budget.'],
   }
 }
 
 type FontFace = { index: number; family: string; style: string; postscript: string }
-const FONT_BYTES = 20 * 1024 * 1024
+const FONT_BYTES = resourceLimits().maxDocumentFontBytes
 const INLINE_FONT_BYTES = FONT_BYTES
-const DOCUMENT_FONT_BYTES = 24 * 1024 * 1024
+const DOCUMENT_FONT_BYTES = resourceLimits().maxDocumentFontTotalBytes
+const FONT_LIMIT = resourceLimits().maxDocumentFonts
 function decodeFont(data: unknown): Uint8Array {
-  if (typeof data !== 'string' || !data.length || data.length > Math.ceil(FONT_BYTES / 3) * 4 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new Error('Invalid base64 font or font exceeds 20 MiB')
+  if (typeof data !== 'string' || !data.length || data.length > Math.ceil(FONT_BYTES / 3) * 4 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new Error(`Invalid base64 font or font exceeds ${Math.round(FONT_BYTES / 1024 / 1024)} MiB`)
   // Avoid materializing a JS array with one string per byte for large CJK faces.
   const bytes = base64ToBytes(data)
-  if (bytes.byteLength > FONT_BYTES) throw new Error('Font exceeds 20 MiB')
+  if (bytes.byteLength > FONT_BYTES) throw new Error(`Font exceeds ${Math.round(FONT_BYTES / 1024 / 1024)} MiB`)
   return bytes
 }
 function inspectFont(data: unknown, indexValue: unknown = 0) {
@@ -528,15 +530,15 @@ function inspectFont(data: unknown, indexValue: unknown = 0) {
  * transaction queue so deferred imports retain identical admission checks. */
 export function planFontImport(fonts: DesignDocument['fonts'], p: Params) {
   if (p.embeddingAllowed !== true) throw new Error('Explicit permission to embed these caller-provided font bytes is required')
-  if (typeof p.data !== 'string' || p.data.length > Math.ceil(INLINE_FONT_BYTES / 3) * 4) throw new Error('Inline font import exceeds 20 MiB')
+  if (typeof p.data !== 'string' || p.data.length > Math.ceil(INLINE_FONT_BYTES / 3) * 4) throw new Error(`Inline font import exceeds ${Math.round(INLINE_FONT_BYTES / 1024 / 1024)} MiB`)
   const id = newId(fonts || {}, p.id)
   if (id === 'default' || utf8ByteLength(id) > 128) throw new Error('Invalid font resource ID')
-  if (Object.keys(fonts || {}).length >= 32) throw new Error('Document exceeds 32 fonts')
+  if (Object.keys(fonts || {}).length >= FONT_LIMIT) throw new Error(`Document exceeds ${FONT_LIMIT} fonts`)
   const parsed = inspectFont(p.data, p.faceIndex ?? 0)
-  if (parsed.decodedBytes > INLINE_FONT_BYTES) throw new Error('Inline font import exceeds 20 MiB')
+  if (parsed.decodedBytes > INLINE_FONT_BYTES) throw new Error(`Inline font import exceeds ${Math.round(INLINE_FONT_BYTES / 1024 / 1024)} MiB`)
   if (parsed.restricted) throw new Error('Font embedding flags prohibit editable outline embedding')
   const total = parsed.decodedBytes + Object.values(fonts || {}).reduce((n, f) => n + decodeFont(f.data).length, 0)
-  if (total > DOCUMENT_FONT_BYTES) throw new Error('Document font resources exceed 24 MiB')
+  if (total > DOCUMENT_FONT_BYTES) throw new Error(`Document font resources exceed ${Math.round(DOCUMENT_FONT_BYTES / 1024 / 1024)} MiB`)
   const family = `${parsed.face.family} ${parsed.face.style}`.trim().slice(0, 200)
   if (!family) throw new Error('Font is missing a usable family identity')
   const resource: NonNullable<DesignDocument['fonts']>[string] = {
@@ -549,7 +551,7 @@ export function planFontImport(fonts: DesignDocument['fonts'], p: Params) {
 
 export const designSystemExtensions: AutomationExtension[] = [
   extension('font.list', 'List embedded and used document font metadata, requested weights, and unresolved source-font diagnostics without font bytes or OS font access.', {}, [], false, d => listDocumentFonts(d)),
-  extension('font.import', 'Register caller-provided TTF/OTF/TTC bytes up to 20 MiB after exact-face parsing and embedding checks. Requires explicit embedding rights and the bounded 32 MiB transport envelope. Never reads system fonts or fetches URLs.', {
+  extension('font.import', `Register caller-provided TTF/OTF/TTC bytes within the host-derived ${Math.round(INLINE_FONT_BYTES / 1024 / 1024)} MiB per-font and ${Math.round(DOCUMENT_FONT_BYTES / 1024 / 1024)} MiB document budgets after exact-face parsing and embedding checks. Requires explicit embedding rights; never reads system fonts or fetches URLs.`, {
     id: str, data: { type: 'string', minLength: 1, maxLength: Math.ceil(INLINE_FONT_BYTES / 3) * 4 }, faceIndex: { type: 'integer', minimum: 0, maximum: 255 }, embeddingAllowed: { type: 'boolean', enum: [true] },
   }, ['data', 'embeddingAllowed'], true, (d, p) => {
     const plan = planFontImport(d.fonts, p)

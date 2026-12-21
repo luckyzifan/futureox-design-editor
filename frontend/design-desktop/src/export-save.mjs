@@ -7,9 +7,11 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir } from 'node:fs/promises'
 import path from 'node:path'
 import { syncExportDirectory } from './product-export.mjs'
+import { hostResourceLimits } from './resource-budget.mjs'
 
-export const MAX_EXPORT_FILE_BYTES = 64 * 1024 * 1024
-export const MAX_ARCHIVE_EXPORT_FILE_BYTES = 512 * 1024 * 1024
+const hostLimits = hostResourceLimits()
+export const MAX_EXPORT_FILE_BYTES = hostLimits.maxExportFileBytes
+export const MAX_ARCHIVE_EXPORT_FILE_BYTES = hostLimits.maxArchiveExportFileBytes
 const ARCHIVE_EXPORT_EXTENSIONS = new Set(['fig', 'sketch'])
 
 export function exportFileByteLimit(ext, documentByteLimit = MAX_EXPORT_FILE_BYTES) {
@@ -19,12 +21,12 @@ export function exportFileByteLimit(ext, documentByteLimit = MAX_EXPORT_FILE_BYT
     : MAX_ARCHIVE_EXPORT_FILE_BYTES
   return Math.min(MAX_ARCHIVE_EXPORT_FILE_BYTES, allowance)
 }
-export const MAX_EXPORT_FOLDER_FILES = 256
-export const MAX_EXPORT_FOLDER_TOTAL_BYTES = 128 * 1024 * 1024
+export const MAX_EXPORT_FOLDER_FILES = hostLimits.maxExportFolderFiles
+export const MAX_EXPORT_FOLDER_TOTAL_BYTES = hostLimits.maxExportFolderTotalBytes
 export const MAX_EXPORT_FOLDER_PATH_LENGTH = 200
-export const MAX_DRAG_EXPORT_FILES = 16
-export const MAX_DRAG_EXPORT_TOTAL_BYTES = 64 * 1024 * 1024
-export const MAX_DRAG_ICON_BYTES = 2 * 1024 * 1024
+export const MAX_DRAG_EXPORT_FILES = hostLimits.maxDragExportFiles
+export const MAX_DRAG_EXPORT_TOTAL_BYTES = hostLimits.maxDragExportTotalBytes
+export const MAX_DRAG_ICON_BYTES = Math.min(8 * 1024 * 1024, Math.max(2 * 1024 * 1024, Math.floor(hostLimits.maxExportFileBytes / 64)))
 export const DRAG_EXPORT_DIR_NAME = 'futureox-drag-exports'
 export const DRAG_EXPORT_BATCH_PREFIX = 'drag-export-batch-'
 export const DEFAULT_MAX_DRAG_EXPORT_BATCHES = 8

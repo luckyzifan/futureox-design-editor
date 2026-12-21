@@ -6,8 +6,9 @@ import path from 'node:path'
 import { renameWithRetry } from './atomic-replace.mjs'
 import { createHostErrorReporter } from './host-error-log.mjs'
 import { isSupportedLaunchFilePath } from './release-launch.mjs'
+import { hostResourceLimits } from './resource-budget.mjs'
 
-export const MAX_RECENT_DOCUMENTS = 10
+export const MAX_RECENT_DOCUMENTS = hostResourceLimits().maxRecentDocuments
 const MAX_RECENT_FILE_BYTES = 64 * 1024
 const reportDefaultRecentError = createHostErrorReporter()
 

@@ -1,6 +1,6 @@
 # 第三轮多层优化：CPU 滤波/采样、WASM 编码、GPU 着色器与导入路径 · 2026-12-21
 
-**结论**　在不改变精确整数语义、逐位舍入、非有限输入拒绝、归档准入诊断与既有协议下降级的前提下，基于 `origin/main` `711ebd8c2`（初版基于 `30bb3ae9d`；分支 `perf/round3-optimizations-1221`）：
+**结论**　在不改变精确整数语义、逐位舍入、非有限输入拒绝、归档准入诊断与既有协议下降级的前提下，基于 `origin/main` `711ebd8c2`（初版基于 `30bb3ae9d`；分支 `perf/round3-optimizations-1221`；本轮内容已由 #4813 合并，后续第 4 轮验证基于最新 `origin/main` `5dbc98960`）：
 
 - **CPU 颜色/精确滤波**：`certified_filter.rs` 在现有通道扫描中记录首末非零位置，去掉 `blur_q64_prefix` 每行四通道的两次线性 support 扫描，并把 `width` 与每通道误差界移出逐像素循环；`blend.rs::sample_rgba8` 对内部 2×2 texel 使用一次连续 `interior_texels` 读取替代四次独立 `at` 查询。
 - **WASM 像素编码**：`wasm.rs::encode_float_rgba8` 保留长度/有限性检查后，将标量逐像素 `Pixel::straight_rgba8` 改为已有 `native_accel::premul_f32_to_rgba8`（wasm32 simd128 与标量回退共享同一接口）。

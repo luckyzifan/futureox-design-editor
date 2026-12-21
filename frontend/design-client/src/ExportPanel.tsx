@@ -23,6 +23,7 @@ import {
   type ExportTarget,
 } from './export-metadata'
 import { translateProperty } from './property-interface-messages'
+import { resourceLimits } from './resource-budget'
 import { scene, unionBounds } from './geometry'
 import { fitBounds } from './canvas-camera'
 import { commitExportEdits } from './export-ownership'
@@ -312,7 +313,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     if(!exportSelectedSketch || !s.selection.length)return [1,2,3]
     const w=Number(region.width),h=Number(region.height)
     let scale=1
-    while(scale>0.001 && (w*scale>8192 || h*scale>8192 || w*h*scale*scale>16_000_000))scale/=2
+    while(scale>0.001 && (w*scale>resourceLimits().maxExportSide || h*scale>resourceLimits().maxExportSide || w*h*scale*scale>resourceLimits().maxPreviewPixels))scale/=2
     return [scale]
   })
   const [customScale, setCustomScale] = useState('')
@@ -1179,7 +1180,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     if (!htmlPreviewOpen) return null
     try {
       const options = htmlScopeOptions()
-      const code = exportDesignCode(s.doc, { maxNodes: 500, ...options })
+      const code = exportDesignCode(s.doc, { maxNodes: resourceLimits().maxHtmlExportNodes, ...options })
       return { srcDoc: sandboxedCodePreview(code), width: Math.max(1, code.bounds.width), height: Math.max(1, code.bounds.height), error: null as string | null }
     } catch (error) {
       return { srcDoc: null, width: 0, height: 0, error: error instanceof Error ? error.message : String(error) }
@@ -1756,7 +1757,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 />
               </label>
             </div>
-            {textMode === 'editable' && <label style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 11 }}><input type="checkbox" checked={embedFonts} onChange={e => setEmbedFonts(e.target.checked)} /><span>{tx('嵌入本地字体（我确认拥有可编辑再分发授权；TTF/OTF 含内置字体总计不超过 24 MiB；宿主可能忽略嵌入字体）', 'Embed local fonts (I confirm an editable redistribution license; TTF/OTF plus built-in fonts stay within 24 MiB; the host may ignore embedded fonts)')}</span></label>}
+            {textMode === 'editable' && <label style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 11 }}><input type="checkbox" checked={embedFonts} onChange={e => setEmbedFonts(e.target.checked)} /><span>{tx(`嵌入本地字体（我确认拥有可编辑再分发授权；TTF/OTF 含内置字体总计不超过 ${Math.round(resourceLimits().maxDocumentFontTotalBytes / 1024 / 1024)} MiB；宿主可能忽略嵌入字体）`, `Embed local fonts (I confirm an editable redistribution license; TTF/OTF plus built-in fonts stay within ${Math.round(resourceLimits().maxDocumentFontTotalBytes / 1024 / 1024)} MiB; the host may ignore embedded fonts)`)}</span></label>}
             {textMode === 'editable' && !embedFonts && <p className="dialog-status-note">{tx('字体不会嵌入；缺失字体、回退和浏览器排版可能改变外观。高级文字样式需使用轮廓模式。', 'Fonts are not embedded. Missing fonts, fallback and browser layout can change the appearance. Advanced text styles need outline mode.')}</p>}
           </fieldset>}
 
@@ -1784,7 +1785,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 <button type="button" className="dialog-btn" onClick={() => {
                   const value = Number(customScale)
                   if (!customScale.trim() || !Number.isFinite(value) || value < .001 || value > 128) { setStatus(tx('自定义倍率必须在 0.001–128 之间', 'Custom scale must be from 0.001 to 128.')); return }
-                  if (!scales.includes(value) && scales.length >= 16) { setStatus(tx('最多选择 16 个导出倍率', 'Choose at most 16 export scales.')); return }
+                  if (!scales.includes(value) && scales.length >= resourceLimits().maxExportScales) { const limit = resourceLimits().maxExportScales; setStatus(tx(`最多选择 ${limit} 个导出倍率`, `Choose at most ${limit} export scales.`)); return }
                   setScales([...new Set([...scales, value])]); setCustomScale(''); setStatus('')
                 }}>{tx('添加倍率', 'Add scale')}</button>
               </div>

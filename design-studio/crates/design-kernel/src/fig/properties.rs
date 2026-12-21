@@ -1,7 +1,7 @@
 use crate::{
     layout::{Align, Layout},
     prototype::Overflow,
-    scene::{ExportSetting, LayoutGrid, MAX_LAYOUT_GRIDS, Node},
+    scene::{ExportSetting, LayoutGrid, Node},
 };
 use serde_json::{Map, Value};
 
@@ -154,8 +154,9 @@ fn export_settings_impl(value: &Value, allow_absolute: bool) -> (Vec<ExportSetti
 
 pub(super) fn layout_grids(value: &Value) -> (Vec<LayoutGrid>, bool) {
     let Some(items) = value.as_array() else { return (Vec::new(), true); };
-    let mut incomplete = items.len() > MAX_LAYOUT_GRIDS;
-    let grids = items.iter().take(MAX_LAYOUT_GRIDS).filter_map(|item| {
+    let grid_limit = crate::capacity::layout_grids_limit();
+    let mut incomplete = items.len() > grid_limit;
+    let grids = items.iter().take(grid_limit).filter_map(|item| {
         let parsed = (|| {
             let axis = match (item["pattern"].as_str()?, item["axis"].as_str()) {
                 ("GRID", _) => "uniform",

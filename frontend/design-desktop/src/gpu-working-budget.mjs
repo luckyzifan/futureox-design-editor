@@ -2,14 +2,23 @@
 // device limits, or cap the whole application's memory and persistent caches.
 export const MIN_GPU_WORKING_BUDGET_MIB = 256
 export const MAX_GPU_WORKING_BUDGET_MIB = 4096
+const MAX_GPU_WORKING_BUDGET_ABSOLUTE_MIB = 65536
 const GiB = 1024 ** 3
+const MIB = 1024 ** 2
 
-export function parseGpuWorkingBudgetMiB(value) {
+export function maxGpuWorkingBudgetMiB({ total, available } = {}) {
+  if (!Number.isSafeInteger(total) || total <= 0) return MAX_GPU_WORKING_BUDGET_MIB
+  const usable = Number.isSafeInteger(available) && available > 0 ? available : total
+  const derived = Math.floor(Math.min(total / 4, usable / 2) / MIB)
+  return Math.max(MIN_GPU_WORKING_BUDGET_MIB, Math.min(MAX_GPU_WORKING_BUDGET_ABSOLUTE_MIB, derived))
+}
+
+export function parseGpuWorkingBudgetMiB(value, maxMiB = MAX_GPU_WORKING_BUDGET_MIB) {
   if (value === undefined || value === 'auto') return undefined
-  const invalid = () => new TypeError('CORE_GPU_WORKING_BUDGET_MIB must be auto or a decimal integer from 256 to 4096 MiB')
+  const invalid = () => new TypeError(`CORE_GPU_WORKING_BUDGET_MIB must be auto or a decimal integer from 256 to ${maxMiB} MiB`)
   if (typeof value !== 'string' || !/^[1-9][0-9]*$/.test(value)) throw invalid()
   const budget = Number(value)
-  if (!Number.isSafeInteger(budget) || String(budget) !== value || budget < MIN_GPU_WORKING_BUDGET_MIB || budget > MAX_GPU_WORKING_BUDGET_MIB) throw invalid()
+  if (!Number.isSafeInteger(budget) || String(budget) !== value || budget < MIN_GPU_WORKING_BUDGET_MIB || budget > maxMiB) throw invalid()
   return budget
 }
 
@@ -21,7 +30,7 @@ function applyBatteryWorkingBudgetCap(budget, powerSnapshot) {
 }
 
 export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, available, constrained, viewport, scaleFactor, powerSnapshot } = {}) {
-  const configured = parseGpuWorkingBudgetMiB(value)
+  const configured = parseGpuWorkingBudgetMiB(value, maxGpuWorkingBudgetMiB({ total, available }))
   if (configured !== undefined) return configured
   if (!Number.isSafeInteger(total) || !Number.isSafeInteger(available)) return undefined
   const usable = constrained > 0 ? Math.min(available, constrained) : available
@@ -40,7 +49,8 @@ export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, availa
     // available memory outside this ceiling, rounded down to 256 MiB steps.
     const step = MIN_GPU_WORKING_BUDGET_MIB
     if (total < 16 * GiB || usable < 4 * GiB || !Number.isSafeInteger(usable)) return step
-    const ceiling = Math.min(linux ? 1024 : 2048, Math.floor(Math.min(total / 16, usable / 4) / (step * 1024 ** 2)) * step)
+    const ceiling = Math.min(maxGpuWorkingBudgetMiB({ total, available: usable }),
+      Math.floor(Math.min(total / 16, usable / 4) / (step * 1024 ** 2)) * step)
     const { width, height } = viewport ?? {}
     if (![width, height].every(n => Number.isSafeInteger(n) && n > 0) ||
         !Number.isFinite(scaleFactor) || scaleFactor <= 0) {

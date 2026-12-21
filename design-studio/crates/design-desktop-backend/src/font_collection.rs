@@ -43,11 +43,11 @@ pub fn face_count(bytes: &[u8]) -> Result<u32> {
 }
 
 pub fn plan(bytes: &[u8], index: u32) -> Result<Plan> {
-    sfnt::plan_ttc_face_sfnt(bytes, index, super::fonts::MAX_FONT_BYTES).map_err(map_error)
+    sfnt::plan_ttc_face_sfnt(bytes, index, super::fonts::max_font_bytes()).map_err(map_error)
 }
 
 pub fn extract(bytes: &[u8], index: u32) -> Result<Vec<u8>> {
-    sfnt::extract_ttc_face_sfnt_bounded(bytes, index, super::fonts::MAX_FONT_BYTES)
+    sfnt::extract_ttc_face_sfnt_bounded(bytes, index, super::fonts::max_font_bytes())
         .map_err(map_error)
 }
 

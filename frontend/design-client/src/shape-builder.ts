@@ -5,8 +5,9 @@ import { allParents, apply, bounds, inverse, multiply, worldMatrix } from './geo
 import { imageUvTransform } from './image-crop'
 import { node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint, type Point } from './model'
 import { registerMainThreadPickCache, shapeBuilderSegmentRegions } from './shape-builder-picking'
+import { resourceLimits } from './resource-budget'
 
-export const MAX_SHAPE_BUILDER_INPUTS = 64
+export const MAX_SHAPE_BUILDER_INPUTS = resourceLimits().maxShapeBuilderSources
 
 export type ShapeBuilderMode = 'merge' | 'erase'
 
@@ -68,7 +69,7 @@ function fail(message: string): never {
 
 function inputs(doc: DesignDocument, ids: string[]) {
   if (!ids.length || ids.length > MAX_SHAPE_BUILDER_INPUTS || new Set(ids).size !== ids.length) {
-    fail('请选择 1–64 个不重复的形状')
+    fail(`请选择 1–${MAX_SHAPE_BUILDER_INPUTS} 个不重复的形状`)
   }
   const parents = allParents(doc)
   const parent = parents.get(ids[0])

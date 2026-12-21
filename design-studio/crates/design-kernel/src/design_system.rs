@@ -414,8 +414,6 @@ pub fn collection_inheritance_chain<'a>(
         .get_key_value(collection_id)
         .ok_or("Missing variable collection")?;
     let mut chain = vec![first_key.as_str()];
-    let mut seen = BTreeSet::new();
-    seen.insert(first_key.as_str());
     let mut current = first_key.as_str();
     let mut depth = 0usize;
     while let Some(parent_id) = system
@@ -427,7 +425,7 @@ pub fn collection_inheritance_chain<'a>(
             return Err("Extended parent collection does not exist".into());
         }
         depth += 1;
-        if depth > MAX_COLLECTION_INHERITANCE_DEPTH || !seen.insert(parent_id) {
+        if depth > MAX_COLLECTION_INHERITANCE_DEPTH || chain.contains(&parent_id) {
             return Err("Collection inheritance cycle or depth exceeded".into());
         }
         let (parent_key, _) = system
@@ -537,34 +535,44 @@ fn value_ref_in_with_collection<'a>(
     mut id: &'a str,
     modes: &impl ModeSelection,
 ) -> Result<&'a Value, String> {
-    let mut seen = BTreeSet::new();
+    let mut seen: Vec<&str> = Vec::new();
     let mut active_col_hint = start_collection;
     loop {
-        if seen.len() >= 64 || !seen.insert(id) {
+        if seen.len() >= 64 || seen.contains(&id) {
             return Err("Variable alias cycle or depth exceeded".into());
         }
+        seen.push(id);
         let v = system.variables.get(id).ok_or("Missing variable")?;
         let v_col = v.collection.as_str();
-        let resolve_col = if let Some(ctx_col) = active_col_hint {
+        let (resolve_col, cached_chain) = if let Some(ctx_col) = active_col_hint {
             let chain = collection_inheritance_chain(system, ctx_col)?;
             if chain.contains(&v_col) {
-                ctx_col
+                (ctx_col, Some(chain))
             } else {
-                modes
-                    .extending_collection_for(system, v_col)
-                    .unwrap_or(v_col)
+                (
+                    modes
+                        .extending_collection_for(system, v_col)
+                        .unwrap_or(v_col),
+                    None,
+                )
             }
         } else {
-            modes
-                .extending_collection_for(system, v_col)
-                .unwrap_or(v_col)
+            (
+                modes
+                    .extending_collection_for(system, v_col)
+                    .unwrap_or(v_col),
+                None,
+            )
         };
         let start_c = system
             .collections
             .get(resolve_col)
             .ok_or("Missing variable collection")?;
         let requested_mode = modes.mode(resolve_col).unwrap_or(&start_c.default_mode);
-        let chain = collection_inheritance_chain(system, resolve_col)?;
+        let chain = match cached_chain {
+            Some(chain) => chain,
+            None => collection_inheritance_chain(system, resolve_col)?,
+        };
         let mut found: Option<&Value> = None;
         for (step, &cid) in chain.iter().enumerate() {
             let c = system
@@ -947,7 +955,7 @@ fn fill_stop_color_path(path: &str) -> bool {
     fill_idx.parse::<usize>().is_ok_and(|i| i < 16)
         && stop_idx
             .parse::<usize>()
-            .is_ok_and(|i| i < crate::scene::MAX_GRADIENT_STOPS)
+            .is_ok_and(|i| i < crate::capacity::gradient_stops_limit())
 }
 
 fn stroke_stop_color_path(path: &str) -> bool {
@@ -968,7 +976,7 @@ fn stroke_stop_color_path(path: &str) -> bool {
     stroke_idx.parse::<usize>().is_ok_and(|i| i < 16)
         && stop_idx
             .parse::<usize>()
-            .is_ok_and(|i| i < crate::scene::MAX_GRADIENT_STOPS)
+            .is_ok_and(|i| i < crate::capacity::gradient_stops_limit())
 }
 
 fn component_override_path(path: &str) -> bool {
@@ -1293,7 +1301,7 @@ fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), Strin
                 t.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) || t.inverse().is_err()
             })
             || !matches!(paint.fit.as_str(), "cover" | "contain" | "stretch")
-            || paint.stops.len() > crate::scene::MAX_GRADIENT_STOPS
+            || paint.stops.len() > crate::capacity::gradient_stops_limit()
             || !crate::blend::valid_mode(&paint.blend)
         {
             return Err("Invalid shared style stroke paint".into());
@@ -1486,8 +1494,8 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         {
             return Err("Invalid variable".into());
         }
+        let mut modes = s.active_modes.clone();
         for mode in &c.modes {
-            let mut modes = s.active_modes.clone();
             modes.insert(v.collection.clone(), mode.clone());
             let x = value(s, id, &modes)?;
             if !valid_typed_value(&v.kind, &x) {
@@ -1497,10 +1505,10 @@ pub fn validate(doc: &Document) -> Result<(), String> {
     }
     // Validate every sparse override on extended collections resolves to a valid typed value.
     for (col_id, col) in &s.collections {
+        let mut modes = s.active_modes.clone();
         for (var_id, mode_map) in &col.overrides {
             let v = &s.variables[var_id];
             for mode in mode_map.keys() {
-                let mut modes = s.active_modes.clone();
                 modes.insert(col_id.clone(), mode.clone());
                 let x = value_in_collection(s, col_id, var_id, &modes)?;
                 if !valid_typed_value(&v.kind, &x) {
@@ -1557,7 +1565,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             "grid" => {
                 let grids: Vec<crate::scene::LayoutGrid> =
                     Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?;
-                if grids.len() > crate::scene::MAX_LAYOUT_GRIDS {
+                if grids.len() > crate::capacity::layout_grids_limit() {
                     return Err("Invalid shared style layout grid budget".into());
                 }
                 for grid in &grids {
@@ -1685,8 +1693,8 @@ fn validate_node(s: &DesignSystem, n: &Node) -> Result<(), String> {
                 );
             }
             if let Some(c) = s.collections.get(&v.collection) {
+                let mut modes = s.active_modes.clone();
                 for mode in &c.modes {
-                    let mut modes = s.active_modes.clone();
                     modes.insert(v.collection.clone(), mode.clone());
                     let x = value(s, id, &modes)?;
                     if !x
@@ -2543,47 +2551,48 @@ pub(crate) fn resolve_node_with_cache(
         }
     }
     if !n.bindings.is_empty() {
-        let bindings: Vec<(String, String)> = n
-            .bindings
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        for (field, id) in bindings.iter().filter(|(field, _)| {
-            !is_sketch_layout_receipt_key(field) && !field.starts_with("strokeWeights.")
-        }) {
-            if !field_overridden(field) {
-                apply_typed_binding(s, n, field, id, modes)?;
-            }
-        }
-        for (field, id) in bindings
-            .iter()
-            .filter(|(field, _)| field.starts_with("strokeWeights."))
-        {
-            if !field_overridden(field) {
-                let resolved = value_ref_in(s, id, modes)?;
-                let Some(weight) = resolved
-                    .as_f64()
-                    .filter(|w| w.is_finite() && (0. ..=10000.).contains(w))
-                else {
-                    return Err("Invalid individual stroke weight".into());
-                };
-                let index = field
-                    .strip_prefix("strokeWeights.")
-                    .and_then(|idx| idx.parse::<usize>().ok())
-                    .filter(|&idx| idx < 4)
-                    .ok_or("Binding property does not exist")?;
-                if n.stroke_weights.is_none() {
-                    let base_w = n
-                        .strokes
-                        .first()
-                        .map(|stroke| stroke.width)
-                        .filter(|w| w.is_finite() && (0. ..=10000.).contains(w))
-                        .unwrap_or(0.);
-                    n.stroke_weights = Some(Box::new([base_w, base_w, base_w, base_w]));
+        let bindings = std::mem::take(&mut n.bindings);
+        let applied = (|| -> Result<(), String> {
+            for (field, id) in bindings.iter().filter(|(field, _)| {
+                !is_sketch_layout_receipt_key(field) && !field.starts_with("strokeWeights.")
+            }) {
+                if !field_overridden(field) {
+                    apply_typed_binding(s, n, field, id, modes)?;
                 }
-                n.stroke_weights.as_deref_mut().unwrap()[index] = weight;
             }
-        }
+            for (field, id) in bindings
+                .iter()
+                .filter(|(field, _)| field.starts_with("strokeWeights."))
+            {
+                if !field_overridden(field) {
+                    let resolved = value_ref_in(s, id, modes)?;
+                    let Some(weight) = resolved
+                        .as_f64()
+                        .filter(|w| w.is_finite() && (0. ..=10000.).contains(w))
+                    else {
+                        return Err("Invalid individual stroke weight".into());
+                    };
+                    let index = field
+                        .strip_prefix("strokeWeights.")
+                        .and_then(|idx| idx.parse::<usize>().ok())
+                        .filter(|&idx| idx < 4)
+                        .ok_or("Binding property does not exist")?;
+                    if n.stroke_weights.is_none() {
+                        let base_w = n
+                            .strokes
+                            .first()
+                            .map(|stroke| stroke.width)
+                            .filter(|w| w.is_finite() && (0. ..=10000.).contains(w))
+                            .unwrap_or(0.);
+                        n.stroke_weights = Some(Box::new([base_w, base_w, base_w, base_w]));
+                    }
+                    n.stroke_weights.as_deref_mut().unwrap()[index] = weight;
+                }
+            }
+            Ok(())
+        })();
+        n.bindings = bindings;
+        applied?;
     }
     crate::mutation::reconcile_size_and_text(n, old_width, old_height, old_text, false);
     Ok(())

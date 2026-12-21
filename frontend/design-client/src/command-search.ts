@@ -1,5 +1,6 @@
 import { canDetachSketchSymbols } from './sketch-detach'
 import { requestFindColor } from './sketch-find-color'
+import { resourceLimits } from './resource-budget'
 import { alignSelection } from './alignment-availability'
 import { canvasCommandEnglish, canvasCommandLabel, canvasPhrase, canvasText } from './canvas-interface-messages'
 import { canvasMenuItems, lockedSelectionIds, sketchCommandLabel } from './canvas-menu-model'
@@ -551,8 +552,9 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       }
       return undefined
     }
-    if (nodes.every(node => node.effects.length >= 16)) {
-      return phrase(locale, '效果数量已达上限（16）', 'Effect limit reached (16)')
+    if (nodes.every(node => node.effects.length >= resourceLimits().maxEffectsPerLayer)) {
+      const limit = resourceLimits().maxEffectsPerLayer
+      return phrase(locale, `效果数量已达上限（${limit}）`, `Effect limit reached (${limit})`)
     }
     if ((context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch' &&
       nodes.every(node => !canAddSketchEffect(action.effectKind as Effect['kind'], node.effects))) {
@@ -570,11 +572,13 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       const hasAny = action.target === 'fill' ? nodes.some(node => node.fills.length > 0) : nodes.some(node => node.strokes.length > 0)
       return hasAny ? undefined : phrase(locale, action.target === 'fill' ? '所选图层没有填充' : '所选图层没有描边', action.target === 'fill' ? 'Selected layers have no fills' : 'Selected layers have no strokes')
     }
-    if (action.target === 'fill' && nodes.every(node => node.fills.length >= 16)) {
-      return phrase(locale, '填充数量已达上限（16）', 'Fill limit reached (16)')
+    if (action.target === 'fill' && nodes.every(node => node.fills.length >= resourceLimits().maxFillsPerLayer)) {
+      const limit = resourceLimits().maxFillsPerLayer
+      return phrase(locale, `填充数量已达上限（${limit}）`, `Fill limit reached (${limit})`)
     }
-    if (action.target === 'stroke' && nodes.every(node => node.strokes.length >= 16)) {
-      return phrase(locale, '描边数量已达上限（16）', 'Stroke limit reached (16)')
+    if (action.target === 'stroke' && nodes.every(node => node.strokes.length >= resourceLimits().maxStrokesPerLayer)) {
+      const limit = resourceLimits().maxStrokesPerLayer
+      return phrase(locale, `描边数量已达上限（${limit}）`, `Stroke limit reached (${limit})`)
     }
     return undefined
   }
@@ -1518,7 +1522,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
       }
     } else {
       editor.updateProperties(ids, (node, draft) => {
-        if (node.effects.length >= 16) return
+        if (node.effects.length >= resourceLimits().maxEffectsPerLayer) return
         const resolvedKind = uiMode === 'sketch' && kind === 'blur' ? 'gaussian-blur' : kind
         if (uiMode === 'sketch' && !canAddSketchEffect(resolvedKind, node.effects)) return
         const added = resolvedKind === 'glass' ? createGlassEffect(uiMode) : effect(resolvedKind)
@@ -1548,13 +1552,13 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
       editor.update(ids, node => {
         if (node.kind === 'slice') return
         if (op === 'clear') node.fills = []
-        else if (node.fills.length < 16) node.fills.push(paint('#d9d9d9'))
+        else if (node.fills.length < resourceLimits().maxFillsPerLayer) node.fills.push(paint('#d9d9d9'))
       }, op === 'clear' ? '清除填充' : '添加填充')
     } else {
       editor.update(ids, node => {
         if (node.kind === 'slice') return
         if (op === 'clear') node.strokes = []
-        else if (node.strokes.length < 16) node.strokes.push(stroke('#000000', 1))
+        else if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(stroke('#000000', 1))
       }, op === 'clear' ? '清除描边' : '添加描边')
     }
     return

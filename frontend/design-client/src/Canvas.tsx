@@ -157,7 +157,8 @@ import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCenterPoint, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, maxCornerRadius as maxRectCornerRadius, rectangleCornerTarget, setGradientAngle, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
-import { endGradientCanvasEdit, gradientCanvasEdit, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
+import { endGradientCanvasEdit, gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
+import { clampMeshCoordinate } from './mesh-gradient'
 import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseArcInnerRadius, ellipseHandleHit, shapeParameterCaption } from './shape-control-handles'
 import { previewVectorVertexDrag, vectorEdgeBendParameter, vectorEdgeBendPatch } from './vector-edit-gestures'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
@@ -2806,9 +2807,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           !editor.state.busy && !editor.interactionActive) {
         const { doc, selection, version, page } = editor.state
         const target = gradientKeyboardTarget
-        const currentStop = target && e.target === host.current && target.session === editor.sessionGeneration &&
+        const targetNode = target && e.target === host.current && target.session === editor.sessionGeneration &&
           target.page === page && target.revision === version && selection.length === 1 && selection[0] === target.nodeId
-          ? doc.nodes[target.nodeId]?.fills.find(fill => fill.id === target.paintId) : undefined
+          ? doc.nodes[target.nodeId] : undefined
+        const currentStop = !target || !targetNode ? undefined
+          : target.channel === 'stroke'
+            ? targetNode.strokes.find(stroke => stroke.paint.id === target.paintId)?.paint
+            : targetNode.fills.find(fill => fill.id === target.paintId)
         if (target && currentStop) {
           e.preventDefault()
           if (!e.repeat) {
@@ -2816,12 +2821,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             if (offset !== undefined && offset !== currentStop.stops[target.index].offset) {
               let nextIndex = target.index
               editor.updateProperties([target.nodeId], node => {
-                const fill = node.fills.find(fill => fill.id === target.paintId)
-                const stop = fill?.stops[target.index]
-                if (fill && stop) {
+                const paint = target.channel === 'stroke'
+                  ? node.strokes.find(stroke => stroke.paint.id === target.paintId)?.paint
+                  : node.fills.find(fill => fill.id === target.paintId)
+                const stop = paint?.stops[target.index]
+                if (paint && stop) {
                   stop.offset = offset
-                  fill.stops.sort((a, b) => a.offset - b.offset)
-                  nextIndex = Math.max(0, fill.stops.indexOf(stop))
+                  paint.stops.sort((a, b) => a.offset - b.offset)
+                  nextIndex = Math.max(0, paint.stops.indexOf(stop))
                 }
               }, '调整渐变色标')
               setGradientKeyboardTarget({ ...target, index: nextIndex, revision: editor.state.version })
@@ -4913,7 +4920,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             x: d.node.width / 2 + (local.x - center.x),
             y: d.node.height / 2 + (local.y - center.y),
           }
-          const nextAngle = gradientAngleFromLocal(d.node.width, d.node.height, relative, e.shiftKey, fill.angle)
+          const nextAngle = gradientAngleFromLocal(d.node.width, d.node.height, relative, e.shiftKey, fill.angle, fill.kind)
           const next = setGradientAngle(fill, nextAngle, { width: d.node.width, height: d.node.height })
           fill.angle = next.angle
           if (next.transform) fill.transform = next.transform
@@ -4921,19 +4928,25 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         if (fill && d.parameter === 'gradientCross' && gradientSupportsCrossAxis(fill.kind)) {
           const transform = gradientEllipseTransform(d.node.width, d.node.height, fill.angle,
-            gradientCrossRadiusFromLocal(d.node.width, d.node.height, fill.angle, local, fill.transform))
+            gradientCrossRadiusFromLocal(d.node.width, d.node.height, fill.angle, local, fill.transform), fill.transform)
           if (transform) fill.transform = transform
           else delete fill.transform
         }
         if (fill && d.parameter === 'gradientStop' && d.materialStop !== undefined && fill.stops[d.materialStop]) {
-          fill.stops[d.materialStop].offset = gradientOffsetAtLocal(
+          const stop = fill.stops[d.materialStop]
+          stop.offset = gradientOffsetAtLocal(
             d.node.width, d.node.height, fill.angle, fill.kind, fill.transform, local,
           )
+          fill.stops.sort((a, b) => a.offset - b.offset)
+          const current = Math.max(0, fill.stops.indexOf(stop))
+          if (d.materialStopCurrent !== current) {
+            d.materialStopCurrent = current
+            selectGradientCanvasStop(current)
+          }
         }
         if (fill?.mesh && d.parameter === 'meshPoint' && d.handle !== undefined && fill.mesh.points[d.handle] && d.node.width > 0 && d.node.height > 0) {
-          const clamp = (value: number) => Math.max(-2, Math.min(3, Math.round(value * 1000) / 1000))
-          fill.mesh.points[d.handle].x = clamp(local.x / d.node.width)
-          fill.mesh.points[d.handle].y = clamp(local.y / d.node.height)
+          fill.mesh.points[d.handle].x = clampMeshCoordinate(local.x / d.node.width)
+          fill.mesh.points[d.handle].y = clampMeshCoordinate(local.y / d.node.height)
         }
         editor.preview({ [d.node.id]: isStroke ? { strokes } : { fills } }); return
       }
@@ -5672,9 +5685,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
       }
       if (uiMode === 'sketch' && d.parameter === 'gradientStop' && d.node && d.materialFill !== undefined && d.materialStop !== undefined) {
-        const paint = editor.state.doc.nodes[d.node.id]?.fills[d.materialFill]
-        if (paint?.stops[d.materialStop]) setGradientKeyboardTarget({ nodeId: d.node.id, paintId: paint.id,
-          index: d.materialStop, session: d.session, page: d.page, revision: editor.state.version })
+        const node = editor.state.doc.nodes[d.node.id]
+        const isStroke = d.materialChannel === 'stroke'
+        const paint = isStroke ? node?.strokes?.[d.materialFill]?.paint : node?.fills[d.materialFill]
+        const index = d.materialStopCurrent ?? d.materialStop
+        if (paint?.stops[index]) setGradientKeyboardTarget({ nodeId: d.node.id, paintId: paint.id,
+          index, channel: d.materialChannel ?? 'fill', session: d.session, page: d.page, revision: editor.state.version })
       }
       if(d.kind==='rotate'&&d.rotationCenter)setOrigin(normalizedPivotPoint(selectionRotationFrame(editor.state.doc, editor.state.page, editor.topSelection(), editor.parentMap()), d.rotationCenter))
       if (notice) editor.notify(notice)

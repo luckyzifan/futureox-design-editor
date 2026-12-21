@@ -1,4 +1,4 @@
-import { needsDocumentRotation } from './kernel/interaction-limit'
+import { MAX_LIVE_SELECTION, needsDocumentRotation } from './kernel/interaction-limit'
 import { expect, test } from 'vitest'
 import { blank, node, type Matrix } from './model'
 import { documentPatch } from './document-patch'
@@ -57,10 +57,10 @@ test('25 selected children inside a board stay on the live affine pose path thro
   expect(frozen.resolve(owner, 41, transforms)).toBeDefined()
 })
 
-test('the live pose ceiling is inclusive at 64 and the next selected root falls back atomically', () => {
+test('the live pose ceiling is inclusive at the host-derived limit and the next selected root falls back atomically', () => {
   const { document } = rotatedFixture()
   const sixtyFour: string[] = []
-  for (let i = 0; i < 64; i++) {
+  for (let i = 0; i < MAX_LIVE_SELECTION; i++) {
     const shape = node('rectangle', i * 12, 0, 10, 10)
     document.nodes[shape.id] = shape
     sixtyFour.push(shape.id)

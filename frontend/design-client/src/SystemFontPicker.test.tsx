@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { blank, defaultTextStyle, node } from './model'
 import { SystemFontPicker } from './SystemFontPicker'
+import { resourceLimits } from './resource-budget'
 
 let dom: any
 let root: Root
@@ -75,12 +76,13 @@ test('SystemFontPicker displays skippedTooLarge alongside truncated and skippedC
   expect(trigger).toBeTruthy()
   act(() => { trigger!.click() })
 
-  await settle(() => (mount.querySelector('[role="status"]')?.textContent ?? '').includes('超过 20 MiB'))
+  const limitMiB = Math.round(resourceLimits().maxDocumentFontBytes / 1024 / 1024)
+  await settle(() => (mount.querySelector('[role="status"]')?.textContent ?? '').includes(`超过 ${limitMiB} MiB`))
   const status = mount.querySelector('[role="status"]')?.textContent ?? ''
   expect(status).toContain('1 个字体')
   expect(status).toContain('已达到本机返回上限')
   expect(status).toContain('跳过 2 个不可读取的字体集合')
-  expect(status).toContain('跳过 3 个超过 20 MiB 上限的字体')
+  expect(status).toContain(`跳过 3 个超过 ${limitMiB} MiB 上限的字体`)
   expect(status).not.toContain('；；')
 })
 
@@ -108,5 +110,5 @@ test('SystemFontPicker displays skippedTooLarge cleanly even when truncated and 
 
   await settle(() => (mount.querySelector('[role="status"]')?.textContent ?? '').includes('2 个字体'))
   const status = mount.querySelector('[role="status"]')?.textContent ?? ''
-  expect(status).toBe('2 个字体；跳过 1 个超过 20 MiB 上限的字体')
+  expect(status).toBe(`2 个字体；跳过 1 个超过 ${Math.round(resourceLimits().maxDocumentFontBytes / 1024 / 1024)} MiB 上限的字体`)
 })

@@ -1,15 +1,16 @@
 import type { DesignDocument, DesignNode, Paint } from '../../model'
+import { resourceLimits } from '../../resource-budget'
 import { PluginApiError } from './errors'
 import { boolean, record, shortText } from './value-guards'
 
 /** Internal staged assignment that flips only Paint.visible on one existing fill. */
 export const SKETCH_FILL_ENABLED_KEY = '__sketchFillEnabled'
 
-const MAX_SKETCH_FILLS = 16
+const MAX_SKETCH_FILLS = resourceLimits().maxFillsPerLayer
 
 function parseFillIndex(value: unknown): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value >= MAX_SKETCH_FILLS)
-    throw new PluginApiError('invalid_value', 'Sketch fill index must be an integer from 0 to 15')
+    throw new PluginApiError('invalid_value', `Sketch fill index must be an integer from 0 to ${MAX_SKETCH_FILLS - 1}`)
   return value
 }
 

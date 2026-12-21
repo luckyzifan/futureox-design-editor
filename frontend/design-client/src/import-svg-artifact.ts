@@ -2,7 +2,9 @@ import { decodeSvgFileBytes } from './export-options'
 import { importSvg } from './import-svg'
 import { validateDocument } from './model'
 import { utf8ByteLength } from './shared/encoding'
-export const SVG_ARTIFACT_IMPORT_LIMITS = Object.freeze({ bytes:48*1024*1024,fontBytes:24*1024*1024,expansionRatio:200 })
+import { resourceLimits } from './resource-budget'
+const svgImportLimits = resourceLimits()
+export const SVG_ARTIFACT_IMPORT_LIMITS = Object.freeze({ bytes:svgImportLimits.maxExportFileBytes,fontBytes:svgImportLimits.maxDocumentFontTotalBytes,expansionRatio:200 })
 /** Separate bounded admission. A marker never substitutes for parsing/validation. */
 export function importSvgArtifact(bytes: Uint8Array, format: 'svg'|'svgz', signal?: AbortSignal, name='Imported SVG artifact') {
  signal?.throwIfAborted()

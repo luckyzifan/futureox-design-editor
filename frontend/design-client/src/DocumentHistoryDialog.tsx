@@ -11,6 +11,7 @@ import { userPages } from './fig-document'
 import { renderHistoryPixelDiff, type PixelDiffSummary } from './history-pixel-diff'
 import { KernelSurface } from './kernel/Surface'
 import { useInterfacePreferences } from './interface-preference'
+import { resourceLimits } from './resource-budget'
 
 const DIFF_PAGE_SIZE = 200
 
@@ -417,7 +418,7 @@ export function DocumentHistoryDialog({
                 >
                   {tx('对比所选版本', 'Compare A vs B')}
                 </button>
-                {history.loadNodes && selection.length > 0 && selection.length <= 128 && (
+                {history.loadNodes && selection.length > 0 && selection.length <= resourceLimits().maxHistorySelectionLayers && (
                   <button type="button" className="dialog-btn"
                     disabled={busy || !compareFrom || !compareTo || compareFrom === compareTo}
                     onClick={() => void guarded(compareSelection)}>

@@ -78,6 +78,17 @@ fn captureTriangle(p:vec2<f32>)->vec4<f32>{
  return captureEncode(mulRN4(sum,vec4<f32>(divideRN(1.,weight))));
 }
 // DX12 function
+fn applyGlassTint(result:vec4<f32>)->vec4<f32>{
+ let tint=u(15);
+ if(tint.a<=0.||result.a<=0.){return result;}
+ let inverse=addRN(1.,-tint.a);
+ return vec4<f32>(
+  addRN(mulRN(tint.x,result.a),mulRN(result.x,inverse)),
+  addRN(mulRN(tint.y,result.a),mulRN(result.y,inverse)),
+  addRN(mulRN(tint.z,result.a),mulRN(result.z,inverse)),
+  result.a);
+}
+// DX12 function
 fn analyticGlass(p:vec2<f32>)->vec4<f32>{
  // Explicit caller contract: immediate same-pixel mode-3 masked composition.
  // Its zero-alpha source returns the destination before source RGB is used.
@@ -130,6 +141,7 @@ fn analyticGlass(p:vec2<f32>)->vec4<f32>{
  if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}
  result=addRN4(result,vec4<f32>(field.z,field.z,field.z,alphaLift));
  if(alphaLift>0.){result.w=min(result.w,1.);}
+ result=applyGlassTint(result);
  if(softwareRasterByte()){
   result=softwareByteValue(softwareEncodeBytes(result));
   if(u(9).w>0.5){return result;}return mulRN4(result,vec4<f32>(at(sourceC,p,u(3)).a));
@@ -143,14 +155,31 @@ fn analyticGlass(p:vec2<f32>)->vec4<f32>{
 // DX12 function
 fn materialGlass(p:vec2<f32>)->vec4<f32>{
  let d:f32=linearDistance(p);let gx:f32=addRN(linearDistance(p+vec2<f32>(1,0)),-linearDistance(p-vec2<f32>(1,0)));let gy:f32=addRN(linearDistance(p+vec2<f32>(0,1)),-linearDistance(p-vec2<f32>(0,1)));
- let len:f32=max(sqrtRN(addRN(mulRN(gx,gx),mulRN(gy,gy))),1e-5);let nx:f32=divideRN(gx,len);let ny:f32=divideRN(gy,len);
+ let len:f32=max(sqrtRN(addRN(mulRN(gx,gx),mulRN(gy,gy))),1e-5);var nx:f32=divideRN(gx,len);var ny:f32=divideRN(gy,len);
  let depth:f32=max(u(9).x,1e-5);let bevel:f32=max(u(11).x,1e-4);let dIn:f32=max(d,0.);
- let t:f32=clamp(divideRN(addRN(addRN(depth,bevel),-dIn),depth),0.,1.);
- let curve:f32=mulRN(mulRN(depth,mulRN(mulRN(mulRN(t,t),t),sqrtRN(t))),u(9).y);
- let limit:f32=mulRN(depth,0.999);let body:f32=clamp(curve,-limit,limit);
- let rimMag:f32=mulRN(mulRN(u(9).y,0.2),limit);
- let trans:f32=clamp(divideRN(addRN(addRN(bevel,0.0001),-dIn),addRN(mulRN(bevel,0.7),0.0001)),0.,1.);
- let shift:f32=addRN(body,mulRN(addRN(rimMag,-body),trans));
+ let sketch:bool=u(10).w>1.5;
+ var shift:f32=0.;
+ if(sketch){
+  let center=u(11).zw;
+  let rx:f32=addRN(p.x,-center.x);let ry:f32=addRN(p.y,-center.y);
+  let rlen:f32=sqrtRN(addRN(mulRN(rx,rx),mulRN(ry,ry)));
+  if(rlen>0.){nx=divideRN(-rx,rlen);ny=divideRN(-ry,rlen);}else{nx=0.;ny=0.;}
+  let unit:f32=max(u(12).x,1e-4);
+  let inside:f32=max(addRN(d,-mulRN(addRN(1.,unit),0.5)),0.);
+  let width:f32=addRN(mulRN(depth,1.5),unit);
+  let su:f32=divideRN(inside,width);
+  if(su<1.){
+   let poly:f32=addRN(addRN(mulRN(2.0815,su),mulRN(5.1511,mulRN(su,su))),-mulRN(0.1975,mulRN(su,mulRN(su,su))));
+   shift=mulRN(mulRN(u(9).y,58.17),exp(-poly));
+  }
+ }else{
+  let t:f32=clamp(divideRN(addRN(addRN(depth,bevel),-dIn),depth),0.,1.);
+  let curve:f32=mulRN(mulRN(depth,mulRN(mulRN(mulRN(t,t),t),sqrtRN(t))),u(9).y);
+  let limit:f32=mulRN(depth,0.999);let body:f32=clamp(curve,-limit,limit);
+  let rimMag:f32=mulRN(mulRN(u(9).y,0.2),limit);
+  let trans:f32=clamp(divideRN(addRN(addRN(bevel,0.0001),-dIn),addRN(mulRN(bevel,0.7),0.0001)),0.,1.);
+  shift=addRN(body,mulRN(addRN(rimMag,-body),trans));
+ }
  let disp:f32=u(10).x;
  var result:vec4<f32>=vec4<f32>(0);
  if(disp<0.001||shift==0.){
@@ -165,24 +194,31 @@ fn materialGlass(p:vec2<f32>)->vec4<f32>{
     let phase:f32=addRN(tt,addRN(0.5,-mulRN(f32(ch),0.5)));
     let s:f32=mulRN(shift,addRN(1.,mulRN(phase,disp)));
     let ray:vec4<f32>=materialSample(p,vec2<f32>(mulRN(nx,s),mulRN(ny,s)));
-    val=select(val,vec4<f32>(ray[ch]),vec4<bool>(ch==0u,ch==1u,ch==2u,ch==3u));val.w=max(val.w,ray.w);
+    val[ch]=ray[ch];val.w=max(val.w,ray.w);
    }
    result=addRN4(result,mulRN4(val,vec4<f32>(weight)));
    weights=addRN(weights,weight);
   }
   result=vec4<f32>(divideRN(result.x,weights),divideRN(result.y,weights),divideRN(result.z,weights),divideRN(result.w,weights));
  }
- let alignment:f32=addRN(mulRN(nx,u(10).y),mulRN(ny,u(10).z));
- let edge:f32=glassSmoothstep(0.,1.,clamp(divideRN(addRN(addRN(bevel,0.001),-dIn),addRN(mulRN(bevel,0.8),0.001)),0.,1.));
- let broad:f32=clamp(divideRN(addRN(depth,-dIn),max(addRN(addRN(depth,-bevel),0.0001),1e-4)),0.,1.);
- let lightStart:f32=mulRN(0.35,addRN(1.,-clamp(u(11).y,0.,1.)));
- let spec:f32=addRN(glassSmoothstep(lightStart,1.,-alignment),mulRN(0.6,glassSmoothstep(lightStart,1.,alignment)));
- let lightAmt:f32=mulRN(u(9).z,addRN(mulRN(edge,spec),mulRN(mulRN(mulRN(alignment,broad),broad),0.05)));
+ var lightAmt:f32=0.;
+ if(sketch){
+  let unit:f32=max(u(12).x,1e-4);
+  if(d<addRN(unit,0.5)){lightAmt=mulRN(u(9).z,divideRN(32.,255.));}else{lightAmt=0.;}
+ }else{
+  let alignment:f32=addRN(mulRN(nx,u(10).y),mulRN(ny,u(10).z));
+  let edge:f32=glassSmoothstep(0.,1.,clamp(divideRN(addRN(addRN(bevel,0.001),-dIn),addRN(mulRN(bevel,0.8),0.001)),0.,1.));
+  let broad:f32=clamp(divideRN(addRN(depth,-dIn),max(addRN(addRN(depth,-bevel),0.0001),1e-4)),0.,1.);
+  let lightStart:f32=mulRN(0.35,addRN(1.,-clamp(u(11).y,0.,1.)));
+  let spec:f32=addRN(glassSmoothstep(lightStart,1.,-alignment),mulRN(0.6,glassSmoothstep(lightStart,1.,alignment)));
+  lightAmt=mulRN(u(9).z,addRN(mulRN(edge,spec),mulRN(mulRN(mulRN(alignment,broad),broad),0.05)));
+ }
  let lift:f32=clamp(lightAmt,0.,1.);
  var alphaLift:f32=0.;
  if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}
  result=addRN4(result,vec4<f32>(lightAmt,lightAmt,lightAmt,alphaLift));
  if(alphaLift>0.){result.w=min(result.w,1.);}
+ result=applyGlassTint(result);
  if(u(9).w>0.5){return result;}return mulRN4(result,vec4<f32>(at(sourceC,p,u(3)).a));
 }
 // DX12 function

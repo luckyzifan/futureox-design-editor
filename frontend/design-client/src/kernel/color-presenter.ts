@@ -38,6 +38,10 @@ export class ColorPresenter {
   private lost = false
   private disposed = false
   bitmapTransport = false
+  private cachedSettings?: {
+    source: ColorSettings; json: string; keys: number; order: number; documentSpace: string;
+    referenceWhiteNits: number; peakLuminanceNits: number; compositingSpace?: 'display-p3' | null;
+  }
   /** This presenter's serial present stream on the shared encode Worker.
    * Forks (progressive tiles) present concurrently on their own lanes. */
   private readonly encodeLane: DisplayEncodeLane = {}
@@ -56,6 +60,38 @@ export class ColorPresenter {
       this.lost = true
     })
   }
+  private writeDataset(key: string, value: string) {
+    if (this.canvas.dataset[key] !== value) this.canvas.dataset[key] = value
+  }
+
+  private settingsJsonFor(settings: ColorSettings) {
+    const plain = settings !== null && typeof settings === 'object' && !Array.isArray(settings) &&
+      (Object.getPrototypeOf(settings) === Object.prototype || Object.getPrototypeOf(settings) === null) &&
+      !('toJSON' in settings)
+    if (!plain) { this.cachedSettings = undefined; return JSON.stringify(settings) }
+    const keys = Object.keys(settings)
+    let order = 0
+    let recognized = true
+    for (const key of keys) {
+      const code = key === 'documentSpace' ? 0 : key === 'referenceWhiteNits' ? 1 : key === 'peakLuminanceNits' ? 2 : key === 'compositingSpace' ? 3 : -1
+      if (code < 0) { recognized = false; break }
+      order = (order << 3) | (code + 1)
+    }
+    const cached = this.cachedSettings
+    if (recognized && cached && cached.source === settings && cached.keys === keys.length &&
+        cached.order === order && cached.documentSpace === settings.documentSpace &&
+        Object.is(cached.referenceWhiteNits, settings.referenceWhiteNits) &&
+        Object.is(cached.peakLuminanceNits, settings.peakLuminanceNits) &&
+        cached.compositingSpace === settings.compositingSpace)
+      return cached.json
+    const json = JSON.stringify(settings)
+    if (recognized) this.cachedSettings = { source: settings, json, keys: keys.length, order,
+      documentSpace: settings.documentSpace, referenceWhiteNits: settings.referenceWhiteNits,
+      peakLuminanceNits: settings.peakLuminanceNits, compositingSpace: settings.compositingSpace }
+    else this.cachedSettings = undefined
+    return json
+  }
+
   private configure() {
     const toneMapping = this.hdr ? 'extended' : 'standard'
     try {
@@ -144,11 +180,11 @@ export class ColorPresenter {
     }
     if (this.canvas.width !== width) this.canvas.width = width
     if (this.canvas.height !== height) this.canvas.height = height
-    this.canvas.dataset.colorSpace = this.space
-    this.canvas.dataset.dynamicRange = this.hdr ? 'extended' : 'standard'
-    this.canvas.dataset.displayMode = 'float16'
-    this.canvas.dataset.displayBits = '16'
-    this.canvas.dataset.workingSpace = 'srgb-linear'
+    this.writeDataset('colorSpace', this.space)
+    this.writeDataset('dynamicRange', this.hdr ? 'extended' : 'standard')
+    this.writeDataset('displayMode', 'float16')
+    this.writeDataset('displayBits', '16')
+    this.writeDataset('workingSpace', 'srgb-linear')
   }
   private async copyBitmap(bitmap: ImageBitmap, width: number, height: number, capture = false) {
     this.prepare(width, height)
@@ -233,13 +269,13 @@ export class ColorPresenter {
   async presentBitmap(bitmap: ImageBitmap, width: number, height: number) {
     if (!this.bitmapTransport) throw new Error('位图未通过扩展范围传输验证')
     await this.copyBitmap(bitmap, width, height)
-    this.canvas.dataset.transport = 'extended-image-bitmap'
+    this.writeDataset('transport', 'extended-image-bitmap')
   }
   async present(linear: Float32Array, width: number, height: number, settings: ColorSettings) {
     if (linear.length !== width * height * 4) throw new Error('浮点显示尺寸不匹配')
     this.prepare(width, height)
-    this.canvas.dataset.workingSpace = settings.compositingSpace ?? 'srgb-linear'
-    const half = await this.encodeHalf(linear, JSON.stringify(settings))
+    this.writeDataset('workingSpace', settings.compositingSpace ?? 'srgb-linear')
+    const half = await this.encodeHalf(linear, this.settingsJsonFor(settings))
     if (this.lost || this.disposed) throw new FloatDisplayError('浮点显示设备已关闭', 'device-lost')
     const upload = half instanceof Uint16Array && half.buffer instanceof ArrayBuffer
       ? new Uint16Array(half.buffer, half.byteOffset, half.length)
@@ -258,7 +294,7 @@ export class ColorPresenter {
       try { scopeError = await this.device.popErrorScope() } catch { scopeError = null }
     }
     if (scopeError) throw new Error(scopeError.message)
-    this.canvas.dataset.transport = 'linear-float-buffer'
+    this.writeDataset('transport', 'linear-float-buffer')
   }
   /** Strict opt-in read at use time: only the exact string `'1'` moves the
    * display encode off the main thread. Unset, `'0'`, `'true'` or numeric `1`

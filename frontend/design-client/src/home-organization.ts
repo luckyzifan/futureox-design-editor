@@ -2,6 +2,8 @@
  * documents; they never change document bytes. Drafts are saved designs that
  * have not been moved into a folder, matching the public Figma file browser. */
 
+import { resourceLimits } from './resource-budget'
+
 export type HomeFolder = { id: string; name: string }
 export type HomeOrganization = {
   folders: HomeFolder[]
@@ -14,10 +16,11 @@ export type HomeSortKey = 'updated' | 'name'
 export type HomeSortDirection = 'asc' | 'desc'
 
 export const HOME_ORGANIZATION_KEY = 'futureox.home.organization.v1'
-const MAX_FOLDERS = 32
+const homeOrgLimits = resourceLimits()
+const MAX_FOLDERS = homeOrgLimits.maxHomeFolders
 const MAX_NAME = 80
-const MAX_STARRED = 500
-const MAX_MEMBERSHIPS = 2000
+const MAX_STARRED = homeOrgLimits.maxHomeStarred
+const MAX_MEMBERSHIPS = homeOrgLimits.maxHomeFolders * 64
 const ID = /^[0-9a-zA-Z._:-]{1,80}$/
 
 export function homeFileFormat(name: string, explicit?: HomeFileFormat): HomeFileFormat {

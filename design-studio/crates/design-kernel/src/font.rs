@@ -38,8 +38,8 @@ use futureox_design_text::wrap::{balanced_wrap_width, greedy_wrap_ranges};
 
 /// Parse OpenType `fvar` axes and named instances from a TTF/OTF font buffer.
 pub fn font_variation_axes(bytes: &[u8]) -> Result<serde_json::Value, String> {
-    if bytes.len() > 32 * 1024 * 1024 {
-        return Err("Font file exceeds 32 MiB limit".into());
+    if bytes.len() > crate::capacity::document_font_bytes_limit() * 2 {
+        return Err("Font file exceeds the trusted font budget".into());
     }
     let face = ttf_parser::Face::parse(bytes, 0).map_err(|e| format!("Invalid font: {e}"))?;
     let Some(fvar) = face.tables().fvar else {
@@ -74,8 +74,8 @@ pub fn font_variation_axes(bytes: &[u8]) -> Result<serde_json::Value, String> {
 /// Inspect only the selected file. Browser/local file imports use these face
 /// indices instead of assuming a collection's first face matches its name.
 pub fn faces_json(bytes: &[u8]) -> Result<String, String> {
-    if bytes.len() > 20 * 1024 * 1024 {
-        return Err("Font file exceeds 20 MiB".into());
+    if bytes.len() > crate::capacity::document_font_bytes_limit() {
+        return Err("Font file exceeds its decoded byte budget".into());
     }
     let count = ttf_parser::fonts_in_collection(bytes).unwrap_or(1);
     if count > 256 {
@@ -434,10 +434,6 @@ pub use futureox_design_text::local_sources::{
 mod macos_outlines;
 
 const HOST_FONT_ID_PREFIX: &str = "\0host:";
-const MAX_HOST_FONT_BYTES: usize = 20 * 1024 * 1024;
-/// Document-scoped host faces (`load_local_fonts`, `install_local_font`).
-const MAX_HOST_FONTS: usize = 16;
-const MAX_HOST_FONT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 /// One candidate face during host-directory installation, with the identity
 /// needed to pick a real Regular and a real Bold face per family.
 #[cfg(not(target_arch = "wasm32"))]
@@ -477,21 +473,11 @@ fn source_choice_preferred(
 }
 
 /// Session platform fallback faces: at most two (Regular + Bold) per family
-/// for the host's script-ordered family list. Kept separate from
-/// [`MAX_HOST_FONTS`] so Windows fallback coverage never consumes the
-/// document-scoped host font allowance.
-const MAX_PLATFORM_FONTS: usize = 40;
-/// Trusted host family limit for one platform fallback spec.
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_PLATFORM_FAMILIES: usize = 24;
-/// Budget for host platform fallback faces, counted once per unique font
-/// file (TTC siblings and shared payload entries reuse the resident bytes).
-/// Windows script coverage installs up to two faces for ~15 families; the
-/// unique files are ~85 MiB, so 92 MiB covers a full Regular+Bold set while
-/// its base64 transfer (~123 MiB) stays inside the preparation frame's
-/// 128 MiB binary bound. The same bound applies to the resident set and to
-/// the one-shot WASM transfer so both lanes carry the identical face set.
-const MAX_PLATFORM_PAYLOAD_BYTES: usize = 92 * 1024 * 1024;
+/// for the host's script-ordered family list. Kept separate from the
+/// document-scoped host font allowance so Windows fallback coverage never
+/// consumes it. Both counts and payload bytes derive from trusted memory in
+/// `capacity`; the same bounds apply to the resident set and the one-shot
+/// WASM transfer so both lanes carry the identical face set.
 
 /// Outcome of one bounded platform fallback transfer to the WASM renderer.
 pub(crate) struct PlatformFontPayload {
@@ -571,7 +557,7 @@ fn system_sketch_ui_face(_: &str) -> Option<&'static FontData> {
 /// WASM `ttf-parser`/`rustybuzz` lanes consume identical single-face bytes.
 #[cfg(any(test, all(target_os = "macos", not(target_arch = "wasm32"))))]
 fn extract_ttc_face_sfnt(bytes: &[u8], index: u32) -> Option<Vec<u8>> {
-    sfnt::extract_ttc_face_sfnt_bounded(bytes, index, MAX_HOST_FONT_BYTES).ok()
+    sfnt::extract_ttc_face_sfnt_bounded(bytes, index, crate::capacity::host_font_bytes_limit()).ok()
 }
 
 #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
@@ -581,7 +567,7 @@ fn macos_sketch_system_fallback_faces() -> &'static [(Arc<Vec<u8>>, u32)] {
         let mut out = Vec::new();
         let sfns = std::path::Path::new("/System/Library/Fonts/SFNS.ttf");
         if let Ok(bytes) = std::fs::read(sfns)
-            && bytes.len() <= MAX_HOST_FONT_BYTES
+            && bytes.len() <= crate::capacity::host_font_bytes_limit()
             && ttf_parser::Face::parse(&bytes, 0).is_ok()
         {
             out.push((Arc::new(bytes), 0));
@@ -629,7 +615,7 @@ fn macos_sketch_system_fallback_faces() -> &'static [(Arc<Vec<u8>>, u32)] {
             };
             let resolved = if bytes.starts_with(b"ttcf") {
                 extract_ttc_face_sfnt(&bytes, face_index)
-            } else if bytes.len() <= MAX_HOST_FONT_BYTES {
+            } else if bytes.len() <= crate::capacity::host_font_bytes_limit() {
                 Some(bytes)
             } else {
                 None

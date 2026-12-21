@@ -16,7 +16,9 @@ pub const MAX_LOAD_CHUNK_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum number of chunks allowed in one `loadChunk` transfer.
 pub const MAX_LOAD_CHUNKS: usize = 1024;
 const MAX_UPLOAD_ID_BYTES: usize = 64;
-const MAX_EXTRA_FONT_BYTES: usize = 20 * 1024 * 1024;
+fn max_extra_font_bytes() -> usize {
+    futureox_design_kernel::capacity::document_font_bytes_limit()
+}
 
 /// Result of accepting one bounded `loadChunk` command frame.
 #[derive(Debug, PartialEq, Eq)]
@@ -153,7 +155,7 @@ impl ChunkedLoadAssembler {
                         "Optional font payload is only allowed on the final load chunk".into(),
                     );
                 }
-                if extra.len() > MAX_EXTRA_FONT_BYTES.div_ceil(3) * 4 {
+                if extra.len() > max_extra_font_bytes().div_ceil(3) * 4 {
                     return Err("Extra font payload exceeds limit".into());
                 }
                 let bytes = if extra.is_empty() {
@@ -162,7 +164,7 @@ impl ChunkedLoadAssembler {
                     futureox_design_kernel::native_accel::canonical_base64_decode(extra.as_bytes())
                         .ok_or("Invalid extra font base64")?
                 };
-                if bytes.len() > MAX_EXTRA_FONT_BYTES {
+                if bytes.len() > max_extra_font_bytes() {
                     return Err("Extra font payload exceeds limit".into());
                 }
                 Some(bytes)

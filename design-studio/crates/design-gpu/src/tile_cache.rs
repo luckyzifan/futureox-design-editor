@@ -61,8 +61,8 @@
 //! (`FUTUREOX_SERVE_PAN_REUSE`); the full-frame path stays the default
 //! fallback on every refusal.
 use crate::device::{
-    MAX_COMMANDS, MAX_READBACK_BATCH_BYTES, MAX_SCENE_CURVE_WORDS, MAX_SCENE_NODES, NativeGpu,
-    ReadbackBatch, RenderedFrame, SCENE_WORK_BUDGET_ERROR, present_bytes, readback_stride,
+    MAX_READBACK_BATCH_BYTES, MAX_SCENE_CURVE_WORDS, NativeGpu, ReadbackBatch, RenderedFrame,
+    SCENE_WORK_BUDGET_ERROR, present_bytes, readback_stride,
 };
 use futureox_design_kernel::fidelity::RasterProfile;
 use futureox_design_kernel::gpu::{GpuNode, GpuScene};
@@ -78,9 +78,11 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-/// Cache upper bound: a viewport larger than this many tiles falls back to
-/// the full-frame path instead of growing host memory without limit.
-const MAX_CACHE_TILES: usize = 512;
+/// Cache upper bound derives from trusted host memory; larger viewports fall
+/// back to the full-frame path instead of growing host memory without limit.
+fn max_cache_tiles() -> usize {
+    futureox_design_kernel::capacity::gpu_cache_tiles_limit()
+}
 /// Retained exact node witnesses. This does not raise the tile-pixel or
 /// kernel program budgets. A witness that does not fit is not memoized, and
 /// that node keeps paying the full JSON key.
@@ -729,7 +731,7 @@ impl<'a> InfluenceIndex<'a> {
             return fallback();
         };
         if cell_count <= 1
-            || cell_count > MAX_CACHE_TILES
+            || cell_count > max_cache_tiles()
             || influence.len() < 64
             || u32::try_from(influence.len()).is_err()
         {
@@ -920,7 +922,7 @@ fn needs_partitioned_crops(scene: &GpuScene, profile: RasterProfile) -> bool {
         && scene.version == 7
         && scene.presentation.is_none()
         && scene.resolve.is_none()
-        && scene.nodes.len() <= MAX_SCENE_NODES
+        && scene.nodes.len() <= futureox_design_kernel::capacity::gpu_scene_nodes_limit()
         && scene.curves.len() > MAX_SCENE_CURVE_WORDS
 }
 
@@ -1444,7 +1446,7 @@ impl TileCache {
             return DesktopAdmission::Reject;
         }
         let tiles = tiles_for(options.width, options.height);
-        if tiles.is_empty() || tiles.len() > MAX_CACHE_TILES {
+        if tiles.is_empty() || tiles.len() > max_cache_tiles() {
             return DesktopAdmission::Reject;
         }
         if needs_partitioned_crops(scene, options.raster_profile) {
@@ -1531,7 +1533,7 @@ impl TileCache {
             None => false,
         };
         let tiles = tiles_for(frame.width, frame.height);
-        if tiles.is_empty() || tiles.len() > MAX_CACHE_TILES {
+        if tiles.is_empty() || tiles.len() > max_cache_tiles() {
             return;
         }
         let Ok(options_key) = serde_json::to_string(options) else {
@@ -1813,7 +1815,8 @@ impl TileCache {
                 band_curves = band_curves.saturating_add(scene.curves.len());
                 band_nodes = band_nodes.saturating_add(scene.nodes.len());
                 if curve_bound.saturating_add(band_curves) > MAX_SCENE_CURVE_WORDS
-                    || node_bound.saturating_add(band_nodes) > MAX_SCENE_NODES
+                    || node_bound.saturating_add(band_nodes)
+                        > futureox_design_kernel::capacity::gpu_scene_nodes_limit()
                 {
                     return Ok(None);
                 }
@@ -1898,7 +1901,7 @@ impl TileCache {
             return Err("Pixel preview resamples a presentation frame".into());
         }
         let tiles = tiles_for(options.width, options.height);
-        if tiles.is_empty() || tiles.len() > MAX_CACHE_TILES {
+        if tiles.is_empty() || tiles.len() > max_cache_tiles() {
             return Err("Viewport tile count outside cache budget".into());
         }
         self.stats.tiles_total = tiles.len();
@@ -1967,7 +1970,8 @@ impl TileCache {
             // Each crop keeps ordinary native scene admission. The cold
             // partition shares the old full-frame command budget with its
             // subsequent edits.
-            remaining_commands: partitioned.then_some(MAX_COMMANDS),
+            remaining_commands: partitioned
+                .then_some(futureox_design_kernel::capacity::gpu_commands_limit()),
             ..Default::default()
         };
         let frame_rect = Rect::new(0, 0, options.width, options.height);

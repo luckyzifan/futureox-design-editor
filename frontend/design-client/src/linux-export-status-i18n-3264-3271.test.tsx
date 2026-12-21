@@ -9,6 +9,7 @@ import { ExportLivePreview } from './ExportLivePreview'
 import { NodeExportPanel } from './NodeExportPanel'
 import { Editor } from './engine'
 import { blank, node } from './model'
+import { resourceLimits } from './resource-budget'
 import { interfacePreference } from './interface-preference'
 import * as exportModule from './export'
 
@@ -74,9 +75,10 @@ test('presentExportError keeps unknown diagnostics verbatim and leaves English m
 })
 
 test.each([false, true])('#3270/#3271 copy as HTML explains the node limit in Chinese in %s layout without raw maxNodes text', async figmaMode => {
+  const limit = resourceLimits().maxHtmlExportNodes
   const doc = blank('Over budget')
   const frame = node('frame', 0, 0, 400, 300)
-  for (let index = 0; index < 501; index++) {
+  for (let index = 0; index < limit + 1; index++) {
     const child = node('rectangle', index % 10 * 40, Math.floor(index / 10) * 40, 20, 20)
     frame.children.push(child.id)
     doc.nodes[child.id] = child
@@ -92,11 +94,12 @@ test.each([false, true])('#3270/#3271 copy as HTML explains the node limit in Ch
   const copy = [...host.querySelectorAll('button')].find(button => button.textContent === '复制为 HTML')!
   await act(async () => {
     copy.click()
-    await new Promise(resolve => setTimeout(resolve, 0))
   })
-  const status = host.querySelector('.node-export-status')?.textContent ?? ''
-  expect(status).toBe('导出的节点数量超过上限（500 个），请选择较小的图层或画板。')
-  expect(status).not.toContain('maxNodes')
+  await vi.waitFor(() => {
+    const status = host.querySelector('.node-export-status')?.textContent ?? ''
+    expect(status).toBe(`导出的节点数量超过上限（${limit} 个），请选择较小的图层或画板。`)
+    expect(status).not.toContain('maxNodes')
+  })
 
   await act(async () => {
     interfacePreference.set({ locale: 'en' })
@@ -105,8 +108,9 @@ test.each([false, true])('#3270/#3271 copy as HTML explains the node limit in Ch
   const copyEn = [...host.querySelectorAll('button')].find(button => button.textContent === 'Copy as HTML')!
   await act(async () => {
     copyEn.click()
-    await new Promise(resolve => setTimeout(resolve, 0))
   })
-  expect(host.querySelector('.node-export-status')?.textContent)
-    .toBe('Code export exceeds maxNodes (500); select a smaller subtree')
+  await vi.waitFor(() => {
+    expect(host.querySelector('.node-export-status')?.textContent)
+      .toBe(`Code export exceeds maxNodes (${limit}); select a smaller subtree`)
+  })
 })

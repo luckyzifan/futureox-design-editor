@@ -15,9 +15,11 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-22 第四轮多层优化：CPU 精确滤波、归档/FIG 导入、WASM 导出单次校验、GPU 着色器与前端热路径](ROUND4_CPU_GPU_IMPORT_FRONTEND_20261222.zh-CN.md)（精确区间/通道前缀融合、噪声双通道单遍历与旋转三角缓存、WASM 单次解析校验、FIG 延时索引/零克隆、Sketch 脏页保存、着色器位运算与四采样 helper、前缀 128 位展开、前端 dataset/缓存/校验热路径；定向单测、Naga 编译、渲染契约与仓库契约通过；保留既有失败项，未做真实 GPU/Electron 帧时）
 - [2026-12-22 深度优化第二轮验证](DEEP_OPTIMIZATIONS_ROUND2_20261222.zh-CN.md)（QuickJS 宿主 ArrayBuffer Base64/image/postMessage 二进制桥、文档紧凑 JSON 显式投影替代 `JSON.stringify` replacer、颜色管理 ICC/宽色域行带并行；含旧实现差分 1000 份 0 差异、Rust 位级并行对拍与高负载下配对墙钟方向性记录）
 - [2026-12-21 项目级库与算法优化验证](LIBRARY_ALGORITHM_OPTIMIZATIONS_20261221.zh-CN.md)（memchr/simdutf8 格式扫描、LibDeflate PDF FlateDecode、foldhash 读缓存与 large_json 去重指纹、既有 SIMD Base64 与硬件 SHA-256 接线、zlib slicing-by-8 CRC 与 NMAX Adler-32；含论文/上游基准与未采用候选，Rust/WASM/TS 定向测试）
 - [2026-12-21 性能热点与优化面调研](PERF_HOTSPOT_SURVEY_20261221.zh-CN.md)（合成 2.2 万／10.9 万节点文档上的真实 WASM 阶段计时与 V8 CPU 剖析：加载 5.5 s 在 JS 侧的校验／紧凑编解码／深冻结；通用编辑入口 `produceDocumentDraft` 因 Immer 复制整张节点表而线性增长到 57 ms，拖动旁路 0.01 ms；C／C++、Electron、GPU、Rust 构建、SQLite、竞争项目各项的只读调研与优先级；紧凑 JSON 编码器实验输出一致但无收益，已撤回；未做 Electron 实窗与 GPU 验收）
+- [2026-12-22 宿主内存与磁盘派生的动态资源预算（#4818）](DYNAMIC_RESOURCE_LIMITS_4818_20261222.zh-CN.md)（客户端/宿主/Rust 共用选择器，移除 30+ 固定产品上限；受信任启动内存与本地卷容量驱动，非法读数失败关闭；类型检查、定向 Vitest、宿主与 Rust 容量/字体/GPU 测试及契约/ratchet 通过；未做 Windows/Linux 实机或完整 GPU 帧时验收）
 - [2026-12-21 macOS 原生优化与原生边界验证](MACOS_NATIVE_OPTIMIZATIONS_20261221.zh-CN.md)（原生菜单撤销/重做就地更新、Dock 图标缓存与打包态跳过、macOS 最近文档跳过无用 JSON 镜像、Mach `host_statistics64` 替换 Rust `vm_stat` 子进程、Apple Silicon NEON UNORM 无除法补偿乘法；多智能体分析结论与 Swift/AppKit/Metal 边界；单测、Rust 位级/ASan/UBSan/交叉编译通过，未做 Electron 实窗与跨平台实机）
 - [2026-12-21 子节点重排编译不再 splice](OP_SYNC_REORDER_NO_SPLICE_20261221.zh-CN.md)（`reorderOps` 对 ≥ 512 个子节点的列表改为先 `indexOf`、扫描超过 4n 才建索引、计数代替 splice，操作序列与原扫描逐个相同；Apple M4 Node V8 合成夹具：单层移动持平（与 511 对照同一噪声带），反转 5×（512）到 119×（20000 个子节点，176 → 1.6 ms）；仓库内 26 项 + 差分 7 万余组 0 差异；未做 Electron 实窗、真实文档或其它引擎验收）
 - [2026-12-21 第三轮多层优化：CPU 滤波/采样、WASM 编码、GPU 着色器与导入路径](ROUND3_CPU_GPU_IMPORT_PREVIEW_20261221.zh-CN.md)（精确滤波 support 扫描上提与 RGBA8 内部 texel 快路径、wasm simd128 编码对拍、WGSL/GLSL 循环/加载去重与共享覆盖 header、流式 tile cache 全局键、PDF/FIG schema 缓存与单次归档读取、前端成员集合缓存；CPU/WASM/前端定向测试与契约通过，未做真实 GPU/Electron 帧时）

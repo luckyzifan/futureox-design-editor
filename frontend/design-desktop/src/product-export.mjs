@@ -7,16 +7,18 @@ import { constants } from 'node:fs'
 import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rename, rm, rmdir } from 'node:fs/promises'
 import path from 'node:path'
 import { crc32, inflateRawSync } from 'node:zlib'
+import { hostResourceLimits } from './resource-budget.mjs'
 
-export const FD_EXPORT_BYTE_LIMIT = 512 * 1024 * 1024
-export const HTML_ZIP_BYTE_LIMIT = 8 * 1024 * 1024
-export const ASSET_ZIP_BYTE_LIMIT = 64 * 1024 * 1024
-const PDF_EXPORT_BYTE_LIMIT = 64 * 1024 * 1024
-const MOTION_EXPORT_BYTE_LIMIT = 64 * 1024 * 1024
-const MOTION_SVG_BYTE_LIMIT = 16 * 1024 * 1024
-const MOTION_VIDEO_BYTE_LIMIT = 128 * 1024 * 1024
-const MAX_MOTION_PNG_ZIP_ENTRIES = 1801
-const MAX_PDF_SET_FILES = 512
+const hostLimits = hostResourceLimits()
+export const FD_EXPORT_BYTE_LIMIT = hostLimits.maxProductFdBytes
+export const HTML_ZIP_BYTE_LIMIT = hostLimits.maxProductHtmlZipBytes
+export const ASSET_ZIP_BYTE_LIMIT = hostLimits.maxProductAssetZipBytes
+const PDF_EXPORT_BYTE_LIMIT = hostLimits.maxProductPdfBytes
+const MOTION_EXPORT_BYTE_LIMIT = hostLimits.maxMotionBytes
+const MOTION_SVG_BYTE_LIMIT = hostLimits.maxMotionSvgBytes
+const MOTION_VIDEO_BYTE_LIMIT = hostLimits.maxMotionVideoBytes
+const MAX_MOTION_PNG_ZIP_ENTRIES = hostLimits.maxPdfBookFrames
+export const MAX_PDF_SET_FILES = hostLimits.maxPdfSetFiles
 const PRODUCT_TYPES = new Map([
   ['fd', { extension: '.fd', filename: 'design.fd', limit: FD_EXPORT_BYTE_LIMIT }],
   ['html-zip', { extension: '.zip', filename: 'design-html.zip', limit: HTML_ZIP_BYTE_LIMIT }],
@@ -33,7 +35,7 @@ const PRODUCT_TYPES = new Map([
   ['motion-lottie', { extension: '.json', filename: 'motion.lottie.json', limit: MOTION_SVG_BYTE_LIMIT }],
 ])
 const MAX_ZIP_ENTRIES = 503
-export const MAX_ASSET_ZIP_ENTRIES = 2001
+export const MAX_ASSET_ZIP_ENTRIES = hostLimits.maxAssetZipEntries
 const ZIP_LOCAL = 0x04034b50
 const ZIP_CENTRAL = 0x02014b50
 const ZIP_EOCD = 0x06054b50

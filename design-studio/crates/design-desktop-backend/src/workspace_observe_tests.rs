@@ -96,7 +96,7 @@ async fn observe_work_counts_real_sqlite_1_1000_10000_heads() {
         assert_eq!(work.serializations, 1);
         assert_eq!(work.hash_calls, 1);
         assert_eq!(work.cache_hits, 11);
-        assert!(work.cache_bytes <= MAX_HEADS_CACHE_BYTES);
+        assert!(work.cache_bytes <= crate::workspace::heads_cache_limit_bytes());
         println!(
             "OBSERVE_WORK {}",
             json!({"heads":count,"scenario":"unchanged","polls":12,"work":work})
@@ -380,7 +380,7 @@ async fn bounded_cache_and_original_json_limit_and_list_limit_are_preserved() {
     sqlx::query("UPDATE revisions SET name='outside limit' WHERE document_id='10000000-0000-0000-0000-000000002711'").execute(&store.sqlite().await).await.unwrap();
     assert_eq!(oracle(&store, h, presence(1)).await["changed"], false);
     sqlx::query("UPDATE revisions SET name=? WHERE document_id=?")
-        .bind("x".repeat(MAX_HEADS_CACHE_BYTES))
+        .bind("x".repeat(crate::workspace::heads_cache_limit_bytes()))
         .bind(ID)
         .execute(&store.sqlite().await)
         .await

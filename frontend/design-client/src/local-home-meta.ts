@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { resourceLimits } from './resource-budget'
 
 export const LOCAL_HOME_META_KEY = 'forma.home-meta.v1'
 export type HomeDesignFormat = 'fd' | 'fig' | 'sketch'
@@ -10,12 +11,13 @@ export type LocalHomeMeta = Readonly<{
   formats: Readonly<Record<string, HomeDesignFormat>>
 }>
 
-const MAX_PINNED = 64
-const MAX_FOLDERS = 32
-export const MAX_FOLDER_ENTRIES = 256
-const MAX_THUMBNAILS = 24
-const MAX_FORMATS = 2000
-const MAX_THUMBNAIL_BYTES = 262_144
+const homeLimits = resourceLimits()
+const MAX_PINNED = homeLimits.maxHomePinned
+const MAX_FOLDERS = homeLimits.maxHomeFolders
+export const MAX_FOLDER_ENTRIES = homeLimits.maxHomeFolderEntries
+const MAX_THUMBNAILS = homeLimits.maxHomeThumbnails
+const MAX_FORMATS = homeLimits.maxHomeFormats
+const MAX_THUMBNAIL_BYTES = homeLimits.maxHomeThumbnailBytes
 const SAFE_THUMBNAIL_URL = /^(?:data:image\/(?:png|jpeg|webp|svg\+xml);base64,[a-z0-9+/=]+|blob:[^\s]+)$/i
 
 const EMPTY_META: LocalHomeMeta = Object.freeze({

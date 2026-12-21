@@ -17,6 +17,7 @@ import { readSketchNodeBinding } from './sketch-node-bindings'
 import { rectangularGradientBorder } from './stroke-profile'
 import { figReceipt } from './fig-document'
 import { immutableDocument } from './immutable-document'
+import { resourceLimits } from './resource-budget'
 
 export { defaultLayerExportSetting } from './model'
 export type SketchExportSize = { unit: 'x' | 'w' | 'h'; value: number }
@@ -127,7 +128,7 @@ export function readSketchExportSize(doc: DesignDocument, node: DesignNode, inde
     const fields = parseSketchExportFormatEntries(doc, node).find(entry => entry.index === index)?.fields
     const unit = fields?.visibleScaleType === 1 ? 'w' : fields?.visibleScaleType === 2 ? 'h' : undefined
     const value = fields?.absoluteSize
-    if (unit && typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 16384)
+    if (unit && typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= resourceLimits().maxExportSide)
       return { unit, value }
   }
   return { unit: 'x', value: scale }

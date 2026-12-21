@@ -51,14 +51,18 @@ export function bundledCjkFaceForFamily(family: string): BundledCjkFace | undefi
   return BY_FAMILY.get(family.normalize('NFKC').toLowerCase())
 }
 
-/** Mirrors the kernel's document font resource policy in
+import { resourceLimits } from './resource-budget'
+
+/** Mirrors the kernel's host-derived document font resource policy in
  * `design-studio/crates/design-kernel/src/font.rs` (`with_resources`):
- * at most 32 resources, at most 20 MiB per decoded file, 24 MiB in total.
- * The panel checks this before transferring a 10–12 MiB face so a rejected
- * transfer cannot discard the document's whole font environment. */
-export const MAX_DOCUMENT_FONTS = 32
-export const MAX_DOCUMENT_FONT_BYTES = 20 * 1024 * 1024
-export const MAX_DOCUMENT_FONT_TOTAL_BYTES = 24 * 1024 * 1024
+ * count, per-file bytes and total bytes scale with the trusted startup
+ * memory allowance instead of fixed business constants. The panel checks this
+ * before transferring a face so a rejected transfer cannot discard the
+ * document's whole font environment. */
+const fontBudget = resourceLimits()
+export const MAX_DOCUMENT_FONTS = fontBudget.maxDocumentFonts
+export const MAX_DOCUMENT_FONT_BYTES = fontBudget.maxDocumentFontBytes
+export const MAX_DOCUMENT_FONT_TOTAL_BYTES = fontBudget.maxDocumentFontTotalBytes
 
 function decodedBytes(base64: string): number {
   // Base64 is 4 chars per 3 bytes; the kernel decodes exactly this.

@@ -4,6 +4,7 @@
  * Document/kind/reference and cross-field constraints remain model-authoritative.
  */
 import { MAX_GRADIENT_STOPS, LAYOUT_GAP_LIMIT, blendModes, type DesignNode } from '../model'
+import { resourceLimits } from '../resource-budget'
 type Schema = Record<string, unknown>
 const num = (minimum = -1e7, maximum = 1e7): Schema => ({ type: 'number', minimum, maximum })
 const integer = (minimum: number, maximum: number): Schema => ({ type: 'integer', minimum, maximum })
@@ -133,7 +134,7 @@ const fields = {
   guides: describe(array(obj({ id, axis: en('x', 'y'), position: num() }, ['id', 'axis', 'position']), 1000), 'Frame/section only for nonempty lists; IDs unique per owner; document total <=20000.'),
   arc: describe(obj({ startAngle: num(), sweepAngle: num(-2 * Math.PI, 2 * Math.PI), innerRadius: unit }, ['startAngle', 'sweepAngle', 'innerRadius']), 'Ellipse without an explicit network; angles in radians.'),
   cornerRadius: describe(num(0), 'Nonzero only on polygon/star without an explicit network.'), constrainProportions: bool, booleanOperation: en('union', 'subtract', 'intersect', 'exclude', 'compoundNonzero', 'compoundEvenodd'),
-  exportSettings: describe(array(obj({ id, format: en('png', 'svg', 'jpeg', 'webp', 'pdf', 'pdf-vector', 'tiff', 'heic'), scale: num(0.001, 128), suffix: describe(str(80), 'No control characters or \\ / : * ? " < > |.') }, ['id', 'format', 'scale', 'suffix']), 16), 'IDs must be unique.'),
+  exportSettings: describe(array(obj({ id, format: en('png', 'svg', 'jpeg', 'webp', 'pdf', 'pdf-vector', 'tiff', 'heic'), scale: num(0.001, 128), suffix: describe(str(80), 'No control characters or \\ / : * ? " < > |.') }, ['id', 'format', 'scale', 'suffix']), resourceLimits().maxNodeExportSettings), 'IDs must be unique.'),
   textPath: describe(obj({ network, offset: num(), normal: num(), reverse: bool }, ['network']), 'Text nodes only; one continuous nonempty path, at most 10000 edges.'),
   pathOffset: describe(num(-10000, 10000), 'Nonzero unsupported on text/frame/section/group/slice.'),
   connector: describe(obj({ from: endpoint, to: endpoint, style: en('straight', 'elbow') }, ['from', 'to', 'style']), 'Vector nodes only. Attached endpoints require an anchor and an existing nonslice/nonconnector target other than self.'),

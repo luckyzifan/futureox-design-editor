@@ -81,11 +81,12 @@ test('bundled ffmpeg wins over host env, standard paths, and PATH; packaged apps
   })).includes('PATH'), false)
 })
 
-test('frame limits support up to 1800 frames and streaming encode pipes PNGs with bounded memory', async () => {
-  assert.equal(VIDEO_LIMITS.maxFrames, 1800)
+test('frame limits support up to the memory-derived cap and streaming encode pipes PNGs with bounded memory', async () => {
+  const maxFrames = VIDEO_LIMITS.maxFrames
+  assert.ok(maxFrames >= 1800)
   const many = Array.from({ length: 305 }, () => png)
   assert.equal(pngFrameBuffers(many).length, 305)
-  assert.throws(() => pngFrameBuffers(Array.from({ length: 1801 }, () => png)), /1800/)
+  assert.throws(() => pngFrameBuffers(Array.from({ length: maxFrames + 1 }, () => png)), new RegExp(String(maxFrames)))
 
   let pipedBytes = 0
   let spawnedArgs = null

@@ -289,6 +289,13 @@ pub struct GlassMaterial {
     pub direction: [f32; 2],
     pub splay: f32,
     pub modern: bool,
+    /// Native Sketch glass uses its calibrated radial refraction and uniform
+    /// rim highlight instead of the Figma bevel/specular model.
+    pub sketch: bool,
+    /// Device-pixel centre of the layer for Sketch radial refraction.
+    pub center: [f32; 2],
+    /// Viewport scale of the glass pass in device pixels per local unit.
+    pub device_scale: f32,
 }
 impl GlassMaterial {
     pub fn new(effect: &crate::scene::Effect, scale: f64) -> Self {
@@ -313,6 +320,9 @@ impl GlassMaterial {
                 direction,
                 splay: g.splay.unwrap_or(0.) as f32,
                 modern: true,
+                sketch: g.material.is_some(),
+                center: [f32::NAN; 2],
+                device_scale: scale as f32,
             }
         } else {
             Self {
@@ -324,10 +334,23 @@ impl GlassMaterial {
                 direction: [0., 0.],
                 splay: 0.,
                 modern: false,
+                sketch: false,
+                center: [f32::NAN; 2],
+                device_scale: scale as f32,
             }
         }
     }
-    pub fn uniforms(self) -> [f32; 10] {
+    /// Set the exact device-pixel layer centre used by Sketch radial optics.
+    pub fn with_center(mut self, center: [f64; 2]) -> Self {
+        self.center = [center[0] as f32, center[1] as f32];
+        self
+    }
+    pub fn uniforms(self) -> [f32; 13] {
+        let center = if self.center.iter().all(|v| v.is_finite()) {
+            self.center
+        } else {
+            [0., 0.]
+        };
         [
             self.depth,
             self.refraction,
@@ -336,9 +359,16 @@ impl GlassMaterial {
             self.dispersion,
             self.direction[0],
             self.direction[1],
-            f32::from(self.modern),
+            if self.sketch {
+                2.
+            } else {
+                f32::from(self.modern)
+            },
             self.scale,
             self.splay,
+            center[0],
+            center[1],
+            self.device_scale,
         ]
     }
 }
@@ -357,19 +387,43 @@ pub(crate) fn glass_pixel(
     let [x, y] = point;
     let [gx, gy] = gradient;
     let len = (gx * gx + gy * gy).sqrt().max(1e-5);
-    let nx = gx / len;
-    let ny = gy / len;
+    let mut nx = gx / len;
+    let mut ny = gy / len;
     let depth = m.depth.max(1e-5);
     let bevel = m.scale.max(1e-4);
     let d_in = d.max(0.);
-    // Match Figma's analytic optical refraction curve (t^3.5 + bevel rim transition).
-    let t = ((depth + bevel - d_in) / depth).clamp(0., 1.);
-    let curve = depth * ((t * t * t) * t.sqrt()) * m.refraction;
-    let limit = depth * 0.999;
-    let body = curve.clamp(-limit, limit);
-    let rim_mag = m.refraction * 0.2 * limit;
-    let trans = ((bevel + 0.0001 - d_in) / (bevel * 0.7 + 0.0001)).clamp(0., 1.);
-    let shift = body + (rim_mag - body) * trans;
+    let shift = if m.sketch {
+        // Native Sketch custom glass: wider refraction band, deflection
+        // peaking at the edge and decaying smoothly, with rays bending toward
+        // the layer centre (matching optics.rs's Sketch branch).
+        if m.center.iter().all(|v| v.is_finite()) {
+            let dx = x as f32 + 0.5 - m.center[0];
+            let dy = y as f32 + 0.5 - m.center[1];
+            let radius = (dx * dx + dy * dy).sqrt();
+            if radius > 0. {
+                nx = -dx / radius;
+                ny = -dy / radius;
+            }
+        }
+        let unit = m.device_scale.max(1e-4);
+        let inside = (d - 0.5 * (1. + unit)).max(0.);
+        let width = depth * 1.5 + unit;
+        let u = inside / width;
+        if u >= 1. {
+            0.
+        } else {
+            m.refraction * 58.17 * (-(2.0815 * u + 5.1511 * u * u - 0.1975 * u * u * u)).exp()
+        }
+    } else {
+        // Match Figma's analytic optical refraction curve (t^3.5 + bevel rim transition).
+        let t = ((depth + bevel - d_in) / depth).clamp(0., 1.);
+        let curve = depth * ((t * t * t) * t.sqrt()) * m.refraction;
+        let limit = depth * 0.999;
+        let body = curve.clamp(-limit, limit);
+        let rim_mag = m.refraction * 0.2 * limit;
+        let trans = ((bevel + 0.0001 - d_in) / (bevel * 0.7 + 0.0001)).clamp(0., 1.);
+        body + (rim_mag - body) * trans
+    };
     let mut p = if m.dispersion < 0.001 || shift == 0. {
         sample(input, x, y, [nx * shift, ny * shift], linear)
     } else {
@@ -399,18 +453,27 @@ pub(crate) fn glass_pixel(
             acc[3] / weights,
         ])
     };
-    // Match Figma's analytic specular + splay lighting model.
-    let alignment = nx * m.direction[0] + ny * m.direction[1];
-    let edge = smoothstep_f32(
-        0.,
-        1.,
-        ((bevel + 0.001 - d_in) / (bevel * 0.8 + 0.001)).clamp(0., 1.),
-    );
-    let broad = ((depth - d_in) / (depth - bevel + 0.0001).max(1e-4)).clamp(0., 1.);
-    let light_start = 0.35 * (1. - m.splay.clamp(0., 1.));
-    let spec = smoothstep_f32(light_start, 1., -alignment)
-        + 0.6 * smoothstep_f32(light_start, 1., alignment);
-    let light_amt = m.light * (edge * spec + alignment * broad * broad * 0.05);
+    let light_amt = if m.sketch {
+        // Native Sketch's one-pixel uniform rim lift.
+        if d < m.device_scale.max(1e-4) + 0.5 {
+            m.light * (32.0_f32 / 255.0)
+        } else {
+            0.
+        }
+    } else {
+        // Match Figma's analytic specular + splay lighting model.
+        let alignment = nx * m.direction[0] + ny * m.direction[1];
+        let edge = smoothstep_f32(
+            0.,
+            1.,
+            ((bevel + 0.001 - d_in) / (bevel * 0.8 + 0.001)).clamp(0., 1.),
+        );
+        let broad = ((depth - d_in) / (depth - bevel + 0.0001).max(1e-4)).clamp(0., 1.);
+        let light_start = 0.35 * (1. - m.splay.clamp(0., 1.));
+        let spec = smoothstep_f32(light_start, 1., -alignment)
+            + 0.6 * smoothstep_f32(light_start, 1., alignment);
+        m.light * (edge * spec + alignment * broad * broad * 0.05)
+    };
     let lift = light_amt.clamp(0., 1.);
     let alpha_lift = if lift > 0. && p.0[3] < 1. {
         (1. - p.0[3]) * lift
@@ -568,5 +631,48 @@ mod lighting_tests {
             glass_pixel(&input, [3, 3], 1., [0., 1.], material, true),
             input.at(3, 3)
         );
+    }
+
+    #[test]
+    fn sketch_glass_fallback_uses_radial_refraction_and_uniform_rim() {
+        let mut input = Surface::new(Rect::new(0, 0, 32, 32)).unwrap();
+        for y in 0..32 {
+            for x in 0..32 {
+                input.pixels[y * 32 + x] = Pixel::rgba(x as f32 / 31., 0., 0., 1.);
+            }
+        }
+        let material = GlassMaterial {
+            scale: 1.,
+            depth: 1.,
+            refraction: 0.05,
+            light: 0.,
+            dispersion: 0.,
+            direction: [0., 0.],
+            splay: 0.,
+            modern: true,
+            sketch: true,
+            center: [15.5, 15.5],
+            device_scale: 1.,
+        };
+        let left = glass_pixel(&input, [5, 15], 1., [-1., 0.], material, true);
+        let right = glass_pixel(&input, [25, 15], 1., [1., 0.], material, true);
+        assert!(left.0[0] > input.at(5, 15).0[0] + 0.05);
+        assert!(right.0[0] < input.at(25, 15).0[0] - 0.05);
+
+        // The Sketch rim is a uniform one-pixel lift (32/255) independent of
+        // the distance-field gradient direction, and vanishes past one pixel.
+        let lit = GlassMaterial {
+            light: 0.5,
+            ..material
+        };
+        let shift = 0.05 * 58.17;
+        let expected_lit = sample(&input, 5, 15, [shift, 0.], true).0[0] + 0.5 * (32. / 255.);
+        let rim = glass_pixel(&input, [5, 15], 1., [0., 1.], lit, true);
+        assert!((rim.0[0] - expected_lit).abs() < 1e-5);
+        let deep = glass_pixel(&input, [5, 15], 2.5, [0., 1.], lit, true);
+        let u: f32 = 1.5 / 2.5;
+        let deep_shift = 0.05 * 58.17 * (-(2.0815 * u + 5.1511 * u * u - 0.1975 * u * u * u)).exp();
+        let expected_deep = sample(&input, 5, 15, [deep_shift, 0.], true).0[0];
+        assert!((deep.0[0] - expected_deep).abs() < 1e-5);
     }
 }

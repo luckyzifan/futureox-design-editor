@@ -92,6 +92,62 @@ thread_local! {
         const { std::cell::RefCell::new([Kernel::EMPTY; KERNEL_CACHE_SLOTS]) };
 }
 
+fn cached_kernel(
+    cache: &mut KernelCache,
+    channel_key: u64,
+    channel_hash: u64,
+    i: i64,
+    j: i64,
+    i_hash: u64,
+) -> Kernel {
+    let hash = i_hash.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (j as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+        ^ channel_key.wrapping_mul(0x1656_67B1_9E37_79F9);
+    // Fold before narrowing to a 32-bit wasm address.
+    let slot = (hash ^ (hash >> 32)) as usize & (KERNEL_CACHE_SLOTS - 1);
+    let cached = cache[slot];
+    if cached.valid && cached.channel == channel_key && cached.i == i && cached.j == j {
+        return cached;
+    }
+    let key = i_hash ^ mix(j as u64).rotate_left(21) ^ channel_hash;
+    let center = [
+        (i as f64 + uniform_hash(key, SLOT_HASH[0])) * SPACING,
+        (j as f64 + uniform_hash(key, SLOT_HASH[1])) * SPACING,
+    ];
+    let theta = uniform_hash(key, SLOT_HASH[2]) * std::f64::consts::PI;
+    let (u1, u0) = theta.sin_cos();
+    let radius = (-2. * uniform_hash(key, SLOT_HASH[3]).max(f64::MIN_POSITIVE).ln()).sqrt();
+    let amplitude =
+        AMPLITUDE_STD * radius * (std::f64::consts::TAU * uniform_hash(key, SLOT_HASH[4])).cos();
+    let phase = std::f64::consts::TAU * uniform_hash(key, SLOT_HASH[5]);
+    let kernel = Kernel {
+        channel: channel_key,
+        i,
+        j,
+        valid: true,
+        center,
+        u0,
+        u1,
+        amplitude,
+        phase,
+    };
+    cache[slot] = kernel;
+    kernel
+}
+
+fn add_kernel(sum: &mut f64, kernel: Kernel, point: [f64; 2]) {
+    let d = [point[0] - kernel.center[0], point[1] - kernel.center[1]];
+    let along = d[0] * kernel.u0 + d[1] * kernel.u1;
+    let across = d[1] * kernel.u0 - d[0] * kernel.u1;
+    let rr = ((along / SIGMA_ALONG).powi(2) + (across / SIGMA_ACROSS).powi(2)).sqrt();
+    if rr >= SUPPORT {
+        return;
+    }
+    let window = 0.5 * (1. + (std::f64::consts::PI * rr / SUPPORT).cos());
+    *sum +=
+        kernel.amplitude * (std::f64::consts::TAU / CARRIER * along + kernel.phase).cos() * window;
+}
+
 /// Raw field in noise-size units; std is `field_std()` in expectation.
 pub fn field(point: [f64; 2], channel: usize) -> f64 {
     let base = [
@@ -123,60 +179,53 @@ pub fn field(point: [f64; 2], channel: usize) -> f64 {
                 if dx * dx + dy * dy > CELL_REACH_SQ {
                     continue;
                 }
-                let hash = i_hash.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    ^ (j as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
-                    ^ channel_key.wrapping_mul(0x1656_67B1_9E37_79F9);
-                // Fold before narrowing to a 32-bit wasm address.
-                let slot = (hash ^ (hash >> 32)) as usize & (KERNEL_CACHE_SLOTS - 1);
-                let cached = cache[slot];
-                let kernel = if cached.valid
-                    && cached.channel == channel_key
-                    && cached.i == i
-                    && cached.j == j
-                {
-                    cached
-                } else {
-                    let key = i_hash ^ mix(j as u64).rotate_left(21) ^ channel_hash;
-                    let center = [
-                        (i as f64 + uniform_hash(key, SLOT_HASH[0])) * SPACING,
-                        (j as f64 + uniform_hash(key, SLOT_HASH[1])) * SPACING,
-                    ];
-                    let theta = uniform_hash(key, SLOT_HASH[2]) * std::f64::consts::PI;
-                    let (u1, u0) = theta.sin_cos();
-                    let radius =
-                        (-2. * uniform_hash(key, SLOT_HASH[3]).max(f64::MIN_POSITIVE).ln()).sqrt();
-                    let amplitude = AMPLITUDE_STD
-                        * radius
-                        * (std::f64::consts::TAU * uniform_hash(key, SLOT_HASH[4])).cos();
-                    let phase = std::f64::consts::TAU * uniform_hash(key, SLOT_HASH[5]);
-                    let kernel = Kernel {
-                        channel: channel_key,
-                        i,
-                        j,
-                        valid: true,
-                        center,
-                        u0,
-                        u1,
-                        amplitude,
-                        phase,
-                    };
-                    cache[slot] = kernel;
-                    kernel
-                };
-                let d = [point[0] - kernel.center[0], point[1] - kernel.center[1]];
-                let along = d[0] * kernel.u0 + d[1] * kernel.u1;
-                let across = d[1] * kernel.u0 - d[0] * kernel.u1;
-                let rr = ((along / SIGMA_ALONG).powi(2) + (across / SIGMA_ACROSS).powi(2)).sqrt();
-                if rr >= SUPPORT {
-                    continue;
-                }
-                let window = 0.5 * (1. + (std::f64::consts::PI * rr / SUPPORT).cos());
-                sum += kernel.amplitude
-                    * (std::f64::consts::TAU / CARRIER * along + kernel.phase).cos()
-                    * window;
+                let kernel = cached_kernel(&mut cache, channel_key, channel_hash, i, j, i_hash);
+                add_kernel(&mut sum, kernel, point);
             }
         }
         sum
+    })
+}
+
+fn field_pair(point: [f64; 2]) -> [f64; 2] {
+    let base = [
+        (point[0] / SPACING).floor() as i64,
+        (point[1] / SPACING).floor() as i64,
+    ];
+    let reach = ((SUPPORT * SIGMA_ALONG + SPACING) / SPACING).ceil() as i64;
+    let channel_keys = [0u64, 1u64];
+    let channel_hashes = [mix(0).rotate_left(42), mix(1).rotate_left(42)];
+    KERNEL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let mut sums = [0.; 2];
+        for di in -reach..=reach {
+            let i = base[0] + di;
+            let i_hash = mix(i as u64);
+            for dj in -reach..=reach {
+                let j = base[1] + dj;
+                let dx = (point[0] - (i + 1) as f64 * SPACING)
+                    .max(i as f64 * SPACING - point[0])
+                    .max(0.);
+                let dy = (point[1] - (j + 1) as f64 * SPACING)
+                    .max(j as f64 * SPACING - point[1])
+                    .max(0.);
+                if dx * dx + dy * dy > CELL_REACH_SQ {
+                    continue;
+                }
+                for channel in 0..2 {
+                    let kernel = cached_kernel(
+                        &mut cache,
+                        channel_keys[channel],
+                        channel_hashes[channel],
+                        i,
+                        j,
+                        i_hash,
+                    );
+                    add_kernel(&mut sums[channel], kernel, point);
+                }
+            }
+        }
+        sums
     })
 }
 
@@ -195,7 +244,8 @@ pub fn displacement(q: [f64; 2], noise_size: [f64; 2], radius: f64) -> Result<[f
     }
     let scale = radius / 4. / *FIELD_STD;
     let p = [q[0] / noise_size[0], q[1] / noise_size[1]];
-    let out = [field(p, 0) * scale, field(p, 1) * scale];
+    let field = field_pair(p);
+    let out = [field[0] * scale, field[1] * scale];
     if out.iter().any(|v| !v.is_finite()) {
         return Err("Nonfinite Gabor noise displacement".into());
     }
@@ -329,6 +379,33 @@ mod tests {
                     "channel={channel} point={point:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn fused_field_pair_and_displacement_match_independent_channels_bit_for_bit() {
+        let points = [
+            [0., 0.],
+            [13.25, -7.5],
+            [-1.75, 24.125],
+            [0.31, -0.29],
+            [99.5, 100.25],
+        ];
+        for point in points {
+            let pair = field_pair(point);
+            assert_eq!(pair[0].to_bits(), field(point, 0).to_bits(), "{point:?}");
+            assert_eq!(pair[1].to_bits(), field(point, 1).to_bits(), "{point:?}");
+        }
+        for (q, size, radius) in [
+            ([13.25, -7.5], [8., 16.], 64.),
+            ([-42.75, 18.5], [3.5, 9.25], 17.125),
+            ([0.125, 0.25], [1., 2.], 4.),
+        ] {
+            let scale = radius / 4. / *FIELD_STD;
+            let p = [q[0] / size[0], q[1] / size[1]];
+            let expected = [field(p, 0) * scale, field(p, 1) * scale];
+            let actual = displacement(q, size, radius).unwrap();
+            assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
         }
     }
 

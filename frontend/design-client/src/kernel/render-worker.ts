@@ -1261,8 +1261,8 @@ function schedulePose(){
         const started=performance.now()
         selectLane('interaction')
         const ids=Object.keys(pose.transforms)
-        if(!ids.length||ids.length>MAX_LIVE_SELECTION||ids.some(id=>!session.scene.nodes[id]||!session.document.nodes[id]||!Array.isArray(pose.transforms[id])||
-          pose.transforms[id].length!==6||!Array.from(pose.transforms[id]).every(Number.isFinite))){rebasePose(pose);break}
+        const invalidPose=!ids.length||ids.length>MAX_LIVE_SELECTION||ids.some(id=>{const m=pose.transforms[id];if(!session.scene.nodes[id]||!session.document.nodes[id]||!Array.isArray(m)||m.length!==6)return true;for(let i=0;i<6;i++)if(!Number.isFinite(m[i]))return true;return false})
+        if(invalidPose){rebasePose(pose);break}
         const documentStarted=performance.now()
         const authoredPose = () => ({
           ...session.document,
@@ -1277,7 +1277,7 @@ function schedulePose(){
         let document = session.patch || nativePreview ? undefined : authoredPose()
         const documentMs=performance.now()-documentStarted
         const scale=session.scene.view.zoom,base=session.window
-        const affine = ids.some(id => pose.transforms[id].slice(0, 4).some((value, i) => value !== session.baseDocument.nodes[id]?.transform[i]))
+        let affine=false;for(const id of ids){const m=pose.transforms[id],p=session.baseDocument.nodes[id]?.transform;for(let i=0;i<4;i++)if(m[i]!==p?.[i]){affine=true;break}}
         // Translation-localized captures cannot prove rotated paint/support.
         // Rebase once into a full-viewport, compiler-owned affine capture.
         if (affine && (!session.native || !session.affine)) { rebasePose(pose); break }
@@ -1286,15 +1286,15 @@ function schedulePose(){
         // session.window belongs to the initial capture. Native recompilation
         // replaces moved nodes, so their current previewSource cannot anchor a
         // cumulative displacement (a same-pose pointerup has delta zero).
-        const shifts=session.affine||session.fixedWindow?[{x:0,y:0}]:ids.map((id,index)=>{
-          if (ids.length === 1 && session.vectorTranslationBasis)
-            return session.vectorTranslationBasis(pose.transforms[id])
-          const origin=session.origins.get(id)
-          return origin && residentPoseShift(origin,session.scene.nodes[id].matrix,deltas[index]!)
-        })
-        if(shifts.some(shift=>!shift)){rebasePose(pose);break}
-        let x=base.x+Math.min(0,...shifts.map(p=>p!.x)),y=base.y+Math.min(0,...shifts.map(p=>p!.y))
-        let right=base.x+base.w+Math.max(0,...shifts.map(p=>p!.x)),bottom=base.y+base.h+Math.max(0,...shifts.map(p=>p!.y))
+        let minShiftX=0,minShiftY=0,maxShiftX=0,maxShiftY=0,invalidShift=false
+        if(!(session.affine||session.fixedWindow))for(let index=0;index<ids.length;index++){
+          const id=ids[index],shift=ids.length===1&&session.vectorTranslationBasis?session.vectorTranslationBasis(pose.transforms[id]):(()=>{const origin=session.origins.get(id);return origin&&residentPoseShift(origin,session.scene.nodes[id].matrix,deltas[index]!)})()
+          if(!shift){invalidShift=true;continue}
+          minShiftX=Math.min(minShiftX,shift.x);minShiftY=Math.min(minShiftY,shift.y);maxShiftX=Math.max(maxShiftX,shift.x);maxShiftY=Math.max(maxShiftY,shift.y)
+        }
+        if(invalidShift){rebasePose(pose);break}
+        let x=base.x+minShiftX,y=base.y+minShiftY
+        let right=base.x+base.w+maxShiftX,bottom=base.y+base.h+maxShiftY
         let coversDisplay=false
         if(displayFrame){
           const view=displayFrame.view,camera=session.scene.view
