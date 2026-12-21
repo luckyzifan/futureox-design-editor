@@ -513,9 +513,25 @@ export function kernelExportPlan(bounds: Bounds, scale: number) {
     view: { x: number; y: number; zoom: number }
   }
 }
+const CSS_COLOR4_RUN_RE = /^color\(\s*(?:display-p3|srgb)\b/i
+function sanitizeRunColorsForLayout(n: DesignNode): { node: DesignNode; restore: Map<string, string> | null } {
+  if (!n.textRuns?.some(r => r.color && CSS_COLOR4_RUN_RE.test(r.color.trim()))) {
+    return { node: n, restore: null }
+  }
+  const restore = new Map<string, string>()
+  let nextIdx = 1
+  const textRuns = n.textRuns.map(r => {
+    if (!r.color || !CSS_COLOR4_RUN_RE.test(r.color.trim())) return r
+    const token = `#${(nextIdx++).toString(16).padStart(6, '0')}`
+    restore.set(token, r.color)
+    return { ...r, color: token }
+  })
+  return { node: { ...n, textRuns }, restore }
+}
 export function kernelTextLayout(n: DesignNode) {
   if (!ready || !layoutEngine) throw new Error('文字内核尚未就绪')
-  return JSON.parse(layoutEngine.text_layout(JSON.stringify(n))) as {
+  const { node: layoutNode, restore } = sanitizeRunColorsForLayout(n)
+  const parsed = JSON.parse(layoutEngine.text_layout(JSON.stringify(layoutNode))) as {
     spans: { path: string; color?: string; link?: string }[]
     bounds: Bounds | null
     width: number
@@ -523,6 +539,15 @@ export function kernelTextLayout(n: DesignNode) {
     lines: { start: number; end: number; width: number; y: number; height: number; inlineStart?: number; baselineOffset?: number }[]
     glyphs: { pathTransform?:Matrix; size:number; cluster: number; clusterEnd: number; x: number; y: number; advance: number; rtl?: boolean }[]
   }
+  if (restore) {
+    for (const span of parsed.spans) {
+      if (span.color) {
+        const original = restore.get(span.color.toLowerCase())
+        if (original) span.color = original
+      }
+    }
+  }
+  return parsed
 }
 export type TextVerticalMeasurement = { capY: number | null; baselineY: number }
 
@@ -537,7 +562,8 @@ export function kernelSvgPaths(n: DesignNode) {
   if (!ready || !layoutEngine) return null
   let paths = svgCache.get(n)
   if (!paths) {
-    paths = JSON.parse(layoutEngine.svg_paths(JSON.stringify(n))) as {
+    const { node: geomNode } = sanitizeRunColorsForLayout(n)
+    paths = JSON.parse(layoutEngine.svg_paths(JSON.stringify(geomNode))) as {
       fill: string
       stroke: string
       layers?: { fill: string; stroke: string; color: string; opacity: number }[]

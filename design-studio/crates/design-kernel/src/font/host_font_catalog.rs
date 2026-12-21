@@ -20,6 +20,9 @@ impl Fonts {
     pub(crate) fn local_source_fonts_enabled(&self) -> bool {
         self.local_source_fonts
     }
+    pub(crate) fn is_host_face(&self, id: &str) -> bool {
+        id != "default" && !self.named.contains_key(id) && self.local.faces.contains_key(id)
+    }
     pub(super) fn local_sketch_ui(&self, id: &str) -> Option<&'static FontData> {
         self.local_sketch_ui
             .then(|| system_sketch_ui_face(id))

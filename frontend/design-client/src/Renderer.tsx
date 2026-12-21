@@ -207,7 +207,7 @@ function colorControlValues(controls: NonNullable<Effect['colorControls']>) {
 }
 /** Effects rendered by the backdrop path rather than the `<Filter>` chain. */
 const BACKDROP_EFFECT_KINDS: ReadonlySet<string> = new Set(['background-blur', 'glass'])
-function Filter({ id, effects, width, height, matrix }: { id: string; effects: Effect[]; width: number; height: number; matrix: Matrix }) {
+function Filter({ id, effects, x = 0, y = 0, width, height, matrix }: { id: string; effects: Effect[]; x?: number; y?: number; width: number; height: number; matrix: Matrix }) {
   let input = 'SourceGraphic'
   let shadowBasis = 'SourceGraphic'
   const children: React.ReactNode[] = []
@@ -376,21 +376,29 @@ function Filter({ id, effects, width, height, matrix }: { id: string; effects: E
     Math.abs(e.x) + Math.abs(e.y) + e.radius * 3 + Math.abs(e.spread) * 3 + 16))
   return (
     <filter id={id} filterUnits="userSpaceOnUse"
-      x={-padding} y={-padding} width={width + padding * 2} height={height + padding * 2}
+      x={x - padding} y={y - padding} width={width + padding * 2} height={height + padding * 2}
       colorInterpolationFilters="sRGB">
       {children}
     </filter>
   )
 }
-export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, textMode, nativeRect, nativeCircle, rectBorder }: {
-  n: DesignNode; fonts?: DesignDocument['fonts']; textMode?: 'outlines' | 'editable'; nativeRect?: boolean; nativeCircle?: boolean; rectBorder?: Stroke
+function isOpenStrokePath(n: DesignNode, fillD: string): boolean {
+  if (n.kind === 'line') return true
+  if (n.kind === 'rectangle' || n.kind === 'frame' || n.kind === 'polygon' || n.kind === 'star' || n.kind === 'text') return false
+  if (n.vectorBrush) return false
+  return !fillD || !/[Zz]/.test(fillD)
+}
+export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, textMode, nativeRect, nativeCircle, rectBorder, layer = 'all' }: {
+  n: DesignNode; fonts?: DesignDocument['fonts']; textMode?: 'outlines' | 'editable'; nativeRect?: boolean; nativeCircle?: boolean; rectBorder?: Stroke; layer?: 'all' | 'fills' | 'strokes'
 }) {
   const fillD = shapeD(n, true),
-    strokeD = shapeD(n)
+    strokeD = shapeD(n),
+    openPath = isOpenStrokePath(n, fillD)
   // A compound brush paints every authored layer with its own color; the
   // flattened path plus the node's first fill would lose all but one layer.
   const brushLayers = n.vectorBrush?.layers?.length ? kernelSvgPaths(n)?.layers : undefined
   if (brushLayers?.length) {
+    if (layer === 'strokes') return null
     return (
       <>
         {brushLayers.map((layer, index) => (
@@ -435,7 +443,7 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
     )
   return (
     <>
-      {n.fills
+      {layer !== 'strokes' && n.fills
         .filter((p) => p.visible)
         .map((p, i) =>
           shape(
@@ -448,10 +456,11 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
             p.id,
           ),
         )}
-      {n.strokes
+      {layer !== 'fills' && n.strokes
         .filter((s) => s.visible)
-        .map((s, i) =>
-          outlineStroke(s) ? (
+        .map((s, i) => {
+          const effectiveAlign = openPath ? 'center' : s.align
+          return outlineStroke(s) ? (
             expanded?.[n.strokes.indexOf(s)] ? (
               <path
                 key={s.id}
@@ -459,8 +468,8 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
                 fill={color(s.paint, `stroke-${n.id}-${i}`)}
                 fillOpacity={s.paint.opacity}
                 fillRule="nonzero"
-                clipPath={!hasIndividualStroke(s) && s.align === 'inside' ? `url(#clip-${n.id})` : undefined}
-                mask={!hasIndividualStroke(s) && s.align === 'outside' ? `url(#outside-${n.id})` : undefined}
+                clipPath={!hasIndividualStroke(s) && effectiveAlign === 'inside' ? `url(#clip-${n.id})` : undefined}
+                mask={!hasIndividualStroke(s) && effectiveAlign === 'outside' ? `url(#outside-${n.id})` : undefined}
                 style={{ mixBlendMode: cssBlend(s.paint.blend) }}
               />
             ) : null
@@ -470,20 +479,20 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
                 fill: 'none',
                 stroke: color(s.paint, `stroke-${n.id}-${i}`),
                 strokeOpacity: s.paint.opacity,
-                strokeWidth: s.width * (s.align === 'center' ? 1 : 2),
+                strokeWidth: s.width * (effectiveAlign === 'center' ? 1 : 2),
                 strokeLinecap: s.cap,
                 strokeLinejoin: s.join,
                 strokeMiterlimit: s.miterLimit ?? 4,
                 strokeDasharray: s.dash || undefined,
                 strokeDashoffset: s.dashOffset || undefined,
-                clipPath: s.align === 'inside' ? `url(#clip-${n.id})` : undefined,
-                mask: s.align === 'outside' ? `url(#outside-${n.id})` : undefined,
+                clipPath: effectiveAlign === 'inside' ? `url(#clip-${n.id})` : undefined,
+                mask: effectiveAlign === 'outside' ? `url(#outside-${n.id})` : undefined,
                 style: { mixBlendMode: cssBlend(s.paint.blend) },
               },
               s.id,
             )
-          ),
-        )}
+          )
+        })}
     </>
   )
 })
@@ -501,6 +510,19 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
   }, [parents, retainedNodeId])
   const entries = useMemo(() => scene(doc, pageId), [doc, pageId])
   const backdropBounds = useMemo(() => new Map(entries.map(e => [e.id, e.bounds])), [entries])
+  const subtreeBounds = useMemo(() => {
+    const map = new Map<string, Bounds>()
+    for (const e of entries) {
+      map.set(e.id, e.bounds)
+    }
+    for (const e of entries) {
+      for (const ancestorId of e.ancestors) {
+        const cur = map.get(ancestorId)
+        map.set(ancestorId, cur ? unionBounds([cur, e.bounds]) : e.bounds)
+      }
+    }
+    return map
+  }, [entries])
   const effectOutset = useMemo(() => {
     let max = 0
     for (const n of Object.values(doc.nodes)) {
@@ -636,7 +658,26 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
           // the entire clipped layer outside that rectangle.
           const maskBox = mask && !expanded.nodes[id] && exportViewport
             ? bounds(boxPoints(exportViewport).map(p => apply(inverse(matrix), p))) : undefined
-          if (!background && !fadeBox && !maskBox && !nativeRect && !nativeCircle && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
+          const hasFilterEffect = n.effects.some(e => e.visible && !BACKDROP_EFFECT_KINDS.has(e.kind))
+          const filterBox = (() => {
+            if (!hasFilterEffect || n.clip || n.booleanOperation || !n.children.length) return undefined
+            const worldSubtree = subtreeBounds.get(id)
+            if (!worldSubtree) return undefined
+            const inv = inverse(matrix)
+            if (!inv.every(Number.isFinite)) return undefined
+            const localSub = bounds(boxPoints(worldSubtree).map(p => apply(inv, p)))
+            const selfBox: Bounds = { x: 0, y: 0, width: n.width, height: n.height }
+            const merged = unionBounds([selfBox, localSub])
+            return merged.x < 0 || merged.y < 0 || merged.width > n.width || merged.height > n.height ? merged : undefined
+          })()
+          const fillPath = shapeD(n, true)
+          const openPath = isOpenStrokePath(n, fillPath)
+          const outsideStrokes = openPath ? [] : n.strokes.filter(s => s.visible && s.align === 'outside')
+          const outsidePad = outsideStrokes.length
+            ? Math.max(32, n.width, n.height, ...outsideStrokes.map(s => Math.max(0, s.width) * Math.max(4, s.miterLimit ?? 4) + 32))
+            : 0
+          const splitContainerStrokes = !n.booleanOperation && n.children.length > 0 && n.strokes.some(s => s.visible)
+          if (!background && !fadeBox && !maskBox && !filterBox && !nativeRect && !nativeCircle && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
           const element = (
             <React.Fragment key={id}>
               {fadeBox && <FadeMask n={n} box={fadeBox} />}
@@ -652,19 +693,19 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                   <Color key={s.id} paint={s.paint} id={`stroke-${id}-${i}`} n={n} exporting={exporting}
                     compatible={exporting ? svgRamps?.get(`stroke-${id}-${i}`) : undefined} />
                 ))}
-              {(n.clip || background || n.strokes.some(s => s.visible && s.align === 'inside')) && <clipPath id={`clip-${id}`}>
-                <path d={shapeD(n, true)} fillRule={n.vectorGeometry?.fillRule || n.network?.fillRule || 'evenodd'} />
+              {(n.clip || background || (!openPath && n.strokes.some(s => s.visible && s.align === 'inside'))) && <clipPath id={`clip-${id}`}>
+                <path d={fillPath} clipRule={n.vectorGeometry?.fillRule || n.network?.fillRule || 'evenodd'} />
               </clipPath>}
-              {n.strokes.some(s => s.visible && s.align === 'outside') && <mask id={`outside-${id}`} x="-100%" y="-100%" width="300%" height="300%">
+              {outsideStrokes.length > 0 && <mask id={`outside-${id}`} maskUnits="userSpaceOnUse" x={-outsidePad} y={-outsidePad} width={n.width + outsidePad * 2} height={n.height + outsidePad * 2}>
                 <rect
-                  x={-n.width}
-                  y={-n.height}
-                  width={n.width * 3}
-                  height={n.height * 3}
+                  x={-outsidePad}
+                  y={-outsidePad}
+                  width={n.width + outsidePad * 2}
+                  height={n.height + outsidePad * 2}
                   fill="white"
                 />
                 <path
-                  d={shapeD(n, true)}
+                  d={fillPath}
                   fill="black"
                   fillRule={n.vectorGeometry?.fillRule || n.network?.fillRule || 'evenodd'}
                 />
@@ -679,7 +720,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                   <use href={`#visual-${mask.id}`} />
                 </mask>
               )}
-              {n.effects.some(e => e.visible && !BACKDROP_EFFECT_KINDS.has(e.kind)) && <Filter id={`effects-${id}`} effects={n.effects} width={n.width} height={n.height} matrix={matrix} />}
+              {hasFilterEffect && <Filter id={`effects-${id}`} effects={n.effects} x={filterBox?.x ?? 0} y={filterBox?.y ?? 0} width={filterBox?.width ?? n.width} height={filterBox?.height ?? n.height} matrix={matrix} />}
               {background && (
                 <>
                   <filter
@@ -729,8 +770,13 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 </>
               )}
               <g id={`surface-${id}`}>
-                <SvgShapeSurface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} nativeCircle={nativeCircle} rectBorder={rectBorder} />
+                <SvgShapeSurface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} nativeCircle={nativeCircle} rectBorder={rectBorder} layer={splitContainerStrokes ? 'fills' : 'all'} />
               </g>
+              {splitContainerStrokes && (
+                <g id={`surface-strokes-${id}`}>
+                  <SvgShapeSurface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} nativeCircle={nativeCircle} rectBorder={rectBorder} layer="strokes" />
+                </g>
+              )}
               <g
                 id={`visual-${id}`}
                 data-edit-node={id}
@@ -744,9 +790,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
               >
                 <g
                   filter={
-                    n.effects.some(
-                      (e) => e.visible && !BACKDROP_EFFECT_KINDS.has(e.kind),
-                    )
+                    hasFilterEffect
                       ? `url(#effects-${id})`
                       : undefined
                   }
@@ -765,6 +809,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                         <use key={c} href={`#visual-${c}`} {...(markExportLayers ? { 'data-export-node': c } : {})} />
                       ))}
                   </g>
+                  {splitContainerStrokes && <use href={`#surface-strokes-${id}`} />}
                 </g>
               </g>
             </React.Fragment>
