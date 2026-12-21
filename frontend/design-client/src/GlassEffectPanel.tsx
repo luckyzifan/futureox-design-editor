@@ -49,12 +49,15 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
   const [settingsRevision, setSettingsRevision] = useState(0)
   const [expanded, setExpanded] = useState(false)
   const glass = fx.glass!
+  const isPopoverOpen = (panel: HTMLElement | null) => {
+    try { return !!panel?.matches(':popover-open') } catch { return false }
+  }
   const place = useCallback(() => {
     const panel = popup.current
     const anchor = button.current?.getBoundingClientRect()
-    if (!panel?.matches(':popover-open') || !anchor) return
+    if (!isPopoverOpen(panel) || !anchor) return
     if (!anchor.width || !anchor.height) {
-      panel.hidePopover()
+      panel?.hidePopover?.()
       return
     }
     panel.style.left = `${Math.max(8, Math.min(anchor.left - panel.offsetWidth - 8, window.innerWidth - panel.offsetWidth - 8))}px`
@@ -62,9 +65,9 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
   }, [])
   const open = () => {
     const panel = popup.current
-    if (!panel || panel.matches(':popover-open')) return
+    if (!panel || isPopoverOpen(panel)) return
     setExpanded(true)
-    panel.showPopover()
+    panel.showPopover?.()
     place()
   }
   useEffect(() => {
@@ -75,7 +78,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
     // Native `popover=auto` light-dismiss closes on Escape; consume the key in
     // capture so the canvas does not clear the selection behind the panel.
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && popup.current?.matches(':popover-open')) event.stopPropagation()
+      if (event.key === 'Escape' && isPopoverOpen(popup.current)) event.stopPropagation()
     }
     document.addEventListener('keydown', escape, true)
     return () => document.removeEventListener('keydown', escape, true)
@@ -120,14 +123,14 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
     <button ref={button} type="button" className="glass-settings-trigger"
       aria-haspopup="dialog" aria-expanded={expanded} aria-controls={id} aria-label={tr('玻璃设置')} title={tr('玻璃设置')}
       onClick={() => {
-        if (popup.current?.matches(':popover-open')) { popup.current.hidePopover(); setExpanded(false) }
+        if (isPopoverOpen(popup.current)) { popup.current?.hidePopover?.(); setExpanded(false) }
         else open()
       }}>
       <SlidersHorizontal size={15} />
     </button>
     <div ref={popup} id={id} popover="auto" className="glass-settings-popover" data-ui-mode={mode} role="dialog" aria-label={tr('玻璃设置')}
       onToggle={event => {
-        const isOpen = event.currentTarget.matches(':popover-open')
+        const isOpen = isPopoverOpen(event.currentTarget)
         setExpanded(isOpen)
         // A dismissed popover must release any incomplete field draft.
         if (!isOpen) setSettingsRevision(value => value + 1)
@@ -136,7 +139,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
       <div className="glass-settings-header">
         <strong>{tr('玻璃')}</strong>
         <button type="button" aria-label={tr('关闭')} onClick={() => {
-          popup.current?.hidePopover()
+          popup.current?.hidePopover?.()
           setExpanded(false)
           button.current?.focus()
         }}><X size={15}/></button>
