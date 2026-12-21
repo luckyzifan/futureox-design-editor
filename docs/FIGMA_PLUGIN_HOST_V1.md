@@ -281,6 +281,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `TextNode.insertCharacters` | supported | Inserts UTF-16 characters on grapheme boundaries with optional `BEFORE` / `AFTER` style inheritance. |
 | `TextNode.deleteCharacters` | supported | Deletes UTF-16 characters on grapheme boundaries while shifting subsequent `TextRun` offsets. |
 | `TextNode.setRangeFontSize` | supported | Writes `fontSize` (1–4096) on `[start, end)` and `getRangeFontSize` reads it back (or `figma.mixed`). |
+| `TextNode.getRangeAllFontNames` | partial | Lists distinct faces in first occurrence order for a nonempty UTF-16 range. Returns authored variation overrides, not unrecorded default axes from the font file. |
 | `TextNode.setRangeFontName` | partial | Writes loaded family/weight on `[start, end)` and `getRangeFontName` reads it back (or `figma.mixed`). |
 | `TextNode.setRangeFills` | partial | Writes `SOLID` fill color on `[start, end)` and `getRangeFills` reads it back (or `figma.mixed`). |
 | `TextNode.setRangeTextDecoration` | supported | Writes `NONE`, `UNDERLINE`, or `STRIKETHROUGH` on `[start, end)` and `getRangeTextDecoration` reads it back. |

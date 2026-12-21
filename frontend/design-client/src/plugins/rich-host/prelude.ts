@@ -405,6 +405,9 @@ function wrap(id) {
         }
         return bound
       }
+      if (prop === 'getRangeAllFontNames' && read(nodeId).type === 'TEXT') return function (start, end) {
+        return host('textRangeFontNames', { id: nodeId, start: start, end: end })
+      }
       if (prop === 'getStyledTextSegments' && read(nodeId).type === 'TEXT') return function (fields, start, end) {
         return host('textSegments', { id: nodeId, fields: fields, start: start, end: end })
       }

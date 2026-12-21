@@ -7,6 +7,7 @@ import {
   applyPluginTextRangeStyle,
   parseFigmaHyperlink,
   parseFigmaRangeTextCase,
+  readTextRangeFontNames,
   readTextRangeProperty,
   styledTextSegments,
   validateRangeOffsets,
@@ -35,11 +36,16 @@ export function handleFigmaTextHostOp(op: string, body: Record<string, unknown>,
     if (!node) throw new PluginApiError('not_found', 'Node does not exist')
     return { handled: true, value: styledTextSegments(node, body.fields, body.start, body.end, ctx.textHelpers(node)) }
   }
-  if (op === 'textRangeRead') {
+  if (op === 'textRangeRead' || op === 'textRangeFontNames') {
     const id = shortText(body.id, 'id', 80)
     const node = ctx.stagedDocument().nodes[id]
     if (!node) throw new PluginApiError('not_found', 'Node does not exist')
-    return { handled: true, value: readTextRangeProperty(node, body.field, body.start, body.end, ctx.textHelpers(node)) }
+    return {
+      handled: true,
+      value: op === 'textRangeFontNames'
+        ? readTextRangeFontNames(node, body.start, body.end, ctx.textHelpers(node))
+        : readTextRangeProperty(node, body.field, body.start, body.end, ctx.textHelpers(node)),
+    }
   }
   if (op !== 'textEdit' && op !== 'textRangeWrite') return { handled: false }
   const id = shortText(body.id, 'id', 80)
