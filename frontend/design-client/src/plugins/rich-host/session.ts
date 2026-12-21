@@ -1378,7 +1378,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       cornerRadius: same ? node.radii[0] : null,
       topLeftRadius: node.radii[0], topRightRadius: node.radii[1], bottomRightRadius: node.radii[2], bottomLeftRadius: node.radii[3],
       clipsContent: node.clip, effects: toFigmaEffects(node.effects),
-      exportSettings: toFigmaExportSettings(node.exportSettings),
+      exportSettings: toFigmaExportSettings(doc, node),
       constraints: {
         horizontal: align(node.constraints?.horizontal, 'MIN'),
         vertical: align(node.constraints?.vertical, 'MIN'),
