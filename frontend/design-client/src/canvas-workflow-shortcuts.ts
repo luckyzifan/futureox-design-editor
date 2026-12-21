@@ -7,6 +7,7 @@ import { interfacePreference } from './interface-preference'
 import { propertyUnits } from './property-units'
 import { excludeSelectionAncestors, interactivePath, marqueeScope, structuralPath } from './selection-hierarchy'
 import { editableFrameCrop, frameCropPatches, resizeNodeDimension, selectionMetric } from './selection-properties'
+import { sketchFrameAdjustsContent } from './sketch-frame-resize'
 import type { ShortcutContext, ShortcutProfile } from './shortcut-profiles'
 
 const dimensionNudges = {
@@ -41,12 +42,14 @@ export function canResizeKeepingContents(editor: Editor, command: DimensionNudge
  * This is per-layer sizing, not Scale-tool stretching or a multi-box transform. */
 export function nudgeSelectionDimensions(editor: Editor, command: DimensionNudgeCommand, ownedGesture = false, preserveFrameContents = false): void {
   if (editor.state.busy || (editor.interactionActive && !(ownedGesture && keyboardNudgeActive(editor))) || !['select', 'scale'].includes(editor.state.tool)) return
-  const crop = preserveFrameContents || editor.state.frameCrop ? editableFrameCrop(editor) : undefined
+  const { doc: document, page, selection } = editor.state
+  const single = selection.length === 1 ? document.nodes[selection[0]] : undefined
+  const adjustFrameKeepContents = single?.kind === 'frame' && !single.graphic && !sketchFrameAdjustsContent(document, single)
+  const crop = preserveFrameContents || editor.state.frameCrop || adjustFrameKeepContents ? editableFrameCrop(editor) : undefined
   if (preserveFrameContents && !crop && !canResizeKeepingContents(editor, command)) return
   const { axis, direction, large } = dimensionNudges[command]
   const preference = nudgePreference.getSnapshot()
   const delta = direction * (large ? preference.big : preference.small)
-  const { doc: document, page, selection } = editor.state
   const parents = editor.parentMap(document)
   const inactive = new Set(selection.filter(id =>
     document.nodes[id] && !interactivePath(document, page, id, false, parents).length))

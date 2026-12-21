@@ -359,7 +359,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try {
       const context = await handle
       if (!context || sequence !== discoverySequence.current || handle !== discovery.current) return
-      const found = context.suggest(key, query, values)
+      const found = await context.suggest(key, query, values)
+      if (sequence !== discoverySequence.current || handle !== discovery.current) return
       setParamChoices({ key, items: found.suggestions, error: found.error?.slice(0, 512) ?? null })
     } catch {
       if (sequence === discoverySequence.current) setParamChoices(null)

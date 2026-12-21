@@ -259,27 +259,29 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   checked={figmaEnhancedContrast}
                   onChange={event => { setMessage(''); interfacePreference.set({ figmaEnhancedContrast: event.target.checked }) }}
                 />
-                <span>{locale === 'en' ? 'Enhanced contrast for the Figma UI' : '为界面启用增强对比度'}</span>
+                <span>{locale === 'en' ? 'Enhanced contrast' : '为界面启用增强对比度'}</span>
               </label>
               <p className="settings-help">
                 {locale === 'en'
                   ? 'Increase contrast for panel borders, muted labels, and keyboard focus outlines across the editor.'
                   : '提高面板边框、弱化文字标签以及键盘焦点轮廓的对比度。'}
               </p>
-              <label className="settings-toggle">
-                <input
-                  type="checkbox"
-                  data-testid="a11y-ignore-text-shortcuts"
-                  checked={figmaIgnoreTextShortcuts}
-                  onChange={event => { setMessage(''); interfacePreference.set({ figmaIgnoreTextShortcuts: event.target.checked }) }}
-                />
-                <span>{locale === 'en' ? 'Ignore Figma-specific shortcuts in text fields' : '在文本字段中忽略 Figma 专用快捷键'}</span>
-              </label>
-              <p className="settings-help">
-                {locale === 'en'
-                  ? 'Disable Figma-specific typography shortcuts while editing text so system and assistive shortcuts take priority.'
-                  : '编辑文字时禁用 Figma 专用排版快捷键，优先保留系统与辅助工具快捷键。'}
-              </p>
+              {uiMode === 'figma' && <>
+                <label className="settings-toggle">
+                  <input
+                    type="checkbox"
+                    data-testid="a11y-ignore-text-shortcuts"
+                    checked={figmaIgnoreTextShortcuts}
+                    onChange={event => { setMessage(''); interfacePreference.set({ figmaIgnoreTextShortcuts: event.target.checked }) }}
+                  />
+                  <span>{locale === 'en' ? 'Ignore Figma-specific shortcuts in text fields' : '在文本字段中忽略 Figma 专用快捷键'}</span>
+                </label>
+                <p className="settings-help">
+                  {locale === 'en'
+                    ? 'Disable Figma-specific typography shortcuts while editing text so system and assistive shortcuts take priority.'
+                    : '编辑文字时禁用 Figma 专用排版快捷键，优先保留系统与辅助工具快捷键。'}
+                </p>
+              </>}
             </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-input`} aria-labelledby={`${id}-tab-input`} hidden={section !== 'input'}>

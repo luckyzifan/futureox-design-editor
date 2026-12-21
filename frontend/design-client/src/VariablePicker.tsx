@@ -22,10 +22,13 @@ export function VariablePicker({ variables, selectedId, searchLabel, filterLabel
     for (const variable of variables) names.set(variable.collectionId, variable.collectionName)
     return [...names]
   }, [variables])
-  const matches = useMemo(() => variables.filter(variable =>
-    (!collection || variable.collectionId === collection) &&
-    (variable.name+' '+(variable.keywords??'')).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
-  ), [variables, collection, query])
+  const matches = useMemo(() => {
+    const searchNeedle = query.trim().toLocaleLowerCase()
+    return variables.filter(variable =>
+      (!collection || variable.collectionId === collection) &&
+      (variable.name+' '+(variable.keywords??'')).toLocaleLowerCase().includes(searchNeedle)
+    )
+  }, [variables, collection, query])
   const [active, setActive] = useState(() => Math.max(0, variables.findIndex(variable => variable.id === selectedId)))
   useLayoutEffect(() => { search.current?.focus() }, [])
   const choose = (index: number) => {

@@ -6,7 +6,9 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Pipette } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { displayColorHex, validColor } from './color'
-import { commitPaintReadout, normalizePaintHex, paintReadout, parseColorInput, swatchPaint } from './color-field'
+import {
+  commitPaintReadout, formatHex, inferChannelDepth, normalizePaintHex, paintReadout, parseColorInput, parsePickerColor, swatchPaint, withPickerOpacity,
+} from './color-field'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
 import { requestCanvasColor, sampledColorValue } from './canvas-color-picker'
@@ -15,8 +17,27 @@ export function ColorInput(props: ColorInputProps) {
   return props.target ? <SolidFillColorInput target={props.target} value={props.value} label={props.label} /> : <LegacyColorInput {...props} />
 }
 const hexColor = /^#[0-9a-f]{6}$/i
+const compactSrgbReadoutPattern = /^(#[0-9a-f]{6})(?:\s*\/?\s*(\d+(?:\.\d+)?)\s*%)?$/i
 function normalizeHexEntry(input: string) {
   return normalizePaintHex(input).toUpperCase()
+}
+function compactSrgbReadout(value: string, documentSpace?: string) {
+  if (documentSpace === 'display-p3' && hexColor.test(value.trim())) return null
+  const parsed = parsePickerColor(value)
+  if (!parsed || parsed.space !== 'srgb' || inferChannelDepth(parsed.rgb) !== 8 ||
+      parsed.alpha === undefined || parsed.alpha >= 0.999) return null
+  const hex = formatHex(parsed.rgb.map(channel => channel * 255) as [number, number, number]).toUpperCase()
+  return { hex, text: `${hex} ${Number((parsed.alpha * 100).toFixed(1))}%` }
+}
+function parseCompactSrgbReadout(input: string) {
+  const match = compactSrgbReadoutPattern.exec(input.trim())
+  if (!match) return null
+  const opacity = match[2]
+  if (opacity !== undefined) {
+    const percent = Number(opacity)
+    if (!Number.isFinite(percent) || percent < 0 || percent > 100) return null
+  }
+  return { hex: match[1], opacity }
 }
 export function ColorSwatchPicker({
   value,
@@ -110,14 +131,16 @@ function LegacyColorInput({
   editableHex?: boolean
 }) {
   const { locale, tr } = usePropertyText()
+  const en = locale === 'en'
   const swatch = useRef<HTMLButtonElement>(null)
   const wideSwatch = useRef<HTMLButtonElement>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const { editor, diagnostic, applyColor, sample, error, setError } = useColorSample(value, onChange)
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
   const shown = documentSpace === 'display-p3' && /^#[0-9a-f]{6}$/i.test(value) ? null : displayColorHex(value)
+  const compact = shown ? null : compactSrgbReadout(value, documentSpace)
   const previewPaint = shown ? null : swatchPaint(value, documentSpace)
-  const wideReadout = previewPaint ? paintReadout(value) : ''
+  const wideReadout = previewPaint && !compact ? paintReadout(value) : ''
   return (
     <span
       className="color-input"
@@ -142,7 +165,7 @@ function LegacyColorInput({
             type="button"
             className="color-swatch-trigger"
             data-color={shown.toLowerCase()}
-            aria-label={editableHex ? (locale === 'en' ? `${label} picker` : `${label} 色板`) : label}
+            aria-label={editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}
             aria-haspopup="dialog"
             aria-expanded={pickerOpen}
             style={{ background: shown.toLowerCase() }}
@@ -156,7 +179,7 @@ function LegacyColorInput({
             onFocus={() => diagnostic.event(InputPhase.focus)}
             onBlur={() => diagnostic.event(InputPhase.blur)}
           >
-            <span className="sr-only">{editableHex ? (locale === 'en' ? `${label} picker` : `${label} 色板`) : label}</span>
+            <span className="sr-only">{editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}</span>
           </button>
           {pickerOpen && <InlineColorDialog trigger={swatch} color={shown.toLowerCase()} opacity={opacity}
             onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(/^#[0-9a-f]{6}$/i.test(next) ? next.toLowerCase() : next, nextOpacity) }}
@@ -168,10 +191,53 @@ function LegacyColorInput({
               validate={next => hexColor.test(next) || !!parseColorInput(next)} onCommit={next => onChange(commitPaintReadout(next, value, documentSpace))} />
           ) : <span className="color-readout">{shown}</span>}
         </>
+      ) : compact ? (
+        <>
+          <button
+            ref={swatch}
+            type="button"
+            className="color-swatch-trigger"
+            data-color={compact.hex.toLowerCase()}
+            aria-label={editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}
+            aria-haspopup="dialog"
+            aria-expanded={pickerOpen}
+            style={{ background: previewPaint ?? compact.hex.toLowerCase() }}
+            onClick={(e) => {
+              e.preventDefault()
+              if (e.currentTarget.matches(':disabled')) return
+              if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
+              setError('')
+              setPickerOpen(open => !open)
+            }}
+            onFocus={() => diagnostic.event(InputPhase.focus)}
+            onBlur={() => diagnostic.event(InputPhase.blur)}
+          >
+            <span className="sr-only">{editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}</span>
+          </button>
+          {pickerOpen && <InlineColorDialog trigger={swatch} color={value} opacity={opacity}
+            onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(next, nextOpacity) }}
+            onCancel={() => setPickerOpen(false)}
+            onSample={() => void sample()} />}
+          {editableHex ? (
+            <DraftInput type="text" aria-label={label} className="color-readout" size={12} spellCheck={false}
+              value={compact.text} diagnosticFamily={InputFamily.color}
+              normalize={text => text.trim()}
+              validate={next => {
+                const entry = parseCompactSrgbReadout(next)
+                return entry ? true : hexColor.test(next.trim()) || !!parseColorInput(next) || validColor(next.trim(), true)
+              }}
+              onCommit={next => {
+                const entry = parseCompactSrgbReadout(next)
+                if (!entry) { onChange(commitPaintReadout(next, value, documentSpace)); return }
+                const base = commitPaintReadout(entry.hex, value, documentSpace)
+                onChange(entry.opacity === undefined ? base : withPickerOpacity(base, entry.opacity, documentSpace))
+              }} />
+          ) : <span className="color-readout" title={value}>{compact.text}</span>}
+        </>
       ) : previewPaint ? (
         <>
           <button ref={wideSwatch} type="button" className="color-swatch-trigger" data-color={value} aria-haspopup="dialog" aria-expanded={pickerOpen}
-            aria-label={editableHex ? (locale === 'en' ? `${label} picker` : `${label} 色板`) : label}
+            aria-label={editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}
             style={{ background: previewPaint }}
             onClick={(e) => {
               e.preventDefault()
@@ -203,7 +269,7 @@ function LegacyColorInput({
           />
         </>
       )}
-      <button type="button" aria-label={locale === 'en' ? `Sample ${label}` : `吸取${label}`} title={tr("从画布取样")} onClick={() => void sample()}>
+      <button type="button" aria-label={en ? `Sample ${label}` : `吸取${label}`} title={tr("从画布取样")} onClick={() => void sample()}>
         <Pipette size={13} />
       </button>
       {error && <span role="alert">{error}</span>}

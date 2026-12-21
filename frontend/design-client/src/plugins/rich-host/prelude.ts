@@ -1382,10 +1382,26 @@ const rawFigma = {
       const id = variable && typeof variable === 'object' && typeof variable.id === 'string' ? variable.id : ''
       const info = id ? host('variableRead', { id: id }) : null
       if (!info) throw new Error('not_found: Variable alias target does not exist')
-      const withValues = host('variableRead', { id: id, includeValues: true })
-      const values = withValues && withValues.valuesByMode ? withValues.valuesByMode : {}
-      const mode = host('collectionRead', { id: info.collectionId })
-      const resolved = values[mode ? mode.defaultModeId : Object.keys(values)[0]]
+      let currentInfo = info
+      let currentId = info.id
+      let resolved
+      let found = false
+      for (let depth = 0; depth < 16; depth++) {
+        const withValues = host('variableRead', { id: currentId, includeValues: true })
+        const values = withValues && withValues.valuesByMode ? withValues.valuesByMode : {}
+        const mode = host('collectionRead', { id: currentInfo.collectionId })
+        const value = values[mode ? mode.defaultModeId : Object.keys(values)[0]]
+        if (value && typeof value === 'object' && value.type === 'VARIABLE_ALIAS' && typeof value.id === 'string') {
+          currentId = value.id
+          currentInfo = host('variableRead', { id: currentId })
+          if (!currentInfo) throw new Error('not_found: Variable alias target does not exist')
+          continue
+        }
+        resolved = value
+        found = true
+        break
+      }
+      if (!found) throw new Error('invalid_value: Variable alias chain is too deep or cyclic')
       if (field === 'color') {
         if (!resolved || typeof resolved !== 'object' || [resolved.r, resolved.g, resolved.b].some(channel => typeof channel !== 'number'))
           throw new Error('invalid_value: setBoundVariableForPaint color requires a color variable')
@@ -1536,14 +1552,23 @@ globalThis.__deliverPluginParameterInput = function (key, query, parameters) {
     setLoadingMessage: function (message) { out.loadingMessage = String(message ?? '') },
   }
   const event = { key: String(key), query: String(query ?? ''), parameters: parameters || {}, result: result }
+  const pending = []
   for (let i = 0; i < entries.length; i++) {
-    entries[i].callback(event)
-    if (entries[i].once) {
-      const at = parameterListeners.indexOf(entries[i])
+    const entry = entries[i]
+    if (entry.once) {
+      const at = parameterListeners.indexOf(entry)
       if (at >= 0) parameterListeners.splice(at, 1)
     }
+    const ret = entry.callback(event)
+    if (ret && typeof ret.then === 'function') pending.push(ret)
   }
-  return JSON.stringify(out)
+  if (!pending.length) return JSON.stringify(out)
+  return Promise.all(pending).then(function () {
+    return JSON.stringify(out)
+  }, function (error) {
+    out.suggestions = []
+    throw error
+  })
 }
 const promptWaiters = {}
 globalThis.__sketchPromptInput = function (message, options) {

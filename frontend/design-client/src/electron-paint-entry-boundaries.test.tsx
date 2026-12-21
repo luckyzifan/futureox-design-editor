@@ -85,10 +85,10 @@ test('P02 actual keyed Inspector retires old color input after external paint re
 test('P03 actual mixed fill slots change matching kind/index only; invalid Escape preserves redo',async()=>{
   const a=node('rectangle'),b=node('rectangle'),c=node('rectangle');a.fills=[paint('#ff0000'),paint('#111111')];b.fills=[{...paint(),kind:'linear'}];c.fills=[paint('#0000ff')]
   start([a,b,c]);await render('fills');const before=editor.state.doc
-  await enter(field('填充 1颜色'),'#00ff00');const after=editor.state.doc
+  await enter(field('填充 1 颜色'),'#00ff00');const after=editor.state.doc
   expect(after.nodes[a.id].fills[0].color).toBe('#00ff00');expect(after.nodes[c.id].fills[0].color).toBe('#00ff00');expect(after.nodes[b.id]).toEqual(before.nodes[b.id]);expect(after.nodes[a.id].fills[1]).toEqual(a.fills[1]);expect(editor.state.version).toBe(1)
   await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before);expect(editor.canRedo).toBe(true)
-  const f=field('填充 1颜色');await type(f,'#zz');await key(f,'Enter');expect(editor.state.doc).toEqual(before);await key(f,'Escape');expect(editor.canRedo).toBe(true);await act(async()=>editor.redo());expect(editor.state.doc).toEqual(after)
+  const f=field('填充 1 颜色');await type(f,'#zz');await key(f,'Enter');expect(editor.state.doc).toEqual(before);await key(f,'Escape');expect(editor.canRedo).toBe(true);await act(async()=>editor.redo());expect(editor.state.doc).toEqual(after)
 })
 test('P04 actual SelectionColors deduplicates selected parent/child across five uses with exact history',async()=>{
   const frame=node('frame'),child=node('text');frame.fills=[];frame.children=[child.id];child.text='abc';child.fills=[paint('#ff0000'),{...paint(),kind:'linear',stops:[{offset:0,color:'#FF0000'},{offset:1,color:'#0000ff'}]}];child.strokes=[stroke()];child.strokes[0].paint.color='#ff0000';child.effects=[effect('shadow')];child.effects[0].color='#ff0000';child.textRuns=[{start:0,end:2,color:'#ff0000',weight:700}]
@@ -117,10 +117,10 @@ test('P06 actual Inspector gradient kind/stops sort positions, enforce two-stop 
 test('P07 actual mixed stroke fields use each inherited scale, retain opacity isolation and exact undo',async()=>{
   const pa=node('frame'),pb=node('frame'),a=node('rectangle'),b=node('rectangle');pa.transform=[2,0,0,2,0,0];pb.transform=[3,0,0,3,200,0];pa.children=[a.id];pb.children=[b.id];a.strokes=[stroke()];b.strokes=[stroke()];a.strokes[0].width=2;b.strokes[0].width=3;a.opacity=.6;b.opacity=.8
   start([pa,pb,a,b],[a.id,b.id],d=>{d.pages[0].children=[pa.id,pb.id]});await render('strokes');const before=editor.state.doc
-  expect(field('描边 1粗细').value).toBe('');await enter(field('描边 1粗细'),'12');const widths=editor.state.doc;expect(widths.nodes[a.id].strokes[0].width).toBe(6);expect(widths.nodes[b.id].strokes[0].width).toBe(4)
-  await enter(field('描边 1不透明度 %'),'25');const alpha=editor.state.doc;for(const id of [a.id,b.id])expect(alpha.nodes[id].strokes[0].paint.opacity).toBe(.25);expect(alpha.nodes[a.id].opacity).toBe(.6);expect(alpha.nodes[b.id].opacity).toBe(.8)
-  await choose('描边 1位置','outside');const after=editor.state.doc;for(const id of[a.id,b.id])expect(after.nodes[id].strokes[0].align).toBe('outside')
-  await type(field('描边 1粗细'),'invalid');await key(field('描边 1粗细'),'Escape');expect(editor.state.doc).toEqual(after)
+  expect(field('描边 1 粗细').value).toBe('');await enter(field('描边 1 粗细'),'12');const widths=editor.state.doc;expect(widths.nodes[a.id].strokes[0].width).toBe(6);expect(widths.nodes[b.id].strokes[0].width).toBe(4)
+  await enter(field('描边 1 不透明度 %'),'25');const alpha=editor.state.doc;for(const id of [a.id,b.id])expect(alpha.nodes[id].strokes[0].paint.opacity).toBe(.25);expect(alpha.nodes[a.id].opacity).toBe(.6);expect(alpha.nodes[b.id].opacity).toBe(.8)
+  await choose('描边 1 位置','outside');const after=editor.state.doc;for(const id of[a.id,b.id])expect(after.nodes[id].strokes[0].align).toBe('outside')
+  await type(field('描边 1 粗细'),'invalid');await key(field('描边 1 粗细'),'Escape');expect(editor.state.doc).toEqual(after)
   await act(async()=>editor.undo());expect(editor.state.doc).toEqual(alpha);await act(async()=>editor.undo());expect(editor.state.doc).toEqual(widths);await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before);await act(async()=>{editor.redo();editor.redo();editor.redo()});expect(editor.state.doc).toEqual(after)
 })
 test('P08 actual multi stack controls add to under-limit layers without aborting and reject when all layers are at 16',async()=>{
@@ -144,6 +144,6 @@ test('P10 explicitly selected locked and hidden property targets retain flags an
   // Internal explicit-property policy, not a statement about Figma canvas hit eligibility.
   const locked=node('rectangle'),hidden=node('rectangle'),other=node('rectangle');locked.locked=true;hidden.visible=false;locked.fills=[paint('#ff0000')];hidden.fills=[paint('#0000ff')]
   start([locked,hidden,other],[locked.id,hidden.id]);await render('fills');const before=editor.state.doc
-  await enter(field('填充 1颜色'),'#abcdef');const after=editor.state.doc
+  await enter(field('填充 1 颜色'),'#abcdef');const after=editor.state.doc
   for(const id of[locked.id,hidden.id])expect(after.nodes[id].fills[0].color).toBe('#abcdef');expect(after.nodes[locked.id].locked).toBe(true);expect(after.nodes[hidden.id].visible).toBe(false);expect(after.nodes[other.id]).toEqual(before.nodes[other.id]);expect(editor.state.version).toBe(1);await history(before,after)
 })

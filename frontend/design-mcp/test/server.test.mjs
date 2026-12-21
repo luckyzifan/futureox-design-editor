@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { PassThrough, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DesignMcpServer, PROTOCOL_VERSION } from '../src/server.mjs'
+import { ArtifactResources, previewImage } from '../src/artifacts.mjs'
+import { isRecord } from '../src/framing.mjs'
 
 const descriptor = { name: 'design_inspect', description: 'Read real state', inputSchema: { type: 'object', properties: {} } }
 const init = (id = 1, protocolVersion = PROTOCOL_VERSION) => ({ jsonrpc: '2.0', id, method: 'initialize', params: { protocolVersion, capabilities: {}, clientInfo: { name: 'test-client', version: '1' } } })
@@ -357,4 +359,85 @@ test('direct message entry delivers serialized envelopes to responseSink without
   assert.equal(delivered[1].message.result.tools[0].name, descriptor.name)
   assert.equal(delivered[1].line.endsWith('\n'), false)
   assert.equal(output.readableLength, 0)
+})
+
+test('tool responses serialize the payload exactly once with byte-identical output and size accounting', async t => {
+  const SUMMARY = 'Inspect structuredContent metadata and resource references. File bytes are available only through explicit resources/read for saving. Prefer context.get for AI inspection.'
+  // Oracle: the pre-optimization response assembly kept verbatim, so content,
+  // preview/throw decisions and byte accounting must match byte for byte.
+  const referenceResponse = (raw, limits) => {
+    const projected = new ArtifactResources({ maxResponseBytes: limits.messageBytes }).project(structuredClone(raw))
+    let value = projected.value
+    const artifacts = projected.links
+    const isError = value.ok === false
+    const modelText = value.ok && isRecord(value.result) && typeof value.result.modelText === 'string' ? value.result.modelText : undefined
+    if (modelText !== undefined) delete value.result.modelText
+    let text
+    if (modelText !== undefined && Buffer.byteLength(modelText) <= 65536) text = modelText
+    else {
+      const serialized = JSON.stringify(value)
+      text = Buffer.byteLength(serialized) <= 65536 ? serialized : JSON.stringify({ ok: value.ok, method: value.method, documentId: value.documentId, session: value.session, revision: value.revision, summary: SUMMARY })
+    }
+    const response = { content: [{ type: 'text', text }, ...artifacts], structuredContent: value, isError }
+    let responseBytes = Buffer.byteLength(JSON.stringify(response))
+    const imageBudget = limits.toolResponseBytes - 3072 - responseBytes
+    const preview = imageBudget > 0 ? previewImage(raw, imageBudget) : undefined
+    if (preview) {
+      response.content.push(preview)
+      responseBytes = Buffer.byteLength(JSON.stringify(response))
+    }
+    return { response, oversized: responseBytes > limits.toolResponseBytes - 2048 }
+  }
+  const maskArtifactIds = json => json.replace(/futureox-design:\/\/artifacts\/[0-9a-f-]{36}\//g, 'futureox-design://artifacts/<masked>/')
+  const base64 = length => 'A'.repeat(length)
+  const runCase = async (raw, limits = {}) => {
+    const input = new PassThrough(), output = new PassThrough(), diagnostics = new PassThrough()
+    const server = new DesignMcpServer({ input, output, diagnostics, limits, backend: { listTools: async () => [descriptor], callTool: async () => structuredClone(raw) } })
+    t.after(async () => { await server.close(); input.destroy(); output.destroy(); diagnostics.destroy() })
+    const nativeStringify = JSON.stringify
+    const direct = new Map()
+    JSON.stringify = value => { if (value !== null && typeof value === 'object') direct.set(value, (direct.get(value) ?? 0) + 1); return nativeStringify(value) }
+    let result
+    try { result = await server.callTool({ name: descriptor.name }, { signal: new AbortController().signal, requestId: 1 }) }
+    finally { JSON.stringify = nativeStringify }
+    return { result, direct }
+  }
+  const cases = [
+    ['small inline text', { ok: true, method: 'document.inspect', documentId: 'doc-1', session: 7, revision: 3, result: { data: 'x'.repeat(64) } }],
+    ['short modelText', { ok: true, result: { modelText: 'Compact model text', keep: 1 } }],
+    ['oversized modelText falls back to serialized value', { ok: true, result: { modelText: 'm'.repeat(70000), keep: 1 } }],
+    ['large value truncates model text to summary', { ok: true, method: 'document.inspect', documentId: 'doc-1', session: 7, revision: 3, result: { data: 'y'.repeat(90000) } }],
+    ['unicode and escapes keep exact bytes', { ok: true, result: { name: '中文🙂"\\\u0001\n', nested: { list: [1, '二', null, true] } } }],
+    ['tool error envelope', { ok: false, error: { code: 'stale_revision', message: 'Revision changed' } }],
+    ['export artifact link and preview image', { ok: true, method: 'document.preview', result: { format: 'futureox.design-preview.v1', mimeType: 'image/png', dataUrl: `data:image/png;base64,${base64(4096)}`, width: 8, height: 8 } }],
+    ['design files projection', { ok: true, method: 'document.exportFiles', documentId: 'doc-1', revision: 3, session: 7, result: { format: 'futureox.design-files.v1', sourceDocumentId: 'doc-1', revision: 3, session: 7, files: [{ format: 'fd', filename: 'design.fd', mimeType: 'application/vnd.futureox-desgin', lossless: true, warnings: [], encoding: 'base64', bytes: 3, base64: base64(4) }] } }],
+  ]
+  for (const [name, raw] of cases) {
+    const reference = referenceResponse(raw, { messageBytes: 32 * 1024 * 1024, toolResponseBytes: 256 * 1024 })
+    const { result, direct } = await runCase(raw)
+    if (reference.oversized) {
+      assert.equal(result.structuredContent.error.code, 'result_too_large', name)
+    } else {
+      assert.equal(maskArtifactIds(JSON.stringify(result)), maskArtifactIds(JSON.stringify(reference.response)), name)
+    }
+    assert.equal((direct.get(result.structuredContent) ?? 0) + (direct.get(result) ?? 0), 1, `payload serialized exactly once: ${name}`)
+  }
+  // Size sweep across the preview-inclusion boundary and the oversized-throw
+  // boundary: any drift in byte accounting flips one of these decisions.
+  for (let k = 257200; k <= 258900; k += 100) {
+    const raw = { ok: true, result: { data: 'y'.repeat(k), screenshot: { format: 'futureox.design-preview.v1', mimeType: 'image/jpeg', dataUrl: `data:image/jpeg;base64,${base64(1024)}` } } }
+    const reference = referenceResponse(raw, { messageBytes: 32 * 1024 * 1024, toolResponseBytes: 256 * 1024 })
+    const { result, direct } = await runCase(raw)
+    if (reference.oversized) assert.equal(result.structuredContent.error.code, 'result_too_large', `sweep preview k=${k}`)
+    else assert.equal(maskArtifactIds(JSON.stringify(result)), maskArtifactIds(JSON.stringify(reference.response)), `sweep preview k=${k}`)
+    assert.equal((direct.get(result.structuredContent) ?? 0) + (direct.get(result) ?? 0), 1, `sweep preview k=${k}`)
+  }
+  for (let k = 259300; k <= 259900; k += 50) {
+    const raw = { ok: true, method: 'document.inspect', documentId: 'doc-1', session: 7, revision: 3, result: { data: 'y'.repeat(k) } }
+    const reference = referenceResponse(raw, { messageBytes: 32 * 1024 * 1024, toolResponseBytes: 256 * 1024 })
+    const { result, direct } = await runCase(raw)
+    if (reference.oversized) assert.equal(result.structuredContent.error.code, 'result_too_large', `sweep throw k=${k}`)
+    else assert.equal(maskArtifactIds(JSON.stringify(result)), maskArtifactIds(JSON.stringify(reference.response)), `sweep throw k=${k}`)
+    assert.equal((direct.get(result.structuredContent) ?? 0) + (direct.get(result) ?? 0), 1, `sweep throw k=${k}`)
+  }
 })

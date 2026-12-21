@@ -10,6 +10,7 @@ import { MixedNumberField } from './MixedNumberField'
 import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { gradientPreview, isEditableGradient } from './ColorPickerPopover'
+import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { setGradientAngle } from './canvas-material-handles'
 import { propertyExpression, type NumericUnit } from './numeric-expression'
 import { validColor } from './color'
@@ -60,11 +61,18 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     if (!eligible.length) return
     const open = eligible.filter(n => n[field].length < 16)
     if (!open.length) { editor.notify(tr('每层最多支持 16 项样式')); return }
-    editTargets(open.map(n => n.id), n => {
+    editTargets(open.map(n => n.id), (n, document) => {
       if (n[field].length >= 16) return
       if (field === 'fills') { n.fills.push(paint()); clearWholeTextRunColor(n) }
       else if (field === 'strokes') n.strokes.push(stroke())
-      else n.effects.push(effect(kind))
+      else {
+        const added = kind === 'glass' && sketch ? createGlassEffect('sketch') : effect(kind)
+        if (added.glass && sketch) {
+          prepareGlassFill(n, 'sketch')
+          if (document.schemaVersion < 5) document.schemaVersion = 5
+        }
+        n.effects.push(added)
+      }
     }, `批量添加${fieldNames[field]}`)
   }
   const styleTargets = nodes.filter(node => supportsStyleField(node, field))
@@ -360,7 +368,8 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         {number('zoomBlur.amount', `${title}缩放模糊强度`, 0, 1000)}
         {number('zoomBlur.center.0', `${title}焦点 X %`, -1e8, 1e8, false, true)}
         {number('zoomBlur.center.1', `${title}焦点 Y %`, -1e8, 1e8, false, true)}
-        {(['refraction', 'depth', 'dispersion', 'lightAngle', 'lightIntensity', 'bevelSize', 'splay'] as const).map(key => {
+        {(['refraction', 'depth', 'dispersion', 'lightAngle', 'lightIntensity', 'bevelSize', 'splay'] as const)
+          .filter(key => !sketch || key !== 'lightAngle').map(key => {
           const percent = ['refraction', 'dispersion', 'lightIntensity', 'splay'].includes(key)
           const label = {depth:'深度',bevelSize:'倒角宽度',refraction:'折射',dispersion:'色散',lightAngle:'光线角度',lightIntensity:'照明',splay:'光线扩散'}[key]
           return number(`glass.${key}`, `${title}${label}${percent ? ' %' : ''}`, key === 'lightAngle' ? -360 : key === 'depth' ? 1 : key === 'bevelSize' ? .001 : 0, percent ? 100 : key === 'lightAngle' ? 360 : 1000, ['depth', 'bevelSize'].includes(key), percent)
