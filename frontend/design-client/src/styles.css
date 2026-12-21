@@ -2962,6 +2962,9 @@ footer button {
 .library-file-name b { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 12px; font-weight: 600; }
 .remote-list small { margin-top: 5px; color: var(--workspace-muted); font-size: 11px; }
 .library-row-action { flex: none; font-size: 11px; color: var(--workspace-muted); padding: 7px; }
+.workspace-library .library-row-action.danger { background: transparent; border-color: color-mix(in srgb, var(--workspace-danger) 45%, var(--workspace-border)); color: var(--workspace-danger); }
+.workspace-library .library-row-action.danger:not(:disabled):hover { background: color-mix(in srgb, var(--workspace-danger) 10%, var(--workspace-panel)); border-color: var(--workspace-danger); color: var(--workspace-danger); }
+.library-load-more { display: flex; justify-content: center; padding: 10px 0 2px; }
 .library-file-size { flex: none; color: var(--workspace-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .library-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; margin: 8px 0; padding: 32px 20px; text-align: center; color: var(--workspace-muted); border: 1px solid var(--workspace-border); border-radius: 16px; background: var(--workspace-field); }
 .library-empty svg { width: 22px; height: 22px; padding: 10px; box-sizing: content-box; border-radius: 14px; background: var(--workspace-panel); color: var(--workspace-accent); }

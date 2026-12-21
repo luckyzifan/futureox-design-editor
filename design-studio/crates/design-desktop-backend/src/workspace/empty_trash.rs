@@ -41,7 +41,7 @@ impl WorkspaceStore {
             for row in &rows {
                 let head = entry(row)?;
                 authorize_trash_write(&mut tx, &head.id, session, time).await?;
-                Self::delete_document_rows(&mut tx, &head.id).await?;
+                Self::delete_document_rows(&mut tx, &head.id, self.schema_version).await?;
                 documents.push(head);
             }
         }

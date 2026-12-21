@@ -6,6 +6,9 @@ export type HomeEntry = Pick<LocalEntry,'id'|'name'|'revision'|'updatedAt'|'dele
   thumbnail?: string
   folder?: string
 }
+export type HomeListCursor = { updatedAt: number; id: string }
+export type HomeListPage = { entries: HomeEntry[]; hasMore: boolean; nextCursor?: HomeListCursor }
+export type HomeListRequest = { limit: number; cursor?: HomeListCursor }
 /** Per-document metadata operations surfaced on Home entries. Rename, duplicate
  * and trash stay optional so a host can offer restore or export alone. */
 export type HomeDocumentOps = {
@@ -26,7 +29,9 @@ export type HomeSource = {
   openIdsSnapshot?: ()=>readonly string[]
   subscribeOpenIds?: (listener:()=>void)=>()=>void
   list:(limit?:number)=>Promise<HomeEntry[]>
+  listPage?:(request: HomeListRequest) => Promise<HomeListPage>
   listDeleted?:()=>Promise<HomeEntry[]>
+  listDeletedPage?:(request: HomeListRequest) => Promise<HomeListPage>
   listTrash?:()=>Promise<HomeEntry[]>
   open:(id:string)=>Promise<boolean>
   /** Adds the document as an inactive tab, or reuses the existing tab for it,
@@ -41,7 +46,7 @@ type DesktopHomeSession = Pick<DesktopSession,'supportsWorkspace'|'activeDocumen
   Partial<Pick<DesktopSession,'purgeWorkspaceFile'|'emptyWorkspaceTrash'|'openWorkspaceAndWait'|'addWorkspaceTab'|'tabsSnapshot'|'subscribeTabs'>>
 /** Capability routing only. No backend, authentication, document decoding or
  * preview generation while listing metadata. Opening retains existing guards. */
-export function localHomeSource(desktop: DesktopHomeSession | null | undefined, web: { list:()=>Promise<HomeEntry[]>; open:(id:string)=>Promise<boolean>; ops?:HomeDocumentOps; listDeleted?:()=>Promise<HomeEntry[]>; listTrash?:()=>Promise<HomeEntry[]> }): HomeSource {
+export function localHomeSource(desktop: DesktopHomeSession | null | undefined, web: { list:()=>Promise<HomeEntry[]>; listPage?:(request: HomeListRequest) => Promise<HomeListPage>; open:(id:string)=>Promise<boolean>; ops?:HomeDocumentOps; listDeleted?:()=>Promise<HomeEntry[]>; listDeletedPage?:(request: HomeListRequest) => Promise<HomeListPage>; listTrash?:()=>Promise<HomeEntry[]> }): HomeSource {
   if (!desktop) return {kind:'web-local',...web}
   if (!desktop.supportsWorkspace) return {kind:'desktop-files',list:async()=>[],open:async()=>false}
   const tabsSnapshot = desktop.tabsSnapshot
@@ -67,12 +72,12 @@ export function localHomeSource(desktop: DesktopHomeSession | null | undefined, 
     if(result.status==='cancelled')return []
     if(result.status!=='ok')throw new Error(result.message)
     return result.documents
-  },listDeleted:async()=>{
+  },listPage:async request=>desktopListPage(await desktop.listWorkspace(false,request.limit,request.cursor)),listDeleted:async()=>{
     const result=await desktop.listWorkspace(true)
     if(result.status==='cancelled')return []
     if(result.status!=='ok')throw new Error(result.message)
     return result.documents.filter(document=>document.deleted)
-  },open:async id=>{
+  },listDeletedPage:async request=>desktopListPage(await desktop.listWorkspace(true,request.limit,request.cursor,true)),open:async id=>{
     const opened=await (desktop.openWorkspaceAndWait ? desktop.openWorkspaceAndWait(id) : desktop.openWorkspace(id))
     if(!opened&&desktop.status.error)throw new Error(desktop.status.error)
     return opened
@@ -98,6 +103,17 @@ async function trashResult(desktop: DesktopHomeSession, id: string, revision: nu
   if(result.status==='cancelled')return false
   if(result.status!=='ok')throw new Error(result.message)
   return true
+}
+type WorkspaceListResult = Awaited<ReturnType<DesktopSession['listWorkspace']>>
+function desktopListPage(result: WorkspaceListResult): HomeListPage {
+  if(result.status==='cancelled') return { entries: [], hasMore: false }
+  if(result.status!=='ok') throw new Error(result.message)
+  const hasMore=result.hasMore===true
+  const updatedAt=result.nextBeforeUpdatedAt
+  const id=result.nextBeforeId
+  if(hasMore && (typeof updatedAt!=='number' || !Number.isSafeInteger(updatedAt) || updatedAt<0 || typeof id!=='string' || !id))
+    throw new Error('本地文档列表分页游标无效')
+  return { entries: result.documents, hasMore, ...(hasMore && typeof updatedAt==='number' && typeof id==='string' ? { nextCursor: { updatedAt, id } } : {}) }
 }
 
 /** Native menus bypass DOM inert/focus boundaries. Admit file operations only

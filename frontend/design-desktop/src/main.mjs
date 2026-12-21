@@ -1709,10 +1709,10 @@ register('workspace-reveal-library', async (value) => {
   return revealWorkspaceLibrary(shell, workspaceRoots.config(root).workspaceDb)
 }, false)
 register('workspace-list', async (value) => {
-  const r = value === undefined ? {} : record(value, ['includeDeleted', 'limit'])
+  const r = value === undefined ? {} : record(value, ['includeDeleted', 'limit', 'beforeUpdatedAt', 'beforeId', 'deletedOnly'])
   if (r.includeDeleted !== undefined && typeof r.includeDeleted !== 'boolean') throw new Error('Invalid workspace filter')
-  if (r.limit !== undefined && (!Number.isSafeInteger(r.limit) || r.limit < 1 || r.limit > 10000)) throw new Error('Invalid workspace list limit')
-  return { status: 'ok', ...await backend.request('workspace.list', r) }
+  if ((r.limit !== undefined && (!Number.isSafeInteger(r.limit) || r.limit < 1 || r.limit > 10000)) || (r.deletedOnly !== undefined && typeof r.deletedOnly !== 'boolean')) throw new Error('Invalid workspace list filter')
+  if ((r.beforeUpdatedAt === undefined) !== (r.beforeId === undefined) || (r.beforeUpdatedAt !== undefined && (!Number.isSafeInteger(r.beforeUpdatedAt) || r.beforeUpdatedAt < 0))) throw new Error('Invalid workspace list cursor'); if (r.beforeId !== undefined) workspaceIdentity(r.beforeId); return { status: 'ok', ...await backend.request('workspace.list', r) }
 }, false)
 registerWorkspaceReads(register, (method, params) => backend.request(method, params), workspaceIdentity, workspaceRevision, workspacePublic)
 // Large document writes share the same off-thread validation and framing.

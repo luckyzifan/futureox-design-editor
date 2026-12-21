@@ -567,6 +567,17 @@ async fn decode_inner(
     BTreeSet<(String, Kind)>,
     BTreeMap<String, (String, Kind)>,
 )> {
+    let marker = crate::workspace::snapshot_refs::marker_source(bytes)?;
+    let (resolved_bytes, encoding, revision) = match marker {
+        Some(source) => {
+            let (resolved, encoding, revision) =
+                crate::workspace::snapshot_refs::resolve_marker(connection, id, revision, source)
+                    .await?;
+            (Some(resolved), encoding, revision)
+        }
+        None => (None, encoding, revision),
+    };
+    let bytes = resolved_bytes.as_deref().unwrap_or(bytes);
     if bytes.len() > snapshot_byte_limit() {
         return Err(corrupt("Encoded snapshot exceeds its byte budget"));
     }
