@@ -230,6 +230,7 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
       backgroundColor: '#f5f5f5', webPreferences: {
         session: configureSession(), preload, sandbox: true, contextIsolation: true, webSecurity: true,
         nodeIntegration: false, webviewTag: false, navigateOnDragDrop: false, devTools: false,
+        v8CacheOptions: 'bypassHeatCheck',
       },
     })
     const state = { parent: win, child: childWindow, snapshot: next }

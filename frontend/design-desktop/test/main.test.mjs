@@ -1650,6 +1650,7 @@ test('macOS close keeps backend alive and Dock activation restores geometry with
     assert.equal(state.protocolRegistrations, 1)
     assert.equal(state.session.listenerCount('will-download'), 1)
     assert.equal(state.window.options.webPreferences.sandbox, true)
+    assert.equal(state.window.options.webPreferences.v8CacheOptions, 'bypassHeatCheck')
     await assert.rejects(state.invoke('open-pending', undefined, { sender: old.webContents, senderFrame: old.webContents.mainFrame }), /Untrusted/)
   } finally { await state.dispose() }
 })
