@@ -4135,7 +4135,7 @@ export class GpuRenderer {
     const blendIndex = Math.max(0, shaderBlendIndex(fx.blend ?? 'normal'))
     u.set([0, primaryRgb[0], primaryRgb[1], primaryRgb[2]], 28)
     u.set([primaryAlpha, secondaryRgb[0], secondaryRgb[1], secondaryRgb[2]], 32)
-    u.set([secondaryAlpha, np.noiseSize[0], np.noiseSize[1], np.density], 36)
+    u.set([secondaryAlpha, np.noiseSize[0], np.noiseSize[1], Math.max(0, Math.min(1, fx.amount))], 36)
     u.set([kind, seed & 0xffff, blendIndex, seed >>> 16], 44)
   }
   private async nodeSource(id: string, backdrop: Surface, underShadows?: { surface: Surface; blend: string }[]): Promise<Surface | undefined> {
@@ -6930,6 +6930,7 @@ export class GpuRenderer {
                   (u) => {
                     this.transform(u, n)
                     if (fx.kind === 'noise') this.configureNoiseUniforms(u, fx)
+                    else u[46] = Math.max(0, shaderBlendIndex(fx.blend ?? 'normal'))
                     u.set(
                       [
                         fx.kind === 'noise' ? fx.amount : fx.amount * fx.opacity * 2,
@@ -7511,7 +7512,7 @@ export class GpuRenderer {
   }
   private canUseCanvasTexture(n: GpuNode, fx: Effect): boolean {
     if (import.meta.env.VITE_DESIGN_CANVAS_TEXTURE_PROCEDURAL !== '1' ||
-        fx.kind !== 'texture' || !fx.texture || fx.texture.noise ||
+        fx.kind !== 'texture' || !fx.texture || fx.texture.noise || (fx.blend ?? 'normal') !== 'normal' ||
         !this.driver.canvasTextureReady || !this.driver.canvasTexturePass ||
         !this.canvasBlurEnabled || this.outputFrame?.present !== true || this.outputFrame.readback ||
         this.driver.name !== 'webgpu' || !this.driver.managed || this.driver.hdr || this.driver.displayMath ||
@@ -8058,6 +8059,7 @@ export class GpuRenderer {
               (u) => {
                 this.transform(u, n)
                 if (fx.kind === 'noise') this.configureNoiseUniforms(u, fx)
+                else u[46] = Math.max(0, shaderBlendIndex(fx.blend ?? 'normal'))
                 u.set(
                   [
                     fx.kind === 'noise' ? fx.amount : fx.amount * fx.opacity * 2,

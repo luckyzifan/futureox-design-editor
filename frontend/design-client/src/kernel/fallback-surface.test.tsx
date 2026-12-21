@@ -176,6 +176,22 @@ test('a held strategy cannot carry a previous document or page into a replacemen
   }
 })
 
+test('oversized minified pixel preview requests the CPU reference and commits its frame', () => {
+  const document = blank(), render = harness()
+  const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 1280, height: 800,
+    view: { x: 0, y: 0, zoom: 0.5 }, grid: false, pixelPreview: 2 }
+  let tree = render(props)
+  const reference = child(tree, ReferenceSurface)
+  expect(reference.props.backend).toBe('cpu')
+  expect(reference.props.visible).toBe(true)
+  expect(child(tree, ProgressiveSurface)).toBeUndefined()
+  expect(tree.props['data-presentation-ready']).toBe('false')
+  reference.props.onPresentation({ ...props, epoch: 0, pixelRatio: 2, managed: false, computeBackend: 'cpu' })
+  tree = render(props)
+  expect(tree.props['data-presentation-backend']).toBe('cpu')
+  expect(tree.props['data-presentation-ready']).toBe('true')
+})
+
 test('the canvas exposes only the fixed WebGPU renderer, ignoring legacy choices', () => {
   vi.stubGlobal('localStorage', { getItem: () => 'webgl2' })
   const document = blank(), render = harness()

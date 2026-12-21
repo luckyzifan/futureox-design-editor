@@ -305,6 +305,24 @@ test('Figma Option-Command-Return presents the existing prototype and Escape ret
   expect(editor!.canUndo).toBe(false)
 })
 
+test('Sketch Command-P opens Preview Prototype without editing history', async () => {
+  applyInterfaceLayout('sketch')
+  await render()
+  const doc = blank('Sketch preview chord')
+  doc.schemaVersion = 35
+  const frame = node('frame', 0, 0, 240, 160)
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  await act(async () => { editor!.load(doc); editor!.select([]); canvas().focus() })
+  const before = editor!.authoredDocument, version = editor!.state.version
+  const pressed = await press(canvas(), 'p', { metaKey: true })
+  expect(pressed.defaultPrevented).toBe(true)
+  await act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve() })
+  expect(player()).not.toBeNull()
+  unchanged(before, version, [])
+  await closePlayer()
+})
+
 test('Sketch positions a view overlay at its configured origin and a second overlay relative to its trigger', async () => {
   const { PrototypePlayer } = await import('./PrototypePlayer')
   const { setSketchNodeBinding } = await import('./sketch-node-bindings')

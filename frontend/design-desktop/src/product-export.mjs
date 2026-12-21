@@ -16,6 +16,7 @@ const MAX_PDF_SET_FILES = 512
 const PRODUCT_TYPES = new Map([
   ['fd', { extension: '.fd', filename: 'design.fd', limit: FD_EXPORT_BYTE_LIMIT }],
   ['html-zip', { extension: '.zip', filename: 'design-html.zip', limit: HTML_ZIP_BYTE_LIMIT }],
+  ['tailwind-zip', { extension: '.zip', filename: 'design-tailwind.zip', limit: HTML_ZIP_BYTE_LIMIT }],
   ['assets-zip', { extension: '.zip', filename: 'design-assets.zip', limit: ASSET_ZIP_BYTE_LIMIT }],
   ['pdf', { extension: '.pdf', filename: 'design.pdf', limit: PDF_EXPORT_BYTE_LIMIT }],
 ])
@@ -25,6 +26,7 @@ const ZIP_LOCAL = 0x04034b50
 const ZIP_CENTRAL = 0x02014b50
 const ZIP_EOCD = 0x06054b50
 const REQUIRED = ['index.html', 'styles.css', 'design-manifest.json']
+const TAILWIND_REQUIRED = ['index.html', 'tailwind-classes.json']
 const ASSET_NAME = /^assets\/[A-Za-z0-9][A-Za-z0-9._-]*\.(png|jpg|webp|gif|avif)$/
 const CODE_POLICY = "default-src 'none'; style-src 'self'; img-src 'self' data: https: http:; script-src 'none'; object-src 'none'; base-uri 'none'"
 function reject(reason, extra = {}) {
@@ -106,6 +108,7 @@ function vectorAttribute(tag, name, value, files) {
   if (name === 'stroke-linecap') return ['butt', 'round', 'square'].includes(value)
   if (name === 'stroke-linejoin') return ['miter', 'round', 'bevel'].includes(value)
   if (name === 'color-interpolation') return value === 'sRGB'
+  if (name === 'spreadMethod') return (tag === 'linearGradient' || tag === 'radialGradient') && ['pad', 'repeat', 'reflect'].includes(value)
   if (name === 'clipPathUnits' || name === 'maskUnits') return value === 'userSpaceOnUse'
   if (name === 'preserveAspectRatio') return ['none', 'xMidYMid meet', 'xMidYMid slice'].includes(value)
   return (name === 'aria-hidden' && value === 'true') || (name === 'focusable' && value === 'false')
@@ -180,6 +183,35 @@ function assertBundle(files) {
   }
   for (const name of assets) {
     if (!emitted.has(name) || !imageBytes(name, files.get(name))) reject('bundle')
+  }
+}
+
+// Tailwind handoff is a distinct fixed bundle: the generator emits exactly
+// index.html and tailwind-classes.json. Reject any other entry set or shape so
+// the renderer cannot smuggle arbitrary archives under this kind.
+function assertTailwindBundle(files) {
+  if (files.size !== TAILWIND_REQUIRED.length) reject('entries')
+  for (const name of TAILWIND_REQUIRED) if (!files.has(name)) reject('entries')
+  const html = text(files.get('index.html'))
+  if (!html.toLowerCase().startsWith('<!doctype html>') || !/<main class="relative(?: [^"<>]*)?"/.test(html) ||
+      !html.trimEnd().toLowerCase().endsWith('</html>') ||
+      /<[^>]*\son[a-z]+\s*=/i.test(html)) reject('bundle')
+  const allowedTags = new Set(['html', 'head', 'meta', 'title', 'body', 'main', 'section', 'div', 'h1', 'h2', 'h3', 'p'])
+  for (const match of html.matchAll(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>/g)) {
+    if (!allowedTags.has(match[1].toLowerCase())) reject('bundle')
+  }
+  let manifest
+  try { manifest = JSON.parse(text(files.get('tailwind-classes.json'))) }
+  catch { reject('bundle') }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) ||
+      Object.keys(manifest).sort().join(',') !== 'classesByNode,nodeCount,truncated') reject('bundle')
+  if (!Number.isSafeInteger(manifest.nodeCount) || manifest.nodeCount < 0 || manifest.nodeCount > 100000 ||
+      typeof manifest.truncated !== 'boolean') reject('bundle')
+  const classes = manifest.classesByNode
+  if (!classes || typeof classes !== 'object' || Array.isArray(classes) || Object.keys(classes).length > manifest.nodeCount) reject('bundle')
+  for (const [id, value] of Object.entries(classes)) {
+    if (!id || id.length > 512 || /[\u0000-\u001f\u007f]/.test(id) ||
+        typeof value !== 'string' || value.length > 4096 || /[\u0000-\u001f\u007f<>]/.test(value)) reject('bundle')
   }
 }
 
@@ -342,7 +374,8 @@ export function validateProductExport(kind, value, limit = productLimit(kind)) {
         bytes.toString('latin1', offset, offset + 5) !== 'xref\n') reject('container')
     return bytes
   }
-  if (kind === 'html-zip') validateZip(bytes, bounded, assertBundle, REQUIRED.length, MAX_ZIP_ENTRIES)
+  if (kind === 'tailwind-zip') validateZip(bytes, bounded, assertTailwindBundle, TAILWIND_REQUIRED.length, TAILWIND_REQUIRED.length)
+  else if (kind === 'html-zip') validateZip(bytes, bounded, assertBundle, REQUIRED.length, MAX_ZIP_ENTRIES)
   else validateZip(bytes, bounded, assertAssetBundle, 2, MAX_ASSET_ZIP_ENTRIES)
   return bytes
 }

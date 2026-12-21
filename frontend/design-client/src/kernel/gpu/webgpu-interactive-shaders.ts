@@ -5,6 +5,7 @@ import { hardwareLinearDisplayFilterWgsl, writeHardwareLinearDisplayTaps } from 
 import type { FilterSourceWindow } from './filter-source-window'
 import { gaussianReductionHardwareLinearWgsl } from './gaussian-reduction'
 import { imageAdjustActive } from './image-adjust'
+import { reportOptionalRenderFallback } from './fallback-diagnostics'
 import { createImageAdjustPipeline, IMAGE_ADJUST_UNIFORM_BYTES, packImageAdjustUniforms, type ImageAdjustGpuPipeline } from './image-adjust-shader'
 import type { RenderBundleCache } from './render-bundle-cache'
 import type { GpuScene, Rect, Texture } from './types'
@@ -171,7 +172,7 @@ export class WebGpuInteractiveShaders {
       this.hardwareLinearDisplayFilter = pipeline
     } catch (error) {
       this.hardwareLinearDisplayFilterFailed = true
-      console.warn('Hardware-linear display filter unavailable; using paired display filter', error)
+      reportOptionalRenderFallback('Hardware-linear display filter unavailable; using paired display filter', error)
     }
   }
 
@@ -307,8 +308,9 @@ export class WebGpuInteractiveShaders {
     noteDraw: (mode: number, draws: number, pixels: number) => void
     source: Texture
     adjust: ImageAdjust
+    encodedP3?: boolean
   }): Texture | undefined {
-    const { device, lost, disposed, textures, bindingCache, createFormat, destroy, noteDraw, source, adjust } = args
+    const { device, lost, disposed, textures, bindingCache, createFormat, destroy, noteDraw, source, adjust, encodedP3 } = args
     const program = this.imageAdjustPipeline
     if (!this.imageAdjustRequested || !program || lost || disposed ||
         !textures.has(source) || source.binaryCoverage || source.scalarCoverage ||
@@ -321,7 +323,10 @@ export class WebGpuInteractiveShaders {
         size: IMAGE_ADJUST_UNIFORM_BYTES,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       })
-      const uniformData = packImageAdjustUniforms(adjust, program.format === 'rgba32float')
+      // Encoded Display P3 float textures use the gamma 2.2 bookends, not the
+      // linear working-space core (which would overexpose midtones by ~113/255).
+      const linear = program.format === 'rgba32float' && !encodedP3
+      const uniformData = packImageAdjustUniforms(adjust, linear)
       device.queue.writeBuffer(this.imageAdjustUniform, 0, uniformData)
       const group = device.createBindGroup({
         layout: program.layout,

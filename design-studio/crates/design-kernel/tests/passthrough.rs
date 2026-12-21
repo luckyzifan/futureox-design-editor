@@ -140,7 +140,7 @@ fn only_the_first_visible_backdrop_effect_runs() {
         doc["nodes"]["b"]["effects"] =
             json!([{"kind":"background-blur","radius":0,"color":"#000000"},glass]);
         let zero = render(&doc, profile);
-        doc["nodes"]["b"]["effects"] = json!([]);
+        doc["nodes"]["b"]["effects"] = json!([glass]);
         assert_eq!(zero, render(&doc, profile));
     }
 }

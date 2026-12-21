@@ -1,8 +1,16 @@
-import { allParents, apply, contours, intersects, pointInContours, strokeWalks, vertexIndex, walkPoints, type ParentMap, type SceneEntry, type SpatialIndex } from './geometry'
+import { allParents, intersects, type ParentMap, type SceneEntry, type SpatialIndex } from './geometry'
 import type { Bounds, DesignDocument, Point } from './model'
 import { kernelSpatialDocument } from './kernel/picking'
 import { interactivePath, marqueeScope } from './selection-hierarchy'
 import { createMatchingKeyCache, matchingLayerKey } from './selection-queries'
+import {
+  areaConstraint,
+  entryBoundsOutline,
+  entryClipConstraints,
+  entryOutline,
+  outlineIntersectsConstraints,
+  type SelectionConstraint,
+} from './selection-region'
 
 export type MarqueeSelectionOptions = {
   deep: boolean
@@ -39,104 +47,33 @@ const insideBounds = (point: Point, bounds: Bounds) =>
   point.x >= bounds.x && point.y >= bounds.y &&
   point.x <= bounds.x + bounds.width && point.y <= bounds.y + bounds.height
 
-function segmentCrosses(a: Point, b: Point, c: Point, d: Point): boolean {
-  const orientation = (p: Point, q: Point, r: Point) => {
-    const value = (q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y)
-    return Math.abs(value) < 1e-9 ? 0 : value > 0 ? 1 : -1
-  }
-  const onSegment = (p: Point, q: Point, r: Point) =>
-    Math.min(p.x, r.x) - 1e-9 <= q.x && q.x <= Math.max(p.x, r.x) + 1e-9 &&
-    Math.min(p.y, r.y) - 1e-9 <= q.y && q.y <= Math.max(p.y, r.y) + 1e-9
-  const o1 = orientation(a, b, c), o2 = orientation(a, b, d),
-    o3 = orientation(c, d, a), o4 = orientation(c, d, b)
-  if (o1 !== o2 && o3 !== o4) return true
-  return o1 === 0 && onSegment(a, c, b) || o2 === 0 && onSegment(a, d, b) ||
-    o3 === 0 && onSegment(c, a, d) || o4 === 0 && onSegment(c, b, d)
+function marqueeIntersects(document: DesignDocument, entry: SceneEntry, area: Bounds,
+  parents: ParentMap, clipCache: Map<string, SelectionConstraint>, skipClip: boolean): boolean {
+  const outline = entryOutline(document, entry)
+  const clips = skipClip ? [] : entryClipConstraints(document, entry, parents, clipCache)
+  if (!outline && !clips.length) return intersects(entry.bounds, area)
+  return outlineIntersectsConstraints(outline ?? entryBoundsOutline(entry), [areaConstraint(area), ...clips])
 }
 
-/** A marquee outline is a list of independent subpaths. Open paths must not be
- * treated as a closed filled contour, and separate subpaths must not be bridged
- * into one polygon. Containers contribute their transformed oriented box so a
- * rotated frame is hit by its actual rectangle, not its larger AABB. */
-type MarqueeOutline = { loops: { points: Point[]; closed: boolean }[]; filled: boolean }
-
-function marqueeOutline(document: DesignDocument, entry: SceneEntry): MarqueeOutline | null {
-  const node = document.nodes[entry.id]
-  if (!node) return null
-  const container = node.kind === 'group' || node.kind === 'frame' || node.kind === 'section' ||
-    node.booleanOperation || node.component || node.instance || node.componentSet
-  if (container) {
-    // Unrotated containers keep the cheaper axis-aligned bounds path.
-    if (entry.matrix[1] === 0 && entry.matrix[2] === 0) return null
-    const corners = [
-      { x: 0, y: 0 }, { x: node.width, y: 0 },
-      { x: node.width, y: node.height }, { x: 0, y: node.height },
-    ].map(point => apply(entry.matrix, point))
-    return { loops: [{ points: corners, closed: true }], filled: true }
-  }
-  if (node.kind === 'line' && !node.network)
-    return {
-      loops: [{ points: [{ x: 0, y: 0 }, { x: node.width, y: node.height }].map(point => apply(entry.matrix, point)), closed: false }],
-      filled: false,
-    }
-  if (node.network) {
-    const vertices = vertexIndex(node.network)
-    const loops = strokeWalks(node.network).map(walk => ({
-      points: walkPoints(node.network!, walk, vertices).map(point => apply(entry.matrix, point)),
-      closed: walk.closed,
-    })).filter(loop => loop.points.length >= 2)
-    if (loops.length) {
-      return {
-        loops,
-        filled: node.fills.some(paint => paint.visible !== false && (paint.opacity ?? 1) > 0),
-      }
-    }
-  }
-  const loops = contours(node).map(points => ({ points: points.map(point => apply(entry.matrix, point)), closed: true }))
-  if (!loops.length) return null
-  return { loops, filled: node.fills.some(paint => paint.visible !== false && (paint.opacity ?? 1) > 0) }
-}
-
-function outlineIntersectsArea(outline: MarqueeOutline, area: Bounds): boolean {
-  const corners = [
-    { x: area.x, y: area.y }, { x: area.x + area.width, y: area.y },
-    { x: area.x + area.width, y: area.y + area.height }, { x: area.x, y: area.y + area.height },
-  ]
-  for (const loop of outline.loops) {
-    const points = loop.points
-    if (points.some(point => insideBounds(point, area))) return true
-    if (outline.filled && loop.closed && points.length >= 3 &&
-        corners.some(corner => pointInContours(corner, [points]))) return true
-    // A marquee wholly inside a hollow stroke-only shape must not select it:
-    // only actual path segments count for unfilled contours.
-    const edges = points.length === 2 ? 1 : loop.closed ? points.length : points.length - 1
-    for (let index = 0; index < edges; index++) {
-      const a = points[index], b = points[(index + 1) % points.length]
-      for (let edge = 0; edge < corners.length; edge++)
-        if (segmentCrosses(a, b, corners[edge], corners[(edge + 1) % corners.length])) return true
-    }
-  }
-  return false
-}
-
-function marqueeIntersects(document: DesignDocument, entry: SceneEntry, area: Bounds): boolean {
-  const outline = marqueeOutline(document, entry)
-  return outline ? outlineIntersectsArea(outline, area) : intersects(entry.bounds, area)
-}
-
-function marqueeContains(document: DesignDocument, entry: SceneEntry, area: Bounds): boolean {
-  const outline = marqueeOutline(document, entry)
-  return outline
+function marqueeContains(document: DesignDocument, entry: SceneEntry, area: Bounds,
+  parents: ParentMap, clipCache: Map<string, SelectionConstraint>, skipClip: boolean): boolean {
+  const outline = entryOutline(document, entry)
+  const inside = outline
     ? outline.loops.every(loop => loop.points.every(point => insideBounds(point, area)))
     : boundsInside(entry.bounds, area)
+  if (!inside) return false
+  const clips = skipClip ? [] : entryClipConstraints(document, entry, parents, clipCache)
+  if (!clips.length) return true
+  return outlineIntersectsConstraints(outline ?? entryBoundsOutline(entry), clips)
 }
 
 /** Toggle matching layers inside the marquee. Null means the selection has no
  * nested match, so the caller keeps the ordinary scoped marquee. */
 function matchingMarqueeSelection(document: DesignDocument, page: string,
   origin: readonly string[], entries: readonly SceneEntry[], area: Bounds,
-  options: MarqueeSelectionOptions, parents: ParentMap): string[] | null {
-  const cache = createMatchingKeyCache()
+  options: MarqueeSelectionOptions, parents: ParentMap,
+  skipClip: (entry: SceneEntry) => boolean = () => false): string[] | null {
+  const cache = createMatchingKeyCache(), clipCache = new Map<string, SelectionConstraint>()
   const keys = new Set<string>()
   for (const id of origin) {
     const key = matchingLayerKey(document, id, parents, cache)
@@ -149,7 +86,8 @@ function matchingMarqueeSelection(document: DesignDocument, page: string,
   const ignored = new Set(options.ignoreId ? interactivePath(document, page, options.ignoreId, false, parents) : [])
   const sameScope = originParents.size === 1 && entries.some(entry => {
     if (!originParents.has(entry.parent) || ignored.has(entry.id) || entry.locked) return false
-    if (!(options.contained ? marqueeContains(document, entry, area) : marqueeIntersects(document, entry, area))) return false
+    if (!(options.contained ? marqueeContains(document, entry, area, parents, clipCache, skipClip(entry))
+      : marqueeIntersects(document, entry, area, parents, clipCache, skipClip(entry)))) return false
     if (!interactivePath(document, page, entry.id, false, parents).length) return false
     // Same-name siblings still participate in the cross-frame matching rule.
     // A differently named sibling is an ordinary add/remove in this container.
@@ -161,7 +99,8 @@ function matchingMarqueeSelection(document: DesignDocument, page: string,
   const seen = new Set<string>()
   for (const entry of entries) {
     if (seen.has(entry.id) || ignored.has(entry.id) || entry.locked) continue
-    if (!(options.contained ? marqueeContains(document, entry, area) : marqueeIntersects(document, entry, area))) continue
+    if (!(options.contained ? marqueeContains(document, entry, area, parents, clipCache, skipClip(entry))
+      : marqueeIntersects(document, entry, area, parents, clipCache, skipClip(entry)))) continue
     if (!interactivePath(document, page, entry.id, false, parents).length) continue
     const key = matchingLayerKey(document, entry.id, parents, cache)
     if (!key || !keys.has(key)) continue
@@ -173,18 +112,23 @@ function matchingMarqueeSelection(document: DesignDocument, page: string,
   return [...origin.filter(id => !matches.has(id)), ...ids.filter(id => !selected.has(id))]
 }
 
-/** Use the existing world-space selection AABBs, including the presented
- * snapshot's exact curve bounds. This does not substitute hit halos, raster
- * pixels, clipping, or effect bounds for the editor's picking policy. */
+/** Use the existing world-space selection outlines, including the presented
+ * snapshot's exact curve bounds. Clipped-away geometry outside a `clip: true`
+ * ancestor does not select, while no hit halo, raster pixel or effect bound is
+ * substituted for the editor's picking policy. */
 export function canvasMarqueeSelection(document: DesignDocument, page: string,
   origin: readonly string[], entries: readonly SceneEntry[], area: Bounds,
   options: MarqueeSelectionOptions, parents: ParentMap = allParents(document)): string[] {
   // `entries` come from the presented scene, which resolves spatial poses.
   // Test the same projected geometry: the authored flat primitive is not the
   // visible 3D quad for a perspective tilt.
+  const authored = document
   document = kernelSpatialDocument(document)
+  const spatial = document !== authored
+  const skipClip = (entry: SceneEntry) => spatial &&
+    (!!authored.nodes[entry.id]?.spatial || entry.ancestors.some(id => !!authored.nodes[id]?.spatial))
   if (options.matching && !options.deep) {
-    const matched = matchingMarqueeSelection(document, page, origin, entries, area, options, parents)
+    const matched = matchingMarqueeSelection(document, page, origin, entries, area, options, parents, skipClip)
     if (matched !== null) return matched
   }
   const scopedFrame = !options.deep && options.scope && document.nodes[options.scope] ? options.scope : null
@@ -209,9 +153,11 @@ export function canvasMarqueeSelection(document: DesignDocument, page: string,
     while (parent && parent !== scope && openSections.has(parent)) parent = parents.get(parent)
     return parent === scope
   }
+  const clipCache = new Map<string, SelectionConstraint>()
   const candidates = entries.filter(entry => !ignored.has(entry.id) && !entry.locked && !openSections.has(entry.id) &&
     ((!options.topLevel && options.deep) || inScope(entry.id)) &&
-    (options.contained ? marqueeContains(document, entry, area) : marqueeIntersects(document, entry, area)) &&
+    (options.contained ? marqueeContains(document, entry, area, parents, clipCache, skipClip(entry))
+      : marqueeIntersects(document, entry, area, parents, clipCache, skipClip(entry))) &&
     interactivePath(document, page, entry.id, false, parents).length > 0)
   const ancestors = new Set(options.deep && !options.topLevel ? candidates.flatMap(entry => entry.ancestors) : [])
   const ids = candidates.filter(entry => !ancestors.has(entry.id)).map(entry => entry.id)

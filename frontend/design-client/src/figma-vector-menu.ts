@@ -6,6 +6,7 @@ import { lockedSelectionIds } from './canvas-menu-model'
 import { splitVectorPaths } from './vector-split-paths'
 import { kernelPrepareVectorOffset } from './kernel/picking'
 import { editableNetwork, editablePointNetwork } from './editable-network'
+import { pointNetworkPatch } from './vector-point-corners'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
 
 /** Commands in Figma's Vector menu that operate on the selected path. The
@@ -56,11 +57,12 @@ function degree(network: Network) {
 export function joinFigmaVectorEndpoints(editor: Editor): boolean {
   if (editor.state.tool !== 'vector') return false
   const node = vectorNode(editor)
-  if (!node?.network || node.vectorGeometry) return false
+  if (!node || (!node.network && !node.vectorGeometry?.cornerSource)) return false
   const selection = selectedVertices(editor)
   if (selection.length !== 2) return false
   const [first, second] = selection
-  const network = node.network
+  let network: Network
+  try { network = editablePointNetwork(node, false) } catch { return false }
   const degrees = degree(network)
   if (degrees.get(first) !== 1 || degrees.get(second) !== 1) return false
   const incident = (id: string) => network.edges.find(edge => edge.from === id || edge.to === id)
@@ -94,9 +96,7 @@ export function joinFigmaVectorEndpoints(editor: Editor): boolean {
   return editor.updatePointNetwork(node.id, joined, selection, '连接所选路径')
 }
 
-function smoothTargets(editor: Editor, node: DesignNode): string[] {
-  const network = node.network
-  if (!network) return []
+function smoothTargets(editor: Editor, network: Network): string[] {
   const chosen = selectedVertices(editor).filter(id => network.vertices.some(vertex => vertex.id === id))
   if (chosen.length) return chosen
   const degrees = degree(network)
@@ -143,18 +143,21 @@ function joinEndpoints(network: Network, first: string, second: string): boolean
 
 export function smoothJoinSelection(editor: Editor): boolean {
   const node = vectorNode(editor)
-  if (!node?.network) return false
+  if (!node || (!node.network && !node.vectorGeometry?.cornerSource)) return false
+  let source: Network
+  try { source = editablePointNetwork(node, false) } catch { return false }
   const chosen = selectedVertices(editor)
-  const network = structuredClone(node.network)
+  const network = structuredClone(source)
   if (chosen.length === 2) {
     if (!joinEndpoints(network, chosen[0], chosen[1])) return false
     return editor.updatePointNetwork(node.id, network, [], '平滑连接')
   }
-  const targets = smoothTargets(editor, node)
+  const targets = smoothTargets(editor, network)
   if (!targets.length || !changeCurveModes(network, targets, 'mirrored')) return false
   if (editor.state.tool === 'vector') return editor.updatePointNetwork(node.id, network, chosen, '平滑连接')
   const before = editor.state.doc
-  editor.update([node.id], draft => { draft.network = network }, '平滑连接')
+  const patch = pointNetworkPatch(node, network)
+  editor.update([node.id], draft => { Object.assign(draft, patch) }, '平滑连接')
   return editor.state.doc !== before
 }
 
@@ -166,7 +169,7 @@ function editableVectorEntry(editor: Editor): { node: DesignNode; network: Netwo
   if (ids.length !== 1) return
   const node = doc.nodes[ids[0]]
   if (!node || !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(node.kind)) return
-  if (node.kind === 'vector') return node.network ? { node, network: node.network } : undefined
+  if (node.kind === 'vector' && !node.network && !node.vectorGeometry?.cornerSource) return undefined
   try {
     const network = editablePointNetwork(node, false)
     return network.vertices.length ? { node, network } : undefined
@@ -199,6 +202,12 @@ export function deleteAndHealSelection(editor: Editor): boolean {
       ?? network.edges.find(edge => edge.to === id && !removed.has(edge.from))?.from
     if (next) reselect.add(next)
     network = deleteAndHealVertex(network, id)
+  }
+  if (!network.vertices.length) {
+    editor.removeNodes([node.id], '删除并修复')
+    if (editor.state.doc.nodes[node.id]) return false
+    editor.set({ editingVertex: null, editingVertices: [] })
+    return true
   }
   return editor.updatePointNetwork(node.id, network, [...reselect], '删除并修复')
 }
@@ -241,7 +250,7 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
   const { doc, page, editingVertex, editingVertices } = editor.state
   const parents = editor.parentMap(doc)
   const parentId = parents.get(node.id)
-  const { network: _network, ...properties } = node
+  const { network: _network, vectorGeometry: _vectorGeometry, ...properties } = node
   const pieces = paths.map((path, index) => {
     const bounds = networkBounds(path)
     const clone: DesignNode = structuredClone(properties)

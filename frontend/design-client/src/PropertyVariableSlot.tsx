@@ -62,10 +62,11 @@ export function formatBoundPropertyValue(node: DesignNode, path: string): string
 }
 
 /** Apply, switch, or clear one property binding from the inspector. */
-export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveField, applyLabel, boundPrefix, unbindLabel, searchLabel, filterLabel, listLabel, emptyLabel, children }: {
+export function PropertyVariableSlot({ editor, nodeId, path, additionalPaths, kinds, preserveField, applyLabel, boundPrefix, unbindLabel, searchLabel, filterLabel, listLabel, emptyLabel, children }: {
   editor: Editor
   nodeId: string
   path: string
+  additionalPaths?: readonly string[]
   kinds: readonly VariableKind[]
   preserveField?: boolean
   applyLabel: string
@@ -105,7 +106,8 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
   const doc = editor.state.doc
   const node = doc.nodes[nodeId]
   const system = doc.designSystem
-  const boundId = node?.bindings?.[path] || ''
+  const paths = additionalPaths?.length ? [path, ...additionalPaths] : [path]
+  const boundId = paths.map(id => node?.bindings?.[id] || '').find(Boolean) || ''
   const bound = boundId ? system?.variables[boundId] : undefined
   const kindsKey = kinds.join('\u0000')
   const catalog = variableCatalog(system)
@@ -126,8 +128,12 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
     editor.setTransientPreview(draft => {
       const target = draft.nodes[nodeId]
       if (!target || !draft.designSystem?.variables[id]) return
-      target.bindings = { ...target.bindings, [path]: id }
-      clearBindingOverride(draft, nodeId, path)
+      const bindings = { ...target.bindings }
+      for (const name of paths) {
+        bindings[name] = id
+        clearBindingOverride(draft, nodeId, name)
+      }
+      target.bindings = bindings
     })
   }
   const bind = (id: string) => {
@@ -135,8 +141,12 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
     editor.change('绑定变量', draft => {
       const target = draft.nodes[nodeId]
       if (!target) return
-      target.bindings = { ...target.bindings, [path]: id }
-      clearBindingOverride(draft, nodeId, path)
+      const bindings = { ...target.bindings }
+      for (const name of paths) {
+        bindings[name] = id
+        clearBindingOverride(draft, nodeId, name)
+      }
+      target.bindings = bindings
     })
     setOpen(false)
   }
@@ -144,9 +154,9 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
     editor.clearTransientPreview()
     editor.change('解除变量绑定', draft => {
       const target = draft.nodes[nodeId]
-      if (!target?.bindings?.[path]) return
+      if (!target?.bindings || !paths.some(name => target.bindings?.[name])) return
       const next = { ...target.bindings }
-      delete next[path]
+      for (const name of paths) delete next[name]
       if (Object.keys(next).length) target.bindings = next
       else delete target.bindings
     })

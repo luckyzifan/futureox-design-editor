@@ -138,22 +138,22 @@ export function PerspectiveVanishingPointHandle({ origin, screen, locale, onStar
 }
 
 export function SpatialCanvasControls({ pivot, screen, zoom, locale, onStart, vanishingPoint }: {
-  pivot: Point
-  screen: Point
+  pivot?: Point
+  screen?: Point
   zoom: number
   locale: InterfaceLocale
   onStart: (event: PointerEvent<SVGGElement>, handle: SpatialHandle) => void
   vanishingPoint?: Omit<VanishingPointControlProps, 'locale'>
 }) {
   const origin = locale === 'en' ? 'Move 3D origin' : '移动 3D 原点'
-  const anchor = (dx: number, dy: number) => ({ 'data-anchor-x': pivot.x + dx / zoom, 'data-anchor-y': pivot.y + dy / zoom })
+  const anchor = (dx: number, dy: number) => pivot ? { 'data-anchor-x': pivot.x + dx / zoom, 'data-anchor-y': pivot.y + dy / zoom } : {}
   // The controls are CSS-sized. Match the device grid while keeping the
   // authored pivot and drag calculations on the precise projected plane.
   const ratio = globalThis.devicePixelRatio || 1
-  const x = Math.round(screen.x * ratio) / ratio
-  const y = Math.round(screen.y * ratio) / ratio
+  const x = pivot && screen ? Math.round(screen.x * ratio) / ratio : 0
+  const y = pivot && screen ? Math.round(screen.y * ratio) / ratio : 0
   return <>
-    <g data-testid="spatial-transform-handles" shapeRendering="crispEdges" transform={`translate(${x} ${y})`}>
+    {pivot && screen && <g data-testid="spatial-transform-handles" shapeRendering="crispEdges" transform={`translate(${x} ${y})`}>
       {axes.map(({ axis, handle, x, y, cursor }) => {
         const label = handle === 'depth'
           ? (locale === 'en' ? 'Adjust Z depth' : '调整 Z 轴深度')
@@ -177,7 +177,7 @@ export function SpatialCanvasControls({ pivot, screen, zoom, locale, onStart, va
         <path d="M-8 0H8 M0 -8V8" stroke={SELECTION_BLUE} pointerEvents="none" />
         <title>{origin}</title>
       </g>
-    </g>
+    </g>}
     {vanishingPoint && <PerspectiveVanishingPointHandle {...vanishingPoint} locale={locale} />}
   </>
 }

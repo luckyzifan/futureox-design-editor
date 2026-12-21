@@ -705,7 +705,7 @@ export interface DesktopBridge {
   }): Promise<DesktopResult<DesktopFile>>
   /** Writes one validated panel export. The host chooses the dialog and extension. */
   exportProductFile?(request: {
-    kind: 'fd' | 'html-zip' | 'assets-zip' | 'pdf'
+    kind: 'fd' | 'html-zip' | 'tailwind-zip' | 'assets-zip' | 'pdf'
     filename: string
     bytes: Uint8Array
   }): Promise<DesktopResult<{ displayName: string }>>

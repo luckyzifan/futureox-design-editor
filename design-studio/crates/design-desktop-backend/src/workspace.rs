@@ -353,7 +353,7 @@ fn conflict() -> BackendError {
     )
 }
 mod identity;
-use identity::{validate_id, validate_mutation, validate_revision};
+use identity::{validate_id, validate_mutation, validate_node_id, validate_revision};
 
 fn now() -> Result<i64> {
     SystemTime::now()

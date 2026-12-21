@@ -10,25 +10,16 @@ import {
 } from './design-system'
 import { defaultTextStyle, uid, type DesignDocument, type DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
+import {
+  applySharedStyleInDraft,
+  compatibleSharedStyle as compatibleStyle,
+  detachSharedStyleFieldInDraft,
+  type SharedStyleField,
+  type SharedStyleRecord as StyleRecord,
+} from './shared-style-apply'
 
-export type SharedStyleField = 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'
-
-type StyleRecord = NonNullable<DesignDocument['designSystem']>['styles'][string]
-
-function compatibleStyle(field: SharedStyleField, style: StyleRecord): boolean {
-  if (field === 'fills') {
-    return style.kind === 'paint' && (Array.isArray(style.value) && style.value.length > 0 || !style.strokes?.length)
-  }
-  if (field === 'strokes') {
-    // Figma paint styles carry one palette and can be applied to either a fill
-    // or a border. A Sketch layer style may additionally carry full strokes.
-    return style.kind === 'paint' &&
-      ((style.strokes?.length ?? 0) > 0 || (Array.isArray(style.value) && style.value.length > 0))
-  }
-  if (field === 'textStyle') return style.kind === 'text'
-  if (field === 'layoutGrids') return style.kind === 'grid'
-  return style.kind === 'effect'
-}
+export { detachSharedStyleFieldInDraft } from './shared-style-apply'
+export type { SharedStyleField } from './shared-style-apply'
 
 function styleSwatchColor(field: SharedStyleField, style: StyleRecord, doc?: DesignDocument): string | undefined {
   return resolveStylePreviewColor(doc?.designSystem, style, field)
@@ -57,23 +48,42 @@ function jsonClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
-/** Drop one resolved style reference inside an existing draft edit. Local
- * edits made while a Figma style is linked must detach that field in the same
- * undo step; otherwise the kernel re-applies the style and the edit appears to
- * bounce back after commit (#2622). */
-export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedStyleField) {
-  if (!target.styleRefs?.[field]) return false
-  delete target.styleRefs[field]
-  if (field === 'fills') delete target.sketchLayerStyleOverridden
-  if (!Object.keys(target.styleRefs).length) delete target.styleRefs
-  return true
+function strokePaletteBindings(current: DesignNode) {
+  if (!current.bindings) return undefined
+  const out: Record<string, string> = {}
+  for (const [path, id] of Object.entries(current.bindings)) {
+    if (!path.startsWith('strokes.')) continue
+    const parts = path.split('.')
+    if (parts.length < 4 || parts[2] !== 'paint') continue
+    out[`fills.${parts[1]}.${parts.slice(3).join('.')}`] = id
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function clearStyleRefs(refs: Record<string, string>, styleId: string): string[] {
+  const removed: string[] = []
+  for (const [refField, refId] of Object.entries(refs)) {
+    if (refId !== styleId) continue
+    delete refs[refField]
+    removed.push(refField)
+  }
+  return removed
 }
 
 function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: string): StyleRecord {
+  if (field === 'strokes') {
+    const bindings = strokePaletteBindings(current)
+    const withBindings = bindings ? { bindings } : {}
+    return {
+      name,
+      kind: 'paint',
+      value: jsonClone(current.strokes.map(item => item.paint)),
+      ...withBindings,
+    }
+  }
   const bindings = captureNodeStyleBindings(field, current)
   const withBindings = bindings ? { bindings } : {}
   if (field === 'fills') return { name, kind: 'paint', value: jsonClone(current.fills), ...withBindings }
-  if (field === 'strokes') return { name, kind: 'paint', value: [], strokes: jsonClone(current.strokes), ...withBindings }
   if (field === 'textStyle') {
     const {
       align: _align,
@@ -142,14 +152,17 @@ export function FigmaLinkedStyleBadge({ editor, node, field, onOpen }: {
   )
 }
 
-export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = false }: {
+export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, field, inlineBadge = false }: {
   editor: Editor
-  node: DesignNode
+  node?: DesignNode
+  nodes?: DesignNode[]
   field: SharedStyleField
   inlineBadge?: boolean
 }) {
   const { locale } = usePropertyText()
   const en = locale === 'en'
+  const targets = nodes ?? (providedNode ? [providedNode] : [])
+  const node = targets[0]
   const controlRef = useRef<HTMLSpanElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
@@ -165,12 +178,14 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
   const styles = doc.designSystem?.styles ?? {}
   const variables = doc.designSystem?.variables ?? {}
   const collections = doc.designSystem?.collections ?? {}
-  const linkedId = node.styleRefs?.[field]
+  const firstLinked = node?.styleRefs?.[field]
+  const linkedId = firstLinked && targets.every(target => target.styleRefs?.[field] === firstLinked)
+    ? firstLinked : undefined
   const linkedStyle = linkedId ? styles[linkedId] : undefined
   const [zhTitle, enTitle] = fieldLabels[field]
   const label = en ? enTitle : zhTitle
 
-  const canCreateFromNode = field === 'textStyle'
+  const canCreateFromNode = !!node && (field === 'textStyle'
     ? node.kind === 'text'
     : field === 'fills'
       ? node.fills.length > 0
@@ -178,7 +193,7 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
         ? node.strokes.length > 0
         : field === 'layoutGrids'
           ? (node.layoutGrids?.length ?? 0) > 0 || !!node.layoutGrid
-          : node.effects.length > 0
+          : node.effects.length > 0)
 
   const compatible = Object.entries(styles).filter(([, style]) =>
     compatibleStyle(field, style) && style.name.toLowerCase().includes(search.trim().toLowerCase()),
@@ -248,40 +263,33 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
 
   useEffect(() => () => { editor.clearTransientPreview() }, [editor])
 
+  const targetIds = targets.filter(target => !target.locked).map(target => target.id)
+
   const previewStyle = (styleId: string | null) => {
     if (!styleId) {
       editor.clearTransientPreview()
       return
     }
     editor.setTransientPreview(draft => {
-      const target = draft.nodes[node.id]
-      const style = draft.designSystem?.styles[styleId]
-      if (!target || !style || !compatibleStyle(field, style)) return
-      if (field === 'textStyle' && target.kind !== 'text') return
-      if (field === 'layoutGrids' && target.kind !== 'frame') return
-      target.styleRefs = { ...target.styleRefs, [field]: styleId }
-      if (field === 'fills') delete target.sketchLayerStyleOverridden
-      if (field === 'layoutGrids') delete target.layoutGrid
+      for (const id of targetIds) applySharedStyleInDraft(draft, id, field, styleId)
     })
   }
 
   const applyStyle = (styleId: string) => {
     editor.clearTransientPreview()
     editor.change('应用共享样式', draft => {
-      const target = draft.nodes[node.id]
-      const style = draft.designSystem?.styles[styleId]
-      if (!target || !style || !compatibleStyle(field, style)) return
-      if (field === 'textStyle' && target.kind !== 'text') return
-      if (field === 'layoutGrids' && target.kind !== 'frame') return
-      target.styleRefs = { ...target.styleRefs, [field]: styleId }
-      if (field === 'fills') delete target.sketchLayerStyleOverridden
-      if (field === 'layoutGrids') delete target.layoutGrid
+      for (const id of targetIds) applySharedStyleInDraft(draft, id, field, styleId)
     })
     setOpen(false)
   }
 
   const detachStyle = () => {
-    detachSharedStyleField(editor, node.id, field)
+    editor.change('解除共享样式', draft => {
+      for (const id of targets.map(target => target.id)) {
+        const target = draft.nodes[id]
+        if (target) detachSharedStyleFieldInDraft(target, field)
+      }
+    })
     setOpen(false)
   }
 
@@ -296,25 +304,19 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
   }
 
   const updateFromSelection = (styleId: string) => {
-    if (!canCreateFromNode) return
+    if (!canCreateFromNode || !node) return
     const current = editor.state.doc.nodes[node.id]
     if (!current) return
     editor.change('更新共享样式', draft => {
       const existing = draft.designSystem?.styles[styleId]
       if (!existing) return
       const next = captureStyleRecord(field, current, existing.name)
+      // Field-scoped update: only this field's palette (and its bindings) is
+      // replaced; unrelated carried strokes/effects stay untouched.
       existing.value = next.value
-      if (field === 'strokes') existing.strokes = next.strokes
-      if (field === 'fills' && (current.strokes.length || current.effects.length)) {
-        existing.strokes = jsonClone(current.strokes)
-        existing.effects = jsonClone(current.effects)
-      }
-      const nextBindings = captureNodeStyleBindings(
-        field,
-        current,
-        field === 'fills' && (current.strokes.length > 0 || current.effects.length > 0),
-      )
-      if (nextBindings) existing.bindings = nextBindings
+      delete existing.strokes
+      delete existing.effects
+      if (next.bindings) existing.bindings = next.bindings
       else delete existing.bindings
     })
   }
@@ -324,22 +326,27 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
       if (!draft.designSystem?.styles[styleId]) return
       delete draft.designSystem.styles[styleId]
       for (const candidate of Object.values(draft.nodes)) {
-        if (!candidate.styleRefs) continue
-        let changed = false
-        for (const [refField, refId] of Object.entries(candidate.styleRefs)) {
-          if (refId === styleId) {
-            delete candidate.styleRefs[refField]
-            if (refField === 'fills') delete candidate.sketchLayerStyleOverridden
-            changed = true
-          }
+        if (candidate.styleRefs) {
+          const removed = clearStyleRefs(candidate.styleRefs, styleId)
+          if (removed.includes('fills')) delete candidate.sketchLayerStyleOverridden
+          if (!Object.keys(candidate.styleRefs).length) delete candidate.styleRefs
         }
-        if (changed && !Object.keys(candidate.styleRefs).length) delete candidate.styleRefs
+        const overrides = candidate.instance?.overrides
+        if (!overrides) continue
+        for (const [overrideKey, fields] of Object.entries(overrides)) {
+          const refs = fields.styleRefs
+          if (!refs || typeof refs !== 'object' || Array.isArray(refs)) continue
+          clearStyleRefs(refs as Record<string, string>, styleId)
+          if (!Object.keys(refs).length) delete fields.styleRefs
+          if (!Object.keys(fields).length) delete overrides[overrideKey]
+        }
       }
     })
     if (renamingId === styleId) setRenamingId(null)
   }
 
   const createAndLink = () => {
+    if (!node) return
     const trimmed = newName.trim() || `${node.name || 'Style'} ${en ? enTitle.replace(/s$/, '') : zhTitle}`
     if (!canCreateFromNode || trimmed.length > 512) return
     const current = editor.state.doc.nodes[node.id]
@@ -347,19 +354,12 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
     const styleId = uid()
     const style = captureStyleRecord(field, current, trimmed)
     editor.change('创建并应用共享样式', draft => {
-      const target = draft.nodes[node.id]
-      if (!target) return
       const sys = (draft.designSystem ??= emptySystem())
       sys.styles[styleId] = style
       draft.schemaVersion = Math.max(field === 'strokes' || field === 'layoutGrids' ? 12 : 4, draft.schemaVersion) as DesignDocument['schemaVersion']
-      target.styleRefs = { ...target.styleRefs, [field]: styleId }
-      if (style.bindings && target.bindings) {
-        // Move captured bindings onto the shared style so future mode or style edits drive this layer.
-        for (const path of Object.keys(style.bindings)) delete target.bindings[path]
-        if (!Object.keys(target.bindings).length) delete target.bindings
-      }
-      if (field === 'fills') delete target.sketchLayerStyleOverridden
-      if (field === 'layoutGrids') delete target.layoutGrid
+      // Move captured bindings onto the shared style so future mode or style
+      // edits drive this layer, and clear conflicting literal overrides.
+      for (const id of targetIds) applySharedStyleInDraft(draft, id, field, styleId)
     })
     setNewName('')
     setOpen(false)
@@ -380,9 +380,10 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
     })
   }
 
+  if (!node) return null
   return (
     <span ref={controlRef} className="figma-shared-style-control">
-      {(inlineBadge || linkedStyle) &&
+      {(inlineBadge || linkedStyle) && node && targets.length === 1 &&
         <FigmaLinkedStyleBadge editor={editor} node={node} field={field} onOpen={() => setOpen(value => !value)} />}
       <button
         ref={triggerRef}
@@ -393,7 +394,7 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
         title={label}
         aria-haspopup="dialog"
         aria-expanded={open}
-        disabled={editor.state.busy || editor.interactionActive || node.locked}
+        disabled={editor.state.busy || editor.interactionActive || targets.some(target => target.locked)}
         onClick={() => setOpen(value => !value)}
       >
         <FourDotIcon />
@@ -575,4 +576,13 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
       )}
     </span>
   )
+}
+
+export function FigmaMultiSharedStylePicker({ editor, nodes, field, inlineBadge = false }: {
+  editor: Editor
+  nodes: DesignNode[]
+  field: SharedStyleField
+  inlineBadge?: boolean
+}) {
+  return <FigmaSharedStylePicker editor={editor} nodes={nodes} field={field} inlineBadge={inlineBadge} />
 }

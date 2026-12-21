@@ -18,7 +18,7 @@ import {
   needsLossyWebpTranscode,
   transcodePngBlob,
 } from './export-transcode'
-import { filename } from './export-names'
+import { exportFileName, uniqueExportPath } from './export-names'
 import { layerExportEncoder } from './layer-export-choices'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import type { DesignDocument, ExportSetting } from './model'
@@ -34,6 +34,7 @@ const MIME_BY_EXT: Record<string, string> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   webp: 'image/webp',
+  avif: 'image/avif',
   svg: 'image/svg+xml',
   pdf: 'application/pdf',
   tiff: 'image/tiff',
@@ -41,16 +42,7 @@ const MIME_BY_EXT: Record<string, string> = {
 }
 
 function uniqueFilename(base: string, ext: string, used: Set<string>): string {
-  const cleanStem = filename(base || 'layer')
-  const cleanExt = ext.replace(/^\./, '').toLowerCase() || 'png'
-  let candidate = `${cleanStem}.${cleanExt}`
-  let counter = 2
-  while (used.has(candidate.toLowerCase())) {
-    candidate = `${cleanStem}-${counter}.${cleanExt}`
-    counter++
-  }
-  used.add(candidate.toLowerCase())
-  return candidate
+  return uniqueExportPath(exportFileName(base || 'layer', ext || 'png'), used)
 }
 
 /** Generate export files for dragging one or more layers from the Layer List
@@ -128,7 +120,10 @@ export async function buildLayerDragExportFiles(
       } : undefined)
       let blob = asset.blob
       if (customPng || customJpeg || customWebp) {
-        const transcoded = await transcodePngBlob(asset.blob, format as 'png' | 'jpeg' | 'webp', scale, rasterOpts)
+        const transcoded = await transcodePngBlob(asset.blob, format as 'png' | 'jpeg' | 'webp', scale, {
+          ...rasterOpts,
+          colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+        })
         blob = transcoded.blob
       }
       const bytes = await readBlobBytes(blob)
@@ -155,7 +150,7 @@ export async function buildPreviewDragExportFile(
   target: ExportTarget,
   options: {
     name: string
-    format: 'png' | 'jpeg' | 'webp' | 'svg' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
+    format: 'png' | 'jpeg' | 'webp' | 'avif' | 'svg' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
     scale: number
     colorOutput?: import('./color').ColorOutput
     quality?: number
@@ -179,7 +174,10 @@ export async function buildPreviewDragExportFile(
   const asset = await exportImage(doc, pageId, renderFormat, options.scale, options.colorOutput, undefined, target)
   let blob = asset.blob
   if (customPng || customJpeg || customWebp) {
-    blob = (await transcodePngBlob(asset.blob, format as 'png' | 'jpeg' | 'webp', options.scale, rasterOpts)).blob
+    blob = (await transcodePngBlob(asset.blob, format as 'png' | 'jpeg' | 'webp', options.scale, {
+      ...rasterOpts,
+      colorSpace: options.colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+    })).blob
   }
   const bytes = await readBlobBytes(blob)
   const ext = format === 'jpeg' ? 'jpg' : format === 'pdf-vector' ? 'pdf' : format

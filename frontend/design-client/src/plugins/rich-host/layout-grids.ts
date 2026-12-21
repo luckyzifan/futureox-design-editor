@@ -1,5 +1,5 @@
 import type { LayoutGrid } from '../../model'
-import { figmaColorToHex, hexToFigmaColor } from './colors'
+import { figmaColorToOpaqueColor, hexToFigmaColor, type FigmaColorSpace } from './colors'
 import type { StoredFigmaLayoutGrid } from './plugin-data'
 
 const toDocumentAxis = (pattern: StoredFigmaLayoutGrid['pattern']): LayoutGrid['axis'] =>
@@ -28,18 +28,18 @@ const toFigmaAlignment = (alignment: LayoutGrid['alignment'] | undefined): NonNu
 
 /** Figma plugin LayoutGrid -> kernel document LayoutGrid. The caller has already
  * validated the bounded Figma values. Uniform GRID uses count 0 and a section size. */
-export function figmaLayoutGridToDocument(grid: StoredFigmaLayoutGrid): LayoutGrid {
+export function figmaLayoutGridToDocument(grid: StoredFigmaLayoutGrid, colorSpace: FigmaColorSpace = 'srgb'): LayoutGrid {
   const axis = toDocumentAxis(grid.pattern)
   const uniform = axis === 'uniform'
   const parsed = grid.color
-    ? figmaColorToHex(grid.color)
-    : { hex: '#ff0000', alpha: 0.1, r: 1, g: 0, b: 0 }
+    ? figmaColorToOpaqueColor(grid.color, colorSpace)
+    : { color: '#ff0000', alpha: 0.1, r: 1, g: 0, b: 0 }
   return {
     axis,
     count: uniform ? 0 : grid.count ?? 0,
     gutter: uniform ? 0 : grid.gutterSize ?? 0,
     margin: uniform ? 0 : grid.offset ?? 0,
-    color: parsed.hex,
+    color: parsed.color,
     opacity: parsed.alpha,
     visible: grid.visible ?? true,
     alignment: toDocumentAlignment(grid.alignment),
@@ -47,14 +47,14 @@ export function figmaLayoutGridToDocument(grid: StoredFigmaLayoutGrid): LayoutGr
   }
 }
 
-export function figmaLayoutGridsToDocument(grids: readonly StoredFigmaLayoutGrid[]): LayoutGrid[] {
-  return grids.map(figmaLayoutGridToDocument)
+export function figmaLayoutGridsToDocument(grids: readonly StoredFigmaLayoutGrid[], colorSpace: FigmaColorSpace = 'srgb'): LayoutGrid[] {
+  return grids.map(grid => figmaLayoutGridToDocument(grid, colorSpace))
 }
 
 /** Kernel document LayoutGrid -> Figma plugin LayoutGrid for style and node reads. */
-export function documentLayoutGridToFigma(grid: LayoutGrid): StoredFigmaLayoutGrid {
+export function documentLayoutGridToFigma(grid: LayoutGrid, colorSpace: FigmaColorSpace = 'srgb'): StoredFigmaLayoutGrid {
   const uniform = grid.axis === 'uniform'
-  const color = hexToFigmaColor(grid.color)
+  const color = hexToFigmaColor(grid.color, colorSpace)
   const alpha = Math.max(0, Math.min(1, (color.a ?? 1) * grid.opacity))
   return {
     pattern: toFigmaPattern(grid.axis),
@@ -68,6 +68,6 @@ export function documentLayoutGridToFigma(grid: LayoutGrid): StoredFigmaLayoutGr
   }
 }
 
-export function documentLayoutGridsToFigma(grids: readonly LayoutGrid[]): StoredFigmaLayoutGrid[] {
-  return grids.map(documentLayoutGridToFigma)
+export function documentLayoutGridsToFigma(grids: readonly LayoutGrid[], colorSpace: FigmaColorSpace = 'srgb'): StoredFigmaLayoutGrid[] {
+  return grids.map(grid => documentLayoutGridToFigma(grid, colorSpace))
 }

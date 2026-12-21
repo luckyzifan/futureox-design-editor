@@ -3,7 +3,8 @@ import { Editor } from './engine'
 import { blank, defaultTextStyle, node } from './model'
 import { dispatchEditorShortcut } from './editor-shortcuts'
 import { resolveShortcut, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
-import { commitFigmaTextCommand } from './figma-text-shortcuts'
+import { commitFigmaTextCommand, commitListIndent } from './figma-text-shortcuts'
+import { replaceTextRange } from './text'
 import { validate_document_json } from './generated/design-kernel/design_kernel'
 
 const mac: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma', keyboardLayout: 'us-qwerty' }
@@ -175,6 +176,20 @@ test('one paragraph can become a numbered list without changing the other paragr
   expect(node.textStyle?.list).toBeUndefined()
   expect(node.textRuns?.some(run => run.paragraph?.list === 'ordered' && run.start === 6)).toBe(true)
   expect(node.textRuns?.some(run => run.start < 6 && run.paragraph?.list === 'ordered')).toBeFalsy()
+})
+
+test('paragraph list marker and indent survive deleting the first character (#4453)', () => {
+  const { editor, layer } = textDoc('Alpha\nBeta')
+  expect(commitFigmaTextCommand(editor, layer.id, 'text-bullet-list', [6, 10])).toBe(true)
+  expect(commitListIndent(editor, layer.id, [6, 10], 1)).toBe(true)
+  const before = editor.state.doc.nodes[layer.id]
+  expect(before.textRuns?.filter(run => run.start < 10 && run.end > 6).every(run => run.paragraph?.list === 'bullet' && run.paragraph?.listLevel === 1)).toBe(true)
+  editor.update([layer.id], node => { replaceTextRange(node, 6, 7, '') }, '删除列表首字')
+  const after = editor.state.doc.nodes[layer.id]
+  expect(after.text).toBe('Alpha\neta')
+  const paragraphRuns = after.textRuns?.filter(run => run.start < after.text.length && run.end > 6) ?? []
+  expect(paragraphRuns.length).toBeGreaterThan(0)
+  expect(paragraphRuns.every(run => run.paragraph?.list === 'bullet' && run.paragraph?.listLevel === 1)).toBe(true)
 })
 
 test('a second list shortcut removes the list for the whole layer and for a partial range', () => {

@@ -44,19 +44,32 @@ const REFUSALS: readonly RefusalText[] = [
     en: () => 'Cannot export native .fig: the document uses editable Sketch data bindings or datasets, which .fig cannot express. Keep the native .fd file, or remove the bindings and try again.',
   },
   {
-    match: /FIG export cannot preserve populated slot contents on instance `([^`]+)`/,
-    zh: m => `无法导出原生 .fig：实例 ${m[1]} 的插槽里有已填充内容，而 .fig 无法保留这些覆盖。请保留 .fd 原生文件，或清空该实例的插槽覆盖后重试。`,
-    en: m => `Cannot export native .fig: instance ${m[1]} has populated slot contents that .fig cannot preserve. Keep the native .fd file, or clear that instance’s slot overrides and try again.`,
+    match: /FIG export cannot preserve populated slot contents(?: on instance `([^`]+)`)?/,
+    zh: m => m[1]
+      ? `无法导出原生 .fig：实例 ${m[1]} 的插槽里有已填充内容，而 .fig 无法保留这些覆盖。请保留 .fd 原生文件，清空该实例的插槽覆盖，或选择「丢弃后继续导出」在副本中去掉这些插槽内容。`
+      : '无法导出原生 .fig：实例的插槽里有已填充内容，而 .fig 无法保留这些覆盖。请保留 .fd 原生文件，清空插槽覆盖，或选择「丢弃后继续导出」在副本中去掉这些插槽内容。',
+    en: m => m[1]
+      ? `Cannot export native .fig: instance ${m[1]} has populated slot contents that .fig cannot preserve. Keep the native .fd file, clear that instance’s slot overrides, or choose “Discard and continue exporting” to drop those slot contents from the copy.`
+      : 'Cannot export native .fig: an instance has populated slot contents that .fig cannot preserve. Keep the native .fd file, clear the slot overrides, or choose “Discard and continue exporting” to drop those slot contents from the copy.',
   },
   {
-    match: /FIG export cannot preserve editable connector/,
-    zh: () => '无法导出原生 .fig：文档里有可编辑连接线，而 .fig 不能保留连接线的可编辑关系。请保留 .fd 原生文件，或移除连接线后重试。',
-    en: () => 'Cannot export native .fig: the document contains editable connectors whose editable relationship .fig cannot preserve. Keep the native .fd file, or remove the connectors and try again.',
+    match: /FIG export cannot preserve editable connectors?/,
+    zh: () => '无法导出原生 .fig：文档里有可编辑连接线，而 .fig 不能保留连接线的可编辑关系。请保留 .fd 原生文件，移除连接线后重试，或选择「丢弃后继续导出」在副本中去掉连接线。',
+    en: () => 'Cannot export native .fig: the document contains editable connectors whose editable relationship .fig cannot preserve. Keep the native .fd file, remove the connectors and try again, or choose “Discard and continue exporting” to drop the connectors from the copy.',
   },
   {
-    match: /FIG export cannot preserve (?:editable vector brush|path text|repeat group) on layer `([^`]+)`/,
-    zh: m => `无法导出原生 .fig：图层 ${m[1]} 含有 .fig 无法保留的可编辑内容（矢量画笔、路径文字或重复组）。请保留 .fd 原生文件，或先移除该内容后重试。`,
-    en: m => `Cannot export native .fig: layer ${m[1]} contains editable content (vector brush, path text or repeat group) that .fig cannot preserve. Keep the native .fd file, or remove that content and try again.`,
+    match: /FIG export cannot preserve (?:editable vector brush|path text|repeat group)(?: on layer `([^`]+)`)?/,
+    zh: m => m[1]
+      ? `无法导出原生 .fig：图层 ${m[1]} 含有 .fig 无法保留的可编辑内容（矢量画笔、路径文字或重复组）。请保留 .fd 原生文件，先移除该内容后重试，或选择「丢弃后继续导出」在副本中去掉该内容。`
+      : '无法导出原生 .fig：文档含有 .fig 无法保留的可编辑内容（矢量画笔、路径文字或重复组）。请保留 .fd 原生文件，先移除该内容后重试，或选择「丢弃后继续导出」在副本中去掉该内容。',
+    en: m => m[1]
+      ? `Cannot export native .fig: layer ${m[1]} contains editable content (vector brush, path text or repeat group) that .fig cannot preserve. Keep the native .fd file, remove that content and try again, or choose “Discard and continue exporting” to drop it from the copy.`
+      : 'Cannot export native .fig: the document contains editable content (vector brush, path text or repeat group) that .fig cannot preserve. Keep the native .fd file, remove that content and try again, or choose “Discard and continue exporting” to drop it from the copy.',
+  },
+  {
+    match: /FIG export cannot preserve whiteboard(?: ([A-Za-z0-9_-]+))? content/,
+    zh: m => `无法导出原生 .fig：文档包含白板内容${m[1] ? `（${m[1]}）` : ''}，而 .fig 无法保留便签、代码块、表格或白板图形。请保留 .fd 原生文件，或选择「丢弃后继续导出」把这些白板内容从副本中去掉。`,
+    en: m => `Cannot export native .fig: the document contains whiteboard content${m[1] ? ` (${m[1]})` : ''}, and .fig cannot preserve sticky notes, code blocks, tables, or whiteboard shapes. Keep the native .fd file, or choose “Discard and continue exporting” to drop that whiteboard content from the copy.`,
   },
   {
     match: /FIG export cannot preserve (?:editable cut corner styles|editable Sketch gradient interpolation|Sketch corner settings)/,
@@ -74,9 +87,9 @@ const REFUSALS: readonly RefusalText[] = [
     en: () => 'Cannot export native .fig: vector stroke markers or network faces in this document cannot be written to .fig (for example start/end markers on a branched or closed path, round/square caps, or a network with every fill face cleared). Keep the native .fd file, or adjust those vector properties and try again.',
   },
   {
-    match: /FIG export cannot preserve (?:prototype expression|prototype guard: .+|this prototype end action|this key(?: trigger without a key)?|a key trigger without a key|[a-z][a-z0-9-]* trigger|[a-z][a-z0-9-]* prototype action)/,
-    zh: () => '无法导出原生 .fig：文档里的原型交互包含 .fig 无法写入的动作、触发条件或表达式。请保留 .fd 原生文件，或简化该原型交互后重试。',
-    en: () => 'Cannot export native .fig: a prototype interaction uses an action, trigger or expression that .fig cannot write. Keep the native .fd file, or simplify that prototype interaction and try again.',
+    match: /FIG export cannot preserve (?:prototype (?:expression|action|easing|transition)|prototype guard: .+|this prototype end action|this key(?: trigger without a key)?|a key trigger without a key|[a-z][a-z0-9-]* (?:trigger|prototype (?:action|easing|transition)))/,
+    zh: () => '无法导出原生 .fig：文档里的原型交互包含 .fig 无法写入的动作、缓动、触发条件或表达式。请保留 .fd 原生文件，简化该原型交互后重试，或选择「丢弃后继续导出」在兼容副本中去掉这些原型设置。',
+    en: () => 'Cannot export native .fig: a prototype interaction uses an action, easing, trigger or expression that .fig cannot write. Keep the native .fd file, simplify that prototype interaction and try again, or choose “Discard and continue exporting” to drop those prototype settings from the compatibility copy.',
   },
   {
     match: /FIG export cannot preserve (?:a video paint|gradient spreadMethod)/,
@@ -158,13 +171,13 @@ const REFUSALS: readonly RefusalText[] = [
 const CATCH_ALL_REFUSALS: readonly RefusalText[] = [
   {
     match: /FIG export cannot preserve (.+)/,
-    zh: m => `无法导出原生 .fig：文档包含 .fig 无法保留的内容（${m[1].replace(/[;.]$/, '')}）。请保留 .fd 原生文件，或先移除该内容后重试。`,
-    en: m => `Cannot export native .fig: the document contains ${m[1].replace(/[;.]$/, '')}, which .fig cannot preserve. Keep the native .fd file, or remove that content and try again.`,
+    zh: m => `无法导出原生 .fig：文档包含 .fig 无法保留的内容（${m[1].replace(/[;.]$/, '')}）。请保留 .fd 原生文件，或先移除该内容后重试；若界面提供「丢弃后继续导出」，也可在兼容副本中去掉该内容。`,
+    en: m => `Cannot export native .fig: the document contains ${m[1].replace(/[;.]$/, '')}, which .fig cannot preserve. Keep the native .fd file, or remove that content and try again; when offered, choose “Discard and continue exporting” to drop it from the compatibility copy.`,
   },
   {
     match: /FIG cannot preserve (.+)/,
-    zh: m => `无法导出原生 .fig：文档包含 .fig 无法保留的内容（${m[1].replace(/[;.]$/, '')}）。请保留 .fd 原生文件，或先移除该内容后重试。`,
-    en: m => `Cannot export native .fig: the document contains ${m[1].replace(/[;.]$/, '')}, which .fig cannot preserve. Keep the native .fd file, or remove that content and try again.`,
+    zh: m => `无法导出原生 .fig：文档包含 .fig 无法保留的内容（${m[1].replace(/[;.]$/, '')}）。请保留 .fd 原生文件，或先移除该内容后重试；若界面提供「丢弃后继续导出」，也可在兼容副本中去掉该内容。`,
+    en: m => `Cannot export native .fig: the document contains ${m[1].replace(/[;.]$/, '')}, which .fig cannot preserve. Keep the native .fd file, or remove that content and try again; when offered, choose “Discard and continue exporting” to drop it from the compatibility copy.`,
   },
 ]
 
@@ -175,6 +188,12 @@ const DISCARDABLE: readonly RegExp[] = [
   /FIG export cannot preserve set-visibility prototype action/,
   /FIG export cannot preserve a painted or hidden Sketch outline mask/,
   /FIG cannot locate component override/,
+  /FIG export cannot preserve populated slot contents/,
+  /FIG export cannot preserve editable connectors?/,
+  /FIG export cannot preserve (?:editable vector brush|path text|repeat group)/,
+  /FIG export cannot preserve whiteboard(?: [A-Za-z0-9_-]+)? content/,
+  /FIG export cannot preserve (?:this |[a-z][a-z0-9-]* )?prototype (?:action|easing|transition)/,
+  /FIG export cannot preserve (?:[a-z][a-z0-9-]* )?(?:overlay|easing) (?:prototype )?(?:action|position|settings|transition)/,
 ]
 
 /** True when the caller may offer “discard and continue exporting” for this

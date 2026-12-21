@@ -1,11 +1,12 @@
 import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-data-contract'
 import { graphemeBoundaryChecker } from './intl-text'
+import { validOpenTypeFeature } from './opentype-features'
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { immutableDocument } from './immutable-document'
 import { validSharedCorners } from './sketch-shared-corners'
-import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema42Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
-export { GRADIENT_SPREAD_SCHEMA, hasSchema38Features, hasSchema42Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
+import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema42Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
+export { GRADIENT_SPREAD_SCHEMA, hasSchema38Features, hasSchema42Features, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes } from './schema-features'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
 import { hasLogic, validateLogicActions } from './prototype-logic'
 import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
@@ -968,7 +969,7 @@ export const effect = (kind: Effect['kind']): Effect => ({
   spread: 0,
   color: '#172033',
   opacity: kind === 'noise' ? 0.2 : kind === 'glass' ? 0.5 : 0.25,
-  amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : 0.65,
+  amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : kind === 'noise' ? 0.5 : 0.65,
   ...(kind === 'zoom-blur' ? {zoomBlur:{amount:10,center:[0.5,0.5] as [number,number]},radius:0,amount:0,opacity:1} : {}),
   ...(kind === 'motion-blur' ? {motionAngle:0} : {}),
   ...(kind === 'color-controls' ? { colorControls: defaultColorControls(), radius: 0, amount: 0, opacity: 1 } : {}),
@@ -1409,6 +1410,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         (d.schemaVersion < 38 || style.kind !== 'paint' || !validSharedCorners(style.sketchCorners)))
       throw new Error('共享样式的角属性无效或文件版本低于 38')
   }
+  if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && prototypeNeedsSchema38(featureDoc))
+    throw new Error('原型媒体、替换页面和动画动作需要设计文件版本 38')
   if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDoc, nodes)) {
     if (nodes.some(hasTextRangeAxes)) throw new Error('文字区间的可变字体轴需要设计文件版本 38')
     throw new Error('独立四边描边需要设计文件版本 38')
@@ -1440,6 +1443,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         Array.isArray(t?.keyframes) && t.keyframes.some((k) => hasMaterialParameters(k?.value?.effects)))))
   )) throw new Error('材质参数需要设计文件版本 5')
   validateAnimatedLayoutSpacing(d)
+  validateAnimatedSpatialPose(d)
   validateMotionTracks(d)
   if (d.fonts !== undefined && !validatedFontCatalogues.has(d.fonts)) {
     if (!isObject(d.fonts) ||
@@ -1609,7 +1613,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         !Array.isArray(style.fallbacks) ||
         style.fallbacks.length > 16 ||
         (style.variations !== undefined && !validRangeAxes(style.variations)) ||
-        (style.features !== undefined && (!Array.isArray(style.features) || style.features.length > 16 || style.features.some(f => typeof f !== 'string' || !/^-?[a-z0-9]{4}(?:=[01])?$/.test(f)))) ||
+        (style.features !== undefined && (!Array.isArray(style.features) || style.features.length > 16 || style.features.some(f => !validOpenTypeFeature(f)))) ||
         [style.fontId, ...style.fallbacks].some(
           (id) =>
             typeof id !== 'string' ||
@@ -1635,7 +1639,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (run.fontSize !== undefined && !finite(run.fontSize, 1, 4096)) ||
           (run.weight !== undefined && !finite(run.weight, 1, 1000)) ||
           (run.variations !== undefined && (d.schemaVersion < 38 || !validRangeAxes(run.variations))) ||
-          (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => typeof f !== 'string' || f.length > 32 || !/^[+-]?[A-Za-z0-9]{4}(?:\[\d*(?:[:;]\d*)?\])?(?:=(?:\d+|on|off))?$/.test(f)))) ||
+          (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => !validOpenTypeFeature(f)))) ||
           (run.color != null && !color.test(run.color)) ||
           (run.link != null && (typeof run.link !== 'string' || !wellFormed(run.link) || run.link.length > 4096 || /[\u0000-\u001f\u007f]/.test(run.link) || !/^(?:https?:\/\/|mailto:)/.test(run.link))) ||
           (run.letterSpacing !== undefined && !finite(run.letterSpacing, -1000, 1000)) ||
@@ -1682,7 +1686,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         if (!isObject(ext) || Object.keys(ext).some(key => !['depth', 'color', 'lighting'].includes(key)) ||
             !inRange(ext.depth, 0, 2000) ||
             (ext.lighting !== undefined && !inRange(ext.lighting, 0, 1)) ||
-            (ext.color !== undefined && (typeof ext.color !== 'string' || !validColor(ext.color, false))))
+            (ext.color !== undefined && (typeof ext.color !== 'string' || !validColor(ext.color, managed))))
           throw new Error('无效的 3D 挤出参数')
       }
       const perspective = spatial.perspective
@@ -1869,6 +1873,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
               finite(e.glass.depth, 0, 1000) &&
               (e.glass.splay === undefined || finite(e.glass.splay, 0, 1)) &&
               (e.glass.bevelSize === undefined || finite(e.glass.bevelSize, 0.001, 1000)) &&
+              (e.glass.material === undefined || ['clear', 'tinted', 'custom'].includes(e.glass.material)) &&
+              (e.glass.tintColor === undefined || color.test(e.glass.tintColor)) &&
               finite(e.glass.lightAngle, -1e7, 1e7) &&
               [e.glass.refraction, e.glass.dispersion, e.glass.lightIntensity].every((v) =>
                 finite(v, 0, 1),
@@ -1981,7 +1987,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         !finite(z.maxHeight, z.minHeight) ||
         typeof z.absolute !== 'boolean' ||
         (z.alignSelf !== null && !['start', 'center', 'end', 'stretch'].includes(z.alignSelf)) ||
-        (z.justifySelf !== undefined && z.justifySelf !== null && !['start', 'center', 'end', 'stretch'].includes(z.justifySelf)) ||
+        (z.justifySelf !== undefined && z.justifySelf !== null &&
+          (d.schemaVersion < 38 || !['start', 'center', 'end', 'stretch'].includes(z.justifySelf))) ||
         ![z.rowSpan, z.columnSpan].every((v) => Number.isInteger(v) && finite(v, 1, 64)) ||
         (z.columnStart !== undefined && (d.schemaVersion < 38 || !Number.isInteger(z.columnStart) || !finite(z.columnStart, 1, 64))) ||
         (z.rowStart !== undefined && (d.schemaVersion < 38 || !Number.isInteger(z.rowStart) || !finite(z.rowStart, 1, 256)))
@@ -2177,9 +2184,13 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   return finalizeSpatial()
 }
 
+export function hasAnimatedSpatialPose(d: { animations?: { tracks?: { keyframes?: { value?: { spatial?: unknown } }[] }[] }[] }): boolean {
+  return !!d.animations?.some(clip => clip.tracks?.some(track =>
+    track.keyframes?.some(key => key.value?.spatial !== undefined && key.value?.spatial !== null)))
+}
 function normalizedSpatialSchemaVersion(d: DesignDocument): DesignDocument['schemaVersion'] {
   if (d.schemaVersion !== 24 && d.schemaVersion !== 25) return d.schemaVersion
-  let any = false, shared = false
+  let any = hasAnimatedSpatialPose(d), shared = false
   for (const n of Object.values(d.nodes)) {
     if (!n.spatial) continue
     any = true
@@ -2327,6 +2338,12 @@ export function validateAnimatedLayoutSpacing(d: DesignDocument) {
       if (d.schemaVersion < LAYOUT_SPACING_SCHEMA) throw new Error('自动布局间距关键帧需要设计文件版本 37')
     }
   }
+}
+export function validateAnimatedSpatialPose(d: DesignDocument) {
+  for (const clip of d.animations ?? []) for (const track of clip.tracks ?? [])
+    for (const key of track.keyframes ?? [])
+      if (key.value?.spatial !== undefined && key.value?.spatial !== null && d.schemaVersion < 24)
+        throw new Error('动画 3D 变换需要设计文件版本 24')
 }
 export function hasStrokeMarkers(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const marked = (value: unknown) => Array.isArray(value) && value.some(s => s &&

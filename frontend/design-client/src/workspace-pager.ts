@@ -61,8 +61,11 @@ const MAX_REFS = 3
 const DEFAULT_GHOST_MAX_ENTRIES = 32
 const DEFAULT_MIN_SWAP_COMPRESS_BYTES = 1024
 
-function hasLoneSurrogateOrBom(text: string): boolean {
-  if (text.length > 0 && text.charCodeAt(0) === 0xfeff) return true
+function hasLoneSurrogate(text: string): boolean {
+  const native = (text as string & { isWellFormed?: () => boolean }).isWellFormed
+  if (typeof native === 'function') {
+    try { return !native.call(text) } catch (error) { void error }
+  }
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i)
     if (code >= 0xd800 && code <= 0xdbff) {
@@ -77,6 +80,43 @@ function hasLoneSurrogateOrBom(text: string): boolean {
   return false
 }
 
+function hasLoneSurrogateOrBom(text: string): boolean {
+  if (text.length > 0 && text.charCodeAt(0) === 0xfeff) return true
+  return hasLoneSurrogate(text)
+}
+
+async function inflateSwapJson(stream: ReadableStream<Uint8Array>): Promise<DocumentText> {
+  const reader = stream.getReader()
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+  let json = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value) json += decoder.decode(value, { stream: true })
+    }
+    json += decoder.decode()
+  } finally {
+    reader.releaseLock()
+  }
+  if (!json) throw Error('Invalid swapped workspace snapshot')
+  return { json }
+}
+
+type DecompressionStreamConstructor = new (format: 'deflate-raw') => TransformStream<Uint8Array, Uint8Array>
+
+function decodeSwapText(compressed: Uint8Array): DocumentText | Promise<DocumentText> {
+  const Decompression = (globalThis as typeof globalThis & { DecompressionStream?: DecompressionStreamConstructor }).DecompressionStream
+  if (typeof Decompression === 'function' && typeof Blob === 'function') {
+    try {
+      // The bytes always have an ordinary ArrayBuffer backing from fflate.
+      const stream = new Blob([compressed as BlobPart]).stream().pipeThrough(new Decompression('deflate-raw'))
+      return inflateSwapJson(stream)
+    } catch (error) { void error }
+  }
+  return { json: strFromU8(inflateSync(compressed)) }
+}
+
 function makeSwapText(slot: SwapSlot): WorkspacePageText {
   const compressed = slot.compressed
   if (slot.format === 'zlib-passthrough') {
@@ -89,10 +129,7 @@ function makeSwapText(slot: SwapSlot): WorkspacePageText {
   }
   return {
     bytes: slot.uncompressedBytes,
-    read: () => {
-      const json = strFromU8(inflateSync(compressed))
-      return { json }
-    },
+    read: () => decodeSwapText(compressed),
     swapSource: { kind: 'deflate', bytes: compressed },
   }
 }

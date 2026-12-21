@@ -712,3 +712,54 @@ fn sketch_glass_2676_refraction_matches_native_sketch_samples() {
         .unwrap();
     assert!(corner <= 96, "corner arc residual grew to {corner}");
 }
+
+#[test]
+fn glass_material_and_tint_change_analytic_and_fallback_shapes() {
+    let document = |kind: &str, material: Option<&str>, tint: Option<&str>| {
+        let mut doc = fixture("#80a0c0", false);
+        doc["nodes"]["glass"]["kind"] = json!(kind);
+        if kind != "rectangle" {
+            doc["nodes"]["glass"]
+                .as_object_mut()
+                .unwrap()
+                .remove("radii");
+        }
+        let mut glass = json!({
+            "depth": 8., "refraction": 0.4, "dispersion": 0.2,
+            "lightAngle": 45., "lightIntensity": 0.5
+        });
+        if let Some(material) = material {
+            glass["material"] = json!(material);
+        }
+        if let Some(tint) = tint {
+            glass["tintColor"] = json!(tint);
+        }
+        doc["schemaVersion"] = json!(5);
+        doc["nodes"]["glass"]["effects"] = json!([{
+            "kind": "glass", "radius": 2., "amount": 0., "opacity": 0.,
+            "color": "#000000", "glass": glass
+        }]);
+        doc
+    };
+    let render = |doc: &Value, profile: &str| {
+        engine(doc)
+            .render(&options(profile, 1))
+            .unwrap_or_else(|error| panic!("{error}"))
+    };
+    for kind in ["rectangle", "ellipse"] {
+        for profile in ["analytic", "figma"] {
+            let clear = render(&document(kind, Some("clear"), Some("#ff0000")), profile);
+            let clear_blue = render(&document(kind, Some("clear"), Some("#0000ff")), profile);
+            let clear_absent = render(&document(kind, Some("clear"), None), profile);
+            assert_eq!(clear, clear_blue, "{kind} {profile}: clear ignores tint");
+            assert_eq!(clear, clear_absent, "{kind} {profile}: clear ignores tint");
+            let tinted = render(&document(kind, Some("tinted"), Some("#ff0000")), profile);
+            let custom = render(&document(kind, Some("custom"), Some("#ff0000")), profile);
+            assert_ne!(tinted, clear, "{kind} {profile}: tinted differs");
+            assert_ne!(custom, clear, "{kind} {profile}: custom differs");
+            assert_eq!(tinted, custom, "{kind} {profile}: same tint colour");
+            let blue = render(&document(kind, Some("tinted"), Some("#0000ff")), profile);
+            assert_ne!(blue, tinted, "{kind} {profile}: tint colour matters");
+        }
+    }
+}

@@ -1610,19 +1610,26 @@ fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
         "{col_widths:?}"
     );
 
-    // Unequal minmax(FIXED 100, FIXED 300) tracks preserve authored child geometry with an explicit note.
+    // Unequal minmax(FIXED 100, FIXED 300) tracks stay as native minmax tracks.
     let mut minmax_grid = input.clone();
     minmax_grid["nodeChanges"][8]["gridColumnsSizing"]["entries"] = json!([
         {"id": guid(8, 1), "trackSize": {"minSizing": {"type": "FIXED", "value": 100.0}, "maxSizing": {"type": "FIXED", "value": 300.0}}}
     ]);
     let minmax_doc = fig::document_from_canvas(&minmax_grid, BTreeMap::new(), Vec::new()).unwrap();
-    let grid_note = minmax_doc.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"]["fig-1-14"]["bindings"]["figUntranslated"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(
-        grid_note
-            .contains("stackMode=GRID(non-uniform tracks retained with authored child geometry)"),
-        "{grid_note}"
+    minmax_doc.validate().unwrap();
+    let minmax_layout = minmax_doc.nodes["fig-1-14"]
+        .layout
+        .as_ref()
+        .expect("minmax grid layout");
+    assert_eq!(minmax_layout.mode, futureox_design_kernel::layout::Flow::Grid);
+    assert_eq!(minmax_layout.columns, 1);
+    assert_eq!(
+        minmax_layout.grid_columns,
+        vec![futureox_design_kernel::layout::GridTrack::MinMax {
+            base: futureox_design_kernel::layout::GridTrackBase::Hug,
+            min: Some(100.0),
+            max: Some(300.0),
+        }]
     );
 
     // Malformed GRID without track definitions still rejects cleanly.

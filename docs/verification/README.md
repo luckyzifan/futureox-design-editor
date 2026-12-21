@@ -14,6 +14,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 ## 记录
 
 - [原生硬件 SHA-1（ARMv8 SHA1 / x86 SHA-NI）](NATIVE_SHA1_HARDWARE_20261220.zh-CN.md)（C11 标量 oracle、ARMv8 SHA1 与 x86 SHA-NI intrinsics、Sketch/FIG 生产调用接线；NIST 向量/填充边界/集成套件/Zig 六目标/ASan/UBSan 通过；Apple M2 Pro 微基准硬件最快约 1.94 GB/s，较 Rust `sha1` 软实现约 2.31×，实际 Sketch/FIG 集成路径导入约 −9.35%；x86 SHA-NI 实机未运行）
+- [桌面错误日志、渲染回退输出与热切换缓存](DESKTOP_ERROR_CACHE_SWITCH_20261221.zh-CN.md)（共享主机有界错误日志与插件/Figma MCP 封装、WebGPU 回退单行日志与本地诊断、工作区 zswap 快照保留/流式解码/`isWellFormed` 快路径、Home 预览状态回收；补充客户端单行失败摘要与抑制、插件存储注册表原子串行写入、最近文档批量写入、skills 状态缓存键修正、Home 元数据/预览 LRU 边界；单元测试、typecheck、desktop-dev 构建与真实 Electron Metal 连续操作 5 项通过；未测 Windows/Linux/Android/iOS）
 - [视口批绘和导航预览的回收](VIEWPORT_GPU_ZOOM_DEFAULT_20261220.zh-CN.md)
 
 - [选择预热的时机和边界](IDLE_WARM_SELECTION_DEFAULT_20261220.zh-CN.md)

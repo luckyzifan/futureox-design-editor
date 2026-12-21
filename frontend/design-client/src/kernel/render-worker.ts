@@ -114,7 +114,10 @@ import { fixedSketchMaskWindow } from './interaction-scene-bounds'
 import { withResidentPose } from './gpu/resident-pose-frame'
 import { TranslationPatchSession } from './gpu/translation-patch-session'
 import { DisplayCommandOrder } from './display-command-order'
+import { boundedErrorSummary, createBoundedFailureReporter } from '../bounded-error'
 let terminalDiagnostics = createRenderDiagnostics()
+const reportResidentCaptureFailure = createBoundedFailureReporter({ label: '[resident-interaction] rebuilding capture', record: error => { terminalDiagnostics.record('error', renderFailureFields(error)) } })
+const reportInteractionRetirementFailure = createBoundedFailureReporter({ label: '[render-worker] Interaction document retirement failed', record: error => { terminalDiagnostics.record('error', renderFailureFields(error)) }, sink: line => console.error(line) })
 let diagnosticRequestId = 0
 setDeviceDiagnosticRequestContext(() => diagnosticRequestId)
 let diagnosticFailureAttempts: RenderFailureAttempts | undefined
@@ -1881,7 +1884,7 @@ if(session.patch)session.patch.accept(next,renderTransforms)
               (advance && ending === advance.pose || clippedTranslation &&
                 (capturedClippedPose(session, ending) || terminalPoseDisposition(pose, ending) === 'changed')))
             continue
-          if(current()){console.warn('[resident-interaction] rebuilding capture',String(error));rebasePose(pose)}break}
+          if(current()){reportResidentCaptureFailure(error);rebasePose(pose)}break}
         } finally {
           if (poseArena && !bitmapRepairScene) releasePoseArena(poseArena, advance)
         }
@@ -1890,7 +1893,7 @@ if(session.patch)session.patch.accept(next,renderTransforms)
       // Preparation/compilation can fail before GPU.render. Retire the lease
       // just like a raster failure so input never waits for an impossible ACK.
       if(runningPose && poseSession?.slot === runningPose.slot && !poseSession.stopped)rebasePose(runningPose)
-      if(import.meta.env.DEV)console.warn('DESIGN_POSE',error)
+      if(import.meta.env.DEV)console.warn('DESIGN_POSE',boundedErrorSummary(error,'interaction pose failed'))
     }finally{
       prioritizeTerminalPose=undefined
       preparePendingMotion=undefined
@@ -2282,7 +2285,7 @@ self.onmessage = (e) => {
         kernel.dispose()
       }
       if (retired?.enginePromise) await preparation?.request('interaction', 'reset_interaction_document')
-    }, 1).catch(error => console.error('[render-worker] Interaction document retirement failed', error))
+    }, 1).catch(reportInteractionRetirementFailure)
     return
   }
   if (request.command === 'cancel-tile-fill') {

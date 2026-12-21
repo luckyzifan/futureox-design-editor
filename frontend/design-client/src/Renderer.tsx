@@ -5,6 +5,7 @@ import { EditableSvgText } from './svg-editable-text'
 import { kernelTextLayout, kernelStrokePaths, kernelSvgPaths } from './kernel/picking'
 import React, { useMemo, useRef } from 'react'
 import { maskChild } from './model'
+import { backdropEffect } from './kernel/render-dependency'
 import { individualStrokeWeights } from './stroke-profile'
 import { shadowFilterOffset } from './shadow-offset'
 import { outlineMaskForRendering, sketchMaskScene } from './render-outline-mask'
@@ -487,8 +488,8 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
     </>
   )
 })
-type Props = { doc: DesignDocument; pageId: string; viewport?: Bounds; exportViewport?: Bounds; exporting?: boolean; retainedNodeId?: string; textMode?: 'outlines' | 'editable'; svgRamps?:CompatibleRamps }
-export function Scene({ doc, pageId, viewport, exportViewport, exporting = false, retainedNodeId, textMode = 'outlines',svgRamps }: Props) {
+type Props = { doc: DesignDocument; pageId: string; viewport?: Bounds; exportViewport?: Bounds; exporting?: boolean; retainedNodeId?: string; textMode?: 'outlines' | 'editable'; svgRamps?:CompatibleRamps; transparentPageBackground?: boolean; markExportLayers?: boolean }
+export function Scene({ doc, pageId, viewport, exportViewport, exporting = false, retainedNodeId, textMode = 'outlines',svgRamps, transparentPageBackground = false, markExportLayers = false }: Props) {
   const expanded = useMemo(() => expandRepeats(doc), [doc])
   doc = useMemo(() => sketchMaskScene(expanded), [expanded])
   const page = doc.pages.find((p) => p.id === pageId)!
@@ -578,7 +579,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
             y={-n.height}
             width={n.width * 3}
             height={n.height * 3}
-            fill={page.background}
+            fill={transparentPageBackground ? 'transparent' : page.background}
           />
           <g transform={matrixString(inverse(m))}>
             {page.children.slice(0, i + 1).map((id) => prefix(id, n.id, chain, capture))}
@@ -621,9 +622,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
             n.strokes.every(s => !s.visible || (s.align === 'center' && s.paint.kind === 'solid' &&
               !s.dash?.length && !s.widthProfile?.length && !individualStrokeWeights(n, s) && !s.centerDashes &&
               (!s.startMarker || s.startMarker === 'none') && (!s.endMarker || s.endMarker === 'none')))
-          const background = n.effects.find(
-            (e) => e.visible && (e.kind === 'glass' || e.kind === 'background-blur'),
-          )
+          const background = backdropEffect(n.effects)
           const mask = maskChild(doc, n)
           const children = n.children.filter(child => doc.nodes[child]?.visible && !doc.nodes[child]?.mask && visibleRoots.has(child)).join(',')
           const old = definitions.current.get(id)
@@ -762,7 +761,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                         (c) => !n.booleanOperation && doc.nodes[c].visible && !doc.nodes[c].mask && visibleRoots.has(c),
                       )
                       .map((c) => (
-                        <use key={c} href={`#visual-${c}`} />
+                        <use key={c} href={`#visual-${c}`} {...(markExportLayers ? { 'data-export-node': c } : {})} />
                       ))}
                   </g>
                 </g>
@@ -778,7 +777,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
         {page.children
           .filter((id) => visibleRoots.has(id) && doc.nodes[id].visible)
           .map((id) => (
-            <use key={id} href={`#visual-${id}`} data-node-id={id} />
+            <use key={id} href={`#visual-${id}`} data-node-id={id} {...(markExportLayers ? { 'data-export-node': id } : {})} />
           ))}
       </g>
       {!exporting &&

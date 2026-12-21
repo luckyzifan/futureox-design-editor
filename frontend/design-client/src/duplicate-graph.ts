@@ -1,11 +1,22 @@
 import { cloneValue } from './draft'
-import { insertInstance, remapReferences } from './components'
+import { adoptDuplicatedVariant, insertInstance, remapReferences } from './components'
 import { allParents, apply, inverse, multiply, worldMatrix } from './geometry'
 import { defaultNodeNames, identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 import { allActions } from './prototype-logic'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
+import { remapPrototypeClipIds } from './prototype-clip-remap'
 
+function owningComponentSet(doc: DesignDocument, parentId: string | undefined, parents: ReturnType<typeof allParents>) {
+  let at = parentId
+  for (let depth = 0; at && doc.nodes[at] && depth < 128; depth++) {
+    const n = doc.nodes[at]
+    if (n.componentSet) return n
+    if (n.kind !== 'section' || n.component || n.instance) return undefined
+    at = parents.get(at)
+  }
+  return undefined
+}
 export type GraphCopy = { nodes: Record<string, DesignNode>; roots: string[]; document: DesignDocument }
 export type Duplication = { roots: string[]; ids: Map<string, string>; sourceRoots: string[]; reference: Map<string, Matrix> }
 
@@ -51,7 +62,7 @@ export function numberFigmaSiblingCopies(doc: DesignDocument, sources: readonly 
 /** Copy inside one native document. Existing resource/variable references stay
  * local, copied component/interaction targets are remapped together. */
 export function duplicateGraph(target: DesignDocument, content: GraphCopy,
-  options: { page?: string; sourcePageId?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; numberFigmaCopies?: boolean; omitInteractions?: boolean } = {}): Duplication {
+  options: { page?: string; sourcePageId?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; numberFigmaCopies?: boolean; omitInteractions?: boolean; preserveComponents?: boolean } = {}): Duplication {
   const source = content.document, parents = allParents(source)
   const siblingOffset = options.behindSource ? 0 : 1
   const master = content.roots.length === 1 ? source.nodes[content.roots[0]] : undefined
@@ -64,9 +75,11 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       clip.motion?.pathTrims?.some(track => content.nodes[track.nodeId]) ||
       clip.motion?.textAnimations?.some(track => content.nodes[track.nodeId]),
     )
-  // Duplicating an ordinary master creates a linked instance. A page copy or a
-  // master carrying authored motion/behavior keeps its complete definition.
-  if (!options.page && master?.component && !behavior) {
+  const masterInSet = !!master && !!owningComponentSet(source, parents.get(master.id), parents)
+  // Duplicating an ordinary master creates a linked instance. A page copy, a
+  // set member duplicate, an explicit node clone, or a master carrying authored
+  // motion/behavior keeps its complete component definition.
+  if (!options.page && !options.preserveComponents && master?.component && !behavior && !masterInSet) {
     const parent = parents.get(master.id)!, page = source.pages.find(page => page.children.includes(parent) || page.id === parent)
     const created = insertInstance(target, master.id, page?.id || source.pages[0].id,
       { x: 0, y: 0 }, target.nodes[parent] ? parent : undefined)
@@ -116,7 +129,9 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     const sameParentSpace = parent === sourceParent ||
       (sourcePageIds.has(sourceParent) && targetPagesById.has(parent))
     let root: string = copied
-    if (animated.has(id) && (options.wrapAnimated || options.transforms?.has(id))) {
+    const parentNode = target.nodes[parent]
+    const copySet = original.component && !options.page ? owningComponentSet(target, parent, targetParents) : undefined
+    if (animated.has(id) && (options.wrapAnimated || options.transforms?.has(id)) && !copySet) {
       const wrapper = node('group', 0, 0, original.width, original.height)
       wrapper.name = `${original.name} · 运动位置`.slice(0, 200)
       wrapper.fills = []; wrapper.strokes = []; wrapper.effects = []; wrapper.blend = 'pass-through'
@@ -134,6 +149,15 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     const at = options.page ? -1 : list.indexOf(id)
     list.splice(at < 0 ? list.length : at + siblingOffset, 0, root)
     roots.push(root)
+    if (!options.page && copySet && original.component && target.nodes[root]?.component) {
+      adoptDuplicatedVariant(target, copySet.id, id, root)
+      const copy = target.nodes[root]
+      if (unchanged && sameParentSpace) copy.transform[4] += original.width + 32
+      if (parentNode?.componentSet) {
+        const right = copy.transform[4] + copy.width
+        if (Number.isFinite(right)) parentNode.width = Math.max(parentNode.width, right + 24)
+      }
+    }
   }
   // Synchronize free (and newly detached) connector world endpoints to match
   // the copied connector's translated/transformed world pose so subsequent
@@ -153,6 +177,7 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     }
   }
   if (options.numberFigmaCopies) numberFigmaSiblingCopies(target, content.roots, roots)
+  const copiedBehaviorIds: string[] = []
   if (source.prototype && !options.omitInteractions) {
     target.prototype ??= { interactions: {} }
     const flows = source.prototype.flows?.flatMap(flow => {
@@ -162,14 +187,18 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     if (flows?.length) (target.prototype.flows ??= []).push(...flows)
     for (const [id, events] of Object.entries(source.prototype.interactions)) {
       if (!ids.has(id)) continue
-      target.prototype.interactions[ids.get(id)!] = cloneValue(events).map(event => {
+      const copiedId = ids.get(id)
+      if (!copiedId) continue
+      copiedBehaviorIds.push(copiedId)
+      target.prototype.interactions[copiedId] = cloneValue(events).map(event => {
         for (const action of [...allActions(event.actions), ...allActions(event.endActions || [])])
-          if (action.target && ['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility', 'media'].includes(action.kind))
+          if (action.target && ['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility', 'media'].includes(action.kind))
             action.target = ids.get(action.target) || action.target
         return event
       })
     }
   }
+  const clipIdMap = new Map<string, string>()
   if (source.animations?.length) {
     target.animations ??= []
     let hasMotion = false
@@ -194,7 +223,9 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
           ? cloneValue(clip.motion.audioAssets)
           : undefined
         if (!tracks.length && !pathTrims.length && !textAnimations.length && !audio.length) continue
-        const copiedClip = { ...cloneValue(clip), id: uid(), pageId: options.page, tracks }
+        const copiedId = uid()
+        const copiedClip = { ...cloneValue(clip), id: copiedId, pageId: options.page, tracks }
+        clipIdMap.set(clip.id, copiedId)
         if (pathTrims.length || textAnimations.length || audio.length) {
           copiedClip.motion = {
             ...(pathTrims.length ? { pathTrims } : {}),
@@ -222,6 +253,9 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     if (hasMotion && target.schemaVersion < MOTION_TRACKS_SCHEMA) {
       target.schemaVersion = MOTION_TRACKS_SCHEMA
     }
+  }
+  if (clipIdMap.size && target.prototype) {
+    for (const id of copiedBehaviorIds) remapPrototypeClipIds(target.prototype.interactions[id] ?? [], clipIdMap)
   }
   return { roots, ids, sourceRoots: [...content.roots], reference }
 }

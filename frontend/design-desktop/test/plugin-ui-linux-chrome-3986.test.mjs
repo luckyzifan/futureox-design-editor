@@ -55,6 +55,7 @@ test('#3986 Linux plugin UI window is frameless with app-owned chrome and keeps 
   assert.equal(window.options.webPreferences.contextIsolation, true)
   assert.equal(window.options.webPreferences.nodeIntegration, false)
   assert.equal(window.options.webPreferences.preload, '/plugin-ui-preload.cjs')
+  assert.equal(window.options.webPreferences.v8CacheOptions, 'bypassHeatCheck')
   const document = Buffer.from(window.url.split(',')[1], 'base64').toString('utf8')
   assert.ok(document.includes(`content="${PLUGIN_UI_CSP}"`))
   assert.match(document, /<main>Labeled rectangles<\/main>/)
