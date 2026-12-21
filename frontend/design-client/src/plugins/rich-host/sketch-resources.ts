@@ -47,10 +47,6 @@ export function admitSketchBundleResource(resources: Map<string, Uint8Array>, na
   }
 }
 
-export function sketchResourceToken(name: string) {
-  return SKETCH_RESOURCE_TOKEN_PREFIX + name
-}
-
 export function sketchResourcePath(name: string) {
   return SKETCH_RESOURCE_DIRECTORY + name
 }

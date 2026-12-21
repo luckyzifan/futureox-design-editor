@@ -37,8 +37,16 @@ fn btByte(numerator:vec2<u32>,denominator:u32)->u32{
  if(line<config.settings.z||line>=config.settings.z+config.settings.w){discard;}
  let sourcePixel=vec2<i32>(local)+config.offsets.xy;let center=select(sourcePixel.y,sourcePixel.x,horizontal);
  let length=select(config.dims.y,config.dims.x,horizontal);let radius=i32(config.settings.x);
- let left=btWindow(line-config.settings.z,center-radius+1,center,length);
- let right=btWindow(line-config.settings.z,center+1,center+radius-1,length);
+ let lineIdx=line-config.settings.z;
+ let lf=center-radius+1;let rf=center+1;let rl=center+radius-1;
+ let leftValid=!(center<lf||center<0||lf>=i32(length));
+ let rightValid=!(rl<rf||rl<0||rf>=i32(length));
+ var centerPrefix=vec4<u32>(0u);
+ if(leftValid||rightValid){centerPrefix=btPrefix(lineIdx,center,length);}
+ var left=vec4<u32>(0u);
+ if(leftValid){let b=btPrefix(lineIdx,lf-1,length);left=vec4<u32>(centerPrefix.x-b.x,0u,btSub(centerPrefix.zw,b.zw));}
+ var right=vec4<u32>(0u);
+ if(rightValid){let a=btPrefix(lineIdx,rl,length);right=vec4<u32>(a.x-centerPrefix.x,0u,btSub(a.zw,centerPrefix.zw));}
  var leftWeighted=left.zw;
  if(center>=radius){leftWeighted=btSub(leftWeighted,btMul(u32(center-radius),left.x));}
  else{leftWeighted=btAdd(leftWeighted,btMul(u32(radius-center),left.x));}

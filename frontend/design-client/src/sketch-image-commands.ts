@@ -312,12 +312,6 @@ export type ImageReductionPlan = {
   totalSavedBytes: number
 }
 
-export function formatBytes(bytes: number, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
-
 /** Analyze oversized bitmap assets in selected layers or across the entire document. */
 export async function analyzeImageSizeReduction(
   doc: DesignDocument,

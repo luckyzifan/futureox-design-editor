@@ -104,17 +104,6 @@ export function usesTransientDisplayFilters(policy: RenderPolicy, request: Displ
   return !policy.cpuOnly && !policy.desktopFullMath && !policy.hdrCompositing &&
     request.renderIntent === 'preview' && !request.png && !request.exportFormat && !request.exportRegion && !request.pixelPreview
 }
-/** Opt-in desktop-native backend preference (`forma-render-backend=native`).
- * It is deliberately not a RenderBackend: native frames route through the
- * Electron design-render bridge (Metal/wgpu serve mode, see
- * kernel/native-render-session.ts) instead of an in-worker rasterizer, so
- * effectiveBackend/rasterCandidates never see it and the worker keeps its
- * previous fallback. Desktop-only; web hosts ignore it. */
-export type NativeBackendPreference = 'native'
-export function prefersNativeBackend(preference: unknown): preference is NativeBackendPreference {
-  return preference === 'native'
-}
-
 export function createRenderPolicy(cpuOnly: boolean, hdrCompositing = false, imageMips = false, imageAtlas = false,
   desktopFullMath = false, desktopDisplay = false, gpuWorkingBudgetMiB?: number, displayDither = false, gpuAdapterPreference?: GpuAdapterPreference): RenderPolicy {
   if (gpuWorkingBudgetMiB !== undefined && !validGpuWorkingBudgetMiB(gpuWorkingBudgetMiB))

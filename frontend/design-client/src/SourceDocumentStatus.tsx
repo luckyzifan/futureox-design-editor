@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import { AlertCircle, CheckCircle2, LoaderCircle, X } from 'lucide-react'
-import { actionableImportWarnings, importWarningText, isStaleOverrideWarning } from './ImportNotice'
+import { actionableImportWarnings, isStaleOverrideWarning } from './import-warning-policy'
+import { importWarningText } from './ImportNotice'
 import type { SourceWorkspace } from './LargeDocumentWorkspace'
 import { focusSmallerSourceEntry, sourceErrorKind, sourceErrorSummary } from './source-error-text'
 import { useProfessionalDialogText } from './professional-dialog-messages'

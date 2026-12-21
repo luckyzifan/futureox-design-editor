@@ -297,8 +297,10 @@ export class Sidecar extends EventEmitter {
 
   executionTimeout(method) {
     if (largeDocumentJobs.has(method)) return Math.max(this.timeoutMs, 600_000)
-    // PNG bake stays in the renderer. This bound covers the Rust FFmpeg spawn.
-    if (method === 'video.encode') return Math.max(this.timeoutMs, 180_000)
+    // PNG bake stays in the renderer. Leave headroom over the Rust FFmpeg
+    // timeout (180s) so a slow encode returns a structured error instead of
+    // tripping the sidecar deadline and tearing down every pending request.
+    if (method === 'video.encode') return Math.max(this.timeoutMs, 190_000)
     return this.timeoutMs
   }
   request(method, params = {}) {

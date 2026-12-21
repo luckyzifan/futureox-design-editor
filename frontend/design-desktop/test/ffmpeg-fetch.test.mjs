@@ -46,6 +46,14 @@ test('the source record is validated before any download is attempted', async t 
   assert.match(resolution.instruction, /ffmpeg-fetch\.mjs --download/)
 })
 
+test('default macOS resolution reports the host binary instead of the Windows archive', () => {
+  const resolution = ffmpegResolution({ platform: 'darwin', arch: 'arm64' })
+  assert.equal(resolution.triple, 'darwin-arm64')
+  assert.equal(resolution.binary, 'ffmpeg')
+  assert.equal(Object.hasOwn(resolution, 'archiveSha256'), false)
+  assert.match(resolution.instruction, /Homebrew/)
+})
+
 test('a downloaded archive is verified and its executable lands in the vendor directory', async t => {
   const { vendorDir } = await vendor(t)
   const observed = await fetchWindowsFfmpeg({

@@ -104,7 +104,7 @@ pub struct Writer<'a> {
     out: Vec<u8>,
     strings: Vec<&'a str>,
     string_table_bytes: usize,
-    index: std::collections::HashMap<&'a str, u32>,
+    index: std::collections::HashMap<&'a str, u32, foldhash::quality::RandomState>,
 }
 
 impl Default for Writer<'_> {
@@ -119,7 +119,7 @@ impl<'a> Writer<'a> {
             out: Vec::new(),
             strings: Vec::new(),
             string_table_bytes: 0,
-            index: std::collections::HashMap::new(),
+            index: std::collections::HashMap::with_hasher(foldhash::quality::RandomState::default()),
         }
     }
 
@@ -128,7 +128,10 @@ impl<'a> Writer<'a> {
             out: Vec::with_capacity(body_bytes),
             strings: Vec::with_capacity(unique_strings),
             string_table_bytes: 0,
-            index: std::collections::HashMap::with_capacity(unique_strings),
+            index: std::collections::HashMap::with_capacity_and_hasher(
+                unique_strings,
+                foldhash::quality::RandomState::default(),
+            ),
         }
     }
 
@@ -152,19 +155,23 @@ impl<'a> Writer<'a> {
     }
 
     pub fn str_ref(&mut self, value: &'a str) {
-        match self.index.get(value) {
-            Some(&i) => self.varuint(i as u64),
-            None => {
+        // `&str` keys are Copy, so `entry` hashes each new string once instead
+        // of doing a separate `get` + `insert` lookup. FxHash is appropriate
+        // for this short-lived local table (never persisted or exposed).
+        let id = match self.index.entry(value) {
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
                 let id = self.strings.len() as u32;
-                self.index.insert(value, id);
+                entry.insert(id);
                 self.strings.push(value);
                 self.string_table_bytes = self
                     .string_table_bytes
                     .saturating_add(encoded_varuint_len(value.len() as u64))
                     .saturating_add(value.len());
-                self.varuint(id as u64);
+                id
             }
-        }
+        };
+        self.varuint(id as u64);
     }
 
     pub fn bytes(&mut self, value: &[u8]) {

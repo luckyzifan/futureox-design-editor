@@ -281,9 +281,11 @@ export function svgTransform(value: string): Matrix {
   let result = identity(),
     end = 0, count = 0
   const source = value.trim(), operation = /([a-zA-Z]+)\s*\(([^()]*)\)/y
+  const leading = /\s*/y, spaced = /\s*(?:,\s*)?/y
   while (end < source.length) {
-    const separator = (end ? /^\s*(?:,\s*)?/ : /^\s*/).exec(source.slice(end))![0]
-    end += separator.length
+    const separator = end ? spaced : leading
+    separator.lastIndex = end
+    end += separator.exec(source)![0].length
     operation.lastIndex = end
     const match = operation.exec(source)
     if (!match) throw new Error('SVG 变换语法无效')

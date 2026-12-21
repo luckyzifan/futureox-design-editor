@@ -829,7 +829,17 @@ function displayP3Luminance(r: number, g: number, b: number) {
   return Math.max(0, P3_TO_XYZ[1][0] * linear[0] + P3_TO_XYZ[1][1] * linear[1] + P3_TO_XYZ[1][2] * linear[2])
 }
 
+const AA_BOUNDARY_CACHE_LIMIT = 64
+const aaBoundaryCache = new Map<string, string>()
+
 export function aaBoundary(hue: number, space: PickerSpace, background: readonly [number, number, number], target = 4.5) {
+  const key = `${hue}|${space}|${background[0]},${background[1]},${background[2]}|${target}`
+  const cached = aaBoundaryCache.get(key)
+  if (cached !== undefined) {
+    aaBoundaryCache.delete(key)
+    aaBoundaryCache.set(key, cached)
+    return cached
+  }
   const points: string[] = []
   const backgroundLuminance = srgbLuminance(background[0], background[1], background[2])
   const H = ((hue % 360) + 360) % 360
@@ -867,7 +877,14 @@ export function aaBoundary(hue: number, space: PickerSpace, background: readonly
     }
     points.push(`${((start + end) / 2 * 100).toFixed(2)},${((1 - brightness) * 100).toFixed(2)}`)
   }
-  return points.join(' ')
+  const result = points.join(' ')
+  aaBoundaryCache.set(key, result)
+  while (aaBoundaryCache.size > AA_BOUNDARY_CACHE_LIMIT) {
+    const oldest = aaBoundaryCache.keys().next().value
+    if (oldest === undefined) break
+    aaBoundaryCache.delete(oldest)
+  }
+  return result
 }
 
 function convertedColorString(value: string, from: PickerSpace, to: PickerSpace, mode: 'convert' | 'assign'): string {

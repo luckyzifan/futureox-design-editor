@@ -46,6 +46,8 @@ type SwapSlot = {
   /** Whether `compressed` is raw deflate (`fflate.deflateSync`) vs passthrough `documentDeflate`. */
   format: 'raw-deflate' | 'zlib-passthrough'
   uncompressedBytes: number
+  /** Set while an off-main-thread deflate worker owns the swap payload. */
+  pending?: Promise<Uint8Array>
 }
 
 export type WorkspacePagerOptions = Readonly<{
@@ -127,10 +129,65 @@ function makeSwapText(slot: SwapSlot): WorkspacePageText {
       swapSource: { kind: 'deflate', bytes },
     }
   }
+  if (slot.pending) {
+    const pending = slot.pending
+    return {
+      bytes: slot.uncompressedBytes,
+      read: async () => decodeSwapText(await pending),
+    }
+  }
   return {
     bytes: slot.uncompressedBytes,
     read: () => decodeSwapText(compressed),
     swapSource: { kind: 'deflate', bytes: compressed },
+  }
+}
+
+let swapWorkerSequence = 0
+/** Compress the page-out JSON in a one-shot worker when the host has Workers.
+ * Returns undefined for hosts/tests without one so the caller keeps the
+ * synchronous fallback contract. */
+function compressOffThread(utf8: Uint8Array): Promise<Uint8Array> | undefined {
+  if (typeof Worker !== 'function') return undefined
+  try {
+    const worker = new Worker(new URL('./workspace-swap-worker.ts', import.meta.url), { type: 'module' })
+    return new Promise<Uint8Array>((resolve, reject) => {
+      const id = `swap-${++swapWorkerSequence}-${Date.now()}`
+      let settled = false
+      const finish = (error: Error | undefined, bytes?: Uint8Array) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        worker.onmessage = null
+        worker.onerror = null
+        worker.onmessageerror = null
+        try { worker.terminate() } catch (terminateError) { void terminateError }
+        if (error) reject(error)
+        else resolve(bytes as Uint8Array)
+      }
+      const timer = setTimeout(() => finish(new Error('Workspace swap compression timed out')), 60_000)
+      worker.onmessage = event => {
+        const reply = event.data as { id?: string; bytes?: Uint8Array | ArrayBuffer; error?: string }
+        if (!reply || reply.id !== id) return
+        if (reply.error !== undefined || !reply.bytes) {
+          finish(new Error(reply.error || 'Workspace swap compression failed'))
+          return
+        }
+        finish(undefined, reply.bytes instanceof Uint8Array ? reply.bytes : new Uint8Array(reply.bytes))
+      }
+      worker.onerror = event => { event.preventDefault(); finish(new Error('Workspace swap worker failed')) }
+      worker.onmessageerror = () => finish(new Error('Workspace swap worker reply unreadable'))
+      try {
+        const owned = utf8.byteOffset === 0 && utf8.byteLength === utf8.buffer.byteLength && utf8.buffer instanceof ArrayBuffer
+          ? utf8 : utf8.slice()
+        worker.postMessage({ id, utf8: owned }, { transfer: [owned.buffer as ArrayBuffer] })
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error(String(error)))
+      }
+    })
+  } catch (error) {
+    void error
+    return undefined
   }
 }
 
@@ -344,6 +401,11 @@ export class WorkspacePager<P = unknown> {
         this.evictions += 1
         return
       }
+      const pending = compressOffThread(utf8)
+      if (pending) {
+        this.pageOutPendingToSwap(id, entry, pending, uncompressedBytes)
+        return
+      }
       compressed = deflateSync(utf8, { level: 1 })
       // Only keep compressed swap pages that actually save memory.
       if (compressed.byteLength >= uncompressedBytes) {
@@ -379,5 +441,52 @@ export class WorkspacePager<P = unknown> {
     this.swapBytesValue += compressedBytes
     this.swapUncompressedBytesValue += uncompressedBytes
     this.swapPageOuts += 1
+  }
+
+  private pageOutPendingToSwap(id: string, entry: WorkspacePageEntry<P>, pending: Promise<Uint8Array>, uncompressedBytes: number): void {
+    this.deleteSwap(id)
+    while (this.swap.size >= this.options.swapMaxEntries) {
+      const oldest = this.swap.keys().next().value
+      if (oldest === undefined) break
+      this.deleteSwap(oldest)
+      this.evictions += 1
+    }
+    const slot: SwapSlot = {
+      revision: entry.revision,
+      name: entry.name,
+      hash: entry.hash,
+      updatedAt: entry.updatedAt,
+      compressed: new Uint8Array(0),
+      format: 'raw-deflate',
+      uncompressedBytes,
+      pending,
+    }
+    this.swap.set(id, slot)
+    this.swapUncompressedBytesValue += uncompressedBytes
+    this.swapPageOuts += 1
+    void pending.then(compressed => {
+      if (this.swap.get(id) !== slot || slot.pending !== pending) return
+      slot.pending = undefined
+      if (!compressed.byteLength || compressed.byteLength > this.options.swapMaxBytes ||
+          compressed.byteLength >= uncompressedBytes) {
+        this.deleteSwap(id)
+        this.evictions += 1
+        return
+      }
+      slot.compressed = compressed
+      this.swapBytesValue += compressed.byteLength
+      while (this.swap.size > this.options.swapMaxEntries ||
+             this.swapBytesValue > this.options.swapMaxBytes) {
+        const oldest = this.swap.keys().next().value
+        if (oldest === undefined) break
+        this.deleteSwap(oldest)
+        this.evictions += 1
+      }
+    }, error => {
+      if (this.swap.get(id) !== slot || slot.pending !== pending) return
+      void error
+      this.deleteSwap(id)
+      this.evictions += 1
+    })
   }
 }

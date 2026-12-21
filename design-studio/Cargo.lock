@@ -659,7 +659,6 @@ name = "futureox-design-desktop-backend"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "flate2",
  "fs2",
  "futureox-design-foundation",
  "futureox-design-gpu",
@@ -870,6 +869,7 @@ dependencies = [
  "futureox-design-native-accel",
  "png",
  "rayon",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "sysinfo",

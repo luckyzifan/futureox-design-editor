@@ -54,7 +54,10 @@ export function previewImage(response, maxBytes = 256 * 1024) {
   const data = preview.dataUrl.slice(prefix.length)
   if (!data || data.length > maxBytes || !validBase64(data)) return
   const image = { type: 'image', data, mimeType: preview.mimeType }
-  if (jsonBytes(image) > maxBytes) return
+  // `data` is canonical base64 and mimeType is ASCII, so replacing the empty
+  // string with `data` adds exactly `data.length` UTF-8 bytes without copying.
+  const bytes = Buffer.byteLength('{"type":"image","data":"","mimeType":') + Buffer.byteLength(JSON.stringify(preview.mimeType)) + 1 + data.length
+  if (bytes > maxBytes) return
   return image
 }
 

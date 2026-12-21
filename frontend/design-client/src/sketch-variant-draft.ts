@@ -4,6 +4,7 @@ import { interactivePath } from './selection-hierarchy'
 import { allParents } from './geometry'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, toggleVariantValues, variantMembers } from './sketch-variants'
+import { utf8ByteLength } from './shared/encoding'
 
 type NamedId = { do_objectID: string; name: string; _class?: string }
 type Property = NamedId & { values: NamedId[] }
@@ -14,7 +15,7 @@ export type VariantDraft = {
 }
 
 const label = (name: unknown): name is string =>
-  typeof name === 'string' && !!name.trim() && new TextEncoder().encode(name).length <= 128
+  typeof name === 'string' && !!name.trim() && utf8ByteLength(name) <= 128
 const axis = (name: string) => label(name) && !['__proto__','constructor','prototype'].includes(name) &&
   !/[\u0000-\u001F\u007F-\u009F]/.test(name)
 export const newProperty = (name: string): Property => ({

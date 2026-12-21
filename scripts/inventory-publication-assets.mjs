@@ -47,20 +47,6 @@ function parseLfs(text) {
   }
 }
 
-async function nearestWithin(root, file, stop, names) {
-  let directory = path.dirname(file)
-  const limit = path.resolve(stop)
-  while (directory === limit || directory.startsWith(limit + path.sep)) {
-    for (const name of names) {
-      const candidate = path.join(directory, name)
-      if (await exists(candidate)) return path.relative(root, candidate).split(path.sep).join('/')
-    }
-    if (directory === limit) break
-    directory = path.dirname(directory)
-  }
-  return null
-}
-
 export function identifyLicense(text) {
   const trimmed = text.trim()
   if (/^MIT License\b/.test(trimmed)) return 'MIT'

@@ -443,11 +443,14 @@ impl Decoder {
         let stride = self.width as usize * step;
         let left = x as usize * step;
         let right = (x + w) as usize * step;
+        self.rows_inflated = 0;
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact((right - left) * h as usize)
             .map_err(|e| e.to_string())?;
-        while self.row < self.height {
+        let end = y + h;
+        let last = if self.certified { end } else { self.height };
+        while self.row < last {
             let row = self
                 .reader
                 .next_row()
@@ -456,14 +459,19 @@ impl Decoder {
             if row.data().len() != stride {
                 return Err("Unexpected PNG row width".into());
             }
-            if self.row >= y && self.row < y + h {
+            if self.row >= y && self.row < end {
                 bytes.extend_from_slice(&row.data()[left..right])
             }
             self.row += 1;
         }
+        self.rows_inflated = self.row;
         // The trailing chunks are validated here, and a completed crop also
-        // certifies this exact source for later band reads.
-        self.certify()?;
+        // certifies this exact source for later band reads. A certified source
+        // already passed trailing validation for these exact bytes.
+        if !self.certified {
+            self.certify()?;
+        }
+        self.row = self.height;
         let pixels = self.convert(bytes, w, h)?;
         self.failed = false;
         Ok(pixels)
@@ -510,8 +518,14 @@ impl Decoder {
         for (yi, &y) in ys.iter().enumerate() {
             y_targets.entry(y).or_default().push(yi);
         }
+        self.rows_inflated = 0;
         let mut filled = 0usize;
-        while self.row < self.height {
+        let last = if self.certified {
+            ys.iter().copied().max().unwrap_or(0) + 1
+        } else {
+            self.height
+        };
+        while self.row < last {
             let row = self
                 .reader
                 .next_row()
@@ -534,10 +548,14 @@ impl Decoder {
             }
             self.row += 1;
         }
-        self.reader.finish().map_err(|e| e.to_string())?;
+        self.rows_inflated = self.row;
+        if !self.certified {
+            self.reader.finish().map_err(|e| e.to_string())?;
+        }
         if filled != gh {
             return Err("Incomplete PNG sparse grid".into());
         }
+        self.row = self.height;
         let pixels = self.convert(bytes, gw as u32, gh as u32)?;
         self.failed = false;
         Ok(pixels)

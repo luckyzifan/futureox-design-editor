@@ -139,8 +139,6 @@ export const RUST_KERNEL_OPT_IN_FLAGS = [
 
 export type ExperimentalOptInFlag = (typeof EXPERIMENTAL_OPT_IN_FLAGS)[number]
 export type PromotedDefaultOnFlag = (typeof PROMOTED_DEFAULT_ON_FLAGS)[number]
-export type RustKernelDefaultOnFlag = (typeof RUST_KERNEL_DEFAULT_ON_FLAGS)[number]
-export type RustKernelOptInFlag = (typeof RUST_KERNEL_OPT_IN_FLAGS)[number]
 export type RenderGenerationStatus = 'current' | 'stale' | 'invalid'
 
 export const RENDER_INVARIANT_BOUNDS = Object.freeze({

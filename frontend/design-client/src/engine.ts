@@ -973,9 +973,8 @@ export class Editor {
   panelSnapshot = () => {
     const state = this.state
     if (this.panelState && this.panelStateSource === state && this.panelReleaseState === undefined) return this.panelState
-    // A canvas preview transaction keeps the last authored Layers/Inspector
-    // tree until release, undo, or a selection/page/tool change. Property
-    // preview still publishes because the inspector owns that draft.
+    // A canvas preview transaction or live property draft keeps the authored
+    // Layers/Inspector tree; the color picker owns its draft, so panels do not re-render per sample.
     // Angle, blur endpoints, and zoom focus use their live readouts, not this snapshot.
     // Keep panel controls on the authored document while a transient hover preview
     // is active so inspector pickers never flicker or reset on pointer move.
@@ -984,7 +983,7 @@ export class Editor {
       state.selection === this.panelState.selection && state.tool === this.panelState.tool &&
       state.renamingLayer === this.panelState.renamingLayer &&
       state.doc.id === this.panelState.doc.id) return this.panelState
-    if (this.transaction && !this.propertyPreview && this.panelState &&
+    if (this.transaction && this.panelState &&
       state.page === this.panelState.page &&
       state.selection === this.panelState.selection && state.tool === this.panelState.tool &&
       state.renamingLayer === this.panelState.renamingLayer &&
@@ -1356,6 +1355,7 @@ export class Editor {
     this.tabHistories.delete(id)
     if (this.state.doc.id !== id) cached.core.free()
   }
+  reclaimInactiveTabHistories() { for (const cached of this.tabHistories.values()) if (cached.core !== this.historyCore) cached.core.free(); this.tabHistories.clear() }
   private history(label: string): History {
     return {
       doc: this.state.doc,
@@ -1736,7 +1736,7 @@ export class Editor {
         this.transaction.previewBase = resolved
         renewComponentResolution(resolved)
         this.lastChangeOutcome = 'committed'
-        this.set({ doc: resolved, selection: selection ?? this.state.selection.filter(id => !!resolved.nodes[id]), message: label })
+        this.set({ doc: resolved, selection: selection ?? (this.state.selection.every(id => !!resolved.nodes[id]) ? this.state.selection : this.state.selection.filter(id => !!resolved.nodes[id])), message: label })
         return { status: 'preview' as const, revision: this.state.version }
       }
       const committedSelection = selection ?? this.state.selection.filter((id) => !!resolved.nodes[id])
@@ -1778,7 +1778,7 @@ export class Editor {
     this.clearTransientPreview()
     if (this.disposed || this.state.busy || this.transaction || !commitPendingEdits(this)) return null
     if (this.transaction || !targets.length || targets.length > 1000) return null
-    const seen = new Set<string>(), parents = allParents(this.state.doc)
+    const seen = new Set<string>(), parents = this.parentMap()
     for (const target of targets) {
       const index = target.kind === 'solid-fill' ? target.fillIndex : target.kind === 'solid-stroke' ? target.strokeIndex : -1
       if (!Number.isSafeInteger(index) || index < 0 || !this.state.selection.includes(target.nodeId)) return null
@@ -3447,7 +3447,7 @@ export class Editor {
         : this.state.doc.nodes[Components.instanceOwner(this.state.doc, id) || '']
     const target = owner?.instance?.componentId
     if (!target || !this.state.doc.nodes[target]) return
-    const parents = allParents(this.state.doc)
+    const parents = this.parentMap()
     let page = target
     while (parents.has(page)) page = parents.get(page)!
     this.switchPage(page)
@@ -3777,7 +3777,7 @@ export class Editor {
     const action = beginEditorAction(this, CanvasAction.layer, ActionSource.unknown, 222)
     try {
     ids = [...new Set(ids)]
-    const d = this.state.doc, parents = allParents(d), selected = new Set(ids)
+    const d = this.state.doc, parents = this.parentMap(), selected = new Set(ids)
     const roots = ids.filter(id => {
       if (!d.nodes[id] || d.nodes[id].locked) return false
       let p = parents.get(id)
@@ -4078,7 +4078,7 @@ export class Editor {
       if (replace) this.notifyEmptyClipboard()
       return
     }
-    const content=this.clipboard, before=this.state.doc, parents=allParents(before), selected=this.topSelection()
+    const content=this.clipboard, before=this.state.doc, parents=this.parentMap(), selected=this.topSelection()
     if(this.topSelection(true).length!==selected.length) {this.notify('粘贴目标包含锁定图层，请先解锁');return}
     const shared = selected.length && selected.every(id => parents.get(id) === parents.get(selected[0])) ? parents.get(selected[0]) : undefined
     const selectedContainers = !!selected.length && selected.every(id => {
@@ -4167,7 +4167,7 @@ export class Editor {
           if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
           if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)
         },roots)
-        if(!roots.every(id=>allParents(this.state.doc).get(id)===destination))throw new Error(this.state.message)
+        if(!roots.every(id=>this.parentMap().get(id)===destination))throw new Error(this.state.message)
         selection.push(...roots)
       }
       if(!replace && !inPlace) this.duplicateOffset += 10
@@ -4251,7 +4251,7 @@ export class Editor {
       }, created)
       const committed = this.commit()
       if (!committed) throw new Error(this.state.message || '未能粘贴图层')
-      if (created.some((id, i) => allParents(this.state.doc).get(id) !== plan[i].parent)) {
+      if (created.some((id, i) => this.parentMap().get(id) !== plan[i].parent)) {
         this.undo()
         throw new Error('粘贴父级无效')
       }
@@ -4274,7 +4274,7 @@ export class Editor {
     return ids[0]
   }
   private activePasteContainer(copiedRoots: readonly string[], copiedNodes: Record<string, DesignNode>): string | undefined {
-    const doc = this.state.doc, parents = allParents(doc), selected = this.topSelection()
+    const doc = this.state.doc, parents = this.parentMap(), selected = this.topSelection()
     const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
     const valid = (target: string | undefined): string | undefined => {
       if (!target || copiedRoots.includes(target)) return undefined
@@ -4856,7 +4856,7 @@ export class Editor {
   }
   transformSelection(m: Matrix, label = '变换图层') {
     if (this.selectionSplitsLocked()) return
-    const doc = this.state.doc, ids = this.topSelection(), parents = allParents(doc)
+    const doc = this.state.doc, ids = this.topSelection(), parents = this.parentMap()
     const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worldMatrix(doc, id, parents)) })), parents)
     const targetIds = Object.keys(patches)
     if (!targetIds.length) return
@@ -5433,7 +5433,7 @@ export class Editor {
     this.clearTransientPreview()
     if (this.propertyPreview) this.cancelProperty(this.propertyPreview.lease)
     this.disposed = true
-    this.historyCore?.free()
+    this.reclaimInactiveTabHistories(); this.historyCore?.free()
     this.historyCore = null
     this.clearDeferredPanelCommit()
     closeCanvasActions(this)
@@ -5447,15 +5447,11 @@ export class Editor {
     this.cameraListeners.clear()
     this.editListeners.clear()
     this.layerDisclosureListeners.clear()
-    this.liveRotation = null
-    this.liveRotationListeners.clear()
-    this.liveGeometry = null
-    this.liveGeometryListeners.clear()
-    this.liveArrangement = null
-    this.liveArrangementListeners.clear()
-    this.selectionPivot = null
-    this.selectionPivotListeners.clear()
-    this.revealRequest = null
-    this.revealListeners.clear()
+    this.liveRotation = null; this.liveRotationListeners.clear()
+    this.liveGeometry = null; this.liveGeometryListeners.clear()
+    this.liveArrangement = null; this.liveArrangementListeners.clear()
+    this.liveBlur = null; this.liveBlurListeners.clear()
+    this.selectionPivot = null; this.selectionPivotListeners.clear()
+    this.revealRequest = null; this.revealListeners.clear()
   }
 }

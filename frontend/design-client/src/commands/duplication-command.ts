@@ -396,6 +396,3 @@ export function continueDuplication(before: DesignDocument, after: DesignDocumen
   }
   return { roots: [...repeat.roots], reference }
 }
-export function canContinueDuplication(before: DesignDocument, after: DesignDocument, repeat: DuplicationRepeat): boolean {
-  return continueDuplication(before, after, repeat) !== null
-}

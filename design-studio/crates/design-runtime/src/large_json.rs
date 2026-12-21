@@ -130,6 +130,9 @@ struct ObjectFrame {
     fragment_key_bytes: usize,
     field_bytes: usize,
     first: bool,
+    id_set: bool,
+    name_set: bool,
+    kind_set: bool,
 }
 struct ValueFrame {
     depth: usize,
@@ -484,12 +487,23 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
         self.string(true, max).map(|key| key.unwrap())
     }
     fn finish_field(&mut self, object: &mut ObjectFrame, mut field: Field, text: Option<String>) {
+        let (mut id_set, mut name_set, mut kind_set) =
+            (object.id_set, object.name_set, object.kind_set);
         if let Some(item) = &mut object.entry {
             if let Some(text) = text {
                 match field.key.as_str() {
-                    "do_objectID" | "id" => item.id = text,
-                    "name" => item.name = text,
-                    "_class" | "kind" => item.kind = text,
+                    "do_objectID" | "id" => {
+                        item.id = text;
+                        id_set = true;
+                    }
+                    "name" => {
+                        item.name = text;
+                        name_set = true;
+                    }
+                    "_class" | "kind" => {
+                        item.kind = text;
+                        kind_set = true;
+                    }
                     _ => {}
                 }
             }
@@ -506,6 +520,9 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
         } else if self.fragment_keys.is_some() {
             object.fragment_keys.insert(field.key.into_boxed_str());
         }
+        object.id_set = id_set;
+        object.name_set = name_set;
+        object.kind_set = kind_set;
         object.first = false;
     }
     fn close_object(&mut self, object: ObjectFrame) -> io::Result<()> {
@@ -514,6 +531,15 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
             budget.release(object.fragment_key_bytes, object.fragment_keys.len())?;
         }
         if let Some(mut item) = object.entry {
+            if !object.id_set {
+                item.id = format!("json:{}", object.start);
+            }
+            if !object.name_set {
+                item.name = object.label;
+            }
+            if !object.kind_set {
+                item.kind = "object".into();
+            }
             item.span = Span {
                 start: object.start,
                 end: self.at,
@@ -589,9 +615,9 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                                     .ok_or_else(|| invalid("JSON index address overflow"))?;
                                 self.fragment_keys.is_none().then(|| Entry {
                                     member: Span::default(),
-                                    id: format!("json:{start}"),
-                                    name: value.label.clone(),
-                                    kind: "object".into(),
+                                    id: String::new(),
+                                    name: String::new(),
+                                    kind: String::new(),
                                     parent: value.parent,
                                     depth: value.depth,
                                     span: Span::default(),
@@ -624,6 +650,9 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                                 fragment_key_bytes: 0,
                                 field_bytes: 0,
                                 first: true,
+                                id_set: false,
+                                name_set: false,
+                                kind_set: false,
                             }));
                         }
                         Some(b'[') => {
@@ -957,10 +986,15 @@ impl Changes {
     /// None is a JSON array separator. The host validates both the typed topology
     /// and the new virtual JSON before publishing the result.
     pub fn compose_spans(&self, source_bytes: u64, ranges: &[Option<Span>]) -> io::Result<Self> {
-        let old = self.pieces(source_bytes);
+        let pristine = [Piece {
+            start: 0,
+            length: source_bytes,
+            added: None,
+        }];
+        let old: &[Piece] = self.pieces.as_deref().unwrap_or(&pristine);
         let mut ends = Vec::with_capacity(old.len());
         let mut end = 0u64;
-        for piece in &old {
+        for piece in old {
             end = end
                 .checked_add(piece.length)
                 .ok_or_else(|| invalid("JSON piece overflow"))?;
@@ -1068,10 +1102,17 @@ impl Changes {
         if next_len > MAX_SOURCE_OFFSET {
             return Err(invalid("JSON expanded-byte limit exceeded after edit"));
         }
+        let old = self.pieces.take().unwrap_or_else(|| {
+            vec![Piece {
+                start: 0,
+                length: source_bytes,
+                added: None,
+            }]
+        });
         let mut pieces = Vec::new();
         let mut at = 0;
         let mut inserted = false;
-        for piece in self.pieces(source_bytes) {
+        for piece in old {
             let end = at + piece.length;
             if end <= span.start || at >= span.end {
                 if !inserted && at >= span.end {
@@ -1503,6 +1544,23 @@ mod tests {
         // One seek to validate the source length in reader(), then one seek
         // for the first source read; every subsequent read is contiguous.
         assert_eq!(reader.seeks, 2);
+    }
+    #[test]
+    fn indexed_metadata_defaults_only_fill_missing_fields() {
+        let source = br#"{"layers":[{"id":"","name":"","_class":""},{}]}"#;
+        let indexed = index(source.as_slice(), MAX_EXPANDED_BYTES).unwrap();
+        let mut children: Vec<_> = indexed
+            .entries
+            .iter()
+            .filter(|entry| entry.parent.is_some())
+            .collect();
+        children.sort_by_key(|entry| entry.span.start);
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0].id, "");
+        assert_eq!(children[0].name, "");
+        assert_eq!(children[0].kind, "");
+        assert_eq!(children[1].id, format!("json:{}", children[1].span.start));
+        assert_eq!(children[1].kind, "object");
     }
     #[test]
     fn exact_byte_budget_and_bounded_fragments() {

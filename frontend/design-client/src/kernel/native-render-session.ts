@@ -5,20 +5,8 @@
  * VITE_DESIGN_NATIVE=1);默认行为不变,画布仍走 WASM worker。
  */
 import { desktopBridge, type NativeGpuMemoryBreakdown, type NativeRenderFrameOptions, type NativeRenderFrameStats } from '../desktop'
-import { prefersNativeBackend } from './render-policy'
 import { decodeNativeRenderPixels } from './native-render-pixels'
 export { decodeNativeRenderPixels } from './native-render-pixels'
-
-/** 与 kernel/client.ts 的后端偏好读取同一 localStorage 键。 */
-export function nativeBackendPreferred(): boolean {
-  if (import.meta.env.VITE_DESIGN_NATIVE === '1') return true
-  if (import.meta.env.VITE_DESIGN_NATIVE === '0') return false
-  try {
-    return prefersNativeBackend(localStorage.getItem('forma-render-backend'))
-  } catch {
-    return false
-  }
-}
 
 export function nativeRenderAvailable(): boolean {
   return !!desktopBridge()?.nativeRender

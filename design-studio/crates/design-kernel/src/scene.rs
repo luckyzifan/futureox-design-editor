@@ -2857,6 +2857,13 @@ impl Document {
                 *counts.entry(uri.clone()).or_insert(0) += 1;
             }
         }
+        fn count_uri_str(counts: &mut HashMap<std::sync::Arc<str>, usize>, uri: &str) {
+            if let Some(count) = counts.get_mut(uri) {
+                *count += 1;
+            } else {
+                counts.insert(std::sync::Arc::from(uri), 1);
+            }
+        }
         fn count_json_paints(
             counts: &mut HashMap<std::sync::Arc<str>, usize>,
             value: &serde_json::Value,
@@ -2874,7 +2881,7 @@ impl Document {
                     && uri.len() >= 4096
                     && uri.starts_with("data:image/")
                 {
-                    *counts.entry(std::sync::Arc::from(uri)).or_insert(0) += 1;
+                    count_uri_str(counts, uri);
                 }
                 if let Some(paint_obj) = obj.get("paint").and_then(serde_json::Value::as_object)
                     && paint_obj.get("kind").and_then(serde_json::Value::as_str) == Some("image")
@@ -2885,7 +2892,7 @@ impl Document {
                     && uri.len() >= 4096
                     && uri.starts_with("data:image/")
                 {
-                    *counts.entry(std::sync::Arc::from(uri)).or_insert(0) += 1;
+                    count_uri_str(counts, uri);
                 }
             }
         }
@@ -3120,7 +3127,8 @@ impl Document {
     ) -> Result<(), String> {
         let declared_encoded_srgb = self.declared_encoded_srgb();
         let assets = self.design_system.as_ref().map(|s| &s.raster_assets);
-        let mut seen_valid_uris: HashSet<&str> = HashSet::new();
+        let mut seen_valid_uris: HashSet<&str, foldhash::quality::RandomState> =
+            HashSet::with_hasher(Default::default());
         if validate_assets && let Some(assets) = assets {
             for (id, value) in assets {
                 let Some(key) = id.strip_prefix("fd-raster:") else {

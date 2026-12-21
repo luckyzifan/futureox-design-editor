@@ -40,9 +40,9 @@ test('passes the candidate data object into the next input event and the actual 
   `}
   const context=await openPluginParameterDiscovery(editor,bundle)
   cleanups.push(()=>context.close())
-  const values=context.suggest('first','').suggestions
+  const values=(await context.suggest('first','')).suggestions
   expect(values).toEqual([{name:'display',data:{id:'original',details:['中',4,null,false]}}])
-  expect(context.suggest('next','',{first:values[0].data}).suggestions).toEqual([{name:'original',data:'original'}])
+  expect((await context.suggest('next','',{first:values[0].data})).suggestions).toEqual([{name:'original',data:'original'}])
   expect(Object.keys(editor.authoredDocument.nodes)).toHaveLength(0)
   const run=await openPlugin(editor,bundle,{parameters:{first:values[0].data}})
   cleanups.push(()=>run.close())

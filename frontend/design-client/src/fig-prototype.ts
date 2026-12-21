@@ -6,6 +6,7 @@ import type { DeviceFramePresetId } from './prototype-device'
 import { writePrototypeDevicePreset } from './prototype-presentation'
 import type { Expr } from './prototype-logic'
 import { prototypeInteractionNeedsSchema38 } from './schema-features'
+import { utf8ByteLength } from './shared/encoding'
 
 /** Desktop FIG import. Mirrors `fig_prototype::install_fig_prototype`: named
  * `prototypeStartingPoint` / `flowStartingPoints` become flows, and playable
@@ -922,7 +923,7 @@ function mapVariableExpr(
 
   const strVal = extractStringValue(inner)
   if (strVal !== undefined) {
-    if (new TextEncoder().encode(strVal).length > 4096) return { reason: '表达式字符串超出长度上限' }
+    if (utf8ByteLength(strVal) > 4096) return { reason: '表达式字符串超出长度上限' }
     return { expr: { kind: 'literal', value: strVal }, kind: 'string' }
   }
 
@@ -987,7 +988,7 @@ function extractLiteralForKind(data: unknown, kind: string): string | number | b
     return `color(srgb ${r} ${g} ${b} / ${a})`
   }
   const str = extractStringValue(inner)
-  if (str === undefined || new TextEncoder().encode(str).length > 4096) return undefined
+  if (str === undefined || utf8ByteLength(str) > 4096) return undefined
   return str
 }
 

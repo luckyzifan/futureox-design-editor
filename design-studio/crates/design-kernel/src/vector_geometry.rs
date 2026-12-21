@@ -494,15 +494,6 @@ impl VectorGeometry {
         Ok((self.fill == closed).then_some(network))
     }
 
-    /// Project onto the primary authored contours for formats with one path.
-    /// A caller with separate painted fills and strokes must preserve both.
-    pub fn export_network(&self, limit: usize) -> Result<Network, String> {
-        if let Some(network) = self.shared_network(limit)? {
-            return Ok(network);
-        }
-        self.sketch_contour_network(self.fill.is_empty(), limit)
-    }
-
     /// Sketch uses one native shape path per painted contour set. The caller
     /// selects the corresponding authored curves when exporting FIG artwork.
     pub(crate) fn sketch_contour_network(

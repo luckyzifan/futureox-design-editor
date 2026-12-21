@@ -1,5 +1,6 @@
 import type { DesignDocument } from '../model'
 import { AutomationError } from './types'
+import { utf8ByteLength } from '../shared/encoding'
 
 export type AppValue = string | number | boolean | null
 export type AppFieldType = 'string' | 'number' | 'boolean'
@@ -66,7 +67,7 @@ function typeMatches(value: AppValue, type: AppFieldType) { return value === nul
  * service credentials, or inferred production backend are accepted. */
 export function validateAppDefinition(document: DesignDocument, pageId: string, input: unknown): AppDefinition {
   json(input)
-  if (new TextEncoder().encode(JSON.stringify(input)).byteLength > APP_LIMITS.configBytes) bad('configuration exceeds 256 KiB')
+  if (utf8ByteLength(JSON.stringify(input)) > APP_LIMITS.configBytes) bad('configuration exceeds 256 KiB')
   const raw = object(input, ['id', 'routes', 'initialRoute', 'state', 'actions', 'collections', 'forms', 'lists', 'textBindings'], 'app')
   const page = document.pages.find(p => p.id === pageId)
   if (!page) bad('page does not exist')

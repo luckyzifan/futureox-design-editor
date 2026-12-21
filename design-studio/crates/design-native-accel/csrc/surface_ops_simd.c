@@ -186,9 +186,11 @@ static void futureox_shadow_alpha_tint_avx(
     const __m256 zero = _mm256_setzero_ps();
     size_t i = 0u;
     while (i + 2u <= pixel_count) {
-        const __m256 s = _mm256_loadu_ps(src_alpha_rgba + i * 4u);
-        // Splat lane 3 across lanes 0..3 and lane 7 across lanes 4..7.
-        const __m256 a = _mm256_permute_ps(s, _MM_SHUFFLE(3, 3, 3, 3));
+        // Load only each pixel's 4-byte alpha lane and broadcast it, skipping
+        // the 12 unused RGB bytes per pixel (same bandwidth cut as NEON ld1r).
+        const __m256 a = _mm256_insertf128_ps(
+            _mm256_castps128_ps256(_mm_set1_ps(src_alpha_rgba[(i + 0u) * 4u + 3u])),
+            _mm_set1_ps(src_alpha_rgba[(i + 1u) * 4u + 3u]), 1);
         // Canonicalize `-0.0f` to `+0.0f` (leaves NaN & all non-zero floats unchanged).
         const __m256 is_zero = _mm256_cmp_ps(a, zero, _CMP_EQ_OQ);
         const __m256 a_clean = _mm256_blendv_ps(a, zero, is_zero);
@@ -257,8 +259,7 @@ void futureox_simd_shadow_alpha_tint_row_f32x4(
     const __m128 vp = _mm_loadu_ps(paint);
     const __m128 vzero = _mm_setzero_ps();
     while (i < pixel_count) {
-        const __m128 s = _mm_loadu_ps(src_alpha_rgba + i * 4u);
-        const __m128 a = _mm_shuffle_ps(s, s, _MM_SHUFFLE(3, 3, 3, 3));
+        const __m128 a = _mm_set1_ps(src_alpha_rgba[i * 4u + 3u]);
         // If `a == 0.0f` (either +0.0f or -0.0f), clear sign bit via ANDNOT(is_zero, a).
         const __m128 is_zero = _mm_cmpeq_ps(a, vzero);
         const __m128 c = _mm_andnot_ps(is_zero, a);

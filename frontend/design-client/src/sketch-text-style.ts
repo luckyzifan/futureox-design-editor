@@ -205,9 +205,11 @@ export function selectLayersUsingSharedStyle(
     }
   }
   if (!styleId || !category) return []
+  // One topology read for the whole scan; pageOfNode rebuilds it per call.
+  const parents = editor.parentMap()
   const matches = Object.values(doc.nodes)
     .filter(n => {
-      if (n.instanceOrigin || pageOfNode(doc, n.id) !== page) return false
+      if (n.instanceOrigin || pageOfNode(doc, n.id, parents) !== page) return false
       return category === 'text'
         ? n.kind === 'text' && n.styleRefs?.textStyle === styleId
         : n.styleRefs?.fills === styleId

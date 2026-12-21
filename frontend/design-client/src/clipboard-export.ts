@@ -41,7 +41,7 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
     if (format === 'html') {
       const [{ exportDesignCode }, { formatHtmlCssSnippet }] = await Promise.all([
         import('./automation/export'),
-        import('./html-handoff'),
+        import('./html-handoff-utils'),
       ])
       const en = interfacePreference.getSnapshot().locale === 'en'
       if (!request.isCurrent()) return

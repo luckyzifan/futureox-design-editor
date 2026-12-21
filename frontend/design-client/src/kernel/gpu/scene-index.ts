@@ -82,6 +82,16 @@ export function bindScenePlan(scene: GpuScene, plan: NativeScenePlan): SceneInde
   opaqueGroups.set(scene.nodes,groups)
   indices.set(scene.nodes,{roots:scene.roots,index}); return index
 }
+const selectionSets = new WeakMap<readonly string[], ReadonlySet<string>>()
+/** Selection membership for per-node hot loops. Small selections stay linear;
+ * larger ones share a cached set keyed by the immutable selection array. */
+export function selectionHas(selection: readonly string[] | undefined, id: string): boolean {
+  if (!selection?.length) return false
+  if (selection.length <= 8) return selection.includes(id)
+  let ids = selectionSets.get(selection)
+  if (!ids) { ids = new Set(selection); selectionSets.set(selection, ids) }
+  return ids.has(id)
+}
 export function peekSceneIndex(scene: GpuScene): SceneIndex | undefined {
   const known = indices.get(scene.nodes)
   return known?.roots === scene.roots ? known.index : undefined
