@@ -288,6 +288,7 @@ function wrap(id) {
         const snap = read(id)
         return snap.type === 'ELLIPSE' && Object.prototype.hasOwnProperty.call(snap, key)
       }
+      if (key === 'defaultVariant') return read(id).type === 'COMPONENT_SET'
       if (key === 'exportSettings') {
         const snap = read(id)
         return Object.prototype.hasOwnProperty.call(snap, key)
@@ -313,6 +314,24 @@ function wrap(id) {
         return snap.parentIsPage ? pageProxy(snap.parentId) : wrap(snap.parentId)
       }
       if (prop === 'children') return read(nodeId).childIds.map(wrap)
+      if (prop === 'defaultVariant') {
+        const set = read(nodeId)
+        if (set.type !== 'COMPONENT_SET') return undefined
+        const limit = currentFindLimit()
+        if (set.childIds.length > limit) throw new Error('plugin_limit: defaultVariant examined more than ' + limit + ' nodes')
+        let id, top = Infinity, left = Infinity
+        for (const childId of set.childIds) {
+          const child = read(childId)
+          if (child.type !== 'COMPONENT') continue
+          const [x, y] = child.relativeTransform
+          const childLeft = x[2] + Math.min(0, x[0] * child.width) + Math.min(0, x[1] * child.height)
+          const childTop = y[2] + Math.min(0, y[0] * child.width) + Math.min(0, y[1] * child.height)
+          if (childTop < top || (childTop === top && childLeft < left)) {
+            id = childId; top = childTop; left = childLeft
+          }
+        }
+        return id === undefined ? undefined : wrap(id)
+      }
       if (prop === 'mainComponent' || prop === 'masterComponent') {
         const snap = read(nodeId)
         if (snap.type !== 'INSTANCE') return null
