@@ -495,8 +495,10 @@ test('font popover sits left of a right-edge inspector and each row previews its
   expect(Number.parseFloat(popover.style.left)).toBe(884)
   expect(Number.parseFloat(popover.style.left) + 300).toBeLessThan(1200)
   const sample = [...popover.querySelectorAll<HTMLElement>('.figma-font-item')].find((item) => item.textContent?.includes('ABeeZee'))!
-  expect(sample.style.fontFamily).toContain('ABeeZee')
-  expect(sample.style.fontFamily.startsWith('Inter,')).toBe(false)
+  const sampleName = sample.querySelector<HTMLElement>('.figma-font-item-name')!
+  expect(sampleName.style.fontFamily).toContain('ABeeZee')
+  expect(sampleName.style.fontFamily.startsWith('Inter,')).toBe(false)
+  expect(sample.style.fontFamily).toBe('')
   const search = popover.querySelector<HTMLInputElement>('input[aria-label="搜索字体"]')!
   const icon = popover.querySelector<HTMLElement>('.figma-font-glyph-icon')!
   expect(dom.window.getComputedStyle(icon).position).toBe('absolute')
@@ -514,6 +516,83 @@ test('font popover sits left of a right-edge inspector and each row previews its
   sketch.innerHTML = `<div class="text-style-panel"><label class="check-row"><input type="checkbox">按文本框宽度换行</label></div>`
   document.body.append(sketch)
   expect(dom.window.getComputedStyle(sketch.querySelector('label')!).justifyContent).toBe('flex-start')
+})
+
+test('#4867 Figma font picker virtualizes its rendered window, keeps one observer across scroll, and styles only the preview name per row', async () => {
+  const fonts = Array.from({ length: 300 }, (_, index) => ({
+    id: `sys-${index}`,
+    family: `Test Family ${String(index).padStart(3, '0')}`,
+    style: 'Regular',
+    postscript: `TestFamily-${index}`,
+    index: 0,
+    weight: 400,
+    italic: false,
+  }))
+  const list = vi.fn(async () => ({ status: 'ok' as const, truncated: false, skippedCollections: 0, fonts }))
+  Object.defineProperty(window, 'coreDesktop', {
+    configurable: true,
+    value: { version: 1, fonts: { list, read: vi.fn() } },
+  })
+  const previousObserver = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
+  let constructed = 0
+  class CountingObserver {
+    root = null
+    rootMargin = ''
+    thresholds = []
+    constructor() { constructed++ }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return [] }
+  }
+  ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = CountingObserver
+  const doc = blank('Virtual font picker')
+  const t = node('text', 20, 20, 200, 40)
+  t.text = 'Hello'
+  t.textStyle = { ...defaultTextStyle(), fontId: 'default', weight: 400 }
+  doc.nodes[t.id] = t
+  doc.pages[0].children = [t.id]
+  const current = new Editor(doc)
+  current.select([t.id])
+  editors.push(current)
+  function LiveInspector() {
+    const snap = useSyncExternalStore(current.subscribe, current.panelSnapshot)
+    return <TextStylePanel editor={current} ids={[t.id]} node={snap.doc.nodes[t.id]} fontSizeField={<input aria-label="字号" defaultValue="16" />} />
+  }
+  try {
+    await act(async () => root.render(<LiveInspector />))
+    const trigger = mount.querySelector<HTMLButtonElement>('[data-testid="figma-font-picker-trigger"]')!
+    await act(async () => trigger.click())
+    await settle(() => !!document.querySelector('[data-testid="figma-font-popover"]') && list.mock.calls.length === 1)
+    const popover = document.querySelector<HTMLElement>('[data-testid="figma-font-popover"]')!
+    const search = popover.querySelector<HTMLInputElement>('input[aria-label="搜索字体"]')!
+    typeInput(search, 'Test Family')
+    await settle(() => {
+      const rows = popover.querySelectorAll('.figma-font-item')
+      return rows.length > 0 && [...rows].some(row => row.textContent?.includes('Test Family'))
+    })
+    const items = () => [...popover.querySelectorAll<HTMLButtonElement>('.figma-font-item')]
+    expect(items().length).toBeGreaterThan(0)
+    expect(items().length).toBeLessThanOrEqual(40)
+    expect(constructed).toBe(1)
+    for (const item of items()) {
+      expect(item.style.fontFamily).toBe('')
+      expect(item.querySelector<HTMLElement>('.figma-font-item-name')?.style.fontFamily).toContain('Test Family')
+    }
+    const listElement = popover.querySelector<HTMLElement>('.figma-font-list')!
+    await act(async () => {
+      listElement.scrollTop = 9000
+      listElement.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }))
+      await new Promise(resolve => setTimeout(resolve, 10))
+    })
+    expect(constructed).toBe(1)
+    expect(items().length).toBeGreaterThan(0)
+    expect(items().length).toBeLessThanOrEqual(40)
+    expect([...items()].map(item => item.textContent)).toEqual(expect.arrayContaining([expect.stringMatching(/Test Family 2\d\d/)]))
+  } finally {
+    if (previousObserver === undefined) delete (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
+    else (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = previousObserver
+  }
 })
 
 test('#3291 font status wraps at CJK word boundaries instead of orphaning a glyph', () => {

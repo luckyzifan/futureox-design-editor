@@ -228,6 +228,7 @@ impl Layer {
 pub struct NativePage {
     archive_path: String,
     root: Layer,
+    dirty: bool,
 }
 impl NativePage {
     pub fn root(&self) -> &Layer {
@@ -304,6 +305,7 @@ impl Document {
                 pages.push(NativePage {
                     archive_path: path,
                     root,
+                    dirty: false,
                 });
             } else if reference.get("_class").and_then(Value::as_str) == Some("page") {
                 let inline_id = reference
@@ -327,6 +329,7 @@ impl Document {
                 pages.push(NativePage {
                     archive_path: path,
                     root,
+                    dirty: false,
                 });
             } else {
                 return Err(Error::Missing("page _ref".into()));
@@ -360,11 +363,16 @@ impl Document {
         self.pages.iter().find_map(|p| p.root.find(id))
     }
     fn layer_mut(&mut self, id: &str) -> Option<&mut Layer> {
-        self.pages.iter_mut().find_map(|p| p.root.find_mut(id))
+        let index = self.pages.iter().position(|p| p.root.find(id).is_some())?;
+        self.pages[index].dirty = true;
+        self.pages[index].root.find_mut(id)
     }
     pub fn to_sketch(&self) -> Result<Vec<u8>> {
         let mut overrides = BTreeMap::new();
         for page in &self.pages {
+            if !page.dirty {
+                continue;
+            }
             let value = page.root.to_native_value();
             // Preserve exact bytes for unedited JSON parts, including whitespace.
             let original: Value = serde_json::from_slice(&self.files[&page.archive_path])

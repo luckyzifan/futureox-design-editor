@@ -336,6 +336,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const workspaceRootPending = useRef(false)
   const fileMenuTrigger = useRef<HTMLButtonElement>(null)
   const desktopCommandRef = useRef<(name: DesktopCommand) => void>(() => {})
+  const windowTabsBusy = useRef(false)
+  const mergePrepareBusy = useRef(false)
   const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('layers')
   const [sketchComponents, setSketchComponents] = useState(false)
   const [sketchCategory, setSketchCategory] = useState<SketchComponentCategory>('symbols')
@@ -1333,6 +1335,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useLayoutEffect(() => {
     setPendingTiffImports(previous => previous.length ? [] : previous)
   }, [editor, editor.sessionGeneration, s.page])
+  // Document-scoped panels and dialogs never carry state across a session
+  // boundary (tab switch, native-menu document switch, or reopen). Close and
+  // reset them before the new document's panels can mount.
+  useLayoutEffect(() => {
+    setShowExport(false)
+    setExportEntry('merged')
+    setShowFramesPdf(false)
+    setPrintDialogMode(null)
+    setShowAnimation(false)
+    publishLiveAnimationSample(editor, null)
+    setShowHistory(false)
+    setHistoryCreateMilestone(false)
+  }, [editor.sessionGeneration])
   // Body-portaled backdrops read the shell's mode attributes through <body>
   // instead of document-wide body:has(...) selectors.
   useBodyWorkspaceState({ uiMode, insetWindowControls, colorPicking: s.tool === 'eyedropper' },
@@ -1674,6 +1689,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       'interface-scale-in': () => changeInterfaceScale('interface-scale-in'),
       'interface-scale-out': () => changeInterfaceScale('interface-scale-out'),
       'interface-scale-reset': () => changeInterfaceScale('interface-scale-reset'),
+      'figma-run-last-plugin': () => uiMode === 'figma' && !showHome && !menu && ready && !switching && !largeDocument && !source && !modalOwnsKeyboard(document.activeElement) && handleSketchPluginCommand('figma-run-last-plugin', { editor, desktop, uiMode, setMenu, setPluginPanelView, setPluginLaunch, pluginLaunchToken }),
     })
     const onKey = (event: KeyboardEvent) => {
       // The panel and interface-scale chords are Figma-only. Sketch keeps its
@@ -1714,7 +1730,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       window.removeEventListener('keydown', onKey, true)
       registerChromeCommands(undefined)
     }
-  }, [uiMode, editor, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale, openLibraries])
+  }, [uiMode, editor, desktop, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, menu, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale, openLibraries])
   useEffect(() => {
     // Shift+Space previews beside the canvas. Option-Command-Return presents.
     if (uiMode !== 'figma' || showHome || !ready || largeDocument) return
@@ -2451,6 +2467,73 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       exportDocument(editor.authoredDocument)
     }
   }, [source, desktopSession, editor])
+  async function detachActiveTabToNewWindow() {
+    const live = desktop?.live
+    if (windowTabsBusy.current) return
+    if (!desktopSession?.supportsWorkspace || !live?.openWindow || showHomeRef.current || source || largeDocument ||
+        !ready || switching || desktopStatus.busy || desktopStatus.transitioning || editor.state.busy || editor.interactionActive) {
+      editor.notify('当前标签页暂时无法移至新窗口', { key: 'detachTabWindowUnavailable' })
+      return
+    }
+    if (!commitPendingEdits(editor)) return
+    windowTabsBusy.current = true
+    try {
+      const id = editor.state.doc.id, generation = editor.sessionGeneration
+      const saved = await desktopSession.save()
+      if (!saved || editor.state.doc.id !== id || editor.sessionGeneration !== generation) {
+        if (!saved) editor.notify('设计尚未保存，标签页仍保留在当前窗口', { key: 'detachTabWindowSaveBlocked' })
+        return
+      }
+      const result = await live.openWindow({ id })
+      if (result.status !== 'ok') {
+        if (result.status !== 'cancelled') editor.notify(result.message || '无法将标签页移至新窗口', { key: 'detachTabWindowOpenFailed', error: result.message || '' })
+        return
+      }
+      const closed = await desktopSession.closeWorkspaceTab(id)
+      if (!closed) editor.notify('标签页已在新窗口打开，但未能关闭当前标签页', { key: 'detachTabWindowClosePending' })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      editor.notify(detail, { key: 'detachTabWindowFailed', error: detail })
+    } finally {
+      windowTabsBusy.current = false
+    }
+  }
+  async function mergeAllWindows() {
+    const live = desktop?.live
+    if (windowTabsBusy.current) return
+    if (!desktopSession?.supportsWorkspace || !live?.mergeAllWindows) {
+      editor.notify('当前窗口无法合并所有窗口', { key: 'mergeWindowsUnavailable' })
+      return
+    }
+    if (!ready || switching || desktopStatus.busy || desktopStatus.transitioning || editor.state.busy || editor.interactionActive) {
+      editor.notify('请先完成当前操作，再合并所有窗口', { key: 'mergeWindowsBusy' })
+      return
+    }
+    windowTabsBusy.current = true
+    try {
+      const result = await live.mergeAllWindows()
+      if (result.status === 'cancelled') {
+        editor.notify('已取消合并窗口', { key: 'mergeWindowsCancelled' })
+        return
+      }
+      if (result.status !== 'ok') {
+        editor.notify(result.message || '无法合并所有窗口', { key: 'mergeWindowsFailed', error: result.message || '' })
+        return
+      }
+      for (const document of result.documents) {
+        if (!desktopSession.addWorkspaceTab(document.id, document.name)) {
+          editor.notify('部分窗口未能合并为标签页', { key: 'mergeWindowsTabsIncomplete' })
+          return
+        }
+      }
+      if (result.documents.length > 0) editor.notify(`已将 ${result.documents.length} 个设计合并到标签页`, { key: 'mergeWindowsMerged', count: result.documents.length })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      editor.notify(detail, { key: 'mergeWindowsFailed', error: detail })
+    } finally {
+      windowTabsBusy.current = false
+    }
+  }
   const nativeCommandsReady = ready && !showHome && !largeDocument && !menu
   useNativeEditorMenu(editor, desktop, uiMode, !source,
     nativeCommandsReady && !switching && !desktopStatus.busy && !desktopStatus.transitioning,
@@ -2466,6 +2549,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         desktopSession?.reclaimInactiveMemory()
         reclaimAllKernelMemory()
         releaseResidentComponentBase()
+        return
+      }
+      if (name === 'detach-tab-window') {
+        setMenu(false)
+        void detachActiveTabToNewWindow()
+        return
+      }
+      if (name === 'merge-all-windows') {
+        setMenu(false)
+        void mergeAllWindows()
         return
       }
       if (largeDocument || source || menu) {
@@ -2865,6 +2958,32 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     })
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.() }
   }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale, requestSketchPreview])
+  useEffect(() => {
+    const live = desktop?.live
+    const respondMerge = live?.respondMerge
+    if (!live?.onMergeRequest || !respondMerge) return
+    return live.onMergeRequest(({ requestId }) => {
+      const respond = (ok: boolean, documents?: Array<{ id: string; name: string }>) => {
+        void respondMerge({ requestId, ok, ...(documents ? { documents } : {}) }).catch(() => undefined)
+      }
+      if (mergePrepareBusy.current || !desktopSession?.supportsWorkspace || source || largeDocument ||
+          !ready || switching || desktopStatus.busy || desktopStatus.transitioning ||
+          editor.state.busy || editor.interactionActive || modalOwnsKeyboard(document.activeElement)) {
+        respond(false)
+        return
+      }
+      mergePrepareBusy.current = true
+      const documentId = editor.state.doc.id, session = editor.sessionGeneration
+      void desktopSession.prepareWorkspaceMerge().then(documents => {
+        mergePrepareBusy.current = false
+        if (!documents || editor.state.doc.id !== documentId || editor.sessionGeneration !== session) { respond(false); return }
+        respond(true, documents)
+      }).catch(() => {
+        mergePrepareBusy.current = false
+        respond(false)
+      })
+    })
+  }, [desktop, desktopSession, source, largeDocument, ready, switching, desktopStatus.busy, desktopStatus.transitioning, editor])
   async function handlePendingImport(payload: Exclude<DesktopPendingFile, import('./desktop').DesktopFile>) {
     return handleDelegatedNativeOpen(payload)
   }
@@ -3278,7 +3397,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const vectorChrome = vectorEditChrome(s.tool, s.vectorEditLatched ?? false)
   const figmaVectorEdit = uiMode === 'figma' && !figmaDev && vectorChrome.active
   const figmaViewsFloat = uiMode === 'figma' && !uiMinimized && !figmaVectorEdit
-  const figmaZoomDocked = figmaInspectorDocked && !figmaViewsFloat
+  const figmaZoomDocked = figmaInspectorDocked
   const figmaPreviewDocked = figmaInspectorDocked
   const documentNameField = <DraftInput
             aria-label={menuText.documentName}
@@ -3310,7 +3429,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </button>
   const previewPrototype = uiMode === 'figma' && <button type="button" className="prototype-preview-button" aria-label={locale === 'en' ? 'Preview prototype' : '预览原型'} title={locale === 'en' ? 'Preview prototype' : '预览原型'}
             disabled={!canPreviewPrototype} onClick={() => setShowPrototype({ kind: 'inline' })}><Play size={16} /><span>{locale === 'en' ? 'Preview' : '预览'}</span></button>
-  const figmaZoom = <div ref={setFigmaZoomHost} className={figmaViewsFloat ? 'figma-view-zoom' : 'properties-zoom'}
+  const figmaZoom = <div ref={setFigmaZoomHost} className="properties-zoom"
     data-testid={figmaZoomDocked ? 'figma-docked-zoom' : undefined}
     onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
     onKeyDown={event => event.stopPropagation()} />
@@ -3437,7 +3556,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       codeToolLabel={codeToolLabel}
       sidebarUtilities={figmaNameInSidebar && !figmaDraw}
       codeToolKey={codeToolKey}
-      figmaZoom={figmaZoom}
       placeVideoInput={placeVideoInput}
       chooseTool={chooseTool}
       exitVectorEdit={exitVectorEdit}
@@ -3800,7 +3918,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </span>
           {uiMode === 'sketch' && sketchComponentsVisible && agentLauncher}
           {uiMode === 'figma' && uiMinimized && agentLauncher}
-          {uiMode === 'figma' && !figmaViewsFloat && !figmaZoomDocked && figmaZoom}
+          {uiMode === 'figma' && !figmaZoomDocked && !showHome && !figmaChromeHidden && figmaZoom}
           {!figmaPreviewDocked && previewPrototype}
           {uiMode === 'figma' && !figmaPreviewDocked && presentationChoices}
           {!figmaInspectorDocked && workspaceExport}
@@ -4086,11 +4204,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           })()}
         </div>
       )}
-      {showExport && <DeferredPanel load={loadExportPanel} locale={locale} component="export-panel"
+      {showExport && <DeferredPanel key={`export:${editor.sessionGeneration}`} load={loadExportPanel} locale={locale} component="export-panel"
         panelProps={{ editor, exportSelectedSketch: source?.exportSelectedSketch, initialTarget: exportEntry === 'merged' ? undefined : exportEntry, onOpenFramesPdf: () => setShowFramesPdf(true), onSketchImageAppearanceRefusal: setSketchImageAppearance, onClose: () => { setShowExport(false); setExportEntry('merged') } }}
         fallback={<div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p></section></div>}
         renderFailure={failure => <div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}>{failure}</section></div>} />}
-      {showFramesPdf && <Suspense fallback={null}><ExportFramesPdfDialog editor={editor} onClose={() => setShowFramesPdf(false)} /></Suspense>}
+      {showFramesPdf && <Suspense fallback={null}><ExportFramesPdfDialog key={`frames-pdf:${editor.sessionGeneration}`} editor={editor} onClose={() => setShowFramesPdf(false)} /></Suspense>}
       {pendingTiffImports.length > 0 && (
         <TiffPagePickerDialog
           key={pendingTiffImports[0].id ?? pendingTiffImports[0].fileName}
@@ -4100,7 +4218,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onClose={() => setPendingTiffImports(previous => previous.slice(1))}
         />
       )}
-      {printDialogMode && <Suspense fallback={null}><PrintDialog editor={editor} initialMode={printDialogMode} onClose={() => setPrintDialogMode(null)} /></Suspense>}
+      {printDialogMode && <Suspense fallback={null}><PrintDialog key={`print:${editor.sessionGeneration}`} editor={editor} initialMode={printDialogMode} onClose={() => setPrintDialogMode(null)} /></Suspense>}
       {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
       {showTools&&<Suspense fallback={null}><DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}
@@ -4145,7 +4263,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <ErrorBoundary variant="panel" label="文档历史" onClose={() => setShowHistory(false)}>
         <Suspense fallback={null}>
         <DocumentHistoryDialog
-          key={`${s.doc.id}:${historyCreateMilestone ? 'create' : 'view'}`}
+          key={`${editor.sessionGeneration}:${s.doc.id}:${historyCreateMilestone ? 'create' : 'view'}`}
           session={desktopSession}
           documentId={s.doc.id}
           documentName={s.doc.name}
@@ -4337,7 +4455,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         setSketchMode(null)
         window.setTimeout(() => file.current?.click(), 0)
       }} />}
-      {showAnimation && <ErrorBoundary variant="panel" label="动画面板" onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
+      {showAnimation && <ErrorBoundary key={`animation:${editor.sessionGeneration}`} variant="panel" label="动画面板" onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
       {pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>
         <Suspense fallback={null}>
           <WidgetCatalog desktop={desktop} onOpenPlugins={() => setPluginPanelView('plugins')} onRunWidget={grant => { setPluginLaunch(prev => ({ grant, token: (prev?.token ?? 0) + 1 })); setPluginPanelView('plugins') }} onClose={() => setPluginPanelView(null)} />

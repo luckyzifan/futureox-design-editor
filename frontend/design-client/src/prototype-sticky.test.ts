@@ -102,7 +102,7 @@ describe('overlay scrim and device chrome', () => {
 
   test('device presets stay none until the viewer chooses one', () => {
     expect(resolveDeviceFrame('none', 393, 852).id).toBe('none')
-    expect(resolveDeviceFrame('auto', 393, 852).id).toBe('iphone-16-pro')
+    expect(resolveDeviceFrame('auto', 393, 852).id).toBe('iphone-16')
     expect(resolveDeviceFrame('desktop-1440', 393, 852).id).toBe('desktop-1440')
   })
 })

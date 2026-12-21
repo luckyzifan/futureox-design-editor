@@ -5,6 +5,7 @@ import { buildPreviewDragExportFile, deliverExportDrag } from './export-drag'
 import { presentExportError } from './export-error-text'
 import { exportPixelSize, previewRasterScale } from './export-pixel-size'
 import { EXPORT_PREVIEW_DEBOUNCE_MS } from './export-preview-debounce'
+import { DEFAULT_JPEG_MATTE, normalizeMatteHex, transcodePngBlob } from './export-transcode'
 import type { DesignDocument } from './model'
 
 export function ExportLivePreview({
@@ -15,6 +16,13 @@ export function ExportLivePreview({
   format = 'png',
   colorOutput,
   quality,
+  jpegMatteColor = DEFAULT_JPEG_MATTE,
+  webpLossless = true,
+  webpQuality,
+  sliceGroupOnly,
+  sliceUseBg,
+  sliceBgColor,
+  selectedSliceId,
   label,
   dragName,
 }: {
@@ -25,6 +33,13 @@ export function ExportLivePreview({
   format?: 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'tiff' | 'heic'
   colorOutput?: ColorOutput
   quality?: number
+  jpegMatteColor?: string
+  webpLossless?: boolean
+  webpQuality?: number
+  sliceGroupOnly?: boolean
+  sliceUseBg?: boolean
+  sliceBgColor?: string
+  selectedSliceId?: string
   label: (zh: string, en: string) => string
   dragName?: string
 }) {
@@ -35,7 +50,19 @@ export function ExportLivePreview({
     format === 'jpeg' ? 'jpeg' : format === 'webp' ? 'webp' : format === 'avif' ? 'avif' : 'png'
   const colorSpace = colorOutput?.space
   const colorToneMap = colorOutput?.toneMap
-  const previewQuality = previewFormat === 'jpeg' || previewFormat === 'webp' ? quality : undefined
+  const matteColor = normalizeMatteHex(jpegMatteColor)
+  const effectiveWebpQuality = webpQuality ?? quality
+  const previewQuality = previewFormat === 'jpeg'
+    ? quality
+    : previewFormat === 'webp'
+      ? effectiveWebpQuality
+      : undefined
+  const customJpeg = previewFormat === 'jpeg' && matteColor !== DEFAULT_JPEG_MATTE
+  const roundedWebpQuality = typeof effectiveWebpQuality === 'number' && Number.isFinite(effectiveWebpQuality)
+    ? Math.max(1, Math.min(100, Math.round(effectiveWebpQuality)))
+    : 90
+  const customWebp = previewFormat === 'webp' && webpLossless === false && roundedWebpQuality < 100
+  const renderFormat = customJpeg || customWebp ? 'png' : previewFormat
   useEffect(() => {
     const abort = new AbortController()
     let reader: FileReader | undefined
@@ -74,7 +101,7 @@ export function ExportLivePreview({
           const image = await exportImage(
             doc,
             pageId,
-            previewFormat,
+            renderFormat,
             previewScale,
             output,
             abort.signal,
@@ -82,11 +109,28 @@ export function ExportLivePreview({
             previewQuality,
           )
           if (abort.signal.aborted) return
+          let blob = image.blob
+          if (customJpeg || customWebp) {
+            const transcoded = await transcodePngBlob(
+              image.blob,
+              previewFormat === 'jpeg' ? 'jpeg' : 'webp',
+              previewScale,
+              {
+                jpegQuality: previewFormat === 'jpeg' ? previewQuality : undefined,
+                jpegMatteColor: matteColor,
+                webpLossless,
+                webpQuality: previewFormat === 'webp' ? effectiveWebpQuality : undefined,
+                colorSpace: colorSpace === 'display-p3' ? 'display-p3' : 'srgb',
+              },
+            )
+            if (abort.signal.aborted) return
+            blob = transcoded.blob
+          }
           reader = new FileReader()
           reader.onload = () => {
             if (!abort.signal.aborted && typeof reader?.result === 'string') setSrc(reader.result)
           }
-          reader.readAsDataURL(image.blob)
+          reader.readAsDataURL(blob)
         } catch (error) {
           if (!abort.signal.aborted) setNote(error instanceof Error ? error.message : String(error))
         }
@@ -97,7 +141,7 @@ export function ExportLivePreview({
       abort.abort()
       reader?.abort()
     }
-  }, [doc, pageId, target, scale, format, previewFormat, colorSpace, colorToneMap, previewQuality])
+  }, [doc, pageId, target, scale, format, previewFormat, renderFormat, colorSpace, colorToneMap, previewQuality, matteColor, webpLossless, effectiveWebpQuality, sliceGroupOnly, sliceUseBg, sliceBgColor, selectedSliceId])
   const resolvedDragName = dragName
     || (target.kind === 'selection' && target.nodeIds.length === 1 ? doc.nodes[target.nodeIds[0]]?.name : undefined)
     || doc.name
@@ -130,7 +174,10 @@ export function ExportLivePreview({
           format: event.altKey ? 'pdf' : dragFormat,
           scale,
           colorOutput,
-          quality,
+          quality: previewFormat === 'webp' ? effectiveWebpQuality : quality,
+          jpegMatteColor: matteColor,
+          webpLossless,
+          webpQuality: effectiveWebpQuality,
         })
           .then(({ file, iconPng }) => deliverExportDrag([file], { iconPng, dataTransfer: dt }))
           .catch(error => setNote(error instanceof Error ? error.message : String(error)))

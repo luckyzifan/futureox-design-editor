@@ -181,6 +181,32 @@ test('DesignImageAssistant generates 4 variants and inserts picked or all varian
   expect(page().children).toHaveLength(0)
 })
 
+test('#4860 DesignImageAssistant clears its generated result when the document switches', async () => {
+  const editor = new Editor(blank('Image Doc A'))
+  editors.push(editor)
+  const bridge: DesignAiBridge = {
+    async status() { return { status: 'ok', configured: true, busy: false, maxVariants: 4 } },
+    async configure() { return { status: 'ok', configured: true, busy: false, maxVariants: 4 } },
+    async run() {
+      const variants = [makeVariant(0), makeVariant(1)]
+      return { status: 'ok', result: { ...variants[0], variants } }
+    },
+    async cancel() { return { status: 'ok' } },
+  }
+  const host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => { root!.render(<DesignImageAssistant editor={editor} bridge={bridge} />) })
+  await flush()
+  await act(async () => setFieldValue(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="描述"]') ?? document.querySelector<HTMLTextAreaElement>('textarea[aria-label="设计描述"]')!, 'poster'))
+  await act(async () => { [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '开始生成')!.click() })
+  await flush()
+  expect(document.querySelectorAll('[data-variant-index]').length).toBeGreaterThan(0)
+  await act(async () => { editor.load(blank('Image Doc B')) })
+  await flush()
+  expect(document.querySelectorAll('[data-variant-index]')).toHaveLength(0)
+})
+
 test('DesignImageAssistant fails closed with structured unsupported_feature diagnostic for object-select inpaint', async () => {
   const editor = new Editor(blank('Object Edit Scope'))
   editors.push(editor)
@@ -270,6 +296,30 @@ test('DesignAgentPanel mounts DesignImageAssistant from toolbar and rejects MP4 
   expect(videoAlert.getAttribute('role')).toBe('alert')
   expect(videoAlert.getAttribute('data-error-code')).toBe('unsupported_feature')
   expect(document.querySelectorAll('.nomi-attach-item')).toHaveLength(0)
+
+  // Oversized image attachments are rejected before FileReader reads them.
+  const oversized = new File(['x'], 'huge.png', { type: 'image/png' })
+  Object.defineProperty(oversized, 'size', { value: 11 * 1024 * 1024 })
+  Object.defineProperty(fileInput, 'files', { configurable: true, value: [oversized] })
+  await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(document.querySelectorAll('.nomi-attach-item')).toHaveLength(0)
+  expect(document.querySelector('.design-agent-failure')?.textContent).toContain('MiB')
+
+  // Adding more than four images reports the excess instead of silently dropping old ones.
+  const small = Array.from({ length: 5 }, (_, index) => new File(['x'], `img-${index}.png`, { type: 'image/png' }))
+  Object.defineProperty(fileInput, 'files', { configurable: true, value: small })
+  const read = vi.spyOn(FileReader.prototype, 'readAsDataURL')
+  await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })) })
+  const readers = read.mock.contexts as FileReader[]
+  expect(readers).toHaveLength(4)
+  await act(async () => {
+    await Promise.all(readers.map(reader => reader.readyState === FileReader.LOADING
+      ? new Promise<void>(resolve => reader.addEventListener('loadend', () => resolve(), { once: true }))
+      : Promise.resolve()))
+  })
+  read.mockRestore()
+  expect(document.querySelectorAll('.nomi-attach-item')).toHaveLength(4)
+  expect(document.querySelector('.design-agent-failure')?.textContent).toContain('最多可附带 4')
 
   // Clicking the Image AI button mounts DesignImageAssistant directly in the settings modal.
   const openImageBtn = document.querySelector<HTMLButtonElement>('button[aria-label="打开图像生成助手"]')!

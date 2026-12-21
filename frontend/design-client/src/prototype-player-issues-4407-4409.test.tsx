@@ -192,26 +192,23 @@ describe('#4409 canvas wires and interaction popup', () => {
         displayView={{ x: 0, y: 0, zoom: 1 }} size={{ width: 800, height: 600 }}
         uiMode="figma" rulers={false} locale="en" onClose={() => {}} />)
     })
-    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Transition"]')!
-    expect(select.value).toBe('')
-    const optionText = [...select.options].map(option => option.textContent)
-    expect(optionText).toContain('Smart Animate')
-    expect(optionText).toContain('Push left')
-    expect(optionText).toContain('Move out bottom')
-    expect(optionText).toContain('Slide out top')
+    const transitionTrigger = () => host.querySelector<HTMLButtonElement>('button[aria-label="Transition"]')!
+    const chooseTransition = async (value: string) => {
+      await act(async () => { transitionTrigger().click() })
+      const optionText = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="Transition"] [role="option"]')].map(option => option.textContent)
+      expect(optionText).toContain('Smart Animate')
+      expect(optionText).toContain('Push left')
+      expect(optionText).toContain('Move out bottom')
+      expect(optionText).toContain('Slide out top')
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="Transition"] [role="option"][data-value="${value}"]`)!.click()
+      })
+    }
+    expect(transitionTrigger().textContent).toContain('Smart Animate')
     expect(host.textContent).toContain('On click')
-    await act(async () => {
-      select.value = 'smart'
-    })
-    await act(async () => {
-      select.value = 'move-in-left'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await chooseTransition('move-in-left')
     expect(editor.state.doc.prototype!.interactions[srcId][0].actions[0].transitionStyle).toBe('move-in-left')
-    await act(async () => {
-      select.value = ''
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await chooseTransition('')
     expect(editor.state.doc.prototype!.interactions[srcId][0].actions[0].transitionStyle).toBeUndefined()
   })
 
@@ -228,10 +225,11 @@ describe('#4409 canvas wires and interaction popup', () => {
         uiMode="figma" rulers={false} locale="en" onClose={() => {}} />)
     })
     expect(host.textContent).toContain('After delay')
-    const overlaySelect = host.querySelector<HTMLSelectElement>('select[aria-label="Transition"]')!
     await act(async () => {
-      overlaySelect.value = 'dissolve'
-      overlaySelect.dispatchEvent(new Event('change', { bubbles: true }))
+      host.querySelector<HTMLButtonElement>('button[aria-label="Transition"]')!.click()
+    })
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="Transition"] [role="option"][data-value="dissolve"]')!.click()
     })
     expect(editor.state.doc.prototype!.interactions[srcId][0].actions[0].transitionStyle).toBe('dissolve')
     expect(editor.state.doc.prototype!.interactions[srcId][0].actions[0].durationMs).toBeUndefined()
@@ -391,7 +389,7 @@ describe('#4409 transition smart animate flag and device preview viewport', () =
     const scroll = () => host.querySelector<HTMLElement>('[data-testid="prototype-scroll"]')!
     const portraitWidth = parseFloat(scroll().style.width)
     const portraitHeight = parseFloat(scroll().style.height)
-    expect(portraitWidth / portraitHeight).toBeCloseTo(393 / 852, 2)
+    expect(portraitWidth / portraitHeight).toBeCloseTo(402 / 874, 2)
     const options = host.querySelector<HTMLDetailsElement>('[data-testid="prototype-options"]')!
     options.open = true
     await act(async () => {
@@ -399,7 +397,7 @@ describe('#4409 transition smart animate flag and device preview viewport', () =
     })
     const landscapeWidth = parseFloat(scroll().style.width)
     const landscapeHeight = parseFloat(scroll().style.height)
-    expect(landscapeWidth / landscapeHeight).toBeCloseTo(852 / 393, 2)
+    expect(landscapeWidth / landscapeHeight).toBeCloseTo(874 / 402, 2)
   })
 })
 

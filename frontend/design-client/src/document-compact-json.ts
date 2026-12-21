@@ -70,19 +70,24 @@ function isDefaultField(key: string, value: unknown, defaults: RecordValue): boo
   return value === expected
 }
 
+const defaultKeys = new WeakMap<object, string[]>()
+
 /** Put non-default fields first (in authored order) and canonical defaults in
  * constructor/default order, matching compact-parse hydration byte-for-byte. */
 function normalizeDefaults(target: RecordValue, defaults: RecordValue, omittable?: Set<string>): RecordValue {
   const result: RecordValue = {}
-  const keys = Object.keys(target)
-  for (const key of keys) {
+  for (const key in target) {
+    if (!Object.hasOwn(target, key)) continue
     const omitted = omittable ? omittable.has(key) : true
+    const value = target[key]
     if (key === '__proto__') {
       // Preserve a JSON data property without changing the prototype.
-      Object.defineProperty(result, key, { value: target[key], enumerable: true, configurable: true, writable: true })
-    } else if (!omitted || !isDefaultField(key, target[key], defaults)) result[key] = target[key]
+      Object.defineProperty(result, key, { value, enumerable: true, configurable: true, writable: true })
+    } else if (!omitted || !isDefaultField(key, value, defaults)) result[key] = value
   }
-  for (const key of Object.keys(defaults)) {
+  let keys = defaultKeys.get(defaults)
+  if (!keys) defaultKeys.set(defaults, keys = Object.keys(defaults))
+  for (const key of keys) {
     if (omittable && !omittable.has(key)) {
       if (!Object.hasOwn(result, key) && Object.hasOwn(target, key)) result[key] = target[key]
       continue
@@ -124,6 +129,8 @@ const SHARED_TEXT_STYLE_DEFAULTS = {
   fontId: 'default', fallbacks: [], weight: 400, lineHeight: 1.35, letterSpacing: 0, wrap: false,
 }
 
+const INSTANCE_DEFAULTS = { overrides: {}, propertyValues: {} }
+const COMPONENT_DEFAULTS = { variants: {}, properties: {} }
 function hydratePaint(paint: unknown): unknown {
   if (!isPaintLike(paint)) return paint
   const source = paint as RecordValue
@@ -162,10 +169,10 @@ function hydrateSharedTextStyle(style: unknown): unknown {
   return isRecord(style) ? normalizeDefaults(style as RecordValue, SHARED_TEXT_STYLE_DEFAULTS) : style
 }
 function hydrateInstance(instance: unknown): unknown {
-  return isRecord(instance) ? normalizeDefaults(instance as RecordValue, { overrides: {}, propertyValues: {} }) : instance
+  return isRecord(instance) ? normalizeDefaults(instance as RecordValue, INSTANCE_DEFAULTS) : instance
 }
 function hydrateComponent(component: unknown): unknown {
-  return isRecord(component) ? normalizeDefaults(component as RecordValue, { variants: {}, properties: {} }) : component
+  return isRecord(component) ? normalizeDefaults(component as RecordValue, COMPONENT_DEFAULTS) : component
 }
 function hydrateOverrideFields(fields: unknown): unknown {
   if (!isRecord(fields)) return fields
@@ -181,23 +188,39 @@ function hydrateOverrideFields(fields: unknown): unknown {
 }
 function hydrateNode(node: unknown): unknown {
   if (!isNodeLike(node)) return node
-  const record = { ...(node as RecordValue) }
-  if (Array.isArray(record.fills)) record.fills = record.fills.map(hydratePaint)
-  if (Array.isArray(record.strokes)) record.strokes = record.strokes.map(hydrateStroke)
-  if ('sizing' in record) record.sizing = hydrateSizing(record.sizing)
-  if ('layout' in record) record.layout = hydrateLayout(record.layout)
-  if ('constraints' in record) record.constraints = hydrateConstraints(record.constraints)
-  if ('textStyle' in record) record.textStyle = hydrateTextStyle(record.textStyle)
-  if ('instance' in record) {
-    const instance = hydrateInstance(record.instance)
-    record.instance = instance
-    if (isRecord(instance) && isRecord((instance as RecordValue).overrides)) {
-      const overrides = (instance as RecordValue).overrides as RecordValue
-      for (const [path, fields] of Object.entries(overrides)) overrides[path] = hydrateOverrideFields(fields)
-    }
+  const source = node as RecordValue
+  const result: RecordValue = {}
+  for (const key in source) {
+    if (!Object.hasOwn(source, key)) continue
+    let value = source[key]
+    if (key === 'fills') {
+      if (Array.isArray(value)) value = value.map(hydratePaint)
+    } else if (key === 'strokes') {
+      if (Array.isArray(value)) value = value.map(hydrateStroke)
+    } else if (key === 'sizing') value = hydrateSizing(value)
+    else if (key === 'layout') value = hydrateLayout(value)
+    else if (key === 'constraints') value = hydrateConstraints(value)
+    else if (key === 'textStyle') value = hydrateTextStyle(value)
+    else if (key === 'instance') {
+      value = hydrateInstance(value)
+      if (isRecord(value) && isRecord((value as RecordValue).overrides)) {
+        const overrides = (value as RecordValue).overrides as RecordValue
+        for (const path in overrides)
+          if (Object.hasOwn(overrides, path)) overrides[path] = hydrateOverrideFields(overrides[path])
+      }
+    } else if (key === 'component') value = hydrateComponent(value)
+    if (key === '__proto__') {
+      Object.defineProperty(result, key, { value, enumerable: true, configurable: true, writable: true })
+    } else if (!isDefaultField(key, value, NODE_DEFAULTS)) result[key] = value
   }
-  if ('component' in record) record.component = hydrateComponent(record.component)
-  return normalizeDefaults(record, NODE_DEFAULTS)
+  let keys = defaultKeys.get(NODE_DEFAULTS)
+  if (!keys) defaultKeys.set(NODE_DEFAULTS, keys = Object.keys(NODE_DEFAULTS))
+  for (const key of keys) {
+    if (Object.hasOwn(result, key)) continue
+    const value = Object.hasOwn(source, key) ? source[key] : (NODE_DEFAULTS as RecordValue)[key]
+    result[key] = Array.isArray(value) ? value.slice() : value
+  }
+  return result
 }
 function hydratePatch(patch: unknown): unknown {
   if (!isRecord(patch)) return patch
@@ -209,7 +232,9 @@ function hydratePatch(patch: unknown): unknown {
   return record
 }
 function hydrateNodeMap(nodes: RecordValue): void {
-  for (const [id, value] of Object.entries(nodes)) {
+  for (const id in nodes) {
+    if (!Object.hasOwn(nodes, id)) continue
+    const value = nodes[id]
     if (isNodeLike(value)) nodes[id] = hydrateNode(value)
     else if (isRecord(value)) nodes[id] = hydratePatch(value)
   }

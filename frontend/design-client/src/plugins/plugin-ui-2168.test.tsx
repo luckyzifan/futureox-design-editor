@@ -157,6 +157,60 @@ describe('Plugin UI features (#2168)', () => {
     }, { timeout: 20_000 })
   })
 
+  test('#4860 Escape cancels an interactive prompt without hanging the plugin and parameter forms can be cancelled', async () => {
+    await act(async () => { root.render(<PluginPanel editor={editor} onClose={() => {}} />) })
+    const manifest = {
+      name: 'Sketch Prompt Cancel',
+      identifier: 'sketch.ui.prompt.cancel',
+      commands: [{ identifier: 'ask', name: 'Ask', script: 'ask.js', handler: 'onRun' }],
+    }
+    const script = `
+      const sketch = require('sketch')
+      const UI = require('sketch/ui')
+      function onRun() {
+        UI.getInputFromUser('Cancel label?', { initialValue: 'New' }, function (err, value) {
+          const page = sketch.getSelectedDocument().selectedPage
+          new sketch.ShapePath({ parent: page, name: err ? 'cancelled-prompt' : 'confirmed:' + value, frame: { x: 0, y: 0, width: 64, height: 24 } })
+        })
+      }
+    `
+    await loadZip(pluginZip({
+      'PromptCancel.sketchplugin/Contents/Sketch/manifest.json': JSON.stringify(manifest),
+      'PromptCancel.sketchplugin/Contents/Sketch/ask.js': script,
+    }))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(document.querySelector('[data-testid="plugin-input-prompt"]')).toBeTruthy()
+    }, { timeout: 20_000 })
+    const prompt = document.querySelector<HTMLInputElement>('[data-testid="plugin-prompt-input"]')!
+    await act(async () => {
+      prompt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(document.querySelector('[data-testid="plugin-input-prompt"]')).toBeNull()
+      expect(Object.values(editor.state.doc.nodes).map(n => n.name)).toContain('cancelled-prompt')
+    }, { timeout: 20_000 })
+
+    const paramManifest = {
+      name: 'Cancel Params',
+      id: 'local.params.cancel',
+      api: '1.0.0',
+      main: 'code.js',
+      editorType: ['figma'],
+      parameters: [{ name: 'Title', key: 'title', type: 'string', allowNodeIds: false }],
+    }
+    await loadZip(pluginZip({
+      'manifest.json': JSON.stringify(paramManifest),
+      'code.js': 'figma.notify("should not run")',
+    }))
+    expect(document.querySelector('[data-testid="plugin-parameters-form"]')).toBeTruthy()
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="plugin-parameters-cancel"]')!.click()
+    })
+    expect(document.querySelector('[data-testid="plugin-parameters-form"]')).toBeNull()
+  })
+
   test('Inspector displays persisted SceneNode.setRelaunchData buttons and triggers onRelaunchPlugin', async () => {
     const rect = node('rectangle', 0, 0, 100, 100)
     editor.change('Add rect', doc => {

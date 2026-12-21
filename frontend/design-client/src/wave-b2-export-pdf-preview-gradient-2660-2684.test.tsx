@@ -257,6 +257,10 @@ test('Slice live export preview renders opaque red pixels (not transparent), for
       qualityInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
       qualityInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
     })
+    expect(qualityInput.value).toBe('55')
+    await act(async () => {
+      qualityInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
     await vi.waitFor(() => {
       expect(ExportCpuWorker.requests.some(r => r.exportFormat === 'jpeg' && r.exportQuality === 55)).toBe(true)
       const img = document.querySelector<HTMLImageElement>('.export-live-preview img')

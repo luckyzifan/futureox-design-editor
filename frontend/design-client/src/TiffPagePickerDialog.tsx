@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import { extractTiffPages, type ExtractedTiffPage, type RasterAdmissionColorSettings, type TiffPageInfo } from './image-import'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
@@ -85,7 +85,24 @@ export function TiffPagePickerDialog({
   const [error, setError] = useState('')
   const dialogRef = useRef<HTMLDivElement>(null)
   const confirmRef = useRef<HTMLButtonElement>(null)
+  const closed = useRef(false)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  const closeOnce = () => {
+    if (closed.current) return
+    closed.current = true
+    onCloseRef.current()
+  }
+  const initialSession = useRef(editor.sessionGeneration)
+  const initialPage = useRef(editor.state.page)
   useModalOwnership(dialogRef, confirmRef)
+  useEffect(() => {
+    const checkContext = () => {
+      if (editor.sessionGeneration !== initialSession.current || editor.state.page !== initialPage.current) closeOnce()
+    }
+    checkContext()
+    return editor.subscribe(checkContext)
+  }, [editor])
 
   const toggle = (index: number) => {
     setSelected(prev => (prev.includes(index) ? prev.filter(i => i !== index) : [...prev, index].sort((a, b) => a - b)))
@@ -99,7 +116,10 @@ export function TiffPagePickerDialog({
     try {
       const maxPixels = request.colorManagement ? 8_388_608 : 16_777_216
       const extracted = await extractTiffPages(request.data, selected, maxPixels, request.colorManagement)
-      if (editor.sessionGeneration !== session || editor.state.page !== page) return
+      if (editor.sessionGeneration !== session || editor.state.page !== page) {
+        closeOnce()
+        return
+      }
       const created = commitExtractedTiffPages(editor, request.fileName, extracted, {
         anchor: request.anchor,
         importAs,
@@ -111,16 +131,16 @@ export function TiffPagePickerDialog({
             : `已导入 ${created.length} 个 TIFF 页面`,
         )
       }
-      onClose()
+      closeOnce()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (!closed.current) setError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <div className="dialog-backdrop" role="presentation" onPointerDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
+    <div className="dialog-backdrop" role="presentation" onPointerDown={e => { if (e.target === e.currentTarget && !busy) closeOnce() }}>
       <div
         ref={dialogRef}
         role="dialog"
@@ -129,7 +149,7 @@ export function TiffPagePickerDialog({
         className="dialog-card tiff-page-picker-dialog"
         data-testid="tiff-page-picker-dialog"
         tabIndex={-1}
-        onKeyDown={event => modalKeyDown(event, () => { if (!busy) onClose() })}
+        onKeyDown={event => modalKeyDown(event, () => { if (!busy) closeOnce() })}
         style={{ width: 420, maxWidth: '92vw', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}
       >
         <h3 style={{ margin: 0 }}>
@@ -182,7 +202,7 @@ export function TiffPagePickerDialog({
         </div>
         {error && <p role="alert" style={{ margin: 0, color: '#dc2626', fontSize: 12 }}>{error}</p>}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <button type="button" className="dialog-btn" disabled={busy} onClick={onClose}>
+          <button type="button" className="dialog-btn" disabled={busy} onClick={closeOnce}>
             {en ? 'Cancel' : '取消'}
           </button>
           <button

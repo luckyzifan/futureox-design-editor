@@ -135,6 +135,8 @@ test('large virtual lists keep one tabbable row after the focused row scrolls aw
   const rows = () => [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')]
   const tabbable = () => rows().filter(row => row.tabIndex === 0)
   expect(tabbable()).toHaveLength(1)
+  expect(rows()[0].style.top).toBe('0px')
+  expect(rows()[0].style.transform).toBe('translate3d(0, 0px, 0)')
   const firstVisible = rows()[0].dataset.layerId
   await act(async () => rows()[0].click())
   expect(tabbable().map(row => row.dataset.layerId)).toEqual([firstVisible])
@@ -142,4 +144,40 @@ test('large virtual lists keep one tabbable row after the focused row scrolls aw
   await act(async () => { list.dispatchEvent(new Event('scroll')); flushFrames() })
   expect(tabbable()).toHaveLength(1)
   expect(tabbable()[0].dataset.layerId).not.toBe(firstVisible)
+  expect(tabbable()[0].style.top).toBe('0px')
+  expect(tabbable()[0].style.transform).toMatch(/^translate3d\(0, \d+px, 0\)$/)
+})
+
+test('large layer search echoes immediately, filters with the prebuilt index and preserves keyboard selection', async () => {
+  const doc = blank('Large search')
+  const frames = new Map<string, string>()
+  for (let frameIndex = 0; frameIndex < 30; frameIndex++) {
+    const frame = node('frame', frameIndex * 200, 0, 180, 120)
+    frame.name = `Frame ${frameIndex}`
+    doc.nodes[frame.id] = frame
+    doc.pages[0].children.push(frame.id)
+    frames.set(frame.name, frame.id)
+    for (let childIndex = 0; childIndex < 50; childIndex++) {
+      const child = node('rectangle', 0, childIndex * 10, 100, 8)
+      child.name = `Card ${childIndex} ${frameIndex * 50 + childIndex}`
+      doc.nodes[child.id] = child
+      frame.children.push(child.id)
+    }
+  }
+  await act(async () => { expect(editor.load(doc)).toBe(true) })
+  const input = document.querySelector<HTMLInputElement>('.sketch-layer-search input')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Frame 1')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(input.value).toBe('Frame 1')
+  const rendered = [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+  expect(rendered.map(row => row.getAttribute('aria-label'))).toEqual([
+    'Frame 19', 'Frame 18', 'Frame 17', 'Frame 16', 'Frame 15', 'Frame 14', 'Frame 13',
+    'Frame 12', 'Frame 11', 'Frame 10', 'Frame 1',
+  ])
+  expect(rendered.every(row => row.dataset.searchContext === undefined)).toBe(true)
+  rendered[0].focus()
+  await act(async () => rendered[0].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })))
+  expect(editor.state.selection).toEqual([frames.get('Frame 18')])
 })

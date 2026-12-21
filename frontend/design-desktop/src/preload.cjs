@@ -460,6 +460,11 @@ contextBridge.exposeInMainWorld(
       observe:value=>invoke('live-observe',value),
       openWindow:value=>invoke('live-new-window',value),
       claimWrite:value=>invoke('live-claim-write',value),
+      mergeAllWindows:()=>invoke('merge-all-windows'),
+      respondMerge:value=>invoke('merge-response',value),
+      onMergeRequest:callback=>subscribe('design-desktop:merge-request',callback,
+        value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===1&&
+          typeof value.requestId==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(value.requestId)),
     }),
     clipboard: Object.freeze({
       read: () => invoke('clipboard-read'),
@@ -678,7 +683,7 @@ contextBridge.exposeInMainWorld(
           'sketch-send-to', 'sketch-send-new-page', 'sketch-send-components',
           'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause', 'sketch-toggle-template', 'sketch-set-thumbnail', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group',
           'sketch-copy-css','sketch-open-workspace','sketch-document-settings','sketch-replace-library','sketch-replace-selected-library','sketch-find-color','sketch-collapse-layers', 'sketch-show-canvas', 'sketch-show-assets', 'sketch-show-selection',
-          'figma-show-comments', 'figma-show-annotations',
+          'figma-show-comments', 'figma-show-annotations', 'figma-run-last-plugin',
           'toggle-grid', 'sketch-grid-settings', 'sketch-layout-settings', 'sketch-toggle-minimap', 'sketch-hide-grids',
           'sketch-show-comments', 'sketch-include-resolved', 'sketch-show-prototyping', 'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
           'sketch-assets-symbols', 'sketch-assets-text', 'sketch-assets-layer', 'sketch-assets-color', 'sketch-assets-frames', 'sketch-assets-graphics',

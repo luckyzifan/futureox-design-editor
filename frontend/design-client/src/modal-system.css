@@ -327,11 +327,24 @@ body:has(:is(
   .specification-backdrop,
   .check-designs-backdrop,
   .sketch-grid-backdrop,
-  .command-search-backdrop,
+  .command-search-backdrop
+)) .editor-shell [popover]:popover-open {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* Menus and font pickers still hide other top-layer editor popovers. */
+body:has(:is(
   .canvas-context-menu,
-  .property-color-popover,
   .figma-font-popover
 )) .editor-shell [popover]:popover-open {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* A nested color picker is the same popover chain as its owning settings
+   popover, so keep that host visible and interactive (#4855). */
+body:has(.property-color-popover) .editor-shell [popover]:popover-open:not(.glass-settings-popover):not([data-color-popover-host]) {
   visibility: hidden !important;
   pointer-events: none !important;
 }

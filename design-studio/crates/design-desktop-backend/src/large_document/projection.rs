@@ -1400,18 +1400,21 @@ fn preserve_dependency_scope(before: &Document, after: &Document) -> Result<()> 
         }
     }
     for (id, node) in &before.nodes {
-        if !owned.contains(id)
-            && !equal(
-                Some(&serde_json::to_value(node).map_err(issue)?),
-                after
-                    .nodes
-                    .get(id)
-                    .map(serde_json::to_value)
-                    .transpose()
-                    .map_err(issue)?
-                    .as_ref(),
-            )
-        {
+        if owned.contains(id) {
+            continue;
+        }
+        let Some(next) = after.nodes.get(id) else {
+            return Err(issue(
+                "Component dependencies are read-only in this working set; open that source component to edit it",
+            ));
+        };
+        if node == next {
+            continue;
+        }
+        if !equal(
+            Some(&serde_json::to_value(node).map_err(issue)?),
+            Some(&serde_json::to_value(next).map_err(issue)?),
+        ) {
             return Err(issue(
                 "Component dependencies are read-only in this working set; open that source component to edit it",
             ));
@@ -1630,10 +1633,11 @@ fn validate_topology_changes(
             .map_err(issue)?;
         }
     }
-    if s.parts
-        .iter()
-        .flat_map(|part| &part.index.entries)
-        .any(|entry| new.contains(&entry.id.to_ascii_uppercase()))
+    if !new.is_empty()
+        && s.parts
+            .iter()
+            .flat_map(|part| &part.index.entries)
+            .any(|entry| new.iter().any(|id| entry.id.eq_ignore_ascii_case(id)))
     {
         return Err(issue(
             "New working node conflicts with an unloaded source node",
@@ -1939,7 +1943,7 @@ pub(super) fn commit_canvas(
             }
         }
     }
-    #[derive(Serialize)]
+    #[derive(Serialize, PartialEq)]
     #[serde(rename_all = "camelCase")]
     struct DocumentHeader<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1981,12 +1985,16 @@ pub(super) fn commit_canvas(
             }
         }
     }
-    let before = serde_json::to_value(DocumentHeader::from(&projection.document)).map_err(issue)?;
-    let after = serde_json::to_value(DocumentHeader::from(&document)).map_err(issue)?;
-    if !equal(Some(&before), Some(&after)) {
-        return Err(issue(
-            "Keep document/page settings unchanged in a local working set; edit source properties separately",
-        ));
+    let before_header = DocumentHeader::from(&projection.document);
+    let after_header = DocumentHeader::from(&document);
+    if before_header != after_header {
+        let before = serde_json::to_value(&before_header).map_err(issue)?;
+        let after = serde_json::to_value(&after_header).map_err(issue)?;
+        if !equal(Some(&before), Some(&after)) {
+            return Err(issue(
+                "Keep document/page settings unchanged in a local working set; edit source properties separately",
+            ));
+        }
     }
     let mut next = s.state.clone();
     let index = if s.format == "sketch" {
@@ -1997,10 +2005,11 @@ pub(super) fn commit_canvas(
             .filter(|id| !projection.document.nodes.contains_key(*id))
             .map(|id| id.to_ascii_uppercase())
             .collect();
-        if s.parts
-            .iter()
-            .flat_map(|part| &part.index.entries)
-            .any(|entry| new_ids.contains(&entry.id.to_ascii_uppercase()))
+        if !new_ids.is_empty()
+            && s.parts
+                .iter()
+                .flat_map(|part| &part.index.entries)
+                .any(|entry| new_ids.iter().any(|id| entry.id.eq_ignore_ascii_case(id)))
         {
             return Err(issue(
                 "New working node conflicts with an unloaded source node",

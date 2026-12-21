@@ -641,7 +641,9 @@ describe('#2614: 3,060-layer virtual scroll tabindex=0 keyboard reachability, co
     const tabbableAfterScroll = listEl.querySelectorAll<HTMLElement>('[role="treeitem"][tabindex="0"]')
     expect(tabbableAfterScroll).toHaveLength(1)
     // Must be the first visible row at/after scrollTop (76000px), not an offscreen overscan row!
-    const tabbableTop = Number.parseFloat(tabbableAfterScroll[0].style.top)
+    const rowTranslate = /translate3d\(0, ([-0-9.e]+)px, 0\)/.exec(tabbableAfterScroll[0].style.transform)
+    expect(rowTranslate).not.toBeNull()
+    const tabbableTop = Number.parseFloat(rowTranslate![1])
     expect(tabbableTop).toBeGreaterThanOrEqual(76000)
     expect(tabbableTop).toBeLessThan(76000 + 25)
 

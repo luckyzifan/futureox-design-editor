@@ -70,7 +70,7 @@ import { readPngDensityScaleFromDataUrl } from './image-import'
 import { reportImportWarnings } from './import-warnings-bus'
 import { convertSelectionToHotspot, removePrototypeLinks, setSketchNavigation, sketchWireSources, setPrototypeStart } from './sketch-prototype-actions'
 import { fitSelectionToPixelBounds, roundSelectionToPixels } from './sketch-pixel-alignment'
-import { strokeHasInk, type Editor } from './engine'
+import type { Editor } from './engine'
 import { requestImageAssistant } from './design-ai/image-assistant-session'
 import { desktopBridge } from './desktop'
 import { assertClipboardSize as assertSize, CLIPBOARD_TEXT_PREFIX as TEXT_PREFIX, readEditorClipboard as readClipboard, writeWebGraphClipboard } from './clipboard-adapter'
@@ -80,7 +80,7 @@ import { refreshSketchData } from './sketch-data'
 import { requestQuadTransform } from './quad-transform-session'
 import { canvasText } from './canvas-interface-messages'
 import { removePaintRow } from './paint-row-clipboard'
-import { blank, defaultSizing, defaultTextStyle, effect, node, paint, stroke, container, uid, outlineLayerName, type Bounds, type Constraints, type DesignNode, type DesignDocument, type Edge, type Network, type Point } from './model'
+import { blank, defaultSizing, defaultTextStyle, effect, node, paint, stroke, container, type Bounds, type Constraints, type DesignNode, type DesignDocument, type Point } from './model'
 import { canAddSketchEffect } from './blur-settings'
 import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
@@ -174,92 +174,6 @@ export async function armSketchShapeTool(editor: Editor, kind: 'triangle' | 'rou
   if (editor.state.tool !== tool) return false
   armSketchShapePreset(editor, kind)
   return true
-}
-
-function contoursToOutlineNetwork(contours: Point[][]): Network {
-  const vertices: Network['vertices'] = []
-  const edges: Edge[] = []
-  for (const contour of contours) {
-    if (contour.length < 2) continue
-    const ids = contour.map(point => {
-      const id = uid()
-      vertices.push({ id, x: point.x, y: point.y })
-      return id
-    })
-    for (let i = 0; i < ids.length; i++) {
-      edges.push({ id: uid(), from: ids[i], to: ids[(i + 1) % ids.length] })
-    }
-  }
-  return { vertices, edges, fillRule: 'nonzero' }
-}
-
-async function outlineFigmaStrokedContainers(editor: Editor, containerIds: readonly string[]): Promise<boolean> {
-  const before = editor.state.doc
-  const epoch = editor.sessionGeneration
-  const parents = allParents(before)
-  if (!containerIds.length || containerIds.some(id => !parents.get(id))) return false
-  const styles: { sourceId: string; paint: DesignNode['fills'][number] }[] = []
-  const proxyNodes: DesignNode[] = []
-  for (const id of containerIds) {
-    const source = before.nodes[id]
-    if (!source) continue
-    const visibleStrokes = source.strokes.filter(s => strokeHasInk(source, s))
-    if (!visibleStrokes.length) continue
-    for (const s of visibleStrokes) styles.push({ sourceId: id, paint: s.paint })
-    const proxy = node('rectangle', 0, 0, source.width, source.height)
-    proxy.radii = cloneValue(source.radii)
-    proxy.smoothing = source.smoothing
-    proxy.strokes = cloneValue(visibleStrokes)
-    if (source.strokeWeights) proxy.strokeWeights = [...source.strokeWeights]
-    proxy.fills = []
-    proxy.transform = worldMatrix(before, id, parents)
-    proxyNodes.push(proxy)
-  }
-  if (!styles.length) return false
-  const runGeometry = (editor as unknown as { runGeometry: (payload: unknown) => Promise<Point[][][]> }).runGeometry
-  const results = await runGeometry.call(editor, { operation: 'outline', nodes: proxyNodes })
-  if (editor.state.doc !== before || editor.sessionGeneration !== epoch) return false
-  const createdBySource = new Map<string, DesignNode[]>()
-  for (const [index, contours] of results.entries()) {
-    if (!contours?.length || !styles[index]) continue
-    const { sourceId, paint: strokePaint } = styles[index]
-    const source = before.nodes[sourceId]
-    const sourceParent = parents.get(sourceId)!
-    const toParent = inverse(worldMatrix(before, sourceParent, parents))
-    const parentContours = contours.map(ring => ring.map(p => apply(toParent, p)))
-    const flat = parentContours.flat()
-    if (!flat.length) continue
-    const box = bounds(flat)
-    const outline = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
-    outline.name = outlineLayerName(source.name, interfacePreference.getSnapshot().locale)
-    outline.network = contoursToOutlineNetwork(parentContours.map(ring => ring.map(p => ({ x: p.x - box.x, y: p.y - box.y }))))
-    outline.fills = [cloneValue(strokePaint)]
-    outline.strokes = []
-    const parentNode = before.nodes[sourceParent]
-    if (parentNode?.layout && parentNode.layout.mode !== 'none') {
-      outline.sizing = { ...defaultSizing(), absolute: true }
-    }
-    const list = createdBySource.get(sourceId) ?? []
-    list.push(outline)
-    createdBySource.set(sourceId, list)
-  }
-  if (!createdBySource.size) return false
-  const createdIds = [...createdBySource.values()].flatMap(list => list.map(n => n.id))
-  const res = editor.change('轮廓化描边', draft => {
-    for (const [sourceId, outlines] of createdBySource) {
-      const sourceParent = parents.get(sourceId)!
-      const siblings = draft.nodes[sourceParent]?.children ?? draft.pages.find(p => p.id === sourceParent)?.children
-      if (!siblings) continue
-      if (draft.nodes[sourceId]) {
-        draft.nodes[sourceId].strokes = []
-        delete draft.nodes[sourceId].strokeWeights
-      }
-      const at = siblings.indexOf(sourceId)
-      for (const outline of outlines) draft.nodes[outline.id] = outline
-      siblings.splice(at < 0 ? siblings.length : at + 1, 0, ...outlines.map(n => n.id))
-    }
-  }, createdIds)
-  return res.status === 'committed'
 }
 
 export type SetToolCommand = `set-tool-${string}`
@@ -2179,36 +2093,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (interfacePreference.getSnapshot().uiMode === 'sketch') {
           await sketchConvertToOutlines(editor)
         } else {
-          const ids = editor.topSelection()
-          const layers = ids.map(id => before.nodes[id]).filter(Boolean)
-          const textIds = layers.filter(n => n.kind === 'text' && n.text.trim().length > 0).map(n => n.id)
-          const nonTextLayers = layers.filter(n => n.kind !== 'text')
-          const isOutlineContainer = (n: DesignNode) =>
-            container(n) && !n.component && !n.instance && !n.componentSet && !n.instanceOrigin
-          const outlineNonText = async (targetLayers: DesignNode[]) => {
-            if (!targetLayers.length) return
-            const targetIds = targetLayers.map(n => n.id)
-            if (targetLayers.every(isOutlineContainer) &&
-                targetLayers.some(n => n.strokes.some(s => strokeHasInk(n, s))) && !lockedSelectionIds(editor).length) {
-              await outlineFigmaStrokedContainers(editor, targetIds)
-            } else {
-              editor.select(targetIds)
-              await editor.geometry('outline')
-            }
-          }
-          if (layers.length > 0 && textIds.length === layers.length) {
-            await sketchConvertToOutlines(editor)
-          } else if (textIds.length > 0 && nonTextLayers.length > 0 && !lockedSelectionIds(editor).length) {
-            editor.select(textIds)
-            await sketchConvertToOutlines(editor)
-            await outlineNonText(nonTextLayers)
-            const outlinedNonText = editor.state.selection
-            editor.select([...textIds, ...outlinedNonText].filter(id => !!editor.state.doc.nodes[id]))
-          } else if (layers.length > 0 && layers.every(isOutlineContainer) &&
-                     layers.some(n => n.strokes.some(s => strokeHasInk(n, s))) && !lockedSelectionIds(editor).length) {
-            await outlineFigmaStrokedContainers(editor, ids)
-          } else {
-            await editor.geometry('outline')
+          const layers = editor.topSelection().map(id => before.nodes[id]).filter(Boolean)
+          if (layers.length && !lockedSelectionIds(editor).length) {
+            const textOnly = layers.every(n => n.kind === 'text' && n.text.trim().length > 0)
+            if (textOnly) await sketchConvertToOutlines(editor)
+            else await editor.geometry('outline')
           }
         }
         action.result(ActionOutcome.observed, ActionReason.unobserved)
