@@ -396,6 +396,14 @@ body:has(:is(
   overflow: hidden;
 }
 
+/* Opening focus lands on the tabIndex={-1} dialog shell (e.g. Document
+   Settings calls dialog.focus(), #4727). The shell is not an interactive
+   control, so drop the UA's default focus ring around the whole modal and
+   let the controls inside show their own :focus-visible rings. */
+.remote-modal[tabindex='-1']:focus {
+  outline: none;
+}
+
 .dialog-header-title {
   display: flex;
   align-items: center;

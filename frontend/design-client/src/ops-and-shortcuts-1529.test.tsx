@@ -449,7 +449,7 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     editor.undo(); editor.undo(); editor.undo()
     expect(editor.state.doc).toEqual(beforeRot)
 
-    // 3. Figma shows outlines with ⇧⌘O and converts strokes with ⌥⌘O; Sketch 2026 Convert to Outlines uses ⇧⌘O.
+    // 3. Figma shows outlines with ⇧⌘O and converts strokes with ⌥⌘O; Sketch 2026 Convert to Outlines also uses ⌥⌘O.
     editor.select([headline.id])
     expect(canvasMenuItems(editor, figmaMac).find(i => i.command === 'outline-stroke')?.disabled).toBe(false)
     const beforeOutlineView = editor.state.doc
@@ -461,7 +461,8 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     editor.undo()
     expect(editor.state.doc.nodes[headline.id].kind).toBe('text')
 
-    await dispatchEditorShortcut(editor, keyEvent('O', { code: 'KeyO', metaKey: true, shiftKey: true }), sketchMac)
+    // Sketch 2026.4: Alt+Cmd+O converts to outlines; ⇧⌘O has no Sketch binding.
+    await dispatchEditorShortcut(editor, keyEvent('ø', { code: 'KeyO', metaKey: true, altKey: true }), sketchMac)
     expect(editor.state.doc.nodes[headline.id].kind).toBe('vector')
     editor.undo()
     expect(editor.state.doc.nodes[headline.id].kind).toBe('text')

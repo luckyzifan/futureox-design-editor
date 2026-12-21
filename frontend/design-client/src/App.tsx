@@ -3332,7 +3332,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             aria-label={chromeCollapsed ? menuText.expandUi : menuText.collapseUi}
             title={`${menuText.collapseUi} / ${menuText.expandUi} (${chromeUsesHidden ? figmaHideLabel ?? formatShortcutCombo('Mod+\\', shortcutContext.platform) : formatShortcutCombo('Mod+.', shortcutContext.platform)})`}
             aria-pressed={chromeCollapsed} onClick={toggleShownChrome}>
-            {chromeCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+            {chromeCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}<span className="ui-collapse-toggle-label" aria-hidden="true">{chromeCollapsed ? menuText.expandUi : menuText.collapseUi}</span>
           </button>
   const previewPrototype = uiMode === 'figma' && <button type="button" className="prototype-preview-button" aria-label={locale === 'en' ? 'Preview prototype' : '预览原型'} title={locale === 'en' ? 'Preview prototype' : '预览原型'}
             disabled={!canPreviewPrototype} onClick={() => setShowPrototype({ kind: 'inline' })}><Play size={16} /><span>{locale === 'en' ? 'Preview' : '预览'}</span></button>
