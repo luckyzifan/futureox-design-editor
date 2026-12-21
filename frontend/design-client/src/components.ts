@@ -55,6 +55,7 @@ export const overrideFields = [
   'arc',
   'cornerRadius',
   'constrainProportions',
+  'targetAspectRatio',
   'exportSettings',
   'layoutGrids',
   'fixedToViewport',
