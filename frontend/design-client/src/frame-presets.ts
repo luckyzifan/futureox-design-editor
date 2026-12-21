@@ -238,7 +238,26 @@ export function createPresetFrame(editor: Editor, size: { name: string; width: n
       let right: number
       try { right = framePlacementRight(doc,page) }
       catch { return {ok:false,error:'页面层级无效，无法安全放置画板'} }
-      if (Number.isFinite(right)) x = Math.max(x, right + 64)
+      if (Number.isFinite(right)) {
+        if (sketch) {
+          // Sketch tiles new frames in one horizontal row aligned to the
+          // rightmost root's top edge instead of dropping to the viewport Y.
+          let anchorY = y
+          let maxRight = -Infinity
+          for (const rootId of owner.children) {
+            const root = doc.nodes[rootId]
+            if (!root) continue
+            const box = bounds(boxPoints({x:0,y:0,width:root.width,height:root.height}).map(point => apply(root.transform,point)))
+            if (![box.x,box.y,box.width,box.height].every(Number.isFinite)) continue
+            if (box.x + box.width >= maxRight) {
+              maxRight = box.x + box.width
+              anchorY = box.y
+            }
+          }
+          x = right + 64
+          y = anchorY
+        } else x = Math.max(x, right + 64)
+      }
     }
     if (!Number.isFinite(x) || !Number.isFinite(y)) return { ok: false, error: '当前画布位置不可用' }
     const frame = kind === 'graphic' ? createShapeSeed('graphic') : node('frame',x,y,size.width,size.height)

@@ -46,7 +46,8 @@ export function planArrangement(profile: CommandProfile, rects: readonly Bounds[
   const offsets: Point[] = new Array(rects.length)
   const point = (delta: number): Point => axis === 'x' ? { x: delta, y: 0 } : { x: 0, y: delta }
   if (mode === 'distribute') {
-    const order = rects.map((r, index) => ({ r, index })).sort((a, b) => a.r[axis] - b.r[axis])
+    const order = rects.map((r, index) => ({ r, index })).sort((a, b) =>
+      a.r[axis] - b.r[axis] || (a.r[axis] + a.r[size]) - (b.r[axis] + b.r[size]) || a.index - b.index)
     const first = order[0].r, last = order[order.length - 1].r
     const span = last[axis] + last[size] - first[axis]
     const gap = (span - order.reduce((sum, { r }) => sum + r[size], 0)) / (order.length - 1)

@@ -99,7 +99,9 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     return uiMode === 'sketch' && selection.length === 1
       ? smartSelectionForLayer(doc, page, selection[0], entries) : null
   }, [editor, doc, page, selection, entries, uiMode])
-  const model = selectionModel || active.current?.model
+  const activeModel = active.current && active.current.session === session && active.current.page === page
+    ? active.current.model : undefined
+  const model = activeModel || selectionModel
   const tidyOffer = useMemo(
     () => !model && selection.length >= 3 && panel.tool === 'select' && canTidySelection(editor),
     [model, selection, panel.tool, editor, doc, page],

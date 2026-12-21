@@ -9,7 +9,11 @@ export function sketchAlignment<T extends string>(value: T) {
 }
 
 export function setLayoutProperties(node: DesignNode, patch: Partial<AutoLayout>, sketch: boolean) {
-  const layout = { ...defaultLayout(), ...node.layout, ...patch }
+  const layout = { ...defaultLayout(), ...node.layout }
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete (layout as unknown as Record<string, unknown>)[key]
+    else (layout as unknown as Record<string, unknown>)[key] = value
+  }
   if (layout.mode !== 'horizontal' && layout.align === 'baseline') layout.align = 'start'
   if (sketch) {
     // Official Sketch 2026.4.2 uses signed overflow for Center and End (#4616).

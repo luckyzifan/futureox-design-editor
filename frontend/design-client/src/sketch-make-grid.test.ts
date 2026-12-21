@@ -3,7 +3,7 @@ import { insertInstance, stampKeys } from './components'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { blank, effect, node, paint } from './model'
-import { applySketchGrid, bindMakeGridDialog, canMakeSketchGrid, requestMakeGrid, type MakeGridTarget } from './sketch-make-grid'
+import { applySketchGrid, bindMakeGridDialog, canMakeSketchGrid, requestMakeGrid, validMakeGridOptions, type MakeGridTarget } from './sketch-make-grid'
 
 const editors: Editor[] = []
 afterEach(() => {
@@ -77,4 +77,23 @@ test('Make Grid respects lock and instance boundaries and rejects stale targets'
   expect(applySketchGrid(editor, target, { rows: 2, columns: 2, gapX: 10, gapY: 10 })).toBeUndefined()
   expect(editor.authoredDocument).toBe(before)
   expect(editor.canUndo).toBe(false)
+})
+
+
+test('Make Grid accepts unequal-width columns whose pitch is below the widest layer and negative gaps', () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const doc = blank('Grid overlap'), narrow = node('rectangle', 0, 0, 60, 40), wide = node('rectangle', 80, 0, 100, 40)
+  for (const layer of [narrow, wide]) doc.nodes[layer.id] = layer
+  doc.pages[0].children = [narrow.id, wide.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([narrow.id, wide.id])
+  expect(canMakeSketchGrid(editor)).toBe(true)
+  const target = openGrid(editor)
+  expect(target.source.existing).toMatchObject({ rows: 1, columns: 2, gapX: -20 })
+  expect(validMakeGridOptions(target, { rows: 2, columns: 2, gapX: -20, gapY: -10 })).toBe(true)
+  expect(applySketchGrid(editor, target, { rows: 2, columns: 2, gapX: -20, gapY: -10 })?.status).toBe('committed')
+  expect(editor.state.selection.map(id => editor.state.doc.nodes[id].transform.slice(4))).toEqual([
+    [0, 0], [80, 0], [0, 30], [80, 30],
+  ])
 })

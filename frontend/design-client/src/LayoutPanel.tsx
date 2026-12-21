@@ -556,7 +556,7 @@ export function LayoutPanel({
                 onChange={(e) => {
                   const wrap = e.target.checked
                   if (uiMode !== 'figma') {
-                    updateLayout(wrap ? { wrap: true } : { wrap: false, alignContent: undefined })
+                    updateLayout(wrap ? { wrap: true } : { wrap: false, alignContent: undefined, sketchWrapAlignment: undefined })
                     return
                   }
                   const notices: SizingNotice[] = []
