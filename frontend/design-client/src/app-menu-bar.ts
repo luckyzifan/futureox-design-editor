@@ -562,17 +562,29 @@ const figmaMenus: AppMenu[] = [
   },
 ]
 
-const trailingMenus = (): AppMenu[] => [
+const mcpGroup = { 'zh-CN': 'MCP', en: 'MCP' }
+const developerGroup = { 'zh-CN': '开发者', en: 'Developer' }
+
+const trailingMenus = (sketch = false): AppMenu[] => [
   {
     id: 'plugins',
     label: { 'zh-CN': '插件', en: 'Plugins' },
-    items: [cmd('plugins', '打开插件宿主…', 'Open plugin host…', 'plugins')],
+    items: sketch ? [
+      cmd('sketch-run-script', '运行脚本…', 'Run Script…', 'sketch-run-script'),
+      cmd('sketch-run-last-plugin', '运行上一个插件', 'Run Last Plugin', 'sketch-run-last-plugin'),
+      sep,
+      cmd('plugins', '管理插件…', 'Manage Plugins…', 'plugins'),
+      cmd('sketch-show-plugins-folder', '显示插件文件夹', 'Show Plugins Folder', 'sketch-show-plugins-folder'),
+      sep,
+      cmd('sketch-start-mcp-server', '启动 MCP 服务器', 'Start MCP Server', 'sketch-start-mcp-server', mcpGroup),
+      cmd('sketch-copy-layer-id', '拷贝图层 ID', 'Copy Layer ID', 'sketch-copy-layer-id', developerGroup),
+    ] : [cmd('plugins', '打开插件宿主…', 'Open plugin host…', 'plugins')],
   },
-  {
+  ...(!sketch ? [{
     id: 'automation',
     label: { 'zh-CN': '自动化', en: 'Automation' },
     items: [cmd('automation-settings', 'MCP 连接与权限…', 'MCP connection and permissions…', 'automation-settings')],
-  },
+  }] : []),
   {
     id: 'help',
     label: { 'zh-CN': '帮助', en: 'Help' },
@@ -588,7 +600,8 @@ const trailingMenus = (): AppMenu[] => [
  * groups after the system menu bar is hidden. */
 export function buildAppMenuBarModel(uiMode: UiMode): AppMenu[] {
   const sketch = uiMode === 'sketch'
+  const trailing = trailingMenus(sketch)
   return sketch
-    ? [fileMenu(true), editMenu(true), ...sketchMenus, ...trailingMenus().slice(0, 1), viewMenu(true), ...trailingMenus().slice(1)]
-    : [fileMenu(false), editMenu(false), viewMenu(false), ...figmaMenus, ...trailingMenus()]
+    ? [fileMenu(true), editMenu(true), ...sketchMenus, trailing[0], viewMenu(true), ...trailing.slice(1)]
+    : [fileMenu(false), editMenu(false), viewMenu(false), ...figmaMenus, ...trailing]
 }

@@ -291,8 +291,8 @@ test('#2248: Sketch native menu structure is enabled on win32 and darwin with pl
       assert.deepEqual(await state.invoke('set-interface-mode', 'sketch'), { status: 'ok' })
       const topLabels = state.menu.map(item => item.label).filter(Boolean)
       const expectedTop = platform === 'darwin'
-        ? ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Automation', 'Window', 'Help']
-        : ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Automation', 'Help']
+        ? ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Window', 'Help']
+        : ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Help']
       assert.deepEqual(topLabels, expectedTop, `${platform} Sketch top-level menus`)
 
       const top = label => state.menu.find(item => item.label === label)

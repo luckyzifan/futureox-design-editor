@@ -2381,7 +2381,7 @@ test('Sketch menu bar follows the native 2025.1.3 groups and each available leaf
     const top = label => state.menu.find(item => item.label === label)
     // Native order; Object is a Figma-layout menu and Path is nested in Layer.
     assert.deepEqual(state.menu.map(item => item.label).filter(Boolean),
-      ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Automation', 'Window', 'Help'])
+      ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Window', 'Help'])
     assert.equal(top('Object'), undefined)
     const leaves = menu => (menu.submenu ?? []).filter(item => item.type !== 'separator')
       .flatMap(item => item.submenu ? leaves(item) : item.role ? [] : [item])
