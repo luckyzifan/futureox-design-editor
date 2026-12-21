@@ -65,11 +65,18 @@ export function useAdaptivePanels(macDesktop = false) {
     }
   }, [preferences.interfaceScale])
   const [viewport, setViewport] = useState(measurePanelViewport)
-  const { density, canDockSketch, width } = viewport
+  // Interface scale zooms the shell, so the effective layout width available
+  // to the shell is innerWidth / scale. Ignoring it kept both panels open at
+  // 1024px @125% and squeezed the Sketch canvas to ~408px (#4826).
+  const interfaceScale = Math.max(0.5, Math.min(2, preferences.interfaceScale ?? 1))
+  const width = viewport.width / interfaceScale
+  const density = shellDensity(width)
+  const canDockSketch = width >= 800
   const dockedSketch = density === 'narrow' && macDesktop && canDockSketch && preferences.uiMode === 'sketch'
-  // Figma keeps both side panels docked at 900px when they still leave a
-  // usable canvas between them. Only fall back to compact drawers below that.
-  const sidePanelsFit = width >= preferences.leftWidths[preferences.uiMode] + preferences.rightWidth + 320
+  // Keep both side panels docked only when the effective (scale-aware) width
+  // leaves a usable canvas between them. Below that, compact drawers preserve
+  // the canvas instead of squeezing it under ~410px at 1024px @125% (#4826).
+  const sidePanelsFit = width >= preferences.leftWidths[preferences.uiMode] + preferences.rightWidth + 360
   const dockedSidePanels = density === 'narrow' && !dockedSketch && sidePanelsFit
   const narrow = density === 'narrow' && !dockedSketch && !dockedSidePanels
   useEffect(() => {

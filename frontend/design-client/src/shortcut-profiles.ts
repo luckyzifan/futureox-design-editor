@@ -5,7 +5,7 @@ import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean
 
 export type ShortcutProfile = 'figma-like' | 'sketch-like'
 export type ShortcutPlatform = 'mac' | 'windows' | 'linux'
-export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping' | 'open-agent-entry' | 'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' | 'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset'
+export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping' | 'open-agent-entry' | 'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' | 'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'preview-actual-size'
 export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout; figmaDraw?: boolean; /** Figma vector edit: B paints vector regions instead of inserting code. */ vectorEdit?: boolean; /** FigJam/whiteboard context: S arms Sticky note instead of Slice. */ figjam?: boolean; profileExplicit?: boolean }
 export type ShortcutBinding = { command: ShortcutAction; combo: string; repeat?: boolean; preserveFrameContents?: true; physicalCode?: string }
 export type ShortcutKey = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing' | 'defaultPrevented'> & { keyCode?: number; getModifierState?: (key: string) => boolean }
@@ -235,6 +235,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     const { letter } = sketchBooleanCommands[command]
     bindings.push({ command, combo: `Mod+Alt+${letter}`, physicalCode: `Key${letter}` })
   }
+  // Hold the backquote key to preview the canvas at 100% actual size in Sketch.
+  if (uiMode === 'sketch') bindings.push({ command: 'preview-actual-size', combo: '`', physicalCode: 'Backquote' })
   if (uiMode === 'sketch' && platform === 'mac') bindings.unshift(
     // An explicit Figma shortcut profile keeps Mod+Y for outline view, so
     // Sketch's native Mod+Y create-component chord applies only to Sketch.

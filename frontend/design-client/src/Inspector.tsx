@@ -38,7 +38,8 @@ import { sketchPageColor, setSketchPageColor } from './sketch-page-color'
 import { SketchStartPoints } from './SketchStartPoints'
 import { SolidFillColorInput } from './ColorPickerPopover'
 import { PaintEditor, PAINT_BLENDS as blends, PencilCapSection } from './PaintEditor'
-import { colorSpaceName } from './color'
+import { colorSpaceName, defaultColorSettings } from './color'
+import { rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
 import { FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
@@ -324,6 +325,23 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <button type="button" aria-label={tr('色彩配置文件')} aria-haspopup="dialog" onClick={onOpenDocumentColors}>
               {profile}
             </button>
+            <button type="button" className="sketch-color-profile-switch"
+              data-testid="sketch-document-color-profile-switch"
+              aria-label={tr('切换色彩配置文件')}
+              title={tr('在 sRGB 与 Display P3 之间切换')}
+              disabled={s.busy || editor.interactionActive}
+              onClick={() => {
+                const current = (s.doc.colorManagement || defaultColorSettings()).documentSpace
+                const next = current === 'display-p3' ? 'srgb' : 'display-p3'
+                editor.change('切换文档色彩配置文件', doc => {
+                  if ((current === 'srgb' || current === 'display-p3') && (next === 'srgb' || next === 'display-p3'))
+                    rewriteDocumentColorsForSpace(doc, current as PickerSpace, next, 'convert')
+                  if (!doc.colorManagement && doc.rasterProfile === 'analytic') doc.rasterProfile = 'figma'
+                  doc.colorManagement = { ...(doc.colorManagement || defaultColorSettings()), documentSpace: next }
+                  if (next !== 'display-p3') delete doc.colorManagement.compositingSpace
+                  doc.schemaVersion = Math.max(doc.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
+                })
+              }}>⇄</button>
           </div>
         </section>}
         <section data-property-section="page">
@@ -359,6 +377,23 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <button type="button" aria-label={tr('色彩配置文件')} aria-haspopup="dialog" onClick={onOpenDocumentColors}>
               {profile}
             </button>
+            <button type="button" className="sketch-color-profile-switch"
+              data-testid="document-color-profile-switch"
+              aria-label={tr('切换色彩配置文件')}
+              title={tr('在 sRGB 与 Display P3 之间切换')}
+              disabled={s.busy || editor.interactionActive}
+              onClick={() => {
+                const current = (s.doc.colorManagement || defaultColorSettings()).documentSpace
+                const next = current === 'display-p3' ? 'srgb' : 'display-p3'
+                editor.change('切换文档色彩配置文件', doc => {
+                  if ((current === 'srgb' || current === 'display-p3') && (next === 'srgb' || next === 'display-p3'))
+                    rewriteDocumentColorsForSpace(doc, current as PickerSpace, next, 'convert')
+                  if (!doc.colorManagement && doc.rasterProfile === 'analytic') doc.rasterProfile = 'figma'
+                  doc.colorManagement = { ...(doc.colorManagement || defaultColorSettings()), documentSpace: next }
+                  if (next !== 'display-p3') delete doc.colorManagement.compositingSpace
+                  doc.schemaVersion = Math.max(doc.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
+                })
+              }}>⇄</button>
           </h3>
         </section>}
         {(sketchStyles || !onOpenPageVariables) && collections.length > 0 && (

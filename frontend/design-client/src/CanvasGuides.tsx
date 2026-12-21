@@ -1,4 +1,5 @@
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
+import { sketchRulerInsetPx } from './sketch-layout-metrics'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import {apply,segmentDistance,worldMatrix,type SceneEntry} from './geometry'
@@ -202,11 +203,12 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     if(originDrag.current===e.pointerId){originDrag.current=null;return}
     const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null
     const b=host.current!.getBoundingClientRect()
-    // Sketch pushes its horizontal ruler below the 52px window toolbar. A
-    // guide dropped anywhere on either ruler must delete, not hide under it.
-    const inset=uiMode==='sketch'
-      ? Number.parseFloat(getComputedStyle(host.current!).getPropertyValue('--sketch-ruler-inset'))||52 : 0
-    const rulerBand=e.clientX-b.left<=22||(e.clientY-b.top>=inset&&e.clientY-b.top<=inset+22)||e.clientY-b.top<=22
+    // Sketch pushes its horizontal ruler below the scaled window toolbar and
+    // optional source status card. Dropping a guide anywhere above the ruler's
+    // bottom edge (including the toolbar/status band) deletes it instead of
+    // leaving a dead zone that the floating toolbar swallows.
+    const inset=uiMode==='sketch' ? sketchRulerInsetPx(host.current) : 0
+    const rulerBand=e.clientX-b.left<=22||e.clientY-b.top<=Math.max(22,inset+22)
     const inside=!rulerBand&&e.clientX-b.left>=20&&e.clientY-b.top>=20&&e.clientX<b.right&&e.clientY<b.bottom
     if(!inside&&a.created){editor.cancel();a.action.cancel();setSelected(null);return}
     if(!inside)editor.change('移除参考线',d=>{const target=guideOwner(d,a.owner);if(target)target.guides=target.guides?.filter(g=>g.id!==a.id)} )

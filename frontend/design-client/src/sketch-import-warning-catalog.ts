@@ -202,6 +202,50 @@ export const SKETCH_DIAGNOSTIC_CATALOG: Readonly<Record<string, BilingualMessage
     '多个图片色彩调整在 Sketch 兼容格式中已合并为单一配置。',
     'Multiple color adjustments were collapsed into one configuration for Sketch compatibility.',
   ],
+  'fill-mesh-rasterized': [
+    '网格渐变在 Sketch 兼容格式中会栅格化为位图填充，请保留 .fd 文件以继续编辑网格渐变。',
+    'Mesh gradients are rasterized to bitmap fills in Sketch compatibility output; keep the .fd file to edit mesh gradients.',
+  ],
+  'video-fill-exported-as-static-poster': [
+    '视频填充在 Sketch 兼容格式中按静态封面图导出，播放与时间轴不会保留。',
+    'Video fills export as static poster images in Sketch compatibility output; playback and timing are not preserved.',
+  ],
+  'effect-noise-omitted': [
+    '过程噪声效果在 Sketch 兼容格式中已省略，请保留 .fd 文件。',
+    'Procedural noise effects were omitted from the Sketch compatibility copy; keep the .fd file.',
+  ],
+  'effect-texture-omitted': [
+    '纹理效果在 Sketch 兼容格式中已省略，请保留 .fd 文件。',
+    'Texture effects were omitted from the Sketch compatibility copy; keep the .fd file.',
+  ],
+  'effect-gradient-blur-omitted': [
+    '渐变模糊效果在 Sketch 兼容格式中已省略，请保留 .fd 文件。',
+    'Gradient blur effects were omitted from the Sketch compatibility copy; keep the .fd file.',
+  ],
+  'stroke-variable-width-flattened': [
+    '变宽描边在 Sketch 兼容格式中按统一宽度导出，变宽轮廓不会保留。',
+    'Variable-width strokes were flattened to a uniform width for Sketch compatibility.',
+  ],
+  'document-animation-timeline-omitted': [
+    '文档动画时间轴与关键帧未写入 Sketch 副本；请保留 .fd 文件。',
+    'The document animation timeline and keyframes were not written to the Sketch copy; keep the .fd file.',
+  ],
+  'document-reviews-and-comments-omitted': [
+    '评论、评审记录与标注未写入 Sketch 副本；请保留 .fd 文件。',
+    'Comments, review records and annotations were not written to the Sketch copy; keep the .fd file.',
+  ],
+  'dev-status-omitted': [
+    'Dev Status（待开发 / 已完成）未写入 Sketch 副本；请保留 .fd 文件。',
+    'Dev Status (ready for dev / completed) was not written to the Sketch copy; keep the .fd file.',
+  ],
+  'document-non-swatch-variables-omitted': [
+    '非色板变量无法作为 Sketch 原生色板保存，仅保留在源元数据中。',
+    'Non-swatch variables have no native Sketch swatch home and remain source metadata only.',
+  ],
+  'document-variable-modes-projected': [
+    '多模式变量绑定仅按当前模式投影到 Sketch 色板，其他模式不会在 Sketch 中保留。',
+    'Multi-mode variable bindings were projected to the active mode in Sketch swatches; other modes are not preserved.',
+  ],
   'fill-diamond->radial': [
     '菱形渐变在 Sketch 兼容格式中已近似为径向渐变，外观可能需要核对。',
     'Diamond gradients were approximated as radial gradients for Sketch compatibility; please review.',
@@ -492,6 +536,14 @@ export function translateSketchKernelDiagnostic(message: string, locale: Interfa
   const hasSketchPrefix = /^Sketch:\s*/i.test(trimmed)
   const body = hasSketchPrefix ? trimmed.replace(/^Sketch:\s*/i, '').trim() : trimmed
 
+  const meshRaster = /^fill-mesh-rasterized:(\d+)x(\d+)$/.exec(body)
+  if (meshRaster) {
+    const messages = {
+      'zh-CN': `网格渐变已栅格化为 ${meshRaster[1]}×${meshRaster[2]} PNG 位图填充；请保留 .fd 文件以继续编辑网格渐变。`,
+      en: `Mesh gradients were rasterized to ${meshRaster[1]}×${meshRaster[2]} PNG bitmap fills; keep the .fd file to edit mesh gradients.`,
+    }
+    return messages[locale]
+  }
   if (Object.prototype.hasOwnProperty.call(SKETCH_DIAGNOSTIC_CATALOG, body)) {
     return pick(SKETCH_DIAGNOSTIC_CATALOG[body], locale)
   }

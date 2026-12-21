@@ -9,6 +9,7 @@ import type {CanvasCamera,CanvasSize} from './canvas-camera'
 import {screenToWorld} from './canvas-camera'
 import {smartSelection,smartSelectionForLayer,smartSpacing,smartReorder,type SmartSelection} from './smart-selection'
 import { canTidySelection, tidySelection } from './alignment-availability'
+import { SKETCH_SELECTION } from './selection-blue'
 
 const gapHandleSize = 12
 
@@ -129,6 +130,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   if (uiMode === 'sketch' && model && !active.current && areaBox) {
     if (Math.max(areaBox.width, areaBox.height) * view.zoom < gapHandleSize) return null
   }
+  const accent = uiMode === 'sketch' ? SKETCH_SELECTION : '#f24eaa'
   const showHandles = !!model && (!model.unevenAxis || !!model.gapsX?.length || !!model.gapsY?.length) && (hover || !!active.current)
   const showTidy = tidyOffer && hover && !active.current
   const point=(e:{clientX:number;clientY:number},camera=view)=>{const b=host.current!.getBoundingClientRect();return screenToWorld(camera,{x:e.clientX-b.left,y:e.clientY-b.top})}
@@ -188,13 +190,13 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     const gap = axis === 'x' ? band.width : band.height
     return [<g key={`band-${preview ? 'hover' : 'drag'}-${axis}-${index}`} pointerEvents="none">
       <polygon data-testid={preview ? `smart-gap-preview-${axis}` : `smart-gap-band-${axis}`} points={points}
-        fill="#f24eaa" fillOpacity={preview ? 0.18 : 0.28} />
+        fill={accent} fillOpacity={preview ? 0.18 : 0.28} />
       {preview && Math.max(band.width, band.height) * view.zoom >= 18 &&
-        <text x={center.x} y={center.y + 3} fill="#f24eaa" stroke="white" strokeWidth={2.5} paintOrder="stroke"
+        <text x={center.x} y={center.y + 3} fill={accent} stroke="white" strokeWidth={2.5} paintOrder="stroke"
           fontSize={10} fontWeight={600} textAnchor="middle">{Number(gap.toFixed(2))}</text>}
     </g>]
   })
-  return <div ref={host} className="canvas-smart-selection" onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current)cancel()}}>
+  return <div ref={host} className="canvas-smart-selection" data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current)cancel()}}>
     {tidyCorner && <button type="button" className="canvas-tidy-up" data-testid="canvas-tidy-up"
       aria-label={locale === 'en' ? 'Tidy Up' : '整理对齐'} title={locale === 'en' ? 'Tidy Up' : '整理对齐'}
       style={{ left: tidyLeft, top: tidyTop }}
@@ -209,7 +211,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     </button>}
     <svg width={size.width} height={size.height} style={{visibility:visible?'visible':'hidden'}}>
       {showHandles && !dragAxis && hoverAxis && gapBands(hoverAxis, true)}
-      {showHandles && model && model.ids.map(id=>{const b=model.boxes[id],p=screen({x:b.x+b.width/2,y:b.y+b.height/2});return <circle key={id} data-testid="smart-reorder" data-node-id={id} cx={p.x} cy={p.y} r={4} fill={marked.includes(id)?'#f24eaa':'white'} stroke="#f24eaa" strokeWidth={1.5} pointerEvents="all" style={{cursor:'move'}} onPointerDown={e=>begin(e,undefined,id)}/>})}
+      {showHandles && model && model.ids.map(id=>{const b=model.boxes[id],p=screen({x:b.x+b.width/2,y:b.y+b.height/2});return <circle key={id} data-testid="smart-reorder" data-node-id={id} cx={p.x} cy={p.y} r={4} fill={marked.includes(id)?accent:'white'} stroke={accent} strokeWidth={1.5} pointerEvents="all" style={{cursor:'move'}} onPointerDown={e=>begin(e,undefined,id)}/>})}
       {showHandles && model && (['x','y'] as const).flatMap(axis=>model[axis].slice(1).map((t,i)=>{
         const prev=model[axis][i].bounds,b=t.bounds,length=axis==='x'?'width':'height'
         const across=axis==='x'?Math.max(prev.y,b.y)+Math.min(prev.height,b.height)/2:Math.max(prev.x,b.x)+Math.min(prev.width,b.width)/2
@@ -219,11 +221,11 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
           onPointerLeave={e=>{if(e.relatedTarget instanceof Node&&e.currentTarget.contains(e.relatedTarget))return;setHoverAxis(current=>current===axis?null:current)}}
           style={{cursor:axis==='x'?'ew-resize':'ns-resize'}} pointerEvents="all">
           <rect x={p.x-gapHandleSize/2} y={p.y-gapHandleSize/2} width={gapHandleSize} height={gapHandleSize} fill="transparent"/>
-          <line x1={p.x-(axis==='y'?5:0)} y1={p.y-(axis==='x'?5:0)} x2={p.x+(axis==='y'?5:0)} y2={p.y+(axis==='x'?5:0)} stroke="#f24eaa" strokeWidth={2.5}/>
+          <line x1={p.x-(axis==='y'?5:0)} y1={p.y-(axis==='x'?5:0)} x2={p.x+(axis==='y'?5:0)} y2={p.y+(axis==='x'?5:0)} stroke={accent} strokeWidth={2.5}/>
         </g>
       }))}
       {dragAxis && gapBands(dragAxis, false)}
-      {label&&labelPos&&<g pointerEvents="none" transform={`translate(${labelPos.x} ${labelPos.y})`}><rect width={labelWidth} height={24} rx={12} fill="#f24eaa"/><text x={labelWidth/2} y={16} fill="white" fontSize={12} textAnchor="middle">{label.text}</text></g>}
+      {label&&labelPos&&<g pointerEvents="none" transform={`translate(${labelPos.x} ${labelPos.y})`}><rect width={labelWidth} height={24} rx={12} fill={accent}/><text x={labelWidth/2} y={16} fill="white" fontSize={12} textAnchor="middle">{label.text}</text></g>}
     </svg>
   </div>
 }

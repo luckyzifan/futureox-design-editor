@@ -1,4 +1,10 @@
 use super::*;
+use super::sketch_export_bake::baked_subtree;
+use super::sketch_export_compat::{
+    MESH_RASTER_NOTE_PREFIX, NOISE_NOTE, TEXTURE_NOTE, VARIABLE_WIDTH_NOTE, VIDEO_POSTER_NOTE,
+    SketchExportOptions, SketchExportRefusal, attach_shared_style_lossy,
+    collect_document_loss_notes, note_document_lossy,
+};
 use std::collections::HashMap;
 /// Handles bound by the native source session to existing archive members.
 /// The source layer codec can preserve a link without opening its pixels.
@@ -124,6 +130,7 @@ pub(super) struct ExportedImages {
     pub(super) flow_homes: BTreeSet<String>,
     pub(super) font_weight_axes: BTreeMap<String, bool>,
     pub(super) color_settings: Option<ColorSettings>,
+    pub(super) mesh_raster_size: u32,
     pub(super) entries: Vec<(String, Vec<u8>)>,
     pub(super) seen: std::collections::HashSet<String>,
     uri_cache: HashMap<[u8; 32], (String, Option<[f64; 2]>)>,
@@ -191,14 +198,16 @@ pub(super) fn hex_to_rgba(value: &str, alpha: f64, settings: ColorSettings) -> R
         // Keep the existing exact byte/255 path; color::parse uses f32 Pixel
         // for Hex and would perturb already-correct archived SDR coordinates.
         if value.len() != 7 || !value.is_ascii() {
-            return Err(Error::Unsupported(format!(
-                "Invalid Sketch color `{value}`"
-            )));
+            return Err(Error::SketchRefusal(SketchExportRefusal::InvalidColor {
+                value: value.to_string(),
+            }));
         }
         let channel = |start| {
             u8::from_str_radix(&value[start..start + 2], 16)
                 .map(|v| f64::from(v) / 255.)
-                .map_err(|_| Error::Unsupported(format!("Invalid Sketch color `{value}`")))
+                .map_err(|_| Error::SketchRefusal(SketchExportRefusal::InvalidColor {
+                        value: value.to_string(),
+                    }))
         };
         return Ok(
             json!({"_class":"color", "red":channel(1)?, "green":channel(3)?,
@@ -206,11 +215,13 @@ pub(super) fn hex_to_rgba(value: &str, alpha: f64, settings: ColorSettings) -> R
         );
     }
     let (source, rgb, intrinsic_alpha) = crate::color::parse(value, settings.document_space)
-        .map_err(|reason| Error::Unsupported(format!("Sketch color `{value}`: {reason}")))?;
+        .map_err(|_| Error::SketchRefusal(SketchExportRefusal::InvalidColor {
+            value: value.to_string(),
+        }))?;
     if matches!(source, ColorSpace::Pq | ColorSpace::Hlg) {
-        return Err(Error::Unsupported(format!(
-            "Sketch cannot preserve HDR color `{value}`; use the native format or explicitly tone-map an SDR copy"
-        )));
+        return Err(Error::SketchRefusal(SketchExportRefusal::HdrColor {
+            value: value.to_string(),
+        }));
     }
     let rgb = if source == settings.document_space {
         rgb
@@ -222,10 +233,10 @@ pub(super) fn hex_to_rgba(value: &str, alpha: f64, settings: ColorSettings) -> R
         .iter()
         .any(|v| !v.is_finite() || *v < -ROUND_OFF || *v > 1. + ROUND_OFF)
     {
-        return Err(Error::Unsupported(format!(
-            "Sketch color `{value}` is outside the target {:?} gamut; no implicit clipping or tone mapping is applied",
-            settings.document_space
-        )));
+        return Err(Error::SketchRefusal(SketchExportRefusal::ColorOutOfGamut {
+            value: value.to_string(),
+            space: format!("{:?}", settings.document_space),
+        }));
     }
     let [red, green, blue] = rgb.map(|v| v.clamp(0., 1.));
     Ok(
@@ -518,8 +529,9 @@ pub(super) fn export_paint(
     paint: &Paint,
     images: &mut ExportedImages,
     size: [f64; 2],
+    lossy: &mut Vec<String>,
 ) -> Result<Option<Value>> {
-    export_source_paint(paint, images, size, None)
+    export_source_paint(paint, images, size, None, lossy)
 }
 
 pub(super) fn export_source_paint(
@@ -527,14 +539,13 @@ pub(super) fn export_source_paint(
     images: &mut ExportedImages,
     size: [f64; 2],
     original: Option<Value>,
+    lossy: &mut Vec<String>,
 ) -> Result<Option<Value>> {
     if paint
         .spread_method
         .is_some_and(|spread| spread != crate::scene::GradientSpread::Pad)
     {
-        return Err(Error::Unsupported(
-            "Sketch export cannot preserve gradient spreadMethod".into(),
-        ));
+        return Err(Error::SketchRefusal(SketchExportRefusal::GradientSpreadMethod));
     }
     Ok(match paint.kind.as_str() {
         "solid" if !paint.color.is_empty() => Some(json!({
@@ -637,13 +648,15 @@ pub(super) fn export_source_paint(
                     images.color_settings.unwrap_or_default(),
                 )?;
             }
+            let side = images.mesh_raster_size.clamp(8, 2048);
             let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(
                 paint,
                 images.color_settings,
-                192,
-                192,
+                side,
+                side,
             )
             .map_err(Error::Unsupported)?;
+            note_lossy(lossy, &format!("{MESH_RASTER_NOTE_PREFIX}{side}x{side}"));
             if images.source_links.is_some() {
                 return Err(Error::Unsupported(
                     "New Sketch image references require a source asset transaction".into(),
@@ -665,9 +678,12 @@ pub(super) fn export_source_paint(
             }))
         }
         "image" => {
+            if paint.video.is_some() || paint.video_settings.is_some() {
+                note_lossy(lossy, VIDEO_POSTER_NOTE);
+            }
             if paint.transform.is_some_and(|t| t != Transform::default()) || paint.adjust.is_some()
             {
-                return Err(Error::Unsupported("Sketch cannot preserve image transform/adjust; save FD or explicitly bake the image".into()));
+                return Err(Error::SketchRefusal(SketchExportRefusal::ImageTransformAdjust));
             }
             let Some(uri) = paint.image.as_deref() else {
                 return Ok(None);
@@ -676,11 +692,8 @@ pub(super) fn export_source_paint(
                 return Ok(None);
             };
             let pattern_scale = if paint.tile.as_ref().is_some_and(|t| t.is_active()) {
-                sketch_pattern_scale(paint, extent).ok_or_else(|| {
-                    Error::Unsupported(
-                        "Sketch cannot preserve pattern spacing/offset/stagger".into(),
-                    )
-                })?
+                sketch_pattern_scale(paint, extent)
+                    .ok_or(Error::SketchRefusal(SketchExportRefusal::PatternTileSpacing))?
             } else {
                 1.
             };
@@ -710,10 +723,7 @@ pub(super) fn export_source_paint(
         // Sketch archive cannot keep live. Dropping the fill turns a visible
         // layer transparent, so refuse instead of exporting an empty style.
         "pattern" => {
-            return Err(Error::Unsupported(
-                "Sketch export cannot preserve a dynamic pattern fill; export FIG or flatten the pattern first"
-                    .into(),
-            ));
+            return Err(Error::SketchRefusal(SketchExportRefusal::DynamicPattern));
         }
         _ => None,
     })
@@ -854,17 +864,22 @@ pub(super) fn export_style_parts(
             "solid" | "linear" | "radial" | "angular"
         )
     }) {
-        return Err(Error::Unsupported(format!(
-            "Sketch export cannot preserve {} stroke paints; use the native format instead",
-            stroke.paint.kind
-        )));
+        return Err(Error::SketchRefusal(
+            SketchExportRefusal::UnsupportedStrokePaint {
+                kind: stroke.paint.kind.clone(),
+            },
+        ));
+    }
+    if strokes.iter().any(|stroke| !stroke.width_profile.is_empty()) {
+        note_lossy(lossy, VARIABLE_WIDTH_NOTE);
     }
     let mut borders: Vec<Value> = strokes
         .iter()
         .map(|s| -> Result<Value> {
             if s.paint.kind != "solid" {
                 let mut paint = s.paint.clone(); paint.visible = true;
-                let mut border = export_paint(&paint, images, size)?.ok_or_else(||Error::Unsupported("Sketch border paint".into()))?;
+                let mut border = export_paint(&paint, images, size, lossy)?
+                    .ok_or(Error::SketchRefusal(SketchExportRefusal::BorderPaint))?;
                 border["_class"]=json!("border");border["isEnabled"]=json!(s.visible&&s.paint.visible);
                 border["thickness"]=json!(s.width);
                 border["position"]=json!(match s.align.as_str(){"inside"=>1,"outside"=>2,_=>0});
@@ -1022,7 +1037,7 @@ pub(super) fn export_style_parts(
     }
     // The legacy dictionary mirrors the first blur. Only styles with a
     // modern array can carry the rest of an existing glass blur stack.
-    let preserves_stack = writes_modern_blurs && effects.iter().any(|e| e.glass.is_some());
+    let preserves_stack = writes_modern_blurs;
     let mut blur = None;
     let mut additional_blurs = Vec::new();
     for e in effects {
@@ -1054,11 +1069,17 @@ pub(super) fn export_style_parts(
                 "progressive-background-blur-portable-sketch-keeps-filter-support",
             ),
             Some(true) => {}
-            None if matches!(e.kind.as_str(), "texture" | "gradient-blur")
+            None if matches!(e.kind.as_str(), "texture" | "gradient-blur" | "noise")
                 || e.texture.is_some()
+                || e.noise.is_some()
                 || e.gradient_blur.is_some() =>
             {
-                note_lossy(lossy, &format!("effect-{}-omitted", e.kind));
+                let note = match e.kind.as_str() {
+                    "noise" => NOISE_NOTE,
+                    "texture" => TEXTURE_NOTE,
+                    _ => "effect-omitted",
+                };
+                note_lossy(lossy, note);
             }
             None => {}
         }
@@ -2187,10 +2208,11 @@ pub(super) fn sketch_placement(node: &Node) -> Option<([f64; 4], f64, [bool; 2])
 }
 
 pub(super) fn required_sketch_placement(node: &Node) -> Result<([f64; 4], f64, [bool; 2])> {
-    sketch_placement(node).ok_or_else(|| Error::Unsupported(format!(
-        "Sketch export cannot represent scaled or sheared affine placement on layer `{}` without changing editable geometry; use the native document format",
-        node.id
-    )))
+    sketch_placement(node).ok_or_else(|| Error::SketchRefusal(
+        SketchExportRefusal::ScaledShearedPlacement {
+            layer: node.id.clone(),
+        },
+    ))
 }
 
 fn sketch_parent_transform(doc: &Document, id: &str) -> Transform {
@@ -2246,10 +2268,12 @@ fn export_layer_impl(
                     .and_then(Value::as_str)
                     == Some("figma");
                 if !fig_source {
-                    return Err(Error::Unsupported(format!(
-                        "Sketch cannot preserve independent fill and stroke paths on layer `{}`; retain the FD document or explicitly bake the geometry",
-                        n.id
-                    )));
+                    return Err(Error::SketchRefusal(
+                        SketchExportRefusal::IndependentFillStroke {
+                            layer: n.id.clone(),
+                            properties: false,
+                        },
+                    ));
                 }
                 // Outline masks are defined by fill geometry. Sketch ignores
                 // their paint while using the layer as a clipping path.
@@ -2306,10 +2330,12 @@ pub(super) fn export_independent_fig_paths(
         || !source.effects.is_empty()
         || source.clip
     {
-        return Err(Error::Unsupported(format!(
-            "Sketch cannot preserve independent fill and stroke paths on layer `{}` with these layer properties; retain the FD document or explicitly bake the geometry",
-            source.id
-        )));
+        return Err(Error::SketchRefusal(
+            SketchExportRefusal::IndependentFillStroke {
+                layer: source.id.clone(),
+                properties: true,
+            },
+        ));
     }
     let mut group = source.clone();
     group.kind = "group".into();
@@ -2343,10 +2369,12 @@ pub(super) fn export_independent_fig_paths(
             && !sequential_contour(&network, true)
             && split_network_contours(&network).is_none()
         {
-            return Err(Error::Unsupported(format!(
-                "Sketch cannot preserve a compound independent {role} path on layer `{}`; retain the FD document or explicitly bake the geometry",
-                source.id
-            )));
+            return Err(Error::SketchRefusal(
+                SketchExportRefusal::CompoundIndependentPath {
+                    role: role.to_string(),
+                    layer: source.id.clone(),
+                },
+            ));
         }
         part.network = Some(network.into());
         Ok(part)
@@ -2362,10 +2390,11 @@ pub(super) fn export_independent_fig_paths(
         .all(|s| s.width_profile.is_empty() && s.start_marker.is_none() && s.end_marker.is_none());
     if inside && !can_double_width || !inside && stroke.strokes.iter().any(|s| s.align != "center")
     {
-        return Err(Error::Unsupported(format!(
-            "Sketch cannot preserve independently aligned strokes on layer `{}`; retain the FD document or explicitly bake the geometry",
-            source.id
-        )));
+        return Err(Error::SketchRefusal(
+            SketchExportRefusal::IndependentlyAlignedStrokes {
+                layer: source.id.clone(),
+            },
+        ));
     }
     let mut emit = |part: Node| {
         let id = part.id.clone();
@@ -3024,7 +3053,8 @@ pub(super) fn export_prepared_layer(
                 }
                 let original =
                     extended_fills::restore(n, p, images.color_settings.unwrap_or_default())?;
-                let Some(mut part) = export_source_paint(p, images, [n.width, n.height], original)?
+                let Some(mut part) =
+                    export_source_paint(p, images, [n.width, n.height], original, &mut lossy)?
                 else {
                     return Ok(None);
                 };
@@ -3900,7 +3930,9 @@ pub(super) fn export_prepared_layer(
                         })).unwrap_or_else(|| json!({"_class":"colorControls","isEnabled":false,"brightness":0.,"contrast":1.,"saturation":1.,"hue":0.}));
                         let mut paints = Vec::new();
                         for paint in &fills {
-                            if let Some(part) = export_paint(paint, images, override_size)? {
+                            if let Some(part) =
+                                export_paint(paint, images, override_size, &mut lossy)?
+                            {
                                 paints.push(part);
                             }
                         }
@@ -4061,15 +4093,10 @@ pub(super) fn export_prepared_layer(
                     arc.inner_radius == 0. && arc.sweep_angle.abs() == std::f64::consts::TAU
                 });
                 if n.arc.is_some() && !(class == "oval" && full_circle) {
-                    return Err(Error::Unsupported(
-                        "Sketch parametric arc export requires an explicit vector conversion"
-                            .into(),
-                    ));
+                    return Err(Error::SketchRefusal(SketchExportRefusal::ParametricArc));
                 }
                 if n.corner_radius != 0. && class == "oval" {
-                    return Err(Error::Unsupported(
-                        "Sketch rounded oval export requires an explicit vector conversion".into(),
-                    ));
+                    return Err(Error::SketchRefusal(SketchExportRefusal::RoundedOval));
                 }
                 let points: Vec<Value> = if class == "oval" {
                     let k = 0.5522847498307936 / 2.;
@@ -4943,10 +4970,11 @@ pub(super) fn export_prepared_layer(
                 .as_ref()
                 .is_some_and(|instance| !instance.slot_contents.is_empty())
         {
-            return Err(Error::Unsupported(format!(
-                "Sketch export cannot preserve assigned component slots on instance `{}`; save the native FD document",
-                n.id
-            )));
+            return Err(Error::SketchRefusal(
+                SketchExportRefusal::AssignComponentSlots {
+                    layer: n.id.clone(),
+                },
+            ));
         }
         // Sketch reconstructs a symbol instance's layers from its master and
         // overrides, including the scale used to display a resized instance.
@@ -5104,9 +5132,7 @@ pub(super) fn export_prepared_layer(
                     layer.insert("clippingMaskMode".into(), json!(1));
                 }
                 Some("luminance") => {
-                    return Err(Error::Unsupported(
-                        "Sketch export cannot preserve Luminance masks; save native FD/FIG to retain editability, or export PNG/SVG/PDF for visual output".into(),
-                    ));
+                    return Err(Error::SketchRefusal(SketchExportRefusal::LuminanceMask));
                 }
                 _ => {}
             }
@@ -5570,9 +5596,7 @@ pub fn export_sketch_layer_fields_with_links(
         .get(id)
         .ok_or_else(|| Error::MissingPart("Source node".into()))?;
     if node.vector_brush.is_some() || node.repeat.is_some() || sketch_placement(node).is_none() {
-        return Err(Error::Unsupported(
-            "Sketch cannot preserve this edited geometry; keep the source draft".into(),
-        ));
+        return Err(Error::SketchRefusal(SketchExportRefusal::EditedGeometry));
     }
     let settings = doc.color_management.unwrap_or_default();
     settings.validate().map_err(Error::InvalidDocument)?;
@@ -5580,8 +5604,8 @@ pub fn export_sketch_layer_fields_with_links(
         settings.document_space,
         ColorSpace::Srgb | ColorSpace::DisplayP3
     ) {
-        return Err(Error::Unsupported(
-            "Sketch requires an explicit SDR profile conversion".into(),
+        return Err(Error::SketchRefusal(
+            SketchExportRefusal::SdrProfileConversion,
         ));
     }
     let mut images = ExportedImages {
@@ -5591,6 +5615,7 @@ pub fn export_sketch_layer_fields_with_links(
         archive_version: 0,
         font_weight_axes: BTreeMap::new(),
         color_settings: doc.color_management,
+        mesh_raster_size: 512,
         entries: Vec::new(),
         seen: Default::default(),
         uri_cache: HashMap::new(),
@@ -5881,74 +5906,15 @@ fn validate_sketch_new_source_layer(node: &Node, unsupported_preset: bool) -> Re
 /// refusal path so nothing is silently distorted. Returns the archive and the
 /// number of baked nodes.
 
-/// Approximate a parametric arc with cubic segments (standard k = 4/3·tan(Δ/4)),
-/// used only by the opt-in `export_sketch_baked` pre-pass so arc-authored
-/// leaves can become explicit vector geometry. The default exporter keeps
-/// refusing parametric arcs instead of approximating silently.
-pub(super) fn baked_arc_commands(
-    center: [f64; 2],
-    radius: [f64; 2],
-    start: f64,
-    sweep: f64,
-) -> Vec<crate::path::Command> {
-    let segments = ((sweep.abs() / std::f64::consts::FRAC_PI_2).ceil() as usize).clamp(1, 32);
-    let delta = sweep / segments as f64;
-    let k = (4. / 3.) * (delta / 4.).tan();
-    let direction = delta.signum();
-    let point = |angle: f64| {
-        crate::math::Point::new(
-            center[0] + angle.cos() * radius[0],
-            center[1] + angle.sin() * radius[1],
-        )
-    };
-    let tangent = |angle: f64| {
-        crate::math::Point::new(
-            -angle.sin() * radius[0] * direction,
-            angle.cos() * radius[1] * direction,
-        )
-    };
-    let mut commands = Vec::with_capacity(segments);
-    for index in 0..segments {
-        let a0 = start + delta * index as f64;
-        let a1 = a0 + delta;
-        let p0 = point(a0);
-        let p3 = point(a1);
-        let t0 = tangent(a0);
-        let t1 = tangent(a1);
-        commands.push(crate::path::Command::Cubic(
-            crate::math::Point::new(p0.x + t0.x * k, p0.y + t0.y * k),
-            crate::math::Point::new(p3.x - t1.x * k, p3.y - t1.y * k),
-            p3,
-        ));
-    }
-    commands
-}
-
-pub(super) fn baked_explicit_path(path: &crate::path::Path) -> crate::path::Path {
-    let mut commands = Vec::with_capacity(path.commands.len() * 2);
-    for command in &path.commands {
-        match command {
-            crate::path::Command::Arc {
-                center,
-                radius,
-                start,
-                sweep,
-            } => commands.extend(baked_arc_commands(
-                [center.x, center.y],
-                [radius.x, radius.y],
-                *start,
-                *sweep,
-            )),
-            other => commands.push(other.clone()),
-        }
-    }
-    crate::path::Path {
-        commands,
-        ..Default::default()
-    }
-}
-
 pub fn export_sketch_baked(doc: &Document) -> Result<(Vec<u8>, usize)> {
+    let (bytes, baked, _) = export_sketch_baked_report(doc, SketchExportOptions::default())?;
+    Ok((bytes, baked))
+}
+
+pub fn export_sketch_baked_report(
+    doc: &Document,
+    options: SketchExportOptions,
+) -> Result<(Vec<u8>, usize, Vec<String>)> {
     let source = boolean_worksets::source_view(doc)?;
     let mut doc: Document = source.as_ref().clone();
     let mut baked = 0usize;
@@ -5988,286 +5954,9 @@ pub fn export_sketch_baked(doc: &Document) -> Result<(Vec<u8>, usize)> {
         let Some(orphan) = orphan else { break };
         baked += baked_subtree(&mut doc.nodes, orphan.as_str(), None, &mut visited);
     }
-    let bytes = export_sketch(&doc)?;
-    Ok((bytes, baked))
-}
-
-/// One node of the opt-in baked pre-pass. `pending` premultiplies the node's
-/// transform with the un-applied linear part of an ancestor so world geometry
-/// stays exact while containers become Sketch-representable:
-/// - a shear-free placement (rotation ∘ scale) keeps its rotation, rescales
-///   the box and propagates the pure scale to children;
-/// - a sheared placement without its own box paints flattens to the mapped
-///   axis-aligned bounds and propagates the full linear part;
-/// - a sheared placement with visible fills/strokes keeps the default
-///   refusal because Sketch cannot represent a sheared box losslessly;
-/// - leaves bake the linear part into curve points exactly as before.
-pub(super) fn baked_subtree(
-    doc: &mut crate::scene::DocumentNodes,
-    id: &str,
-    pending: Option<crate::math::Transform>,
-    visited: &mut std::collections::BTreeSet<String>,
-) -> usize {
-    if !visited.insert(id.to_owned()) {
-        return 0;
-    }
-    let Some(node) = doc.get_mut(id) else {
-        return 0;
-    };
-    if let Some(pending) = pending {
-        node.transform = pending.concat(node.transform);
-    }
-    // Independent stroke topology collapses onto the fill outline (the
-    // vector-network encoder walks stroke-preferred curves but compares the
-    // fill); an empty stroke geometry with active stroke paints keeps
-    // refusing instead of inventing a stroke.
-    if let Some(geometry) = node.vector_geometry.as_ref()
-        && geometry
-            .stroke
-            .as_ref()
-            .is_some_and(|stroke| *stroke != geometry.fill)
-    {
-        let stroke_was_empty = geometry.stroke.as_ref().unwrap().is_empty();
-        if !stroke_was_empty || node.strokes.is_empty() {
-            let shared = std::sync::Arc::make_mut(node.vector_geometry.as_mut().unwrap());
-            shared.stroke = None;
-            let children: Vec<String> = node.children.clone();
-            return 1 + children
-                .into_iter()
-                .map(|child| baked_subtree(doc, child.as_str(), None, visited))
-                .sum::<usize>();
-        } else {
-            let children: Vec<String> = node.children.clone();
-            return children
-                .into_iter()
-                .map(|child| baked_subtree(doc, child.as_str(), None, visited))
-                .sum::<usize>();
-        }
-    }
-    let children: Vec<String> = node.children.clone();
-    let rigid = sketch_placement(node).is_some();
-    let parametric = matches!(node.kind.as_str(), "ellipse" | "star" | "polygon")
-        && (node.arc.is_some() || node.corner_radius != 0.);
-    if !node.vector_geometry.is_none() || (!rigid && children.is_empty()) || parametric {
-        // Parametric leaves and non-rigid leaves become explicit vector
-        // geometry first (kappa arc approximation, exporter point math).
-        if node.vector_geometry.is_none() && (children.is_empty() || parametric) {
-            let corners = [
-                crate::math::Point::new(0., 0.),
-                crate::math::Point::new(node.width, 0.),
-                crate::math::Point::new(node.width, node.height),
-                crate::math::Point::new(0., node.height),
-            ];
-            let path = match node.kind.as_str() {
-                "rect" | "rectangle"
-                    if node.radii.iter().all(|r| (r - node.radii[0]).abs() < 1e-9)
-                        && node.radii[0] > 0. =>
-                {
-                    crate::authoring_shapes::rounded_polygon(&corners, node.radii[0])
-                }
-                "rect" | "rectangle" => crate::path::Path {
-                    commands: vec![
-                        crate::path::Command::Move(corners[0]),
-                        crate::path::Command::Line(corners[1]),
-                        crate::path::Command::Line(corners[2]),
-                        crate::path::Command::Line(corners[3]),
-                        crate::path::Command::Close,
-                    ],
-                    ..Default::default()
-                },
-                "ellipse" => crate::authoring_shapes::rounded_ellipse_arc(
-                    node.width,
-                    node.height,
-                    node.arc.unwrap_or(crate::scene::EllipseArc {
-                        start_angle: 0.,
-                        sweep_angle: std::f64::consts::TAU,
-                        inner_radius: 0.,
-                    }),
-                    node.corner_radius,
-                ),
-                "star" | "polygon" => {
-                    let count = node.points.clamp(3, 128) * if node.kind == "star" { 2 } else { 1 };
-                    let star = node.kind == "star";
-                    let ring: Vec<crate::math::Point> = (0..count)
-                        .map(|i| {
-                            let angle = i as f64 * std::f64::consts::TAU / count as f64
-                                - std::f64::consts::FRAC_PI_2;
-                            let radius = if star && i % 2 != 0 {
-                                node.inner_radius
-                            } else {
-                                1.
-                            };
-                            crate::math::Point::new(
-                                node.width / 2. + node.width / 2. * radius * angle.cos(),
-                                node.height / 2. + node.height / 2. * radius * angle.sin(),
-                            )
-                        })
-                        .collect();
-                    if node.corner_radius > 0. {
-                        crate::authoring_shapes::rounded_polygon(&ring, node.corner_radius)
-                    } else {
-                        crate::path::Path {
-                            commands: std::iter::once(crate::path::Command::Move(ring[0]))
-                                .chain(ring[1..].iter().map(|p| crate::path::Command::Line(*p)))
-                                .chain(std::iter::once(crate::path::Command::Close))
-                                .collect(),
-                            ..Default::default()
-                        }
-                    }
-                }
-                _ => crate::path::Path::default(),
-            };
-            if let Ok(fill) = crate::vector_geometry::encode(&baked_explicit_path(&path)) {
-                node.kind = "vector".into();
-                node.vector_geometry = Some(std::sync::Arc::new(
-                    crate::vector_geometry::VectorGeometry {
-                        fill_rule: "nonzero".into(),
-                        fill,
-                        stroke: None,
-                        corner_source: None,
-                    },
-                ));
-            }
-        }
-    }
-    if parametric {
-        node.kind = "vector".into();
-    }
-    if rigid && !parametric {
-        return children
-            .into_iter()
-            .map(|child| baked_subtree(doc, child.as_str(), None, visited))
-            .sum::<usize>()
-            + usize::from(pending.is_some());
-    }
-    let [a, b, c, d, x, y] = node.transform.0;
-    let determinant = a * d - b * c;
-    let recurse_plain = |doc: &mut crate::scene::DocumentNodes,
-                         children: &[String],
-                         visited: &mut std::collections::BTreeSet<String>| {
-        children
-            .iter()
-            .map(|child| baked_subtree(doc, child, None, visited))
-            .sum::<usize>()
-    };
-    if !determinant.is_finite() || determinant.abs() < 1e-12 {
-        return recurse_plain(doc, &children, visited); // singular: keep the explicit refusal
-    }
-    let scale_x = (a * a + b * b).sqrt();
-    let scale_y = (c * c + d * d).sqrt();
-    let shear_free = (a * c + b * d).abs() < 1e-9 * (scale_x * scale_y).max(1.);
-    let paints_box = node.fills.iter().any(|paint| paint.visible)
-        || node.strokes.iter().any(|stroke| stroke.visible);
-    if !children.is_empty() {
-        if shear_free
-            && scale_x.is_finite()
-            && scale_y.is_finite()
-            && scale_x > 1e-12
-            && scale_y > 1e-12
-        {
-            // Keep the rotation on the container, rescale the box, and hand
-            // the pure scale to the children: R∘S∘K = R∘(S∘K).
-            let scale = crate::math::Transform([scale_x, 0., 0., scale_y, 0., 0.]);
-            let rotation =
-                crate::math::Transform([a / scale_x, b / scale_x, c / scale_y, d / scale_y, x, y]);
-            if let Some(geometry) = node.vector_geometry.as_mut() {
-                let shared = std::sync::Arc::make_mut(geometry);
-                let sx = scale_x;
-                let sy = scale_y;
-                shared.scale(sx.max(1e-12), sy.max(1e-12));
-            }
-            node.transform = rotation;
-            node.width *= scale_x;
-            node.height *= scale_y;
-            node.corner_radius = 0.;
-            return 1 + children
-                .into_iter()
-                .map(|child| baked_subtree(doc, child.as_str(), Some(scale), visited))
-                .sum::<usize>();
-        }
-        if paints_box {
-            // A sheared box with its own paint cannot be represented
-            // losslessly; keep the default refusal for this node.
-            return recurse_plain(doc, &children, visited);
-        }
-    }
-    // Flatten to the mapped axis-aligned bounds (leaf curves or a paint-free
-    // container): every curve point is mapped exactly, the frame becomes the
-    // mapped unit-box bounds, and children carry [L | -min].
-    let corners = [
-        (c * node.height, d * node.height),
-        (a * node.width, c * node.width),
-        (
-            a * node.width + c * node.height,
-            b * node.width + d * node.height,
-        ),
-        (0., 0.),
-    ];
-    let min_x = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
-    let min_y = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-    let max_x = corners
-        .iter()
-        .map(|p| p.0)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let max_y = corners
-        .iter()
-        .map(|p| p.1)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let mut baked = usize::from(pending.is_some());
-    if let Some(geometry) = node.vector_geometry.take() {
-        let mut geometry = (*geometry).clone();
-        let bake = |values: &mut [f64], offset: usize| {
-            let (px, py) = (values[offset], values[offset + 1]);
-            values[offset] = a * px + c * py - min_x;
-            values[offset + 1] = b * px + d * py - min_y;
-        };
-        let mut fills = std::mem::take(&mut geometry.fill);
-        baked_curves(&mut fills, &bake);
-        geometry.fill = fills;
-        if let Some(strokes) = geometry.stroke.as_mut() {
-            let mut moved = std::mem::take(strokes);
-            baked_curves(&mut moved, &bake);
-            geometry.stroke = Some(moved);
-        }
-        node.vector_geometry = Some(std::sync::Arc::new(geometry));
-        baked = 1;
-    }
-    node.transform = crate::math::Transform([1., 0., 0., 1., x + min_x, y + min_y]);
-    node.width = max_x - min_x;
-    node.height = max_y - min_y;
-    node.corner_radius = 0.;
-    if children.is_empty() {
-        return baked.max(1);
-    }
-    let child_pending = crate::math::Transform([a, b, c, d, -min_x, -min_y]);
-    baked
-        + children
-            .into_iter()
-            .map(|child| baked_subtree(doc, child.as_str(), Some(child_pending), visited))
-            .sum::<usize>()
-}
-
-pub(super) fn baked_curves(
-    curves: &mut [crate::vector_geometry::Curve],
-    bake: &impl Fn(&mut [f64], usize),
-) {
-    for curve in curves.iter_mut() {
-        match curve {
-            crate::vector_geometry::Curve::Move(p) | crate::vector_geometry::Curve::Line(p) => {
-                bake(p, 0)
-            }
-            crate::vector_geometry::Curve::Quad(p) => {
-                bake(p, 0);
-                bake(p, 2);
-            }
-            crate::vector_geometry::Curve::Cubic(p) => {
-                bake(p, 0);
-                bake(p, 2);
-                bake(p, 4);
-            }
-            crate::vector_geometry::Curve::Close => {}
-        }
-    }
+    let mut notices = BTreeSet::new();
+    let bytes = encode_sketch(&doc, None, Some(&mut notices), options)?;
+    Ok((bytes, baked, notices.into_iter().collect()))
 }
 
 pub(super) fn shared_style_model(shared: &crate::design_system::SharedStyle) -> Value {
@@ -6345,18 +6034,18 @@ pub(super) fn sync_foreign_paint_styles(
         {
             continue;
         };
+        let mut lossy = Vec::new();
         let mut paints = Vec::new();
         if let Some(values) = shared.value.as_array() {
             for value in values {
                 let Ok(paint) = serde_json::from_value::<Paint>(value.clone()) else {
                     continue;
                 };
-                if let Some(part) = export_paint(&paint, images, [1., 1.])? {
+                if let Some(part) = export_paint(&paint, images, [1., 1.], &mut lossy)? {
                     paints.push(part);
                 }
             }
         }
-        let mut lossy = Vec::new();
         let SketchStyleParts {
             borders,
             shadows,
@@ -6374,10 +6063,10 @@ pub(super) fn sync_foreign_paint_styles(
             Transform::default(),
         )?;
         if !lossy.is_empty() {
-            return Err(Error::Unsupported(format!(
-                "Sketch foreign layer style `{local_id}` edit cannot preserve {}; keep the original .sketch file",
-                lossy.join(",")
-            )));
+            return Err(Error::SketchRefusal(SketchExportRefusal::ForeignStyleLoss {
+                style: local_id,
+                losses: lossy.join(","),
+            }));
         }
         let Some(value) = entry.pointer_mut("/localSharedStyle/value") else {
             continue;
@@ -6433,10 +6122,17 @@ pub fn export_fig(doc: &Document) -> Result<Vec<u8>> {
 }
 
 pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
-    encode_sketch(doc, None, None)
+    encode_sketch(doc, None, None, SketchExportOptions::default())
 }
 
-fn collect_sketch_export_lossy(layer: &Value, notes: &mut BTreeSet<String>) {
+pub fn export_sketch_with_options(
+    doc: &Document,
+    options: SketchExportOptions,
+) -> Result<Vec<u8>> {
+    encode_sketch(doc, None, None, options)
+}
+
+fn collect_sketch_object_lossy(layer: &Value, notes: &mut BTreeSet<String>) {
     if let Some(entries) = layer
         .pointer("/userInfo/com.futureox.design-kernel/lossy")
         .and_then(Value::as_array)
@@ -6454,6 +6150,10 @@ fn collect_sketch_export_lossy(layer: &Value, notes: &mut BTreeSet<String>) {
             }
         }
     }
+}
+
+fn collect_sketch_export_lossy(layer: &Value, notes: &mut BTreeSet<String>) {
+    collect_sketch_object_lossy(layer, notes);
     if let Some(children) = layer.get("layers").and_then(Value::as_array) {
         for child in children {
             collect_sketch_export_lossy(child, notes);
@@ -6461,11 +6161,29 @@ fn collect_sketch_export_lossy(layer: &Value, notes: &mut BTreeSet<String>) {
     }
 }
 
+fn collect_sketch_document_lossy(document: &Value, notes: &mut BTreeSet<String>) {
+    collect_sketch_object_lossy(document, notes);
+    for pointer in ["/layerStyles/objects", "/layerTextStyles/objects"] {
+        if let Some(objects) = document.pointer(pointer).and_then(Value::as_array) {
+            for object in objects {
+                collect_sketch_object_lossy(object, notes);
+            }
+        }
+    }
+}
+
 /// Collect notices while the encoder owns the page tree. Reopening the
 /// resulting ZIP here would inflate every asset and parse every page twice.
 pub fn export_sketch_report(doc: &Document) -> Result<(Vec<u8>, Vec<String>)> {
+    export_sketch_report_with_options(doc, SketchExportOptions::default())
+}
+
+pub fn export_sketch_report_with_options(
+    doc: &Document,
+    options: SketchExportOptions,
+) -> Result<(Vec<u8>, Vec<String>)> {
     let mut notes = BTreeSet::new();
-    let bytes = encode_sketch(doc, None, Some(&mut notes))?;
+    let bytes = encode_sketch(doc, None, Some(&mut notes), options)?;
     Ok((bytes, notes.into_iter().collect()))
 }
 
@@ -6474,7 +6192,7 @@ pub fn export_sketch_report(doc: &Document) -> Result<(Vec<u8>, Vec<String>)> {
 /// owning archive transaction supplies the referenced bitmap members.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn export_sketch_source_layers(doc: &Document, links: &SketchImageLinks) -> Result<Vec<Value>> {
-    let bytes = encode_sketch(doc, Some(links.clone()), None)?;
+    let bytes = encode_sketch(doc, Some(links.clone()), None, SketchExportOptions::default())?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|error| Error::NotAZip(error.to_string()))?;
     let header: Value = serde_json::from_reader(
@@ -6640,8 +6358,8 @@ fn prototype_variables_payload(doc: &Document) -> Result<Option<Value>> {
         return Ok(None);
     }
     let Some(system) = doc.design_system.as_ref() else {
-        return Err(Error::Unsupported(
-            "Sketch export cannot preserve a prototype variable reference; the document has no design system. Save the native FD or FIG document, or remove the variable reference before exporting".into(),
+        return Err(Error::SketchRefusal(
+            SketchExportRefusal::PrototypeVariablesNoDesignSystem,
         ));
     };
     // An aliased value needs its target in the archive too. A natively carried
@@ -6654,24 +6372,22 @@ fn prototype_variables_payload(doc: &Document) -> Result<Option<Value>> {
             continue;
         }
         if resolved.len() > 4096 {
-            return Err(Error::Unsupported(
-                "Sketch export cannot preserve more than 4096 prototype-referenced variables"
-                    .into(),
-            ));
+            return Err(Error::SketchRefusal(SketchExportRefusal::PrototypeVariablesLimit));
         }
         let Some(variable) = system.variables.get(&id) else {
-            return Err(Error::Unsupported(format!(
-                "Sketch export cannot preserve the prototype reference to variable `{id}`; the document has no such variable. Save the native FD or FIG document, or remove the variable reference before exporting"
-            )));
+            return Err(Error::SketchRefusal(SketchExportRefusal::PrototypeVariableMissing {
+                variable: id.clone(),
+            }));
         };
         for value in variable.values.values() {
             let Some(alias) = value.get("alias").and_then(Value::as_str) else {
                 continue;
             };
             if natively_carried_variable(doc, alias) {
-                return Err(Error::Unsupported(format!(
-                    "Sketch export cannot preserve the prototype reference to variable `{id}`; its value aliases the native colour swatch variable `{alias}`, which a Sketch archive re-derives under a swatch-owned key. Save the native FD or FIG document, or resolve the alias before exporting"
-                )));
+                return Err(Error::SketchRefusal(SketchExportRefusal::PrototypeVariableSwatchAlias {
+                    variable: id.clone(),
+                    alias: alias.to_string(),
+                }));
             }
             queue.push(alias.to_string());
         }
@@ -6679,9 +6395,11 @@ fn prototype_variables_payload(doc: &Document) -> Result<Option<Value>> {
     let mut collections = Map::new();
     for id in &set_refs {
         let Some(collection) = system.collections.get(id) else {
-            return Err(Error::Unsupported(format!(
-                "Sketch export cannot preserve the prototype variable-mode reference to collection `{id}`; the document has no such collection. Save the native FD or FIG document, or remove the mode reference before exporting"
-            )));
+            return Err(Error::SketchRefusal(
+                SketchExportRefusal::PrototypeVariableModeMissing {
+                    collection: id.clone(),
+                },
+            ));
         };
         collections.insert(
             id.clone(),
@@ -6696,10 +6414,12 @@ fn prototype_variables_payload(doc: &Document) -> Result<Option<Value>> {
         let variable = &system.variables[id];
         if !collections.contains_key(&variable.collection) {
             let Some(collection) = system.collections.get(&variable.collection) else {
-                return Err(Error::Unsupported(format!(
-                    "Sketch export cannot preserve the prototype reference to variable `{id}`; its collection `{}` is missing. Save the native FD or FIG document, or repair the variable before exporting",
-                    variable.collection
-                )));
+                return Err(Error::SketchRefusal(
+                    SketchExportRefusal::PrototypeVariableCollectionMissing {
+                        variable: id.clone(),
+                        collection: variable.collection.clone(),
+                    },
+                ));
             };
             collections.insert(
                 variable.collection.clone(),
@@ -6724,11 +6444,10 @@ fn encode_sketch(
     doc: &Document,
     source_links: Option<SketchImageLinks>,
     mut notices: Option<&mut BTreeSet<String>>,
+    options: SketchExportOptions,
 ) -> Result<Vec<u8>> {
     if crate::spatial::has_spatial(doc) {
-        return Err(Error::Unsupported(
-            "Sketch export cannot preserve editable 3D effects".into(),
-        ));
+        return Err(Error::SketchRefusal(SketchExportRefusal::Spatial3dEffects));
     }
     let mut source = boolean_worksets::source_view(doc)?;
     if source.has_raster_assets() {
@@ -6740,9 +6459,7 @@ fn encode_sketch(
     if source.nodes.values().any(|node| {
         node.text_path.is_some() && !sketch_text_path::can_export_on_underlying_path(&source, node)
     }) {
-        return Err(Error::Unsupported(
-            "Sketch export cannot preserve text on a path; save FD to retain editability or export PNG for visual output".into(),
-        ));
+        return Err(Error::SketchRefusal(SketchExportRefusal::TextOnPath));
     }
     if source.nodes.values().any(|n| n.auto_corners) {
         // Sketch's CLI paints the archived radius without a layout edit.
@@ -6751,34 +6468,29 @@ fn encode_sketch(
     }
     let doc = source.as_ref();
     if let Some(node) = doc.nodes.values().find(|n| n.vector_brush.is_some()) {
-        return Err(Error::Unsupported(format!(
-            "Sketch cannot preserve editable vector brush on layer `{}`; preserve the native FD document or explicitly bake the brush before exporting",
-            node.id
-        )));
+        return Err(Error::SketchRefusal(SketchExportRefusal::VectorBrush {
+            layer: node.id.clone(),
+        }));
     }
     if doc
         .nodes
         .values()
         .any(|n| n.mask && n.mask_type.as_deref() == Some("luminance"))
     {
-        return Err(Error::Unsupported(
-            "Sketch export cannot preserve Luminance masks; save native FD/FIG to retain editability, or export PNG/SVG/PDF for visual output".into(),
-        ));
+        return Err(Error::SketchRefusal(SketchExportRefusal::LuminanceMask));
     }
     if let Some(node) = doc.nodes.values().find(|n| n.repeat.is_some()) {
-        return Err(Error::Unsupported(format!(
-            "Sketch cannot preserve non-destructive repeated transforms on layer `{}`; save native FD/JSON to retain editability, or export PNG/SVG/PDF for visual output",
-            node.id
-        )));
+        return Err(Error::SketchRefusal(SketchExportRefusal::RepeatedTransforms {
+            layer: node.id.clone(),
+        }));
     }
     // A Sketch archive has no connector layer and no endpoint-binding record,
     // so writing one would drop every editable connector and its bindings on
     // the next reopen. Refuse explicitly, exactly as the FIG path already does.
     if let Some(node) = doc.nodes.values().find(|n| n.connector.is_some()) {
-        return Err(Error::Unsupported(format!(
-            "Sketch export cannot preserve editable connector on layer `{}`; save native FD/FIG to retain the connectors and their endpoint bindings",
-            node.id
-        )));
+        return Err(Error::SketchRefusal(SketchExportRefusal::Connector {
+            layer: node.id.clone(),
+        }));
     }
     // Sketch represents a variant set as a section. A section must sit directly
     // under a page or another section and cannot clip, so a component set that
@@ -6798,10 +6510,11 @@ fn encode_sketch(
         }
         for node in doc.nodes.values().filter(|n| n.component_set) {
             if node.clip {
-                return Err(Error::Unsupported(format!(
-                    "Sketch export cannot preserve the clipping component set on layer `{}`; Sketch sections cannot clip. Save native FD/FIG to retain the container",
-                    node.id
-                )));
+                return Err(Error::SketchRefusal(
+                    SketchExportRefusal::ClippingComponentSet {
+                        layer: node.id.clone(),
+                    },
+                ));
             }
             if let Some(Some(parent)) = parent_of.get(node.id.as_str())
                 && !doc
@@ -6809,10 +6522,11 @@ fn encode_sketch(
                     .get(*parent)
                     .is_some_and(|p| p.kind == "section" || p.component_set)
             {
-                return Err(Error::Unsupported(format!(
-                    "Sketch export cannot preserve component set on layer `{}`; a Sketch section must sit directly under a page or another section. Save native FD/FIG to retain the component set",
-                    node.id
-                )));
+                return Err(Error::SketchRefusal(
+                    SketchExportRefusal::ComponentSetPlacement {
+                        layer: node.id.clone(),
+                    },
+                ));
             }
         }
     }
@@ -6821,10 +6535,11 @@ fn encode_sketch(
         settings.document_space,
         ColorSpace::Srgb | ColorSpace::DisplayP3
     ) {
-        return Err(Error::Unsupported(format!(
-            "Sketch only supports sRGB or Display P3 document profiles, not {:?}; preserve the native file or explicitly convert an SDR copy",
-            settings.document_space
-        )));
+        return Err(Error::SketchRefusal(
+            SketchExportRefusal::UnsupportedColorProfile {
+                space: format!("{:?}", settings.document_space),
+            },
+        ));
     }
     settings.validate().map_err(Error::InvalidDocument)?;
     // A Sketch archive carries variables natively only as colour swatches.
@@ -6871,19 +6586,28 @@ fn encode_sketch(
                 .values()
                 .any(|style| style.effects.iter().any(|e| e.glass.is_some()))
         });
+    let has_multiple_blurs = doc.nodes.values().any(|n| {
+        n.effects
+            .iter()
+            .filter(|e| is_sketch_blur(e))
+            .count()
+            > 1
+    });
     let archive_version = if ghent {
         197
-    } else if has_glass {
+    } else if has_glass || has_multiple_blurs {
         196
     } else {
         160
     };
+    let doc_lossy = collect_document_loss_notes(doc);
     let mut images = ExportedImages {
         source_links,
         flow_homes: start_points::ids(doc),
         archive_version,
         font_weight_axes: BTreeMap::new(),
         color_settings: doc.color_management,
+        mesh_raster_size: options.mesh_raster_size.clamp(8, 2048),
         entries: Vec::new(),
         seen: Default::default(),
         uri_cache: HashMap::new(),
@@ -6987,20 +6711,21 @@ fn encode_sketch(
             }
             let object = match shared.kind.as_str() {
                 "paint" => {
+                    // Full layer styles archive borders/shadows/blur next to
+                    // their fills; the shared helper writes the same parts a
+                    // layer with these strokes/effects would.
+                    let mut style_lossy = Vec::new();
                     let mut paints = Vec::new();
                     if let Some(values) = shared.value.as_array() {
                         for value in values {
                             if let Ok(paint) = serde_json::from_value::<Paint>(value.clone())
-                                && let Some(part) = export_paint(&paint, &mut images, [1., 1.])?
+                                && let Some(part) =
+                                    export_paint(&paint, &mut images, [1., 1.], &mut style_lossy)?
                             {
                                 paints.push(part);
                             }
                         }
                     }
-                    // Full layer styles archive borders/shadows/blur next to
-                    // their fills; the shared helper writes the same parts a
-                    // layer with these strokes/effects would.
-                    let mut style_lossy = Vec::new();
                     let SketchStyleParts {
                         borders,
                         shadows,
@@ -7020,12 +6745,14 @@ fn encode_sketch(
                     let controls = shared.effects.iter().find(|e|e.kind=="color-controls").and_then(|e|e.color_controls.map(|c|
                         json!({"_class":"colorControls","isEnabled":e.visible,"brightness":c.brightness,
                             "contrast":c.contrast,"saturation":c.saturation,"hue":c.hue})));
-                    json!({"_class":"sharedStyle", "do_objectID": sketch_shared_style_id(style_id), "name": shared.name,
+                    let mut object = json!({"_class":"sharedStyle", "do_objectID": sketch_shared_style_id(style_id), "name": shared.name,
                            "value": {"_class": "style", "do_objectID": sketch_id(style_id),
                                      "fills": paints, "borders": borders,
                                      "shadows": shadows, "innerShadows": inner_shadows,
                                      "blurs": modern_blurs(&blur, additional_blurs), "blur": blur, "borderOptions": border_options,
-                                     "colorControls": controls.unwrap_or_else(||json!({"_class":"colorControls","isEnabled":false,"brightness":0.,"contrast":1.,"saturation":1.,"hue":0.}))}})
+                                     "colorControls": controls.unwrap_or_else(||json!({"_class":"colorControls","isEnabled":false,"brightness":0.,"contrast":1.,"saturation":1.,"hue":0.}))}});
+                    attach_shared_style_lossy(&mut object, &style_lossy);
+                    object
                 }
                 "text" => {
                     let style: Option<crate::font::TextStyle> =
@@ -7384,6 +7111,10 @@ fn encode_sketch(
         document["foreignSymbols"] = Value::Array(foreign_symbols);
     }
     export_sketch_asset_images(&mut document, doc, &mut images)?;
+    note_document_lossy(&mut document, &doc_lossy);
+    if let Some(notes) = notices.as_deref_mut() {
+        collect_sketch_document_lossy(&document, notes);
+    }
     validate_sketch_shared_style_ids(&document)?;
     let producer = json!({
         "app": "com.futureox.design-kernel",

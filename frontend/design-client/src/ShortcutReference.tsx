@@ -45,6 +45,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'toggle-rotation-origin': ['切换旋转原点', 'Toggle rotation origin'],
   'minimize-ui': ['最小化界面', 'Minimize UI'],
   'toggle-ui': ['显示/隐藏界面', 'Show/Hide UI'],
+  'preview-actual-size': ['按住预览实际大小 (100%)', 'Hold to preview at 100%'],
   'toggle-lock': ['锁定或解锁选区', 'Lock or unlock selection'],
   'toggle-visibility': ['显示或隐藏选区', 'Show or hide selection'],
   'toggle-sketch-borders': ['切换边框可见性', 'Toggle borders'],

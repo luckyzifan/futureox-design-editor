@@ -347,15 +347,16 @@ fn issue_3712_real_lossy_export_warning_still_reports_alongside_exact_smoothing(
         .unwrap(),
     ];
 
+    // #4826: Sketch 2026.4.2 supports stacked blurs through style.blurs[].
     let doc = document(vec![rounded, blurred], &["rounded", "blurred"], 16);
     let bytes = export_sketch(&doc).unwrap();
     let report = import_sketch_report(&bytes).unwrap();
     assert!(
-        report
+        !report
             .warnings
             .iter()
             .any(|warning| warning == "Sketch: effect-multiple-blurs-collapsed"),
-        "genuine lossy export warnings must still propagate: {:?}",
+        "stacked blurs must not collapse: {:?}",
         report.warnings
     );
     assert!(
@@ -373,11 +374,20 @@ fn issue_3712_real_lossy_export_warning_still_reports_alongside_exact_smoothing(
         notes.is_empty(),
         "exact smoothing introduced notes: {notes:?}"
     );
-    let blur_notes = lossy_notes(find_layer(layers, "TwoBlurs").unwrap());
+    let blur_layer = find_layer(layers, "TwoBlurs").unwrap();
+    assert_eq!(blur_layer["style"]["blurs"].as_array().map(Vec::len), Some(2));
+    let blur_notes = lossy_notes(blur_layer);
     assert!(
-        blur_notes
+        !blur_notes
             .iter()
             .any(|note| note == "effect-multiple-blurs-collapsed"),
-        "control layer must keep its real lossy note: {blur_notes:?}"
+        "stacked blur control must not report collapsed: {blur_notes:?}"
     );
+    let reopened = report
+        .document
+        .nodes
+        .values()
+        .find(|node| node.name == "TwoBlurs")
+        .unwrap();
+    assert_eq!(reopened.effects.len(), 2);
 }

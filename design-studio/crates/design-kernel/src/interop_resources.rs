@@ -84,9 +84,11 @@ pub(crate) fn export_fonts(doc: &Document, output: &mut Value) -> Result<(), Err
         let mut duplicate_ref = false;
         if let Some(previous) = names.insert(name.clone(), (hex.clone(), font.index)) {
             if previous != (hex.clone(), font.index) {
-                return Err(invalid(format!(
-                    "Conflicting embedded fonts share Sketch PostScript name `{name}`"
-                )));
+                return Err(Error::SketchRefusal(
+                    crate::interop::SketchExportRefusal::FontConflict {
+                        name,
+                    },
+                ));
             }
             duplicate_ref = true;
         }

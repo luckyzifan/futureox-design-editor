@@ -145,6 +145,7 @@ import {
 } from './kernel/picking'
 import { proveLocalEdit } from './local-edit-proof'
 import { stackOrder } from './layer-order'
+import { sketchStackHistoryLabel } from './sketch-compat-messages'
 import { appendedStrokeScope, documentForSchema, hasAutoCorners, independentStrokeAppend, pageEditScope, singlePageScope } from './page-edit-scope'
 import { shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, produceNodeTransformsDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } from './document-derived'
@@ -3100,7 +3101,7 @@ export class Editor {
       const admitted = layoutCommandAdmission(this.state.doc, ids), roots = admitted.ids
       if (roots.some(id => this.state.doc.nodes[id].booleanOperation || this.state.doc.nodes[id].mask)) throw new Error('Boolean and mask containers require dedicated operations')
       if (roots.length === 1 && container(this.state.doc.nodes[roots[0]])) {
-        const result = this.change('设置自动布局', doc => {
+        const result = this.change(sketch ? sketchStackHistoryLabel('set', pref.locale) : '设置自动布局', doc => {
           assertOwner(doc); layoutCommandAdmission(doc, ids)
           const inferred = JSON.parse(inferred_layout_json(serializeDocumentJson(doc), roots[0]))
           const target = doc.nodes[roots[0]]
@@ -3142,7 +3143,7 @@ export class Editor {
       frame.clip = false
       frame.layout = defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
       frame.transform = multiply(inverse(pm), translate(box.x - outset, box.y - outset))
-      const result = this.change('创建自动布局', doc => {
+      const result = this.change(sketch ? sketchStackHistoryLabel('create', pref.locale) : '创建自动布局', doc => {
         assertOwner(doc); layoutCommandAdmission(doc, ids)
         const docParents = allParents(doc)
         const worldById = new Map(roots.map(id => [id, worldMatrix(doc, id, docParents)]))
@@ -3179,7 +3180,7 @@ export class Editor {
     }
     if (requestedMode === 'none') {
       prepareLayoutRemove(this.state.doc, ids, state, sketch)
-      const result = this.change('移除自动布局', doc => { assertOwner(doc); applyLayoutRemove(doc, prepareLayoutRemove(doc, ids, state, sketch)) }, ids)
+      const result = this.change(sketch ? sketchStackHistoryLabel('remove', pref.locale) : '移除自动布局', doc => { assertOwner(doc); applyLayoutRemove(doc, prepareLayoutRemove(doc, ids, state, sketch)) }, ids)
       if (result.status === 'rejected') throw new Error(result.message)
       return result
     }
@@ -3191,7 +3192,7 @@ export class Editor {
     const named = singleContainer ? options : { ...options, name: wrapperName }
     const initial = prepareLayoutAdd(this.state.doc, ids, named, state, sketch)
     const wrapperId = initial.wrapper?.id
-    const result = this.change('设置自动布局', doc => {
+    const result = this.change(sketch ? sketchStackHistoryLabel('set', pref.locale) : '设置自动布局', doc => {
       assertOwner(doc)
       const plan = prepareLayoutAdd(doc, ids, { ...named, ...(wrapperId ? { id: wrapperId } : {}) }, state, sketch)
       applyLayoutAdd(doc, plan)

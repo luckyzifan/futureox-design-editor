@@ -14,8 +14,8 @@ import { nodeFromKernel } from './document-patch'
 import { prepareSketchLayers } from './sketch-import-ids'
 type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; prepareRuntime?: DocumentPreparationRuntime } & ({ bytes: ArrayBuffer } | { file: File })
   | { document: DesignDocument; format: 'sketch-export' }
-  | { document: DesignDocument; format: 'sketch-export-report' }
-  | { document: DesignDocument; format: 'sketch-export-baked' }
+  | { document: DesignDocument; format: 'sketch-export-report'; meshRasterSize?: number }
+  | { document: DesignDocument; format: 'sketch-export-baked'; meshRasterSize?: number }
   | { document: DesignDocument; format: 'sketch-export-image-appearance' }
   | { document: DesignDocument; format: 'fig-export'; pageId?: string; cancellation?: SharedArrayBuffer }
   | { document: DesignDocument; format: 'fig-export-relaxed'; pageId?: string; cancellation?: SharedArrayBuffer }
@@ -92,18 +92,33 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     }
     if (event.data.format === 'sketch-export-report') {
       await initializeKernelModule()
-      const { export_sketch_report_json } = await import('./generated/design-kernel/design_kernel')
-      const [archive, notices] = export_sketch_report_json(serializeDocumentJson(event.data.document))
+      const kernel = await import('./generated/design-kernel/design_kernel') as typeof import('./generated/design-kernel/design_kernel') & {
+        export_sketch_report_options_json?: (json: string, options: string) => [Uint8Array, string[]]
+      }
+      const source = serializeDocumentJson(event.data.document)
+      const meshRasterSize = event.data.meshRasterSize
+      const options = JSON.stringify(meshRasterSize === undefined ? {} : { meshRasterSize })
+      const [archive, notices] = typeof kernel.export_sketch_report_options_json === 'function'
+        ? kernel.export_sketch_report_options_json(source, options)
+        : kernel.export_sketch_report_json(source)
       const bytes = archive.buffer
       self.postMessage({ bytes, notices }, { transfer: [bytes] })
       return
     }
     if (event.data.format === 'sketch-export-baked') {
       await initializeKernelModule()
-      const { export_sketch_baked_json } = await import('./generated/design-kernel/design_kernel')
-      const [archive, baked] = export_sketch_baked_json(serializeDocumentJson(event.data.document))
+      const kernel = await import('./generated/design-kernel/design_kernel') as typeof import('./generated/design-kernel/design_kernel') & {
+        export_sketch_baked_report_json?: (json: string, options: string) => [Uint8Array, number, string[]]
+      }
+      const source = serializeDocumentJson(event.data.document)
+      const meshRasterSize = event.data.meshRasterSize
+      const options = JSON.stringify(meshRasterSize === undefined ? {} : { meshRasterSize })
+      const report = typeof kernel.export_sketch_baked_report_json === 'function'
+        ? kernel.export_sketch_baked_report_json(source, options)
+        : ([...kernel.export_sketch_baked_json(source), []] as unknown as [Uint8Array, number, string[]])
+      const [archive, baked, notices] = report
       const bytes = archive.buffer
-      self.postMessage({ bytes, baked }, { transfer: [bytes] })
+      self.postMessage({ bytes, baked, notices }, { transfer: [bytes] })
       return
     }
     if (event.data.format === 'sketch-export-image-appearance') {

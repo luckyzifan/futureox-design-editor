@@ -14,11 +14,11 @@ export function isMotionZoomBlur(kind: Effect['kind']): kind is 'motion-blur' | 
   return kind === 'motion-blur' || kind === 'zoom-blur'
 }
 
-export function canAddSketchEffect(kind: Effect['kind'], effects: readonly Effect[]): boolean {
-  const blurFamily = (kind: Effect['kind']) =>
-    kind === 'glass' || kind === 'gaussian-blur' || kind === 'blur' ||
-    kind === 'background-blur' || isMotionZoomBlur(kind)
-  return !blurFamily(kind) || !effects.some(effect => blurFamily(effect.kind))
+/** Sketch 2026.4.2 supports stacked blur layers (layer, motion/zoom, background
+ * and glass). Multiple blurs ride the modern `style.blurs[]` array; only the
+ * per-layer effect count cap remains. */
+export function canAddSketchEffect(_kind: Effect['kind'], effects: readonly Effect[]): boolean {
+  return effects.length < 16
 }
 
 export function setMotionZoomMode(effect: Effect, mode: 'motion-blur' | 'zoom-blur') {

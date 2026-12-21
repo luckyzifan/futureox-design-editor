@@ -1532,6 +1532,11 @@ body[data-window-controls="inset"] .feature-backdrop.prototype-present-stage {
   font-size: 11px;
 }
 .prototype-flow-badge span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.prototype-flow-badge.sketch-flow-capsule {
+  border-radius: 999px;
+  padding: 4px 9px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
 
 /* Stable scrollbar gutters prevent horizontal panel jitter when content crosses overflow. */
 .inspector-scroll,

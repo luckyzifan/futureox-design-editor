@@ -46,6 +46,7 @@ import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacin
 import { localMeasurementSpace } from './canvas-measurement-space'
 import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
+import { sketchRevealTopMargin, sketchStatusOffset } from './sketch-layout-metrics'
 
 import { sketchComponentAction } from './sketch-variants'
 import { frameTitleShown } from './page-frame-chrome'
@@ -233,7 +234,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   // other cause lays out for the real view. `state.view` is then this view.
   const view = cameraFreeFlag ? editor.state.view : (shell.state as EditorState).view
   const state = cameraFreeFlag ? { ...shell.state, view } as EditorState : shell.state
-  const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder, figmaMaskOutlines } = useInterfacePreferences()
+  const { locale, uiMode, interfaceScale, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder, figmaMaskOutlines } = useInterfacePreferences()
   const shortcutProfile = useShortcutProfile(), shortcutProfileMode = useShortcutProfileMode()
   const outlineExitKey = shortcutLabel('toggle-outlines', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' })
   const { paper } = useSketchAppearance()
@@ -1680,12 +1681,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     consumedFitSession.current = session
     lastOpenedSession.current = session
     const box = unionBounds(roots.map((entry) => entry.bounds))
-    editor.set({
-      view: uiMode === 'sketch'
-        ? fitSelectedBounds(box, { width, height }, 'sketch')
-        : fitBounds(box, { width, height }, { maxZoom: 1 }),
-    })
-  }, [editor, editor.sessionGeneration, entries, size.width, size.height, uiMode, renderPaused, fitInitialSession, awaitingInitialFit])
+    if (uiMode === 'sketch') {
+      const top = sketchRevealTopMargin(interfaceScale, sketchStatusOffset(host.current))
+      const fitted = fitSelectedBounds(box, { width, height: Math.max(1, height - top) }, 'sketch')
+      editor.set({ view: { ...fitted, y: fitted.y + top } })
+    } else {
+      editor.set({ view: fitBounds(box, { width, height }, { maxZoom: 1 }) })
+    }
+  }, [editor, editor.sessionGeneration, entries, size.width, size.height, uiMode, interfaceScale, renderPaused, fitInitialSession, awaitingInitialFit])
   const reveal = useSyncExternalStore(editor.subscribeReveal, editor.revealSnapshot)
   useLayoutEffect(() => {
     if (!reveal) return
@@ -1710,9 +1713,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       editor.state.view,
       unionBounds(matched.map((entry) => entry.bounds)),
       { width, height },
+      48,
+      uiMode === 'sketch' ? sketchRevealTopMargin(interfaceScale, sketchStatusOffset(host.current)) : 48,
     )
     if (next) editor.setViewFromCommand(next)
-  }, [reveal, editor, entries, state.doc.id, state.page, state.selection, editor.sessionGeneration, size.width, size.height])
+  }, [reveal, editor, entries, state.doc.id, state.page, state.selection, editor.sessionGeneration, size.width, size.height, uiMode, interfaceScale])
   const index = currentScene.index
   if (sourceTransitionFromEpoch.current !== -1 && !nativeSource && !openingSource && editor.sessionGeneration !== sourceTransitionFromEpoch.current) {
     sourceTransitionSession.current = editor.sessionGeneration
@@ -7211,8 +7216,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       })()}
       {(figmaPrototype || sketchInteraction) && state.tool === 'select' && !drag.current && !textEdit && !devInspect &&
         displayedSnapshot?.document === state.doc && <>
-          {figmaPrototype && onPreviewFlow && <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries}
-            view={displayView} size={size} locale={locale} onPreview={onPreviewFlow} />}
+          {((figmaPrototype) || (uiMode === 'sketch' && sketchPrototype && !state.selection.length)) && onPreviewFlow &&
+            <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries}
+              view={displayView} size={size} locale={locale} onPreview={onPreviewFlow} sketch={uiMode === 'sketch'} />}
           <PrototypeWire sketch={uiMode === 'sketch'} overlayPreview={sketchPrototype} editor={editor} entries={entries} view={displayView} locale={locale} hoverId={hover} />
         </>}
       {selectionFeedback.message && <div role="status" data-testid="canvas-selection-reason"

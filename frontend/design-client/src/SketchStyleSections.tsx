@@ -138,7 +138,9 @@ export function SketchStyleSections({
   const toggleSection = (key: keyof typeof openSections) =>
     setOpenSections(current => ({ ...current, [key]: !current[key] }))
 
-  const supportsTints = ((n.kind === 'group' && !n.booleanOperation) || !!n.instance) && !n.spatial?.preserve3d
+  // Sketch 2026.4.2 exposes Container Tints on frames/graphics as well as
+  // plain groups and symbol instances.
+  const supportsTints = ((n.kind === 'group' && !n.booleanOperation) || !!n.instance || n.kind === 'frame') && !n.spatial?.preserve3d
   const tintEntries = n.instance ? n.fills.filter(entry => entry.id === 'sketch-instance-tint') : n.fills
   const indexedEffects = n.effects.map((fx, index) => ({ fx, index }))
   const shadows = indexedEffects.filter(({ fx }) => fx.kind === 'shadow')

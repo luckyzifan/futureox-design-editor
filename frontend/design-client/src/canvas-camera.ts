@@ -113,17 +113,19 @@ export function revealInView(
   bounds: Bounds,
   size: CanvasSize,
   margin = 48,
+  topMargin = margin,
 ): CanvasCamera | null {
   const zoom = view.zoom
   const left = -view.x / zoom,
     top = -view.y / zoom,
     width = size.width / zoom,
     height = size.height / zoom,
-    pad = margin / zoom
+    pad = margin / zoom,
+    topPad = topMargin / zoom
   if (
     bounds.x >= left + pad &&
     bounds.x + bounds.width <= left + width - pad &&
-    bounds.y >= top + pad &&
+    bounds.y >= top + topPad &&
     bounds.y + bounds.height <= top + height - pad
   )
     return null
@@ -134,11 +136,11 @@ export function revealInView(
     else if (bounds.x + bounds.width > left + width - pad)
       nextLeft = bounds.x + bounds.width + pad - width
   } else nextLeft = bounds.x + bounds.width / 2 - width / 2
-  if (bounds.height + pad * 2 <= height) {
-    if (bounds.y < top + pad) nextTop = bounds.y - pad
+  if (bounds.height + topPad + pad <= height) {
+    if (bounds.y < top + topPad) nextTop = bounds.y - topPad
     else if (bounds.y + bounds.height > top + height - pad)
       nextTop = bounds.y + bounds.height + pad - height
-  } else nextTop = bounds.y + bounds.height / 2 - height / 2
+  } else nextTop = bounds.y + bounds.height / 2 - (topPad + height - pad) / 2
   // Selections larger than the viewport re-centre; when one is already
   // centred there is nothing left to improve and the camera must stay put.
   if (Math.abs(nextLeft - left) < 1e-9 && Math.abs(nextTop - top) < 1e-9) return null

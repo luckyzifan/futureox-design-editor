@@ -616,12 +616,13 @@ describe('#2798 Narrow window & dual-layout popover clipping, Home strip & drawe
     act(() => { toolbarMount.unmount() })
   })
 
-  test('2798.4 Figma narrow header protects .brand/.document-location min-width and Sketch hides empty create group <410px', () => {
+  test('2798.4 Figma narrow header protects .brand/.document-location min-width and Sketch offers an overflow menu <410px', () => {
     const stylesCss = readSrc('styles.css')
     const sketchCss = readSrc('sketch-workspace.css')
     expect(stylesCss).toMatch(/\.document-title\s*>\s*\.brand\s*\{[^}]*min-width:\s*24px/)
     expect(stylesCss).toMatch(/\.editor-shell\s+\.document-title\s+\.document-location\s*\{[^}]*min-width:\s*max-content/)
-    expect(sketchCss).toMatch(/@container\s*\(width\s*<\s*410px\)\s*\{[^}]*\.tool-group\[data-sketch-tools="create"\][^}]*display:\s*none/)
+    expect(sketchCss).toMatch(/@container\s*\(width\s*<\s*410px\)\s*\{[\s\S]*\.tool-group\[data-sketch-tools="create"\][^}]*display:\s*none/)
+    expect(sketchCss).toMatch(/@container\s*\(width\s*<\s*410px\)\s*\{[\s\S]*sketch-toolbar-overflow[^}]*display:\s*inline-grid/)
   })
 })
 

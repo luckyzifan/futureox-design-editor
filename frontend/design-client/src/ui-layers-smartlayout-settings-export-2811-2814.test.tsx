@@ -752,7 +752,7 @@ test('#2814.2 ExportRegionPicker isolates background, sits above header z:48, cl
 
   // CSS rules: picker z-index > header (48) and Sketch prompt top clears 52px topbar.
   expect(css('modal-system.css')).toMatch(/\.export-region-picker\s*\{\s*z-index:\s*60;/)
-  expect(css('sketch-workspace.css')).toContain('.export-region-prompt { top: 64px; }')
+  expect(css('sketch-workspace.css')).toContain('.export-region-prompt { top: calc(var(--sketch-ruler-inset) + 12px); }')
 
   await act(async () => root.render(null))
   expect(header.hasAttribute('inert')).toBe(false)

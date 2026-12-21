@@ -49,19 +49,56 @@ function pngChunk(type: string, data: Uint8Array): Uint8Array {
   return out
 }
 
-/** Generate a valid 8x8 two-tone avatar PNG data URL completely offline without Canvas/network. */
+/** Generate a valid 64x64 stylized portrait avatar PNG data URL completely
+ * offline without Canvas/network. A larger deterministic asset keeps built-in
+ * Data fills crisp instead of the legacy 8x8 color block (#4826). */
 export function makeSolidAvatarPngDataUrl(primary: [number, number, number], accent: [number, number, number]): string {
-  const w = 8
-  const h = 8
+  const w = 64
+  const h = 64
   const raw = new Uint8Array(h * (1 + w * 4))
+  const mix = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => [
+    Math.round(a[0] + (b[0] - a[0]) * t),
+    Math.round(a[1] + (b[1] - a[1]) * t),
+    Math.round(a[2] + (b[2] - a[2]) * t),
+  ]
+  const white: [number, number, number] = [255, 255, 255]
+  const ink: [number, number, number] = [32, 33, 36]
+  const hair = mix(primary, ink, 0.45)
+  const shirt = mix(primary, ink, 0.18)
+  const skin = mix(accent, white, 0.25)
+  const backdropTop = mix(primary, white, 0.72)
+  const backdropBottom = mix(accent, white, 0.35)
+  const insideEllipse = (x: number, y: number, cx: number, cy: number, rx: number, ry: number) => {
+    const dx = (x - cx) / rx
+    const dy = (y - cy) / ry
+    return dx * dx + dy * dy <= 1
+  }
   let p = 0
   for (let y = 0; y < h; y++) {
     raw[p++] = 0 // filter: None
+    const v = (y + 0.5) / h
     for (let x = 0; x < w; x++) {
-      const dx = x - 3.5
-      const dy = y - 3.5
-      const fg = (y >= 1 && y <= 3 && Math.abs(dx) <= 1.6) || (y >= 5 && Math.abs(dx) <= 2.6 && dx * dx + dy * dy <= 14)
-      const [r, g, b] = fg ? accent : primary
+      const u = (x + 0.5) / w
+      let rgb = mix(backdropTop, backdropBottom, Math.min(1, Math.max(0, (u * 0.35 + v * 0.65))))
+      // Shoulders / shirt
+      if (insideEllipse(u, v, 0.5, 0.98, 0.36, 0.34)) rgb = shirt
+      // Neck
+      if (u >= 0.44 && u <= 0.56 && v >= 0.57 && v <= 0.73) rgb = mix(skin, primary, 0.08)
+      // Hair cap behind the face
+      if (insideEllipse(u, v, 0.5, 0.39, 0.26, 0.28)) rgb = hair
+      // Face
+      if (insideEllipse(u, v, 0.5, 0.45, 0.19, 0.22)) rgb = skin
+      // Fringe
+      if (insideEllipse(u, v, 0.49, 0.25, 0.2, 0.11)) rgb = hair
+      // Simple eyes and smile for a readable miniature portrait
+      const eyeL = insideEllipse(u, v, 0.43, 0.44, 0.018, 0.022)
+      const eyeR = insideEllipse(u, v, 0.57, 0.44, 0.018, 0.022)
+      if (eyeL || eyeR) rgb = ink
+      const smileY = 0.52 + ((u - 0.5) ** 2) * 0.8
+      if (u >= 0.44 && u <= 0.56 && Math.abs(v - smileY) <= 0.012) rgb = mix(primary, ink, 0.3)
+      // Soft collar highlight
+      if (u >= 0.42 && u <= 0.58 && v >= 0.68 && v <= 0.72) rgb = mix(shirt, white, 0.2)
+      const [r, g, b] = rgb
       raw[p++] = r
       raw[p++] = g
       raw[p++] = b

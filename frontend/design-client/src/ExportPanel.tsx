@@ -27,8 +27,9 @@ import { scene, unionBounds } from './geometry'
 import { fitBounds } from './canvas-camera'
 import { commitExportEdits } from './export-ownership'
 import { useFigExportReview } from './FigExportReview'
+import { DEFAULT_SKETCH_MESH_RASTER_SIZE, sketchExportMeshPresent, useSketchExportReview } from './SketchExportReview'
 import { figPresetOmissionMessage } from './file-menu-messages'
-import { sketchExportBakeableRefusal, sketchExportFailureText, sketchExportNoticeText } from './sketch-export-failure-text'
+import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText } from './sketch-export-failure-text'
 import { kernelBudgetFailureText } from './canvas-status-label'
 import { figExportDiscardableRefusal, figExportFailureText } from './fig-export-failure-text'
 import { isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './SketchImageAppearanceDialog'
@@ -303,6 +304,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [assets, setAssets] = useState<Asset[]>([])
   const [busy, setBusy] = useState(false)
   const figReview = useFigExportReview(locale)
+  const sketchReview = useSketchExportReview(locale)
   const [status, setStatus] = useState('')
   const [showPresetManager, setShowPresetManager] = useState(false)
   const exportPresets = useExportPresets()
@@ -616,11 +618,27 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           sketchAppearancePrompt.current = onSketchImageAppearanceRefusal
             ? { document, session: editor.sessionGeneration, version: committed.version }
             : null
-          refusalChoiceSource = { kind: 'sketch', document, label }
-          const exported=await exportSketchReportInWorker(document,controller.signal)
+          refusalChoiceSource = { kind: 'sketch', document, label, pageId: committed.page }
+          const hasMesh = sketchExportMeshPresent(document)
+          let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
+          let exported=await exportSketchReportInWorker(document,controller.signal,{meshRasterSize})
+          if(controller.signal.aborted||request.current!==controller)return
+          if (exported.notices.length || hasMesh) {
+            const choice = await sketchReview.approve(exported.notices, controller.signal, { hasMesh })
+            if(controller.signal.aborted||request.current!==controller)return
+            if (!choice.approved) {
+              setStatus(tx('已取消导出', 'Export cancelled'))
+              trace.result(ActionOutcome.cancelled)
+              return
+            }
+            if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
+              meshRasterSize = choice.meshRasterSize
+              exported = await exportSketchReportInWorker(document,controller.signal,{meshRasterSize})
+              if(controller.signal.aborted||request.current!==controller)return
+            }
+          }
           const bytes=exported.bytes
           exportNotices=exported.notices
-          if(controller.signal.aborted||request.current!==controller)return
           name=filename(label)+'.sketch'
           const saved = await saveSingleExport(name, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }), {
             title: tx('导出选区为 Sketch', 'Export selection as Sketch'),
@@ -858,24 +876,30 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           return
         }
         const source = refusalChoiceSource
+        const sketchFallback = source?.kind === 'sketch' ? sketchExportFallbackKind(error) : undefined
         if (source && (source.kind === 'fig'
           ? figExportDiscardableRefusal(error)
-          : sketchExportBakeableRefusal(error))) {
+          : !!sketchFallback)) {
           setRefusalChoice({
             ...source,
+            ...(source.kind === 'sketch' ? { fallback: sketchFallback, pageId: committed.page } : {}),
             session: committedSession,
             version: committed.version,
             reason: (source.kind === 'fig'
               ? figExportFailureText(error, locale)
-              : sketchExportFailureText(error, locale)) ?? String(error),
+              : sketchExportFailureText(error, locale, id => source.document.nodes[id]?.name) ?? sketchExportFailureNotice(error, locale)) ?? String(error),
+            ...(source.kind === 'sketch' ? { blockedLayers: sketchExportBlockedLayers(error, source.document, locale) } : {}),
           })
           setStatus(tx('导出已被拒绝，请选择处理方式。', 'The export was refused. Choose how to continue.'))
           return
         }
-        setStatus(sketchExportFailureText(error, locale) ??
+        const rawMessage = error instanceof Error ? error.message : String(error)
+        const kernelLikeSketch = source?.kind === 'sketch' &&
+          /unsupported lossless conversion|sketch-refusal|shared Sketch codec|(?:^|[^a-z])Sketch(?:[^a-z]|$)/i.test(rawMessage)
+        setStatus(sketchExportFailureText(error, locale, id => s.doc.nodes[id]?.name) ??
           figExportFailureText(error, locale) ??
-          kernelBudgetFailureText(error instanceof Error ? error.message : String(error), locale) ??
-          (error instanceof Error ? error.message : String(error)))
+          kernelBudgetFailureText(rawMessage, locale) ??
+          (kernelLikeSketch ? sketchExportFailureNotice(error, locale) : rawMessage))
       }
     } finally {
       reportDesktopProgress(-1)
@@ -905,7 +929,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       return false
     }
     try {
-      const { filename } = await import('./export')
+      const { filename, exportImage } = await import('./export')
       const workers = await import('./import-file-worker')
       if (prompt.kind === 'fig') {
         const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats } = await workers.exportFigRelaxedInWorker(prompt.document, controller.signal, prompt.pageId)
@@ -924,9 +948,37 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         setStatus(omittedPresetFormats.length
           ? figPresetOmissionMessage(omittedPresetFormats, locale)
           : tx(`已导出兼容副本 ${saved.displayName}`, `Exported compatibility copy ${saved.displayName}`))
-      } else {
-        const { bytes, baked } = await workers.exportSketchBakedInWorker(prompt.document, controller.signal)
+      } else if (prompt.fallback === 'rasterize-png') {
+        const pageId = prompt.pageId && prompt.document.pages.some(page => page.id === prompt.pageId)
+          ? prompt.pageId : prompt.document.pages[0]?.id
+        if (!pageId) throw new Error(tx('文档没有可栅格化的页面。', 'The document has no page to rasterize.'))
+        const asset = await exportImage(prompt.document, pageId, 'png', 1, undefined, controller.signal)
         if (!current()) return
+        const saved = await saveSingleExport(filename(prompt.label) + '.png', asset.blob,
+          { title: tx('栅格化并导出 PNG', 'Rasterize and export PNG') })
+        if (controller.signal.aborted || request.current !== controller) return
+        if (saved.status === 'cancelled') { setStatus(tx('已取消导出', 'Export cancelled')); return }
+        if (saved.status !== 'ok') throw new Error(saved.message)
+        setRevealToken(saved.revealToken ?? null)
+        setRefusalChoice(null)
+        setStatus(tx(`已将当前页面栅格化并导出为 ${saved.displayName}；可编辑源文档保持不变。`,
+          `Rasterized the current page to ${saved.displayName}; the editable source document is unchanged.`))
+      } else {
+        const hasMesh = sketchExportMeshPresent(prompt.document)
+        let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
+        let report = await workers.exportSketchBakedInWorker(prompt.document, controller.signal, { meshRasterSize })
+        if (!current()) return
+        if (report.notices.length || hasMesh) {
+          const choice = await sketchReview.approve(report.notices, controller.signal, { hasMesh })
+          if (!current()) return
+          if (!choice.approved) { setStatus(tx('已取消导出', 'Export cancelled')); return }
+          if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
+            meshRasterSize = choice.meshRasterSize
+            report = await workers.exportSketchBakedInWorker(prompt.document, controller.signal, { meshRasterSize })
+            if (!current()) return
+          }
+        }
+        const { bytes, baked, notices } = report
         const saved = await saveSingleExport(filename(prompt.label) + '.sketch',
           new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }),
           { title: tx('导出选区为 Sketch', 'Export selection as Sketch') })
@@ -935,14 +987,15 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         if (saved.status !== 'ok') throw new Error(saved.message)
         setRevealToken(saved.revealToken ?? null)
         setRefusalChoice(null)
-        setStatus(tx(`已导出 ${saved.displayName}，并把 ${baked} 处几何烘焙为可编辑矢量；可编辑源文档保持不变。`,
-          `Exported ${saved.displayName} with ${baked} geometry item(s) baked into editable vectors; the editable source document is unchanged.`))
+        const base = tx(`已导出 ${saved.displayName}，并把 ${baked} 处几何烘焙为可编辑矢量；可编辑源文档保持不变。`,
+          `Exported ${saved.displayName} with ${baked} geometry item(s) baked into editable vectors; the editable source document is unchanged.`)
+        setStatus(base + (notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''))
       }
     } catch (error) {
       if (!current()) return
       setStatus((prompt.kind === 'fig'
         ? figExportFailureText(error, locale)
-        : sketchExportFailureText(error, locale)) ?? (error instanceof Error ? error.message : String(error)))
+        : sketchExportFailureText(error, locale, id => prompt.document.nodes[id]?.name) ?? sketchExportFailureNotice(error, locale)) ?? (error instanceof Error ? error.message : String(error)))
     } finally {
       if (request.current === controller) request.current = null
       setRefusalChoiceBusy(false)
@@ -1128,6 +1181,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   return (
     <div className="feature-backdrop" onPointerDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
       {figReview.dialog}
+      {sketchReview.dialog}
       {refusalChoice && <ExportRefusalChoiceDialog prompt={refusalChoice} busy={refusalChoiceBusy}
         onCancel={() => setRefusalChoice(null)} onConfirm={() => void runRefusalChoiceExport(refusalChoice)} />}
       <section

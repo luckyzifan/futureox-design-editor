@@ -711,11 +711,11 @@ export function LayoutPanel({
               checked={sketchReservesSpace(editor.state.doc, n)}
               onChange={event => {
                 const enabled = event.currentTarget.checked
-                editor.change('隐藏时留白', draft => {
+                editor.change('隐藏时保留空间', draft => {
                   for (const id of ids) setSketchReservesSpace(draft, draft.nodes[id], enabled)
                 })
               }} />
-            {locale === 'en' ? 'Preserve space when hidden' : '隐藏时留白'}
+            {locale === 'en' ? 'Preserve space when hidden' : '隐藏时保留空间'}
           </label>}
           {!sizing.absolute && (
             <>

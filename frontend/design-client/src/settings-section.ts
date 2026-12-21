@@ -1,4 +1,4 @@
-export type SettingsSection = 'input' | 'canvas' | 'layers' | 'accessibility' | 'exports' | 'saving' | 'agent' | 'diagnostics'
+export type SettingsSection = 'input' | 'canvas' | 'layers' | 'data' | 'accessibility' | 'exports' | 'saving' | 'agent' | 'diagnostics'
 const settingsSectionListeners = new Set<(section: SettingsSection) => void>()
 export function requestSettingsSection(section: SettingsSection) {
   for (const listener of settingsSectionListeners) listener(section)

@@ -1,0 +1,97 @@
+//! Sketch compatibility export bindings, kept out of `wasm.rs` so the main
+//! binding module stays within the repository file-line budget.
+use crate::interop;
+use crate::scene;
+use wasm_bindgen::prelude::*;
+
+/// Compatibility export uses the same document admission and codec on both hosts.
+#[wasm_bindgen]
+pub fn export_sketch_json(json: &str) -> Result<Vec<u8>, JsValue> {
+    crate::validate_document_json(json).map_err(|e| JsValue::from_str(&e))?;
+    let document: scene::Document =
+        serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    interop::export_sketch(&document).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Export the archive together with the bounded per-layer lossy notices
+/// (`Sketch: <note>`) the encoder recorded, matching re-import warnings.
+#[wasm_bindgen]
+pub fn export_sketch_report_json(json: &str) -> Result<js_sys::Array, JsValue> {
+    export_sketch_report_options_json(json, "{}")
+}
+
+/// Sketch compatibility export with host-selected options (such as the mesh
+/// gradient raster resolution) and the bounded lossy notice list.
+#[wasm_bindgen]
+pub fn export_sketch_report_options_json(
+    json: &str,
+    options_json: &str,
+) -> Result<js_sys::Array, JsValue> {
+    crate::validate_document_json(json).map_err(|e| JsValue::from_str(&e))?;
+    let options =
+        interop::SketchExportOptions::from_json(options_json).map_err(|e| JsValue::from_str(&e))?;
+    let document: scene::Document =
+        serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let (bytes, notes) = interop::export_sketch_report_with_options(&document, options)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let bytes = js_sys::Uint8Array::from(bytes.as_slice());
+    let warnings: js_sys::Array = notes.iter().map(|note| JsValue::from_str(note)).collect();
+    Ok(js_sys::Array::of2(bytes.as_ref(), warnings.as_ref()))
+}
+
+/// Explicit vector-baking Sketch export: converts parametric arcs, rounded
+/// ovals and scaled/sheared/fill-plus-stroke topology to editable vectors.
+/// The default export keeps refusing; the caller chooses this path.
+#[wasm_bindgen]
+pub fn export_sketch_baked_json(json: &str) -> Result<js_sys::Array, JsValue> {
+    crate::validate_document_json(json).map_err(|e| JsValue::from_str(&e))?;
+    let document: scene::Document =
+        serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let (bytes, baked, _) =
+        interop::export_sketch_baked_report(&document, interop::SketchExportOptions::default())
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let bytes = js_sys::Uint8Array::from(bytes.as_slice());
+    let count = JsValue::from_f64(baked as f64);
+    Ok(js_sys::Array::of2(bytes.as_ref(), count.as_ref()))
+}
+
+/// Explicit vector-baking export with lossy notices so the review flow can
+/// disclose remaining approximations in the baked copy.
+#[wasm_bindgen]
+pub fn export_sketch_baked_report_json(
+    json: &str,
+    options_json: &str,
+) -> Result<js_sys::Array, JsValue> {
+    crate::validate_document_json(json).map_err(|e| JsValue::from_str(&e))?;
+    let options =
+        interop::SketchExportOptions::from_json(options_json).map_err(|e| JsValue::from_str(&e))?;
+    let document: scene::Document =
+        serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let (bytes, baked, notes) = interop::export_sketch_baked_report(&document, options)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let bytes = js_sys::Uint8Array::from(bytes.as_slice());
+    let count = JsValue::from_f64(baked as f64);
+    let warnings: js_sys::Array = notes.iter().map(|note| JsValue::from_str(note)).collect();
+    Ok(js_sys::Array::of3(
+        bytes.as_ref(),
+        count.as_ref(),
+        warnings.as_ref(),
+    ))
+}
+
+/// Explicit appearance-preserving export with per-layer rasterization diagnostics.
+#[wasm_bindgen]
+pub fn export_sketch_image_appearance_json(json: &str) -> Result<js_sys::Array, JsValue> {
+    crate::validate_document_json(json).map_err(|e| JsValue::from_str(&e))?;
+    let document: scene::Document =
+        serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let (bytes, diagnostics) = interop::export_sketch_preserve_image_appearance(&document)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let diagnostics =
+        serde_json::to_string(&diagnostics).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let bytes = js_sys::Uint8Array::from(bytes.as_slice());
+    Ok(js_sys::Array::of2(
+        bytes.as_ref(),
+        JsValue::from_str(&diagnostics).as_ref(),
+    ))
+}

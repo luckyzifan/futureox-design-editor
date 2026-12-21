@@ -2197,12 +2197,12 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             if (target.strokes.length < 16) target.strokes.push(stroke('#000000', 1))
             return
           }
-          // Tints live in the fill stack only for plain groups and instances;
-          // frames/sections treat fills as opaque backgrounds. Plain groups
-          // render fills[0] as tint, so Add Fill must not paint a gray tint
-          // overlay over group children.
+          // Tints live in the fill stack for plain groups, instances and
+          // Sketch container frames/graphics. Plain groups render fills[0] as
+          // tint, so Add Fill must not paint a gray tint overlay over children.
           const isPlainGroup = target.kind === 'group' && !target.booleanOperation && !target.instance
-          if (command === 'style-add-tint' && !(target.instance || isPlainGroup)) return
+          const isTintContainer = target.kind === 'frame'
+          if (command === 'style-add-tint' && !(target.instance || isPlainGroup || isTintContainer)) return
           if (command === 'style-add-fill' && isPlainGroup) return
           if (target.fills.length >= 16) return
           if (command === 'style-add-tint' && target.instance) {
