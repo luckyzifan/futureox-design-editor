@@ -49,6 +49,7 @@ import { createSketchHostSupport } from './sketch-host'
 import { handleSketchSessionVariable } from './sketch-session-variables'
 import type { SketchProcessRunner } from './sketch-process'
 import { unpackHostBinaryMessage } from './plugin-binary-message'
+import { decodePluginBase64, encodePluginBase64 } from './plugin-base64'
 import { matchSystemFont, parseFontStyle, styleName } from './system-font-style'
 import { figmaType, supportsBackgrounds } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
@@ -425,6 +426,26 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       throw new PluginApiError('document_changed', 'The open document changed while the plugin was running')
     if (options.isModeCurrent && !options.isModeCurrent())
       throw new PluginApiError('editor_mode_changed', 'The editor mode changed while the plugin was running')
+  }
+  function assertCallable() {
+    if (closed) throw new PluginClosed(closeMessage)
+    if (suspendedPrompt) throw new PluginPromptSuspend()
+    failIfReplaced()
+  }
+  function enterHostCall(op: string) {
+    assertCallable()
+    calls += 1
+    if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
+    if (IRREVERSIBLE_REPLAY_OPS.has(op)) irreversibleSideEffect = true
+  }
+  function admitImageBytes(bytes: Uint8Array, base64: string): string {
+    const hash = imageContentId(bytes)
+    const mime = imageMime(bytes)
+    if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp')
+      throw new PluginApiError('unsupported_api', 'createImage accepts PNG, JPEG, or WebP. The document does not admit a GIF data URL.')
+    images.set(hash, { mime, bytes, base64 })
+    imageUrls.set(dataUrlForImage(mime, base64), hash)
+    return hash
   }
   function requireDesignWrite() {
     if (mode === 'inspect' || mode === 'codegen')
@@ -2192,18 +2213,29 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       return request
     },
     limits: hostLimits,
+    base64EncodeBytes(bytes: Uint8Array): string {
+      assertCallable()
+      if (bytes.byteLength > hostLimits.base64Bytes) throw new PluginApiError('plugin_limit', 'base64Encode input is too large')
+      return encodePluginBase64(bytes)
+    },
+    base64DecodeText(text: string): Uint8Array {
+      assertCallable()
+      if (text.length > hostLimits.base64Chars) throw new PluginApiError('plugin_limit', 'base64Decode input is too large')
+      return decodePluginBase64(text)
+    },
+    createImageBytes(bytes: Uint8Array): string {
+      enterHostCall('imageCreate')
+      if (!bytes.length) throw new PluginApiError('invalid_value', 'createImage expects image bytes')
+      if (bytes.length > hostLimits.imageBytes) throw new PluginApiError('plugin_limit', `Plugin images are limited to ${Math.round(hostLimits.imageBytes / 1024)} KiB`)
+      return admitImageBytes(bytes, encodePluginBase64(bytes))
+    },
     matchSystemFont,
     reuseImportedSystemFont,
     hasDocumentFamily: (family: string) => resolveFamilyDoc(family) !== null,
     importSystemFont,
     captureRasterExport,
     call(op: string, payload: unknown): unknown {
-      if (closed) throw new PluginClosed(closeMessage)
-      if (suspendedPrompt) throw new PluginPromptSuspend()
-      failIfReplaced()
-      calls += 1
-      if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
-      if (IRREVERSIBLE_REPLAY_OPS.has(op)) irreversibleSideEffect = true
+      enterHostCall(op)
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
       if (op === 'sketchFormatDate') {
         if (!formatSketchDate) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
@@ -3422,13 +3454,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         const bytes = new Uint8Array(binary.length)
         for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-        const hash = imageContentId(bytes)
-        const mime = imageMime(bytes)
-        if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp')
-          throw new PluginApiError('unsupported_api', 'createImage accepts PNG, JPEG, or WebP. The document does not admit a GIF data URL.')
-        images.set(hash, { mime, bytes, base64 })
-        imageUrls.set(dataUrlForImage(mime, base64), hash)
-        return { hash }
+        return { hash: admitImageBytes(bytes, base64) }
       }
       if (op === 'imageFind' || op === 'imageBytes' || op === 'imageSize') {
         const hash = shortText(body.hash, 'hash', 80)
