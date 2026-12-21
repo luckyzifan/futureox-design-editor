@@ -1,7 +1,9 @@
+import { cloneValue } from './draft'
 import { inheritSketchTypography, syncInstanceOverrideTextStyle, syncInstanceOverrideSharedCorners } from './sketch-library-resources'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { remapInstance, swapInstance } from './components'
 import { equalValue } from './document-patch'
+import { installLibrary, uninstallLibrary, type LibraryPackage } from './design-system'
 import type { Editor } from './engine'
 import { allParents, type ParentMap } from './geometry'
 import { interfacePreference } from './interface-preference'
@@ -258,6 +260,60 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
   return rows
 }
 
+function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[], locale: 'zh-CN' | 'en', keepSize: boolean) {
+  for (const {id,to,kind,field,overrideKey,propertyKey} of ordered) {
+    const n=doc.nodes[id]
+    if (propertyKey!==undefined) {
+      n.instance!.propertyValues[propertyKey]=to!
+      continue
+    }
+    if (overrideKey!==undefined) {
+      const ov=n.instance!.overrides[overrideKey]
+      const bindings=ov.bindings as Record<string,string>|undefined
+      const styleRefs=ov.styleRefs as Record<string,string>|undefined
+      if (kind==='color') { bindings![field!]=to!; continue }
+      if (kind==='text') {
+        const styles=doc.designSystem!.styles
+        syncInstanceOverrideTextStyle(doc,n,overrideKey,styles[styleRefs!.textStyle]?.value,styles[to!]?.value)
+        styleRefs!.textStyle=to!
+        continue
+      }
+      if (kind==='layer') {
+        ov.styleRefs={...styleRefs,[field!]:to!}
+        if (field==='fills') {
+          delete ov.fills; delete ov.strokes; delete ov.effects
+          syncInstanceOverrideSharedCorners(doc,n,overrideKey,doc.designSystem!.styles[to!]?.sketchCorners)
+        }
+        continue
+      }
+      const head=overrideKey+'/'
+      const sub:ComponentInstance['overrides']={}
+      for(const [k,v] of Object.entries(n.instance!.overrides))
+        if(k.startsWith(head)) sub[k.slice(head.length)]=v
+      if(Object.keys(sub).length && typeof ov.swapComponent==='string') {
+        const remapped=remapInstance(doc,{componentId:ov.swapComponent,overrides:sub,propertyValues:{}},to!,locale)
+        for(const k of Object.keys(n.instance!.overrides)) if(k.startsWith(head)) delete n.instance!.overrides[k]
+        for(const [k,v] of Object.entries(remapped.overrides)) n.instance!.overrides[head+k]=v
+      }
+      ov.swapComponent=to!
+      continue
+    }
+    if (kind==='color') { n.bindings![field!]=to!; continue }
+    if (kind==='text') {
+      const styles=doc.designSystem!.styles
+      inheritSketchTypography(n,styles[n.styleRefs!.textStyle].value,styles[to!].value)
+      n.styleRefs!.textStyle=to!
+      continue
+    }
+    if (kind==='layer') {
+      n.strokes=[];n.effects=[]
+      applySketchLayerStyle(n,to!,doc.designSystem!.styles[to!])
+      continue
+    }
+    swapInstance(doc,id,to!,locale,keepSize)
+  }
+}
+
 export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:string,to:string,
   chosen:readonly AssetRow[],selection?:readonly string[],keepSize=true) {
   const {uiMode,locale}=interfacePreference.getSnapshot()
@@ -277,56 +333,38 @@ export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:s
     return rank(x)-rank(y)
   })
   return editor.change(chosen.some(row=>row.kind) ? '替换组件库' : '替换组件库实例',doc=>{
-    for (const {id,to,kind,field,overrideKey,propertyKey} of ordered) {
-      const n=doc.nodes[id]
-      if (propertyKey!==undefined) {
-        n.instance!.propertyValues[propertyKey]=to!
-        continue
-      }
-      if (overrideKey!==undefined) {
-        const ov=n.instance!.overrides[overrideKey]
-        const bindings=ov.bindings as Record<string,string>|undefined
-        const styleRefs=ov.styleRefs as Record<string,string>|undefined
-        if (kind==='color') { bindings![field!]=to!; continue }
-        if (kind==='text') {
-          const styles=doc.designSystem!.styles
-          syncInstanceOverrideTextStyle(doc,n,overrideKey,styles[styleRefs!.textStyle]?.value,styles[to!]?.value)
-          styleRefs!.textStyle=to!
-          continue
-        }
-        if (kind==='layer') {
-          ov.styleRefs={...styleRefs,[field!]:to!}
-          if (field==='fills') {
-            delete ov.fills; delete ov.strokes; delete ov.effects
-            syncInstanceOverrideSharedCorners(doc,n,overrideKey,doc.designSystem!.styles[to!]?.sketchCorners)
-          }
-          continue
-        }
-        const head=overrideKey+'/'
-        const sub:ComponentInstance['overrides']={}
-        for(const [k,v] of Object.entries(n.instance!.overrides))
-          if(k.startsWith(head)) sub[k.slice(head.length)]=v
-        if(Object.keys(sub).length && typeof ov.swapComponent==='string') {
-          const remapped=remapInstance(doc,{componentId:ov.swapComponent,overrides:sub,propertyValues:{}},to!,locale)
-          for(const k of Object.keys(n.instance!.overrides)) if(k.startsWith(head)) delete n.instance!.overrides[k]
-          for(const [k,v] of Object.entries(remapped.overrides)) n.instance!.overrides[head+k]=v
-        }
-        ov.swapComponent=to!
-        continue
-      }
-      if (kind==='color') { n.bindings![field!]=to!; continue }
-      if (kind==='text') {
-        const styles=doc.designSystem!.styles
-        inheritSketchTypography(n,styles[n.styleRefs!.textStyle].value,styles[to!].value)
-        n.styleRefs!.textStyle=to!
-        continue
-      }
-      if (kind==='layer') {
-        n.strokes=[];n.effects=[]
-        applySketchLayerStyle(n,to!,doc.designSystem!.styles[to!])
-        continue
-      }
-      swapInstance(doc,id,to!,locale,keepSize)
-    }
+    applyReplacementRows(doc, ordered, locale, keepSize)
   }).status==='committed'
+}
+
+/** Replace the only installed external library with a newly prepared local
+ * library file in one transaction. Same-ID files update in place; a different
+ * library ID remaps every matching resource and removes the old library. */
+export function replaceSingleLibraryWithPackage(editor: Editor, base: DesignDocument, from: string,
+  pkg: LibraryPackage, keepSize = true) {
+  const { uiMode, locale } = interfacePreference.getSnapshot()
+  if (uiMode !== 'sketch' || editor.state.busy || editor.interactionActive ||
+      !commitPendingEdits(editor) || editor.authoredDocument !== base ||
+      !base.designSystem?.libraries[from]) return false
+  const result = editor.change('替换组件库', draft => {
+    if (pkg.id === from) {
+      installLibrary(draft, pkg)
+      return
+    }
+    installLibrary(draft, pkg)
+    const probe = cloneValue(draft)
+    const rows = previewLibraryResources(probe, from, pkg.id, 'all') as AssetRow[]
+    if (rows.some(row => !row.to || row.problem)) {
+      let message = '部分组件库资源没有唯一匹配项。'
+      if (locale === 'en') message = 'Some library resources have no unique match.'
+      throw new Error(message)
+    }
+    const ordered = [...rows].sort((x, y) => {
+      const rank = (row: AssetRow) => row.overrideKey !== undefined || row.propertyKey !== undefined ? 0 : row.kind ? 1 : 2
+      return rank(x) - rank(y)
+    })
+    applyReplacementRows(draft, ordered, locale, keepSize)
+    uninstallLibrary(draft, from)
+  })
+  return result.status === 'committed'
 }

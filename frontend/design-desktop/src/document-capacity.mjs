@@ -223,7 +223,10 @@ export function assertDocumentSerialization(value, limit = DOCUMENT_BYTE_LIMIT) 
     if (typeof current === 'number') { add(Number.isFinite(current) ? String(current).length : 4); continue }
     if (typeof current === 'boolean') { add(current ? 4 : 5); continue }
     if (!current || typeof current !== 'object' || ancestors.has(current)) throw Error('Invalid plain document JSON')
-    if (!Array.isArray(current) && ![Object.prototype, null].includes(Object.getPrototypeOf(current))) throw Error('Invalid plain document JSON')
+    if (!Array.isArray(current)) {
+      const prototype = Object.getPrototypeOf(current)
+      if (prototype !== Object.prototype && prototype !== null) throw Error('Invalid plain document JSON')
+    }
     ancestors.add(current); values.push(current); flags.push(2); add(2)
     if (Array.isArray(current)) {
       add(Math.max(0, current.length - 1))

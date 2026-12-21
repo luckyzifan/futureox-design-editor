@@ -48,8 +48,8 @@ export function SketchLibraryActions({
   const doc = editor.authoredDocument
   const link = assetLink(doc, category, id)
   if (!link && !instance) return null
-  const file = link && librarySource(editor, link.library)
-  const unavailable = !!link && !(file && desktopBridge()?.workspace)
+  const source = link && librarySource(editor, link.library)
+  const unavailable = !!link && !(source && (source.file || source.workingId) && desktopBridge()?.workspace)
   const locateLabel = en ? 'Locate Library…' : '定位组件库文件…'
   async function locate(file: File) {
     if (!link || editor.state.busy || editor.interactionActive) return
@@ -79,7 +79,7 @@ export function SketchLibraryActions({
           throw Error(en ? 'The source asset is missing.' : '库中找不到来源。')
       })
       if (changed.status === 'rejected') return
-      registerLibrarySource(editor, p.id, file)
+      registerLibrarySource(editor, p.id, file, undefined, p)
       editor.notify(en ? 'Library attached.' : '已定位组件库')
     } catch (cause) {
       if (request.isCurrent()) editor.notify(String(cause))

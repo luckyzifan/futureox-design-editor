@@ -1189,7 +1189,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </>}
         {n.kind!=='slice' && <section data-property-section="appearance">
           <h3>{sketchStyles ? (locale === 'en' ? 'Style' : '样式') : tr("外观")}</h3>
-          <LayerVariableModes editor={editor} ids={ids} />
+          {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
           {uiMode === 'sketch' && ids.length === 1 && <SketchLayerStyle key={n.id} editor={editor} node={n} />}
           {(() => {
             const rawOpacityControl = (

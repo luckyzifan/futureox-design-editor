@@ -5979,7 +5979,7 @@ html[data-reduced-motion="true"] :is(
   border-color: var(--workspace-muted, #a1a1aa);
 }
 .mesh-gradient-editor .mesh-preset-button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 16%, #fff);
+  background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 16%, var(--workspace-panel));
   border-color: var(--workspace-accent, #0d99ff);
   color: var(--workspace-accent, #0d99ff);
   font-weight: 600;

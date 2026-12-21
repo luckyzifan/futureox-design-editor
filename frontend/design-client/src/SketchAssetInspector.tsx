@@ -5,9 +5,15 @@ import { desktopBridge } from './desktop'
 import { ActionContextMenu } from './ActionContextMenu'
 import { SketchSharedStyleEditor } from './SketchSharedStyleEditor'
 import { SketchAssetSpectrum } from './SketchAssetSpectrum'
+import { ColorSwatchPicker } from './ColorInput'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { colorFields, editSwatches, leaf, swatchMode, type Asset } from './sketch-assets'
+import {
+  makeSketchColorsAdaptive,
+  setSketchColorModeValue,
+} from './SketchSwatchActions'
+import { SKETCH_DARK_MODE, SKETCH_LIGHT_MODE } from './sketch-swatch'
 
 export function AssetField({
   field,
@@ -119,6 +125,15 @@ export function SketchAssetInspector({
   const canEdit = editable && items.every(v => swatchMode(doc, v.id) !== undefined)
   const patch = (field: number, value: string) => !!editor && editSwatches(editor, doc, items, field, value, mode)
   const hints = items.map(a => a.keywords ?? '')
+  const localColorVariable = items.length === 1 && !items[0].id.includes('/')
+    ? doc.designSystem?.variables[items[0].id]
+    : undefined
+  const localColorCollection = localColorVariable?.kind === 'color' &&
+    localColorVariable.collection === 'SketchColors'
+    ? doc.designSystem?.collections.SketchColors
+    : undefined
+  const adaptive = !!localColorCollection?.modes.includes(SKETCH_LIGHT_MODE) &&
+    localColorCollection.modes.includes(SKETCH_DARK_MODE)
   return (
     <aside className="sketch-asset-inspector" onKeyDown={event => {
       // DraftInput blurs on a successful Enter. Restore the Assets command
@@ -171,6 +186,51 @@ export function SketchAssetInspector({
           id={items[0].id} disabled={!editor || !editable} />}
       {color && colors.length === items.length && (
         <>
+          {localColorVariable && editor && (
+            <section className="asset-adaptive-colors" data-testid="sketch-adaptive-color-editor"
+              aria-label={t('自适应颜色变量', 'Adaptive color variable')}>
+              {adaptive ? (
+                <>
+                  <h3>{t('浅色与深色', 'Light and Dark')}</h3>
+                  {([SKETCH_LIGHT_MODE, SKETCH_DARK_MODE] as const).map(mode => {
+                    const raw = localColorVariable.values[mode]
+                    const current = typeof raw === 'string' && !raw.startsWith('color(') ? raw : '#000000'
+                    return (
+                      <label key={mode} className="asset-adaptive-mode">
+                        <span>{mode === SKETCH_LIGHT_MODE ? t('浅色', 'Light') : t('深色', 'Dark')}</span>
+                        <ColorSwatchPicker
+                          label={mode === SKETCH_LIGHT_MODE ? t('浅色值', 'Light value') : t('深色值', 'Dark value')}
+                          value={current}
+                          disabled={!editable || !canEdit}
+                          onChange={next => {
+                            if (editor) setSketchColorModeValue(editor, doc, items[0].id, mode, next)
+                          }}
+                        />
+                        <AssetField
+                          label={mode === SKETCH_LIGHT_MODE ? t('浅色颜色值', 'Light color value') : t('深色颜色值', 'Dark color value')}
+                          value={typeof raw === 'string' ? raw : ''}
+                          disabled={!editable || !canEdit}
+                          finish={finish}
+                          commit={value => !!editor && setSketchColorModeValue(editor, doc, items[0].id, mode, value.trim())}
+                        />
+                      </label>
+                    )
+                  })}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="sketch-make-adaptive-color"
+                  disabled={!editable}
+                  onClick={() => {
+                    if (editor) makeSketchColorsAdaptive(editor, doc)
+                  }}
+                >
+                  {t('设为自适应颜色（浅色 / 深色）', 'Make Adaptive (Light / Dark)')}
+                </button>
+              )}
+            </section>
+          )}
           <h3>{t('编辑', 'Edit')}</h3>
           <SketchAssetSpectrum color={color} disabled={!canEdit} en={en} commit={patch} />
           <div className="asset-color-model">
