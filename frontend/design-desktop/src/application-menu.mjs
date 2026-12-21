@@ -258,12 +258,18 @@ export function buildSketchMenus({
         { label: 'Fit', click: () => sendCommand('sketch-width-fit') },
         { label: 'Fill', click: () => sendCommand('sketch-width-fill') },
         { label: 'Relative', click: () => sendCommand('sketch-width-relative') },
+        { type: 'separator' },
+        { label: 'Size to Fit', click: () => sendCommand('fit-frame-width') },
+        { label: 'Size to Fill', click: () => sendCommand('size-to-fill-width') },
       ] },
       { label: 'Height', submenu: [
         { label: 'Fixed', click: () => sendCommand('sketch-height-fixed') },
         { label: 'Fit', click: () => sendCommand('sketch-height-fit') },
         { label: 'Fill', click: () => sendCommand('sketch-height-fill') },
         { label: 'Relative', click: () => sendCommand('sketch-height-relative') },
+        { type: 'separator' },
+        { label: 'Size to Fit', click: () => sendCommand('fit-frame-height') },
+        { label: 'Size to Fill', click: () => sendCommand('size-to-fill-height') },
       ] },
       { label: 'Create Component', accelerator: crossPlatformAccelerator('CmdOrCtrl+Y', 'CmdOrCtrl+Alt+K', platform), registerAccelerator: false, click: () => sendCommand('create-component') },
       { label: 'Component', submenu: [

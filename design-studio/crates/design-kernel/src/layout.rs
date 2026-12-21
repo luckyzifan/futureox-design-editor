@@ -502,6 +502,10 @@ static DEFAULT_SIZING: Sizing = Sizing {
     column_start: None,
     row_start: None,
 };
+/// Sketch 2026.4.2 permits relative percentageSize values > 100% (e.g. 120%, 150%).
+/// Keep a generous finite upper bound (10,000%) so pathological ratios fail closed (#4618).
+pub(crate) const MAX_RELATIVE_RATIO: f64 = 100.;
+
 impl Node {
     #[inline]
     pub(crate) fn sizing_ref(&self) -> &Sizing {
@@ -564,7 +568,7 @@ impl Node {
                 return Err("Invalid sizing configuration".into());
             }
             for (mode, ratio) in [(s.width, s.width_ratio), (s.height, s.height_ratio)] {
-                if ratio.is_some_and(|value| !valid(value, 0., 1.))
+                if ratio.is_some_and(|value| !valid(value, 0., MAX_RELATIVE_RATIO))
                     || (mode == SizeMode::Relative && ratio.is_none())
                 {
                     return Err("Invalid relative sizing ratio".into());
@@ -791,9 +795,33 @@ fn metrics(n: &Node, border: [f64; 4]) -> [f64; 4] {
         b.abs() * n.width + d.abs() * n.height + oy,
     ]
 }
+fn sketch_metrics(n: &Node, border: [f64; 4]) -> [f64; 4] {
+    let [a, b, c, d, _, _] = n.transform.0;
+    let [bt, br, bb, bl] = border;
+    [
+        (a - 1.) * n.width * 0.5 + c * n.height * 0.5 - bl,
+        b * n.width * 0.5 + (d - 1.) * n.height * 0.5 - bt,
+        n.width + bl + br,
+        n.height + bt + bb,
+    ]
+}
+pub(super) fn box_metrics(n: &Node, border: [f64; 4], sketch_stack: bool) -> [f64; 4] {
+    if sketch_stack {
+        sketch_metrics(n, border)
+    } else {
+        metrics(n, border)
+    }
+}
 // Relative sizing sets the local dimension. Account for the transformed box
 // when reserving its place in the line, like the other stack size modes.
-fn relative_size(n: &Node, axis: usize, available: f64, border: [f64; 4]) -> Option<(f64, f64)> {
+// Returns `(local_size, projected_extent, local_axis_coeff)`.
+fn relative_size_with_mode(
+    n: &Node,
+    axis: usize,
+    available: f64,
+    border: [f64; 4],
+    sketch_stack: bool,
+) -> Option<(f64, f64, f64)> {
     let s = n.sizing.as_ref()?;
     let (ratio, min, max, a, b, other, local_border) = if axis == 0 && s.width == SizeMode::Relative
     {
@@ -822,10 +850,18 @@ fn relative_size(n: &Node, axis: usize, available: f64, border: [f64; 4]) -> Opt
     // The ratio covers the whole layout box, while the stored size is the
     // content dimension the inspector and renderer use.
     let size = (available * ratio - local_border).clamp(min, max);
+    if sketch_stack {
+        return Some((size, size + local_border, 1.));
+    }
+    let coeff = a.abs();
     Some((
         size,
-        a.abs() * size + b.abs() * other + projected_outset_span(n, border)[axis],
+        coeff * size + b.abs() * other + projected_outset_span(n, border)[axis],
+        coeff,
     ))
+}
+fn relative_size(n: &Node, axis: usize, available: f64, border: [f64; 4]) -> Option<(f64, f64)> {
+    relative_size_with_mode(n, axis, available, border, false).map(|(size, extent, _)| (size, extent))
 }
 fn resize_axis(n: &mut Node, axis: usize, size: f64) {
     if axis == 0 {
@@ -835,7 +871,10 @@ fn resize_axis(n: &mut Node, axis: usize, size: f64) {
     }
 }
 fn place(n: &mut Node, x: f64, y: f64, border: [f64; 4]) {
-    let m = metrics(n, border);
+    box_place(n, x, y, border, false)
+}
+fn box_place(n: &mut Node, x: f64, y: f64, border: [f64; 4], sketch_stack: bool) {
+    let m = box_metrics(n, border, sketch_stack);
     n.transform.0[4] = x - m[0];
     n.transform.0[5] = y - m[1];
 }
@@ -865,6 +904,35 @@ fn distribution(align: Align, free: f64, count: usize, gap: f64, min_extent: f64
         _ => (align.offset(free), gap),
     }
 }
+fn distribution_for_stack(
+    align: Align,
+    free: f64,
+    count: usize,
+    gap: f64,
+    min_extent: f64,
+    sketch_stack: bool,
+) -> (f64, f64) {
+    if !sketch_stack {
+        return distribution(align, free, count, gap, min_extent);
+    }
+    // Official Sketch 2026.4.2 (#4616):
+    // - Auto-distributed main-axis modes ignore allGuttersGap and clamp overflow to gap = 0.
+    // - Center and End use signed overflow alignment.
+    match align {
+        Align::SpaceBetween if count > 1 => (0., free.max(0.) / (count - 1) as f64),
+        Align::SpaceAround if count > 0 => {
+            let free = free.max(0.);
+            (free / count as f64 / 2., free / count as f64)
+        }
+        Align::SpaceEvenly => {
+            let free = free.max(0.);
+            (free / (count + 1) as f64, free / (count + 1) as f64)
+        }
+        Align::Center | Align::UnsafeCenter => (free / 2., gap),
+        Align::End | Align::UnsafeEnd => (free, gap),
+        _ => (align.offset(free), gap),
+    }
+}
 fn fit_relative_line(
     doc: &mut Document,
     ids: &[String],
@@ -872,43 +940,72 @@ fn fit_relative_line(
     capacity: f64,
     gap: f64,
     outset: impl Fn(&str) -> [f64; 4],
+    sketch_stack: bool,
 ) {
     let mut space = capacity - gap * ids.len().saturating_sub(1) as f64;
     let mut requested = 0.;
+    // (id, desired_local_size, projected_extent, min_projected_extent, fixed_part, coeff, local_min, local_max)
     let mut relative = Vec::new();
+    // Relative children whose local relative axis projects ~0 onto the container
+    // axis (e.g. 90° rotated in Figma AABB mode) must apply their own local size
+    // without ever mutating the orthogonal Fixed axis (#4617).
+    let mut uncoupled = Vec::new();
     for id in ids {
         let node = &doc.nodes[id];
         let border = outset(id);
-        if let Some((size, extent)) = relative_size(node, axis, capacity, border) {
-            relative.push((id, size, extent, limits(node, axis, border).0));
-            requested += extent;
+        if let Some((size, extent, coeff)) =
+            relative_size_with_mode(node, axis, capacity, border, sketch_stack)
+        {
+            if coeff <= 1e-9 {
+                space -= extent;
+                uncoupled.push((id, size));
+            } else {
+                let s = node.sizing_ref();
+                let (local_min, local_max) = if axis == 0 {
+                    (s.min_width, s.max_width)
+                } else {
+                    (s.min_height, s.max_height)
+                };
+                let fixed_part = (extent - coeff * size).max(0.);
+                let minimum = coeff * local_min + fixed_part;
+                relative.push((
+                    id, size, extent, minimum, fixed_part, coeff, local_min, local_max,
+                ));
+                requested += extent;
+            }
         } else if mode(&node.sizing_value(), axis) == SizeMode::Fill {
-            space -= limits(node, axis, border).0;
+            space -= box_limits(node, axis, border, sketch_stack).0;
         } else {
-            space -= metrics(node, border)[axis + 2];
+            space -= box_metrics(node, border, sketch_stack)[axis + 2];
         }
     }
+    for (id, size) in uncoupled {
+        resize_axis(doc.nodes.get_mut(id).unwrap(), axis, size);
+    }
     if requested <= space || requested == 0. {
-        for (id, size, _, _) in relative {
+        for (id, size, _, _, _, _, _, _) in relative {
             resize_axis(doc.nodes.get_mut(id).unwrap(), axis, size);
         }
         return;
     }
     // Shrink proportionally if the requested widths and fixed siblings
     // overrun the line. Remove items at their minimum before distributing
-    // the remaining space. Fill takes any slack after relative sizes.
+    // the remaining space. Resize ONLY the authored relative local axis so
+    // rotated children never mutate a Fixed orthogonal axis (#4617).
     let minimum_fraction = |extent: f64, minimum: f64| {
         if extent > 0. { minimum / extent } else { 0. }
     };
     relative.sort_by(|a, b| minimum_fraction(b.2, b.3).total_cmp(&minimum_fraction(a.2, a.3)));
     let mut remaining = relative.as_slice();
-    while let Some((&(id, size, extent, minimum), rest)) = remaining.split_first() {
+    while let Some((&(id, size, extent, minimum, _, _, local_min, _), rest)) =
+        remaining.split_first()
+    {
         if extent * (space.max(0.) / requested.max(f64::MIN_POSITIVE)) >= minimum {
             break;
         }
         let node = doc.nodes.get_mut(id).unwrap();
         if extent > minimum + 1e-9 {
-            fit_axis(node, axis, minimum, outset(id));
+            resize_axis(node, axis, local_min);
         } else {
             resize_axis(node, axis, size);
         }
@@ -917,10 +1014,11 @@ fn fit_relative_line(
         remaining = rest;
     }
     let scale = (space.max(0.) / requested.max(f64::MIN_POSITIVE)).min(1.);
-    for &(id, size, extent, minimum) in remaining {
+    for &(id, size, extent, minimum, fixed_part, coeff, local_min, local_max) in remaining {
         let n = doc.nodes.get_mut(id).unwrap();
         if scale < 1. && extent > minimum + 1e-9 {
-            fit_axis(n, axis, extent * scale, outset(id));
+            let target_local = ((extent * scale - fixed_part) / coeff).clamp(local_min, local_max);
+            resize_axis(n, axis, target_local);
         } else {
             resize_axis(n, axis, size);
         }
@@ -1012,10 +1110,18 @@ fn flex<F: TextMetrics>(
 ) -> Result<(), String> {
     let children_before = doc.nodes[id].children.clone();
     let n = &doc.nodes[id];
+    let sketch_stack = crate::interop::is_sketch_stack(doc, n);
+    let sketch_auto_spaced = sketch_stack
+        && matches!(
+            l.justify,
+            Align::SpaceBetween | Align::SpaceAround | Align::SpaceEvenly
+        );
+    let effective_gap = if sketch_auto_spaced { 0. } else { l.gap };
     let axis = usize::from(l.mode == Flow::Vertical);
     let cross = 1 - axis;
     let mut sizing = n.sizing_value();
     let mut relative_axes = [false; 2];
+    let mut has_hidden_flow_children = false;
     let mut ids: Vec<_> = n
         .children
         .iter()
@@ -1023,9 +1129,11 @@ fn flex<F: TextMetrics>(
             let c = &doc.nodes[*id];
             let sizing = c.sizing_value();
             let out_of_flow_mask = c.mask && c.mask_type.as_deref() != Some("shape");
-            let included = !sizing.absolute
-                && !out_of_flow_mask
-                && (c.visible || crate::interop::sketch_reserves_space(doc, c));
+            let eligible = !sizing.absolute && !out_of_flow_mask;
+            let included = eligible && (c.visible || crate::interop::sketch_reserves_space(doc, c));
+            if eligible && !included {
+                has_hidden_flow_children = true;
+            }
             relative_axes[0] |= included && sizing.width == SizeMode::Relative;
             relative_axes[1] |= included && sizing.height == SizeMode::Relative;
             included
@@ -1056,12 +1164,20 @@ fn flex<F: TextMetrics>(
     // this pass. Keep the authored Hug mode on the node: the inspector and
     // Sketch export must still see Hug, and the geometry is identical because
     // `sizing` is the local, resolved view of that axis.
+    // In Sketch Stacks (#4618), a Fit cross-axis with at least one non-Fill
+    // sibling still hugs the non-Fill siblings (and Fill min bounds) before
+    // stretching Fill siblings to match.
     for a in 0..2 {
-        if mode(&sizing, a) == SizeMode::Hug
-            && (ids
+        let has_fill = ids
+            .iter()
+            .any(|id| mode(&doc.nodes[id].sizing_value(), a) == SizeMode::Fill);
+        let sketch_cross_hug_with_non_fill = sketch_stack
+            && a == cross
+            && ids
                 .iter()
-                .any(|id| mode(&doc.nodes[id].sizing_value(), a) == SizeMode::Fill)
-                || (l.wrap && a == axis))
+                .any(|id| mode(&doc.nodes[id].sizing_value(), a) != SizeMode::Fill);
+        if mode(&sizing, a) == SizeMode::Hug
+            && ((has_fill && !sketch_cross_hug_with_non_fill) || (l.wrap && a == axis))
         {
             if a == 0 {
                 sizing.width = SizeMode::Fixed
@@ -1081,9 +1197,13 @@ fn flex<F: TextMetrics>(
         };
         let capacity = (cross_size - pad_start[cross] - pad_end[cross]).max(0.);
         for child in &ids {
-            if let Some((size, _)) =
-                relative_size(&doc.nodes[child], cross, capacity, outset(child))
-            {
+            if let Some((size, _, _)) = relative_size_with_mode(
+                &doc.nodes[child],
+                cross,
+                capacity,
+                outset(child),
+                sketch_stack,
+            ) {
                 resize_axis(doc.nodes.get_mut(child).unwrap(), cross, size);
             }
         }
@@ -1100,18 +1220,20 @@ fn flex<F: TextMetrics>(
         let c = &doc.nodes[&child];
         let border = outset(&child);
         let natural = if mode(&c.sizing_value(), axis) == SizeMode::Fill {
-            limits(c, axis, border).0
+            box_limits(c, axis, border, sketch_stack).0
         } else {
-            relative_size(c, axis, capacity, border)
-                .map_or_else(|| metrics(c, border)[axis + 2], |(_, extent)| extent)
+            relative_size_with_mode(c, axis, capacity, border, sketch_stack).map_or_else(
+                || box_metrics(c, border, sketch_stack)[axis + 2],
+                |(_, extent, _)| extent,
+            )
         };
         let row = lines.last_mut().unwrap();
-        if l.wrap && !row.is_empty() && used + l.gap + natural > capacity + 1e-7 {
+        if l.wrap && !row.is_empty() && used + effective_gap + natural > capacity + 1e-7 {
             lines.push(vec![child]);
             used = natural;
         } else {
             if !row.is_empty() {
-                used += l.gap
+                used += effective_gap
             }
             used += natural;
             row.push(child);
@@ -1121,16 +1243,22 @@ fn flex<F: TextMetrics>(
         .iter()
         .map(|line| {
             line.iter()
-                .map(|c| metrics(&doc.nodes[c], outset(c))[axis + 2])
+                .map(|c| box_metrics(&doc.nodes[c], outset(c), sketch_stack)[axis + 2])
                 .sum::<f64>()
-                + l.gap * line.len().saturating_sub(1) as f64
+                + effective_gap * line.len().saturating_sub(1) as f64
         })
         .fold(0., f64::max);
     // A percentage needs a definite reference. Keep the current container
     // extent on that axis while it has relative children.
     // Hug computes the container's local dimension directly (`resize` clamps to
     // local min/max), never parent-space projected `limits()`.
-    if has_flow_children && mode(&sizing, axis) == SizeMode::Hug && !relative_axes[axis] {
+    // In Sketch Stacks (#4618), hiding all flow children collapses the Fit main
+    // axis down to padding while leaving the cross axis at its current extent.
+    let sketch_all_hidden_main = sketch_stack && !has_flow_children && has_hidden_flow_children;
+    if (has_flow_children || sketch_all_hidden_main)
+        && mode(&sizing, axis) == SizeMode::Hug
+        && !relative_axes[axis]
+    {
         let extent = intrinsic_main + pad_start[axis] + pad_end[axis];
         let p = doc.nodes.get_mut(id).unwrap();
         if axis == 0 {
@@ -1147,16 +1275,25 @@ fn flex<F: TextMetrics>(
     let capacity = (main - pad_start[axis] - pad_end[axis]).max(0.);
     for line in &lines {
         if relative_axes[axis] {
-            fit_relative_line(doc, line, axis, capacity, l.gap, outset);
+            fit_relative_line(doc, line, axis, capacity, effective_gap, outset, sketch_stack);
         }
-        let sizes = fill_sizes(&doc.nodes, line, axis, capacity, l.gap, outset);
+        let sizes = box_fill_sizes(
+            &doc.nodes,
+            line,
+            axis,
+            capacity,
+            effective_gap,
+            outset,
+            sketch_stack,
+        );
         for (child, extent) in line.iter().zip(sizes) {
             if mode(&doc.nodes[child].sizing_value(), axis) == SizeMode::Fill {
-                fit_axis(
+                box_fit_axis(
                     doc.nodes.get_mut(child).unwrap(),
                     axis,
                     extent,
                     outset(child),
+                    sketch_stack,
                 );
             }
         }
@@ -1177,11 +1314,16 @@ fn flex<F: TextMetrics>(
         && mode(&doc.nodes[id].sizing_value(), cross) != SizeMode::Hug
         && !relative_axes[cross]
         && fill_lines.iter().any(|&has_fill| has_fill);
+    let sketch_hug_cross = sketch_stack && mode(&sizing, cross) == SizeMode::Hug;
     let mut line_cross: Vec<f64> = lines
         .iter()
         .enumerate()
         .map(|(row, line)| {
             let row_fills = wrapped_cross_fill && fill_lines[row];
+            let sketch_hug_row_has_non_fill = sketch_hug_cross
+                && line
+                    .iter()
+                    .any(|c| mode(&doc.nodes[c].sizing_value(), cross) != SizeMode::Fill);
             line.iter()
                 .map(|c| {
                     let node = &doc.nodes[c];
@@ -1189,13 +1331,14 @@ fn flex<F: TextMetrics>(
                     let s = node.sizing_value();
                     let cross_mode = mode(&s, cross);
                     let align = s.align_self.unwrap_or(l.align);
-                    if row_fills
+                    if (row_fills
                         && (cross_mode == SizeMode::Fill
-                            || (align == Align::Stretch && cross_mode != SizeMode::Relative))
+                            || (align == Align::Stretch && cross_mode != SizeMode::Relative)))
+                        || (sketch_hug_row_has_non_fill && cross_mode == SizeMode::Fill)
                     {
-                        limits(node, cross, border).0
+                        box_limits(node, cross, border, sketch_stack).0
                     } else {
-                        metrics(node, border)[cross + 2]
+                        box_metrics(node, border, sketch_stack)[cross + 2]
                     }
                 })
                 .fold(0., f64::max)
@@ -1315,16 +1458,22 @@ fn flex<F: TextMetrics>(
     for (row, (line, span)) in lines.iter().zip(line_cross).enumerate() {
         let total = line
             .iter()
-            .map(|c| metrics(&doc.nodes[c], outset(c))[axis + 2])
+            .map(|c| box_metrics(&doc.nodes[c], outset(c), sketch_stack)[axis + 2])
             .sum::<f64>()
-            + l.gap * line.len().saturating_sub(1) as f64;
+            + effective_gap * line.len().saturating_sub(1) as f64;
         let min_extent = line
             .iter()
-            .map(|c| metrics(&doc.nodes[c], outset(c))[axis + 2])
+            .map(|c| box_metrics(&doc.nodes[c], outset(c), sketch_stack)[axis + 2])
             .fold(f64::INFINITY, f64::min)
             .max(0.);
-        let (offset, gap) =
-            distribution(l.justify, capacity - total, line.len(), l.gap, min_extent);
+        let (offset, gap) = distribution_for_stack(
+            l.justify,
+            capacity - total,
+            line.len(),
+            effective_gap,
+            min_extent,
+            sketch_stack,
+        );
         let mut cursor = pad_start[axis] + offset;
         for child in line {
             let c = doc.nodes.get_mut(child).unwrap();
@@ -1335,20 +1484,25 @@ fn flex<F: TextMetrics>(
             if cross_mode == SizeMode::Fill
                 || (align == Align::Stretch && cross_mode != SizeMode::Relative)
             {
-                fit_axis(c, cross, span, border)
+                box_fit_axis(c, cross, span, border, sketch_stack)
             }
-            let m = metrics(c, border);
+            let m = box_metrics(c, border, sketch_stack);
             let shift = match baselines.get(child.as_str()) {
                 Some(distance) => row_baselines[row] - distance,
                 None if bottom_baselines.contains_key(child.as_str()) => {
                     row_baselines[row] - m[cross + 2]
                 }
+                None if sketch_stack => match align {
+                    Align::Center | Align::UnsafeCenter => (span - m[cross + 2]) / 2.,
+                    Align::End | Align::UnsafeEnd => span - m[cross + 2],
+                    _ => align.offset(span - m[cross + 2]),
+                },
                 None => align.offset(span - m[cross + 2]),
             };
             let mut p = [0., 0.];
             p[axis] = cursor;
             p[cross] = cross_cursor + shift;
-            place(c, p[0], p[1], border);
+            box_place(c, p[0], p[1], border, sketch_stack);
             cursor += m[axis + 2] + gap;
         }
         cross_cursor += span + effective_line_gap;
@@ -1446,33 +1600,71 @@ fn constrained_axis(
     new: f64,
     opcode: ConstraintOpcode,
     legacy_bits: Option<u8>,
-    relative: Option<f64>,
+    relative: Option<(f64, f64, f64)>,
 ) -> (f64, f64) {
     let Some(mode) = opcode.anchor_mode() else {
         return (position, size);
     };
-    if let Some(extent) = relative {
-        // Relative size used to follow the imported Scale anchor and move the
-        // pinned edge. Bits 3 and 6 keep that edge and only adopt the new extent.
-        if let Some(bits) = legacy_bits.filter(|bits| matches!(bits, 3 | 6))
-            && let Ok(geometry) =
-                crate::sketch::pin_flexible_edge(position, size, old, new, extent, bits)
-        {
-            return geometry;
-        }
-        let start = match mode {
-            Anchor::Start => position,
-            Anchor::Center => position + (new - old + size - extent) / 2.,
-            Anchor::End => position + new - old + size - extent,
-            Anchor::Scale => {
-                constraint_projection::proportional_map(position + size / 2., old, new)
-                    - extent / 2.
+    if let Some((extent, min, max)) = relative {
+        // Official Sketch 2026.4.2 modern Frame Pin + Relative semantics (#4619):
+        // - Pin.All (Stretch): pinning both margins overrides Relative sizing.
+        // - Pin.Min (Start) / Pin.Max (End): keep the pinned margin fixed and
+        //   scale size proportionally to the remaining unpinned parent span
+        //   `(new - margin) / (old - margin)` when the parent resizes.
+        // - Pin.None (Scale): scale center and size proportionally with parent.
+        match mode {
+            Anchor::Stretch => {
+                return (position, (size + new - old).clamp(min, max));
             }
-            // An explicit Relative % owns the extent; Stretch must not pull it
-            // back to two-margin sizing. Keep the left/top pin.
-            Anchor::Stretch => position,
-        };
-        return (start, extent);
+            Anchor::Start => {
+                if (old - new).abs() > 1e-9 {
+                    let old_avail = old - position;
+                    let new_avail = new - position;
+                    let next = if old_avail > 1e-6 && new_avail > 0. {
+                        (size * new_avail / old_avail).clamp(min, max)
+                    } else if old_avail > 1e-6 {
+                        min
+                    } else {
+                        extent
+                    };
+                    return (position, next);
+                }
+                return (position, extent);
+            }
+            Anchor::End => {
+                let trailing = old - (position + size);
+                if (old - new).abs() > 1e-9 {
+                    let old_avail = old - trailing;
+                    let new_avail = new - trailing;
+                    let next = if old_avail > 1e-6 && new_avail > 0. {
+                        (size * new_avail / old_avail).clamp(min, max)
+                    } else if old_avail > 1e-6 {
+                        min
+                    } else {
+                        extent
+                    };
+                    return (new - trailing - next, next);
+                }
+                return (new - trailing - extent, extent);
+            }
+            Anchor::Center => {
+                return (position + (new - old + size - extent) / 2., extent);
+            }
+            Anchor::Scale => {
+                if let Some(bits) = legacy_bits.filter(|bits| matches!(bits, 3 | 6))
+                    && let Ok(geometry) =
+                        crate::sketch::pin_flexible_edge(position, size, old, new, extent, bits)
+                {
+                    return geometry;
+                }
+                let start = constraint_projection::proportional_map(
+                    position + size / 2.,
+                    old,
+                    new,
+                ) - extent / 2.;
+                return (start, extent);
+            }
+        }
     }
     if old != new
         && let Some(bits) = legacy_bits
@@ -2081,15 +2273,19 @@ fn constrain(
         };
         let n = doc.nodes.get_mut(&id).unwrap();
         let [relative_width, relative_height] = if relative_in_frame {
-            [
-                relative_size(n, 0, w, [0.; 4]).map(|(size, _)| size),
-                relative_size(n, 1, h, [0.; 4]).map(|(size, _)| size),
-            ]
+            let s = n.sizing_ref();
+            let rw = relative_size(n, 0, w, [0.; 4]).map(|(size, _)| (size, s.min_width, s.max_width));
+            let rh = relative_size(n, 1, h, [0.; 4]).map(|(size, _)| (size, s.min_height, s.max_height));
+            [rw, rh]
         } else {
             [None; 2]
         };
         if let Some(mut c) = n.constraints.clone() {
             if !in_flow {
+                let ref_w = c.reference_width.unwrap_or(w);
+                let ref_h = c.reference_height.unwrap_or(h);
+                let resized_x = (ref_w - w).abs() > 1e-9;
+                let resized_y = (ref_h - h).abs() > 1e-9;
                 let horizontal = ConstraintOpcode::from_anchor(0, c.horizontal);
                 let vertical = ConstraintOpcode::from_anchor(1, c.vertical);
                 // A 90°/270° rotated layer maps local Y onto parent X and local X
@@ -2104,7 +2300,7 @@ fn constrain(
                     let (nx, new_visual_w) = constrained_axis(
                         min_x,
                         visual_w,
-                        c.reference_width.unwrap_or(w),
+                        ref_w,
                         w,
                         horizontal,
                         legacy_x,
@@ -2113,7 +2309,7 @@ fn constrain(
                     let (ny, new_visual_h) = constrained_axis(
                         min_y,
                         visual_h,
-                        c.reference_height.unwrap_or(h),
+                        ref_h,
                         h,
                         vertical,
                         legacy_y,
@@ -2149,13 +2345,29 @@ fn constrain(
                             );
                         }
                     }
+                    if let Some(sizing) = n.sizing.as_mut() {
+                        if resized_x
+                            && relative_width.is_some()
+                            && matches!(c.horizontal, Anchor::Start | Anchor::End | Anchor::Stretch)
+                            && w > 0.
+                        {
+                            sizing.width_ratio = Some((new_visual_w / w).clamp(0., MAX_RELATIVE_RATIO));
+                        }
+                        if resized_y
+                            && relative_height.is_some()
+                            && matches!(c.vertical, Anchor::Start | Anchor::End | Anchor::Stretch)
+                            && h > 0.
+                        {
+                            sizing.height_ratio = Some((new_visual_h / h).clamp(0., MAX_RELATIVE_RATIO));
+                        }
+                    }
                 } else if let Some((frame, rotation, flip)) = rigid_frame {
                     // Rotation and flips are around the frame center. Scaling the
                     // baked translation moves the pinned edge with the whole axis.
                     let (x, nw) = constrained_axis(
                         frame[0],
                         frame[2],
-                        c.reference_width.unwrap_or(w),
+                        ref_w,
                         w,
                         horizontal,
                         legacy_x,
@@ -2164,7 +2376,7 @@ fn constrain(
                     let (y, nh) = constrained_axis(
                         frame[1],
                         frame[3],
-                        c.reference_height.unwrap_or(h),
+                        ref_h,
                         h,
                         vertical,
                         legacy_y,
@@ -2194,11 +2406,27 @@ fn constrain(
                             );
                         }
                     }
+                    if let Some(sizing) = n.sizing.as_mut() {
+                        if resized_x
+                            && relative_width.is_some()
+                            && matches!(c.horizontal, Anchor::Start | Anchor::End | Anchor::Stretch)
+                            && w > 0.
+                        {
+                            sizing.width_ratio = Some((n.width / w).clamp(0., MAX_RELATIVE_RATIO));
+                        }
+                        if resized_y
+                            && relative_height.is_some()
+                            && matches!(c.vertical, Anchor::Start | Anchor::End | Anchor::Stretch)
+                            && h > 0.
+                        {
+                            sizing.height_ratio = Some((n.height / h).clamp(0., MAX_RELATIVE_RATIO));
+                        }
+                    }
                 } else {
                     let (x, nw) = constrained_axis(
                         n.transform.0[4],
                         n.width,
-                        c.reference_width.unwrap_or(w),
+                        ref_w,
                         w,
                         horizontal,
                         legacy_x,
@@ -2207,7 +2435,7 @@ fn constrain(
                     let (y, nh) = constrained_axis(
                         n.transform.0[5],
                         n.height,
-                        c.reference_height.unwrap_or(h),
+                        ref_h,
                         h,
                         vertical,
                         legacy_y,
@@ -2216,6 +2444,22 @@ fn constrain(
                     n.transform.0[4] = x;
                     n.transform.0[5] = y;
                     resize(n, nw, nh);
+                    if let Some(sizing) = n.sizing.as_mut() {
+                        if resized_x
+                            && relative_width.is_some()
+                            && matches!(c.horizontal, Anchor::Start | Anchor::End | Anchor::Stretch)
+                            && w > 0.
+                        {
+                            sizing.width_ratio = Some((n.width / w).clamp(0., MAX_RELATIVE_RATIO));
+                        }
+                        if resized_y
+                            && relative_height.is_some()
+                            && matches!(c.vertical, Anchor::Start | Anchor::End | Anchor::Stretch)
+                            && h > 0.
+                        {
+                            sizing.height_ratio = Some((n.height / h).clamp(0., MAX_RELATIVE_RATIO));
+                        }
+                    }
                 }
             }
             c.reference_width = Some(w);
@@ -2224,8 +2468,8 @@ fn constrain(
         } else if relative_width.is_some() || relative_height.is_some() {
             resize(
                 n,
-                relative_width.unwrap_or(n.width),
-                relative_height.unwrap_or(n.height),
+                relative_width.map_or(n.width, |(size, _, _)| size),
+                relative_height.map_or(n.height, |(size, _, _)| size),
             );
         }
     }

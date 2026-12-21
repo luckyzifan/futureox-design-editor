@@ -1352,6 +1352,7 @@ fn is_sketch_layout_receipt_key(key: &str) -> bool {
         crate::sketch_smart_layout::MODEL_BINDING
             | "sketchLegacyConstraints"
             | "sketchFixedUnpinnedAxes"
+            | "sketchStack"
             | "sketchModernLayout"
             | "sketchSourceTransform"
     )

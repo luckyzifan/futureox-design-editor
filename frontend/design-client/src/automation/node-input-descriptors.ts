@@ -76,7 +76,7 @@ export const gridLayoutInputs = {
 }
 export const gridSizingInputs = {
   columnStart: integer(1, 64), rowStart: integer(1, 256),
-  widthRatio: unit, heightRatio: unit,
+  widthRatio: num(0, 100), heightRatio: num(0, 100),
   justifySelf: { anyOf: [align, { type: 'null' }] },
 }
 const curve:Schema={anyOf:[en('close'),...Object.entries({move:2,line:2,quad:4,cubic:6}).map(([key,length])=>obj({[key]:tuple(num(),length)},[key]))]}

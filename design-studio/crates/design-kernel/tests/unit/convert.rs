@@ -4260,8 +4260,8 @@ fn sketch_2026_stack_item_alignment_and_size_bounds_round_trip() {
     .unwrap();
     let child = &exported["layers"][0]["layers"][0];
     assert_eq!(child["flexItem"]["alignSelf"], json!(1));
-    assert_eq!(child["minSize"]["width"], json!(80.));
-    assert_eq!(child["maxSize"]["width"], json!(240.));
+    assert_eq!(child["minSize"], json!("{80, 0}"));
+    assert_eq!(child["maxSize"], json!("{240, 0}"));
 
     let back = import_sketch(&bytes).unwrap();
     let sizing = back.nodes["child"]

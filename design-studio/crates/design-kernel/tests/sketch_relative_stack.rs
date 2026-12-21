@@ -106,8 +106,15 @@ fn sketch_round_trip_persists_relative_modes_and_fd_admission_checks_ratios() {
     doc.schema_version = 28;
     assert!(doc.validate().is_err());
     doc.schema_version = 29;
+    // Sketch 2026.4.2 permits >100% relative sizing (up to MAX_RELATIVE_RATIO = 100.0) (#4618).
     let sizing = doc.nodes.get_mut("half").unwrap().sizing.as_mut().unwrap();
-    sizing.width_ratio = Some(1.01);
+    sizing.width_ratio = Some(1.5);
+    assert!(doc.validate().is_ok());
+    let sizing = doc.nodes.get_mut("half").unwrap().sizing.as_mut().unwrap();
+    sizing.width_ratio = Some(100.01);
+    assert!(doc.validate().is_err());
+    let sizing = doc.nodes.get_mut("half").unwrap().sizing.as_mut().unwrap();
+    sizing.width_ratio = Some(-0.01);
     assert!(doc.validate().is_err());
     let sizing = doc.nodes.get_mut("half").unwrap().sizing.as_mut().unwrap();
     sizing.width = SizeMode::Fixed;

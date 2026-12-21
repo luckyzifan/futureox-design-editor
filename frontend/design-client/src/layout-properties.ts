@@ -4,12 +4,20 @@ export function safeAlignment<T extends string>(value: T) {
   return value === 'unsafe-center' ? 'center' : value === 'unsafe-end' ? 'end' : value
 }
 
+export function sketchAlignment<T extends string>(value: T) {
+  return value === 'center' ? 'unsafe-center' : value === 'end' ? 'unsafe-end' : value
+}
+
 export function setLayoutProperties(node: DesignNode, patch: Partial<AutoLayout>, sketch: boolean) {
   const layout = { ...defaultLayout(), ...node.layout, ...patch }
   if (layout.mode !== 'horizontal' && layout.align === 'baseline') layout.align = 'start'
   if (sketch) {
-    layout.justify = safeAlignment(layout.justify)
-    layout.align = safeAlignment(layout.align)
+    // Official Sketch 2026.4.2 uses signed overflow for Center and End (#4616).
+    layout.justify = sketchAlignment(layout.justify) as AutoLayout['justify']
+    layout.align = sketchAlignment(layout.align) as AutoLayout['align']
+    if (layout.mode === 'horizontal' || layout.mode === 'vertical') {
+      node.bindings = { ...node.bindings, sketchStack: 'true' }
+    }
   }
   node.layout = layout
 }

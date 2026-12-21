@@ -245,8 +245,9 @@ fn relative_sizing_keeps_a_single_pinned_edge() {
         },
         &fonts,
     );
-    // Flexible size follows the parent. The pinned start edges stay at 20 and 30.
-    assert_box(&leading, "child", [20., 30., 80., 17.5]);
+    // Sketch 2026.4.2 Pin.Min + Relative scales proportionally to the remaining
+    // unpinned space: 40 * (200 - 20) / (100 - 20) = 90, 10 * (140 - 30) / (80 - 30) = 22 (#4619).
+    assert_box(&leading, "child", [20., 30., 90., 22.]);
     assert_eq!(
         export_sketch_layer_fields(&leading, "child").unwrap()["resizingConstraint"],
         27
@@ -263,7 +264,7 @@ fn relative_sizing_keeps_a_single_pinned_edge() {
         },
         &fonts,
     );
-    assert_box(&trailing, "child", [80., 82.5, 80., 17.5]);
+    assert_box(&trailing, "child", [53.33333333333334, 75., 106.66666666666666, 25.]);
     assert_eq!(
         export_sketch_layer_fields(&trailing, "child").unwrap()["resizingConstraint"],
         54
@@ -380,7 +381,7 @@ fn modern_frame_relative_size_keeps_the_archived_pins_and_round_trips() {
         width: 200.,
         height: 140.,
     };
-    for (pins, expected) in [(1, [20., 30., 80., 17.5]), (0, [40., 52.5, 80., 17.5])] {
+    for (pins, expected) in [(1, [20., 30., 90., 22.]), (0, [40., 52.5, 80., 17.5])] {
         let archive = modern_frame(json!({
             "_class": "rectangle", "do_objectID": "child", "name": "Child",
             "frame": {"x": 20, "y": 30, "width": 40, "height": 10},
@@ -439,7 +440,7 @@ fn unchanged_modeled_pins_keep_the_archived_mixed_legacy_mask() {
         },
         &fonts,
     );
-    assert_box(&doc, "child", [20., 30., 80., 17.5]);
+    assert_box(&doc, "child", [20., 30., 90., 22.]);
 
     let fields = export_sketch_layer_fields(&doc, "child").unwrap();
     assert_eq!(fields["resizingConstraint"], 27);
@@ -759,11 +760,12 @@ fn resized_native_symbol_reflows_its_fixed_master_child() {
         },
         &font,
     );
-    assert_box(&responsive, "instance", [5., 5., 280., 140.]);
+    let expected_w = 200. * (700. - 5.) / (500. - 5.);
+    assert_box(&responsive, "instance", [5., 5., expected_w, 140.]);
     assert_box(
         &responsive,
         &responsive.nodes["instance"].children[0],
-        [92., 56.25, 40., 10.],
+        [40. * (expected_w / 100.) - 20., 56.25, 40., 10.],
     );
 
     relative_source["layers"][1]["rotation"] = json!(17.);
@@ -1000,7 +1002,7 @@ fn rotated_and_flipped_one_edge_pins_keep_the_frame_edge() {
                 "horizontalPins": 1, "verticalPins": 1,
                 "horizontalSizing": 3, "verticalSizing": 3,
             }),
-            [20., 30., 80., 17.5],
+            [20., 30., 90., 22.],
         ),
         (
             54,
@@ -1010,7 +1012,7 @@ fn rotated_and_flipped_one_edge_pins_keep_the_frame_edge() {
                 "horizontalPins": 4, "verticalPins": 4,
                 "horizontalSizing": 3, "verticalSizing": 3,
             }),
-            [80., 82.5, 80., 17.5],
+            [53.33333333333334, 75., 106.66666666666666, 25.],
         ),
     ] {
         let mut document = import_sketch_report(&placed_frame(child(mask, rotation, flip, extra)))
