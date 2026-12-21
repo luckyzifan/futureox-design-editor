@@ -2689,6 +2689,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         write: (id, key, value) => write(id, key, value),
       })
       if (sketchFill.handled) return sketchFill.value
+      if (op === 'readSketchTextSharedStyle') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const key = shortText(body.id, 'id', 80)
+        const doc = stagedView().document
+        const layer = Object.hasOwn(doc.nodes, key) ? doc.nodes[key] : undefined
+        const id = layer?.kind === 'text' ? layer.styleRefs?.textStyle : undefined
+        const styles = doc.designSystem?.styles
+        const style = id && styles && Object.hasOwn(styles, id) ? styles[id] : undefined
+        if (!id || style?.kind !== 'text') return null
+        return { id, name: style.name, styleType: 'Text' }
+      }
       if (op === 'readSketchTextFragments') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)
