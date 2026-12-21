@@ -36,6 +36,7 @@ import { applyWholeTextStyle, styleTextRange, wholeTextCase } from './text'
 import { sourceFonts, sourceNameResolved, storeRemappedSourceFonts, unmatchedSourceFontRequests } from './font-matching'
 import { beginSharedStyleEdit, beginTextRunsEdit, detachEditedTextRuns, detachEditedTextStyle } from './inspector-style-edit'
 import { parseEmbeddedFontVariations } from './font-fvar'
+import { validOpenTypeFeature } from './opentype-features'
 
 /** Comma-separated draft -> string[]; empty items drop at save time only. */
 export function parseCommaList(text: string) {
@@ -47,7 +48,9 @@ export { unmatchedSourceFonts as unmatchedSketchFonts } from './font-matching'
 export function featuresIssue(items: string[], locale: 'zh-CN' | 'en' = 'zh-CN') {
   if (items.length > 16) return translateProperty('特性最多 16 项', locale)
   const long = items.find((item) => item.length > 32)
-  return long ? (locale === 'en' ? `Feature ${long} exceeds 32 characters` : `特性 ${long} 超过 32 字符`) : ''
+  if (long) return locale === 'en' ? `Feature ${long} exceeds 32 characters` : `特性 ${long} 超过 32 字符`
+  const invalid = items.find((item) => !validOpenTypeFeature(item))
+  return invalid ? `${translateProperty('OpenType 特性格式无效', locale)}: ${invalid}` : ''
 }
 /** Fallback ids must resolve like fontId: "default" or a document font. */
 export function fallbacksIssue(items: string[], fonts: Record<string, unknown> | undefined, locale: 'zh-CN' | 'en' = 'zh-CN') {
@@ -665,7 +668,6 @@ export function TextStylePanel({
                       ...defaultSizing(),
                       ...n.sizing,
                       width: n.sizing?.width === 'fill' ? 'fill' : 'fixed',
-                      height: n.sizing?.height === 'fill' ? 'fill' : 'fixed',
                     }
                   }
                   if (styleEdit) detachEditedTextStyle(n, styleEdit, false)

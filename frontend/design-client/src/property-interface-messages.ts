@@ -524,6 +524,8 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "左右拉伸": "Left and right",
   "间距": "Gap",
   "特性最多 16 项": "At most 16 features",
+  "OpenType 特性格式无效": "Invalid OpenType feature syntax",
+  "本机字体": "Local fonts",
   "后备字体最多 16 项": "At most 16 fallback fonts",
   "变体轴最多 16 项": "At most 16 variation axes",
   "wght 由字重字段控制": "wght is controlled by the font weight field",

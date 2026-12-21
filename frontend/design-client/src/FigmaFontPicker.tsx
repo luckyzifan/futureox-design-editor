@@ -102,7 +102,7 @@ export function useHostLocalFonts(autoLoadDesktop = false): LocalFontItem[] {
       return
     }
     const task = Promise.resolve()
-      .then(() => native.list())
+      .then(() => listAllDesktopFonts(native))
       .then((result) => {
         if (result.status === 'ok') {
           nativeCatalogCache.set(native, result.fonts)
