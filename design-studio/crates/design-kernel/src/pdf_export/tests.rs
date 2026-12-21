@@ -1761,7 +1761,9 @@ fn pdf_export_reflects_leading_trim_hanging_punctuation_and_hanging_list() {
     );
     let plain_node: Node = serde_json::from_value(plain_n.clone()).unwrap();
     let trimmed_node: Node = serde_json::from_value(trimmed_n.clone()).unwrap();
-    let plain_layout = fonts.node_layout(&plain_node, Some(plain_node.width)).unwrap();
+    let plain_layout = fonts
+        .node_layout(&plain_node, Some(plain_node.width))
+        .unwrap();
     let trimmed_layout = fonts
         .node_layout(&trimmed_node, Some(trimmed_node.width))
         .unwrap();
@@ -1786,7 +1788,9 @@ fn pdf_export_reflects_leading_trim_hanging_punctuation_and_hanging_list() {
         json!({"textStyle": {"list": "bullet", "hangingList": true}}),
     );
     let list_node: Node = serde_json::from_value(list_n.clone()).unwrap();
-    let list_layout = fonts.node_layout(&list_node, Some(list_node.width)).unwrap();
+    let list_layout = fonts
+        .node_layout(&list_node, Some(list_node.width))
+        .unwrap();
     assert!(list_layout.list_markers[0].x < -1.0);
     assert!(list_layout.glyphs[0].x.abs() < 1e-6);
     let mut list_engine = Engine::new();
@@ -1931,7 +1935,9 @@ fn r5_4574_pdf_export_fill_rule_isolation_sibling_strokes_and_p3_image() {
         "pages": [{"id": "p", "name": "page", "children": ["box"], "background": "#ffffff"}],
         "nodes": { "box": stroke_box }
     });
-    stroke_engine.load_document(&stroke_doc.to_string()).unwrap();
+    stroke_engine
+        .load_document(&stroke_doc.to_string())
+        .unwrap();
     let stroke_pdf = stroke_engine.export_pdf_vector(&opts).unwrap();
     assert_xref_offsets(&stroke_pdf);
     let stroke_stream = content_stream(&stroke_pdf);
@@ -1988,28 +1994,27 @@ fn issue_4680_multipage_pdf_book_subsets_truetype_font_with_tounicode_and_widths
         }
     });
     engine.load_document(&doc.to_string()).unwrap();
-    let pages: Vec<crate::pdf_export::PdfBookPageSpec> = [
-        ("f1", 0.0),
-        ("f2", 240.0),
-        ("f3", 480.0),
-        ("f4", 720.0),
-    ]
-    .into_iter()
-    .map(|(id, origin_x)| crate::pdf_export::PdfBookPageSpec {
-        page_id: "p1".into(),
-        node_ids: vec![id.into()],
-        origin_x,
-        origin_y: 0.0,
-        width: 200.0,
-        height: 120.0,
-        background: Some("#ffffff".into()),
-        raster_png_data_uri: None,
-        world_to_page: None,
-    })
-    .collect();
+    let pages: Vec<crate::pdf_export::PdfBookPageSpec> =
+        [("f1", 0.0), ("f2", 240.0), ("f3", 480.0), ("f4", 720.0)]
+            .into_iter()
+            .map(|(id, origin_x)| crate::pdf_export::PdfBookPageSpec {
+                page_id: "p1".into(),
+                node_ids: vec![id.into()],
+                origin_x,
+                origin_y: 0.0,
+                width: 200.0,
+                height: 120.0,
+                background: Some("#ffffff".into()),
+                raster_png_data_uri: None,
+                world_to_page: None,
+            })
+            .collect();
     let pdf = engine.export_pdf_vector_pages(&pages).unwrap();
     let pdf_again = engine.export_pdf_vector_pages(&pages).unwrap();
-    assert_eq!(pdf, pdf_again, "subsetted PDF book output must be deterministic");
+    assert_eq!(
+        pdf, pdf_again,
+        "subsetted PDF book output must be deterministic"
+    );
     assert_xref_offsets(&pdf);
     assert!(
         pdf.len() < 100_000,

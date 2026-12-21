@@ -172,9 +172,9 @@ pub mod navigation_image;
 mod navigation_image;
 #[cfg(feature = "pdf-interop")]
 pub mod pdf_export;
-pub(crate) mod pdf_subset;
 #[cfg(feature = "pdf-interop")]
 pub mod pdf_import;
+pub(crate) mod pdf_subset;
 pub mod preparation;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod prepare_bin;

@@ -312,8 +312,8 @@ pub(crate) fn subset_truetype(
     if loca.len() < (usize::from(orig_num_glyphs) + 1) * loca_entry_size {
         return None;
     }
-    let min_hmtx_len = usize::from(orig_num_hmetrics) * 4
-        + usize::from(orig_num_glyphs - orig_num_hmetrics) * 2;
+    let min_hmtx_len =
+        usize::from(orig_num_hmetrics) * 4 + usize::from(orig_num_glyphs - orig_num_hmetrics) * 2;
     if hmtx.len() < min_hmtx_len {
         return None;
     }
@@ -444,10 +444,7 @@ pub(crate) fn subset_truetype(
     let range_shift = count * 16 - search_range;
 
     let header_and_dir_len = 12 + usize::from(count) * 16;
-    let total_table_bytes: usize = out_tables
-        .values()
-        .map(|data| (data.len() + 3) & !3)
-        .sum();
+    let total_table_bytes: usize = out_tables.values().map(|data| (data.len() + 3) & !3).sum();
     let mut out = Vec::with_capacity(header_and_dir_len + total_table_bytes);
     out.extend_from_slice(&SFNT_TRUETYPE_1.to_be_bytes());
     out.extend_from_slice(&count.to_be_bytes());
@@ -576,8 +573,22 @@ mod tests {
 
     #[test]
     fn subset_rejects_non_truetype_safely() {
-        assert!(subset_truetype(b"OTTO\x00\x00\x00\x00\x00\x00\x00\x00", &BTreeSet::new(), &BTreeMap::new()).is_none());
-        assert!(subset_truetype(b"ttcf\x00\x01\x00\x00\x00\x00\x00\x00", &BTreeSet::new(), &BTreeMap::new()).is_none());
+        assert!(
+            subset_truetype(
+                b"OTTO\x00\x00\x00\x00\x00\x00\x00\x00",
+                &BTreeSet::new(),
+                &BTreeMap::new()
+            )
+            .is_none()
+        );
+        assert!(
+            subset_truetype(
+                b"ttcf\x00\x01\x00\x00\x00\x00\x00\x00",
+                &BTreeSet::new(),
+                &BTreeMap::new()
+            )
+            .is_none()
+        );
         assert!(subset_truetype(b"short", &BTreeSet::new(), &BTreeMap::new()).is_none());
     }
 }

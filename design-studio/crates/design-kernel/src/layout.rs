@@ -91,8 +91,12 @@ pub enum GridTrackBase {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GridTrack {
-    Fixed { value: f64 },
-    Flex { value: f64 },
+    Fixed {
+        value: f64,
+    },
+    Flex {
+        value: f64,
+    },
     Hug,
     MinMax {
         base: GridTrackBase,
@@ -986,8 +990,7 @@ fn first_text_baseline_local<F: TextMetrics>(
         return Ok(Some(baseline));
     }
     if depth >= 16
-        || (node.instance.is_none()
-            && !matches!(node.kind.as_str(), "frame" | "group" | "section"))
+        || (node.instance.is_none() && !matches!(node.kind.as_str(), "frame" | "group" | "section"))
     {
         return Ok(None);
     }
@@ -1946,8 +1949,8 @@ fn independently_resized_symbol_instance(
     let Some(master) = doc.nodes.get(&instance.component_id) else {
         return false;
     };
-    let size_differs = (node.width - master.width).abs() > 1e-6
-        || (node.height - master.height).abs() > 1e-6;
+    let size_differs =
+        (node.width - master.width).abs() > 1e-6 || (node.height - master.height).abs() > 1e-6;
     if !size_differs {
         return false;
     }
@@ -1967,8 +1970,8 @@ fn independently_resized_symbol_instance(
             .overrides
             .get("$root")
             .is_some_and(|f| f.contains_key("width") || f.contains_key("height"));
-        let has_child_overrides = instance.overrides.keys().any(|k| k != "$root")
-            || !instance.property_values.is_empty();
+        let has_child_overrides =
+            instance.overrides.keys().any(|k| k != "$root") || !instance.property_values.is_empty();
         if !cross_differs
             && !explicit_root_size
             && has_child_overrides
@@ -3049,16 +3052,32 @@ mod grid_read_scope_tests {
         // Row 0 has c1 (h=30) -> min 80; Row 1 has c3 (h=200) -> max 120.
         let c1 = &doc.nodes["c1"];
         // c1 in col 0 (x=0, w=150) with justifySelf=end -> x = 150 - 40 = 110; row 0 (y=0, h=80) with alignSelf=center -> y = 25.
-        assert!((c1.transform.0[4] - 110.0).abs() < 1e-6, "c1.x={}", c1.transform.0[4]);
-        assert!((c1.transform.0[5] - 25.0).abs() < 1e-6, "c1.y={}", c1.transform.0[5]);
+        assert!(
+            (c1.transform.0[4] - 110.0).abs() < 1e-6,
+            "c1.x={}",
+            c1.transform.0[4]
+        );
+        assert!(
+            (c1.transform.0[5] - 25.0).abs() < 1e-6,
+            "c1.y={}",
+            c1.transform.0[5]
+        );
 
         let c2 = &doc.nodes["c2"];
         // c2 in col 1 (x=160, w=90) with justifySelf=center -> x = 160 + (90-30)/2 = 190, width stays 30 (not stretched!).
         // alignSelf=stretch -> height stretches to row 0 height 80!
         assert!((c2.width - 30.0).abs() < 1e-6, "c2.width={}", c2.width);
         assert!((c2.height - 80.0).abs() < 1e-6, "c2.height={}", c2.height);
-        assert!((c2.transform.0[4] - 190.0).abs() < 1e-6, "c2.x={}", c2.transform.0[4]);
-        assert!((c2.transform.0[5] - 0.0).abs() < 1e-6, "c2.y={}", c2.transform.0[5]);
+        assert!(
+            (c2.transform.0[4] - 190.0).abs() < 1e-6,
+            "c2.x={}",
+            c2.transform.0[4]
+        );
+        assert!(
+            (c2.transform.0[5] - 0.0).abs() < 1e-6,
+            "c2.y={}",
+            c2.transform.0[5]
+        );
 
         let c3 = &doc.nodes["c3"];
         // Row 1 starts at y = 80 + 10 = 90, height clamped to max 120; safe End clamps free space to 0.
@@ -3166,13 +3185,26 @@ mod grid_read_scope_tests {
         .unwrap();
         resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
         let child = &doc.nodes["child"];
-        assert!((child.width - 80.).abs() < 1e-6, "minWidth must clamp child.width to 80");
+        assert!(
+            (child.width - 80.).abs() < 1e-6,
+            "minWidth must clamp child.width to 80"
+        );
         let visual_min_x = child.transform.0[4] + (child.transform.0[0] * child.width).min(0.);
-        assert!((visual_min_x - 20.).abs() < 1e-4, "flipped child must stay visually pinned at x=20, got {visual_min_x}");
+        assert!(
+            (visual_min_x - 20.).abs() < 1e-4,
+            "flipped child must stay visually pinned at x=20, got {visual_min_x}"
+        );
 
         let gchild = &doc.nodes["gchild"];
-        assert!((gchild.width - 80.).abs() < 1e-6, "group member minWidth must clamp to 80");
-        let g_visual_min_x = 10. + gchild.transform.0[4] + (gchild.transform.0[0] * gchild.width).min(0.);
-        assert!((g_visual_min_x - 20.).abs() < 1e-4, "flipped group member must stay visually pinned at x=20, got {g_visual_min_x}");
+        assert!(
+            (gchild.width - 80.).abs() < 1e-6,
+            "group member minWidth must clamp to 80"
+        );
+        let g_visual_min_x =
+            10. + gchild.transform.0[4] + (gchild.transform.0[0] * gchild.width).min(0.);
+        assert!(
+            (g_visual_min_x - 20.).abs() < 1e-4,
+            "flipped group member must stay visually pinned at x=20, got {g_visual_min_x}"
+        );
     }
 }

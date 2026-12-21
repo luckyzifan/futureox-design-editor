@@ -936,10 +936,9 @@ fn subtree_has_non_normal_blend(doc: &Document, node: &Node, depth: usize) -> bo
             .fills
             .iter()
             .any(|p| p.visible && p.opacity > 0. && p.blend != "normal")
-            || child
-                .strokes
-                .iter()
-                .any(|s| crate::individual_stroke::stroke_has_ink(child, s) && s.paint.blend != "normal")
+            || child.strokes.iter().any(|s| {
+                crate::individual_stroke::stroke_has_ink(child, s) && s.paint.blend != "normal"
+            })
         {
             return true;
         }
@@ -2425,7 +2424,8 @@ impl Pdf {
         }
         debug_assert_eq!(self.first_resource_object, 3 + 2 * pages.len());
         for record in &self.font_records {
-            let used_gids: std::collections::BTreeSet<u16> = record.widths.keys().copied().collect();
+            let used_gids: std::collections::BTreeSet<u16> =
+                record.widths.keys().copied().collect();
             let subset = (!record.cff)
                 .then(|| {
                     crate::pdf_subset::subset_truetype(
@@ -2436,7 +2436,10 @@ impl Pdf {
                 })
                 .flatten();
             let (embed_bytes, font_name): (&[u8], String) = match subset.as_ref() {
-                Some(sub) => (sub.bytes.as_slice(), format!("{}+{}", sub.tag_str(), record.base)),
+                Some(sub) => (
+                    sub.bytes.as_slice(),
+                    format!("{}+{}", sub.tag_str(), record.base),
+                ),
                 None => (record.raw_bytes.as_slice(), record.base.clone()),
             };
             let compressed = miniz_oxide::deflate::compress_to_vec_zlib(embed_bytes, 6);
@@ -2475,8 +2478,7 @@ impl Pdf {
                 descriptor.into_bytes();
             let type0 = format!(
                 "<< /Type/Font/Subtype/Type0/BaseFont/{font_name}/Encoding/Identity-H/DescendantFonts [{} 0 R]/ToUnicode {} 0 R >>",
-                record.descendant_number,
-                record.to_unicode_number,
+                record.descendant_number, record.to_unicode_number,
             );
             self.objects[record.type0_number - self.first_resource_object] = type0.into_bytes();
 

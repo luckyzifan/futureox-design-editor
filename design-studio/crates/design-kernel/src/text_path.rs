@@ -233,9 +233,17 @@ mod tests {
             (caret.y - (50.0 - ascent)).abs() < 1e-6,
             "horizontal path caret y is the glyph top above baseline 50: {caret:?}"
         );
-        assert!(caret.y < 40.0, "caret must not sit on/below the path baseline: {caret:?}");
+        assert!(
+            caret.y < 40.0,
+            "caret must not sit on/below the path baseline: {caret:?}"
+        );
         assert_eq!(fonts.hit_caret(&n, caret.x, caret.y).unwrap(), 4);
-        assert_eq!(fonts.hit_caret(&n, caret.x, caret.y + caret.height / 2.0).unwrap(), 4);
+        assert_eq!(
+            fonts
+                .hit_caret(&n, caret.x, caret.y + caret.height / 2.0)
+                .unwrap(),
+            4
+        );
     }
 
     #[test]
@@ -259,8 +267,14 @@ mod tests {
         let m_layout = fonts.node_layout(&multi, Some(multi.width)).unwrap();
         let h_glyph = m_layout.glyphs.iter().find(|g| g.cluster == 0).unwrap();
         let w_glyph = m_layout.glyphs.iter().find(|g| g.cluster == 6).unwrap();
-        let h_pt = h_glyph.path_transform.unwrap().point(Point::new(h_glyph.x, h_glyph.y));
-        let w_pt = w_glyph.path_transform.unwrap().point(Point::new(w_glyph.x, w_glyph.y));
+        let h_pt = h_glyph
+            .path_transform
+            .unwrap()
+            .point(Point::new(h_glyph.x, h_glyph.y));
+        let w_pt = w_glyph
+            .path_transform
+            .unwrap()
+            .point(Point::new(w_glyph.x, w_glyph.y));
         assert!(
             (w_pt.y - h_pt.y).abs() > 10.0,
             "multiline line 2 must offset along normal: H={h_pt:?}, W={w_pt:?}"
@@ -375,15 +389,21 @@ mod tests {
         for (label, next_tp) in [
             (
                 "attach",
-                Some(json!({"network": circle_net, "offset": 0.0, "normal": 0.0, "reverse": false})),
+                Some(
+                    json!({"network": circle_net, "offset": 0.0, "normal": 0.0, "reverse": false}),
+                ),
             ),
             (
                 "offset",
-                Some(json!({"network": circle_net, "offset": 90.0, "normal": 0.0, "reverse": false})),
+                Some(
+                    json!({"network": circle_net, "offset": 90.0, "normal": 0.0, "reverse": false}),
+                ),
             ),
             (
                 "normal",
-                Some(json!({"network": circle_net, "offset": 90.0, "normal": -12.0, "reverse": false})),
+                Some(
+                    json!({"network": circle_net, "offset": 90.0, "normal": -12.0, "reverse": false}),
+                ),
             ),
             (
                 "reverse",
@@ -395,8 +415,7 @@ mod tests {
             let t = doc_next.nodes.get_mut("t1").unwrap();
             t.width = 180.0;
             t.height = 180.0;
-            t.text_path = next_tp
-                .map(|v| Box::new(serde_json::from_value::<TextPath>(v).unwrap()));
+            t.text_path = next_tp.map(|v| Box::new(serde_json::from_value::<TextPath>(v).unwrap()));
             let patch = crate::editing::DocumentPatch::between(&doc_prev, &doc_next).unwrap();
             engine.apply_document_patch_with_damage(&patch).unwrap();
             let patched_gpu = engine.compile_gpu_request(&gpu_req).unwrap();
