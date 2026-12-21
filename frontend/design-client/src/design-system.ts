@@ -1512,7 +1512,7 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
   }
   for (const [id, source] of authored) {
     const n = structuredClone(source)
-    remapReferences(n, nodeIds, p.document)
+    remapReferences(n, nodeIds, p.document, 'source')
     n.id = map[id]
     n.children = n.children
       .filter((id) => !p.document.nodes[id].instanceOrigin)

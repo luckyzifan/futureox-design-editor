@@ -9,7 +9,7 @@ import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
 import { container, defaultPatternTile } from './model'
 import { imageData, RASTER_MIME_ACCEPT } from './image-import'
-import { definitionOwner, instanceOwner, family, effectiveComponentProperties } from './components'
+import { definitionOwner, instanceOwner, family, effectiveComponentProperties, instanceHasChanges } from './components'
 import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, sketchComponentEntries, variantMembers, variantOwner, variantAxisOrder, sketchVariantChoices, toggleVariantValues } from './sketch-variants'
 import { SketchVariantEditor } from './SketchVariantEditor'
 import { VariantPropertyButton } from './SketchVariantProperty'
@@ -35,6 +35,16 @@ function collectSubtreeDescendants(doc: DesignDocument, rootId: string): DesignN
   }
   visit(rootId)
   return result
+}
+
+/** Materialized descendants of a nested instance carry paths prefixed by that
+ * instance's origin key. Component metadata keys stay relative to the source. */
+function relativeInstanceLayerKey(instance: DesignNode, layer: DesignNode): string {
+  const key = layer.instanceOrigin?.key ?? layer.componentKey ?? layer.id
+  const prefix = instance.instanceOrigin?.key
+  if (prefix && layer.instanceOrigin?.owner === instance.instanceOrigin?.owner && key.startsWith(prefix + '/'))
+    return key.slice(prefix.length + 1)
+  return key
 }
 
 function isValidDocumentationUri(uri: string): boolean {
@@ -239,8 +249,7 @@ function SketchSymbolOverridesSection({
   const { tr } = usePropertyText()
   const disabledKeys = new Set(source.component?.disabledOverrides ?? [])
   const descendants = collectSubtreeDescendants(doc, instance.id).filter(child => {
-    const key = child.instanceOrigin?.key ?? child.componentKey ?? child.id
-    return !disabledKeys.has(key)
+    return !disabledKeys.has(relativeInstanceLayerKey(instance, child))
   })
   const styles = Object.entries(doc.designSystem?.styles ?? {})
   const layerStyles = styles.filter(([, s]) => s.kind === 'paint')
@@ -253,7 +262,7 @@ function SketchSymbolOverridesSection({
     (child.styleRefs?.fills !== undefined || layerStyles.length > 0) ||
     (colorVariables.length > 0 && child.fills.length > 0),
   )
-  const hasAnyOverride = Object.keys(instance.instance?.overrides ?? {}).length > 0
+  const hasAnyOverride = instanceHasChanges(doc, instance.id)
   if (!overridable.length) return null
   return (
     <div className="sketch-symbol-overrides" data-testid="sketch-symbol-overrides">
@@ -536,7 +545,7 @@ export function ComponentPanel({
     if (!target?.instance || !exposed?.length) return []
     const exposedSet = new Set(exposed)
     return collectSubtreeDescendants(d, target.id).filter(child =>
-      !!child.instance && exposedSet.has(child.instanceOrigin?.key ?? child.componentKey ?? child.id),
+      !!child.instance && exposedSet.has(relativeInstanceLayerKey(target, child)),
     )
   }, [d, source, target])
   if (variantRoot && !variantRoot.componentSet) return <section className="component-panel">
@@ -561,6 +570,8 @@ export function ComponentPanel({
   const sourceSet = sketch && n.component ? ownVariantSet : undefined
   const editableSet = n.componentSet ? n : sourceSet
   const members = editableSet ? variantMembers(d,editableSet) : []
+  const setMemberIds = new Set(members)
+  const safeSwapDefault = masters.find(master => !setMemberIds.has(master.id))
   const siblings = set ? variantMembers(d,set) : []
   const choices = (axis:string) => editableSet
     ? sketchVariantChoices(d, editableSet, axis, members.map(id => d.nodes[id].component!.variants[axis])) : []
@@ -948,9 +959,10 @@ export function ComponentPanel({
                 </select>
                 <button
                   type="button"
-                  disabled={locked || !setPropName.trim() || (setPropKind === 'instance-swap' && !masters.length)}
+                  disabled={locked || !setPropName.trim() || (setPropKind === 'instance-swap' && !safeSwapDefault)}
                   onClick={() => {
-                    const defaultVal = setPropKind === 'boolean' ? true : setPropKind === 'instance-swap' ? masters[0].id : setPropName.trim()
+                    const defaultVal = setPropKind === 'boolean' ? true : setPropKind === 'instance-swap' ? safeSwapDefault?.id : setPropName.trim()
+                    if (defaultVal === undefined) return
                     editor.defineComponentSetProperty(n.id, setPropKind, setPropName.trim(), defaultVal)
                     setSetPropName('')
                   }}

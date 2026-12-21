@@ -2188,15 +2188,18 @@ pub(crate) fn resolve_roots_budgeted(
         .nodes
         .values()
         .filter(|n| {
-            n.component
-                .as_ref()
-                .is_some_and(|c| !c.properties.is_empty())
+            n.component.as_ref().is_some_and(|c| !c.properties.is_empty())
+                || validated.sets.get(n.id.as_str()).is_some_and(|set| {
+                    !set.component_set_properties.is_empty()
+                })
         })
         .map(|n| n.id.as_str())
         .collect();
     for id in definitions {
         let keys = &validated.templates[id];
-        let properties = &doc.nodes[id].component.as_ref().unwrap().properties;
+        // Set-level definitions are authoritative across variants; each variant
+        // resolves its own target keys and must also receive the default value.
+        let properties = effective_properties_with_template(doc, &validated.sets, keys, id)?;
         for p in properties.values() {
             if p.unbound {
                 continue;
