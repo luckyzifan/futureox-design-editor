@@ -38,7 +38,7 @@ const copy = {
     load: '加载插件文件夹…',
     archive: '加载插件压缩包…',
     stop: '停止插件',
-    intro: '示例会在当前页面创建三个带标签的矩形。桌面版会扫描本机 plugins 文件夹。也可以手动加载含 manifest.json 的文件夹或 .zip / .figma 压缩包。',
+    intro: '示例会在当前页面创建三个带标签的矩形。桌面版会扫描本机 plugins 文件夹。也可以手动加载含 manifest.json 的文件夹（会安装到本机 plugins 文件夹）或 .zip / .figma 压缩包。',
     desktopUi: '插件界面在单独的沙箱窗口中打开。',
     webUi: '插件主程序已运行。插件界面窗口只在桌面版提供。',
     uiNetworkBlocked: '本机离线沙箱策略已阻止插件界面访问外部网络资源。',
@@ -96,6 +96,12 @@ const copy = {
     catalogLicense: (license: string) => `许可证：${license}`,
     catalogInstalling: (name: string) => `正在安装 ${name}…`,
     catalogInstallSuccess: (name: string) => `已安装插件：${name}`,
+    folderInstalled: (name: string) => `已安装插件：${name}`,
+    folderErrors: {
+      invalid: '所选文件夹不是有效的插件，未安装插件，已有插件保持不变。',
+      limit: '已达到本机插件数量上限，请先移除插件后再加载。',
+      failed: '安装本机插件失败，已有插件保持不变。',
+    },
     catalogPage: '打开页面',
     catalogErrors: {
       invalidSource: '不支持的插件目录来源',
@@ -124,7 +130,7 @@ const copy = {
     load: 'Load plugin folder…',
     archive: 'Load plugin archive…',
     stop: 'Stop plugin',
-    intro: 'The sample creates three labeled rectangles on the current page. The desktop app scans its local plugins folder. You can also load a folder with manifest.json or a .zip / .figma archive.',
+    intro: 'The sample creates three labeled rectangles on the current page. The desktop app scans its local plugins folder. You can also load a folder with manifest.json (it is installed into the local plugins folder) or a .zip / .figma archive.',
     desktopUi: 'The plugin interface opens in its own sandboxed window.',
     webUi: 'The plugin main script ran. The plugin UI window is available in the desktop app.',
     uiNetworkBlocked: 'Local sandbox policy blocked the plugin UI from accessing external network resources.',
@@ -182,6 +188,12 @@ const copy = {
     catalogLicense: (license: string) => `License: ${license}`,
     catalogInstalling: (name: string) => `Installing ${name}…`,
     catalogInstallSuccess: (name: string) => `Installed plugin: ${name}`,
+    folderInstalled: (name: string) => `Installed plugin: ${name}`,
+    folderErrors: {
+      invalid: 'The selected folder is not a valid plugin. No plugin was installed and existing plugins were kept.',
+      limit: 'The local plugin limit has been reached. Remove a plugin before loading another.',
+      failed: 'Could not install the local plugin. Existing plugins were kept.',
+    },
     catalogPage: 'Page',
     catalogErrors: {
       invalidSource: 'Unsupported plugin catalog source',
@@ -232,6 +244,12 @@ const CATALOG_ERROR_COPY: Record<string, CatalogErrorKey> = {
   PLUGIN_CATALOG_MANIFEST: 'manifest',
   PLUGIN_CATALOG_UNUSABLE: 'unusable',
   PLUGIN_CATALOG_CONFLICT: 'conflict',
+}
+
+const FOLDER_INSTALL_ERROR_COPY: Record<string, keyof typeof copy.en.folderErrors> = {
+  PLUGIN_INSTALL_INVALID: 'invalid',
+  PLUGIN_INSTALL_LIMIT: 'limit',
+  PLUGIN_INSTALL_FAILED: 'failed',
 }
 
 function formatCatalogError(code: string | undefined, message: string, text: PluginCopy, locale: 'zh-CN' | 'en'): string {
@@ -1220,9 +1238,19 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     if (!plugins) return
     const picked = await plugins.pick()
     if (picked.status === 'cancelled') return
-    if (picked.status !== 'ok') { setError(picked.message); return }
+    if (picked.status !== 'ok') {
+      const key = picked.code ? FOLDER_INSTALL_ERROR_COPY[picked.code] : undefined
+      setError(key ? text.folderErrors[key] : picked.message)
+      return
+    }
+    setRescan(value => value + 1)
+    setStatus(text.folderInstalled(picked.displayName))
     try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources) }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
+    catch (cause) {
+      setStatus('')
+      setError(cause instanceof Error ? cause.message : String(cause))
+      stop()
+    }
   }
 
   const discoverView = (
