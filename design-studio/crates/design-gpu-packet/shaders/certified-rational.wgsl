@@ -14,6 +14,9 @@ fn rfCertifiedLoad(index:u32,dimensions:vec2<u32>)->u32 {
  let bytes:vec4<u32>=vec4<u32>(round(textureLoad(sourceC,point,0)*255.));
  return bytes.x|(bytes.y<<8u)|(bytes.z<<16u)|(bytes.w<<24u);
 }
+fn rfCertifiedDimensions()->vec2<u32>{
+ return vec2<u32>(textureDimensions(sourceC,0));
+}
 fn rfCertifiedSource(point:vec2<f32>)->vec4<f32> {
  var p:vec2<f32>=point;
  if(u(9).z>0.5){p=clamp(p,u(1).xy+0.5,u(1).xy+u(1).zw-0.5);}
@@ -97,7 +100,7 @@ fn cfRound(val:vec4<u32>,quantum:i32)->u32 {
  return sign|(rawExponent<<23u)|(mantissa&0x7fffffu);
 }
 fn rfCertifiedChannel(point:vec2<f32>,axis:vec2<f32>,channel:u32)->vec2<u32> {
- let dimensions:vec2<u32>=vec2<u32>(textureDimensions(sourceC,0));
+ let dimensions:vec2<u32>=rfCertifiedDimensions();
  let reach:u32=rfCertifiedLoad(1u,dimensions);let wide:bool=rfCertifiedLoad(3u,dimensions)==64u;
  if(rfCertifiedLoad(0u,dimensions)!=0x38345143u||rfCertifiedLoad(2u,dimensions)!=48u||reach>2048u){return vec2<u32>(0u,0u);}
  var minimum:u32=255u;var maximum:u32=0u;var first:u32=0u;var same:bool=true;
@@ -112,20 +115,38 @@ fn rfCertifiedChannel(point:vec2<f32>,axis:vec2<f32>,channel:u32)->vec2<u32> {
  if(same||maximum==0u){return vec2<u32>(first,1u);}
  if(maximum-minimum>min(40u,51u-(bsHigh(2u*reach)+1u))){return vec2<u32>(0u,0u);}
  var lowerAcc:vec4<u32>=vec4<u32>(0u);var widthAcc:vec3<u32>=vec3<u32>(0u);
- for(var tap:i32=-i32(reach);tap<=i32(reach);tap=tap+1){
-  let bits:u32=bitcast<u32>(rfCertifiedSource(point+axis*f32(tap))[channel]);
-  let exponent:u32=(bits>>23u)&255u;
-  let mantissa:u32=(bits&0x7fffffu)|select(0u,0x800000u,exponent!=0u);
-  if(mantissa==0u){continue;}
-  let at:u32=4u+2u*u32(abs(tap));
+ // Pair the symmetric +distance/-distance taps: both use the same coefficient
+ // word pair, so load and validate it once. Modular integer addition and the
+ // positive enclosure width are commutative within their proved bounds.
+ for(var distance:u32=0u;distance<=reach;distance=distance+1u){
+  let bitsPositive:u32=bitcast<u32>(rfCertifiedSource(point+axis*f32(distance))[channel]);
+  let exponentPositive:u32=(bitsPositive>>23u)&255u;
+  let mantissaPositive:u32=(bitsPositive&0x7fffffu)|select(0u,0x800000u,exponentPositive!=0u);
+  var bitsNegative:u32=0u;var mantissaNegative:u32=0u;
+  if(distance!=0u){
+   bitsNegative=bitcast<u32>(rfCertifiedSource(point-axis*f32(distance))[channel]);
+   let exponentNegative:u32=(bitsNegative>>23u)&255u;
+   mantissaNegative=(bitsNegative&0x7fffffu)|select(0u,0x800000u,exponentNegative!=0u);
+  }
+  if(mantissaPositive==0u&&mantissaNegative==0u){continue;}
+  let at:u32=4u+2u*distance;
   let rawLow:u32=rfCertifiedLoad(at,dimensions);let rawHigh:u32=rfCertifiedLoad(at+1u,dimensions);
   let low:u32=select(rawLow,(rawLow>>16u)|(rawHigh<<16u),wide);let high:u32=select(rawHigh,rawHigh>>16u,wide);
   if(high>65536u||(high==65536u&&low!=0u)){return vec2<u32>(0u,0u);}
   let upperLow:u32=low+1u;let upperHigh:u32=high+select(0u,1u,upperLow==0u);
-  let shift:u32=max(exponent,1u)-minimum;let negative:bool=(bits>>31u)!=0u;
-  if(negative){lowerAcc=cfAdd(lowerAcc,mantissa,upperLow,upperHigh,shift,true);}
-  else{lowerAcc=cfAdd(lowerAcc,mantissa,low,high,shift,false);}
-  widthAcc=cfAddWidth(widthAcc,mantissa,shift);
+  if(mantissaNegative!=0u){
+   let exponentNegative:u32=(bitsNegative>>23u)&255u;
+   let shift:u32=max(exponentNegative,1u)-minimum;let negative:bool=(bitsNegative>>31u)!=0u;
+   if(negative){lowerAcc=cfAdd(lowerAcc,mantissaNegative,upperLow,upperHigh,shift,true);}
+   else{lowerAcc=cfAdd(lowerAcc,mantissaNegative,low,high,shift,false);}
+   widthAcc=cfAddWidth(widthAcc,mantissaNegative,shift);
+  }
+  if(mantissaPositive!=0u){
+   let shift:u32=max(exponentPositive,1u)-minimum;let negative:bool=(bitsPositive>>31u)!=0u;
+   if(negative){lowerAcc=cfAdd(lowerAcc,mantissaPositive,upperLow,upperHigh,shift,true);}
+   else{lowerAcc=cfAdd(lowerAcc,mantissaPositive,low,high,shift,false);}
+   widthAcc=cfAddWidth(widthAcc,mantissaPositive,shift);
+  }
  }
  // Upper = lower + sum(abs(sample)), in the shared Q48 integer quantum.
  // This is bit-for-bit the former per-tap upper sum, including cancellation.
