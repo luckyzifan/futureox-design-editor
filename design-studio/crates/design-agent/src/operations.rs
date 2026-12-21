@@ -4,7 +4,8 @@
 //! `batch.apply`, the same transaction the MCP operation backend executes.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
+use std::collections::HashMap;
 
 use crate::skills::SkillId;
 
@@ -102,7 +103,12 @@ pub struct ToolExpansion {
     pub read_only: bool,
 }
 
-pub fn expand_tool(name: &str, arguments: &Value, message: &str, ctx: &DesignContext) -> Result<ToolExpansion, String> {
+pub fn expand_tool(
+    name: &str,
+    arguments: &Value,
+    message: &str,
+    ctx: &DesignContext,
+) -> Result<ToolExpansion, String> {
     let target = resolve_target(message, ctx);
     match name {
         "design_agent_read" | "design_agent_critique" => Ok(ToolExpansion {
@@ -111,7 +117,9 @@ pub fn expand_tool(name: &str, arguments: &Value, message: &str, ctx: &DesignCon
             target_page_id: target,
             read_only: true,
         }),
-        "design_agent_generate" | "design_agent_iterate" => Ok(build_page(&spec_from(arguments, message))),
+        "design_agent_generate" | "design_agent_iterate" => {
+            Ok(build_page(&spec_from(arguments, message)))
+        }
         "design_agent_adjust" | "design_agent_style" | "design_agent_layout" => {
             if !target.is_empty() && !ctx.pages.iter().any(|page| page.id == target) {
                 return Err(format!("Page {target} does not exist"));
@@ -150,7 +158,10 @@ pub fn resolve_target(message: &str, ctx: &DesignContext) -> String {
         })
         .unwrap_or_default();
     for page in &ctx.pages {
-        if page.name.chars().count() >= 2 && page.id != fallback && message.contains(page.name.as_str()) {
+        if page.name.chars().count() >= 2
+            && page.id != fallback
+            && message.contains(page.name.as_str())
+        {
             return page.id.clone();
         }
     }
@@ -182,40 +193,167 @@ fn spec_from(arguments: &Value, message: &str) -> PageSpec {
         .map(|items| {
             items
                 .iter()
-                .filter_map(|item| item.as_str().map(str::trim).filter(|item| !item.is_empty()).map(str::to_string))
+                .filter_map(|item| {
+                    item.as_str()
+                        .map(str::trim)
+                        .filter(|item| !item.is_empty())
+                        .map(str::to_string)
+                })
                 .take(3)
                 .collect::<Vec<_>>()
         })
         .filter(|items| !items.is_empty())
         .unwrap_or_else(|| features_from(message));
     let (accent, paper) = palette(message, arg("accent").as_deref());
-    PageSpec { title, subtitle, features, accent, paper }
+    PageSpec {
+        title,
+        subtitle,
+        features,
+        accent,
+        paper,
+    }
 }
 
 fn build_page(spec: &PageSpec) -> ToolExpansion {
     let page_id = new_id();
     let frame = new_id();
     let mut operations = vec![
-        op("page.create", json!({ "id": page_id, "name": clip(&spec.title, 40), "makeCurrent": true })),
-        shape("frame", &frame, &page_id, 80.0, 72.0, 1280.0, 900.0, "画板", &spec.paper, 28.0),
-        shape("rectangle", &new_id(), &frame, 0.0, 0.0, 1280.0, 72.0, "导航", "#fffcf9", 0.0),
+        op(
+            "page.create",
+            json!({ "id": page_id, "name": clip(&spec.title, 40), "makeCurrent": true }),
+        ),
+        shape(
+            "frame",
+            &frame,
+            &page_id,
+            80.0,
+            72.0,
+            1280.0,
+            900.0,
+            "画板",
+            &spec.paper,
+            28.0,
+        ),
+        shape(
+            "rectangle",
+            &new_id(),
+            &frame,
+            0.0,
+            0.0,
+            1280.0,
+            72.0,
+            "导航",
+            "#fffcf9",
+            0.0,
+        ),
     ];
-    push_text(&mut operations, &frame, 48.0, 22.0, 280.0, 32.0, "品牌", "Futureox", 16.0, "#3459d4");
-    push_text(&mut operations, &frame, 72.0, 140.0, 900.0, 88.0, "标题", &spec.title, 56.0, "#1c1917");
-    push_text(&mut operations, &frame, 72.0, 244.0, 760.0, 72.0, "副标题", &spec.subtitle, 22.0, "#746c64");
+    push_text(
+        &mut operations,
+        &frame,
+        48.0,
+        22.0,
+        280.0,
+        32.0,
+        "品牌",
+        "Futureox",
+        16.0,
+        "#3459d4",
+    );
+    push_text(
+        &mut operations,
+        &frame,
+        72.0,
+        140.0,
+        900.0,
+        88.0,
+        "标题",
+        &spec.title,
+        56.0,
+        "#1c1917",
+    );
+    push_text(
+        &mut operations,
+        &frame,
+        72.0,
+        244.0,
+        760.0,
+        72.0,
+        "副标题",
+        &spec.subtitle,
+        22.0,
+        "#746c64",
+    );
     for (index, feature) in spec.features.iter().enumerate() {
         let card = new_id();
         let x = 72.0 + index as f64 * 392.0;
-        operations.push(shape("rectangle", &card, &frame, x, 360.0, 360.0, 180.0, &format!("卖点 {}", index + 1), "#ffffff", 16.0));
+        operations.push(shape(
+            "rectangle",
+            &card,
+            &frame,
+            x,
+            360.0,
+            360.0,
+            180.0,
+            &format!("卖点 {}", index + 1),
+            "#ffffff",
+            16.0,
+        ));
         let _ = card;
-        push_text(&mut operations, &frame, x + 24.0, 424.0, 312.0, 56.0, &format!("卖点 {} 标题", index + 1), feature, 22.0, "#1c1917");
+        push_text(
+            &mut operations,
+            &frame,
+            x + 24.0,
+            424.0,
+            312.0,
+            56.0,
+            &format!("卖点 {} 标题", index + 1),
+            feature,
+            22.0,
+            "#1c1917",
+        );
     }
     let cta = new_id();
-    operations.push(shape("rectangle", &cta, &frame, 72.0, 600.0, 220.0, 52.0, "按钮", &spec.accent, 12.0));
+    operations.push(shape(
+        "rectangle",
+        &cta,
+        &frame,
+        72.0,
+        600.0,
+        220.0,
+        52.0,
+        "按钮",
+        &spec.accent,
+        12.0,
+    ));
     let _ = cta;
-    push_text(&mut operations, &frame, 96.0, 612.0, 172.0, 28.0, "按钮文字", "继续编辑", 16.0, "#ffffff");
-    push_text(&mut operations, &frame, 72.0, 820.0, 720.0, 32.0, "页脚", "可继续用对话改这一页，或点名其他页面。", 14.0, "#746c64");
-    operations.push(op("selection.set", json!({ "ids": [frame], "pageId": page_id })));
+    push_text(
+        &mut operations,
+        &frame,
+        96.0,
+        612.0,
+        172.0,
+        28.0,
+        "按钮文字",
+        "继续编辑",
+        16.0,
+        "#ffffff",
+    );
+    push_text(
+        &mut operations,
+        &frame,
+        72.0,
+        820.0,
+        720.0,
+        32.0,
+        "页脚",
+        "可继续用对话改这一页，或点名其他页面。",
+        14.0,
+        "#746c64",
+    );
+    operations.push(op(
+        "selection.set",
+        json!({ "ids": [frame], "pageId": page_id }),
+    ));
     ToolExpansion {
         summary: format!("已生成页面「{}」。", spec.title),
         operations,
@@ -224,21 +362,47 @@ fn build_page(spec: &PageSpec) -> ToolExpansion {
     }
 }
 
-fn build_adjust(tool: &str, arguments: &Value, message: &str, ctx: &DesignContext, target: &str) -> ToolExpansion {
-    let nodes: Vec<&NodeRef> = ctx.nodes.iter().filter(|node| target.is_empty() || node.page_id == target).collect();
-    let explicit = explicit_target(message, &nodes);
+fn build_adjust(
+    tool: &str,
+    arguments: &Value,
+    message: &str,
+    ctx: &DesignContext,
+    target: &str,
+) -> ToolExpansion {
+    let nodes: Vec<&NodeRef> = ctx
+        .nodes
+        .iter()
+        .filter(|node| target.is_empty() || node.page_id == target)
+        .collect();
+    let by_id: HashMap<&str, &NodeRef> = nodes
+        .iter()
+        .copied()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let explicit = explicit_target(message, &nodes, &by_id);
     let explicit_node = match explicit {
-        TargetResolution::Ambiguous(matches) => return report_ambiguous_target(ctx, target, &matches),
-        TargetResolution::MissingReference(id) => return report_missing_reference(ctx, target, &id),
+        TargetResolution::Ambiguous(matches) => {
+            return report_ambiguous_target(ctx, target, &matches);
+        }
+        TargetResolution::MissingReference(id) => {
+            return report_missing_reference(ctx, target, &id);
+        }
         TargetResolution::Unique(node) => Some(node),
         TargetResolution::None => None,
     };
     let title_node = match explicit_node {
         Some(node) if node.kind == "text" => Some(node),
-        Some(node) => descendant_title(&nodes, node),
-        None => nodes.iter().copied().find(|node| node.kind == "text" && (node.name == "标题" || node.name.contains("标题"))),
+        Some(node) => descendant_title(&nodes, node, &by_id),
+        None => nodes.iter().copied().find(|node| {
+            node.kind == "text" && (node.name == "标题" || node.name.contains("标题"))
+        }),
     };
-    let frame = explicit_node.or_else(|| nodes.iter().copied().find(|node| node.name == "画板" || node.kind == "frame"));
+    let frame = explicit_node.or_else(|| {
+        nodes
+            .iter()
+            .copied()
+            .find(|node| node.name == "画板" || node.kind == "frame")
+    });
     let requested_text = arguments
         .get("text")
         .and_then(Value::as_str)
@@ -264,14 +428,26 @@ fn build_adjust(tool: &str, arguments: &Value, message: &str, ctx: &DesignContex
         }
     }
     if tool != "design_agent_layout" {
-        if let Some(color) = arguments.get("fill").and_then(Value::as_str).and_then(normalize_color).or_else(|| color_from(message)) {
+        if let Some(color) = arguments
+            .get("fill")
+            .and_then(Value::as_str)
+            .and_then(normalize_color)
+            .or_else(|| color_from(message))
+        {
             if let Some(node) = frame {
-                operations.push(op("style.set", json!({ "ids": [node.id], "fills": [solid(&color)] })));
+                operations.push(op(
+                    "style.set",
+                    json!({ "ids": [node.id], "fills": [solid(&color)] }),
+                ));
                 notes.push(format!("「{}」填充改为 {color}", display_name(node)));
             }
         }
     }
-    if let Some(radius) = arguments.get("radius").and_then(Value::as_f64).or_else(|| radius_from(message)) {
+    if let Some(radius) = arguments
+        .get("radius")
+        .and_then(Value::as_f64)
+        .or_else(|| radius_from(message))
+    {
         if let Some(node) = frame {
             let radius = radius.clamp(0.0, 200.0);
             operations.push(patch_radii(node, radius));
@@ -279,7 +455,12 @@ fn build_adjust(tool: &str, arguments: &Value, message: &str, ctx: &DesignContex
         }
     }
     if tool == "design_agent_layout" {
-        for node in nodes.iter().copied().filter(|node| node.kind == "text").take(4) {
+        for node in nodes
+            .iter()
+            .copied()
+            .filter(|node| node.kind == "text")
+            .take(4)
+        {
             let y = snap(node.y) + if message.contains('松') { 16.0 } else { 0.0 };
             operations.push(op(
                 "node.update",
@@ -303,16 +484,32 @@ fn build_adjust(tool: &str, arguments: &Value, message: &str, ctx: &DesignContex
         }
     }
     if let Some(node) = frame {
-        operations.push(op("selection.set", json!({ "ids": [node.id], "pageId": target })));
+        operations.push(op(
+            "selection.set",
+            json!({ "ids": [node.id], "pageId": target }),
+        ));
     }
-    let page_name = ctx.pages.iter().find(|page| page.id == target).map(|page| page.name.as_str()).unwrap_or("目标页");
-    let subject = explicit_node.or(frame).map(display_name).unwrap_or_else(|| page_name.to_string());
+    let page_name = ctx
+        .pages
+        .iter()
+        .find(|page| page.id == target)
+        .map(|page| page.name.as_str())
+        .unwrap_or("目标页");
+    let subject = explicit_node
+        .or(frame)
+        .map(display_name)
+        .unwrap_or_else(|| page_name.to_string());
     let summary = if notes.is_empty() {
         format!("「{page_name}」上没有可改的标题或画板。")
     } else {
         format!("正在修改「{subject}」：{}", notes.join("，"))
     };
-    ToolExpansion { summary, operations, target_page_id: target.to_string(), read_only: false }
+    ToolExpansion {
+        summary,
+        operations,
+        target_page_id: target.to_string(),
+        read_only: false,
+    }
 }
 
 /// A unique, explicitly named layer or `(layer:<ID>)` reference wins over the
@@ -326,21 +523,42 @@ enum TargetResolution<'a> {
 }
 
 const GENERIC_LAYER_NAMES: &[&str] = &[
-    "画板", "画框", "标题", "副标题", "按钮", "按钮文字", "导航", "页脚", "卡片", "背景", "文字",
+    "画板",
+    "画框",
+    "标题",
+    "副标题",
+    "按钮",
+    "按钮文字",
+    "导航",
+    "页脚",
+    "卡片",
+    "背景",
+    "文字",
 ];
 
-fn explicit_target<'a>(message: &str, nodes: &[&'a NodeRef]) -> TargetResolution<'a> {
+fn explicit_target<'a>(
+    message: &str,
+    nodes: &[&'a NodeRef],
+    by_id: &HashMap<&str, &'a NodeRef>,
+) -> TargetResolution<'a> {
     let ids = layer_ref_ids(message);
     if ids.len() > 1 {
-        let matches = ids.iter().filter_map(|id| nodes.iter().copied().find(|node| node.id == *id)).collect::<Vec<_>>();
-        if let Some(missing) = ids.iter().find(|id| !matches.iter().any(|node| node.id == **id)) {
-            return TargetResolution::MissingReference(missing.clone());
+        let mut matches = Vec::with_capacity(ids.len());
+        for id in &ids {
+            match by_id.get(id.as_str()) {
+                Some(&node) => matches.push(node),
+                None => return TargetResolution::MissingReference(id.clone()),
+            }
         }
-        return if matches.len() > 1 { TargetResolution::Ambiguous(matches) } else { TargetResolution::MissingReference(ids[0].clone()) };
+        return if matches.len() > 1 {
+            TargetResolution::Ambiguous(matches)
+        } else {
+            TargetResolution::MissingReference(ids[0].clone())
+        };
     }
     if let Some(id) = ids.first() {
-        return match nodes.iter().copied().find(|node| node.id == *id) {
-            Some(node) => TargetResolution::Unique(node),
+        return match by_id.get(id.as_str()) {
+            Some(&node) => TargetResolution::Unique(node),
             None => TargetResolution::MissingReference(id.clone()),
         };
     }
@@ -348,8 +566,12 @@ fn explicit_target<'a>(message: &str, nodes: &[&'a NodeRef]) -> TargetResolution
     let mut best: Vec<&'a NodeRef> = Vec::new();
     for node in nodes {
         let name = node.name.trim();
+        // Fast reject on byte length & substring presence before UTF-8 char counting.
+        if name.len() < 2 || !message.contains(name) || GENERIC_LAYER_NAMES.contains(&name) {
+            continue;
+        }
         let len = name.chars().count();
-        if len < 2 || GENERIC_LAYER_NAMES.contains(&name) || !message.contains(name) {
+        if len < 2 {
             continue;
         }
         if len > best_len {
@@ -387,47 +609,183 @@ fn layer_ref_ids(message: &str) -> Vec<String> {
     ids
 }
 
-fn descendant_title<'a>(nodes: &[&'a NodeRef], root: &NodeRef) -> Option<&'a NodeRef> {
-    nodes.iter().copied().find(|node| node.kind == "text" && is_descendant_of(node, root.id.as_str(), nodes))
+fn descendant_title<'a>(
+    nodes: &[&'a NodeRef],
+    root: &NodeRef,
+    by_id: &HashMap<&str, &'a NodeRef>,
+) -> Option<&'a NodeRef> {
+    nodes
+        .iter()
+        .copied()
+        .find(|node| node.kind == "text" && is_descendant_of(node, root.id.as_str(), by_id))
 }
 
-fn is_descendant_of(node: &NodeRef, root_id: &str, nodes: &[&NodeRef]) -> bool {
+fn is_descendant_of(node: &NodeRef, root_id: &str, by_id: &HashMap<&str, &NodeRef>) -> bool {
     let mut current = node.parent_id.as_deref();
     for _ in 0..64 {
         let Some(parent) = current else { return false };
         if parent == root_id {
             return true;
         }
-        current = nodes.iter().find(|item| item.id == parent).and_then(|item| item.parent_id.as_deref());
+        current = by_id.get(parent).and_then(|item| item.parent_id.as_deref());
     }
     false
 }
 
-fn display_name(node: &NodeRef) -> String {
-    let name = node.name.trim();
-    if name.is_empty() { node.kind.clone() } else { name.to_string() }
+/// Conservative Coze/FlowGram-style transactional patch coalescer for multi-step
+/// agent turns. Collapses only provably redundant adjacent canvas operations
+/// (consecutive page/selection updates and adjacent same-node unguarded
+/// `node.update`/`style.set` patches) while preserving exact ordering and never
+/// folding operations guarded by `expected` optimistic-concurrency checks.
+pub fn coalesce_operations(ops: Vec<Operation>) -> Vec<Operation> {
+    if ops.len() <= 1 {
+        return ops;
+    }
+    let mut out: Vec<Operation> = Vec::with_capacity(ops.len());
+    for next in ops {
+        if let Some(prev) = out.last_mut() {
+            if can_replace_previous(prev, &next) {
+                *prev = next;
+                continue;
+            }
+            if try_merge_adjacent_patch(prev, &next) {
+                continue;
+            }
+        }
+        out.push(next);
+    }
+    out
 }
 
-fn report_ambiguous_target(ctx: &DesignContext, target: &str, matches: &[&NodeRef]) -> ToolExpansion {
-    let page_name = ctx.pages.iter().find(|page| page.id == target).map(|page| page.name.as_str()).unwrap_or("目标页");
-    let names = matches.iter().map(|node| format!("「{}」", display_name(node))).collect::<Vec<_>>().join("、");
+fn can_replace_previous(prev: &Operation, next: &Operation) -> bool {
+    matches!(
+        (prev.method.as_str(), next.method.as_str()),
+        ("page.setCurrent", "page.setCurrent") | ("selection.set", "selection.set")
+    )
+}
+
+fn single_target_id(params: &Value) -> Option<&str> {
+    if params.get("expected").is_some() {
+        return None;
+    }
+    let ids = params.get("ids")?.as_array()?;
+    if ids.len() != 1 {
+        return None;
+    }
+    ids[0].as_str()
+}
+
+fn try_merge_adjacent_patch(prev: &mut Operation, next: &Operation) -> bool {
+    if prev.method != next.method {
+        return false;
+    }
+    let (Some(prev_id), Some(next_id)) = (
+        single_target_id(&prev.params),
+        single_target_id(&next.params),
+    ) else {
+        return false;
+    };
+    if prev_id != next_id {
+        return false;
+    }
+    match prev.method.as_str() {
+        "node.update" => {
+            let (Some(prev_patch), Some(next_patch)) = (
+                prev.params.get_mut("patch").and_then(Value::as_object_mut),
+                next.params.get("patch").and_then(Value::as_object),
+            ) else {
+                return false;
+            };
+            for (k, v) in next_patch {
+                prev_patch.insert(k.clone(), v.clone());
+            }
+            true
+        }
+        "style.set" => {
+            let (Some(prev_obj), Some(next_obj)) =
+                (prev.params.as_object_mut(), next.params.as_object())
+            else {
+                return false;
+            };
+            for (k, v) in next_obj {
+                if k != "ids" {
+                    prev_obj.insert(k.clone(), v.clone());
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn display_name(node: &NodeRef) -> String {
+    let name = node.name.trim();
+    if name.is_empty() {
+        node.kind.clone()
+    } else {
+        name.to_string()
+    }
+}
+
+fn report_ambiguous_target(
+    ctx: &DesignContext,
+    target: &str,
+    matches: &[&NodeRef],
+) -> ToolExpansion {
+    let page_name = ctx
+        .pages
+        .iter()
+        .find(|page| page.id == target)
+        .map(|page| page.name.as_str())
+        .unwrap_or("目标页");
+    let names = matches
+        .iter()
+        .map(|node| format!("「{}」", display_name(node)))
+        .collect::<Vec<_>>()
+        .join("、");
     let summary = format!(
         "「{page_name}」里有多个同名图层 {names}，无法确认要改哪一个。请改用图层引用（layer:<ID>）或先在画布选中目标图层。这次没有写入画布。"
     );
-    ToolExpansion { summary, operations: Vec::new(), target_page_id: target.to_string(), read_only: true }
+    ToolExpansion {
+        summary,
+        operations: Vec::new(),
+        target_page_id: target.to_string(),
+        read_only: true,
+    }
 }
 
 fn report_missing_reference(ctx: &DesignContext, target: &str, id: &str) -> ToolExpansion {
-    let page_name = ctx.pages.iter().find(|page| page.id == target).map(|page| page.name.as_str()).unwrap_or("目标页");
+    let page_name = ctx
+        .pages
+        .iter()
+        .find(|page| page.id == target)
+        .map(|page| page.name.as_str())
+        .unwrap_or("目标页");
     let summary = format!(
         "引用的图层 {id} 不在「{page_name}」这次送出的有限上下文里，无法确认目标。请先在画布选中该图层或重新引用。这次没有写入画布。"
     );
-    ToolExpansion { summary, operations: Vec::new(), target_page_id: target.to_string(), read_only: true }
+    ToolExpansion {
+        summary,
+        operations: Vec::new(),
+        target_page_id: target.to_string(),
+        read_only: true,
+    }
 }
 
 fn report_missing_title(ctx: &DesignContext, target: &str) -> ToolExpansion {
-    let page_name = ctx.pages.iter().find(|page| page.id == target).map(|page| page.name.as_str()).unwrap_or("目标页");
-    let omitted = ctx.omissions.iter().filter(|item| !item.is_empty()).cloned().collect::<Vec<_>>().join("");
+    let page_name = ctx
+        .pages
+        .iter()
+        .find(|page| page.id == target)
+        .map(|page| page.name.as_str())
+        .unwrap_or("目标页");
+    let omitted = ctx
+        .omissions
+        .iter()
+        .filter(|item| !item.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("");
     let summary = if ctx.omissions.iter().any(|item| item.contains('标')) {
         format!("「{page_name}」的标题没有进入这次有限上下文，所以没有修改。{omitted}")
     } else if omitted.is_empty() {
@@ -435,7 +793,12 @@ fn report_missing_title(ctx: &DesignContext, target: &str) -> ToolExpansion {
     } else {
         format!("「{page_name}」的标题不在这次送出的图层里，没有改圆角或其他属性。{omitted}")
     };
-    ToolExpansion { summary, operations: Vec::new(), target_page_id: target.to_string(), read_only: true }
+    ToolExpansion {
+        summary,
+        operations: Vec::new(),
+        target_page_id: target.to_string(),
+        read_only: true,
+    }
 }
 
 fn replace_text(node: &NodeRef, text: &str) -> Operation {
@@ -468,7 +831,10 @@ fn corner_object(top_left: f64, top_right: f64, bottom_right: f64, bottom_left: 
 }
 
 fn radii_object(value: Option<&str>) -> Value {
-    let mut parts = value.unwrap_or("0").split(',').map(|part| part.trim().parse::<f64>().unwrap_or(0.0));
+    let mut parts = value
+        .unwrap_or("0")
+        .split(',')
+        .map(|part| part.trim().parse::<f64>().unwrap_or(0.0));
     let top_left = parts.next().unwrap_or(0.0);
     let top_right = parts.next().unwrap_or(top_left);
     let bottom_right = parts.next().unwrap_or(top_left);
@@ -492,7 +858,11 @@ fn describe(name: &str, ctx: &DesignContext, target: &str) -> String {
         return format!(
             "页面 {} 个，目标页文字：{}",
             ctx.pages.len(),
-            if titles.is_empty() { "（空）".to_string() } else { titles.join(" / ") }
+            if titles.is_empty() {
+                "（空）".to_string()
+            } else {
+                titles.join(" / ")
+            }
         );
     }
     if titles.is_empty() {
@@ -502,24 +872,55 @@ fn describe(name: &str, ctx: &DesignContext, target: &str) -> String {
     }
 }
 
-fn push_text(operations: &mut Vec<Operation>, parent: &str, x: f64, y: f64, width: f64, height: f64, name: &str, text: &str, font_size: f64, fill: &str) {
+fn push_text(
+    operations: &mut Vec<Operation>,
+    parent: &str,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    name: &str,
+    text: &str,
+    font_size: f64,
+    fill: &str,
+) {
     let id = new_id();
     operations.push(op("node.create", json!({
         "id": id, "kind": "text", "parentId": parent, "x": x, "y": y, "width": width, "height": height,
         "patch": { "name": name, "fills": [solid(fill)] }
     })));
-    operations.push(op("text.set", json!({ "ids": [id], "text": clip(text, 200), "fontSize": font_size })));
+    operations.push(op(
+        "text.set",
+        json!({ "ids": [id], "text": clip(text, 200), "fontSize": font_size }),
+    ));
 }
 
-fn shape(kind: &str, id: &str, parent: &str, x: f64, y: f64, width: f64, height: f64, name: &str, fill: &str, radius: f64) -> Operation {
-    op("node.create", json!({
-        "id": id, "kind": kind, "parentId": parent, "x": x, "y": y, "width": width, "height": height,
-        "patch": { "name": name, "fills": [solid(fill)], "radii": [radius, radius, radius, radius] }
-    }))
+fn shape(
+    kind: &str,
+    id: &str,
+    parent: &str,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    name: &str,
+    fill: &str,
+    radius: f64,
+) -> Operation {
+    op(
+        "node.create",
+        json!({
+            "id": id, "kind": kind, "parentId": parent, "x": x, "y": y, "width": width, "height": height,
+            "patch": { "name": name, "fills": [solid(fill)], "radii": [radius, radius, radius, radius] }
+        }),
+    )
 }
 
 fn op(method: &str, params: Value) -> Operation {
-    Operation { method: method.to_string(), params }
+    Operation {
+        method: method.to_string(),
+        params,
+    }
 }
 
 fn solid(color: &str) -> Value {
@@ -565,7 +966,9 @@ fn subtitle_from(message: &str, title: &str) -> String {
         .replace("做一个", "")
         .replace("做个", "")
         .replace(title, "");
-    let cleaned = cleaned.trim().trim_matches(|ch: char| ch == '，' || ch == '。' || ch == '：' || ch == ':' || ch.is_whitespace());
+    let cleaned = cleaned.trim().trim_matches(|ch: char| {
+        ch == '，' || ch == '。' || ch == '：' || ch == ':' || ch.is_whitespace()
+    });
     if cleaned.chars().count() >= 4 {
         clip(cleaned, 80)
     } else {
@@ -576,7 +979,8 @@ fn subtitle_from(message: &str, title: &str) -> String {
 fn features_from(message: &str) -> Vec<String> {
     for marker in ["卖点", "功能", "要点"] {
         if let Some(index) = message.find(marker) {
-            let rest = message[index + marker.len()..].trim_start_matches(|ch: char| ch == '：' || ch == ':' || ch.is_whitespace());
+            let rest = message[index + marker.len()..]
+                .trim_start_matches(|ch: char| ch == '：' || ch == ':' || ch.is_whitespace());
             let items: Vec<String> = rest
                 .split(|ch: char| ['、', '，', ',', '；', ';', '\n'].contains(&ch))
                 .map(str::trim)
@@ -594,8 +998,11 @@ fn features_from(message: &str) -> Vec<String> {
 
 fn field(message: &str, labels: &[&str]) -> Option<String> {
     for label in labels {
-        let Some(index) = message.find(label) else { continue };
-        let rest = message[index + label.len()..].trim_start_matches(|ch: char| ['：', ':', '为', '是', ' '].contains(&ch));
+        let Some(index) = message.find(label) else {
+            continue;
+        };
+        let rest = message[index + label.len()..]
+            .trim_start_matches(|ch: char| ['：', ':', '为', '是', ' '].contains(&ch));
         let end = rest.find(['，', '。', '\n', '；']).unwrap_or(rest.len());
         let value = rest[..end].trim();
         if !value.is_empty() {
@@ -608,9 +1015,13 @@ fn field(message: &str, labels: &[&str]) -> Option<String> {
 fn quoted(message: &str) -> Option<String> {
     let pairs = [('「', '」'), ('"', '"'), ('“', '”')];
     for (open, close) in pairs {
-        let Some(start) = message.find(open) else { continue };
+        let Some(start) = message.find(open) else {
+            continue;
+        };
         let rest = &message[start + open.len_utf8()..];
-        let Some(end) = rest.find(close) else { continue };
+        let Some(end) = rest.find(close) else {
+            continue;
+        };
         let value = rest[..end].trim();
         if !value.is_empty() {
             return Some(clip(value, 40));
@@ -621,7 +1032,18 @@ fn quoted(message: &str) -> Option<String> {
 
 fn title_change(message: &str) -> Option<String> {
     if message.contains("标题") {
-        return field(message, &["标题改成", "标题改为", "标题换成", "标题是", "标题为", "标题：", "标题:"]);
+        return field(
+            message,
+            &[
+                "标题改成",
+                "标题改为",
+                "标题换成",
+                "标题是",
+                "标题为",
+                "标题：",
+                "标题:",
+            ],
+        );
     }
     None
 }
@@ -650,20 +1072,34 @@ fn color_from(message: &str) -> Option<String> {
         ("橙色", "#d97706"),
         ("米色", "#f6f1ea"),
     ];
-    NAMED.iter().find(|(name, _)| message.contains(name)).map(|(_, color)| (*color).to_string())
+    NAMED
+        .iter()
+        .find(|(name, _)| message.contains(name))
+        .map(|(_, color)| (*color).to_string())
 }
 
 fn normalize_color(value: &str) -> Option<String> {
     let hex = value.trim().trim_start_matches('#');
-    let hex = hex.chars().take_while(|ch| ch.is_ascii_hexdigit()).collect::<String>();
-    if hex.len() == 6 { Some(format!("#{hex}")) } else { None }
+    let hex = hex
+        .chars()
+        .take_while(|ch| ch.is_ascii_hexdigit())
+        .collect::<String>();
+    if hex.len() == 6 {
+        Some(format!("#{hex}"))
+    } else {
+        None
+    }
 }
 
 fn radius_from(message: &str) -> Option<f64> {
     if !message.contains("圆角") {
         return None;
     }
-    let digits: String = message.chars().skip_while(|ch| !ch.is_ascii_digit()).take_while(|ch| ch.is_ascii_digit()).collect();
+    let digits: String = message
+        .chars()
+        .skip_while(|ch| !ch.is_ascii_digit())
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect();
     digits.parse().ok()
 }
 
@@ -673,9 +1109,20 @@ mod tests {
 
     #[test]
     fn complete_brief_becomes_a_real_page() {
-        let message = "做一个咖啡品牌落地页，标题秋日特惠，副标题手冲咖啡本周上新，卖点：产地、烘焙、门店";
-        let expanded = expand_tool("design_agent_generate", &json!({}), message, &DesignContext::default()).unwrap();
-        let methods: Vec<_> = expanded.operations.iter().map(|op| op.method.as_str()).collect();
+        let message =
+            "做一个咖啡品牌落地页，标题秋日特惠，副标题手冲咖啡本周上新，卖点：产地、烘焙、门店";
+        let expanded = expand_tool(
+            "design_agent_generate",
+            &json!({}),
+            message,
+            &DesignContext::default(),
+        )
+        .unwrap();
+        let methods: Vec<_> = expanded
+            .operations
+            .iter()
+            .map(|op| op.method.as_str())
+            .collect();
         assert!(methods.contains(&"page.create"));
         assert!(methods.contains(&"node.create"));
         assert!(methods.contains(&"text.set"));
@@ -701,8 +1148,14 @@ mod tests {
             current_page_id: home.into(),
             target_page_id: Some(home.into()),
             pages: vec![
-                PageRef { id: home.into(), name: "首页".into() },
-                PageRef { id: settings.into(), name: "设置".into() },
+                PageRef {
+                    id: home.into(),
+                    name: "首页".into(),
+                },
+                PageRef {
+                    id: settings.into(),
+                    name: "设置".into(),
+                },
             ],
             nodes: vec![NodeRef {
                 id: title.into(),
@@ -730,10 +1183,20 @@ mod tests {
             selection: Vec::new(),
             ..DesignContext::default()
         };
-        let expanded = expand_tool("design_agent_adjust", &json!({}), "把设置页的标题改成账户", &ctx).unwrap();
+        let expanded = expand_tool(
+            "design_agent_adjust",
+            &json!({}),
+            "把设置页的标题改成账户",
+            &ctx,
+        )
+        .unwrap();
         assert_eq!(expanded.target_page_id, settings);
         assert_eq!(expanded.operations[0].method, "page.setCurrent");
-        let text = expanded.operations.iter().find(|op| op.method == "text.replaceRange").unwrap();
+        let text = expanded
+            .operations
+            .iter()
+            .find(|op| op.method == "text.replaceRange")
+            .unwrap();
         assert_eq!(text.params["text"], "账户");
         assert_eq!(text.params["expectedText"], "旧标题");
         assert_eq!(text.params["nodeId"], title);
@@ -746,10 +1209,19 @@ mod tests {
         let ctx = DesignContext {
             current_page_id: "page-1".into(),
             target_page_id: Some("missing-page".into()),
-            pages: vec![PageRef { id: "page-1".into(), name: "当前".into() }],
+            pages: vec![PageRef {
+                id: "page-1".into(),
+                name: "当前".into(),
+            }],
             ..DesignContext::default()
         };
-        let error = expand_tool("design_agent_adjust", &json!({}), "细节调整：把标题改成 QA_NEW_TITLE", &ctx).unwrap_err();
+        let error = expand_tool(
+            "design_agent_adjust",
+            &json!({}),
+            "细节调整：把标题改成 QA_NEW_TITLE",
+            &ctx,
+        )
+        .unwrap_err();
         assert!(error.contains("missing-page"), "{error}");
         assert!(error.contains("does not exist"), "{error}");
     }
@@ -759,7 +1231,10 @@ mod tests {
         let ctx = DesignContext {
             current_page_id: "page-2".into(),
             target_page_id: Some("page-2".into()),
-            pages: vec![PageRef { id: "page-2".into(), name: "Target QA".into() }],
+            pages: vec![PageRef {
+                id: "page-2".into(),
+                name: "Target QA".into(),
+            }],
             nodes: vec![NodeRef {
                 id: "frame".into(),
                 page_id: "page-2".into(),
@@ -783,14 +1258,30 @@ mod tests {
                 font_size: None,
                 font_id: None,
             }],
-            omissions: vec!["目标页的标题没有全部进入这次上下文。被省略不等于页面里没有标题。".into()],
+            omissions: vec![
+                "目标页的标题没有全部进入这次上下文。被省略不等于页面里没有标题。".into(),
+            ],
             ..DesignContext::default()
         };
-        let expanded = expand_tool("design_agent_adjust", &json!({}), "细节调整：把标题改成 QA_NEW_TITLE", &ctx).unwrap();
+        let expanded = expand_tool(
+            "design_agent_adjust",
+            &json!({}),
+            "细节调整：把标题改成 QA_NEW_TITLE",
+            &ctx,
+        )
+        .unwrap();
         assert!(expanded.operations.is_empty(), "{:?}", expanded.operations);
         assert!(expanded.summary.contains("标题"), "{}", expanded.summary);
-        assert!(expanded.summary.contains("没有修改"), "{}", expanded.summary);
-        assert!(!expanded.summary.contains("圆角改为"), "{}", expanded.summary);
+        assert!(
+            expanded.summary.contains("没有修改"),
+            "{}",
+            expanded.summary
+        );
+        assert!(
+            !expanded.summary.contains("圆角改为"),
+            "{}",
+            expanded.summary
+        );
     }
 
     fn frame(id: &str, name: &str, page: &str, fill: &str) -> NodeRef {
@@ -829,8 +1320,14 @@ mod tests {
         DesignContext {
             current_page_id: "page-qa".into(),
             target_page_id: Some("page-qa".into()),
-            pages: vec![PageRef { id: "page-qa".into(), name: "QA".into() }],
-            nodes: ordered.iter().map(|(id, name)| frame(id, name, "page-qa", "#299bc0")).collect(),
+            pages: vec![PageRef {
+                id: "page-qa".into(),
+                name: "QA".into(),
+            }],
+            nodes: ordered
+                .iter()
+                .map(|(id, name)| frame(id, name, "page-qa", "#299bc0"))
+                .collect(),
             selection: vec!["beta".into()],
             ..DesignContext::default()
         }
@@ -846,12 +1343,30 @@ mod tests {
             &ctx,
         )
         .unwrap();
-        let style = expanded.operations.iter().find(|op| op.method == "style.set").unwrap();
+        let style = expanded
+            .operations
+            .iter()
+            .find(|op| op.method == "style.set")
+            .unwrap();
         assert_eq!(style.params["ids"], json!(["alpha"]));
-        assert!(expanded.summary.contains("Alpha QA"), "{}", expanded.summary);
-        assert!(!style.params["ids"].as_array().unwrap().iter().any(|id| id == "beta"));
+        assert!(
+            expanded.summary.contains("Alpha QA"),
+            "{}",
+            expanded.summary
+        );
+        assert!(
+            !style.params["ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == "beta")
+        );
         // One selection operation, still on the same target.
-        let selection = expanded.operations.iter().find(|op| op.method == "selection.set").unwrap();
+        let selection = expanded
+            .operations
+            .iter()
+            .find(|op| op.method == "selection.set")
+            .unwrap();
         assert_eq!(selection.params["ids"], json!(["alpha"]));
     }
 
@@ -865,10 +1380,18 @@ mod tests {
             &ctx,
         )
         .unwrap();
-        let style = expanded.operations.iter().find(|op| op.method == "style.set").unwrap();
+        let style = expanded
+            .operations
+            .iter()
+            .find(|op| op.method == "style.set")
+            .unwrap();
         assert_eq!(style.params["ids"], json!(["alpha"]));
 
-        let duplicate = named_frame_context(&[("alpha", "Board QA"), ("alpha-2", "Board QA"), ("beta", "Beta QA")]);
+        let duplicate = named_frame_context(&[
+            ("alpha", "Board QA"),
+            ("alpha-2", "Board QA"),
+            ("beta", "Beta QA"),
+        ]);
         let ambiguous = expand_tool(
             "design_agent_adjust",
             &json!({}),
@@ -876,9 +1399,21 @@ mod tests {
             &duplicate,
         )
         .unwrap();
-        assert!(ambiguous.operations.is_empty(), "{:?}", ambiguous.operations);
-        assert!(ambiguous.summary.contains("多个同名图层"), "{}", ambiguous.summary);
-        assert!(ambiguous.summary.contains("没有写入"), "{}", ambiguous.summary);
+        assert!(
+            ambiguous.operations.is_empty(),
+            "{:?}",
+            ambiguous.operations
+        );
+        assert!(
+            ambiguous.summary.contains("多个同名图层"),
+            "{}",
+            ambiguous.summary
+        );
+        assert!(
+            ambiguous.summary.contains("没有写入"),
+            "{}",
+            ambiguous.summary
+        );
     }
 
     #[test]
@@ -893,15 +1428,181 @@ mod tests {
         .unwrap();
         assert!(expanded.operations.is_empty(), "{:?}", expanded.operations);
         assert!(expanded.summary.contains("missing"), "{}", expanded.summary);
-        assert!(expanded.summary.contains("没有写入"), "{}", expanded.summary);
+        assert!(
+            expanded.summary.contains("没有写入"),
+            "{}",
+            expanded.summary
+        );
     }
 
     #[test]
     fn an_unnamed_fill_request_still_targets_the_selected_frame() {
         let ctx = named_frame_context(&[("alpha", "Alpha QA"), ("beta", "Beta QA")]);
-        let expanded = expand_tool("design_agent_adjust", &json!({}), "把当前画框的填充色改成 #E4572E", &ctx).unwrap();
-        let style = expanded.operations.iter().find(|op| op.method == "style.set").unwrap();
+        let expanded = expand_tool(
+            "design_agent_adjust",
+            &json!({}),
+            "把当前画框的填充色改成 #E4572E",
+            &ctx,
+        )
+        .unwrap();
+        let style = expanded
+            .operations
+            .iter()
+            .find(|op| op.method == "style.set")
+            .unwrap();
         assert_eq!(style.params["ids"], json!(["beta"]));
         assert!(expanded.summary.contains("Beta QA"), "{}", expanded.summary);
+    }
+
+    #[test]
+    fn coalesce_operations_folds_redundant_adjacent_ops_and_preserves_guards() {
+        let fill2 = solid("#222222");
+        let ops = vec![
+            op("page.setCurrent", json!({ "id": "p1" })),
+            op("page.setCurrent", json!({ "id": "p2" })),
+            op(
+                "node.update",
+                json!({ "ids": ["n1"], "patch": { "x": 10.0, "opacity": 0.5 } }),
+            ),
+            op(
+                "node.update",
+                json!({ "ids": ["n1"], "patch": { "opacity": 0.9, "y": 20.0 } }),
+            ),
+            op(
+                "style.set",
+                json!({ "ids": ["n1"], "fills": [solid("#111111")] }),
+            ),
+            op(
+                "style.set",
+                json!({ "ids": ["n1"], "fills": [fill2.clone()], "opacity": 0.8 }),
+            ),
+            // Guarded `expected` operations must never merge.
+            op(
+                "node.patch",
+                json!({ "ids": ["n1"], "patch": { "fontSize": 32.0 }, "expected": { "fontSize": 24.0 } }),
+            ),
+            op(
+                "node.patch",
+                json!({ "ids": ["n1"], "patch": { "fontSize": 48.0 }, "expected": { "fontSize": 32.0 } }),
+            ),
+            op("selection.set", json!({ "ids": ["n1"], "pageId": "p2" })),
+            op("selection.set", json!({ "ids": ["n2"], "pageId": "p2" })),
+        ];
+        let coalesced = coalesce_operations(ops);
+        assert_eq!(coalesced.len(), 6);
+        assert_eq!(coalesced[0].method, "page.setCurrent");
+        assert_eq!(coalesced[0].params["id"], json!("p2"));
+        assert_eq!(coalesced[1].method, "node.update");
+        assert_eq!(
+            coalesced[1].params["patch"],
+            json!({ "x": 10.0, "y": 20.0, "opacity": 0.9 })
+        );
+        assert_eq!(coalesced[2].method, "style.set");
+        assert_eq!(coalesced[2].params["fills"], json!([fill2]));
+        assert_eq!(coalesced[2].params["opacity"], json!(0.8));
+        assert_eq!(coalesced[3].method, "node.patch");
+        assert_eq!(coalesced[4].method, "node.patch");
+        assert_eq!(coalesced[5].method, "selection.set");
+        assert_eq!(coalesced[5].params["ids"], json!(["n2"]));
+    }
+
+    fn make_test_node(
+        id: &str,
+        parent_id: Option<&str>,
+        kind: &str,
+        name: &str,
+        text: Option<&str>,
+        font_size: Option<f64>,
+    ) -> NodeRef {
+        NodeRef {
+            id: id.into(),
+            page_id: "p1".into(),
+            parent_id: parent_id.map(str::to_string),
+            name: name.into(),
+            kind: kind.into(),
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 40.0,
+            text: text.map(str::to_string),
+            fill: None,
+            stroke: None,
+            stroke_width: None,
+            stroke_align: None,
+            stroke_cap: None,
+            stroke_join: None,
+            stroke_dash: None,
+            opacity: None,
+            corner_radius: None,
+            font_size,
+            font_id: None,
+        }
+    }
+
+    #[test]
+    fn indexed_descendant_title_resolves_deep_hierarchy_fast_and_accurately() {
+        let mut nodes = Vec::with_capacity(1200);
+        nodes.push(make_test_node(
+            "root-card",
+            None,
+            "frame",
+            "FeatureCard",
+            None,
+            None,
+        ));
+        for i in 0..1000usize {
+            nodes.push(make_test_node(
+                &format!("noise-{i}"),
+                None,
+                "rectangle",
+                &format!("Item {i}"),
+                None,
+                None,
+            ));
+        }
+        let mut parent = "root-card".to_string();
+        for d in 0..16usize {
+            let id = format!("wrap-{d}");
+            nodes.push(make_test_node(
+                &id,
+                Some(&parent),
+                "group",
+                &format!("Group {d}"),
+                None,
+                None,
+            ));
+            parent = id;
+        }
+        nodes.push(make_test_node(
+            "deep-title",
+            Some(&parent),
+            "text",
+            "标题",
+            Some("旧标题"),
+            Some(24.0),
+        ));
+        let ctx = DesignContext {
+            current_page_id: "p1".into(),
+            pages: vec![PageRef {
+                id: "p1".into(),
+                name: "首页".into(),
+            }],
+            nodes,
+            ..DesignContext::default()
+        };
+        let expanded = expand_tool(
+            "design_agent_adjust",
+            &json!({}),
+            "把 (layer:root-card) 的标题改成 新标题",
+            &ctx,
+        )
+        .unwrap();
+        let replace = expanded
+            .operations
+            .iter()
+            .find(|op| op.method == "text.replaceRange")
+            .unwrap();
+        assert_eq!(replace.params["nodeId"], json!("deep-title"));
+        assert_eq!(replace.params["text"], json!("新标题"));
     }
 }

@@ -291,10 +291,10 @@ pub(super) fn prepare(s: &mut Session, cancel: &AtomicBool, navigation_preview:b
         let layout=match &s.canvas_layout {
             Some(layout) if layout.revision==s.revision => {
                 s.snapshot_account.layout_reuses += 1;
-                layout.clone()
+                std::sync::Arc::clone(layout)
             }
             _ => {
-                let layout = canvas_layout::build(s,cancel)?;
+                let layout = std::sync::Arc::new(canvas_layout::build(s,cancel)?);
                 s.snapshot_account.layout_builds += 1;
                 layout
             }
@@ -306,7 +306,7 @@ pub(super) fn prepare(s: &mut Session, cancel: &AtomicBool, navigation_preview:b
             if items.len()!=keys.len(){return Err(issue("Unknown source material in detail scope"));}
             Ok(canvas_layout::Layout{revision:layout.revision,bounds:layout.bounds,items})
         }).transpose()?;
-        let work=selected.as_ref().unwrap_or(&layout);
+        let work=selected.as_ref().unwrap_or(layout.as_ref());
         let (document,stage_id,warnings)=build_inner(s,work,cancel,true)?;
         let suffix=scope.as_ref().map(|v|format!("-{v}")).unwrap_or_default();
         let path=s.directory.join(format!("canvas-native-{}{suffix}.scene",s.revision));

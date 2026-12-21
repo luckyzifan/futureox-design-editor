@@ -143,10 +143,13 @@ impl MotionKernel {
             return input.try_clone();
         }
         let _scratch = input.reserve_scratch::<Tap>(self.taps.len())?;
-        let mut out = input.new_like(input.rect)?;
-        for y in input.rect.y..input.rect.bottom() {
+        let rect = input.rect;
+        let mut out = input.new_like(rect)?;
+        crate::scanline_parallel::map_rows(&mut out.pixels, rect.w as usize, |local, row| {
             crate::render_cancellation::checkpoint()?;
-            for x in input.rect.x..input.rect.right() {
+            let y = rect.y + local as i32;
+            for (offset, dst) in row.iter_mut().enumerate() {
+                let x = rect.x + offset as i32;
                 let mut sum = [0_f32; 4];
                 for tap in &self.taps {
                     let value = sample(input, x, y, *tap);
@@ -154,9 +157,10 @@ impl MotionKernel {
                         *out += channel * tap.weight;
                     }
                 }
-                out.pixels[input.rect.index(x, y).unwrap()] = Pixel(sum.map(|v| v / self.total));
+                *dst = Pixel(sum.map(|v| v / self.total));
             }
-        }
+            Ok::<(), String>(())
+        })?;
         Ok(out)
     }
 }
@@ -349,8 +353,12 @@ impl CascadeMotion {
             min_y = (min_y - pass.reach_y).max(rect.y);
             max_y = (max_y + pass.reach_y).min(rect.bottom() - 1);
             let [center, near, far] = pass.weights;
-            for y in min_y..=max_y {
+            let stride = rect.w as usize;
+            let start = (min_y - rect.y) as usize * stride;
+            let end = (max_y - rect.y + 1) as usize * stride;
+            crate::scanline_parallel::map_rows(&mut output.pixels[start..end], stride, |local, row| {
                 crate::render_cancellation::checkpoint()?;
+                let y = min_y + local as i32;
                 for x in min_x..=max_x {
                     let base = source.at(x, y);
                     let [left, right, far_left, far_right] =
@@ -359,9 +367,10 @@ impl CascadeMotion {
                         (base.0[c] * center + (left.0[c] + right.0[c]) * near)
                             + (far_left.0[c] + far_right.0[c]) * far
                     });
-                    output.pixels[rect.index(x, y).expect("motion pixel")] = Pixel(channels);
+                    row[(x - rect.x) as usize] = Pixel(channels);
                 }
-            }
+                Ok::<(), String>(())
+            })?;
             current = Some(output);
         }
         current.map_or_else(|| input.try_clone(), Ok)
@@ -460,20 +469,27 @@ impl SketchMotion {
             let mut output = source.new_like(rect)?;
             let [center, near, far] = pass.weights;
             let write = if pass.intermediate { rect } else { rect.intersect(clip) };
-            for y in write.y..write.bottom() {
-                crate::render_cancellation::checkpoint()?;
-                for x in write.x..write.right() {
-                    let base = source.at(x, y);
-                    let [left, right, far_left, far_right] =
-                        pass.taps.map(|tap| sample(source, x, y, tap));
-                    let channels = std::array::from_fn(|c| {
-                        let value = base.0[c] * center
-                            + (left.0[c] + right.0[c]) * near
-                            + (far_left.0[c] + far_right.0[c]) * far;
-                        if pass.intermediate { half_toward_zero(value) } else { value }
-                    });
-                    output.pixels[rect.index(x, y).expect("motion pixel")] = Pixel(channels);
-                }
+            if write.w > 0 && write.h > 0 {
+                let stride = rect.w as usize;
+                let start = (write.y - rect.y) as usize * stride;
+                let end = (write.bottom() - rect.y) as usize * stride;
+                crate::scanline_parallel::map_rows(&mut output.pixels[start..end], stride, |local, row| {
+                    crate::render_cancellation::checkpoint()?;
+                    let y = write.y + local as i32;
+                    for x in write.x..write.right() {
+                        let base = source.at(x, y);
+                        let [left, right, far_left, far_right] =
+                            pass.taps.map(|tap| sample(source, x, y, tap));
+                        let channels = std::array::from_fn(|c| {
+                            let value = base.0[c] * center
+                                + (left.0[c] + right.0[c]) * near
+                                + (far_left.0[c] + far_right.0[c]) * far;
+                            if pass.intermediate { half_toward_zero(value) } else { value }
+                        });
+                        row[(x - rect.x) as usize] = Pixel(channels);
+                    }
+                    Ok::<(), String>(())
+                })?;
             }
             current = Some(output);
         }
@@ -622,5 +638,49 @@ mod tests {
                 "premultiplied white keeps rgb equal to alpha: {centre:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod parallel_parity_tests {
+    use super::*;
+    use crate::blend::{Pixel, Surface};
+
+    fn bits(surface: &Surface) -> Vec<[u32; 4]> {
+        surface.pixels.iter().map(|p| p.0.map(f32::to_bits)).collect()
+    }
+
+    fn field(rect: Rect) -> Surface {
+        let mut input = Surface::new(rect).unwrap();
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                let fx = x as f32;
+                let fy = y as f32;
+                input.pixels[rect.index(x, y).unwrap()] =
+                    Pixel([((fx * 13.).sin() + 1.) * 0.4, ((fy * 7.).cos() + 1.) * 0.3, (fx + fy) / 2048., 1.]);
+            }
+        }
+        input
+    }
+
+    #[test]
+    fn motion_and_sketch_kernels_match_forced_serial_bits_above_pool_threshold() {
+        let rect = Rect::new(0, 0, 512, 512);
+        let input = field(rect);
+        let standard = MotionKernel::new(1.5, 23., Transform::default()).unwrap();
+        let parallel = standard.apply(&input).unwrap();
+        let serial = {
+            let _force = crate::scanline_parallel::ForceSerial::new();
+            standard.apply(&input).unwrap()
+        };
+        assert_eq!(bits(&parallel), bits(&serial), "MotionKernel parallel parity");
+
+        let sketch = SketchMotion::new(3., 31., Transform::default()).unwrap();
+        let parallel = sketch.apply(&input, rect).unwrap();
+        let serial = {
+            let _force = crate::scanline_parallel::ForceSerial::new();
+            sketch.apply(&input, rect).unwrap()
+        };
+        assert_eq!(bits(&parallel), bits(&serial), "SketchMotion parallel parity");
     }
 }

@@ -1011,13 +1011,105 @@ fn dashed_band_contours(
     }
 
     let flat_guide = guide.flatten(Transform::default(), tolerance.clamp(1e-4, 1.))?;
+    let (mut dashed, dots) = crate::stroke::dash_for_stroke(&flat_guide, stroke)?;
+    let local_weight = |pt: Point| -> f64 {
+        let mut best_dist = f64::INFINITY;
+        let mut best_w = max_w;
+        // mid_box = [left(3), top(0), right(1), bottom(2)]
+        let edges = [
+            (0usize, (pt.y - mid_box[1]).abs()),
+            (1usize, (pt.x - mid_box[2]).abs()),
+            (2usize, (pt.y - mid_box[3]).abs()),
+            (3usize, (pt.x - mid_box[0]).abs()),
+        ];
+        for (side, dist) in edges {
+            if active[side] && dist < best_dist {
+                best_dist = dist;
+                best_w = weights[side];
+            }
+        }
+        best_w.max(0.)
+    };
+    if stroke.cap == "square" {
+        for c in &mut dashed {
+            if c.closed || c.points.len() < 2 {
+                continue;
+            }
+            let p0 = c.points[0];
+            if let Some(&p1) = c.points.iter().find(|p| (**p - p0).length() > 1e-10) {
+                let d = p0 - p1;
+                let len = d.length();
+                let ext = local_weight(p0) * 0.5 + dilation;
+                if len > 1e-10 && ext > 0. {
+                    c.points[0] = p0 + d * (ext / len);
+                }
+            }
+            let last_idx = c.points.len() - 1;
+            let pe = c.points[last_idx];
+            if let Some(&pp) = c.points.iter().rev().find(|p| (**p - pe).length() > 1e-10) {
+                let d = pe - pp;
+                let len = d.length();
+                let ext = local_weight(pe) * 0.5 + dilation;
+                if len > 1e-10 && ext > 0. {
+                    c.points[last_idx] = pe + d * (ext / len);
+                }
+            }
+        }
+    }
     let mut carrier = stroke.clone();
     carrier.align = "center".into();
+    carrier.cap = "butt".into();
+    carrier.dash.clear();
     carrier.width = (max_w * 2. + 2.).min(10000.);
     carrier.width_profile.clear();
     carrier.start_marker = crate::stroke::Marker::None;
     carrier.end_marker = crate::stroke::Marker::None;
-    let dash_mask = crate::stroke::expand(&flat_guide, &carrier, tolerance.max(1e-4), dilation)?;
+    let mut dash_mask = if dashed.is_empty() {
+        Vec::new()
+    } else {
+        crate::stroke::expand(&dashed, &carrier, tolerance.max(1e-4), dilation)?
+    };
+    if stroke.cap == "round" {
+        let cap_tol = tolerance.max(1e-4);
+        for c in &dashed {
+            if c.closed || c.points.len() < 2 {
+                continue;
+            }
+            for end_pt in [c.points[0], *c.points.last().unwrap()] {
+                let r = local_weight(end_pt) * 0.5 + dilation;
+                if r > 0. {
+                    dash_mask.push(crate::stroke::disk(end_pt, r, cap_tol)?);
+                }
+            }
+        }
+    }
+    if stroke.cap == "round" || stroke.cap == "square" {
+        let dot_tol = tolerance.max(1e-4);
+        for dot in &dots {
+            let r = local_weight(dot.at) * 0.5 + dilation;
+            if r <= 0. {
+                continue;
+            }
+            if stroke.cap == "round" {
+                dash_mask.push(crate::stroke::disk(dot.at, r, dot_tol)?);
+            } else {
+                let tlen = dot.tangent.length();
+                let tangent = if tlen > 1e-10 {
+                    dot.tangent * (1. / tlen)
+                } else {
+                    Point::new(1., 0.)
+                };
+                let along = tangent * r;
+                let normal = tangent.normal() * r;
+                dash_mask.push(crate::stroke::polygon(vec![
+                    dot.at + along + normal,
+                    dot.at - along + normal,
+                    dot.at - along - normal,
+                    dot.at + along - normal,
+                ]));
+            }
+        }
+    }
     if dash_mask.is_empty() {
         return Ok(Vec::new());
     }
@@ -1259,5 +1351,40 @@ mod tests {
         // BR inside-arc inner notch ~(120-26, 120-26) = (94, 94) must have ink; (112, 112) cutout must be empty.
         assert_eq!(winding(Point::new(94., 94.), &cs), 1, "BR inside-arc notch must have ink");
         assert_eq!(winding(Point::new(112., 112.), &cs), 0, "BR inside-arc cutout must be empty");
+    }
+
+    #[test]
+    fn r5_4584_individual_dashed_stroke_preserves_gaps_under_square_and_round_caps() {
+        for cap in ["square", "round"] {
+            let node: Node = serde_json::from_value(serde_json::json!({
+                "id": "dash-rect",
+                "kind": "rectangle",
+                "width": 200.,
+                "height": 100.,
+                "strokeWeights": [10., 10., 10., 10.],
+                "strokes": [{
+                    "paint": {"kind": "solid", "color": "#000000"},
+                    "width": 10.,
+                    "align": "inside",
+                    "cap": cap,
+                    "dash": "10, 16"
+                }]
+            }))
+            .unwrap();
+            let cs = expand_node_stroke(&node, &node.strokes[0], 0.05, 0.)
+                .unwrap()
+                .unwrap();
+            let mut ink_count = 0usize;
+            let mut gap_count = 0usize;
+            for x in 20..180 {
+                if winding(Point::new(x as f64 + 0.5, 5.), &cs) != 0 {
+                    ink_count += 1;
+                } else {
+                    gap_count += 1;
+                }
+            }
+            assert!(ink_count > 40, "{cap} cap dashed individual stroke must render dash ink (got {ink_count})");
+            assert!(gap_count > 15, "{cap} cap dashed individual stroke must preserve dash gaps (got {gap_count})");
+        }
     }
 }

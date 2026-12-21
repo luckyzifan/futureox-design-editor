@@ -47,7 +47,7 @@ impl Fixture {
         }));
     }
     fn snapshot(&self) -> (Vec<u8>, BTreeMap<PathBuf, Vec<u8>>) {
-        let slot = self.sessions.current.lock().unwrap();
+        let slot = self.sessions.current.write().unwrap();
         let session = slot.as_ref().unwrap();
         (serde_json::to_vec(session).unwrap(), directory_bytes(&session.directory))
     }
@@ -121,7 +121,7 @@ fn unindexed_duplicate_rejects_before_map_collapse_and_any_publication() {
     f.call("large.export", json!({"path":after_export}));
     assert_eq!(fs::read(before_export).unwrap(), fs::read(after_export).unwrap());
     assert_eq!(fs::read(&f.source).unwrap(), SOURCE);
-    let slot = f.sessions.current.lock().unwrap();
+    let slot = f.sessions.current.write().unwrap();
     let s = slot.as_ref().unwrap();
     let recovered = recover(&f.root.join("cache"), &f.root.join("not-a-session"), &s.source_hash, s.max_expanded_bytes, &AtomicBool::new(false)).unwrap().unwrap();
     assert_eq!(recovered.revision, s.revision);

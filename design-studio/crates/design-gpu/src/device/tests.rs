@@ -114,6 +114,18 @@ fn diagnostic_switches_default_off_and_accept_explicit_true_tokens() {
 }
 
 #[test]
+fn per_mode_compose_defaults_off_on_metal_vulkan_and_always_on_for_dx12() {
+    assert!(!use_per_mode_compose(wgpu::Backend::Metal, false, false));
+    assert!(!use_per_mode_compose(wgpu::Backend::Vulkan, false, false));
+    assert!(use_per_mode_compose(wgpu::Backend::Metal, false, true));
+    assert!(use_per_mode_compose(wgpu::Backend::Vulkan, false, true));
+    // DX12 always specializes per mode and never falls back to the all-mode program.
+    assert!(use_per_mode_compose(wgpu::Backend::Dx12, true, false));
+    assert!(use_per_mode_compose(wgpu::Backend::Dx12, false, false));
+    assert!(use_per_mode_compose(wgpu::Backend::Dx12, true, true));
+}
+
+#[test]
 fn upload_float_bytes_borrows_little_endian_and_keeps_explicit_fallback_bytes() {
     let values = [
         0.0_f32,
@@ -582,4 +594,33 @@ fn paged_curve_diff_skips_clean_pages_coalesces_adjacent_and_preserves_signed_ze
         NativeGpu::diff_curve_word_pages(&resident, &grown, NativeGpu::CURVE_PAGE_WORDS),
         vec![(old_len, grown.len())]
     );
+}
+
+#[test]
+fn present_bytes_straight_float_path_is_exact_and_rejects_nonfinite() {
+    let values = [
+        0.0_f32,
+        -0.0,
+        0.5,
+        0.499_999_97,
+        1.0,
+        1.0 + f32::EPSILON,
+        -0.25,
+        2.0,
+        1.5,
+        0.25,
+        0.75,
+        0.999_999_94,
+    ];
+    let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let (out, linear) = present_bytes(bytes.clone(), true, None, false, true).unwrap();
+    assert!(linear.is_none());
+    assert_eq!(
+        out,
+        futureox_design_kernel::native_accel::vector_color_simd::f32_straight_rgba8(&values)
+            .unwrap()
+    );
+    let mut invalid = bytes;
+    invalid[4..8].copy_from_slice(&f32::INFINITY.to_le_bytes());
+    assert!(present_bytes(invalid, true, None, false, true).is_err());
 }

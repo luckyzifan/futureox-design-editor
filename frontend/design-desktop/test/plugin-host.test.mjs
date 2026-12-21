@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -238,6 +238,95 @@ test('desktop scan admits named UI and requires every declared page within its s
     const loaded = await host.read(enabled.grant, ['nested/import.html', 'export.html'])
     assert.deepEqual(loaded.files, { 'nested/import.html': '<p>Import</p>', 'export.html': '<p>Export</p>' })
   } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('desktop scan counts a shared named UI file only once against PLUGIN_UI_BYTES (#4608)', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-shared-ui-'))
+  const sharedHtml = '<p>' + 'a'.repeat(520_130 - 7) + '</p>'
+  assert.equal(Buffer.byteLength(sharedHtml, 'utf8'), 520_130)
+  const sharedManifest = {
+    name: 'Tolgee Shared UI',
+    id: 'tolgee.shared.ui',
+    api: '1.0.0',
+    main: 'code.js',
+    editorType: ['figma', 'dev'],
+    ui: { figma: 'ui.html', dev: './ui.html' },
+  }
+  try {
+    await writePlugin(path.join(root, 'shared-ok'), sharedManifest, {
+      'code.js': 'figma.showUI(__uiFiles__[figma.editorType])',
+      'ui.html': sharedHtml,
+    })
+    await writePlugin(path.join(root, 'shared-over-limit'), { ...sharedManifest, id: 'tolgee.over.limit' }, {
+      'code.js': 'figma.closePlugin()',
+      'ui.html': 'x'.repeat(PLUGIN_UI_BYTES + 1),
+    })
+    await writePlugin(path.join(root, 'shared-plus-extra-over'), {
+      ...sharedManifest,
+      id: 'tolgee.plus.extra',
+      ui: { figma: 'ui.html', dev: 'ui.html', extra: 'extra.html' },
+    }, {
+      'code.js': 'figma.closePlugin()',
+      'ui.html': sharedHtml,
+      'extra.html': 'x'.repeat(5_000),
+    })
+    const scanned = await scanDeclaredPlugins(root)
+    assert.deepEqual(scanned.plugins.map(plugin => plugin.id), ['tolgee.shared.ui'])
+    assert.equal(scanned.skipped, 2)
+    const host = createPluginDirectoryHost()
+    const [enabled] = host.enableDeclared(scanned.plugins)
+    const loaded = await host.read(enabled.grant, ['ui.html'])
+    assert.equal(loaded.files['ui.html'], sharedHtml)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('desktop scan validates declared main, UI and Sketch files from metadata without reading content', async t => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) {
+    t.skip('POSIX non-root file permissions required')
+    return
+  }
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-metadata-'))
+  const figma = path.join(root, 'figma-metadata')
+  const sketch = path.join(root, 'sketch-metadata', 'Contents', 'Sketch')
+  const main = path.join(figma, 'code.js')
+  const ui = path.join(figma, 'ui.html')
+  const script = path.join(sketch, 'script.cocoascript')
+  const unreadable = [main, ui, script]
+  try {
+    await writePlugin(figma, { name: 'Metadata', id: 'local.metadata', api: '1.0.0', main: 'code.js', ui: 'ui.html' }, {
+      'code.js': 'figma.closePlugin()',
+      'ui.html': '<p>UI</p>',
+    })
+    await mkdir(sketch, { recursive: true })
+    await writeFile(path.join(sketch, 'manifest.json'), JSON.stringify({
+      name: 'Sketch metadata',
+      identifier: 'com.example.metadata',
+      commands: [{ name: 'Run', identifier: 'run', script: 'script.cocoascript', handler: 'onRun' }],
+    }))
+    await writeFile(script, 'function onRun() {}')
+    for (const file of unreadable) {
+      await chmod(file, 0o000)
+      await assert.rejects(() => readFile(file), error => error.code === 'EACCES' || error.code === 'EPERM')
+    }
+    const scanned = await scanDeclaredPlugins(root)
+    assert.deepEqual(scanned.plugins.map(plugin => plugin.id), ['local.metadata', 'com.example.metadata'])
+    assert.equal(scanned.skipped, 0)
+    assert.deepEqual(scanned.plugins[1].sketchFiles, ['script.cocoascript'])
+    for (const file of unreadable) await chmod(file, 0o600)
+    const host = createPluginDirectoryHost()
+    const enabled = host.enableDeclared(scanned.plugins)
+    const grant = id => enabled.find(plugin => plugin.id === id).grant
+    assert.deepEqual((await host.read(grant('local.metadata'), ['code.js', 'ui.html'])).files, {
+      'code.js': 'figma.closePlugin()',
+      'ui.html': '<p>UI</p>',
+    })
+    assert.equal((await host.read(grant('com.example.metadata'), ['script.cocoascript'])).files['script.cocoascript'], 'function onRun() {}')
+  } finally {
+    for (const file of unreadable) await chmod(file, 0o600).catch(() => {})
     await rm(root, { recursive: true, force: true })
   }
 })
@@ -874,4 +963,38 @@ test('stored plugin entry is independent of the public caller’s archive buffer
   const entries = extractPluginArchiveBytes(archive)
   archive.fill(0)
   assert.deepEqual(entries.get('code.js'), data)
+})
+
+test('desktop catalog, folder picker and archive picker read a single bundled Figma UI script as text', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-ui-bundle-'))
+  const dir = path.join(root, 'Lucidi')
+  const archived = path.join(root, 'Lucidi.zip')
+  const manifestText = JSON.stringify({ name: 'Local bundled panel', id: 'local.bundled-panel', api: '1.0.0',
+    main: 'build/main.js', ui: 'build/ui.js', networkAccess: { allowedDomains: ['none'] } })
+  const source = 'void "panel text";\n'
+  const entries = [['manifest.json', manifestText], ['build/main.js', 'figma.closePlugin()'], ['build/ui.js', source]]
+  const host = createPluginDirectoryHost()
+  try {
+    await mkdir(path.join(dir, 'build'), { recursive: true })
+    for (const [name, data] of entries) await writeFile(path.join(dir, name), data)
+    await writeFile(archived, buildCraftedZip(entries.map(([name, text]) => {
+      const data = Buffer.from(text)
+      return { name: 'Lucidi/' + name, data, crc: crc32(data) }
+    })))
+    const { plugins } = await scanDeclaredPlugins(root)
+    assert.deepEqual(plugins.map(plugin => plugin.id), ['local.bundled-panel'])
+    const catalog = host.enableDeclared(plugins)[0]
+    assert.equal((await host.read(catalog.grant, ['build/ui.js'])).files['build/ui.js'], source)
+    for (const open of [() => host.take(dir), () => host.takeArchive(archived)]) {
+      const picked = await open()
+      assert.equal(picked.manifestText, manifestText)
+      assert.deepEqual(host.allowedDomains(picked.grant), [])
+      assert.equal((await host.read(picked.grant, ['build/ui.js'])).files['build/ui.js'], source)
+    }
+    assert.throws(() => parseDeclaredPluginManifest(manifestText.replace('build/ui.js', 'build/ui.css')), /Invalid plugin UI/)
+    assert.throws(() => parseDeclaredPluginManifest(manifestText.replace('"build/ui.js"', '{"main":"build/ui.js"}')), /Invalid plugin UI/)
+  } finally {
+    host.clear()
+    await rm(root, { recursive: true, force: true })
+  }
 })

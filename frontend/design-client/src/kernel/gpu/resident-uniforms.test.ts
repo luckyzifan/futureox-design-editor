@@ -47,3 +47,23 @@ test('partial failure forces complete repair and fragmented writes collapse befo
   expect(cache.upload(write)).toBe(257 * 256)
   expect(write).toHaveBeenCalledTimes(2)
 })
+
+test('set12 matches set bit-for-bit including signed zero dirty detection and bounds guards', () => {
+  const viaArray = new ResidentUniforms(4), viaScalar = new ResidentUniforms(4)
+  const a: [number, number, number, number, number, number, number, number, number, number, number, number] =
+    [-0, 0.25, 120, 90, 0, 0, 1, 1, 800, 600, 0, 0]
+  const b: [number, number, number, number, number, number, number, number, number, number, number, number] =
+    [3.1, 7.2, 80, 50, 0.125, 0.25, 0.5, 0.75, 800, 600, 1, 0]
+  viaArray.begin(); viaArray.set(0, a); viaArray.set(1, b)
+  viaScalar.begin(); viaScalar.set12(0, ...a); viaScalar.set12(1, ...b)
+  expect(new Uint32Array(viaScalar.data.buffer)).toEqual(new Uint32Array(viaArray.data.buffer))
+  const scalar = viaScalar.changed(), array = viaArray.changed()
+  if (!scalar || !array) throw new Error('Both paths must emit an upload')
+  expect(scalar.offset).toBe(array.offset)
+  expect(scalar.data.byteLength).toBe(array.data.byteLength)
+  viaScalar.begin(); viaScalar.set12(0, ...a); viaScalar.set12(1, ...b)
+  expect(viaScalar.changed()).toBeUndefined()
+  viaScalar.begin(); viaScalar.set12(0, 0, 0.25, 120, 90, 0, 0, 1, 1, 800, 600, 0, 0)
+  expect(viaScalar.changed()?.offset).toBe(0)
+  expect(() => viaScalar.set12(4, ...a)).toThrow('slot')
+})

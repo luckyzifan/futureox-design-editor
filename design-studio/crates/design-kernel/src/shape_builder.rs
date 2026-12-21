@@ -1597,11 +1597,7 @@ pub fn partition_detailed(
                     evenodd: n.fill_even_odd(),
                     style: StyleSource {
                         node: node_idx,
-                        stroke: if visible_fill {
-                            None
-                        } else {
-                            visible_strokes.last().map(|(idx, _)| *idx)
-                        },
+                        stroke: None,
                         order: next_order,
                     },
                 });
@@ -1874,13 +1870,13 @@ pub fn execute(request: Request) -> Result<Response, String> {
         let b = request.b.unwrap_or(a);
         let (hit_region_ids, resolved_cache_id) = if let Some(id) = request.cache_id {
             let cached = PICK_CACHE.with(|slot| {
-                slot.borrow()
-                    .iter()
-                    .find(|(cid, _)| *cid == id)
-                    .map(|(_, regions)| regions.clone())
-            });
-            if let Some(compiled) = cached {
-                (pick_compiled_regions(&compiled, a, b)?, Some(id))
+                let slot = slot.borrow();
+                let (_, regions) = slot.iter().find(|(cid, _)| *cid == id)?;
+                Some(pick_compiled_regions(regions, a, b))
+            })
+            .transpose()?;
+            if let Some(hits) = cached {
+                (hits, Some(id))
             } else if !request.regions.is_empty() {
                 let (new_id, compiled) = cache_and_compile_regions(&request.regions)?;
                 (pick_compiled_regions(&compiled, a, b)?, Some(new_id))
@@ -2333,5 +2329,28 @@ mod precision_tests {
             serde_json::to_string(&partition(&nodes).unwrap()).unwrap(),
             serde_json::to_string(&partition(&nodes).unwrap()).unwrap()
         );
+    }
+
+    #[test]
+    fn r5_4582_stroke_only_closed_shape_interior_keeps_unfilled_style() {
+        let mut ring = shape("ellipse");
+        ring.fills.clear();
+        ring.strokes = vec![serde_json::from_value(serde_json::json!({
+            "paint": { "kind": "solid", "color": "#ff0000" },
+            "width": 10.0,
+            "align": "center"
+        }))
+        .unwrap()];
+        let regions = partition(&[ring]).unwrap();
+        let interior = regions
+            .iter()
+            .find(|r| r.style_source.as_ref().is_some_and(|s| s.stroke.is_none()))
+            .expect("hollow interior region must exist with stroke: None");
+        assert_eq!(interior.style_source.as_ref().unwrap().node, 0);
+        let stroke_ring = regions
+            .iter()
+            .find(|r| r.style_source.as_ref().is_some_and(|s| s.stroke == Some(0)))
+            .expect("expanded stroke ring must keep stroke: Some(0)");
+        assert!(stroke_ring.bounds[2] > 0.0);
     }
 }

@@ -28,7 +28,7 @@ For a desktop folder or archive with a missing `main.js` entry, the loader can s
 Manifest rules:
 
 - `api` must be `1.0.0`. `editorType` accepts `figma`, `figjam`, `dev`, `slides`, and `buzz`; `figjam` and `dev` cannot be listed together. The panel lists `figma` manifests in design and `dev` manifests in the Dev toggle. A Dev-only manifest opened from the menu runs in inspection, or in code generation when it declares `capabilities: ["codegen"]` and no `inspect`. A FigJam, Slides, or Buzz manifest is accepted and reports `editor_type_unavailable` when launched.
-- `capabilities` may list `textreview`, `codegen`, `inspect`, and `vscode`. A `codegen` capability must declare `codegenLanguages`, and the first value is the language of a generate event.
+- `capabilities` may list `textreview`, `codegen`, `inspect`, and `vscode`. A `codegen` capability must declare `codegenLanguages`, and the first value is the language of a generate event. Local Text Review mode is not available: a manifest declaring `textreview`, or a launch with the `textreview` command, is rejected at launch with `unsupported_api` (`Text Review mode is not available in Futureox Design`).
 - Dev inspection and code generation plugins can read the design, open a sandboxed UI and update their own plugin metadata. Design edits are denied.
 - `documentAccess` is ignored. The open document is already local.
 - `networkAccess` may name domains. Main-script `fetch` uses those origins. Desktop UI `fetch` accepts public IPv4 CORS GET and HEAD for declared HTTPS origins and wildcard subdomains. Each window allows 32 requests, up to four at a time and 1 MiB per response. UI path patterns and development domains do not grant access. UI requests carry no credentials and redirects are refused.
@@ -68,7 +68,7 @@ Behavior follows the [Figma Plugin API](https://www.figma.com/plugin-docs/api/ap
 
 ## Still blocked
 
-The members that exist but cannot complete here report a named error instead of `unsupported_api`: `figma.importStyleByKeyAsync` and `figma.importComponentByKeyAsync` reject with `library_unavailable`. Local grid styles use the document's `grid` shared-style kind and bind frames through `styleRefs.layoutGrids`, so they stay visible to the Inspector, automation and MCP; legacy plugin-data grid bindings remain readable. `figma.teamLibrary` reads an empty catalog only when the manifest declares the `teamlibrary` permission, and otherwise rejects with `permission_denied`. `figma.parameters` parses and validates manifest parameters and registers input handlers, but no parameter prompt is opened, so `input` never fires; a launcher that supplies values makes `run.parameters` available. `figma.annotations` reads an empty category list and rejects a new category with `annotations_unavailable`. `figma.currentUser` is a frozen local identity, never a Figma account. `SceneNode.setRelaunchData` stores descriptions in the plugin-data extension and `getRelaunchData` reads them, but no property-panel button is rendered. `strokeStyleId` reads and writes local paint-style references; per-range text writes follow the rows below. `loadFontAsync` embeds desktop system-catalog families through `font.import` admission; it never downloads a font. Viewport center is the camera origin, not the visual center, and `scrollAndZoomIntoView` does not change zoom. Plugin data lives in FD extension metadata, so a document that has it cannot be appended into another file. `createImage` accepts 256 KiB of PNG, JPEG, or WebP. GIF bytes are refused. There is no collaboration server. This is not Figma and not a published-plugin catalog.
+The members that exist but cannot complete here report a named error instead of `unsupported_api`: `figma.importStyleByKeyAsync` and `figma.importComponentByKeyAsync` reject with `library_unavailable`. Local grid styles use the document's `grid` shared-style kind and bind frames through `styleRefs.layoutGrids`, so they stay visible to the Inspector, automation and MCP; legacy plugin-data grid bindings remain readable. `figma.teamLibrary` reads an empty catalog only when the manifest declares the `teamlibrary` permission, and otherwise rejects with `permission_denied`. `figma.parameters` parses and validates manifest parameters and registers input handlers, but no parameter prompt is opened, so `input` never fires; a launcher that supplies values makes `run.parameters` available. `figma.annotations` reads an empty category list and rejects a new category with `annotations_unavailable`. `figma.currentUser` is a frozen local identity, never a Figma account. `SceneNode.setRelaunchData` stores descriptions in the plugin-data extension and `getRelaunchData` reads them, but no property-panel button is rendered. `strokeStyleId` reads and writes local paint-style references; per-range text writes follow the rows below. `loadFontAsync` embeds desktop system-catalog families through `font.import` admission; it never downloads a font. Viewport center is the camera origin, not the visual center, and `scrollAndZoomIntoView` does not change zoom. Plugin data lives in FD extension metadata, so a document that has it cannot be appended into another file. `createImage` accepts 256 KiB of PNG, JPEG, or WebP. GIF bytes are refused. There is no collaboration server. Local Text Review mode is unavailable: manifests declaring the `textreview` capability or launched with the `textreview` command are rejected with `unsupported_api`, and `figma.on("textreview")` reports the same error instead of treating a normal run as full compatibility. This is not Figma and not a published-plugin catalog.
 
 ## Loading unbuilt Figma samples
 
@@ -105,28 +105,29 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.currentPage` | supported | Get and set the editor’s active page. |
 | `figma.currentPage.selection` | supported | Get and set the active page selection. |
 | `figma.currentPage.appendChild` | supported | Reparents while preserving world position, then local x/y can be set. |
-| `figma.currentPage.findAll` | partial | Walks at most 2000 nodes. The callback runs inside the plugin sandbox. |
-| `figma.currentPage.findOne` | partial | Same walk limit as findAll. |
+| `figma.currentPage.findAll` | partial | Walks at most 10,000 nodes by default (host-narrowable via `limits.findNodes`) and throws a structured `plugin_limit` error on overflow. The callback runs inside the plugin sandbox. |
+| `figma.currentPage.findOne` | partial | Same host-configurable walk limit (default 10,000) as `findAll`. |
 | `figma.root` | supported | Document name and page children. The root is not a frame. |
+| `DocumentNode.documentColorProfile` | supported | Read-only LEGACY, SRGB, or DISPLAY_P3 profile derived from the local document color management configuration. Writes throw unsupported_api; managed spaces outside the Figma enum fail closed. |
 | `figma.notify` | supported | Shows the editor status line and the plugin log. No toast UI. |
 | `figma.closePlugin` | supported | Flushes pending edits, then stops the script. The message is returned to the host. |
-| `figma.showUI` | partial | Accepts __html__, a manifest page from __uiFiles__, or an HTML string up to 512 KiB. The desktop panel opens a sandboxed window. themeColors is ignored. |
+| `figma.showUI` | partial | Accepts __html__, a manifest page from __uiFiles__, or an HTML string up to 512 KiB. The desktop panel opens a sandboxed window and injects standard --figma-color-* theme tokens when themeColors is true. |
 | `figma.ui.show` | supported | Shows the plugin iframe after hide or showUI({ visible: false }). |
 | `figma.ui.hide` | supported | Hides the iframe. The plugin keeps running. |
 | `figma.ui.close` | partial | Hides the iframe. The plugin keeps running until closePlugin. show() can open it again. |
 | `figma.commitUndo` | supported | Flushes the current turn as its own undo entry. Later edits in the same run are a new undo step. |
 | `figma.editorType` | partial | "figma" in design and "dev" in the Dev inspection or codegen context. A FigJam, Slides, or Buzz manifest parses but reports that this editor has no such surface. |
-| `figma.mode` | partial | "default" in design, "inspect" from the Dev toggle, and "codegen" for a Dev codegen launch. A FigJam, Slides, or Buzz launch is refused. |
+| `figma.mode` | partial | "default" in design, "inspect" from the Dev toggle, and "codegen" for a Dev codegen launch. FigJam, Slides, Buzz, and Text Review launches are refused. |
 | `figma.pluginId` | partial | The manifest id. It is not a published Figma plugin id. |
 | `figma.command` | partial | The menu command the host launched, or undefined when the manifest has no menu. |
 | `figma.fileKey` | partial | Always null. Local documents have no Figma file key. |
-| `figma.mixed` | partial | A frozen object. Mixed corner radius reads as this value. Assigning it throws. |
+| `figma.mixed` | partial | A unique Symbol. Mixed corner radius and mixed text run properties read as this value. Assigning it throws. |
 | `figma.ui.postMessage` | supported | Delivers a JSON value as event.data.pluginMessage. The frame also receives pluginId. |
 | `figma.ui.onmessage` | supported | Called when the UI posts { pluginMessage }. |
 | `figma.ui.on` | partial | Only the message event is accepted. |
 | `figma.ui.resize` | supported | Updates the host frame size. It does not reflow the document. |
 | `figma.loadFontAsync` | partial | Document families and Noto Sans SC weights (including Italic/Oblique styles) resolve immediately; on desktop other families load from the system catalog through font.import admission and missing or restricted fonts reject. Italic/oblique styles match italic catalog faces when installed and apply italic text runs; network fonts are not fetched. |
-| `figma.listAvailableFontsAsync` | partial | Lists built-in weight styles and document families. It does not scan the operating system. |
+| `figma.listAvailableFontsAsync` | partial | Lists built-in weight styles, document families, and the host desktop font catalog (bounded to 4,096 deduplicated family/style entries). It never reads font bytes or fetches network fonts. |
 | `SceneNode.id` | supported | Document UUID. |
 | `SceneNode.name` | supported | At most 200 characters. |
 | `SceneNode.type` | supported | RECTANGLE, ELLIPSE, FRAME, SECTION, GROUP, POLYGON, STAR, LINE, VECTOR, TEXT, SLICE, COMPONENT, COMPONENT_SET, INSTANCE, BOOLEAN_OPERATION, or PAGE. |
@@ -134,11 +135,13 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.y` | supported | Parent-local translation y of the node origin. |
 | `SceneNode.width` | supported | Local width. Minimum 0.01. |
 | `SceneNode.height` | supported | Local height. Minimum 0.01. |
-| `SceneNode.resize` | partial | Sets width and height. Figma constraints are not re-solved; this matches resizeWithoutConstraints. |
-| `SceneNode.resizeWithoutConstraints` | partial | Same implementation as resize. |
+| `SceneNode.resize` | supported | Sets width and height while solving child layout constraints (MIN, CENTER, MAX, STRETCH, SCALE) and re-anchoring reference bounds. |
+| `SceneNode.resizeWithoutConstraints` | supported | Sets width and height directly without moving or scaling constrained children. |
 | `SceneNode.visible` | supported | Authored visibility. |
 | `SceneNode.locked` | supported | Locked nodes reject later edits, as in the editor. |
 | `SceneNode.opacity` | supported | 0 to 1. |
+| `SceneNode.isMask` | supported | Mask flag on Figma BlendMixin node kinds (not SECTION or SLICE). Setting true defaults maskType to ALPHA; a mask clips subsequent siblings in children/paint order. |
+| `SceneNode.maskType` | supported | Reads ALPHA by default; writes ALPHA, VECTOR, or LUMINANCE (OUTLINE is accepted as the legacy VECTOR alias). Does not toggle isMask. |
 | `SceneNode.rotation` | partial | Clockwise degrees around the node center. Skew is dropped when rotation is set. Scale is kept. |
 | `SceneNode.relativeTransform` | partial | 2×3 matrix [[a, c, tx], [b, d, ty]]. Singular matrices are rejected. |
 | `SceneNode.absoluteTransform` | partial | World 2×3 matrix from parent transforms. Stroke and effects are not included. |
@@ -147,10 +150,11 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.layoutGrow` | supported | 1 sets FILL and 0 sets FIXED along the parent container’s primary auto-layout axis (horizontal -> width, vertical -> height). |
 | `SceneNode.blendMode` | partial | Mapped to the editor blend list, including PASS_THROUGH. Unlisted modes throw. |
 | `SceneNode.fills` | partial | SOLID, GRADIENT_LINEAR, GRADIENT_RADIAL, GRADIENT_ANGULAR, GRADIENT_DIAMOND, and IMAGE. Any other paint throws on write and is returned as type UNSUPPORTED on read, so assigning the array back does not replace it with a solid. Gradient handles are an angle plus stops, not gradientTransform fidelity. |
+| `GroupNode.backgrounds` | supported | Deprecated read/write alias of the node fills on group, frame, component, component set, and instance. Reads return [] when unfilled and the matching paints when filled; other node types do not expose the property. |
 | `SceneNode.strokes` | partial | Same paint types as fills. A gradient or image stroke is not reported as SOLID. One strokeWeight is written onto every stroke. Unsupported paints throw on write and stay on the node. |
 | `SceneNode.strokeWeight` | partial | Creates one black stroke when the node has none. |
 | `SceneNode.strokeAlign` | partial | CENTER, INSIDE, or OUTSIDE. |
-| `SceneNode.strokeCap` | partial | NONE, BUTT, ROUND, or SQUARE. Arrow caps throw. |
+| `SceneNode.strokeCap` | supported | NONE, BUTT, ROUND, SQUARE, ARROW_LINES, ARROW_EQUILATERAL, TRIANGLE_FILLED, DIAMOND_FILLED, and CIRCLE_FILLED. |
 | `SceneNode.strokeJoin` | partial | MITER, BEVEL, or ROUND. |
 | `SceneNode.dashPattern` | partial | A list of dash lengths stored on the first stroke. |
 | `SceneNode.cornerRadius` | partial | One number writes all four corners. Mixed corners read as figma.mixed. |
@@ -158,10 +162,14 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.topRightRadius` | supported | Independent corner radius. |
 | `SceneNode.bottomRightRadius` | supported | Independent corner radius. |
 | `SceneNode.bottomLeftRadius` | supported | Independent corner radius. |
-| `SceneNode.effects` | partial | DROP_SHADOW, INNER_SHADOW, LAYER_BLUR, and BACKGROUND_BLUR. Other effects throw. |
+| `SceneNode.effects` | partial | DROP_SHADOW, INNER_SHADOW, LAYER_BLUR, BACKGROUND_BLUR, PROGRESSIVE_BLUR, GLASS, NOISE, and TEXTURE. Other effects throw. |
 | `SceneNode.constraints` | partial | MIN, CENTER, MAX, STRETCH, and SCALE. Setting constraints clears authored reference size. |
 | `SceneNode.clipsContent` | supported | Frame clip flag. |
-| `FrameNode.layoutMode` | partial | NONE, HORIZONTAL, or VERTICAL. Grid layout is not written. Reading grid reports GRID, which is not a Figma value. |
+| `FrameNode.layoutMode` | supported | NONE, HORIZONTAL, VERTICAL, or GRID. |
+| `FrameNode.gridColumnCount` | supported | Gets and sets the column count (1–64) on a GRID layout frame and updates `gridColumns` track length. |
+| `FrameNode.gridRowCount` | supported | Gets and sets the row count (1–64) on a GRID layout frame. |
+| `FrameNode.gridColumns` | supported | Gets and sets column tracks (`FIXED`, `FLEX`, `HUG`, or CSS track template strings) on a GRID layout frame. |
+| `FrameNode.gridRows` | supported | Gets and sets row tracks (`FIXED`, `FLEX`, `HUG`, or CSS track template strings) on a GRID layout frame. |
 | `FrameNode.itemSpacing` | partial | Main-axis gap. Set layoutMode first when the frame has no layout. |
 | `FrameNode.paddingTop` | partial | Auto-layout padding. |
 | `FrameNode.paddingRight` | partial | Auto-layout padding. |
@@ -173,7 +181,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `FrameNode.layoutSizingVertical` | partial | FIXED, HUG, or FILL. |
 | `TextNode.characters` | supported | Replaces the whole string. Existing text runs are cleared. |
 | `TextNode.fontSize` | supported | Document units, 1 to 4096. Not a screen pixel size. |
-| `TextNode.fontName` | partial | Noto Sans SC styles map to weights of the built-in face. Other families must already be in the document. Italic throws. |
+| `TextNode.fontName` | partial | Whole-node reads return the effective run font, or figma.mixed when ranges differ; range getters/setters share the same resolution and a whole-node setter clears run font overrides. Noto Sans SC styles (including Italic/Oblique) map to weights and italic runs. Other families resolve after loadFontAsync has embedded them (desktop catalog) or when the document already carries them. |
 | `TextNode.textAlignHorizontal` | partial | LEFT, CENTER, RIGHT, or JUSTIFIED. JUSTIFIED requires the document schema that already accepts justify. |
 | `TextNode.textAlignVertical` | partial | TOP, CENTER, or BOTTOM. |
 | `TextNode.lineHeight` | partial | PERCENT, PIXELS, or AUTO. Stored as a unitless multiplier from 0.1 to 10. PIXELS divides by the node font size. |
@@ -185,14 +193,19 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.children` | supported | Direct children in paint order. |
 | `FrameNode.numberOfFixedChildren` | partial | Reads the topmost consecutive direct children with an explicit fixed-scroll marker retained by FIG import on a scrolling frame. Defaults to zero. Setting the property is unavailable. |
 | `SceneNode.appendChild` | supported | Preserves world position. |
-| `SceneNode.insertChild` | supported | Index is the final sibling index. |
+| `SceneNode.insertChild` | supported | Index addresses the current sibling list; the end position appends and only out-of-range indexes throw. |
 | `SceneNode.remove` | supported | Deletes the subtree. |
-| `SceneNode.clone` | partial | Uses editor duplicate. Figma places a page-level or free-section frame or section to the right by the world-bounds width plus 40, and leaves other selections in place above the source. Sketch steps +10,+10. |
-| `SceneNode.findAll` | partial | At most 2000 visited nodes. |
-| `SceneNode.findOne` | partial | At most 2000 visited nodes. |
+| `SceneNode.clone` | partial | Clones the node graph in the same parent at the exact source coordinates and name, leaving the selection unchanged. A ComponentNode clone stays an independent COMPONENT definition instead of becoming a linked instance; an InstanceNode clone stays linked to its main component. The Sketch adapter keeps editor duplicate semantics for Layer.duplicate(). |
+| `SceneNode.findAll` | partial | Walks at most 10,000 nodes by default (host-narrowable via `limits.findNodes`) and throws a structured `plugin_limit` error on overflow. |
+| `SceneNode.findOne` | partial | Same host-configurable walk limit (default 10,000) as `findAll`. |
 | `ComponentNode.createInstance` | supported | Local component only. No team library. |
+| `figma.combineAsVariants` | partial | Combines one or more local main components into a component set. Honors the optional parent container and insertion index without leaving components at page root; remote components are unavailable. |
+| `InstanceNode.masterComponent` | partial | Legacy read-only alias of mainComponent for local instances, returning the linked ComponentNode or null. No team library. |
 | `InstanceNode.detachInstance` | partial | Detaches a resolved outer instance. A brand-new instance is committed before detach. |
 | `PageNode.name` | supported | Renames a page. |
+| `PageNode.insertChild` | supported | Current-list index for page-level children; preserves world position when reparenting. |
+| `DocumentNode.insertChild` | supported | Current-list index for pages. Moves a page without changing the current page, page content, node ids, or geometry; only out-of-range indexes throw. |
+| `DocumentNode.appendChild` | supported | Moves a page to the end of the document page list. |
 | `figma.createImage` | partial | Accepts PNG, JPEG, or WebP bytes up to the host-owned 8 MiB cap (host-narrowable only). GIF is refused because the document does not admit a GIF data URL. The hash is the SHA-1 of those bytes, the same content id a .fig archive uses for images/<hash>. |
 | `figma.getImageByHash` | partial | Resolves a SHA-1 hash from this session or from an image paint already stored on a fill or stroke. getBytesAsync reads those bytes. getSizeAsync supports PNG and JPEG. |
 | `figma.createImageAsync` | partial | Fetches through the declared-domain main-script bridge and applies the same image format and host-owned 8 MiB limit as createImage. |
@@ -210,14 +223,15 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.payments` | partial | Read-only status is NOT_SUPPORTED. Commerce is unavailable. |
 | `figma.parameters` | partial | Manifest parameters are parsed, validated, and rendered in the Plugins parameter input UI before launch so `figma.on("run")` receives user-entered parameter values. `on`/`once`/`off` input handlers are also invocable via `controller.suggestParameters`. |
 | `figma.codegen` | partial | A Dev codegen launch delivers `generate` for the selected node with the first manifest `codegenLanguages` value and PIXEL preferences. `refresh` re-runs generate; `preferenceschange` is not delivered. |
+| `textreview` | unsupported | Text Review mode is not available in Futureox Design. A manifest that declares the `textreview` capability or launches the `textreview` command is rejected with `unsupported_api`, and `figma.on("textreview")` reports the same error. |
 | `figma.annotations` | partial | `getAnnotationCategoriesAsync` resolves an empty list and `getAnnotationCategoryByIdAsync` resolves null. `addAnnotationCategoryAsync` rejects with `annotations_unavailable`. |
 | `figma.currentUser` | partial | A frozen local identity `{ id: 'local', name: 'Local user', color, photoUrl: null }`. There is no account or collaboration session, so the id is not a Figma user id. |
 | `figma.util.rgb` | supported | Returns {r, g, b} with channels from 0 to 1. |
 | `figma.util.solidPaint` | supported | SOLID paint from #RGB, #RRGGBB, #RRGGBBAA, or an {r, g, b} object. |
-| `figma.on` | partial | The Plugins panel forwards selectionchange, currentpagechange, and local documentchange. Document events include created/removed subtree roots and changed properties for supported authored-node fields, up to 256 changes. The plugin’s own edits do not emit these events. |
+| `figma.on` | partial | The Plugins panel forwards selectionchange, currentpagechange, and local documentchange. Document events include created/removed subtree roots and changed properties for supported authored-node fields, up to 256 changes. The plugin’s own edits do not emit these events. A drop listener can be registered, but the host does not synthesize file-drop events. `figma.on("textreview")` reports `unsupported_api` because Text Review mode is not available. |
 | `figma.skipInvisibleInstanceChildren` | supported | Honored by `findAll`, `findOne`, and `findAllWithCriteria` to skip invisible descendants inside component instances when true. |
 | `setTimeout` | partial | One-shot and repeating timers accept callback arguments, cancellation, and delays up to five seconds. setInterval uses a minimum 10 ms period and a bounded per-run callback budget. |
-| `console` | partial | log, info, debug, warn, error, and clear operate on the current plugin log, with bounded output. |
+| `console` | partial | log, info, debug, warn, error, and clear operate on the current plugin log, with bounded output. Arguments use a bounded safe fallback: host scene-node, page, style, variable, and collection proxies log as stable descriptors, and Symbol, BigInt, cyclic arrays or objects, null/undefined, throwing conversions, and non-string values never abort the plugin. |
 | `fetch` | partial | Main-script fetch uses the manifest policy. Desktop UI fetch proxies public CORS GET/HEAD to explicitly declared HTTPS origins. UI requests are capped at 1 MiB and cannot send credentials or follow redirects. |
 | `figma.loadAllPagesAsync` | supported | Resolves immediately; every page of the local document is always loaded. |
 | `figma.getNodeByIdAsync` | supported | Async form of `getNodeById`. Missing ids resolve null. |
@@ -241,12 +255,13 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.reactions` | partial | Reads complete authored navigation reactions with supported transitions. Conditions, other actions, imported inert receipts, and writes are outside this projection. |
 | `SceneNode.getRelaunchData` | supported | Reads descriptions written by `setRelaunchData`. Nodes with none return an empty object. |
 | `SceneNode.boundVariables` | partial | Reads official VARIABLE_ALIAS shapes for scalar bindings written by setBoundVariable across width, height, opacity, characters, visible, fontSize, itemSpacing, padding, and corner radii, plus fills and strokes paint color/opacity/width. |
-| `TextNode.getStyledTextSegments` | partial | Reads UTF-16 ranges and groups equal adjacent styles. Supports fontSize, fontWeight, fontStyle, textDecoration, textCase, lineHeight, letterSpacing, paragraphSpacing, and paragraphIndent. |
-| `figma.currentPage.findAllWithCriteria` | partial | Filters by types only, up to 2000 nodes. pluginData criteria throws. |
+| `TextNode.getStyledTextSegments` | partial | Reads UTF-16 ranges and groups equal adjacent styles. Supports fontSize, fontWeight, fontStyle, fontName, fills, fillStyleId, hyperlink, textDecoration, textCase, lineHeight, letterSpacing, paragraphSpacing, paragraphIndent, and textStyleId. |
+| `figma.currentPage.findAllWithCriteria` | partial | Filters by types only, up to the host `findNodes` limit (default 10,000). `pluginData` criteria throws. |
 | `figma.createNodeFromSvg` | partial | Imports the SVG through the editor SVG importer and returns the created root. Scripts, external URLs, and animation are rejected. A multi-root import is grouped. The import is its own undo step. |
 | `figma.createPaintStyle` | partial | Creates a local paint style. name, description and paints can be set. No cloud library or style key. |
 | `figma.createTextStyle` | partial | Creates a local text style. name, description, fontName, fontSize, lineHeight, letterSpacing, textCase, textDecoration, and paragraph spacing can be set. |
 | `figma.createEffectStyle` | partial | Creates a local effect style. name, description and effects can be set. No cloud library. |
+| `figma.getSelectionColors` | supported | Collects deduplicated visible fill/stroke paints and referenced local paint styles across the current selection and its descendants, bounded by the host findNodes limit. |
 | `figma.getLocalPaintStyles` | partial | Lists local paint styles. Remote library styles are absent. |
 | `figma.getLocalTextStyles` | partial | Lists local text styles with each style's persisted or referenced `fontSize` instead of a hardcoded 16. |
 | `figma.getLocalEffectStyles` | partial | Lists local effect styles. |
@@ -261,7 +276,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.layoutPositioning` | partial | AUTO or ABSOLUTE. ABSOLUTE sets sizing.absolute. |
 | `SceneNode.minWidth` | partial | minWidth, maxWidth, minHeight, and maxHeight write sizing limits. null resets the default bound. |
 | `TextNode.textAutoResize` | partial | NONE, WIDTH_AND_HEIGHT, HEIGHT, or TRUNCATE. TRUNCATE clears wrapping and does not clip glyphs. |
-| `TextNode.textCase` | partial | ORIGINAL, UPPER, or LOWER. TITLE and small caps throw. |
+| `TextNode.textCase` | supported | ORIGINAL, UPPER, LOWER, TITLE, SMALL_CAPS, or SMALL_CAPS_FORCED (including text ranges and text styles). |
 | `TextNode.textDecoration` | partial | NONE, UNDERLINE, or STRIKETHROUGH on the whole string. |
 | `TextNode.paragraphSpacing` | partial | 0 to 10000. |
 | `TextNode.paragraphIndent` | partial | -10000 to 10000. |
@@ -273,12 +288,15 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `TextNode.insertCharacters` | supported | Inserts UTF-16 characters on grapheme boundaries with optional `BEFORE` / `AFTER` style inheritance. |
 | `TextNode.deleteCharacters` | supported | Deletes UTF-16 characters on grapheme boundaries while shifting subsequent `TextRun` offsets. |
 | `TextNode.setRangeFontSize` | supported | Writes `fontSize` (1–4096) on `[start, end)` and `getRangeFontSize` reads it back (or `figma.mixed`). |
+| `TextNode.getRangeAllFontNames` | partial | Lists distinct faces in first occurrence order for a nonempty UTF-16 range. Returns authored variation overrides, not unrecorded default axes from the font file. |
 | `TextNode.setRangeFontName` | partial | Writes loaded family/weight on `[start, end)` and `getRangeFontName` reads it back (or `figma.mixed`). |
 | `TextNode.setRangeFills` | partial | Writes `SOLID` fill color on `[start, end)` and `getRangeFills` reads it back (or `figma.mixed`). |
 | `TextNode.setRangeTextDecoration` | supported | Writes `NONE`, `UNDERLINE`, or `STRIKETHROUGH` on `[start, end)` and `getRangeTextDecoration` reads it back. |
-| `TextNode.setRangeTextCase` | supported | Writes `ORIGINAL`, `UPPER`, `LOWER`, or `TITLE` on `[start, end)` and `getRangeTextCase` reads it back. |
+| `TextNode.setRangeTextCase` | supported | Writes `ORIGINAL`, `UPPER`, `LOWER`, `TITLE`, `SMALL_CAPS`, or `SMALL_CAPS_FORCED` on `[start, end)` and `getRangeTextCase` reads it back. |
 | `TextNode.setRangeLetterSpacing` | supported | Writes `PIXELS` or `PERCENT` `letterSpacing` on `[start, end)` and `getRangeLetterSpacing` reads it back. |
 | `TextNode.setRangeLineHeight` | supported | Writes `AUTO`, `PERCENT`, or `PIXELS` `lineHeight` on `[start, end)` and `getRangeLineHeight` reads it back. |
 | `TextNode.setRangeHyperlink` | partial | Writes `http://`, `https://`, or `mailto:` URL targets (or `null`) on `[start, end)` and `getRangeHyperlink` reads it back. |
+| `TextNode.setRangeFillStyleId` | partial | Reads the local fill style id through `getRangeFillStyleId` or `figma.mixed`; a full-range `setRangeFillStyleId`/`setRangeFillStyleIdAsync` applies a local paint style, while partial-range style ids throw `unsupported_api`. |
+| `TextNode.setRangeTextStyleId` | partial | Reads the local text style id through `getRangeTextStyleId` or `figma.mixed`; a full-range `setRangeTextStyleId`/`setRangeTextStyleIdAsync` applies a local text style, while partial-range style ids throw `unsupported_api`. |
 
 Local `.sketchplugin` bundles (`Contents/Sketch/manifest.json` + command scripts) are also accepted by the archive and folder loaders and execute inside the same offline QuickJS sandbox through a built-in `sketch` / `sketch/dom` / `sketch/ui` / `sketch/settings` compatibility shim. Legacy CocoaScript command callbacks also receive `context.command.identifier()` / `name()`, `context.selection.count()` / `objectEnumerator()`, `layer.name()` / `setName()` and `document.showMessage()`. Each script module runs with an isolated CommonJS-style `this` receiver, so skpm entries written as `var globalThis = this; globalThis['onRun'] = ...` resolve only their own declared handlers. Synchronous CocoaScript input methods such as `document.askForUserInput_initialValue` cannot block the sandbox and reject with an explicit `unsupported_api` error naming that method; use callback-based `sketch/ui` `UI.getInputFromUser` instead.

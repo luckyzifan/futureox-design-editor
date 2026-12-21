@@ -24,9 +24,23 @@ const operations = new Map([
   ['session-end-state', ['warn', 'Could not flush the session-end window state']],
   ['gui-screenshot', ['error', 'Desktop GUI screenshot failed']],
   ['plugin-scan', ['warn', 'Local plugin scan skipped']],
+  ['plugin-refresh', ['warn', 'Local plugin refresh skipped']],
+  ['plugin-storage-reconcile', ['warn', 'Local plugin storage scope cleanup skipped']],
+  ['plugin-storage-registry', ['warn', 'Local plugin storage registry could not be saved']],
+  ['recent-documents-read', ['warn', 'Saved recent documents could not be read']],
+  ['recent-documents-persist', ['warn', 'Could not save recent documents']],
+  ['skills-scan', ['warn', 'Local skills folder scan was skipped']],
+  ['figma-mcp-start', ['warn', 'Local Figma MCP loopback endpoint unavailable']],
+  ['single-instance-lock', ['warn', 'Single-instance lock skipped: AF_UNIX sockets are unavailable on this host']],
+  ['external-mcp-autoconnect', ['warn', 'Saved external MCP connections could not be restored']],
+  ['linux-mime-register', ['warn', 'Could not register the desktop MIME type']],
+  ['interface-locale-save', ['warn', 'Could not save the interface locale']],
   ['startup', ['error', 'Desktop startup failed']],
   ['workspace-leave', ['warn', 'Local presence lease will expire']],
   ['shutdown', ['error', 'Backend termination did not complete within the timeout']],
+  ['native-render-shm-cleanup', ['warn', 'Native render temporary frame slot cleanup failed']],
+  ['preparation-fatal', ['error', 'Native preparation session failed']],
+  ['automation-error-dialog', ['warn', 'Local automation activation failed']],
 ])
 
 /** Diagnostic host switch; default off and only an explicit host value enables it. */
@@ -64,7 +78,7 @@ function replaceSnapshot(directory, data) {
   }
 }
 
-export function createHostErrorReporter({ enabled = false, directory, sink = globalThis.console, now = Date.now } = {}) {
+function buildHostErrorReporter({ enabled = false, directory, sink = globalThis.console, now = Date.now } = {}) {
   let persist = enabled === true && typeof directory === 'string' && path.isAbsolute(directory)
   const recent = new Map()
   const entries = []
@@ -101,5 +115,22 @@ export function createHostErrorReporter({ enabled = false, directory, sink = glo
       // A diagnostic sink must not mask the original failure.
       persist = false
     }
+  }
+}
+
+let sharedHostErrorReporter
+
+/** Configure the process-wide reporter used by module-default reporters.
+ * Explicit options still create isolated reporters for tests and embedders. */
+export function configureHostErrorLog(options = {}) {
+  sharedHostErrorReporter = buildHostErrorReporter(options)
+  return sharedHostErrorReporter
+}
+
+export function createHostErrorReporter(options) {
+  if (options !== undefined) return buildHostErrorReporter(options)
+  const fallback = buildHostErrorReporter({})
+  return function report(operation) {
+    (sharedHostErrorReporter ?? fallback)(operation)
   }
 }

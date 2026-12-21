@@ -1,11 +1,12 @@
 import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-data-contract'
 import { graphemeBoundaryChecker } from './intl-text'
+import { validOpenTypeFeature } from './opentype-features'
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { immutableDocument } from './immutable-document'
 import { validSharedCorners } from './sketch-shared-corners'
-import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema42Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
-export { GRADIENT_SPREAD_SCHEMA, hasSchema38Features, hasSchema42Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
+import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema42Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
+export { GRADIENT_SPREAD_SCHEMA, hasSchema38Features, hasSchema42Features, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes } from './schema-features'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
 import { hasLogic, validateLogicActions } from './prototype-logic'
 import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
@@ -362,58 +363,195 @@ export const LAYOUT_GAP_LIMIT = 1e5
 export const LAYOUT_SPACING_SCHEMA = 37 as const
 export type StackingOrder = 'first-on-top' | 'last-on-top'
 export type GridTrack =
-  | { mode: 'fixed'; value: number }
-  | { mode: 'flex'; value: number }
-  | { mode: 'hug' }
+  | { mode: 'fixed'; value: number; min?: number; max?: number }
+  | { mode: 'flex'; value: number; min?: number; max?: number }
+  | { mode: 'hug'; min?: number; max?: number }
 
 export function validGridTrack(track: unknown): track is GridTrack {
   if (!track || typeof track !== 'object' || Array.isArray(track)) return false
   const t = track as Record<string, unknown>
   const keys = Object.keys(t)
-  if (t.mode === 'hug') return keys.length === 1
+  const allowed = t.mode === 'hug' ? ['mode', 'min', 'max'] : ['mode', 'value', 'min', 'max']
+  if (keys.some(k => !allowed.includes(k))) return false
+  if (t.min !== undefined && (typeof t.min !== 'number' || !Number.isFinite(t.min) || t.min < 0 || t.min > 1e5)) return false
+  if (t.max !== undefined && (typeof t.max !== 'number' || !Number.isFinite(t.max) || t.max < 0 || t.max > 1e5)) return false
+  if (typeof t.min === 'number' && typeof t.max === 'number' && t.min > t.max) return false
+  if (t.mode === 'hug') return true
   if (t.mode === 'fixed') {
-    return keys.length === 2 && typeof t.value === 'number' && Number.isFinite(t.value) && t.value >= 0 && t.value <= 1e5
+    return typeof t.value === 'number' && Number.isFinite(t.value) && t.value >= 0 && t.value <= 1e5
   }
   if (t.mode === 'flex') {
-    return keys.length === 2 && typeof t.value === 'number' && Number.isFinite(t.value) && t.value >= 0.01 && t.value <= 1e5
+    return typeof t.value === 'number' && Number.isFinite(t.value) && t.value >= 0.01 && t.value <= 1e5
   }
   return false
 }
 
-/** Parse CSS-like heterogeneous grid track templates such as `120px 1fr 2fr` or `60px hug 1fr`. */
-export function parseGridTrackTemplate(raw: string): GridTrack[] | null {
-  const tokens = raw.trim().split(/[\s,]+/).filter(Boolean)
-  if (!tokens.length || tokens.length > 64) return null
-  const out: GridTrack[] = []
-  for (const rawToken of tokens) {
-    const token = rawToken.toLowerCase()
-    if (token === 'hug' || token === 'auto' || token === 'min-content' || token === 'max-content') {
-      out.push({ mode: 'hug' })
-      continue
+function splitTopLevelGridTokens(raw: string): string[] | null {
+  const tokens: string[] = []
+  let current = ''
+  let depth = 0
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (ch === '(') {
+      depth++
+      current += ch
+    } else if (ch === ')') {
+      depth--
+      if (depth < 0) return null
+      current += ch
+    } else if (depth === 0 && (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',')) {
+      if (current) {
+        tokens.push(current)
+        current = ''
+      }
+    } else {
+      current += ch
     }
-    const frMatch = /^([+-]?(?:\d+\.?\d*|\.\d+))fr$/.exec(token)
-    if (frMatch) {
-      const value = Number(frMatch[1])
-      if (!Number.isFinite(value) || value < 0.01 || value > 1e5) return null
-      out.push({ mode: 'flex', value })
-      continue
-    }
-    const pxMatch = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:px)?$/.exec(token)
-    if (pxMatch) {
-      const value = Number(pxMatch[1])
-      if (!Number.isFinite(value) || value < 0 || value > 1e5) return null
-      out.push({ mode: 'fixed', value })
-      continue
-    }
-    return null
   }
-  return out
+  if (depth !== 0) return null
+  if (current) tokens.push(current)
+  return tokens
+}
+
+function splitTopLevelComma(raw: string): string[] | null {
+  const parts: string[] = []
+  let current = ''
+  let depth = 0
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (ch === '(') {
+      depth++
+      current += ch
+    } else if (ch === ')') {
+      depth--
+      if (depth < 0) return null
+      current += ch
+    } else if (depth === 0 && ch === ',') {
+      parts.push(current.trim())
+      current = ''
+    } else {
+      current += ch
+    }
+  }
+  if (depth !== 0) return null
+  parts.push(current.trim())
+  return parts
+}
+
+function parseGridLengthPx(token: string): number | null {
+  const match = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:px)?$/.exec(token)
+  if (!match) return null
+  const value = Number(match[1])
+  if (!Number.isFinite(value) || value < 0 || value > 1e5) return null
+  return value
+}
+
+function parseGridFlex(token: string): number | null {
+  const match = /^([+-]?(?:\d+\.?\d*|\.\d+))fr$/.exec(token)
+  if (!match) return null
+  const value = Number(match[1])
+  if (!Number.isFinite(value) || value < 0.01 || value > 1e5) return null
+  return value
+}
+
+function isHugKeyword(token: string): boolean {
+  return token === 'hug' || token === 'auto' || token === 'min-content' || token === 'max-content'
+}
+
+function parseSingleGridTrack(rawToken: string): GridTrack | null {
+  const token = rawToken.trim().toLowerCase()
+  if (!token) return null
+  if (isHugKeyword(token)) return { mode: 'hug' }
+  if (token.startsWith('minmax(') && token.endsWith(')')) {
+    const inner = token.slice('minmax('.length, -1).trim()
+    const args = splitTopLevelComma(inner)
+    if (!args || args.length !== 2 || !args[0] || !args[1]) return null
+    const [minTok, maxTok] = args
+    // CSS Grid forbids <flex> as the min argument of minmax().
+    if (parseGridFlex(minTok) !== null) return null
+    let minPx: number | undefined
+    if (!isHugKeyword(minTok)) {
+      const parsedMin = parseGridLengthPx(minTok)
+      if (parsedMin === null) return null
+      minPx = parsedMin
+    }
+    const maxFr = parseGridFlex(maxTok)
+    if (maxFr !== null) {
+      return minPx !== undefined
+        ? { mode: 'flex', value: maxFr, min: minPx }
+        : { mode: 'flex', value: maxFr }
+    }
+    if (isHugKeyword(maxTok)) {
+      return minPx !== undefined ? { mode: 'hug', min: minPx } : { mode: 'hug' }
+    }
+    const maxPx = parseGridLengthPx(maxTok)
+    if (maxPx === null) return null
+    if (minPx !== undefined && minPx > maxPx) return null
+    const track: GridTrack = { mode: 'hug', ...(minPx !== undefined ? { min: minPx } : {}), max: maxPx }
+    return validGridTrack(track) ? track : null
+  }
+  const fr = parseGridFlex(token)
+  if (fr !== null) return { mode: 'flex', value: fr }
+  const px = parseGridLengthPx(token)
+  if (px !== null) return { mode: 'fixed', value: px }
+  return null
+}
+
+/** Parse CSS-like heterogeneous grid track templates including `120px 1fr 2fr`,
+ * `60px hug 1fr`, `repeat(3, 1fr)`, `repeat(2, 120px 1fr)`, and `minmax(100px, 1fr)`. */
+export function parseGridTrackTemplate(raw: string): GridTrack[] | null {
+  const parseList = (input: string, allowRepeat: boolean): GridTrack[] | null => {
+    const tokens = splitTopLevelGridTokens(input.trim())
+    if (!tokens || !tokens.length) return null
+    const out: GridTrack[] = []
+    for (const rawToken of tokens) {
+      const lower = rawToken.trim().toLowerCase()
+      if (lower.startsWith('repeat(') && lower.endsWith(')')) {
+        if (!allowRepeat) return null
+        const inner = rawToken.trim().slice('repeat('.length, -1)
+        const parts = splitTopLevelComma(inner)
+        if (!parts || parts.length !== 2) return null
+        if (!/^\d+$/.test(parts[0])) return null
+        const count = Number(parts[0])
+        if (!Number.isInteger(count) || count < 1 || count > 64) return null
+        const repeated = parseList(parts[1], false)
+        if (!repeated || !repeated.length) return null
+        if (out.length + repeated.length * count > 64) return null
+        for (let i = 0; i < count; i++) {
+          for (const track of repeated) out.push({ ...track })
+        }
+        continue
+      }
+      const track = parseSingleGridTrack(rawToken)
+      if (!track) return null
+      out.push(track)
+      if (out.length > 64) return null
+    }
+    return out.length && out.length <= 64 ? out : null
+  }
+  return parseList(raw, true)
 }
 
 export function formatGridTrackTemplate(tracks: GridTrack[] | undefined): string {
   if (!tracks?.length) return ''
   return tracks
-    .map(track => track.mode === 'hug' ? 'hug' : track.mode === 'flex' ? `${track.value}fr` : `${track.value}px`)
+    .map(track => {
+      if (track.min !== undefined || track.max !== undefined) {
+        if (track.mode === 'flex') {
+          const minPart = track.min !== undefined ? `${track.min}px` : '0px'
+          return `minmax(${minPart}, ${track.value}fr)`
+        }
+        if (track.mode === 'hug') {
+          const minPart = track.min !== undefined ? `${track.min}px` : 'hug'
+          const maxPart = track.max !== undefined ? `${track.max}px` : 'hug'
+          return `minmax(${minPart}, ${maxPart})`
+        }
+        const minPart = `${track.min ?? track.value}px`
+        const maxPart = `${track.max ?? track.value}px`
+        return `minmax(${minPart}, ${maxPart})`
+      }
+      return track.mode === 'hug' ? 'hug' : track.mode === 'flex' ? `${track.value}fr` : `${track.value}px`
+    })
     .join(' ')
 }
 
@@ -446,6 +584,7 @@ export type Sizing = {
   maxHeight: number
   absolute: boolean
   alignSelf: LayoutAlign | null
+  justifySelf?: LayoutAlign | null
   columnSpan: number
   rowSpan: number
   columnStart?: number
@@ -531,11 +670,17 @@ export function exportSuffixHasForbiddenCharacters(value: string): boolean {
   return false
 }
 export type ConnectorEndpoint={point:Point;nodeId?:string;anchor?:Point}
+export type SpatialExtrusion = {
+  depth: number
+  color?: string
+  lighting?: number
+}
 export type SpatialPose = {
   rotateX: number; rotateY: number; rotateZ: number; depth: number
   origin: [number, number]; backfaceVisible: boolean; visible: boolean
+  extrusion?: SpatialExtrusion
 }
-export type SpatialPerspective = { distance: number; visible: boolean }
+export type SpatialPerspective = { distance: number; visible: boolean; origin?: [number, number] }
 export type SpatialEffects = { pose?: SpatialPose; perspective?: SpatialPerspective; preserve3d?: boolean }
 export type DesignNode = {
   sketchData?: import('./sketch-data').SketchNodeDataBinding
@@ -561,6 +706,8 @@ export type DesignNode = {
   arc?: EllipseArc
   cornerRadius?: number
   constrainProportions?: boolean
+  /** Target width/height pair retained by the design kernel. */
+  targetAspectRatio?: [number, number]
   booleanOperation?: 'union' | 'subtract' | 'intersect' | 'exclude' | 'compoundNonzero' | 'compoundEvenodd'
   bindings?: Record<string, string>
   styleRefs?: Record<string, string>
@@ -824,7 +971,7 @@ export const effect = (kind: Effect['kind']): Effect => ({
   spread: 0,
   color: '#172033',
   opacity: kind === 'noise' ? 0.2 : kind === 'glass' ? 0.5 : 0.25,
-  amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : 0.65,
+  amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : kind === 'noise' ? 0.5 : 0.65,
   ...(kind === 'zoom-blur' ? {zoomBlur:{amount:10,center:[0.5,0.5] as [number,number]},radius:0,amount:0,opacity:1} : {}),
   ...(kind === 'motion-blur' ? {motionAngle:0} : {}),
   ...(kind === 'color-controls' ? { colorControls: defaultColorControls(), radius: 0, amount: 0, opacity: 1 } : {}),
@@ -1265,6 +1412,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         (d.schemaVersion < 38 || style.kind !== 'paint' || !validSharedCorners(style.sketchCorners)))
       throw new Error('共享样式的角属性无效或文件版本低于 38')
   }
+  if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && prototypeNeedsSchema38(featureDoc))
+    throw new Error('原型媒体、替换页面和动画动作需要设计文件版本 38')
   if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDoc, nodes)) {
     if (nodes.some(hasTextRangeAxes)) throw new Error('文字区间的可变字体轴需要设计文件版本 38')
     throw new Error('独立四边描边需要设计文件版本 38')
@@ -1296,6 +1445,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         Array.isArray(t?.keyframes) && t.keyframes.some((k) => hasMaterialParameters(k?.value?.effects)))))
   )) throw new Error('材质参数需要设计文件版本 5')
   validateAnimatedLayoutSpacing(d)
+  validateAnimatedSpatialPose(d)
   validateMotionTracks(d)
   if (d.fonts !== undefined && !validatedFontCatalogues.has(d.fonts)) {
     if (!isObject(d.fonts) ||
@@ -1465,7 +1615,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         !Array.isArray(style.fallbacks) ||
         style.fallbacks.length > 16 ||
         (style.variations !== undefined && !validRangeAxes(style.variations)) ||
-        (style.features !== undefined && (!Array.isArray(style.features) || style.features.length > 16 || style.features.some(f => typeof f !== 'string' || !/^-?[a-z0-9]{4}(?:=[01])?$/.test(f)))) ||
+        (style.features !== undefined && (!Array.isArray(style.features) || style.features.length > 16 || style.features.some(f => !validOpenTypeFeature(f)))) ||
         [style.fontId, ...style.fallbacks].some(
           (id) =>
             typeof id !== 'string' ||
@@ -1491,7 +1641,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (run.fontSize !== undefined && !finite(run.fontSize, 1, 4096)) ||
           (run.weight !== undefined && !finite(run.weight, 1, 1000)) ||
           (run.variations !== undefined && (d.schemaVersion < 38 || !validRangeAxes(run.variations))) ||
-          (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => typeof f !== 'string' || f.length > 32 || !/^[+-]?[A-Za-z0-9]{4}(?:\[\d*(?:[:;]\d*)?\])?(?:=(?:\d+|on|off))?$/.test(f)))) ||
+          (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => !validOpenTypeFeature(f)))) ||
           (run.color != null && !color.test(run.color)) ||
           (run.link != null && (typeof run.link !== 'string' || !wellFormed(run.link) || run.link.length > 4096 || /[\u0000-\u001f\u007f]/.test(run.link) || !/^(?:https?:\/\/|mailto:)/.test(run.link))) ||
           (run.letterSpacing !== undefined && !finite(run.letterSpacing, -1000, 1000)) ||
@@ -1528,15 +1678,25 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         throw new Error('保留嵌套 3D 需要画框和设计文件版本 25')
       const pose = spatial.pose
       if (pose !== undefined && (!isObject(pose) || ['slice', 'section'].includes(n.kind) ||
-          Object.keys(pose).some(key => !['rotateX', 'rotateY', 'rotateZ', 'depth', 'origin', 'backfaceVisible', 'visible'].includes(key)) ||
+          Object.keys(pose).some(key => !['rotateX', 'rotateY', 'rotateZ', 'depth', 'origin', 'backfaceVisible', 'visible', 'extrusion'].includes(key)) ||
           ![pose.rotateX, pose.rotateY, pose.rotateZ].every(angle => inRange(angle, -36000, 36000)) ||
           !inRange(pose.depth, -1e6, 1e6) || !Array.isArray(pose.origin) || pose.origin.length !== 2 ||
           !pose.origin.every(axis => inRange(axis, 0, 1)) || typeof pose.backfaceVisible !== 'boolean' || typeof pose.visible !== 'boolean'))
         throw new Error('无效的 3D 变换参数')
+      if (pose?.extrusion !== undefined) {
+        const ext = pose.extrusion
+        if (!isObject(ext) || Object.keys(ext).some(key => !['depth', 'color', 'lighting'].includes(key)) ||
+            !inRange(ext.depth, 0, 2000) ||
+            (ext.lighting !== undefined && !inRange(ext.lighting, 0, 1)) ||
+            (ext.color !== undefined && (typeof ext.color !== 'string' || !validColor(ext.color, managed))))
+          throw new Error('无效的 3D 挤出参数')
+      }
       const perspective = spatial.perspective
       if (perspective !== undefined && (!isObject(perspective) || n.kind !== 'frame' || n.graphic ||
-          Object.keys(perspective).some(key => key !== 'distance' && key !== 'visible') ||
-          !inRange(perspective.distance, 1, 1e7) || typeof perspective.visible !== 'boolean'))
+          Object.keys(perspective).some(key => key !== 'distance' && key !== 'visible' && key !== 'origin') ||
+          !inRange(perspective.distance, 1, 1e7) || typeof perspective.visible !== 'boolean' ||
+          (perspective.origin !== undefined && (!Array.isArray(perspective.origin) || perspective.origin.length !== 2 ||
+            !perspective.origin.every(axis => inRange(axis, -2, 3))))))
         throw new Error('透视需要画框和有效的透视距离')
     }
     if (n.kind === 'slice' && (d.schemaVersion < 10 || n.fills.length || n.strokes.length || n.effects.length || n.children.length || n.network || n.mask))
@@ -1715,6 +1875,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
               finite(e.glass.depth, 0, 1000) &&
               (e.glass.splay === undefined || finite(e.glass.splay, 0, 1)) &&
               (e.glass.bevelSize === undefined || finite(e.glass.bevelSize, 0.001, 1000)) &&
+              (e.glass.material === undefined || ['clear', 'tinted', 'custom'].includes(e.glass.material)) &&
+              (e.glass.tintColor === undefined || color.test(e.glass.tintColor)) &&
               finite(e.glass.lightAngle, -1e7, 1e7) &&
               [e.glass.refraction, e.glass.dispersion, e.glass.lightIntensity].every((v) =>
                 finite(v, 0, 1),
@@ -1827,6 +1989,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         !finite(z.maxHeight, z.minHeight) ||
         typeof z.absolute !== 'boolean' ||
         (z.alignSelf !== null && !['start', 'center', 'end', 'stretch'].includes(z.alignSelf)) ||
+        (z.justifySelf !== undefined && z.justifySelf !== null &&
+          (d.schemaVersion < 38 || !['start', 'center', 'end', 'stretch'].includes(z.justifySelf))) ||
         ![z.rowSpan, z.columnSpan].every((v) => Number.isInteger(v) && finite(v, 1, 64)) ||
         (z.columnStart !== undefined && (d.schemaVersion < 38 || !Number.isInteger(z.columnStart) || !finite(z.columnStart, 1, 64))) ||
         (z.rowStart !== undefined && (d.schemaVersion < 38 || !Number.isInteger(z.rowStart) || !finite(z.rowStart, 1, 256)))
@@ -2022,9 +2186,13 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   return finalizeSpatial()
 }
 
+export function hasAnimatedSpatialPose(d: { animations?: { tracks?: { keyframes?: { value?: { spatial?: unknown } }[] }[] }[] }): boolean {
+  return !!d.animations?.some(clip => clip.tracks?.some(track =>
+    track.keyframes?.some(key => key.value?.spatial !== undefined && key.value?.spatial !== null)))
+}
 function normalizedSpatialSchemaVersion(d: DesignDocument): DesignDocument['schemaVersion'] {
   if (d.schemaVersion !== 24 && d.schemaVersion !== 25) return d.schemaVersion
-  let any = false, shared = false
+  let any = hasAnimatedSpatialPose(d), shared = false
   for (const n of Object.values(d.nodes)) {
     if (!n.spatial) continue
     any = true
@@ -2172,6 +2340,12 @@ export function validateAnimatedLayoutSpacing(d: DesignDocument) {
       if (d.schemaVersion < LAYOUT_SPACING_SCHEMA) throw new Error('自动布局间距关键帧需要设计文件版本 37')
     }
   }
+}
+export function validateAnimatedSpatialPose(d: DesignDocument) {
+  for (const clip of d.animations ?? []) for (const track of clip.tracks ?? [])
+    for (const key of track.keyframes ?? [])
+      if (key.value?.spatial !== undefined && key.value?.spatial !== null && d.schemaVersion < 24)
+        throw new Error('动画 3D 变换需要设计文件版本 24')
 }
 export function hasStrokeMarkers(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const marked = (value: unknown) => Array.isArray(value) && value.some(s => s &&

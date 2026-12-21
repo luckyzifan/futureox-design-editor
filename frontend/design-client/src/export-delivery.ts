@@ -1,4 +1,5 @@
 import { desktopBridge } from './desktop'
+import { exportLeafName } from './export-names'
 import { download } from './persistence'
 import { readBlobBytes } from './shared/encoding'
 
@@ -21,6 +22,7 @@ const FILTER_LABELS: Record<string, readonly [string, string]> = {
   jpg: ['JPEG 图像', 'JPEG Image'],
   jpeg: ['JPEG 图像', 'JPEG Image'],
   webp: ['WebP 图像', 'WebP Image'],
+  avif: ['AVIF 图像', 'AVIF Image'],
   svg: ['SVG 矢量图', 'SVG Vector'],
   svgz: ['SVGZ 压缩矢量图', 'SVGZ Compressed Vector'],
   pdf: ['PDF 文档', 'PDF Document'],
@@ -53,14 +55,15 @@ export async function saveSingleExport(
   options?: SaveExportOptions,
 ): Promise<SingleExportDelivery> {
   const locale = typeof options === 'string' ? options : (options?.locale ?? 'zh-CN')
+  const safeName = exportLeafName(defaultName) || defaultName
   const desktop = desktopBridge()
   if (desktop?.saveExportFile) {
     try {
       const bytes = await readBlobBytes(blob)
       const result = await desktop.saveExportFile({
-        defaultName,
+        defaultName: safeName,
         bytes,
-        filters: exportFiltersForFilename(defaultName, locale),
+        filters: exportFiltersForFilename(safeName, locale),
       })
       if (result.status === 'cancelled') return { status: 'cancelled', saved: false, cancelled: true }
       if (result.status !== 'ok') return { status: 'error', saved: false, message: result.message }
@@ -79,12 +82,51 @@ export async function saveSingleExport(
   if (existingUrl && typeof document !== 'undefined') {
     const a = document.createElement('a')
     a.href = existingUrl
-    a.download = defaultName
+    a.download = safeName
     a.click()
   } else {
-    download(defaultName, blob)
+    download(safeName, blob)
   }
-  return { status: 'ok', saved: true, displayName: defaultName, usedNativeDialog: false }
+  return { status: 'ok', saved: true, displayName: safeName, usedNativeDialog: false }
+}
+
+/** Saves raw archive/file bytes without forcing an extra Blob copy on desktop.
+ * Routes through host-validated native Save IPC when available so user cancel
+ * or size/validation rejection is surfaced honestly to the caller. */
+export async function saveSingleExportBytes(
+  defaultName: string,
+  bytes: Uint8Array,
+  options?: (SaveExportOptions & { mimeType?: string }) | 'zh-CN' | 'en',
+): Promise<SingleExportDelivery> {
+  const locale = typeof options === 'string' ? options : (options?.locale ?? 'zh-CN')
+  const mimeType = typeof options === 'object' ? (options?.mimeType ?? 'application/zip') : 'application/zip'
+  const safeName = exportLeafName(defaultName) || defaultName
+  const desktop = desktopBridge()
+  if (desktop?.saveExportFile) {
+    try {
+      const result = await desktop.saveExportFile({
+        defaultName: safeName,
+        bytes,
+        filters: exportFiltersForFilename(safeName, locale),
+      })
+      if (result.status === 'cancelled') return { status: 'cancelled', saved: false, cancelled: true }
+      if (result.status !== 'ok') return { status: 'error', saved: false, message: result.message }
+      return {
+        status: 'ok',
+        saved: true,
+        displayName: result.displayName,
+        usedNativeDialog: true,
+        revealToken: result.revealToken,
+      }
+    } catch (error) {
+      return { status: 'error', saved: false, message: error instanceof Error ? error.message : String(error) }
+    }
+  }
+  const owned = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer
+    ? bytes.buffer
+    : new Uint8Array(bytes).buffer
+  download(safeName, new Blob([owned], { type: mimeType }))
+  return { status: 'ok', saved: true, displayName: safeName, usedNativeDialog: false }
 }
 
 /** Saves multiple exported files. On Electron desktop this opens one native folder

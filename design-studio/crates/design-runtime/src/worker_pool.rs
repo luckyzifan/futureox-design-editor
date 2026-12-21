@@ -16,7 +16,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Condvar, LazyLock, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread::JoinHandle,
     time::Duration,
@@ -30,24 +30,35 @@ const MAX_POOL_WORKERS: usize = 15;
 #[cfg(not(windows))]
 const MAX_POOL_WORKERS: usize = 7;
 
-struct BatchJob {
+/// Isolate hot atomic counters on their own cache line (128 bytes covers both
+/// 64-byte x86-64 lines and 128-byte Apple Silicon / ARM64 spatial-prefetch
+/// pairs) so cross-core index claiming does not false-share with completion
+/// tracking.
+#[repr(align(128))]
+struct CachePadded<T>(T);
+
+type DynWork = dyn Fn(usize, &Arc<AtomicBool>) + Send + Sync + 'static;
+
+struct BatchJob<F: ?Sized = DynWork> {
     id: u64,
     total: usize,
-    next: AtomicUsize,
+    next: CachePadded<AtomicUsize>,
+    active_helpers: CachePadded<AtomicUsize>,
+    queued: AtomicBool,
     cancel: Arc<AtomicBool>,
     panicked: AtomicBool,
-    done_state: (Mutex<usize>, Condvar),
-    work: Box<dyn Fn(usize, &Arc<AtomicBool>) + Send + Sync + 'static>,
+    done_state: (Mutex<()>, Condvar),
+    work: F,
 }
 
 struct QueueState {
     shutdown: bool,
-    next_id: u64,
     batches: VecDeque<(Arc<BatchJob>, usize)>,
 }
 
 pub struct WorkerPool {
     worker_count: usize,
+    next_id: AtomicU64,
     queue: Arc<(Mutex<QueueState>, Condvar)>,
     handles: Vec<JoinHandle<()>>,
 }
@@ -131,7 +142,6 @@ impl WorkerPool {
         let queue = Arc::new((
             Mutex::new(QueueState {
                 shutdown: false,
-                next_id: 1,
                 batches: VecDeque::new(),
             }),
             Condvar::new(),
@@ -148,6 +158,7 @@ impl WorkerPool {
         }
         Self {
             worker_count: handles.len(),
+            next_id: AtomicU64::new(1),
             queue,
             handles,
         }
@@ -195,31 +206,47 @@ impl WorkerPool {
         }
 
         let max_helpers = self.worker_count.min(total - 1);
-        let batch_id = {
-            let (lock, _) = &*self.queue;
-            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let id = state.next_id;
-            state.next_id = state.next_id.wrapping_add(1);
-            id
-        };
-        let batch = Arc::new(BatchJob {
+        let batch_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // Single allocation: unsized coercion stores `work` inline inside the Arc.
+        let batch: Arc<BatchJob> = Arc::new(BatchJob {
             id: batch_id,
             total,
-            next: AtomicUsize::new(0),
+            next: CachePadded(AtomicUsize::new(0)),
+            active_helpers: CachePadded(AtomicUsize::new(0)),
+            queued: AtomicBool::new(true),
             cancel: Arc::clone(&cancel),
             panicked: AtomicBool::new(false),
-            done_state: (Mutex::new(0), Condvar::new()),
-            work: Box::new(work),
+            done_state: (Mutex::new(()), Condvar::new()),
+            work,
         });
+
+        struct CallerUnwindGuard<'a> {
+            cancel: &'a AtomicBool,
+            completed: bool,
+        }
+        impl Drop for CallerUnwindGuard<'_> {
+            fn drop(&mut self) {
+                if !self.completed {
+                    self.cancel.store(true, Ordering::Release);
+                }
+            }
+        }
+        let mut unwind_guard = CallerUnwindGuard {
+            cancel: &cancel,
+            completed: false,
+        };
 
         {
             let (lock, cvar) = &*self.queue;
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
             state.batches.push_back((Arc::clone(&batch), max_helpers));
-            if max_helpers == 1 {
-                cvar.notify_one();
-            } else {
+            drop(state);
+            if max_helpers >= self.worker_count {
                 cvar.notify_all();
+            } else {
+                for _ in 0..max_helpers {
+                    cvar.notify_one();
+                }
             }
         }
 
@@ -232,7 +259,7 @@ impl WorkerPool {
             if cancel.load(Ordering::Acquire) {
                 break;
             }
-            let index = batch.next.fetch_add(1, Ordering::Relaxed);
+            let index = batch.next.0.fetch_add(1, Ordering::Relaxed);
             if index >= total {
                 break;
             }
@@ -240,29 +267,41 @@ impl WorkerPool {
         }
 
         // Close admission for this batch so late-waking workers do not claim an
-        // already-drained job.
-        {
+        // already-drained job. Fast path skips `queue.lock()` whenever the last
+        // helper already popped this batch (Acquire pairs with the Release store
+        // made after the helper's `active_helpers.fetch_add`).
+        if batch.queued.load(Ordering::Acquire) {
             let (lock, _) = &*self.queue;
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-            state.batches.retain(|(item, _)| item.id != batch_id);
+            if batch.queued.load(Ordering::Relaxed) {
+                state.batches.retain(|(item, _)| item.id != batch_id);
+                batch.queued.store(false, Ordering::Release);
+            }
         }
 
-        // Wait only for helpers that actually claimed this batch.
-        let (done_lock, done_cvar) = &batch.done_state;
-        loop {
-            if crate::render_cancellation::checkpoint().is_err() {
-                cancel.store(true, Ordering::Release);
+        // Wait only for helpers that actually claimed this batch. Fast path
+        // avoids touching `done_lock` when all helpers have already finished.
+        if batch.active_helpers.0.load(Ordering::Acquire) != 0 {
+            let (done_lock, done_cvar) = &batch.done_state;
+            loop {
+                if crate::render_cancellation::checkpoint().is_err() {
+                    cancel.store(true, Ordering::Release);
+                }
+                if batch.active_helpers.0.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                let guard = done_lock.lock().unwrap_or_else(|e| e.into_inner());
+                if batch.active_helpers.0.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                let (guard, _) = done_cvar
+                    .wait_timeout(guard, Duration::from_millis(2))
+                    .unwrap_or_else(|e| e.into_inner());
+                drop(guard);
             }
-            let guard = done_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if *guard == 0 {
-                break;
-            }
-            let (guard, _) = done_cvar
-                .wait_timeout(guard, Duration::from_millis(2))
-                .unwrap_or_else(|e| e.into_inner());
-            drop(guard);
         }
 
+        unwind_guard.completed = true;
         if batch.panicked.load(Ordering::Acquire) {
             return Err("Kernel worker thread panicked".into());
         }
@@ -278,6 +317,7 @@ impl Drop for WorkerPool {
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
             state.shutdown = true;
             state.batches.clear();
+            drop(state);
             cvar.notify_all();
         }
         for handle in self.handles.drain(..) {
@@ -297,10 +337,11 @@ impl Drop for ActiveHelperGuard<'_> {
             self.batch.panicked.store(true, Ordering::Release);
             self.batch.cancel.store(true, Ordering::Release);
         }
-        let (lock, cvar) = &self.batch.done_state;
-        let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
-        *active = active.saturating_sub(1);
-        if *active == 0 {
+        // Only the final `1 -> 0` helper acquires `done_lock` to wake a parked
+        // caller, eliminating `done_lock` contention on all intermediate exits.
+        if self.batch.active_helpers.0.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let (lock, cvar) = &self.batch.done_state;
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             cvar.notify_all();
         }
     }
@@ -317,21 +358,19 @@ fn worker_loop(shared: Arc<(Mutex<QueueState>, Condvar)>) {
                 }
                 if let Some(front) = state.batches.front_mut() {
                     let job = Arc::clone(&front.0);
-                    if front.1 <= 1
-                        || job.cancel.load(Ordering::Acquire)
-                        || job.next.load(Ordering::Relaxed) >= job.total
-                    {
+                    let can_claim = !job.cancel.load(Ordering::Acquire)
+                        && job.next.0.load(Ordering::Relaxed) < job.total;
+                    let pop = front.1 <= 1 || !can_claim;
+                    if can_claim {
+                        job.active_helpers.0.fetch_add(1, Ordering::AcqRel);
+                    }
+                    if pop {
                         state.batches.pop_front();
+                        job.queued.store(false, Ordering::Release);
                     } else {
                         front.1 -= 1;
                     }
-                    if !job.cancel.load(Ordering::Acquire)
-                        && job.next.load(Ordering::Relaxed) < job.total
-                    {
-                        let (done_lock, _) = &job.done_state;
-                        let mut active = done_lock.lock().unwrap_or_else(|e| e.into_inner());
-                        *active += 1;
-                        drop(active);
+                    if can_claim {
                         break job;
                     }
                     continue;
@@ -344,19 +383,28 @@ fn worker_loop(shared: Arc<(Mutex<QueueState>, Condvar)>) {
             batch: &batch,
             completed_cleanly: false,
         };
-        let _cancel_guard =
+        let cancel_guard =
             crate::render_cancellation::SharedCancelGuard::bind(Arc::clone(&batch.cancel));
-        loop {
-            if batch.cancel.load(Ordering::Acquire) {
-                break;
+        // Contain panics per batch so persistent helper threads survive and
+        // continue serving subsequent batches while the caller still receives
+        // the explicit panic error.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            loop {
+                if batch.cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                let index = batch.next.0.fetch_add(1, Ordering::Relaxed);
+                if index >= batch.total {
+                    break;
+                }
+                (batch.work)(index, &batch.cancel);
             }
-            let index = batch.next.fetch_add(1, Ordering::Relaxed);
-            if index >= batch.total {
-                break;
-            }
-            (batch.work)(index, &batch.cancel);
+        }));
+        if outcome.is_ok() {
+            helper_guard.completed_cleanly = true;
         }
-        helper_guard.completed_cleanly = true;
+        drop(cancel_guard);
+        drop(helper_guard);
     }
 }
 
@@ -381,5 +429,74 @@ mod tests {
         assert_eq!(counter.load(Ordering::Relaxed), 32);
         let values = slots.into_inner().unwrap_or_else(|e| e.into_inner());
         assert_eq!(values, (1..=32).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn worker_pool_survives_helper_panic_and_continues_serving_batches() {
+        let pool = WorkerPool::new(2);
+        let err = pool
+            .execute_indexed(32, Arc::new(AtomicBool::new(false)), |idx, _| {
+                // Spin briefly on index 0 so a helper claims another index and panics.
+                if idx == 0 {
+                    std::thread::sleep(Duration::from_millis(5));
+                } else {
+                    panic!("injected helper panic on index {idx}");
+                }
+            })
+            .unwrap_err();
+        assert!(err.contains("panicked"), "unexpected error: {err}");
+
+        // Both persistent workers must still be alive and execute subsequent batches.
+        let sum = Arc::new(AtomicUsize::new(0));
+        let sum_ref = Arc::clone(&sum);
+        pool.execute_indexed(64, Arc::new(AtomicBool::new(false)), move |idx, _| {
+            sum_ref.fetch_add(idx + 1, Ordering::Relaxed);
+        })
+        .unwrap();
+        assert_eq!(sum.load(Ordering::Relaxed), 64 * 65 / 2);
+    }
+
+    #[test]
+    fn worker_pool_concurrent_callers_and_mixed_batch_sizes_have_no_lost_wakeups() {
+        let pool = Arc::new(WorkerPool::new(4));
+        let sizes = [1usize, 2, 3, 4, 7, 16, 33, 64];
+        std::thread::scope(|scope| {
+            for thread_idx in 0..4usize {
+                let pool = Arc::clone(&pool);
+                scope.spawn(move || {
+                    for iter in 0..80usize {
+                        let total = sizes[(thread_idx + iter) % sizes.len()];
+                        let sum = Arc::new(AtomicUsize::new(0));
+                        let sum_ref = Arc::clone(&sum);
+                        pool.execute_indexed(total, Arc::new(AtomicBool::new(false)), move |i, _| {
+                            sum_ref.fetch_add(i + 1, Ordering::Relaxed);
+                        })
+                        .unwrap();
+                        assert_eq!(sum.load(Ordering::Relaxed), total * (total + 1) / 2);
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn worker_pool_caller_unwind_cancels_active_helpers() {
+        let pool = Arc::new(WorkerPool::new(2));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pool_ref = Arc::clone(&pool);
+        let cancel_ref = Arc::clone(&cancel);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _ = pool_ref.execute_indexed(64, cancel_ref, |idx, _| {
+                if idx == 0 {
+                    panic!("caller unwind");
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            });
+        }));
+        assert!(result.is_err());
+        assert!(
+            cancel.load(Ordering::Acquire),
+            "caller unwind must signal cancellation to active helpers"
+        );
     }
 }

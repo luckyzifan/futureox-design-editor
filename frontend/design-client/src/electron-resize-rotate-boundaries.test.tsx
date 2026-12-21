@@ -10,10 +10,12 @@ import { beginGradientCanvasEdit, endGradientCanvasEdit } from './gradient-canva
 import { Inspector } from './Inspector'
 import { formatAngleDegrees, transformCursor } from './selection-handles'
 import { Editor } from './engine'
-import { blank, node, uid, defaultSizing, defaultLayout, paint, validateDocument, type DesignNode } from './model'
+import { blank, node, uid, defaultSizing, defaultLayout, defaultTextStyle, paint, validateDocument, type DesignNode } from './model'
+import { operationStatusText } from './operation-status-messages'
 import { shortcutPreference } from './shortcut-preference'
 import { scene, apply, around, multiply, rotate } from './geometry'
 import { selectionMetric } from './selection-properties'
+import { selectionPivotWorld } from './selection-pivot'
 import { selectionLocalBounds } from './canvas-view'
 import { dispatchEditorCommand } from './editor-commands'
 import { interfacePreference } from './interface-preference'
@@ -119,7 +121,7 @@ async function doubleClickEdge(index: number, altKey = false) {
   })))
 }
 
-test('Sketch Option double-click fills only the local axis of an in-flow Stack child', async () => {
+test('Option double-click fills only the local axis of an in-flow Stack child in Sketch and Figma', async () => {
   interfacePreference.set({ uiMode: 'sketch' })
   const stack = node('frame', 40, 50, 280, 220), child = node('rectangle', 0, 0, 45, 35)
   const absolute = node('rectangle', 160, 150, 52, 43), free = node('rectangle', 410, 70, 80, 60)
@@ -147,8 +149,74 @@ test('Sketch Option double-click fills only the local axis of an in-flow Stack c
   }
   await act(async () => { interfacePreference.set({ uiMode: 'figma' }); editor.select([child.id]) })
   await doubleClickEdge(1, true)
+  expect(editor.state.doc.nodes[child.id]).toMatchObject({ width: 252, height: 35, sizing: { width: 'fill', height: 'fixed' } })
+  await act(async () => editor.undo())
   expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('Figma Option double-click fills a flow text axis, wraps width, pins the Hug parent and undoes atomically', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'en' })
+  const stack = node('frame', 40, 50, 280, 220), text = node('text', 0, 0, 120, 20)
+  stack.name = 'HugFrame'; text.name = 'HugText'; text.text = 'Hello Figma wrap long line verification'
+  stack.layout = { ...defaultLayout(), mode: 'horizontal', padding: [10, 12, 14, 16] }
+  stack.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  text.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  text.textStyle = { ...defaultTextStyle(), wrap: false }
+  stack.children = [text.id]
+  await render([stack, text], [stack.id])
+  await act(async () => editor.select([text.id]))
+  const before = editor.state.doc
+  await doubleClickEdge(1, true)
+  expect(editor.state.doc.nodes[text.id].sizing).toMatchObject({ width: 'fill', height: 'hug' })
+  expect(editor.state.doc.nodes[text.id].textStyle?.wrap).toBe(true)
+  expect(editor.state.doc.nodes[stack.id].sizing).toMatchObject({ width: 'fixed', height: 'hug' })
+  expect(editor.state.messagePresentation?.status?.key).toBe('sizingSetToFixed')
+  expect(operationStatusText(editor.state.message, editor.state.messagePresentation, 'en')).toBe('Width set to Fixed for HugFrame')
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+  await doubleClickEdge(0, true)
+  expect(editor.state.doc.nodes[text.id].sizing).toMatchObject({ width: 'hug', height: 'fill' })
+  expect(editor.state.doc.nodes[text.id].textStyle?.wrap).toBe(false)
+  expect(editor.state.doc.nodes[stack.id].sizing).toMatchObject({ width: 'hug', height: 'fixed' })
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  await doubleClickEdge(1, true)
+  const filled = editor.state.doc
+  const version = editor.state.version
+  await doubleClickEdge(1, true)
+  expect(editor.state.doc).toBe(filled)
   expect(editor.state.version).toBe(version)
+})
+
+test('Figma Option double-click ignores free and absolute children', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const stack = node('frame', 40, 50, 280, 220), absolute = node('rectangle', 0, 0, 52, 43), free = node('rectangle', 410, 70, 80, 60)
+  stack.layout = { ...defaultLayout(), mode: 'horizontal', padding: [10, 12, 14, 16] }
+  absolute.sizing = { ...defaultSizing(), absolute: true }
+  stack.children = [absolute.id]
+  await render([stack, absolute, free], [stack.id, free.id])
+  const before = editor.state.doc, version = editor.state.version
+  for (const id of [absolute.id, free.id]) {
+    await act(async () => editor.select([id]))
+    await doubleClickEdge(1, true)
+    expect(editor.state.doc).toBe(before)
+    expect(editor.state.version).toBe(version)
+  }
+})
+
+test('Sketch Option double-click Fill does not rewrite a Hug parent axis', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const stack = node('frame', 40, 50, 280, 220), child = node('rectangle', 0, 0, 45, 35)
+  stack.layout = { ...defaultLayout(), mode: 'horizontal', padding: [10, 12, 14, 16] }
+  stack.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  stack.children = [child.id]
+  await render([stack, child], [stack.id])
+  await act(async () => editor.select([child.id]))
+  await doubleClickEdge(1, true)
+  expect(editor.state.doc.nodes[child.id].sizing).toMatchObject({ width: 'fill', height: 'fixed' })
+  expect(editor.state.doc.nodes[stack.id].sizing).toMatchObject({ width: 'hug', height: 'hug' })
 })
 
 test('Sketch double-click fits the selected frame axis and preserves the world position of its contents', async () => {
@@ -574,6 +642,63 @@ test('R05 the 90° command rotates around the custom origin too', async () => {
   editor.state.doc.nodes[n.id].transform.forEach((value, index) => expect(value).toBeCloseTo(expected[index], 8))
   await act(async () => dispatchEditorCommand(editor, 'toggle-rotation-origin'))
   expect(editor.selectionPivot?.visible).toBe(false)
+})
+
+test('#4454 multi-selection rotation keeps the custom pivot world point after commit', async () => {
+  const a = node('rectangle', 0, 0, 60, 40), b = node('rectangle', 160, 0, 60, 40)
+  await render([a, b], [a.id, b.id])
+  await act(async () => editor.select([a.id, b.id]))
+  await act(async () => editor.setSelectionPivot({ point: { x: 0.25, y: 0.35 }, visible: true }))
+  const pivot = selectionPivotWorld(editor)!
+  expect(pivot).not.toBeNull()
+  const before = editor.state.doc
+  const handle = mount.querySelector('[data-testid="rotate-corner-1"]')!
+  expect(handle).not.toBeNull()
+  const start = { x: Number(handle.getAttribute('data-anchor-x')), y: Number(handle.getAttribute('data-anchor-y')) }
+  const end = turn(start, pivot, 20)
+  await act(async () => pointer('pointerdown', start.x, start.y, {}, handle))
+  await act(async () => pointer('pointermove', end.x, end.y))
+  await act(async () => pointer('pointerup', end.x, end.y))
+  expect(editor.state.doc).not.toBe(before)
+  expect(editor.selectionPivot?.visible).toBe(true)
+  const after = selectionPivotWorld(editor)!
+  expect(after!.x).toBeCloseTo(pivot.x, 6)
+  expect(after!.y).toBeCloseTo(pivot.y, 6)
+})
+
+test('#4454 Figma keyboard rotation repeats accumulate into one undo step', async () => {
+  const rect = node('rectangle', 100, 100, 80, 60)
+  const before = await render([rect], [rect.id])
+  await act(async () => editor.select([rect.id]))
+  const version = editor.state.version
+  const chord = { metaKey: true, altKey: true }
+  await act(async () => {
+    key('ArrowUp', chord)
+    key('ArrowUp', { ...chord, repeat: true })
+    key('ArrowUp', { ...chord, repeat: true })
+    key('ArrowUp', chord, 'keyup')
+  })
+  expect(selectionMetric(editor.state.doc.nodes[rect.id], 'rotation', editor.state.doc)).toBeCloseTo(-3, 6)
+  expect(editor.state.version).toBe(version + 1)
+  expect(editor.interactionActive).toBe(false)
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('#4454 multi-select constrain proportions locks canvas corner resize', async () => {
+  const a = node('rectangle', 100, 100, 60, 40), b = node('rectangle', 200, 100, 80, 40)
+  a.constrainProportions = true
+  b.constrainProportions = true
+  await render([a, b], [a.id, b.id])
+  await act(async () => editor.select([a.id, b.id]))
+  const handle = mount.querySelector('[data-testid="resize-2"]')!
+  expect(handle).not.toBeNull()
+  await act(async () => pointer('pointerdown', 280, 140, {}, handle))
+  await act(async () => pointer('pointermove', 370, 140))
+  await act(async () => pointer('pointerup', 370, 140))
+  expect(editor.state.doc.nodes[a.id]).toMatchObject({ width: 90, height: 60 })
+  expect(editor.state.doc.nodes[b.id]).toMatchObject({ width: 120, height: 60 })
 })
 
 test('R05 a shared multi-selection rotation snaps to the absolute 15° grid with Shift', async () => {

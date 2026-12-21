@@ -318,6 +318,10 @@ function SettingsSelect<T extends string>({
   )
 }
 
+function clampAutoCompactTokens(value: number) {
+  return Math.max(4000, Math.min(500_000, Math.round(value)))
+}
+
 // ============================================================================
 // 1. Routing & Outbound Secret Privacy Section
 // ============================================================================
@@ -333,7 +337,9 @@ export function RoutingPrivacySection({
   const en = locale === 'en'
   const desktop = desktopBridge()
   const [config, setConfig] = useState<GatewayConfigView>(DEFAULT_GATEWAY_CONFIG)
+  const [autoCompactDraft, setAutoCompactDraft] = useState(() => String(DEFAULT_GATEWAY_CONFIG.autoCompactTokens))
   const [customSecretsInput, setCustomSecretsInput] = useState('')
+  const [clearCustomSecrets, setClearCustomSecrets] = useState(false)
   const [allowlistInput, setAllowlistInput] = useState('')
   const [saving, setSaving] = useState(false)
   const [testInput, setTestInput] = useState(() =>
@@ -345,7 +351,10 @@ export function RoutingPrivacySection({
   const [testing, setTesting] = useState(false)
 
   useEffect(() => {
-    void getGatewayConfig(desktop).then(setConfig)
+    void getGatewayConfig(desktop).then(next => {
+      setConfig(next)
+      setAutoCompactDraft(String(next.autoCompactTokens))
+    })
   }, [desktop])
 
   const remoteProviders = useMemo(
@@ -394,20 +403,25 @@ export function RoutingPrivacySection({
         .split(/\r?\n/)
         .map(s => s.trim())
         .filter(Boolean)
+      const parsedAutoCompact = Number(autoCompactDraft)
+      const autoCompactTokens = autoCompactDraft.trim() && Number.isFinite(parsedAutoCompact)
+        ? clampAutoCompactTokens(parsedAutoCompact)
+        : config.autoCompactTokens
       const res = await saveGatewayConfig(
         {
           autoFallback: config.autoFallback,
           fallbackOrder: config.fallbackOrder,
           cooldownSecs: config.cooldownSecs,
           defaultPermissionMode: config.defaultPermissionMode,
-          autoCompactTokens: config.autoCompactTokens,
+          autoCompactTokens,
           privacy: {
             enabled: config.privacy.enabled,
             strictEntropy: config.privacy.strictEntropy,
             restoreOnReturn: config.privacy.restoreOnReturn,
             skipLocalhost: config.privacy.skipLocalhost,
             kindActions: config.privacy.kindActions,
-            ...(customSecrets.length ? { customSecrets } : {}),
+            ...(customSecrets.length ? { appendCustomSecrets: customSecrets } : {}),
+            ...(clearCustomSecrets ? { customSecrets: [] } : {}),
             ...(allowlist.length ? { allowlist } : {}),
           },
         },
@@ -417,7 +431,9 @@ export function RoutingPrivacySection({
         onNotify('error', res.error)
       } else {
         setConfig(res.config)
+        setAutoCompactDraft(String(res.config.autoCompactTokens))
         setCustomSecretsInput('')
+        setClearCustomSecrets(false)
         onNotify('status', tr('已保存网关路由与外发隐私保护配置（仅存于本机）。'))
       }
     } finally {
@@ -545,8 +561,23 @@ export function RoutingPrivacySection({
               max={500000}
               step={2000}
               aria-label={tr("上下文自动压缩阈值")}
-              value={config.autoCompactTokens}
-              onChange={e => setConfig(prev => ({ ...prev, autoCompactTokens: Math.max(4000, Number(e.target.value) || 32000) }))}
+              value={autoCompactDraft}
+              onChange={e => {
+                const raw = e.target.value
+                setAutoCompactDraft(raw)
+                const parsed = Number(raw)
+                if (raw.trim() && Number.isFinite(parsed) && parsed >= 4000 && parsed <= 500000) {
+                  setConfig(prev => ({ ...prev, autoCompactTokens: clampAutoCompactTokens(parsed) }))
+                }
+              }}
+              onBlur={() => {
+                const parsed = Number(autoCompactDraft)
+                const next = autoCompactDraft.trim() && Number.isFinite(parsed)
+                  ? clampAutoCompactTokens(parsed)
+                  : config.autoCompactTokens
+                setAutoCompactDraft(String(next))
+                setConfig(prev => ({ ...prev, autoCompactTokens: next }))
+              }}
             />
           </label>
           <label className="is-wide">
@@ -687,6 +718,17 @@ export function RoutingPrivacySection({
             />
           </label>
         </div>
+
+        <label className="nomi-inline-check">
+          <input
+            type="checkbox"
+            aria-label={tr("清空已登记的自定义敏感词")}
+            checked={clearCustomSecrets}
+            onChange={e => setClearCustomSecrets(e.target.checked)}
+            disabled={saving}
+          />
+          <span>{tr("保存时清空已登记的自定义敏感词（仅保留本次新增）")}</span>
+        </label>
 
         <div className="nomi-privacy-tester">
           <label>
@@ -1198,16 +1240,16 @@ export function McpExtensionsSection({
                         {srv.name} · <code>{srv.transport}</code> · {srv.connected ? (en ? `Connected (${srv.tools.length} tools)` : `已连接 (${srv.tools.length} 工具)`) : srv.status === 'connecting' ? (en ? 'Connecting…' : '正在连接…') : srv.error || tr('未连接')}
                       </span>
                       <span className="agent-saved-actions">
-                        <select
-                          aria-label={en ? `${srv.name} trust level` : `${srv.name} 信任级别`}
+                        <AppSelect<'ask' | 'read-auto' | 'auto'>
+                          ariaLabel={en ? `${srv.name} trust level` : `${srv.name} 信任级别`}
                           value={srv.trustLevel}
-                          onChange={e => void updateTrust(srv, e.target.value as 'ask' | 'read-auto' | 'auto')}
-                          style={{ minHeight: 26, fontSize: 11 }}
-                        >
-                          <option value="ask">{en ? 'Ask every time (ask)' : '每次确认 (ask)'}</option>
-                          <option value="read-auto">{en ? 'Read auto (read-auto)' : '只读自动 (read-auto)'}</option>
-                          <option value="auto">{en ? 'Trust all (auto)' : '全部信任 (auto)'}</option>
-                        </select>
+                          onChange={next => void updateTrust(srv, next)}
+                          options={[
+                            { value: 'ask', label: en ? 'Ask every time (ask)' : '每次确认 (ask)' },
+                            { value: 'read-auto', label: en ? 'Read auto (read-auto)' : '只读自动 (read-auto)' },
+                            { value: 'auto', label: en ? 'Trust all (auto)' : '全部信任 (auto)' },
+                          ]}
+                        />
                         <label className="nomi-inline-check" style={{ fontSize: 11 }}>
                           <input type="checkbox" checked={Boolean(srv.autoConnect)} onChange={() => void toggleAutoConnect(srv)} />
                           <span>{en ? 'Auto-connect' : '自动连'}</span>

@@ -108,6 +108,11 @@ export function sanitizeLlmMessages(messages: LlmMessage[]): LlmMessage[] {
   return out
 }
 
+/** Removes view-only row linkage before sending history to a model provider. */
+export function wireLlmMessages(messages: LlmMessage[]): LlmMessage[] {
+  return sanitizeLlmMessages(messages).map(({ sourceRowId: _sourceRowId, ...message }) => message)
+}
+
 /**
  * Slices the tail of an LLM message array without ever splitting an atomic
  * `assistant(toolCalls)` + `tool` reply group.
@@ -287,6 +292,8 @@ export interface PermissionPrompt {
 export interface LlmMessage {
   role: 'user' | 'assistant' | 'tool'
   content: string
+  /** Internal view-only linkage to the visible user row; never sent on the wire. */
+  sourceRowId?: string
   reasoning?: string
   images?: ToolExecutionImage[]
   toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>
@@ -535,6 +542,9 @@ export async function runStreamingAgentTurn(opts: {
   images?: ToolExecutionImage[]
   bridge: DesignMcpBridge
   gate: DesignToolGate
+  /** Per-prompt visible selection override (excluded chips must stay excluded). */
+  selection?: readonly string[]
+  userRowId?: string
   permissionMode: PermissionMode
   sessionAutoApproved?: boolean
   sessionTainted?: boolean
@@ -565,6 +575,7 @@ export async function runStreamingAgentTurn(opts: {
     {
       role: 'user',
       content: opts.userMessage,
+      ...(opts.userRowId ? { sourceRowId: opts.userRowId } : {}),
       ...(opts.images?.length ? { images: opts.images } : {}),
     },
   ]
@@ -611,8 +622,8 @@ export async function runStreamingAgentTurn(opts: {
     }
 
     const activeTools = bridge.activeTools(gate)
-    const system = bridge.buildSystemPrompt(targetPageId, gate)
-    const wireMessages = sanitizeLlmMessages(messages)
+    const system = bridge.buildSystemPrompt(targetPageId, gate, opts.selection)
+    const wireMessages = wireLlmMessages(messages)
     const stepResult = await runSingleStreamStep(
       desktop,
       endpoint,
@@ -777,7 +788,7 @@ export async function runStreamingAgentTurn(opts: {
             }
             allTools.push(rec)
             callbacks.onToolUpdate?.({ ...rec })
-            const exec = await bridge.executeTool(call.name, call.arguments, gate)
+            const exec = await bridge.executeTool(call.name, call.arguments, gate, { signal, selection: opts.selection })
             rec.durationMs = Math.max(1, Date.now() - rec.startedAt)
             rec.status = exec.ok ? 'completed' : 'error'
             rec.output = exec.output
@@ -903,7 +914,7 @@ export async function runStreamingAgentTurn(opts: {
         }
 
         const beforeSnap = !spec?.readOnly ? bridge.captureSnapshot() : null
-        const exec = await bridge.executeTool(call.name, call.arguments, gate)
+        const exec = await bridge.executeTool(call.name, call.arguments, gate, { signal, selection: opts.selection })
         rec.durationMs = Math.max(1, Date.now() - rec.startedAt)
         rec.status = exec.ok ? 'completed' : 'error'
         rec.output = exec.output
@@ -1054,6 +1065,7 @@ export async function runDesignJuryCritique(opts: {
   images?: ToolExecutionImage[]
   bridge: DesignMcpBridge
   gate: DesignToolGate
+  selection?: readonly string[]
   permissionMode: PermissionMode
   sessionAutoApproved?: boolean
   sessionTainted?: boolean
@@ -1142,6 +1154,7 @@ export async function runDesignJuryCritique(opts: {
       images: round === 1 ? opts.images : undefined,
       bridge: opts.bridge,
       gate: opts.gate,
+      selection: opts.selection,
       permissionMode: opts.permissionMode,
       sessionAutoApproved,
       sessionTainted,

@@ -3,9 +3,6 @@ use crate::scene::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-fn is_zero_u32(value: &u32) -> bool {
-    *value == 0
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Overflow {
@@ -40,28 +37,93 @@ impl Prototype {
         })
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Interaction {
     pub trigger: String,
     pub actions: Vec<Action>,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub delay_ms: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<Condition>,
     /// KeyboardEvent.key, or `Gamepad:<button>` for a gamepad button.
     /// Present only when `trigger` is `key`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     /// Actions that run when a maintained hover or press ends. Independent of
     /// the one-shot `leave` and `mouse-up` triggers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_actions: Option<Vec<Action>>,
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InteractionWire {
+    trigger: String,
+    actions: Vec<Action>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delay_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media_hit_time_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    condition: Option<Condition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end_actions: Option<Vec<Action>>,
+}
+
+impl Serialize for Interaction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let is_media_hit = self.trigger == "on-media-hit";
+        let wire = InteractionWire {
+            trigger: self.trigger.clone(),
+            actions: self.actions.clone(),
+            delay_ms: (!is_media_hit && self.delay_ms != 0).then_some(self.delay_ms),
+            media_hit_time_ms: is_media_hit.then_some(self.delay_ms),
+            condition: self.condition.clone(),
+            key: self.key.clone(),
+            end_actions: self.end_actions.clone(),
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Interaction {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = InteractionWire::deserialize(deserializer)?;
+        if wire.delay_ms.is_some() && wire.media_hit_time_ms.is_some() {
+            return Err(serde::de::Error::custom(
+                "Interaction cannot specify both delayMs and mediaHitTimeMs",
+            ));
+        }
+        if wire.media_hit_time_ms.is_some() && wire.trigger != "on-media-hit" {
+            return Err(serde::de::Error::custom(
+                "mediaHitTimeMs requires on-media-hit trigger",
+            ));
+        }
+        let delay_ms = if wire.trigger == "on-media-hit" {
+            wire.media_hit_time_ms.or(wire.delay_ms).unwrap_or(0)
+        } else {
+            wire.delay_ms.unwrap_or(0)
+        };
+        Ok(Interaction {
+            trigger: wire.trigger,
+            actions: wire.actions,
+            delay_ms,
+            condition: wire.condition,
+            key: wire.key,
+            end_actions: wire.end_actions,
+        })
+    }
+}
+
 pub fn extended_trigger(trigger: &str) -> bool {
     matches!(
         trigger,
-        "drag" | "key" | "mouse-down" | "mouse-up" | "while-hovering" | "while-pressing"
+        "drag"
+            | "key"
+            | "mouse-down"
+            | "mouse-up"
+            | "while-hovering"
+            | "while-pressing"
+            | "on-media-hit"
+            | "on-media-end"
     )
 }
 fn valid_trigger(trigger: &str) -> bool {
@@ -214,6 +276,9 @@ pub struct Action {
     /// model, so no kind gate). Schema passthrough only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_easing_var: Option<String>,
+    /// Target animation clip ID for `play-animation` / `pause-animation` / `stop-animation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_id: Option<String>,
 }
 impl Action {
     pub fn has_schema_extras(&self) -> bool {
@@ -676,6 +741,14 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             {
                 return Err("Extended prototype triggers require document schema 37".into());
             }
+            if matches!(e.trigger.as_str(), "on-media-hit" | "on-media-end") {
+                if doc.schema_version < 38 {
+                    return Err("Media prototype triggers require document schema 38".into());
+                }
+                if e.trigger == "on-media-end" && e.delay_ms != 0 {
+                    return Err("Prototype on-media-end trigger cannot carry a hit time".into());
+                }
+            }
             if e.trigger == "key" {
                 if !e.key.as_deref().is_some_and(valid_prototype_key) {
                     return Err("Invalid prototype key".into());
@@ -714,7 +787,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 }
                 if let Some(v) = a.transition_style.as_deref() {
                     let valid_for_kind = match a.kind.as_str() {
-                        "navigate" | "back" | "overlay" | "swap-overlay" => [
+                        "navigate" | "swap-with" | "back" | "overlay" | "swap-overlay" => [
                             "none",
                             "dissolve",
                             "slide-left",
@@ -801,11 +874,43 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 if a.kind != "open-link" && (a.url.is_some() || a.open_in_new_tab.is_some()) {
                     return Err("Prototype link fields require open-link action".into());
                 }
+                let is_animation_bridge = matches!(
+                    a.kind.as_str(),
+                    "play-animation" | "pause-animation" | "stop-animation"
+                );
+                if !is_animation_bridge && a.clip_id.is_some() {
+                    return Err("Prototype clipId requires an animation bridge action".into());
+                }
                 validate_schema_extras(doc, a)?;
                 match a.kind.as_str() {
                     "navigate" | "overlay" | "swap-overlay" | "scroll-to" => {
                         if !a.target.as_ref().is_some_and(|t| doc.nodes.contains_key(t)) {
                             return Err("Missing prototype destination".into());
+                        }
+                    }
+                    "swap-with" => {
+                        if doc.schema_version < 38 {
+                            return Err("Prototype swap-with action requires document schema 38".into());
+                        }
+                        if !a.target.as_ref().is_some_and(|t| doc.nodes.contains_key(t)) {
+                            return Err("Missing prototype destination".into());
+                        }
+                    }
+                    "play-animation" | "pause-animation" | "stop-animation" => {
+                        if doc.schema_version < 38 {
+                            return Err("Prototype animation bridge action requires document schema 38".into());
+                        }
+                        if a.target.is_some() {
+                            return Err("Prototype animation action cannot target a node".into());
+                        }
+                        let Some(clip_id) = a.clip_id.as_deref() else {
+                            return Err("Missing prototype animation clipId".into());
+                        };
+                        if clip_id.is_empty()
+                            || clip_id.len() > 128
+                            || !doc.animations.iter().any(|c| c.id == clip_id)
+                        {
+                            return Err("Missing or invalid prototype animation clipId".into());
                         }
                     }
                     "change-to" => {

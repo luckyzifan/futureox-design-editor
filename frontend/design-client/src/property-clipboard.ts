@@ -20,10 +20,12 @@ import { clearWholeTextRunColor, importFonts } from './text'
 import { allParents } from './geometry'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
+import { prototypeInteractionNeedsSchema38 } from './schema-features'
 import { hasLogic } from './prototype-logic'
 import type { PrototypeAction } from './prototype'
 type PrototypeEvent = NonNullable<DesignDocument['prototype']>['interactions'][string][number]
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { sanitizeDesignSystemForUnmanaged, sanitizeNodeForUnmanaged } from './unmanaged-colors'
 
 export const PROPERTY_PREFIX = 'FUTUREOX-DESGIN-PROPERTIES-V1\n'
 export type PropertyKind = 'all' | 'fills' | 'strokes' | 'effects'
@@ -84,7 +86,7 @@ const appearance = [
 ] as const
 const cornerFields = new Set(['radii', 'cornerStyle', 'cornerStyles', 'autoCorners', 'smoothing', 'cornerRadius'])
 const typography = ['fontSize', 'textStyle'] as const
-const NODE_TARGETED_ACTIONS = new Set(['navigate', 'overlay', 'swap-overlay', 'scroll-to', 'change-to', 'set-visibility'])
+const NODE_TARGETED_ACTIONS = new Set(['navigate', 'swap-with', 'overlay', 'swap-overlay', 'scroll-to', 'change-to', 'set-visibility'])
 
 function fields(kind: PropertyKind, text: boolean): string[] {
   return kind === 'all'
@@ -373,11 +375,14 @@ export function pasteProperties(
   options: { includeCorners?: boolean } = {},
 ) {
   const source = cloneValue(packet.node)
+  const managed = !!target.colorManagement
+  if (!managed) sanitizeNodeForUnmanaged(source, false)
   const allowed = fields(packet.kind, source.kind === 'text').filter(
     key => options.includeCorners !== false || !cornerFields.has(key),
   )
   keepReferences(source, allowed)
   const deps = importDesignDependencies(target, packet.document, [source])
+  if (!managed) sanitizeDesignSystemForUnmanaged(target.designSystem, false)
   importFonts(target, packet.document, [source])
   remapDesignDependencies(source, deps)
   const sourceIsPrimitive = ['polygon', 'star'].includes(source.kind)
@@ -391,6 +396,9 @@ export function pasteProperties(
     const keys = allowed.filter(
       key =>
         (!typography.includes(key as any) || n.kind === 'text') &&
+        // Auto layout is container-scoped. A non-container source must never
+        // install layout on a shape or delete a container target's layout.
+        (key !== 'layout' || (container(n) && container(source))) &&
         // Slices own no paint stack. Copying one into a slice always failed
         // document validation after the UI had already promised a paste.
         (n.kind !== 'slice' || !['fills', 'strokes', 'strokeWeights', 'effects', 'sketchFade', 'spatial',
@@ -481,6 +489,8 @@ export function pasteSelectiveProperties(
 ) {
   if (!ids.length) throw Error('请选择未锁定的粘贴目标')
   const source = cloneValue(packet.node)
+  const managed = !!target.colorManagement
+  if (!managed) sanitizeNodeForUnmanaged(source, false)
   const selective = packet.selective
 
   if (mode === 'position') {
@@ -555,6 +565,9 @@ export function pasteSelectiveProperties(
       target.schemaVersion = PROTOTYPE_TRIGGER_SCHEMA
     }
     for (const event of valid) {
+      if (prototypeInteractionNeedsSchema38(event) && target.schemaVersion < 38) {
+        target.schemaVersion = 38
+      }
       if ((hasLogic(event.actions) || (event.endActions && hasLogic(event.endActions))) && target.schemaVersion < 15) {
         target.schemaVersion = 15
       }
@@ -589,6 +602,7 @@ export function pasteSelectiveProperties(
 
   keepReferences(source, allowedKeys)
   const deps = importDesignDependencies(target, packet.document, [source])
+  if (!managed) sanitizeDesignSystemForUnmanaged(target.designSystem, false)
   remapDesignDependencies(source, deps)
 
   if (isFills) {

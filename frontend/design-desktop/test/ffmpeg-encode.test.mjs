@@ -2,42 +2,118 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import {
   createVideoEncoder,
+  encodeVideoStreaming,
   encodeVideoWithSidecar,
   pngFrameBuffers,
   resolveBundledFfmpegPath,
+  VIDEO_LIMITS,
 } from '../src/ffmpeg-encode.mjs'
 
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 1, 2, 3])
 const ftyp = Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0, 0x69, 0x73, 0x6f, 0x6d])
 
-test('bundled ffmpeg wins over PATH, and a packaged app does not use PATH', () => {
-  const exists = file => file === '/app/bin/ffmpeg' || file === '/usr/bin/ffmpeg'
+test('bundled ffmpeg wins over host env, standard paths, and PATH; packaged apps never search arbitrary PATH', () => {
+  const exists = file => file === '/app/bin/ffmpeg' || file === '/opt/homebrew/bin/ffmpeg' || file === '/tmp/untrusted/ffmpeg'
   assert.deepEqual(resolveBundledFfmpegPath({
     packaged: false,
     resourcesRoot: '/app',
-    env: { PATH: '/usr/bin' },
+    platform: 'darwin',
+    env: { FUTUREOX_FFMPEG_PATH: '/opt/custom/ffmpeg', PATH: '/tmp/untrusted' },
     exists,
   }), { path: '/app/bin/ffmpeg', source: 'bundled' })
+  // Packaged apps never fall back to arbitrary PATH directories.
   assert.deepEqual(resolveBundledFfmpegPath({
     packaged: true,
     resourcesPath: '/Resources',
     resourcesRoot: '/app',
-    env: { PATH: '/usr/bin' },
-    exists: file => file === '/usr/bin/ffmpeg',
+    platform: 'darwin',
+    env: { PATH: '/tmp/untrusted' },
+    exists: file => file === '/tmp/untrusted/ffmpeg',
   }), { path: null, source: 'missing' })
+  // Trusted host env override works when absolute and executable, and fails closed if relative or missing.
+  assert.deepEqual(resolveBundledFfmpegPath({
+    packaged: true,
+    resourcesPath: '/Resources',
+    platform: 'darwin',
+    env: { FUTUREOX_FFMPEG_PATH: '/opt/custom/ffmpeg' },
+    exists: file => file === '/opt/custom/ffmpeg',
+  }), { path: '/opt/custom/ffmpeg', source: 'host-env' })
+  assert.deepEqual(resolveBundledFfmpegPath({
+    packaged: true,
+    resourcesPath: '/Resources',
+    platform: 'darwin',
+    env: { FUTUREOX_FFMPEG_PATH: 'relative/ffmpeg' },
+    exists: file => file === 'relative/ffmpeg',
+  }), { path: null, source: 'missing' })
+  // Verified macOS Homebrew & Linux standard paths are admitted under trusted host policy.
+  assert.deepEqual(resolveBundledFfmpegPath({
+    packaged: true,
+    resourcesPath: '/Resources',
+    platform: 'darwin',
+    env: {},
+    exists: file => file === '/opt/homebrew/bin/ffmpeg',
+  }), { path: '/opt/homebrew/bin/ffmpeg', source: 'host-standard' })
+  assert.deepEqual(resolveBundledFfmpegPath({
+    packaged: true,
+    resourcesPath: '/Resources',
+    platform: 'linux',
+    env: {},
+    exists: file => file === '/usr/bin/ffmpeg',
+  }), { path: '/usr/bin/ffmpeg', source: 'host-standard' })
+  // Unpackaged dev may fall back to PATH when bundled/env/standard paths are absent.
   assert.deepEqual(resolveBundledFfmpegPath({
     packaged: false,
     resourcesRoot: '/missing',
-    env: { PATH: '/usr/bin' },
-    exists: file => file === '/usr/bin/ffmpeg',
-  }), { path: '/usr/bin/ffmpeg', source: 'path' })
+    platform: 'darwin',
+    env: { PATH: '/tmp/devbin' },
+    exists: file => file === '/tmp/devbin/ffmpeg',
+  }), { path: '/tmp/devbin/ffmpeg', source: 'path' })
   assert.equal(JSON.stringify(resolveBundledFfmpegPath({
     packaged: true,
     resourcesPath: '/Resources',
+    platform: 'darwin',
+    env: {},
     exists: () => false,
   })).includes('PATH'), false)
+})
+
+test('frame limits support up to 1800 frames and streaming encode pipes PNGs with bounded memory', async () => {
+  assert.equal(VIDEO_LIMITS.maxFrames, 1800)
+  const many = Array.from({ length: 305 }, () => png)
+  assert.equal(pngFrameBuffers(many).length, 305)
+  assert.throws(() => pngFrameBuffers(Array.from({ length: 1801 }, () => png)), /1800/)
+
+  let pipedBytes = 0
+  let spawnedArgs = null
+  const mockSpawn = (_cmd, args) => {
+    spawnedArgs = args
+    const child = new EventEmitter()
+    child.stdin = new PassThrough()
+    child.stderr = new PassThrough()
+    child.kill = () => {}
+    child.stdin.on('data', chunk => { pipedBytes += chunk.length })
+    child.stdin.on('end', () => {
+      const outputPath = args[args.length - 1]
+      void writeFile(outputPath, ftyp).then(() => child.emit('close', 0))
+    })
+    return child
+  }
+  const streamed = await encodeVideoStreaming({
+    ffmpegPath: '/opt/homebrew/bin/ffmpeg',
+    format: 'mp4',
+    fps: 60,
+    frames: many,
+    spawnProcess: mockSpawn,
+  })
+  assert.equal(streamed.status, 'ok')
+  assert.equal(streamed.mime, 'video/mp4')
+  assert.equal(pipedBytes, png.length * many.length)
+  assert.ok(spawnedArgs.includes('image2pipe'))
+  assert.ok(spawnedArgs.includes('305'))
 })
 
 test('frame bytes must be bounded PNGs', () => {

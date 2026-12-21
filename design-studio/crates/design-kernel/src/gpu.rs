@@ -355,12 +355,28 @@ impl CameraPrepare {
         self.retained_nodes = self.prepared.len();
     }
     fn covers(&self, key: &CameraPrepareKey) -> bool {
+        self.covers_ref(key.0, &key.1, key.2, key.3, key.4, &key.5)
+    }
+    fn covers_ref(
+        &self,
+        revision: u64,
+        page: &str,
+        view: (f64, f64, f64),
+        guard: (i32, i32, u32, u32),
+        compatible: bool,
+        animation: &Option<crate::animation::Sample>,
+    ) -> bool {
         let old = &self.key;
-        if old.0 != key.0 || old.1 != key.1 || old.2 != key.2 || old.4 != key.4 || old.5 != key.5 {
+        if old.0 != revision
+            || old.1 != page
+            || old.2 != view
+            || old.4 != compatible
+            || &old.5 != animation
+        {
             return false;
         }
         let (x, y, w, h) = old.3;
-        let (nx, ny, nw, nh) = key.3;
+        let (nx, ny, nw, nh) = guard;
         x <= nx
             && y <= ny
             && i64::from(x) + i64::from(w) >= i64::from(nx) + i64::from(nw)
@@ -417,14 +433,14 @@ impl CameraResidency {
         let covers = |c: &CameraPrepare| {
             let padding = c.metadata.map_or(0, |m| m.padding);
             let guard = window.expand(padding);
-            c.covers(&(
+            c.covers_ref(
                 revision,
-                page.to_owned(),
+                page,
                 view,
                 (guard.x, guard.y, guard.w, guard.h),
                 compatible,
-                animation.clone(),
-            ))
+                animation,
+            )
         };
         if active.as_ref().is_some_and(covers) {
             return;
@@ -806,7 +822,11 @@ impl Eq for ProgramIdentity {}
 /// contours and the exact crop/fill rule, never an approximate content hash.
 #[derive(Default)]
 struct ProgramCache {
-    entries: HashMap<String, HashMap<ProgramShape, ProgramEntry>>,
+    entries: HashMap<
+        String,
+        smallvec::SmallVec<[(ProgramShape, ProgramEntry); 2]>,
+        foldhash::quality::RandomState,
+    >,
     // Indexed FIFO: deleting a dirty node removes its exact order records in
     // O(log n), without scanning unrelated programs or leaving tombstones.
     order: BTreeMap<u64, ProgramKey>,
@@ -826,6 +846,21 @@ struct ProgramEntry {
 }
 impl ProgramCache {
     const LIMIT: usize = 32 * 1024 * 1024;
+    #[inline]
+    fn remove_shape(
+        bucket: &mut smallvec::SmallVec<[(ProgramShape, ProgramEntry); 2]>,
+        shape: &ProgramShape,
+    ) -> Option<ProgramEntry> {
+        let pos = bucket.iter().position(|(k, _)| k == shape)?;
+        Some(bucket.swap_remove(pos).1)
+    }
+    #[inline]
+    fn find_shape<'a>(
+        bucket: &'a [(ProgramShape, ProgramEntry)],
+        shape: &ProgramShape,
+    ) -> Option<&'a ProgramEntry> {
+        bucket.iter().find(|(k, _)| k == shape).map(|(_, v)| v)
+    }
     fn reserve(&mut self, bytes: usize) {
         self.reserved_bytes = bytes;
         while self.bytes > Self::LIMIT.saturating_sub(bytes) {
@@ -833,7 +868,7 @@ impl ProgramCache {
                 break;
             };
             if let Some(entries) = self.entries.get_mut(&id) {
-                if let Some(entry) = entries.remove(&shape) {
+                if let Some(entry) = Self::remove_shape(entries, &shape) {
                     self.bytes -= Self::program_bytes(&id, &entry.program);
                     self.count -= 1;
                 }
@@ -857,7 +892,7 @@ impl ProgramCache {
         for id in dirty {
             if let Some(entries) = self.entries.remove(id) {
                 self.count -= entries.len();
-                for entry in entries.into_values() {
+                for (_, entry) in entries {
                     self.bytes -= Self::program_bytes(id, &entry.program);
                     self.order.remove(&entry.order);
                 }
@@ -870,11 +905,11 @@ impl ProgramCache {
     fn contains(&self, id: &str, shape: &ProgramShape) -> bool {
         self.entries
             .get(id)
-            .and_then(|entries| entries.get(shape))
+            .and_then(|entries| Self::find_shape(entries, shape))
             .is_some_and(|entry| !entry.shift_source)
     }
     fn get(&mut self, id: &str, shape: &ProgramShape) -> Option<Arc<CachedProgram>> {
-        let entry = self.entries.get(id)?.get(shape)?;
+        let entry = Self::find_shape(self.entries.get(id)?, shape)?;
         if entry.shift_source {
             return None;
         }
@@ -882,13 +917,13 @@ impl ProgramCache {
         Some(Arc::clone(&entry.program))
     }
     fn get_shift_source(&self, id: &str, shape: &ProgramShape) -> Option<Arc<CachedProgram>> {
-        let entry = self.entries.get(id)?.get(shape)?;
+        let entry = Self::find_shape(self.entries.get(id)?, shape)?;
         entry.shift_source.then(|| Arc::clone(&entry.program))
     }
     fn mark_shift_sources(&mut self, dirty: &std::collections::HashSet<String>) {
         for id in dirty {
             if let Some(entries) = self.entries.get_mut(id) {
-                for entry in entries.values_mut() {
+                for (_, entry) in entries.iter_mut() {
                     entry.shift_source = true;
                 }
             }
@@ -896,7 +931,7 @@ impl ProgramCache {
     }
     fn discard_shift_sources(&mut self) {
         self.entries.retain(|id, entries| {
-            entries.retain(|_, entry| {
+            entries.retain(|(_, entry)| {
                 if !entry.shift_source {
                     return true;
                 }
@@ -918,8 +953,10 @@ impl ProgramCache {
                 self.entries
                     .get_mut(&id)
                     .unwrap()
-                    .get_mut(&shape)
+                    .iter_mut()
+                    .find(|(k, _)| k == &shape)
                     .unwrap()
+                    .1
                     .order = order;
                 self.order.insert(order, (id, shape));
             }
@@ -955,7 +992,7 @@ impl ProgramCache {
         if let Some(old) = self
             .entries
             .get_mut(id)
-            .and_then(|entries| entries.remove(&shape))
+            .and_then(|entries| Self::remove_shape(entries, &shape))
         {
             self.bytes -= Self::program_bytes(id, &old.program);
             self.count -= 1;
@@ -966,7 +1003,7 @@ impl ProgramCache {
                 break;
             };
             if let Some(entries) = self.entries.get_mut(&old_id) {
-                if let Some(old) = entries.remove(&old_shape) {
+                if let Some(old) = Self::remove_shape(entries, &old_shape) {
                     self.bytes -= Self::program_bytes(&old_id, &old.program);
                     self.count -= 1;
                 }
@@ -979,14 +1016,14 @@ impl ProgramCache {
         self.bytes += size;
         self.count += 1;
         self.order.insert(order, (id.to_owned(), shape));
-        self.entries.entry(id.to_owned()).or_default().insert(
+        self.entries.entry(id.to_owned()).or_default().push((
             shape,
             ProgramEntry {
                 order,
                 program,
                 shift_source: false,
             },
-        );
+        ));
     }
 }
 
@@ -1181,7 +1218,7 @@ pub struct GpuPaint {
     /// Inverse homography for a perspective paint. Flat fills omit it, so
     /// existing GPU packets and their affine gradient planes stay unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) paint_projection: Option<crate::spatial::PaintProjection>,
+    pub paint_projection: Option<crate::spatial::PaintProjection>,
 }
 impl std::ops::Deref for GpuPaint {
     type Target = Paint;
@@ -1190,6 +1227,84 @@ impl std::ops::Deref for GpuPaint {
     }
 }
 impl GpuPaint {
+    fn with_active_projection<T>(
+        &self,
+        run: impl FnOnce(&Paint) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let Some(projection) = self.paint_projection else {
+            return run(&self.paint);
+        };
+        let mut value = serde_json::to_value(&self.paint).map_err(|e| e.to_string())?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert(
+                "paintProjection".into(),
+                serde_json::to_value(projection).map_err(|e| e.to_string())?,
+            );
+        }
+        let json = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+        let (paint, _scope) = crate::paint::parse_sampling_paint(&json)?;
+        run(&paint)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_sampling_field_with_sketch_sampling(
+        &self,
+        rect: Rect,
+        matrix: Transform,
+        size: [f64; 2],
+        image: [u32; 2],
+        sample: Option<usize>,
+        level: u32,
+        origin: [i32; 2],
+        sketch_bitmap: bool,
+        motion_axis: Option<u8>,
+    ) -> Result<Vec<f32>, String> {
+        self.with_active_projection(|paint| {
+            crate::paint::image_sampling_field_with_sketch_sampling(
+                rect,
+                matrix,
+                size,
+                image,
+                paint,
+                sample,
+                level,
+                origin,
+                sketch_bitmap,
+                motion_axis,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_byte_sampling_field_placed(
+        &self,
+        rect: Rect,
+        matrix: Transform,
+        size: [f64; 2],
+        image: [u32; 2],
+        sample: Option<usize>,
+        level: u32,
+        origin: [i32; 2],
+    ) -> Result<Vec<f32>, String> {
+        self.with_active_projection(|paint| {
+            crate::paint::image_byte_sampling_field_placed(
+                rect, matrix, size, image, paint, sample, level, origin,
+            )
+        })
+    }
+
+    pub fn gradient_sampling_grid(
+        &self,
+        rect: Rect,
+        matrix: Transform,
+        size: [f64; 2],
+        sample: Option<usize>,
+    ) -> Result<Vec<f32>, String> {
+        self.with_active_projection(|paint| {
+            crate::paint::gradient_sampling_grid(rect, matrix, size, paint, sample)
+        })
+    }
+
     fn with_sketch_bitmap_sampling(mut self, allowed: bool) -> Self {
         self.sketch_bitmap_sampling = allowed
             && self
@@ -1549,6 +1664,8 @@ pub struct GpuNode {
     pub direct_partial_gradient: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sharp_linear_layer: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub separate_outer_shadows: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sketch_zoom_sampling: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3127,7 +3244,7 @@ struct Compiler<'a> {
     canonical_tile_demand: Option<CanonicalTileDemand>,
     cull_empty_gaussian: bool,
     curves: Vec<f32>,
-    area_paths: HashMap<ProgramIdentity, AreaPath>,
+    area_paths: rustc_hash::FxHashMap<ProgramIdentity, AreaPath>,
     /// First addresses in append order, built only by fragment-producing compiles.
     fragment_programs: Vec<(u32, Arc<CachedProgram>)>,
     fragment_rebindings: Vec<AreaPath>,
@@ -3606,27 +3723,38 @@ impl Compiler<'_> {
         {
             return Ok(Rect::default());
         }
-        // One lookup on the common hit path: `contains_key` plus an index would
-        // hash this node's string key twice for every compiled node.
-        let cached = match self.paths.get(id) {
-            Some(paths) => Arc::clone(paths),
-            None => {
-                let paths = if n.kind == "text" {
-                    crate::path::LocalPaths::Text(self.fonts.node_path_shared(n)?)
-                } else {
-                    n.local_paths()?
-                };
-                let paths = Arc::new(paths);
-                self.paths.insert(id.to_owned(), Arc::clone(&paths));
-                paths
+        // Defer `self.paths.get(id)` + `Arc::clone` until a branch actually
+        // touches local paths (skipped on ~85% of prepared fill-only leaves).
+        let mut cached_paths: Option<crate::path::SharedPaths> = None;
+        let get_paths = |slot: &mut Option<crate::path::SharedPaths>,
+                         paths: &mut HashMap<String, crate::path::SharedPaths>|
+         -> Result<crate::path::SharedPaths, String> {
+            if let Some(hit) = slot.as_ref() {
+                return Ok(Arc::clone(hit));
             }
+            let resolved = match paths.get(id) {
+                Some(p) => Arc::clone(p),
+                None => {
+                    let local = if n.kind == "text" {
+                        crate::path::LocalPaths::Text(self.fonts.node_path_shared(n)?)
+                    } else {
+                        n.local_paths()?
+                    };
+                    let shared = Arc::new(local);
+                    paths.insert(id.to_owned(), Arc::clone(&shared));
+                    shared
+                }
+            };
+            *slot = Some(Arc::clone(&resolved));
+            Ok(resolved)
         };
-        let (fill_path, stroke_path) = cached.pair();
         let needs_own = prepared.is_none()
             || n.clip
             || (self.profile == crate::fidelity::RasterProfile::Analytic
                 && n.effects.iter().any(|e| e.visible && e.zoom_blur.is_some()));
         let mut rect = if needs_own {
+            let shared = get_paths(&mut cached_paths, self.paths)?;
+            let (fill_path, stroke_path) = shared.pair();
             crate::geometry_snapshot::pair_control_bounds(fill_path, stroke_path, matrix)
         } else {
             Rect::default()
@@ -3674,9 +3802,10 @@ impl Compiler<'_> {
                 let mut b = self.node_with_outline(child, matrix, source_region, geometric)?;
                 if n.clip {
                     b = b.intersect(own);
-                    if let Some(compiled) = self.nodes.get_mut(child.as_str())
+                    if let Some(lens) = self.doc.nodes.get(child)
+                        && lens.backdrop_effect().is_some()
+                        && let Some(compiled) = self.nodes.get_mut(child.as_str())
                         && compiled.rotated_backdrop_bounds.is_some()
-                        && let Some(lens) = self.doc.nodes.get(child)
                     {
                         compiled.sketch_backdrop_base =
                             crate::sketch_progressive_blur::clipped_backdrop_base(
@@ -3697,9 +3826,10 @@ impl Compiler<'_> {
                     b = b.intersect(own);
                     // Apply this parent's backdrop after standalone child-fragment
                     // capture. A reused child can then pick up a new board color.
-                    if let Some(compiled) = self.nodes.get_mut(child.as_str())
+                    if let Some(lens) = self.doc.nodes.get(child)
+                        && lens.backdrop_effect().is_some()
+                        && let Some(compiled) = self.nodes.get_mut(child.as_str())
                         && compiled.rotated_backdrop_bounds.is_some()
-                        && let Some(lens) = self.doc.nodes.get(child)
                     {
                         compiled.sketch_backdrop_base =
                             crate::sketch_progressive_blur::clipped_backdrop_base(
@@ -3777,9 +3907,14 @@ impl Compiler<'_> {
             } else {
                 None
             };
-            candidate.as_ref().and_then(|plan| {
-                reduced_gaussian_source(n, matrix, plan, fill_path, self.gaussian_reduction)
-            })
+            match candidate {
+                Some(plan) => {
+                    let shared = get_paths(&mut cached_paths, self.paths)?;
+                    let (fill_path, _) = shared.pair();
+                    reduced_gaussian_source(n, matrix, &plan, fill_path, self.gaussian_reduction)
+                }
+                None => None,
+            }
         } else {
             None
         };
@@ -3788,6 +3923,8 @@ impl Compiler<'_> {
             None => match prepared.as_ref() {
                 Some(p) => Arc::clone(&p.fill),
                 None => {
+                    let shared = get_paths(&mut cached_paths, self.paths)?;
+                    let (fill_path, _) = shared.pair();
                     let fill = fill_path.flatten(matrix, 0.015625)?;
                     let round = if self.compatible {
                         None
@@ -3819,24 +3956,46 @@ impl Compiler<'_> {
         let mut strokes = Vec::new();
         let inverse = matrix.inverse_composed(rect)?;
         let rgba8 = self.compatible;
+        let has_image_paint = n.fills.iter().any(|p| p.visible && p.kind == "image")
+            || n.strokes
+                .iter()
+                .any(|s| s.visible && s.paint.kind == "image");
         let sketch_bitmap_sampling = !rgba8
+            && has_image_paint
             && self.doc.color_management.is_none()
             && crate::interop::sketch_binding(self.doc, n, "sketchSourceBitmap") == Some("true");
-        let fill_empty = fill_path.commands.is_empty();
-        let has_open_subpath = !fill_empty
-            && stroke_path
-                .commands
-                .chunk_by(|_, next| !matches!(next, crate::path::Command::Move(_)))
-                .any(|contour| {
-                    !contour.is_empty()
-                        && !matches!(contour.last(), Some(crate::path::Command::Close))
-                });
+        let has_ink_stroke = n
+            .strokes
+            .iter()
+            .any(|s| crate::individual_stroke::stroke_has_ink(n, s));
+        let stroke_paths_shared = if has_ink_stroke {
+            Some(get_paths(&mut cached_paths, self.paths)?)
+        } else {
+            None
+        };
+        let fill_empty = stroke_paths_shared
+            .as_ref()
+            .is_some_and(|shared| shared.pair().0.commands.is_empty());
+        let has_open_subpath = prepared.is_none()
+            && !fill_empty
+            && stroke_paths_shared.as_ref().is_some_and(|shared| {
+                shared
+                    .pair()
+                    .1
+                    .commands
+                    .chunk_by(|_, next| !matches!(next, crate::path::Command::Move(_)))
+                    .any(|contour| {
+                        !contour.is_empty()
+                            && !matches!(contour.last(), Some(crate::path::Command::Close))
+                    })
+            });
         for (index, s) in n
             .strokes
             .iter()
             .enumerate()
             .filter(|(_, s)| crate::individual_stroke::stroke_has_ink(n, s))
         {
+            let stroke_path = stroke_paths_shared.as_ref().unwrap().pair().1;
             let pre_aligned = crate::individual_stroke::weights_for(n, s).is_some() || fill_empty;
             let (outline, open_outline) = if let Some(p) = prepared.as_ref() {
                 (
@@ -4028,9 +4187,13 @@ impl Compiler<'_> {
                     .filter(|alpha| *alpha < 1.),
                 passthrough: n.passes_backdrop(),
                 backdrop_box: crate::coverage::backdrop_box(
-                    prepared
-                        .and_then(|p| p.fill_bounds)
-                        .or_else(|| crate::bounds::path_bounds(fill_path, matrix)),
+                    match prepared.and_then(|p| p.fill_bounds) {
+                        Some(bounds) => Some(bounds),
+                        None => {
+                            let shared = get_paths(&mut cached_paths, self.paths)?;
+                            crate::bounds::path_bounds(shared.pair().0, matrix)
+                        }
+                    },
                     self.stages
                         .as_ref()
                         .and_then(|s| s.backdrop_inputs.get(id))
@@ -4091,6 +4254,7 @@ impl Compiler<'_> {
                 direct_partial_gradient: rgba8
                     && crate::figma_gradient::direct_partial_leaf(n, matrix, self.profile),
                 sharp_linear_layer: crate::sketch_progressive_blur::sharp_linear_layer(n),
+                separate_outer_shadows: n.separates_translucent_container_shadow(),
                 sketch_zoom_sampling: n.effects.iter().any(|e| e.visible && e.zoom_blur.is_some())
                     && crate::zoom_blur::sketch_sampling(self.doc, n),
                 sketch_motion_output: (self.profile == crate::fidelity::RasterProfile::Analytic)
@@ -4161,8 +4325,10 @@ impl Compiler<'_> {
                             if sketch_gradient {
                                 paint.fixed_gradient = None;
                             }
-                            if matches!(p.kind.as_str(), "linear" | "image" | "mesh")
-                                && let Some(projection) = n.copied_paint_projection()
+                            if matches!(
+                                p.kind.as_str(),
+                                "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
+                            ) && let Some(projection) = n.copied_paint_projection()
                             {
                                 // The projected contour stays the coverage path.
                                 // Affine gradient planes would recolor that contour
@@ -6115,8 +6281,7 @@ impl Engine {
         let analytic_foreground_tile = analytic_tile && regional_foreground;
         let uniform_shadow_tiles = unmanaged_foreground && regional_foreground;
         if pose_leaf.is_none() {
-            let policy = serde_json::to_string(&(
-                options,
+            let region = fragments::FragmentRegion {
                 viewport,
                 extent,
                 emission_guard,
@@ -6127,8 +6292,8 @@ impl Engine {
                 source_filter_fields,
                 analytic_foreground_tile,
                 uniform_shadow_tiles,
-            ))
-            .map_err(|e| e.to_string())?;
+            };
+            let policy = fragments::FragmentPolicyRef::new(options, region);
             fragments.select(policy, retain_fragments, retain_tile_fragments);
         }
         let fragment_targets: std::collections::HashSet<&str> = if retain_fragments {
@@ -6362,7 +6527,7 @@ impl Engine {
             shadow_outputs,
             stages,
             curves: scratch::take_curves(),
-            area_paths: HashMap::new(),
+            area_paths: rustc_hash::FxHashMap::default(),
             fragment_programs: Vec::new(),
             fragment_rebindings: Vec::new(),
             device_shift,
@@ -6593,6 +6758,9 @@ impl Engine {
                         .and_then(|np| np.secondary_color.as_deref())
                     {
                         add_entry(sc, true)?;
+                    }
+                    if let Some(tint) = e.glass.as_ref().and_then(|g| g.tint_color()) {
+                        add_entry(tint, true)?;
                     }
                 }
             }
@@ -6872,5 +7040,115 @@ mod pose_area_warm_tests {
             "parallel pose programs must match a fresh fractional compile"
         );
         assert!(engine.gpu_compile_cache_stats()["builds"].as_u64().unwrap() > 48);
+    }
+
+    #[test]
+    fn gpu_emits_paint_projection_for_all_six_paint_kinds_and_samples_projectively() {
+        let mut doc = json!({
+            "id": "gpu-proj-kinds",
+            "name": "GPU Projection Kinds",
+            "schemaVersion": 42,
+            "pages": [{"id": "p", "name": "P", "children": ["stage"], "background": "#ffffff"}],
+            "nodes": {
+                "stage": {
+                    "id": "stage", "kind": "frame", "width": 240, "height": 180,
+                    "children": ["shape"],
+                    "spatial": {"perspective": {"distance": 500, "visible": true}}
+                },
+                "shape": {
+                    "id": "shape", "kind": "rectangle", "width": 100, "height": 80,
+                    "transform": [1, 0, 0, 1, 70, 50],
+                    "fills": [],
+                    "spatial": {"pose": {
+                        "rotateX": 20, "rotateY": 25, "rotateZ": 0, "depth": 0,
+                        "origin": [0.5, 0.5], "backfaceVisible": true, "visible": true
+                    }}
+                }
+            }
+        });
+        let stops = json!([
+            {"offset": 0.0, "color": "#2563eb"},
+            {"offset": 1.0, "color": "#f97316"}
+        ]);
+        let png_1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let paints = [
+            (
+                "linear",
+                json!({"kind": "linear", "color": "#000000", "angle": 30, "stops": stops}),
+            ),
+            (
+                "radial",
+                json!({"kind": "radial", "color": "#000000", "stops": stops}),
+            ),
+            (
+                "angular",
+                json!({"kind": "angular", "color": "#000000", "angle": 20, "stops": stops}),
+            ),
+            (
+                "diamond",
+                json!({"kind": "diamond", "color": "#000000", "angle": 10, "stops": stops}),
+            ),
+            (
+                "image",
+                json!({"kind": "image", "color": "#000000", "image": png_1x1, "fit": "cover"}),
+            ),
+            (
+                "mesh",
+                json!({
+                    "kind": "mesh",
+                    "color": "#000000",
+                    "mesh": {
+                        "rows": 2,
+                        "columns": 2,
+                        "points": [
+                            {"x": 0.0, "y": 0.0, "color": "#ff0000"},
+                            {"x": 1.0, "y": 0.0, "color": "#00ff00"},
+                            {"x": 0.0, "y": 1.0, "color": "#0000ff"},
+                            {"x": 1.0, "y": 1.0, "color": "#ffff00"}
+                        ]
+                    }
+                }),
+            ),
+        ];
+        let request = json!({
+            "pageId": "p", "width": 240, "height": 180, "transparent": true,
+            "view": {"x": 0, "y": 0, "zoom": 1}
+        });
+        for (kind, fill) in paints {
+            doc["nodes"]["shape"]["fills"] = json!([fill]);
+            let mut engine = crate::renderer::Engine::new();
+            engine.load_document(&doc.to_string()).unwrap();
+            let scene = engine.compile_gpu_request(&request.to_string()).unwrap();
+            let node = scene.nodes.get("shape").expect("shape node");
+            let paint = node.fills.first().expect("shape fill");
+            assert!(
+                paint.paint_projection.is_some(),
+                "{kind}: GpuPaint must carry paint_projection"
+            );
+            assert!(
+                paint.gradient_plane.is_none(),
+                "{kind}: gradient_plane must be cleared"
+            );
+            assert!(
+                paint.fixed_gradient.is_none(),
+                "{kind}: fixed_gradient must be cleared"
+            );
+            assert!(!paint.figma_gradient && !paint.sketch_gradient);
+
+            if matches!(kind, "linear" | "radial" | "angular" | "diamond") {
+                let projected_grid = paint
+                    .gradient_sampling_grid(node.rect, node.matrix, node.size, None)
+                    .unwrap();
+                let mut flat_paint = paint.clone();
+                flat_paint.paint_projection = None;
+                let affine_grid = flat_paint
+                    .gradient_sampling_grid(node.rect, node.matrix, node.size, None)
+                    .unwrap();
+                assert_ne!(
+                    projected_grid, affine_grid,
+                    "{kind}: GpuPaint::gradient_sampling_grid must apply paint_projection"
+                );
+            }
+        }
     }
 }

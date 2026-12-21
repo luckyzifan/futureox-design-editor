@@ -41,6 +41,8 @@ import { hydrateNodePatches, parseDocumentJson, serializeDocumentJson } from '..
 import { serializeLayoutDocument } from '../../../design-desktop/src/document-compact-json.mjs'
 import { poseOrigin } from './interaction-document-source'
 import { repeatExpandedOrigin } from '../repeat-transforms'
+import { paperPageProjection } from '../paper-page-projection'
+import { documentCapacity, utf8Bytes } from '../document-capacity'
 
 export function kernelNoiseFillPreset(): import('../model').Paint {
   if(!ready)throw Error('编辑内核尚未就绪')
@@ -84,7 +86,7 @@ function repeatDisjoint(doc: DesignDocument, ids: Iterable<string>): boolean {
 }
 export type SpatialPivotPlane = readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]]
 type SpatialPatch = Pick<DesignNode, 'visible' | 'transform' | 'vectorGeometry'> &
-  { hideFills?: boolean; hideStrokes?: boolean; composed?: boolean; paintProjected?: boolean; pivotPlane?: SpatialPivotPlane; selectionCorners?: Point[] }
+  { hideFills?: boolean; hideStrokes?: boolean; composed?: boolean; paintProjected?: boolean; pivotPlane?: SpatialPivotPlane; selectionCorners?: Point[]; extrusion?: boolean; viewportGeometry?: VectorGeometry }
 const composedSpatialRoots = new WeakMap<DesignDocument, Set<string>>()
 const spatialPivotPlanes = new WeakMap<DesignDocument, ReadonlyMap<string, SpatialPivotPlane>>()
 const spatialSelections = new WeakMap<DesignDocument, ReadonlyMap<string, Point[]>>()
@@ -198,6 +200,18 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
   }
   const plainJson = !('toJSON' in Object.prototype || 'toJSON' in Array.prototype) &&
     Object.getPrototypeOf(Array.prototype) === Object.prototype
+  const paperOrigin = plainJson ? paperPageProjection(doc) : undefined
+  if (paperOrigin) {
+    const originView = kernelSpatialDocument(paperOrigin.source)
+    const originCached = spatialViews.get(paperOrigin.source)
+    if (originView === paperOrigin.source && originCached?.flatPoseBytes !== undefined) {
+      const remaining = originCached.flatPoseBytes - 32 * doc.pages.length
+      if (remaining >= 0) {
+        spatialViews.set(doc, { view: doc, flatPoseBytes: remaining, hasRepeats: originCached.hasRepeats })
+        return doc
+      }
+    }
+  }
   // Both Editor and displayed poses can descend from the same immutable
   // source. Never infer a transform-only change from IDs or a structural diff.
   const source = plainJson ? poseOrigin(doc) : undefined
@@ -322,15 +336,39 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
     }
   }
   const allowFlat = plainJson && immutableDocument(doc)
+  // An already-admitted, frozen document whose exact serialized bytes were
+  // validated by Rust/TS admission and which has zero 3D spatial nodes produces
+  // an identical flat spatial view without re-serializing or re-parsing 40MB+
+  // in WASM on cold open or paper projection.
+  const certifiedJson = allowFlat
+    ? (layoutWire.get(doc) ?? certifiedPreparedJson.get(doc)?.())
+    : undefined
+  if (certifiedJson !== undefined) {
+    let hasSpatial = false
+    let hasRepeats = false
+    for (const key in doc.nodes) {
+      const n = doc.nodes[key]
+      if (n.spatial !== undefined) { hasSpatial = true; break }
+      if (n.repeat !== undefined) hasRepeats = true
+    }
+    if (!hasSpatial) {
+      const remaining = documentCapacity().documentBytes - utf8Bytes(certifiedJson)
+      if (remaining >= 0) {
+        spatialViews.set(doc, { view: doc, flatPoseBytes: remaining, hasRepeats })
+        return doc
+      }
+    }
+  }
   const withFonts = !!layoutEngine && spatialDocumentHasText(doc)
+  const docJson = certifiedJson ?? serializeDocumentJson(doc)
   let patches: number | Record<string, SpatialPatch>
   if (withFonts) {
     ensureLayoutFonts(doc.fonts)
     const engine = layoutEngine as unknown as SpatialExportEngine
-    patches = JSON.parse(engine.spatial_projections_with_fonts_json!(serializeDocumentJson(doc), allowFlat)) as
+    patches = JSON.parse(engine.spatial_projections_with_fonts_json!(docJson, allowFlat)) as
       number | Record<string, SpatialPatch>
   } else {
-    patches = JSON.parse(spatial_projections_json(serializeDocumentJson(doc), allowFlat)) as
+    patches = JSON.parse(spatial_projections_json(docJson, allowFlat)) as
       number | Record<string, SpatialPatch>
   }
   if (typeof patches === 'number') {
@@ -341,7 +379,7 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
   const composed = new Set<string>(), pivots = new Map<string, SpatialPivotPlane>()
   const selections = new Map<string, Point[]>()
   for (const [id, patch] of Object.entries(patches)) {
-    if (patch.composed || patch.paintProjected) composed.add(id)
+    if (patch.composed || patch.paintProjected || patch.extrusion) composed.add(id)
     if (patch.pivotPlane) pivots.set(id, patch.pivotPlane)
     if (patch.selectionCorners?.length === 4 && patch.selectionCorners.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) {
       selections.set(id, patch.selectionCorners)
@@ -360,7 +398,8 @@ function applySpatialPatches(doc: DesignDocument, patches: Record<string, Spatia
   if (!ids.length) return doc
   const nodes = { ...doc.nodes }
   for (const id of ids) {
-    const { visible, transform, vectorGeometry, hideFills, hideStrokes } = patches[id]
+    const { visible, transform, vectorGeometry: renderedGeometry, viewportGeometry, hideFills, hideStrokes } = patches[id]
+    const vectorGeometry = viewportGeometry ?? renderedGeometry
     const original = doc.nodes[id]
     nodes[id] = { ...original, visible, transform }
     if (hideFills) nodes[id].fills = original.fills.map(paint => ({ ...paint, visible: false }))
@@ -398,6 +437,7 @@ const svgCache = new WeakMap<DesignNode, { fill: string; stroke: string; layers?
 /** JSON already handed to the layout kernel for this exact object. Admission
  * reuses it instead of stringifying the imported graph a second time. */
 const layoutWire = new WeakMap<DesignDocument, string>()
+const certifiedPreparedJson = new WeakMap<DesignDocument, () => string | undefined>()
 export function invalidateGeometry(n: DesignNode) {
   cache.delete(n)
   boundsCache.delete(n)
@@ -513,16 +553,41 @@ export function kernelExportPlan(bounds: Bounds, scale: number) {
     view: { x: number; y: number; zoom: number }
   }
 }
+const CSS_COLOR4_RUN_RE = /^color\(\s*(?:display-p3|srgb)\b/i
+function sanitizeRunColorsForLayout(n: DesignNode): { node: DesignNode; restore: Map<string, string> | null } {
+  if (!n.textRuns?.some(r => r.color && CSS_COLOR4_RUN_RE.test(r.color.trim()))) {
+    return { node: n, restore: null }
+  }
+  const restore = new Map<string, string>()
+  let nextIdx = 1
+  const textRuns = n.textRuns.map(r => {
+    if (!r.color || !CSS_COLOR4_RUN_RE.test(r.color.trim())) return r
+    const token = `#${(nextIdx++).toString(16).padStart(6, '0')}`
+    restore.set(token, r.color)
+    return { ...r, color: token }
+  })
+  return { node: { ...n, textRuns }, restore }
+}
 export function kernelTextLayout(n: DesignNode) {
   if (!ready || !layoutEngine) throw new Error('文字内核尚未就绪')
-  return JSON.parse(layoutEngine.text_layout(JSON.stringify(n))) as {
+  const { node: layoutNode, restore } = sanitizeRunColorsForLayout(n)
+  const parsed = JSON.parse(layoutEngine.text_layout(JSON.stringify(layoutNode))) as {
     spans: { path: string; color?: string; link?: string }[]
     bounds: Bounds | null
     width: number
     height: number
-    lines: { start: number; end: number; width: number; y: number; height: number }[]
+    lines: { start: number; end: number; width: number; y: number; height: number; inlineStart?: number; baselineOffset?: number }[]
     glyphs: { pathTransform?:Matrix; size:number; cluster: number; clusterEnd: number; x: number; y: number; advance: number; rtl?: boolean }[]
   }
+  if (restore) {
+    for (const span of parsed.spans) {
+      if (span.color) {
+        const original = restore.get(span.color.toLowerCase())
+        if (original) span.color = original
+      }
+    }
+  }
+  return parsed
 }
 export type TextVerticalMeasurement = { capY: number | null; baselineY: number }
 
@@ -537,7 +602,8 @@ export function kernelSvgPaths(n: DesignNode) {
   if (!ready || !layoutEngine) return null
   let paths = svgCache.get(n)
   if (!paths) {
-    paths = JSON.parse(layoutEngine.svg_paths(JSON.stringify(n))) as {
+    const { node: geomNode } = sanitizeRunColorsForLayout(n)
+    paths = JSON.parse(layoutEngine.svg_paths(JSON.stringify(geomNode))) as {
       fill: string
       stroke: string
       layers?: { fill: string; stroke: string; color: string; opacity: number }[]
@@ -575,7 +641,7 @@ export function kernelPdfVector(
   width: number,
   height: number,
   transparent: boolean,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   if (!ready || !layoutEngine) throw new Error('导出内核尚未就绪')
   // The main-thread engine only serves stateless JSON entry points; loading
   // the export document just installs its scene/fonts for this one call.
@@ -590,20 +656,18 @@ export function kernelPdfVector(
   layoutEngine.load_document(serializeDocumentJson(document))
   geometryEpoch = {}
   try {
-    return new Uint8Array(
-      layoutEngine.export_pdf_vector(
-        JSON.stringify({
-          pageId,
-          width: Math.max(1, Math.ceil(width)),
-          height: Math.max(1, Math.ceil(height)),
-          pdfMediaWidth: width,
-          pdfMediaHeight: height,
-          view: { x: 0, y: 0, zoom: 1 },
-          transparent,
-          grid: false,
-        }),
-      ),
-    )
+    return layoutEngine.export_pdf_vector(
+      JSON.stringify({
+        pageId,
+        width: Math.max(1, Math.ceil(width)),
+        height: Math.max(1, Math.ceil(height)),
+        pdfMediaWidth: width,
+        pdfMediaHeight: height,
+        view: { x: 0, y: 0, zoom: 1 },
+        transparent,
+        grid: false,
+      }),
+    ) as Uint8Array<ArrayBuffer>
   } finally { restoreResidentLayoutScene(trackedFonts) }
 }
 export interface KernelPdfBookPageSpec {
@@ -620,14 +684,14 @@ export interface KernelPdfBookPageSpec {
 export function kernelPdfVectorPages(
   document: DesignDocument,
   pages: readonly KernelPdfBookPageSpec[],
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   return kernelPdfVectorPageSets(document, [pages])[0]
 }
 export function kernelPdfVectorPageSets(
   document: DesignDocument,
   sets: readonly (readonly KernelPdfBookPageSpec[])[],
   onPageSet?: (bytes: Uint8Array) => void,
-): Uint8Array[] {
+): Uint8Array<ArrayBuffer>[] {
   if (!ready || !layoutEngine) throw new Error('导出内核尚未就绪')
   const engine = layoutEngine
   const trackedFonts = loadedFonts
@@ -639,7 +703,8 @@ export function kernelPdfVectorPageSets(
     engine.load_document(serializeDocumentJson(document))
     geometryEpoch = {}
     return sets.map(pages => {
-      const bytes = new Uint8Array(engine.export_pdf_vector_pages(JSON.stringify(pages)))
+      // wasm-bindgen `.slice()` allocates a fresh ArrayBuffer-backed copy.
+      const bytes = engine.export_pdf_vector_pages(JSON.stringify(pages)) as Uint8Array<ArrayBuffer>
       onPageSet?.(bytes)
       return bytes
     })
@@ -649,22 +714,22 @@ export function kernelTranscodeExportPng(
   png: Uint8Array,
   format: string,
   scale: number,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   if (!ready) throw new Error('导出内核尚未就绪')
-  return new Uint8Array(transcode_export_png(png, format, scale))
+  return transcode_export_png(png, format, scale) as Uint8Array<ArrayBuffer>
 }
 export function kernelTranscodeExportPngWithQuality(
   png: Uint8Array,
   format: string,
   scale: number,
   quality: number,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   if (!ready) throw new Error('导出内核尚未就绪')
   const normalized = Math.round(quality)
   if (!Number.isFinite(quality) || normalized < 1 || normalized > 100) {
     throw new Error('Export quality must be between 1 and 100')
   }
-  return new Uint8Array(transcode_export_png_with_quality(png, format, scale, normalized))
+  return transcode_export_png_with_quality(png, format, scale, normalized) as Uint8Array<ArrayBuffer>
 }
 export function kernelTranscodeExportPngWithOptions(
   png: Uint8Array,
@@ -672,14 +737,14 @@ export function kernelTranscodeExportPngWithOptions(
   scale: number,
   quality: number,
   matte: readonly [number, number, number],
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   if (!ready) throw new Error('导出内核尚未就绪')
   const normalized = Math.round(quality)
   if (!Number.isFinite(quality) || normalized < 1 || normalized > 100) {
     throw new Error('Export quality must be between 1 and 100')
   }
   const [r, g, b] = matte.map(channel => Math.max(0, Math.min(255, Math.round(channel))))
-  return new Uint8Array(transcode_export_png_with_options(png, format, scale, normalized, r, g, b))
+  return transcode_export_png_with_options(png, format, scale, normalized, r, g, b) as Uint8Array<ArrayBuffer>
 }
 export type FullTranscodeOptions = {
   quality?: number
@@ -693,7 +758,7 @@ export function kernelTranscodeExportPngFull(
   format: string,
   scale: number,
   options: FullTranscodeOptions,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   if (!ready) throw new Error('导出内核尚未就绪')
   const payload: Record<string, unknown> = {
     saveForWeb: !!options.saveForWeb,
@@ -710,7 +775,7 @@ export function kernelTranscodeExportPngFull(
   if (options.matte !== undefined) {
     payload.matte = options.matte.map(channel => Math.max(0, Math.min(255, Math.round(channel))))
   }
-  return new Uint8Array(transcode_export_png_full(png, format, scale, JSON.stringify(payload)))
+  return transcode_export_png_full(png, format, scale, JSON.stringify(payload)) as Uint8Array<ArrayBuffer>
 }
 export type TiffPageSummary = { index: number; width: number; height: number }
 export type ExtractedTiffPage = { index: number; width: number; height: number; data: string }
@@ -849,6 +914,7 @@ function documentHasComponents(document: DesignDocument): boolean {
   return false
 }
 export function warmPreparedComponents(input: DesignDocument, currentJson: () => string | undefined) {
+  if (immutableDocument(input)) certifiedPreparedJson.set(input, currentJson)
   if (!ready || !layoutEngine || loadedFonts !== input.fonts) return
   if (componentBase && componentBase.engine === layoutEngine &&
       (componentBase.document === input || componentBase.head === input)) return

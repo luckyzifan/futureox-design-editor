@@ -96,11 +96,12 @@ export function assignSlot(d: DesignDocument, instanceId: string, slotId: string
   const page = d.pages.find(p => p.id === pageId)
   if (!page) throw new Error('Instance has no page')
   for (const id of previous) if (!roots?.includes(id) && d.nodes[id]) { page.children.push(id); d.nodes[id].transform = worlds.get(id)! }
+  const invHostWorld = roots?.length ? inverse(worldMatrix(d, host.id, parents)) : undefined
   for (const id of roots || []) {
     const parent = parents.get(id), list = d.nodes[parent || '']?.children || d.pages.find(p => p.id === parent)?.children
     if (!list) throw new Error('Slot root has no parent')
     const at = list.indexOf(id); if (at >= 0) list.splice(at, 1)
-    d.nodes[id].transform = multiply(inverse(worldMatrix(d, host.id)), worlds.get(id)!)
+    d.nodes[id].transform = multiply(invHostWorld!, worlds.get(id)!)
   }
   host.children = [...host.children.filter(id => !previous.includes(id) && !roots?.includes(id)), ...(roots || [])]
   spec.slotContents ||= {}

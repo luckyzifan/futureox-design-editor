@@ -34,6 +34,7 @@ import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { SketchSmartLayoutEditor } from './SketchSmartLayoutEditor'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
+import { applyLayoutWrap, applyNodeSizing, notifySizingFixed, type SizingNotice } from './layout-sizing'
 import { Maximize, LayoutDashboard, Rows3, Columns3, Grid2X2 } from 'lucide-react'
 const packed = ['start', 'center', 'end'] as const
 type PackedAlignment = typeof packed[number]
@@ -126,7 +127,7 @@ export function LayoutPanel({
   const updateLayout = (patch: Partial<AutoLayout>) =>
     editor.updateProperties(ids, target => setLayoutProperties(target, patch, sketchMode), '修改自动布局')
   const verticalFlow = layout.mode === 'vertical'
-  const autoGap = uiMode === 'figma' && justifyValue.startsWith('space-')
+  const autoGap = uiMode === 'figma' && layout.mode !== 'grid' && justifyValue.startsWith('space-')
   const setAlignment = (row: PackedAlignment, column: PackedAlignment) => {
     const justify = verticalFlow ? row : column, align = verticalFlow ? column : row
     if (uiMode !== 'figma') return updateLayout({ justify, align })
@@ -152,19 +153,14 @@ export function LayoutPanel({
     setAlignment(move(verticalFlow ? justifyValue : alignValue, step[0]),
       move(verticalFlow ? alignValue : justifyValue, step[1]))
   }
-  const updateSize = (patch: Partial<Sizing>) =>
-    editor.updateProperties(
-      ids,
-      (n) => {
-        const next = { ...defaultSizing(), ...n.sizing, ...patch }
-        // A fixed axis must not keep an orphan ratio that later locks the
-        // schema floor and overrides the authored width.
-        if (patch.width === 'fixed') delete next.widthRatio
-        if (patch.height === 'fixed') delete next.heightRatio
-        n.sizing = next
-      },
-      '修改响应式尺寸',
-    )
+  const updateSize = (patch: Partial<Sizing>) => {
+    const notices: SizingNotice[] = []
+    editor.updateProperties(ids, (target, doc) => {
+      const notice = applyNodeSizing(doc, target, patch, { figma: uiMode === 'figma', parentId: parents.get(target.id) })
+      if (notice) notices.push(notice)
+    }, '修改响应式尺寸')
+    notifySizingFixed(editor, notices[0])
+  }
   const useFrameRelativeSize = (axis: 'width' | 'height') =>
     editor.updateProperties(ids, (target, doc) => {
       const frame = doc.nodes[parents.get(target.id) || '']
@@ -359,36 +355,48 @@ export function LayoutPanel({
       {active && !nativeStack && (
         <>
           {existingGridInSketch && <p>{tr("Sketch 兼容导出时，网格以当前位置导出。")}</p>}
-          <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical') ? 'figma-autolayout-align-gap' : undefined}>
-            {(layout.mode === 'horizontal' || layout.mode === 'vertical') && <div className="align-pad" role="group" aria-label={tr("对齐")}
-              data-auto-flow={autoGap ? layout.mode : undefined} tabIndex={uiMode === 'figma' ? 0 : undefined}
-              onKeyDown={handleAlignmentKey}>
-              {packed.flatMap(row => packed.map(col => {
-                const justify = verticalFlow ? row : col, align = verticalFlow ? col : row
-                if (autoGap && justify !== 'center') return null
-                const horizontal = tr(col === 'start' ? '左侧' : col === 'end' ? '右侧' : '居中')
-                const vertical = tr(row === 'start' ? '顶部' : row === 'end' ? '底部' : '居中')
-                return <button key={`${row}-${col}`} type="button"
-                  tabIndex={uiMode === 'figma' ? -1 : undefined}
-                  aria-pressed={(autoGap || safeAlignment(justifyValue) === justify) && safeAlignment(alignValue) === align}
-                  aria-label={autoGap ? (verticalFlow ? horizontal : vertical) : `${horizontal} ${vertical}`}
-                  onClick={event => {
-                    if (uiMode === 'figma') event.currentTarget.parentElement?.focus()
-                    setAlignment(row, col)
-                  }} />
-              }))}
+          <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical' || layout.mode === 'grid') ? 'figma-autolayout-align-gap' : undefined}>
+            {(layout.mode === 'horizontal' || layout.mode === 'vertical' || layout.mode === 'grid') && <div className="align-pad-controls">
+              <div className="align-pad" role="group" aria-label={tr("对齐")}
+                data-auto-flow={autoGap ? layout.mode : undefined} tabIndex={uiMode === 'figma' ? 0 : undefined}
+                onKeyDown={handleAlignmentKey}>
+                {packed.flatMap(row => packed.map(col => {
+                  const justify = verticalFlow ? row : col, align = verticalFlow ? col : row
+                  if (autoGap && justify !== 'center') return null
+                  const horizontal = tr(col === 'start' ? '左侧' : col === 'end' ? '右侧' : '居中')
+                  const vertical = tr(row === 'start' ? '顶部' : row === 'end' ? '底部' : '居中')
+                  return <button key={`${row}-${col}`} type="button"
+                    tabIndex={uiMode === 'figma' ? -1 : undefined}
+                    aria-pressed={(autoGap || safeAlignment(justifyValue) === justify) && safeAlignment(alignValue) === align}
+                    aria-label={autoGap ? (verticalFlow ? horizontal : vertical) : `${horizontal} ${vertical}`}
+                    onClick={event => {
+                      if (uiMode === 'figma') event.currentTarget.parentElement?.focus()
+                      setAlignment(row, col)
+                    }} />
+                }))}
+              </div>
+              {layout.mode === 'horizontal' && <button type="button" className="align-baseline"
+                aria-pressed={layout.align === 'baseline'} aria-label={tr("文字基线")} title={tr("文字基线")}
+                onClick={() => updateLayout({ align: layout.align === 'baseline' ? 'start' : 'baseline' })}>B</button>}
             </div>}
             <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical') ? 'figma-autolayout-gaps' : 'field-grid'}>
               {(() => {
+                const figmaAutoGap = uiMode === 'figma' && layout.mode !== 'grid'
+                const gapAuto = figmaAutoGap && justifyValue.startsWith('space-')
                 const gapInput = (
                   <UnitNumberField historyLabel={layout.mode === 'grid' ? '列间距' : '项目间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.y : units.x}
                     label={tr(layout.mode === 'grid' ? '列间距' : '项目间距')}
                     caption={uiMode === 'figma' ? (layout.mode === 'grid' ? (locale === 'en' ? 'Col' : '列距') : '⇳') : undefined}
                     value={layout.gap}
+                    displayText={gapAuto ? 'Auto' : undefined}
+                    resolveInput={figmaAutoGap ? (text, original) => /^(?:auto|自动)$/i.test(text.trim())
+                      ? { value: original, unitChanged: true, commit: () => updateLayout({ justify: 'space-between' }) }
+                      : undefined : undefined}
                     min={gapMin}
                     max={LAYOUT_GAP_LIMIT}
                     clampMinimum={gapMin === 0}
-                    onChange={(gap) => updateLayout({ gap })}
+                    commitEqualValue={gapAuto}
+                    onChange={(gap) => updateLayout(gapAuto ? { gap, justify: 'start' } : { gap })}
                   />
                 )
                 return uiMode === 'figma' ? (
@@ -453,12 +461,12 @@ export function LayoutPanel({
               />
               <div className="field-grid">
                 <label className="number-field">
-                  <span title={locale === 'en' ? 'Column tracks (e.g. 120px 1fr 2fr)' : '列轨道模板（如 120px 1fr 2fr）'}>
+                  <span title={locale === 'en' ? 'Column tracks (e.g. repeat(3, 1fr), minmax(100px, 1fr))' : '列轨道模板（如 repeat(3, 1fr)、minmax(100px, 1fr)）'}>
                     {locale === 'en' ? 'Col tracks' : '列轨道模板'}
                   </span>
                   <DraftInput
                     aria-label={locale === 'en' ? 'Column tracks' : '列轨道模板'}
-                    placeholder="120px 1fr 2fr"
+                    placeholder="repeat(3, 1fr)"
                     value={formatGridTrackTemplate(layout.gridColumns)}
                     validate={(text) => text.trim() === '' || parseGridTrackTemplate(text) !== null}
                     onCommit={(text) => {
@@ -473,7 +481,7 @@ export function LayoutPanel({
                   />
                 </label>
                 <label className="number-field">
-                  <span title={locale === 'en' ? 'Row tracks (e.g. 60px hug 1fr)' : '行轨道模板（如 60px hug 1fr）'}>
+                  <span title={locale === 'en' ? 'Row tracks (e.g. 60px minmax(80px, 240px) 1fr)' : '行轨道模板（如 60px minmax(80px, 240px) 1fr）'}>
                     {locale === 'en' ? 'Row tracks' : '行轨道模板'}
                   </span>
                   <DraftInput
@@ -504,8 +512,21 @@ export function LayoutPanel({
             <label className="check-row">
               <input
                 type="checkbox"
-                checked={layout.wrap}
-                onChange={(e) => updateLayout(e.target.checked ? { wrap: true } : { wrap: false, alignContent: undefined })}
+                checked={uiMode === 'figma' && layout.mode !== 'horizontal' ? false : layout.wrap}
+                disabled={uiMode === 'figma' && layout.mode !== 'horizontal'}
+                onChange={(e) => {
+                  const wrap = e.target.checked
+                  if (uiMode !== 'figma') {
+                    updateLayout(wrap ? { wrap: true } : { wrap: false, alignContent: undefined })
+                    return
+                  }
+                  const notices: SizingNotice[] = []
+                  editor.updateProperties(ids, target => {
+                    const notice = applyLayoutWrap(target, wrap, true)
+                    if (notice) notices.push(notice)
+                  }, '修改自动布局')
+                  notifySizingFixed(editor, notices[0])
+                }}
               />{tr("自动换行")}</label>
           )}
           <AutoLayoutPaddingFields
@@ -561,7 +582,7 @@ export function LayoutPanel({
                     onChange={order => updateStackOrder(order as StackingOrder)}
                   />
                 </label>}
-              {layout.mode !== 'grid' && (
+              {(
                 <label className="labeled-select">{tr("主轴分布")}<MenuSelect
                     label={tr("主轴分布")}
                     value={justifyValue}
@@ -590,7 +611,7 @@ export function LayoutPanel({
                       { value: 'unsafe-end', label: tr("终点（允许溢出）") },
                     ] : []),
                     ...(layout.mode === 'horizontal' && (!sketchMode || layout.align === 'baseline')
-                      ? [{ value: 'baseline', label: locale === 'en' ? 'Text baseline' : '文字基线' }] : []),
+                      ? [{ value: 'baseline', label: tr('文字基线') }] : []),
                     ...alignments.map(([value, label]) => ({ value, label: tr(label) })),
                   ]}
                   onChange={align => updateLayout({ align: align as AutoLayout['align'] })}
@@ -659,23 +680,66 @@ export function LayoutPanel({
           </label>}
           {!sizing.absolute && (
             <>
-              <label className="labeled-select">{tr("自身对齐")}<MenuSelect
-                  label={tr("自身对齐")}
-                  value={sizing.alignSelf ? (sketchMode ? safeAlignment(sizing.alignSelf) : sizing.alignSelf) : 'auto'}
-                  options={[
-                    { value: 'auto', label: tr("跟随容器") },
-                    ...alignments.map(([value, label]) => ({ value, label: tr(label) })),
-                  ]}
-                  onChange={alignSelf =>
-                    updateSize({
-                      alignSelf:
-                        alignSelf === 'auto'
-                          ? null
-                          : ((sketchMode ? safeAlignment(alignSelf) : alignSelf) as Sizing['alignSelf']),
-                    })
-                  }
-                />
-              </label>
+              {parent.layout?.mode === 'grid' ? (
+                <div className="field-grid" data-testid="grid-cell-alignment">
+                  <label className="labeled-select">
+                    {locale === 'en' ? 'Horizontal align' : '水平对齐'}
+                    <MenuSelect
+                      label={locale === 'en' ? 'Horizontal cell align' : '水平单元格对齐'}
+                      value={sizing.justifySelf ? (sketchMode ? safeAlignment(sizing.justifySelf) : sizing.justifySelf) : 'auto'}
+                      options={[
+                        { value: 'auto', label: tr('跟随容器') },
+                        ...alignments.map(([value, label]) => ({ value, label: tr(label) })),
+                      ]}
+                      onChange={justifySelf =>
+                        updateSize({
+                          justifySelf:
+                            justifySelf === 'auto'
+                              ? undefined
+                              : ((sketchMode ? safeAlignment(justifySelf) : justifySelf) as Sizing['justifySelf']),
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="labeled-select">
+                    {locale === 'en' ? 'Vertical align' : '垂直对齐'}
+                    <MenuSelect
+                      label={locale === 'en' ? 'Vertical cell align' : '垂直单元格对齐'}
+                      value={sizing.alignSelf ? (sketchMode ? safeAlignment(sizing.alignSelf) : sizing.alignSelf) : 'auto'}
+                      options={[
+                        { value: 'auto', label: tr('跟随容器') },
+                        ...alignments.map(([value, label]) => ({ value, label: tr(label) })),
+                      ]}
+                      onChange={alignSelf =>
+                        updateSize({
+                          alignSelf:
+                            alignSelf === 'auto'
+                              ? null
+                              : ((sketchMode ? safeAlignment(alignSelf) : alignSelf) as Sizing['alignSelf']),
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+              ) : (
+                <label className="labeled-select">{tr("自身对齐")}<MenuSelect
+                    label={tr("自身对齐")}
+                    value={sizing.alignSelf ? (sketchMode ? safeAlignment(sizing.alignSelf) : sizing.alignSelf) : 'auto'}
+                    options={[
+                      { value: 'auto', label: tr("跟随容器") },
+                      ...alignments.map(([value, label]) => ({ value, label: tr(label) })),
+                    ]}
+                    onChange={alignSelf =>
+                      updateSize({
+                        alignSelf:
+                          alignSelf === 'auto'
+                            ? null
+                            : ((sketchMode ? safeAlignment(alignSelf) : alignSelf) as Sizing['alignSelf']),
+                      })
+                    }
+                  />
+                </label>
+              )}
               {parent.layout?.mode === 'grid' && (
                 <div className="field-grid">
                   <label className="number-field">
@@ -838,7 +902,7 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
         </div>
       ) : (
         <div className="field-grid">
-          <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.1" kinds={['number']}
+          <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.1" additionalPaths={['layout.padding.3']} kinds={['number']}
             applyLabel="应用水平内边距变量" boundPrefix={{ zh: '水平内边距变量', en: 'Horizontal padding variable' }}
             unbindLabel="解除水平内边距变量" searchLabel="搜索内边距变量" filterLabel="内边距变量集合"
             listLabel="内边距变量" emptyLabel="没有匹配的数值变量">
@@ -857,7 +921,7 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
               }}
             />
           </PropertyVariableSlot>
-          <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.0" kinds={['number']}
+          <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.0" additionalPaths={['layout.padding.2']} kinds={['number']}
             applyLabel="应用垂直内边距变量" boundPrefix={{ zh: '垂直内边距变量', en: 'Vertical padding variable' }}
             unbindLabel="解除垂直内边距变量" searchLabel="搜索内边距变量" filterLabel="内边距变量集合"
             listLabel="内边距变量" emptyLabel="没有匹配的数值变量">

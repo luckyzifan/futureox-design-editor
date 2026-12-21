@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { canScanByteBox, createByteBoxScan } from './byte-box-scan'
+import { canScanByteBox, createByteBoxScan, selectByteBoxVariant } from './byte-box-scan'
 import type { Texture } from './types'
 
 function fixture() {
@@ -61,5 +61,28 @@ describe('byte box filter admission', () => {
     expect(popErrorScope).toHaveBeenCalledOnce()
     await expect(probe).rejects.toThrow('Byte box pipeline unavailable')
     expect(getBindGroupLayout).not.toHaveBeenCalled()
+  })
+  it('routes small/medium radii to shared-memory tiled variants and large radii to sliding scan', async () => {
+    expect(selectByteBoxVariant(8)).toBe('tiled')
+    expect(selectByteBoxVariant(23)).toBe('tiled')
+    expect(selectByteBoxVariant(24)).toBe('tiledBlocks')
+    expect(selectByteBoxVariant(56)).toBe('tiledBlocks')
+    expect(selectByteBoxVariant(57)).toBe('scan')
+    expect(selectByteBoxVariant(512)).toBe('scan')
+    const entries: string[] = []
+    const getBindGroupLayout = vi.fn(() => ({ layout: true }))
+    const scan = await createByteBoxScan({
+      pushErrorScope: vi.fn(),
+      popErrorScope: vi.fn(async () => null),
+      createShaderModule: vi.fn(() => ({ module: true })),
+      createComputePipelineAsync: vi.fn(async (desc: { compute: { entryPoint: string } }) => {
+        entries.push(desc.compute.entryPoint)
+        return { entry: desc.compute.entryPoint, getBindGroupLayout }
+      }),
+    } as unknown as GPUDevice)
+    expect(entries).toEqual(['boxScan', 'boxScanTiled', 'boxScanTiledBlocks'])
+    expect(scan.pipeline).toBeDefined()
+    expect(scan.tiled.pipeline).toBeDefined()
+    expect(scan.tiledBlocks.pipeline).toBeDefined()
   })
 })

@@ -1,4 +1,4 @@
-import React, { lazy, Suspense } from 'react'
+import React, { lazy, Suspense, useEffect, useState } from 'react'
 import { screenToWorld, type CanvasCamera } from './canvas-camera'
 import { SPACING_RED } from './canvas-measurements'
 import { hitPrototypeHead, jumpToNode, prototypeArrowPoints, type prototypeLinks } from './canvas-navigation'
@@ -14,7 +14,7 @@ import {
 } from './CanvasChromePrimitives'
 import { editablePointNetwork } from './editable-network'
 import type { Editor, EditorState } from './engine'
-import { apply, boxPoints, edgeD, inverse, matrixString, networkD, type vertexIndex, worldMatrix } from './geometry'
+import { apply, boxPoints, cubicAt, edgeD, inverse, matrixString, networkD, type vertexIndex, worldMatrix } from './geometry'
 import { finishImageCropEdit, previewImageCrop } from './image-editing'
 import { ALIGNMENT_GUIDE, crispOutlinePath, crispSegmentPath } from './kernel/gpu/canvas-overlay'
 import type { Bounds, CurveMode, DesignNode, Matrix, Network, Paint, Point } from './model'
@@ -83,9 +83,12 @@ export function CanvasVectorAndPenSvg({
   measureAlt,
   selectionColor,
   locale,
+  vectorAnchorHover,
   onSetVectorAnchorHover,
+  onVectorContextMenu,
   onEditSketchAnchors,
   onStartHandleOrVertex,
+  onStartEdgeBend,
   activeCropNode,
   cropFill,
   cropImageTransform,
@@ -136,7 +139,9 @@ export function CanvasVectorAndPenSvg({
   measureAlt: boolean
   selectionColor: string
   locale: 'zh-CN' | 'en'
+  vectorAnchorHover?: string | null
   onSetVectorAnchorHover: React.Dispatch<React.SetStateAction<string | null>>
+  onVectorContextMenu?: (e: React.MouseEvent, target: { nodeId: string; vertexId?: string; edgeId?: string }) => void
   onEditSketchAnchors: (vertices: readonly string[], mode?: CurveMode, expectedLayer?: string) => void
   onStartHandleOrVertex: (
     e: React.PointerEvent,
@@ -146,6 +151,7 @@ export function CanvasVectorAndPenSvg({
     edge?: string,
     control?: 'c1' | 'c2',
   ) => void
+  onStartEdgeBend?: (e: React.PointerEvent, nodeId: string, edgeId: string) => void
   activeCropNode: DesignNode | null | undefined
   cropFill: Paint | null | undefined
   cropImageTransform: Matrix | null | undefined
@@ -176,6 +182,12 @@ export function CanvasVectorAndPenSvg({
   onSetHoveredLinkId: React.Dispatch<React.SetStateAction<string | null>>
   world: (event: { clientX: number; clientY: number }) => Point
 }) {
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
+  const [hoveredControl, setHoveredControl] = useState<string | null>(null)
+  useEffect(() => {
+    setHoveredEdgeId(null)
+    setHoveredControl(null)
+  }, [vectorNode?.id, state.tool])
   return (
     <g
       data-canvas-camera-pan={panMarker}
@@ -184,13 +196,58 @@ export function CanvasVectorAndPenSvg({
     >
       {!hidePanChrome && vectorNode?.network && (
         <g transform={matrixString(worldMatrix(state.doc, vectorNode.id))}>
-          {vectorNode.network.edges.map((edge) => (
+          {vectorNode.network.edges.map((edge) => {
+            const edgePath = edgeD(vectorNode.network!, edge, false, true, vectorVertices)
+            const edgeHovered = hoveredEdgeId === edge.id && !dragRef.current
+            const fromV = edgeHovered
+              ? (vectorVertices?.get(edge.from) ?? vectorNode.network!.vertices.find((v) => v.id === edge.from))
+              : undefined
+            const toV = edgeHovered
+              ? (vectorVertices?.get(edge.to) ?? vectorNode.network!.vertices.find((v) => v.id === edge.to))
+              : undefined
+            const midpoint = fromV && toV
+              ? (edge.c1 || edge.c2
+                  ? cubicAt(fromV, edge.c1 ?? fromV, edge.c2 ?? toV, toV, 0.5)
+                  : { x: (fromV.x + toV.x) / 2, y: (fromV.y + toV.y) / 2 })
+              : null
+            return (
             <React.Fragment key={edge.id}>
+              {edgeHovered && (
+                <path
+                  data-testid="vector-hover-edge"
+                  data-edge-id={edge.id}
+                  d={edgePath}
+                  fill="none"
+                  stroke={selectionColor}
+                  strokeWidth={2.5 / zoom}
+                  strokeLinecap="round"
+                  pointerEvents="none"
+                />
+              )}
+              {edgeHovered && midpoint && (
+                <circle
+                  data-testid="vector-midpoint-preview"
+                  data-edge-id={edge.id}
+                  cx={midpoint.x}
+                  cy={midpoint.y}
+                  r={3.5 / zoom}
+                  fill="white"
+                  stroke={selectionColor}
+                  strokeWidth={1.5 / zoom}
+                  pointerEvents="none"
+                />
+              )}
               <path
-                d={edgeD(vectorNode.network!, edge, false, true, vectorVertices)}
+                data-testid="vector-edge-hit"
+                data-edge-id={edge.id}
+                d={edgePath}
                 fill="none"
                 stroke="transparent"
                 strokeWidth={12 / zoom}
+                style={{ cursor: 'pointer' }}
+                onPointerEnter={() => setHoveredEdgeId(edge.id)}
+                onPointerLeave={() => setHoveredEdgeId((current) => (current === edge.id ? null : current))}
+                onContextMenu={onVectorContextMenu ? (e) => onVectorContextMenu(e, { nodeId: vectorNode.id, edgeId: edge.id }) : undefined}
                 onPointerDown={(e) => {
                   e.stopPropagation()
                   if (
@@ -223,6 +280,8 @@ export function CanvasVectorAndPenSvg({
                       },
                       '分割路径段',
                     )
+                  else if (uiMode === 'figma' && (e.metaKey || e.ctrlKey) && !e.shiftKey)
+                    onStartEdgeBend?.(e, vectorNode.id, edge.id)
                 }}
                 onDoubleClick={(e) => {
                   e.stopPropagation()
@@ -256,18 +315,24 @@ export function CanvasVectorAndPenSvg({
                   return null
                 const p = edge[control],
                   v = vectorNode.network!.vertices.find((v) => v.id === anchorId)!
+                const controlKey = `${edge.id}:${control}`
+                const controlHovered = hoveredControl === controlKey
                 return (
                   p && (
                     <g key={control}>
-                      <line x1={v.x} y1={v.y} x2={p.x} y2={p.y} stroke="#99ceff" strokeWidth={1 / zoom} />
+                      <line x1={v.x} y1={v.y} x2={p.x} y2={p.y} stroke={controlHovered ? selectionColor : '#99ceff'} strokeWidth={(controlHovered ? 1.5 : 1) / zoom} />
                       <circle
                         data-testid="vector-control"
+                        data-hovered={controlHovered ? 'true' : undefined}
                         cx={p.x}
                         cy={p.y}
-                        r={3.5 / zoom}
-                        fill="white"
+                        r={(controlHovered ? 4.75 : 3.5) / zoom}
+                        fill={controlHovered ? '#e6f4ff' : 'white'}
                         stroke={uiMode === 'sketch' ? selectionColor : '#0d99ff'}
-                        strokeWidth={1 / zoom}
+                        strokeWidth={(controlHovered ? 1.5 : 1) / zoom}
+                        style={{ cursor: 'move' }}
+                        onPointerEnter={() => setHoveredControl(controlKey)}
+                        onPointerLeave={() => setHoveredControl((current) => (current === controlKey ? null : current))}
                         onPointerDown={(e) => {
                           e.stopPropagation()
                           onStartHandleOrVertex(e, 'handle', vectorNode.id, undefined, edge.id, control)
@@ -278,11 +343,15 @@ export function CanvasVectorAndPenSvg({
                 )
               })}
             </React.Fragment>
-          ))}
+            )
+          })}
           {vectorNode.network.vertices.map((v) => {
             const mode = explicitCurveMode(vectorNode.network!, v.id)
             const degree = vectorDegrees?.get(v.id) ?? 0
             const accent = selectionColor
+            const isSelected = Boolean(state.editingVertices?.includes(v.id) || state.editingVertex === v.id)
+            const isHovered = vectorAnchorHover === v.id
+            const half = (isHovered ? 5 : 4) / zoom
             return (
               <React.Fragment key={v.id}>
                 {degree >= 3 && (
@@ -305,16 +374,19 @@ export function CanvasVectorAndPenSvg({
                   data-vertex-id={v.id}
                   data-vertex-degree={degree}
                   data-curve-mode={mode}
-                  x={v.x - 4 / zoom}
-                  y={v.y - 4 / zoom}
-                  width={8 / zoom}
-                  height={8 / zoom}
-                  fill={state.editingVertices?.includes(v.id) || state.editingVertex === v.id ? accent : 'white'}
+                  data-hovered={isHovered ? 'true' : undefined}
+                  x={v.x - half}
+                  y={v.y - half}
+                  width={half * 2}
+                  height={half * 2}
+                  fill={isSelected ? accent : isHovered ? '#e6f4ff' : 'white'}
                   stroke={accent}
-                  strokeWidth={1 / zoom}
+                  strokeWidth={(isHovered ? 1.5 : 1) / zoom}
                   shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined}
+                  style={{ cursor: 'move' }}
                   onPointerEnter={() => onSetVectorAnchorHover(v.id)}
                   onPointerLeave={() => onSetVectorAnchorHover((current) => (current === v.id ? null : current))}
+                  onContextMenu={onVectorContextMenu ? (e) => onVectorContextMenu(e, { nodeId: vectorNode.id, vertexId: v.id }) : undefined}
                   onPointerDown={(e) => {
                     e.stopPropagation()
                     onStartHandleOrVertex(e, 'vertex', vectorNode.id, v.id)

@@ -24,19 +24,19 @@
     "frontend/design-client/src/Canvas.tsx": 7318,
     "frontend/design-client/src/engine.ts": 5312,
     "frontend/design-client/src/import-fig.ts": 3247,
-    "frontend/design-client/src/kernel/ProgressiveSurface.tsx": 4923,
+    "frontend/design-client/src/kernel/ProgressiveSurface.tsx": 4922,
     "frontend/design-client/src/kernel/gpu/renderer.ts": 8676,
     "frontend/design-client/src/kernel/gpu/webgpu.ts": 4975,
     "frontend/design-client/src/kernel/render-worker.ts": 5537,
-    "frontend/design-client/src/plugins/rich-host/session.ts": 3142,
-    "frontend/design-desktop/src/main.mjs": 3370
+    "frontend/design-client/src/plugins/rich-host/session.ts": 3128,
+    "frontend/design-desktop/src/main.mjs": 3351
   },
   "counts": {
     "client-inline-locale-branch": 1041,
     "host-inline-locale-branch": 14,
     "client-raw-kernel-binding-import": 68,
     "client-notify-without-status": 270,
-    "client-non-null-assertion": 2423,
+    "client-non-null-assertion": 2422,
     "client-empty-catch": 259,
     "client-quoted-kernel-error-code": 0,
     "test-vi-stub-global": 2063,

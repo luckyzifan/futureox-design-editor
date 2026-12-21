@@ -97,7 +97,7 @@ import { GPU_PRIORITY_BURST, RenderWorkQueue } from './render-work-queue'
 import { analyticDisplayDamage, disjointNativeRepair, paintDamageIntersects, viewportDamage, type AnalyticBackdropRead, type PaintDamage, type PaintRect } from './paint-damage'
 import { rigidSiblingRepair } from './rigid-sibling-repair'
 import { pageHasFilteredContent } from './canvas-effect-sampling'
-import {residentFrameSignature} from './gpu/resident-frame'
+import {residentFrameSignature, sameResidentFrame} from './gpu/resident-frame'
 import { canCommitResidentFrame, matchesResidentFrame } from './gpu/retained-commit'
 import { pageTranslationCommit } from './gpu/page-translation-commit'
 import { bindContentOwner, pixelSourceContract } from './gpu/page-background'
@@ -114,7 +114,10 @@ import { fixedSketchMaskWindow } from './interaction-scene-bounds'
 import { withResidentPose } from './gpu/resident-pose-frame'
 import { TranslationPatchSession } from './gpu/translation-patch-session'
 import { DisplayCommandOrder } from './display-command-order'
+import { boundedErrorSummary, createBoundedFailureReporter } from '../bounded-error'
 let terminalDiagnostics = createRenderDiagnostics()
+const reportResidentCaptureFailure = createBoundedFailureReporter({ label: '[resident-interaction] rebuilding capture', record: error => { terminalDiagnostics.record('error', renderFailureFields(error)) } })
+const reportInteractionRetirementFailure = createBoundedFailureReporter({ label: '[render-worker] Interaction document retirement failed', record: error => { terminalDiagnostics.record('error', renderFailureFields(error)) }, sink: line => console.error(line) })
 let diagnosticRequestId = 0
 setDeviceDiagnosticRequestContext(() => diagnosticRequestId)
 let diagnosticFailureAttempts: RenderFailureAttempts | undefined
@@ -1881,7 +1884,7 @@ if(session.patch)session.patch.accept(next,renderTransforms)
               (advance && ending === advance.pose || clippedTranslation &&
                 (capturedClippedPose(session, ending) || terminalPoseDisposition(pose, ending) === 'changed')))
             continue
-          if(current()){console.warn('[resident-interaction] rebuilding capture',String(error));rebasePose(pose)}break}
+          if(current()){reportResidentCaptureFailure(error);rebasePose(pose)}break}
         } finally {
           if (poseArena && !bitmapRepairScene) releasePoseArena(poseArena, advance)
         }
@@ -1890,7 +1893,7 @@ if(session.patch)session.patch.accept(next,renderTransforms)
       // Preparation/compilation can fail before GPU.render. Retire the lease
       // just like a raster failure so input never waits for an impossible ACK.
       if(runningPose && poseSession?.slot === runningPose.slot && !poseSession.stopped)rebasePose(runningPose)
-      if(import.meta.env.DEV)console.warn('DESIGN_POSE',error)
+      if(import.meta.env.DEV)console.warn('DESIGN_POSE',boundedErrorSummary(error,'interaction pose failed'))
     }finally{
       prioritizeTerminalPose=undefined
       preparePendingMotion=undefined
@@ -2095,7 +2098,7 @@ self.onmessage = (e) => {
         previous.input.sequence === displayFrame.input?.sequence &&
         displayFrame.items.some(item => item.active && item.tile.gpuTile === poseSession?.slot) &&
         displayAttachment && displayAttachment.driver === gpu?.driver && !displayAttachment.driver.lost &&
-        residentFrameSignature(previous) === residentFrameSignature(displayFrame) &&
+        sameResidentFrame(previous, displayFrame) &&
         equalValue(previous.overlayAffines,displayFrame.overlayAffines) &&
         equalValue(previous.overlayPose,displayFrame.overlayPose)) return
     displayCoverageVersion = {}
@@ -2282,7 +2285,7 @@ self.onmessage = (e) => {
         kernel.dispose()
       }
       if (retired?.enginePromise) await preparation?.request('interaction', 'reset_interaction_document')
-    }, 1).catch(error => console.error('[render-worker] Interaction document retirement failed', error))
+    }, 1).catch(reportInteractionRetirementFailure)
     return
   }
   if (request.command === 'cancel-tile-fill') {
@@ -4201,11 +4204,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               else if (!bitmap && typeof createImageBitmap === 'function' && result.buffer.byteLength) {
                 try {
                   bitmap = await createImageBitmap(
-                    new ImageData(
-                      new Uint8ClampedArray(result.buffer as ArrayBuffer),
-                      tile.width,
-                      tile.height,
-                    ),
+                    rgba8ImageData(new Uint8Array(result.buffer as ArrayBuffer), tile.width, tile.height),
                   )
                 } catch {
                   bitmap = undefined
@@ -4478,10 +4477,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             previousDeviceDiagnostic = {}
             } catch (error) {
               observation.end(deviceLifecyclePhase.recoveryFailed)
-              unavailable.set(
-                backend,
-                `${backend}: ${error instanceof Error ? error.message : String(error)}`,
-              )
+              const reason = `${backend}: ${error instanceof Error ? error.message : String(error)}`
+              if (!/device lost|has been lost|设备已丢失/i.test(reason)) unavailable.set(backend, reason)
               throw error
             }
           }
@@ -4835,6 +4832,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           failures.set(backend, message)
         }
       }
+      if (preference !== 'auto' && preference !== 'cpu' && !executionPolicy.cpuOnly)
+        throw new Error(failures.get(preference) || `${preference}: GPU unavailable`)
       // CPU has no GPU candidate. A source overview must paint screen tiles,
       // not one viewport-sized composite, and an empty tile list is only the
       // snapshot admission that precedes those tiles.

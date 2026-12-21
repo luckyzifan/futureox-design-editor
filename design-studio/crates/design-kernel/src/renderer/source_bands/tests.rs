@@ -1,5 +1,6 @@
 use super::super::{Budget, COMPOSITING_BYTES, Engine, Pixel, Rect, RenderOptions};
-use crate::source_bitmap_pixels::{Access, pose_cost::pose_file};
+use crate::source_bitmap_pixels::Access;
+use crate::source_bitmap_pixels_tests::pose_file;
 use serde_json::json;
 
 fn sample(access: Access, image: &str, effect: bool) -> (Engine, RenderOptions, Rect) {

@@ -592,14 +592,7 @@ fn distanceField(p:vec2<f32>)->f32{let q=decodePoint(at(sourceB,p,u(2)));if(q.x<
 // the same contracts as design-kernel/src/figma_sampling.rs. No texture data,
 // reference pixels or vendor shader source is embedded here.
 fn figmaMsb32(rawValue:u32)->u32 {
-    var value:u32=rawValue;
-    var result:u32=0u;
-    if(value>=65536u){value=value>>16u;result=result+16u;}
-    if(value>=256u){value=value>>8u;result=result+8u;}
-    if(value>=16u){value=value>>4u;result=result+4u;}
-    if(value>=4u){value=value>>2u;result=result+2u;}
-    if(value>=2u){result=result+1u;}
-    return result;
+    return highestBit(rawValue);
 }
 fn figmaFractionQ8(value:f32)->u32 {
     let bits:u32=bitcast<u32>(value);
@@ -974,12 +967,19 @@ fn figmaSpatialResolve(p:vec2<f32>)->vec4<f32>{
  return figmaFourPass(figmaDevicePair(sourceA,p,u(1)),figmaDevicePair(sourceB,p,u(2)),
   figmaDevicePair(sourceC,p,u(3)),figmaDevicePair(sourceD,p,u(1)),false);
 }
+fn textureBlendPixel(original:vec4<f32>,sampled:vec4<f32>)->vec4<f32>{
+ let mode=i32(u(11).z);
+ if(mode==0){return sampled;}
+ return over(original,sampled,mode);
+}
 fn materialTexture(p:vec2<f32>)->vec4<f32>{
  let delta:vec2<f32>=at(sourceB,p,u(2)).xy;let first:vec4<f32>=materialSample(p,delta);
- if(u(10).w<0.5){return first;}let original:vec4<f32>=at(sourceA,p,u(1));if((bitcast<u32>(original.a)&0x7fffffffu)==0u){return vec4<f32>(0);}
+ let original:vec4<f32>=at(sourceA,p,u(1));
+ if(u(10).w<0.5){return textureBlendPixel(original,first);}
+ if((bitcast<u32>(original.a)&0x7fffffffu)==0u){return vec4<f32>(0);}
  let weight:f32=mulRN(materialRoot5(original.a),materialRoot5(first.a));
  let shifted:vec4<f32>=materialSample(p,vec2<f32>(mulRN(delta.x,weight),mulRN(delta.y,weight)));
- if(shifted.a>0.){return shifted;}return original;
+ if(shifted.a>0.){return textureBlendPixel(original,shifted);}return textureBlendPixel(original,original);
 }
 fn linearTextureTexel(q:vec2<i32>)->vec4<f32>{
  if(any(q<vec2<i32>(0))||any(q>=vec2<i32>(u(1).zw))){return vec4<f32>(0);}
@@ -1000,8 +1000,8 @@ fn legacyTexture(p:vec2<f32>,linear:bool)->vec4<f32>{
   let device=vec2<f32>(u(45).x*delta.x+u(45).z*delta.y,u(45).y*delta.x+u(45).w*delta.y);
   shifted=smp(sourceA,p+device,u(1));
  }
- if(original.a==1.&&shifted.a<1.){return over(original,shifted,0);}
- return shifted;
+ if(original.a==1.&&shifted.a<1.){shifted=over(original,shifted,0);}
+ return textureBlendPixel(original,shifted);
 }
 fn linearDistance(p:vec2<f32>)->f32{
  let q:vec2<f32>=decodePoint(at(sourceB,p,u(2)));
@@ -1187,6 +1187,16 @@ fn glassFieldAxis(index:i32, fold:vec4<f32>)->i32{
  if(index<bounds.z){return bounds.x+1;}
  return index-bounds.w;
 }
+fn applyGlassTint(result:vec4<f32>)->vec4<f32>{
+ let tint=u(15);
+ if(tint.a<=0.||result.a<=0.){return result;}
+ let inverse=addRN(1.,-tint.a);
+ return vec4<f32>(
+  addRN(mulRN(tint.x,result.a),mulRN(result.x,inverse)),
+  addRN(mulRN(tint.y,result.a),mulRN(result.y,inverse)),
+  addRN(mulRN(tint.z,result.a),mulRN(result.z,inverse)),
+  result.a);
+}
 fn analyticGlass(p:vec2<f32>)->vec4<f32>{
  // Explicit caller contract: immediate same-pixel mode-3 masked composition.
  // Its zero-alpha source returns the destination before source RGB is used.
@@ -1239,6 +1249,7 @@ fn analyticGlass(p:vec2<f32>)->vec4<f32>{
  if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}
  result=addRN4(result,vec4<f32>(field.z,field.z,field.z,alphaLift));
  if(alphaLift>0.){result.w=min(result.w,1.);}
+ result=applyGlassTint(result);
  if(softwareRasterByte()){
   result=softwareByteValue(softwareEncodeBytes(result));
   if(u(9).w>0.5){return result;}return mulRN4(result,vec4<f32>(at(sourceC,p,u(3)).a));
@@ -1303,6 +1314,7 @@ fn materialGlass(p:vec2<f32>)->vec4<f32>{
  if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}
  result=addRN4(result,vec4<f32>(lightAmt,lightAmt,lightAmt,alphaLift));
  if(alphaLift>0.){result.w=min(result.w,1.);}
+ result=applyGlassTint(result);
  if(u(9).w>0.5){return result;}return mulRN4(result,vec4<f32>(at(sourceC,p,u(3)).a));
 }
 // SDR pixel preview has an explicit straight-RGBA8 source boundary. Recreate
@@ -1507,8 +1519,10 @@ fn windingFor(point:vec2<f32>,span:vec2<f32>,bands:vec2<f32>)->i32{
   let segmentInfo=curves[base];let a=curves[base+1u];
   let kind=i32(segmentInfo.x);
   if(kind==0){
-   let maxX=max(a.x,a.z);let guard=max(1e-4,(abs(a.x)+abs(maxX))*1.9073486e-6);
+   let minX=min(a.x,a.z);let maxX=max(a.x,a.z);
+   let guard=max(1e-4,(abs(a.x)+abs(a.z))*1.9073486e-6);
    if(maxX+guard<=point.x){continue;}
+   if(minX-guard>point.x){winding=winding+i32(segmentInfo.y);continue;}
    let dy=a.w-a.y;let side=(a.z-a.x)*(point.y-a.y)-(point.x-a.x)*dy;
    if((dy>0.&&side>0.)||(dy<0.&&side<0.)){winding=winding+i32(segmentInfo.y);}
    continue;
@@ -1516,6 +1530,12 @@ fn windingFor(point:vec2<f32>,span:vec2<f32>,bands:vec2<f32>)->i32{
   let b=curves[base+2u];
   if(kind==1&&range.x>=0.&&range.y<=1.){
    let minX=min(min(a.x,a.z),min(b.x,b.z));let maxX=max(max(a.x,a.z),max(b.x,b.z));
+   let guard=max(1e-4,max(abs(minX),abs(maxX))*1.9073486e-6);
+   if(maxX+guard<=point.x){continue;}
+   if(minX-guard>point.x){winding=winding+i32(segmentInfo.y);continue;}
+  }
+  if(kind==2){
+   let rx=abs(a.z)+abs(b.x);let minX=a.x-rx;let maxX=a.x+rx;
    let guard=max(1e-4,max(abs(minX),abs(maxX))*1.9073486e-6);
    if(maxX+guard<=point.x){continue;}
    if(minX-guard>point.x){winding=winding+i32(segmentInfo.y);continue;}
@@ -1609,7 +1629,7 @@ fn sketchMotionStage(p:vec2<f32>)->vec4<f32>{
 }
 fn motionBlurPixel(p:vec2<f32>)->vec4<f32>{
  if(u(9).w>0.){return sketchMotionStage(p);}
- let header=motionKernelTap(0u);let tapCount=min(u32(max(header.x,0.)),256u);var sum=vec4<f32>(0);
+ let header=motionKernelTap(0u);let tapCount=min(u32(max(header.x,0.)),4096u);var sum=vec4<f32>(0);
  for(var i=0u;i<tapCount;i=i+1u){let tap=motionKernelTap(1u+2u*i);let weight=motionKernelTap(2u+2u*i).x;
   sum=addRN4(sum,mulRN4(motionSample(p,tap),vec4<f32>(weight)));
  }

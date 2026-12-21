@@ -26,14 +26,32 @@ pub(crate) fn styled_text_runs(
         .get("styleOverrideTable")
         .and_then(Value::as_array)
         .unwrap_or(&empty_table);
+    if table.is_empty() || style_ids.is_empty() {
+        return Vec::new();
+    }
+    let table_map: Option<std::collections::HashMap<u64, &Value>> = if table.len() > 4 {
+        let mut map = std::collections::HashMap::with_capacity(table.len());
+        for e in table {
+            if let Some(id) = e.get("styleID").and_then(Value::as_u64) {
+                map.entry(id).or_insert(e);
+            }
+        }
+        Some(map)
+    } else {
+        None
+    };
     let entry_of = |id: &Value| -> Option<&Value> {
         let id = id.as_u64()?;
         if id == 0 {
             return None;
         }
-        table
-            .iter()
-            .find(|e| e.get("styleID").and_then(Value::as_u64) == Some(id))
+        if let Some(map) = &table_map {
+            map.get(&id).copied()
+        } else {
+            table
+                .iter()
+                .find(|e| e.get("styleID").and_then(Value::as_u64) == Some(id))
+        }
     };
     let mut runs = Vec::new();
     let mut dropped: Vec<String> = Vec::new();
@@ -124,11 +142,14 @@ pub(crate) fn styled_text_runs(
             })
             && let Some(color) = paint.get("color")
         {
-            let mut color = color.clone();
-            color["a"] = Value::from(
-                alpha_of(Some(&color)) * paint.get("opacity").and_then(Value::as_f64).unwrap_or(1.),
-            );
-            run.color = Some(fig_color(&color, display_p3, alpha_of(Some(&color))));
+            let product = alpha_of(Some(color))
+                * paint.get("opacity").and_then(Value::as_f64).unwrap_or(1.);
+            let alpha = if product.is_finite() {
+                product.clamp(0., 1.)
+            } else {
+                1.
+            };
+            run.color = Some(fig_color(color, display_p3, alpha));
         }
         if let Some(link) = entry.get("hyperlink").filter(|v| !v.is_null()) {
             if let Some(url) = str_of(link, "url").filter(|u| !u.is_empty()) {
@@ -458,6 +479,7 @@ pub(super) fn paragraph_byte_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     paragraphs
 }
 
+#[allow(dead_code)]
 pub(super) fn utf16_prefix(text: &str, byte: usize) -> usize {
     text.get(..byte)
         .map(|prefix| prefix.encode_utf16().count())
@@ -568,6 +590,7 @@ pub(super) fn attach_paragraph(
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn paragraph_coverage(
     text: &str,
     range: std::ops::Range<usize>,
@@ -697,12 +720,35 @@ pub(super) fn apply_line_lists(
         if listed.is_empty() {
             return;
         }
+        let mut byte_cursor = 0usize;
+        let mut utf16_cursor = 0usize;
         for (paragraph, item) in paragraphs.iter().zip(&executable) {
             let Some((kind, level)) = item else { continue };
-            let Some((start, end)) = paragraph_coverage(characters, paragraph.clone()) else {
+            if paragraph.start > byte_cursor {
+                utf16_cursor += characters[byte_cursor..paragraph.start]
+                    .encode_utf16()
+                    .count();
+                byte_cursor = paragraph.start;
+            }
+            let start = utf16_cursor;
+            let end = if paragraph.end > paragraph.start {
+                utf16_cursor += characters[paragraph.start..paragraph.end]
+                    .encode_utf16()
+                    .count();
+                byte_cursor = paragraph.end;
+                utf16_cursor
+            } else if let Some(next) = characters
+                .get(paragraph.start..)
+                .and_then(|s| s.chars().next())
+            {
+                start + next.len_utf16()
+            } else {
+                start
+            };
+            if end <= start {
                 push_note(notes, "an empty trailing list item was not styled");
                 continue;
-            };
+            }
             attach_paragraph(runs, start, end, listed_paragraph(style, kind, *level));
         }
         return;
@@ -992,6 +1038,26 @@ pub(super) fn parse_fig_grid_tracks(record: &Value) -> Result<Option<ParsedFigGr
                     }
                     ("HUG", "FLEX") => GridTrack::Flex { value: max_v },
                     ("FIXED", "FLEX") if min_v == 0. => GridTrack::Flex { value: max_v },
+                    ("FIXED", "FLEX") => GridTrack::MinMax {
+                        base: crate::layout::GridTrackBase::Flex(max_v),
+                        min: Some(min_v),
+                        max: None,
+                    },
+                    ("FIXED", "FIXED") => GridTrack::MinMax {
+                        base: crate::layout::GridTrackBase::Hug,
+                        min: Some(min_v),
+                        max: Some(max_v),
+                    },
+                    ("FIXED", "HUG") => GridTrack::MinMax {
+                        base: crate::layout::GridTrackBase::Hug,
+                        min: Some(min_v),
+                        max: None,
+                    },
+                    ("HUG", "FIXED") => GridTrack::MinMax {
+                        base: crate::layout::GridTrackBase::Hug,
+                        min: None,
+                        max: Some(max_v),
+                    },
                     _ => return None,
                 };
                 if !track.is_valid() {
@@ -1018,9 +1084,7 @@ pub(super) fn parse_fig_grid_tracks(record: &Value) -> Result<Option<ParsedFigGr
     let cols_uniform_flex = is_uniform_flex(&col_tracks);
     let rows_uniform_flex = is_uniform_flex(&row_tracks);
     let rows_uniform_hug = row_tracks.iter().all(|t| matches!(t, GridTrack::Hug));
-    let has_flex_row = row_tracks
-        .iter()
-        .any(|t| matches!(t, GridTrack::Flex { .. }));
+    let has_flex_row = row_tracks.iter().any(|t| t.is_flex());
     Ok(Some(ParsedFigGridTracks {
         columns: col_tracks.len(),
         fill_rows: rows_uniform_flex,
@@ -1038,4 +1102,40 @@ pub(super) fn parse_fig_grid_tracks(record: &Value) -> Result<Option<ParsedFigGr
         col_ids,
         row_ids,
     }))
+}
+
+/// Import independent horizontal/vertical grid-cell alignment. STRETCH fills
+/// that axis; non-stretch values stay separate on justify_self/align_self.
+pub(super) fn apply_fig_grid_child_alignment(
+    record: &Value,
+    sizing: &mut Sizing,
+) -> Result<bool, Error> {
+    let grid_align = |field: &str| -> Result<(Align, bool), Error> {
+        match enum_str(record, field) {
+            None | Some("AUTO") => Ok((Align::Start, false)),
+            Some("MIN") => Ok((Align::Start, true)),
+            Some("CENTER") => Ok((Align::Center, true)),
+            Some("MAX") => Ok((Align::End, true)),
+            Some("STRETCH") => Ok((Align::Stretch, true)),
+            Some(other) => Err(layout_unsupported(field, other)),
+        }
+    };
+    let (h_align, h_explicit) = grid_align("gridChildHorizontalAlign")?;
+    let (v_align, v_explicit) = grid_align("gridChildVerticalAlign")?;
+    let mut has_sizing = false;
+    if h_explicit && h_align == Align::Stretch {
+        sizing.width = SizeMode::Fill;
+        has_sizing = true;
+    } else if h_explicit {
+        sizing.justify_self = Some(h_align);
+        has_sizing = true;
+    }
+    if v_explicit && v_align == Align::Stretch {
+        sizing.height = SizeMode::Fill;
+        has_sizing = true;
+    } else if v_explicit {
+        sizing.align_self = Some(v_align);
+        has_sizing = true;
+    }
+    Ok(has_sizing)
 }

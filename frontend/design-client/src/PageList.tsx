@@ -1,5 +1,6 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { usePanelSnapshot } from './deferred-panel-release'
+import type { Page } from './model'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CirclePlus, MoreHorizontal, Plus, Search } from 'lucide-react'
@@ -7,12 +8,13 @@ import type { Editor } from './engine'
 import { type UiMode, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { editableOwnsKeyboard, modalKeyDown } from './modal-keyboard'
-import { userPages, pageDivider } from './fig-document'
+import { canDeletePage, realPages, userPages, pageDivider } from './fig-document'
 import { requestAgentTarget } from './design-ai/target-event'
 import { clampAnchoredMenu } from './anchored-menu'
 import { clampContextMenu, wholeRowsHeight } from './canvas-menu-model'
 import { desktopBridge } from './desktop'
 import { dispatchEditorCommand } from './editor-commands'
+import { requestExportSelected } from './export-request'
 import { pageMenuActions, type PageMenuAction } from './page-menu'
 import './design-ai/design-agent.css'
 
@@ -24,7 +26,7 @@ export type PageLinkResolver = (page: { id: string; name: string; children: stri
  * layout engine, so an unmeasured menu keeps the room returned by the anchor
  * clamp.
  */
-function useWholeRowMenuHeight(menu: RefObject<HTMLElement | null>, room: number | undefined) {
+function useWholeRowMenuHeight(menu: RefObject<HTMLElement | null>, room: number | undefined, menuKey: string | undefined) {
   const [bound, setBound] = useState<number | null>(null)
   useLayoutEffect(() => {
     const element = menu.current
@@ -37,14 +39,71 @@ function useWholeRowMenuHeight(menu: RefObject<HTMLElement | null>, room: number
       if (rows.some(row => row.height > 0)) next = wholeRowsHeight(rows, room - frame) + frame
     }
     setBound(old => old === next ? old : next)
-  })
+  }, [menu, room, menuKey])
   return room === undefined ? undefined : (bound ?? room)
 }
 
-export function PageList({ editor, onRename, layerDropPage, hidden = false, defaultExpanded = false, pageLink, onCopyPageLink }: {
+export const PageList = memo(function PageList({ editor, onRename, layerDropPage, hidden = false, defaultExpanded = false, pageLink, onCopyPageLink }: {
   editor: Editor; onRename: (id: string) => void; layerDropPage?: string; hidden?: boolean; defaultExpanded?: boolean
   /** Host-owned reopenable route for one page. Absent for local-only documents,
    * which must not publish an address that cannot be reopened. */
+  pageLink?: PageLinkResolver
+  onCopyPageLink?: (id: string) => void | Promise<void>
+}) {
+  const state = usePanelSnapshot(editor)
+  const doc = state.doc
+  const figDocument = doc.designSystem?.sketchContainers?.figDocument
+  const auxiliaryPages = doc.designSystem?.sketchContainers?.sketchAuxiliaryPages
+  const libraries = doc.designSystem?.libraries
+  const visiblePages = useMemo(
+    () => userPages(doc),
+    // `userPages` reads only `doc.pages` and hidden-page metadata; node-only edits
+    // keep the same references and avoid re-rendering `PageListView`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [doc.pages, libraries, figDocument, auxiliaryPages],
+  )
+  return (
+    <PageListView
+      editor={editor}
+      docId={doc.id}
+      allPages={doc.pages}
+      visiblePages={visiblePages}
+      activePage={state.page}
+      sessionGeneration={editor.sessionGeneration}
+      onRename={onRename}
+      layerDropPage={layerDropPage}
+      hidden={hidden}
+      defaultExpanded={defaultExpanded}
+      pageLink={pageLink}
+      onCopyPageLink={onCopyPageLink}
+    />
+  )
+})
+
+const PageListView = memo(function PageListView({
+  editor,
+  docId,
+  allPages,
+  visiblePages,
+  activePage,
+  sessionGeneration,
+  onRename,
+  layerDropPage,
+  hidden = false,
+  defaultExpanded = false,
+  pageLink,
+  onCopyPageLink,
+}: {
+  editor: Editor
+  docId: string
+  allPages: readonly Page[]
+  visiblePages: readonly Page[]
+  activePage: string
+  sessionGeneration: number
+  onRename: (id: string) => void
+  layerDropPage?: string
+  hidden?: boolean
+  defaultExpanded?: boolean
   pageLink?: PageLinkResolver
   onCopyPageLink?: (id: string) => void | Promise<void>
 }) {
@@ -53,7 +112,6 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const devLock = useFigmaDevMode() && uiMode === 'figma'
   const listId = useId()
   const pageMenuId = useId()
-  const state = usePanelSnapshot(editor)
   const [collapsed, setCollapsed] = useState<Record<UiMode, boolean>>(() => ({ figma: !defaultExpanded, sketch: false }))
   const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>(() => ({ figma: defaultExpanded ? 104 : 209, sketch: 104 }))
   const [parentHeight, setParentHeight] = useState(600)
@@ -79,7 +137,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const menuRef = useRef<HTMLDivElement>(null)
   const menuReturnFocus = useRef<HTMLElement | null>(null)
   const pageMenuRoom = menu && typeof window !== 'undefined' ? Math.max(0, window.innerHeight - menu.y - 8) : undefined
-  const pageMenuMaxHeight = useWholeRowMenuHeight(menuRef, pageMenuRoom)
+  const pageMenuMaxHeight = useWholeRowMenuHeight(menuRef, pageMenuRoom, menu ? `${menu.id}:${uiMode}:${visiblePages.length}` : undefined)
   const closeMenu = (restoreFocus = false) => {
     setMenu(null)
     if (!restoreFocus) return
@@ -114,9 +172,9 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const [selectedPages, setSelectedPages] = useState<Set<string>>(() => new Set([editor.state.page]))
   const anchorPage = useRef(editor.state.page)
   useEffect(() => {
-    setSelectedPages(new Set([state.page]))
-    anchorPage.current = state.page
-  }, [state.page, state.doc.id, editor.sessionGeneration])
+    setSelectedPages(new Set([activePage]))
+    anchorPage.current = activePage
+  }, [activePage, docId, sessionGeneration])
   useEffect(() => {
     if (!menu) return
     menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
@@ -136,7 +194,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
     window.addEventListener('blur', blur)
     return () => window.removeEventListener('blur', blur)
   }, [])
-  useEffect(() => { setMenu(null); dragging.current = null }, [editor.sessionGeneration, state.doc.id])
+  useEffect(() => { setMenu(null); dragging.current = null }, [sessionGeneration, docId])
   useEffect(() => {
     if (open && filterOpen && uiMode === 'figma') filterInput.current?.focus()
   }, [open, filterOpen, uiMode])
@@ -146,7 +204,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
     const bounds = scroll.getBoundingClientRect(), row = active.getBoundingClientRect()
     if (row.top < bounds.top) scroll.scrollTop += row.top - bounds.top
     else if (row.bottom > bounds.bottom) scroll.scrollTop += row.bottom - bounds.bottom
-  }, [open, state.page, state.doc.id, uiMode])
+  }, [open, activePage, docId, uiMode])
   // Page topology cannot change underneath a captured Canvas transaction.
   // Recheck at the action boundary: begin() may not emit a React update yet.
   const canMutatePages = () => !devLock && !editor.interactionActive && !editor.state.busy
@@ -175,9 +233,9 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
       editor.notify(error instanceof Error ? error.message : String(error))
     }
   }
-  const current = state.doc.pages.find(page => page.id === state.page)
+  const current = allPages.find(page => page.id === activePage)
   const query = filterOpen ? search.trim().toLocaleLowerCase() : ''
-  const pages = userPages(state.doc).filter(page => page.name.toLocaleLowerCase().includes(query))
+  const pages = query ? visiblePages.filter(page => page.name.toLocaleLowerCase().includes(query)) : visiblePages
   const minimum = uiMode === 'sketch' ? (filterOpen ? 104 : 75) : (filterOpen ? 108 : 72)
   const effectivePaneHeight = Math.max(minimum, paneHeight[uiMode])
   const maxPaneHeight = Math.max(minimum, Math.floor(parentHeight * 0.55))
@@ -242,7 +300,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
           if (open && filterOpen) { setFilterOpen(false); setSearch('') }
           else { setCollapsed(value => ({ ...value, [uiMode]: false })); setFilterOpen(true) }
         }}><Search size={15} /></button>
-      <button type="button" data-testid="add-page-divider" title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); if (editor.addPage()) editor.renamePage('---') } }}>―</button>
+      <button type="button" data-testid="add-page-divider" title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage({ divider: true }) } }}>―</button>
       {uiMode === 'sketch' && <button type="button" className="sketch-pages-toggle" data-testid="sketch-pages-toggle"
         title={open ? text.collapsePages : text.expandPages}
         aria-label={locale === 'en' ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
@@ -318,14 +376,14 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             const at = editor.state.doc.pages.findIndex(value => value.id === page.id)
             editor.reorderPage(payload.id, after ? editor.state.doc.pages[at + 1]?.id : page.id)
           }}>
-          <button type="button" className={state.page === page.id ? 'page active' : 'page'} aria-current={state.page === page.id ? 'page' : undefined}
+          <button type="button" className={activePage === page.id ? 'page active' : 'page'} aria-current={activePage === page.id ? 'page' : undefined}
             onClick={event => selectPage(page.id, event)} onDoubleClick={() => { if (!devLock) onRename(page.id) }}>
-            <span className="page-name" title={page.name}>{page.name}</span>{state.page === page.id && <span className="page-dot" />}
+            <span className="page-name" title={page.name}>{page.name}</span>{activePage === page.id && <span className="page-dot" />}
           </button>
           <button type="button" className={`page-ai${hoverPage === page.id ? ' visible' : ''}`} tabIndex={0} aria-label={`${locale === 'en' ? 'Edit with AI' : '用 AI 修改'} ${page.name}`} onMouseDown={event => event.stopPropagation()} onClick={event => {
             event.stopPropagation()
             if (!canMutatePages() || !commitPendingEdits(editor)) return
-            const previousPageId = state.page
+            const previousPageId = activePage
             editor.switchPage(page.id)
             requestAgentTarget({ pageId: page.id, previousPageId, prompt: locale === 'en' ? `Refine: edit “${page.name}”` : `细节调整：修改「${page.name}」`, send: false })
           }}>AI</button>
@@ -382,14 +440,18 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         modalKeyDown(event, () => closeMenu(true))
       }}>
       {(() => {
-        const visible = userPages(state.doc)
+        const visible = visiblePages
         const at = visible.findIndex(page => page.id === menu.id)
         if (at < 0) return null
         const target = visible[at]
         const items = pageMenuActions(uiMode, at, visible.length, !!pageLink?.(target))
+        const real = realPages(editor.state.doc)
+        const deleteTargets = new Set(menuTargets.map(page => page.id))
         const label = (action: PageMenuAction) => action === 'copy-link' ? text.copyPageLink
           : action === 'rename' ? text.renamePage
           : action === 'duplicate' ? text.duplicatePage
+          : action === 'add-divider' ? (locale === 'en' ? 'Add divider' : '添加分隔线')
+          : action === 'export-page' ? (locale === 'en' ? 'Export page…' : '导出页面…')
           : action === 'move-up' ? text.movePageUp
           : action === 'move-down' ? text.movePageDown
           : action === 'move-to-top' ? text.movePageToTop
@@ -397,6 +459,16 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         const run = (command: PageMenuAction) => {
           if (command === 'copy-link') action(id => { void copyPageLink(id) })
           else if (command === 'rename') action(onRename)
+          else if (command === 'add-divider') action(id => {
+            setSearch('')
+            editor.addPage({ divider: true, after: id })
+          }, true)
+          else if (command === 'export-page') action(id => {
+            const targetPage = editor.state.doc.pages.find(p => p.id === id)
+            if (!targetPage) return
+            if (editor.state.page !== id && !editor.switchPage(id)) return
+            requestExportSelected(editor, 'page')
+          })
           else if (command === 'duplicate') action(id => {
             let duplicated = false
             for (const item of batchTargets(id)) {
@@ -477,7 +549,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
           else action(id => {
             if (!valid(menu) || !canMutatePages()) return
             for (const item of batchTargets(id)) {
-              if (userPages(editor.state.doc).length > 1) editor.removePage(item.id)
+              if (canDeletePage(editor.state.doc, item.id)) editor.removePage(item.id)
             }
             requestAnimationFrame(() => {
               const nextFocus = list.current?.querySelector<HTMLButtonElement>('button.page[aria-current="page"], button.page')
@@ -491,11 +563,13 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
           data-page-menu-action={item} data-page-command={item}
           disabled={
             (item === 'rename' && menuTargets.length !== 1) ||
+            (item === 'add-divider' && (devLock || !canMutatePages())) ||
+            (item === 'export-page' && (pageDivider(target) || !(target.children.length > 0))) ||
             (item === 'move-up' && menuTargets.every(page => page.id === visible[0]?.id)) ||
             (item === 'move-down' && menuTargets.every(page => page.id === visible.at(-1)?.id)) ||
-            (item === 'delete' && visible.length - menuTargets.length < 1)
+            (item === 'delete' && real.every(page => deleteTargets.has(page.id)))
           } onClick={() => run(item)}>{label(item)}</button>)
       })()}
     </div>, document.body)}
   </section>
-}
+})

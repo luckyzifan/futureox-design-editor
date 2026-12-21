@@ -9,7 +9,9 @@ import * as Components from './components'
 import {remapDesignDependencies} from './design-system'
 import {copySketchOrdinaryGroupBinding} from './sketch-node-bindings'
 import {captureClipboardSemantics,clipboardDependencyNodes,applyClipboardSemantics,hasClipboardSemantics} from './clipboard-semantics'
+import {remapPrototypeClipIds} from './prototype-clip-remap'
 import {copyProperties,readProperties,pasteProperties,PROPERTY_PREFIX,type PropertyKind} from './property-clipboard'
+import {sanitizeDocumentColorsForUnmanaged} from './unmanaged-colors'
 
 export const MAX_PACKET_BYTES=32*1024*1024
 export const MAX_PROPERTY_TARGETS=64
@@ -93,6 +95,49 @@ export function captureNodeGraph(source:DesignDocument,nodeIds:string[]){
     return { nodes, roots, document: source }
 }
 
+export function remapCopiedConnector(
+  n: DesignNode,
+  sourceDoc: DesignDocument,
+  includedIds: ReadonlySet<string>,
+  nodeIdMap?: ReadonlyMap<string, string>,
+  delta?: Point,
+) {
+  const conn = n.connector
+  if (!conn) return
+  const dx = delta?.x ?? 0
+  const dy = delta?.y ?? 0
+  for (const side of ['from', 'to'] as const) {
+    const ep = conn[side]
+    if (ep.nodeId) {
+      if (includedIds.has(ep.nodeId)) {
+        ep.nodeId = nodeIdMap?.get(ep.nodeId) ?? ep.nodeId
+        if (ep.point && (dx !== 0 || dy !== 0)) {
+          ep.point = { x: ep.point.x + dx, y: ep.point.y + dy }
+        }
+      } else {
+        const target = sourceDoc.nodes[ep.nodeId]
+        let resolved = ep.point ? { x: ep.point.x, y: ep.point.y } : { x: n.transform[4], y: n.transform[5] }
+        if (target && ep.anchor) {
+          resolved = apply(worldMatrix(sourceDoc, ep.nodeId), {
+            x: target.width * ep.anchor.x,
+            y: target.height * ep.anchor.y,
+          })
+        } else if (target) {
+          resolved = apply(worldMatrix(sourceDoc, ep.nodeId), {
+            x: target.width * 0.5,
+            y: target.height * 0.5,
+          })
+        }
+        ep.point = { x: resolved.x + dx, y: resolved.y + dy }
+        delete ep.nodeId
+        delete ep.anchor
+      }
+    } else if (ep.point && (dx !== 0 || dy !== 0)) {
+      ep.point = { x: ep.point.x + dx, y: ep.point.y + dy }
+    }
+  }
+}
+
 export function selectedDocument(
   source: DesignDocument, nodeIds: string[], name: string, rootLimit = 1000,
   remappedSources?: Map<string, string>,
@@ -102,6 +147,7 @@ export function selectedDocument(
   const semantics=captureClipboardSemantics(content.document,Object.values(content.nodes),content.roots,{external:true})
   const document=blank(name);document.schemaVersion=source.schemaVersion
   document.colorManagement=cloneValue(source.colorManagement);document.rasterProfile=source.rasterProfile
+  const includedIds=new Set(Object.keys(content.nodes))
   const mapping=new Map(Object.keys(content.nodes).map(id=>[id,id]))
   const dependencies=Components.importClipboardDependencies(document,content.document,clipboardDependencyNodes(Object.values(content.nodes),semantics),mapping)
   if (remappedSources) {
@@ -111,6 +157,7 @@ export function selectedDocument(
   }
   for(const [id,original]of Object.entries(content.nodes)){
     const n=cloneValue(original);Components.remapReferences(n,dependencies.nodeIds,content.document);remapDesignDependencies(n,dependencies.designSystem)
+    remapCopiedConnector(n, content.document, includedIds, dependencies.nodeIds)
     copySketchOrdinaryGroupBinding(content.document, original, document, n);document.nodes[id]=n
   }
   document.pages[0].children=[...content.roots]
@@ -145,7 +192,14 @@ export function parsePortablePacket(source:string){
   const pageIds=new Map(projected.pages.map((page,index)=>[page.id,document.pages[index].id]))
   projected.pages.forEach((page,index)=>{page.id=document.pages[index].id})
   if((projected.animations?.length||0)!==(document.animations?.length||0))throw Error('Clipboard contains unrelated animations')
-  projected.animations?.forEach((clip,index)=>{clip.id=document.animations![index].id;clip.pageId=pageIds.get(clip.pageId)||clip.pageId})
+  const projectedClipIds=new Map<string,string>()
+  projected.animations?.forEach((clip,index)=>{
+    const original=document.animations?.[index]
+    if(!original)throw Error('Clipboard contains unrelated animations')
+    projectedClipIds.set(clip.id,original.id)
+    clip.id=original.id;clip.pageId=pageIds.get(clip.pageId)||clip.pageId
+  })
+  if(projectedClipIds.size&&projected.prototype)for(const events of Object.values(projected.prototype.interactions))remapPrototypeClipIds(events,projectedClipIds)
   if(canonical(projected)!==canonical(document))throw Error('Clipboard is not a minimal selected dependency carrier')
   return {document,nodes,roots,selection:(packet.selection||roots) as string[]}
 }
@@ -157,6 +211,7 @@ export function planNodePaste(snapshot:DesignDocument,serialized:string,options:
   if(options.mode!=='inPlace'&&options.mode!=='here')throw Error('Unsupported paste mode')
   if(options.mode==='inPlace'&&Object.hasOwn(options,'position'))throw Error('inPlace forbids position')
   const content=parsePortablePacket(serialized),candidate=cloneValue(snapshot)
+  const sanitizeCandidate=()=>{if(!candidate.colorManagement)sanitizeDocumentColorsForUnmanaged(candidate,false)}
   // A caller-chosen document UUID is never same-session authority. Disable the
   // existing same-document dependency fast paths for every portable import.
   do{content.document.id=uid()}while(content.document.id===candidate.id)
@@ -176,12 +231,14 @@ export function planNodePaste(snapshot:DesignDocument,serialized:string,options:
     const created=Components.insertInstance(candidate,componentId,options.pageId,{x:source.transform[4]+delta.x,y:source.transform[5]+delta.y})
     // Explicit page-root coordinate semantics retain rotation/scale, unlike UI smart paste.
     candidate.nodes[created].transform=multiply(translate(delta.x,delta.y),source.transform)
-    validateDocument(candidate);bounded(JSON.stringify(candidate));return {candidate,createdRoots:[created],selection:[created],nativeAdmissionRequired:true}
+    sanitizeCandidate();validateDocument(candidate);bounded(JSON.stringify(candidate));return {candidate,createdRoots:[created],selection:[created],nativeAdmissionRequired:true}
   }
+  const includedIds=new Set(Object.keys(content.nodes))
   const mapping=new Map(Object.keys(content.nodes).map(id=>[id,uid()]))
   const dependencies=Components.importClipboardDependencies(candidate,content.document,clipboardDependencyNodes(Object.values(content.nodes),semantics),mapping)
   for(const [id,source]of Object.entries(content.nodes)){
     const n=cloneValue(source);Components.remapReferences(n,dependencies.nodeIds,content.document);remapDesignDependencies(n,dependencies.designSystem)
+    remapCopiedConnector(n, content.document, includedIds, mapping, delta)
     if(n.instanceOrigin&&source.instanceOrigin)n.instanceOrigin.owner=mapping.get(source.instanceOrigin.owner)||n.instanceOrigin.owner
     n.id=mapping.get(id)!;n.children=n.children.map(child=>mapping.get(child)!)
     if(content.roots.includes(id))n.transform=multiply(translate(delta.x,delta.y),n.transform)
@@ -190,7 +247,7 @@ export function planNodePaste(snapshot:DesignDocument,serialized:string,options:
   }
   candidate.pages.find(p=>p.id===options.pageId)!.children.push(...content.roots.map(id=>mapping.get(id)!))
   const finalRoots=applyClipboardSemantics(candidate,content.document,content.roots,dependencies.nodeIds,dependencies.designSystem,semantics,options.pageId,delta,{internal:false})
-  validateDocument(candidate);bounded(JSON.stringify(candidate))
+  sanitizeCandidate();validateDocument(candidate);bounded(JSON.stringify(candidate))
   return {candidate,createdRoots:content.roots.map(id=>finalRoots.get(id)!),selection:content.selection.map(id=>mapping.get(id)!),nativeAdmissionRequired:true}
 }
 

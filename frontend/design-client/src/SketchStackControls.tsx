@@ -172,7 +172,12 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
         if (next) setLink(false)
         if (separated && (top !== bottom || left !== right)) update({padding:[top,left,top,left]})
       }}><SquareDashed size={14}/></button>
-      <button type="button" title={paddingLink} aria-label={paddingLink} aria-pressed={link} onClick={()=>setLink(!link)}><Square size={14}/></button>
+      <button type="button" title={paddingLink} aria-label={paddingLink} aria-pressed={link} onClick={()=>{
+        if (link) { setLink(false); return }
+        setLink(true)
+        setIndividual(false)
+        if (top !== right || top !== bottom || top !== left) update({padding:[top,top,top,top]})
+      }}><Square size={14}/></button>
     </div>
   </div>
 }

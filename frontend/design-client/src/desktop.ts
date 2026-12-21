@@ -35,15 +35,31 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-insert-frame-template' | 'sketch-insert-graphic-template' | 'sketch-data-populate' |
   'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'
-export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'detach-tab-window' | 'merge-all-windows' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
-export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; manifestPath?: string }
+export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | 'show-version-history' | 'save-version-history' | 'open-layer-find' | 'find-and-replace' | 'collapse-layers' | 'toggle-dev-mode' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'detach-tab-window' | 'merge-all-windows' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
+export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; sketchResources?: string[]; native?: true; nativePlatforms?: string[]; manifestPath?: string }
+export type NativePluginMessage = { type: 'notify'; text: string }
+export type NativePluginRunResult = { messages: NativePluginMessage[]; result: unknown }
+export type NativePluginHostRequest = { token: string; id: string; method: string; params: unknown }
+export type NativePluginHostResponse = { token: string; id: string; ok: boolean; result?: unknown; error?: string }
+export type NativePluginHostEvent = { token: string; event: string; payload: unknown }
+export type PluginProcessReply = { status: 'ok'; result: { status: number; stdout: string; stderr: string } } | { status: 'error' | 'conflict'; code: string; message: string }
+export type PluginCatalogSource = 'figma' | 'sketch'
+export type PluginCatalogItem = { id: string; source: PluginCatalogSource; title: string; description: string; author?: string; version?: string; updated?: string; license?: string; homepage?: string; communityUrl?: string; downloadable: boolean }
 export type PluginStorageOrigin = { folderGrant: string } | { archiveDigest: string } | { sample: true }
 export interface PluginBridge {
   pick(): Promise<DesktopResult<PluginDirectoryGrant>>
   pickArchive?(): Promise<DesktopResult<PluginDirectoryGrant>>
   /** Refreshes plugins declared in the desktop plugins folder. No filesystem paths. */
   list(): Promise<DesktopResult<{ plugins: DeclaredPlugin[] }>>
+  catalog?(request: { source: PluginCatalogSource }): Promise<DesktopResult<{ source: PluginCatalogSource; items: PluginCatalogItem[]; truncated: boolean; fetchedAt: number }>>
+  installCatalog?(request: { source: PluginCatalogSource; id: string }): Promise<DesktopResult<{ source: PluginCatalogSource; id: string; pluginId: string; name: string }>>
   read(request: { grant: string; paths: string[] }): Promise<DesktopResult<{ files: Record<string, string> }>>
+  readResources?(request: { grant: string; paths: string[] }): Promise<DesktopResult<{ files: Record<string, string> }>>
+  execSync?(request: { grant?: string; file: string; args: string[]; cwd?: string; timeoutMs?: number; input?: string; encoding?: string }): PluginProcessReply
+  runNative?(request: { grant: string; input?: unknown }): Promise<DesktopResult<NativePluginRunResult>>
+  onNativeHostRequest?(callback: (request: NativePluginHostRequest) => void): () => void
+  respondNativeHostRequest?(request: NativePluginHostResponse): Promise<DesktopResult>
+  sendNativeHostEvent?(request: NativePluginHostEvent): Promise<DesktopResult>
   compileSource?(request: { source: string }): Promise<DesktopResult<{ script: string }>>
   fetch?(request: { grant?: string; url: string; method: string; headers?: Record<string, string>; body?: string | null }): Promise<DesktopResult<{ response: { status: number; headers: Record<string, string>; url: string; base64: string } }>>
   storage?: {
@@ -51,13 +67,15 @@ export interface PluginBridge {
     call(request: { token: string; operation: PluginStorageOperation }): Promise<DesktopResult<{ value: unknown }>>
     end(request: { token: string }): Promise<DesktopResult>
   }
-  openUi(request: { html: string; width?: number; height?: number; title?: string; visible?: boolean; grant?: string }): Promise<DesktopResult>
+  openUi(request: { html: string; width?: number; height?: number; title?: string; visible?: boolean; themeColors?: boolean; grant?: string }): Promise<DesktopResult>
   postUi(request: { pluginMessage: unknown }): Promise<DesktopResult>
   closeUi(): Promise<DesktopResult>
   resizeUi(request: { width: number; height: number }): Promise<DesktopResult>
   setUiVisible(request: { visible: boolean }): Promise<DesktopResult>
   onUiMessage(callback: (message: { pluginMessage: unknown }) => void): () => void
+  onUiDrop?(callback: (message: { pluginDrop: { clientX: number; clientY: number; items: Array<{ type: string; data: string }>; dropMetadata?: unknown } }) => void): () => void
   onUiClosed(callback: () => void): () => void
+  onUiNotice?(callback: (notice: { kind: 'network-blocked' | 'download-saved' | 'download-cancelled' | 'download-rejected'; filename?: string }) => void): () => void
   onLaunch(callback: (message: { grant: string }) => void): () => void
   /** Catalog rescans rotate grants; refresh cached plugin lists. */
   onChanged?(callback: () => void): () => void
@@ -476,6 +494,7 @@ export interface DesktopBridge {
    * renderer reads it; it never selects or overrides it. */
   readonly powerState?: () => Promise<DesktopPowerSnapshot | { status: 'error'; code: string; message: string }>
   onPowerState?(callback: (snapshot: DesktopPowerSnapshot) => void): () => void
+  onGpuProcessGone?(callback: (event: { reasonCode: number; crashCount: number; gpuDisabled: boolean }) => void): () => void
   petConfigure?(mode: import('./desktop-pet').PetMode): Promise<unknown>
   petEvent?(event: import('./desktop-pet').PetEvent): Promise<unknown>
   readonly automation?: import('./automation/bridge').DesktopAutomationTransport
@@ -687,7 +706,7 @@ export interface DesktopBridge {
   }): Promise<DesktopResult<DesktopFile>>
   /** Writes one validated panel export. The host chooses the dialog and extension. */
   exportProductFile?(request: {
-    kind: 'fd' | 'html-zip' | 'assets-zip' | 'pdf'
+    kind: 'fd' | 'html-zip' | 'tailwind-zip' | 'assets-zip' | 'pdf'
     filename: string
     bytes: Uint8Array
   }): Promise<DesktopResult<{ displayName: string }>>

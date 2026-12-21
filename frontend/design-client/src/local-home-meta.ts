@@ -7,11 +7,14 @@ export type LocalHomeMeta = Readonly<{
   folders: Readonly<Record<string, string>>
   folderNames: readonly string[]
   thumbnails: Readonly<Record<string, string>>
+  formats: Readonly<Record<string, HomeDesignFormat>>
 }>
 
 const MAX_PINNED = 64
 const MAX_FOLDERS = 32
+export const MAX_FOLDER_ENTRIES = 256
 const MAX_THUMBNAILS = 24
+const MAX_FORMATS = 2000
 const MAX_THUMBNAIL_BYTES = 262_144
 const SAFE_THUMBNAIL_URL = /^(?:data:image\/(?:png|jpeg|webp|svg\+xml);base64,[a-z0-9+/=]+|blob:[^\s]+)$/i
 
@@ -20,6 +23,7 @@ const EMPTY_META: LocalHomeMeta = Object.freeze({
   folders: Object.freeze({}),
   folderNames: Object.freeze([]),
   thumbnails: Object.freeze({}),
+  formats: Object.freeze({}),
 })
 
 export function isSafeHomeThumbnail(value: unknown): value is string {
@@ -46,10 +50,13 @@ function sanitizeMeta(input: unknown): LocalHomeMeta {
   }
   const folders: Record<string, string> = {}
   if (record.folders && typeof record.folders === 'object' && !Array.isArray(record.folders)) {
+    let folderEntries = 0
     for (const [id, folder] of Object.entries(record.folders as Record<string, unknown>)) {
+      if (folderEntries >= MAX_FOLDER_ENTRIES) break
       if (id.length > 0 && id.length <= 256 && typeof folder === 'string' && folder.trim() && folder.trim().length <= 64) {
         const clean = folder.trim()
         folders[id] = clean
+        folderEntries += 1
         if (folderNamesSet.size < MAX_FOLDERS) folderNamesSet.add(clean)
       }
     }
@@ -65,11 +72,23 @@ function sanitizeMeta(input: unknown): LocalHomeMeta {
       }
     }
   }
+  const formats: Record<string, HomeDesignFormat> = {}
+  if (record.formats && typeof record.formats === 'object' && !Array.isArray(record.formats)) {
+    let count = 0
+    for (const [id, fmt] of Object.entries(record.formats as Record<string, unknown>)) {
+      if (count >= MAX_FORMATS) break
+      if (id.length > 0 && id.length <= 256 && (fmt === 'fd' || fmt === 'fig' || fmt === 'sketch')) {
+        formats[id] = fmt
+        count++
+      }
+    }
+  }
   return Object.freeze({
     pinned,
     folders: Object.freeze(folders),
     folderNames: Object.freeze([...folderNamesSet]),
     thumbnails: Object.freeze(thumbnails),
+    formats: Object.freeze(formats),
   })
 }
 
@@ -128,6 +147,10 @@ export function createLocalHomeMetaStore(storage: () => Pick<Storage, 'getItem' 
       } else {
         delete folders[id]
       }
+      const folderIds = Object.keys(folders)
+      if (folderIds.length > MAX_FOLDER_ENTRIES) {
+        for (const stale of folderIds.slice(0, folderIds.length - MAX_FOLDER_ENTRIES)) delete folders[stale]
+      }
       write({ ...current, folders, folderNames: [...folderNames] })
     },
     setThumbnail(id: string, dataUrl: string) {
@@ -137,6 +160,14 @@ export function createLocalHomeMetaStore(storage: () => Pick<Storage, 'getItem' 
       const thumbnails = Object.fromEntries([...entries, [id, dataUrl]])
       write({ ...current, thumbnails })
       return true
+    },
+    setEntryFormat(id: string, format: HomeDesignFormat) {
+      if (!id || id.length > 256) return
+      const current = this.getSnapshot()
+      if (current.formats[id] === format) return
+      const entries = Object.entries(current.formats).filter(([key]) => key !== id).slice(-(MAX_FORMATS - 1))
+      const formats = Object.fromEntries([...entries, [id, format]]) as Record<string, HomeDesignFormat>
+      write({ ...current, formats })
     },
     reset() {
       write(EMPTY_META)

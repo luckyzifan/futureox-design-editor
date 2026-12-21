@@ -13,7 +13,7 @@ function key(value: string, code: string, extra = {}) {
   }
 }
 
-test('Figma digits use the latest selection and preserve both undo points', async () => {
+test('Figma digits use the latest selection and coalesce quick pair into one undo (#4643)', async () => {
   const doc = blank(), first = node('rectangle'), second = node('rectangle')
   doc.nodes = { [first.id]: first, [second.id]: second }
   doc.pages[0].children = [first.id, second.id]
@@ -28,9 +28,8 @@ test('Figma digits use the latest selection and preserve both undo points', asyn
     await press('7')
     expect(opacity(first.id)).toBe(.37)
     editor.undo()
-    expect(opacity(first.id)).toBe(.3)
-    editor.undo()
     expect(opacity(first.id)).toBe(1)
+    expect(editor.canUndo).toBe(false)
 
     await press('0')
     expect(opacity(first.id)).toBe(1)

@@ -19,7 +19,7 @@ import { createDesignKnowledgeHost } from './knowledge-host.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
 import { diagnosticFileAdapter } from './diagnostic-file.mjs'
-import { HOST_ERROR_LOG_DIRECTORY, createHostErrorReporter, hostErrorLogEnabled } from './host-error-log.mjs'
+import { HOST_ERROR_LOG_DIRECTORY, configureHostErrorLog, hostErrorLogEnabled } from './host-error-log.mjs'
 import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
@@ -31,19 +31,13 @@ import { publishedDocumentJson } from './document-json.mjs'
 import { revealWorkspaceLibrary } from './workspace-reveal.mjs'
 import { assertIndependentExport } from './independent-export.mjs'
 import { isSupportedLaunchFilePath, launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
-import {
-  cleanupLocalWindowProfile,
-  createLocalWindowProfile,
-  resolvePrimaryUserDataProfile,
-  seedLocalWindowProfile,
-  sweepOrphanedLocalWindowProfiles,
-} from './local-window-profile.mjs'
+import { cleanupLocalWindowProfile, createLocalWindowProfile, resolvePrimaryUserDataProfile, seedLocalWindowProfile, sweepOrphanedLocalWindowProfiles } from './local-window-profile.mjs'
+import { createGpuCrashTracker } from './gpu-crash-policy.mjs'
 import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from './deep-link.mjs'
 import { parsePeerLifecycleMessage, requestPeerChildrenQuit, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
-import module from 'node:module'
 import path from 'node:path'
 import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync, watch } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -84,6 +78,7 @@ import {
   commitFolderExport,
   folderExportFailure,
   designCopyDefaultName,
+  exportFileByteLimit,
   inspectFolderExportTargets,
   normalizeSingleExportChoice,
   publishSingleExportFile,
@@ -126,17 +121,12 @@ import {
   selectLinuxNoHardwareGpuFallback,
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
-import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay } from './display-policy.mjs'
+import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'
 import { probeHostDisplay } from './display-probe.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
 import { createAssistantWindow } from './assistant-window.mjs'
-// V8 compile cache for the host module graph. Warm launches reuse compiled
-// bytecode instead of re-parsing every host module. Best-effort by design: an
-// unavailable or read-only cache directory is an optimization miss, never a
-// startup failure or a policy decision.
-try { module.enableCompileCache?.() } catch { /* compile cache unavailable */ }
 let interfaceLocale = detectSystemLocale(app)
 const fileDialog = createLinuxDialogFacade({
   dialog,
@@ -194,10 +184,6 @@ function clearEditorMenuState() {
   shortcutRecording = false
   refreshEditorMenu(false)
 }
-// Assigned by createWindow; the display-metrics listener in whenReady calls it
-// so a same-display refresh-rate change also re-reports the window's budget.
-let pushEditorDisplayFrequency = () => {}
-
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
 const terminalDiagnostics=createRenderDiagnostics({enabled:renderDiagnosticsEnabled,source:'host',session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
 const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
@@ -346,7 +332,7 @@ if(peerWindowId!==undefined){
 }
 const localChildren=new Set()
 let pendingPeerLaunches = 0
-const hostErrors = createHostErrorReporter({ enabled: hostErrorLogEnabled(process.env), directory: path.join(app.getPath('userData'), HOST_ERROR_LOG_DIRECTORY) })
+const hostErrors = configureHostErrorLog({ enabled: hostErrorLogEnabled(process.env), directory: path.join(app.getPath('userData'), HOST_ERROR_LOG_DIRECTORY) })
 if (!desktopProfile && peerWindowId === undefined) {
   // 3917bba91 renamed the app (Forma* → futureox-desgin*), which re-homes every
   // durable store under the new productName. Carry the old profile's catalog,
@@ -374,8 +360,8 @@ const recentDocuments = new RecentDocumentsStore({
 })
 const here = path.dirname(fileURLToPath(import.meta.url))
 const assets = app.isPackaged ? app.getAppPath() : path.resolve(here, '../dist')
-// Host-owned Windows display capability probe (issue #2237). Electron exposes
-// only `screen.getPrimaryDisplay()`'s color space and depth; HDR state, the SDR
+// Host-owned Windows display capability probe (issue #2237). Electron's
+// per-display `Display` reports only color space and depth; HDR state, the SDR
 // white point, and the ICC profile in use come from the trusted Rust probe. One
 // short, bounded run per host process; macOS/Linux skip it entirely and every
 // failure stays "unsupported", so display launch adds at most one 1.5s-bounded
@@ -444,7 +430,14 @@ async function checkWorkspaceBackend(candidate, signal) {
 async function stopCandidate(candidate) {
   if (!(await candidate.stop())) throw Object.assign(new Error('Candidate backend did not stop'), { code: 'WORKSPACE_ROOT_BUSY' })
 }
-async function createSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
+const BACKEND_RESPAWN_WINDOW_MS = 60_000
+const BACKEND_RESPAWN_LIMIT = 3
+const BACKEND_RESPAWN_BACKOFF_MS = [200, 600, 1500]
+let backendRespawnPromise = null
+let backendRespawnTimestamps = []
+let backendRespawnDisabled = false
+
+async function spawnRawSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
   let pluginStorageDb
   try { pluginStorageDb = path.join(await realpath(sharedProfileRoot), 'plugin-storage-v1.sqlite3') }
   catch {
@@ -455,6 +448,73 @@ async function createSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
   const sidecar = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec, transferBudget, startupTimeoutMs: 150_000 })
   sidecar.on?.('unavailable', () => { backendEpoch += 1 })
   return sidecar
+}
+
+async function createSessionBackend(config) {
+  backendRespawnTimestamps = []
+  backendRespawnDisabled = false
+  let current = await spawnRawSessionBackend(config)
+  let stopped = false
+  const canRespawn = () => !stopped && !quitRequested && !shutdownPromise && !backendRespawnDisabled
+  const ensureLive = async () => {
+    if (!current.stopped && !current.closed) return current
+    if (!canRespawn()) return current
+    if (backendRespawnPromise) return backendRespawnPromise
+    const now = Date.now()
+    backendRespawnTimestamps = backendRespawnTimestamps.filter(ts => now - ts < BACKEND_RESPAWN_WINDOW_MS)
+    if (backendRespawnTimestamps.length >= BACKEND_RESPAWN_LIMIT) {
+      backendRespawnDisabled = true
+      return current
+    }
+    const attempt = backendRespawnTimestamps.length
+    backendRespawnTimestamps.push(now)
+    const delayMs = BACKEND_RESPAWN_BACKOFF_MS[Math.min(attempt, BACKEND_RESPAWN_BACKOFF_MS.length - 1)]
+    const previous = current
+    backendRespawnPromise = (async () => {
+      try {
+        await previous.stop?.().catch(() => {})
+        if (delayMs > 0 && canRespawn()) {
+          await new Promise(resolve => {
+            const timer = setTimeout(resolve, delayMs)
+            timer.unref?.()
+          })
+        }
+        if (!canRespawn()) return current
+        const next = await spawnRawSessionBackend(config)
+        current = next
+        return next
+      } finally {
+        backendRespawnPromise = null
+      }
+    })()
+    return backendRespawnPromise
+  }
+  return {
+    get stopped() { return stopped || !!current.stopped },
+    get closed() { return !!current.closed },
+    get child() { return current.child },
+    on(event, listener) { return current.on?.(event, listener) },
+    fail(error) { return current.fail?.(error) },
+    async request(method, params) {
+      const target = await ensureLive()
+      return target.request(method, params)
+    },
+    async requestFrame(method, id, frame, wireBytes) {
+      const target = await ensureLive()
+      return target.requestFrame(method, id, frame, wireBytes)
+    },
+    async cancelLargeDocument() {
+      if (current.stopped || current.closed) return { requested: 0, running: false, cancelled: false }
+      return current.cancelLargeDocument()
+    },
+    async stop() {
+      stopped = true
+      if (backendRespawnPromise) {
+        try { await backendRespawnPromise } catch {}
+      }
+      return current.stop()
+    },
+  }
 }
 const workspaceRoots = new WorkspaceRoots({
   profileRoot: app.getPath('userData'), dialog: fileDialog, getWindow: () => window,
@@ -522,11 +582,13 @@ let recoveryId = randomUUID()
 let shutdownPromise
 let shutdownComplete = false
 let quitRequested = false
-function processExitReason(reason) { return ['clean-exit','abnormal-exit','killed','crashed','oom','launch-failed','integrity-failure','memory-eviction'].indexOf(reason)+1 }
-app.on('child-process-gone', (_event,details)=>{
-  if(details.type!=='GPU')return
-  terminalDiagnostics.record('gpu-exit',{exitCode:details.exitCode,reasonCode:processExitReason(details.reason),quitRequested,permitClose})
+const gpuCrashTracker = createGpuCrashTracker()
+app.on('child-process-gone', (_event, details) => {
+  if (details.type !== 'GPU') return
+  const status = gpuCrashTracker.record(details.reason, quitRequested || permitClose)
+  terminalDiagnostics.record('gpu-exit', { exitCode: details.exitCode, reasonCode: status.reasonCode, quitRequested, permitClose })
   terminalDiagnostics.flush()
+  if (window && !window.isDestroyed() && rendererReady) window.webContents.send('design-desktop:gpu-process-gone', status)
 })
 let hostReady = false
 let windowOpening
@@ -987,10 +1049,10 @@ register('set-interface-locale', async value => {
   applyInterfaceLocale(value)
   const persist = localeStateWrites
     .then(async () => {
-      await writeFile(path.join(sharedProfileRoot, 'interface-locale.txt'), value, 'utf8').catch(() => {})
-      await writeInterfaceLocale(localePreferencePath(), value)
+      await writeFile(path.join(sharedProfileRoot, 'interface-locale.txt'), value, 'utf8').catch(() => { hostErrors('interface-locale-save') })
+      await writeInterfaceLocale(localePreferencePath(), value).catch(() => { hostErrors('interface-locale-save') })
     })
-    .catch(() => {}) // The in-memory locale still applies to this session.
+    .catch(() => { hostErrors('interface-locale-save') }) // The in-memory locale still applies to this session.
   localeStateWrites = persist
   await persist
   return { status: 'ok' }
@@ -1273,6 +1335,7 @@ const pluginHost = createDesktopPluginHost({
   getProfileRoot: () => sharedProfileRoot,
   getInterfaceLocale: () => interfaceLocale,
   getInterfaceMode: () => interfaceMode,
+  getTheme: () => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light'),
   isRendererReady: () => rendererReady,
   isClosingOrQuitting: () => closePending || quitRequested || shutdownComplete,
   isQuitRequested: () => quitRequested,
@@ -1336,6 +1399,7 @@ register('diagnostics-write', async value => {
   diagnosticWritePending = true
   try { await diagnosticFiles.write(value); return {ok:true} } finally { diagnosticWritePending = false }
 }, false)
+let windowRefresh
 register('renderer-ready', (locale) => {
   if (locale !== undefined && locale !== 'en' && locale !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   rendererReady = true
@@ -1344,7 +1408,7 @@ register('renderer-ready', (locale) => {
   else refreshEditorMenu()
   const flushed = pendingCommands.splice(0)
   for (const command of flushed) sendCommand(command)
-  pushEditorDisplayFrequency()
+  windowRefresh?.publish()
   if (pendingFiles.length > 0 && !flushed.includes('openPending')) {
     let headFormat
     try { headFormat = pendingFileFormatForNativePath(pendingFiles[0]) } catch { headFormat = undefined }
@@ -1618,7 +1682,7 @@ register('workspace-label-revision', async (value) => {
   workspaceIdentity(r.id); workspaceRevision(r.revision)
   if (typeof r.title !== 'string' || r.title.length > 200) throw new Error('Invalid milestone title')
   if (r.note !== undefined && (typeof r.note !== 'string' || r.note.length > 2000)) throw new Error('Invalid milestone note')
-  return { status: 'ok', ...await backend.request('workspace.labelRevision', r) }
+  return { status: 'ok', ...await backend.request('workspace.labelRevision', { ...r, sessionId: localSessionId }) }
 }, 'workspace')
 register('workspace-create-milestone', async (value) => {
   const r = record(value, ['documentJson', 'expectedRevision', 'mutationId', 'title', 'note'])
@@ -1626,7 +1690,7 @@ register('workspace-create-milestone', async (value) => {
   workspaceRevision(r.expectedRevision, true); mutationIdentity(r.mutationId)
   if (typeof r.title !== 'string' || !r.title.trim() || r.title.length > 200) throw new Error('Invalid milestone title')
   if (r.note !== undefined && (typeof r.note !== 'string' || r.note.length > 2000)) throw new Error('Invalid milestone note')
-  return workspacePublic(await backend.request('workspace.createMilestone', r))
+  return workspacePublic(await backend.request('workspace.createMilestone', { ...r, sessionId: localSessionId }))
 }, 'workspace')
 register('workspace-duplicate-revision', async (value) => {
   const r = record(value, ['sourceId', 'revision', 'newId', 'newName', 'mutationId'])
@@ -1938,7 +2002,11 @@ register('open-file-dialog', async (value) => {
   }
   const opened = await readNativeImport(selected, { allowAncestorSymlinks: true })
   if (opened?.status === 'ok' && (opened.kind === 'import' || opened.kind === 'large')) {
-    noteRecent(selected)
+    noteRecent(opened.resolvedPath ?? selected)
+  }
+  if (opened && typeof opened === 'object' && 'resolvedPath' in opened) {
+    const { resolvedPath: _resolvedPath, ...publicResult } = opened
+    return publicResult
   }
   return opened
 })
@@ -1954,7 +2022,7 @@ async function readNativeImport(selected, { allowAncestorSymlinks = false, image
   const fileSize = Number(info.size)
   if (useFileBackedSource(extension, fileSize)) {
     const opened = await largeDocuments.open(undefined, verified)
-    if (opened?.status === 'ok') return { status: 'ok', kind: 'large', displayName: path.basename(verified), large: opened }
+    if (opened?.status === 'ok') return { status: 'ok', kind: 'large', displayName: path.basename(verified), large: opened, resolvedPath: verified }
     return opened
   }
   const limit = isImage
@@ -2002,6 +2070,7 @@ async function readNativeImport(selected, { allowAncestorSymlinks = false, image
       kind: isImage ? 'image' : 'import',
       displayName: path.basename(verified),
       bytes,
+      resolvedPath: verified,
     }
   } finally {
     if (trackProgress) applyWindowProgress(window, -1)
@@ -2152,7 +2221,7 @@ register('open-pending-import', async (value) => {
   if (format === 'fd') return cancelled()
   let result
   try {
-    result = await readNativeImport(selected)
+    result = await readNativeImport(selected, { allowAncestorSymlinks: true })
   } catch (error) {
     if (PERMANENT_PENDING_ERROR_CODES.has(error?.code) && pendingFiles[0] === selected) {
       pendingFiles.shift()
@@ -2163,11 +2232,16 @@ register('open-pending-import', async (value) => {
   if (result?.status === 'ok' && pendingFiles[0] === selected) {
     pendingFiles.shift()
     if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
-    noteRecent(selected)
-    return { ...result, pendingCount: pendingFiles.length }
+    noteRecent(result.resolvedPath ?? selected)
+    const { resolvedPath: _resolvedPath, ...publicResult } = result
+    return { ...publicResult, pendingCount: pendingFiles.length }
   } else if (result?.status === 'error' && PERMANENT_PENDING_ERROR_CODES.has(result.code) && pendingFiles[0] === selected) {
     pendingFiles.shift()
     if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+  }
+  if (result && typeof result === 'object' && 'resolvedPath' in result) {
+    const { resolvedPath: _resolvedPath, ...publicResult } = result
+    return publicResult
   }
   return result
 })
@@ -2302,8 +2376,12 @@ register('source-open', async (value) => {
   const opened = await backend.request('open', location)
   const documentJson = publishedDocumentJson(opened)
   // A failed or cancelled adoption must keep the previous save's conflict baseline.
-  const fresh = grant(target.path, opened.hash, target.directoryHandle, undefined, target.sourcePath)
-  return { status: 'ok', handle: fresh, displayName: path.basename(target.path), documentJson }
+  const fresh = grant(target.path, opened.hash, target.directoryHandle, undefined, target.sourcePath, {
+    readonly: opened.readonly,
+    immutable: opened.immutable,
+    externalLock: opened.externalLock,
+  })
+  return { status: 'ok', handle: fresh, displayName: path.basename(target.path), documentJson, ...portableAccess(opened) }
 })
 register('source-reveal', async (value) => {
   const { handle } = record(value, ['handle'])
@@ -2423,13 +2501,18 @@ register('save-export-file', async value => {
   let safeName
   let safeBytes
   let safeFilters
+  let byteLimit = undefined
   try {
     safeName = sanitizeDefaultExportName(params.defaultName)
-    safeBytes = validateExportBytes(params.bytes)
+    byteLimit = exportFileByteLimit(safeName.ext, DOCUMENT_BYTE_LIMIT)
+    safeBytes = validateExportBytes(params.bytes, byteLimit)
     safeFilters = validateExportFilters(params.filters, safeName.ext, text.exportFileFilter)
   } catch (error) {
     if (error?.code === 'EXPORT_SAVE_REJECTED') {
-      return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message: text.exportSaveRejected }
+      const message = error.reason === 'size' && Number.isSafeInteger(byteLimit)
+        ? text.exportTooLargeForLimit(Math.max(1, Math.round(byteLimit / (1024 * 1024))))
+        : text.exportSaveRejected
+      return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message }
     }
     throw error
   }
@@ -2814,6 +2897,7 @@ async function buildWindow() {
   const placement = fitWindowState(saved, screen.getAllDisplays(), screen.getPrimaryDisplay(), {
     layout, preferredWidth: windowLayoutWidths[layout],
   })
+  const windowDisplay = selectWindowDisplay(screen, placement.bounds, screen.getPrimaryDisplay())
   if (process.platform === 'win32' || process.platform === 'linux') {
     const display = screen.getDisplayMatching?.(placement.bounds) ?? screen.getPrimaryDisplay()
     latestGpuBudgetDisplay = { viewport: placement.bounds, scaleFactor: display.scaleFactor }
@@ -2841,6 +2925,7 @@ async function buildWindow() {
       serveSourceBitmap,
       bitmapOwner: owner => largeDocuments.bitmapOwner(owner),
       recoveryDir: () => workspaceRoots.config(workspaceRoots.current).recoveryDir,
+      maxArchiveDownloadBytes: exportFileByteLimit('fig', DOCUMENT_BYTE_LIMIT),
       onProtocolFailure: () => { if (smoke) smokeProtocolFailures++ },
     })
     sessionConfigured = true
@@ -2883,8 +2968,8 @@ async function buildWindow() {
         ...(gpuPreference === undefined || cpuOnly ? [] : [`--core-gpu-adapter-preference=${gpuPreference}`]),
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
         ...(displayDither ? ['--desktop-display-dither'] : []),
-        ...displayCapabilityArguments(screen.getPrimaryDisplay()),
-        ...displayFrequencyArgument(screen.getPrimaryDisplay()),
+        ...displayCapabilityArguments(windowDisplay),
+        ...displayFrequencyArgument(windowDisplay),
         ...(tileFrameBudgetMs === undefined ? [] : [`--core-tile-frame-budget-ms=${tileFrameBudgetMs}`]),
         ...displayProbeArguments(displayProbe),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
@@ -2901,6 +2986,9 @@ async function buildWindow() {
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
+      // Cache renderer bytecode from the first app-owned load instead of
+      // waiting for Blink's script-hotness heuristic.
+      v8CacheOptions: 'bypassHeatCheck',
       webviewTag: false,
       navigateOnDragDrop: false,
       // Isolated validation must not inherit occlusion-based timer throttling
@@ -2916,23 +3004,7 @@ async function buildWindow() {
   ownedWindow.on('move', () => constrainEditorWindow(ownedWindow, { fitBounds: false }))
   for (const event of ['unmaximize', 'leave-full-screen'])
     ownedWindow.on(event, () => constrainEditorWindow(ownedWindow))
-  // Recompute host refresh on display changes and after every load.
-  let sentDisplayFrequency
-  const pushDisplayFrequency = () => {
-    if (ownedWindow.isDestroyed()) return
-    const hz = selectDisplayFrequencyHz(screen.getDisplayMatching(ownedWindow.getBounds()))
-    if (hz === sentDisplayFrequency) return
-    sentDisplayFrequency = hz
-    ownedWindow.webContents.send('design-desktop:display-frequency', hz)
-  }
-  for (const event of ['move', 'resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'])
-    ownedWindow.on(event, pushDisplayFrequency)
-  ownedWindow.webContents.on('did-finish-load', () => {
-    // Each renderer starts from its launch arguments, even on the same display.
-    sentDisplayFrequency = null
-    pushDisplayFrequency()
-  })
-  pushEditorDisplayFrequency = pushDisplayFrequency
+  const refresh = windowRefresh = watchWindowDisplayFrequency(ownedWindow, screen, powerMonitor, windowDisplay)
   petHost?.attachEditor(ownedWindow)
   detachMemoryWindow()
   detachMemoryWindow = memoryCleaner.attachWindow(ownedWindow)
@@ -2965,6 +3037,43 @@ async function buildWindow() {
       platform: process.platform, interfaceMode, figmaKeyboardLayout, recordingShortcut: shortcutRecording, sendCommand,
       setIgnoreMenuShortcuts: (ignore) => ownedWindow.webContents.setIgnoreMenuShortcuts(ignore),
     })
+  })
+  window.webContents.on('context-menu', (_event, params) => {
+    if (!params?.isEditable || ownedWindow.isDestroyed()) return
+    const en = interfaceLocale === 'en'
+    const editFlags = params.editFlags ?? {}
+    const template = []
+    if (typeof params.misspelledWord === 'string' && params.misspelledWord.length > 0) {
+      const suggestions = Array.isArray(params.dictionarySuggestions) ? params.dictionarySuggestions.slice(0, 6) : []
+      for (const suggestion of suggestions) {
+        if (typeof suggestion !== 'string' || !suggestion.length) continue
+        template.push({
+          label: suggestion,
+          click: () => {
+            if (!ownedWindow.isDestroyed()) ownedWindow.webContents.replaceMisspelling?.(suggestion)
+          },
+        })
+      }
+      template.push({
+        label: en ? 'Add to Dictionary' : '添加到词典',
+        click: () => {
+          if (!ownedWindow.isDestroyed()) ownedWindow.webContents.session?.addWordToSpellCheckerDictionary?.(params.misspelledWord)
+        },
+      })
+      template.push({ type: 'separator' })
+    }
+    template.push(
+      { role: 'undo', label: en ? 'Undo' : '撤销', enabled: editFlags.canUndo ?? true },
+      { role: 'redo', label: en ? 'Redo' : '重做', enabled: editFlags.canRedo ?? true },
+      { type: 'separator' },
+      { role: 'cut', label: en ? 'Cut' : '剪切', enabled: editFlags.canCut ?? true },
+      { role: 'copy', label: en ? 'Copy' : '复制', enabled: editFlags.canCopy ?? true },
+      { role: 'paste', label: en ? 'Paste' : '粘贴', enabled: editFlags.canPaste ?? true },
+      { role: 'delete', label: en ? 'Delete' : '删除', enabled: editFlags.canDelete ?? true },
+      { type: 'separator' },
+      { role: 'selectAll', label: en ? 'Select All' : '全选', enabled: editFlags.canSelectAll ?? true },
+    )
+    Menu.buildFromTemplate(template).popup({ window: ownedWindow })
   })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault())
@@ -3053,6 +3162,8 @@ async function buildWindow() {
     })
   }
   window.on('closed', () => {
+    refresh.detach()
+    if (windowRefresh === refresh) windowRefresh = undefined
     memoryGovernor.stop()
     prototypeWindow.close()
     assistantWindow.close()
@@ -3075,8 +3186,26 @@ async function buildWindow() {
     recoveryId = randomUUID()
     detachMemoryWindow()
     detachMemoryWindow = () => {}
+    const releaseWindowWorkspaceLease = async () => {
+      if (!backend || backend.stopped) return
+      let leaseTimer
+      try {
+        await Promise.race([
+          backend.request('workspace.leave', { id: localSessionId }),
+          new Promise((_, reject) => {
+            leaseTimer = setTimeout(() => reject(new Error('Window lease cleanup timed out')), 1500)
+            leaseTimer.unref?.()
+          }),
+        ])
+      } catch {
+        /* sidecar shutdown or lease TTL still cleans up */
+      } finally {
+        clearTimeout(leaseTimer)
+      }
+    }
     windowCleanup = Promise.all([
       Promise.all(openGrantHandles.map(handle => releaseGrant(handle))),
+      releaseWindowWorkspaceLease(),
       directoryGrants.clear(),
       closeNativeRender(),
       closeNativePreparation(),
@@ -3174,7 +3303,7 @@ async function buildWindow() {
 // Chromium's ProcessSingleton aborts on socket(AF_UNIX) EPERM before the window
 // opens, so probe AF_UNIX first and run without the lock where the host refuses it.
 const singleInstanceTransport = process.platform === 'linux' ? await probeUnixDomainSocket({ platform: process.platform }) : { available: true }
-if (!singleInstanceTransport.available) console.warn(`[design-desktop] Single-instance lock skipped: AF_UNIX sockets are unavailable on this host (${singleInstanceTransport.code})`)
+if (!singleInstanceTransport.available) hostErrors('single-instance-lock')
 if (singleInstanceTransport.available && !app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', (_event, argv = []) => {
@@ -3278,19 +3407,16 @@ else {
         if (window && !window.isDestroyed()) window.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
       })
       refreshWindowsJumpList()
-      screen.on('display-added', () => pushEditorDisplayFrequency())
-      screen.on('display-removed', () => pushEditorDisplayFrequency())
-      screen.on('display-metrics-changed', () => pushEditorDisplayFrequency())
       await createWindow()
       if (pendingFiles.length) sendCommand('openPending')
       let pluginLoadPromise
       if (!quitRequested) pluginLoadPromise = pluginHost.loadDeclaredPlugins().catch(() => hostErrors('plugin-scan'))
       activePluginLoadPromise = pluginLoadPromise
       if (!quitRequested && !smoke && !renderCheck) {
-        void externalMcp.autoConnectSaved().catch(() => {})
+        void externalMcp.autoConnectSaved().catch(() => hostErrors('external-mcp-autoconnect'))
       }
       if (process.platform === 'linux' && !quitRequested && !smoke && !renderCheck) {
-        void ensureLinuxFdMimeRegistered().catch(() => {})
+        void ensureLinuxFdMimeRegistered().catch(() => hostErrors('linux-mime-register'))
       }
       reportPendingOverflow()
       const startupError = await backendCheck

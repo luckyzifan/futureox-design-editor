@@ -189,7 +189,10 @@ describe('#2779 Color UI rotation & picker details', () => {
     expect(rotatedLinear.transform).toBeDefined()
     expect(rotatedLinear.transform).not.toEqual(importedLinear.transform)
     expect(rotatedLinear.transform![0]).toBeCloseTo(0, 6)
-    expect(rotatedLinear.transform![1]).toBeCloseTo(1, 6)
+    // Aspect-ratio conjugation preserves the visual 90° turn and the pixel
+    // length of the gradient axis on a 200×100 non-square layer.
+    expect(rotatedLinear.transform![1]).toBeCloseTo(2, 6)
+    expect(rotatedLinear.transform![2]).toBeCloseTo(-0.5, 6)
 
     // 2. Canvas-authored elliptical radial gradient keeps ellipseTransformMatches === true & handles alive
     const rect = node('rectangle', 0, 0, 200, 100)

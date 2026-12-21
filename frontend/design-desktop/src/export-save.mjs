@@ -4,13 +4,24 @@
 // touching disk. Never exposes arbitrary paths back to the renderer.
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir } from 'node:fs/promises'
 import path from 'node:path'
 import { syncExportDirectory } from './product-export.mjs'
 
 export const MAX_EXPORT_FILE_BYTES = 64 * 1024 * 1024
+export const MAX_ARCHIVE_EXPORT_FILE_BYTES = 512 * 1024 * 1024
+const ARCHIVE_EXPORT_EXTENSIONS = new Set(['fig', 'sketch'])
+
+export function exportFileByteLimit(ext, documentByteLimit = MAX_EXPORT_FILE_BYTES) {
+  if (!ARCHIVE_EXPORT_EXTENSIONS.has(String(ext || '').toLowerCase())) return MAX_EXPORT_FILE_BYTES
+  const allowance = Number.isSafeInteger(documentByteLimit) && documentByteLimit > MAX_EXPORT_FILE_BYTES
+    ? documentByteLimit
+    : MAX_ARCHIVE_EXPORT_FILE_BYTES
+  return Math.min(MAX_ARCHIVE_EXPORT_FILE_BYTES, allowance)
+}
 export const MAX_EXPORT_FOLDER_FILES = 256
 export const MAX_EXPORT_FOLDER_TOTAL_BYTES = 128 * 1024 * 1024
+export const MAX_EXPORT_FOLDER_PATH_LENGTH = 200
 export const MAX_DRAG_EXPORT_FILES = 16
 export const MAX_DRAG_EXPORT_TOTAL_BYTES = 64 * 1024 * 1024
 export const MAX_DRAG_ICON_BYTES = 2 * 1024 * 1024
@@ -18,7 +29,7 @@ export const DRAG_EXPORT_DIR_NAME = 'futureox-drag-exports'
 export const DRAG_EXPORT_BATCH_PREFIX = 'drag-export-batch-'
 export const DEFAULT_MAX_DRAG_EXPORT_BATCHES = 8
 export const ALLOWED_EXPORT_EXTENSIONS = Object.freeze([
-  'png', 'jpg', 'jpeg', 'webp', 'svg', 'svgz', 'pdf', 'tiff', 'tif', 'heic', 'fig', 'sketch', 'html', 'css', 'zip',
+  'png', 'jpg', 'jpeg', 'webp', 'avif', 'svg', 'svgz', 'pdf', 'tiff', 'tif', 'heic', 'fig', 'sketch', 'html', 'css', 'zip',
 ])
 
 const ALLOWED_SET = new Set(ALLOWED_EXPORT_EXTENSIONS)
@@ -144,19 +155,50 @@ export function normalizeSingleExportChoice(filePath, allowedExtensions, default
   return { directory: path.dirname(selected), basename, appended, ext: actualExt }
 }
 
+export function validateExportRelativePath(raw) {
+  if (typeof raw !== 'string') reject('name')
+  const relative = raw.trim()
+  if (!relative || relative.length > MAX_EXPORT_FOLDER_PATH_LENGTH) reject('name')
+  if (relative.includes('..') || /[\u0000-\u001f\u007f\\:*?"<>|]/.test(relative)) reject('name')
+  if (relative.startsWith('/') || relative.endsWith('/')) reject('name')
+  const segments = relative.split('/')
+  for (const segment of segments) {
+    if (!segment || segment === '.' || segment === '..' || segment.includes('..')) reject('name')
+    if (segment.length > 180 || /[. ]$/.test(segment)) reject('name')
+    if (/[\u0000-\u001f\u007f\\:*?"<>|]/.test(segment) || WINDOWS_RESERVED_RE.test(segment)) reject('name')
+  }
+  const leaf = segments[segments.length - 1]
+  const { name, ext } = validateExportFilename(leaf)
+  if (name !== leaf) reject('name')
+  return { name: relative, ext }
+}
+
 export function validateFolderExportFiles(files) {
   if (!Array.isArray(files) || files.length < 1 || files.length > MAX_EXPORT_FOLDER_FILES) {
     reject('files')
   }
-  const seen = new Set()
+  const seenFiles = new Set()
+  const seenDirectories = new Set()
   const validated = []
   let totalBytes = 0
   for (const entry of files) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) reject('files')
-    const { name, ext } = validateExportFilename(entry.relativeName)
-    const folded = name.normalize('NFC').toLowerCase()
-    if (seen.has(folded)) reject('duplicate', { name })
-    seen.add(folded)
+    const { name, ext } = validateExportRelativePath(entry.relativeName)
+    const parts = name.split('/')
+    const keys = parts.map(part => part.normalize('NFC').toLowerCase())
+    const folded = keys.join('/')
+    if (seenFiles.has(folded) || seenDirectories.has(folded)) reject('duplicate', { name })
+    let prefix = ''
+    for (const key of keys.slice(0, -1)) {
+      prefix = prefix ? `${prefix}/${key}` : key
+      if (seenFiles.has(prefix)) reject('duplicate', { name })
+    }
+    seenFiles.add(folded)
+    prefix = ''
+    for (const key of keys.slice(0, -1)) {
+      prefix = prefix ? `${prefix}/${key}` : key
+      seenDirectories.add(prefix)
+    }
     const bytes = validateExportBytes(entry.bytes, MAX_EXPORT_FILE_BYTES)
     totalBytes += bytes.byteLength
     if (totalBytes > MAX_EXPORT_FOLDER_TOTAL_BYTES) reject('size')
@@ -225,6 +267,23 @@ export async function publishSingleExportFile(choice, bytes) {
   return target
 }
 
+async function inspectFolderExportParent(directory, segments) {
+  let current = directory
+  for (const segment of segments) {
+    current = path.join(current, segment)
+    let info = null
+    try { info = await lstat(current) }
+    catch (error) {
+      if (error?.code === 'ENOENT') return { complete: false, directory: current }
+      throw error
+    }
+    if (info.isSymbolicLink()) reject('symlink')
+    if (!info.isDirectory()) reject('path')
+    if (await realpath(current) !== current) reject('symlink')
+  }
+  return { complete: true, directory: current }
+}
+
 export async function inspectFolderExportTargets(dirPath, validatedFiles) {
   if (typeof dirPath !== 'string' || !dirPath || dirPath.includes('\0') || !path.isAbsolute(dirPath)) {
     reject('path')
@@ -235,11 +294,15 @@ export async function inspectFolderExportTargets(dirPath, validatedFiles) {
   const plan = []
   const existingNames = []
   for (const item of validatedFiles) {
-    const target = path.resolve(directory, item.name)
-    if (path.relative(directory, target) !== item.name) reject('path')
+    const segments = item.name.split('/')
+    const target = path.resolve(directory, ...segments)
+    if (path.relative(directory, target) !== segments.join(path.sep)) reject('path')
+    const parent = await inspectFolderExportParent(directory, segments.slice(0, -1))
     let existing = null
-    try { existing = await lstat(target) }
-    catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (parent.complete) {
+      try { existing = await lstat(target) }
+      catch (error) { if (error?.code !== 'ENOENT') throw error }
+    }
     if (existing) {
       if (existing.isSymbolicLink() || !existing.isFile()) reject('symlink')
       existingNames.push(item.name)
@@ -249,18 +312,49 @@ export async function inspectFolderExportTargets(dirPath, validatedFiles) {
   return { directory, directoryName: path.basename(directory), plan, existingNames }
 }
 
+async function prepareFolderExportTarget(directory, item, createdDirectories) {
+  const segments = item.name.split('/')
+  let current = directory
+  for (const segment of segments.slice(0, -1)) {
+    current = path.join(current, segment)
+    let info = null
+    try { info = await lstat(current) }
+    catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (!info) {
+      try {
+        await mkdir(current, { mode: 0o755 })
+        createdDirectories.push(current)
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error
+      }
+      try { info = await lstat(current) } catch (error) { if (error?.code === 'ENOENT') reject('path'); throw error }
+    }
+    if (info.isSymbolicLink()) reject('symlink')
+    if (!info.isDirectory()) reject('path')
+    if (await realpath(current) !== current) reject('path')
+  }
+  const target = path.resolve(directory, ...segments)
+  if (path.relative(directory, target) !== segments.join(path.sep)) reject('path')
+  return target
+}
+
 export async function commitFolderExport(inspection) {
   const writtenNames = []
   const targets = []
+  const createdDirectories = []
   for (const item of inspection.plan) {
+    let target = ''
     try {
+      target = await prepareFolderExportTarget(inspection.directory, item, createdDirectories)
+      if (path.resolve(target) !== path.resolve(item.target)) reject('path')
       // Re-verify right before write to reduce TOCTOU symlink risk.
       let existing = null
-      try { existing = await lstat(item.target) }
+      try { existing = await lstat(target) }
       catch (error) { if (error?.code !== 'ENOENT') throw error }
       if (existing && (existing.isSymbolicLink() || !existing.isFile())) reject('symlink')
-      await writeAtomicExportFile(item.target, item.bytes)
+      await writeAtomicExportFile(target, item.bytes)
     } catch (error) {
+      for (const directory of [...createdDirectories].reverse()) await rmdir(directory).catch(() => {})
       if (writtenNames.length === 0) throw error
       await syncExportDirectory(inspection.directory)
       throw Object.assign(new Error('Folder export stopped after writing some files.', { cause: error }), {
@@ -270,7 +364,7 @@ export async function commitFolderExport(inspection) {
       })
     }
     writtenNames.push(item.name)
-    targets.push(item.target)
+    targets.push(target)
   }
   await syncExportDirectory(inspection.directory)
   return {

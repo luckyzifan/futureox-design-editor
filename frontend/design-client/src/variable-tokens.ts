@@ -2,6 +2,7 @@ import { validColor } from './color'
 import type { DesignSystem, VariableCodeSyntax, VariableValue } from './design-system'
 import { uid, type DesignDocument } from './model'
 import { validVariableCode, validVariableDescription } from './variable-editing'
+import { isPrototypeEasing } from './prototype'
 
 type TokenKind = 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing'
 type ModeToken = {
@@ -47,7 +48,7 @@ export function exportVariableModeTokens(doc: DesignDocument, collectionId: stri
     if (motion) extensions['com.futureox.variableKind'] = variable.kind
     const syntax = codeSyntaxRecord(variable.codeSyntax)
     if (syntax) extensions['com.figma.codeSyntax'] = syntax
-    if (variable.scopes?.length) extensions['com.figma.scopes'] = [...variable.scopes]
+    if (variable.scopes !== undefined) extensions['com.figma.scopes'] = [...variable.scopes]
     token.$extensions = extensions
     insertToken(root, tokenParts(variable.name), token)
   }
@@ -91,7 +92,6 @@ export function importVariableModeTokens(doc: DesignDocument, collectionId: stri
     ? fileMode
     : collection.defaultMode
   if (!mode) throw new Error('变量集合没有默认模式')
-  if (!collection.modes.includes(mode)) collection.modes.push(mode)
   const tokens: ModeToken[] = []
   walkTokens(root, [], tokens)
   if (tokens.length > 4096) throw new Error('模式文件中的变量过多')
@@ -99,6 +99,20 @@ export function importVariableModeTokens(doc: DesignDocument, collectionId: stri
   for (const token of tokens) {
     if (seen.has(token.name)) throw new Error(`模式文件中的变量名称「${token.name}」重复`)
     seen.add(token.name)
+  }
+  const addedMode = !collection.modes.includes(mode)
+  if (addedMode && collection.modes.length >= 32) throw new Error('每个集合最多 32 个模式')
+  if (addedMode) {
+    // Importing a new mode must carry every existing variable into the new
+    // column, otherwise the collection has a mode gap that fails validation.
+    const oldModes = [...collection.modes]
+    const sourceMode = oldModes.includes(collection.defaultMode) ? collection.defaultMode : oldModes[0]
+    collection.modes.push(mode)
+    for (const variable of Object.values(system.variables)) {
+      if (variable.collection !== collectionId) continue
+      const seed = variable.values[sourceMode]
+      variable.values[mode] = typeof seed === 'object' && seed !== null ? { ...seed } : seed
+    }
   }
   const reserved = new Set(Object.keys(system.variables))
   const index = variableNameIndex(system)
@@ -346,7 +360,11 @@ function findByName(system: DesignSystem, collectionId: string, name: string, in
 }
 
 function fallbackValue(kind: TokenKind): VariableValue {
-  return kind === 'boolean' ? false : kind === 'number' ? 0 : kind === 'color' ? '#000000' : ''
+  if (kind === 'boolean') return false
+  if (kind === 'number' || kind === 'timing') return 0
+  if (kind === 'easing') return 'ease-in'
+  if (kind === 'color') return '#000000'
+  return ''
 }
 
 function aliasBody(value: unknown) {
@@ -369,7 +387,10 @@ function tokenValue(system: DesignSystem, collectionId: string, token: ModeToken
   if (token.kind === 'number' && typeof token.value === 'number' && Number.isFinite(token.value) && Math.abs(token.value) <= 1e7) return token.value
   if (token.kind === 'boolean' && typeof token.value === 'boolean') return token.value
   if (token.kind === 'timing' && typeof token.value === 'number' && Number.isFinite(token.value) && token.value >= 0 && token.value <= 600000) return token.value
-  if (token.kind === 'easing' && typeof token.value === 'string' && cubicBezierValue(token.value)) return token.value
+  if (token.kind === 'easing' && typeof token.value === 'string') {
+    const easing = token.value.trim()
+    if (isPrototypeEasing(easing) && !['gentle-spring', 'custom-spring'].includes(easing)) return easing
+  }
   if (token.kind === 'color') {
     const color = dtcgColor(token.value) ?? token.value
     if (typeof color === 'string' && validColor(color, !!managed)) return color

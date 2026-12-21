@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <dwrite_3.h>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,7 @@ constexpr UINT32 kMaxFamilyScan = 1024;
 struct CachedDWriteFace {
     IDWriteFontFace *face;
     int32_t units;
+    uint16_t glyph_count;
     bool valid;
 };
 
@@ -38,6 +40,7 @@ struct SystemFaceSlot {
 INIT_ONCE g_dwrite_once = INIT_ONCE_STATIC_INIT;
 IDWriteFactory *g_dwrite_factory = nullptr;
 IDWriteFontCollection *g_system_collection = nullptr;
+IDWriteFontSet *g_system_font_set = nullptr;
 
 SRWLOCK g_face_cache_lock = SRWLOCK_INIT;
 SystemFaceSlot g_face_slots[kSystemFaceCacheCap] = {};
@@ -61,6 +64,17 @@ BOOL CALLBACK InitDWriteOnce(PINIT_ONCE, PVOID, PVOID *) {
     }
     g_dwrite_factory = factory;
     g_system_collection = collection;
+    IDWriteFactory3 *factory3 = nullptr;
+    if (SUCCEEDED(factory->QueryInterface(
+            __uuidof(IDWriteFactory3),
+            reinterpret_cast<void **>(&factory3))) &&
+        factory3) {
+        IDWriteFontSet *font_set = nullptr;
+        if (SUCCEEDED(factory3->GetSystemFontSet(&font_set)) && font_set) {
+            g_system_font_set = font_set;
+        }
+        factory3->Release();
+    }
     return TRUE;
 }
 
@@ -220,9 +234,59 @@ bool MatchesInformationalString(
     return matched;
 }
 
+bool ResolveFontSetFace(const wchar_t *wanted, CachedDWriteFace *out) {
+    if (!g_system_font_set || !wanted || wanted[0] == L'\0') {
+        return false;
+    }
+    const DWRITE_FONT_PROPERTY_ID ids[2] = {
+        DWRITE_FONT_PROPERTY_ID_POSTSCRIPT_NAME,
+        DWRITE_FONT_PROPERTY_ID_FULL_NAME,
+    };
+    for (int which = 0; which < 2; ++which) {
+        DWRITE_FONT_PROPERTY property = {};
+        property.propertyId = ids[which];
+        property.propertyValue = wanted;
+        // Filtering ignores locale when localeName is null (DWRITE_FONT_PROPERTY).
+        property.localeName = nullptr;
+        IDWriteFontSet *filtered = nullptr;
+        if (FAILED(g_system_font_set->GetMatchingFonts(&property, 1, &filtered)) || !filtered) {
+            continue;
+        }
+        UINT32 count = filtered->GetFontCount();
+        if (count > 8) count = 8;
+        for (UINT32 i = 0; i < count; ++i) {
+            IDWriteFontFaceReference *reference = nullptr;
+            if (FAILED(filtered->GetFontFaceReference(i, &reference)) || !reference) {
+                continue;
+            }
+            IDWriteFontFace3 *face3 = nullptr;
+            const HRESULT hr = reference->CreateFontFace(&face3);
+            reference->Release();
+            if (FAILED(hr) || !face3) {
+                continue;
+            }
+            IDWriteFontFace *face = static_cast<IDWriteFontFace *>(face3);
+            DWRITE_FONT_METRICS metrics = {};
+            face->GetMetrics(&metrics);
+            if (metrics.designUnitsPerEm != 0) {
+                out->face = face;
+                out->units = static_cast<int32_t>(metrics.designUnitsPerEm);
+                out->glyph_count = face->GetGlyphCount();
+                out->valid = true;
+                filtered->Release();
+                return true;
+            }
+            face3->Release();
+        }
+        filtered->Release();
+    }
+    return false;
+}
+
 void ResolveNamedDWriteFace(CachedDWriteFace *out, const char *name_utf8) {
     out->face = nullptr;
     out->units = 0;
+    out->glyph_count = 0;
     out->valid = false;
     if (!EnsureDWriteReady() || !name_utf8 || name_utf8[0] == '\0') {
         return;
@@ -254,6 +318,10 @@ void ResolveNamedDWriteFace(CachedDWriteFace *out, const char *name_utf8) {
             );
             family->Release();
         }
+    }
+
+    if (!matched_font && ResolveFontSetFace(wname, out)) {
+        return;
     }
 
     if (!matched_font) {
@@ -295,6 +363,7 @@ void ResolveNamedDWriteFace(CachedDWriteFace *out, const char *name_utf8) {
     }
     out->face = face;
     out->units = static_cast<int32_t>(metrics.designUnitsPerEm);
+    out->glyph_count = face->GetGlyphCount();
     out->valid = true;
 }
 
@@ -312,8 +381,7 @@ int32_t ExtractDWriteFaceOutline(
     if (entry->units != expected_units) {
         return -1;
     }
-    UINT16 glyph_count = entry->face->GetGlyphCount();
-    if (glyph == 0 || glyph >= glyph_count) {
+    if (glyph == 0 || glyph >= entry->glyph_count) {
         return 0;
     }
     OutlineGeometrySink sink(out_cmds, capacity);
@@ -368,7 +436,7 @@ extern "C" int32_t futureox_windows_system_font_outline(
         return 0;
     }
 
-    CachedDWriteFace local_face = {nullptr, 0, false};
+    CachedDWriteFace local_face = {nullptr, 0, 0, false};
     AcquireSRWLockExclusive(&g_face_cache_lock);
     int found = -1;
     int free_idx = -1;
@@ -398,7 +466,7 @@ extern "C" int32_t futureox_windows_system_font_outline(
         ReleaseSRWLockExclusive(&g_face_cache_lock);
     } else {
         ReleaseSRWLockExclusive(&g_face_cache_lock);
-        CachedDWriteFace created = {nullptr, 0, false};
+        CachedDWriteFace created = {nullptr, 0, 0, false};
         ResolveNamedDWriteFace(&created, name_utf8);
 
         AcquireSRWLockExclusive(&g_face_cache_lock);
@@ -437,6 +505,118 @@ extern "C" int32_t futureox_windows_system_font_outline(
     int32_t res = ExtractDWriteFaceOutline(&local_face, glyph, expected_units, out_cmds, capacity, out_advance);
     local_face.face->Release();
     return res;
+}
+
+bool CopyFontFilePath(IDWriteFontFace *face, char *out_path, size_t out_path_cap) {
+    if (!face || !out_path || out_path_cap < 8u) {
+        return false;
+    }
+    UINT32 file_count = 0;
+    if (FAILED(face->GetFiles(&file_count, nullptr)) || file_count == 0 || file_count > 8) {
+        return false;
+    }
+    IDWriteFontFile *files[8] = {};
+    const UINT32 requested_files = file_count;
+    if (FAILED(face->GetFiles(&file_count, files))) {
+        return false;
+    }
+    bool copied = false;
+    const int dest_cap = out_path_cap > 1024u ? 1024 : static_cast<int>(out_path_cap);
+    for (UINT32 i = 0; i < requested_files && i < 8; ++i) {
+        IDWriteFontFile *file = files[i];
+        if (!file) {
+            continue;
+        }
+        if (!copied) {
+            const void *key = nullptr;
+            UINT32 key_size = 0;
+            IDWriteFontFileLoader *loader = nullptr;
+            if (SUCCEEDED(file->GetReferenceKey(&key, &key_size)) &&
+                key != nullptr && key_size > 0u &&
+                SUCCEEDED(file->GetLoader(&loader)) && loader) {
+                IDWriteLocalFontFileLoader *local_loader = nullptr;
+                if (SUCCEEDED(loader->QueryInterface(
+                        __uuidof(IDWriteLocalFontFileLoader),
+                        reinterpret_cast<void **>(&local_loader))) &&
+                    local_loader) {
+                    UINT32 path_length = 0;
+                    if (SUCCEEDED(local_loader->GetFilePathLengthFromKey(
+                            key,
+                            key_size,
+                            &path_length)) &&
+                        path_length > 0u && path_length < 1024u) {
+                        wchar_t wide_path[1024] = {};
+                        if (SUCCEEDED(local_loader->GetFilePathFromKey(
+                                key,
+                                key_size,
+                                wide_path,
+                                static_cast<UINT32>(1024))) &&
+                            wide_path[0] != L'\0') {
+                            size_t actual = 0u;
+                            while (actual < 1024u && wide_path[actual] != L'\0') {
+                                actual++;
+                            }
+                            if (actual > 0u && actual < 1024u) {
+                                const int bytes = WideCharToMultiByte(
+                                    CP_UTF8,
+                                    WC_ERR_INVALID_CHARS,
+                                    wide_path,
+                                    static_cast<int>(actual),
+                                    out_path,
+                                    dest_cap - 1,
+                                    nullptr,
+                                    nullptr
+                                );
+                                if (bytes > 0 && bytes < dest_cap) {
+                                    bool valid = true;
+                                    for (int j = 0; j < bytes; ++j) {
+                                        const unsigned char c =
+                                            static_cast<unsigned char>(out_path[j]);
+                                        if (c < 0x20u || c == 0x7fu) {
+                                            valid = false;
+                                            break;
+                                        }
+                                    }
+                                    if (valid) {
+                                        out_path[bytes] = '\0';
+                                        copied = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    local_loader->Release();
+                }
+                loader->Release();
+            }
+        }
+        file->Release();
+    }
+    return copied;
+}
+
+extern "C" size_t futureox_windows_match_system_font(
+    const char *name_utf8,
+    char *out_path,
+    size_t out_path_cap
+) {
+    if (!name_utf8 || !out_path || out_path_cap < 8u) {
+        return 0;
+    }
+    const size_t name_len = strnlen(name_utf8, kSystemFaceNameMax);
+    if (name_len == 0 || name_len >= kSystemFaceNameMax) {
+        return 0;
+    }
+    CachedDWriteFace face = {nullptr, 0, 0, false};
+    ResolveNamedDWriteFace(&face, name_utf8);
+    size_t written = 0;
+    if (face.valid && face.face && CopyFontFilePath(face.face, out_path, out_path_cap)) {
+        written = strlen(out_path);
+    }
+    if (face.face) {
+        face.face->Release();
+    }
+    return written;
 }
 
 #endif // _WIN32

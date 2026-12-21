@@ -17,6 +17,7 @@ use std::{
 };
 use tokio::sync::Mutex as AsyncMutex;
 
+mod delete_rows;
 #[path = "workspace_reserve.rs"]
 mod reserve;
 
@@ -269,8 +270,10 @@ pub(crate) fn journal_unavailable() -> BackendError {
 }
 /// Read-side performance pragmas applied to every pooled connection. A bounded
 /// 256 MiB memory map lets SQLite serve hot pages without a read syscall per
-/// page, and an in-memory temp store keeps sort/scratch work off disk. Neither
-/// changes durability: `synchronous=FULL` and the WAL remain authoritative.
+/// page, a 32 MiB page cache keeps multi-project B-tree and overflow pages
+/// resident across tab switches, and an in-memory temp store keeps sort/scratch
+/// work off disk. None of these change durability: `synchronous=FULL` and the
+/// WAL remain authoritative.
 async fn performance_pragmas(
     connection: &mut sqlx::SqliteConnection,
 ) -> std::result::Result<(), sqlx::Error> {
@@ -280,6 +283,12 @@ async fn performance_pragmas(
     sqlx::query("PRAGMA temp_store=MEMORY")
         .execute(&mut *connection)
         .await?;
+    // Best-effort page cache enlargement: `PRAGMA cache_size` touches the pager
+    // and can return SQLITE_READONLY on a 0o555 WAL directory, which must be
+    // surfaced by schema/write queries rather than timing out in `after_connect`.
+    let _ = sqlx::query("PRAGMA cache_size=-32768")
+        .execute(&mut *connection)
+        .await;
     Ok(())
 }
 fn migration_failure(error: BackendError) -> BackendError {
@@ -344,7 +353,7 @@ fn conflict() -> BackendError {
     )
 }
 mod identity;
-use identity::{validate_id, validate_mutation, validate_revision};
+use identity::{validate_id, validate_mutation, validate_node_id, validate_revision};
 
 fn now() -> Result<i64> {
     SystemTime::now()
@@ -1132,7 +1141,12 @@ impl WorkspaceStore {
     async fn migrate(pool: &SqlitePool, upgrade_blocks: bool) -> Result<i64> {
         let current = Self::inspect(pool).await?;
         if current == SCHEMA_VERSION {
-            node_ranges::ensure(&mut *pool.acquire().await.map_err(db)?).await?;
+            let mut conn = pool.acquire().await.map_err(db)?;
+            node_ranges::ensure(&mut conn).await?;
+            Self::ensure_performance_indexes(&mut conn).await?;
+            let _ = sqlx::query("PRAGMA optimize=0x10002")
+                .execute(&mut *conn)
+                .await;
             return Ok(current);
         }
         if current == COMPATIBLE_SCHEMA_VERSION && !upgrade_blocks {
@@ -1258,6 +1272,7 @@ impl WorkspaceStore {
         }
         if target == SCHEMA_VERSION {
             node_ranges::ensure(&mut tx).await?;
+            Self::ensure_performance_indexes(&mut tx).await?;
         }
         if sqlx::query("PRAGMA foreign_key_check")
             .fetch_optional(&mut *tx)
@@ -1271,7 +1286,35 @@ impl WorkspaceStore {
             ));
         }
         tx.commit().await.map_err(migration_step)?;
+        if target == SCHEMA_VERSION {
+            let _ = sqlx::query("PRAGMA optimize=0x10002").execute(pool).await;
+        }
         Ok(target)
+    }
+    /// Idempotent covering, foreign-key, and partial secondary indexes inspired
+    /// by MySQL InnoDB / PostgreSQL indexing best practices:
+    /// - `revisions_meta_cover` + `documents_head_cover`: satisfy `list_entries`,
+    ///   `head_metadata`, `unchanged_head`, and revision-history queries via
+    ///   index-only scans without walking inline `snapshot` BLOB overflow pages.
+    /// - `revisions_deleted_cover`: PostgreSQL-style partial covering index for
+    ///   trash listings with zero active-revision scans and no temp sort.
+    /// - `mutations_document_revision` + `revision_assets_hash`: index child FK
+    ///   columns to turn revision pruning, document purge, orphan-asset GC, and
+    ///   startup `PRAGMA foreign_key_check` from full table scans into O(log N) seeks.
+    async fn ensure_performance_indexes(connection: &mut sqlx::SqliteConnection) -> Result<()> {
+        for sql in [
+            "CREATE INDEX IF NOT EXISTS revisions_meta_cover ON revisions(document_id,revision,deleted,updated_at,name,hash)",
+            "CREATE INDEX IF NOT EXISTS documents_head_cover ON documents(id,head_revision)",
+            "CREATE INDEX IF NOT EXISTS revisions_deleted_cover ON revisions(updated_at DESC,document_id,revision,name,hash) WHERE deleted=1",
+            "CREATE INDEX IF NOT EXISTS mutations_document_revision ON mutations(document_id,revision)",
+            "CREATE INDEX IF NOT EXISTS revision_assets_hash ON revision_assets(asset_hash)",
+        ] {
+            sqlx::query(sql)
+                .execute(&mut *connection)
+                .await
+                .map_err(migration_step)?;
+        }
+        Ok(())
     }
     pub(crate) async fn automation_pool(&self) -> SqlitePool {
         self.sqlite().await
@@ -1349,6 +1392,9 @@ impl WorkspaceStore {
     pub async fn close(&self) {
         self.delta_head.lock().await.clear();
         if !self.read_only {
+            let _ = sqlx::query("PRAGMA optimize")
+                .execute(&self.sqlite().await)
+                .await;
             let _ = self.fold_wal().await;
         }
         self.sqlite().await.close().await;
@@ -1420,7 +1466,9 @@ impl WorkspaceStore {
         Ok(json!({"documents":self.list_entries(include_deleted, limit).await?}))
     }
     async fn list_entries(&self, include_deleted: bool, limit: i64) -> Result<Vec<Entry>> {
-        let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE (? OR r.deleted=0) ORDER BY r.updated_at DESC,d.id LIMIT ?")
+        // Drive from compact `documents` (one row per project) into the covering
+        // metadata index on `revisions`, avoiding scanning all historical rows.
+        let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d CROSS JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE (? OR r.deleted=0) ORDER BY r.updated_at DESC,d.id LIMIT ?")
             .bind(include_deleted).bind(limit).fetch_all(&self.sqlite().await).await.map_err(db)?;
         rows.iter().map(entry).collect()
     }
@@ -1779,17 +1827,22 @@ impl WorkspaceStore {
         }
         sqlx::query("INSERT INTO revisions(document_id,revision,name,hash,snapshot,updated_at,deleted,encoding) VALUES(?,?,?,?,?,?,?,2)")
             .bind(id).bind(revision).bind(name).bind(&entry.hash).bind(encoded.inline()).bind(entry.updated_at).bind(deleted).execute(&mut **tx).await.map_err(db)?;
-        encoded.publish(tx, id, revision, &entry.hash).await?;
-        for asset in encoded.assets.values() {
-            sqlx::query(
-                "INSERT INTO revision_assets(document_id,revision,asset_hash) VALUES(?,?,?)",
-            )
-            .bind(id)
-            .bind(revision)
-            .bind(&asset.hash)
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
+        encoded
+            .publish(tx, id, revision, &entry.hash, expected.is_none())
+            .await?;
+        let asset_hashes: Vec<&str> = encoded
+            .assets
+            .values()
+            .map(|asset| asset.hash.as_str())
+            .collect();
+        for chunk in asset_hashes.chunks(64) {
+            let mut qb = sqlx::QueryBuilder::<Sqlite>::new(
+                "INSERT INTO revision_assets(document_id,revision,asset_hash) ",
+            );
+            qb.push_values(chunk, |mut b, asset_hash| {
+                b.push_bind(id).push_bind(revision).push_bind(*asset_hash);
+            });
+            qb.build().execute(&mut **tx).await.map_err(db)?;
         }
         sqlx::query(
             "INSERT INTO mutations(mutation_id,request_hash,document_id,revision) VALUES(?,?,?,?)",
@@ -2471,7 +2524,7 @@ impl WorkspaceStore {
         self.delta_head.lock().await.clear();
         let before = fs::metadata(&self.database).map(|m| m.len()).unwrap_or(0);
         let mut tx = self.begin_immediate().await?;
-        let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE r.deleted=1 ORDER BY r.updated_at DESC")
+        let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM revisions r JOIN documents d ON d.id=r.document_id AND d.head_revision=r.revision WHERE r.deleted=1 ORDER BY r.updated_at DESC")
             .fetch_all(&mut *tx)
             .await
             .map_err(db)?;
@@ -2497,41 +2550,6 @@ impl WorkspaceStore {
             "bytesBefore": before,
             "bytesAfter": after,
         }))
-    }
-
-    async fn delete_document_rows(tx: &mut Transaction<'_, Sqlite>, id: &str) -> Result<()> {
-        let candidate_assets: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT asset_hash FROM revision_assets WHERE document_id=?",
-        )
-        .bind(id)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db)?;
-        for sql in [
-            "DELETE FROM revision_milestones WHERE document_id=?",
-            "DELETE FROM mutations WHERE document_id=?",
-            "DELETE FROM revision_assets WHERE document_id=?",
-            "DELETE FROM revisions WHERE document_id=?",
-            "DELETE FROM local_sessions WHERE document_id=?",
-            "DELETE FROM documents WHERE id=?",
-        ] {
-            sqlx::query(sql)
-                .bind(id)
-                .execute(&mut **tx)
-                .await
-                .map_err(db)?;
-        }
-        for asset_hash in candidate_assets {
-            sqlx::query(
-                "DELETE FROM assets WHERE hash=? AND NOT EXISTS (SELECT 1 FROM revision_assets WHERE asset_hash=?)",
-            )
-            .bind(&asset_hash)
-            .bind(&asset_hash)
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
-        }
-        Ok(())
     }
 
     async fn replay_purge(

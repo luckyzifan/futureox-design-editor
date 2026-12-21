@@ -6,8 +6,17 @@ import { reviewPoint } from './ReviewsPanel'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor, Tool } from './engine'
 import { type Point, type Matrix, type DesignNode, type DesignDocument, type ConnectorEndpoint, paint, node, stroke, uid } from './model'
-import { apply, inverse, multiply, worldMatrix, allParents, scene, pointInContours } from './geometry'
+import { apply, inverse, multiply, worldMatrix, allParents, scene } from './geometry'
 import { applyEditableNetwork, editableNetwork, materializeEditableNetwork } from './editable-network'
+import { interactivePath } from './selection-hierarchy'
+import {
+  entryBoundsOutline,
+  entryClipConstraints,
+  entryOutline,
+  outlineIntersectsConstraints,
+  polygonConstraint,
+  type SelectionConstraint,
+} from './selection-region'
 import {
   vector_tool_json,
   vector_fill_region_json,
@@ -277,6 +286,7 @@ export function useUtilityTools(
         commentDraft: {
           position: p,
           nodeId: hit(p, true) || undefined,
+          pageId: editor.state.page,
           kind: tool === 'comments' ? 'comment' : 'annotation',
         },
       })
@@ -598,37 +608,21 @@ export function useUtilityTools(
     else {
       editor.cancel()
       if (g.tool === 'vector-lasso' && g.points.length > 2) {
-        const n =
-          editor.state.selection.length === 1 ? editor.state.doc.nodes[editor.state.selection[0]] : undefined
-        if (n && !['frame', 'section', 'group', 'text', 'slice'].includes(n.kind)) {
-          const network = editableNetwork(n),
-            matrix = worldMatrix(editor.state.doc, n.id)
-          const ids = network.vertices
-            .filter((v) => pointInContours(apply(matrix, v), [g.points]))
-            .map((v) => v.id)
-          editor.set({
-            tool: 'vector',
-            editingVertex: ids[0] || null,
-            editingVertices: e.shiftKey
-              ? [...new Set([...(editor.state.editingVertices || []), ...ids])]
-              : ids,
-          })
-        } else {
-          const entries = scene(editor.state.doc, editor.state.page)
-          const ids = entries
-            .filter(
-              (entry) =>
-                entry.depth === 0 &&
-                !entry.locked &&
-                pointInContours(
-                  { x: entry.bounds.x + entry.bounds.width / 2, y: entry.bounds.y + entry.bounds.height / 2 },
-                  [g.points],
-                  'evenodd',
-                ),
-            )
-            .map((e) => e.id)
-          editor.select(e.shiftKey ? [...new Set([...editor.state.selection, ...ids])] : ids)
-        }
+        const doc = editor.state.doc, page = editor.state.page
+        const parents = allParents(doc), clipCache = new Map<string, SelectionConstraint>()
+        const lasso = polygonConstraint(g.points)
+        const candidates = scene(doc, page).filter(entry =>
+          !entry.locked &&
+          interactivePath(doc, page, entry.id, false, parents).length > 0 &&
+          outlineIntersectsConstraints(
+            entryOutline(doc, entry) ?? entryBoundsOutline(entry),
+            [lasso, ...entryClipConstraints(doc, entry, parents, clipCache)],
+          ))
+        // A lasso reaches visible nested layers instead of only page roots;
+        // keep the deepest visible layer rather than its selected ancestor.
+        const ancestors = new Set(candidates.flatMap(entry => entry.ancestors))
+        const ids = candidates.filter(entry => !ancestors.has(entry.id)).map(entry => entry.id)
+        editor.select(e.shiftKey ? [...new Set([...editor.state.selection, ...ids])] : ids)
       }
       if (g.board) {
         const result = g.preview || g.board
@@ -641,7 +635,7 @@ export function useUtilityTools(
           },
           [result.root],
         )
-        if (!creationToolStaysArmed(g.tool)) editor.set({ tool: 'select' })
+        if (!creationToolStaysArmed(g.tool, interfacePreference.getSnapshot().uiMode)) editor.set({ tool: 'select' })
         setPreview(null)
         if (committed.status === 'committed' && g.tool in boardToolNames)
           onBoardPlaced?.({ tool: g.tool as BoardTool, created: result })
@@ -724,6 +718,11 @@ export function useUtilityTools(
   })()
   const overlay = gestureOverlay || connectorPortOverlay ? <>{gestureOverlay}{connectorPortOverlay}</> : null
   const [pinDrag, setPinDrag] = useState<{ id: string; dx: number; dy: number } | null>(null)
+  const pinDragCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => {
+    pinDragCleanupRef.current?.()
+    pinDragCleanupRef.current = null
+  }, [])
   const pins = (
     <g data-testid="review-pins">
       {(editor.state.doc.reviews || [])
@@ -758,29 +757,39 @@ export function useUtilityTools(
                   moved = true
                   setPinDrag({ id: r.id, dx: sdx / zoom, dy: sdy / zoom })
                 }
-                const finish = (ev: PointerEvent, commit: boolean) => {
+                const detach = () => {
                   window.removeEventListener('pointermove', onMove)
                   window.removeEventListener('pointerup', onUp)
                   window.removeEventListener('pointercancel', onCancel)
+                  if (pinDragCleanupRef.current === detach) pinDragCleanupRef.current = null
+                }
+                const finish = (ev: PointerEvent, commit: boolean) => {
+                  detach()
                   setPinDrag(null)
                   if (moved && commit) {
                     const nextWorld = {
                       x: startWorld.x + (ev.clientX - startX) / zoom,
                       y: startWorld.y + (ev.clientY - startY) / zoom,
                     }
+                    const nextNodeId = hit(nextWorld, true) || undefined
                     editor.change('移动评论图钉', (doc) => {
                       const target = doc.reviews?.find(item => item.id === r.id)
                       if (!target) return
-                      target.position =
-                        target.nodeId && doc.nodes[target.nodeId]
-                          ? apply(inverse(worldMatrix(doc, target.nodeId)), nextWorld)
-                          : nextWorld
+                      if (nextNodeId && doc.nodes[nextNodeId]) {
+                        target.nodeId = nextNodeId
+                        target.position = apply(inverse(worldMatrix(doc, nextNodeId)), nextWorld)
+                      } else {
+                        delete target.nodeId
+                        target.position = nextWorld
+                      }
                     })
                   }
                   runUtilityAction(editor, CanvasAction.review, ActionSource.pointer, () => editor.set({ tool: r.kind === 'annotation' ? 'annotate' : 'comments', commentSelection: r.id, commentDraft: undefined }), true)
                 }
                 const onUp = (ev: PointerEvent) => finish(ev, true)
                 const onCancel = (ev: PointerEvent) => finish(ev, false)
+                pinDragCleanupRef.current?.()
+                pinDragCleanupRef.current = detach
                 window.addEventListener('pointermove', onMove)
                 window.addEventListener('pointerup', onUp)
                 window.addEventListener('pointercancel', onCancel)

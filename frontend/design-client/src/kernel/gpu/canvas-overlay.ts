@@ -19,8 +19,30 @@ export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; 
 const blue = srgbUnit(SELECTION_BLUE), sketchAccent = srgbUnit(SKETCH_SELECTION), handleBorder = srgbUnit(SKETCH_HANDLE_BORDER), white = [1, 1, 1, 1], spacingRed = srgbUnit(SPACING_RED),
   alignmentGuide = srgbUnit(ALIGNMENT_GUIDE), componentPurple = srgbUnit(COMPONENT_PURPLE), maskGreen = srgbUnit(MASK_OUTLINE_GREEN)
 
-export function translateOverlay(overlay: CanvasOverlay, offsets: Map<string, Point>): CanvasOverlay {
-  const offset = (owners?: string[]) => owners?.map(id=>offsets.get(id)).find(Boolean) || {x:0,y:0}
+type OverlayOffsetMap = ReadonlyMap<string, Point> | Readonly<Record<string, Point>>
+type OverlayMatrixMap = ReadonlyMap<string, Matrix> | Readonly<Record<string, Matrix>>
+
+function lookupOwner<T>(map: ReadonlyMap<string, T> | Readonly<Record<string, T>>, owners?: string[]): T | undefined {
+  if (!owners?.length) return undefined
+  if (map instanceof Map) {
+    for (const id of owners) {
+      const hit = map.get(id)
+      if (hit) return hit
+    }
+    return undefined
+  }
+  const record = map as Readonly<Record<string, T>>
+  for (const id of owners) {
+    if (Object.prototype.hasOwnProperty.call(record, id)) {
+      const hit = record[id]
+      if (hit) return hit
+    }
+  }
+  return undefined
+}
+
+export function translateOverlay(overlay: CanvasOverlay, offsets: OverlayOffsetMap): CanvasOverlay {
+  const offset = (owners?: string[]) => lookupOwner(offsets, owners) || {x:0,y:0}
   const delta=offset(overlay.selection?.owners)
   return { ...overlay, selection:overlay.selection?{...overlay.selection,
     corners:overlay.selection.corners.map(p=>({x:p.x+delta.x,y:p.y+delta.y})),
@@ -31,8 +53,8 @@ export function translateOverlay(overlay: CanvasOverlay, offsets: Map<string, Po
 
 /** Apply only chrome geometry to a completed native pose. Document textures
  * are re-rasterized, never warped to imitate affine sample quality. */
-export function transformOverlay(overlay: CanvasOverlay, matrices: ReadonlyMap<string, Matrix>): CanvasOverlay {
-  const matrix = (owners?: string[]) => owners?.map(id => matrices.get(id)).find(Boolean)
+export function transformOverlay(overlay: CanvasOverlay, matrices: OverlayMatrixMap): CanvasOverlay {
+  const matrix = (owners?: string[]) => lookupOwner(matrices, owners)
   const selection = matrix(overlay.selection?.owners)
   const nextCorners = overlay.selection && selection
     ? overlay.selection.corners.map(point => apply(selection, point))
@@ -247,33 +269,71 @@ export function crispSegmentPath(a: Point, b: Point, view: { x: number; y: numbe
   return `M${local[0].x} ${local[0].y} L${local[1].x} ${local[1].y} L${local[2].x} ${local[2].y} L${local[3].x} ${local[3].y} Z`
 }
 
-/** Chrome is projected with the exact camera used to composite document
- * pixels. It never enters the retained document backbuffer or export data. */
-export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, width: number, height: number) {
-  const values: number[] = []
-  const quad = (points: Point[], color: number[], edge?: { distance: number; halfWidth: number }) => {
-    for (const index of [0, 1, 2, 0, 2, 3]) values.push(points[index].x, points[index].y, ...color,
-      edge ? (index < 2 ? edge.distance : -edge.distance) : 0, edge?.halfWidth ?? -1)
+const QUAD_INDICES = [0, 1, 2, 0, 2, 3] as const
+
+interface VertexSink {
+  buf: Float32Array<ArrayBuffer>
+  len: number
+}
+
+function appendVertex(sink: VertexSink, x: number, y: number, r: number, g: number, b: number, a: number, e0: number, e1: number) {
+  const at = sink.len
+  if (at + 8 > sink.buf.length) {
+    const next = new Float32Array(Math.max(sink.buf.length * 2, 1024))
+    next.set(sink.buf)
+    sink.buf = next
   }
-  const line = (a: Point, b: Point, stroke: number, color: number[]) => {
+  const out = sink.buf
+  out[at] = x
+  out[at + 1] = y
+  out[at + 2] = r
+  out[at + 3] = g
+  out[at + 4] = b
+  out[at + 5] = a
+  out[at + 6] = e0
+  out[at + 7] = e1
+  sink.len = at + 8
+}
+
+function writeOverlayVertices(sink: VertexSink, overlay: CanvasOverlay, view: CanvasCamera, width: number, height: number) {
+  sink.len = 0
+  const quad = (points: readonly Point[], color: readonly number[], dist = 0, halfWidth = -1) => {
+    const r = color[0], g = color[1], b = color[2], a = color[3]
+    for (let k = 0; k < 6; k++) {
+      const index = QUAD_INDICES[k]
+      const pt = points[index]
+      appendVertex(sink, pt.x, pt.y, r, g, b, a, halfWidth >= 0 ? (index < 2 ? dist : -dist) : 0, halfWidth)
+    }
+  }
+  const line = (a: Point, b: Point, stroke: number, color: readonly number[]) => {
     const length = Math.hypot(b.x - a.x, b.y - a.y)
     if (!length) return
     const distance = stroke / 2 + 1
-    const x = (a.y - b.y) / length * distance, y = (b.x - a.x) / length * distance
-    quad([{ x: a.x + x, y: a.y + y }, { x: b.x + x, y: b.y + y }, { x: b.x - x, y: b.y - y }, { x: a.x - x, y: a.y - y }], color, { distance, halfWidth: stroke / 2 })
+    const nx = (a.y - b.y) / length * distance, ny = (b.x - a.x) / length * distance
+    const x0 = a.x + nx, y0 = a.y + ny
+    const x1 = b.x + nx, y1 = b.y + ny
+    const x2 = b.x - nx, y2 = b.y - ny
+    const x3 = a.x - nx, y3 = a.y - ny
+    const r = color[0], g = color[1], bl = color[2], al = color[3], hw = stroke / 2
+    appendVertex(sink, x0, y0, r, g, bl, al, distance, hw)
+    appendVertex(sink, x1, y1, r, g, bl, al, distance, hw)
+    appendVertex(sink, x2, y2, r, g, bl, al, -distance, hw)
+    appendVertex(sink, x0, y0, r, g, bl, al, distance, hw)
+    appendVertex(sink, x2, y2, r, g, bl, al, -distance, hw)
+    appendVertex(sink, x3, y3, r, g, bl, al, -distance, hw)
   }
-  const solidLine = (a: Point, b: Point, stroke: number, color: number[]) => {
+  const solidLine = (a: Point, b: Point, stroke: number, color: readonly number[]) => {
     const clipped = clipSegmentToViewport(a, b, width, height, Math.max(16, stroke * 4))
     if (!clipped) return
     const points = crispStrokeQuad(clipped.a, clipped.b, stroke)
     if (points) quad(points, color)
   }
-  const clippedLine = (a: Point, b: Point, stroke: number, color: number[]) => {
+  const clippedLine = (a: Point, b: Point, stroke: number, color: readonly number[]) => {
     const clipped = clipSegmentToViewport(a, b, width, height, Math.max(16, stroke * 4))
     if (!clipped) return
     line(clipped.a, clipped.b, stroke, color)
   }
-  const dashedSegment = (a: Point, b: Point, period: number, dash: number, stroke: number, color: number[], solid: boolean) => {
+  const dashedSegment = (a: Point, b: Point, period: number, dash: number, stroke: number, color: readonly number[], solid: boolean) => {
     const length = Math.hypot(b.x - a.x, b.y - a.y)
     if (!(length > 1e-6)) return
     const clipped = clipSegmentToViewport(a, b, width, height, Math.max(16, period * 2))
@@ -295,22 +355,28 @@ export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, widt
       )
     }
   }
-  const disc = (center: Point, radius: number, color: number[]) => {
+  const disc = (center: Point, radius: number, color: readonly number[]) => {
     if (!(radius > 0)) return
     const steps = 16
+    const r = color[0], g = color[1], bl = color[2], al = color[3]
     for (let i = 0; i < steps; i++) {
       const a0 = (i / steps) * Math.PI * 2, a1 = ((i + 1) / steps) * Math.PI * 2
-      const p0 = { x: center.x + Math.cos(a0) * radius, y: center.y + Math.sin(a0) * radius }
-      const p1 = { x: center.x + Math.cos(a1) * radius, y: center.y + Math.sin(a1) * radius }
-      for (const point of [center, p0, p1]) values.push(point.x, point.y, color[0], color[1], color[2], color[3], 0, -1)
+      appendVertex(sink, center.x, center.y, r, g, bl, al, 0, -1)
+      appendVertex(sink, center.x + Math.cos(a0) * radius, center.y + Math.sin(a0) * radius, r, g, bl, al, 0, -1)
+      appendVertex(sink, center.x + Math.cos(a1) * radius, center.y + Math.sin(a1) * radius, r, g, bl, al, 0, -1)
     }
   }
   if (overlay.pixelGrid && view.zoom >= 4) {
     const color = [91 / 255 * .16, 88 / 255 * .16, 114 / 255 * .16, .16]
-    for (let x = view.x - Math.floor(view.x / view.zoom) * view.zoom; x <= width; x += view.zoom)
-      line({ x, y: 0 }, { x, y: height }, 1, color)
-    for (let y = view.y - Math.floor(view.y / view.zoom) * view.zoom; y <= height; y += view.zoom)
-      line({ x: 0, y }, { x: width, y }, 1, color)
+    const pA = { x: 0, y: 0 }, pB = { x: 0, y: 0 }
+    for (let x = view.x - Math.floor(view.x / view.zoom) * view.zoom; x <= width; x += view.zoom) {
+      pA.x = x; pA.y = 0; pB.x = x; pB.y = height
+      line(pA, pB, 1, color)
+    }
+    for (let y = view.y - Math.floor(view.y / view.zoom) * view.zoom; y <= height; y += view.zoom) {
+      pA.x = 0; pA.y = y; pB.x = width; pB.y = y
+      line(pA, pB, 1, color)
+    }
   }
   if (overlay.selection) {
     const points = overlay.selection.corners.map(p => ({ x: p.x * view.zoom + view.x, y: p.y * view.zoom + view.y }))
@@ -347,9 +413,12 @@ export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, widt
       if (width > 0 && height > 0 && (point.x < -half - 8 || point.x > width + half + 8 || point.y < -half - 8 || point.y > height + half + 8)) continue
       const unit = (p: Point) => { const length = Math.hypot(p.x-point.x,p.y-point.y); return length > 1e-10 ? {x:(p.x-point.x)/length,y:(p.y-point.y)/length} : undefined }
       const u = unit(next) || {x:1,y:0}, v = unit(previous) || {x:-u.y,y:u.x}
-      const square = (r: number) => [[-r,-r],[r,-r],[r,r],[-r,r]].map(([x,y]) => ({
-        x: point.x + u.x * x + v.x * y,
-        y: point.y + u.y * x + v.y * y }))
+      const square = (r: number) => [
+        { x: point.x - u.x * r - v.x * r, y: point.y - u.y * r - v.y * r },
+        { x: point.x + u.x * r - v.x * r, y: point.y + u.y * r - v.y * r },
+        { x: point.x + u.x * r + v.x * r, y: point.y + u.y * r + v.y * r },
+        { x: point.x - u.x * r + v.x * r, y: point.y - u.y * r + v.y * r },
+      ]
       quad(square(half), handleStroke); quad(square(half - 1), white)
     }
   }
@@ -373,13 +442,24 @@ export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, widt
     solidLine({x:a.x*view.zoom+view.x,y:a.y*view.zoom+view.y},
       {x:b.x*view.zoom+view.x,y:b.y*view.zoom+view.y},1,alignmentGuide)
   }
-  return new Float32Array(values)
+}
+
+/** Chrome is projected with the exact camera used to composite document
+ * pixels. It never enters the retained document backbuffer or export data. */
+export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, width: number, height: number) {
+  const sink: VertexSink = { buf: new Float32Array(256), len: 0 }
+  writeOverlayVertices(sink, overlay, view, width, height)
+  return sink.buf.slice(0, sink.len)
 }
 
 export class CanvasOverlayRenderer {
   private labels?: CanvasLabels
   private pipeline: GPURenderPipeline
   private uniform: GPUBuffer
+  private uniformData = new Float32Array(4)
+  private lastWidth = -1
+  private lastHeight = -1
+  private vertexSink: VertexSink = { buf: new Float32Array(1024), len: 0 }
   private vertices: GPUBuffer
   private bind: GPUBindGroup
   constructor(private device: GPUDevice, private format: GPUTextureFormat) {
@@ -405,8 +485,16 @@ struct V { @builtin(position) position: vec4<f32>, @location(0) color: vec4<f32>
     this.bind = device.createBindGroup({ layout: this.pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.uniform } }] })
   }
   draw(encoder: GPUCommandEncoder, target: GPUTexture, overlay: CanvasOverlay, view: CanvasCamera, width: number, height: number, dpr: number) {
-    const vertices = overlayVertices(overlay, view, width, height)
-    if (vertices.length) {
+    writeOverlayVertices(this.vertexSink, overlay, view, width, height)
+    const vertexCount = this.vertexSink.len
+    const vertices = vertexCount ? this.vertexSink.buf.subarray(0, vertexCount) : undefined
+    let labelDraws = 0
+    if (overlay.labels?.length) {
+      this.labels ??= new CanvasLabels(this.device, this.format)
+      labelDraws = this.labels.prepare(overlay.labels, view, width, height, dpr)
+    }
+    if (!vertices && !labelDraws) return
+    if (vertices) {
       if (vertices.byteLength > this.vertices.size) {
         let next = Math.max(this.vertices.size * 2, 65536 * 32)
         while (next < vertices.byteLength) next *= 2
@@ -418,13 +506,24 @@ struct V { @builtin(position) position: vec4<f32>, @location(0) color: vec4<f32>
         this.vertices.destroy()
         this.vertices = this.device.createBuffer({ size: next, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
       }
-      this.device.queue.writeBuffer(this.vertices, 0, vertices as Float32Array<ArrayBuffer>)
-      this.device.queue.writeBuffer(this.uniform, 0, new Float32Array([width, height, 0, 0]))
-      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.createView(), loadOp: 'load', storeOp: 'store' }] })
-      pass.setPipeline(this.pipeline); pass.setBindGroup(0, this.bind); pass.setVertexBuffer(0, this.vertices)
-      pass.draw(vertices.length / 8); pass.end()
+      this.device.queue.writeBuffer(this.vertices, 0, vertices)
+      if (width !== this.lastWidth || height !== this.lastHeight) {
+        this.uniformData[0] = width
+        this.uniformData[1] = height
+        this.lastWidth = width
+        this.lastHeight = height
+        this.device.queue.writeBuffer(this.uniform, 0, this.uniformData)
+      }
     }
-    if (overlay.labels?.length) { this.labels ??= new CanvasLabels(this.device,this.format); this.labels.draw(encoder,target,overlay.labels,view,width,height,dpr) }
+    // Single TBDR render pass for both overlay geometry and labels: avoids a
+    // second full-screen loadOp:'load'/storeOp:'store' tile-memory round-trip.
+    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.createView(), loadOp: 'load', storeOp: 'store' }] })
+    if (vertices) {
+      pass.setPipeline(this.pipeline); pass.setBindGroup(0, this.bind); pass.setVertexBuffer(0, this.vertices)
+      pass.draw(vertexCount / 8)
+    }
+    if (labelDraws && this.labels) this.labels.encode(pass)
+    pass.end()
   }
   dispose() { this.uniform.destroy(); this.vertices.destroy(); this.labels?.dispose() }
   get residentBytes(){return this.uniform.size+this.vertices.size+(this.labels?.residentBytes||0)}

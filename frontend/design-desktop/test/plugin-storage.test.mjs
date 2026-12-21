@@ -108,6 +108,43 @@ function buildStoredZip(files) {
   return Buffer.concat([...locals, cdBuf, eocd])
 }
 
+test('registry writes are serialized/atomic and unexpected cleanup failures are reported', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-registry-'))
+  try {
+    const registryPath = path.join(root, 'registry.json')
+    const scopes = ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)]
+    const reported = []
+    let failPurge = false
+    const host = createPluginStorageHost({
+      folderScope: grant => grant,
+      registryPath,
+      reportError: operation => reported.push(operation),
+      async request(method, params) {
+        if (failPurge) throw Object.assign(new Error('backend unavailable'), { code: 'BACKEND_UNAVAILABLE' })
+        if (method === 'plugin.storage.read') return []
+        return null
+      },
+    })
+    host.begin({ folderGrant: scopes[0] })
+    host.begin({ folderGrant: scopes[1] })
+    host.begin({ folderGrant: scopes[2] })
+    // reconcile waits for the serialized registry queue and persists every scope.
+    await host.reconcileDeclaredScopes(scopes)
+    const saved = JSON.parse(await readFile(registryPath, 'utf8'))
+    assert.deepEqual(new Set(saved.known), new Set(scopes))
+    assert.deepEqual(new Set(saved.declared), new Set(scopes))
+    assert.equal(saved.known.length, 3)
+
+    // A failed scope purge reports through the host diagnostic channel but retries later.
+    assert.deepEqual(await host.reconcileDeclaredScopes([scopes[0], scopes[1]]), [scopes[2]])
+    failPurge = true
+    assert.deepEqual(await host.reconcileDeclaredScopes([scopes[0]]), [])
+    assert.ok(reported.includes('plugin-storage-reconcile'))
+    failPurge = false
+    assert.deepEqual(await host.reconcileDeclaredScopes([scopes[0]]), [scopes[1]])
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
 test('#2678 storage rejects archiveDigest, preserves scope across 1-byte archive upgrades, caps scopes, and purges uninstalled plugins', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-storage-2678-'))
   try {
@@ -190,6 +227,73 @@ test('#2678 storage rejects archiveDigest, preserves scope across 1-byte archive
     await host.call(lease4, { kind: 'set', key: key('fresh'), value: { kind: 'json', json: '1' } })
     host.end(lease4)
     assert.equal(store.get('4'.repeat(64)).size, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('#4597 LRU-evicts inactive ad-hoc plugin storage scopes past capacity while preserving declared plugins and bounded quota', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-storage-4597-'))
+  try {
+    const store = new Map()
+    const registryPath = path.join(root, 'plugin-storage-scopes.json')
+    const scopeOf = index => index.toString(16).padStart(64, '0')
+    const host = createPluginStorageHost({
+      folderScope: grant => grant,
+      registryPath: () => registryPath,
+      maxScopes: 3,
+      async request(method, params) {
+        const bucket = store.get(params.scope) ?? new Map()
+        store.set(params.scope, bucket)
+        if (method === 'plugin.storage.read' && params.operation.kind === 'keys') return [...bucket.keys()]
+        if (method === 'plugin.storage.read' && params.operation.kind === 'get') return bucket.get(params.operation.key) ?? null
+        if (method === 'plugin.storage.write' && params.operation.kind === 'set') {
+          bucket.set(params.operation.key, params.operation.value)
+          return null
+        }
+        if (method === 'plugin.storage.write' && params.operation.kind === 'delete') {
+          bucket.delete(params.operation.key)
+          return null
+        }
+        return null
+      },
+    })
+
+    // Pin scope 1 as an installed declared plugin; scopes 2..6 are ad-hoc folder plugins.
+    const declared = scopeOf(1)
+    await host.reconcileDeclaredScopes([declared])
+    const declaredLease = host.begin({ folderGrant: declared })
+    await host.call(declaredLease, { kind: 'set', key: key('pin'), value: { kind: 'json', json: '"installed"' } })
+    host.end(declaredLease)
+
+    // Load 5 consecutive ad-hoc plugins (well past maxScopes = 3): none fail with PLUGIN_STORAGE_LIMIT.
+    for (let i = 2; i <= 6; i++) {
+      const scope = scopeOf(i)
+      const lease = host.begin({ folderGrant: scope })
+      await host.call(lease, { kind: 'set', key: key('n'), value: { kind: 'json', json: String(i) } })
+      host.end(lease)
+    }
+
+    // Wait for serialized registry persistence & evicted SQLite cleanup via a reconcile check.
+    await host.reconcileDeclaredScopes([declared])
+    const saved = JSON.parse(await readFile(registryPath, 'utf8'))
+    assert.equal(saved.known.length, 3)
+    assert.ok(saved.known.includes(declared))
+    assert.ok(saved.known.includes(scopeOf(5)))
+    assert.ok(saved.known.includes(scopeOf(6)))
+    // Installed plugin's storage survived intact; evicted ad-hoc scopes (2, 3, 4) were purged from SQLite.
+    assert.equal(store.get(declared).size, 1)
+    assert.equal(store.get(scopeOf(2)).size, 0)
+    assert.equal(store.get(scopeOf(3)).size, 0)
+    assert.equal(store.get(scopeOf(4)).size, 0)
+    assert.equal(store.get(scopeOf(5)).size, 1)
+    assert.equal(store.get(scopeOf(6)).size, 1)
+
+    // Reopening a previously evicted ad-hoc scope succeeds cleanly with fresh empty storage.
+    const reopen = host.begin({ folderGrant: scopeOf(2) })
+    assert.deepEqual(await host.call(reopen, { kind: 'keys' }), [])
+    host.end(reopen)
+    await host.reconcileDeclaredScopes([declared])
   } finally {
     await rm(root, { recursive: true, force: true })
   }

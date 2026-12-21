@@ -8,6 +8,7 @@ export type OperationStatus =
   | { key: 'imageImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed'; error: string }
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
   | { key: 'emptyClipboard' }
+  | { key: 'sizingSetToFixed'; axis: 'width' | 'height'; layerName: string }
 export type MessagePresentation = Readonly<{ raw: string; status: OperationStatus }>
 /** Only explicitly tagged producers localize; arbitrary text is never interpreted. */
 export function operationStatusText(raw: string, presentation: MessagePresentation | undefined, locale: InterfaceLocale): string {
@@ -15,6 +16,7 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
   const status = presentation.status
   switch (status?.key) {
     case 'emptyClipboard': return 'The clipboard has no layers, images, or text to paste'
+    case 'sizingSetToFixed': return `${status.axis === 'width' ? 'Width' : 'Height'} set to Fixed for ${status.layerName}`
     case 'exportPreviewGenerating': return 'Generating export preview…'
     case 'exportFileReady': return 'Export file ready'
     case 'figExportGenerating': return 'Generating native .fig archive…'

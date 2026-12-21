@@ -1,6 +1,6 @@
 //! Hardware SIMD byte scanners & codecs (C11 NEON/AVX2/SSE2 + WASM `simd128`),
 //! C++17 multi-architecture SIMD pixel/compositing/color-matrix kernels,
-//! C11 hardware SHA-256 (ARMv8 Crypto / x86_64 SHA-NI), cross-platform `mmap` /
+//! C11 hardware SHA-1/SHA-256 (ARMv8 Crypto / x86_64 SHA extensions), cross-platform `mmap` /
 //! Win32 shared-memory frame slots, in-process macOS CoreText C ABI & Windows
 //! DirectWrite C++17 COM glyph outline bridges, macOS libcompression LZ4 blocks,
 //! and audited read-only file mapping. All `unsafe` FFI boundaries are confined
@@ -9,20 +9,37 @@
 
 pub mod android_font;
 pub mod apple_iosurface;
+pub mod bilinear_tint_simd;
+pub mod box_blur_simd;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cpu_features;
 pub mod float16_simd;
 pub mod gpu_buffer_simd;
 pub mod gpu_frame_slots;
+pub mod image_mipmap_simd;
 pub mod pixel_simd;
 pub mod platform_shm;
+pub mod png_filter_simd;
 pub mod preview_q12;
+pub mod scanline_simd;
+pub mod sha1_hw;
 pub mod sha256_hw;
 pub mod spatial_simd;
+pub mod surface_ops_simd;
+pub mod vector_color_simd;
 
 pub use android_font::android_match_system_font_file;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use apple_iosurface::AppleIoSurfaceSlot;
+pub use bilinear_tint_simd::{
+    BilinearRowCoords, BilinearRowSource, apply_tint_pixels, bilinear_certified_rgba,
+    bilinear_row_certified, scalar_apply_tint_pixels, scalar_bilinear_certified_rgba,
+};
+pub use box_blur_simd::{
+    box_blur_exact_rgba_f32, box_blur_exact_rgba_flat, premultiplied_srgb8_to_f32,
+    premultiplied_srgb8_to_pixels, scalar_box_blur_exact_rgba_f32,
+    scalar_premultiplied_srgb8_to_f32,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use cpu_features::{CpuFeatures, SimdBackend};
 pub use float16_simd::{decode_f16, decode_f16_into, encode_f16, encode_f16_into};
@@ -49,6 +66,16 @@ pub use pixel_simd::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform_shm::MappedFrameBuffer;
 pub use platform_shm::{host_perf_core_count, os_page_size};
+pub use png_filter_simd::{
+    f32_unit_exponent_bounds, png_unfilter_rows, scalar_f32_unit_exponent_bounds,
+    scalar_png_unfilter_rows,
+};
+pub use scanline_simd::{
+    box_blur_exact_alpha_line, box_blur_exact_rgba_line, exact_line_by_exponents,
+    fill_opaque_solid_masked, scalar_box_blur_exact_line, scalar_exact_line_by_exponents,
+    scalar_fill_opaque_solid_masked, scalar_shade_solid_normal_masked, shade_solid_normal_masked,
+};
+pub use sha1_hw::{scalar_sha1_digest, sha1_digest, sha1_hex, sha1_hw_supported};
 pub use sha256_hw::{
     Sha256Stream, digest32_to_hex, sha256_digest, sha256_hex, sha256_hw_supported,
 };
@@ -57,6 +84,26 @@ pub use sha256_hw::{legacy_sha256_digest, legacy_sha256_hex};
 pub use spatial_simd::{
     morton_encode_2d_batch, scalar_aabb_intersect_soa, scalar_morton_encode_2d_batch,
     scalar_morton_encode_2d_u32, simd_aabb_intersect_soa,
+};
+pub use surface_ops_simd::{
+    dct8x8_quantize_zigzag_f64, rgb24_block_is_flat, rgb24_fill_block,
+    scalar_dct8x8_quantize_zigzag_f64, scalar_rgb24_block_is_flat, scalar_shadow_alpha_tint_row,
+    scalar_surface_alpha_all_finite, shadow_alpha_tint_row, surface_alpha_all_finite,
+};
+pub use vector_color_simd::{
+    Phase2SimdTier, affine_bounds, affine_bounds_f64, affine_transform_points,
+    affine_transform_points_f64, affine_transform_points_in_place,
+    affine_transform_points_in_place_f64, eval_cubic_batch_f64, phase2_simd_tier,
+    premultiplied_srgb8_batch, premultiplied_srgb8_pixels, scalar_affine_bounds_f64,
+    scalar_affine_transform_points_f64, scalar_eval_cubic_batch_f64,
+    scalar_premultiplied_srgb8_batch, scalar_sdr_storage_encode_f32x4,
+    scalar_transpose_gather_alpha, scalar_transpose_gather_rgba, scalar_transpose_scatter_alpha,
+    scalar_transpose_scatter_rgba, sdr_storage_encode_f32x4, sdr_storage_encode_in_place_f32x4,
+    sdr_storage_encode_pixels, transpose_gather_alpha, transpose_gather_pixels_alpha,
+    transpose_gather_pixels_rgba, transpose_gather_rgba, transpose_gather_row_slices_alpha,
+    transpose_gather_row_slices_rgba, transpose_scatter_alpha, transpose_scatter_pixels_alpha,
+    transpose_scatter_pixels_rgba, transpose_scatter_rgba, transpose_scatter_row_slices_alpha,
+    transpose_scatter_row_slices_rgba,
 };
 
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -68,6 +115,15 @@ pub fn scalar_json_plain_ascii_prefix(bytes: &[u8]) -> usize {
     bytes
         .iter()
         .position(|b| *b < 0x20 || *b >= 0x80 || matches!(*b, b'"' | b'\\'))
+        .unwrap_or(bytes.len())
+}
+
+/// Scalar reference scanner for leading JSON whitespace (` `, `\t`, `\n`, `\r`).
+#[inline]
+pub fn scalar_json_whitespace_prefix(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .position(|b| !matches!(*b, b' ' | b'\t' | b'\n' | b'\r'))
         .unwrap_or(bytes.len())
 }
 
@@ -216,6 +272,7 @@ pub fn scalar_rgba8_is_fully_opaque(rgba: &[u8]) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
     fn futureox_simd_json_plain_ascii_prefix(buf: *const u8, len: usize) -> usize;
+    fn futureox_simd_json_whitespace_prefix(buf: *const u8, len: usize) -> usize;
     fn futureox_simd_base64_decoded_len(buf: *const u8, len: usize) -> i64;
     fn futureox_simd_base64_decode(
         src: *const u8,
@@ -472,6 +529,31 @@ pub fn json_plain_ascii_prefix(bytes: &[u8]) -> usize {
     scalar_json_plain_ascii_prefix(bytes)
 }
 
+/// Returns the length of the leading JSON whitespace run (` `, `\t`, `\n`, `\r`).
+/// Accelerated by native C11 NEON/AVX2/SSE2 loops with a scalar oracle fallback.
+#[inline]
+pub fn json_whitespace_prefix(bytes: &[u8]) -> usize {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if bytes.len() >= 16 {
+            // Most calls see a token or a single separator in a large
+            // buffer. Keep both cases inline even when the buffer is long.
+            if !matches!(bytes[0], b' ' | b'\t' | b'\n' | b'\r') {
+                return 0;
+            }
+            if !matches!(bytes[1], b' ' | b'\t' | b'\n' | b'\r') {
+                return 1;
+            }
+            // SAFETY: `bytes.as_ptr()` is valid for `bytes.len()` reads and the C
+            // function does not retain the pointer or read past `len`.
+            let count =
+                unsafe { futureox_simd_json_whitespace_prefix(bytes.as_ptr(), bytes.len()) };
+            return count.min(bytes.len());
+        }
+    }
+    scalar_json_whitespace_prefix(bytes)
+}
+
 /// Validates canonical Base64 bytes (including non-zero pad bit rejection) and
 /// returns the exact decoded byte length.
 #[inline]
@@ -516,8 +598,10 @@ pub fn canonical_base64_decode_slice(src: &[u8], dst: &mut [u8]) -> Option<usize
     scalar_canonical_base64_decode_slice(src, dst)
 }
 
-/// Allocates and decodes canonical padded Base64 in a single SIMD pass.
-pub fn canonical_base64_decode(src: &[u8]) -> Option<Vec<u8>> {
+/// Appends canonical padded Base64 decoding to `dst`, filling spare capacity
+/// directly instead of zero-initializing the destination first. On failure
+/// `dst` is left unchanged.
+pub fn canonical_base64_decode_append(src: &[u8], dst: &mut Vec<u8>) -> Option<usize> {
     let len = src.len();
     if len < 4 || len % 4 != 0 {
         return None;
@@ -528,10 +612,42 @@ pub fn canonical_base64_decode(src: &[u8]) -> Option<Vec<u8>> {
         0
     };
     let expected = (len / 4) * 3 - pad;
-    let mut out = vec![0_u8; expected];
-    let written = canonical_base64_decode_slice(src, &mut out)?;
-    debug_assert_eq!(written, expected);
-    out.truncate(written);
+    let base = dst.len();
+    let target = base.checked_add(expected)?;
+    dst.try_reserve(expected).ok()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if len >= 16 {
+            // SAFETY: `src` has `len` readable bytes; `dst` has at least
+            // `expected` spare bytes at `base`. The C decoder writes at most
+            // `expected` bytes and the length is published only after it
+            // reports a complete canonical decode.
+            let written = unsafe {
+                futureox_simd_base64_decode(src.as_ptr(), len, dst.as_mut_ptr().add(base), expected)
+            };
+            if usize::try_from(written).ok() != Some(expected) {
+                return None;
+            }
+            unsafe {
+                dst.set_len(target);
+            }
+            return Some(expected);
+        }
+    }
+    dst.resize(target, 0);
+    match canonical_base64_decode_slice(src, &mut dst[base..]) {
+        Some(written) if written == expected => Some(written),
+        _ => {
+            dst.truncate(base);
+            None
+        }
+    }
+}
+
+/// Allocates and decodes canonical padded Base64 in a single SIMD pass.
+pub fn canonical_base64_decode(src: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    canonical_base64_decode_append(src, &mut out)?;
     Some(out)
 }
 
@@ -564,14 +680,52 @@ pub fn base64_encode_slice(src: &[u8], dst: &mut [u8]) -> Option<usize> {
     scalar_base64_encode_slice(src, dst)
 }
 
+/// Appends standard padded Base64 for `src` to `dst`, filling spare capacity
+/// directly on native SIMD lengths. On failure `dst` is left unchanged.
+pub fn base64_encode_append(src: &[u8], dst: &mut Vec<u8>) -> Option<usize> {
+    let needed = base64_encoded_len(src.len())?;
+    if needed == 0 {
+        return Some(0);
+    }
+    let base = dst.len();
+    let target = base.checked_add(needed)?;
+    dst.try_reserve(needed).ok()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if src.len() >= 24 {
+            // SAFETY: `src` has `src.len()` readable bytes and `dst` has at
+            // least `needed` spare bytes at `base`. The C encoder writes
+            // exactly `needed` bytes and reports that count before `set_len`.
+            let written = unsafe {
+                futureox_simd_base64_encode(src.as_ptr(), src.len(), dst.as_mut_ptr().add(base))
+            };
+            if written != needed {
+                return None;
+            }
+            unsafe {
+                dst.set_len(target);
+            }
+            return Some(needed);
+        }
+    }
+    dst.resize(target, 0);
+    match base64_encode_slice(src, &mut dst[base..]) {
+        Some(written) if written == needed => Some(written),
+        _ => {
+            dst.truncate(base);
+            None
+        }
+    }
+}
+
 /// Allocates and encodes `src` as standard padded Base64 using hardware SIMD.
 pub fn base64_encode(src: &[u8]) -> String {
-    let needed = base64_encoded_len(src.len()).expect("Base64 encoded length overflow");
-    let mut out = vec![0_u8; needed];
-    let written = base64_encode_slice(src, &mut out).expect("exact preallocated Base64 buffer");
-    out.truncate(written);
-    // All 64 Base64 alphabet bytes and '=' are 7-bit ASCII, validated here without unsafe.
-    String::from_utf8(out).expect("Base64 alphabet is valid UTF-8")
+    let mut out = Vec::new();
+    base64_encode_append(src, &mut out).expect("exact preallocated Base64 buffer");
+    debug_assert!(out.is_ascii());
+    // SAFETY: both encoder paths emit only the standard Base64 alphabet and
+    // '=' (7-bit ASCII); `debug_assert!` verifies this in checked builds.
+    unsafe { String::from_utf8_unchecked(out) }
 }
 
 /// Returns `true` iff `rgba.len() % 4 == 0` and every pixel's alpha channel is `0xFF`.
@@ -807,8 +961,14 @@ mod macos_coretext {
     use super::OutlineSegment;
     use super::outline_abi::{RawOutlineCmd, with_scratch};
     use std::ffi::{CString, c_char};
+    use std::path::PathBuf;
 
     unsafe extern "C" {
+        fn futureox_macos_match_system_font(
+            name_utf8: *const c_char,
+            out_path: *mut c_char,
+            out_path_cap: usize,
+        ) -> usize;
         fn futureox_macos_pingfang_available() -> i32;
         fn futureox_macos_pingfang_outline(
             display: i32,
@@ -832,6 +992,28 @@ mod macos_coretext {
     pub fn available() -> bool {
         // SAFETY: Thread-safe `pthread_once` CoreText probe with no pointer arguments.
         unsafe { futureox_macos_pingfang_available() != 0 }
+    }
+
+    pub fn match_system_font_file(name: &str) -> Option<PathBuf> {
+        if name.is_empty() || name.len() >= 128 {
+            return None;
+        }
+        let c_name = CString::new(name).ok()?;
+        let mut buffer = [0_u8; 1024];
+        // SAFETY: `c_name` is NUL-terminated, `buffer` has 1024 writable bytes,
+        // and CoreText copies a NUL-terminated absolute path or returns 0.
+        let written = unsafe {
+            futureox_macos_match_system_font(
+                c_name.as_ptr(),
+                buffer.as_mut_ptr().cast::<c_char>(),
+                buffer.len(),
+            )
+        };
+        if written == 0 || written >= buffer.len() {
+            return None;
+        }
+        let path = PathBuf::from(std::str::from_utf8(&buffer[..written]).ok()?);
+        path.is_absolute().then_some(path)
     }
 
     pub fn outline(
@@ -890,8 +1072,14 @@ mod windows_dwrite {
     use super::OutlineSegment;
     use super::outline_abi::{RawOutlineCmd, with_scratch};
     use std::ffi::{CString, c_char};
+    use std::path::PathBuf;
 
     unsafe extern "C" {
+        fn futureox_windows_match_system_font(
+            name_utf8: *const c_char,
+            out_path: *mut c_char,
+            out_path_cap: usize,
+        ) -> usize;
         fn futureox_windows_dwrite_available() -> i32;
         fn futureox_windows_system_font_outline(
             name_utf8: *const c_char,
@@ -907,6 +1095,28 @@ mod windows_dwrite {
     pub fn available() -> bool {
         // SAFETY: Thread-safe `InitOnceExecuteOnce` DirectWrite probe with no pointer arguments.
         unsafe { futureox_windows_dwrite_available() != 0 }
+    }
+
+    pub fn match_system_font_file(name: &str) -> Option<PathBuf> {
+        if name.is_empty() || name.len() >= 128 {
+            return None;
+        }
+        let c_name = CString::new(name).ok()?;
+        let mut buffer = [0_u8; 1024];
+        // SAFETY: `c_name` is NUL-terminated, `buffer` has 1024 writable bytes,
+        // and DirectWrite copies a NUL-terminated path or returns 0.
+        let written = unsafe {
+            futureox_windows_match_system_font(
+                c_name.as_ptr(),
+                buffer.as_mut_ptr().cast::<c_char>(),
+                buffer.len(),
+            )
+        };
+        if written == 0 || written >= buffer.len() {
+            return None;
+        }
+        let path = PathBuf::from(std::str::from_utf8(&buffer[..written]).ok()?);
+        path.is_absolute().then_some(path)
     }
 
     pub fn system_font_outline(
@@ -1042,6 +1252,67 @@ pub fn native_system_font_outline(
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub fn macos_match_system_font_file(name: &str) -> Option<std::path::PathBuf> {
+    macos_coretext::match_system_font_file(name)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+pub fn macos_match_system_font_file(_name: &str) -> Option<std::path::PathBuf> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn windows_match_system_font_file(name: &str) -> Option<std::path::PathBuf> {
+    windows_dwrite::match_system_font_file(name)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn windows_match_system_font_file(_name: &str) -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Native host font-file matching: CoreText on macOS/iOS, DirectWrite on
+/// Windows, fontconfig on Linux, and NDK `AFontMatcher` on Android. Returns a
+/// file path (plus TTC index where the platform reports one) for a family or
+/// PostScript name. The kernel still verifies path ownership, the OpenType
+/// name table and the selected face before installing the font.
+pub fn native_match_system_font_file(
+    name: &str,
+    weight: u16,
+    italic: bool,
+) -> Option<(std::path::PathBuf, u32)> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        let _ = (weight, italic);
+        macos_match_system_font_file(name).map(|path| (path, 0))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (weight, italic);
+        windows_match_system_font_file(name).map(|path| (path, 0))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        android_font::linux_match_system_font_file(name, weight, italic)
+    }
+    #[cfg(target_os = "android")]
+    {
+        android_font::android_match_system_font_file(name, weight, italic, "A")
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    {
+        let _ = (name, weight, italic);
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1069,6 +1340,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn simd_json_whitespace_matches_scalar_across_lengths_and_all_byte_values() {
+        let spaces = b" \t\n\r";
+        for len in [0_usize, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 129] {
+            let mut bytes: Vec<u8> = (0..len).map(|i| spaces[i % spaces.len()]).collect();
+            assert_eq!(json_whitespace_prefix(&bytes), len);
+            if len > 0 {
+                for pos in [0, len / 2, len - 1] {
+                    let mut edited = bytes.clone();
+                    for value in 0..=255_u8 {
+                        edited[pos] = value;
+                        let expected = scalar_json_whitespace_prefix(&edited);
+                        assert_eq!(
+                            json_whitespace_prefix(&edited),
+                            expected,
+                            "len={len} pos={pos} byte={value}"
+                        );
+                    }
+                }
+            }
+            // Stops immediately at each non-whitespace separator after a long run.
+            bytes.extend_from_slice(b"x");
+            assert_eq!(json_whitespace_prefix(&bytes), len);
         }
     }
 
@@ -1109,6 +1406,52 @@ mod tests {
             );
             assert_eq!(canonical_base64_decoded_len(case), None);
             assert_eq!(canonical_base64_decode(case), None);
+        }
+    }
+
+    #[test]
+    fn base64_append_helpers_preserve_prefix_and_leave_destination_unchanged_on_failure() {
+        let input: Vec<u8> = (0..4100).map(|i| ((i * 73 + 19) & 0xFF) as u8).collect();
+        for len in [0usize, 1, 2, 3, 12, 23, 24, 25, 47, 48, 49, 260, 1024, 4099] {
+            let src = &input[..len];
+            let expected = base64_encode(src);
+            for prefix in [&b""[..], b"x", b"{\"data\":\""] {
+                let mut out = prefix.to_vec();
+                assert_eq!(base64_encode_append(src, &mut out), Some(expected.len()));
+                assert_eq!(&out[..prefix.len()], prefix);
+                assert_eq!(
+                    String::from_utf8(out[prefix.len()..].to_vec()).as_deref(),
+                    Ok(expected.as_str())
+                );
+
+                let mut decoded = prefix.to_vec();
+                if len == 0 {
+                    assert_eq!(
+                        canonical_base64_decode_append(expected.as_bytes(), &mut decoded),
+                        None
+                    );
+                    assert_eq!(decoded, prefix);
+                } else {
+                    assert_eq!(
+                        canonical_base64_decode_append(expected.as_bytes(), &mut decoded),
+                        Some(len)
+                    );
+                    assert_eq!(&decoded[..prefix.len()], prefix);
+                    assert_eq!(&decoded[prefix.len()..], src);
+                }
+            }
+        }
+        for invalid in [
+            &b"AB=="[..],
+            b"AAB=",
+            b"TWFu\nWFu",
+            b"TWFu-WFu",
+            b"ABC",
+            b"",
+        ] {
+            let mut out = b"keep".to_vec();
+            assert_eq!(canonical_base64_decode_append(invalid, &mut out), None);
+            assert_eq!(out, b"keep");
         }
     }
 
@@ -1197,6 +1540,32 @@ mod tests {
     }
 
     #[test]
+    fn simd_byte_slices_accept_one_byte_offsets_without_alignment_preconditions() {
+        let mut raw = vec![0_u8; 512];
+        for offset in 1..4 {
+            let slice = &mut raw[offset..offset + 256];
+            for pixel in slice.chunks_exact_mut(4) {
+                pixel[..3].copy_from_slice(&[1, 2, 3]);
+                pixel[3] = 0xFF;
+            }
+            assert!(rgba8_is_fully_opaque(slice));
+            assert_eq!(
+                rgba8_is_fully_opaque(slice),
+                scalar_rgba8_is_fully_opaque(slice)
+            );
+            slice[255] = 0xFE;
+            assert!(!rgba8_is_fully_opaque(slice));
+
+            let src = &raw[offset..offset + 253];
+            let mut dst = vec![0.0_f32; src.len()];
+            crate::gpu_buffer_simd::unorm8_to_f32_slice(src, &mut dst);
+            for (actual, &byte) in dst.iter().zip(src) {
+                assert_eq!(actual.to_bits(), (f32::from(byte) / 255.0).to_bits());
+            }
+        }
+    }
+
+    #[test]
     fn simd_scanners_match_scalar_above_64_byte_unrolled_threshold() {
         let mut buf = vec![b'A'; 192];
         for pos in [0, 15, 16, 31, 32, 47, 48, 63, 64, 65, 127, 128, 191] {
@@ -1255,6 +1624,21 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn coretext_matches_installed_font_files_and_rejects_missing_names() {
+        let path = macos_match_system_font_file("Helvetica")
+            .expect("Helvetica should resolve to its CoreText font file");
+        assert!(path.is_absolute());
+        assert!(path.is_file());
+        assert!(path.extension().is_some());
+        assert!(macos_match_system_font_file("").is_none());
+        assert!(macos_match_system_font_file("Futureox Missing Font 7f3a").is_none());
+        let (native, index) = native_match_system_font_file("Helvetica", 400, false).unwrap();
+        assert_eq!(native, path);
+        assert_eq!(index, 0);
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn in_process_directwrite_extracts_valid_outlines_and_rejects_bad_units() {
@@ -1272,5 +1656,10 @@ mod tests {
             assert_eq!(segs, segs2);
             assert_eq!(adv, adv2);
         }
+        if let Some(path) = windows_match_system_font_file("Segoe UI") {
+            assert!(path.is_absolute());
+            assert!(path.is_file());
+        }
+        assert!(windows_match_system_font_file("Futureox Missing Font 7f3a").is_none());
     }
 }

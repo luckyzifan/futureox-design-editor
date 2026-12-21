@@ -1,0 +1,25 @@
+{
+  "compatibleVersion": 3,
+  "bundleVersion": 1,
+  "icon": "icon.png",
+  "identifier": "com.sketchapp.library-replacer",
+  "description": "Allows you to replace a library in a Sketch file",
+  "commands": [
+    {
+      "name": "Library Replacer",
+      "identifier": "replaceLibrary",
+      "script": "command.js"
+    }
+  ],
+  "menu": {
+    "isRoot": true,
+    "items": [
+      "replaceLibrary"
+    ]
+  },
+  "version": "1.0.3",
+  "name": "Library Replacer",
+  "disableCocoaScriptPreprocessor": true,
+  "appcast": "https://raw.githubusercontent.com/BohemianCoding/library-replacer-sketchplugin/master/.appcast.xml",
+  "author": "Sketch"
+}

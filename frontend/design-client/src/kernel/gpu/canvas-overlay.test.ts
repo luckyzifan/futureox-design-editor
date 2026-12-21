@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { ALIGNMENT_GUIDE, crispOutlinePath, crispSegmentPath, overlayVertices, translateOverlay } from './canvas-overlay'
+import { ALIGNMENT_GUIDE, crispOutlinePath, crispSegmentPath, overlayVertices, transformOverlay, translateOverlay } from './canvas-overlay'
 import { SELECTION_BLUE, srgbUnit } from '../../selection-blue'
 import { SPACING_RED } from '../../canvas-measurements'
 
@@ -168,4 +168,9 @@ test('pose offsets move the selection and its labels but not unrelated chrome',(
   expect(shifted.selection?.corners).toEqual([{x:101,y:-18}])
   expect(shifted.labels?.map(l=>l.anchor)).toEqual([{x:101,y:-18},{x:50,y:60}])
   expect(original.selection.corners).toEqual([{x:1,y:2}])
+  expect(translateOverlay(original, { moving: { x: 100, y: -20 } })).toEqual(shifted)
+  const transformed = transformOverlay(original, new Map([['moving', [1, 0, 0, 1, 12, -8]]]))
+  expect(transformOverlay(original, { moving: [1, 0, 0, 1, 12, -8] })).toEqual(transformed)
+  const protoProbe = { pixelGrid: false, selection: { corners: [{ x: 1, y: 2 }], handles: false, owners: ['toString'] } }
+  expect(translateOverlay(protoProbe, {}).selection?.corners).toEqual([{ x: 1, y: 2 }])
 })

@@ -9,7 +9,7 @@ import { applyExportPresetToNode, useExportPresets } from './export-presets'
 import {
   defaultLayerExportSetting,
   nextLayerExportSetting,
-  formatLayerExportStem,
+  formatLayerExportPath,
   fitSketchExport,
   readLayerExportOptions,
   readSketchExportSize,
@@ -73,6 +73,7 @@ import { commitPendingEdits } from './pending-edits'
 import { ColorSwatchPicker } from './ColorInput'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { desktopBridge } from './desktop'
+import { exportLeafName } from './export-names'
 import { revealSavedExport, saveMultipleExports, saveSingleExport } from './export-delivery'
 import {
   DEFAULT_JPEG_MATTE,
@@ -339,7 +340,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       // Ordinary sRGB uses the same explicit clip encoding as the top bar.
       // Wide-gamut, HDR and negative channels stay blocked until that choice
       // is made; the working space is not an implicit uint16 conversion.
-      const {exportImage,compatibleSketchSvg,layerExportTarget,rasterExportBounds,filename}=await import('./export')
+      const {exportImage,compatibleSketchSvg,layerExportTarget,rasterExportBounds}=await import('./export')
       const batch = settings.map((setting, i) => {
         const format = layerExportEncoder(setting.format, figmaMode)
         if (format === 'eps') throw new Error(SKETCH_EPS_REASON)
@@ -385,7 +386,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           document = { ...source, designSystem: { ...source.designSystem, sketchContainers: rest } }
         }
         const fitted = format === 'svg' || format === 'pdf-vector' ? target : fitSketchExport(target, size, remaining + pixels)
-        const effectiveJpegQuality = jpegQuality < 100 ? jpegQuality : rowOpts.jpegQuality
+        const effectiveJpegQuality = figmaMode ? jpegQuality : rowOpts.jpegQuality
         const rasterOpts = {
           jpegQuality: effectiveJpegQuality,
           jpegMatteColor,
@@ -403,13 +404,17 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           jpegQuality: format === 'jpeg' ? effectiveJpegQuality : undefined,
           svgIncludeId: format === 'svg' ? rowOpts.svgIncludeId : undefined,
           svgOutlineText: format === 'svg' ? rowOpts.svgOutlineText : undefined,
+          svgSimplifyStroke: format === 'svg' ? rowOpts.svgSimplifyStroke : undefined,
         }
         const rawAsset = format==='svg' && approximate
           ? compatibleSketchSvg(document,request.page,fitted,scale)
           : await exportImage(document, request.page, (customJpeg || customWebp) ? 'png' : format, scale, colorOutput, request.signal, fitted, runOptions)
         let blob = rawAsset.blob
         if (needsTranscode && (format === 'png' || format === 'jpeg' || format === 'webp')) {
-          const transcoded = await transcodePngBlob(rawAsset.blob, format, scale, rasterOpts)
+          const transcoded = await transcodePngBlob(rawAsset.blob, format, scale, {
+            ...rasterOpts,
+            colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+          })
           blob = transcoded.blob
           if (transcoded.usedLosslessFallback) webpFallback = true
         }
@@ -417,12 +422,12 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         if(!request.isCurrent())throw new Error('导出已取消：图层或文档已变化')
         const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
         const naming = size.unit === 'x' && !(figmaMode && (format === 'svg' || format === 'pdf-vector')) ? setting : { ...setting, scale: 1 }
-        const name=filename(formatLayerExportStem(layer.name,naming,affixMode))+'.'+(setting.format==='jpeg'?'jpg':setting.format==='pdf-vector'?'pdf':setting.format)
+        const name=formatLayerExportPath(layer.name,naming,affixMode)
         const url=URL.createObjectURL(blob);urls.current.push(url)
-        if(next.some(p=>p.name===name))throw new Error('导出设置生成了同名文件，请填写不同后缀')
+        if(next.some(p=>p.name.normalize('NFC').toLowerCase()===name.normalize('NFC').toLowerCase()))throw new Error('导出设置生成了同名文件，请填写不同后缀')
         next.push({name,url,blob,pdf:format==='pdf'||format==='pdf-vector',pdfVector:format==='pdf-vector'&&!rawAsset.fallback,tiff:format==='tiff',heic:format==='heic'})
         if(save === 'single'){
-          const saved = await saveSingleExport(name, blob, { title: en ? 'Export layer' : '导出图层', objectUrl: url })
+          const saved = await saveSingleExport(exportLeafName(name), blob, { title: en ? 'Export layer' : '导出图层', objectUrl: url })
           if (saved.status === 'cancelled') {
             release()
             setMessage(en ? 'Export cancelled' : '导出已取消')
@@ -573,7 +578,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         {en ? 'Transparent background' : '透明背景'}
       </label>
     )}
-    {node.kind === 'slice' && (
+    {!figmaMode && node.kind === 'slice' && (
       <div className="slice-export-options" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 }}>
         <label className="check-row">
           <input
@@ -638,48 +643,50 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         if (index >= 0) setSketchExportSize(doc, target, index, next)
       })
       const presetId = matchingExportScalePreset(displaySize)
+      const scalePresetControl = <MenuSelect
+        className="node-export-scale-preset"
+        label={indexed('导出倍率预设', 'Export scale preset', i)}
+        value={presetId}
+        disabled={busy || scaleLocked || exportLocked}
+        options={[
+          ...(presetId === '' ? [{ value: '', label: en ? 'Custom' : '自定义' }] : []),
+          ...FIGMA_EXPORT_SCALE_PRESETS.map(preset => {
+            const id = exportScalePresetId(preset)
+            return { value: id, label: id }
+          }),
+        ]}
+        onChange={value => {
+          if (scaleLocked) return
+          const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === value)
+          if (!preset || !commitPendingEdits(editor)) return
+          update((settings, target, doc) => {
+            const index = settings.findIndex(item => item.id === setting.id)
+            if (index < 0) return
+            const previous = readSketchExportSize(doc, target, index)
+            setSketchExportSize(doc, target, index, preset)
+            const item = settings[index]
+            if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
+          })
+        }}
+      />
+      const scaleFieldControl = <NumberField key={displaySize.unit} label={indexed('导出倍率', 'Export scale', i)}
+        caption={en ? 'Size' : '尺寸'} unitDescription="2x, 100w, 300h"
+        disabled={busy || scaleLocked || exportLocked}
+        value={displaySize.value} min={.001} max={16384} formatValue={value => value + displaySize.unit}
+        onChange={value => { if (!scaleLocked) changeSize({ ...displaySize, value: displaySize.unit === 'x' ? Math.min(value, 128) : Math.max(1, Math.round(value)) }) }}
+        resolveInput={(text, original) => {
+          const normalized = text.trim().toLowerCase()
+          const suffix = normalized.match(/(width|height|px|x|×|w|h)$/)?.[0]
+          const unit = !suffix ? displaySize.unit : suffix === 'x' || suffix === '×' ? 'x'
+            : suffix.startsWith('h') ? 'h' : 'w'
+          const value = propertyExpression(suffix ? normalized.slice(0, -suffix.length) : normalized, original)
+          if (unit === 'x' ? value > 128 : !Number.isInteger(value)) return { value: NaN }
+          return { value, unitChanged: unit !== displaySize.unit, commit: value => { if (!scaleLocked) changeSize({unit, value}) } }
+        }}/>
       return <div key={setting.id}>
-        <MenuSelect
-          className="node-export-scale-preset"
-          label={indexed('导出倍率预设', 'Export scale preset', i)}
-          value={presetId}
-          disabled={busy || scaleLocked || exportLocked}
-          options={[
-            ...(presetId === '' ? [{ value: '', label: en ? 'Custom' : '自定义' }] : []),
-            ...FIGMA_EXPORT_SCALE_PRESETS.map(preset => {
-              const id = exportScalePresetId(preset)
-              return { value: id, label: id }
-            }),
-          ]}
-          onChange={value => {
-            if (scaleLocked) return
-            const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === value)
-            if (!preset || !commitPendingEdits(editor)) return
-            update((settings, target, doc) => {
-              const index = settings.findIndex(item => item.id === setting.id)
-              if (index < 0) return
-              const previous = readSketchExportSize(doc, target, index)
-              setSketchExportSize(doc, target, index, preset)
-              const item = settings[index]
-              if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
-            })
-          }}
-        />
+        {!figmaMode && scalePresetControl}
         <fieldset className="node-export-setting sketch-locked-fieldset" disabled={busy || exportLocked}>
-        <NumberField key={displaySize.unit} label={indexed('导出倍率', 'Export scale', i)}
-          caption={en ? 'Size' : '尺寸'} unitDescription="2x, 100w, 300h"
-          disabled={busy || scaleLocked || exportLocked}
-          value={displaySize.value} min={.001} max={16384} formatValue={value => value + displaySize.unit}
-          onChange={value => { if (!scaleLocked) changeSize({ ...displaySize, value: displaySize.unit === 'x' ? Math.min(value, 128) : Math.max(1, Math.round(value)) }) }}
-          resolveInput={(text, original) => {
-            const normalized = text.trim().toLowerCase()
-            const suffix = normalized.match(/(width|height|px|x|×|w|h)$/)?.[0]
-            const unit = !suffix ? displaySize.unit : suffix === 'x' || suffix === '×' ? 'x'
-              : suffix.startsWith('h') ? 'h' : 'w'
-            const value = propertyExpression(suffix ? normalized.slice(0, -suffix.length) : normalized, original)
-            if (unit === 'x' ? value > 128 : !Number.isInteger(value)) return { value: NaN }
-            return { value, unitChanged: unit !== displaySize.unit, commit: value => { if (!scaleLocked) changeSize({unit, value}) } }
-          }}/>
+        {figmaMode ? <span className="figma-export-scale-combo">{scaleFieldControl}{scalePresetControl}</span> : scaleFieldControl}
         {(!figmaMode || affixMode === 'prefix') && <AppSelect<ExportAffixMode>
           className="node-export-affix-mode"
           ariaLabel={indexed('前后缀模式', 'Affix mode', i)}
@@ -786,32 +793,16 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               </label>
             )}
             {isJpeg && (
-              <>
-                <label className="check-row">
-                  <input
-                    type="checkbox"
-                    aria-label={en ? 'Progressive JPG' : '渐进式 JPG'}
-                    checked={rowOptions.progressiveJpeg}
-                    disabled={busy || exportLocked}
-                    onChange={e => patchRow({ progressiveJpeg: e.currentTarget.checked })}
-                  />
-                  {en ? 'Progressive JPG' : '渐进式 JPG'}
-                </label>
-                <label className="node-export-quality-row" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 }}>
-                  <span>{en ? 'Quality' : '质量'}</span>
-                  <input
-                    type="range"
-                    aria-label={indexed('预设 JPG 质量', 'Preset JPG quality', i)}
-                    min={1}
-                    max={100}
-                    step={1}
-                    value={rowOptions.jpegQuality}
-                    disabled={busy || exportLocked}
-                    onChange={e => patchRow({ jpegQuality: Number(e.currentTarget.value) })}
-                  />
-                  <span>{rowOptions.jpegQuality}%</span>
-                </label>
-              </>
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  aria-label={en ? 'Progressive JPG' : '渐进式 JPG'}
+                  checked={rowOptions.progressiveJpeg}
+                  disabled={busy || exportLocked}
+                  onChange={e => patchRow({ progressiveJpeg: e.currentTarget.checked })}
+                />
+                {en ? 'Progressive JPG' : '渐进式 JPG'}
+              </label>
             )}
           </div>
         })()}
@@ -831,7 +822,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             })
           }
           return <div className="node-export-options-popover" role="group" aria-label={indexed('导出选项面板', 'Export options panel', i)}>
-            {node.kind !== 'slice' && supportsLayerRasterRegion(setting.format) && <label className="check-row">
+            {(supportsLayerRasterRegion(setting.format) || node.kind === 'slice') && <label className="check-row">
               <input type="checkbox" checked={rowOptions.contentsOnly} disabled={busy || exportLocked}
                 onChange={e => patchRow({ contentsOnly: e.currentTarget.checked })} />
               {en ? 'Ignore overlapping layers' : '忽略重叠图层'}
@@ -865,6 +856,11 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
                 <input type="checkbox" checked={rowOptions.svgOutlineText} disabled={busy || exportLocked}
                   onChange={e => patchRow({ svgOutlineText: e.currentTarget.checked })} />
                 {en ? 'Outline text' : '文字转轮廓'}
+              </label>
+              <label className="check-row">
+                <input type="checkbox" checked={rowOptions.svgSimplifyStroke} disabled={busy || exportLocked}
+                  onChange={e => patchRow({ svgSimplifyStroke: e.currentTarget.checked })} />
+                {en ? 'Simplify stroke' : '简化描边'}
               </label>
             </>}
             {supportsNativePng && setting.format === 'png' && (
@@ -933,9 +929,9 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         <option value="figma">{tr('Figma 兼容')}</option>
         <option value="document">{tr('文档采样')}</option>
       </select></label>}
-    {managed && <label className="node-export-encoding">{tr('输出编码')} <select aria-label={tr('图层导出输出编码')} value={selected} disabled={busy} onChange={event=>setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>{explicit && <option value="">{tr('请选择')}</option>}<option value="srgb">sRGB</option><option value="display-p3">Display P3</option></select></label>}
+    {(!figmaMode || explicit) && <label className="node-export-encoding">{tr('输出编码')} <select aria-label={tr('图层导出输出编码')} value={selected} disabled={busy} onChange={event=>setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>{explicit && <option value="">{tr('请选择')}</option>}<option value="srgb">sRGB</option><option value="display-p3">Display P3</option></select></label>}
     {explicit && !selected && <p className="muted">{tr('此图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码；未选择时不会导出，也不会把高光静默压成 8 位。')}</p>}
-    {managed && !explicit && <p className="muted">{tr('输出编码为 sRGB，与顶部导出的 sRGB 使用同一显式编码。')}</p>}
+    {!figmaMode && managed && !explicit && <p className="muted">{tr('输出编码为 sRGB，与顶部导出的 sRGB 使用同一显式编码。')}</p>}
     {svgMode==='available' && <>
       <label className="check-row"><input type="checkbox" checked={approximate} disabled={busy}
         onChange={event=>{setAllowApproximation(event.currentTarget.checked);setMessage('')}}/>
@@ -949,21 +945,23 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       : '兼容 SVG 支持有界 sRGB 的线性或径向渐变，可用于简单填充或无填充矩形的单条居中描边。请保留此图层的 Sketch 文件。'}</p>}
     {hasJpegSetting && (
       <div className="node-export-quality" style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '8px 0' }}>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-          <span>{en ? 'JPEG quality' : 'JPEG 质量'}</span>
-          <input
-            aria-label={en ? 'Layer JPEG quality' : '图层 JPEG 质量'}
-            type="range"
-            min={1}
-            max={100}
-            step={1}
-            value={jpegQuality}
-            disabled={busy}
-            style={{ flex: 1 }}
-            onChange={event => setJpegQuality(Math.max(1, Math.min(100, Number(event.target.value) || 100)))}
-          />
-          <span style={{ minWidth: 32, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{jpegQuality}%</span>
-        </label>
+        {figmaMode && (
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+            <span>{en ? 'JPEG quality' : 'JPEG 质量'}</span>
+            <input
+              aria-label={en ? 'Layer JPEG quality' : '图层 JPEG 质量'}
+              type="range"
+              min={1}
+              max={100}
+              step={1}
+              value={jpegQuality}
+              disabled={busy}
+              style={{ flex: 1 }}
+              onChange={event => setJpegQuality(Math.max(1, Math.min(100, Number(event.target.value) || 100)))}
+            />
+            <span style={{ minWidth: 32, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{jpegQuality}%</span>
+          </label>
+        )}
         <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
           <span>{en ? 'Matte color' : '透明底色'}</span>
           <ColorSwatchPicker
@@ -1063,50 +1061,55 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       void (async () => {
         const bytes = new Uint8Array(await p.blob.arrayBuffer())
         const mime = p.blob.type || 'image/png'
-        await deliverExportDrag([{ filename: p.name, bytes, mime }], {
+        await deliverExportDrag([{ filename: exportLeafName(p.name), bytes, mime }], {
           iconPng: mime === 'image/png' ? bytes : undefined,
           dataTransfer: event.dataTransfer,
         })
       })().catch(error => { if (mounted.current) setMessage(String(error)) })
-    }}/></div>}{hasNativeSave ? <button type="button" className="wide-button" onClick={()=>void (async()=>{const saved=await saveSingleExport(p.name,p.blob,{title:en?'Save exported file':'保存导出文件'});if(saved.status==='ok'){setRevealToken(saved.revealToken??null);setMessage(en?`Saved ${saved.displayName}`:`已保存 ${saved.displayName}`)}else if(saved.status==='error')setMessage(saved.message)})()}>{en ? `Save ${p.name}…` : `保存 ${p.name}…`}</button> : <a href={p.url} download={p.name}>{p.name}</a>}</div>)}
-    <div className="node-export-html-handoff" style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-      <button
-        type="button"
-        className="text-button"
-        disabled={busy}
-        style={{ flex: 1 }}
-        onClick={() => void (async () => {
-          try {
-            await copyDesignHtml(editor.state.doc, { pageId: editor.state.page, nodeIds: [node.id] })
-            setMessage(en ? 'Copied HTML + CSS (approximate layout)' : '已复制 HTML + CSS（近似语义布局）')
-          } catch (error) {
-            setMessage(error instanceof Error ? error.message : String(error))
-          }
-        })()}
-      >
-        {en ? 'Copy as HTML' : '复制为 HTML'}
-      </button>
-      <button
-        type="button"
-        className="text-button"
-        disabled={busy}
-        style={{ flex: 1 }}
-        onClick={() => void (async () => {
-          try {
-            const out = await exportDesignHtmlZip(editor.state.doc, node.name || 'layer', { pageId: editor.state.page, nodeIds: [node.id] })
-            if (out.status === 'cancelled') setMessage(en ? 'Export cancelled' : '已取消导出')
-            else {
-              if (out.revealToken) setRevealToken(out.revealToken)
-              setMessage(en ? `Exported ${out.displayName ?? 'layer-html.zip'}` : `已导出 ${out.displayName ?? 'layer-html.zip'}`)
+    }}/></div>}{hasNativeSave ? <button type="button" className="wide-button" onClick={()=>void (async()=>{const saved=await saveSingleExport(exportLeafName(p.name),p.blob,{title:en?'Save exported file':'保存导出文件'});if(saved.status==='ok'){setRevealToken(saved.revealToken??null);setMessage(en?`Saved ${saved.displayName}`:`已保存 ${saved.displayName}`)}else if(saved.status==='error')setMessage(saved.message)})()}>{en ? `Save ${p.name}…` : `保存 ${p.name}…`}</button> : <a href={p.url} download={p.name}>{p.name}</a>}</div>)}
+    {(() => {
+      const handoffButtons = <div className="node-export-html-handoff" style={{ display: 'flex', gap: 6, marginTop: figmaMode ? 4 : 8 }}>
+        <button
+          type="button"
+          className="text-button"
+          disabled={busy}
+          style={{ flex: 1 }}
+          onClick={() => void (async () => {
+            try {
+              await copyDesignHtml(editor.state.doc, { pageId: editor.state.page, nodeIds: [node.id] })
+              setMessage(en ? 'Copied HTML + CSS (approximate layout)' : '已复制 HTML + CSS（近似语义布局）')
+            } catch (error) {
+              setMessage(error instanceof Error ? error.message : String(error))
             }
-          } catch (error) {
-            setMessage(error instanceof Error ? error.message : String(error))
-          }
-        })()}
-      >
-        {en ? 'HTML ZIP' : '导出 HTML 包'}
-      </button>
-    </div>
+          })()}
+        >
+          {en ? 'Copy as HTML' : '复制为 HTML'}
+        </button>
+        <button
+          type="button"
+          className="text-button"
+          disabled={busy}
+          style={{ flex: 1 }}
+          onClick={() => void (async () => {
+            try {
+              const out = await exportDesignHtmlZip(editor.state.doc, node.name || 'layer', { pageId: editor.state.page, nodeIds: [node.id] })
+              if (out.status === 'cancelled') setMessage(en ? 'Export cancelled' : '已取消导出')
+              else {
+                if (out.revealToken) setRevealToken(out.revealToken)
+                setMessage(en ? `Exported ${out.displayName ?? 'layer-html.zip'}` : `已导出 ${out.displayName ?? 'layer-html.zip'}`)
+              }
+            } catch (error) {
+              setMessage(error instanceof Error ? error.message : String(error))
+            }
+          })()}
+        >
+          {en ? 'HTML ZIP' : '导出 HTML 包'}
+        </button>
+      </div>
+      return figmaMode
+        ? <details className="node-export-handoff-disclosure"><summary>{en ? 'HTML handoff' : 'HTML 交付'}</summary>{handoffButtons}</details>
+        : handoffButtons
+    })()}
   </section>
 }
 

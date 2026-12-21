@@ -298,6 +298,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       if (method === 'workspace.open') return { id: params.id }
       if (method === 'workspace.nodes') return { id: params.id, revision: params.revision,
         nodes: Object.fromEntries(params.nodeIds.map(id => [id, { id }])) }
+      if (method === 'workspace.labelRevision') return { id: params.id, revision: params.revision, milestoneTitle: params.title, isMilestone: true }
+      if (method === 'workspace.createMilestone') return { id: JSON.parse(params.documentJson).id, name: 'Milestone', revision: 2, hash: 'milestone', updatedAt: 1, deleted: false }
       if (method === 'workspace.list') { if (state.workspaceFailure) throw Object.assign(new Error('Invalid workspace'), { code: state.workspaceFailure }); return { documents: [] } }
       if (method === 'catalog.list') return { projects: [], directories: [], files: [] }
       if (method === 'health') return { protocolVersion: 1, maxDocumentBytes: DOCUMENT_BYTE_LIMIT, documentTransferVersion: 1, documentCapacity: { memoryBytes: DOCUMENT_MEMORY_BYTES } }
@@ -311,7 +313,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       }
       if (method === 'fonts.read') {
         if (state.fontChanged) throw Object.assign(new Error('changed'), { code: 'FONT_CHANGED' })
-        return { font: { id: params.id }, data: 'AA==' }
+        return state.fontRead ?? { font: { id: params.id }, data: 'AA==' }
       }
       if (method === 'catalog.register') return {
         project: { id: 'project-1', name: 'Local', updatedAt: 1 },
@@ -528,7 +530,7 @@ test('host forwards HDR display only when launched with the explicit switch', as
   } finally { process.argv = previous }
 })
 
-test('host forwards only the primary display capability Electron actually reported', async () => {
+test('host forwards only the window display capability Electron actually reported', async () => {
   const reported = await host({
     displays: [{ id: 1, colorSpace: 'display-p3', depthPerComponent: 10, colorDepth: 30,
       workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
@@ -571,6 +573,37 @@ test('host forwards the launch display frequency and a validated tile frame budg
   } finally { await unknownFrequency.dispose() }
 })
 
+test('host launches with the refresh rate and capability of the display hosting the restored window', async () => {
+  const display1 = {
+    id: 1, displayFrequency: 60, colorSpace: 'srgb', depthPerComponent: 8, colorDepth: 24,
+    workArea: { x: 0, y: 25, width: 1728, height: 1092 },
+  }
+  const display2 = {
+    id: 2, displayFrequency: 120, colorSpace: 'display-p3', depthPerComponent: 10, colorDepth: 30,
+    workArea: { x: 1728, y: 0, width: 1728, height: 1117 },
+  }
+  const savedWindow = { version: 1, bounds: { x: 1800, y: 40, width: 1280, height: 800 }, maximized: false, fullscreen: false }
+  const state = await host({ displays: [display1, { ...display2, displayFrequency: 119.88000000000001 }], savedWindow })
+  try {
+    const args = state.window.options.webPreferences.additionalArguments
+    assert.ok(args.includes('--desktop-display-frequency=119.88'))
+    assert.equal(args.some(value => value === '--desktop-display-frequency=60' || value === '--desktop-display-frequency=120'), false)
+    assert.ok(args.includes('--desktop-display-color-space=display-p3'))
+    assert.ok(args.includes('--desktop-display-depth-per-component=10'))
+    assert.ok(args.includes('--desktop-display-color-depth=30'))
+    assert.equal(args.some(value => value === '--desktop-display-color-space=srgb' || value === '--desktop-display-depth-per-component=8' || value === '--desktop-display-color-depth=24'), false)
+  } finally { await state.dispose() }
+  // An unknown or out-of-range rate on the hosting display stays omitted
+  // instead of falling back to the primary display's rate.
+  for (const displayFrequency of [0, 1001, -60, NaN, '120']) {
+    const unknown = await host({ displays: [display1, { ...display2, displayFrequency }], savedWindow })
+    try {
+      const args = unknown.window.options.webPreferences.additionalArguments
+      assert.equal(args.some(value => value.startsWith('--desktop-display-frequency')), false, String(displayFrequency))
+    } finally { await unknown.dispose() }
+  }
+})
+
 test('invalid tile frame budget launch values reject instead of clamping', async () => {
   for (const value of ['', '0', '35', '08', '+8', '8.0', ' auto', 'auto '])
     await assert.rejects(host({ tileFrameBudget: value }), /CORE_TILE_FRAME_BUDGET_MS.*1.*34/)
@@ -592,7 +625,8 @@ test('the window display frequency is re-reported on cross-display moves and met
     state.window.setBounds({ x: 1800, y: 0, width: 1280, height: 800 })
     state.window.emit('move')
     assert.deepEqual(sent(), [['design-desktop:display-frequency', 120]])
-    // An unchanged display stays silent.
+    // Renderer readiness and a duplicate motion event share one policy.
+    await state.invoke('renderer-ready')
     state.window.emit('move')
     assert.equal(sent().length, 1)
     // A display metric change (e.g. a refresh-rate switch) re-reports.
@@ -605,6 +639,93 @@ test('the window display frequency is re-reported on cross-display moves and met
     assert.deepEqual(sent().at(-1), ['design-desktop:display-frequency', 120])
     state.window.webContents.emit('did-finish-load')
     assert.deepEqual(sent().slice(2), Array(2).fill(['design-desktop:display-frequency', 120]))
+  } finally { await state.dispose() }
+})
+
+test('display topology events push the window-matched refresh rate without duplicates', async () => {
+  const primary = { id: 1, displayFrequency: 60, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }
+  const secondary = { id: 2, displayFrequency: 120, workArea: { x: 1728, y: 0, width: 1728, height: 1117 } }
+  const state = await host({
+    displays: [primary, secondary],
+    savedWindow: { version: 1, bounds: { x: 1800, y: 40, width: 1280, height: 800 }, maximized: false, fullscreen: false },
+  })
+  try {
+    const sent = () => state.sent.filter(([channel]) => channel === 'design-desktop:display-frequency')
+    state.window.webContents.emit('did-finish-load')
+    assert.deepEqual(sent(), [['design-desktop:display-frequency', 120]])
+    // Unchanged topology and metrics events stay silent.
+    state.screen.emit('display-added')
+    state.screen.emit('display-metrics-changed')
+    assert.equal(sent().length, 1)
+    // A refresh change followed by a topology event pushes once; repeats are suppressed.
+    secondary.displayFrequency = 143.999999999
+    state.screen.emit('display-added')
+    assert.deepEqual(sent(), [['design-desktop:display-frequency', 120], ['design-desktop:display-frequency', 144]])
+    state.screen.emit('display-added')
+    state.screen.emit('display-metrics-changed')
+    assert.equal(sent().length, 2)
+    // A wake re-reads the hosting display.
+    secondary.displayFrequency = 119.88
+    state.electron.powerMonitor.emit('resume')
+    assert.deepEqual(sent().at(-1), ['design-desktop:display-frequency', 119.88])
+    state.electron.powerMonitor.emit('resume')
+    assert.equal(sent().length, 3)
+    // An unknown rate clears the renderer policy instead of keeping 119.88 Hz.
+    secondary.displayFrequency = 0
+    state.screen.emit('display-metrics-changed')
+    assert.deepEqual(sent().at(-1), ['design-desktop:display-frequency', undefined])
+    state.screen.emit('display-metrics-changed')
+    assert.equal(sent().length, 4)
+    // Removing the window's display constrains it to the primary and pushes that rate.
+    state.displays = [primary]
+    state.screen.emit('display-removed')
+    assert.deepEqual(sent().at(-1), ['design-desktop:display-frequency', 60])
+    const bounds = state.window.bounds
+    assert.ok(bounds.x >= primary.workArea.x && bounds.y >= primary.workArea.y &&
+      bounds.x + bounds.width <= primary.workArea.x + primary.workArea.width &&
+      bounds.y + bounds.height <= primary.workArea.y + primary.workArea.height)
+  } finally { await state.dispose() }
+})
+
+test('display frequency listeners detach on close and skip a destroyed webContents', async () => {
+  const primary = { id: 1, displayFrequency: 60, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }
+  const secondary = { id: 2, displayFrequency: 120, workArea: { x: 1728, y: 0, width: 1728, height: 1117 } }
+  const state = await host({
+    displays: [primary, secondary],
+    savedWindow: { version: 1, bounds: { x: 1800, y: 40, width: 1280, height: 800 }, maximized: false, fullscreen: false },
+  })
+  try {
+    const sent = () => state.sent.filter(([channel]) => channel === 'design-desktop:display-frequency')
+    assert.equal(state.screen.listenerCount('display-added'), 1)
+    assert.equal(state.screen.listenerCount('display-removed'), 2)
+    assert.equal(state.screen.listenerCount('display-metrics-changed'), 2)
+    assert.equal(state.electron.powerMonitor.listenerCount('resume'), 1)
+    // A destroyed webContents receives no push.
+    state.window.webContents.isDestroyed = () => true
+    secondary.displayFrequency = 144
+    state.screen.emit('display-metrics-changed')
+    state.window.emit('move')
+    assert.deepEqual(sent(), [])
+    delete state.window.webContents.isDestroyed
+    // Closing the window removes only its display listeners; the shared
+    // constraint listeners remain for the next window.
+    state.window.destroyed = true
+    state.window.emit('closed')
+    assert.equal(state.screen.listenerCount('display-added'), 0)
+    assert.equal(state.screen.listenerCount('display-removed'), 1)
+    assert.equal(state.screen.listenerCount('display-metrics-changed'), 1)
+    assert.equal(state.electron.powerMonitor.listenerCount('resume'), 0)
+    state.screen.emit('display-metrics-changed')
+    state.screen.emit('display-added')
+    state.electron.powerMonitor.emit('resume')
+    assert.deepEqual(sent(), [])
+    // Reopening a window attaches exactly one fresh set of display listeners.
+    state.electron.app.emit('activate')
+    await state.waitFor(() => state.windows.length === 2)
+    assert.equal(state.screen.listenerCount('display-added'), 1)
+    assert.equal(state.screen.listenerCount('display-removed'), 2)
+    assert.equal(state.screen.listenerCount('display-metrics-changed'), 2)
+    assert.equal(state.electron.powerMonitor.listenerCount('resume'), 1)
   } finally { await state.dispose() }
 })
 
@@ -1420,6 +1541,10 @@ test('workspace bridge rejects paths, invalid revisions and untrusted senders be
       ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:[]}],
       ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:[randomUUID()],path:'/file'}],
       ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['*']}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['..']}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['../layer']}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['layer/x']}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['a'.repeat(129)]}],
       ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:Array(129).fill(randomUUID())}],
       ['workspace-open',{id:'x'.repeat(40)}],
       ['workspace-commit',{documentJson:'{}',expectedRevision:0,mutationId:'m'}],
@@ -1441,6 +1566,23 @@ test('workspace bridge rejects paths, invalid revisions and untrusted senders be
     const projected = await state.invoke('workspace-nodes', { id:validId, revision:2, nodeIds })
     assert.equal(projected.status, 'ok')
     assert.deepEqual(Object.keys(projected.nodes), nodeIds)
+    const opaqueIds = ['fig-1-2', '1:3']
+    const opaque = await state.invoke('workspace-nodes', { id:validId, revision:2, nodeIds: opaqueIds })
+    assert.equal(opaque.status, 'ok')
+    assert.deepEqual(Object.keys(opaque.nodes), opaqueIds)
+    const labelled = await state.invoke('workspace-label-revision', { id:validId, revision:1, title:'v1' })
+    assert.equal(labelled.status, 'ok')
+    const labelRequest = state.requests.at(-1)
+    assert.equal(labelRequest.method, 'workspace.labelRevision')
+    assert.equal(typeof labelRequest.params.sessionId, 'string')
+    assert.match(labelRequest.params.sessionId, /^[0-9a-f-]{36}$/)
+    const milestone = await state.invoke('workspace-create-milestone', {
+      documentJson: JSON.stringify({ id: validId, name: 'Milestone' }), expectedRevision: null, mutationId: 'm1', title: 'v1',
+    })
+    assert.equal(milestone.status, 'ok')
+    const milestoneRequest = state.requests.at(-1)
+    assert.equal(milestoneRequest.method, 'workspace.createMilestone')
+    assert.equal(milestoneRequest.params.sessionId, labelRequest.params.sessionId)
     assert.equal((await state.invoke('workspace-open',{id:validId})).status,'ok')
     assert.equal(state.requests.findLast(request => request.method === 'workspace.open').params.id, validId)
     await assert.rejects(state.invoke('workspace-list', undefined, {sender:state.window.webContents,senderFrame:{url:'design-app://app/index.html'}}),/Untrusted/)
@@ -1508,6 +1650,7 @@ test('macOS close keeps backend alive and Dock activation restores geometry with
     assert.equal(state.protocolRegistrations, 1)
     assert.equal(state.session.listenerCount('will-download'), 1)
     assert.equal(state.window.options.webPreferences.sandbox, true)
+    assert.equal(state.window.options.webPreferences.v8CacheOptions, 'bypassHeatCheck')
     await assert.rejects(state.invoke('open-pending', undefined, { sender: old.webContents, senderFrame: old.webContents.mainFrame }), /Untrusted/)
   } finally { await state.dispose() }
 })
@@ -1579,6 +1722,25 @@ test('font listing is shared across repeated requests and invalidated by a chang
     assert.equal((await state.invoke('fonts-read', { id: 'a'.repeat(64) })).code, 'FONT_CHANGED')
     await state.invoke('fonts-list')
     assert.equal(state.requests.filter(request => request.method === 'fonts.list').length, 2)
+  } finally { await state.dispose() }
+})
+
+test('fonts-read preserves the extracted face buffer index and source collection identity (#4453)', async () => {
+  const state = await host()
+  try {
+    const id = 'b'.repeat(64)
+    state.fontRead = {
+      font: { id, family: 'PingFang SC', style: 'Medium', postscript: 'PingFangSC-Medium', index: 3, sourceIndex: 3 },
+      data: 'AA==', index: 0, sourceIndex: 3, extracted: true,
+    }
+    const read = await state.invoke('fonts-read', { id })
+    assert.equal(read.status, 'ok')
+    assert.equal(read.index, 0)
+    assert.equal(read.sourceIndex, 3)
+    assert.equal(read.extracted, true)
+    assert.equal(read.font.id, id)
+    assert.equal(read.font.index, 3)
+    assert.deepEqual(state.requests.findLast(request => request.method === 'fonts.read').params, { id })
   } finally { await state.dispose() }
 })
 
@@ -3223,6 +3385,20 @@ test('save-export-file, save-export-folder, and reveal-export validate inputs, w
     assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'icon@1x.png'))), pngBytes)
     assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'icon@2x.jpg'))), jpgBytes)
 
+    // Nested relative paths preserve Android density folders and slash layer names.
+    state.open.push({ canceled: false, filePaths: [folderDir] })
+    const nestedFolder = await state.invoke('save-export-folder', {
+      files: [{ relativeName: 'mdpi/Icons/Home.png', bytes: pngBytes }],
+    })
+    assert.equal(nestedFolder.status, 'ok')
+    assert.deepEqual(nestedFolder.files, ['mdpi/Icons/Home.png'])
+    assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'mdpi', 'Icons', 'Home.png'))), pngBytes)
+    const nestedTraversal = await state.invoke('save-export-folder', {
+      files: [{ relativeName: 'icons/../../escape.png', bytes: pngBytes }],
+    })
+    assert.equal(nestedTraversal.status, 'error')
+    assert.equal(nestedTraversal.code, 'EXPORT_SAVE_REJECTED')
+
     // Second export to same folder prompts for overwrite; cancelling leaves files untouched.
     state.open.push({ canceled: false, filePaths: [folderDir] })
     state.messages.push({ response: 0 })
@@ -3402,8 +3578,10 @@ test('#3635 #3653 #3654 Linux File menu Open and exports dispatch renderer comma
       for (const [filename, extra, allowed] of [
         ['117.fig', 32, true],
         ['117.sketch', 32, true],
+        ['117.fig', 76 * 1024 * 1024, true],
         ['117.exe', 32, false],
-        ['117.fig', 65 * 1024 * 1024, false],
+        ['117.png', 65 * 1024 * 1024, false],
+        ['117.fig', 513 * 1024 * 1024, false],
       ]) {
         let options, blocked = 0
         const item = Object.assign(new EventEmitter(), {

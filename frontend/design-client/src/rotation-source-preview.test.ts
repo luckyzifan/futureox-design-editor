@@ -604,3 +604,32 @@ test('mountRotationComposite rotates multi-select sprites around exact pivot, up
     host.remove()
   }
 })
+
+test('mountRotationSource detaches image listeners and ignores error events after destroy', () => {
+  const shape = rect('#ffffff')
+  shape.fills[0].kind = 'image'
+  shape.fills[0].image = 'data:image/png;base64,AAAA'
+  const plan = rotationSourcePlan({ ...base, node: shape, world: shape.transform })
+  expect(plan).not.toBeNull()
+  const host = document.createElement('div')
+  document.body.append(host)
+  const onPaintError = vi.fn()
+  try {
+    const layer = mountRotationSource(host, {
+      plan: plan!,
+      view,
+      viewport: { width: 100, height: 100 },
+      corners: boxPoints(source),
+      drawSelection: false,
+      ids: [shape.id],
+      onPaintError,
+    })
+    const img = host.querySelector('img') as HTMLImageElement
+    expect(img).not.toBeNull()
+    layer!.destroy()
+    img.dispatchEvent(new Event('error'))
+    expect(onPaintError).not.toHaveBeenCalled()
+  } finally {
+    host.remove()
+  }
+})

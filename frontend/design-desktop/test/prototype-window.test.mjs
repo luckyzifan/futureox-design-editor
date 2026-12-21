@@ -131,4 +131,5 @@ test('#3208 Linux prototype preview window opens frameless (no OS native titleba
   linuxHost.close()
   assert.equal(seenOptions[0].opts.frame, false)
   assert.equal(seenOptions[0].opts.autoHideMenuBar, true)
+  assert.equal(seenOptions[0].opts.webPreferences.v8CacheOptions, 'bypassHeatCheck')
 })

@@ -3,7 +3,7 @@ use super::{Contour, Point, disk, outline_geometry, polygon};
 use crate::scene::{Document, Stroke};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum Marker {
     #[default]

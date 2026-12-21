@@ -1,6 +1,7 @@
 //! Font-unit outlines shared across nodes, positions and zooms. Store owned
 //! f32 commands, never font faces borrowing their own backing allocation.
 use crate::read_cache::ReadCache;
+use smallvec::SmallVec;
 use std::sync::Arc;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -9,7 +10,7 @@ pub(crate) struct Key {
     pub face: u32,
     pub glyph: u16,
     pub weight: u32,
-    pub axes: Vec<([u8; 4], u32)>,
+    pub axes: SmallVec<[([u8; 4], u32); 2]>,
 }
 pub(crate) use futureox_design_native_accel::OutlineSegment as Command;
 
@@ -22,7 +23,7 @@ mod tests {
             face: 0,
             glyph,
             weight: 400f32.to_bits(),
-            axes: vec![],
+            axes: SmallVec::new(),
         }
     }
     #[test]

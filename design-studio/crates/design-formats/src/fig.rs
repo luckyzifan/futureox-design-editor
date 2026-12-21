@@ -553,11 +553,8 @@ pub fn decode_canvas(data: &[u8]) -> Result<Value, Error> {
             ".fig version {version} older than minimum supported (15)"
         )));
     }
-    if version > 106 {
-        // figformat/kiwi.py only warns above MAX_SUPPORTED_VERSION: newer
-        // files usually decode with degraded coverage
-        eprintln!("[fig] version {version} newer than tested (106); decoding anyway");
-    }
+    // Versions newer than 106 still attempt best-effort Kiwi decoding without
+    // writing library-level stderr noise on the non-error decode path.
     let mut p = 12usize;
     let seg = |p: &mut usize| -> Result<Vec<u8>, Error> {
         let size = u32::from_le_bytes(

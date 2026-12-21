@@ -23,7 +23,8 @@ import { presentKernelStatus } from './canvas-status-label'
 import type { DesktopBridge } from './desktop'
 import type { HomeSource } from './local-home-source'
 
-const appSource = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
+const appSource = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8') +
+  readFileSync(new URL('./app-status-chrome.tsx', import.meta.url), 'utf8')
 const footerStatusSource = 'const statusMessage = operationStatusText(s.message, s.messagePresentation, locale)'
 const footerExpression = 'translateProfessional(canvasStatusLabel(operationStatusText(s.message, s.messagePresentation, locale)), locale)'
 const footerWired = appSource.includes(`{${footerExpression}}`) ||

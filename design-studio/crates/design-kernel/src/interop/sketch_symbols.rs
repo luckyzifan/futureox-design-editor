@@ -1,4 +1,6 @@
 use super::*;
+const LAYER_LIBRARY_ID: &str = "sketchLayerFromLibraryObjectID";
+
 /// One admission contract for browsers, Electron and native callers. The
 /// source archive remains a separate file; this document is the editable
 /// compatibility mapping consumed by the shared engine.
@@ -401,7 +403,7 @@ fn apply_sketch_color_override(
     {
         let mut fills: Vec<Paint> = slot
             .get("fills")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .and_then(|v| <Vec<Paint> as serde::Deserialize>::deserialize(v).ok())
             .unwrap_or_else(|| target_node.fills.to_vec());
         if let Some(paint) = fills.get_mut(idx)
             && paint.kind == "solid"
@@ -421,7 +423,7 @@ fn apply_sketch_color_override(
     {
         let mut strokes: Vec<Stroke> = slot
             .get("strokes")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .and_then(|v| <Vec<Stroke> as serde::Deserialize>::deserialize(v).ok())
             .unwrap_or_else(|| target_node.strokes.to_vec());
         if let Some(stroke) = strokes.get_mut(idx)
             && stroke.paint.kind == "solid"
@@ -445,7 +447,7 @@ fn apply_sketch_color_override(
         let want_kind = if inner { "inner-shadow" } else { "shadow" };
         let mut effects: Vec<Effect> = slot
             .get("effects")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .and_then(|v| <Vec<Effect> as serde::Deserialize>::deserialize(v).ok())
             .unwrap_or_else(|| target_node.effects.to_vec());
         let matching: Vec<usize> = effects
             .iter()
@@ -472,7 +474,7 @@ fn apply_sketch_color_override(
     if matches!(slot_spec, "text" | "textColor") && target_node.kind == "text" {
         let mut fills: Vec<Paint> = slot
             .get("fills")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .and_then(|v| <Vec<Paint> as serde::Deserialize>::deserialize(v).ok())
             .unwrap_or_else(|| target_node.fills.to_vec());
         if let Some(paint) = fills.iter_mut().find(|p| p.kind == "solid") {
             paint.color = css_color.clone();
@@ -490,7 +492,9 @@ fn apply_sketch_color_override(
         if !target_node.text_runs.is_empty() || slot.contains_key("textRuns") {
             let mut runs: Vec<crate::font::TextRun> = slot
                 .get("textRuns")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .and_then(|v| {
+                    <Vec<crate::font::TextRun> as serde::Deserialize>::deserialize(v).ok()
+                })
                 .unwrap_or_else(|| target_node.text_runs.to_vec());
             let run_color = gradient_stop_color(color_val, color_space);
             for run in &mut runs {
@@ -532,13 +536,16 @@ fn apply_sketch_fill_color_override(
     let slot = overrides.entry(key.to_owned()).or_default();
     let mut fills: Vec<Paint> = slot
         .get("fills")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .and_then(|v| <Vec<Paint> as serde::Deserialize>::deserialize(v).ok())
         .unwrap_or_else(|| target_node.fills.to_vec());
     if let Some(paint) = fills.iter_mut().find(|paint| paint.kind == "solid") {
         paint.color = css_color;
         paint.opacity = alpha;
     } else if fills.is_empty() {
         let mut paint = blank_paint("solid");
+        if target_node.instance.is_some() {
+            paint.id = crate::interop::SKETCH_INSTANCE_TINT.into();
+        }
         paint.color = css_color;
         paint.opacity = alpha;
         fills.push(paint);
@@ -623,33 +630,135 @@ pub(super) fn format_stale_override_warnings(notices: &[StaleOverrideNotice]) ->
     warnings
 }
 
+enum MasterSwapSummary<'a> {
+    /// Clean subtree (acyclic and <= 20000 nodes): nested instance `(key, default_component_id)`
+    /// edges in the exact LIFO DFS visitation order of `walk_master`.
+    Clean(Vec<(&'a str, &'a str)>),
+    /// Subtree hit a cycle or > 20000 nodes; fall back to uncached walk for exact error priority.
+    Unclean,
+}
+
+fn summarize_master_swaps<'a>(document: &'a Document, master_id: &'a str) -> MasterSwapSummary<'a> {
+    let mut edges = Vec::new();
+    let mut pending: Vec<&'a str> = vec![master_id];
+    let mut visited: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) || visited.len() > 20000 {
+            return MasterSwapSummary::Unclean;
+        }
+        let Some(node) = document.nodes.get(id) else {
+            continue;
+        };
+        if id != master_id
+            && let Some(inst) = &node.instance
+        {
+            let key = node.component_key.as_deref().unwrap_or(&node.id);
+            edges.push((key, inst.component_id.as_str()));
+        } else {
+            pending.extend(node.children.iter().map(String::as_str));
+        }
+    }
+    MasterSwapSummary::Clean(edges)
+}
+
 pub(super) fn validate_no_symbol_swap_cycles(document: &Document) -> Result<()> {
-    let mut enclosing_master = BTreeMap::<String, String>::new();
+    let mut enclosing_master = std::collections::HashMap::<&str, &str>::new();
     for master in document.nodes.values().filter(|n| n.component.is_some()) {
-        let mut stack = master.children.clone();
-        let mut seen = BTreeSet::new();
+        let mut stack: Vec<&str> = master.children.iter().map(String::as_str).collect();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         while let Some(id) = stack.pop() {
-            if !seen.insert(id.clone()) || seen.len() > 20000 {
+            if !seen.insert(id) || seen.len() > 20000 {
                 break;
             }
-            enclosing_master.insert(id.clone(), master.id.clone());
-            if let Some(node) = document.nodes.get(&id)
+            enclosing_master.insert(id, master.id.as_str());
+            if let Some(node) = document.nodes.get(id)
                 && node.instance.is_none()
             {
-                stack.extend(node.children.iter().cloned());
+                stack.extend(node.children.iter().map(String::as_str));
             }
         }
     }
-    fn walk_master(
-        document: &Document,
+    fn walk_master_uncached<'a>(
+        document: &'a Document,
         owner: &Node,
-        overrides: &crate::components::Overrides,
-        master_id: &str,
+        overrides: &'a crate::components::Overrides,
+        has_swap_or_hide: bool,
+        master_id: &'a str,
         prefix: &str,
-        active: &mut BTreeSet<String>,
+        active: &mut std::collections::HashSet<&'a str>,
         depth: usize,
+        summaries: &mut std::collections::HashMap<&'a str, MasterSwapSummary<'a>>,
     ) -> Result<()> {
-        if depth > 64 || !active.insert(master_id.to_owned()) {
+        let mut pending: Vec<&'a str> = vec![master_id];
+        let mut visited: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) || visited.len() > 20000 {
+                active.remove(master_id);
+                return Err(Error::Unsupported(format!(
+                    "Sketch override target on instance `{}` ({}) could not be resolved: cyclic symbol subtree `{}`。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。",
+                    clip_id(&owner.name),
+                    clip_id(&owner.id),
+                    clip_id(id),
+                )));
+            }
+            let Some(node) = document.nodes.get(id) else {
+                continue;
+            };
+            if id != master_id
+                && let Some(inst) = &node.instance
+            {
+                let key = node.component_key.as_deref().unwrap_or(&node.id);
+                let (effective, next_prefix) = if has_swap_or_hide {
+                    let qual = if prefix.is_empty() {
+                        key.to_owned()
+                    } else {
+                        format!("{prefix}/{key}")
+                    };
+                    let fields = overrides.get(&qual);
+                    if fields
+                        .and_then(|f| f.get("visible"))
+                        .and_then(Value::as_bool)
+                        == Some(false)
+                    {
+                        continue;
+                    }
+                    let eff = fields
+                        .and_then(|f| f.get("swapComponent"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(&inst.component_id);
+                    (eff, Some(qual))
+                } else {
+                    (inst.component_id.as_str(), None)
+                };
+                walk_master(
+                    document,
+                    owner,
+                    overrides,
+                    has_swap_or_hide,
+                    effective,
+                    next_prefix.as_deref().unwrap_or(""),
+                    active,
+                    depth + 1,
+                    summaries,
+                )?;
+            } else {
+                pending.extend(node.children.iter().map(String::as_str));
+            }
+        }
+        Ok(())
+    }
+    fn walk_master<'a>(
+        document: &'a Document,
+        owner: &Node,
+        overrides: &'a crate::components::Overrides,
+        has_swap_or_hide: bool,
+        master_id: &'a str,
+        prefix: &str,
+        active: &mut std::collections::HashSet<&'a str>,
+        depth: usize,
+        summaries: &mut std::collections::HashMap<&'a str, MasterSwapSummary<'a>>,
+    ) -> Result<()> {
+        if depth > 64 || !active.insert(master_id) {
             return Err(Error::Unsupported(format!(
                 "Sketch override target on instance `{}` ({}) could not be resolved: cyclic nested symbol replacement `{}`。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。不会发明图层。",
                 clip_id(&owner.name),
@@ -657,75 +766,203 @@ pub(super) fn validate_no_symbol_swap_cycles(document: &Document) -> Result<()> 
                 clip_id(master_id),
             )));
         }
-        let mut pending = vec![master_id.to_owned()];
-        let mut visited = BTreeSet::new();
-        while let Some(id) = pending.pop() {
-            if !visited.insert(id.clone()) || visited.len() > 20000 {
-                active.remove(master_id);
-                return Err(Error::Unsupported(format!(
-                    "Sketch override target on instance `{}` ({}) could not be resolved: cyclic symbol subtree `{}`。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。",
-                    clip_id(&owner.name),
-                    clip_id(&owner.id),
-                    clip_id(&id),
-                )));
-            }
-            let Some(node) = document.nodes.get(&id) else {
-                continue;
-            };
-            if id != master_id
-                && let Some(inst) = &node.instance
-            {
-                let key = node.component_key.as_deref().unwrap_or(&node.id);
-                let qual = if prefix.is_empty() {
-                    key.to_owned()
-                } else {
-                    format!("{prefix}/{key}")
-                };
-                let fields = overrides.get(&qual);
-                if fields
-                    .and_then(|f| f.get("visible"))
-                    .and_then(Value::as_bool)
-                    == Some(false)
-                {
-                    continue;
+        if !summaries.contains_key(master_id) {
+            let summary = summarize_master_swaps(document, master_id);
+            summaries.insert(master_id, summary);
+        }
+        match summaries.get(master_id).unwrap() {
+            MasterSwapSummary::Clean(edges) => {
+                if !edges.is_empty() {
+                    // Clone the small edge slice (typically 0..5 nested instances) so `summaries`
+                    // can be borrowed mutably during recursion.
+                    let edges = edges.clone();
+                    for (key, default_component_id) in edges {
+                        let (effective, next_prefix) = if has_swap_or_hide {
+                            let qual = if prefix.is_empty() {
+                                key.to_owned()
+                            } else {
+                                format!("{prefix}/{key}")
+                            };
+                            let fields = overrides.get(&qual);
+                            if fields
+                                .and_then(|f| f.get("visible"))
+                                .and_then(Value::as_bool)
+                                == Some(false)
+                            {
+                                continue;
+                            }
+                            let eff = fields
+                                .and_then(|f| f.get("swapComponent"))
+                                .and_then(Value::as_str)
+                                .unwrap_or(default_component_id);
+                            (eff, Some(qual))
+                        } else {
+                            (default_component_id, None)
+                        };
+                        walk_master(
+                            document,
+                            owner,
+                            overrides,
+                            has_swap_or_hide,
+                            effective,
+                            next_prefix.as_deref().unwrap_or(""),
+                            active,
+                            depth + 1,
+                            summaries,
+                        )?;
+                    }
                 }
-                let effective = fields
-                    .and_then(|f| f.get("swapComponent"))
-                    .and_then(Value::as_str)
-                    .unwrap_or(&inst.component_id);
-                walk_master(
+            }
+            MasterSwapSummary::Unclean => {
+                walk_master_uncached(
                     document,
                     owner,
                     overrides,
-                    effective,
-                    &qual,
+                    has_swap_or_hide,
+                    master_id,
+                    prefix,
                     active,
-                    depth + 1,
+                    depth,
+                    summaries,
                 )?;
-            } else {
-                pending.extend(node.children.iter().cloned());
             }
         }
         active.remove(master_id);
         Ok(())
     }
+    let mut summaries: std::collections::HashMap<&str, MasterSwapSummary<'_>> =
+        std::collections::HashMap::new();
+    let mut verified_clean_roots: std::collections::HashSet<&str> =
+        std::collections::HashSet::new();
     for node in document.nodes.values() {
         let Some(inst) = &node.instance else { continue };
-        let mut active = BTreeSet::new();
-        if let Some(enclosing) = enclosing_master.get(&node.id) {
-            active.insert(enclosing.clone());
+        let has_swap_or_hide = inst.overrides.values().any(|fields| {
+            fields.contains_key("swapComponent")
+                || fields.get("visible").and_then(Value::as_bool) == Some(false)
+        });
+        let enclosing = enclosing_master.get(node.id.as_str()).copied();
+        if !has_swap_or_hide
+            && enclosing.is_none()
+            && verified_clean_roots.contains(inst.component_id.as_str())
+        {
+            continue;
+        }
+        let mut active = std::collections::HashSet::new();
+        if let Some(enclosing) = enclosing {
+            active.insert(enclosing);
         }
         walk_master(
             document,
             node,
             &inst.overrides,
-            &inst.component_id,
+            has_swap_or_hide,
+            inst.component_id.as_str(),
             "",
             &mut active,
             0,
+            &mut summaries,
         )?;
+        if !has_swap_or_hide && enclosing.is_none() {
+            verified_clean_roots.insert(inst.component_id.as_str());
+        }
     }
     Ok(())
+}
+
+enum ScopeLookupEntry<'a> {
+    /// Complete acyclic scope traversal (<= 20000 nodes, all children present).
+    /// Maps UPPERCASE node id / library wire id / sketch_id(wire) to the first
+    /// node encountered in exact LIFO DFS order.
+    Clean(std::collections::HashMap<String, &'a Node>),
+    /// Scope encountered a cycle, > 20000 nodes, or missing child; fall back to
+    /// uncached DFS so early-match and error priority remain exact.
+    Unclean,
+}
+
+#[derive(Default)]
+pub(super) struct OverrideScopeIndex<'a> {
+    scopes: std::collections::HashMap<String, ScopeLookupEntry<'a>>,
+}
+
+impl<'a> OverrideScopeIndex<'a> {
+    fn lookup(
+        &mut self,
+        document: &'a Document,
+        scope: &str,
+        part: &str,
+    ) -> std::result::Result<&'a Node, OverrideTargetError> {
+        if !self.scopes.contains_key(scope) {
+            let entry = Self::build_scope(document, scope);
+            self.scopes.insert(scope.to_owned(), entry);
+        }
+        match self.scopes.get(scope).unwrap() {
+            ScopeLookupEntry::Clean(map) => {
+                let hit = if part.bytes().all(|b| !b.is_ascii_lowercase()) {
+                    map.get(part).copied()
+                } else {
+                    map.get(part.to_ascii_uppercase().as_str()).copied()
+                };
+                hit.ok_or_else(|| OverrideTargetError::MissingLayer(part.to_owned()))
+            }
+            ScopeLookupEntry::Unclean => lookup_scope_uncached(document, scope, part),
+        }
+    }
+
+    fn build_scope(document: &'a Document, scope: &str) -> ScopeLookupEntry<'a> {
+        let mut pending: Vec<&'a str> = Vec::new();
+        let Some((root_key, _)) = document.nodes.get_key_value(scope) else {
+            return ScopeLookupEntry::Unclean;
+        };
+        pending.push(root_key.as_str());
+        let mut visited: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
+        let mut map: std::collections::HashMap<String, &'a Node> = std::collections::HashMap::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) || visited.len() > 20000 {
+                return ScopeLookupEntry::Unclean;
+            }
+            let Some(node) = document.nodes.get(id) else {
+                return ScopeLookupEntry::Unclean;
+            };
+            map.entry(id.to_ascii_uppercase()).or_insert(node);
+            if let Some(wire) = sketch_binding(document, node, LAYER_LIBRARY_ID) {
+                map.entry(wire.to_ascii_uppercase()).or_insert(node);
+                map.entry(sketch_id(wire).to_ascii_uppercase())
+                    .or_insert(node);
+            }
+            if id == scope || node.instance.is_none() {
+                pending.extend(node.children.iter().map(String::as_str));
+            }
+        }
+        ScopeLookupEntry::Clean(map)
+    }
+}
+
+fn lookup_scope_uncached<'a>(
+    document: &'a Document,
+    scope: &str,
+    part: &str,
+) -> std::result::Result<&'a Node, OverrideTargetError> {
+    let mut pending: Vec<&str> = vec![scope];
+    let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) || visited.len() > 20000 {
+            return Err(OverrideTargetError::CycleOrLimit(part.to_owned()));
+        }
+        let Some(node) = document.nodes.get(id) else {
+            return Err(OverrideTargetError::MissingLayer(part.to_owned()));
+        };
+        if id.eq_ignore_ascii_case(part)
+            || sketch_binding(document, node, LAYER_LIBRARY_ID).is_some_and(|wire| {
+                wire.eq_ignore_ascii_case(part) || sketch_id(wire).eq_ignore_ascii_case(part)
+            })
+        {
+            return Ok(node);
+        }
+        if id == scope || node.instance.is_none() {
+            pending.extend(node.children.iter().map(String::as_str));
+        }
+    }
+    Err(OverrideTargetError::MissingLayer(part.to_owned()))
 }
 
 pub(super) fn native_override_target<'a>(
@@ -734,6 +971,17 @@ pub(super) fn native_override_target<'a>(
     path: &str,
     owner: Option<&'a Node>,
     swaps: Option<&NativeSymbolSwaps<'a>>,
+) -> std::result::Result<(String, &'a Node), OverrideTargetError> {
+    native_override_target_indexed(document, root, path, owner, swaps, None)
+}
+
+pub(super) fn native_override_target_indexed<'a>(
+    document: &'a Document,
+    root: &str,
+    path: &str,
+    owner: Option<&'a Node>,
+    swaps: Option<&NativeSymbolSwaps<'a>>,
+    mut scope_index: Option<&mut OverrideScopeIndex<'a>>,
 ) -> std::result::Result<(String, &'a Node), OverrideTargetError> {
     let mut placements: Vec<_> = owner.into_iter().map(|node| (node, 0)).collect();
     let mut scope = root.to_owned();
@@ -744,33 +992,10 @@ pub(super) fn native_override_target<'a>(
     }
     let mut target_node: Option<&'a Node> = None;
     for (index, part) in parts.iter().enumerate() {
-        let mut pending = vec![scope.clone()];
-        let mut found = None;
-        let mut visited = std::collections::BTreeSet::new();
-        while let Some(id) = pending.pop() {
-            if !visited.insert(id.clone()) || visited.len() > 20000 {
-                return Err(OverrideTargetError::CycleOrLimit((*part).to_owned()));
-            }
-            let Some(node) = document.nodes.get(&id) else {
-                return Err(OverrideTargetError::MissingLayer((*part).to_owned()));
-            };
-            if id.eq_ignore_ascii_case(part)
-                || sketch_binding(document, node, "sketchLayerFromLibraryObjectID").is_some_and(
-                    |wire| {
-                        wire.eq_ignore_ascii_case(part)
-                            || sketch_id(wire).eq_ignore_ascii_case(part)
-                    },
-                )
-            {
-                found = Some(node);
-                break;
-            }
-            if id == scope || node.instance.is_none() {
-                pending.extend(node.children.iter().cloned());
-            }
-        }
-        let Some(node) = found else {
-            return Err(OverrideTargetError::MissingLayer((*part).to_owned()));
+        let node = if let Some(index_cache) = scope_index.as_deref_mut() {
+            index_cache.lookup(document, &scope, part)?
+        } else {
+            lookup_scope_uncached(document, &scope, part)?
         };
         if index + 1 == parts.len() {
             keys.push(if node.id == root {
@@ -984,18 +1209,6 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
         recorded_libraries(document),
         checked_library_note(document)
     );
-    let parents = node_parents(document);
-    let locations = document
-        .nodes
-        .values()
-        .filter(|node| node.instance.is_some())
-        .map(|node| {
-            (
-                node.id.clone(),
-                node_location_in(document, &parents, &node.id),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
     // A non-unit placement may use the responsive layout solver only
     // when all scaled style metrics are modeled. Prune before checking
     // nested masters so an unsupported child cannot qualify its parent.
@@ -1107,25 +1320,41 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
             }
         }
     }
+    // Verify every instance references a resolved symbol master before mutating.
+    // Compute parent-chain location diagnostics lazily only on the error branch.
+    for node in document.nodes.values() {
+        let Some(instance) = &node.instance else {
+            continue;
+        };
+        let symbol = &instance.component_id;
+        if !symbols.contains_key(&symbol.to_ascii_uppercase()) {
+            let located = node_location(document, &node.id);
+            let repair = if library_context.contains("未展开") {
+                "修复：先定位一份条目上限内、且包含该 symbolID 的本地 .sketch 库。未展开的成员不算已核对，也不会被当成缺失。不会按名称猜测，也不会发明主组件。"
+            } else if library_context.contains("已核对本地库") {
+                "其中没有这个 symbolID。上游定义缺失，打开保持阻断。不会发明主组件，源文件保持不变。"
+            } else {
+                "修复：打开前定位并附上包含该 symbolID 的本地 .sketch 库。只按 symbolID 对接，不会按名称猜测，也不会发明主组件。真实定义缺失时打开保持阻断，源文件保持不变。"
+            };
+            return Err(Error::Unsupported(format!(
+                "Sketch instance requires an embedded symbol master: {}。这是缺失的外部库符号定义，不是无法映射的字段，也不是损坏的图层引用。实例「{}」（{}）引用了该 symbolID，但页面主组件和已嵌入的 foreignSymbols 都没有它。{}{}{}",
+                clip_id(symbol),
+                clip_id(&node.name),
+                clip_id(&node.id),
+                located,
+                library_context,
+                repair
+            )));
+        }
+    }
     for node in document.nodes.values_mut() {
         if let Some(instance) = &mut node.instance {
-            let symbol = instance.component_id.clone();
-            let name = node.name.clone();
-            let id = node.id.clone();
-            let located = locations.get(&id).cloned().unwrap_or_default();
-            instance.component_id = symbols.get(&symbol.to_ascii_uppercase()).cloned().ok_or_else(|| {
-                let repair = if library_context.contains("未展开") {
-                    "修复：先定位一份条目上限内、且包含该 symbolID 的本地 .sketch 库。未展开的成员不算已核对，也不会被当成缺失。不会按名称猜测，也不会发明主组件。"
-                } else if library_context.contains("已核对本地库") {
-                    "其中没有这个 symbolID。上游定义缺失，打开保持阻断。不会发明主组件，源文件保持不变。"
-                } else {
-                    "修复：打开前定位并附上包含该 symbolID 的本地 .sketch 库。只按 symbolID 对接，不会按名称猜测，也不会发明主组件。真实定义缺失时打开保持阻断，源文件保持不变。"
-                };
-                Error::Unsupported(format!(
-                    "Sketch instance requires an embedded symbol master: {}。这是缺失的外部库符号定义，不是无法映射的字段，也不是损坏的图层引用。实例「{}」（{}）引用了该 symbolID，但页面主组件和已嵌入的 foreignSymbols 都没有它。{}{}{}",
-                    clip_id(&symbol), clip_id(&name), clip_id(&id), located, library_context, repair
-                ))
-            })?;
+            let resolved_id = symbols
+                .get(&instance.component_id.to_ascii_uppercase())
+                .expect("validated above");
+            if instance.component_id != *resolved_id {
+                instance.component_id = resolved_id.clone();
+            }
             if node.bindings.contains_key(SKETCH_RESPONSIVE_INSTANCE) {
                 if responsive_masters.contains(&instance.component_id) {
                     // Dimension edits to an ordinary group scale its
@@ -1188,6 +1417,7 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
         .unwrap_or(ColorSpace::Srgb);
     let mut retained_official_warnings: std::collections::BTreeSet<String> =
         std::collections::BTreeSet::new();
+    let mut scope_index = OverrideScopeIndex::default();
     for node in document.nodes.values() {
         let Some(instance) = &node.instance else {
             continue;
@@ -1264,12 +1494,13 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
                         clip_id(&node.id),
                     )));
                 }
-                let (key, target_node) = match native_override_target(
+                let (key, target_node) = match native_override_target_indexed(
                     document,
                     &instance.component_id,
                     &full_path,
                     Some(node),
                     Some(&swaps),
+                    Some(&mut scope_index),
                 ) {
                     Ok(resolved) => resolved,
                     Err(OverrideTargetError::CycleOrLimit(missing)) => {
@@ -1937,6 +2168,15 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
             // Exported compatibility paths use the kernel's pixel-coordinate
             // encoding; never scale an already admitted document a second time.
             node.bindings.remove("sketchNormalizedCoordinates");
+            if let Some(raw) = node.bindings.get("sketchSourceRoundedPath")
+                && let Ok(mut saved) = serde_json::from_str::<Value>(raw)
+                && let Some(obj) = saved.as_object_mut()
+                && let Ok(sig) = serde_json::to_string(&*network)
+            {
+                obj.insert("network".into(), Value::String(sig));
+                node.bindings
+                    .insert("sketchSourceRoundedPath".into(), saved.to_string());
+            }
         }
         if node
             .network
@@ -2253,7 +2493,14 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
             if key.starts_with("sketch")
                 || key == crate::fig::weight::KEY
                 || key == crate::fig_prototype::FIG_OVERLAY_FRAME_SETTINGS
-                || matches!(key.as_str(), "symbolID" | "instanceOf" | "interopLimited")
+                || matches!(
+                    key.as_str(),
+                    "symbolID"
+                        | "instanceOf"
+                        | "interopLimited"
+                        | "exportGroupContentsOnly"
+                        | "sliceBackgroundColor"
+                )
             {
                 bindings.insert(key.clone(), value.clone());
                 false
@@ -2318,4 +2565,108 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
     document.validate().map_err(Error::InvalidDocument)?;
     let warnings = warnings.into_iter().take(MAX_IMPORT_WARNINGS).collect();
     Ok(SketchImportReport { document, warnings })
+}
+
+#[cfg(test)]
+mod sketch_symbol_index_tests {
+    use super::*;
+
+    #[test]
+    fn override_scope_index_and_swap_cycle_validator_match_uncached_reference() {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 16,
+            "id": "d-sym",
+            "name": "sym-test",
+            "pages": [{"id": "p1", "name": "P1", "background": "#ffffff", "children": ["m-outer", "m-inner", "inst-1"]}],
+            "nodes": {
+                "m-outer": {
+                    "id": "m-outer", "kind": "frame", "width": 100, "height": 50,
+                    "component": {"properties": {}},
+                    "children": ["grp-1", "nested-inst"]
+                },
+                "grp-1": {
+                    "id": "grp-1", "kind": "group", "width": 80, "height": 40,
+                    "children": ["leaf-txt"]
+                },
+                "leaf-txt": {
+                    "id": "leaf-txt", "kind": "text", "width": 60, "height": 20, "text": "Hi",
+                    "componentKey": "leaf-key",
+                    "bindings": {"sketchLayerFromLibraryObjectID": "LIB-WIRE-001"}
+                },
+                "nested-inst": {
+                    "id": "nested-inst", "kind": "frame", "width": 20, "height": 20,
+                    "componentKey": "nested-key",
+                    "instance": {"componentId": "m-inner", "overrides": {}}
+                },
+                "m-inner": {
+                    "id": "m-inner", "kind": "frame", "width": 20, "height": 20,
+                    "component": {"properties": {}},
+                    "children": ["inner-leaf"]
+                },
+                "inner-leaf": {
+                    "id": "inner-leaf", "kind": "rectangle", "width": 10, "height": 10,
+                    "componentKey": "inner-key"
+                },
+                "inst-1": {
+                    "id": "inst-1", "kind": "frame", "width": 100, "height": 50,
+                    "instance": {"componentId": "m-outer", "overrides": {}}
+                }
+            }
+        })).unwrap();
+        validate_no_symbol_swap_cycles(&doc).unwrap();
+
+        let mut scope_index = OverrideScopeIndex::default();
+        for path in [
+            "leaf-txt",
+            "LEAF-TXT",
+            "lib-wire-001",
+            "nested-inst/inner-leaf",
+            "missing-layer",
+        ] {
+            let uncached = native_override_target(&doc, "m-outer", path, None, None)
+                .map(|(k, n)| (k, n.id.clone()))
+                .map_err(|e| e.into_part());
+            let indexed = native_override_target_indexed(
+                &doc,
+                "m-outer",
+                path,
+                None,
+                None,
+                Some(&mut scope_index),
+            )
+            .map(|(k, n)| (k, n.id.clone()))
+            .map_err(|e| e.into_part());
+            assert_eq!(indexed, uncached, "mismatch on path {path}");
+        }
+
+        // Cyclic swap via override must still be rejected.
+        let mut cyclic = doc.clone();
+        cyclic
+            .nodes
+            .get_mut("inst-1")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides
+            .insert(
+                "nested-key".into(),
+                BTreeMap::from([("swapComponent".into(), json!("m-outer"))]),
+            );
+        assert!(validate_no_symbol_swap_cycles(&cyclic).is_err());
+
+        // Hidden cyclic swap (visible: false) must still be skipped (matching original).
+        cyclic
+            .nodes
+            .get_mut("inst-1")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides
+            .get_mut("nested-key")
+            .unwrap()
+            .insert("visible".into(), json!(false));
+        validate_no_symbol_swap_cycles(&cyclic).unwrap();
+    }
 }

@@ -17,6 +17,24 @@ type ContainerType = 'frame' | 'graphic' | 'group' | 'section'
 const names = { section: ['分区', 'Section'], frame: ['画框', 'Frame'], graphic: ['图形', 'Graphic'], group: ['编组', 'Group'] } as const
 const typeOf = (n: DesignNode): ContainerType => n.kind === 'section' ? 'section' : n.graphic ? 'graphic' : n.kind === 'group' ? 'group' : 'frame'
 
+export function nextUniqueSketchFrameName(doc: DesignDocument, pageId: string, base: string): string {
+  const page = doc.pages.find(p => p.id === pageId)
+  if (!page) return base
+  const used = new Set<string>()
+  const stack = [...page.children]
+  while (stack.length) {
+    const id = stack.pop()!
+    const item = doc.nodes[id]
+    if (!item) continue
+    used.add(item.name)
+    for (const child of item.children) stack.push(child)
+  }
+  if (!used.has(base)) return base
+  let index = 2
+  while (used.has(`${base} ${index}`)) index += 1
+  return `${base} ${index}`
+}
+
 function readLayerFlags(doc: DesignDocument, node: DesignNode): Record<string, unknown> | undefined {
   const raw = readSketchNodeBinding(doc, node, 'sketchLayerFlags')
   if (raw === undefined) return {}
@@ -145,6 +163,9 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         delete n.layoutGrids
         delete n.prototypeOverflow
         delete n.spatial
+        // Fills on a Sketch Group act as a Group Tint over all descendants;
+        // clear an artboard/frame's background fill when demoting to a Group (#4569).
+        if (source.kind !== 'group') n.fills = []
       }
       if (target === 'section') {
         flags.groupBehavior = 4
@@ -152,6 +173,7 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         delete n.sketchTemplate
         delete n.layoutGrid
         delete n.layoutGrids
+        delete n.spatial
       } else if (target === 'group') flags.groupBehavior = 0
       else delete flags.groupBehavior
       setSketchNodeBinding(draft, n, 'sketchLayerFlags', JSON.stringify(flags))

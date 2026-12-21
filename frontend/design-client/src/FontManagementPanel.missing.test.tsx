@@ -9,6 +9,9 @@ import { Editor } from './engine'
 import { blank, defaultTextStyle, node } from './model'
 import { emptySystem } from './design-system'
 import { FontManagementPanel } from './FontManagementPanel'
+import { auditDocumentFonts } from './font-management'
+import { unmatchedSourceFonts } from './font-matching'
+import { font_faces_json } from './generated/design-kernel/design_kernel'
 
 const bootstrap = await vi.hoisted(async () => {
   // @ts-expect-error jsdom is a test-only runtime dependency.
@@ -75,6 +78,100 @@ test('missing font rows render a per-font replacement selector that overrides th
   expect(replaceOne).toBeTruthy()
   await act(async () => { replaceOne.click() })
   await vi.waitFor(() => expect(editor.state.doc.nodes[text.id].textStyle?.fontId).toBe('dejavu'))
+})
+
+test('#4500 missing font replacement lists installed local system fonts and installs the chosen face', async () => {
+  const face = JSON.parse(font_faces_json(fontBytes))[0]
+  const read = vi.fn(async () => ({ status: 'ok' as const, font: { id: 'returned', family: face.family, style: face.style, postscript: face.postscript, index: 0 }, data: dejavu.data, index: 0, sourceIndex: 0, extracted: true }))
+  const list = vi.fn(async () => ({ status: 'ok' as const, fonts: [{ id: 'sys-dejavu', family: face.family, style: face.style, postscript: face.postscript, index: 0 }], truncated: false, skippedCollections: 0 }))
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: { version: 1, fonts: { list, read } } })
+  const doc = blank('Missing local font replacement')
+  doc.schemaVersion = 4
+  doc.fonts = { dejavu }
+  const text = node('text', 0, 0, 200, 30)
+  text.text = 'Brand Heading'
+  text.textStyle = { ...defaultTextStyle(), fontId: 'default' }
+  doc.nodes[text.id] = text
+  doc.pages[0].children.push(text.id)
+  doc.designSystem = emptySystem()
+  doc.designSystem.fontSources = { [text.id]: { style: 'MissingLocal-Regular' } }
+  const editor = new Editor(doc)
+  editor.select([text.id])
+  editors.push(editor)
+  await act(async () => root.render(<FontManagementPanel editor={editor} />))
+  const selector = () => [...mount.querySelectorAll<HTMLSelectElement>('select')]
+    .find(el => el.getAttribute('aria-label') === '替换 MissingLocal-Regular 的字体')
+  await vi.waitFor(() => expect(selector()?.querySelector('optgroup[label="本机字体"] option')).toBeTruthy())
+  const localOption = [...selector()!.options].find(option => option.value.startsWith('local:sys-dejavu'))
+  expect(localOption?.textContent).toContain(face.family)
+  act(() => {
+    selector()!.value = localOption!.value
+    selector()!.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  })
+  const replaceOne = [...mount.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.trim() === '替换这一项')!
+  await act(async () => { replaceOne.click() })
+  await vi.waitFor(() => expect(editor.state.doc.nodes[text.id].textStyle?.fontId).not.toBe('default'))
+  const fontId = editor.state.doc.nodes[text.id].textStyle!.fontId
+  expect(read).toHaveBeenCalledWith({ id: 'sys-dejavu' })
+  expect(editor.state.doc.fonts?.[fontId].data).toBe(dejavu.data)
+  expect(editor.state.doc.fonts?.[fontId].postscript).toBe(face.postscript)
+  expect(auditDocumentFonts(editor.state.doc).missingCount).toBe(0)
+})
+
+test('#4500 missing font replacement updates shared text styles and honors the local-style detach checkbox', async () => {
+  const doc = blank('Missing shared style replacement')
+  doc.schemaVersion = 4
+  doc.fonts = { dejavu }
+  const text = node('text', 0, 0, 200, 30)
+  text.text = 'Shared Heading'
+  text.textStyle = { ...defaultTextStyle(), fontId: 'default' }
+  text.styleRefs = { textStyle: 'body' }
+  doc.nodes[text.id] = text
+  doc.pages[0].children.push(text.id)
+  doc.designSystem = emptySystem()
+  doc.designSystem.styles.body = { name: 'Body', kind: 'text', value: { ...defaultTextStyle(), fontId: 'default' } }
+  doc.designSystem.sketchContainers = {
+    sharedStyleFidelity: {
+      body: { model: { value: { ...defaultTextStyle(), fontId: 'MissingShared-Regular' } } },
+    },
+  }
+  doc.designSystem.fontSources = { [text.id]: { style: 'MissingShared-Regular' } }
+  const editor = new Editor(doc)
+  editors.push(editor)
+  await act(async () => root.render(<FontManagementPanel editor={editor} />))
+  expect(mount.textContent).toContain('MissingShared-Regular')
+  expect(mount.textContent).toContain('1 处可编辑引用')
+  expect(auditDocumentFonts(editor.state.doc).entries.find(entry => entry.family === 'MissingShared-Regular')?.layerCount).toBe(1)
+  const selector = () => [...mount.querySelectorAll<HTMLSelectElement>('select')]
+    .find(el => el.getAttribute('aria-label') === '替换 MissingShared-Regular 的字体')!
+  act(() => {
+    selector().value = 'dejavu'
+    selector().dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  })
+  const replaceOne = () => [...mount.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.trim() === '替换这一项')!
+  await act(async () => { replaceOne().click() })
+  await vi.waitFor(() => expect(editor.state.doc.designSystem?.styles.body.value).toMatchObject({ fontId: 'dejavu' }))
+  expect(editor.state.doc.nodes[text.id].styleRefs?.textStyle).toBe('body')
+  expect(editor.state.doc.nodes[text.id].textStyle?.fontId).toBe('dejavu')
+  const fidelity = editor.state.doc.designSystem?.sketchContainers?.sharedStyleFidelity as Record<string, { model?: { value?: { fontId?: string } } }>
+  expect(fidelity.body.model?.value?.fontId).toBe('dejavu')
+  expect(unmatchedSourceFonts(editor.state.doc, editor.state.doc.nodes[text.id])).toEqual([])
+  expect(auditDocumentFonts(editor.state.doc).missingCount).toBe(0)
+
+  act(() => editor.undo())
+  await act(async () => root.render(<FontManagementPanel editor={editor} />))
+  await vi.waitFor(() => expect(selector().value).toBe('dejavu'))
+  const detachLabel = [...mount.querySelectorAll('label')].find(label => label.textContent?.includes('转为本地文字样式'))
+  const detach = detachLabel?.querySelector<HTMLInputElement>('input[type="checkbox"]')
+  expect(detach).toBeTruthy()
+  act(() => { detach!.click() })
+  await act(async () => { replaceOne().click() })
+  await vi.waitFor(() => expect(editor.state.doc.nodes[text.id].styleRefs?.textStyle).toBeUndefined())
+  expect(editor.state.doc.nodes[text.id].textStyle?.fontId).toBe('dejavu')
+  expect(editor.state.doc.designSystem?.styles.body.value).toMatchObject({ fontId: 'default' })
+  expect(unmatchedSourceFonts(editor.state.doc, editor.state.doc.nodes[text.id])).toEqual([])
 })
 
 test('fallback warns about text metrics and counts editable source references without replacing them (#1263)', async () => {

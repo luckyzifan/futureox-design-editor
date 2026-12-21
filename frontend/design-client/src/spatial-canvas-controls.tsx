@@ -1,10 +1,52 @@
 import type { PointerEvent } from 'react'
 import type { SpatialPivotPlane } from './kernel/picking'
 import type { InterfaceLocale } from './interface-preference'
-import type { Point, SpatialPose } from './model'
+import type { Matrix, Point, SpatialPerspective, SpatialPose } from './model'
 import { SELECTION_BLUE } from './selection-blue'
 
-export type SpatialHandle = 'origin' | 'rotateX' | 'rotateY' | 'rotateZ' | 'depth'
+export type SpatialHandle = 'origin' | 'rotateX' | 'rotateY' | 'rotateZ' | 'depth' | 'vanishingPoint'
+
+export function perspectiveOriginWorldPoint(
+  matrix: Matrix,
+  width: number,
+  height: number,
+  origin: SpatialPerspective['origin'] = [0.5, 0.5],
+): Point {
+  const [ox, oy] = origin
+  const lx = width * ox
+  const ly = height * oy
+  return {
+    x: matrix[0] * lx + matrix[2] * ly + matrix[4],
+    y: matrix[1] * lx + matrix[3] * ly + matrix[5],
+  }
+}
+
+/** Update a frame's perspective vanishing point from a local-space pointer drag.
+ * Clamps within the admitted [-2, 3] fraction range and optionally snaps to 5% steps / 50% center. */
+export function perspectiveOriginAfterDrag(
+  origin: SpatialPerspective['origin'],
+  startLocal: Point,
+  pointerLocal: Point,
+  width: number,
+  height: number,
+  snap: boolean,
+): [number, number] | null {
+  if (!(width > 0) || !(height > 0)) return null
+  const [ox, oy] = origin ?? [0.5, 0.5]
+  let nx = ox + (pointerLocal.x - startLocal.x) / width
+  let ny = oy + (pointerLocal.y - startLocal.y) / height
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) return null
+  if (snap) {
+    nx = Math.round(nx * 20) / 20
+    ny = Math.round(ny * 20) / 20
+  } else {
+    if (Math.abs(nx - 0.5) < 0.015) nx = 0.5
+    if (Math.abs(ny - 0.5) < 0.015) ny = 0.5
+    nx = Math.round(nx * 10000) / 10000
+    ny = Math.round(ny * 10000) / 10000
+  }
+  return [Math.max(-2, Math.min(3, nx)), Math.max(-2, Math.min(3, ny))]
+}
 
 export function spatialPivotPoint([origin, x, y]: SpatialPivotPlane, [u, v]: SpatialPose['origin']): Point | null {
   const at = (i: number) => origin[i] + u * (x[i] - origin[i]) + v * (y[i] - origin[i])
@@ -49,6 +91,9 @@ export function spatialPoseAfterDrag(
     const rounded = snap ? Math.round(next / 10) * 10 : Math.round(next * 100) / 100
     return { ...pose, depth: Math.max(-1e5, Math.min(1e5, rounded)) }
   }
+  if (handle === 'vanishingPoint') {
+    return null
+  }
   let delta = handle === 'rotateX' ? (pointer.y - start.y) * zoom : (pointer.x - start.x) * zoom
   if (handle === 'rotateZ') {
     const before = Math.atan2(start.y - pivot.y, start.x - pivot.x)
@@ -67,43 +112,72 @@ const axes = [
   { axis: 'D', handle: 'depth', x: 26, y: -26, cursor: 'ns-resize' },
 ] as const
 
-export function SpatialCanvasControls({ pivot, screen, zoom, locale, onStart }: {
-  pivot: Point
+export type VanishingPointControlProps = {
+  origin: [number, number]
   screen: Point
-  zoom: number
   locale: InterfaceLocale
-  onStart: (event: PointerEvent<SVGGElement>, handle: SpatialHandle) => void
-}) {
-  const origin = locale === 'en' ? 'Move 3D origin' : '移动 3D 原点'
-  const anchor = (dx: number, dy: number) => ({ 'data-anchor-x': pivot.x + dx / zoom, 'data-anchor-y': pivot.y + dy / zoom })
-  // The controls are CSS-sized. Match the device grid while keeping the
-  // authored pivot and drag calculations on the precise projected plane.
+  onStart: (event: PointerEvent<SVGGElement>) => void
+}
+
+export function PerspectiveVanishingPointHandle({ origin, screen, locale, onStart }: VanishingPointControlProps) {
+  const title = locale === 'en' ? 'Move perspective vanishing point' : '移动透视灭点'
   const ratio = globalThis.devicePixelRatio || 1
   const x = Math.round(screen.x * ratio) / ratio
   const y = Math.round(screen.y * ratio) / ratio
-  return <g data-testid="spatial-transform-handles" shapeRendering="crispEdges" transform={`translate(${x} ${y})`}>
-    {axes.map(({ axis, handle, x, y, cursor }) => {
-      const label = handle === 'depth'
-        ? (locale === 'en' ? 'Adjust Z depth' : '调整 Z 轴深度')
-        : (locale === 'en' ? `Rotate about ${axis}` : `绕 ${axis} 轴旋转`)
-      const testId = handle === 'depth' ? 'spatial-depth' : `spatial-rotate-${axis.toLowerCase()}`
-      return <g key={axis}>
-        <line x2={x} y2={y} stroke={SELECTION_BLUE} strokeWidth={1} pointerEvents="none" />
-        <g data-testid={testId} {...anchor(x, y)} transform={`translate(${x} ${y})`}
-          aria-label={label} style={{ cursor }} onPointerDown={event => onStart(event, handle)}>
-          <circle r={10.5} fill={SELECTION_BLUE} pointerEvents="all" />
-          <circle r={9.5} fill="white" pointerEvents="none" />
-          <text textAnchor="middle" dy=".35em" fontSize={11} fill={SELECTION_BLUE} pointerEvents="none">{axis}</text>
-          <title>{label}</title>
-        </g>
-      </g>
-    })}
-    <g data-testid="spatial-origin" {...anchor(0, 0)} aria-label={origin} style={{ cursor: 'move' }}
-      onPointerDown={event => onStart(event, 'origin')}>
-      <circle r={10} fill="transparent" pointerEvents="all" />
-      <circle r={5} fill="white" stroke={SELECTION_BLUE} pointerEvents="none" />
-      <path d="M-8 0H8 M0 -8V8" stroke={SELECTION_BLUE} pointerEvents="none" />
-      <title>{origin}</title>
-    </g>
+  const badge = `${Math.round(origin[0] * 100)}%, ${Math.round(origin[1] * 100)}%`
+  return <g data-testid="spatial-vanishing-point" data-origin-x={origin[0]} data-origin-y={origin[1]}
+    shapeRendering="crispEdges" transform={`translate(${x} ${y})`}
+    aria-label={title} style={{ cursor: 'crosshair' }} onPointerDown={onStart}>
+    <circle r={12} fill="transparent" pointerEvents="all" />
+    <circle r={7} fill="white" fillOpacity={0.9} stroke="#9747ff" strokeWidth={1.5} strokeDasharray="2 1.5" pointerEvents="none" />
+    <path d="M-11 0H-4 M4 0H11 M0 -11V-4 M0 4V11" stroke="#9747ff" strokeWidth={1.5} pointerEvents="none" />
+    <circle r={2} fill="#9747ff" pointerEvents="none" />
+    <text x={12} y={-8} fontSize={10} fill="#9747ff" pointerEvents="none" data-testid="spatial-vanishing-point-readout">{badge}</text>
+    <title>{title}</title>
   </g>
+}
+
+export function SpatialCanvasControls({ pivot, screen, zoom, locale, onStart, vanishingPoint }: {
+  pivot?: Point
+  screen?: Point
+  zoom: number
+  locale: InterfaceLocale
+  onStart: (event: PointerEvent<SVGGElement>, handle: SpatialHandle) => void
+  vanishingPoint?: Omit<VanishingPointControlProps, 'locale'>
+}) {
+  const origin = locale === 'en' ? 'Move 3D origin' : '移动 3D 原点'
+  const anchor = (dx: number, dy: number) => pivot ? { 'data-anchor-x': pivot.x + dx / zoom, 'data-anchor-y': pivot.y + dy / zoom } : {}
+  // The controls are CSS-sized. Match the device grid while keeping the
+  // authored pivot and drag calculations on the precise projected plane.
+  const ratio = globalThis.devicePixelRatio || 1
+  const x = pivot && screen ? Math.round(screen.x * ratio) / ratio : 0
+  const y = pivot && screen ? Math.round(screen.y * ratio) / ratio : 0
+  return <>
+    {pivot && screen && <g data-testid="spatial-transform-handles" shapeRendering="crispEdges" transform={`translate(${x} ${y})`}>
+      {axes.map(({ axis, handle, x, y, cursor }) => {
+        const label = handle === 'depth'
+          ? (locale === 'en' ? 'Adjust Z depth' : '调整 Z 轴深度')
+          : (locale === 'en' ? `Rotate about ${axis}` : `绕 ${axis} 轴旋转`)
+        const testId = handle === 'depth' ? 'spatial-depth' : `spatial-rotate-${axis.toLowerCase()}`
+        return <g key={axis}>
+          <line x2={x} y2={y} stroke={SELECTION_BLUE} strokeWidth={1} pointerEvents="none" />
+          <g data-testid={testId} {...anchor(x, y)} transform={`translate(${x} ${y})`}
+            aria-label={label} style={{ cursor }} onPointerDown={event => onStart(event, handle)}>
+            <circle r={10.5} fill={SELECTION_BLUE} pointerEvents="all" />
+            <circle r={9.5} fill="white" pointerEvents="none" />
+            <text textAnchor="middle" dy=".35em" fontSize={11} fill={SELECTION_BLUE} pointerEvents="none">{axis}</text>
+            <title>{label}</title>
+          </g>
+        </g>
+      })}
+      <g data-testid="spatial-origin" {...anchor(0, 0)} aria-label={origin} style={{ cursor: 'move' }}
+        onPointerDown={event => onStart(event, 'origin')}>
+        <circle r={10} fill="transparent" pointerEvents="all" />
+        <circle r={5} fill="white" stroke={SELECTION_BLUE} pointerEvents="none" />
+        <path d="M-8 0H8 M0 -8V8" stroke={SELECTION_BLUE} pointerEvents="none" />
+        <title>{origin}</title>
+      </g>
+    </g>}
+    {vanishingPoint && <PerspectiveVanishingPointHandle {...vanishingPoint} locale={locale} />}
+  </>
 }

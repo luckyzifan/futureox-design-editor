@@ -23,6 +23,7 @@ pub(crate) fn digest_hex(bytes: &[u8]) -> String {
     out
 }
 
+mod file_session;
 mod large_document;
 pub mod plugin_storage;
 pub mod protocol;
@@ -33,7 +34,6 @@ mod sketch_inspect;
 mod sketch_preview;
 mod sketch_save;
 mod sketch_session;
-mod file_session;
 mod storage;
 pub mod workspace;
 mod workspace_path;
@@ -42,7 +42,7 @@ mod workspace_snapshot;
 use futureox_design_kernel::scene::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{io::Write, path::Path, sync::Mutex};
+use std::{io::Write, path::Path, sync::RwLock};
 
 pub use recovery::{RecoveryEntry, RecoveryList, RecoveryRecord};
 pub use storage::{OpenedDocument, SavedDocument, TargetState};
@@ -137,9 +137,7 @@ impl BackendError {
             futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE
             | futureox_design_foundation::error_codes::FRAME_TOO_LARGE
             | futureox_design_foundation::error_codes::DOCUMENT_RESOURCE_LIMIT
-            | sketch_file::SKETCH_ARCHIVE_TOO_LARGE => {
-                "payload_too_large"
-            }
+            | sketch_file::SKETCH_ARCHIVE_TOO_LARGE => "payload_too_large",
             "INVALID_REQUEST"
             | "INVALID_JSON"
             | "INVALID_DOCUMENT"
@@ -222,7 +220,11 @@ pub struct Backend {
     fonts: fonts::FontCatalog,
     sketch_sessions: sketch_session::Sessions,
     large_documents: large_document::Sessions,
-    files: Mutex<file_session::FileSessions>,
+    files: RwLock<file_session::FileSessions>,
+}
+
+fn file_sessions_poisoned() -> BackendError {
+    BackendError::new("INTERNAL_ERROR", "File session lock state is unavailable")
 }
 
 impl Backend {
@@ -237,12 +239,10 @@ impl Backend {
             // The host-selected recovery directory is app-owned, so the font
             // metadata cache lives beside it. Only *.recovery.json files in
             // that directory are recovery records, so a cache file is inert.
-            fonts: fonts::FontCatalog::system_with_cache(
-                recovery_dir.join("font-catalog-v1.json"),
-            ),
+            fonts: fonts::FontCatalog::system_with_cache(recovery_dir.join("font-catalog-v1.json")),
             sketch_sessions: sketch_session::Sessions::new(recovery_dir.to_path_buf()),
             large_documents: large_document::Sessions::new(recovery_dir.join("large-documents")),
-            files: Mutex::new(file_session::FileSessions::new()),
+            files: RwLock::new(file_session::FileSessions::new()),
         })
     }
 
@@ -353,38 +353,56 @@ impl Backend {
 
     pub fn open(&self, path: &Path) -> Result<OpenedDocument> {
         let opened = storage::open(path)?;
+        let prepared = file_session::prepare_admit(&opened.path)?;
         self.files
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .admit(opened)
+            .write()
+            .map_err(|_| file_sessions_poisoned())?
+            .admit_prepared(opened, prepared)
     }
 
     pub fn file_write_gate(&self, path: &Path) -> Result<()> {
+        let normalized = storage::document_path(path)?;
         self.files
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .write_gate(path)
+            .read()
+            .map_err(|_| file_sessions_poisoned())?
+            .write_gate_normalized(&normalized)
     }
 
     pub fn note_file_saved(&self, path: &Path, hash: &str) -> Result<()> {
+        let normalized = storage::document_path(path)?;
+        let meta = storage::checked_metadata(&normalized)?;
         self.files
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .note_saved(path, hash)
+            .write()
+            .map_err(|_| file_sessions_poisoned())?
+            .note_saved_prepared(normalized, meta, hash)
     }
 
     pub fn release_file(&self, path: &Path) -> Result<()> {
+        let normalized = storage::document_path(path)?;
         self.files
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .release(path)
+            .write()
+            .map_err(|_| file_sessions_poisoned())?
+            .release_normalized(&normalized);
+        Ok(())
     }
 
     pub fn poll_file(&self, path: &Path) -> Result<file_session::FileAccess> {
-        self.files
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .poll(path)
+        let prepared = file_session::prepare_poll(path)?;
+        let snapshot = {
+            let guard = self.files.read().map_err(|_| file_sessions_poisoned())?;
+            guard.poll_read_only(&prepared)?
+        };
+        let snapshot = match snapshot {
+            Some(snapshot) => snapshot,
+            None => self
+                .files
+                .write()
+                .map_err(|_| file_sessions_poisoned())?
+                .poll_update(&prepared)?,
+        };
+        // Compute full-file SHA-256 (when metadata changed) completely outside
+        // the `files` lock so large-file hashing never stalls other file gates.
+        snapshot.finish(&prepared.path)
     }
 
     pub fn stat(&self, path: &Path) -> Result<TargetState> {
@@ -474,10 +492,21 @@ pub(crate) fn validate_hash(value: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn validate_document(value: &Value) -> Result<()> {
-    // Deserialize by reference; don't clone a potentially large JSON tree.
-    let document = Document::deserialize(value)
-        .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?;
+/// Opaque document node identities may be short native import keys (for
+/// example "fig-1-2") as well as UUIDs. They are never resolved as paths:
+/// bound length and reject traversal or non-identifier shapes fail closed.
+pub(crate) fn valid_document_node_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value != "."
+        && value != ".."
+        && !value.contains("..")
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+pub(crate) fn validate_parsed_document(document: &Document) -> Result<()> {
     fn uuid(value: &str) -> bool {
         value.len() == 36
             && value.bytes().enumerate().all(|(index, byte)| {
@@ -490,7 +519,7 @@ pub(crate) fn validate_document(value: &Value) -> Result<()> {
     }
     let mut pages = std::collections::HashSet::new();
     if !uuid(&document.id)
-        || document.nodes.keys().any(|id| !uuid(id))
+        || document.nodes.keys().any(|id| !valid_document_node_id(id))
         || document
             .pages
             .iter()
@@ -498,12 +527,26 @@ pub(crate) fn validate_document(value: &Value) -> Result<()> {
     {
         return Err(BackendError::new(
             "INVALID_DOCUMENT",
-            "Desktop documents require UUID document, node and unique page IDs",
+            "Desktop documents require a UUID document ID, unique UUID page IDs and bounded node IDs",
         ));
     }
     document
         .validate()
         .map_err(|e| BackendError::new("INVALID_DOCUMENT", e))
+}
+
+pub(crate) fn validate_document(value: &Value) -> Result<()> {
+    // Deserialize by reference; don't clone a potentially large JSON tree.
+    let document = Document::deserialize(value)
+        .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?;
+    validate_parsed_document(&document)
+}
+
+pub(crate) fn validate_document_str(raw: &str) -> Result<Document> {
+    let document: Document = serde_json::from_str(raw)
+        .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?;
+    validate_parsed_document(&document)?;
+    Ok(document)
 }
 
 /// Check the serialized byte budget while writing, rather than after allocating
@@ -545,6 +588,117 @@ pub(crate) fn document_hash(value: &Value, limit_code: &'static str) -> Result<S
     Ok(digest)
 }
 
+/// Compute the exact compact JSON serialized length of `value` using SIMD
+/// plain-ASCII prefix scanning without copying bytes into a serialization buffer.
+pub(crate) fn exact_json_value_len(
+    value: &Value,
+    limit: usize,
+    code: &'static str,
+) -> Result<usize> {
+    struct NumLen(usize);
+    impl Write for NumLen {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    fn add_str(s: &str, len: &mut usize, limit: usize) -> bool {
+        let bytes = s.as_bytes();
+        let base = bytes.len().saturating_add(2);
+        if base > limit.saturating_sub(*len) {
+            return false;
+        }
+        let mut extra = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let plain = futureox_design_kernel::native_accel::json_plain_ascii_prefix(&bytes[i..]);
+            i += plain;
+            if i < bytes.len() {
+                let b = bytes[i];
+                if b < 0x20 {
+                    extra += match b {
+                        b'\x08' | b'\x09' | b'\x0a' | b'\x0c' | b'\x0d' => 1,
+                        _ => 5,
+                    };
+                } else if b == b'"' || b == b'\\' {
+                    extra += 1;
+                }
+                i += 1;
+            }
+        }
+        let total = base.saturating_add(extra);
+        if total > limit.saturating_sub(*len) {
+            return false;
+        }
+        *len += total;
+        true
+    }
+    fn add_value(value: &Value, len: &mut usize, limit: usize) -> bool {
+        match value {
+            Value::Null | Value::Bool(true) => {
+                if 4 > limit.saturating_sub(*len) {
+                    return false;
+                }
+                *len += 4;
+                true
+            }
+            Value::Bool(false) => {
+                if 5 > limit.saturating_sub(*len) {
+                    return false;
+                }
+                *len += 5;
+                true
+            }
+            Value::Number(n) => {
+                let mut c = NumLen(0);
+                if serde_json::to_writer(&mut c, n).is_err() || c.0 > limit.saturating_sub(*len) {
+                    return false;
+                }
+                *len += c.0;
+                true
+            }
+            Value::String(s) => add_str(s, len, limit),
+            Value::Array(items) => {
+                let overhead = 2usize.saturating_add(items.len().saturating_sub(1));
+                if overhead > limit.saturating_sub(*len) {
+                    return false;
+                }
+                *len += overhead;
+                for item in items {
+                    if !add_value(item, len, limit) {
+                        return false;
+                    }
+                }
+                true
+            }
+            Value::Object(map) => {
+                let overhead = 2usize
+                    .saturating_add(map.len().saturating_sub(1))
+                    .saturating_add(map.len());
+                if overhead > limit.saturating_sub(*len) {
+                    return false;
+                }
+                *len += overhead;
+                for (k, v) in map {
+                    if !add_str(k, len, limit) || !add_value(v, len, limit) {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
+    }
+    let mut len = 0usize;
+    if !add_value(value, &mut len, limit) {
+        return Err(BackendError::new(code, "JSON byte limit exceeded"));
+    }
+    Ok(len)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn count_bounded_json(
     value: &impl Serialize,
     limit: usize,
@@ -772,6 +926,100 @@ pub(crate) fn bounded_json_framed_with_hash(
             error.to_string(),
         )
     })?;
-    let digest = digest_hex(&futureox_design_kernel::native_accel::sha256_digest(&writer.bytes[embedded_start..embedded_end]));
+    let digest = digest_hex(&futureox_design_kernel::native_accel::sha256_digest(
+        &writer.bytes[embedded_start..embedded_end],
+    ));
     Ok((writer.bytes, digest, embedded_len))
+}
+
+#[cfg(test)]
+mod lock_safety_tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn sample_doc(name: &str) -> Value {
+        json!({
+            "schemaVersion": 6,
+            "id": "10000000-0000-0000-0000-000000000001",
+            "name": name,
+            "pages": [{
+                "id": "10000000-0000-0000-0000-000000000002",
+                "name": "Page",
+                "background": "#ffffff",
+                "children": []
+            }],
+            "nodes": {}
+        })
+    }
+
+    #[test]
+    fn poisoned_file_sessions_lock_fails_closed_across_all_operations() {
+        let root = std::env::temp_dir().join(format!("fo-files-poison-{}", unique_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let backend = Arc::new(Backend::new(&root.join("recovery")).unwrap());
+        let path = root.join("doc.fd");
+        backend.save(&path, &sample_doc("initial"), None).unwrap();
+        backend.open(&path).unwrap();
+
+        let poison_target = Arc::clone(&backend);
+        let _ = std::thread::spawn(move || {
+            let _guard = poison_target.files.write().unwrap();
+            panic!("inject file_sessions lock poison");
+        })
+        .join();
+
+        assert_eq!(backend.file_write_gate(&path).unwrap_err().code, "INTERNAL_ERROR");
+        assert_eq!(backend.poll_file(&path).unwrap_err().code, "INTERNAL_ERROR");
+        assert_eq!(
+            backend.note_file_saved(&path, &"0".repeat(64)).unwrap_err().code,
+            "INTERNAL_ERROR"
+        );
+        assert_eq!(backend.release_file(&path).unwrap_err().code, "INTERNAL_ERROR");
+        assert_eq!(backend.open(&path).unwrap_err().code, "INTERNAL_ERROR");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_file_write_gate_and_poll_stay_consistent_across_threads() {
+        let root = std::env::temp_dir().join(format!("fo-files-conc-{}", unique_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let backend = Arc::new(Backend::new(&root.join("recovery")).unwrap());
+        let path_a = root.join("a.fd");
+        let path_b = root.join("b.fd");
+        backend.save(&path_a, &sample_doc("a"), None).unwrap();
+        backend.save(&path_b, &sample_doc("b"), None).unwrap();
+        backend.open(&path_a).unwrap();
+        backend.open(&path_b).unwrap();
+
+        // Externally modify `a.fd` so polling `a.fd` triggers full-file hashing
+        // outside the `files` lock while another thread polls/gates `b.fd`.
+        let modified = serde_json::to_vec(&sample_doc("a-modified-externally")).unwrap();
+        std::fs::write(&path_a, modified).unwrap();
+
+        std::thread::scope(|s| {
+            let ba = Arc::clone(&backend);
+            let pa = path_a.clone();
+            let h1 = s.spawn(move || {
+                let access = ba.poll_file(&pa).unwrap();
+                assert!(access.changed);
+                assert!(!access.readonly);
+            });
+            let bb = Arc::clone(&backend);
+            let pb = path_b.clone();
+            let h2 = s.spawn(move || {
+                for _ in 0..50 {
+                    bb.file_write_gate(&pb).unwrap();
+                    let access = bb.poll_file(&pb).unwrap();
+                    assert!(!access.changed);
+                    assert!(!access.readonly);
+                }
+            });
+            h1.join().unwrap();
+            h2.join().unwrap();
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

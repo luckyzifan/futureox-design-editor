@@ -1,0 +1,466 @@
+use super::{
+    BOX_VERTICAL_BLOCK, Rect, Surface, certify_unit, exact_unit_line, nonzero, scanline_core_skip,
+    scratch_admitted, unit_line_at,
+};
+
+/// Three-phase branchless fast path for exact unit-alpha lines (`exact_unit_line`),
+/// matching [`filter_unit_alpha_line`] bit-for-bit without per-pixel bounds checks,
+/// certification arithmetic, or nonzero counters.
+fn filter_exact_unit_alpha_line(
+    source_line: &[f32],
+    radius: usize,
+    mut write: impl FnMut(usize, f32),
+) {
+    let len = source_line.len();
+    if len == 0 {
+        return;
+    }
+    let denominator = f64::from(2 * radius as i32 + 1);
+    let mut sum = 0_f64;
+    let init_end = (radius + 1).min(len);
+    for &value in &source_line[..init_end] {
+        sum += f64::from(value);
+    }
+    let leaving = radius.min(len);
+    for at in 0..leaving {
+        write(at, (sum / denominator) as f32);
+        if let Some(&entering) = source_line.get(at + radius + 1) {
+            sum += f64::from(entering);
+        }
+    }
+    let middle_end = len.saturating_sub(radius + 1);
+    if middle_end > radius {
+        let mut at = radius;
+        for (&entering, &leaving_sample) in source_line[2 * radius + 1..len]
+            .iter()
+            .zip(&source_line[..middle_end - radius])
+        {
+            write(at, (sum / denominator) as f32);
+            sum += f64::from(entering);
+            sum -= f64::from(leaving_sample);
+            at += 1;
+        }
+    }
+    for at in middle_end.max(leaving)..len {
+        write(at, (sum / denominator) as f32);
+        if at >= radius {
+            sum -= f64::from(source_line[at - radius]);
+        }
+    }
+}
+
+fn filter_unit_alpha_line(
+    source_line: &[f32],
+    r: i32,
+    kernel: &crate::rational_filter::RationalKernel,
+    taps: &mut [f32],
+    skip: Option<(i32, i32)>,
+    mut write: impl FnMut(usize, f32),
+) -> Result<(), String> {
+    let len = source_line.len() as i32;
+    let denominator = f64::from(2 * r + 1);
+    let window = denominator;
+    let exact_line = exact_unit_line(source_line, 2 * r + 2);
+    if exact_line && skip.is_none() && r > 0 {
+        filter_exact_unit_alpha_line(source_line, r as usize, write);
+        return Ok(());
+    }
+    let mut sum = 0_f64;
+    let mut nonzeros = 0_usize;
+    for k in -r..=r {
+        let value = unit_line_at(source_line, k);
+        sum += f64::from(value);
+        nonzeros += usize::from(nonzero(value));
+    }
+    let mut since_sync = 0_i32;
+    let mut at = 0;
+    while at < len {
+        if let Some((x0, x1)) = skip {
+            if at == x0 {
+                for fill in at..x1 {
+                    write(fill as usize, 1.);
+                }
+                at = x1;
+                if at >= len {
+                    break;
+                }
+                sum = 0.;
+                nonzeros = 0;
+                for k in -r..=r {
+                    let value = unit_line_at(source_line, at + k);
+                    sum += f64::from(value);
+                    nonzeros += usize::from(nonzero(value));
+                }
+                since_sync = 0;
+                continue;
+            }
+        }
+        let written = if nonzeros == 0 {
+            sum = 0.;
+            since_sync = 0;
+            Some(0_f32)
+        } else if let Some(value) = certify_unit(sum, since_sync, window, denominator, exact_line) {
+            Some(value)
+        } else {
+            sum = 0.;
+            for k in -r..=r {
+                sum += f64::from(unit_line_at(source_line, at + k));
+            }
+            since_sync = 0;
+            certify_unit(sum, 0, window, denominator, exact_line)
+        };
+        if let Some(value) = written {
+            write(at as usize, value);
+        } else {
+            for (i, tap) in taps.iter_mut().enumerate() {
+                *tap = unit_line_at(source_line, at - r + i as i32);
+            }
+            let value = f64::from(kernel.convolve(taps)?).clamp(0., 1.) as f32;
+            write(at as usize, value);
+        }
+        let add = unit_line_at(source_line, at + r + 1);
+        let remove = unit_line_at(source_line, at - r);
+        nonzeros = nonzeros + usize::from(nonzero(add)) - usize::from(nonzero(remove));
+        sum += f64::from(add);
+        sum -= f64::from(remove);
+        since_sync += 1;
+        at += 1;
+    }
+    Ok(())
+}
+
+pub(super) fn gather_filtered_columns<const CHANNELS: usize>(
+    pixels: &[crate::blend::Pixel],
+    width: usize,
+    base: usize,
+    columns: usize,
+    height: usize,
+    values: &mut [[f32; CHANNELS]],
+) {
+    if CHANNELS == 4 {
+        futureox_design_native_accel::transpose_gather_pixels_rgba(
+            pixels,
+            width,
+            base,
+            columns,
+            height,
+            values.as_flattened_mut(),
+        );
+        return;
+    }
+    if CHANNELS == 1 {
+        futureox_design_native_accel::transpose_gather_pixels_alpha(
+            pixels,
+            width,
+            base,
+            columns,
+            height,
+            values.as_flattened_mut(),
+        );
+        return;
+    }
+    for row in 0..height {
+        let start = row * width + base;
+        for c in 0..columns {
+            values[c * height + row] =
+                std::array::from_fn(|ch| pixels[start + c].0[4 - CHANNELS + ch]);
+        }
+    }
+}
+
+pub(super) fn scatter_filtered_columns<const CHANNELS: usize>(
+    pixels: &mut [crate::blend::Pixel],
+    width: usize,
+    base: usize,
+    columns: usize,
+    height: usize,
+    values: &[[f32; CHANNELS]],
+) {
+    if CHANNELS == 4 {
+        futureox_design_native_accel::transpose_scatter_pixels_rgba(
+            values.as_flattened(),
+            columns,
+            height,
+            pixels,
+            width,
+            base,
+        );
+        return;
+    }
+    if CHANNELS == 1 {
+        futureox_design_native_accel::transpose_scatter_pixels_alpha(
+            values.as_flattened(),
+            columns,
+            height,
+            pixels,
+            width,
+            base,
+        );
+        return;
+    }
+    for row in 0..height {
+        let start = row * width + base;
+        for c in 0..columns {
+            pixels[start + c].0[4 - CHANNELS..].copy_from_slice(&values[c * height + row]);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn gather_vertical_band_columns<const CHANNELS: usize>(
+    rows: &[&mut [crate::blend::Pixel]],
+    base: usize,
+    columns: usize,
+    length: usize,
+    values: &mut [[f32; CHANNELS]],
+) {
+    if CHANNELS == 4 {
+        futureox_design_native_accel::transpose_gather_row_slices_rgba(
+            rows,
+            base,
+            columns,
+            values.as_flattened_mut(),
+        );
+        return;
+    }
+    if CHANNELS == 1 {
+        futureox_design_native_accel::transpose_gather_row_slices_alpha(
+            rows,
+            base,
+            columns,
+            values.as_flattened_mut(),
+        );
+        return;
+    }
+    for (at, row) in rows.iter().enumerate() {
+        let pixels = &row[base..base + columns];
+        for (c, pixel) in pixels.iter().enumerate() {
+            values[c * length + at] =
+                std::array::from_fn(|channel| pixel.0[4 - CHANNELS + channel]);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn scatter_vertical_band_columns<const CHANNELS: usize>(
+    rows: &mut [&mut [crate::blend::Pixel]],
+    base: usize,
+    columns: usize,
+    length: usize,
+    values: &[[f32; CHANNELS]],
+) {
+    if CHANNELS == 4 {
+        futureox_design_native_accel::transpose_scatter_row_slices_rgba(
+            values.as_flattened(),
+            columns,
+            rows,
+            base,
+        );
+        return;
+    }
+    if CHANNELS == 1 {
+        futureox_design_native_accel::transpose_scatter_row_slices_alpha(
+            values.as_flattened(),
+            columns,
+            rows,
+            base,
+        );
+        return;
+    }
+    for (at, row) in rows.iter_mut().enumerate() {
+        for c in 0..columns {
+            row[base + c].0[4 - CHANNELS..].copy_from_slice(&values[c * length + at]);
+        }
+    }
+}
+
+fn scatter_unit_alpha_block(
+    input: &mut Surface,
+    width: usize,
+    base: usize,
+    columns: usize,
+    height: usize,
+    values: &[f32],
+) {
+    futureox_design_native_accel::transpose_scatter_pixels_alpha(
+        values,
+        columns,
+        height,
+        &mut input.pixels,
+        width,
+        base,
+    );
+}
+
+pub(super) fn box_pass_unit_alpha(
+    input: &mut Surface,
+    r: i32,
+    horizontal: bool,
+    solid_core: Option<Rect>,
+) -> Result<(), String> {
+    let rect = input.rect;
+    if r <= 0 {
+        return Ok(());
+    }
+    let (lines, len) = if horizontal {
+        (rect.h as i32, rect.w as i32)
+    } else {
+        (rect.w as i32, rect.h as i32)
+    };
+    let kernel = crate::rational_filter::RationalKernel::uniform_box(r as u32)?;
+    let _scratch = input.reserve_scratch::<f32>((2 * r + 1) as usize)?;
+    let mut taps = vec![0.; (2 * r + 1) as usize];
+    let _line_allocation = input.reserve_scratch::<f32>(len as usize)?;
+    let mut vertical_block = 1_usize;
+    let mut _block_allocation = None;
+    if !horizontal && lines > 0 && len > 0 {
+        let want = BOX_VERTICAL_BLOCK.min(lines as usize);
+        if want > 1 {
+            let extra = (2 * want - 1) * len as usize;
+            let extra_bytes = extra.saturating_mul(std::mem::size_of::<f32>());
+            if scratch_admitted(input, extra_bytes) {
+                _block_allocation = input.reserve_scratch::<f32>(extra)?;
+                vertical_block = want;
+            }
+        }
+    }
+    let capacity = vertical_block * len as usize;
+    let mut source_lines = vec![0_f32; capacity];
+    let mut dest_lines = if vertical_block > 1 {
+        vec![0_f32; capacity]
+    } else {
+        Vec::new()
+    };
+    let width = rect.w as usize;
+    if horizontal {
+        for line in 0..lines {
+            crate::render_cancellation::checkpoint()?;
+            let skip = scanline_core_skip(rect, solid_core, true, line, len);
+            // The proved core is exact alpha 1 on every pass. A horizontal line
+            // can paint that span into the scratch without reading it back.
+            let row = line as usize * width;
+            if let Some((x0, x1)) = skip {
+                for at in 0..x0 as usize {
+                    source_lines[at] = input.pixels[row + at].0[3];
+                }
+                source_lines[x0 as usize..x1 as usize].fill(1.);
+                for at in x1 as usize..len as usize {
+                    source_lines[at] = input.pixels[row + at].0[3];
+                }
+            } else {
+                for at in 0..len as usize {
+                    source_lines[at] = input.pixels[row + at].0[3];
+                }
+            }
+            filter_unit_alpha_line(
+                &source_lines[..len as usize],
+                r,
+                &kernel,
+                &mut taps,
+                skip,
+                |at, value| input.pixels[row + at].0[3] = value,
+            )?;
+        }
+        return Ok(());
+    }
+    if vertical_block == 1 {
+        for line in 0..lines {
+            crate::render_cancellation::checkpoint()?;
+            for at in 0..len as usize {
+                source_lines[at] = input.pixels[at * width + line as usize].0[3];
+            }
+            let skip = scanline_core_skip(rect, solid_core, false, line, len);
+            filter_unit_alpha_line(
+                &source_lines[..len as usize],
+                r,
+                &kernel,
+                &mut taps,
+                skip,
+                |at, value| {
+                    input.pixels[at * width + line as usize].0[3] = value;
+                },
+            )?;
+        }
+        return Ok(());
+    }
+    let height = len as usize;
+    let columns = lines as usize;
+    let mut base = 0;
+    while base < columns {
+        let count = vertical_block.min(columns - base);
+        crate::render_cancellation::checkpoint()?;
+        futureox_design_native_accel::transpose_gather_pixels_alpha(
+            &input.pixels,
+            width,
+            base,
+            count,
+            height,
+            &mut source_lines,
+        );
+        for c in 0..count {
+            if c > 0 {
+                if let Err(error) = crate::render_cancellation::checkpoint() {
+                    scatter_unit_alpha_block(input, width, base, c, height, &dest_lines);
+                    return Err(error);
+                }
+            }
+            let line = (base + c) as i32;
+            let skip = scanline_core_skip(rect, solid_core, false, line, len);
+            let result = {
+                let source = &source_lines[c * height..(c + 1) * height];
+                let dest = &mut dest_lines[c * height..(c + 1) * height];
+                filter_unit_alpha_line(source, r, &kernel, &mut taps, skip, |at, value| {
+                    dest[at] = value;
+                })
+            };
+            if let Err(error) = result {
+                scatter_unit_alpha_block(input, width, base, c, height, &dest_lines);
+                return Err(error);
+            }
+        }
+        scatter_unit_alpha_block(input, width, base, count, height, &dest_lines);
+        base += count;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{exact_unit_line, filter_exact_unit_alpha_line, filter_unit_alpha_line};
+
+    #[test]
+    fn exact_unit_alpha_fast_path_matches_certified_reference_bit_for_bit() {
+        for (len, radius) in [(1, 1), (5, 3), (32, 4), (128, 12), (257, 25)] {
+            let line: Vec<f32> = (0..len)
+                .map(|i| ((i * 37 + 11) % 256) as f32 / 255.)
+                .collect();
+            assert!(exact_unit_line(&line, 2 * radius + 2));
+            let mut fast = vec![0_f32; len];
+            filter_exact_unit_alpha_line(&line, radius as usize, |at, v| fast[at] = v);
+
+            // Force general reference path by passing a dummy empty-skip range outside the line.
+            let kernel =
+                crate::rational_filter::RationalKernel::uniform_box(radius as u32).unwrap();
+            let mut taps = vec![0_f32; (2 * radius + 1) as usize];
+            let mut reference = vec![0_f32; len];
+            filter_unit_alpha_line(
+                &line,
+                radius,
+                &kernel,
+                &mut taps,
+                Some((-1, -1)),
+                |at, v| reference[at] = v,
+            )
+            .unwrap();
+            for i in 0..len {
+                assert_eq!(
+                    fast[i].to_bits(),
+                    reference[i].to_bits(),
+                    "len={len} radius={radius} idx={i}: fast={} ref={}",
+                    fast[i],
+                    reference[i]
+                );
+            }
+        }
+    }
+}

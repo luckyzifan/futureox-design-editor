@@ -235,6 +235,43 @@ pub fn install_fig_prototype(
             );
         }
     }
+    let mut stored_canvas_devices = serde_json::Map::new();
+    for (id, record) in records {
+        if record.get("type").and_then(Value::as_str) != Some("CANVAS") {
+            continue;
+        }
+        let Some(raw_device) = record.get("prototypeDevice") else {
+            continue;
+        };
+        let Some(device) = read_canvas_prototype_device(raw_device) else {
+            continue;
+        };
+        stored_canvas_devices.insert(id.clone(), device.clone());
+        if let Some(preset) = device_preset_from_figma(&device)
+            && let Some(page) = doc.pages.iter().find(|page| page.id == *id)
+        {
+            let mut stack = page.children.clone();
+            while let Some(frame_id) = stack.pop() {
+                if let Some(node) = doc.nodes.get_mut(&frame_id) {
+                    if node.kind == "frame" && node.instance_origin.is_none() {
+                        node.bindings
+                            .entry("prototypeDevicePreset".into())
+                            .or_insert_with(|| preset.to_string());
+                    }
+                    stack.extend(node.children.iter().cloned());
+                }
+            }
+        }
+    }
+    if !stored_canvas_devices.is_empty() {
+        doc.design_system
+            .get_or_insert_with(Default::default)
+            .sketch_containers
+            .insert(
+                "figCanvasPrototypeDevices".into(),
+                Value::Object(stored_canvas_devices),
+            );
+    }
 
     if !interactions.is_empty() || !flows.is_empty() || start_node.is_some() {
         let proto = Prototype {
@@ -253,6 +290,107 @@ pub fn install_fig_prototype(
         schema_floor: 1,
         notes,
     }
+}
+
+/// Convert raw FIG instance `prototypeInteractions` overrides into playable
+/// interactions after component imports have materialized instance nodes.
+pub(crate) fn install_fig_prototype_overrides(
+    doc: &mut Document,
+    records: &BTreeMap<String, Value>,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    let mut alias = BTreeMap::new();
+    for (id, record) in records {
+        alias.insert(id.clone(), id.clone());
+        if let Some(key) = guid_text(record.get("guid").unwrap_or(&Value::Null)) {
+            alias.insert(key, id.clone());
+        }
+    }
+    let resolve = |value: &Value| -> Option<String> { resolve_node(doc, &alias, value) };
+    let catalog = VariableCatalog::build(doc, records, &alias);
+    let parents = build_parent_map(doc, records, &alias);
+    let ctx = MapContext {
+        doc,
+        records,
+        catalog: &catalog,
+        parents: &parents,
+        resolve: &resolve,
+    };
+    let mut conversions: Vec<(String, String, Result<Vec<Interaction>, &'static str>)> = Vec::new();
+    for (node_id, node) in doc.nodes.iter() {
+        let Some(instance) = &node.instance else {
+            continue;
+        };
+        for (path, fields) in &instance.overrides {
+            let Some(raw) = fields.get("prototypeInteractions").and_then(Value::as_array) else {
+                continue;
+            };
+            let source_node_id = if path == "$root" {
+                node_id.clone()
+            } else if doc.nodes.contains_key(path) {
+                path.clone()
+            } else {
+                instance.component_id.clone()
+            };
+            let mut converted = Vec::new();
+            let mut failure = None;
+            for item in raw {
+                if item.get("isDeleted").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                let event = item.get("event").unwrap_or(&Value::Null);
+                let trigger_name = event
+                    .get("interactionType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("ON_CLICK");
+                let actions = item
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .filter(|actions| !actions.is_empty());
+                let Some(actions) = actions else {
+                    continue;
+                };
+                match playable_interaction(&source_node_id, item, trigger_name, actions, &ctx) {
+                    Ok(interaction) => converted.push(interaction),
+                    Err(reason) => {
+                        failure = Some(reason);
+                        break;
+                    }
+                }
+            }
+            conversions.push((
+                node_id.clone(),
+                path.clone(),
+                match failure {
+                    Some(reason) => Err(reason),
+                    None => Ok(converted),
+                },
+            ));
+        }
+    }
+    drop(ctx);
+    for (node_id, path, result) in conversions {
+        match result {
+            Ok(interactions) => {
+                if let Some(fields) = doc
+                    .nodes
+                    .get_mut(&node_id)
+                    .and_then(|node| node.instance.as_mut())
+                    .and_then(|instance| instance.overrides.get_mut(&path))
+                    && let Ok(value) = serde_json::to_value(interactions)
+                {
+                    fields.insert("prototypeInteractions".into(), value);
+                }
+            }
+            Err(reason) => remember_note(
+                &mut notes,
+                format!(
+                    "FIG instance override prototypeInteractions on {node_id} was retained as raw data ({reason})"
+                ),
+            ),
+        }
+    }
+    notes
 }
 
 pub(crate) fn prototype_schema_floor(proto: &Prototype) -> u32 {
@@ -274,6 +412,9 @@ pub(crate) fn prototype_schema_floor(proto: &Prototype) -> u32 {
             {
                 floor = floor.max(37);
             }
+            if matches!(event.trigger.as_str(), "on-media-hit" | "on-media-end") {
+                floor = floor.max(38);
+            }
             let mut stack: Vec<&Action> = event
                 .actions
                 .iter()
@@ -286,7 +427,15 @@ pub(crate) fn prototype_schema_floor(proto: &Prototype) -> u32 {
                 if let Some(branch) = &action.else_actions {
                     stack.extend(branch);
                 }
-                if matches!(action.kind.as_str(), "media" | "set-visibility") {
+                if matches!(
+                    action.kind.as_str(),
+                    "media"
+                        | "set-visibility"
+                        | "swap-with"
+                        | "play-animation"
+                        | "pause-animation"
+                        | "stop-animation"
+                ) {
                     floor = floor.max(38);
                 }
                 if action.kind == "if"
@@ -703,6 +852,11 @@ fn playable_interaction(
             }
             None => return Err("invalid after-delay timeout"),
         }
+    } else if trigger == "on-media-hit" {
+        match media_hit_time_ms(event) {
+            Some(hit_ms) => hit_ms,
+            None => return Err("invalid mediaHitTime"),
+        }
     } else {
         0
     };
@@ -760,6 +914,8 @@ fn classify_trigger(trigger: &str, maintained: bool) -> Option<&'static str> {
         "ON_PRESS" => "while-pressing",
         "ON_KEY_DOWN" => "key",
         "AFTER_TIMEOUT" => "after-delay",
+        "ON_MEDIA_HIT" => "on-media-hit",
+        "ON_MEDIA_END" => "on-media-end",
         _ => return None,
     })
 }
@@ -842,7 +998,7 @@ fn playable_action(
         "CONDITIONAL" => return playable_conditional(action, ctx, depth, action_nodes),
         "UPDATE_MEDIA_RUNTIME" => return playable_media_runtime(action, ctx),
         "OBJECT_ANIMATION" | "UPDATE_ANIMATION_TIMELINE_STATE" => {
-            return Err("timeline animation action is unsupported");
+            return playable_animation_bridge(action, ctx);
         }
         "INTERNAL_NODE" | "NONE" => {}
         _ => return Err("unsupported connectionType"),
@@ -856,6 +1012,7 @@ fn playable_action(
         "NAVIGATE" => "navigate",
         "OVERLAY" => "overlay",
         "SWAP" | "SWAP_OVERLAY" => "swap-overlay",
+        "SWAP_WITH" | "SWAP_SCREEN" | "REPLACE" => "swap-with",
         "SWAP_STATE" | "CHANGE_TO" => "change-to",
         "SCROLL_TO" => "scroll-to",
         _ => return Err("unsupported navigationType"),
@@ -1372,25 +1529,26 @@ fn styled(mut action: Action, source: &Value) -> Result<Action, &'static str> {
         None | Some("SMART_ANIMATE" | "MAGIC_MOVE" | "SCROLL_ANIMATE") => None,
         Some("INSTANT_TRANSITION" | "INSTANT") => Some("none"),
         Some("DISSOLVE" | "FADE") => Some("dissolve"),
-        Some(
-            "SLIDE_FROM_LEFT" | "PUSH_FROM_LEFT" | "MOVE_FROM_LEFT" | "SLIDE_OUT_TO_RIGHT"
-            | "MOVE_OUT_TO_RIGHT",
-        ) => Some("slide-left"),
-        Some(
-            "SLIDE_FROM_RIGHT" | "PUSH_FROM_RIGHT" | "MOVE_FROM_RIGHT" | "SLIDE_OUT_TO_LEFT"
-            | "MOVE_OUT_TO_LEFT",
-        ) => Some("slide-right"),
-        Some(
-            "SLIDE_FROM_TOP"
-            | "PUSH_FROM_TOP"
-            | "MOVE_FROM_TOP"
-            | "SLIDE_OUT_TO_BOTTOM"
-            | "MOVE_OUT_TO_BOTTOM",
-        ) => Some("slide-top"),
-        Some(
-            "SLIDE_FROM_BOTTOM" | "PUSH_FROM_BOTTOM" | "MOVE_FROM_BOTTOM" | "SLIDE_OUT_TO_TOP"
-            | "MOVE_OUT_TO_TOP",
-        ) => Some("slide-bottom"),
+        Some("SLIDE_FROM_LEFT") => Some("slide-left"),
+        Some("SLIDE_FROM_RIGHT") => Some("slide-right"),
+        Some("SLIDE_FROM_TOP") => Some("slide-top"),
+        Some("SLIDE_FROM_BOTTOM") => Some("slide-bottom"),
+        Some("SLIDE_OUT_TO_LEFT") => Some("slide-out-left"),
+        Some("SLIDE_OUT_TO_RIGHT") => Some("slide-out-right"),
+        Some("SLIDE_OUT_TO_TOP") => Some("slide-out-top"),
+        Some("SLIDE_OUT_TO_BOTTOM") => Some("slide-out-bottom"),
+        Some("PUSH_FROM_LEFT") => Some("push-left"),
+        Some("PUSH_FROM_RIGHT") => Some("push-right"),
+        Some("PUSH_FROM_TOP") => Some("push-top"),
+        Some("PUSH_FROM_BOTTOM") => Some("push-bottom"),
+        Some("MOVE_FROM_LEFT") => Some("move-in-left"),
+        Some("MOVE_FROM_RIGHT") => Some("move-in-right"),
+        Some("MOVE_FROM_TOP") => Some("move-in-top"),
+        Some("MOVE_FROM_BOTTOM") => Some("move-in-bottom"),
+        Some("MOVE_OUT_TO_LEFT") => Some("move-out-left"),
+        Some("MOVE_OUT_TO_RIGHT") => Some("move-out-right"),
+        Some("MOVE_OUT_TO_TOP") => Some("move-out-top"),
+        Some("MOVE_OUT_TO_BOTTOM") => Some("move-out-bottom"),
         Some(_) => return Err("unsupported transitionType"),
     };
     if action.kind == "change-to" && style.is_some_and(|s| !matches!(s, "none" | "dissolve")) {
@@ -1406,7 +1564,9 @@ fn styled(mut action: Action, source: &Value) -> Result<Action, &'static str> {
         Some(seconds) => seconds_to_ms(seconds).ok_or("invalid transitionDuration")?,
     };
     action.transition_style = match action.kind.as_str() {
-        "navigate" | "back" | "swap-overlay" | "change-to" => style.map(str::to_string),
+        "navigate" | "swap-with" | "back" | "swap-overlay" | "change-to" => {
+            style.map(str::to_string)
+        }
         "overlay" => style
             .filter(|s| !matches!(*s, "none" | "dissolve"))
             .map(str::to_string),
@@ -1519,6 +1679,58 @@ fn playable_media_runtime(action: &Value, ctx: &MapContext<'_>) -> Result<Action
     })
 }
 
+fn playable_animation_bridge(action: &Value, ctx: &MapContext<'_>) -> Result<Action, &'static str> {
+    let raw_clip = action
+        .get("clipId")
+        .or_else(|| action.get("animationClipId"))
+        .or_else(|| action.get("timelineId"))
+        .or_else(|| action.get("animationId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && id.len() <= 128)
+        .ok_or("timeline animation action is unsupported")?;
+    if !ctx.doc.animations.iter().any(|c| c.id == raw_clip) {
+        return Err("timeline animation action references unknown clip");
+    }
+    let raw_state = action
+        .get("animationAction")
+        .or_else(|| action.get("timelineState"))
+        .or_else(|| action.get("state"))
+        .and_then(Value::as_str)
+        .unwrap_or("PLAY");
+    let kind = match raw_state {
+        "PLAY" | "play" | "PLAY_ANIMATION" | "play-animation" => "play-animation",
+        "PAUSE" | "pause" | "PAUSE_ANIMATION" | "pause-animation" => "pause-animation",
+        "STOP" | "stop" | "RESET" | "STOP_ANIMATION" | "stop-animation" => "stop-animation",
+        _ => return Err("timeline animation action is unsupported"),
+    };
+    Ok(Action {
+        kind: kind.into(),
+        clip_id: Some(raw_clip.to_string()),
+        ..Action::default()
+    })
+}
+
+fn media_hit_time_ms(event: &Value) -> Option<u32> {
+    if let Some(ms) = event.get("mediaHitTimeMs").and_then(Value::as_f64) {
+        if !ms.is_finite() || !(0. ..=3_600_000.).contains(&ms) {
+            return None;
+        }
+        return Some(ms.round() as u32);
+    }
+    let raw = event
+        .get("mediaHitTime")
+        .or_else(|| event.get("mediaHitTimeSeconds"))
+        .and_then(Value::as_f64)?;
+    if !raw.is_finite() || raw < 0. {
+        return None;
+    }
+    let ms = (raw * 1000.).round();
+    if !(0. ..=3_600_000.).contains(&ms) {
+        return None;
+    }
+    Some(ms as u32)
+}
+
 fn seconds_to_ms(seconds: f64) -> Option<u32> {
     if !seconds.is_finite() || seconds < 0. {
         return None;
@@ -1536,17 +1748,26 @@ fn easing_curve(kind: &str) -> Option<&'static str> {
         "EASE_IN" | "IN_CUBIC" => "ease-in",
         "OUT_CUBIC" | "EASE_OUT" => "ease-out",
         "INOUT_CUBIC" | "EASE_IN_AND_OUT" | "EASE_IN_OUT" => "ease-in-out",
-        "SPRING"
-        | "GENTLE_SPRING"
-        | "CUSTOM_SPRING"
-        | "SPRING_PRESET_ONE"
-        | "SPRING_PRESET_TWO"
-        | "SPRING_PRESET_THREE" => "spring",
+        "SPRING" => "spring",
+        "CUSTOM_SPRING" => "custom-spring",
+        "GENTLE" | "GENTLE_SPRING" => "gentle-spring",
+        "QUICK" | "SPRING_PRESET_ONE" => "quick-spring",
+        "BOUNCY" | "SPRING_PRESET_TWO" => "bouncy-spring",
+        "SLOW" | "SPRING_PRESET_THREE" => "slow-spring",
         "IN_BACK_CUBIC" => "cubic-bezier(0.3, -0.05, 0.7, -0.5)",
         "OUT_BACK_CUBIC" => "cubic-bezier(0.45, 1.45, 0.8, 1)",
         "INOUT_BACK_CUBIC" => "cubic-bezier(0.7, -0.4, 0.4, 1.4)",
         _ => return None,
     })
+}
+
+fn fig_float_text(value: f64) -> String {
+    let f = value as f32;
+    if f == 0. {
+        "0".into()
+    } else {
+        format!("{f}")
+    }
 }
 
 fn easing_curve_for_source(kind: &str, source: &Value) -> Option<String> {
@@ -1568,7 +1789,13 @@ fn easing_curve_for_source(kind: &str, source: &Value) -> Option<String> {
             && (-10. ..=10.).contains(&y1)
             && (-10. ..=10.).contains(&y2)
         {
-            return Some(format!("cubic-bezier({x1}, {y1}, {x2}, {y2})"));
+            return Some(format!(
+                "cubic-bezier({}, {}, {}, {})",
+                fig_float_text(x1),
+                fig_float_text(y1),
+                fig_float_text(x2),
+                fig_float_text(y2)
+            ));
         }
         return Some("ease-in-out".into());
     }
@@ -1583,13 +1810,7 @@ fn delay_ms(event: &Value) -> Option<u32> {
     if !raw.is_finite() || raw < 0. {
         return None;
     }
-    let ms = if raw == 0. {
-        0.
-    } else if raw < 20. {
-        raw * 1000.
-    } else {
-        raw
-    };
+    let ms = raw * 1000.;
     if ms > 3_600_000. {
         return None;
     }
@@ -1650,6 +1871,280 @@ fn receipt_action(trigger: &str, action: &Value) -> Value {
         );
     }
     entry
+}
+
+pub(crate) fn fig_transition_type(
+    style: Option<&str>,
+    duration_ms: u32,
+    should_smart_animate: Option<bool>,
+) -> Option<&'static str> {
+    Some(match style {
+        Some("none") => "INSTANT_TRANSITION",
+        Some("dissolve") => "DISSOLVE",
+        Some("slide-left") => "SLIDE_FROM_LEFT",
+        Some("slide-right") => "SLIDE_FROM_RIGHT",
+        Some("slide-top") => "SLIDE_FROM_TOP",
+        Some("slide-bottom") => "SLIDE_FROM_BOTTOM",
+        Some("slide-out-left") => "SLIDE_OUT_TO_LEFT",
+        Some("slide-out-right") => "SLIDE_OUT_TO_RIGHT",
+        Some("slide-out-top") => "SLIDE_OUT_TO_TOP",
+        Some("slide-out-bottom") => "SLIDE_OUT_TO_BOTTOM",
+        Some("push-left") => "PUSH_FROM_LEFT",
+        Some("push-right") => "PUSH_FROM_RIGHT",
+        Some("push-top") => "PUSH_FROM_TOP",
+        Some("push-bottom") => "PUSH_FROM_BOTTOM",
+        Some("move-in-left") => "MOVE_FROM_LEFT",
+        Some("move-in-right") => "MOVE_FROM_RIGHT",
+        Some("move-in-top") => "MOVE_FROM_TOP",
+        Some("move-in-bottom") => "MOVE_FROM_BOTTOM",
+        Some("move-out-left") => "MOVE_OUT_TO_LEFT",
+        Some("move-out-right") => "MOVE_OUT_TO_RIGHT",
+        Some("move-out-top") => "MOVE_OUT_TO_TOP",
+        Some("move-out-bottom") => "MOVE_OUT_TO_BOTTOM",
+        Some(_) => return None,
+        None if duration_ms == 0 && should_smart_animate != Some(true) => "INSTANT_TRANSITION",
+        None => "SMART_ANIMATE",
+    })
+}
+
+pub(crate) fn fig_easing_type(
+    easing_curve: Option<&str>,
+    spring_preset: Option<&str>,
+) -> Option<&'static str> {
+    if let Some(curve) = easing_curve {
+        return Some(match curve {
+            "linear" | "linear()" => "LINEAR",
+            "ease-in" => "IN_CUBIC",
+            "ease-out" => "OUT_CUBIC",
+            "ease-in-out" => "INOUT_CUBIC",
+            "spring" => "SPRING",
+            "gentle-spring" => "GENTLE_SPRING",
+            "quick-spring" => "SPRING_PRESET_ONE",
+            "bouncy-spring" => "SPRING_PRESET_TWO",
+            "slow-spring" => "SPRING_PRESET_THREE",
+            "custom-spring" => "CUSTOM_SPRING",
+            "cubic-bezier(0.3, -0.05, 0.7, -0.5)" => "IN_BACK_CUBIC",
+            "cubic-bezier(0.45, 1.45, 0.8, 1)" => "OUT_BACK_CUBIC",
+            "cubic-bezier(0.7, -0.4, 0.4, 1.4)" => "INOUT_BACK_CUBIC",
+            _ => return None,
+        });
+    }
+    Some(match spring_preset {
+        Some("gentle") => "GENTLE_SPRING",
+        Some("quick") => "SPRING_PRESET_ONE",
+        Some("bouncy") => "SPRING_PRESET_TWO",
+        Some("slow") => "SPRING_PRESET_THREE",
+        Some("custom") => "CUSTOM_SPRING",
+        _ => "LINEAR",
+    })
+}
+
+fn figma_flow_position(index: usize) -> String {
+    if index < 90 {
+        ((b'!' + index as u8) as char).to_string()
+    } else {
+        format!("{{{index:06x}}}")
+    }
+}
+
+pub(crate) fn page_frame_set(
+    doc: &Document,
+    page: &crate::scene::Page,
+) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let mut stack = page.children.clone();
+    while let Some(id) = stack.pop() {
+        if out.insert(id.clone())
+            && let Some(node) = doc.nodes.get(&id)
+        {
+            stack.extend(node.children.iter().cloned());
+        }
+    }
+    out
+}
+
+pub(crate) fn prototype_starting_points(doc: &Document) -> BTreeMap<String, Value> {
+    let Some(proto) = &doc.prototype else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for page in &doc.pages {
+        let nodes = page_frame_set(doc, page);
+        let mut starts: Vec<(&str, &str)> = Vec::new();
+        if let Some(flows) = &proto.flows {
+            for flow in flows {
+                if nodes.contains(&flow.start_node) {
+                    starts.push((&flow.start_node, &flow.name));
+                }
+            }
+        } else if let Some(start) = &proto.start_node
+            && nodes.contains(start)
+        {
+            starts.push((start, "Flow 1"));
+        }
+        for (index, (node, name)) in starts.into_iter().enumerate() {
+            out.entry(node.to_string()).or_insert_with(|| {
+                json!({
+                    "name": name,
+                    "description": "",
+                    "position": figma_flow_position(index),
+                })
+            });
+        }
+    }
+    out
+}
+
+pub(crate) fn read_canvas_prototype_device(raw: &Value) -> Option<Value> {
+    let source = raw.as_object()?;
+    let mut out = serde_json::Map::new();
+    if let Some(kind) = source.get("type").and_then(Value::as_str)
+        && matches!(kind, "NONE" | "PRESET" | "CUSTOM" | "PRESENTATION")
+    {
+        out.insert("type".into(), Value::String(kind.to_string()));
+    }
+    if let Some(size) = source.get("size").and_then(Value::as_object)
+        && let (Some(x), Some(y)) = (
+            size.get("x").and_then(Value::as_f64),
+            size.get("y").and_then(Value::as_f64),
+        )
+        && x.is_finite()
+        && y.is_finite()
+        && x.abs() <= 1e7
+        && y.abs() <= 1e7
+    {
+        out.insert("size".into(), json!({"x": x, "y": y}));
+    }
+    if let Some(identifier) = source.get("presetIdentifier").and_then(Value::as_str)
+        && identifier.len() <= 200
+    {
+        out.insert(
+            "presetIdentifier".into(),
+            Value::String(identifier.to_string()),
+        );
+    }
+    if let Some(rotation) = source.get("rotation").and_then(Value::as_str)
+        && matches!(rotation, "NONE" | "CCW_90")
+    {
+        out.insert("rotation".into(), Value::String(rotation.to_string()));
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
+fn device_preset_from_figma(device: &Value) -> Option<&'static str> {
+    let kind = device.get("type").and_then(Value::as_str).unwrap_or("PRESET");
+    if matches!(kind, "NONE" | "PRESENTATION") {
+        return None;
+    }
+    let identifier = device
+        .get("presetIdentifier")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    if identifier.contains("WATCH") {
+        return Some("apple-watch-ultra");
+    }
+    if identifier.contains("IPAD") {
+        return Some(if identifier.contains("13") || identifier.contains("12_9") || identifier.contains("12.9") {
+            "ipad-pro-13"
+        } else {
+            "ipad-pro-11"
+        });
+    }
+    if identifier.contains("MACBOOK") {
+        return Some(if identifier.contains("16") { "macbook-pro-16" } else { "macbook-pro-14" });
+    }
+    if identifier.contains("PIXEL") {
+        return Some("pixel-9");
+    }
+    if identifier.contains("GALAXY") || identifier.contains("SAMSUNG") {
+        return Some("galaxy-s25");
+    }
+    if identifier.contains("DESKTOP") || identifier.contains("BROWSER") {
+        return Some(if identifier.contains("1920") { "desktop-1920" } else { "desktop-1440" });
+    }
+    if identifier.contains("IPHONE") {
+        if identifier.contains("_SE") {
+            return Some("iphone-se");
+        }
+        if identifier.contains("PRO_MAX") || identifier.contains("PROMAX") || identifier.contains("PLUS") {
+            return Some("iphone-16-pro-max");
+        }
+        if identifier.contains("PRO") {
+            return Some("iphone-16-pro");
+        }
+        if identifier.contains("16") {
+            return Some("iphone-16");
+        }
+    }
+    let size = device.get("size")?;
+    let width = size.get("x").and_then(Value::as_f64)?;
+    let height = size.get("y").and_then(Value::as_f64)?;
+    let short = width.min(height);
+    let long = width.max(height);
+    if (400. ..=460.).contains(&short) && long >= 900. {
+        Some("iphone-16-pro-max")
+    } else if (360. ..=400.).contains(&short) && (780. ..=900.).contains(&long) {
+        Some(if short <= 380. { "iphone-se" } else { "iphone-16-pro" })
+    } else if (800. ..=860.).contains(&short) && long >= 1150. {
+        Some("ipad-pro-11")
+    } else if (1000. ..=1060.).contains(&short) && long >= 1300. {
+        Some("ipad-pro-13")
+    } else {
+        None
+    }
+}
+
+fn device_from_preset_id(id: &str) -> Option<Value> {
+    let (identifier, width, height) = match id {
+        "iphone-16" => ("APPLE_IPHONE_16", 393., 852.),
+        "iphone-16-pro" => ("APPLE_IPHONE_16_PRO", 393., 852.),
+        "iphone-16-pro-max" => ("APPLE_IPHONE_16_PRO_MAX", 440., 956.),
+        "iphone-se" => ("APPLE_IPHONE_SE", 375., 667.),
+        "pixel-9" => ("GOOGLE_PIXEL_9", 412., 915.),
+        "galaxy-s25" => ("SAMSUNG_GALAXY_S25", 412., 915.),
+        "ipad-pro-11" => ("APPLE_IPAD_PRO_11", 834., 1194.),
+        "ipad-pro-13" => ("APPLE_IPAD_PRO_13", 1032., 1376.),
+        "apple-watch-ultra" => ("APPLE_WATCH_ULTRA", 410., 502.),
+        "macbook-pro-14" => ("APPLE_MACBOOK_PRO_14", 1512., 982.),
+        "macbook-pro-16" => ("APPLE_MACBOOK_PRO_16", 1728., 1117.),
+        "desktop-1440" => ("DESKTOP_1440", 1440., 900.),
+        "desktop-1920" => ("DESKTOP_1920", 1920., 1080.),
+        _ => return None,
+    };
+    Some(json!({
+        "type": "PRESET",
+        "size": {"x": width, "y": height},
+        "presetIdentifier": identifier,
+        "rotation": "NONE",
+    }))
+}
+
+pub(crate) fn canvas_prototype_device(doc: &Document, page: &crate::scene::Page) -> Option<Value> {
+    if let Some(stored) = doc
+        .design_system
+        .as_ref()
+        .and_then(|system| system.sketch_containers.get("figCanvasPrototypeDevices"))
+        .and_then(|devices| devices.get(&page.id))
+        .and_then(read_canvas_prototype_device)
+    {
+        return Some(stored);
+    }
+    let mut stack = page.children.clone();
+    while let Some(id) = stack.pop() {
+        let Some(node) = doc.nodes.get(&id) else {
+            continue;
+        };
+        if node.instance_origin.is_none()
+            && node.kind == "frame"
+            && let Some(preset) = crate::interop::sketch_binding(doc, node, "prototypeDevicePreset")
+            && let Some(device) = device_from_preset_id(preset)
+        {
+            return Some(device);
+        }
+        stack.extend(node.children.iter().cloned());
+    }
+    None
 }
 
 #[cfg(test)]

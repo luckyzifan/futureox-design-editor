@@ -5,7 +5,8 @@ import { AUTOSAVE_IDLE_MS } from './buffered-autosave'
 import { Editor } from './engine'
 import { blank, node, type DesignDocument } from './model'
 import { DesktopSession, type LeaveDecision } from './desktop-session'
-import { prepareDocument } from './prepared-document'
+import { prepareDocument, retainImmutableDocument } from './prepared-document'
+import { freezeOwnedDocument } from './immutable-document'
 import {
   ResidentDocumentEncoder,
   hasMaterializedDocumentJson,
@@ -395,6 +396,30 @@ describe('workspace open double-read elimination', () => {
     }
     h.session.dispose()
     expect(cache.workspaceCacheBytes).toBe(0)
+  })
+
+  test('warm cache re-entry preserves the retained swap source when validated JSON was dropped', () => {
+    const h = createWorkspaceHarness()
+    const cache = h.session as unknown as {
+      rememberWorkspaceEncoding(row: WorkspaceDocument, text: { json: string }, prepared?: ReturnType<typeof retainImmutableDocument>, retained?: unknown): void
+      workspaceCache: ReadonlyMap<string, { snapshot: { swapSource?: { kind: string; json?: string }; read(): { json: string } | Promise<{ json: string }> } }>
+    }
+    const doc = blank('Large warm document')
+    expect(freezeOwnedDocument(doc)).toBe(true)
+    const json = JSON.stringify(doc)
+    const prepared = retainImmutableDocument(doc, undefined, 1)
+    expect(prepared).toBeDefined()
+    if (!prepared) return
+    const row = { ...h.rows.get(h.alpha.id)!, id: doc.id, name: doc.name, documentJson: json, hash: 'f'.repeat(64) }
+    const retained = {
+      bytes: json.length * 2,
+      read: () => ({ json }),
+      swapSource: { kind: 'json' as const, json },
+    }
+    cache.rememberWorkspaceEncoding(row, { json: '' }, prepared, retained)
+    const entry = cache.workspaceCache.get(doc.id)
+    expect(entry?.snapshot.swapSource).toEqual({ kind: 'json', json })
+    expect(entry?.snapshot.read()).toEqual({ json })
   })
 })
 

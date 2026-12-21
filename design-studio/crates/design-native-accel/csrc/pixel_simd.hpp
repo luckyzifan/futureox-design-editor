@@ -137,6 +137,17 @@ void futureox_cpp_simd_color_matrix_3x3_f32x4(
     const float m[9]
 );
 
+// Apply a row-major 3x4 affine color-control matrix `m[12]` to RGB channels
+// of `pixel_count` float32 RGBA pixels in-place while preserving alpha and
+// leaving pixels with `alpha == 0` bit-identical:
+// `r' = ((m[0]*r + m[1]*g) + m[2]*b) + m[3]*a`, matching the scalar
+// `apply_matrix` operation order with no FMA contraction.
+void futureox_cpp_simd_color_matrix_3x4_f32x4(
+    float* pixels_f32x4,
+    size_t pixel_count,
+    const float m[12]
+);
+
 // One full-rectangle gradient-blur composite (`gradient_blur_composite_at`).
 // `target` and `blurred` hold `width * height` contiguous RGBA pixels. The
 // kernel walks rows/columns in the Rust loop's order, evaluates

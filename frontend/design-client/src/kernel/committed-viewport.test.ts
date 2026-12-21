@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { committedViewport } from './committed-viewport'
+import { committedViewport, retiresNavigationPreview } from './committed-viewport'
 import { captureRegions } from './gpu/viewport-camera'
 import type { RasterTile } from './tile-cache'
 
@@ -14,6 +14,7 @@ const ready = (tiles:RasterTile[]) => committedViewport(tiles,()=>true,camera,19
 
 test('only a full exact cohort from one current capture can reappear',()=>{
   const a=band(0,360), b=band(360,360), c=band(720,360)
+  expect(ready([b,c,a])).toBeUndefined()
   vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS','0')
   expect(ready([a,b,c])).toBeUndefined()
   vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS','1')
@@ -25,6 +26,34 @@ test('only a full exact cohort from one current capture can reappear',()=>{
     expect(ready([a,wrong,c])).toBeUndefined()
   const whole={...a,viewportBand:undefined,height:1080}
   expect(ready([b,c,whole])).toEqual([whole])
+})
+
+test('only replayable viewport captures retire navigation previews; fallback commits keep return-zoom cache',()=>{
+  const replay = {...band(0,360), viewportReplay:true as const}
+  const fallback = band(0,360)
+  expect(retiresNavigationPreview([replay])).toBe(false)
+  vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS','1')
+  expect(retiresNavigationPreview([replay])).toBe(true)
+  expect(retiresNavigationPreview([{...replay,viewportReplay:undefined}])).toBe(false)
+  expect(retiresNavigationPreview([fallback])).toBe(false)
+  expect(retiresNavigationPreview([{...fallback,committedViewport:undefined}])).toBe(false)
+  vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS','0')
+  expect(retiresNavigationPreview([replay])).toBe(false)
+})
+
+test('disabled policy skips traversal and the first replayable capture ends the scan', () => {
+  function* residents() {
+    yield band(0,360)
+    yield { ...band(360,360), viewportReplay:true as const }
+    throw Error('unexpected traversal after a decisive result')
+  }
+  const tiles = residents()
+  vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS','0')
+  expect(retiresNavigationPreview(tiles)).toBe(false)
+  expect(tiles.next().value).toEqual(band(0,360))
+  vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS','1')
+  expect(retiresNavigationPreview(tiles)).toBe(true)
+  expect(retiresNavigationPreview([])).toBe(false)
 })
 
 test('heavy stroke bands partition integer device pixels without changing the crop or focus path',()=>{

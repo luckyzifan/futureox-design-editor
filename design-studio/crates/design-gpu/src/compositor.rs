@@ -2,6 +2,7 @@
 //! Sample planes survive nested clips and opacity; filters explicitly resolve
 //! them at effect boundaries rather than independently filtering geometry masks.
 use crate::device::{Frame, Surface, parameters};
+use crate::mask_key::MaskKey;
 use futureox_design_kernel::{
     blend::Pixel,
     gpu::{GpuNode, GpuPaint, GpuPath, GpuScene},
@@ -60,6 +61,25 @@ fn rgb(scene: &GpuScene, color: &str) -> Result<[f32; 3], String> {
     }
     let p = Pixel::hex(color, 1.)?;
     Ok([p.0[0], p.0[1], p.0[2]])
+}
+/// Premultiplied working-space glass tint for shader uniform slot 15.
+/// Absent, clear or alpha-zero tints upload zeros and leave pixels exact.
+fn glass_tint(scene: &GpuScene, fx: &Effect) -> Result<[f32; 4], String> {
+    let Some(tint) = fx.glass.as_ref().and_then(|g| g.tint_color()) else {
+        return Ok([0.; 4]);
+    };
+    let straight = if let Some(p) = scene.colors.get(tint) {
+        *p
+    } else {
+        Pixel::hex(tint, 1.)?.0
+    };
+    let alpha = straight[3];
+    Ok([
+        straight[0] * alpha,
+        straight[1] * alpha,
+        straight[2] * alpha,
+        alpha,
+    ])
 }
 /// True when the outer shadow may be knocked out by authored fill geometry
 /// instead of the rendered layer alpha. Mirrors the CPU `geometric_knockout`
@@ -133,7 +153,7 @@ fn configure_noise_uniforms(
         secondary_alpha,
         np.noise_size[0] as f32,
         np.noise_size[1] as f32,
-        np.density as f32,
+        fx.amount.clamp(0., 1.) as f32,
     ]);
     u[44..48].copy_from_slice(&[
         kind,
@@ -645,6 +665,7 @@ struct ImageGridKey {
     node: String,
     fit: String,
     transform: Option<[u64; 6]>,
+    paint_projection: Option<[u64; 9]>,
     width: u32,
     height: u32,
     sample: usize,
@@ -658,6 +679,7 @@ struct GradientGridKey {
     kind: String,
     angle: u64,
     transform: Option<[u64; 6]>,
+    paint_projection: Option<[u64; 9]>,
     offsets: Vec<u64>,
     sample: usize,
 }
@@ -679,7 +701,7 @@ enum BlurKernelKey {
 struct Compositor<'a, 'b, 'c> {
     frame: &'a mut Frame<'b>,
     scene: &'c GpuScene,
-    masks: HashMap<String, Surface>,
+    masks: HashMap<MaskKey, Surface>,
     images: HashMap<Cow<'c, str>, Surface>,
     image_dims: HashMap<&'c str, [u32; 2]>,
     image_slots: HashMap<Cow<'c, str>, [i32; 2]>,
@@ -695,7 +717,7 @@ struct Compositor<'a, 'b, 'c> {
     blur_fixes: Vec<futureox_design_kernel::fidelity::FalseHalfFix>,
     /// Tints inherited from Sketch groups/instances. They paint on each child
     /// before that child's effects so descendant shadows keep authored colour.
-    inherited_tints: Vec<GpuPaint>,
+    inherited_tints: Vec<&'c GpuPaint>,
 }
 /// Atlas pages carry a zero border per slot: an out-of-bounds neighbour fetch
 /// reads zero either way, so packed output is byte-identical to standalone
@@ -863,8 +885,11 @@ fn replay_clip_input(
 ) -> Result<Surface, String> {
     if clipped { atlas() } else { Ok(placeholder) }
 }
-impl Compositor<'_, '_, '_> {
+impl<'c> Compositor<'_, '_, 'c> {
     fn paint_level(&self, n: &GpuNode, p: &GpuPaint, dims: [u32; 2]) -> u32 {
+        if p.paint_projection.is_some() {
+            return 0;
+        }
         if n.sketch_layer_gaussian
             .as_ref()
             .is_some_and(SketchLayerGaussian::reads_bitmap)
@@ -961,7 +986,7 @@ impl Compositor<'_, '_, '_> {
     }
     fn scalar_node(
         &mut self,
-        n: &GpuNode,
+        n: &'c GpuNode,
         backdrop: Surface,
         depth: usize,
     ) -> Result<(Surface, Vec<(Surface, String)>), String> {
@@ -978,13 +1003,15 @@ impl Compositor<'_, '_, '_> {
         let tint_depth = self.inherited_tints.len();
         let inherited_tints = self.inherited_tints.clone();
         let has_children = !n.children.is_empty();
-        let own_tints: Vec<GpuPaint> = if n.tints.is_empty() {
-            n.tint.iter().cloned().collect()
+        let own_tints: &'c [GpuPaint] = if !n.tints.is_empty() {
+            &n.tints
+        } else if let Some(tint) = &n.tint {
+            std::slice::from_ref(tint)
         } else {
-            n.tints.clone()
+            &[]
         };
         if has_children {
-            self.inherited_tints.extend(own_tints.iter().cloned());
+            self.inherited_tints.extend(own_tints.iter());
         }
         if let Some(fx) = futureox_design_kernel::scene::selected_backdrop(&n.effects) {
             let sketch_backdrop = fx.sketch_backdrop
@@ -1127,7 +1154,7 @@ impl Compositor<'_, '_, '_> {
             self.frame.release(&[painted]);
         }
         if has_children && !inherited_tints.is_empty() {
-            let next = self.apply_tint_list(layer, &inherited_tints)?;
+            let next = self.apply_tint_list(layer, inherited_tints.iter().copied())?;
             if next.id != layer.id {
                 self.frame.release(&[layer]);
             }
@@ -1140,11 +1167,15 @@ impl Compositor<'_, '_, '_> {
             let empty = self.frame.empty(n.rect)?;
             let masked = if let Some(mask_node) = scene.nodes.get(id) {
                 let (raw, extra) = self.scalar_node(mask_node, empty, depth + 1)?;
-                for (shadow, _) in extra {
-                    self.frame.release(&[shadow]);
+                let mut target = empty;
+                for (shadow, blend_mode) in extra {
+                    let next =
+                        self.compose(shadow, target, &blend_mode, mask_node.opacity, None)?;
+                    self.frame.release(&[shadow, target]);
+                    target = next;
                 }
-                let masked = self.compose(raw, empty, "normal", mask_node.opacity, None)?;
-                self.frame.release(&[raw, empty]);
+                let masked = self.compose(raw, target, "normal", mask_node.opacity, None)?;
+                self.frame.release(&[raw, target]);
                 masked
             } else {
                 empty
@@ -1162,13 +1193,13 @@ impl Compositor<'_, '_, '_> {
             };
             mask_surface = Some(masked);
         }
-        let children: Vec<_> = n
-            .children
-            .iter()
-            .filter(|id| Some(*id) != mask_id)
-            .cloned()
-            .collect();
         if mask_surface.is_some() {
+            let children: Vec<_> = n
+                .children
+                .iter()
+                .filter(|id| Some(*id) != mask_id)
+                .cloned()
+                .collect();
             let copy = if n.passthrough {
                 self.copy(layer, layer.rect)?
             } else {
@@ -1186,7 +1217,7 @@ impl Compositor<'_, '_, '_> {
             }
             layer = combined;
         } else {
-            layer = self.draw_scalar(&children, layer, clip, depth + 1)?;
+            layer = self.draw_scalar(&n.children, layer, clip, depth + 1)?;
         }
         if let Some(clip) = clip
             && clip.id != fill.id
@@ -1212,16 +1243,13 @@ impl Compositor<'_, '_, '_> {
             }
         }
         if !has_children {
-            let all_tints: Vec<GpuPaint> = inherited_tints
-                .iter()
-                .chain(own_tints.iter())
-                .cloned()
-                .collect();
-            layer = self.apply_tint_list(layer, &all_tints)?;
+            layer = self.apply_tint_list(layer, inherited_tints.iter().copied())?;
+            layer = self.apply_tint_list(layer, own_tints)?;
         }
         self.inherited_tints.truncate(tint_depth);
         let sc = n.matrix.max_scale();
-        let separate_outer_shadows = has_blended_outer_shadow(n.mask, &n.effects);
+        let separate_outer_shadows =
+            n.separate_outer_shadows || has_blended_outer_shadow(n.mask, &n.effects);
         let mut under_shadows: Vec<(Surface, String)> = Vec::new();
         let shares_shadow_basis = separate_outer_shadows
             || n.effects
@@ -1350,6 +1378,11 @@ impl Compositor<'_, '_, '_> {
                     layer = next;
                 }
             } else if fx.kind == "noise" || fx.kind == "texture" {
+                let texture_blend = if fx.kind == "texture" {
+                    blend(fx.effective_blend())?
+                } else {
+                    0.
+                };
                 let mut inputs = vec![layer];
                 if let Some(field) = self.texture_parameters(n, fx)? {
                     inputs.push(field);
@@ -1376,6 +1409,8 @@ impl Compositor<'_, '_, '_> {
                         if fx.kind == "noise" && fx.noise.is_some() {
                             u[28..40].copy_from_slice(&noise_u[28..40]);
                             u[44..48].copy_from_slice(&noise_u[44..48]);
+                        } else if fx.kind == "texture" {
+                            u[46] = texture_blend;
                         }
                         u[42] = f32::from(fx.texture.is_some());
                         u[43] = f32::from(fx.texture.as_ref().is_some_and(|t| t.clip_to_shape));
@@ -1542,6 +1577,7 @@ impl Compositor<'_, '_, '_> {
         sample: Option<usize>,
     ) -> Result<Surface, String> {
         let resolved_glass = fx.evaluated_glass();
+        let tint = glass_tint(self.scene, fx)?;
         if let Some((shape, glass)) = n.glass_shape.zip(resolved_glass.as_ref()) {
             let values = futureox_design_kernel::optics::field_with_raster(
                 n.rect,
@@ -1563,6 +1599,7 @@ impl Compositor<'_, '_, '_> {
                     u[40] = glass.chromatic_aberration();
                     u[46] = 3.;
                     u[47] = 8.;
+                    u[60..64].copy_from_slice(&tint);
                     u[48..52].copy_from_slice(&[
                         1.,
                         origin[0] as f32,
@@ -1591,6 +1628,7 @@ impl Compositor<'_, '_, '_> {
                     u[44..46].copy_from_slice(&offset);
                     u[46] = 3.;
                     u[47] = 8.;
+                    u[60..64].copy_from_slice(&tint);
                 })?;
             self.frame.release(&[field]);
             return Ok(next);
@@ -1621,6 +1659,7 @@ impl Compositor<'_, '_, '_> {
                     u[36..39].copy_from_slice(&values[..3]);
                     u[40..46].copy_from_slice(&values[4..10]);
                 }
+                u[60..64].copy_from_slice(&tint);
             })?;
         self.frame.release(&[field]);
         Ok(next)
@@ -1878,7 +1917,7 @@ impl Compositor<'_, '_, '_> {
     }
     fn mask(&mut self, p: &GpuPath, sample: usize) -> Result<Surface, String> {
         if let Some(area) = &p.area {
-            let key = format!("area:{sample}:{}:{}:{:?}", area.first, area.count, p.rect);
+            let key = MaskKey::area(sample, area.first, area.count, p.rect);
             if let Some(s) = self.masks.get(&key) {
                 return Ok(*s);
             }
@@ -1897,10 +1936,7 @@ impl Compositor<'_, '_, '_> {
             .analytic
             .as_ref()
             .ok_or("Native coverage requires analytic path commands")?;
-        let key = format!(
-            "{}:{}:{}:{}:{}:{}:{}:{}",
-            sample, a.first, a.count, p.rule, p.rect.x, p.rect.y, p.rect.w, p.rect.h
-        );
+        let key = MaskKey::analytic(sample, a.first, a.count, p.rule == "evenodd", p.rect);
         if let Some(s) = self.masks.get(&key) {
             return Ok(*s);
         }
@@ -2457,6 +2493,9 @@ impl Compositor<'_, '_, '_> {
             u[60..146].copy_from_slice(futureox_design_kernel::sketch_gradient::phase_uniforms());
             u[199] = -1.;
         }
+        if let Some(projection) = p.paint_projection {
+            pack_paint_projection(u, projection);
+        }
         Ok(())
     }
     fn paint(
@@ -2496,6 +2535,9 @@ impl Compositor<'_, '_, '_> {
                     node: n.id.clone(),
                     fit: p.fit.clone(),
                     transform: p.transform.map(|m| m.0.map(f64::to_bits)),
+                    paint_projection: p
+                        .paint_projection
+                        .map(|proj| proj.inverse.map(f64::to_bits)),
                     width: image.rect.w,
                     height: image.rect.h,
                     sample: if self.scene.float_compositing {
@@ -2517,12 +2559,11 @@ impl Compositor<'_, '_, '_> {
                     let values = if self.scene.float_compositing {
                         // Large axis-aligned bitmap layers keep two address rows.
                         // Rotated and patterned fills still receive the dense grid.
-                        futureox_design_kernel::paint::image_sampling_field_with_sketch_sampling(
+                        p.image_sampling_field_with_sketch_sampling(
                             n.rect,
                             n.matrix,
                             n.size,
                             dims,
-                            &p.paint,
                             phase,
                             level,
                             origin,
@@ -2530,8 +2571,8 @@ impl Compositor<'_, '_, '_> {
                             motion_axis,
                         )?
                     } else {
-                        futureox_design_kernel::paint::image_byte_sampling_field_placed(
-                            n.rect, n.matrix, n.size, dims, &p.paint, phase, level, origin,
+                        p.image_byte_sampling_field_placed(
+                            n.rect, n.matrix, n.size, dims, phase, level, origin,
                         )?
                     };
                     let compact = (!self.scene.float_compositing && values.get(3) == Some(&1.))
@@ -2563,17 +2604,19 @@ impl Compositor<'_, '_, '_> {
                 kind: p.kind.clone(),
                 angle: p.angle.to_bits(),
                 transform: p.transform.map(|m| m.0.map(f64::to_bits)),
+                paint_projection: p
+                    .paint_projection
+                    .map(|proj| proj.inverse.map(f64::to_bits)),
                 offsets: p.stops.iter().map(|s| s.offset.to_bits()).collect(),
                 sample,
             };
             let grid = if let Some(grid) = self.gradient_grids.get(&key) {
                 *grid
             } else {
-                let values = futureox_design_kernel::paint::gradient_sampling_grid(
+                let values = p.gradient_sampling_grid(
                     n.rect,
                     n.matrix,
                     n.size,
-                    &p.paint,
                     (sample < 4).then_some(sample),
                 )?;
                 let grid = self.frame.upload_linear(n.rect, &values)?;
@@ -2621,6 +2664,7 @@ impl Compositor<'_, '_, '_> {
         // Compact float rows are indexed from the node origin, matching the
         // hosted WebGPU rewrite of linearImage. Dense fields keep u(0).
         if self.scene.float_compositing
+            && p.paint_projection.is_none()
             && let Some(grid) = inputs.get(3)
             && grid.rect.h == 2
             && n.rect.h > 2
@@ -2887,6 +2931,9 @@ impl Compositor<'_, '_, '_> {
             if !scene.float_compositing
                 && n.opacity == 1.
                 && n.blend == "normal"
+                && n.tint.is_none()
+                && n.tints.is_empty()
+                && self.inherited_tints.is_empty()
                 && n.fills
                     .first()
                     .is_some_and(|p| p.opacity == 1. && p.kind != "image" && !p.figma_gradient)
@@ -2928,6 +2975,8 @@ impl Compositor<'_, '_, '_> {
                 && !n.mask
                 && n.mask_id.is_none()
                 && n.tint.is_none()
+                && n.tints.is_empty()
+                && self.inherited_tints.is_empty()
                 && n.children.is_empty()
                 && n.effects.is_empty()
                 && n.strokes.is_empty()
@@ -2963,6 +3012,8 @@ impl Compositor<'_, '_, '_> {
                 && n.mask_id.is_none()
                 && !n.mask
                 && n.tint.is_none()
+                && n.tints.is_empty()
+                && self.inherited_tints.is_empty()
                 && n.fills.is_empty()
                 && n.strokes.is_empty()
                 && n.effects.is_empty()
@@ -3253,13 +3304,13 @@ impl Compositor<'_, '_, '_> {
                         .collect::<Result<Vec<_>, _>>()?
                 });
             }
-            let visible_fills: Vec<&GpuPaint> =
-                n.fills.iter().filter(|paint| paint.visible).collect();
+            let mut visible_fills = n.fills.iter().filter(|paint| paint.visible).peekable();
             let fused_fills = self.plane_fusion()
                 && !scene.float_compositing
-                && !visible_fills.is_empty()
-                && visible_fills
+                && visible_fills.peek().is_some()
+                && n.fills
                     .iter()
+                    .filter(|paint| paint.visible)
                     .all(|paint| paint.blend == "normal" && paint.constant_color().is_some())
                 && Self::plane_set(&layers).is_some()
                 && Self::plane_set(&masks).is_some();
@@ -3290,13 +3341,15 @@ impl Compositor<'_, '_, '_> {
             let tint_depth = self.inherited_tints.len();
             let inherited_tints = self.inherited_tints.clone();
             let has_children = !n.children.is_empty();
-            let own_tints: Vec<GpuPaint> = if n.tints.is_empty() {
-                n.tint.iter().cloned().collect()
+            let own_tints: &'c [GpuPaint] = if !n.tints.is_empty() {
+                &n.tints
+            } else if let Some(tint) = &n.tint {
+                std::slice::from_ref(tint)
             } else {
-                n.tints.clone()
+                &[]
             };
             if has_children {
-                self.inherited_tints.extend(own_tints.iter().cloned());
+                self.inherited_tints.extend(own_tints.iter());
                 if !inherited_tints.is_empty() {
                     let mut shared = HashMap::new();
                     for layer in &mut layers {
@@ -3304,7 +3357,7 @@ impl Compositor<'_, '_, '_> {
                         let next = if let Some(cached) = shared.get(&old.id) {
                             *cached
                         } else {
-                            let out = self.apply_tint_list(old, &inherited_tints)?;
+                            let out = self.apply_tint_list(old, inherited_tints.iter().copied())?;
                             shared.insert(old.id, out);
                             out
                         };
@@ -3432,25 +3485,19 @@ impl Compositor<'_, '_, '_> {
                     }
                 }
             }
-            if !has_children {
-                let all_tints: Vec<GpuPaint> = inherited_tints
-                    .iter()
-                    .chain(own_tints.iter())
-                    .cloned()
-                    .collect();
-                if !all_tints.is_empty() {
-                    let mut shared = HashMap::new();
-                    for layer in &mut layers {
-                        let old = *layer;
-                        let next = if let Some(cached) = shared.get(&old.id) {
-                            *cached
-                        } else {
-                            let out = self.apply_tint_list(old, &all_tints)?;
-                            shared.insert(old.id, out);
-                            out
-                        };
-                        *layer = next;
-                    }
+            if !has_children && (!inherited_tints.is_empty() || !own_tints.is_empty()) {
+                let mut shared = HashMap::new();
+                for layer in &mut layers {
+                    let old = *layer;
+                    let next = if let Some(cached) = shared.get(&old.id) {
+                        *cached
+                    } else {
+                        let tinted = self.apply_tint_list(old, inherited_tints.iter().copied())?;
+                        let out = self.apply_tint_list(tinted, own_tints)?;
+                        shared.insert(old.id, out);
+                        out
+                    };
+                    *layer = next;
                 }
             }
             self.inherited_tints.truncate(tint_depth);
@@ -4429,6 +4476,7 @@ impl Compositor<'_, '_, '_> {
                 step /= 2;
             }
             let scale = n.matrix.max_scale();
+            let tint = glass_tint(self.scene, fx)?;
             let next = self
                 .frame
                 .run(11., n.rect, &[background, field, geometry], |u| {
@@ -4445,6 +4493,7 @@ impl Compositor<'_, '_, '_> {
                         u[36..39].copy_from_slice(&values[..3]);
                         u[40..46].copy_from_slice(&values[4..10]);
                     }
+                    u[60..64].copy_from_slice(&tint);
                 })?;
             self.frame.release(&[background, field, geometry]);
             background = next;
@@ -4556,10 +4605,10 @@ impl Compositor<'_, '_, '_> {
         }
         Ok(out)
     }
-    fn apply_tint_list(
+    fn apply_tint_list<'a>(
         &mut self,
         mut input: Surface,
-        tints: &[GpuPaint],
+        tints: impl IntoIterator<Item = &'a GpuPaint>,
     ) -> Result<Surface, String> {
         for tint in tints {
             input = self.apply_tint(input, tint)?;
@@ -4620,7 +4669,8 @@ impl Compositor<'_, '_, '_> {
         coverage: &mut Option<Vec<Surface>>,
     ) -> Result<(Vec<Surface>, Vec<(Vec<Surface>, String)>), String> {
         let sc = n.matrix.max_scale();
-        let separate_outer_shadows = has_blended_outer_shadow(n.mask, &n.effects);
+        let separate_outer_shadows =
+            n.separate_outer_shadows || has_blended_outer_shadow(n.mask, &n.effects);
         let mut under_shadows: Vec<(Vec<Surface>, String)> = Vec::new();
         let shares_shadow_basis = separate_outer_shadows
             || n.effects
@@ -4852,6 +4902,11 @@ impl Compositor<'_, '_, '_> {
                     planes = outputs;
                 }
             } else if matches!(fx.kind.as_str(), "noise" | "texture") {
+                let texture_blend = if fx.kind == "texture" {
+                    blend(fx.effective_blend())?
+                } else {
+                    0.
+                };
                 let mut outputs = Vec::new();
                 let mut shared = HashMap::new();
                 let addresses = self.texture_parameters(n, fx)?;
@@ -4883,6 +4938,8 @@ impl Compositor<'_, '_, '_> {
                                 if fx.kind == "noise" && fx.noise.is_some() {
                                     u[28..40].copy_from_slice(&noise_u[28..40]);
                                     u[44..48].copy_from_slice(&noise_u[44..48]);
+                                } else if fx.kind == "texture" {
+                                    u[46] = texture_blend;
                                 }
                                 u[42] = f32::from(fx.texture.is_some());
                                 u[43] =
@@ -5312,5 +5369,162 @@ mod texture_clip_atlas_tests {
         assert_eq!(builds, 1);
         assert_eq!(bind(false, &mut builds).id, placeholder.id);
         assert_eq!(builds, 1);
+    }
+}
+
+/// Pack a perspective paint's inverse homography into the exact uniform slots
+/// consumed by `projectiveLocal` in `vector.wgsl` (matching WebGPU `renderer.ts`).
+///
+/// Layout:
+/// - `u[192..196]` (`u(48)`): row 0 `[m0, m1, m2, 0]`
+/// - `u[196..200]` (`u(49)`): preserved gradient `[cos, sin, norm, spread]`
+/// - `u[200..204]` (`u(50)`): row 1 `[m3, m4, m5, 0]` (w=0 disables affine plane)
+/// - `u[204..208]` (`u(51)`): row 2 `[m6, m7, m8, 0]`
+/// - `u[47]` (`u(11).w`): `2.0` enables `projectiveLocal(q)`
+/// - `u[252]` (`u(63).x`): `0.0` disables `fixedLinear`
+fn pack_paint_projection(
+    u: &mut [f32; 256],
+    projection: futureox_design_kernel::spatial::PaintProjection,
+) {
+    let m = projection.inverse;
+    u[192..196].copy_from_slice(&[m[0] as f32, m[1] as f32, m[2] as f32, 0.]);
+    u[200..204].copy_from_slice(&[m[3] as f32, m[4] as f32, m[5] as f32, 0.]);
+    u[204..208].copy_from_slice(&[m[6] as f32, m[7] as f32, m[8] as f32, 0.]);
+    u[47] = 2.;
+    u[252] = 0.;
+}
+
+#[cfg(test)]
+mod paint_projection_tests {
+    use super::*;
+
+    #[test]
+    fn pack_paint_projection_matches_webgpu_uniform_layout_and_preserves_gradient_angle() {
+        let mut u = [0.0f32; 256];
+        // Pre-populate u(49) gradient angle/spread and affine/fixed slots to verify
+        // angle is preserved while affine gradient plane (u[203]) and fixedLinear (u[252]) are cleared.
+        u[196..200].copy_from_slice(&[0.5, 0.866, 1.366, -2.0]);
+        u[203] = 1.0;
+        u[252] = 32.0;
+
+        let projection = futureox_design_kernel::spatial::PaintProjection {
+            inverse: [0.01, 0.002, -0.1, -0.001, 0.012, 0.05, 0.0004, -0.0003, 1.0],
+            size: [100.0, 80.0],
+        };
+        pack_paint_projection(&mut u, projection);
+
+        assert_eq!(u[47], 2.0, "u(11).w must enable projectiveLocal");
+        assert_eq!(u[252], 0.0, "u(63).x must disable fixedLinear");
+        assert_eq!(u[192..196], [0.01, 0.002, -0.1, 0.0]);
+        assert_eq!(u[196..200], [0.5, 0.866, 1.366, -2.0]);
+        assert_eq!(u[200..204], [-0.001, 0.012, 0.05, 0.0]);
+        assert_eq!(u[204..208], [0.0004, -0.0003, 1.0, 0.0]);
+
+        // Verify WGSL vector shader consumes these exact uniform slots identically to vector.glsl.
+        let wgsl = futureox_design_kernel::gpu::VECTOR_SHADER;
+        assert!(wgsl.contains("fn projectiveLocal(q:vec2<f32>)->vec2<f32>{let h=vec3<f32>(q,1.);let w=dot(u(51).xyz,h);if(!(abs(w)>1e-6)){return q;}return vec2<f32>(dot(u(48).xyz,h),dot(u(50).xyz,h))/w*u(6).zw;}"));
+        assert!(wgsl.contains("if(u(11).w>1.5){q=projectiveLocal(q);}"));
+    }
+
+    #[test]
+    fn gpu_packet_for_all_six_projected_paint_kinds_packs_non_zero_homography() {
+        let mut base = serde_json::json!({
+            "id": "native-gpu-proj",
+            "name": "Native GPU Projection",
+            "schemaVersion": 42,
+            "pages": [{"id": "page", "name": "P", "children": ["stage"], "background": "#ffffff"}],
+            "nodes": {
+                "stage": {
+                    "id": "stage", "kind": "frame", "width": 320, "height": 220,
+                    "children": ["shape"],
+                    "spatial": {"perspective": {"distance": 600, "visible": true}}
+                },
+                "shape": {
+                    "id": "shape", "kind": "rectangle", "width": 120, "height": 80,
+                    "transform": [1, 0, 0, 1, 100, 70],
+                    "fills": [],
+                    "spatial": {"pose": {
+                        "rotateX": 18, "rotateY": 28, "rotateZ": 0, "depth": 0,
+                        "origin": [0.5, 0.5], "backfaceVisible": true, "visible": true
+                    }}
+                }
+            }
+        });
+        let stops = serde_json::json!([
+            {"offset": 0.0, "color": "#2563eb"},
+            {"offset": 1.0, "color": "#f97316"}
+        ]);
+        let png_1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let paints = [
+            (
+                "linear",
+                serde_json::json!({"kind": "linear", "color": "#000000", "angle": 30, "stops": stops}),
+            ),
+            (
+                "radial",
+                serde_json::json!({"kind": "radial", "color": "#000000", "stops": stops}),
+            ),
+            (
+                "angular",
+                serde_json::json!({"kind": "angular", "color": "#000000", "angle": 15, "stops": stops}),
+            ),
+            (
+                "diamond",
+                serde_json::json!({"kind": "diamond", "color": "#000000", "angle": 0, "stops": stops}),
+            ),
+            (
+                "image",
+                serde_json::json!({"kind": "image", "color": "#000000", "image": png_1x1, "fit": "cover"}),
+            ),
+            (
+                "mesh",
+                serde_json::json!({
+                    "kind": "mesh",
+                    "color": "#000000",
+                    "mesh": {
+                        "rows": 2,
+                        "columns": 2,
+                        "points": [
+                            {"x": 0.0, "y": 0.0, "color": "#ff0000"},
+                            {"x": 1.0, "y": 0.0, "color": "#00ff00"},
+                            {"x": 0.0, "y": 1.0, "color": "#0000ff"},
+                            {"x": 1.0, "y": 1.0, "color": "#ffff00"}
+                        ]
+                    }
+                }),
+            ),
+        ];
+        let request = serde_json::json!({
+            "pageId": "page", "width": 320, "height": 220, "transparent": true,
+            "view": {"x": 0, "y": 0, "zoom": 1}
+        });
+        for (label, fill) in paints {
+            base["nodes"]["shape"]["fills"] = serde_json::json!([fill]);
+            let mut engine = futureox_design_kernel::renderer::Engine::new();
+            engine
+                .load_document(&base.to_string())
+                .unwrap_or_else(|e| panic!("{label}: load failed: {e}"));
+            let scene = engine
+                .compile_gpu_request(&request.to_string())
+                .unwrap_or_else(|e| panic!("{label}: compile_gpu_request failed: {e}"));
+            let node = scene.nodes.get("shape").expect("shape GPU node");
+            let paint = node.fills.first().expect("shape fill");
+            let proj = paint
+                .paint_projection
+                .unwrap_or_else(|| panic!("{label}: missing paint_projection in GpuPaint"));
+            let mut u = [0.0f32; 256];
+            pack_paint_projection(&mut u, proj);
+            assert_eq!(u[47], 2.0, "{label}: u[47] must be 2");
+            assert!(
+                u[192..195].iter().any(|&v| v != 0.0) && u[200..203].iter().any(|&v| v != 0.0),
+                "{label}: packed homography rows must be non-zero"
+            );
+            // Perspective tilt creates non-zero projective terms u[204] or u[205].
+            assert!(
+                u[204].abs() > 1e-7 || u[205].abs() > 1e-7,
+                "{label}: expected non-zero perspective w-row terms, got {:?}",
+                &u[204..208]
+            );
+        }
     }
 }

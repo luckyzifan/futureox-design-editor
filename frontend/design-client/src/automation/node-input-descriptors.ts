@@ -51,7 +51,7 @@ const gradientBlur = obj({
 }, ['start', 'end', 'startCount', 'endCount', 'smooth'])
 const effect = obj({ motionZoomOrigin: nullable(describe(tuple(num(-1e6, 1e6), 2), 'Retained normalized zoom origin while motion blur is active.')), zoomBlur: describe(obj({amount:num(0,1000),center:tuple(num(-1e6,1e6),2)}, ['amount','center']), 'Zoom-blur only: dimensionless amount, normalized node-local focal point; radius must be zero.'), colorControls, motionAngle: describe(num(-1e7,1e7), "Motion blur direction in node-local degrees, also retained while zoom blur is active. For motion blur radius is Gaussian sigma."), id: str(), kind: en('shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture', 'color-controls', 'gaussian-blur', 'motion-blur', 'zoom-blur'), visible: bool, radius: num(0, 1000), x: num(), y: num(), spread: num(), color, opacity: unit, blend: en(...blendModes), amount: num(),
   showShadowBehindNode: describe(bool, 'Optional FIG drop-shadow flag. When false, outer shadow is knocked out inside visible fill coverage.'),
-  glass: describe(obj({ bevelSize: num(0.001, 1000), depth: num(0, 1000), refraction: unit, dispersion: unit, lightAngle: num(), lightIntensity: unit, splay: unit }, ['depth', 'refraction', 'dispersion', 'lightAngle', 'lightIntensity']), 'Glass kind only; mutually exclusive with texture/gradientBlur.'),
+  glass: describe(obj({ bevelSize: num(0.001, 1000), depth: num(0, 1000), refraction: unit, dispersion: unit, lightAngle: num(), lightIntensity: unit, splay: unit, material: en('clear', 'tinted', 'custom'), tintColor: color }, ['depth', 'refraction', 'dispersion', 'lightAngle', 'lightIntensity']), 'Glass kind only; mutually exclusive with texture/gradientBlur.'),
   texture: describe(obj({ noiseSize: tuple(num(0.001, 10000), 2), clipToShape: bool, noise: en('figma', 'gabor', 'perlin') }, ['noiseSize', 'clipToShape']), 'Texture kind only; mutually exclusive with glass/gradientBlur.'),
   noise: describe(obj({ mode: en('monotone', 'duotone', 'multitone'), density: unit, noiseSize: tuple(num(0.001, 10000), 2), secondaryColor: color, seed: integer(0, 4294967295) }, ['mode', 'density', 'noiseSize']), 'Noise kind only; monotone/duotone/multitone procedural noise parameters.'),
   gradientBlur: describe(gradientBlur, 'Layer or background blur only, with node-local endpoints. Mutually exclusive with glass and texture.'),
@@ -65,9 +65,9 @@ for (const key of ['glass', 'texture', 'noise', 'gradientBlur', 'inactiveGradien
 const network = describe(obj({ vertices: array(obj({ id: str(), x: num(), y: num() }, ['id', 'x', 'y']), 10000), edges: array(obj({ id: str(), from: str(), to: str(), c1: nullable(point), c2: nullable(point) }, ['id', 'from', 'to']), 20000), fillRule: en('evenodd', 'nonzero'), filledFaces: array(array(str(), 10000), 10000) }, ['vertices', 'edges']), 'Vertex and edge IDs must be unique; edges reference existing vertices and filledFaces reference existing edges.')
 const align = en('start', 'center', 'end', 'stretch')
 const gridTracksInput = array({ anyOf: [
-  obj({ mode: en('fixed'), value: num(0, 1e5) }, ['mode', 'value']),
-  obj({ mode: en('flex'), value: num(0.01, 1e5) }, ['mode', 'value']),
-  obj({ mode: en('hug') }, ['mode']),
+  obj({ mode: en('fixed'), value: num(0, 1e5), min: num(0, 1e5), max: num(0, 1e5) }, ['mode', 'value']),
+  obj({ mode: en('flex'), value: num(0.01, 1e5), min: num(0, 1e5), max: num(0, 1e5) }, ['mode', 'value']),
+  obj({ mode: en('hug'), min: num(0, 1e5), max: num(0, 1e5) }, ['mode']),
 ] }, 64)
 export const gridLayoutInputs = {
   gridColumns: gridTracksInput, gridRows: gridTracksInput, alignContent: en('space-between'),
@@ -77,11 +77,12 @@ export const gridLayoutInputs = {
 export const gridSizingInputs = {
   columnStart: integer(1, 64), rowStart: integer(1, 256),
   widthRatio: unit, heightRatio: unit,
+  justifySelf: { anyOf: [align, { type: 'null' }] },
 }
 const curve:Schema={anyOf:[en('close'),...Object.entries({move:2,line:2,quad:4,cubic:6}).map(([key,length])=>obj({[key]:tuple(num(),length)},[key]))]}
 const cornerSource = obj({network, radii:array(num(0),10000,3), smoothing:unit, smoothings:array(unit,10000,3), scale:tuple(num(Number.MIN_VALUE,1e7),2)},['network','radii','smoothing','scale'])
 const vectorGeometry=describe(obj({fillRule:en('evenodd','nonzero'),fill:array(curve,131072),stroke:array(curve,131072),cornerSource},['fillRule','fill']), 'Schema 16 f64 render curves, at most 131072 commands in total. Fill contours close explicitly. Optional corner source preserves a straight network for explicit radius editing.')
-const textCase = en('original', 'upper', 'lower', 'title')
+const textCase = en('original', 'upper', 'lower', 'title', 'smallCaps', 'smallCapsForced')
 const textParagraph = obj({ align: en('start','center','end','justify'), minimumLineHeight: num(0,10000), maximumLineHeight: num(0,10000), spacing: num(0,10000), indent: num(-10000,10000) }, ['align','minimumLineHeight','maximumLineHeight','spacing','indent'])
 const textStyle = obj({ verticalAlign: en('top','center','bottom'), fontId: describe(id, 'default or an existing document font ID.'), fallbacks: array(id, 16), weight: num(1, 1000), lineHeight: num(0.1, 10), lineHeightPixels: num(0.1, 40960), lineHeightAuto: bool, letterSpacing: num(-1000, 1000), wrap: bool, wrapStyle: en('auto', 'balance', 'pretty'), truncation: en('none', 'ending'), maxLines: integer(1, 10000), align: en('start', 'center', 'end', 'justify'), direction: en('auto', 'ltr', 'rtl'), paragraphSpacing: num(0, 10000), paragraphIndent: num(-10000, 10000), textCase, writingMode: en('horizontal', 'vertical'), features: describe(array(str(32), 16), 'Valid HarfBuzz/OpenType feature syntax, e.g. -liga or kern.'), variations: array(obj({ tag: describe({ type: 'string', minLength: 4, maxLength: 4 }, 'Four ASCII alphanumeric characters; wght is reserved, use weight instead.'), value: num(-10000, 10000) }, ['tag', 'value']), 16) })
 const endpoint = obj({ point, nodeId: nullable(id), anchor: nullable(obj({ x: unit, y: unit }, ['x', 'y'])) }, ['point'])

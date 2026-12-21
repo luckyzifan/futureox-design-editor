@@ -167,9 +167,21 @@
 .editor-shell[data-ui-mode="figma"] .layers-pages[hidden] { display: none; }
 .editor-shell[data-ui-mode="figma"] .layer-heading {
   min-height: 34px;
-  padding: 4px 10px 4px 12px;
+  padding: 4px 6px 4px 8px;
+  gap: 4px;
   background: var(--workspace-panel);
   border-bottom: 1px solid var(--workspace-border);
+}
+.editor-shell[data-ui-mode="figma"] .layer-heading .layer-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 2px;
+  overflow: hidden;
+}
+.editor-shell[data-ui-mode="figma"] .layer-heading .layer-tabs button {
+  padding: 4px 6px;
+  font-size: 11px;
+  flex-shrink: 0;
 }
 .editor-shell[data-ui-mode="figma"] .layers-panel .pages-heading {
   background: var(--workspace-panel);
@@ -182,10 +194,13 @@
   font-size: 12px;
   font-weight: 650;
 }
-.editor-shell[data-ui-mode="figma"] .layer-heading > button {
-  width: 26px;
-  height: 26px;
+.editor-shell[data-ui-mode="figma"] .layer-heading > button,
+.editor-shell[data-ui-mode="figma"] .layer-heading > .sketch-section-jump {
+  width: 22px;
+  min-width: 22px;
+  height: 24px;
   padding: 0;
+  flex: 0 0 auto;
 }
 .editor-shell[data-ui-mode="figma"] .layers-document-title {
   display: flex;
@@ -433,6 +448,56 @@
   border-color: var(--workspace-border);
 }
 .property-selection-title { min-width: 0; flex: 1; }
+.property-selection-title .figma-container-type { display: inline-flex; max-width: 100%; }
+.property-selection-title .figma-container-type > .app-select-trigger {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--workspace-text);
+  gap: 4px;
+}
+.property-selection-title .figma-container-type > .app-select-trigger:hover:not(:disabled) {
+  background: var(--workspace-hover);
+}
+.selection-colors-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.selection-colors-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.selection-colors-count {
+  flex: 0 0 auto;
+  color: var(--workspace-muted, #6c7280);
+  font-size: 11px;
+  font-weight: 500;
+  margin-inline-start: 2px;
+}
+.selection-colors-header .sketch-color-options {
+  flex: 0 0 auto;
+  gap: 2px;
+}
+.selection-colors-header .sketch-selection-sort .app-select {
+  margin-left: 0;
+}
+.editor-shell[data-ui-mode="figma"] .selection-colors-header button,
+.editor-shell[data-ui-mode="figma"] .selection-colors-header .sketch-selection-sort,
+.editor-shell[data-ui-mode="figma"] .selection-colors-header .sketch-selection-color-settings > summary {
+  min-width: 20px;
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+}
 .property-selection-title h2 {
   overflow: hidden;
   white-space: nowrap;
@@ -471,6 +536,10 @@
 }
 .editor-shell[data-ui-mode="figma"] .page-inspector-action h3 { margin-bottom: 0; }
 .page-inspector [data-property-section="page"] .paint-row { flex-wrap: wrap; }
+.page-inspector [data-property-section="page"] .paint-row .color-input { flex: 1 1 auto; min-width: 0; }
+.page-inspector [data-property-section="page"] .paint-row input.color-readout {
+  flex: 1 1 auto; width: auto; min-width: max-content; font-size: 11px;
+}
 .page-inspector .page-background-label { white-space: nowrap; }
 /* Figma UI3 keeps a compact Local variables block in the empty-selection page
    inspector; the empty note is a one-line hint, not a full-panel empty state. */
@@ -1777,6 +1846,68 @@
   width: 52px;
   margin-inline-start: auto;
 }
+/* #4393: a short solid-fill readout (6/8-digit hex) stays on one compact
+   Figma-style line: [swatch] hex 100% [visibility] [remove]. Long wide-gamut
+   sRGB triples keep the wrapping row above so the complete value is visible. */
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item:has(> .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout]) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 2px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 3px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 3px;
+  overflow: hidden;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item:has(> .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout]) > .figma-paint-row-actions {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  align-self: center;
+  order: 0;
+  height: 28px;
+  margin-top: 0;
+  gap: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] .color-input {
+  flex: none;
+  gap: 2px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] .paint-inline-color {
+  order: 0;
+  flex: 1 1 40px;
+  width: auto;
+  min-width: 40px;
+  padding-inline: 4px;
+  box-sizing: border-box;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] .paint-inline-alpha {
+  order: 0;
+  flex: 0 0 44px;
+  width: 44px;
+  margin-inline-start: 0;
+  padding-inline-start: 2px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item > .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout] .paint-inline-alpha input {
+  width: 24px;
+  min-width: 24px;
+  flex: 1 1 24px;
+  padding-inline: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item:has(> .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout]) > .figma-paint-row-actions .mini-actions {
+  gap: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="fill"] .figma-paint-item:has(> .paint-editor > .paint-color-row[data-inline-solid][data-compact-readout]) > .figma-paint-row-actions button {
+  width: 20px;
+  min-width: 20px;
+  height: 24px;
+}
 .figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions,
 .figma-paint-item:has(.paint-editor[data-non-solid="true"]) .figma-paint-row-actions .mini-actions {
   gap: 1px;
@@ -1964,6 +2095,15 @@
   width: 18px;
   height: 18px;
 }
+.editor-shell[data-ui-mode="figma"] .figma-autolayout-align-gap .align-pad-controls {
+  align-items: stretch;
+}
+.editor-shell[data-ui-mode="figma"] .figma-autolayout-align-gap .align-baseline {
+  width: 100%;
+  height: 18px;
+  line-height: 16px;
+  font-size: 10px;
+}
 .editor-shell[data-ui-mode="figma"] .align-pad[data-auto-flow="horizontal"] button {
   grid-column: 1 / -1;
   width: 100%;
@@ -2027,11 +2167,25 @@
   gap: 4px;
   min-width: 0;
 }
+.editor-shell[data-ui-mode="figma"] .inspector .figma-text-sizing-field {
+  display: grid;
+  grid-template-columns: auto minmax(112px, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-text-sizing-field > span {
+  white-space: nowrap;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-text-sizing-field > .menu-select-trigger {
+  width: 100%;
+  min-width: 112px;
+  flex: 1 1 112px;
+}
 .figma-line-height-cell > .menu-select-trigger {
-  flex: 0 1 52px;
-  min-width: 0;
+  flex: 0 0 auto;
+  min-width: 66px;
   height: 28px;
-  padding-inline: 4px;
+  padding-inline: 6px;
 }
 .figma-line-height-cell > .number-field {
   flex: 1;
@@ -2300,6 +2454,74 @@
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
+.node-export-panel[data-ui-mode="figma"] .node-export-setting {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0;
+}
+.node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 58px;
+  min-width: 54px;
+}
+.node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo > .number-field {
+  flex: 1 1 38px;
+  min-width: 34px;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo > .number-field > .number-scrub {
+  display: none;
+}
+.node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo > .number-field input {
+  min-width: 24px;
+  padding-inline: 4px;
+  font-size: 11px;
+}
+.node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo > .node-export-scale-preset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  min-width: 18px;
+  flex: 0 0 18px;
+  margin-top: 0;
+  padding: 0 2px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 0;
+}
+.node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo > .node-export-scale-preset .menu-select-value {
+  display: none;
+}
+.node-export-panel[data-ui-mode="figma"] .node-export-setting > .node-export-affix-input {
+  flex: 1 1 48px;
+  min-width: 36px;
+}
+.node-export-panel[data-ui-mode="figma"] .node-export-setting > .menu-select-trigger:not(.node-export-scale-preset) {
+  flex: 0 0 auto;
+  min-width: 52px;
+  padding-inline: 5px;
+}
+.node-export-panel[data-ui-mode="figma"] .node-export-setting > button {
+  flex: 0 0 22px;
+  width: 22px;
+  min-width: 22px;
+  padding: 0;
+}
+.node-export-panel[data-ui-mode="figma"] .node-export-handoff-disclosure {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--workspace-muted, #6c7280);
+}
+.node-export-panel[data-ui-mode="figma"] .node-export-handoff-disclosure > summary {
+  cursor: pointer;
+  user-select: none;
+  padding: 2px 0;
+}
 
 /* Figma UI3 Dark Mode Appearance (#2117) */
 :root[data-figma-appearance="dark"] {
@@ -2395,6 +2617,41 @@
 
 :root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] :is(.layer-heading, .pages-heading, .properties-tabs, .layers-document-title, .figma-properties-actions) {
   color: var(--workspace-text);
+}
+
+/* Floating canvas editing surfaces keep dark tokens under Figma dark appearance. */
+:root[data-figma-appearance="dark"] :is(.comment-popover, .rich-text-toolbar) {
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  border-color: var(--workspace-border);
+}
+:root[data-figma-appearance="dark"] .comment-popover textarea,
+:root[data-figma-appearance="dark"] .rich-text-toolbar :is(input, select) {
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  border-color: var(--workspace-border);
+}
+:root[data-figma-appearance="dark"] :is(.comment-popover, .rich-text-toolbar) button {
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  border-color: var(--workspace-border);
+}
+:root[data-figma-appearance="dark"] .comment-popover button[type="submit"] {
+  background: var(--workspace-accent);
+  border-color: var(--workspace-accent);
+  color: #ffffff;
+}
+:root[data-figma-appearance="dark"] :is(.comment-popover textarea, .rich-text-toolbar input)::placeholder {
+  color: var(--workspace-muted);
+  opacity: 1;
+}
+:root[data-figma-appearance="dark"] .editor-shell .properties-content .inspector :is(.muted, small, .labeled-select, .field-hint) {
+  color: var(--workspace-muted);
+}
+:root[data-figma-appearance="dark"] .editor-shell .properties-content .inspector input::placeholder,
+:root[data-figma-appearance="dark"] .editor-shell .properties-content .inspector textarea::placeholder {
+  color: var(--workspace-muted);
+  opacity: 1;
 }
 
 .page-row.page-divider {

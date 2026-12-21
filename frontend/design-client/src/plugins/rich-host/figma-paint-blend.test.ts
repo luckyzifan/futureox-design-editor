@@ -52,16 +52,17 @@ it('preserves regular and non-normal blends on shared styles, shapes and strokes
   expect(Object.values(cold.authoredDocument.designSystem!.styles).find(v=>v.name==='Candidate')).toMatchObject({value:[{blend:'normal'},{blend:'multiply'},{blend:'screen'}]})
 })
 
-it('rejects layer-only PASS_THROUGH and unrecognized paint mode without replacing earlier fills', async()=>{
+it('accepts Figma PASS_THROUGH on paints as NORMAL and rejects unrecognized paint modes without replacing earlier fills', async()=>{
   const ed=mount()
   expect(await run(ed,`
     const rect=figma.createRectangle()
     rect.fills=[{type:'SOLID',color:{r:1,g:0,b:0},blendMode:'OVERLAY'}]
-    for (const bad of ['PASS_THROUGH','INVALID_MODE']) {
-      try { rect.fills=[{type:'SOLID',color:{r:0,g:1,b:0},blendMode:bad}]; figma.ui.postMessage('accepted') }
-      catch (_) { figma.ui.postMessage(rect.fills[0].blendMode) }
-    }
-  `)).toEqual(['OVERLAY','OVERLAY'])
+    let badKept=null
+    try { rect.fills=[{type:'SOLID',color:{r:0,g:1,b:0},blendMode:'INVALID_MODE'}]; badKept='accepted' }
+    catch (_) { badKept=rect.fills[0].blendMode }
+    rect.fills=[{type:'SOLID',color:{r:0,g:1,b:0},blendMode:'PASS_THROUGH'}]
+    figma.ui.postMessage([badKept, rect.fills[0].blendMode])
+  `)).toEqual([['OVERLAY','NORMAL']])
 })
 
 it('renders a locally authored paint blend as black, with independent normal and uncovered controls after FD reopen', async()=>{

@@ -15,6 +15,10 @@ import './app-select.css'
 export type AppSelectOption<T extends string = string> = {
   value: T
   label: ReactNode
+  /** Optional concise label shown inside the closed trigger button. */
+  triggerLabel?: ReactNode
+  /** Optional keyboard shortcut badge rendered on the trailing side of the listbox option. */
+  shortcut?: string
   disabled?: boolean
   /** Optional heading rendered once before the first option of the group. */
   group?: string
@@ -43,6 +47,25 @@ function containsTarget(element: HTMLElement | null, target: EventTarget | null)
   return typeof Node !== 'undefined' && target instanceof Node ? element.contains(target) : false
 }
 
+/** Coordinate space of the portaled menu. Body-portaled menus are scaled
+ * around their top-left corner by styles.css, while dialogs inside the zoomed
+ * editor shell inherit CSS zoom on every offset and size. Both report trigger
+ * rects in visual viewport pixels, so sizes must be converted back once. */
+function menuPlacementScale(menu: HTMLElement | null, portal: HTMLElement | null) {
+  if (typeof document === 'undefined') return { scale: 1, zoom: false }
+  const root = document.documentElement
+  const declared = root?.getAttribute('data-interface-scale')
+  if (declared == null) return { scale: 1, zoom: false }
+  const raw = root?.style.getPropertyValue('--workspace-ui-scale') || declared
+  const parsed = Number(raw)
+  const scale = Number.isFinite(parsed) && parsed > 0 ? parsed : 1
+  if (scale === 1) return { scale: 1, zoom: false }
+  const host = menu?.parentElement ?? portal
+  if (host === document.body) return { scale, zoom: false }
+  if (host && typeof host.closest === 'function' && host.closest('.editor-shell')) return { scale, zoom: true }
+  return { scale: 1, zoom: false }
+}
+
 /**
  * In-app rounded select menu. The native <select> popup is OS-drawn on Linux
  * (square, thin border, solid blue current row), so dialogs use this listbox
@@ -64,11 +87,13 @@ export function AppSelect<T extends string>({
   triggerTestId,
   menuTestId,
   minMenuWidth = 160,
+  onOptionHover,
 }: {
   id?: string
   value: T
   options: readonly AppSelectOption<T>[]
   onChange: (value: T) => void
+  onOptionHover?: (value: T | null) => void
   ariaLabel?: string
   ariaLabelledBy?: string
   ariaDescribedBy?: string
@@ -86,6 +111,14 @@ export function AppSelect<T extends string>({
   const [portal, setPortal] = useState<HTMLElement | null>(null)
   const [active, setActive] = useState(0)
   const [placement, setPlacement] = useState<Placement>({ left: 8, top: 8, width: Math.max(minMenuWidth, 120), maxHeight: 240 })
+  const onOptionHoverRef = useRef(onOptionHover)
+  onOptionHoverRef.current = onOptionHover
+  const hoveredValueRef = useRef<T | null>(null)
+  const emitHover = useCallback((next: T | null) => {
+    if (hoveredValueRef.current === next) return
+    hoveredValueRef.current = next
+    onOptionHoverRef.current?.(next)
+  }, [])
   const selectedIndex = options.findIndex(option => option.value === value)
   const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined
 
@@ -119,35 +152,44 @@ export function AppSelect<T extends string>({
     const viewW = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024
     const viewH = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768
     const margin = 8
+    const menuEl = menu.current
+    const { scale, zoom } = menuPlacementScale(menuEl, portal)
     // The menu is never narrower than its trigger, so labels longer than
     // minMenuWidth are not clipped (#3478, #3480); long options wrap inside
     // this width instead of scrolling horizontally.
-    const width = Math.min(
-      Math.max(rect.width, minMenuWidth),
+    const width = Math.round(Math.min(
+      Math.max(rect.width, minMenuWidth * scale),
       Math.max(120, viewW - margin * 2),
-    )
-    const menuEl = menu.current
-    if (menuEl) menuEl.style.width = `${Math.round(width)}px`
+    ))
+    const scaled = (value: number) => zoom ? value / scale : value
+    const layoutWidth = width / scale
+    if (menuEl) menuEl.style.width = `${layoutWidth}px`
     const bounds = scrollBounds(button)
     const boundTop = Math.max(margin, bounds ? bounds.top : 0)
     const boundBottom = Math.min(viewH - margin, bounds ? bounds.bottom : viewH)
-    const contentHeight = menuEl && menuEl.scrollHeight > 0 ? menuEl.scrollHeight + 2 : 0
-    const wanted = Math.max(options.length * 30 + 10, contentHeight)
+    const contentHeight = menuEl && menuEl.scrollHeight > 0 ? (menuEl.scrollHeight + 2) * scale : 0
+    const wanted = Math.max((options.length * 30 + 10) * scale, contentHeight)
     const belowRoom = boundBottom - rect.bottom - 4
     const aboveRoom = rect.top - boundTop - 4
-    const maxHeight = Math.max(60, Math.min(wanted, Math.max(belowRoom, aboveRoom), boundBottom - boundTop))
+    const maxHeight = Math.max(60 * scale, Math.min(wanted, Math.max(belowRoom, aboveRoom), boundBottom - boundTop))
     const opensBelow = belowRoom >= Math.min(wanted, maxHeight) || belowRoom >= aboveRoom
     const wantedTop = opensBelow ? rect.bottom + 4 : rect.top - maxHeight - 4
     const top = Math.round(Math.min(Math.max(wantedTop, boundTop), Math.max(boundTop, boundBottom - maxHeight)))
     const left = Math.round(Math.max(margin, Math.min(rect.left, viewW - width - margin)))
-    const next = { left, top, width: Math.round(width), maxHeight: Math.round(maxHeight) }
+    const clean = (value: number) => Number(value.toFixed(4))
+    const next = {
+      left: clean(scaled(left)),
+      top: clean(scaled(top)),
+      width: clean(layoutWidth),
+      maxHeight: clean(maxHeight / scale),
+    }
     setPlacement(previous => (
       previous.left === next.left && previous.top === next.top
       && previous.width === next.width && previous.maxHeight === next.maxHeight
         ? previous
         : next
     ))
-  }, [minMenuWidth, options.length])
+  }, [minMenuWidth, options.length, portal])
 
   const show = useCallback(() => {
     const button = trigger.current
@@ -160,15 +202,17 @@ export function AppSelect<T extends string>({
   }, [disabled, firstEnabled, selectedIndex])
 
   const close = useCallback((restoreFocus = false) => {
+    emitHover(null)
     setOpen(false)
     if (restoreFocus) trigger.current?.focus({ preventScroll: true })
-  }, [])
+  }, [emitHover])
 
   const choose = useCallback((next: T) => {
+    emitHover(null)
     setOpen(false)
     trigger.current?.focus({ preventScroll: true })
     if (next !== value) onChange(next)
-  }, [onChange, value])
+  }, [emitHover, onChange, value])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -185,6 +229,12 @@ export function AppSelect<T extends string>({
       window.removeEventListener('scroll', onScroll, true)
     }
   }, [open, place])
+
+  useEffect(() => {
+    if (!open) emitHover(null)
+  }, [open, emitHover])
+
+  useEffect(() => () => { emitHover(null) }, [emitHover])
 
   useEffect(() => {
     if (disabled) setOpen(false)
@@ -210,13 +260,24 @@ export function AppSelect<T extends string>({
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       if (!open) show()
-      else setActive(index => moveActive(index, event.key === 'ArrowDown' ? 1 : -1))
+      else {
+        const next = moveActive(active, event.key === 'ArrowDown' ? 1 : -1)
+        setActive(next)
+        const opt = options[next]
+        emitHover(opt && !opt.disabled ? opt.value : null)
+      }
     } else if (event.key === 'Home' && open) {
       event.preventDefault()
-      setActive(firstEnabled())
+      const next = firstEnabled()
+      setActive(next)
+      const opt = options[next]
+      emitHover(opt && !opt.disabled ? opt.value : null)
     } else if (event.key === 'End' && open) {
       event.preventDefault()
-      setActive(lastEnabled())
+      const next = lastEnabled()
+      setActive(next)
+      const opt = options[next]
+      emitHover(opt && !opt.disabled ? opt.value : null)
     } else if ((event.key === 'Enter' || event.key === ' ') && open) {
       event.preventDefault()
       const option = options[active]
@@ -251,7 +312,7 @@ export function AppSelect<T extends string>({
           onClick={() => { if (open) close(true); else show() }}
           onKeyDown={onTriggerKeyDown}
         >
-          <span className="app-select-label">{selected?.label ?? ''}</span>
+          <span className="app-select-label">{selected?.triggerLabel ?? selected?.label ?? ''}</span>
           <span className="app-select-chevron" aria-hidden="true">▾</span>
         </button>
       </div>
@@ -266,6 +327,7 @@ export function AppSelect<T extends string>({
           data-testid={menuTestId}
           style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight }}
           onMouseDown={event => event.preventDefault()}
+          onMouseLeave={() => emitHover(null)}
         >
           {options.map((option, index) => (
             <Fragment key={option.value}>
@@ -282,11 +344,12 @@ export function AppSelect<T extends string>({
                 tabIndex={-1}
                 data-option-index={index}
                 data-value={option.value}
-                className={`app-select-option${index === active ? ' is-active' : ''}${option.value === value ? ' is-selected' : ''}`}
-                onMouseEnter={() => { if (!option.disabled) setActive(index) }}
+                className={`app-select-option${index === active ? ' is-active' : ''}${option.value === value ? ' is-selected' : ''}${option.shortcut ? ' has-shortcut' : ''}`}
+                onMouseEnter={() => { if (!option.disabled) { setActive(index); emitHover(option.value) } }}
                 onClick={() => { if (!option.disabled) choose(option.value) }}
               >
-                {option.label}
+                <span className="app-select-option-label">{option.label}</span>
+                {option.shortcut && <kbd className="app-select-shortcut">{option.shortcut}</kbd>}
               </button>
             </Fragment>
           ))}

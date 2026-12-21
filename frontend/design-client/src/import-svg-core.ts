@@ -38,7 +38,7 @@ import {
   type SvgStyle,
 } from './svg-presentation'
 import { parseSvgViewBox, svgViewportTransform } from './import-svg-viewport'
-import { pathNetwork } from './path-network'
+import { networkFromCommands, parseSvgPathCommands } from './path-network'
 import { svgAbsoluteLength, svgLength, svgNumber, svgNumberList, svgFraction, svgStrokeDasharray, type SvgLengthContext } from './svg-values'
 import { assignSvgProfile, svgColorWithAlphaParser, svgStopOpacity } from './svg-color'
 import { svgGradientParser } from './svg-gradient'
@@ -51,6 +51,7 @@ import {
   rectSubpath,
   singleSubpathToNetwork,
   subpathArcLength,
+  subpathsFromCommands,
   subpathsToVectorGeometry,
   svgPathMarkerPlacements,
   transformSubpaths,
@@ -953,7 +954,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     mask.name = 'SVG mask'
     mask.fills = []
     mask.mask = true
-    const defPres = svgPresentation(definition, {}, classStyles)
+    const defPres = svgPresentation(definition, style, classStyles)
     const rawMaskType = (
       defPres.inline['mask-type'] ||
       defPres.fromStylesheet['mask-type'] ||
@@ -1011,10 +1012,56 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       visit(
         child,
         mask.children,
-        clipValue ? { fill: '#ffffff', stroke: 'none' } : style,
+        clipValue ? { fill: '#ffffff', stroke: 'none' } : defPres.style,
         depth + 1,
         parentFontSize,
       )
+    }
+    if (!clipValue && rawMaskType !== 'luminance' && rawMaskType !== 'alpha') {
+      const isPureOpaqueWhite = (color: string | undefined): boolean => {
+        if (!color) return false
+        const normalized = color.trim().toLowerCase().replace(/\s+/g, '')
+        return (
+          normalized === '#fff' ||
+          normalized === '#ffffff' ||
+          normalized === '#ffffffff' ||
+          normalized === 'white' ||
+          normalized === 'rgb(255,255,255)' ||
+          normalized === 'rgba(255,255,255,1)' ||
+          normalized === 'rgba(255,255,255,1.0)'
+        )
+      }
+      const isPureWhiteAlphaMaskSubtree = (ids: string[], guard = 0): boolean => {
+        if (!ids.length || guard > 32) return false
+        for (const childId of ids) {
+          const item = doc.nodes[childId]
+          if (!item || !item.visible || item.opacity !== 1) return false
+          if (item.blend !== 'normal' && item.blend !== 'pass-through') return false
+          if (item.mask || item.effects.length > 0 || item.strokes.some((s) => s.visible && s.width > 0 && s.paint.visible && s.paint.opacity > 0)) return false
+          const visibleFills = item.fills.filter((f) => f.visible && f.opacity > 0)
+          if (item.kind === 'group' && visibleFills.length === 0) {
+            if (!isPureWhiteAlphaMaskSubtree(item.children, guard + 1)) return false
+            continue
+          }
+          if (visibleFills.length === 0) return false
+          for (const fill of visibleFills) {
+            if (fill.kind !== 'solid' || fill.opacity !== 1 || fill.blend !== 'normal' || !isPureOpaqueWhite(fill.color)) {
+              return false
+            }
+          }
+          if (item.children.length > 0 && !isPureWhiteAlphaMaskSubtree(item.children, guard + 1)) {
+            return false
+          }
+        }
+        return true
+      }
+      // Official Sketch exports standard outline masks as `<mask fill="white">`.
+      // A mask whose entire subtree is pure opaque white with no strokes/effects
+      // has identical coverage under alpha and luminance evaluation, so keep it
+      // as an alpha mask to preserve lossless `.sketch` round-trip (#4626).
+      if (isPureWhiteAlphaMaskSubtree(mask.children)) {
+        mask.maskType = 'alpha'
+      }
     }
     const at = parent.indexOf(n.id)
     parent.splice(at, 1, wrapper.id)
@@ -1415,6 +1462,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     inherited: Record<string, string>,
     depth = 0,
     parentFontSize = rootFontSize,
+    parentOpacity = 1,
   ): string | undefined => {
     admitElement(depth)
     const tag = el.localName
@@ -1434,7 +1482,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       warnings.add(`不支持的 SVG 混合模式 ${raw}，已回退为 normal`)
       return 'normal'
     }
-    const pres = svgPresentation(el, inherited, classStyles)
+    const pres = svgPresentation(el, inherited, classStyles, parentOpacity)
     const { style, inline, fromStylesheet, opacity, display, mixBlendMode } = pres
     const elFontSize = parseSvgFontSize(ownDeclaredProperty(pres, el, 'font-size'), parentFontSize, rootFontSize)
     const nodeBlend = resolveBlend(mixBlendMode)
@@ -1476,7 +1524,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       const childCtm = multiply(multiply(currentCtm, nestedFrame.transform), nestedVbMatrix)
       withViewport(nestedViewport, () =>
         withCtm(childCtm, () => {
-          for (const child of el.children) visit(child, nestedFrame.children, style, depth + 1, elFontSize)
+          for (const child of el.children) visit(child, nestedFrame.children, style, depth + 1, elFontSize, opacity)
         }),
       )
       if (nestedVb) {
@@ -1501,20 +1549,34 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       if (nodeBlend !== 'normal') g.blend = nodeBlend
       if (filterEffects.length) g.effects = filterEffects
       g.visible = display !== 'none'
-      g.transform = multiply(
-        svgTransform(transformValue),
-        translate(length(el, 'x', 0, elFontSize), length(el, 'y', 0, elFontSize)),
+      const useOwnTransform = svgTransform(transformValue)
+      const useX = length(el, 'x', 0, elFontSize)
+      const useY = length(el, 'y', 0, elFontSize)
+      const useOffset = translate(useX, useY)
+      const useEffectiveTransform = multiply(useOwnTransform, useOffset)
+      const useClipAttr = inline['clip-path'] || fromStylesheet['clip-path'] || el.getAttribute('clip-path')
+      const useMaskAttr = inline.mask || fromStylesheet.mask || el.getAttribute('mask')
+      // SVG <use>'s clip-path/mask evaluates in <use>'s own coordinate system
+      // (after transform, before the additional translate(x, y) on the referenced
+      // shadow tree). Keep g.transform pre-(x,y) when clipped/masked and push
+      // translate(x, y) onto the referenced children instead.
+      const separateUseOffset = (useX !== 0 || useY !== 0) && (
+        (!!useClipAttr && !isSvgNone(useClipAttr)) || (!!useMaskAttr && !isSvgNone(useMaskAttr))
       )
+      g.transform = separateUseOffset ? useOwnTransform : useEffectiveTransform
       doc.nodes[g.id] = g
       parent.push(g.id)
       activeUseIds.add(targetId)
       useDepth += 1
       try {
-        if (target.localName === 'symbol') {
-          const symPres = svgPresentation(target, style, classStyles)
+        if (target.localName === 'symbol' || target.localName === 'svg') {
+          const symPres = svgPresentation(target, style, classStyles, opacity)
           const symFontSize = parseSvgFontSize(ownDeclaredProperty(symPres, target, 'font-size'), elFontSize, rootFontSize)
-          const symTransform = svgTransform(
-            isSvgNone(symPres.inline.transform) ? '' : target.getAttribute('transform') || '',
+          const targetX = target.localName === 'svg' ? length(target, 'x', 0, symFontSize) : 0
+          const targetY = target.localName === 'svg' ? length(target, 'y', 0, symFontSize) : 0
+          const symTransform = multiply(
+            svgTransform(isSvgNone(symPres.inline.transform) ? '' : target.getAttribute('transform') || ''),
+            translate(targetX, targetY),
           )
           const symVb = parseSvgViewBox(target.getAttribute('viewBox'))
           let vbMatrix: Matrix | undefined
@@ -1535,6 +1597,24 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             }
             symbolViewportSize = { width: useW, height: useH }
             vbMatrix = svgViewportTransform(symVb, useW, useH, target.getAttribute('preserveAspectRatio'))
+          } else if (
+            target.localName === 'svg' &&
+            (el.hasAttribute('width') || el.hasAttribute('height') || target.hasAttribute('width') || target.hasAttribute('height'))
+          ) {
+            const useW = el.hasAttribute('width')
+              ? length(el, 'width', viewport.width, elFontSize)
+              : target.hasAttribute('width')
+                ? length(target, 'width', viewport.width, symFontSize)
+                : viewport.width
+            const useH = el.hasAttribute('height')
+              ? length(el, 'height', viewport.height, elFontSize)
+              : target.hasAttribute('height')
+                ? length(target, 'height', viewport.height, symFontSize)
+                : viewport.height
+            if (useW <= 0 || useH <= 0) {
+              return attachMask(el, g, parent, { x: 0, y: 0 }, style, depth, elFontSize)
+            }
+            symbolViewportSize = { width: useW, height: useH }
           }
           const childMatrix = vbMatrix ? multiply(symTransform, vbMatrix) : symTransform
           const isIdentity =
@@ -1552,7 +1632,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           let contentParent = g.children
           if (symbolViewportSize && symOverflow !== 'visible') {
             const viewportFrame = node('frame', 0, 0, symbolViewportSize.width, symbolViewportSize.height)
-            viewportFrame.name = `${target.getAttribute('id') || 'symbol'} / viewport`
+            viewportFrame.name = `${target.getAttribute('id') || target.localName} / viewport`
             viewportFrame.fills = []
             viewportFrame.strokes = []
             viewportFrame.clip = true
@@ -1563,7 +1643,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           let childParent = contentParent
           if (symContainer) {
             const sg = node('group')
-            sg.name = target.getAttribute('id') || 'symbol'
+            sg.name = target.getAttribute('id') || target.localName
             sg.fills = []
             sg.opacity = symPres.opacity
             if (symBlend !== 'normal') sg.blend = symBlend
@@ -1574,11 +1654,13 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             contentParent.push(sg.id)
             childParent = sg.children
           }
-          const symViewport = symVb ? { width: symVb[2], height: symVb[3] } : viewport
+          const symViewport = symVb
+            ? { width: symVb[2], height: symVb[3] }
+            : symbolViewportSize ?? viewport
           withViewport(symViewport, () =>
-            withCtm(multiply(multiply(currentCtm, g.transform), childMatrix), () => {
+            withCtm(multiply(multiply(currentCtm, useEffectiveTransform), childMatrix), () => {
               for (const child of Array.from(target.children)) {
-                visit(child, childParent, symPres.style, depth + 1, symFontSize)
+                visit(child, childParent, symPres.style, depth + 1, symFontSize, symPres.opacity)
               }
             }),
           )
@@ -1588,13 +1670,18 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             }
           }
         } else {
-          withCtm(multiply(currentCtm, g.transform), () => {
-            visit(target, g.children, style, depth + 1, elFontSize)
+          withCtm(multiply(currentCtm, useEffectiveTransform), () => {
+            visit(target, g.children, style, depth + 1, elFontSize, opacity)
           })
         }
       } finally {
         useDepth -= 1
         activeUseIds.delete(targetId)
+      }
+      if (separateUseOffset) {
+        for (const childId of g.children) {
+          doc.nodes[childId].transform = multiply(useOffset, doc.nodes[childId].transform)
+        }
       }
       return attachMask(el, g, parent, { x: 0, y: 0 }, style, depth, elFontSize)
     }
@@ -1628,7 +1715,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       doc.nodes[n.id] = n
       parent.push(n.id)
       withCtm(elCtm, () => {
-        for (const child of el.children) visit(child, n.children, style, depth + 1, elFontSize)
+        for (const child of el.children) visit(child, n.children, style, depth + 1, elFontSize, opacity)
       })
       return attachMask(el, n, parent, box, style, depth, elFontSize)
     }
@@ -1921,12 +2008,19 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
               const ty = parseSvgCoordFirst(childEl, 'y', { percentBase: viewport.height, emBase: childFontSize, remBase: rootFontSize })
               const tdx = parseSvgCoordFirst(childEl, 'dx', { percentBase: viewport.width, emBase: childFontSize, remBase: rootFontSize })
               const tdy = parseSvgCoordFirst(childEl, 'dy', { percentBase: viewport.height, emBase: childFontSize, remBase: rootFontSize })
-              const nextX = (tx !== undefined ? tx : curX) + (tdx ?? 0)
+              const hasRelativeDx = hasTextInChunk && tx === undefined && tdx !== undefined && Math.abs(tdx) > 1e-4 && !!currentChunk
+              const prevChunkAdvance = hasRelativeDx && currentChunk
+                ? currentChunk.segments.reduce((acc, seg) => acc + estimateSvgTextWidth(seg.text, seg.fontSize, seg.letterSpacing), 0)
+                : 0
+              const nextX = hasRelativeDx && currentChunk
+                ? currentChunk.x + prevChunkAdvance + (tdx ?? 0)
+                : (tx !== undefined ? tx : curX) + (tdx ?? 0)
               const nextY = (ty !== undefined ? ty : curY) + (tdy ?? 0)
               const startsNewLine = hasTextInChunk && (
                 (ty !== undefined && Math.abs(nextY - curY) > 1e-4) ||
                 (tdy !== undefined && Math.abs(tdy) > 1e-4) ||
-                (tx !== undefined && Math.abs(nextX - curX) > 1e-4)
+                (tx !== undefined && Math.abs(nextX - curX) > 1e-4) ||
+                hasRelativeDx
               )
               if (startsNewLine) {
                 currentChunk = null
@@ -2160,7 +2254,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       const fillRule: 'evenodd' | 'nonzero' =
         (style['fill-rule'] || '').trim().toLowerCase() === 'evenodd' ? 'evenodd' : 'nonzero'
       const resolvedFillForGeom = resolveContextPaintValue(style.fill || '#000000', style)
-      const parsedSubpaths = parseSvgPathSubpaths(data)
+      const pathCommands = parseSvgPathCommands(data)
+      const parsedSubpaths = subpathsFromCommands(pathCommands)
       const useOpenFillGeometry =
         (tag === 'path' || tag === 'polyline') &&
         !isSvgNone(resolvedFillForGeom) &&
@@ -2183,7 +2278,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           n.vectorGeometry = rawGeom
         }
       } else {
-        n.network = pathNetwork(data)
+        n.network = networkFromCommands(pathCommands)
         n.network.fillRule = fillRule
         // The import worker initializes WASM before loading layout fonts.
         // Its picking context may not exist yet. Query the same exact path
@@ -2493,7 +2588,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   doc.pages[0].children = [frame.id]
   try {
     for (const e of root.children)
-      visit(e, frame.children, rootPresentation.style, 0, rootFontSize)
+      visit(e, frame.children, rootPresentation.style, 0, rootFontSize, rootPresentation.opacity)
   } finally {
     imageVerifier?.free()
   }

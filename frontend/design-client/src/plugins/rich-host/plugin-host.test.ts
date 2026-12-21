@@ -17,7 +17,7 @@ import { imageContentId } from './images'
 import { PLUGIN_LIMITS } from './limits'
 import { pluginBundleFromFiles } from './load-folder'
 import { pluginBundleFromZip } from './load-zip'
-import { parsePluginManifest, type PluginBundle } from './manifest'
+import { assertPluginBundle, parsePluginManifest, type PluginBundle } from './manifest'
 import { PLUGIN_DATA_NAMESPACE } from './plugin-data'
 import { openPlugin } from './runtime'
 import { buildSketchPluginBundle } from './sketch-plugin'
@@ -833,6 +833,61 @@ describe('Figma plugin host', () => {
       'a.html': strToU8('测'.repeat(100_000)),
       'b.html': strToU8('测'.repeat(100_000)),
     }))).toThrow(/too large/)
+  })
+
+  it('counts a shared UI file referenced by multiple editor keys only once against the 512 KiB budget (#4608)', async () => {
+    const manifest = {
+      name: 'Tolgee Shared UI',
+      id: 'tolgee.shared.ui',
+      api: '1.0.0',
+      main: 'code.js',
+      editorType: ['figma', 'dev'],
+      capabilities: ['inspect'],
+      ui: { figma: 'ui.html', dev: './ui.html' },
+    }
+    const uiSource = '<p>' + 'a'.repeat(520_130 - 7) + '</p>'
+    expect(Buffer.byteLength(uiSource, 'utf8')).toBe(520_130)
+    const entries = {
+      'Tolgee/manifest.json': JSON.stringify(manifest),
+      'Tolgee/code.js': 'figma.showUI(__uiFiles__[figma.editorType])',
+      'Tolgee/ui.html': uiSource,
+    }
+    const folder = await pluginBundleFromFiles(Object.entries(entries).map(([filePath, source]) => ({
+      name: filePath.split('/').at(-1)!,
+      webkitRelativePath: filePath,
+      size: Buffer.byteLength(source),
+      text: async () => source,
+    })))
+    const archive = pluginBundleFromZip(zipSync(Object.fromEntries(
+      Object.entries(entries).map(([filePath, source]) => [filePath, strToU8(source)]),
+    )))
+    for (const loaded of [folder, archive]) {
+      const current = editor()
+      const figmaRun = await openPlugin(current, loaded, { mode: 'default' })
+      expect(figmaRun.ui?.html).toBe(uiSource)
+      figmaRun.close()
+      const devRun = await openPlugin(current, loaded, { mode: 'inspect' })
+      expect(devRun.ui?.html).toBe(uiSource)
+      devRun.close()
+    }
+    const parsed = parsePluginManifest(manifest)
+    expect(() => assertPluginBundle({
+      manifest: parsed,
+      main: 'figma.closePlugin()',
+      ui: null,
+      uiFiles: { figma: 'a'.repeat(400_000), dev: 'b'.repeat(400_000) },
+    })).toThrow(/sharing a path must match/)
+    expect(() => pluginBundleFromZip(zipSync({
+      'manifest.json': strToU8(JSON.stringify({ ...manifest, ui: { figma: 'ui.html', dev: 'ui.html', extra: 'extra.html' } })),
+      'code.js': strToU8('figma.closePlugin()'),
+      'ui.html': strToU8(uiSource),
+      'extra.html': strToU8('x'.repeat(5_000)),
+    }))).toThrow(/too large|limit/)
+    expect(() => pluginBundleFromZip(zipSync({
+      'manifest.json': strToU8(JSON.stringify(manifest)),
+      'code.js': strToU8('figma.closePlugin()'),
+      'ui.html': strToU8('x'.repeat(512 * 1024 + 1)),
+    }))).toThrow(/too large|limit/)
   })
 
   it('normalizes safe numeric ids and reserves generated ids for installed folders', () => {
@@ -2728,3 +2783,100 @@ it.each(['rename', 'delete', 'undo-redo', 'explicit', 'uninterrupted'] as const)
     }
   },
 )
+
+it('keeps a zero-height local plugin panel alive without relaxing size bounds (#4545)', async () => {
+  const current = editor()
+  const panels: Array<{ width: number; height: number; visible: boolean }> = []
+  const messages: unknown[] = []
+  const run = await openPlugin(current, bundle('Collapsed local panel', `
+    figma.showUI(__html__, { width: 70, height: 0 });
+    figma.ui.postMessage("collapsed");
+    figma.ui.resize(0, 0);
+    for (const dimensions of [[0, 10], [-1, 0], [70, -1], [70, NaN], [Infinity, 0], [70, 10001]]) {
+      try { figma.ui.resize(...dimensions); figma.ui.postMessage("invalid accepted"); }
+      catch (_) { figma.ui.postMessage("rejected"); }
+    }
+    figma.ui.onmessage = () => {
+      figma.ui.resize(380, 200);
+      figma.ui.show();
+      figma.ui.postMessage("restored");
+    };
+  `, '<!doctype html><p>Collapsed working UI</p>'), {
+    onUi: panel => panels.push(panel),
+    onPostMessage: message => messages.push(message),
+  })
+  try {
+    expect(run.ui?.height).toBe(0)
+    expect(messages).toEqual(['collapsed', ...Array(6).fill('rejected')])
+    expect(panels.map(p => [p.width, p.height])).toEqual([[80, 0], [80, 0]])
+    await run.deliver({})
+    expect(run.ui).toMatchObject({ width: 380, height: 200, visible: true })
+    expect(messages.at(-1)).toBe('restored')
+    expect(current.canUndo).toBe(false)
+  } finally { run.close() }
+})
+
+it('fires figma.once listeners only once, preserves on, and cancels via the original callback (#4549)', async () => {
+  const e = editor()
+  const received: unknown[] = []
+  const run = await openPlugin(e, bundle('Once lifecycle', `
+    const tell = name => () => figma.ui.postMessage(name);
+    const cancelled = tell('unexpected');
+    figma.once('run', tell('run-once'));
+    figma.once('selectionchange', cancelled);
+    figma.off('selectionchange', cancelled);
+    figma.on('selectionchange', tell('selection-on'));
+    figma.once('selectionchange', tell('selection-once'));
+    figma.once('currentpagechange', tell('page-once'));
+    figma.on('close', tell('close-on'));
+    figma.once('close', tell('close-once'));
+    figma.ui.onmessage = message => { if (message === 'exit') figma.closePlugin(); };
+  `), { onPostMessage: value => received.push(value) })
+  try {
+    expect(received).toEqual(['run-once'])
+    expect(run.watches('run')).toBe(false)
+    expect(run.watches('selectionchange')).toBe(true)
+    expect(run.watches('currentpagechange')).toBe(true)
+    await run.emit('selectionchange')
+    await run.emit('currentpagechange')
+    await run.emit('selectionchange')
+    await run.emit('currentpagechange')
+    expect(run.watches('currentpagechange')).toBe(false)
+    expect(run.watches('selectionchange')).toBe(true)
+    await run.deliver('exit')
+    expect(received).toEqual(['run-once', 'selection-on', 'selection-once', 'page-once', 'selection-on', 'close-on', 'close-once'])
+    expect(e.canUndo).toBe(false)
+  } finally { run.close() }
+})
+
+it.each(['default', 'inspect'] as const)('loads local off-page data without changing active page in %s', async mode => {
+  const d = blank('Local pages')
+  const target = node('rectangle', 8, 9, 28, 35)
+  target.name = 'Other page item'
+  const otherId = 'qa-other-page'
+  d.nodes[target.id] = target
+  d.pages.push({ ...d.pages[0], id: otherId, name: 'Other page', children: [target.id] })
+  const e = new Editor(d)
+  editors.push(e)
+  const before = encodeDocumentBinary(e.authoredDocument)
+  const messages: unknown[] = []
+  const plugin = bundle('Page loader', `
+    (async () => {
+      const active = figma.currentPage;
+      const other = figma.root.children.find(page => page.id === '${otherId}');
+      const result = await other.loadAsync();
+      if (result !== undefined || figma.currentPage !== active) throw Error('changed current page');
+      figma.ui.postMessage(other.children[0].name);
+    })()
+  `)
+  if (mode === 'inspect') {
+    plugin.manifest.editorType = ['figma', 'dev']
+    plugin.manifest.capabilities = ['inspect']
+  }
+  const run = await openPlugin(e, plugin, { mode, onPostMessage: value => messages.push(value) })
+  try {
+    expect(messages).toEqual(['Other page item'])
+    expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before)
+    expect(e.canUndo).toBe(false)
+  } finally { run.close() }
+})

@@ -12,67 +12,16 @@ use std::collections::{BTreeMap, BTreeSet};
 mod byte_ledger;
 pub(crate) mod nested_drag;
 mod pose;
+mod topology;
+use topology::{
+    ParentLookup, TopologyIndex, ancestors, borrowed_parents,
+    connector_targets_transformed_subtree_scan,
+};
 
 pub(crate) struct Plan {
     pub instances: BTreeSet<String>,
     pub roots: BTreeSet<String>,
     pub pages: Option<Vec<crate::scene::Page>>,
-}
-fn parents(doc: &Document) -> BTreeMap<String, String> {
-    doc.nodes
-        .iter()
-        .flat_map(|(id, n)| n.children.iter().map(move |c| (c.clone(), id.clone())))
-        .collect()
-}
-fn ancestors(id: &str, parents: &BTreeMap<String, String>) -> Vec<String> {
-    let mut out = vec![id.to_owned()];
-    while let Some(p) = parents.get(out.last().unwrap()) {
-        out.push(p.clone());
-    }
-    out
-}
-/// True when a connector endpoint is a patched id or a descendant of one.
-/// `patched` alone misses a wire whose endpoint names a child of the transformed node.
-fn connector_targets_transformed_subtree(
-    doc: &Document,
-    patched: &BTreeSet<&str>,
-    parents: &BTreeMap<String, String>,
-) -> bool {
-    if patched.is_empty() {
-        return false;
-    }
-    doc.nodes.values().any(|node| {
-        node.connector.as_ref().is_some_and(|connector| {
-            endpoint_in_transformed_subtree(&node.id, patched, parents)
-                || [
-                    connector.from.node_id.as_deref(),
-                    connector.to.node_id.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|target| endpoint_in_transformed_subtree(target, patched, parents))
-        })
-    })
-}
-fn endpoint_in_transformed_subtree(
-    start: &str,
-    patched: &BTreeSet<&str>,
-    parents: &BTreeMap<String, String>,
-) -> bool {
-    let mut id = start.to_owned();
-    let mut seen = BTreeSet::new();
-    loop {
-        if patched.contains(id.as_str()) {
-            return true;
-        }
-        if !seen.insert(id.clone()) {
-            return true;
-        }
-        match parents.get(&id) {
-            Some(parent) => id.clone_from(parent),
-            None => return false,
-        }
-    }
 }
 fn transform_or_children_only(old: &Node, next: &Node) -> bool {
     let mut copy = old.clone();
@@ -128,9 +77,17 @@ fn has_component_defaults(n: &Node) -> bool {
 }
 pub(crate) fn plan(before: &Document, after: &Document) -> Result<Option<Plan>, String> {
     let patch = DocumentPatch::between(before, after).map_err(|e| e.to_string())?;
-    plan_patch(before, &patch)
+    plan_patch_with(before, &patch, None)
 }
+#[cfg(test)]
 fn plan_patch(before: &Document, patch: &DocumentPatch) -> Result<Option<Plan>, String> {
+    plan_patch_with(before, patch, None)
+}
+fn plan_patch_with(
+    before: &Document,
+    patch: &DocumentPatch,
+    topology: Option<&TopologyIndex>,
+) -> Result<Option<Plan>, String> {
     if !before.animations.is_empty() || patch.nodes.len() > 4096 {
         return Ok(None);
     }
@@ -164,6 +121,21 @@ fn plan_patch(before: &Document, patch: &DocumentPatch) -> Result<Option<Plan>, 
             return Ok(None);
         }
     }
+    if let Some(index) = topology {
+        plan_patch_with_parents(before, patch, next_pages, page_topology, Some(index), index)
+    } else {
+        let parent = borrowed_parents(before);
+        plan_patch_with_parents(before, patch, next_pages, page_topology, None, &parent)
+    }
+}
+fn plan_patch_with_parents(
+    before: &Document,
+    patch: &DocumentPatch,
+    next_pages: Option<Vec<crate::scene::Page>>,
+    page_topology: BTreeSet<String>,
+    topology: Option<&TopologyIndex>,
+    parent: &impl ParentLookup,
+) -> Result<Option<Plan>, String> {
     let next = |id: &str| {
         patch
             .nodes
@@ -171,7 +143,6 @@ fn plan_patch(before: &Document, patch: &DocumentPatch) -> Result<Option<Plan>, 
             .and_then(Option::as_ref)
             .unwrap_or(&before.nodes[id])
     };
-    let parent = parents(before);
     // Cold connectors do not force a full resolve. An endpoint that names the
     // transformed subtree does: a parent pose moves every descendant, and a wire
     // aimed at one of them is not described by the patched id list. Patched nodes
@@ -179,8 +150,8 @@ fn plan_patch(before: &Document, patch: &DocumentPatch) -> Result<Option<Plan>, 
     // bindings, and variable_modes on unmodified ancestors (or pure transform /
     // children-list moves) are already resolved in the resident model.
     for id in patch.nodes.keys() {
-        let chain = ancestors(id, &parent);
-        for anc in &chain {
+        let chain = ancestors(id, parent);
+        for &anc in &chain {
             let node = next(anc);
             if blocks_scoped_always(node) {
                 return Ok(None);
@@ -195,7 +166,11 @@ fn plan_patch(before: &Document, patch: &DocumentPatch) -> Result<Option<Plan>, 
         }
     }
     let patched: BTreeSet<&str> = patch.nodes.keys().map(String::as_str).collect();
-    if connector_targets_transformed_subtree(before, &patched, &parent) {
+    let connector_blocked = match topology {
+        Some(index) => index.connector_targets_transformed_subtree(before, &patched, true),
+        None => connector_targets_transformed_subtree_scan(before, &patched, parent, true),
+    };
+    if connector_blocked {
         return Ok(None);
     }
     // An ordinary reparent/reorder affects both complete original root islands.
@@ -204,22 +179,22 @@ fn plan_patch(before: &Document, patch: &DocumentPatch) -> Result<Option<Plan>, 
     // parents and cycles atomically. Component ownership/topology retains the
     // full resolver contract except when moving an intact standalone instance
     // between ordinary non-component containers.
-    let mut topology = page_topology.clone();
+    let mut topology_ids = page_topology.clone();
     for (id, next) in &patch.nodes {
         let next = next.as_ref().unwrap();
         let old = &before.nodes[id];
         if old.children != next.children {
-            topology.insert(id.clone());
-            let a: BTreeSet<_> = old.children.iter().cloned().collect();
-            let b: BTreeSet<_> = next.children.iter().cloned().collect();
-            topology.extend(a.symmetric_difference(&b).cloned());
+            topology_ids.insert(id.clone());
+            let a: BTreeSet<&str> = old.children.iter().map(String::as_str).collect();
+            let b: BTreeSet<&str> = next.children.iter().map(String::as_str).collect();
+            topology_ids.extend(a.symmetric_difference(&b).map(|s| (*s).to_owned()));
         }
     }
-    for id in &topology {
+    for id in &topology_ids {
         if !before.nodes.contains_key(id) {
             return Ok(None);
         }
-        let chain = ancestors(id, &parent);
+        let chain = ancestors(id, parent);
         let self_node = next(id);
         let standalone_moved_instance = self_node.instance.is_some()
             && self_node.instance_origin.is_none()
@@ -231,7 +206,7 @@ fn plan_patch(before: &Document, patch: &DocumentPatch) -> Result<Option<Plan>, 
                 .get(id)
                 .and_then(Option::as_ref)
                 .is_none_or(|n| n.children == before.nodes[id].children);
-        for (idx, anc) in chain.iter().enumerate() {
+        for (idx, &anc) in chain.iter().enumerate() {
             let n = next(anc);
             if blocks_scoped_always(n) || !n.variable_modes.is_empty() {
                 return Ok(None);
@@ -255,34 +230,34 @@ fn plan_patch(before: &Document, patch: &DocumentPatch) -> Result<Option<Plan>, 
     // A malformed partial reparent can temporarily make another island's child
     // reachable from a changed parent. Rollback must own that original island
     // too, before any mutable validation starts.
-    for id in &topology {
-        if let Some(root) = ancestors(id, &parent).last() {
-            roots.insert(root.clone());
+    for id in &topology_ids {
+        if let Some(&root) = ancestors(id, parent).last() {
+            roots.insert(root.to_owned());
         }
         let n = next(id);
         if n.instance.is_some() {
             instances.insert(
                 n.instance_origin
                     .as_ref()
-                    .map_or(id.clone(), |o| o.owner.clone()),
+                    .map_or_else(|| id.clone(), |o| o.owner.clone()),
             );
         }
     }
     for id in patch.nodes.keys() {
-        let chain = ancestors(id, &parent);
-        if let Some(root) = chain.last() {
-            roots.insert(root.clone());
+        let chain = ancestors(id, parent);
+        if let Some(&root) = chain.last() {
+            roots.insert(root.to_owned());
         }
-        for id in chain {
-            let n = next(&id);
+        for anc in chain {
+            let n = next(anc);
             if n.component.is_some() {
-                definitions.insert(id.clone());
+                definitions.insert(anc.to_owned());
             }
             if n.instance.is_some() {
                 instances.insert(
                     n.instance_origin
                         .as_ref()
-                        .map_or(id.clone(), |o| o.owner.clone()),
+                        .map_or_else(|| anc.to_owned(), |o| o.owner.clone()),
                 );
             }
             if let Some(origin) = &n.instance_origin {
@@ -302,11 +277,11 @@ fn plan_patch(before: &Document, patch: &DocumentPatch) -> Result<Option<Plan>, 
                     instances.insert(
                         n.instance_origin
                             .as_ref()
-                            .map_or(id.clone(), |o| o.owner.clone()),
+                            .map_or_else(|| id.clone(), |o| o.owner.clone()),
                     );
-                    for ancestor in ancestors(id, &parent) {
-                        if next(&ancestor).component.is_some() {
-                            definitions.insert(ancestor);
+                    for ancestor in ancestors(id, parent) {
+                        if next(ancestor).component.is_some() {
+                            definitions.insert(ancestor.to_owned());
                         }
                     }
                 }
@@ -330,9 +305,9 @@ fn plan_patch(before: &Document, patch: &DocumentPatch) -> Result<Option<Plan>, 
             return Ok(None);
         }
         for id in patch.nodes.keys() {
-            if ancestors(id, &parent)
+            if ancestors(id, parent)
                 .iter()
-                .any(|anc| !next(anc).variable_modes.is_empty())
+                .any(|&anc| !next(anc).variable_modes.is_empty())
             {
                 return Ok(None);
             }
@@ -342,8 +317,8 @@ fn plan_patch(before: &Document, patch: &DocumentPatch) -> Result<Option<Plan>, 
         if !before.nodes.contains_key(id) {
             return Ok(None);
         }
-        if let Some(root) = ancestors(id, &parent).last() {
-            roots.insert(root.clone());
+        if let Some(&root) = ancestors(id, parent).last() {
+            roots.insert(root.to_owned());
         }
     }
     Ok(Some(Plan {
@@ -416,13 +391,17 @@ pub struct State {
     document: Option<Document>,
     receipt: u32,
     ledger: Option<byte_ledger::Ledger>,
+    topology: Option<TopologyIndex>,
     font_stamp: Option<crate::font::FontSourceStamp>,
+    pose_scratch: (Vec<u8>, Vec<u8>),
 }
 impl State {
     pub fn clear(&mut self) {
         self.document = None;
         self.ledger = None;
+        self.topology = None;
         self.font_stamp = None;
+        self.pose_scratch = (Vec::new(), Vec::new());
         self.receipt = self.receipt.saturating_add(1);
     }
     fn finish(
@@ -461,9 +440,11 @@ impl State {
         };
         let encoded = serde_json::to_string(&reply).map_err(|e| e.to_string())?;
         let ledger = byte_ledger::Ledger::new(&doc)?;
+        let topology = TopologyIndex::new(&doc);
         self.document = Some(doc);
         self.receipt = receipt;
         self.ledger = ledger;
+        self.topology = Some(topology);
         Ok(encoded)
     }
     pub fn full(&mut self, json: &str, fonts: &Fonts) -> Result<String, String> {
@@ -519,7 +500,12 @@ impl State {
             return Ok(None);
         }
         let patch: DocumentPatch = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        if !pose::eligible(previous, &patch)? {
+        if !pose::eligible_with(
+            previous,
+            &patch,
+            self.topology.as_ref(),
+            &mut self.pose_scratch,
+        )? {
             return Ok(None);
         }
         self.apply_pose(patch).map(Some)
@@ -540,13 +526,25 @@ impl State {
         if !same_fonts {
             self.font_stamp = None;
         }
-        if allow_pose && same_fonts && self.ledger.is_some() && pose::eligible(previous, &patch)? {
+        if allow_pose
+            && same_fonts
+            && self.ledger.is_some()
+            && pose::eligible_with(
+                previous,
+                &patch,
+                self.topology.as_ref(),
+                &mut self.pose_scratch,
+            )?
+        {
             return self.apply_pose(patch);
         }
-        if same_fonts && self.ledger.is_some() && self.is_pure_reorder(previous, &patch) {
+        if same_fonts
+            && self.ledger.is_some()
+            && is_pure_reorder(previous, &patch, self.topology.as_ref())
+        {
             return self.apply_reorder(patch);
         }
-        if let Some(scope) = plan_patch(previous, &patch)? {
+        if let Some(scope) = plan_patch_with(previous, &patch, self.topology.as_ref())? {
             return self.patch_scoped(patch, scope, fonts);
         }
         let mut doc = patch.apply(previous).map_err(|e| e.to_string())?;
@@ -571,6 +569,12 @@ impl State {
             .checked_add(1)
             .ok_or("DERIVED_STATE_EXHAUSTED")?;
         let previous = self.document.as_ref().unwrap();
+        let pages_changed = scope.pages.is_some();
+        let nested_translation = !pages_changed
+            && nested_drag::translation_with(previous, &patch, self.topology.as_ref()).is_some();
+        if nested_translation {
+            return self.apply_nested_translation_scoped(patch, &scope);
+        }
         let fonts = fonts.with_resources(&previous.fonts)?;
         fn collect(doc: &Document, roots: &BTreeSet<String>) -> BTreeSet<String> {
             let mut result = BTreeSet::new();
@@ -587,10 +591,7 @@ impl State {
         // Only complete affected islands are copied for rollback. Font/image payloads
         // and cold nodes keep their original resident allocation. Global validation
         // and byte admission still run before committing the next receipt.
-        let pages_changed = scope.pages.is_some();
         let backup_pages = scope.pages.as_ref().map(|_| previous.pages.clone());
-        let nested_translation =
-            !pages_changed && nested_drag::translation(previous, &patch).is_some();
         let ids = collect(previous, &scope.roots);
         let backup: BTreeMap<_, _> = ids
             .iter()
@@ -604,40 +605,30 @@ impl State {
             doc.nodes.insert(id.clone(), node.as_ref().unwrap().clone());
         }
         let mut ledger_update = None;
+        let mut affected_nodes = None;
         let result = (|| {
             let changed = patch.nodes.keys().cloned().collect();
             doc.validate_scoped_edit(&changed)?;
-            if nested_translation {
-                #[cfg(test)]
-                nested_drag::FAST_DERIVATION.with(|count| count.set(count.get().saturating_add(1)));
-                // The materialized instances already carry this translation. Variant
-                // selection, property values and every other override stay put, so
-                // expanding the owner again would rebuild the same nested tree.
-                if self.ledger.is_none() {
-                    components::check_budget(&doc)?;
-                }
+            let source_bytes = if let Some(ledger) = &self.ledger {
+                Some(
+                    ledger
+                        .prepare_with_pages(&doc, &changed, pages_changed)?
+                        .bytes(),
+                )
             } else {
-                let source_bytes = if let Some(ledger) = &self.ledger {
-                    Some(
-                        ledger
-                            .prepare_with_pages(&doc, &changed, pages_changed)?
-                            .bytes(),
-                    )
-                } else {
-                    crate::capacity::check_document_bytes(
-                        crate::editing::serialized_document_size(&doc)
-                            .map_err(|e| e.to_string())?,
-                    )?;
-                    None
-                };
-                resolve_scoped_model(&mut doc, &fonts, &scope, source_bytes)?;
-            }
+                crate::capacity::check_document_bytes(
+                    crate::editing::serialized_document_size(&doc).map_err(|e| e.to_string())?,
+                )?;
+                None
+            };
+            resolve_scoped_model(&mut doc, &fonts, &scope, source_bytes)?;
             let current = collect(&doc, &scope.roots);
-            let affected = ids.union(&current).cloned().collect();
+            let affected: BTreeSet<String> = ids.union(&current).cloned().collect();
             doc.validate_scoped_edit(&affected)?;
             if let Some(ledger) = &self.ledger {
                 ledger_update = Some(ledger.prepare_with_pages(&doc, &affected, pages_changed)?);
             }
+            affected_nodes = Some(affected);
             let candidate = |id: &str| {
                 patch
                     .nodes
@@ -684,6 +675,78 @@ impl State {
                 if !ledger.commit(update) {
                     self.ledger = None;
                 }
+            }
+            if let (Some(topology), Some(affected)) = (&mut self.topology, &affected_nodes) {
+                topology.apply_scoped_diff(&backup, &doc, affected);
+                #[cfg(test)]
+                topology.assert_matches(&doc);
+            }
+            self.receipt = receipt;
+        }
+        self.document = Some(doc);
+        result
+    }
+
+    /// Fast path for a proven nested-instance translation override: only the
+    /// patched owner/instance nodes change, so backup, validation, and exact
+    /// JSON byte accounting touch `O(|patch|)` nodes instead of the entire island.
+    fn apply_nested_translation_scoped(
+        &mut self,
+        patch: DocumentPatch,
+        scope: &Plan,
+    ) -> Result<String, String> {
+        let receipt = self
+            .receipt
+            .checked_add(1)
+            .ok_or("DERIVED_STATE_EXHAUSTED")?;
+        let mut doc = self.document.take().unwrap();
+        let changed: BTreeSet<String> = patch.nodes.keys().cloned().collect();
+        let backup: Vec<(String, Node)> = patch
+            .nodes
+            .keys()
+            .map(|id| (id.clone(), doc.nodes[id].clone()))
+            .collect();
+        for (id, node) in patch.nodes {
+            doc.nodes.insert(id, node.unwrap());
+        }
+        let mut ledger_update = None;
+        let result = (|| {
+            doc.validate_scoped_edit(&changed)?;
+            #[cfg(test)]
+            nested_drag::FAST_DERIVATION.with(|count| count.set(count.get().saturating_add(1)));
+            // The materialized instances already carry this translation. Variant
+            // selection, property values and every other override stay put, so
+            // expanding the owner again would rebuild the same nested tree.
+            if let Some(ledger) = &self.ledger {
+                ledger_update = Some(ledger.prepare(&doc, &changed)?);
+            } else {
+                components::check_budget(&doc)?;
+            }
+            let reply = Reply {
+                nodes: BTreeMap::new(),
+                removed: Vec::new(),
+                receipt,
+                stats: Stats {
+                    scoped: true,
+                    instance_roots: scope.instances.len(),
+                    layout_roots: scope.roots.len(),
+                    total_nodes: doc.nodes.len(),
+                    pose: false,
+                },
+            };
+            serde_json::to_string(&reply).map_err(|e| e.to_string())
+        })();
+        if result.is_err() {
+            doc.nodes.extend(backup);
+        } else {
+            if let (Some(ledger), Some(update)) = (&mut self.ledger, ledger_update) {
+                if !ledger.commit(update) {
+                    self.ledger = None;
+                }
+            }
+            #[cfg(test)]
+            if let Some(topology) = &self.topology {
+                topology.assert_matches(&doc);
             }
             self.receipt = receipt;
         }
@@ -737,6 +800,10 @@ impl State {
                 if !self.ledger.as_mut().unwrap().commit(update) {
                     self.ledger = None;
                 }
+                #[cfg(test)]
+                if let Some(topology) = &self.topology {
+                    topology.assert_matches(doc);
+                }
                 self.receipt = receipt;
                 Ok(encoded)
             }
@@ -745,83 +812,6 @@ impl State {
                 Err(error)
             }
         }
-    }
-    fn is_pure_reorder(&self, previous: &Document, patch: &DocumentPatch) -> bool {
-        if !previous.animations.is_empty() {
-            return false;
-        }
-        if patch.fields.len() == 1 && patch.fields.contains_key("pages") && patch.nodes.is_empty() {
-            let Ok(pages) =
-                serde_json::from_value::<Vec<crate::scene::Page>>(patch.fields["pages"].clone())
-            else {
-                return false;
-            };
-            if pages.len() != previous.pages.len() {
-                return false;
-            }
-            let mut changed = false;
-            for (bp, ap) in previous.pages.iter().zip(&pages) {
-                if bp.id != ap.id
-                    || bp.name != ap.name
-                    || bp.background != ap.background
-                    || bp.guides != ap.guides
-                {
-                    return false;
-                }
-                if bp.children == ap.children {
-                    continue;
-                }
-                if crate::dirty_region::displaced_child_permutation_ids(&bp.children, &ap.children)
-                    .is_none()
-                {
-                    return false;
-                }
-                changed = true;
-            }
-            return changed;
-        }
-        if !patch.fields.is_empty() || patch.nodes.len() != 1 {
-            return false;
-        }
-        let Some((id, Some(next))) = patch.nodes.first_key_value() else {
-            return false;
-        };
-        let Some(old) = previous.nodes.get(id) else {
-            return false;
-        };
-        if old.children == next.children
-            || old
-                .layout
-                .as_ref()
-                .is_some_and(|l| l.mode != crate::layout::Flow::None)
-            || next
-                .layout
-                .as_ref()
-                .is_some_and(|l| l.mode != crate::layout::Flow::None)
-            || crate::sketch_smart_layout::has_model(previous, old)
-            || old.boolean_operation.is_some()
-            || old.component.is_some()
-            || old.component_set
-            || old.instance.is_some()
-            || old.instance_origin.is_some()
-            || crate::dirty_region::displaced_child_permutation_ids(&old.children, &next.children)
-                .is_none()
-        {
-            return false;
-        }
-        let parent = parents(previous);
-        if ancestors(id, &parent).iter().any(|anc| {
-            let n = &previous.nodes[anc];
-            n.component.is_some()
-                || n.component_set
-                || n.boolean_operation.is_some()
-                || n.repeat.is_some()
-        }) {
-            return false;
-        }
-        let mut probe = old.clone();
-        probe.children = next.children.clone();
-        &probe == next
     }
     fn apply_reorder(&mut self, patch: DocumentPatch) -> Result<String, String> {
         let receipt = self
@@ -846,6 +836,10 @@ impl State {
             };
             let encoded = serde_json::to_string(&reply).map_err(|e| e.to_string())?;
             doc.pages = pages;
+            #[cfg(test)]
+            if let Some(topology) = &self.topology {
+                topology.assert_matches(doc);
+            }
             self.receipt = receipt;
             return Ok(encoded);
         }
@@ -867,6 +861,10 @@ impl State {
         };
         match serde_json::to_string(&reply).map_err(|e| e.to_string()) {
             Ok(encoded) => {
+                #[cfg(test)]
+                if let Some(topology) = &self.topology {
+                    topology.assert_matches(doc);
+                }
                 self.receipt = receipt;
                 Ok(encoded)
             }
@@ -876,6 +874,98 @@ impl State {
             }
         }
     }
+}
+
+fn reorder_ancestors_blocked(previous: &Document, id: &str, parents: &impl ParentLookup) -> bool {
+    ancestors(id, parents).iter().any(|&anc| {
+        let n = &previous.nodes[anc];
+        n.component.is_some()
+            || n.component_set
+            || n.boolean_operation.is_some()
+            || n.repeat.is_some()
+    })
+}
+
+fn is_pure_reorder(
+    previous: &Document,
+    patch: &DocumentPatch,
+    topology: Option<&TopologyIndex>,
+) -> bool {
+    if !previous.animations.is_empty() {
+        return false;
+    }
+    if patch.fields.len() == 1 && patch.fields.contains_key("pages") && patch.nodes.is_empty() {
+        let Ok(pages) =
+            serde_json::from_value::<Vec<crate::scene::Page>>(patch.fields["pages"].clone())
+        else {
+            return false;
+        };
+        if pages.len() != previous.pages.len() {
+            return false;
+        }
+        let mut changed = false;
+        for (bp, ap) in previous.pages.iter().zip(&pages) {
+            if bp.id != ap.id
+                || bp.name != ap.name
+                || bp.background != ap.background
+                || bp.guides != ap.guides
+            {
+                return false;
+            }
+            if bp.children == ap.children {
+                continue;
+            }
+            if crate::dirty_region::displaced_child_permutation_ids(&bp.children, &ap.children)
+                .is_none()
+            {
+                return false;
+            }
+            changed = true;
+        }
+        return changed;
+    }
+    if !patch.fields.is_empty() || patch.nodes.len() != 1 {
+        return false;
+    }
+    let Some((id, Some(next))) = patch.nodes.first_key_value() else {
+        return false;
+    };
+    let Some(old) = previous.nodes.get(id) else {
+        return false;
+    };
+    if old.children == next.children
+        || old
+            .layout
+            .as_ref()
+            .is_some_and(|l| l.mode != crate::layout::Flow::None)
+        || next
+            .layout
+            .as_ref()
+            .is_some_and(|l| l.mode != crate::layout::Flow::None)
+        || crate::sketch_smart_layout::has_model(previous, old)
+        || old.boolean_operation.is_some()
+        || old.component.is_some()
+        || old.component_set
+        || old.instance.is_some()
+        || old.instance_origin.is_some()
+        || crate::dirty_region::displaced_child_permutation_ids(&old.children, &next.children)
+            .is_none()
+    {
+        return false;
+    }
+    let blocked = match topology {
+        Some(index) => reorder_ancestors_blocked(previous, id, index),
+        None => {
+            let parent = borrowed_parents(previous);
+            reorder_ancestors_blocked(previous, id, &parent)
+        }
+    };
+    if blocked {
+        return false;
+    }
+    let mut probe = old.clone();
+    probe.children = next.children.clone();
+    &probe == next
 }
 
 #[cfg(test)]

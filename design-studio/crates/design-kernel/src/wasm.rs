@@ -3,6 +3,8 @@ use js_sys::{Array, Uint8Array};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
+mod sketch_import;
+
 /// Undo the optional native IPC encoding before interpreting any FGSC
 /// fields. The expanded pose retains the existing 32 MiB capture limit.
 #[wasm_bindgen]
@@ -1397,7 +1399,7 @@ pub fn glass_geometry_field(
             .map_err(|_| "Glass matrix requires six values")?;
         let effect: scene::Effect = serde_json::from_str(effect).map_err(|e| format!("{e}"))?;
         effect.validate_material()?;
-        let glass = effect.glass.as_ref().ok_or("Missing glass parameters")?;
+        let glass = effect.evaluated_glass().ok_or("Missing glass parameters")?;
         if !(-1..=3).contains(&sample) {
             return Err("Invalid glass sample index".into());
         }
@@ -1412,7 +1414,7 @@ pub fn glass_geometry_field(
             rect,
             shape,
             math::Transform(matrix),
-            glass,
+            &glass,
             (sample >= 0).then_some(sample as usize),
             software.unwrap_or(false),
         )
@@ -1456,7 +1458,7 @@ pub fn glass_field_program(
                     .try_into()
                     .map_err(|_| "Glass matrix requires six values")?,
             ),
-            effect.glass.ok_or("Missing glass parameters")?,
+            effect.evaluated_glass().ok_or("Missing glass parameters")?,
             (sample >= 0).then_some(sample as usize),
         )?
         .map(GlassFieldProgram))
@@ -1481,7 +1483,7 @@ pub fn glass_geometry_interior(
             .map_err(|_| "Glass matrix requires six values")?;
         let effect: scene::Effect = serde_json::from_str(effect).map_err(|e| format!("{e}"))?;
         effect.validate_material()?;
-        let glass = effect.glass.as_ref().ok_or("Missing glass parameters")?;
+        let glass = effect.evaluated_glass().ok_or("Missing glass parameters")?;
         if !(-1..=3).contains(&sample) {
             return Err("Invalid glass sample index".into());
         }
@@ -1490,7 +1492,7 @@ pub fn glass_geometry_interior(
             region,
             shape,
             math::Transform(matrix),
-            glass,
+            &glass,
             (sample >= 0).then_some(sample as usize),
             false,
         )?;
@@ -1898,7 +1900,7 @@ impl VectorEngine {
             .fonts
             .node_layout(&node, font::node_wrap_limit(&node))
             .map_err(|e| JsValue::from_str(&e))?;
-        serde_json::to_string(&layout).map_err(|e| JsValue::from_str(&format!("{e}")))
+        layout.query_json().map_err(|e| e.to_string().into())
     }
     pub fn text_vertical_measurement(&self, node: &str) -> Result<String, JsValue> {
         let node: scene::Node =
@@ -2951,26 +2953,7 @@ pub fn svg_perceptual_stops_json(paint: &str) -> Result<String, JsValue> {
 /// immediately. The JS document is published only after the last node.
 #[wasm_bindgen]
 pub fn import_sketch_document(bytes: &[u8]) -> Result<JsValue, JsValue> {
-    let mut report =
-        interop::import_sketch_report(bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let nodes = std::mem::take(&mut report.document.nodes);
-    let parse = |json: Result<String, serde_json::Error>| {
-        js_sys::JSON::parse(&json.map_err(|e| JsValue::from_str(&e.to_string()))?)
-    };
-    let result = parse(serde_json::to_string(&report))?;
-    let document = js_sys::Reflect::get(&result, &"document".into())?;
-    let entries = Array::new();
-    for (id, node) in nodes {
-        let value = parse(serde_json::to_string(&node))?;
-        entries.push(&Array::of2(&JsValue::from_str(&id), &value));
-    }
-    let table = js_sys::Object::from_entries(&entries)?;
-    if !js_sys::Reflect::set(&document, &"nodes".into(), &table)? {
-        return Err(JsValue::from_str(
-            "Sketch layer table could not be installed",
-        ));
-    }
-    Ok(result)
+    sketch_import::import_sketch_document_streamed(bytes)
 }
 
 #[wasm_bindgen]

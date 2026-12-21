@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { panPrefetch } from './pan-prefetch'
+import { panPrefetch, PanVelocityPredictor } from './pan-prefetch'
 import type { RasterTile } from './tile-cache'
 const tiles: RasterTile[] = Array.from({ length: 9 }, (_, i) => {
   const x = i % 3 - 1, y = Math.floor(i / 3) - 1
@@ -30,4 +30,24 @@ test('prediction changes only offscreen work priority and obeys count and byte c
   expect(selected).toHaveLength(1);expect(selected[0].prefetch).toBe(true)
   expect(panPrefetch(tiles,previous,view,box,{tiles:0,bytes:99999999})).toEqual([])
   expect(JSON.stringify({tiles,previous,view,box})).toBe(snapshot)
+})
+
+test('PanVelocityPredictor ramps lookahead on steady pan and flushes immediately on reversal or zoom', () => {
+  const predictor = new PanVelocityPredictor()
+  expect(predictor.sample({ x: 0, y: 0, zoom: 1 })).toBeUndefined()
+  const step1 = predictor.sample({ x: -32, y: 0, zoom: 1 })
+  expect(step1).toEqual({ vx: -32, vy: 0, lookaheadScale: 2 })
+  predictor.sample({ x: -64, y: 0, zoom: 1 })
+  const step3 = predictor.sample({ x: -96, y: 0, zoom: 1 })
+  expect(step3?.lookaheadScale).toBeGreaterThan(2)
+  expect(step3?.lookaheadScale).toBeLessThanOrEqual(3)
+  expect(step3?.vx).toBeLessThan(0)
+  // Immediate reversal flushes stale negative momentum on the same tick.
+  const reversed = predictor.sample({ x: -80, y: 0, zoom: 1 })
+  expect(reversed?.vx).toBeGreaterThan(0)
+  expect(reversed?.lookaheadScale).toBe(2)
+  expect(panPrefetch(tiles, { x: -96, y: 0, zoom: 1 }, { x: -80, y: 0, zoom: 1 }, box, undefined, reversed).map(t => t.key)).toEqual(['-1/0'])
+  // Zoom change or stationary frame clears momentum completely.
+  expect(predictor.sample({ x: -80, y: 0, zoom: 2 })).toBeUndefined()
+  expect(predictor.sample({ x: -80, y: 0, zoom: 2 })).toBeUndefined()
 })

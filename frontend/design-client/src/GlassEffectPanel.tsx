@@ -190,16 +190,18 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
               <option value="custom">{locale === 'en' ? 'Custom' : '自定义 (Custom)'}</option>
             </select>
           </label>
-          {(glass.material === 'tinted' || glass.material === 'custom') && (
-            <ColorInput
-              label={locale === 'en' ? 'Glass tint' : '玻璃染色'}
-              value={glass.tintColor ?? fx.color ?? '#ffffff'}
-              onChange={color => onChange(effect => {
-                if (!effect.glass) return
-                effect.glass.tintColor = color
-                effect.color = color
-              })}
-            />
+          {(glass.material ?? 'custom') !== 'clear' && (
+            <div data-testid="sketch-glass-tint">
+              <ColorInput
+                label={locale === 'en' ? 'Glass tint' : '玻璃染色'}
+                value={glass.tintColor ?? fx.color ?? '#ffffff'}
+                onChange={color => onChange(effect => {
+                  if (!effect.glass) return
+                  effect.glass.tintColor = color
+                  effect.color = color
+                })}
+              />
+            </div>
           )}
           {(['saturation','brightness'] as const).map(key => {
             const label = key === 'saturation' ? '饱和度 %' : '亮度 %'

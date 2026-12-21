@@ -1,7 +1,7 @@
 import { activeSketchFrameOrder, resolveSketchAutoLinks, SKETCH_AUTO_LINK } from './sketch-auto-link'
 import type { Editor } from './engine'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
-import { pageDivider, userPages } from './fig-document'
+import { realPages } from './fig-document'
 import type { Bounds, DesignDocument, Point } from './model'
 import { allParents, scene, type SceneEntry } from './geometry'
 import { fitBounds, type CanvasSize } from './canvas-camera'
@@ -88,7 +88,7 @@ export function prototypeLinks(doc: DesignDocument, pageId: string, entries: rea
     if (!source) continue
     resolveSketchAutoLinks(doc, events, sourceId).forEach((event, eventIndex) => {
       event.actions.forEach((action, actionIndex) => {
-        if (!action.target || !['navigate', 'overlay', 'scroll-to'].includes(action.kind) || !doc.nodes[action.target]) return
+        if (!action.target || !['navigate', 'overlay', 'swap-with', 'swap-overlay', 'change-to', 'scroll-to'].includes(action.kind) || !doc.nodes[action.target]) return
         const target = onPage.get(action.target)
         const rtl = action.value===SKETCH_AUTO_LINK && activeSketchFrameOrder()==='rtl'
         const from = { x: source.bounds.x + (rtl ? 0 : source.bounds.width), y: source.bounds.y + source.bounds.height / 2 }
@@ -219,12 +219,8 @@ export function jumpFrame(editor: Editor, direction: 1 | -1, size: CanvasSize): 
 /** Move to the adjacent visible page. Hidden Figma canvases stay in the file,
  * and `---` divider rows are list separators rather than destinations. */
 export function jumpPage(editor: Editor, direction: 1 | -1): boolean {
-  const pages = userPages(editor.state.doc)
+  const pages = realPages(editor.state.doc)
   const index = pages.findIndex(page => page.id === editor.state.page)
-  for (let at = index + direction; at >= 0 && at < pages.length; at += direction) {
-    const page = pages[at]
-    if (!page || pageDivider(page)) continue
-    return editor.switchPage(page.id)
-  }
-  return false
+  const page = pages[index + direction]
+  return !!page && editor.switchPage(page.id)
 }

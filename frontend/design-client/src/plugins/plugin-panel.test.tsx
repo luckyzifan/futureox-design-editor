@@ -478,6 +478,225 @@ test('#2679 headless showUI({ visible: false }) opens a hidden sandbox window an
   }
 })
 
+test('PluginPanel loads Sketch bundle resources and forwards synchronous process execution through the desktop grant', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const sketchGrant = '33333333-3333-4333-8333-333333333333'
+  const sketchManifest = JSON.stringify({
+    name: 'Resource Panel Sketch Plugin',
+    identifier: 'com.example.panel.resource',
+    commands: [{ name: 'Run Resource', identifier: 'run', script: 'script.js', handler: 'onRun' }],
+  })
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=='
+  const resourceCalls: unknown[] = []
+  const execCalls: unknown[] = []
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [{
+        grant: sketchGrant,
+        id: 'com.example.panel.resource',
+        name: 'Resource Panel Sketch Plugin',
+        displayName: 'Resource Panel Sketch Plugin',
+        manifestText: sketchManifest,
+        manifestPath: 'Contents/Sketch/manifest.json',
+        sketchFiles: ['script.js'],
+        sketchResources: ['art/mark.png', 'tool/run.js'],
+      }] }),
+      read: async () => ({
+        status: 'ok' as const,
+        files: {
+          'script.js': `
+            const sketch = require('sketch')
+            const { execSync } = require('@skpm/child_process')
+            module.exports = function onRun(context) {
+              const image = context.plugin.urlForResourceNamed('art/mark.png')
+              const tool = context.plugin.urlForResourceNamed('tool/run.js').path()
+              const output = execSync(tool, { encoding: 'utf8' })
+              const page = sketch.getSelectedDocument().selectedPage
+              new sketch.Group({ parent: page, name: 'PanelResource', layers: [
+                { type: 'Image', name: 'Mark', frame: { x: 0, y: 0, width: 10, height: 10 }, image },
+              ] })
+              figma.closePlugin('done:' + output)
+            }`,
+        },
+      }),
+      readResources: async ({ grant, paths }: { grant: string; paths: string[] }) => {
+        resourceCalls.push({ grant, paths })
+        return { status: 'ok' as const, files: {
+          'art/mark.png': png,
+          'tool/run.js': btoa('#!/usr/bin/env node'),
+        } }
+      },
+      execSync: (request: unknown) => {
+        execCalls.push(request)
+        return { status: 'ok' as const, result: { status: 0, stdout: 'tool-out', stderr: '' } }
+      },
+      openUi: async () => ({ status: 'ok' as const }),
+      closeUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {},
+      onUiClosed: () => () => {},
+      onLaunch: () => () => {},
+      onChanged: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank } = await import('../model')
+  const current = new EditorClass(blank('Sketch panel resources'))
+  try {
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} launch={{ grant: sketchGrant, token: 1 }} onClose={() => {}} />)
+    })
+    await vi.waitFor(() => {
+      const image = Object.values(current.state.doc.nodes).find(node => node.name === 'Mark')
+      expect(image?.fills?.some(fill => fill.kind === 'image' && String(fill.image).startsWith('data:image/png;base64,'))).toBe(true)
+    })
+    expect(Object.values(current.state.doc.nodes).some(node => node.name === 'PanelResource')).toBe(true)
+    expect(resourceCalls).toEqual([{ grant: sketchGrant, paths: ['art/mark.png', 'tool/run.js'] }])
+    expect(execCalls).toEqual([{ grant: sketchGrant, file: 'Contents/Resources/tool/run.js', args: [], encoding: 'utf8' }])
+    await vi.waitFor(() => expect(document.body.textContent).toContain('done:tool-out'))
+  } finally { current.dispose() }
+})
+
+test('PluginPanel lists native CLI plugins and runs them through the desktop host bridge', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const nativeGrant = '44444444-4444-4444-8444-444444444444'
+  const nativeManifest = JSON.stringify({
+    schema: 'futureox.native-plugin@1',
+    id: 'com.example.native.echo',
+    name: 'Native Echo',
+    version: '1.0.0',
+    executables: { 'darwin-arm64': 'bin/echo' },
+    permissions: ['notify'],
+  })
+  const calls: unknown[] = []
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [{
+        grant: nativeGrant,
+        id: 'com.example.native.echo',
+        name: 'Native Echo',
+        displayName: 'Native Echo',
+        manifestText: nativeManifest,
+        manifestPath: 'manifest.json',
+        native: true,
+        nativePlatforms: ['darwin-arm64'],
+      }] }),
+      runNative: async (request: unknown) => {
+        calls.push(request)
+        return { status: 'ok' as const, messages: [{ type: 'notify' as const, text: 'native done' }], result: { ok: true } }
+      },
+      openUi: async () => ({ status: 'ok' as const }),
+      closeUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {},
+      onUiClosed: () => () => {},
+      onLaunch: () => () => {},
+      onChanged: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank } = await import('../model')
+  const current = new EditorClass(blank('Native plugin panel'))
+  try {
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} launch={{ grant: nativeGrant, token: 1 }} onClose={() => {}} />)
+    })
+    await vi.waitFor(() => expect(calls).toEqual([{ grant: nativeGrant, input: {} }]))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('native done'))
+    expect(document.body.textContent).toContain('Native Echo')
+  } finally { current.dispose() }
+})
+
+test('PluginPanel mediates native host RPC requests for document writes and sandboxed UI', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const nativeGrant = '55555555-5555-4555-8555-555555555555'
+  const nativeToken = '66666666-6666-4666-8666-666666666666'
+  const nativeManifest = JSON.stringify({
+    schema: 'futureox.native-plugin@1',
+    id: 'com.example.native.rpc',
+    name: 'Native RPC',
+    version: '1.0.0',
+    protocol: 2,
+    executables: { 'darwin-arm64': 'bin/native' },
+    permissions: ['notify', 'document.write', 'ui'],
+  })
+  let requestCallback: ((request: unknown) => void) | null = null
+  let uiMessageCallback: ((message: { pluginMessage: unknown }) => void) | null = null
+  const hostEvents: unknown[] = []
+  const responses: unknown[] = []
+  const uiCalls: unknown[] = []
+  const { node } = await import('../model')
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank } = await import('../model')
+  const doc = blank('Native RPC panel')
+  const target = node('rectangle', 0, 0, 10, 10)
+  doc.nodes[target.id] = target
+  doc.pages[0].children.push(target.id)
+  const current = new EditorClass(doc)
+  let resolveSecond: ((value: unknown) => void) | null = null
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [{
+        grant: nativeGrant,
+        id: 'com.example.native.rpc',
+        name: 'Native RPC',
+        displayName: 'Native RPC',
+        manifestText: nativeManifest,
+        manifestPath: 'manifest.json',
+        native: true,
+        nativePlatforms: ['darwin-arm64'],
+      }] }),
+      openUi: async (request: unknown) => { uiCalls.push(request); return { status: 'ok' as const } },
+      closeUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: (callback: (message: { pluginMessage: unknown }) => void) => {
+        uiMessageCallback = callback
+        return () => { uiMessageCallback = null }
+      },
+      sendNativeHostEvent: async (request: unknown) => { hostEvents.push(request); return { status: 'ok' as const } },
+      onUiClosed: () => () => {},
+      onNativeHostRequest: (callback: (request: unknown) => void) => {
+        requestCallback = callback
+        return () => { requestCallback = null }
+      },
+      respondNativeHostRequest: async (response: { token: string; id: string; ok: boolean; result?: unknown; error?: string }) => {
+        responses.push(response)
+        if (!response.ok) throw new Error(response.error || 'host request failed')
+        if (response.id === '1') {
+          uiMessageCallback?.({ pluginMessage: { hello: 'ui' } })
+          requestCallback?.({
+            token: nativeToken, id: '2', method: 'document.write',
+            params: { operations: [{ type: 'update', id: target.id, changes: { name: 'Native Renamed' } }] },
+          })
+        } else if (response.id === '2') {
+          resolveSecond?.({ status: 'ok' as const, messages: [{ type: 'notify' as const, text: 'native rpc done' }], result: { ok: true } })
+        }
+        return { status: 'ok' as const }
+      },
+      runNative: async () => new Promise(resolve => {
+        resolveSecond = resolve
+        requestCallback?.({
+          token: nativeToken, id: '1', method: 'ui.open',
+          params: { html: '<p>native ui</p>', width: 300, height: 180, title: 'Native UI' },
+        })
+      }),
+    },
+  } as unknown as DesktopBridge
+  try {
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} launch={{ grant: nativeGrant, token: 1 }} onClose={() => {}} />)
+    })
+    await vi.waitFor(() => expect(current.authoredDocument.nodes[target.id].name).toBe('Native Renamed'))
+    expect(responses).toEqual([
+      { token: nativeToken, id: '1', ok: true, result: { opened: true } },
+      { token: nativeToken, id: '2', ok: true, result: { applied: 1, createdIds: [], revision: current.state.version } },
+    ])
+    expect(uiCalls).toEqual([{ html: '<p>native ui</p>', width: 300, height: 180, title: 'Native UI', grant: nativeGrant }])
+    await vi.waitFor(() => expect(hostEvents).toEqual([{ token: nativeToken, event: 'ui.message', payload: { hello: 'ui' } }]))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('native rpc done'))
+  } finally { current.dispose() }
+})
+
 test('#2679 permanently mounted PluginPanel refreshes stale catalog on reopen and on menu launch, and runs .sketchplugin bundles', async () => {
   interfacePreference.set({ locale: 'en' })
   const sketchGrant = '22222222-2222-4222-8222-222222222222'
@@ -555,4 +774,64 @@ test('#2679 permanently mounted PluginPanel refreshes stale catalog on reopen an
   } finally {
     current.dispose()
   }
+})
+
+test('a collapsed local plugin panel is not shown at a clamped native size (#4545)', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const calls: unknown[] = []
+  const html = '<!doctype html><p>Local panel</p>'
+  const code = `
+    figma.showUI(__html__, { width: 70, height: 0 });
+    figma.ui.postMessage("collapsed");
+    figma.ui.onmessage = () => {
+      figma.ui.resize(380, 200);
+      figma.ui.hide();
+      figma.ui.resize(0, 0);
+      figma.ui.resize(420, 210);
+      figma.ui.postMessage("still hidden");
+      figma.ui.show();
+    };
+  `
+  let receive!: (request: { pluginMessage: unknown }) => void
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok', plugins: [{ grant, manifestText }] }),
+      read: async () => ({ status: 'ok', files: { 'code.js': code, 'ui.html': html } }),
+      openUi: async (x: unknown) => { calls.push(['open', x]); return { status: 'ok' } },
+      closeUi: async () => ({ status: 'ok' }),
+      postUi: async (x: unknown) => { calls.push(['post', x]); return { status: 'ok' } },
+      resizeUi: async (x: unknown) => { calls.push(['resize', x]); return { status: 'ok' } },
+      setUiVisible: async (x: unknown) => { calls.push(['visible', x]); return { status: 'ok' } },
+      onUiMessage: (listener: typeof receive) => { receive = listener; return () => {} },
+      onUiClosed: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank } = await import('../model')
+  const current = new EditorClass(blank('Collapsed plugin UI'))
+  try {
+    await act(async () => root.render(<PluginPanel editor={current} desktop={desktop} onClose={() => {}} />))
+    const run = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run')
+    expect(run).toBeTruthy()
+    await act(async () => {
+      run!.click()
+      await vi.waitFor(() => expect(calls).toHaveLength(2))
+    })
+    expect(calls).toEqual([
+      ['open', { html, width: 80, height: 0, title: 'Declared', grant, visible: false }],
+      ['post', { pluginMessage: 'collapsed' }],
+    ])
+    await act(async () => {
+      receive({ pluginMessage: {} })
+      await vi.waitFor(() => expect(calls).toHaveLength(8))
+    })
+    expect(calls.slice(2)).toEqual([
+      ['resize', { width: 380, height: 200 }],
+      ['visible', { visible: true }],
+      ['visible', { visible: false }],
+      ['resize', { width: 420, height: 210 }],
+      ['post', { pluginMessage: 'still hidden' }],
+      ['visible', { visible: true }],
+    ])
+  } finally { current.dispose() }
 })

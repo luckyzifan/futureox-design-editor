@@ -21,6 +21,15 @@ const PINNABLE_PROPERTIES: readonly { id: string; zh: string; en: string }[] = [
   { id: 'fills', zh: '填充', en: 'Fill' },
   { id: 'opacity', zh: '不透明度', en: 'Opacity' },
 ]
+const PINNED_PROPERTY_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
+  ...Object.fromEntries(PINNABLE_PROPERTIES.map(prop => [prop.id, { zh: prop.zh, en: prop.en }])),
+  strokes: { zh: '描边', en: 'Stroke' },
+  gap: { zh: '间距', en: 'Gap' },
+}
+function pinnedPropertyLabel(prop: string, en: boolean) {
+  const label = PINNED_PROPERTY_LABELS[prop]
+  return label ? (en ? label.en : label.zh) : prop
+}
 
 export function formatPinnedPropertyValue(node: DesignNode, prop: string): string | undefined {
   switch (prop) {
@@ -77,11 +86,12 @@ function saveLocalReview(
   if (draft) {
     const id = uid()
     const result = editor.change(draft.kind === 'annotation' ? '添加标注' : '添加本地评论', (doc) => {
+      const targetPageId = draft.pageId && doc.pages.some(p => p.id === draft.pageId) ? draft.pageId : state.page
       const nodeId = draft.nodeId && doc.nodes[draft.nodeId] ? draft.nodeId : undefined
       const position = nodeId ? apply(inverse(worldMatrix(doc, nodeId)), draft.position) : draft.position
       ;(doc.reviews ??= []).push({
         id,
-        pageId: state.page,
+        pageId: targetPageId,
         nodeId,
         position,
         kind: draft.kind,
@@ -138,10 +148,11 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
   const reviewVisible = (r: LocalReview, showResolved = resolved) => {
     if (pageScope === 'current' && r.pageId !== s.page) return false
     if (!reviewKindAllowed(r)) return false
-    if (sketch && r.kind !== 'comment') return !r.resolved || statusFilter === 'resolved' || statusFilter === 'all'
+    if (r.resolved && !showResolved) return false
+    if (sketch && r.kind !== 'comment' && r.resolved) return false
     if (statusFilter === 'resolved') return r.resolved
-    if (statusFilter === 'all' || showResolved) return true
-    return !r.resolved
+    if (!r.resolved) return true
+    return statusFilter === 'all' || showResolved
   }
   const selectedReview = s.doc.reviews?.find((r) => r.id === s.commentSelection)
   const current = selectedReview && reviewVisible(selectedReview) ? selectedReview : undefined
@@ -323,9 +334,12 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
               type="button"
               aria-pressed={statusFilter === status}
               onClick={() => {
-                setStatusFilter(status)
-                if (status === 'open') setResolved(false)
-                else if (status === 'all') setResolved(true)
+                if (status === 'open') {
+                  setResolved(false)
+                } else {
+                  interfacePreference.set(sketch ? { sketchResolved: true } : { figmaResolved: true })
+                  setStatusFilter(status)
+                }
               }}
             >
               {status === 'all' ? tx('全部', 'All') : status === 'open' ? tx('未解决', 'Open') : tx('已解决', 'Resolved')}
@@ -465,7 +479,9 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                                   const next = new Set(target.pinnedProperties ?? target.properties ?? [])
                                   if (e.target.checked) next.add(prop.id)
                                   else next.delete(prop.id)
-                                  target.pinnedProperties = next.size ? [...next] : undefined
+                                  // An empty array records "none pinned"; undefined
+                                  // would fall back to the original review.properties.
+                                  target.pinnedProperties = [...next]
                                 })
                               }}
                             />
@@ -478,9 +494,10 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                       <div className="annotation-pin-chips" data-testid="annotation-pin-chips">
                         {activePinned.map((prop) => {
                           const value = formatPinnedPropertyValue(s.doc.nodes[current.nodeId!]!, prop)
+                          const label = pinnedPropertyLabel(prop, en)
                           return (
                             <span key={prop} className="annotation-pin-chip annotation-property-chip" data-testid={`annotation-chip-${prop}`}>
-                              {value !== undefined ? `${prop}: ${value}` : prop}
+                              {value !== undefined ? `${label}: ${value}` : label}
                             </span>
                           )
                         })}
@@ -639,7 +656,8 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
   viewport: { width: number; height: number }
 }) {
   const { tr } = useProfessionalDialogText()
-  const { uiMode } = useInterfacePreferences()
+  const { uiMode, locale } = useInterfacePreferences()
+  const en = locale === 'en'
   const [text, setText] = useState('')
   const [categoryId, setCategoryId] = useState('')
   const [pinnedProps, setPinnedProps] = useState<string[]>([])
@@ -751,7 +769,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
                   <label key={prop}>
                     <input type="checkbox" data-testid={`annotation-draft-pin-${prop}`} checked={pinnedProps.includes(prop)}
                       onChange={(e) => setPinnedProps((prev) => e.target.checked ? [...prev, prop] : prev.filter((p) => p !== prop))} />
-                    {prop}
+                    {pinnedPropertyLabel(prop, en)}
                   </label>
                 ))}
               </div>

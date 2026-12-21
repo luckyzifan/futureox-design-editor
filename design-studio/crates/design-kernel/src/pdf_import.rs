@@ -62,11 +62,19 @@ enum BaseSpace {
     Cmyk,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
+struct TintSpace {
+    components: usize,
+    alternate: BaseSpace,
+    tint_transform: Obj,
+}
+
+#[derive(Clone)]
 enum Space {
     Gray,
     Rgb,
     Cmyk,
+    Tint(Rc<TintSpace>),
     Pattern(Option<BaseSpace>),
     Unsupported,
 }
@@ -80,9 +88,17 @@ struct PatternPaint {
 #[derive(Clone)]
 struct ClipPath {
     id: u64,
-    subpaths: Vec<Subpath>,
+    subpaths: Rc<Vec<Subpath>>,
     ctm: Transform,
     evenodd: bool,
+    rect: Option<[f64; 4]>,
+}
+
+impl ClipPath {
+    fn new(id: u64, subpaths: Vec<Subpath>, ctm: Transform, evenodd: bool, flip: Transform) -> Self {
+        let rect = clip_rect(&subpaths, ctm, flip);
+        Self { id, subpaths: Rc::new(subpaths), ctm, evenodd, rect }
+    }
 }
 
 #[derive(Clone)]
@@ -104,7 +120,7 @@ struct GraphicsState {
     stroke_alpha: f64,
     blend_mode: &'static str,
     text: TextState,
-    clips: Vec<ClipPath>,
+    clips: Rc<Vec<ClipPath>>,
 }
 
 impl Default for GraphicsState {
@@ -128,7 +144,7 @@ impl Default for GraphicsState {
             stroke_alpha: 1.,
             blend_mode: "normal",
             text: TextState::default(),
-            clips: Vec::new(),
+            clips: Rc::new(Vec::new()),
         }
     }
 }
@@ -239,7 +255,7 @@ struct PendingTextRun {
     blend_mode: &'static str,
     base_matrix: Transform,
     cursor_x: f64,
-    clips: Vec<ClipPath>,
+    clips: Rc<Vec<ClipPath>>,
 }
 
 struct TextObject {
@@ -295,21 +311,400 @@ fn to_operand(obj: Obj) -> Operand {
     }
 }
 
-fn trailing_numbers(operands: &[Operand], count: usize) -> Option<Vec<f64>> {
-    if operands.len() < count {
-        return None;
+fn trailing_numbers<const N: usize>(operands: &[Operand]) -> Option<[f64; N]> {
+    let tail = operands.get(operands.len().checked_sub(N)?..)?;
+    let mut out = [0.0; N];
+    for (slot, operand) in out.iter_mut().zip(tail) {
+        match operand {
+            Operand::Num(n) => *slot = *n,
+            _ => return None,
+        }
     }
-    operands[operands.len() - count..]
-        .iter()
-        .map(|o| match o {
-            Operand::Num(n) => Some(*n),
-            _ => None,
-        })
-        .collect()
+    Some(out)
 }
 
 fn clamp_unit(v: f64) -> f64 {
     v.clamp(0., 1.)
+}
+
+#[derive(Clone)]
+enum PsToken {
+    Num(f64),
+    Bool(bool),
+    Op(String),
+    Proc(Vec<PsToken>),
+}
+
+fn tokenize_ps_type4(bytes: &[u8]) -> Option<Vec<PsToken>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let raw_bytes = text.as_bytes();
+    let mut pos = 0usize;
+    let mut stack: Vec<Vec<PsToken>> = vec![Vec::new()];
+    let mut tokens_seen = 0usize;
+    while pos < raw_bytes.len() {
+        let b = raw_bytes[pos];
+        if b.is_ascii_whitespace() {
+            pos += 1;
+            continue;
+        }
+        if b == b'%' {
+            while pos < raw_bytes.len() && raw_bytes[pos] != b'\n' && raw_bytes[pos] != b'\r' {
+                pos += 1;
+            }
+            continue;
+        }
+        tokens_seen += 1;
+        if tokens_seen > 1024 {
+            return None;
+        }
+        if b == b'{' {
+            if stack.len() >= 16 {
+                return None;
+            }
+            stack.push(Vec::new());
+            pos += 1;
+            continue;
+        }
+        if b == b'}' {
+            if stack.len() <= 1 {
+                return None;
+            }
+            let proc_tokens = stack.pop()?;
+            stack.last_mut()?.push(PsToken::Proc(proc_tokens));
+            pos += 1;
+            continue;
+        }
+        let start = pos;
+        while pos < raw_bytes.len()
+            && !raw_bytes[pos].is_ascii_whitespace()
+            && !matches!(raw_bytes[pos], b'{' | b'}' | b'%')
+        {
+            pos += 1;
+        }
+        let word = &text[start..pos];
+        let tok = if word == "true" {
+            PsToken::Bool(true)
+        } else if word == "false" {
+            PsToken::Bool(false)
+        } else if let Ok(v) = word.parse::<f64>()
+            && v.is_finite()
+        {
+            PsToken::Num(v)
+        } else {
+            PsToken::Op(word.to_owned())
+        };
+        stack.last_mut()?.push(tok);
+    }
+    if stack.len() != 1 {
+        return None;
+    }
+    let root = stack.pop()?;
+    if root.len() == 1
+        && let PsToken::Proc(inner) = &root[0]
+    {
+        Some(inner.clone())
+    } else {
+        Some(root)
+    }
+}
+
+#[derive(Clone)]
+enum PsVal {
+    Num(f64),
+    Bool(bool),
+    Proc(Vec<PsToken>),
+}
+
+fn eval_ps_type4_function(bytes: &[u8], inputs: &[f64]) -> Option<Vec<f64>> {
+    let tokens = tokenize_ps_type4(bytes)?;
+    let mut stack: Vec<PsVal> = inputs.iter().copied().map(PsVal::Num).collect();
+    let mut steps = 0usize;
+    fn run(tokens: &[PsToken], stack: &mut Vec<PsVal>, steps: &mut usize) -> Option<()> {
+        for tok in tokens {
+            *steps += 1;
+            if *steps > 2048 || stack.len() > 64 {
+                return None;
+            }
+            match tok {
+                PsToken::Num(v) => stack.push(PsVal::Num(*v)),
+                PsToken::Bool(b) => stack.push(PsVal::Bool(*b)),
+                PsToken::Proc(p) => stack.push(PsVal::Proc(p.clone())),
+                PsToken::Op(op) => {
+                    let pop_num = |s: &mut Vec<PsVal>| -> Option<f64> {
+                        match s.pop()? {
+                            PsVal::Num(v) if v.is_finite() => Some(v),
+                            _ => None,
+                        }
+                    };
+                    match op.as_str() {
+                        "dup" => {
+                            let top = stack.last()?.clone();
+                            stack.push(top);
+                        }
+                        "exch" => {
+                            let b = stack.pop()?;
+                            let a = stack.pop()?;
+                            stack.push(b);
+                            stack.push(a);
+                        }
+                        "pop" => {
+                            stack.pop()?;
+                        }
+                        "index" => {
+                            let n = pop_num(stack)?.trunc() as isize;
+                            if n < 0 || (n as usize) >= stack.len() {
+                                return None;
+                            }
+                            let idx = stack.len() - 1 - (n as usize);
+                            let v = stack[idx].clone();
+                            stack.push(v);
+                        }
+                        "copy" => {
+                            let n = pop_num(stack)?.trunc() as isize;
+                            if n < 0 || (n as usize) > stack.len() {
+                                return None;
+                            }
+                            let n = n as usize;
+                            let start = stack.len() - n;
+                            let slice: Vec<PsVal> = stack[start..].to_vec();
+                            stack.extend(slice);
+                        }
+                        "roll" => {
+                            let j = pop_num(stack)?.trunc() as isize;
+                            let n = pop_num(stack)?.trunc() as isize;
+                            if n < 0 || (n as usize) > stack.len() {
+                                return None;
+                            }
+                            let n = n as usize;
+                            if n > 0 {
+                                let start = stack.len() - n;
+                                let shift = j.rem_euclid(n as isize) as usize;
+                                stack[start..].rotate_right(shift);
+                            }
+                        }
+                        "add" => {
+                            let b = pop_num(stack)?;
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num(a + b));
+                        }
+                        "sub" => {
+                            let b = pop_num(stack)?;
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num(a - b));
+                        }
+                        "mul" => {
+                            let b = pop_num(stack)?;
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num(a * b));
+                        }
+                        "div" => {
+                            let b = pop_num(stack)?;
+                            let a = pop_num(stack)?;
+                            if b == 0. {
+                                return None;
+                            }
+                            stack.push(PsVal::Num(a / b));
+                        }
+                        "idiv" => {
+                            let b = pop_num(stack)?.trunc() as i64;
+                            let a = pop_num(stack)?.trunc() as i64;
+                            if b == 0 {
+                                return None;
+                            }
+                            stack.push(PsVal::Num((a / b) as f64));
+                        }
+                        "mod" => {
+                            let b = pop_num(stack)?.trunc() as i64;
+                            let a = pop_num(stack)?.trunc() as i64;
+                            if b == 0 {
+                                return None;
+                            }
+                            stack.push(PsVal::Num((a % b) as f64));
+                        }
+                        "neg" => {
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num(-a));
+                        }
+                        "abs" => {
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num(a.abs()));
+                        }
+                        "ceiling" => {
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num(a.ceil()));
+                        }
+                        "floor" => {
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num(a.floor()));
+                        }
+                        "round" => {
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num((a + 0.5).floor()));
+                        }
+                        "truncate" | "cvi" => {
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num(a.trunc()));
+                        }
+                        "cvr" => {
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num(a));
+                        }
+                        "sqrt" => {
+                            let a = pop_num(stack)?;
+                            if a < 0. {
+                                return None;
+                            }
+                            stack.push(PsVal::Num(a.sqrt()));
+                        }
+                        "exp" => {
+                            let b = pop_num(stack)?;
+                            let a = pop_num(stack)?;
+                            let r = a.powf(b);
+                            if !r.is_finite() {
+                                return None;
+                            }
+                            stack.push(PsVal::Num(r));
+                        }
+                        "ln" => {
+                            let a = pop_num(stack)?;
+                            if a <= 0. {
+                                return None;
+                            }
+                            stack.push(PsVal::Num(a.ln()));
+                        }
+                        "log" => {
+                            let a = pop_num(stack)?;
+                            if a <= 0. {
+                                return None;
+                            }
+                            stack.push(PsVal::Num(a.log10()));
+                        }
+                        "sin" => {
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num(a.to_radians().sin()));
+                        }
+                        "cos" => {
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num(a.to_radians().cos()));
+                        }
+                        "atan" => {
+                            let den = pop_num(stack)?;
+                            let num = pop_num(stack)?;
+                            let mut deg = num.atan2(den).to_degrees();
+                            if deg < 0. {
+                                deg += 360.;
+                            }
+                            stack.push(PsVal::Num(deg));
+                        }
+                        "min" => {
+                            let b = pop_num(stack)?;
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num(a.min(b)));
+                        }
+                        "max" => {
+                            let b = pop_num(stack)?;
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Num(a.max(b)));
+                        }
+                        "eq" => {
+                            let b = pop_num(stack)?;
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Bool((a - b).abs() <= 1e-12));
+                        }
+                        "ne" => {
+                            let b = pop_num(stack)?;
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Bool((a - b).abs() > 1e-12));
+                        }
+                        "gt" => {
+                            let b = pop_num(stack)?;
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Bool(a > b));
+                        }
+                        "ge" => {
+                            let b = pop_num(stack)?;
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Bool(a >= b));
+                        }
+                        "lt" => {
+                            let b = pop_num(stack)?;
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Bool(a < b));
+                        }
+                        "le" => {
+                            let b = pop_num(stack)?;
+                            let a = pop_num(stack)?;
+                            stack.push(PsVal::Bool(a <= b));
+                        }
+                        "not" => match stack.pop()? {
+                            PsVal::Bool(b) => stack.push(PsVal::Bool(!b)),
+                            PsVal::Num(v) => stack.push(PsVal::Num((!(v.trunc() as i64)) as f64)),
+                            _ => return None,
+                        },
+                        "and" => match (stack.pop()?, stack.pop()?) {
+                            (PsVal::Bool(b), PsVal::Bool(a)) => stack.push(PsVal::Bool(a && b)),
+                            (PsVal::Num(b), PsVal::Num(a)) => {
+                                stack.push(PsVal::Num(((a.trunc() as i64) & (b.trunc() as i64)) as f64))
+                            }
+                            _ => return None,
+                        },
+                        "or" => match (stack.pop()?, stack.pop()?) {
+                            (PsVal::Bool(b), PsVal::Bool(a)) => stack.push(PsVal::Bool(a || b)),
+                            (PsVal::Num(b), PsVal::Num(a)) => {
+                                stack.push(PsVal::Num(((a.trunc() as i64) | (b.trunc() as i64)) as f64))
+                            }
+                            _ => return None,
+                        },
+                        "xor" => match (stack.pop()?, stack.pop()?) {
+                            (PsVal::Bool(b), PsVal::Bool(a)) => stack.push(PsVal::Bool(a ^ b)),
+                            (PsVal::Num(b), PsVal::Num(a)) => {
+                                stack.push(PsVal::Num(((a.trunc() as i64) ^ (b.trunc() as i64)) as f64))
+                            }
+                            _ => return None,
+                        },
+                        "if" => {
+                            let PsVal::Proc(then_proc) = stack.pop()? else {
+                                return None;
+                            };
+                            let PsVal::Bool(cond) = stack.pop()? else {
+                                return None;
+                            };
+                            if cond {
+                                run(&then_proc, stack, steps)?;
+                            }
+                        }
+                        "ifelse" => {
+                            let PsVal::Proc(else_proc) = stack.pop()? else {
+                                return None;
+                            };
+                            let PsVal::Proc(then_proc) = stack.pop()? else {
+                                return None;
+                            };
+                            let PsVal::Bool(cond) = stack.pop()? else {
+                                return None;
+                            };
+                            if cond {
+                                run(&then_proc, stack, steps)?;
+                            } else {
+                                run(&else_proc, stack, steps)?;
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+    run(&tokens, &mut stack, &mut steps)?;
+    let mut out = Vec::with_capacity(stack.len());
+    for val in stack {
+        match val {
+            PsVal::Num(v) if v.is_finite() => out.push(v),
+            _ => return None,
+        }
+    }
+    Some(out)
 }
 
 fn rgb_from_gray(v: f64) -> [f64; 3] {
@@ -732,12 +1127,12 @@ fn parse_dash_operands(items: &[Obj], phase: f64) -> (Vec<f64>, f64) {
     }
 }
 
-fn clip_rect_in_design_space(clip: &ClipPath, flip: Transform) -> Option<[f64; 4]> {
-    if clip.subpaths.len() != 1 {
+fn clip_rect(subpaths: &[Subpath], ctm: Transform, flip: Transform) -> Option<[f64; 4]> {
+    if subpaths.len() != 1 {
         return None;
     }
-    let sp = &clip.subpaths[0];
-    let total = flip.concat(clip.ctm);
+    let sp = &subpaths[0];
+    let total = flip.concat(ctm);
     let mut pts = Vec::with_capacity(sp.segments.len() + 1);
     let start = total.point(sp.start);
     if !start.finite() {
@@ -1100,12 +1495,8 @@ impl<'a, 'f> Runner<'a, 'f> {
             return;
         }
         self.next_clip_id += 1;
-        self.state.clips.push(ClipPath {
-            id: self.next_clip_id,
-            subpaths,
-            ctm,
-            evenodd,
-        });
+        let clip = ClipPath::new(self.next_clip_id, subpaths, ctm, evenodd, self.flip);
+        Rc::make_mut(&mut self.state.clips).push(clip);
     }
 
     fn execute(&mut self, op: &str, operands: &[Operand]) -> Result<(), String> {
@@ -1125,7 +1516,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
             }
             "cm" => {
-                if let Some(n) = trailing_numbers(operands, 6)
+                if let Some(n) = trailing_numbers::<6>(operands)
                     && n.iter().all(|v| v.is_finite())
                 {
                     let m = Transform([n[0], n[1], n[2], n[3], n[4], n[5]]);
@@ -1134,12 +1525,12 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
             }
             "w" => {
-                if let Some(n) = trailing_numbers(operands, 1) {
+                if let Some(n) = trailing_numbers::<1>(operands) {
                     self.state.line_width = n[0];
                 }
             }
             "J" => {
-                if let Some(n) = trailing_numbers(operands, 1)
+                if let Some(n) = trailing_numbers::<1>(operands)
                     && n[0].is_finite()
                     && n[0].fract() == 0.
                     && (0. ..=2.).contains(&n[0])
@@ -1148,7 +1539,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
             }
             "j" => {
-                if let Some(n) = trailing_numbers(operands, 1)
+                if let Some(n) = trailing_numbers::<1>(operands)
                     && n[0].is_finite()
                     && n[0].fract() == 0.
                     && (0. ..=2.).contains(&n[0])
@@ -1157,7 +1548,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
             }
             "M" => {
-                if let Some(n) = trailing_numbers(operands, 1)
+                if let Some(n) = trailing_numbers::<1>(operands)
                     && n[0].is_finite()
                     && n[0] >= 1.
                 {
@@ -1182,9 +1573,24 @@ impl<'a, 'f> Runner<'a, 'f> {
                     && let [.., Operand::Name(name)] = operands
                 {
                     let space = self.space_of(name);
+                    let is_pattern = matches!(space, Space::Pattern(_));
+                    let init_color = match &space {
+                        Space::Tint(tint) => {
+                            let ones = vec![1.0; tint.components];
+                            self.eval_tint_space(tint, &ones)
+                        }
+                        Space::Unsupported => {
+                            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+                            Some([0., 0., 0.])
+                        }
+                        _ => None,
+                    };
                     self.state.fill_space = space;
-                    if !matches!(space, Space::Pattern(_)) {
+                    if !is_pattern {
                         self.state.fill_pattern = None;
+                    }
+                    if let Some(rgb) = init_color {
+                        self.state.fill = rgb;
                     }
                 }
             }
@@ -1193,9 +1599,24 @@ impl<'a, 'f> Runner<'a, 'f> {
                     && let [.., Operand::Name(name)] = operands
                 {
                     let space = self.space_of(name);
+                    let is_pattern = matches!(space, Space::Pattern(_));
+                    let init_color = match &space {
+                        Space::Tint(tint) => {
+                            let ones = vec![1.0; tint.components];
+                            self.eval_tint_space(tint, &ones)
+                        }
+                        Space::Unsupported => {
+                            self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+                            Some([0., 0., 0.])
+                        }
+                        _ => None,
+                    };
                     self.state.stroke_space = space;
-                    if !matches!(space, Space::Pattern(_)) {
+                    if !is_pattern {
                         self.state.stroke_pattern = None;
+                    }
+                    if let Some(rgb) = init_color {
+                        self.state.stroke = rgb;
                     }
                 }
             }
@@ -1211,7 +1632,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             "rg" => {
                 if !self.uncolored_pattern_locked
-                    && let Some(n) = trailing_numbers(operands, 3)
+                    && let Some(n) = trailing_numbers::<3>(operands)
                 {
                     self.state.fill = [clamp_unit(n[0]), clamp_unit(n[1]), clamp_unit(n[2])];
                     self.state.fill_space = Space::Rgb;
@@ -1220,7 +1641,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             "RG" => {
                 if !self.uncolored_pattern_locked
-                    && let Some(n) = trailing_numbers(operands, 3)
+                    && let Some(n) = trailing_numbers::<3>(operands)
                 {
                     self.state.stroke = [clamp_unit(n[0]), clamp_unit(n[1]), clamp_unit(n[2])];
                     self.state.stroke_space = Space::Rgb;
@@ -1229,7 +1650,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             "g" => {
                 if !self.uncolored_pattern_locked
-                    && let Some(n) = trailing_numbers(operands, 1)
+                    && let Some(n) = trailing_numbers::<1>(operands)
                 {
                     self.state.fill = rgb_from_gray(clamp_unit(n[0]));
                     self.state.fill_space = Space::Gray;
@@ -1238,7 +1659,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             "G" => {
                 if !self.uncolored_pattern_locked
-                    && let Some(n) = trailing_numbers(operands, 1)
+                    && let Some(n) = trailing_numbers::<1>(operands)
                 {
                     self.state.stroke = rgb_from_gray(clamp_unit(n[0]));
                     self.state.stroke_space = Space::Gray;
@@ -1247,7 +1668,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             "k" => {
                 if !self.uncolored_pattern_locked
-                    && let Some(n) = trailing_numbers(operands, 4)
+                    && let Some(n) = trailing_numbers::<4>(operands)
                 {
                     self.state.fill = rgb_from_cmyk(n[0], n[1], n[2], n[3]);
                     self.state.fill_space = Space::Cmyk;
@@ -1256,7 +1677,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             "K" => {
                 if !self.uncolored_pattern_locked
-                    && let Some(n) = trailing_numbers(operands, 4)
+                    && let Some(n) = trailing_numbers::<4>(operands)
                 {
                     self.state.stroke = rgb_from_cmyk(n[0], n[1], n[2], n[3]);
                     self.state.stroke_space = Space::Cmyk;
@@ -1265,17 +1686,17 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             // path construction
             "m" => {
-                if let Some(n) = trailing_numbers(operands, 2) {
+                if let Some(n) = trailing_numbers::<2>(operands) {
                     self.op_move(Point::new(n[0], n[1]))?;
                 }
             }
             "l" => {
-                if let Some(n) = trailing_numbers(operands, 2) {
+                if let Some(n) = trailing_numbers::<2>(operands) {
                     self.op_line(Point::new(n[0], n[1]))?;
                 }
             }
             "c" => {
-                if let Some(n) = trailing_numbers(operands, 6) {
+                if let Some(n) = trailing_numbers::<6>(operands) {
                     self.op_cubic(
                         Point::new(n[0], n[1]),
                         Point::new(n[2], n[3]),
@@ -1286,19 +1707,19 @@ impl<'a, 'f> Runner<'a, 'f> {
             "v" => {
                 // ISO 32000-1 §8.5.2.1 Table 59: `v` uses the current point as
                 // the first Bézier control point, never a reflected handle.
-                if let Some(n) = trailing_numbers(operands, 4) {
+                if let Some(n) = trailing_numbers::<4>(operands) {
                     let pen = self.pen.unwrap_or_default();
                     self.op_cubic(pen, Point::new(n[0], n[1]), Point::new(n[2], n[3]))?;
                 }
             }
             "y" => {
-                if let Some(n) = trailing_numbers(operands, 4) {
+                if let Some(n) = trailing_numbers::<4>(operands) {
                     let to = Point::new(n[2], n[3]);
                     self.op_cubic(Point::new(n[0], n[1]), to, to)?;
                 }
             }
             "re" => {
-                if let Some(n) = trailing_numbers(operands, 4) {
+                if let Some(n) = trailing_numbers::<4>(operands) {
                     self.op_rect(n[0], n[1], n[2], n[3])?;
                 }
             }
@@ -1385,13 +1806,13 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
             }
             "Tm" => {
-                if let (Some(text), Some(n)) = (&mut self.text, trailing_numbers(operands, 6)) {
+                if let (Some(text), Some(n)) = (&mut self.text, trailing_numbers::<6>(operands)) {
                     text.line_matrix = Transform([n[0], n[1], n[2], n[3], n[4], n[5]]);
                     text.matrix = Some(text.line_matrix);
                 }
             }
             "Td" | "TD" => {
-                if let Some(n) = trailing_numbers(operands, 2) {
+                if let Some(n) = trailing_numbers::<2>(operands) {
                     if op == "TD" {
                         self.state.text.leading = -n[1];
                     }
@@ -1865,10 +2286,18 @@ impl<'a, 'f> Runner<'a, 'f> {
                     let dx = (d * dt_x - c * dt_y) / det;
                     let dy = (-b * dt_x + a * dt_y) / det;
                     let y_tol = (run.size * 0.05).max(0.5);
+                    let em_x = (run.size * run.scale.abs()).max(1e-3);
+                    let gap = dx - run.cursor_x;
                     if dy.abs() <= y_tol
-                        && dx >= run.cursor_x - run.size * 0.25
-                        && dx <= run.cursor_x + run.size * 0.35
+                        && gap >= -em_x * 0.25
+                        && gap <= em_x * 0.60
                     {
+                        if gap > em_x * 0.18
+                            && !run.text.ends_with(' ')
+                            && !decoded_text.starts_with(' ')
+                        {
+                            run.text.push(' ');
+                        }
                         run.text.push_str(&decoded_text);
                         run.cursor_x = dx + advance * scale;
                         coalesced = true;
@@ -2095,26 +2524,307 @@ impl<'a, 'f> Runner<'a, 'f> {
                     None => Space::Unsupported,
                 }
             }
+            Obj::Array(items)
+                if items.first().is_some_and(|o| o.is_name("Separation")) && items.len() >= 4 =>
+            {
+                let alternate = match self.resolve_color_space(&items[2]) {
+                    Space::Gray => Some(BaseSpace::Gray),
+                    Space::Rgb => Some(BaseSpace::Rgb),
+                    Space::Cmyk => Some(BaseSpace::Cmyk),
+                    _ => None,
+                };
+                match alternate {
+                    Some(alt) => Space::Tint(Rc::new(TintSpace {
+                        components: 1,
+                        alternate: alt,
+                        tint_transform: items[3].clone(),
+                    })),
+                    None => Space::Unsupported,
+                }
+            }
+            Obj::Array(items)
+                if items.first().is_some_and(|o| o.is_name("DeviceN")) && items.len() >= 4 =>
+            {
+                let count = self
+                    .file
+                    .resolve(&items[1])
+                    .ok()
+                    .and_then(|o| match o {
+                        Obj::Array(names) if !names.is_empty() && names.len() <= 16 => {
+                            Some(names.len())
+                        }
+                        _ => None,
+                    });
+                let alternate = match self.resolve_color_space(&items[2]) {
+                    Space::Gray => Some(BaseSpace::Gray),
+                    Space::Rgb => Some(BaseSpace::Rgb),
+                    Space::Cmyk => Some(BaseSpace::Cmyk),
+                    _ => None,
+                };
+                match (count, alternate) {
+                    (Some(components), Some(alt)) => Space::Tint(Rc::new(TintSpace {
+                        components,
+                        alternate: alt,
+                        tint_transform: items[3].clone(),
+                    })),
+                    _ => Space::Unsupported,
+                }
+            }
             _ => Space::Unsupported,
+        }
+    }
+
+    fn eval_tint_space(&mut self, tint: &TintSpace, inputs: &[f64]) -> Option<[f64; 3]> {
+        if inputs.len() < tint.components {
+            return None;
+        }
+        let values = self.eval_pdf_function(&tint.tint_transform, &inputs[..tint.components], 0)?;
+        Self::color_from_base(tint.alternate, &values)
+    }
+
+    fn color_from_base(space: BaseSpace, values: &[f64]) -> Option<[f64; 3]> {
+        match space {
+            BaseSpace::Gray if !values.is_empty() => Some(rgb_from_gray(clamp_unit(values[0]))),
+            BaseSpace::Rgb if values.len() >= 3 => Some([
+                clamp_unit(values[0]),
+                clamp_unit(values[1]),
+                clamp_unit(values[2]),
+            ]),
+            BaseSpace::Cmyk if values.len() >= 4 => {
+                Some(rgb_from_cmyk(values[0], values[1], values[2], values[3]))
+            }
+            _ => None,
+        }
+    }
+
+    fn eval_pdf_function(&mut self, func_obj: &Obj, inputs: &[f64], depth: usize) -> Option<Vec<f64>> {
+        if depth > 8 {
+            return None;
+        }
+        let stream_ref = func_obj.reference().map(|(n, _)| n);
+        let dict = self.file.resolve(func_obj).ok()?;
+        let ftype = dict.get("FunctionType").and_then(Obj::integer)?;
+        let domain = dict
+            .get("Domain")
+            .and_then(|o| self.resolve_numbers(o))
+            .unwrap_or_default();
+        let range = dict.get("Range").and_then(|o| self.resolve_numbers(o));
+        let clamp_in = |i: usize, v: f64| -> f64 {
+            if let (Some(&lo), Some(&hi)) = (domain.get(i * 2), domain.get(i * 2 + 1)) {
+                v.clamp(lo.min(hi), lo.max(hi))
+            } else {
+                v.clamp(0., 1.)
+            }
+        };
+        let clamp_out = |mut vals: Vec<f64>| -> Vec<f64> {
+            if let Some(ref r) = range {
+                for (i, v) in vals.iter_mut().enumerate() {
+                    if let (Some(&lo), Some(&hi)) = (r.get(i * 2), r.get(i * 2 + 1)) {
+                        *v = v.clamp(lo.min(hi), lo.max(hi));
+                    }
+                }
+            }
+            vals
+        };
+        match ftype {
+            0 => {
+                let num = stream_ref?;
+                let stream = self.file.decoded_stream(num).ok()?;
+                let data = stream.1.as_slice();
+                let size_f = dict.get("Size").and_then(|o| self.resolve_numbers(o))?;
+                let m = size_f.len();
+                if m == 0 || m > 4 || inputs.len() < m {
+                    return None;
+                }
+                let sizes: Vec<usize> = size_f.iter().map(|&v| v.round().max(1.) as usize).collect();
+                let bps = dict.get("BitsPerSample").and_then(Obj::integer)? as usize;
+                if !matches!(bps, 1 | 2 | 4 | 8 | 12 | 16) {
+                    return None;
+                }
+                let range_vals = range.as_ref()?;
+                let n_out = range_vals.len() / 2;
+                if n_out == 0 || n_out > 8 {
+                    return None;
+                }
+                let encode = dict
+                    .get("Encode")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .unwrap_or_else(|| {
+                        sizes.iter().flat_map(|&s| [0., (s.saturating_sub(1)) as f64]).collect()
+                    });
+                let decode = dict
+                    .get("Decode")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .unwrap_or_else(|| range_vals.clone());
+                let max_sample = ((1u32 << bps) - 1) as f64;
+                let mut coords = Vec::with_capacity(m);
+                for i in 0..m {
+                    let x = clamp_in(i, inputs[i]);
+                    let d0 = domain.get(i * 2).copied().unwrap_or(0.);
+                    let d1 = domain.get(i * 2 + 1).copied().unwrap_or(1.);
+                    let e0 = encode.get(i * 2).copied().unwrap_or(0.);
+                    let e1 = encode.get(i * 2 + 1).copied().unwrap_or((sizes[i].saturating_sub(1)) as f64);
+                    let t = if (d1 - d0).abs() > 1e-12 { (x - d0) / (d1 - d0) } else { 0. };
+                    let e = (e0 + t * (e1 - e0)).clamp(0., (sizes[i].saturating_sub(1)) as f64);
+                    coords.push(e);
+                }
+                let read_bits = |bit_offset: usize| -> Option<u32> {
+                    let mut val = 0u32;
+                    for b in 0..bps {
+                        let pos = bit_offset + b;
+                        let byte = *data.get(pos / 8)?;
+                        let bit = (byte >> (7 - (pos % 8))) & 1;
+                        val = (val << 1) | u32::from(bit);
+                    }
+                    Some(val)
+                };
+                let sample_at = |idx: &[usize]| -> Option<Vec<f64>> {
+                    let mut flat = 0usize;
+                    let mut stride = 1usize;
+                    for d in 0..m {
+                        flat = flat.checked_add(idx[d].checked_mul(stride)?)?;
+                        stride = stride.checked_mul(sizes[d])?;
+                    }
+                    let base_bit = flat.checked_mul(n_out)?.checked_mul(bps)?;
+                    let mut out = Vec::with_capacity(n_out);
+                    for j in 0..n_out {
+                        let raw = read_bits(base_bit + j * bps)? as f64 / max_sample;
+                        let dec0 = decode.get(j * 2).copied().unwrap_or(0.);
+                        let dec1 = decode.get(j * 2 + 1).copied().unwrap_or(1.);
+                        out.push(dec0 + raw * (dec1 - dec0));
+                    }
+                    Some(out)
+                };
+                // Multilinear interpolation across 2^m corners.
+                let mut accum = vec![0.0; n_out];
+                let corners = 1usize << m;
+                let mut idx = vec![0usize; m];
+                for mask in 0..corners {
+                    let mut weight = 1.0;
+                    for d in 0..m {
+                        let c = coords[d];
+                        let lo = (c.floor() as usize).min(sizes[d].saturating_sub(1));
+                        let hi = (lo + 1).min(sizes[d].saturating_sub(1));
+                        let frac = c - lo as f64;
+                        if (mask >> d) & 1 == 0 {
+                            idx[d] = lo;
+                            weight *= 1.0 - frac;
+                        } else {
+                            idx[d] = hi;
+                            weight *= frac;
+                        }
+                    }
+                    if weight == 0.0 {
+                        continue;
+                    }
+                    let vals = sample_at(&idx)?;
+                    for j in 0..n_out {
+                        accum[j] += vals[j] * weight;
+                    }
+                }
+                Some(clamp_out(accum))
+            }
+            2 => {
+                if inputs.is_empty() {
+                    return None;
+                }
+                let x = clamp_in(0, inputs[0]);
+                let n = dict.get("N").and_then(Obj::number).unwrap_or(1.);
+                if !n.is_finite() {
+                    return None;
+                }
+                let c0 = dict
+                    .get("C0")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .unwrap_or_else(|| vec![0.]);
+                let c1 = dict
+                    .get("C1")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .unwrap_or_else(|| vec![1.; c0.len()]);
+                let len = c0.len().min(c1.len());
+                if len == 0 {
+                    return None;
+                }
+                let p = if x <= 0. && n > 0. { 0. } else { x.powf(n) };
+                if !p.is_finite() {
+                    return None;
+                }
+                let out: Vec<f64> = (0..len).map(|i| c0[i] + p * (c1[i] - c0[i])).collect();
+                Some(clamp_out(out))
+            }
+            3 => {
+                if inputs.is_empty() {
+                    return None;
+                }
+                let x = clamp_in(0, inputs[0]);
+                let d0 = domain.first().copied().unwrap_or(0.);
+                let d1 = domain.get(1).copied().unwrap_or(1.);
+                let funcs_obj = dict.get("Functions")?.clone();
+                let Obj::Array(funcs) = self.file.resolve(&funcs_obj).ok()? else {
+                    return None;
+                };
+                if funcs.is_empty() {
+                    return None;
+                }
+                let bounds = dict
+                    .get("Bounds")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .unwrap_or_default();
+                if bounds.len() + 1 != funcs.len() {
+                    return None;
+                }
+                let encode = dict
+                    .get("Encode")
+                    .and_then(|o| self.resolve_numbers(o))
+                    .unwrap_or_default();
+                let mut idx = funcs.len() - 1;
+                for (i, &b) in bounds.iter().enumerate() {
+                    if x < b {
+                        idx = i;
+                        break;
+                    }
+                }
+                let lo = if idx == 0 { d0 } else { bounds[idx - 1] };
+                let hi = if idx + 1 == funcs.len() { d1 } else { bounds[idx] };
+                let enc0 = encode.get(idx * 2).copied().unwrap_or(0.);
+                let enc1 = encode.get(idx * 2 + 1).copied().unwrap_or(1.);
+                let t = if (hi - lo).abs() > 1e-12 { (x - lo) / (hi - lo) } else { 0. };
+                let sub_in = enc0 + t * (enc1 - enc0);
+                let out = self.eval_pdf_function(&funcs[idx], &[sub_in], depth + 1)?;
+                Some(clamp_out(out))
+            }
+            4 => {
+                let num = stream_ref?;
+                let stream = self.file.decoded_stream(num).ok()?;
+                let data = stream.1.as_slice();
+                let clamped_inputs: Vec<f64> = inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &v)| clamp_in(i, v))
+                    .collect();
+                let out = eval_ps_type4_function(data, &clamped_inputs)?;
+                Some(clamp_out(out))
+            }
+            _ => None,
         }
     }
 
     fn set_space_color(&mut self, operands: &[Operand], fill: bool) {
         let space = if fill {
-            self.state.fill_space
+            self.state.fill_space.clone()
         } else {
-            self.state.stroke_space
+            self.state.stroke_space.clone()
         };
         if let Some(Operand::Name(pat_name)) = operands.last() {
             let num_ops = &operands[..operands.len() - 1];
             let uncolored_color = match space {
                 Space::Pattern(Some(BaseSpace::Gray)) => {
-                    trailing_numbers(num_ops, 1).map(|v| rgb_from_gray(clamp_unit(v[0])))
+                    trailing_numbers::<1>(num_ops).map(|v| rgb_from_gray(clamp_unit(v[0])))
                 }
-                Space::Pattern(Some(BaseSpace::Rgb)) => trailing_numbers(num_ops, 3)
+                Space::Pattern(Some(BaseSpace::Rgb)) => trailing_numbers::<3>(num_ops)
                     .map(|v| [clamp_unit(v[0]), clamp_unit(v[1]), clamp_unit(v[2])]),
                 Space::Pattern(Some(BaseSpace::Cmyk)) => {
-                    trailing_numbers(num_ops, 4).map(|v| rgb_from_cmyk(v[0], v[1], v[2], v[3]))
+                    trailing_numbers::<4>(num_ops).map(|v| rgb_from_cmyk(v[0], v[1], v[2], v[3]))
                 }
                 _ => None,
             };
@@ -2129,24 +2839,52 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             return;
         }
-        let count = match space {
-            Space::Gray => 1,
-            Space::Rgb => 3,
-            Space::Cmyk => 4,
-            Space::Pattern(_) | Space::Unsupported => return,
-        };
-        let Some(values) = trailing_numbers(operands, count) else {
-            return;
-        };
         let color = match space {
-            Space::Gray => rgb_from_gray(clamp_unit(values[0])),
-            Space::Rgb => [
-                clamp_unit(values[0]),
-                clamp_unit(values[1]),
-                clamp_unit(values[2]),
-            ],
-            Space::Cmyk => rgb_from_cmyk(values[0], values[1], values[2], values[3]),
-            Space::Pattern(_) | Space::Unsupported => return,
+            Space::Gray => match trailing_numbers::<1>(operands) {
+                Some(v) => rgb_from_gray(clamp_unit(v[0])),
+                None => return,
+            },
+            Space::Rgb => match trailing_numbers::<3>(operands) {
+                Some(v) => [
+                    clamp_unit(v[0]),
+                    clamp_unit(v[1]),
+                    clamp_unit(v[2]),
+                ],
+                None => return,
+            },
+            Space::Cmyk => match trailing_numbers::<4>(operands) {
+                Some(v) => rgb_from_cmyk(v[0], v[1], v[2], v[3]),
+                None => return,
+            },
+            Space::Tint(ref tint) => {
+                let n = tint.components;
+                let Some(tail) = operands.get(operands.len().checked_sub(n).unwrap_or(operands.len())..) else {
+                    return;
+                };
+                if tail.len() != n {
+                    return;
+                }
+                let mut vals = Vec::with_capacity(n);
+                for op in tail {
+                    match op {
+                        Operand::Num(v) if v.is_finite() => vals.push(*v),
+                        _ => return,
+                    }
+                }
+                match self.eval_tint_space(tint, &vals) {
+                    Some(rgb) => rgb,
+                    None => {
+                        self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+                        return;
+                    }
+                }
+            }
+            Space::Pattern(_) | Space::Unsupported => {
+                if matches!(space, Space::Unsupported) {
+                    self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
+                }
+                return;
+            }
         };
         if fill {
             self.state.fill = color;
@@ -2317,7 +3055,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                     segments: source.segments[take..].to_vec(),
                     closed: source.closed,
                 };
-                self.emit_chunk(vec![head], op)?;
+                self.emit_chunk(&[head], op)?;
                 if tail.segments.is_empty() {
                     index += 1;
                 } else {
@@ -2325,8 +3063,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
                 continue;
             }
-            let chunk = subpaths[index..index + count].to_vec();
-            self.emit_chunk(chunk, op)?;
+            self.emit_chunk(&subpaths[index..index + count], op)?;
             index += count;
         }
         Ok(())
@@ -2535,12 +3272,8 @@ impl<'a, 'f> Runner<'a, 'f> {
                 return Ok(());
             }
 
-            let target_clip = ClipPath {
-                id: 0,
-                subpaths: subpaths.to_vec(),
-                ctm: self.state.ctm,
-                evenodd,
-            };
+            let target_clip =
+                ClipPath::new(0, subpaths.to_vec(), self.state.ctm, evenodd, self.flip);
             let Some(mask_id) = self.build_clip_mask_node(&target_clip)? else {
                 self.builder.warnings.insert(PATTERN_UNSUPPORTED);
                 return Ok(());
@@ -2641,18 +3374,13 @@ impl<'a, 'f> Runner<'a, 'f> {
             }
             None => Transform::default(),
         };
-        let clip = ClipPath {
-            id: 0,
-            subpaths: subpaths.to_vec(),
-            ctm: self.state.ctm,
-            evenodd,
-        };
+        let clip = ClipPath::new(0, subpaths.to_vec(), self.state.ctm, evenodd, self.flip);
         let outer_clips = self.state.clips.clone();
         let sh_ctm = self.pattern_base_ctm.concat(pat_matrix);
         self.draw_shading_dict(&sh_dict, clip, outer_clips, sh_ctm, PATTERN_UNSUPPORTED)
     }
 
-    fn emit_chunk(&mut self, chunk: Vec<Subpath>, op: PaintOp) -> Result<(), String> {
+    fn emit_chunk(&mut self, chunk: &[Subpath], op: PaintOp) -> Result<(), String> {
         // Local bounds over endpoints and curve controls (conservative for
         // curves; rectangles and lines are exact).
         let mut min = Point::new(f64::INFINITY, f64::INFINITY);
@@ -2667,7 +3395,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             max.y = max.y.max(p.y);
             Ok(())
         };
-        for subpath in &chunk {
+        for subpath in chunk {
             absorb(subpath.start, &mut min, &mut max)?;
             for segment in &subpath.segments {
                 match segment {
@@ -2708,7 +3436,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         let mut vertices: Vec<Vertex> = Vec::new();
         let mut edges: Vec<Edge> = Vec::new();
         let mut next_vertex = 0usize;
-        for subpath in &chunk {
+        for subpath in chunk {
             let start = local(subpath.start)?;
             let start_id = format!("v{next_vertex}");
             next_vertex += 1;
@@ -2771,27 +3499,24 @@ impl<'a, 'f> Runner<'a, 'f> {
         node.height = (max.y - min.y).max(1e-3);
         node.transform = transform;
         node.blend = self.state.blend_mode.into();
-        // ca/CA map into one node opacity; the higher of the two is clamped.
-        let node_alpha = match (op.fill, op.stroke) {
-            (true, true) => self.state.fill_alpha.min(self.state.stroke_alpha),
-            (true, false) => self.state.fill_alpha,
-            _ => self.state.stroke_alpha,
+        // Preserve independent fill (ca) and stroke (CA) opacities when a
+        // combined B/b operator paints with distinct alphas; when they match
+        // (or only one paint is active) put the shared alpha on node.opacity.
+        let (node_alpha, fill_paint_alpha, stroke_paint_alpha) = match (op.fill, op.stroke) {
+            (true, true) if (self.state.fill_alpha - self.state.stroke_alpha).abs() > 1e-6 => (
+                1.,
+                clamp_unit(self.state.fill_alpha),
+                clamp_unit(self.state.stroke_alpha),
+            ),
+            (true, true) => (clamp_unit(self.state.fill_alpha), 1., 1.),
+            (true, false) => (clamp_unit(self.state.fill_alpha), 1., 1.),
+            _ => (clamp_unit(self.state.stroke_alpha), 1., 1.),
         };
         node.opacity = clamp_unit(node_alpha);
         if op.fill {
-            let ratio = if node_alpha > 0. {
-                (self.state.fill_alpha / node_alpha).min(1.)
-            } else {
-                1.
-            };
-            node.fills.push(solid_paint(self.state.fill, ratio));
+            node.fills.push(solid_paint(self.state.fill, fill_paint_alpha));
         }
         if op.stroke {
-            let ratio = if node_alpha > 0. {
-                (self.state.stroke_alpha / node_alpha).min(1.)
-            } else {
-                1.
-            };
             let width = if self.state.line_width.is_finite() {
                 self.state.line_width.clamp(0.01, 10000.)
             } else {
@@ -2818,7 +3543,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 start_marker: Default::default(),
                 end_marker: Default::default(),
                 id: String::new(),
-                paint: solid_paint(self.state.stroke, ratio),
+                paint: solid_paint(self.state.stroke, stroke_paint_alpha),
                 width,
                 align: "center".into(),
                 cap: cap.into(),
@@ -2888,7 +3613,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             max.y = max.y.max(p.y);
             Ok(())
         };
-        for subpath in &clip.subpaths {
+        for subpath in clip.subpaths.iter() {
             absorb(subpath.start, &mut min, &mut max)?;
             for segment in &subpath.segments {
                 match segment {
@@ -2921,7 +3646,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         let mut vertices = Vec::new();
         let mut edges = Vec::new();
         let mut next_vertex = 0usize;
-        for subpath in &clip.subpaths {
+        for subpath in clip.subpaths.iter() {
             let Some(start) = local(subpath.start) else {
                 return Ok(None);
             };
@@ -3027,7 +3752,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         let effective: Vec<&ClipPath> = clips
             .iter()
             .filter(|clip| {
-                let Some(rect) = clip_rect_in_design_space(clip, self.flip) else {
+                let Some(rect) = clip.rect else {
                     return true;
                 };
                 if rect_covers(rect, page_rect) {
@@ -3103,7 +3828,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         Some(out)
     }
 
-    fn color_from_space(space: Space, values: &[f64]) -> Option<[f64; 3]> {
+    fn color_from_space(&mut self, space: &Space, values: &[f64]) -> Option<[f64; 3]> {
         match space {
             Space::Gray if !values.is_empty() => Some(rgb_from_gray(clamp_unit(values[0]))),
             Space::Rgb if values.len() >= 3 => Some([
@@ -3114,6 +3839,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             Space::Cmyk if values.len() >= 4 => {
                 Some(rgb_from_cmyk(values[0], values[1], values[2], values[3]))
             }
+            Space::Tint(tint) => self.eval_tint_space(tint, values),
             _ => None,
         }
     }
@@ -3121,7 +3847,7 @@ impl<'a, 'f> Runner<'a, 'f> {
     fn parse_shading_stops(
         &mut self,
         func_obj: &Obj,
-        space: Space,
+        space: &Space,
         depth: usize,
     ) -> Option<Vec<Stop>> {
         if depth > 8 {
@@ -3148,6 +3874,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                         Space::Gray => vec![0.],
                         Space::Rgb => vec![0., 0., 0.],
                         Space::Cmyk => vec![0., 0., 0., 0.],
+                        Space::Tint(t) => vec![0.; t.components],
                         Space::Pattern(_) | Space::Unsupported => Vec::new(),
                     });
                 let c1 = dict
@@ -3157,10 +3884,11 @@ impl<'a, 'f> Runner<'a, 'f> {
                         Space::Gray => vec![1.],
                         Space::Rgb => vec![1., 1., 1.],
                         Space::Cmyk => vec![1., 1., 1., 1.],
+                        Space::Tint(t) => vec![1.; t.components],
                         Space::Pattern(_) | Space::Unsupported => Vec::new(),
                     });
-                let rgb0 = Self::color_from_space(space, &c0)?;
-                let rgb1 = Self::color_from_space(space, &c1)?;
+                let rgb0 = self.color_from_space(space, &c0)?;
+                let rgb1 = self.color_from_space(space, &c1)?;
                 Some(vec![
                     Stop {
                         offset: domain[0],
@@ -3259,16 +3987,17 @@ impl<'a, 'f> Runner<'a, 'f> {
         if ![p0, p1, p2, p3].iter().all(|p| p.finite()) {
             return None;
         }
-        Some(ClipPath {
-            id: 0,
-            subpaths: vec![Subpath {
+        Some(ClipPath::new(
+            0,
+            vec![Subpath {
                 start: p0,
                 segments: vec![Segment::Line(p1), Segment::Line(p2), Segment::Line(p3)],
                 closed: true,
             }],
-            ctm: Transform::default(),
-            evenodd: false,
-        })
+            Transform::default(),
+            false,
+            self.flip,
+        ))
     }
 
     fn draw_shading(&mut self, name: &str) -> Result<(), String> {
@@ -3283,10 +4012,10 @@ impl<'a, 'f> Runner<'a, 'f> {
         let (clip, outer_clips) = if let Some(last) = self.state.clips.last().cloned() {
             (
                 last,
-                self.state.clips[..self.state.clips.len() - 1].to_vec(),
+                Rc::new(self.state.clips[..self.state.clips.len() - 1].to_vec()),
             )
         } else if let Some(page_clip) = self.default_page_clip() {
-            (page_clip, Vec::new())
+            (page_clip, Rc::new(Vec::new()))
         } else {
             self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
             return Ok(());
@@ -3299,7 +4028,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         &mut self,
         dict: &Obj,
         clip: ClipPath,
-        mut outer_clips: Vec<ClipPath>,
+        mut outer_clips: Rc<Vec<ClipPath>>,
         sh_ctm: Transform,
         warn_msg: &'static str,
     ) -> Result<(), String> {
@@ -3349,9 +4078,9 @@ impl<'a, 'f> Runner<'a, 'f> {
             );
             if bx1 - bx0 > 1e-6 && by1 - by0 > 1e-6 {
                 self.next_clip_id += 1;
-                outer_clips.push(ClipPath {
-                    id: self.next_clip_id,
-                    subpaths: vec![Subpath {
+                let bbox = ClipPath::new(
+                    self.next_clip_id,
+                    vec![Subpath {
                         start: Point::new(bx0, by0),
                         segments: vec![
                             Segment::Line(Point::new(bx1, by0)),
@@ -3360,9 +4089,11 @@ impl<'a, 'f> Runner<'a, 'f> {
                         ],
                         closed: true,
                     }],
-                    ctm: sh_ctm,
-                    evenodd: false,
-                });
+                    sh_ctm,
+                    false,
+                    self.flip,
+                );
+                Rc::make_mut(&mut outer_clips).push(bbox);
             }
         }
         let sh_domain = dict
@@ -3375,7 +4106,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             self.builder.warnings.insert(warn_msg);
             return Ok(());
         };
-        let Some(mut stops) = self.parse_shading_stops(&func_obj, space, 0) else {
+        let Some(mut stops) = self.parse_shading_stops(&func_obj, &space, 0) else {
             self.builder.warnings.insert(warn_msg);
             return Ok(());
         };
@@ -3402,10 +4133,8 @@ impl<'a, 'f> Runner<'a, 'f> {
                 count += 1;
             }
             let take = count.max(1);
-            let chunk = subpaths[index..index + take].to_vec();
-            index += take;
             self.emit_shading_chunk(
-                chunk,
+                &subpaths[index..index + take],
                 clip.ctm,
                 clip.evenodd,
                 &outer_clips,
@@ -3415,6 +4144,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 &coords,
                 &stops,
             )?;
+            index += take;
         }
         self.state.ctm = prev_ctm;
         Ok(())
@@ -3423,7 +4153,7 @@ impl<'a, 'f> Runner<'a, 'f> {
     #[allow(clippy::too_many_arguments)]
     fn emit_shading_chunk(
         &mut self,
-        chunk: Vec<Subpath>,
+        chunk: &[Subpath],
         clip_ctm: Transform,
         evenodd: bool,
         outer_clips: &[ClipPath],
@@ -3445,7 +4175,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             max.y = max.y.max(p.y);
             Ok(())
         };
-        for subpath in &chunk {
+        for subpath in chunk {
             absorb(subpath.start, &mut min, &mut max)?;
             for segment in &subpath.segments {
                 match segment {
@@ -3558,7 +4288,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         let mut vertices: Vec<Vertex> = Vec::new();
         let mut edges: Vec<Edge> = Vec::new();
         let mut next_vertex = 0usize;
-        for subpath in &chunk {
+        for subpath in chunk {
             let start = local(subpath.start)?;
             let start_id = format!("v{next_vertex}");
             next_vertex += 1;
@@ -4097,11 +4827,99 @@ impl<'a, 'f> Runner<'a, 'f> {
             .get("BitsPerComponent")
             .and_then(|o| self.file.resolve(o).ok())
             .and_then(|o| o.integer())?;
+        let space = dict.get("ColorSpace").cloned()?;
+        let resolved = self.file.resolve(&space).ok()?;
+        // Indexed palette image: [/Indexed base hival lookup] (1, 2, 4, or 8 bpc).
+        if let Obj::Array(items) = &resolved
+            && items
+                .first()
+                .is_some_and(|o| o.is_name("Indexed") || o.is_name("I"))
+            && items.len() >= 4
+        {
+            if !matches!(bits, 1 | 2 | 4 | 8) {
+                return None;
+            }
+            let base_space = self.resolve_color_space(&items[1]);
+            let base_components = match &base_space {
+                Space::Gray => 1usize,
+                Space::Rgb => 3usize,
+                Space::Cmyk => 4usize,
+                Space::Tint(t) => t.components,
+                _ => return None,
+            };
+            let hival_i = self.file.resolve(&items[2]).ok()?.integer()?;
+            if !(0..=255).contains(&hival_i) {
+                return None;
+            }
+            let hival = hival_i as usize;
+            let lookup: Vec<u8> = match &items[3] {
+                Obj::Str(bytes) => bytes.clone(),
+                other => {
+                    if let Some((num, _)) = other.reference() {
+                        self.file.decoded_stream(num).ok()?.1.to_vec()
+                    } else if let Ok(Obj::Str(bytes)) = self.file.resolve(other) {
+                        bytes
+                    } else {
+                        return None;
+                    }
+                }
+            };
+            let required_lookup = (hival + 1).checked_mul(base_components)?;
+            if lookup.len() < required_lookup {
+                return None;
+            }
+            let decoded = self.file.decode_stream_bytes(dict, raw).ok()?;
+            let bpc = bits as usize;
+            let row_bytes = (width as usize).checked_mul(bpc)?.div_ceil(8);
+            let expected = row_bytes.checked_mul(height as usize)?;
+            if decoded.len() < expected {
+                return None;
+            }
+            let decode_arr = dict
+                .get("Decode")
+                .and_then(|o| self.resolve_numbers(o))
+                .filter(|v| v.len() == 2);
+            let max_code = ((1u32 << bpc) - 1) as f64;
+            let mut palette_rgb = Vec::with_capacity(hival + 1);
+            for i in 0..=hival {
+                let slice = &lookup[i * base_components..(i + 1) * base_components];
+                let norm: Vec<f64> = slice.iter().map(|&b| f64::from(b) / 255.0).collect();
+                let rgb = self.color_from_space(&base_space, &norm)?;
+                palette_rgb.push([
+                    (clamp_unit(rgb[0]) * 255.0).round() as u8,
+                    (clamp_unit(rgb[1]) * 255.0).round() as u8,
+                    (clamp_unit(rgb[2]) * 255.0).round() as u8,
+                ]);
+            }
+            let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
+            let mask_val = (1u8 << bpc).wrapping_sub(1);
+            for row in 0..(height as usize) {
+                let row_slice = &decoded[row * row_bytes..(row + 1) * row_bytes];
+                for col in 0..(width as usize) {
+                    let bit_pos = col * bpc;
+                    let byte = row_slice[bit_pos / 8];
+                    let shift = 8 - bpc - (bit_pos % 8);
+                    let raw_idx = ((byte >> shift) & mask_val) as usize;
+                    let idx = match &decode_arr {
+                        Some(d) => {
+                            let v = d[0] + (raw_idx as f64 / max_code) * (d[1] - d[0]);
+                            (v.round().max(0.) as usize).min(hival)
+                        }
+                        None => raw_idx.min(hival),
+                    };
+                    let rgb = palette_rgb[idx];
+                    rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                }
+            }
+            if let Some((alpha, matte)) = smask {
+                Self::apply_smask_and_matte(&mut rgba, &alpha, matte);
+            }
+            let png = encode_rgba(width, height, &rgba).ok()?;
+            return Some(data_uri("image/png", &png));
+        }
         if bits != 8 {
             return None;
         }
-        let space = dict.get("ColorSpace").cloned()?;
-        let resolved = self.file.resolve(&space).ok()?;
         let components = match &resolved {
             Obj::Name(n) => match n.as_str() {
                 "DeviceRGB" | "CalRGB" | "RGB" => 3,
@@ -4803,5 +5621,110 @@ mod r10_pdf_import_tests {
         ]);
         let err = import_pdf(&pdf).unwrap_err();
         assert!(err.contains("graphics state stack too deep"), "{err}");
+    }
+
+    #[test]
+    fn r5_4575_combined_fill_stroke_preserves_independent_ca_and_ca_opacities() {
+        let content = b"/GS1 gs 1 0 0 rg 0 0 1 RG 4 w 0 0 100 100 re B\n";
+        let pdf = assemble_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 4 0 R /Contents 5 0 R >>".to_vec(),
+            b"<< /ExtGState << /GS1 6 0 R >> >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                std::str::from_utf8(content).unwrap()
+            )
+            .into_bytes(),
+            b"<< /Type /ExtGState /ca 0.2 /CA 1.0 >>".to_vec(),
+        ]);
+        let doc = import_pdf(&pdf).unwrap();
+        let page = &doc.nodes[&doc.pages[0].children[0]];
+        assert_eq!(page.children.len(), 1);
+        let vec = &doc.nodes[&page.children[0]];
+        assert!((vec.opacity - 1.0).abs() < 1e-6, "node opacity={}", vec.opacity);
+        assert!(
+            (vec.fills[0].opacity - 0.2).abs() < 1e-6,
+            "fill opacity={}",
+            vec.fills[0].opacity
+        );
+        assert!(
+            (vec.strokes[0].paint.opacity - 1.0).abs() < 1e-6,
+            "stroke opacity={}",
+            vec.strokes[0].paint.opacity
+        );
+    }
+
+    #[test]
+    fn r5_4575_tj_array_preserves_word_space_between_words() {
+        let content = b"BT /F1 12 Tf 10 150 Td [(Hello) -280 (World)] TJ ET\n";
+        let pdf = assemble_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 4 0 R /Contents 5 0 R >>".to_vec(),
+            b"<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                std::str::from_utf8(content).unwrap()
+            )
+            .into_bytes(),
+        ]);
+        let doc = import_pdf(&pdf).unwrap();
+        let page = &doc.nodes[&doc.pages[0].children[0]];
+        let text_node = &doc.nodes[&page.children[0]];
+        assert_eq!(text_node.text, "Hello World");
+    }
+
+    #[test]
+    fn r5_4575_indexed_image_and_separation_devicen_colors_import_accurately() {
+        // Separation spot color (green) + DeviceN Type 4 PS tintTransform (blue) + Indexed 2x1 image (red, yellow).
+        let content = b"/CS1 cs 1 scn 0 0 40 40 re f /CS2 cs 0.5 1.0 scn 50 0 40 40 re f q 20 0 0 20 100 0 cm /ImIdx Do Q\n";
+        let ps_fn = b"{ exch pop 0 0 3 -1 roll }";
+        let img_data = vec![0u8, 1u8];
+        let mut img_obj = format!(
+            "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace [/Indexed /DeviceRGB 1 <FF0000FFFF00>] /BitsPerComponent 8 /Length {} >>\nstream\n",
+            img_data.len()
+        )
+        .into_bytes();
+        img_obj.extend_from_slice(&img_data);
+        img_obj.extend_from_slice(b"\nendstream");
+
+        let pdf = assemble_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 4 0 R /Contents 5 0 R >>".to_vec(),
+            b"<< /ColorSpace << /CS1 6 0 R /CS2 7 0 R >> /XObject << /ImIdx 9 0 R >> >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                std::str::from_utf8(content).unwrap()
+            )
+            .into_bytes(),
+            b"[/Separation /SpotGreen /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0 1 0] /N 1 >>]".to_vec(),
+            b"[/DeviceN [/Cyan /SpotBlue] /DeviceRGB 8 0 R]".to_vec(),
+            format!(
+                "<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Length {} >>\nstream\n{}\nendstream",
+                ps_fn.len(),
+                std::str::from_utf8(ps_fn).unwrap()
+            )
+            .into_bytes(),
+            img_obj,
+        ]);
+        let doc = import_pdf(&pdf).unwrap();
+        let page = &doc.nodes[&doc.pages[0].children[0]];
+        assert_eq!(page.children.len(), 3, "expected separation rect, devicen rect, and indexed image");
+        assert_eq!(doc.nodes[&page.children[0]].fills[0].color, "#00ff00");
+        assert_eq!(doc.nodes[&page.children[1]].fills[0].color, "#0000ff");
+        let img = &doc.nodes[&page.children[2]];
+        assert_eq!(img.fills[0].kind, "image");
+        assert!(
+            img.fills[0]
+                .image
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("data:image/png;base64,")
+        );
     }
 }

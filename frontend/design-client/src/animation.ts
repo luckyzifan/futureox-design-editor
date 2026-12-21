@@ -7,6 +7,7 @@ import {
   type DesignDocument,
   type DesignNode,
   type Matrix,
+  type SpatialPose,
 } from './model'
 import { supportsPathTrim, type MotionTracks } from './motion-tracks'
 export type Easing =
@@ -68,7 +69,30 @@ export type Pose = Pick<
   | 'vectorGeometry'
   | 'arc'
   | 'cornerRadius'
-> & { layoutGap?: number }
+> & {
+  layoutGap?: number
+  /** Optional 3D spatial pose keyframed on the target node (`spatial.pose`). */
+  spatial?: SpatialPose
+}
+export type MotionPathPoint = {
+  x: number
+  y: number
+  inX?: number
+  inY?: number
+  outX?: number
+  outY?: number
+}
+export type MotionPath = {
+  points: MotionPathPoint[]
+  orientToPath?: boolean
+}
+export type MotionBlur = {
+  enabled: boolean
+  /** Shutter angle in degrees (`0..360`). */
+  shutterAngle: number
+  /** Deterministic sub-frame sample count (`2..8`). */
+  samples: number
+}
 export type Keyframe = {
   timeMs: number
   value: Pose
@@ -82,9 +106,13 @@ export type Keyframe = {
 export type AnimationTrack = {
   nodeId: string
   keyframes: Keyframe[]
+  /** Semantic authored whole-pose keyframes preserved while property channels bake composite frames into `keyframes`. */
+  authoredKeyframes?: Keyframe[]
   rotationTurns: number
   /** Optional independent per-property keyframe channels (staggered times & per-segment easings). */
   properties?: PropertyTrackMap
+  /** Optional cubic bezier spatial motion path overriding translation (and optionally tangent rotation). */
+  motionPath?: MotionPath
 }
 export type AnimationClip = {
   id: string
@@ -95,6 +123,8 @@ export type AnimationClip = {
   repeat: 'once' | 'loop' | 'alternate'
   tracks: AnimationTrack[]
   motion?: MotionTracks
+  /** Optional velocity-driven motion blur settings for offline export & preview. */
+  motionBlur?: MotionBlur
 }
 export type AnimationSample = { clipId: string; timeMs: number }
 export const easeInOut: Easing = { kind: 'cubic', x1: 0.42, y1: 0, x2: 0.58, y2: 1 }
@@ -175,25 +205,33 @@ export function sampleEasing(easing: Easing, progress: number, durationMs = 1000
   const stiffness = Math.max(0.01, easing.stiffness)
   const damping = Math.max(0, easing.damping)
   const velocity = Number.isFinite(easing.velocity) ? easing.velocity : 0
-  const t = (progress * Math.max(1, durationMs)) / 1000
+  const seconds = durationMs / 1000
+  if (!(Number.isFinite(seconds) && seconds > 0)) return 1
   const omega = Math.sqrt(stiffness / mass)
   const zeta = damping / (2 * Math.sqrt(stiffness * mass))
-  let displacement: number
-  if (Math.abs(zeta - 1) < 1e-7) {
-    displacement = (-1 + (velocity - omega) * t) * Math.exp(-omega * t)
-  } else if (zeta < 1) {
-    const wd = omega * Math.sqrt(1 - zeta * zeta)
-    displacement =
-      Math.exp(-omega * zeta * t) *
-      (-Math.cos(wd * t) + ((velocity - zeta * omega) / wd) * Math.sin(wd * t))
-  } else {
-    const q = Math.sqrt(zeta * zeta - 1)
-    const r1 = -omega / (zeta + q)
-    const r2 = -omega * (zeta + q)
-    const a = (velocity + r2) / (r1 - r2)
-    displacement = a * Math.exp(r1 * t) + (-1 - a) * Math.exp(r2 * t)
+  const curve = (t: number) => {
+    let displacement: number
+    if (Math.abs(zeta - 1) < 1e-7) {
+      displacement = (-1 + (velocity - omega) * t) * Math.exp(-omega * t)
+    } else if (zeta < 1) {
+      const wd = omega * Math.sqrt(1 - zeta * zeta)
+      displacement =
+        Math.exp(-omega * zeta * t) *
+        (-Math.cos(wd * t) + ((velocity - zeta * omega) / wd) * Math.sin(wd * t))
+    } else {
+      const q = Math.sqrt(zeta * zeta - 1)
+      const r1 = -omega / (zeta + q)
+      const r2 = -omega * (zeta + q)
+      const a = (velocity + r2) / (r1 - r2)
+      displacement = a * Math.exp(r1 * t) + (-1 - a) * Math.exp(r2 * t)
+    }
+    return 1 + displacement
   }
-  return 1 + displacement
+  // Spring physics has not necessarily settled at the fixed segment end.
+  // Add the missing end offset linearly so the curve stays continuous through
+  // the final sample and still lands exactly on the target (mirrors Rust).
+  const end = curve(seconds)
+  return curve(progress * seconds) + progress * (1 - end)
 }
 
 /** Sample (t, y) curve points for SVG easing visualization and CSS linear() / Lottie baking. */
@@ -491,6 +529,245 @@ export function samplePropertyChannel<C extends AnimationPropertyChannel>(
   return cloneValue(last.value)
 }
 
+function clampFinite(value: number, lo: number, hi: number): number {
+  if (!Number.isFinite(value)) return value < 0 ? lo : hi
+  return Math.min(hi, Math.max(lo, value))
+}
+
+export function validateSpatialPose(sp: SpatialPose): boolean {
+  return (
+    Number.isFinite(sp.rotateX) && Math.abs(sp.rotateX) <= 36_000 &&
+    Number.isFinite(sp.rotateY) && Math.abs(sp.rotateY) <= 36_000 &&
+    Number.isFinite(sp.rotateZ) && Math.abs(sp.rotateZ) <= 36_000 &&
+    Number.isFinite(sp.depth) && Math.abs(sp.depth) <= 1e6 &&
+    Array.isArray(sp.origin) && sp.origin.length === 2 &&
+    Number.isFinite(sp.origin[0]) && sp.origin[0] >= 0 && sp.origin[0] <= 1 &&
+    Number.isFinite(sp.origin[1]) && sp.origin[1] >= 0 && sp.origin[1] <= 1 &&
+    typeof sp.backfaceVisible === 'boolean' &&
+    typeof sp.visible === 'boolean'
+  )
+}
+
+export function validateMotionPath(path: MotionPath): boolean {
+  if (!path || !Array.isArray(path.points) || path.points.length < 2 || path.points.length > 256) return false
+  const validCoord = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e7
+  for (const pt of path.points) {
+    if (!pt || !validCoord(pt.x) || !validCoord(pt.y)) return false
+    for (const opt of [pt.inX, pt.inY, pt.outX, pt.outY]) {
+      if (opt !== undefined && !validCoord(opt)) return false
+    }
+  }
+  return true
+}
+
+/** Arc-length parameterized cubic bezier motion path evaluator matching design-kernel/src/animation.rs. */
+export function sampleMotionPath(
+  path: MotionPath,
+  u: number,
+): { x: number; y: number; tangentRad: number; tangentDeg: number } | null {
+  if (!validateMotionPath(path)) return null
+  const clampedU = Number.isFinite(u) ? Math.min(1, Math.max(0, u)) : 0
+  const segCount = path.points.length - 1
+  const STEPS_PER_SEG = 32
+
+  const evalCubic = (seg: number, t: number) => {
+    const p0 = path.points[seg]
+    const p3 = path.points[seg + 1]
+    const x0 = p0.x
+    const y0 = p0.y
+    const x1 = p0.outX ?? x0
+    const y1 = p0.outY ?? y0
+    const x3 = p3.x
+    const y3 = p3.y
+    const x2 = p3.inX ?? x3
+    const y2 = p3.inY ?? y3
+    const mt = 1 - t
+    const mt2 = mt * mt
+    const t2 = t * t
+    const x = mt2 * mt * x0 + 3 * mt2 * t * x1 + 3 * mt * t2 * x2 + t2 * t * x3
+    const y = mt2 * mt * y0 + 3 * mt2 * t * y1 + 3 * mt * t2 * y2 + t2 * t * y3
+    let dx = 3 * mt2 * (x1 - x0) + 6 * mt * t * (x2 - x1) + 3 * t2 * (x3 - x2)
+    let dy = 3 * mt2 * (y1 - y0) + 6 * mt * t * (y2 - y1) + 3 * t2 * (y3 - y2)
+    if (Math.hypot(dx, dy) < 1e-8) {
+      const eps = t < 0.5 ? 1e-4 : -1e-4
+      const ta = Math.min(1, Math.max(0, t + eps))
+      const mta = 1 - ta
+      const xa = mta ** 3 * x0 + 3 * mta * mta * ta * x1 + 3 * mta * ta * ta * x2 + ta ** 3 * x3
+      const ya = mta ** 3 * y0 + 3 * mta * mta * ta * y1 + 3 * mta * ta * ta * y2 + ta ** 3 * y3
+      const sign = eps > 0 ? 1 : -1
+      dx = (xa - x) * sign
+      dy = (ya - y) * sign
+      if (Math.hypot(dx, dy) < 1e-8) {
+        dx = x3 - x0
+        dy = y3 - y0
+      }
+    }
+    return { x, y, dx, dy }
+  }
+
+  const lengths: number[] = [0]
+  let prevX = path.points[0].x
+  let prevY = path.points[0].y
+  let acc = 0
+  for (let seg = 0; seg < segCount; seg++) {
+    for (let step = 1; step <= STEPS_PER_SEG; step++) {
+      const pt = evalCubic(seg, step / STEPS_PER_SEG)
+      acc += Math.hypot(pt.x - prevX, pt.y - prevY)
+      lengths.push(acc)
+      prevX = pt.x
+      prevY = pt.y
+    }
+  }
+  if (acc <= 1e-9) {
+    const pt = evalCubic(0, 0)
+    const tangentRad = Math.atan2(pt.dy, pt.dx)
+    return { x: pt.x, y: pt.y, tangentRad, tangentDeg: (tangentRad * 180) / Math.PI }
+  }
+
+  const target = clampedU * acc
+  let lo = 0
+  let hi = lengths.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (lengths[mid] < target) lo = mid + 1
+    else hi = mid
+  }
+  let seg = 0
+  let localT = 0
+  if (lo === 0) {
+    seg = 0
+    localT = 0
+  } else if (lo >= lengths.length) {
+    seg = segCount - 1
+    localT = 1
+  } else {
+    const l0 = lengths[lo - 1]
+    const l1 = lengths[lo]
+    const frac = l1 > l0 ? (target - l0) / (l1 - l0) : 0
+    const globalStep = lo - 1 + frac
+    seg = Math.min(segCount - 1, Math.floor(globalStep / STEPS_PER_SEG))
+    localT = Math.min(1, Math.max(0, (globalStep - seg * STEPS_PER_SEG) / STEPS_PER_SEG))
+  }
+  const sampled = evalCubic(seg, localT)
+  const tangentRad = Math.atan2(sampled.dy, sampled.dx)
+  return {
+    x: clampFinite(sampled.x, -1e7, 1e7),
+    y: clampFinite(sampled.y, -1e7, 1e7),
+    tangentRad,
+    tangentDeg: (tangentRad * 180) / Math.PI,
+  }
+}
+
+export function clampMotionBlur(blur: Partial<MotionBlur> | undefined): MotionBlur {
+  const enabled = Boolean(blur?.enabled)
+  const shutterAngle = clampFinite(blur?.shutterAngle ?? 180, 0, 360)
+  const samples = Math.round(clampFinite(blur?.samples ?? 4, 2, 8))
+  return { enabled, shutterAngle, samples }
+}
+
+export function validateMotionBlur(blur: MotionBlur): boolean {
+  return (
+    typeof blur.enabled === 'boolean' &&
+    Number.isFinite(blur.shutterAngle) && blur.shutterAngle >= 0 && blur.shutterAngle <= 360 &&
+    Number.isInteger(blur.samples) && blur.samples >= 2 && blur.samples <= 8
+  )
+}
+
+/** Deterministic centered sub-frame timestamps for velocity-driven motion blur accumulation. */
+export function motionBlurSubframeTimes(
+  timeMs: number,
+  fps: number,
+  blur?: MotionBlur,
+  bounds?: { minMs?: number; maxMs?: number },
+): number[] {
+  const minMs = bounds?.minMs ?? 0
+  const maxMs = bounds?.maxMs ?? Infinity
+  const clampTime = (t: number) => Math.min(maxMs, Math.max(minMs, t))
+  if (!blur || !blur.enabled || !Number.isFinite(blur.shutterAngle) || blur.shutterAngle <= 0 || !Number.isFinite(fps) || fps <= 0) {
+    return [clampTime(timeMs)]
+  }
+  const safe = clampMotionBlur(blur)
+  const frameMs = 1000 / fps
+  const shutterMs = frameMs * (safe.shutterAngle / 360)
+  const half = shutterMs * 0.5
+  const out: number[] = []
+  for (let i = 0; i < safe.samples; i++) {
+    const offset = -half + shutterMs * (i / (safe.samples - 1))
+    out.push(clampTime(timeMs + offset))
+  }
+  return out
+}
+
+/** Deterministic premultiplied-alpha RGBA accumulator for sub-frame motion blur blending. */
+export function accumulateRgbaFrames(
+  frames: readonly Uint8Array[],
+  width: number,
+  height: number,
+): Uint8Array {
+  const byteLength = width * height * 4
+  if (!frames.length) return new Uint8Array(byteLength)
+  if (frames.length === 1) return new Uint8Array(frames[0])
+  const count = frames.length
+  const out = new Uint8Array(byteLength)
+  for (let i = 0; i < byteLength; i += 4) {
+    let rAcc = 0
+    let gAcc = 0
+    let bAcc = 0
+    let aAcc = 0
+    for (let f = 0; f < count; f++) {
+      const buf = frames[f]
+      const a = buf[i + 3] / 255
+      rAcc += buf[i] * a
+      gAcc += buf[i + 1] * a
+      bAcc += buf[i + 2] * a
+      aAcc += a
+    }
+    const avgAlpha = aAcc / count
+    if (avgAlpha <= 1e-6) {
+      out[i] = 0
+      out[i + 1] = 0
+      out[i + 2] = 0
+      out[i + 3] = 0
+    } else {
+      out[i] = Math.min(255, Math.max(0, Math.round(rAcc / aAcc)))
+      out[i + 1] = Math.min(255, Math.max(0, Math.round(gAcc / aAcc)))
+      out[i + 2] = Math.min(255, Math.max(0, Math.round(bAcc / aAcc)))
+      out[i + 3] = Math.min(255, Math.max(0, Math.round(avgAlpha * 255)))
+    }
+  }
+  return out
+}
+
+/** Applies a sampled animation Pose (including optional 3D spatial pose) onto a DesignNode copy. */
+export function applySampledPoseToNode(node: DesignNode, sampled: Pose): DesignNode {
+  const next: DesignNode = {
+    ...node,
+    transform: [...sampled.transform] as Matrix,
+    width: sampled.width,
+    height: sampled.height,
+    opacity: sampled.opacity,
+    radii: [...sampled.radii] as [number, number, number, number],
+    smoothing: sampled.smoothing,
+    fills: cloneValue(sampled.fills),
+    strokes: cloneValue(sampled.strokes),
+    effects: cloneValue(sampled.effects),
+    ...(sampled.network ? { network: cloneValue(sampled.network) } : {}),
+    ...(sampled.vectorGeometry ? { vectorGeometry: cloneValue(sampled.vectorGeometry) } : {}),
+    ...(sampled.arc ? { arc: cloneValue(sampled.arc) } : {}),
+    ...(sampled.cornerRadius !== undefined ? { cornerRadius: sampled.cornerRadius } : {}),
+  }
+  if (sampled.layoutGap !== undefined && next.layout && next.layout.mode !== 'none') {
+    next.layout = { ...next.layout, gap: sampled.layoutGap }
+  }
+  if (sampled.spatial) {
+    next.spatial = {
+      ...(next.spatial ?? {}),
+      pose: cloneValue(sampled.spatial),
+    }
+  }
+  return next
+}
+
 function interpolatePose(a: Pose, b: Pose, t: number, rotationTurns = 0): Pose {
   const pa = decomposeTransform2d(a.transform)
   const pb = decomposeTransform2d(b.transform)
@@ -524,26 +801,95 @@ function interpolatePose(a: Pose, b: Pose, t: number, rotationTurns = 0): Pose {
   if (a.layoutGap !== undefined && b.layoutGap !== undefined) {
     base.layoutGap = lerpNumber(a.layoutGap, b.layoutGap, t)
   }
+  if (a.spatial || b.spatial) {
+    const neutral: SpatialPose = {
+      rotateX: 0,
+      rotateY: 0,
+      rotateZ: 0,
+      depth: 0,
+      origin: [0.5, 0.5],
+      backfaceVisible: true,
+      visible: true,
+    }
+    const sa = a.spatial ?? neutral
+    const sb = b.spatial ?? neutral
+    const step = t < 0.5 ? sa : sb
+    base.spatial = {
+      rotateX: clampFinite(lerpNumber(sa.rotateX, sb.rotateX, t), -36_000, 36_000),
+      rotateY: clampFinite(lerpNumber(sa.rotateY, sb.rotateY, t), -36_000, 36_000),
+      rotateZ: clampFinite(lerpNumber(sa.rotateZ, sb.rotateZ, t), -36_000, 36_000),
+      depth: clampFinite(lerpNumber(sa.depth, sb.depth, t), -1e6, 1e6),
+      origin: [
+        clampFinite(lerpNumber(sa.origin[0], sb.origin[0], t), 0, 1),
+        clampFinite(lerpNumber(sa.origin[1], sb.origin[1], t), 0, 1),
+      ],
+      backfaceVisible: step.backfaceVisible,
+      visible: step.visible,
+      ...(step.extrusion ? { extrusion: cloneValue(step.extrusion) } : {}),
+    }
+  }
   return base
 }
 
-function sampleKeyframesPose(keyframes: readonly Keyframe[], timeMs: number, rotationTurns = 0): Pose {
+function sampleKeyframesPoseWithProgress(
+  keyframes: readonly Keyframe[],
+  timeMs: number,
+  rotationTurns = 0,
+): { pose: Pose; pathProgress: number } {
   if (!keyframes.length) throw new Error('动画轨道缺少关键帧')
-  if (keyframes.length === 1 || timeMs <= keyframes[0].timeMs) return cloneValue(keyframes[0].value)
+  if (keyframes.length === 1 || timeMs <= keyframes[0].timeMs) {
+    return { pose: cloneValue(keyframes[0].value), pathProgress: 0 }
+  }
   const last = keyframes[keyframes.length - 1]
-  if (timeMs >= last.timeMs) return cloneValue(last.value)
+  if (timeMs >= last.timeMs) {
+    return { pose: cloneValue(last.value), pathProgress: 1 }
+  }
+  const firstMs = keyframes[0].timeMs
+  const totalSpan = last.timeMs - firstMs
   for (let i = 0; i < keyframes.length - 1; i++) {
     const a = keyframes[i]
     const b = keyframes[i + 1]
     if (timeMs >= a.timeMs && timeMs <= b.timeMs) {
       const span = b.timeMs - a.timeMs
-      if (span <= 0) return cloneValue(a.value)
+      if (span <= 0) return { pose: cloneValue(a.value), pathProgress: totalSpan > 0 ? (a.timeMs - firstMs) / totalSpan : 0 }
       const progress = (timeMs - a.timeMs) / span
       const eased = sampleEasing(a.easing, progress, span)
-      return interpolatePose(a.value, b.value, eased, rotationTurns)
+      const pathProgress = totalSpan > 0 ? clampFinite(((a.timeMs + eased * span) - firstMs) / totalSpan, 0, 1) : 0
+      return { pose: interpolatePose(a.value, b.value, eased, rotationTurns), pathProgress }
     }
   }
-  return cloneValue(last.value)
+  return { pose: cloneValue(last.value), pathProgress: 1 }
+}
+
+function copySemanticKeyframe(key: Keyframe): Keyframe {
+  const copy: Keyframe = {
+    timeMs: key.timeMs,
+    value: cloneValue(key.value),
+    easing: cloneValue(key.easing),
+  }
+  if (key.property) copy.property = key.property
+  if (key.properties) copy.properties = [...key.properties]
+  return copy
+}
+
+function hasActivePropertyChannels(track: AnimationTrack): boolean {
+  return ANIMATION_PROPERTY_CHANNELS.some((ch) => (track.properties?.[ch]?.length ?? 0) > 0)
+}
+
+/** Returns the authored whole-pose keyframes, excluding synthetic baked composite samples. */
+export function semanticTrackKeyframes(track: AnimationTrack): Keyframe[] {
+  if (track.authoredKeyframes?.length) return track.authoredKeyframes
+  const authored = track.keyframes.filter((k) => !k.baked)
+  return authored.length ? authored : track.keyframes
+}
+
+function ensureAuthoredKeyframes(track: AnimationTrack): Keyframe[] {
+  if (!track.authoredKeyframes?.length) {
+    const authored = track.keyframes.filter((k) => !k.baked)
+    const base = authored.length ? authored : track.keyframes.slice(0, 1)
+    track.authoredKeyframes = base.map(copySemanticKeyframe)
+  }
+  return track.authoredKeyframes
 }
 
 /**
@@ -552,15 +898,36 @@ function sampleKeyframesPose(keyframes: readonly Keyframe[], timeMs: number, rot
  * per-segment easings without clobbering unrelated properties.
  */
 export function sampleTrackPose(track: AnimationTrack, timeMs: number): Pose {
-  const authored = track.keyframes.filter((k) => !k.baked)
-  const baseKeys = authored.length ? authored : track.keyframes
-  const result = sampleKeyframesPose(baseKeys, timeMs, track.rotationTurns)
-  if (!track.properties) return result
-  for (const channel of ANIMATION_PROPERTY_CHANNELS) {
-    const keys = track.properties[channel]
-    if (!keys?.length) continue
-    const sampled = samplePropertyChannel(keys, channel, timeMs)
-    if (sampled !== undefined) applyPropertyValue(result, channel, sampled as never)
+  const baseKeys = semanticTrackKeyframes(track)
+  const { pose: result, pathProgress } = sampleKeyframesPoseWithProgress(baseKeys, timeMs, track.rotationTurns)
+  if (track.properties) {
+    for (const channel of ANIMATION_PROPERTY_CHANNELS) {
+      const keys = track.properties[channel]
+      if (!keys?.length) continue
+      const sampled = samplePropertyChannel(keys, channel, timeMs)
+      if (sampled !== undefined) applyPropertyValue(result, channel, sampled as never)
+    }
+  }
+  if (track.motionPath && validateMotionPath(track.motionPath)) {
+    const pathSample = sampleMotionPath(track.motionPath, pathProgress)
+    if (pathSample) {
+      if (track.motionPath.orientToPath) {
+        const parts = decomposeTransform2d(result.transform)
+        parts.tx = pathSample.x
+        parts.ty = pathSample.y
+        parts.rotationDeg = pathSample.tangentDeg
+        result.transform = composeTransform2d(parts)
+      } else {
+        result.transform = [
+          result.transform[0],
+          result.transform[1],
+          result.transform[2],
+          result.transform[3],
+          pathSample.x,
+          pathSample.y,
+        ]
+      }
+    }
   }
   return result
 }
@@ -574,24 +941,34 @@ const MAX_COMPOSITE_KEYFRAMES = 240
  * while respecting Rust's unique-increasing-time and <=256-keyframe invariants.
  */
 export function syncTrackCompositeKeyframes(track: AnimationTrack, durationMs: number) {
-  if (!track.properties) return
   const activeChannels = ANIMATION_PROPERTY_CHANNELS.filter(
     (ch) => (track.properties?.[ch]?.length ?? 0) > 0,
   )
   if (!activeChannels.length) {
     delete track.properties
+    if (track.authoredKeyframes) {
+      track.keyframes = track.authoredKeyframes.map(copySemanticKeyframe)
+      delete track.authoredKeyframes
+    } else if (track.keyframes.some((k) => k.baked)) {
+      const cleaned = track.keyframes.filter((k) => !k.baked).map(copySemanticKeyframe)
+      if (cleaned.length) track.keyframes = cleaned
+    }
     return
   }
-  const authored = track.keyframes.filter((k) => !k.baked)
-  const baseKeys = authored.length ? authored : track.keyframes.slice(0, 1)
-  if (!baseKeys.length) return
+  const baseKeys = ensureAuthoredKeyframes(track)
+  if (!baseKeys.length) {
+    track.keyframes = []
+    return
+  }
   const authoredByTime = new Map<number, Keyframe>()
   for (const k of baseKeys) authoredByTime.set(k.timeMs, k)
 
   const anchorSet = new Set<number>()
   for (const k of baseKeys) anchorSet.add(Math.min(Math.max(k.timeMs, 0), durationMs))
   for (const ch of activeChannels) {
-    for (const pk of track.properties[ch]!) {
+    const keys = track.properties?.[ch]
+    if (!keys) continue
+    for (const pk of keys) {
       anchorSet.add(Math.min(Math.max(pk.timeMs, 0), durationMs))
     }
   }
@@ -608,7 +985,8 @@ export function syncTrackCompositeKeyframes(track: AnimationTrack, durationMs: n
     if (span <= 0) continue
     const spanningChannels: Array<{ ch: AnimationPropertyChannel; easing: Easing; exact: boolean }> = []
     for (const ch of activeChannels) {
-      const list = track.properties[ch]!
+      const list = track.properties?.[ch]
+      if (!list) continue
       for (let j = 0; j < list.length - 1; j++) {
         if (list[j].timeMs <= t0 && list[j + 1].timeMs >= t1) {
           spanningChannels.push({
@@ -712,6 +1090,7 @@ export function pose(n: DesignNode): Pose {
     ...(source.arc ? { arc: source.arc } : {}),
     ...(source.cornerRadius ? { cornerRadius: source.cornerRadius } : {}),
     ...(layoutGap !== undefined ? { layoutGap } : {}),
+    ...(source.spatial?.pose ? { spatial: source.spatial.pose } : {}),
   })
 }
 export function promoteLayoutSpacingSchema(doc: DesignDocument) {
@@ -777,12 +1156,14 @@ export function recordKeyframe(
       }
       clip.tracks.push(track)
     }
-    const key: Keyframe = { timeMs, value: pose(doc.nodes[nodeId]), easing: cloneValue(easing) },
-      at = track.keyframes.findIndex((k) => k.timeMs === timeMs)
-    if (at < 0) track.keyframes.push(key)
-    else track.keyframes[at] = key
-    track.keyframes.sort((a, b) => a.timeMs - b.timeMs)
-    if (track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
+    const key: Keyframe = { timeMs, value: pose(doc.nodes[nodeId]), easing: cloneValue(easing) }
+    const propertiesActive = hasActivePropertyChannels(track)
+    const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
+    const at = list.findIndex((k) => k.timeMs === timeMs)
+    if (at < 0) list.push(key)
+    else list[at] = key
+    list.sort((a, b) => a.timeMs - b.timeMs)
+    if (propertiesActive || track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
   }
   promoteLayoutSpacingSchema(doc)
 }
@@ -860,6 +1241,49 @@ export function removePropertyKeyframeAt<C extends AnimationPropertyChannel>(
   return true
 }
 
+/** Moves a semantic whole-pose keyframe while preserving any active property channels. */
+export function moveTrackKeyframeTime(
+  track: AnimationTrack,
+  index: number,
+  timeMs: number,
+  durationMs: number,
+): boolean {
+  const propertiesActive = hasActivePropertyChannels(track)
+  const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
+  if (index < 0 || index >= list.length) return false
+  if (list.some((k, i) => i !== index && k.timeMs === timeMs)) return false
+  const moved = moveKeyframeTime(list, index, timeMs)
+  if (moved === list) return false
+  if (propertiesActive) {
+    track.authoredKeyframes = moved
+    syncTrackCompositeKeyframes(track, durationMs)
+  } else {
+    track.keyframes = moved
+    if (track.properties) syncTrackCompositeKeyframes(track, durationMs)
+  }
+  return true
+}
+
+/** Removes a semantic whole-pose keyframe while preserving any active property channels. */
+export function removeTrackKeyframeAt(
+  track: AnimationTrack,
+  index: number,
+  durationMs: number,
+): boolean {
+  const propertiesActive = hasActivePropertyChannels(track)
+  const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
+  if (index < 0 || index >= list.length) return false
+  const remaining = removeKeyframeAt(list, index)
+  if (propertiesActive) {
+    track.authoredKeyframes = remaining
+    syncTrackCompositeKeyframes(track, durationMs)
+  } else {
+    track.keyframes = remaining
+    if (track.properties) syncTrackCompositeKeyframes(track, durationMs)
+  }
+  return true
+}
+
 /**
  * Updates easing on ONLY the single selected keyframe segment (either a
  * whole-Pose keyframe or a specific property-channel keyframe).
@@ -881,11 +1305,13 @@ export function setKeyframeEasing(
     syncTrackCompositeKeyframes(track, clip.durationMs)
     return true
   }
-  const target = track.keyframes.find((k) => k.timeMs === timeMs && !k.baked) ??
-    track.keyframes.find((k) => k.timeMs === timeMs)
+  const propertiesActive = hasActivePropertyChannels(track)
+  const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
+  const target = list.find((k) => k.timeMs === timeMs && !k.baked) ??
+    list.find((k) => k.timeMs === timeMs)
   if (!target) return false
   target.easing = cloneValue(easing)
-  if (track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
+  if (propertiesActive || track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
   return true
 }
 
@@ -910,12 +1336,14 @@ export function setTrackEasing(
       syncTrackCompositeKeyframes(track, clip.durationMs)
       continue
     }
-    for (const k of track.keyframes) {
+    const propertiesActive = hasActivePropertyChannels(track)
+    const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
+    for (const k of list) {
       if (k.baked) continue
       k.easing = cloneValue(easing)
       updated += 1
     }
-    if (track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
+    if (propertiesActive || track.properties) syncTrackCompositeKeyframes(track, clip.durationMs)
   }
   return updated
 }
@@ -925,6 +1353,7 @@ export function scaleClipDuration(clip: AnimationClip, nextDurationMs: number) {
   if (!Number.isFinite(nextDurationMs) || nextDurationMs < 1 || nextDurationMs > 600000) return
   const ratio = nextDurationMs / clip.durationMs
   for (const track of clip.tracks) {
+    if (track.authoredKeyframes) for (const k of track.authoredKeyframes) k.timeMs = k.timeMs * ratio
     for (const k of track.keyframes) k.timeMs = k.timeMs * ratio
     if (track.properties) {
       for (const ch of ANIMATION_PROPERTY_CHANNELS) {
@@ -1049,6 +1478,154 @@ export function clampKeyframeTime(
 export function removeKeyframeAt<K>(keyframes: K[], index: number): K[] {
   if (index < 0 || index >= keyframes.length) return keyframes
   return keyframes.filter((_, i) => i !== index)
+}
+
+/** Duplicates a keyframe to a nearby free timestamp while preserving unique strictly increasing times. */
+export function duplicateKeyframeAt(
+  track: AnimationTrack,
+  index: number,
+  durationMs: number,
+  channel?: AnimationPropertyChannel,
+): number | null {
+  const propertiesActive = !channel && hasActivePropertyChannels(track)
+  const list = channel
+    ? (track.properties?.[channel] as Array<{ timeMs: number; value: unknown; easing: Easing }> | undefined)
+    : propertiesActive
+      ? ensureAuthoredKeyframes(track)
+      : track.keyframes
+  if (!list || index < 0 || index >= list.length || durationMs <= 0) return null
+  const source = list[index]
+  const occupied = new Set(list.map((k) => k.timeMs))
+  const candidates: number[] = []
+  const step = Math.min(100, Math.max(TIMELINE_SNAP_MS, Math.round(durationMs * 0.1 / TIMELINE_SNAP_MS) * TIMELINE_SNAP_MS))
+  if (source.timeMs + step <= durationMs) candidates.push(source.timeMs + step)
+  if (source.timeMs - step >= 0) candidates.push(source.timeMs - step)
+  const next = list[index + 1]
+  if (next && next.timeMs - source.timeMs >= 2) {
+    candidates.push(Math.round((source.timeMs + next.timeMs) / 2))
+  }
+  const prev = list[index - 1]
+  if (prev && source.timeMs - prev.timeMs >= 2) {
+    candidates.push(Math.round((prev.timeMs + source.timeMs) / 2))
+  }
+  for (let delta = TIMELINE_SNAP_MS; delta <= durationMs; delta += TIMELINE_SNAP_MS) {
+    if (source.timeMs + delta <= durationMs) candidates.push(source.timeMs + delta)
+    if (source.timeMs - delta >= 0) candidates.push(source.timeMs - delta)
+  }
+  const targetTime = candidates.find((t) => Number.isFinite(t) && t >= 0 && t <= durationMs && !occupied.has(t))
+  if (targetTime === undefined) return null
+  const copy = { ...cloneValue(source), timeMs: targetTime }
+  if (channel && track.properties?.[channel]) {
+    const nextList = [...(track.properties[channel] as Array<{ timeMs: number; value: unknown; easing: Easing }>), copy]
+      .sort((a, b) => a.timeMs - b.timeMs)
+    ;(track.properties as Record<string, unknown>)[channel] = nextList
+    syncTrackCompositeKeyframes(track, durationMs)
+  } else if (propertiesActive) {
+    track.authoredKeyframes = [...ensureAuthoredKeyframes(track), copy as Keyframe].sort((a, b) => a.timeMs - b.timeMs)
+    syncTrackCompositeKeyframes(track, durationMs)
+  } else {
+    track.keyframes = [...track.keyframes, copy as Keyframe].sort((a, b) => a.timeMs - b.timeMs)
+    if (track.properties) syncTrackCompositeKeyframes(track, durationMs)
+  }
+  return targetTime
+}
+
+export type NumericGraphChannel =
+  | 'positionX'
+  | 'positionY'
+  | 'width'
+  | 'height'
+  | 'rotation'
+  | 'opacity'
+  | 'rotateX'
+  | 'rotateY'
+  | 'rotateZ'
+  | 'depth'
+
+export type TrackGraphSample = {
+  timeMs: number
+  value: number
+  /** Instantaneous rate of change (`dp/dt`, units per second). */
+  speed: number
+}
+
+export type TrackGraphData = {
+  channel: NumericGraphChannel
+  points: TrackGraphSample[]
+  keyframes: Array<{ timeMs: number; value: number; easing: Easing }>
+  minValue: number
+  maxValue: number
+  maxSpeed: number
+}
+
+function readNumericGraphValue(poseValue: Pose, channel: NumericGraphChannel): number {
+  switch (channel) {
+    case 'positionX': return poseValue.transform[4]
+    case 'positionY': return poseValue.transform[5]
+    case 'width': return poseValue.width
+    case 'height': return poseValue.height
+    case 'rotation': return decomposeTransform2d(poseValue.transform).rotationDeg
+    case 'opacity': return poseValue.opacity * 100
+    case 'rotateX': return poseValue.spatial?.rotateX ?? 0
+    case 'rotateY': return poseValue.spatial?.rotateY ?? 0
+    case 'rotateZ': return poseValue.spatial?.rotateZ ?? 0
+    case 'depth': return poseValue.spatial?.depth ?? 0
+  }
+}
+
+/** Continuously samples numeric property value & velocity (`dp/dt`) across all keyframes for Value/Speed Graph UI. */
+export function sampleTrackNumericGraph(
+  track: AnimationTrack,
+  channel: NumericGraphChannel,
+  durationMs: number,
+  sampleCount = 72,
+): TrackGraphData {
+  const count = Math.max(8, Math.min(240, Math.round(sampleCount)))
+  const span = Math.max(1, durationMs)
+  const dt = Math.max(0.5, span / (count * 4))
+  const points: TrackGraphSample[] = []
+  let minValue = Infinity
+  let maxValue = -Infinity
+  let maxSpeed = 0
+
+  for (let i = 0; i <= count; i++) {
+    const t = (span * i) / count
+    const v = readNumericGraphValue(sampleTrackPose(track, t), channel)
+    const t0 = Math.max(0, t - dt)
+    const t1 = Math.min(span, t + dt)
+    const v0 = readNumericGraphValue(sampleTrackPose(track, t0), channel)
+    const v1 = readNumericGraphValue(sampleTrackPose(track, t1), channel)
+    const speed = t1 > t0 ? Math.abs(((v1 - v0) / (t1 - t0)) * 1000) : 0
+    points.push({ timeMs: t, value: v, speed })
+    if (v < minValue) minValue = v
+    if (v > maxValue) maxValue = v
+    if (speed > maxSpeed) maxSpeed = speed
+  }
+
+  const propChannel: AnimationPropertyChannel | undefined =
+    channel === 'positionX' || channel === 'positionY' ? 'position'
+      : channel === 'width' || channel === 'height' ? 'size'
+      : channel === 'rotation' ? 'rotation'
+      : channel === 'opacity' ? 'opacity'
+      : undefined
+  const propKeys = propChannel ? track.properties?.[propChannel] : undefined
+  const rawKeys = propKeys?.length
+    ? propKeys.map((pk) => ({ timeMs: pk.timeMs, easing: pk.easing }))
+    : semanticTrackKeyframes(track).map((k) => ({ timeMs: k.timeMs, easing: k.easing }))
+  const keyframes = rawKeys.map((k) => ({
+    timeMs: k.timeMs,
+    value: readNumericGraphValue(sampleTrackPose(track, k.timeMs), channel),
+    easing: k.easing,
+  }))
+  for (const kf of keyframes) {
+    if (kf.value < minValue) minValue = kf.value
+    if (kf.value > maxValue) maxValue = kf.value
+  }
+  if (!Number.isFinite(minValue) || !Number.isFinite(maxValue)) {
+    minValue = 0
+    maxValue = 1
+  }
+  return { channel, points, keyframes, minValue, maxValue, maxSpeed }
 }
 /**
  * Ruler step for the timeline: one mark per second whenever the clip is long

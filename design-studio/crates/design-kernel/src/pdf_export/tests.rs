@@ -1724,3 +1724,215 @@ fn aliased_cjk_glyph_keeps_each_authored_scalar() {
     let pdf = export_text(text_node("Plain Latin text", json!({})));
     assert!(!content_stream(&pdf).contains("/ActualText"));
 }
+
+#[test]
+fn pdf_export_reflects_leading_trim_hanging_punctuation_and_hanging_list() {
+    let mut fonts = Fonts::new();
+    fonts
+        .load(
+            &std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+
+    // Negative control: default vs explicit standard/false produces identical PDF bytes.
+    let plain_n = text_node("“Hello”", json!({}));
+    let false_n = text_node(
+        "“Hello”",
+        json!({"textStyle": {"leadingTrim": "standard", "hangingPunctuation": false, "hangingList": false}}),
+    );
+    assert_eq!(export_text(plain_n.clone()), export_text(false_n));
+
+    // leadingTrim: cap-height + hangingPunctuation shift PDF Tm X/Y to exact layout glyph coords.
+    let trimmed_n = text_node(
+        "“Hello”",
+        json!({"textStyle": {"leadingTrim": "cap-height", "hangingPunctuation": true}}),
+    );
+    let plain_node: Node = serde_json::from_value(plain_n.clone()).unwrap();
+    let trimmed_node: Node = serde_json::from_value(trimmed_n.clone()).unwrap();
+    let plain_layout = fonts.node_layout(&plain_node, Some(plain_node.width)).unwrap();
+    let trimmed_layout = fonts
+        .node_layout(&trimmed_node, Some(trimmed_node.width))
+        .unwrap();
+    assert!(trimmed_layout.glyphs[0].y < plain_layout.glyphs[0].y - 0.5);
+    assert!(trimmed_layout.glyphs[0].x < -1.0);
+    let trimmed_pdf = export_text(trimmed_n);
+    assert_xref_offsets(&trimmed_pdf);
+    let trimmed_stream = content_stream(&trimmed_pdf);
+    let expected_tm = format!(
+        "1 0 0 -1 {} {} Tm",
+        num(trimmed_layout.glyphs[0].x + trimmed_layout.glyphs[0].ink_offset.x).unwrap(),
+        num(trimmed_layout.glyphs[0].y + trimmed_layout.glyphs[0].ink_offset.y).unwrap()
+    );
+    assert!(
+        trimmed_stream.contains(&expected_tm),
+        "expected {expected_tm} in PDF stream:\n{trimmed_stream}"
+    );
+
+    // hangingList emits negative-X list marker Tm and flush x=0 first body glyph Tm.
+    let list_n = text_node(
+        "Item",
+        json!({"textStyle": {"list": "bullet", "hangingList": true}}),
+    );
+    let list_node: Node = serde_json::from_value(list_n.clone()).unwrap();
+    let list_layout = fonts.node_layout(&list_node, Some(list_node.width)).unwrap();
+    assert!(list_layout.list_markers[0].x < -1.0);
+    assert!(list_layout.glyphs[0].x.abs() < 1e-6);
+    let mut list_engine = Engine::new();
+    list_engine.load_font(&kernel_font_bytes()).unwrap();
+    let list_doc = json!({
+        "schemaVersion": 33,
+        "id": "d",
+        "name": "pdf list",
+        "pages": [{"id": "p", "name": "page", "children": ["t"], "background": "#ffffff"}],
+        "nodes": {"t": list_n}
+    });
+    list_engine.load_document(&list_doc.to_string()).unwrap();
+    let list_opts: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 500, "height": 120, "transparent": true,
+        "view": {"x": 0., "y": 0., "zoom": 1.}
+    }))
+    .unwrap();
+    let list_pdf = list_engine.export_pdf_vector(&list_opts).unwrap();
+    assert_xref_offsets(&list_pdf);
+    let list_stream = content_stream(&list_pdf);
+    let marker_glyph = &list_layout.list_marker_glyphs[0];
+    let marker_tm = format!(
+        "1 0 0 -1 {} {} Tm",
+        num(marker_glyph.x + marker_glyph.ink_offset.x).unwrap(),
+        num(marker_glyph.y + marker_glyph.ink_offset.y).unwrap()
+    );
+    assert!(
+        list_stream.contains(&marker_tm),
+        "expected hanging marker {marker_tm} in PDF stream:\n{list_stream}"
+    );
+}
+
+#[test]
+fn r5_4574_pdf_export_fill_rule_isolation_sibling_strokes_and_p3_image() {
+    // 1. vector_geometry nonzero fill_rule emits `f` instead of `f*`.
+    let mut engine = Engine::new();
+    engine.load_font(&kernel_font_bytes()).unwrap();
+    let doc = json!({
+        "schemaVersion": 40,
+        "id": "r5-4574",
+        "name": "r5-4574",
+        "pages": [{"id": "p", "name": "page", "children": ["vec_nz", "grp_iso", "grp_pt"], "background": "#ffffff"}],
+        "nodes": {
+            "vec_nz": {
+                "id": "vec_nz", "name": "nonzero", "kind": "vector",
+                "width": 100, "height": 100, "transform": [1,0,0,1,0,0],
+                "opacity": 1, "blend": "normal", "visible": true, "locked": false,
+                "clip": false, "mask": false, "radii": [0,0,0,0], "children": [],
+                "fills": [{"id": "f1", "kind": "solid", "color": "#ff0000", "opacity": 1, "blend": "normal", "visible": true, "angle": 0, "stops": []}],
+                "strokes": [], "effects": [],
+                "vectorGeometry": {
+                    "fillRule": "nonzero",
+                    "fill": [
+                        {"move": [0, 0]}, {"line": [80, 0]}, {"line": [80, 80]}, {"line": [0, 80]}, "close",
+                        {"move": [20, 20]}, {"line": [60, 20]}, {"line": [60, 60]}, {"line": [20, 60]}, "close"
+                    ]
+                }
+            },
+            "grp_iso": {
+                "id": "grp_iso", "name": "isolated-normal", "kind": "group",
+                "width": 100, "height": 100, "transform": [1,0,0,1,120,0],
+                "opacity": 1, "blend": "normal", "visible": true, "locked": false,
+                "clip": false, "mask": false, "radii": [0,0,0,0], "children": ["child_mul"],
+                "fills": [], "strokes": [], "effects": []
+            },
+            "child_mul": {
+                "id": "child_mul", "name": "mul", "kind": "rectangle",
+                "width": 50, "height": 50, "transform": [1,0,0,1,0,0],
+                "opacity": 1, "blend": "multiply", "visible": true, "locked": false,
+                "clip": false, "mask": false, "radii": [0,0,0,0], "children": [],
+                "fills": [{"id": "f2", "kind": "solid", "color": "#00ff00", "opacity": 1, "blend": "normal", "visible": true, "angle": 0, "stops": []}],
+                "strokes": [], "effects": []
+            },
+            "grp_pt": {
+                "id": "grp_pt", "name": "passthrough-half", "kind": "group",
+                "width": 100, "height": 100, "transform": [1,0,0,1,240,0],
+                "opacity": 0.5, "blend": "pass-through", "visible": true, "locked": false,
+                "clip": false, "mask": false, "radii": [0,0,0,0], "children": ["pt_child"],
+                "fills": [], "strokes": [], "effects": []
+            },
+            "pt_child": {
+                "id": "pt_child", "name": "pt_c", "kind": "rectangle",
+                "width": 50, "height": 50, "transform": [1,0,0,1,0,0],
+                "opacity": 1, "blend": "normal", "visible": true, "locked": false,
+                "clip": false, "mask": false, "radii": [0,0,0,0], "children": [],
+                "fills": [{"id": "f3", "kind": "solid", "color": "#0000ff", "opacity": 1, "blend": "normal", "visible": true, "angle": 0, "stops": []}],
+                "strokes": [], "effects": []
+            }
+        }
+    });
+    engine.load_document(&doc.to_string()).unwrap();
+    let opts: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 400, "height": 120, "transparent": true,
+        "view": {"x": 0., "y": 0., "zoom": 1.}
+    }))
+    .unwrap();
+    let pdf = engine.export_pdf_vector(&opts).unwrap();
+    assert_xref_offsets(&pdf);
+    let pdf_str = String::from_utf8_lossy(&pdf);
+    let stream = content_stream(&pdf);
+    assert!(
+        stream.contains("1 0 0 rg\n") && !stream.contains("f*\n"),
+        "vector_geometry fillRule=nonzero must emit `f`, not `f*`:\n{stream}"
+    );
+    assert!(
+        pdf_str.contains("/I true /K false"),
+        "normal group with multiply child must emit isolated /I true transparency group"
+    );
+    assert!(
+        pdf_str.contains("/I false /K false"),
+        "pass-through group with opacity 0.5 must emit non-isolated /I false transparency group"
+    );
+
+    // 2. Sibling solid stroke alongside a perceptual gradient stroke is preserved.
+    let mut stroke_engine = Engine::new();
+    stroke_engine.load_font(&kernel_font_bytes()).unwrap();
+    let solid_stroke = json!({
+        "id": "s-solid", "width": 2, "align": "center", "cap": "butt", "join": "miter", "visible": true,
+        "paint": {"id": "ps1", "kind": "solid", "color": "#112233", "opacity": 1, "blend": "normal", "visible": true, "angle": 0, "stops": []}
+    });
+    let grad_stroke = json!({
+        "id": "s-grad", "width": 4, "align": "center", "cap": "butt", "join": "miter", "visible": true,
+        "paint": {
+            "id": "ps2", "kind": "linear", "color": "#ff0000", "opacity": 1, "blend": "normal", "visible": true, "angle": 0,
+            "colorInterpolation": "oklab",
+            "stops": [{"offset": 0, "color": "#ff0000"}, {"offset": 1, "color": "#0000ff"}]
+        }
+    });
+    let stroke_box = json!({
+        "id": "box", "name": "box", "kind": "rectangle",
+        "width": 100, "height": 60, "transform": [1,0,0,1,10,10],
+        "opacity": 1, "blend": "normal", "visible": true, "locked": false,
+        "clip": false, "mask": false, "radii": [0,0,0,0], "children": [],
+        "fills": [],
+        "strokes": [solid_stroke, grad_stroke],
+        "effects": []
+    });
+    let stroke_doc = json!({
+        "schemaVersion": 40,
+        "id": "r5-4574-strokes",
+        "name": "r5-4574-strokes",
+        "pages": [{"id": "p", "name": "page", "children": ["box"], "background": "#ffffff"}],
+        "nodes": { "box": stroke_box }
+    });
+    stroke_engine.load_document(&stroke_doc.to_string()).unwrap();
+    let stroke_pdf = stroke_engine.export_pdf_vector(&opts).unwrap();
+    assert_xref_offsets(&stroke_pdf);
+    let stroke_stream = content_stream(&stroke_pdf);
+    assert!(
+        stroke_stream.contains("2 w\n") && stroke_stream.contains("S\n"),
+        "solid sibling stroke next to gradient border must not be dropped:\n{stroke_stream}"
+    );
+    assert!(
+        stroke_stream.contains("Do\n"),
+        "gradient border form must still be emitted alongside sibling stroke:\n{stroke_stream}"
+    );
+}

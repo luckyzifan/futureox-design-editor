@@ -1,15 +1,17 @@
 import { usePropertyText, fontEditStatus, propertyStatusText, type PropertyStatus } from './property-interface-messages'
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { documentTransitionNodeIds } from './document-patch'
 import { immutableDocument } from './immutable-document'
 import { SystemFontPicker } from './SystemFontPicker'
 import { AppSelect } from './AppSelect'
-import { useHostLocalFonts } from './FigmaFontPicker'
+import { resolveFontStyleResource, useHostLocalFonts } from './FigmaFontPicker'
 import {
   applySelectionFont,
   auditDocumentFonts,
+  base64DecodedByteLength,
   documentFontChoices,
   formatFontByteSize,
   pruneUnusedEmbeddedFonts,
@@ -24,6 +26,12 @@ import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-font
 import { suggestDocumentFont, substituteMissingFonts, suggestionNote, type FontDecision } from './font-substitution'
 import { commitPendingEdits } from './pending-edits'
 import type { FontResource, SourceFontRequest } from './font-matching'
+import type { LocalFontItem } from './font-family-groups'
+import { fontAccessStatus } from './SystemFontPicker'
+
+const LOCAL_FONT_PREFIX = 'local:'
+const localFontChoice = (font: LocalFontItem) => `${LOCAL_FONT_PREFIX}${font.id}`
+const localFontLabel = (font: LocalFontItem) => `${font.family}${font.style ? ` · ${font.style}` : ''}`
 
 function hasFontSourceRelevantChange(before: DesignDocument, after: DesignDocument, changed: ReadonlySet<string>): boolean {
   for (const id of changed) {
@@ -39,8 +47,13 @@ function hasFontSourceRelevantChange(before: DesignDocument, after: DesignDocume
 /** Metadata-only panel: no eager font loading, glyph previews, or camera subscriptions. */
 export function FontManagementPanel({ editor, ids, includeNative = true, detachSharedStyle, onDetachSharedStyleChange }: { editor: Editor; ids?: string[]; includeNative?: boolean; detachSharedStyle?: boolean; onDetachSharedStyleChange?: (value: boolean) => void }) {
   const { locale, tr } = usePropertyText()
-  const { doc, selection } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
-  const selected = ids || selection
+  const { doc, selection } = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, selection: ids ? undefined : panel.selection }),
+    undefined,
+    [Boolean(ids)],
+  )
+  const selected = ids || selection || []
   const choices = useMemo(() => documentFontChoices(doc, locale), [doc.fonts, locale])
   const [query, setQuery] = useState(''), [target, setTarget] = useState('default'), [source, setSource] = useState('default')
   const [scope, setScope] = useState('selection'), [fallbacks, setFallbacks] = useState(false), [localDetach, setLocalDetach] = useState(false)
@@ -68,7 +81,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     missingRequestsCache.current = { doc, requests }
     return requests
   }, [doc])
-  const localFonts = useHostLocalFonts(rawMissingRequests.some(req => !req.digest))
+  const localFonts = useHostLocalFonts(rawMissingRequests.length > 0)
   const missing = useMemo(() => {
     const faces = choices.map(font => ({ id: font.id, family: font.family, style: font.style, postscript: font.postscript }))
     const unresolved = new Map<string, { references: number; requiresDigest: boolean }>()
@@ -84,10 +97,14 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     }))
   }, [choices, localFonts, rawMissingRequests])
   const fontAudit = useMemo(() => auditDocumentFonts(doc), [doc.fonts, doc.nodes, doc.designSystem])
+  const localFontForChoice = (choice: string) => {
+    if (!choice.startsWith(LOCAL_FONT_PREFIX)) return undefined
+    return localFonts.find(font => localFontChoice(font) === choice)
+  }
   const replacementFor = (item: (typeof missing)[number]) => {
     const custom = missingOverrides[item.name]
     const suggested = item.suggestion.fontId || 'default'
-    if (custom && (custom === suggested || choices.some(font => font.id === custom))) return custom
+    if (custom && (custom === suggested || choices.some(font => font.id === custom) || localFontForChoice(custom))) return custom
     return suggested
   }
   const confirmMissing = async (items: typeof missing) => {
@@ -100,16 +117,62 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     try {
       const decisions: FontDecision[] = []
       const loaded = new Map<string, FontResource>()
+      const localLoaded = new Map<string, { fontId: string; resource: FontResource }>()
       let pendingBytes = 0
+      const budgetMessage = { zh: '替换所需的字体超出文档容量。请分次或选择其他字体。', en: 'The replacement exceeds the document font capacity. Select fewer faces or use different fonts.' }
       for (const item of items) {
-        const fontId = replacementFor(item)
+        const choice = replacementFor(item)
+        const localFont = localFontForChoice(choice)
+        if (localFont) {
+          const cached = localLoaded.get(localFont.id)
+          if (cached) {
+            decisions.push({ name: item.name, fontId: cached.fontId, resource: cached.resource })
+            continue
+          }
+          try {
+            const resolved = await resolveFontStyleResource({
+              key: localFont.id,
+              label: localFontLabel(localFont),
+              weight: localFont.weight ?? 400,
+              italic: !!localFont.italic,
+              source: 'local',
+              localFont,
+              postscript: localFont.postscript,
+              variable: localFont.variable,
+            }, undefined, source.fonts)
+            if (!stillCurrent()) return
+            const resource = resolved.resource
+            if (!resource) {
+              decisions.push({ name: item.name, fontId: resolved.fontId })
+              continue
+            }
+            const existing = !!source.fonts && Object.hasOwn(source.fonts, resolved.fontId)
+            const bytes = base64DecodedByteLength(resource.data)
+            if (!existing && !loaded.has(resolved.fontId)) {
+              if (!documentFontBudgetAllows(source.fonts, { bytes }, pendingBytes, loaded.size)) {
+                setMessage(budgetMessage)
+                return
+              }
+              loaded.set(resolved.fontId, resource)
+              pendingBytes += bytes
+            }
+            const entry = { fontId: resolved.fontId, resource }
+            localLoaded.set(localFont.id, entry)
+            decisions.push({ name: item.name, fontId: entry.fontId, resource: entry.resource })
+          } catch (error) {
+            if (stillCurrent()) setMessage(fontAccessStatus(error))
+            return
+          }
+          continue
+        }
+        const fontId = choice
         const face = bundledCjkFaceById(fontId)
         if (!face || Object.hasOwn(source.fonts ?? {}, fontId) || loaded.has(fontId)) {
           decisions.push({ name: item.name, fontId })
           continue
         }
         if (!documentFontBudgetAllows(source.fonts, face, pendingBytes, loaded.size)) {
-          setMessage({ zh: '替换所需的字体超出文档容量。请分次或选择其他字体。', en: 'The replacement exceeds the document font capacity. Select fewer faces or use different fonts.' })
+          setMessage(budgetMessage)
           return
         }
         try {
@@ -124,7 +187,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
         }
       }
       if (!stillCurrent()) return
-      const result = substituteMissingFonts(editor, decisions)
+      const result = substituteMissingFonts(editor, decisions, { detachSharedStyle: detach })
       setMessage(result.status === 'blocked' || result.status === 'rejected' ? result.message : {
         zh: result.message,
         en: `Confirmed ${result.changedReferences} missing-font ${result.changedReferences === 1 ? 'reference' : 'references'} in ${result.changedNodes} text ${result.changedNodes === 1 ? 'layer' : 'layers'}.`,
@@ -191,6 +254,15 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                 {font.family}{font.style ? ` · ${font.style}` : ''}
               </option>
             ))}
+            {localFonts.length > 0 && (
+              <optgroup label={tr('本机字体')}>
+                {localFonts.map(font => (
+                  <option key={localFontChoice(font)} value={localFontChoice(font)}>
+                    {localFontLabel(font)}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
           <button type="button" onClick={() => void confirmMissing([item])}>{tr('替换这一项')}</button>
         </div>

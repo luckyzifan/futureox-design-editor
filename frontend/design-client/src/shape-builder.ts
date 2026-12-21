@@ -469,6 +469,7 @@ export function createShapeBuilderSession(
   const ownedTransport = customTransport ? null : createResidentSessionTransport()
   const transport = customTransport ?? ownedTransport!.transport
   let activeController: AbortController | null = null
+  let activePickController: AbortController | null = null
   let sequence = 0
   let disposed = false
   const stats: ShapeBuilderSessionStats = {
@@ -486,6 +487,10 @@ export function createShapeBuilderSession(
   }
 
   const nextTicket = () => {
+    if (activePickController) {
+      activePickController.abort()
+      activePickController = null
+    }
     if (activeController) {
       activeController.abort()
       stats.cancelledRequests += 1
@@ -499,6 +504,10 @@ export function createShapeBuilderSession(
   return {
     stats,
     cancel() {
+      if (activePickController) {
+        activePickController.abort()
+        activePickController = null
+      }
       if (activeController) {
         activeController.abort()
         activeController = null
@@ -553,27 +562,45 @@ export function createShapeBuilderSession(
       if (preview.cacheRealm === 'main' || (!customTransport && !canUseGeometryWorker())) {
         return shapeBuilderSegmentRegions(preview.regions, a, b, preview.cacheId)
       }
+      if (activePickController) {
+        activePickController.abort()
+      }
       const controller = new AbortController()
-      if (preview.workerCacheId !== undefined) {
-        try {
-          const response = await transport(
-            { operation: 'shape-builder', mode: 'pick', cacheId: preview.workerCacheId, a, b },
-            controller.signal,
-          )
-          return response.hitRegionIds ?? []
-        } catch (error) {
-          if (error instanceof ShapeBuilderCancelledError) throw error
-          preview.workerCacheId = undefined
+      activePickController = controller
+      const capturedSequence = sequence
+      try {
+        if (preview.workerCacheId !== undefined) {
+          try {
+            const response = await transport(
+              { operation: 'shape-builder', mode: 'pick', cacheId: preview.workerCacheId, a, b },
+              controller.signal,
+            )
+            if (disposed || capturedSequence !== sequence || controller.signal.aborted) {
+              throw new ShapeBuilderCancelledError()
+            }
+            return response.hitRegionIds ?? []
+          } catch (error) {
+            if (error instanceof ShapeBuilderCancelledError) throw error
+            if (disposed || capturedSequence !== sequence || controller.signal.aborted) {
+              throw new ShapeBuilderCancelledError()
+            }
+            preview.workerCacheId = undefined
+          }
         }
+        const response = await transport(
+          { operation: 'shape-builder', mode: 'pick', regions: preview.regions, a, b },
+          controller.signal,
+        )
+        if (disposed || capturedSequence !== sequence || controller.signal.aborted) {
+          throw new ShapeBuilderCancelledError()
+        }
+        if (typeof response.cacheId === 'number') {
+          preview.workerCacheId = response.cacheId
+        }
+        return response.hitRegionIds ?? []
+      } finally {
+        if (activePickController === controller) activePickController = null
       }
-      const response = await transport(
-        { operation: 'shape-builder', mode: 'pick', regions: preview.regions, a, b },
-        controller.signal,
-      )
-      if (typeof response.cacheId === 'number') {
-        preview.workerCacheId = response.cacheId
-      }
-      return response.hitRegionIds ?? []
     },
     async apply(doc, preview, regionIds, mode) {
       if (disposed) throw new ShapeBuilderCancelledError()

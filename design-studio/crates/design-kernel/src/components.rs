@@ -348,6 +348,7 @@ pub const FIELDS: &[&str] = &[
     "variableModes",
     "bindings",
     "styleRefs",
+    "prototypeInteractions",
     "booleanOperation",
     "maskType",
     "name",
@@ -371,6 +372,7 @@ pub const FIELDS: &[&str] = &[
     "arc",
     "cornerRadius",
     "constrainProportions",
+    "targetAspectRatio",
     "exportSettings",
     "layoutGrids",
     "fixedToViewport",
@@ -388,6 +390,7 @@ pub const FIELDS: &[&str] = &[
     "clip",
     "mask",
     "repeat",
+    "spatial",
 ];
 fn valid_key(s: &str) -> bool {
     !s.is_empty()
@@ -697,6 +700,17 @@ fn validate_instance<'a>(
                 })
             {
                 return Err("Invalid individual stroke weights override".into());
+            }
+            if field == "targetAspectRatio"
+                && !value.is_null()
+                && value.as_array().is_none_or(|ratio| {
+                    ratio.len() != 2
+                        || ratio
+                            .iter()
+                            .any(|v| v.as_f64().is_none_or(|v| !v.is_finite() || v <= 0.))
+                })
+            {
+                return Err("Invalid target aspect ratio override".into());
             }
             #[cfg(not(feature = "heic-decode"))]
             if matches!(field.as_str(), "fills" | "strokes")
@@ -1112,38 +1126,186 @@ fn generated_id(owner: &str, path: &str) -> String {
     )
 }
 fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Result<(), String> {
-    if let Some(fields) = fields {
-        let mut value = serde_json::to_value(&*n).map_err(|e| e.to_string())?;
-        let object = value.as_object_mut().unwrap();
-        for (k, v) in fields {
-            if !FIELDS.contains(&k.as_str()) {
-                continue;
-            }
-            // Sizing overrides may be partial (for example only `width: fill`).
-            // Merge keys onto the template so height and min/max keep inheriting.
-            if k == "sizing"
-                && let (Some(current), Some(incoming)) = (
-                    object.get_mut("sizing").and_then(Value::as_object_mut),
-                    v.as_object(),
-                )
-            {
-                for (key, value) in incoming {
-                    current.insert(key.clone(), value.clone());
-                }
-                continue;
-            }
-            object.insert(k.clone(), v.clone());
-        }
-        let mut next =
-            serde_json::from_value(value).map_err(|e| format!("Invalid instance override: {e}"))?;
-        crate::mutation::reconcile(
-            n,
-            &mut next,
-            fields.contains_key("network") || fields.contains_key("vectorGeometry"),
-            fields.contains_key("textRuns"),
-        );
-        *n = next;
+    let Some(fields) = fields else {
+        return Ok(());
+    };
+    if fields.is_empty() {
+        return Ok(());
     }
+    let err = |e: serde_json::Error| format!("Invalid instance override: {e}");
+    let old_width = n.width;
+    let old_height = n.height;
+    let network_explicit = fields.contains_key("network") || fields.contains_key("vectorGeometry");
+    let runs_explicit = fields.contains_key("textRuns");
+    let old_text = (!runs_explicit && fields.contains_key("text")).then(|| n.text.clone());
+    for (k, v) in fields {
+        match k.as_str() {
+            "variableModes" => {
+                n.variable_modes = BTreeMap::<String, String>::deserialize(v).map_err(err)?;
+            }
+            "bindings" => {
+                n.bindings = BTreeMap::<String, String>::deserialize(v).map_err(err)?;
+            }
+            "styleRefs" => {
+                n.style_refs = BTreeMap::<String, String>::deserialize(v).map_err(err)?;
+            }
+            "booleanOperation" => {
+                n.boolean_operation =
+                    Option::<crate::boolean::Operation>::deserialize(v).map_err(err)?;
+            }
+            "maskType" => {
+                n.mask_type = Option::<String>::deserialize(v).map_err(err)?;
+            }
+            "name" => {
+                n.name = String::deserialize(v).map_err(err)?;
+            }
+            "text" => {
+                n.text = String::deserialize(v).map_err(err)?;
+            }
+            "fontSize" => {
+                n.font_size = f64::deserialize(v).map_err(err)?;
+            }
+            "textStyle" => {
+                n.text_style =
+                    Option::<Box<crate::font::TextStyle>>::deserialize(v).map_err(err)?;
+            }
+            "textRuns" => {
+                n.text_runs = crate::scene::ColdNodeVec::<crate::font::TextRun>::deserialize(v)
+                    .map_err(err)?;
+            }
+            "visible" => {
+                n.visible = bool::deserialize(v).map_err(err)?;
+            }
+            "locked" => {
+                n.locked = bool::deserialize(v).map_err(err)?;
+            }
+            "opacity" => {
+                n.opacity = f64::deserialize(v).map_err(err)?;
+            }
+            "blend" => {
+                n.blend = String::deserialize(v).map_err(err)?;
+            }
+            "fills" => {
+                n.fills = Vec::<crate::scene::Paint>::deserialize(v).map_err(err)?;
+            }
+            "strokes" => {
+                n.strokes = Vec::<crate::scene::Stroke>::deserialize(v).map_err(err)?;
+            }
+            "strokeWeights" => {
+                n.stroke_weights = Option::<Box<[f64; 4]>>::deserialize(v).map_err(err)?;
+            }
+            "effects" => {
+                n.effects = Vec::<crate::scene::Effect>::deserialize(v).map_err(err)?;
+            }
+            "radii" => {
+                n.radii = <[f64; 4]>::deserialize(v).map_err(err)?;
+            }
+            "cornerStyle" => {
+                n.corner_style =
+                    Option::<crate::scene::CornerStyle>::deserialize(v).map_err(err)?;
+            }
+            "cornerStyles" => {
+                n.corner_styles =
+                    Option::<Box<[Option<crate::scene::CornerStyle>; 4]>>::deserialize(v)
+                        .map_err(err)?;
+            }
+            "autoCorners" => {
+                n.auto_corners = bool::deserialize(v).map_err(err)?;
+            }
+            "smoothing" => {
+                n.smoothing = f64::deserialize(v).map_err(err)?;
+            }
+            "arc" => {
+                n.arc = Option::<crate::scene::EllipseArc>::deserialize(v).map_err(err)?;
+            }
+            "cornerRadius" => {
+                n.corner_radius = f64::deserialize(v).map_err(err)?;
+            }
+            "constrainProportions" => {
+                n.constrain_proportions = bool::deserialize(v).map_err(err)?;
+            }
+            "targetAspectRatio" => {
+                n.target_aspect_ratio = Option::<[f64; 2]>::deserialize(v).map_err(err)?;
+            }
+            "exportSettings" => {
+                n.export_settings =
+                    crate::scene::ColdNodeVec::<crate::scene::ExportSetting>::deserialize(v)
+                        .map_err(err)?;
+            }
+            "layoutGrids" => {
+                n.layout_grids =
+                    crate::scene::ColdNodeVec::<crate::scene::LayoutGrid>::deserialize(v)
+                        .map_err(err)?;
+            }
+            "fixedToViewport" => {
+                n.fixed_to_viewport = Option::<bool>::deserialize(v).map_err(err)?;
+            }
+            "stickyScroll" => {
+                n.sticky_scroll = Option::<bool>::deserialize(v).map_err(err)?;
+            }
+            "width" => {
+                n.width = f64::deserialize(v).map_err(err)?;
+            }
+            "height" => {
+                n.height = f64::deserialize(v).map_err(err)?;
+            }
+            "transform" => {
+                n.transform = crate::math::Transform::deserialize(v).map_err(err)?;
+            }
+            "layout" => {
+                n.layout = Option::<Box<layout::Layout>>::deserialize(v).map_err(err)?;
+            }
+            "sizing" => {
+                // Sizing overrides may be partial (for example only `width: fill`).
+                // Merge keys onto the template so height and min/max keep inheriting.
+                if let (Some(current), Some(incoming)) = (n.sizing.as_ref(), v.as_object()) {
+                    let mut merged = serde_json::to_value(current).map_err(|e| e.to_string())?;
+                    let object = merged.as_object_mut().unwrap();
+                    for (key, value) in incoming {
+                        object.insert(key.clone(), value.clone());
+                    }
+                    n.sizing = Option::<layout::Sizing>::deserialize(&merged).map_err(err)?;
+                } else {
+                    n.sizing = Option::<layout::Sizing>::deserialize(v).map_err(err)?;
+                }
+            }
+            "constraints" => {
+                n.constraints = Option::<layout::Constraints>::deserialize(v).map_err(err)?;
+            }
+            "network" => {
+                n.network =
+                    Option::<std::sync::Arc<crate::scene::Network>>::deserialize(v).map_err(err)?;
+            }
+            "vectorGeometry" => {
+                n.vector_geometry =
+                    Option::<std::sync::Arc<crate::vector_geometry::VectorGeometry>>::deserialize(
+                        v,
+                    )
+                    .map_err(err)?;
+            }
+            "points" => {
+                n.points = usize::deserialize(v).map_err(err)?;
+            }
+            "innerRadius" => {
+                n.inner_radius = f64::deserialize(v).map_err(err)?;
+            }
+            "clip" => {
+                n.clip = bool::deserialize(v).map_err(err)?;
+            }
+            "mask" => {
+                n.mask = bool::deserialize(v).map_err(err)?;
+            }
+            "repeat" => {
+                n.repeat = Option::<Box<crate::repeat::Repeat>>::deserialize(v).map_err(err)?;
+            }
+            "spatial" => {
+                n.spatial =
+                    Option::<Box<crate::spatial::SpatialEffects>>::deserialize(v).map_err(err)?;
+            }
+            _ => {}
+        }
+    }
+    crate::mutation::reconcile_size_and_text(n, old_width, old_height, old_text, network_explicit);
     Ok(())
 }
 fn merge(into: &mut Overrides, from: &Overrides) {
@@ -1156,9 +1318,9 @@ fn merge(into: &mut Overrides, from: &Overrides) {
         {
             if let (Some(old_text), Some(old_runs)) = (
                 entry.get("text").and_then(Value::as_str),
-                entry.get("textRuns").and_then(|r| {
-                    serde_json::from_value::<Vec<crate::font::TextRun>>(r.clone()).ok()
-                }),
+                entry
+                    .get("textRuns")
+                    .and_then(|r| Vec::<crate::font::TextRun>::deserialize(r).ok()),
             ) {
                 let mut probe = crate::facet::sample_node("probe", "text");
                 probe.text = old_text.to_owned();
@@ -1176,7 +1338,7 @@ fn merge(into: &mut Overrides, from: &Overrides) {
             && !incoming.contains_key("text")
             && let Some(outer_runs) = incoming
                 .get("textRuns")
-                .and_then(|r| serde_json::from_value::<Vec<crate::font::TextRun>>(r.clone()).ok())
+                .and_then(|r| Vec::<crate::font::TextRun>::deserialize(r).ok())
         {
             use unicode_segmentation::UnicodeSegmentation;
             let mut valid_bounds = vec![0usize];
@@ -1390,6 +1552,7 @@ struct Builder<'a> {
     source: &'a Document,
     templates: &'a Templates<'a>,
     sets: &'a ComponentSets<'a>,
+    styles: &'a mut crate::design_system::ParsedStyleCache,
     output: crate::scene::DocumentNodes,
     owner: String,
     stack: Vec<String>,
@@ -1434,21 +1597,43 @@ impl Builder<'_> {
         self.insert(n)
     }
     fn apply_overrides(
-        &self,
+        &mut self,
         n: &mut Node,
         fields: Option<&BTreeMap<String, Value>>,
         inherited_modes: &Modes,
     ) -> Result<Modes, String> {
+        let predicted_modes = match fields.and_then(|fields| fields.get("variableModes")) {
+            Some(value) => {
+                BTreeMap::<String, String>::deserialize(value).map_err(|e| e.to_string())?
+            }
+            None => n.variable_modes.clone(),
+        };
+        let predicted = inherited_modes.with(&predicted_modes);
+        let binding_mask = fields.map(|fields| {
+            crate::design_system::override_binding_mask(
+                n,
+                fields,
+                self.source.design_system.as_ref(),
+                &predicted,
+            )
+        });
         apply_fields(n, fields)?;
         let modes = inherited_modes.with(&n.variable_modes);
         // Every materialization must resolve in its own effective ancestry,
         // even when its references did not change. Explicit fields/component
         // property values still win over bindings and shared styles.
-        crate::design_system::resolve_node(
+        crate::design_system::resolve_node_with_cache(
             self.source.design_system.as_ref(),
             n,
             &modes,
             |field| fields.is_some_and(|fields| fields.contains_key(field)),
+            |path| {
+                binding_mask
+                    .as_ref()
+                    .is_some_and(|mask| mask.contains(path))
+            },
+            self.styles,
+            true,
         )?;
         Ok(modes)
     }
@@ -1553,10 +1738,9 @@ impl Builder<'_> {
             .get(&qualify(prefix, "$root"))
             .and_then(|f| f.get("propertyValues"))
         {
-            actual.property_values.extend(
-                serde_json::from_value::<BTreeMap<String, Value>>(values.clone())
-                    .map_err(|e| e.to_string())?,
-            )
+            actual
+                .property_values
+                .extend(BTreeMap::<String, Value>::deserialize(values).map_err(|e| e.to_string())?)
         }
         let template_keys = self
             .templates
@@ -1568,6 +1752,64 @@ impl Builder<'_> {
             template_keys,
             &spec.component_id,
         )?;
+        let root_key = qualify(prefix, "$root");
+        // componentOverrides.* bindings resolve the instance's property values
+        // before bound overrides project those values onto target layers. The
+        // placement, its $root override and any outer ancestor override can
+        // each carry the binding map.
+        let mut early_mode_map = template.variable_modes.clone();
+        early_mode_map.extend(placement.variable_modes.clone());
+        for fields in [
+            actual.overrides.get("$root"),
+            actual.overrides.get(&root_key),
+            outer.get(&root_key),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(modes) = fields.get("variableModes") {
+                early_mode_map =
+                    BTreeMap::<String, String>::deserialize(modes).map_err(|e| e.to_string())?;
+            }
+        }
+        let early_modes = inherited_modes.with(&early_mode_map);
+        let mut early_bindings: Vec<&BTreeMap<String, String>> = Vec::new();
+        if !placement.bindings.is_empty() {
+            early_bindings.push(&placement.bindings);
+        }
+        for fields in [
+            actual.overrides.get("$root"),
+            actual.overrides.get(&root_key),
+            outer.get(&root_key),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(bindings) = fields.get("bindings") {
+                let parsed: BTreeMap<String, String> =
+                    Deserialize::deserialize(bindings).map_err(|e| e.to_string())?;
+                for (path, id) in &parsed {
+                    crate::design_system::apply_component_override_binding(
+                        self.source.design_system.as_ref(),
+                        &early_modes,
+                        path,
+                        id,
+                        &mut actual.property_values,
+                    )?;
+                }
+            }
+        }
+        for bindings in &early_bindings {
+            for (path, id) in *bindings {
+                crate::design_system::apply_component_override_binding(
+                    self.source.design_system.as_ref(),
+                    &early_modes,
+                    path,
+                    id,
+                    &mut actual.property_values,
+                )?;
+            }
+        }
         let mut overrides = bound_overrides(
             self.source,
             template_keys,
@@ -1586,6 +1828,27 @@ impl Builder<'_> {
             merge(&mut overrides, &local);
         }
         merge(&mut overrides, outer);
+        if !placement.bindings.is_empty() {
+            let mut merged = match overrides
+                .get(&root_key)
+                .and_then(|fields| fields.get("bindings"))
+            {
+                Some(Value::Object(map)) => map.clone(),
+                Some(_) => return Err("Invalid instance override".into()),
+                None => template
+                    .bindings
+                    .iter()
+                    .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                    .collect(),
+            };
+            for (key, value) in &placement.bindings {
+                merged.insert(key.clone(), Value::String(value.clone()));
+            }
+            overrides
+                .entry(root_key.clone())
+                .or_default()
+                .insert("bindings".into(), Value::Object(merged));
+        }
         for (id, roots) in &actual.slot_contents {
             let slot = component.slots.get(id).ok_or("Unknown content slot")?;
             self.slots
@@ -1603,8 +1866,18 @@ impl Builder<'_> {
             "sketchIncludeBackgroundInInstance",
         ) == Some("false")
         {
-            n.fills
-                .retain(|paint| paint.id != crate::interop::SKETCH_SYMBOL_BACKGROUND);
+            if crate::interop::sketch_binding(self.source, template, "sketchSymbolBackground")
+                == Some("true")
+            {
+                n.fills
+                    .retain(|paint| paint.id != crate::interop::SKETCH_SYMBOL_BACKGROUND);
+            } else if !root_overrides.is_some_and(|f| f.contains_key("fills")) {
+                // Sketch 2026 stores symbolMaster backgrounds directly in
+                // style.fills (with hasBackgroundColor omitted/null); exclude
+                // those master background fills on instances when
+                // includeBackgroundColorInInstance is false (#4657).
+                n.fills.clear();
+            }
         }
         if crate::interop::sketch_binding(self.source, placement, "instanceOf").is_some() {
             if !root_overrides.is_some_and(|f| f.contains_key("fills")) {
@@ -1619,9 +1892,11 @@ impl Builder<'_> {
                         crate::interop::SKETCH_SYMBOL_BACKGROUND
                             | crate::interop::SKETCH_MASTER_STYLE_FILL
                     ) {
-                        let mut tint = paint.clone();
-                        tint.id = crate::interop::SKETCH_INSTANCE_TINT.into();
-                        n.fills.push(tint);
+                        // Legacy Sketch symbolInstance style.fills carry the
+                        // SKETCH_INSTANCE_TINT id and tint descendants; modern
+                        // Ghent (Sketch 2025/2026) symbolInstance style.fills
+                        // are container background fills painted behind children (#4657).
+                        n.fills.push(paint.clone());
                     }
                 }
             }
@@ -1640,7 +1915,12 @@ impl Builder<'_> {
         // leaving the inherited rectangle fill would repaint the source color
         // above the instance's enabled fill (issue #2938).
         let wrapped_rectangle = full_bleed_rectangle_content(self.source, template);
+        let root_tint_only = !n.fills.is_empty()
+            && n.fills
+                .iter()
+                .all(|paint| paint.id == crate::interop::SKETCH_INSTANCE_TINT);
         let suppress_wrapped_fill = wrapped_rectangle.is_some()
+            && !root_tint_only
             && root_overrides.is_some_and(|fields| fields.contains_key("fills"))
             && !wrapped_rectangle.is_some_and(|child| {
                 overrides
@@ -1724,6 +2004,9 @@ impl Builder<'_> {
                 }
             }
             n.constrain_proportions = placement.constrain_proportions;
+            if !root_overrides.is_some_and(|f| f.contains_key("targetAspectRatio")) {
+                n.target_aspect_ratio = placement.target_aspect_ratio;
+            }
         }
         let visible = if placement.bindings.is_empty()
             && placement.style_refs.is_empty()
@@ -1732,7 +2015,7 @@ impl Builder<'_> {
             placement.visible
         } else {
             let mut visible_placement = placement.clone();
-            crate::design_system::resolve_node(
+            crate::design_system::resolve_node_with_cache(
                 self.source.design_system.as_ref(),
                 &mut visible_placement,
                 &modes,
@@ -1742,6 +2025,14 @@ impl Builder<'_> {
                             .get(&qualify(prefix, "$root"))
                             .is_some_and(|f| f.contains_key("visible"))
                 },
+                |field| {
+                    field != "visible"
+                        || overrides
+                            .get(&qualify(prefix, "$root"))
+                            .is_some_and(|f| f.contains_key("visible"))
+                },
+                self.styles,
+                true,
             )?;
             visible_placement.visible
         };
@@ -2028,12 +2319,18 @@ pub(crate) fn resolve_roots_budgeted(
             n.component
                 .as_ref()
                 .is_some_and(|c| !c.properties.is_empty())
+                || validated
+                    .sets
+                    .get(n.id.as_str())
+                    .is_some_and(|set| !set.component_set_properties.is_empty())
         })
         .map(|n| n.id.as_str())
         .collect();
     for id in definitions {
         let keys = &validated.templates[id];
-        let properties = &doc.nodes[id].component.as_ref().unwrap().properties;
+        // Set-level definitions are authoritative across variants; each variant
+        // resolves its own target keys and must also receive the default value.
+        let properties = effective_properties_with_template(doc, &validated.sets, keys, id)?;
         for p in properties.values() {
             if p.unbound {
                 continue;
@@ -2154,6 +2451,7 @@ pub(crate) fn resolve_roots_budgeted(
         .iter()
         .map(|(id, node)| (id.clone(), Cow::Borrowed(node)))
         .collect();
+    let mut style_cache = crate::design_system::ParsedStyleCache::default();
     for id in roots {
         if !result.contains_key(id) {
             continue;
@@ -2189,6 +2487,7 @@ pub(crate) fn resolve_roots_budgeted(
             source: &source,
             templates: &templates,
             sets: &sets,
+            styles: &mut style_cache,
             output: Default::default(),
             owner: id.to_owned(),
             stack: Vec::new(),

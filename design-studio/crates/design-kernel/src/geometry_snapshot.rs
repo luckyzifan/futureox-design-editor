@@ -148,6 +148,12 @@ pub(crate) struct Prepared {
     /// Complete subtree count, including cached children, for the same admission budget.
     pub(crate) segments: usize,
 }
+#[inline]
+fn empty_contours() -> Arc<Vec<Contour>> {
+    static EMPTY: std::sync::OnceLock<Arc<Vec<Contour>>> = std::sync::OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::new(Vec::new())))
+}
+
 impl Prepared {
     pub(crate) fn culled(matrix: Transform, fill: Arc<Vec<Contour>>) -> Self {
         Self::without_geometry(matrix, false, fill)
@@ -411,7 +417,7 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
                     leaf_guard_bounds: Some(sb),
                     fill_bounds: None,
                     matrix: leaf.matrix,
-                    fill: Arc::new(Vec::new()),
+                    fill: empty_contours(),
                     fill_program_bounds: Rect::default(),
                     strokes: Vec::new(),
                     open_strokes: Vec::new(),
@@ -505,7 +511,7 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
                     leaf_guard_bounds: None,
                     fill_bounds: None,
                     matrix,
-                    fill: Arc::new(Vec::new()),
+                    fill: empty_contours(),
                     fill_program_bounds: Rect::default(),
                     strokes: Vec::new(),
                     open_strokes: Vec::new(),
@@ -557,7 +563,7 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
                             leaf_guard_bounds: cached_sb,
                             fill_bounds: None,
                             matrix,
-                            fill: Arc::new(Vec::new()),
+                            fill: empty_contours(),
                             fill_program_bounds: Rect::default(),
                             strokes: Vec::new(),
                             open_strokes: Vec::new(),
@@ -619,7 +625,7 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
                         }
                         prepared.insert(
                             id.to_owned(),
-                            Prepared::without_geometry(matrix, own_cullable, Arc::new(Vec::new())),
+                            Prepared::without_geometry(matrix, own_cullable, empty_contours()),
                         );
                         return Ok(Rect::default());
                     }
@@ -657,7 +663,7 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
             }
             prepared.insert(
                 id.to_owned(),
-                Prepared::without_geometry(matrix, own_cullable, Arc::new(Vec::new())),
+                Prepared::without_geometry(matrix, own_cullable, empty_contours()),
             );
             return Ok(Rect::default());
         }
@@ -848,9 +854,9 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
                 });
         for s in &n.strokes {
             if !crate::individual_stroke::stroke_has_ink(n, s) {
-                strokes.push(Arc::new(Vec::new()));
+                strokes.push(empty_contours());
                 if !open_strokes.is_empty() {
-                    open_strokes.push(Arc::new(Vec::new()));
+                    open_strokes.push(empty_contours());
                 }
                 stroke_program_bounds.push(Rect::default());
                 continue;
@@ -912,12 +918,13 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
                     stroke_tol,
                 )?;
                 let _span = crate::drag_profile::Span::stroke_transform();
-                let mut outline = (*local).clone();
-                for c in &mut outline {
-                    for p in &mut c.points {
-                        *p = matrix.point(*p);
-                    }
-                }
+                let outline: Vec<Contour> = local
+                    .iter()
+                    .map(|c| Contour {
+                        closed: c.closed,
+                        points: c.points.iter().map(|&p| matrix.point(p)).collect(),
+                    })
+                    .collect();
                 (outline, Vec::new())
             };
             crate::drag_profile::add_stroke_points(
@@ -936,7 +943,7 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
             bound = bound.union(stroke_bounds);
             stroke_program_bounds.push(stroke_bounds.expand(1));
             if !open_outline.is_empty() && open_strokes.is_empty() {
-                open_strokes.resize_with(strokes.len(), || Arc::new(Vec::new()));
+                open_strokes.resize_with(strokes.len(), empty_contours);
             }
             if !open_strokes.is_empty() {
                 open_strokes.push(Arc::new(open_outline));
@@ -960,9 +967,7 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
     #[cfg(target_arch = "wasm32")]
     let span_source = None;
     let children = n.render_children();
-    let visible_children = if SKIP_CULLED
-        && let Some((index, root_camera)) = support
-    {
+    let visible_children = if SKIP_CULLED && let Some((index, root_camera)) = support {
         index.visible_child_indices(id, children, root_camera, guard)?
     } else {
         None
@@ -970,39 +975,41 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
     if let Some(indices) = visible_children.as_deref() {
         for &index in indices {
             let child = &children[index];
-            child_bounds = child_bounds.union(prepare_node_geometry_supported::<FRAME, SKIP_CULLED>(
-                child,
-                matrix,
-                context,
-                paths,
-                local_strokes,
-                prepared,
-                segments,
-                early,
-                support,
-                reuse.as_deref_mut(),
-                span_source,
-                enclosing_geometry,
-                lines.as_deref_mut(),
-            )?);
+            child_bounds =
+                child_bounds.union(prepare_node_geometry_supported::<FRAME, SKIP_CULLED>(
+                    child,
+                    matrix,
+                    context,
+                    paths,
+                    local_strokes,
+                    prepared,
+                    segments,
+                    early,
+                    support,
+                    reuse.as_deref_mut(),
+                    span_source,
+                    enclosing_geometry,
+                    lines.as_deref_mut(),
+                )?);
         }
     } else {
         for child in children {
-            child_bounds = child_bounds.union(prepare_node_geometry_supported::<FRAME, SKIP_CULLED>(
-                child,
-                matrix,
-                context,
-                paths,
-                local_strokes,
-                prepared,
-                segments,
-                early,
-                support,
-                reuse.as_deref_mut(),
-                span_source,
-                enclosing_geometry,
-                lines.as_deref_mut(),
-            )?);
+            child_bounds =
+                child_bounds.union(prepare_node_geometry_supported::<FRAME, SKIP_CULLED>(
+                    child,
+                    matrix,
+                    context,
+                    paths,
+                    local_strokes,
+                    prepared,
+                    segments,
+                    early,
+                    support,
+                    reuse.as_deref_mut(),
+                    span_source,
+                    enclosing_geometry,
+                    lines.as_deref_mut(),
+                )?);
         }
     }
     if n.clip && !own.empty() {

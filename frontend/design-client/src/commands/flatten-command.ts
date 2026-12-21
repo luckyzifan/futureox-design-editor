@@ -1,0 +1,255 @@
+import { selectionLocalBounds } from '../canvas-view'
+import { cloneValue } from '../draft'
+import { editableNetwork } from '../editable-network'
+import {
+  apply,
+  bounds,
+  boxPoints,
+  contoursToNetwork,
+  inverse,
+  multiply,
+  toNetwork,
+  worldMatrix,
+  type ParentMap,
+} from '../geometry'
+import { pathNetwork } from '../path-network'
+import { activateDocumentFonts, kernelTextLayout } from '../kernel/picking'
+import { node, paint, type DesignDocument, type DesignNode, type Point } from '../model'
+
+export type FlattenEditableResult =
+  | { vector: DesignNode }
+  | { message: string }
+
+/** Merge editable network geometry into one parent-local vector.
+ * Figma Flatten keeps every authored contour, bezier handle and open stroke.
+ * Running a fill union here destroyed curves and internal intersections, so
+ * the caller merges the editable networks directly. */
+function implicitFilledFaces(net: NonNullable<DesignNode['network']>): string[][] {
+  if (!net.edges.length || !net.vertices.length) return []
+  const vertexById = new Map(net.vertices.map(v => [v.id, v]))
+  const incident = new Map<string, Array<{ edgeIndex: number; reverse: boolean; angle: number }>>()
+  for (const v of net.vertices) incident.set(v.id, [])
+  for (let i = 0; i < net.edges.length; i++) {
+    const e = net.edges[i]
+    const u = vertexById.get(e.from), v = vertexById.get(e.to)
+    if (!u || !v) continue
+    const fwdTangent = e.c1 && Math.hypot(e.c1.x - u.x, e.c1.y - u.y) > 1e-10
+      ? { x: e.c1.x - u.x, y: e.c1.y - u.y } : { x: v.x - u.x, y: v.y - u.y }
+    const revTangent = e.c2 && Math.hypot(e.c2.x - v.x, e.c2.y - v.y) > 1e-10
+      ? { x: e.c2.x - v.x, y: e.c2.y - v.y } : { x: u.x - v.x, y: u.y - v.y }
+    incident.get(e.from)!.push({ edgeIndex: i, reverse: false, angle: Math.atan2(fwdTangent.y, fwdTangent.x) })
+    incident.get(e.to)!.push({ edgeIndex: i, reverse: true, angle: Math.atan2(revTangent.y, revTangent.x) })
+  }
+  const pos = net.edges.map(() => [0, 0])
+  for (const list of incident.values()) {
+    list.sort((a, b) => a.angle - b.angle)
+    list.forEach((item, idx) => { pos[item.edgeIndex][item.reverse ? 1 : 0] = idx })
+  }
+  const visited = net.edges.map(() => [false, false])
+  const faces: string[][] = []
+  const seen = new Set<string>()
+  for (let startEdge = 0; startEdge < net.edges.length; startEdge++) {
+    for (const startRev of [false, true]) {
+      if (visited[startEdge][startRev ? 1 : 0]) continue
+      let edgeIdx = startEdge, rev = startRev
+      const edgeIds: string[] = []
+      const ring: Point[] = []
+      let guard = 0
+      while (!visited[edgeIdx][rev ? 1 : 0] && guard++ <= net.edges.length * 2 + 2) {
+        visited[edgeIdx][rev ? 1 : 0] = true
+        const edge = net.edges[edgeIdx]
+        edgeIds.push(edge.id)
+        const fromId = rev ? edge.to : edge.from
+        const toId = rev ? edge.from : edge.to
+        const pFrom = vertexById.get(fromId)
+        if (pFrom) ring.push({ x: pFrom.x, y: pFrom.y })
+        if (edge.c1 && edge.c2) {
+          ring.push(rev ? edge.c2 : edge.c1, rev ? edge.c1 : edge.c2)
+        }
+        const list = incident.get(toId)
+        if (!list || !list.length) break
+        const arrivalPos = pos[edgeIdx][rev ? 0 : 1]
+        const next = list[(arrivalPos + list.length - 1) % list.length]
+        edgeIdx = next.edgeIndex
+        rev = next.reverse
+      }
+      if (edgeIdx !== startEdge || rev !== startRev || edgeIds.length < 2 || ring.length < 3) continue
+      let twiceArea = 0
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length]
+        twiceArea += a.x * b.y - b.x * a.y
+      }
+      if (twiceArea <= 1e-6) continue
+      const unique = [...new Set(edgeIds)].sort()
+      const key = unique.join('\0')
+      if (!seen.has(key)) {
+        seen.add(key)
+        faces.push(unique)
+      }
+    }
+  }
+  return faces
+}
+
+function textOutlineNetwork(doc: DesignDocument, source: DesignNode): NonNullable<DesignNode['network']> | null {
+  if (!source.text.trim().length) return null
+  activateDocumentFonts(doc)
+  const layout = kernelTextLayout(source)
+  const paths = layout.spans.map(span => span.path.trim()).filter(Boolean)
+  if (!paths.length) return null
+  const net = pathNetwork(paths.join(' '))
+  return net.vertices.length && net.edges.length ? net : null
+}
+
+function networkBounds(net: {
+  vertices: readonly Point[]
+  edges: readonly { c1?: Point; c2?: Point }[]
+}): { x: number; y: number; width: number; height: number } {
+  const pts: Point[] = [...net.vertices]
+  for (const edge of net.edges) {
+    if (edge.c1) pts.push(edge.c1)
+    if (edge.c2) pts.push(edge.c2)
+  }
+  return bounds(pts)
+}
+
+export function flattenEditableNetworks(
+  doc: DesignDocument,
+  sources: readonly string[],
+  parent: string,
+  parents: ParentMap,
+  named: DesignNode,
+  front: DesignNode,
+): FlattenEditableResult {
+  const parentInverse = inverse(worldMatrix(doc, parent, parents))
+  const networks = sources.map(id => {
+    const source = doc.nodes[id]
+    const net = (() => {
+      if (source.kind === 'text') {
+        return textOutlineNetwork(doc, source) ?? { vertices: [], edges: [], fillRule: 'nonzero' as const }
+      }
+      try {
+        return editableNetwork(source)
+      } catch {
+        return source.network ? structuredClone(source.network) : toNetwork(source)
+      }
+    })()
+    const matrix = multiply(parentInverse, worldMatrix(doc, id, parents))
+    const point = (p: { x: number; y: number }) => apply(matrix, p)
+    const prefix = `${id}:`
+    return {
+      isText: source.kind === 'text',
+      vertices: net.vertices.map(vertex => ({ ...point(vertex), id: prefix + vertex.id })),
+      edges: net.edges.map(edge => ({
+        ...edge,
+        id: prefix + edge.id,
+        from: prefix + edge.from,
+        to: prefix + edge.to,
+        ...(edge.c1 ? { c1: point(edge.c1) } : {}),
+        ...(edge.c2 ? { c2: point(edge.c2) } : {}),
+      })),
+      curveModes: Object.fromEntries(Object.entries(net.curveModes ?? {}).map(([id, mode]) => [prefix + id, mode])),
+      filledFaces: net.filledFaces?.map(face => face.map(edge => prefix + edge)),
+      fillRule: net.fillRule,
+    }
+  })
+  if (!networks.every(net => net.vertices.length && net.edges.length)) {
+    return { message: '没有可展平的形状' }
+  }
+  const boxes = sources.map((id, idx) => {
+    if (networks[idx].isText) return networkBounds(networks[idx])
+    const local = selectionLocalBounds(doc, id)
+    const matrix = multiply(parentInverse, worldMatrix(doc, id, parents))
+    return bounds(boxPoints(local).map(point => apply(matrix, point)))
+  })
+  const box = bounds(boxes.flatMap(item => boxPoints(item)))
+  // A horizontal or vertical open line has a zero height or width, but its
+  // endpoint network is still valid geometry. Only reject non-finite or
+  // completely collapsed point shapes.
+  if (![box.x, box.y, box.width, box.height].every(Number.isFinite) ||
+      box.width < 0 || box.height < 0 || (box.width <= 0 && box.height <= 0)) {
+    return { message: '展平没有产生轮廓' }
+  }
+  const network: NonNullable<DesignNode['network']> = {
+    vertices: networks.flatMap(net => net.vertices.map(vertex => ({ ...vertex, x: vertex.x - box.x, y: vertex.y - box.y }))),
+    edges: networks.flatMap(net => net.edges.map(edge => ({
+      ...edge,
+      ...(edge.c1 ? { c1: { x: edge.c1.x - box.x, y: edge.c1.y - box.y } } : {}),
+      ...(edge.c2 ? { c2: { x: edge.c2.x - box.x, y: edge.c2.y - box.y } } : {}),
+    }))),
+    fillRule: sources.length === 1 ? networks[0].fillRule : 'nonzero',
+    ...(networks.some(net => net.curveModes && Object.keys(net.curveModes).length)
+      ? { curveModes: Object.assign({}, ...networks.map(net => net.curveModes)) } : {}),
+    ...(networks.some(net => net.filledFaces)
+      ? { filledFaces: networks.flatMap(net => net.filledFaces ?? implicitFilledFaces(net)) } : {}),
+  }
+  const vector = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
+  vector.name = named.name
+  vector.network = network
+  vector.fills = cloneValue(front.fills.length ? front.fills : named.fills)
+  vector.strokes = cloneValue(front.strokes.length ? front.strokes : named.strokes)
+  // Bake ancestor group opacity above the flattened layer, anchored at top-most `front`.
+  let effectiveOpacity = 1
+  for (let at: string | undefined = front.id; at && at !== parent && doc.nodes[at]; at = parents.get(at))
+    effectiveOpacity *= doc.nodes[at].opacity
+  vector.opacity = effectiveOpacity
+  vector.blend = named.blend
+  vector.effects = cloneValue(named.effects)
+  return { vector }
+}
+
+/** World-space contour as a geometry operand. The kernel reads the network. */
+export function contourVector(rings: Point[][]): DesignNode {
+  const box = bounds(rings.flat())
+  const vector = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
+  vector.strokes = []
+  vector.fills = [paint()]
+  vector.network = contoursToNetwork(rings.map(ring => ring.map(point => ({ x: point.x - box.x, y: point.y - box.y }))))
+  return vector
+}
+
+/** Resolve each boolean with its own operation, including nested booleans,
+ * then return world-space operands for a final union. */
+export async function flattenMixedOperands(
+  doc: DesignDocument,
+  ordered: readonly string[],
+  parents: ParentMap,
+  runGeometry: (payload: { operation: NonNullable<DesignNode['booleanOperation']>; nodes: DesignNode[] }) => Promise<Point[][][]>,
+): Promise<DesignNode[]> {
+  const leaf = (id: string): DesignNode | null => {
+    const src = doc.nodes[id]
+    if (src.kind === 'text') {
+      const net = textOutlineNetwork(doc, src)
+      if (!net) return null
+      return { ...src, kind: 'vector', network: net, children: [], transform: worldMatrix(doc, id, parents) }
+    }
+    return { ...src, children: [], transform: worldMatrix(doc, id, parents) }
+  }
+  const operands = async (id: string): Promise<DesignNode[]> => {
+    const n = doc.nodes[id]
+    if (!n || !n.visible || n.kind === 'slice' || n.instance || n.component) return []
+    if (n.booleanOperation && n.children.length) {
+      const parts: DesignNode[] = []
+      for (const child of n.children) parts.push(...await operands(child))
+      if (parts.length > 64) throw new Error('一次最多展平 64 个形状')
+      if (parts.length <= 1) return parts
+      const results = await runGeometry({ operation: n.booleanOperation, nodes: parts })
+      const rings = results[0] || []
+      return rings.length ? [contourVector(rings)] : []
+    }
+    if ((n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') && n.children.length) {
+      const parts: DesignNode[] = []
+      if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) {
+        const frameLeaf = leaf(id)
+        if (frameLeaf) parts.push(frameLeaf)
+      }
+      for (const child of n.children) parts.push(...await operands(child))
+      return parts
+    }
+    const built = leaf(id)
+    return built ? [built] : []
+  }
+  const inputs: DesignNode[] = []
+  for (const id of ordered) inputs.push(...await operands(id))
+  return inputs
+}

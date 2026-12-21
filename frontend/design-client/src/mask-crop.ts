@@ -24,7 +24,7 @@ export function needsMaskIntervals(
     if (!node) continue
     if (startsExplicitMaskChain(node)) return true
     if (isActiveSiblingMask(node)) {
-      if (isPage || (!firstActive && index > 0)) return true
+      if (isPage || index > 0) return true
       firstActive = true
     } else if (firstActive && index > 0 && node.maskChain === 'break') {
       return true
@@ -44,7 +44,7 @@ export function documentNeedsMaskIntervals(doc: DesignDocument): boolean {
 /** Siblings in front of a mask are cropped by it until a chain break.
  * Storage order is back-to-front. The layer list reverses that, so the
  * cropped siblings sit above the mask and carry the upward crop mark. */
-export function maskCropBySibling(doc: DesignDocument): Map<string, MaskCrop> {
+export function maskCropBySibling(doc: DesignDocument, pageId?: string): Map<string, MaskCrop> {
   const result = new Map<string, MaskCrop>()
   const visit = (children: readonly string[]) => {
     let maskId: string | undefined
@@ -56,6 +56,11 @@ export function maskCropBySibling(doc: DesignDocument): Map<string, MaskCrop> {
       else if (maskId) result.set(id, { maskId })
       if (node.children.length) visit(node.children)
     }
+  }
+  if (pageId !== undefined) {
+    const page = doc.pages.find(p => p.id === pageId)
+    if (page) visit(page.children)
+    return result
   }
   for (const page of doc.pages) visit(page.children)
   return result

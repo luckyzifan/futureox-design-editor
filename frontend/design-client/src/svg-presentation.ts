@@ -116,7 +116,7 @@ export function parseSvgStylesheet(css: string, target: SvgStylesheet = createSv
   }
   const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '').trim()
   if (!stripped) {
-    throw new Error('SVG style 为空或尚不能转换为可编辑图层；请在 Illustrator 中以「表现属性」重新导出')
+    return target
   }
   if (/@|!important\b|expression\s*\(|url\s*\(\s*['"]?(?!#)/i.test(stripped)) {
     throw new Error('SVG style 包含暂不支持的 CSS 规则或外部引用；请在 Illustrator 中选择「样式：表现属性」重新导出')
@@ -238,6 +238,7 @@ export function svgPresentation(
   element: SvgAttributes,
   inherited: SvgStyle = {},
   classStyles?: SvgStylesheet | ReadonlyMap<string, SvgStyle>,
+  parentOpacity = 1,
 ) {
   const inline = Object.fromEntries((element.getAttribute('style') || '').split(';').flatMap(declaration => {
     const at = declaration.indexOf(':')
@@ -250,11 +251,17 @@ export function svgPresentation(
     const value = inline[property] || fromStylesheet[property] || element.getAttribute(property)
     if (value && value.trim().toLowerCase() !== 'inherit') style[property] = value
   }
+  const rawOpacity = (inline.opacity || fromStylesheet.opacity || element.getAttribute('opacity') || '').trim()
+  const opacity = !rawOpacity
+    ? 1
+    : rawOpacity.toLowerCase() === 'inherit'
+      ? parentOpacity
+      : svgFraction(rawOpacity, 'opacity')
   return {
     style,
     inline,
     fromStylesheet,
-    opacity: svgFraction(inline.opacity || fromStylesheet.opacity || element.getAttribute('opacity') || '1', 'opacity'),
+    opacity,
     display: (inline.display || fromStylesheet.display || element.getAttribute('display') || '').trim().toLowerCase(),
     mixBlendMode: (inline['mix-blend-mode'] || fromStylesheet['mix-blend-mode'] || element.getAttribute('mix-blend-mode') || '').trim().toLowerCase(),
   }

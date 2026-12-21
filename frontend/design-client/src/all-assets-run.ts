@@ -124,6 +124,7 @@ export async function encodeAllAssetTask(
     jpegQuality: format === 'jpeg' ? rowOptions.jpegQuality : undefined,
     svgIncludeId: format === 'svg' ? rowOptions.svgIncludeId : undefined,
     svgOutlineText: format === 'svg' ? rowOptions.svgOutlineText : undefined,
+    svgSimplifyStroke: format === 'svg' ? rowOptions.svgSimplifyStroke : undefined,
   } : undefined
   const effectiveEncoding = rowOptions?.colorProfile === 'DISPLAY_P3' ? 'display-p3'
     : rowOptions?.colorProfile === 'SRGB' ? 'srgb' : encoding
@@ -146,12 +147,16 @@ export async function encodeAllAssetTask(
     ? await session.exportImage(task.pageId, renderFormat, exportScale, colorOutput, target, runOptions)
     : await exportImage(document, task.pageId, renderFormat, exportScale, colorOutput, signal, target, runOptions)
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
+  const transcodeOptions = {
+    ...mergedRasterOptions,
+    colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' as const : 'srgb' as const,
+  }
   const finalBlob = customPng
-    ? (await transcodePngBlob(asset.blob, 'png', task.scale, mergedRasterOptions)).blob
+    ? (await transcodePngBlob(asset.blob, 'png', task.scale, transcodeOptions)).blob
     : customJpeg
-      ? (await transcodePngBlob(asset.blob, 'jpeg', task.scale, mergedRasterOptions)).blob
+      ? (await transcodePngBlob(asset.blob, 'jpeg', task.scale, transcodeOptions)).blob
       : lossyWebp
-        ? (await transcodePngBlob(asset.blob, 'webp', task.scale, mergedRasterOptions)).blob
+        ? (await transcodePngBlob(asset.blob, 'webp', task.scale, transcodeOptions)).blob
         : asset.blob
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
   const bytes = new Uint8Array(await finalBlob.arrayBuffer())

@@ -1,4 +1,5 @@
 import { kernelLayout } from './kernel/picking'
+import { immutableDocument } from './immutable-document'
 import type { DesignDocument } from './model'
 import { scene } from './geometry'
 import { svgSource } from './export'
@@ -27,7 +28,7 @@ export const bundledSvgFont: BundledFontProvider = signal => readKernelAsset('/f
 export async function createSvgArtifact(document: DesignDocument, pageId: string, target: ExportTarget, input: SvgExportOptions, signal: AbortSignal, loadDefault: BundledFontProvider = bundledSvgFont) {
   const options = validateSvgOptions(input)
   signal.throwIfAborted()
-  let doc = kernelLayout(document)
+  let doc = kernelLayout(document, immutableDocument(document) ? document : undefined)
   const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
   const entries = scene(doc,pageId).filter(e => !selected || selected.has(e.id) || e.ancestors.some(id => selected.has(id)))
   const used = new Set(entries.filter(e=>doc.nodes[e.id].kind === 'text').flatMap(e => { const n=doc.nodes[e.id]; return [n.textStyle?.fontId || 'default', ...(n.textStyle?.fallbacks || []), ...(n.textRuns || []).map(r=>r.fontId || n.textStyle?.fontId || 'default')] }))

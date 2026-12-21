@@ -6,7 +6,7 @@ import {
   adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindExclusions, layerFindResults, layerFindTypes, locateLayerFindResult, replaceLayerFindTextDetailed,
   type LayerFindScope, type LayerFindType,
 } from './layer-find'
-import { closeLayerFind } from './layer-find-session'
+import { closeLayerFind, layerFindMode } from './layer-find-session'
 
 const typeTextKey = {
   text: 'findTypeText', frame: 'findTypeFrame', group: 'findTypeGroup', component: 'findTypeComponent',
@@ -24,7 +24,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
-  const [mode, setMode] = useState<'find' | 'replace'>('find')
+  const [mode, setMode] = useState<'find' | 'replace'>(() => layerFindMode())
   const [replacement, setReplacement] = useState('')
   const replaceInput = useRef<HTMLInputElement>(null)
   const [scope, setScope] = useState<LayerFindScope>('page')
@@ -59,6 +59,8 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const selected = s.selection.length === 1 ? { id: s.selection[0], pageId: s.page } : null
   const selectedIndex = selected ? results.findIndex(result => result.id === selected.id && result.pageId === selected.pageId) : -1
   useLayoutEffect(() => {
+    const requested = layerFindMode()
+    setMode(requested)
     const field = input.current
     field?.focus()
     field?.select()
@@ -112,15 +114,17 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     const selected = selectedIndex >= 0 ? results[selectedIndex] : null
     const targets = which === 'all' ? results : selected?.type === 'text' ? [selected] : []
     if (!targets.length || editor.state.busy || editor.interactionActive) return
+    const next = which === 'one' ? adjacentLayerFindResult(results, selected, 1) : null
     const outcome = replaceLayerFindTextDetailed(editor, targets, query, replacement, matchCase, wholeWords, which)
     if (outcome.rejection) {
       // A transaction rejected by grapheme protection is not a lock. Keep the
       // editor's structured reason instead of mislabeling it as locked.
       setReplaceNotice(outcome.rejection)
-    } else if (outcome.changed === 0) {
+    } else if (outcome.changed === 0 && outcome.editable === 0) {
       setReplaceNotice(en ? 'Locked or read-only text layers cannot be replaced.' : '锁定或只读文字图层无法替换。')
     } else {
       setReplaceNotice('')
+      if (which === 'one' && outcome.changed > 0 && next) locateLayerFindResult(editor, next)
     }
   }
   function toggleType(type: LayerFindType) {

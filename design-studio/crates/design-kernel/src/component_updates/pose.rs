@@ -1,11 +1,18 @@
 //! A document-pose proof over the derivation owner's already validated model.
 //! This does not authorize pixel/geometry cache reuse. Render invalidation and
 //! fresh affine rasterization still consume the ordinary changed document.
+use super::topology::{
+    ParentLookup, TopologyIndex, ancestors, borrowed_parents,
+    connector_targets_transformed_subtree_scan,
+};
 use crate::{
     editing::DocumentPatch,
     layout::{self, Flow, SizeMode},
     scene::{Document, Node},
 };
+use std::collections::BTreeSet;
+
+const MAX_POSE_SCRATCH_BYTES: usize = 65_536;
 
 fn has_active_bindings(n: &Node) -> bool {
     n.bindings
@@ -67,11 +74,28 @@ fn top_level_instance(n: &Node) -> bool {
 fn pose_subject(n: &Node) -> bool {
     dependency_free(n) || top_level_instance(n)
 }
-pub(super) fn transform_only(old: &Node, next: &Node) -> Result<bool, String> {
+pub(super) fn transform_only_with(
+    old: &Node,
+    next: &Node,
+    scratch: &mut (Vec<u8>, Vec<u8>),
+) -> Result<bool, String> {
     if old.derived_path.is_some()
         || next.derived_path.is_some()
         || old.repeat_origin.is_some()
         || next.repeat_origin.is_some()
+    {
+        return Ok(false);
+    }
+    // Fast-reject common non-pose edits (resize, opacity, visibility, reparent)
+    // before cloning `old` or serializing canonical JSON.
+    if old.id != next.id
+        || old.kind != next.kind
+        || old.name != next.name
+        || old.visible != next.visible
+        || old.width.to_bits() != next.width.to_bits()
+        || old.height.to_bits() != next.height.to_bits()
+        || old.opacity.to_bits() != next.opacity.to_bits()
+        || old.children != next.children
     {
         return Ok(false);
     }
@@ -96,10 +120,60 @@ pub(super) fn transform_only(old: &Node, next: &Node) -> Result<bool, String> {
     }
     let mut candidate = old.clone();
     candidate.transform = next.transform;
-    Ok(serde_json::to_vec(&candidate).map_err(|e| e.to_string())?
-        == serde_json::to_vec(next).map_err(|e| e.to_string())?)
+    scratch.0.clear();
+    scratch.1.clear();
+    serde_json::to_writer(&mut scratch.0, &candidate).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut scratch.1, next).map_err(|e| e.to_string())?;
+    let equal = scratch.0 == scratch.1;
+    if scratch.0.capacity() > MAX_POSE_SCRATCH_BYTES {
+        scratch.0 = Vec::new();
+    }
+    if scratch.1.capacity() > MAX_POSE_SCRATCH_BYTES {
+        scratch.1 = Vec::new();
+    }
+    Ok(equal)
 }
+
+fn ancestors_eligible(doc: &Document, patch: &DocumentPatch, parents: &impl ParentLookup) -> bool {
+    let candidate = |id: &str| {
+        patch
+            .nodes
+            .get(id)
+            .and_then(Option::as_ref)
+            .unwrap_or(&doc.nodes[id])
+    };
+    for id in patch.nodes.keys() {
+        for (index, anc) in ancestors(id, parents).into_iter().enumerate() {
+            let node = candidate(anc);
+            let parent = parents.parent_of(anc).map(candidate);
+            let fixed = layout::pose_constraint_fixed(node, parent, parent.is_none());
+            // Ancestors with flow would recompute this node's local transform.
+            // The moved node's own flow only places its children from its size.
+            let allowed = if index == 0 {
+                pose_subject(node)
+            } else {
+                ordinary(doc, node)
+            };
+            if !allowed || !fixed {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
 pub(super) fn eligible(doc: &Document, patch: &DocumentPatch) -> Result<bool, String> {
+    let mut scratch = (Vec::new(), Vec::new());
+    eligible_with(doc, patch, None, &mut scratch)
+}
+
+pub(super) fn eligible_with(
+    doc: &Document,
+    patch: &DocumentPatch,
+    topology: Option<&TopologyIndex>,
+    scratch: &mut (Vec<u8>, Vec<u8>),
+) -> Result<bool, String> {
     // New schemas must explicitly extend this proof. Changing dimensions,
     // topology, or a dependency that full resolution would rewrite still
     // retains the authoritative resolver. An unrelated connector, text path,
@@ -112,8 +186,14 @@ pub(super) fn eligible(doc: &Document, patch: &DocumentPatch) -> Result<bool, St
     {
         return Ok(false);
     }
-    if doc.schema_version >= 38 && doc.nodes.values().any(|n| n.auto_corners) {
-        return Ok(false);
+    if doc.schema_version >= 38 {
+        let has_auto = match topology {
+            Some(index) => index.has_auto_corners(),
+            None => doc.nodes.values().any(|n| n.auto_corners),
+        };
+        if has_auto {
+            return Ok(false);
+        }
     }
     for (id, next) in &patch.nodes {
         let (Some(old), Some(next)) = (doc.nodes.get(id), next) else {
@@ -138,17 +218,24 @@ pub(super) fn eligible(doc: &Document, patch: &DocumentPatch) -> Result<bool, St
             && layout::would_resize_noop(next, next.width, next.height);
         if (old.kind == "text" && !rigid_text_leaf)
             || !pose_subject(next)
-            || !transform_only(old, next)?
+            || !transform_only_with(old, next, scratch)?
         {
             return Ok(false);
         }
     }
-    let patched: std::collections::BTreeSet<&str> =
-        patch.nodes.keys().map(String::as_str).collect();
-    let parents = super::parents(doc);
-    // Patched ids are not the transformed subtree. A wire outside the frame can
-    // name a descendant and still has to follow the parent's world transform.
-    if super::connector_targets_transformed_subtree(doc, &patched, &parents) {
+    let patched: BTreeSet<&str> = patch.nodes.keys().map(String::as_str).collect();
+    if let Some(index) = topology {
+        // Patched ids are not the transformed subtree. A wire outside the frame can
+        // name a descendant and still has to follow the parent's world transform.
+        if index.connector_targets_transformed_subtree(doc, &patched, true)
+            || index.code_block_targets_any(doc, &patched)
+        {
+            return Ok(false);
+        }
+        return Ok(ancestors_eligible(doc, patch, index));
+    }
+    let parents = borrowed_parents(doc);
+    if connector_targets_transformed_subtree_scan(doc, &patched, &parents, true) {
         return Ok(false);
     }
     for node in doc.nodes.values() {
@@ -163,31 +250,7 @@ pub(super) fn eligible(doc: &Document, patch: &DocumentPatch) -> Result<bool, St
             return Ok(false);
         }
     }
-    let candidate = |id: &str| {
-        patch
-            .nodes
-            .get(id)
-            .and_then(Option::as_ref)
-            .unwrap_or(&doc.nodes[id])
-    };
-    for id in patch.nodes.keys() {
-        for (index, id) in super::ancestors(id, &parents).into_iter().enumerate() {
-            let node = candidate(&id);
-            let parent = parents.get(&id).map(|p| candidate(p));
-            let fixed = layout::pose_constraint_fixed(node, parent, parent.is_none());
-            // Ancestors with flow would recompute this node's local transform.
-            // The moved node's own flow only places its children from its size.
-            let allowed = if index == 0 {
-                pose_subject(node)
-            } else {
-                ordinary(doc, node)
-            };
-            if !allowed || !fixed {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
+    Ok(ancestors_eligible(doc, patch, &parents))
 }
 
 #[cfg(test)]

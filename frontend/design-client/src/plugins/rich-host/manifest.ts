@@ -1,4 +1,4 @@
-import { PluginApiError } from './errors'
+import { PluginApiError, textReviewUnavailable } from './errors'
 import { PLUGIN_LIMITS } from './limits'
 
 export type PluginCommand = { name: string; command: string; parameters?: PluginParameter[] }
@@ -80,6 +80,18 @@ export function pluginRelativePath(value: unknown, extension: string): string {
     throw new PluginApiError('invalid_manifest', `Plugin file must end with ${extension}`)
   return path
 }
+/**
+ * A single Figma UI asset is text passed as __html__. Build tools such as
+ * create-figma-plugin emit a .js payload that their controller wraps in HTML.
+ * Importing it as text does not execute it or change the panel sandbox.
+ */
+function defaultUiAssetPath(value: unknown): string {
+  const path = pluginRelativeFile(value)
+  if (!path.endsWith('.html') && !path.endsWith('.js'))
+    throw new PluginApiError('invalid_manifest', 'Plugin UI file must end with .html or .js')
+  return path
+}
+
 /** A manifest main entry: built JavaScript, or TypeScript the desktop host can strip. */
 export function pluginEntryPath(value: unknown): string {
   const path = pluginRelativeFile(value)
@@ -239,7 +251,7 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false, all
   if (record.api !== '1.0.0') throw new PluginApiError('invalid_manifest', 'api must be "1.0.0"')
   const main = pluginEntryPath(record.main)
   const uiFiles = namedUiFiles(record.ui)
-  const ui = uiFiles ? uiFiles.main ?? null : record.ui === undefined ? null : pluginRelativePath(record.ui, '.html')
+  const ui = uiFiles ? uiFiles.main ?? null : record.ui === undefined ? null : defaultUiAssetPath(record.ui)
   const editorType = record.editorType === undefined ? ['figma'] as PluginEditorType[] : editorTypeList(record.editorType)
   const capabilities = capabilityList(record.capabilities)
   const codegenLanguages = codegenLanguageList(record.codegenLanguages, capabilities)
@@ -289,10 +301,13 @@ export type PluginLaunchContext = { editorType: PluginEditorType; mode: PluginLa
 /**
  * Pick the Figma context for a launch. The editor's current context wins when the
  * manifest declares it; a design launch falls back to a Dev-only plugin's
- * inspection or codegen context. FigJam, Slides, and Buzz have no editor here,
- * so those manifests load but report a documented launch error.
+ * inspection or codegen context. FigJam, Slides, and Buzz have no editor here;
+ * Text Review has no local mode, so those manifests load but report a
+ * documented launch error.
  */
-export function pluginLaunchContext(manifest: PluginManifest, preferred: PluginLaunchMode): PluginLaunchContext {
+export function pluginLaunchContext(manifest: PluginManifest, preferred: PluginLaunchMode, command?: string): PluginLaunchContext {
+  if (command === 'textreview' || (preferred as string) === 'textreview' || manifest.capabilities.includes('textreview'))
+    throw textReviewUnavailable()
   if (preferred === 'codegen' && !manifest.capabilities.includes('codegen'))
     throw new PluginApiError('unsupported_codegen', 'This plugin does not declare the codegen capability')
   const wanted = pluginEditorType(preferred)
@@ -336,7 +351,17 @@ export function assertPluginBundle(bundle: PluginBundle) {
   if (bundle.ui !== (Object.hasOwn(files, 'main') ? files.main : null))
     throw new PluginApiError('invalid_plugin', 'Default plugin UI must match the manifest')
   let remaining = PLUGIN_LIMITS.uiBytes
-  for (const [name, path] of entries) remaining -= assertPluginSource(files[name], path, remaining)
+  const seenPaths = new Map<string, string>()
+  for (const [name, path] of entries) {
+    const seen = seenPaths.get(path)
+    if (seen !== undefined) {
+      if (files[name] !== seen)
+        throw new PluginApiError('invalid_plugin', 'Plugin UI files sharing a path must match')
+      continue
+    }
+    remaining -= assertPluginSource(files[name], path, remaining)
+    seenPaths.set(path, files[name])
+  }
 }
 
 export function pluginUiPaths(manifest: PluginManifest) {

@@ -5,7 +5,7 @@ import {allowsReducedSampling} from './render-quality'
 import {tileLevel,tilesCoverBounds} from './tile-cache'
 import {clipAlignedTile,planTilesWithPrefetchRim} from './tile-plan-aligned'
 import {tileComputationDependsOnCamera,tileComputationKey,periodicComputationCamera} from './tile-computation-key'
-import {panPrefetch} from './pan-prefetch'
+import {panPrefetch,PanVelocityPredictor,type PanMomentum} from './pan-prefetch'
 import type {RasterTile} from './tile-cache'
 import type {Rect} from './gpu/types'
 import {tileIntersectsView} from './tile-preview'
@@ -44,12 +44,22 @@ export function improvesSourceZoom(previous:ResidentAcknowledgement|undefined, n
   const ratio=next.view.zoom/target.view.zoom
   const left=next.view.x-target.view.x*ratio,top=next.view.y-target.view.y*ratio
   if(left< -1e-6||top< -1e-6||left+target.width*ratio>next.width+1e-6||top+target.height*ratio>next.height+1e-6)return false
-  const entries=[...tiles],prior=new Set(previous.ids),shown=new Set(next.ids)
-  const former=(previousTiles?[...previousTiles]:entries).filter(t=>t.gpuTile!==undefined&&prior.has(t.gpuTile))
-  const current=entries.filter(t=>t.gpuTile!==undefined&&shown.has(t.gpuTile))
+  const entries: readonly (RasterTile & {gpuTile?:number})[] = Array.isArray(tiles) ? tiles : [...tiles]
+  const prior = new Set(previous.ids), shown = new Set(next.ids)
+  const priorSource: readonly (RasterTile & {gpuTile?:number})[] = previousTiles ? (Array.isArray(previousTiles) ? previousTiles : [...previousTiles]) : entries
+  const former: (RasterTile & {gpuTile?:number})[] = []
+  for (let i = 0; i < priorSource.length; i++) {
+    const t = priorSource[i]
+    if (t.gpuTile !== undefined && prior.has(t.gpuTile)) former.push(t)
+  }
+  const current: (RasterTile & {gpuTile?:number})[] = []
+  for (let i = 0; i < entries.length; i++) {
+    const t = entries[i]
+    if (t.gpuTile !== undefined && shown.has(t.gpuTile)) current.push(t)
+  }
   if(next.zoomUnderlay)return zoomUnderlayImproves(previous,current,target.view,target,former,pictureDensity)
   if(previous.ids.some(id=>!former.some(t=>t.gpuTile===id)))return false
-  const same=(a:typeof entries[number],b:typeof entries[number])=>a.gpuTile===b.gpuTile&&a.key===b.key
+  const same=(a:RasterTile & {gpuTile?:number},b:RasterTile & {gpuTile?:number})=>a.gpuTile===b.gpuTile&&a.key===b.key
   if(former.some(t=>!current.some(c=>same(c,t))&&sourceTileBringsDetail(t,target.view,target,current)))return false
   // A projected frame's camera can already be finer than the texels it
   // displays. Compare against its actual retained tiles at this location.
@@ -64,7 +74,12 @@ export function coveredSourceDetail<T extends RasterTile & {used: number}>(
   cached: Iterable<T>, target: {view: CanvasCamera; width: number; height: number}, previous: RasterTile[], wholeTier=false,
 ): T[] | undefined {
   const {view,width,height}=target
-  const visible=[...cached].filter(tile=>tileIntersectsView(tile,view,target)).sort((a,b)=>a.zoom-b.zoom||a.used-b.used)
+  const visible: T[] = []
+  for (const tile of cached) {
+    if (tileIntersectsView(tile, view, target)) visible.push(tile)
+  }
+  if (!visible.length) return
+  if (visible.length > 1) visible.sort((a,b)=>a.zoom-b.zoom||a.used-b.used)
   const world={x:-view.x/view.zoom,y:-view.y/view.zoom,width:width/view.zoom,height:height/view.zoom}
   if(wholeTier){
     const tier=completeSourceTier(visible,world)
@@ -96,7 +111,10 @@ function completeSourceTier<T extends RasterTile>(tiles:T[],world:{x:number;y:nu
 export function retainedZoomOut<T extends RasterTile & {used:number}>(cache:Iterable<T>,view:CanvasCamera,
   size:{width:number;height:number}, dpr:number,wholeTier=false):T[]|undefined {
   const scale=view.zoom*dpr
-  const visible=[...cache].filter(t=>t.zoom>=scale&&tileIntersectsView(t,view,size))
+  const visible: T[] = []
+  for (const t of cache) {
+    if (t.zoom >= scale && tileIntersectsView(t, view, size)) visible.push(t)
+  }
   if(!visible.length)return
   const bounds={x:-view.x/view.zoom,y:-view.y/view.zoom,width:size.width/view.zoom,height:size.height/view.zoom}
   if(wholeTier)return completeSourceTier(visible,bounds)
@@ -115,33 +133,66 @@ export function retainedSourceReturn<T extends RasterTile & {used:number}>(cache
 }
 
 export function sourceTileBringsDetail(tile:RasterTile,view:CanvasCamera,size:{width:number;height:number},resident:Iterable<RasterTile>){
-  const box=(t:RasterTile)=>{
-    const g=t.gutter??1,x=(t.x+g-(t.phaseX??0))/t.zoom,y=(t.y+g-(t.phaseY??0))/t.zoom
-    return [x,y,x+(t.width-2*g)/t.zoom,y+(t.height-2*g)/t.zoom]
-  }
-  const b=box(tile),x=Math.max(b[0],-view.x/view.zoom),y=Math.max(b[1],-view.y/view.zoom),
-    right=Math.min(b[2],(size.width-view.x)/view.zoom),bottom=Math.min(b[3],(size.height-view.y)/view.zoom)
+  const g=tile.gutter??1,tileInv=1/tile.zoom
+  const bx=(tile.x+g-(tile.phaseX??0))*tileInv,by=(tile.y+g-(tile.phaseY??0))*tileInv
+  const viewInv=1/view.zoom
+  const x=Math.max(bx,-view.x*viewInv),y=Math.max(by,-view.y*viewInv)
+  const right=Math.min(bx+(tile.width-2*g)*tileInv,(size.width-view.x)*viewInv)
+  const bottom=Math.min(by+(tile.height-2*g)*tileInv,(size.height-view.y)*viewInv)
   if(right<=x||bottom<=y)return false
-  return !tilesCoverBounds([...resident],{x,y,width:right-x,height:bottom-y},tile.zoom)
+  const list: readonly RasterTile[] = Array.isArray(resident) ? resident : [...resident]
+  return !tilesCoverBounds(list,{x,y,width:right-x,height:bottom-y},tile.zoom)
 }
 
 /** A scheduling hint from already displayed source pixels. Sample the visible
- * material, so one tiny high-density tile cannot set the whole view's rung. */
+ * material, so one tiny high-density tile cannot set the whole view's rung.
+ * Zero-allocation 5-point probe matching the original (.2/.8/.5) lattice. */
 export function visibleSourceDensity(tiles:Iterable<RasterTile>, view:CanvasCamera, size:{width:number;height:number},
   bounds:{x:number;y:number;width:number;height:number}){
   const left=Math.max(bounds.x,-view.x/view.zoom),top=Math.max(bounds.y,-view.y/view.zoom)
   const right=Math.min(bounds.x+bounds.width,(size.width-view.x)/view.zoom)
   const bottom=Math.min(bounds.y+bounds.height,(size.height-view.y)/view.zoom)
   if(left>=right||top>=bottom)return 0
-  const samples=[[.2,.2],[.8,.2],[.5,.5],[.2,.8],[.8,.8]].map(([x,y])=>({x:left+(right-left)*x,y:top+(bottom-top)*y,scale:0}))
+  const spanX=right-left,spanY=bottom-top
+  const x0=left+spanX*.2,y0=top+spanY*.2
+  const x1=left+spanX*.8,y1=y0
+  const x2=left+spanX*.5,y2=top+spanY*.5
+  const x3=x0,y3=top+spanY*.8
+  const x4=x1,y4=y3
+  let s0=0,s1=0,s2=0,s3=0,s4=0
   for(const tile of tiles){
-    const g=tile.gutter??1
-    for(const point of samples){
-      const x=point.x*tile.zoom+(tile.phaseX??0),y=point.y*tile.zoom+(tile.phaseY??0)
-      if(x>=tile.x+g&&x<tile.x+tile.width-g&&y>=tile.y+g&&y<tile.y+tile.height-g)point.scale=Math.max(point.scale,tile.zoom)
-    }
+    const g=tile.gutter??1,z=tile.zoom,px=tile.phaseX??0,py=tile.phaseY??0
+    const minX=tile.x+g,maxX=tile.x+tile.width-g,minY=tile.y+g,maxY=tile.y+tile.height-g
+    let tx=x0*z+px,ty=y0*z+py
+    if(tx>=minX&&tx<maxX&&ty>=minY&&ty<maxY&&z>s0)s0=z
+    tx=x1*z+px;ty=y1*z+py
+    if(tx>=minX&&tx<maxX&&ty>=minY&&ty<maxY&&z>s1)s1=z
+    tx=x2*z+px;ty=y2*z+py
+    if(tx>=minX&&tx<maxX&&ty>=minY&&ty<maxY&&z>s2)s2=z
+    tx=x3*z+px;ty=y3*z+py
+    if(tx>=minX&&tx<maxX&&ty>=minY&&ty<maxY&&z>s3)s3=z
+    tx=x4*z+px;ty=y4*z+py
+    if(tx>=minX&&tx<maxX&&ty>=minY&&ty<maxY&&z>s4)s4=z
   }
-  return Math.min(...samples.map(p=>p.scale))
+  let m=s0
+  if(s1<m)m=s1
+  if(s2<m)m=s2
+  if(s3<m)m=s3
+  if(s4<m)m=s4
+  return m
+}
+
+let idleScratchCapacity=0
+let idleHoriz=new Uint8Array(0)
+let idleDistSq=new Float64Array(0)
+const idleOrder:number[]=[]
+const byIdlePriority=(a:number,b:number)=>idleHoriz[b]-idleHoriz[a]||idleDistSq[a]-idleDistSq[b]||a-b
+
+function reserveIdleScratch(required:number){
+  const capacity=Math.max(required,idleScratchCapacity*2,64)
+  idleHoriz=new Uint8Array(capacity)
+  idleDistSq=new Float64Array(capacity)
+  idleScratchCapacity=capacity
 }
 
 /** Source-revision-owned demand. Required coverage and optional warm pixels
@@ -156,6 +207,8 @@ export class SourceViewportPlanner {
   private inwardRung=0
   private coverageRetry?:{view:CanvasCamera;ratio:number;width:number;height:number}
   private direction?:{previous:CanvasCamera;view:CanvasCamera}
+  private readonly panVelocity=new PanVelocityPredictor()
+  private momentum?:PanMomentum
   private accepted?:{view:CanvasCamera;dpr:number;raster:ReturnType<typeof canvasRasterPlan>}
   private readonly bandGrids=new Map<string,MaterialBandGrid>()
   private minifiedWindow?:{scale:number;phase:{x:number;y:number};rect:Rect}
@@ -201,11 +254,21 @@ export class SourceViewportPlanner {
         this.zoomFocus={x:(this.previous.x-view.x)/delta,y:(this.previous.y-view.y)/delta}
       }
       this.direction=this.previous.zoom===view.zoom?{previous:this.previous,view:{...view}}:undefined
+      this.momentum=this.panVelocity.sample(view)
+    } else if(!this.previous) {
+      this.momentum=this.panVelocity.sample(view)
     }
     this.previous={...view}
-    const key=[view.x,view.y,view.zoom,dpr,width,height,Number(moving),Number(this.zoomingOut),ceiling??0,Number(continuousZoom),window?.x??0,window?.y??0,window?.width??width,window?.height??height]
     const slot=moving?1:0,previous=this.demands[slot]
-    if(previous?.key.every((v,i)=>Object.is(v,key[i])))return previous.value
+    const k0=view.x,k1=view.y,k2=view.zoom,k3=dpr,k4=width,k5=height,k6=Number(moving),k7=Number(this.zoomingOut),
+      k8=ceiling??0,k9=Number(continuousZoom),k10=window?.x??0,k11=window?.y??0,k12=window?.width??width,k13=window?.height??height
+    if(previous){
+      const pk=previous.key
+      if(Object.is(pk[0],k0)&&Object.is(pk[1],k1)&&Object.is(pk[2],k2)&&Object.is(pk[3],k3)&&Object.is(pk[4],k4)&&
+         Object.is(pk[5],k5)&&Object.is(pk[6],k6)&&Object.is(pk[7],k7)&&Object.is(pk[8],k8)&&Object.is(pk[9],k9)&&
+         Object.is(pk[10],k10)&&Object.is(pk[11],k11)&&Object.is(pk[12],k12)&&Object.is(pk[13],k13))return previous.value
+    }
+    const key=[k0,k1,k2,k3,k4,k5,k6,k7,k8,k9,k10,k11,k12,k13]
     const value=this.compute(view,dpr,width,height,moving,ceiling,continuousZoom,window)
     this.demands[slot]={key,value};return value
   }
@@ -327,24 +390,50 @@ export class SourceViewportPlanner {
       rim=neighbours?neighbours.filter(t=>!keys.has(t.key)).map(t=>({...rekey(t),prefetch:true})):[]
     }
     const directional=this.direction?.view.zoom===view.zoom
-      ?panPrefetch(rim,this.direction.previous,this.direction.view,bounds,SOURCE_PREFETCH_BUDGET):[]
+      ?panPrefetch(rim,this.direction.previous,this.direction.view,bounds,SOURCE_PREFETCH_BUDGET,this.momentum):[]
     // Directionless idle frames warm both horizontal neighbours first. No
     // enlargement of the viewport plan, raster batch or GPU working budget.
-    const horizontal=(tile:RasterTile)=>{
-      const y=(tile.y+(tile.gutter??1)-(tile.phaseY??0))/tile.zoom
-      const bottom=(tile.y+tile.height-(tile.gutter??1)-(tile.phaseY??0))/tile.zoom
-      return y<bounds.y+bounds.height && bottom>bounds.y
+    let candidates:RasterTile[]
+    if(this.material&&!this.direction){
+      candidates=[]
+    } else if(directional.length){
+      candidates=directional
+    } else {
+      const count=rim.length
+      if(count>idleScratchCapacity)reserveIdleScratch(count)
+      const boundsBottom=bounds.y+bounds.height
+      const centerX=(bounds.x+bounds.width/2)*raster.scale
+      const centerY=(bounds.y+bounds.height/2)*raster.scale
+      for(let i=0;i<count;i++){
+        const tile=rim[i]
+        const g=tile.gutter??1,py=tile.phaseY??0
+        const ty=(tile.y+g-py)/tile.zoom
+        const tb=(tile.y+tile.height-g-py)/tile.zoom
+        idleHoriz[i]=ty<boundsBottom && tb>bounds.y ? 1 : 0
+        const dx=tile.x+tile.width*0.5-centerX,dy=tile.y+tile.height*0.5-centerY
+        idleDistSq[i]=dx*dx+dy*dy
+        idleOrder[i]=i
+      }
+      idleOrder.length=count
+      if(count>1)idleOrder.sort(byIdlePriority)
+      candidates=[]
+      for(let i=0;i<count;i++)candidates.push(rim[idleOrder[i]])
     }
-    const center={x:(bounds.x+bounds.width/2)*raster.scale,y:(bounds.y+bounds.height/2)*raster.scale}
-    const idle=rim.slice().sort((a,b)=>Number(horizontal(b))-Number(horizontal(a)) ||
-      Math.hypot(a.x+a.width/2-center.x,a.y+a.height/2-center.y)-Math.hypot(b.x+b.width/2-center.x,b.y+b.height/2-center.y))
     let bytes=0
-    const prefetch=(this.material&&!this.direction?[]:directional.length?directional:idle).filter(tile=>{
+    const prefetch:RasterTile[]=[]
+    for(let i=0;i<candidates.length;i++){
+      const tile=candidates[i]
       const cost=tile.width*tile.height*4
-      if(bytes+cost>SOURCE_PREFETCH_BUDGET.bytes)return false
-      bytes+=cost;return true
-    }).slice(0,SOURCE_PREFETCH_BUDGET.tiles)
-    return {ratio,raster,tiles,keys:new Set(tiles.map(tile=>tile.key)),prefetch,prefetchKeys:new Set(prefetch.map(tile=>tile.key)),
+      if(bytes+cost>SOURCE_PREFETCH_BUDGET.bytes)continue
+      bytes+=cost
+      prefetch.push(tile)
+      if(prefetch.length>=SOURCE_PREFETCH_BUDGET.tiles)break
+    }
+    const tileKeys=new Set<string>()
+    for(let i=0;i<tiles.length;i++)tileKeys.add(tiles[i].key)
+    const prefetchKeys=new Set<string>()
+    for(let i=0;i<prefetch.length;i++)prefetchKeys.add(prefetch[i].key)
+    return {ratio,raster,tiles,keys:tileKeys,prefetch,prefetchKeys,
       exact:canvasRasterPhaseMatches(view,ratio,raster.scale,raster.phase)}
   }
 }

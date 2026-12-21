@@ -3,7 +3,7 @@ import {compositeDrawPlan} from './composite-draw-plan'
 import { opaquePageClear } from '../../color'
 import { anchorPlacementBox, measureAnchors } from '../../canvas-measurements'
 import { overlayVertices, translateOverlay } from './canvas-overlay'
-import { opaqueByteClear, residentFrameMessage, residentFrameSignature } from './resident-frame'
+import { opaqueByteClear, residentFrameMessage, residentFrameSignature, sameResidentFrame } from './resident-frame'
 import type { ResidentFrame } from './resident-presenter'
 afterEach(()=>vi.unstubAllEnvs())
 test('absolute layer renaming preserves the actual painter and clipping plan, but changed order never reuses it',()=>{
@@ -164,4 +164,48 @@ test('Sketch outlines and neutral handles survive the display-worker handoff and
   expect(moved.overlay?.selection?.corners[0]).toEqual({ x: 17, y: 21 })
   expect(colors(moved)).toEqual(colors(sketch))
   expect(residentFrameSignature(sketch)).not.toBe(residentFrameSignature(figma))
+})
+
+test('sameResidentFrame matches residentFrameSignature across camera, items, canonical layers, and overlays', () => {
+  vi.stubEnv('VITE_DESIGN_CANONICAL_COMPOSITE_ORDER', '1')
+  const base: ResidentFrame = {
+    presentationId: 'p1',
+    diagnosticSequence: 1,
+    view: { x: 12.5, y: -4.25, zoom: 2 },
+    width: 320,
+    height: 180,
+    dpr: 2,
+    panGesture: true,
+    allowBackground: true,
+    backgroundLinear: [1, 1, 1, 1],
+    pageBackground: [1, 1, 1, 1],
+    overlay: {
+      pixelGrid: false,
+      selection: { corners: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }], handles: true, owners: ['a'] },
+    },
+    items: [
+      { active: true, layer: 2, blend: false, gutter: 1, tile: { key: 't0', serial: 1, gpuTile: 1, x: 0, y: 0, width: 64, height: 64, zoom: 1 } },
+      { active: false, layer: 99, blend: false, gutter: 0, tile: { key: 'inactive', serial: 2, gpuTile: 2, x: 0, y: 0, width: 64, height: 64, zoom: 1 } },
+      { active: true, layer: 5, blend: true, gutter: 0, tile: { key: 't1', serial: 3, gpuTile: 3, x: 64, y: 0, width: 64, height: 64, zoom: 1 } },
+    ],
+  }
+  const cases: ResidentFrame[] = [
+    { ...base, diagnosticSequence: 999 },
+    { ...base, items: [base.items[0]!, base.items[2]!] }, // inactive tile dropped
+    { ...base, items: base.items.map(item => ({ ...item, layer: item.layer === 2 ? 10 : item.layer === 5 ? 20 : 99 })) }, // rank-preserving rename
+    { ...base, items: base.items.map(item => ({ ...item, layer: item.layer === 2 ? 20 : item.layer === 5 ? 10 : 99 })) }, // rank flip
+    { ...base, view: { ...base.view, x: 13 } },
+    { ...base, presentationId: 'p2' },
+    { ...base, zoomUnderlay: true },
+    { ...base, input: { sequence: 2, at: 10, owner: 'drag', guides: [{ axis: 'x', position: 4, start: 0, end: 10 }] } },
+    { ...base, overlay: { pixelGrid: true } },
+    { ...base, pageBackground: [0.5, 0.5, 0.5, 1] },
+  ]
+  for (const variant of cases) {
+    expect(sameResidentFrame(base, variant)).toBe(residentFrameSignature(base) === residentFrameSignature(variant))
+    expect(sameResidentFrame(variant, base)).toBe(residentFrameSignature(variant) === residentFrameSignature(base))
+  }
+  expect(sameResidentFrame(base, { ...base, diagnosticSequence: 42 })).toBe(true)
+  expect(sameResidentFrame(base, cases[2]!)).toBe(true)
+  expect(sameResidentFrame(base, cases[3]!)).toBe(false)
 })

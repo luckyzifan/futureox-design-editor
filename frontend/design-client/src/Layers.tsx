@@ -12,6 +12,7 @@ import { layerExpanded, LayerRowsCache, loweredLayerName, relatedLayerRows, visi
 import { layerFlowOrder } from './layer-order'
 import { maskCropBySibling } from './mask-crop'
 import { CanvasContextMenu } from './CanvasContextMenu'
+import { ActionContextMenu } from './ActionContextMenu'
 import { PageList, type PageLinkResolver } from './PageList'
 import { usePageNameDialog } from './PageNameDialog'
 import { AssetsPanel } from './AssetsPanel'
@@ -281,10 +282,17 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     let byLayout: LayerDisclosures['byLayout'] | undefined
     if (saved && saved.document === s.doc.id && saved.session === renderSession) byLayout = saved.byLayout
     else if (restoreDocument && saved?.document !== s.doc.id) byLayout = saved?.documents?.get(s.doc.id)
+    const base = byLayout ? pruneDisclosures(s.doc, byLayout) : emptyDisclosures()
+    const figmaEditor = editor.layerDisclosureOverrides('figma')
+    const sketchEditor = editor.layerDisclosureOverrides('sketch')
+    const merged: LayerDisclosures['byLayout'] = {
+      figma: figmaEditor.size ? new Map([...base.figma, ...figmaEditor]) : base.figma,
+      sketch: sketchEditor.size ? new Map([...base.sketch, ...sketchEditor]) : base.sketch,
+    }
     return {
       session: renderSession,
       document: s.doc.id,
-      byLayout: byLayout ? pruneDisclosures(s.doc, byLayout) : emptyDisclosures(),
+      byLayout: merged,
     }
   }
   const [disclosureState, setDisclosureState] = useState<DisclosureState>(() => readDisclosure())
@@ -298,6 +306,22 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       return next === owner.byLayout ? owner : { ...owner, byLayout: next }
     })
   }
+  useEffect(() => editor.subscribeLayerDisclosures(() => {
+    const figmaOverrides = editor.layerDisclosureOverrides('figma')
+    const sketchOverrides = editor.layerDisclosureOverrides('sketch')
+    setDisclosureState(current => {
+      const owner = current.document === s.doc.id && current.session === renderSession
+        ? current
+        : readDisclosure(current.document !== s.doc.id)
+      const sameMap = (a: ReadonlyMap<string, boolean>, b: ReadonlyMap<string, boolean>) => {
+        if (a.size !== b.size) return false
+        for (const [k, v] of a) if (b.get(k) !== v) return false
+        return true
+      }
+      if (sameMap(owner.byLayout.figma, figmaOverrides) && sameMap(owner.byLayout.sketch, sketchOverrides)) return owner
+      return { ...owner, byLayout: { figma: figmaOverrides, sketch: sketchOverrides } }
+    })
+  }), [editor, renderSession, s.doc.id])
   const [search, setSearch] = useState(''),
     [typeFilters, setTypeFilters] = useState<ReadonlySet<SketchLayerFilter>>(() => new Set()),
     [scroll, setScroll] = useState(0),
@@ -312,7 +336,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const [revealSerial, setRevealSerial] = useState(0)
   const expansion = useMemo(() => ({ rootFramesOpen: uiMode === 'sketch', overrides: disclosure[uiMode] }), [disclosure, uiMode])
   const rowHeight = uiMode === 'sketch' ? 25 : 32
-  const maskCrops = useMemo(() => uiMode === 'figma' ? maskCropBySibling(s.doc) : undefined, [uiMode, s.doc])
+  const maskCrops = useMemo(() => uiMode === 'figma' ? maskCropBySibling(s.doc, s.page) : undefined, [uiMode, s.doc, s.page])
   const setLayerExpanded = (id: string, expanded: boolean, includeDescendants = false) => {
     const ids = includeDescendants ? visibleLayerBranch(s.doc, id) : [id]
     updateDisclosure(old => {
@@ -333,6 +357,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     })
   }
   const [context, setContext] = useState<{ x: number; y: number; id: string } | null>(null)
+  const [emptyContext, setEmptyContext] = useState<{ x: number; y: number } | null>(null)
   const [focused, setFocused] = useState<string | null>(null)
   const [drop, setDrop] = useState<{ id: string | null; position: LayerDropPosition } | null>(null)
   const [dragRow, setDragRow] = useState<string | null>(null)
@@ -343,6 +368,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const selectionAnchor = useRef<string | null>(null)
   // Canvas clicks do not pass through choose(). Adopt their landing layer as
   // the range anchor so a later layer-list Shift-click starts from it.
+  useEffect(() => {
+    setContext(null)
+    setEmptyContext(null)
+  }, [s.page, editor.sessionGeneration])
   useEffect(() => {
     if (!s.selection.length) { selectionAnchor.current = null; return }
     if (!selectionAnchor.current || !s.selection.includes(selectionAnchor.current))
@@ -669,6 +698,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       ? current : readDisclosure(current.document !== s.doc.id))
   }, [editor, renderSession, s.doc.id])
   useEffect(() => {
+    if (disclosureState.document !== s.doc.id || disclosureState.session !== renderSession) return
+    editor.syncLayerDisclosures(disclosureState.byLayout)
+  }, [editor, disclosureState, renderSession, s.doc.id])
+  useEffect(() => {
     if (!rememberDisclosures) return
     if (disclosureState.document !== s.doc.id || disclosureState.session !== renderSession) return
     const saved = rememberDisclosures.current
@@ -702,7 +735,32 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     }
   }, [findGeneration, uiMode, tab, editor, onSection])
   useEffect(() => {
-    if (uiMode !== 'sketch') return
+    const perform = (action: SketchLayerAction) => {
+      if (editor.state.busy || editor.interactionActive ||
+          (action === 'sketch-reveal-layer' && !editor.state.selection.length)) return
+      if (action === 'sketch-collapse-layers') {
+        collapseAllLayers()
+        return
+      }
+      if (uiMode !== 'sketch') return
+      flushSync(() => openSketchSidebar?.())
+      if (action === 'sketch-focus-layers') setRelatedOnly(value => !value)
+      else if (action === 'sketch-reveal-layer') {
+        setSearch('')
+        setTypeFilters(new Set())
+        setRevealSerial(value => value + 1)
+        if (document.activeElement === searchField.current) searchField.current?.blur()
+      } else {
+        searchField.current?.focus({ preventScroll: true })
+        searchField.current?.select()
+      }
+    }
+    if (sketchLayersAction) sketchLayersAction.current = perform
+    if (uiMode !== 'sketch') {
+      return () => {
+        if (sketchLayersAction) sketchLayersAction.current = undefined
+      }
+    }
     const shortcut = (event: KeyboardEvent) => {
       if (document.querySelector('.editor-shell[data-sketch-assets]')) return
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
@@ -716,23 +774,6 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       event.stopPropagation()
       perform(focusList ? 'sketch-focus-layers' : revealSelection ? 'sketch-reveal-layer' : 'sketch-find-layer')
     }
-    const perform = (action: SketchLayerAction) => {
-      if (editor.state.busy || editor.interactionActive ||
-          (action === 'sketch-reveal-layer' && !editor.state.selection.length)) return
-      flushSync(() => openSketchSidebar?.())
-      if (action === 'sketch-focus-layers') setRelatedOnly(value => !value)
-      else if (action === 'sketch-collapse-layers') collapseAllLayers()
-      else if (action === 'sketch-reveal-layer') {
-        setSearch('')
-        setTypeFilters(new Set())
-        setRevealSerial(value => value + 1)
-        if (document.activeElement === searchField.current) searchField.current?.blur()
-      } else {
-        searchField.current?.focus({ preventScroll: true })
-        searchField.current?.select()
-      }
-    }
-    if (sketchLayersAction) sketchLayersAction.current = perform
     window.addEventListener('keydown', shortcut, true)
     return () => {
       if (sketchLayersAction) sketchLayersAction.current = undefined
@@ -1145,6 +1186,37 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     for (const id of s.doc.pages.find(page => page.id === s.page)?.children || []) next.set(id, false)
     updateDisclosure(old => ({ ...old, [uiMode]: next }))
   }
+  function expandAllLayers() {
+    const next = new Map<string, boolean>()
+    const stack = [...(s.doc.pages.find(page => page.id === s.page)?.children || [])]
+    while (stack.length) {
+      const id = stack.pop()!
+      const item = s.doc.nodes[id]
+      if (!item || !item.children.length) continue
+      next.set(id, true)
+      for (const childId of item.children) stack.push(childId)
+    }
+    updateDisclosure(old => ({ ...old, [uiMode]: next }))
+  }
+  function collapseOtherLayers(keepId: string) {
+    const parents = editor.parentMap(s.doc)
+    const keepAncestors = new Set<string>([keepId])
+    for (let cur = parents.get(keepId); cur && s.doc.nodes[cur]; cur = parents.get(cur)) keepAncestors.add(cur)
+    const next = new Map<string, boolean>()
+    const stack = [...(s.doc.pages.find(page => page.id === s.page)?.children || [])]
+    while (stack.length) {
+      const id = stack.pop()!
+      const item = s.doc.nodes[id]
+      if (!item || !item.children.length) continue
+      if (keepAncestors.has(id)) {
+        next.set(id, true)
+        for (const childId of item.children) stack.push(childId)
+      } else {
+        next.set(id, false)
+      }
+    }
+    updateDisclosure(old => ({ ...old, [uiMode]: next }))
+  }
   const collapseLayers = useRef(collapseAllLayers)
   collapseLayers.current = collapseAllLayers
   useEffect(() => {
@@ -1320,6 +1392,15 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           selectionAnchor.current = null
           editor.clearSelection()
         }}
+        onContextMenu={(event) => {
+          const target = event.target as Element | null
+          if (target?.closest('[role="treeitem"], input, textarea, [contenteditable]')) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (devMode || !commitPendingEdits(editor) || editor.interactionActive || editor.state.busy) return
+          setContext(null)
+          setEmptyContext({ x: event.clientX, y: event.clientY })
+        }}
         onPointerMove={event => { if (sweep.current) moveSweepAt(event.pointerId, event.clientX, event.clientY, event.nativeEvent); else moveLayerPointer(event) }}
         onPointerUp={event => { if (sweep.current) endSweepAt(event.pointerId, event.clientX, event.clientY); else endLayerPointer(event) }}
         onPointerCancel={() => { cancelSweep(); cancelPointerDrag() }}
@@ -1452,7 +1533,6 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 aria-description={sketchSet ? (locale==='en'?'Variant Set':'变体集') : uiMode==='sketch' && n.sketchTemplate
                   ? (n.graphic ? (locale==='en'?'Graphic Template':'图形模板') : (locale==='en'?'Frame Template':'画框模板')) : undefined}
                 data-layer-id={id}
-                draggable={uiMode === 'sketch' && !devMode && !renaming && (optionActive || !!n.exportSettings?.length)}
                 onPointerDown={event => {
                   if (devMode || event.button !== 0 || (event.target as Element).closest('button,input,textarea,select,[data-layer-drag-export]') || renaming || !commitPendingEdits(editor) || editor.interactionActive) return
                   if (uiMode === 'sketch' && event.altKey) return
@@ -1535,6 +1615,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   event.preventDefault(); event.stopPropagation()
                   if (devMode || !commitPendingEdits(editor) || editor.interactionActive) return
                   if (!editor.state.selection.includes(id)) editor.select([id])
+                  setEmptyContext(null)
                   setContext({ x: event.clientX, y: event.clientY, id })
                 }}
               >
@@ -1712,7 +1793,30 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       </div>}
       {context && s.doc.nodes[context.id] && <CanvasContextMenu editor={editor} x={context.x} y={context.y}
         origin="layers" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)}
-        onCollapseLayers={collapseAllLayers} />}
+        onCollapseLayers={collapseAllLayers}
+        onExpandAllLayers={expandAllLayers}
+        onCollapseOtherLayers={() => collapseOtherLayers(context.id)} />}
+      {emptyContext && <ActionContextMenu className="layers-empty-menu" point={emptyContext}
+        label={locale === 'en' ? 'Layers panel' : '图层面板'} onClose={() => setEmptyContext(null)}>
+        <button type="button" role="menuitem" data-menu-command="paste" disabled={s.busy || editor.interactionActive}
+          onClick={() => { setEmptyContext(null); void dispatchEditorCommand(editor, 'paste') }}>
+          {locale === 'en' ? 'Paste' : '粘贴'}
+        </button>
+        <button type="button" role="menuitem" data-menu-command="select-all"
+          disabled={s.busy || editor.interactionActive || !(s.doc.pages.find(p => p.id === s.page)?.children.length)}
+          onClick={() => { setEmptyContext(null); void dispatchEditorCommand(editor, 'select-all') }}>
+          {locale === 'en' ? 'Select all' : '全选'}
+        </button>
+        <div role="separator" />
+        <button type="button" role="menuitem" data-menu-command="expand-all-layers"
+          onClick={() => { setEmptyContext(null); expandAllLayers() }}>
+          {locale === 'en' ? 'Expand all' : '展开全部'}
+        </button>
+        <button type="button" role="menuitem" data-menu-command="collapse-all-layers"
+          onClick={() => { setEmptyContext(null); collapseAllLayers() }}>
+          {locale === 'en' ? 'Collapse all' : '折叠全部'}
+        </button>
+      </ActionContextMenu>}
     </aside>
   )
 }

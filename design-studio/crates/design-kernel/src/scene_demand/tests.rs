@@ -108,7 +108,11 @@ fn indexed_viewport_matches_the_linear_certificate_in_painter_order() {
     roots.extend(["a".into(), "b".into(), "c".into()]);
     source.nodes.get_mut("stage").unwrap().children = roots;
     let f = Fixture::new(source);
-    let index = f.catalog.root_index.as_ref().expect("page must build the root index");
+    let index = f
+        .catalog
+        .root_index
+        .as_ref()
+        .expect("page must build the root index");
     let cancel = AtomicBool::new(false);
     for camera in [
         Transform::default(),
@@ -116,21 +120,36 @@ fn indexed_viewport_matches_the_linear_certificate_in_painter_order() {
         Transform([0.03125, 0., 0., 0.03125, -120.25, -0.75]),
     ] {
         let guard = Rect::new(-1, -2, 64, 64);
-        let expected: Vec<_> = f.catalog.roots.iter()
+        let expected: Vec<_> = f
+            .catalog
+            .roots
+            .iter()
             .filter(|(id, _)| !f.catalog.support.culls(id, camera, guard))
-            .map(|(id, _)| id.clone()).collect();
+            .map(|(id, _)| id.clone())
+            .collect();
         let visible = f.catalog.viewport(camera, guard, &cancel).unwrap();
         assert_eq!(visible.visible, expected);
-        let compiled = f.catalog.viewport_for_compile(camera, guard, &cancel).unwrap();
+        let compiled = f
+            .catalog
+            .viewport_for_compile(camera, guard, &cancel)
+            .unwrap();
         assert_eq!(compiled.visible, expected);
     }
     let visits = std::cell::Cell::new(0);
-    let ranks = index.visible(&f.catalog.support, |rank| {
-        visits.set(visits.get() + 1);
-        &f.catalog.roots[rank].0
-    }, Transform::default(), Rect::new(0, 0, 64, 64), || Ok(())).unwrap();
+    let ranks = index
+        .visible_with_observer(
+            &f.catalog.support,
+            Transform::default(),
+            Rect::new(0, 0, 64, 64),
+            || Ok(()),
+            |_rank| visits.set(visits.get() + 1),
+        )
+        .unwrap();
     assert_eq!(ranks, [255, 256], "x=0 roots in original order");
-    assert!(visits.get() < f.catalog.roots.len() / 4, "reject out-of-view branches");
+    assert!(
+        visits.get() < f.catalog.roots.len() / 4,
+        "reject out-of-view branches"
+    );
 }
 #[test]
 fn backdrop_acquires_preceding_painter_inputs_but_not_later_roots() {
@@ -183,7 +202,8 @@ fn components_and_connectors_promote_dependencies_to_whole_owning_units() {
         children: vec!["b".into()],
         background: "#ffffff".into(),
         guides: vec![],
-     variable_modes: Default::default() });
+        variable_modes: Default::default(),
+    });
     let f = Fixture::new(d);
     let loaded = f.load(&["a"]);
     assert!(matches!(loaded.lookup("b"), Lookup::Loaded(_)));
@@ -327,7 +347,10 @@ fn complete_topology_viewport_and_dependency_acquisition_matches_source() {
     };
     let doc: Document = serde_json::from_reader(BufReader::new(&mut input)).unwrap();
     assert_eq!(
-        (input.hash.finalize()).iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        (input.hash.finalize())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
         "e1678121c271d815b218cd21c233f9c584dcce3d2246d13870ae4801bee6548e"
     );
     assert_eq!(doc.nodes.len(), 124447);
@@ -336,7 +359,10 @@ fn complete_topology_viewport_and_dependency_acquisition_matches_source() {
     let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../frontend/design-client/public/fonts/NotoSansSC.ttf");
     let font = fs::read(font_path).unwrap();
-    let font_hash = (Sha256::digest(&font)).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let font_hash = (Sha256::digest(&font))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     let mut fonts = Fonts::new();
     fonts.load(&font).unwrap();
     eprintln!("topology: verified input; writing store and building resolved catalog");

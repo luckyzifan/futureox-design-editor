@@ -5,6 +5,7 @@ type Listener = () => void
 const listeners = new Set<Listener>()
 let generation = 0
 let refocus = 0
+let requestedMode: 'find' | 'replace' = 'find'
 let returnFocus: HTMLElement | null = null
 
 function emit() {
@@ -30,8 +31,13 @@ export function layerFindReturnTarget() {
   return returnFocus
 }
 
-export function requestLayerFind(focus?: EventTarget | null) {
+export function layerFindMode(): 'find' | 'replace' {
+  return requestedMode
+}
+
+export function requestLayerFind(focus?: EventTarget | null, mode: 'find' | 'replace' = 'find') {
   const element = focusableHtmlElement(focus) ?? (typeof document === 'undefined' ? null : focusableHtmlElement(document.activeElement))
+  requestedMode = mode
   if (generation === 0) {
     returnFocus = element
     generation += 1

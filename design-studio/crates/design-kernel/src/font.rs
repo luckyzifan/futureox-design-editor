@@ -7,28 +7,34 @@ use crate::{
     scene::Node,
 };
 use base64::Engine as _;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, RwLock},
 };
 use unicode_segmentation::UnicodeSegmentation;
 mod fallback;
-mod pretty_wrap;
-pub mod sfnt;
 pub(crate) use crate::text_model::validate_node_with_color;
 pub use crate::text_model::{
     FontResource, SKETCH_UI_DISPLAY_ID, SKETCH_UI_TEXT_ID, SketchSourceNames, TextCase,
     TextParagraph, TextRun, TextStyle, TextVariation, valid_run_variations, validate_node,
 };
 use crate::text_model::{TextMetrics, TextSize, sketch_source_names_by_node, valid_font_id};
-#[cfg(not(target_arch = "wasm32"))]
-use sfnt::checked_face_name;
-pub use sfnt::face_name_value;
+pub use futureox_design_text::sfnt;
+pub(crate) use futureox_design_text::sfnt::compact_font_name;
+use futureox_design_text::sfnt::face_name_key_set;
+
+fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
+    let bytes = data.get(offset..offset + 2)?;
+    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
+pub use futureox_design_text::sfnt::face_name_value;
+use futureox_design_text::wrap::{balanced_wrap_width, greedy_wrap_ranges};
 
 /// Parse OpenType `fvar` axes and named instances from a TTF/OTF font buffer.
 pub fn font_variation_axes(bytes: &[u8]) -> Result<serde_json::Value, String> {
@@ -302,38 +308,6 @@ fn parse_hex_digest(value: &str) -> Option<[u8; 32]> {
     futureox_design_foundation::hex::decode_exact::<32>(value)
 }
 
-/// Normalize family and style names for portable font matching.
-pub(crate) fn compact_font_name(value: &str) -> String {
-    value
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '_' | '-' | '\u{00a0}'))
-        .flat_map(|c| c.to_lowercase())
-        .collect()
-}
-
-fn face_name_key_set(
-    family: Option<String>,
-    style: Option<String>,
-    postscript: Option<String>,
-) -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
-    for name in family.iter().chain(postscript.iter()) {
-        let key = compact_font_name(name);
-        if !key.is_empty() {
-            keys.insert(key);
-        }
-    }
-    if let (Some(family), Some(style)) = (&family, &style) {
-        for separator in [" ", ""] {
-            let key = compact_font_name(&format!("{family}{separator}{style}"));
-            if !key.is_empty() {
-                keys.insert(key);
-            }
-        }
-    }
-    keys
-}
-
 fn face_name_keys(face: &ttf_parser::Face<'_>) -> BTreeSet<String> {
     face_name_key_set(
         face_name_value(
@@ -351,157 +325,6 @@ fn face_name_keys(face: &ttf_parser::Face<'_>) -> BTreeSet<String> {
             ],
         ),
         face_name_value(face, &[ttf_parser::name_id::POST_SCRIPT_NAME]),
-    )
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct NameTableRecord {
-    language: u16,
-    name_id: u16,
-    unicode: Option<String>,
-    mac_roman: Option<String>,
-}
-
-fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
-    let bytes = data.get(offset..offset + 2)?;
-    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
-}
-
-/// Unicode names use the same platforms as ttf-parser 0.25 `Name::to_string`:
-/// Unicode, plus Windows symbol and BMP. An unpaired surrogate drops the
-/// whole record. An odd trailing byte is ignored.
-#[cfg(not(target_arch = "wasm32"))]
-fn unicode_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
-    let unicode = platform == 0 || (platform == 3 && (encoding == 0 || encoding == 1));
-    if !unicode {
-        return None;
-    }
-    let mut units = Vec::with_capacity(raw.len() / 2);
-    let mut index = 0;
-    while index + 1 < raw.len() {
-        units.push(u16::from_be_bytes([raw[index], raw[index + 1]]));
-        index += 2;
-    }
-    String::from_utf16(&units).ok()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn mac_roman_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
-    if platform != 1 || encoding != 0 || !raw.iter().all(|byte| matches!(*byte, b' '..=b'~')) {
-        return None;
-    }
-    checked_face_name(std::str::from_utf8(raw).ok()?).map(str::to_owned)
-}
-
-/// Records ttf-parser would yield. The first record it cannot parse ends the
-/// list, matching `NamesIter`.
-#[cfg(not(target_arch = "wasm32"))]
-fn name_table_records(table: &[u8]) -> Option<Vec<NameTableRecord>> {
-    let version = read_be_u16(table, 0)?;
-    let count = usize::from(read_be_u16(table, 2)?);
-    let storage_offset = usize::from(read_be_u16(table, 4)?);
-    let mut cursor = 6usize;
-    if version == 1 {
-        let languages = usize::from(read_be_u16(table, cursor)?);
-        cursor = cursor
-            .checked_add(2)?
-            .checked_add(languages.checked_mul(4)?)?;
-        if cursor > table.len() {
-            return None;
-        }
-    } else if version != 0 {
-        return None;
-    }
-    let records_end = cursor.checked_add(count.checked_mul(12)?)?;
-    if records_end > table.len() {
-        return None;
-    }
-    let storage_at = records_end.max(storage_offset);
-    if storage_at > table.len() {
-        return None;
-    }
-    let storage = &table[storage_at..];
-    let mut records = Vec::with_capacity(count);
-    for index in 0..count {
-        let at = cursor + index * 12;
-        let platform = read_be_u16(table, at)?;
-        if platform > 4 {
-            break;
-        }
-        let encoding = read_be_u16(table, at + 2)?;
-        let language = read_be_u16(table, at + 4)?;
-        let name_id = read_be_u16(table, at + 6)?;
-        let length = usize::from(read_be_u16(table, at + 8)?);
-        let offset = usize::from(read_be_u16(table, at + 10)?);
-        let Some(end) = offset.checked_add(length) else {
-            break;
-        };
-        let Some(raw) = storage.get(offset..end) else {
-            break;
-        };
-        records.push(NameTableRecord {
-            language,
-            name_id,
-            unicode: unicode_name_string(platform, encoding, raw),
-            mac_roman: mac_roman_name_string(platform, encoding, raw),
-        });
-    }
-    Some(records)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn pick_name_table_value(
-    records: &[NameTableRecord],
-    ids: &[u16],
-    mac_roman: bool,
-) -> Option<String> {
-    for id in ids {
-        let mut fallback = None;
-        for record in records.iter().filter(|record| record.name_id == *id) {
-            let text = if mac_roman {
-                record.mac_roman.as_deref()
-            } else {
-                record.unicode.as_deref().and_then(checked_face_name)
-            };
-            let Some(text) = text else { continue };
-            if (!mac_roman && record.language == 0x0409) || (mac_roman && record.language == 0) {
-                return Some(text.to_owned());
-            }
-            if fallback.is_none() {
-                fallback = Some(text.to_owned());
-            }
-        }
-        if let Some(fallback) = fallback {
-            return Some(fallback);
-        }
-    }
-    None
-}
-
-/// Family, style and PostScript keys from a raw `name` table. Used when the
-/// file name does not contain the Sketch source name. Must agree with
-/// `face_name_keys` for every face ttf-parser can open.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn name_keys_from_name_table(table: &[u8]) -> BTreeSet<String> {
-    let Some(records) = name_table_records(table) else {
-        return BTreeSet::new();
-    };
-    let family_ids = [
-        ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
-        ttf_parser::name_id::FAMILY,
-    ];
-    let style_ids = [
-        ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY,
-        ttf_parser::name_id::SUBFAMILY,
-    ];
-    let postscript_ids = [ttf_parser::name_id::POST_SCRIPT_NAME];
-    face_name_key_set(
-        pick_name_table_value(&records, &family_ids, false)
-            .or_else(|| pick_name_table_value(&records, &family_ids, true)),
-        pick_name_table_value(&records, &style_ids, false)
-            .or_else(|| pick_name_table_value(&records, &style_ids, true)),
-        pick_name_table_value(&records, &postscript_ids, false)
-            .or_else(|| pick_name_table_value(&records, &postscript_ids, true)),
     )
 }
 
@@ -601,9 +424,9 @@ struct PlatformFallbackSpec {
 // Internal shaping IDs cannot be stored as document font resources. The
 // locally installed typeface never joins the document's transferable fonts.
 #[cfg(not(target_arch = "wasm32"))]
-mod local_sources;
+pub(crate) use futureox_design_text::local_sources;
 #[cfg(not(target_arch = "wasm32"))]
-pub use local_sources::{
+pub use futureox_design_text::local_sources::{
     expand_windows_font_env, is_rooted_font_path, standard_system_font_roots,
     windows_font_directory, windows_user_font_directory,
 };
@@ -1104,15 +927,9 @@ impl Glyph {
             || self.ink_offset != Point::default()
     }
 }
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TextLine {
-    pub start: usize,
-    pub end: usize,
-    pub width: f64,
-    pub y: f64,
-    pub height: f64,
-}
+mod line;
+pub use line::TextLine;
+
 #[derive(Clone, Serialize)]
 pub struct TextLayout {
     pub spans: Vec<TextSpan>,
@@ -1159,6 +976,67 @@ fn capital_height(face: &futureox_design_text::ShapingFace) -> Option<i16> {
                 .map(|rect| rect.y_max)
         })
         .filter(|&height| height > 0)
+}
+
+/// Cap height in design pixels from OS/2 `sCapHeight` (with MVAR `cpht`), then
+/// uppercase `'H'` glyph bounds, falling back to `ascender * 0.72` when absent.
+fn effective_cap_height_px(face: &futureox_design_text::ShapingFace, size: f64) -> f64 {
+    let upem = f64::from(face.units_per_em().max(1));
+    let cap_units = capital_height(face)
+        .map(f64::from)
+        .unwrap_or_else(|| (f64::from(face.ascender()) * 0.72).max(0.));
+    (cap_units * size / upem).max(0.)
+}
+
+/// Characters that hang outside the start margin when `hangingPunctuation` is enabled.
+pub(crate) fn is_opening_hanging_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        '\u{201C}' // “
+            | '\u{2018}' // ‘
+            | '"'
+            | '\''
+            | '('
+            | '['
+            | '{'
+            | '\u{00AB}' // «
+            | '\u{2039}' // ‹
+            | '\u{300C}' // 「
+            | '\u{300E}' // 『
+            | '\u{FF08}' // （
+            | '\u{3010}' // 【
+            | '\u{300A}' // 《
+            | '\u{3008}' // 〈
+    )
+}
+
+/// Characters that hang outside the end margin when `hangingPunctuation` is enabled.
+pub(crate) fn is_closing_hanging_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        '\u{201D}' // ”
+            | '\u{2019}' // ’
+            | '"'
+            | '\''
+            | ')'
+            | ']'
+            | '}'
+            | '\u{00BB}' // »
+            | '\u{203A}' // ›
+            | '\u{300D}' // 」
+            | '\u{300F}' // 』
+            | '\u{FF09}' // ）
+            | '\u{3011}' // 】
+            | '\u{300B}' // 》
+            | '\u{3009}' // 〉
+            | '.'
+            | ','
+            | '\u{3002}' // 。
+            | '\u{FF0C}' // ，
+            | '\u{3001}' // 、
+            | '-'
+            | '\u{2014}' // —
+    )
 }
 /// Synthetic small caps for faces without `smcp`/`c2sc` (the bundled default
 /// Noto Sans SC has neither). Shaping already substituted the glyph when the
@@ -1323,7 +1201,15 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
         })
         .collect();
     for (id, explicit_rich) in ids {
-        let original = doc.nodes[&id].clone();
+        let mut original = doc.nodes[&id].clone();
+        if !original.bindings.contains_key("sketchUnderlineStyles")
+            && let Some(raw) =
+                crate::interop::sketch_binding(doc, &original, "sketchUnderlineStyles")
+        {
+            original
+                .bindings
+                .insert("sketchUnderlineStyles".into(), raw.to_owned());
+        }
         if let Some(crate::animation::MotionNodeSample::Text(sample)) =
             original.motion_sample.as_deref()
         {
@@ -1509,7 +1395,17 @@ fn materialize_text_spans(
         } else {
             n.transform = crate::math::Transform([1., 0., 0., 1., dx, dy]);
             n.derived_path = Some(outline);
-            if let Some(color) = color {
+            // Sketch text layers with a gradient or image fill in `style.fills`
+            // still carry an attributed solid fallback color per run. Preserve
+            // non-solid fills so text gradient/image fills are not overwritten
+            // by the fallback solid color (#4658).
+            let has_non_solid_fill = original
+                .fills
+                .iter()
+                .any(|p| p.visible && p.opacity > 0. && p.kind != "solid");
+            if let Some(color) = color
+                && !has_non_solid_fill
+            {
                 n.fills = vec![crate::scene::Paint {
                     color,
                     ..crate::scene::Paint::blank("solid")
@@ -1595,109 +1491,6 @@ fn text_truncation_limit(node: &crate::scene::Node) -> Option<f64> {
         return None;
     }
     (node.height.is_finite() && node.height > 0.).then_some(node.height)
-}
-
-fn greedy_wrap_ranges(
-    entries: &[(usize, f64)],
-    paragraph: std::ops::Range<usize>,
-    maximum: f64,
-    [list_indent, first_indent]: [f64; 2],
-    overflow_unbroken: bool,
-    measure: impl Fn(usize) -> (bool, f64),
-    can_break: impl Fn(usize) -> bool,
-) -> Vec<std::ops::Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut begin = 0;
-    while begin < entries.len() {
-        let mut end = begin;
-        let mut advance = 0.;
-        let mut legal = None;
-        while end < entries.len() {
-            // Compare occupied width directly: subtracting the inset from an
-            // exact-fit Hug width can round down. A space that itself
-            // overflows hangs on this line. Breaking there rewinds to the
-            // previous legal break and drops the word that already fit.
-            let (hanging, tracking) = measure(end);
-            if end > begin
-                && !hanging
-                && advance + entries[end].1 - tracking
-                    + list_indent
-                    + if begin == 0 { first_indent } else { 0. }
-                    > maximum
-            {
-                break;
-            }
-            advance += entries[end].1;
-            end += 1;
-            if can_break(end) {
-                legal = Some(end);
-            }
-        }
-        if end < entries.len() {
-            let fitting = legal.filter(|index| *index > begin);
-            if let Some(index) = fitting {
-                end = index;
-            } else if overflow_unbroken {
-                // No legal break fits. Keep an unbreakable run whole so an
-                // overflowing token (such as fallback-font text in an authored
-                // box) overflows on one line instead of splitting mid-token,
-                // then resume at the next legal break after the overflow.
-                while end < entries.len() {
-                    end += 1;
-                    if end == entries.len() || can_break(end) {
-                        break;
-                    }
-                }
-            }
-        }
-        let from = if begin == 0 {
-            paragraph.start
-        } else {
-            entries[begin].0
-        };
-        let to = entries.get(end).map_or(paragraph.end, |entry| entry.0);
-        ranges.push(from..to);
-        begin = end;
-    }
-    ranges
-}
-
-/// Smallest width that still wraps into the greedy line count. That is the
-/// Figma Balance result: the same number of lines, with the longest one as
-/// short as the legal breaks allow.
-fn balanced_wrap_width(
-    entries: &[(usize, f64)],
-    maximum: f64,
-    target_lines: usize,
-    lines_at: impl Fn(f64) -> usize,
-) -> f64 {
-    if target_lines < 2 || entries.is_empty() {
-        return maximum;
-    }
-    let widest = entries
-        .iter()
-        .map(|(_, advance)| *advance)
-        .fold(0., f64::max);
-    let mut low = widest.min(maximum);
-    let mut high = maximum;
-    if low >= high - 1e-4 {
-        return maximum;
-    }
-    if lines_at(low) <= target_lines {
-        return low;
-    }
-    for _ in 0..32 {
-        if high - low <= 0.01 {
-            break;
-        }
-        let mid = (low + high) * 0.5;
-        if lines_at(mid) <= target_lines {
-            high = mid;
-        } else {
-            low = mid;
-        }
-    }
-    high
 }
 
 /// Underline top offset and thickness for a Figma line box, in pixels below
@@ -2130,7 +1923,7 @@ impl Fonts {
                     .map(|v| (v.tag.to_be_bytes(), v.value.to_bits()))
                     .collect()
             } else {
-                Vec::new()
+                smallvec::SmallVec::new()
             },
         })
     }
@@ -2315,6 +2108,7 @@ impl Fonts {
                 false,
                 None,
                 false,
+                None,
             )?
             .path)
     }
@@ -2330,6 +2124,7 @@ impl Fonts {
             false,
             None,
             false,
+            None,
         )?;
         Ok((l.width.max(0.01), l.height))
     }
@@ -2540,6 +2335,7 @@ impl Fonts {
             None => (style, node.text_runs.as_slice()),
         };
         let overflow_unbroken = self.uses_fallback_font_metrics(node);
+        let underline_styles = crate::interop::sketch_underline_styles(node);
         let mut result = self.layout(
             &node.text,
             node.font_size,
@@ -2551,6 +2347,7 @@ impl Fonts {
             sketch_font_line_box(style),
             text_truncation_limit(node),
             overflow_unbroken,
+            underline_styles.as_ref(),
         )?;
         if style.writing_mode == "horizontal" && node.text_path.is_none() {
             let offset = (node.height - result.height).max(0.)
@@ -2573,6 +2370,12 @@ impl Fonts {
                 }
                 for glyph in &mut result.glyphs {
                     glyph.y += offset;
+                }
+                for glyph in &mut result.list_marker_glyphs {
+                    glyph.y += offset;
+                }
+                for marker in &mut result.list_markers {
+                    marker.y += offset;
                 }
                 for line in &mut result.lines {
                     line.y += offset;
@@ -2618,6 +2421,7 @@ impl Fonts {
             sketch_font_line_box(style),
             None,
             self.uses_fallback_font_metrics(node),
+            None,
         )
     }
     pub fn node_path(&self, node: &Node) -> Result<Path, String> {
@@ -2627,30 +2431,49 @@ impl Fonts {
         validate_node(node)?;
         let host_faces = self.host_outline_token(node);
         let overflow_unbroken = self.uses_fallback_font_metrics(node);
-        let key = serde_json::to_vec(&(
-            &node.text,
-            node.font_size.to_bits(),
-            node.width.to_bits(),
-            node.height.to_bits(),
-            &node.text_style,
-            &node.text_runs,
-            &node.text_path,
-            self.quantize_glyph_origins,
-            // Hug and fixed boxes can share a height while only the fixed box
-            // hides overflow. The style alone does not record that choice.
-            text_truncation_limit(node).map(f64::to_bits),
-            host_faces,
-            overflow_unbroken,
-        ))
-        .map_err(|e| e.to_string())?;
-        let cached = self
-            .text_paths
-            .read()
-            .map_err(|_| "Text path cache poisoned")?
-            .get(&key);
-        if let Some(path) = cached {
-            return Ok(path);
+        thread_local! {
+            static KEY_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
+        let lookup = KEY_SCRATCH.with(|cell| -> Result<Result<Arc<Path>, Vec<u8>>, String> {
+            let mut buf = cell.borrow_mut();
+            buf.clear();
+            serde_json::to_writer(
+                &mut *buf,
+                &(
+                    &node.text,
+                    node.font_size.to_bits(),
+                    node.width.to_bits(),
+                    node.height.to_bits(),
+                    &node.text_style,
+                    &node.text_runs,
+                    &node.text_path,
+                    self.quantize_glyph_origins,
+                    // Hug and fixed boxes can share a height while only the fixed box
+                    // hides overflow. The style alone does not record that choice.
+                    text_truncation_limit(node).map(f64::to_bits),
+                    host_faces,
+                    overflow_unbroken,
+                ),
+            )
+            .map_err(|e| e.to_string())?;
+            let cached = self
+                .text_paths
+                .read()
+                .map_err(|_| "Text path cache poisoned")?
+                .get(&buf);
+            let out = match cached {
+                Some(path) => Ok(path),
+                None => Err(buf.clone()),
+            };
+            if buf.capacity() > 65_536 {
+                *buf = Vec::new();
+            }
+            Ok(out)
+        })?;
+        let key = match lookup {
+            Ok(path) => return Ok(path),
+            Err(key) => key,
+        };
         let path = self
             .node_outline_layout(node, node_wrap_limit(node), OutlineOutput::Geometry)?
             .path;
@@ -2668,29 +2491,51 @@ impl Fonts {
         validate_node(node)?;
         let host_faces = self.host_outline_token(node);
         let overflow_unbroken = self.uses_fallback_font_metrics(node);
-        let key = serde_json::to_vec(&(
-            &node.text,
-            node.font_size.to_bits(),
-            node.width.to_bits(),
-            node.height.to_bits(),
-            &node.text_style,
-            &node.text_runs,
-            &node.text_path,
-            self.quantize_glyph_origins,
-            text_truncation_limit(node).map(f64::to_bits),
-            host_faces,
-            overflow_unbroken,
-        ))
-        .map_err(|e| e.to_string())?;
-        if let Some(hit) = self
-            .rich_text_spans
-            .read()
-            .map_err(|_| "Rich text span cache poisoned")?
-            .inner
-            .get(&key)
-        {
-            return Ok(hit);
+        thread_local! {
+            static SPAN_KEY_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
+        let lookup = SPAN_KEY_SCRATCH.with(
+            |cell| -> Result<Result<Arc<Vec<CachedTextSpan>>, Vec<u8>>, String> {
+                let mut buf = cell.borrow_mut();
+                buf.clear();
+                serde_json::to_writer(
+                    &mut *buf,
+                    &(
+                        &node.text,
+                        node.font_size.to_bits(),
+                        node.width.to_bits(),
+                        node.height.to_bits(),
+                        &node.text_style,
+                        &node.text_runs,
+                        &node.text_path,
+                        self.quantize_glyph_origins,
+                        text_truncation_limit(node).map(f64::to_bits),
+                        host_faces,
+                        overflow_unbroken,
+                        node.bindings.get("sketchUnderlineStyles"),
+                    ),
+                )
+                .map_err(|e| e.to_string())?;
+                let hit = self
+                    .rich_text_spans
+                    .read()
+                    .map_err(|_| "Rich text span cache poisoned")?
+                    .inner
+                    .get(buf.as_slice());
+                let out = match hit {
+                    Some(spans) => Ok(spans),
+                    None => Err(buf.clone()),
+                };
+                if buf.capacity() > 65_536 {
+                    *buf = Vec::new();
+                }
+                Ok(out)
+            },
+        )?;
+        let key = match lookup {
+            Ok(hit) => return Ok(hit),
+            Err(key) => key,
+        };
         let layout = self.node_outline_layout(node, node_wrap_limit(node), OutlineOutput::Spans)?;
         let spans: Vec<CachedTextSpan> = layout
             .spans
@@ -2808,8 +2653,8 @@ impl Fonts {
         // Avoid repeated cache lookups within a run, while keeping only bounded
         // owning references. Persistent entries are keyed by bytes/index/axes,
         // so resource replacement and cloned snapshots cannot reuse stale faces.
-        let mut coverage_faces = HashMap::new();
-        let mut fallback_seen: HashSet<&str> = HashSet::new();
+        let mut coverage_faces = FxHashMap::default();
+        let mut fallback_seen: FxHashSet<&str> = FxHashSet::default();
         for range in visual {
             let rtl = levels[range.start].is_rtl();
             let mut pieces: Vec<(usize, usize, &str, f64, f32, Option<usize>)> = Vec::new();
@@ -3377,6 +3222,7 @@ impl Fonts {
         font_line_box: bool,
         max_height: Option<f64>,
         overflow_unbroken: bool,
+        underline_styles: Option<&std::collections::BTreeMap<usize, i64>>,
     ) -> Result<TextLayout, String> {
         // Only the measurement lane is memoised here. Geometry, SVG and span
         // output still build outlines through the separate glyph cache.
@@ -3411,6 +3257,7 @@ impl Fonts {
             font_line_box,
             max_height,
             overflow_unbroken,
+            underline_styles,
         )?;
         if let Some(key) = key {
             return self.remember_measure(key, layout);
@@ -3430,6 +3277,7 @@ impl Fonts {
         font_line_box: bool,
         max_height: Option<f64>,
         overflow_unbroken: bool,
+        underline_styles: Option<&std::collections::BTreeMap<usize, i64>>,
     ) -> Result<TextLayout, String> {
         if style.text_case == TextCase::Original
             && runs
@@ -3447,6 +3295,7 @@ impl Fonts {
                 font_line_box,
                 max_height,
                 overflow_unbroken,
+                underline_styles,
             );
         }
         let display = crate::text_case::display_text(text, style.text_case, runs);
@@ -3461,6 +3310,7 @@ impl Fonts {
             font_line_box,
             max_height,
             overflow_unbroken,
+            underline_styles,
         )?;
         for glyph in &mut result.glyphs {
             glyph.cluster = display.starts[glyph.cluster];
@@ -3489,6 +3339,7 @@ impl Fonts {
         font_line_box: bool,
         max_height: Option<f64>,
         overflow_unbroken: bool,
+        underline_styles: Option<&std::collections::BTreeMap<usize, i64>>,
     ) -> Result<TextLayout, String> {
         style.validate()?;
         if !size.is_finite() || size <= 0. || size > 4096. || text.len() > 400000 {
@@ -3514,6 +3365,8 @@ impl Fonts {
         }
         utf16[text.len()] = pos;
         let mut lines = Vec::new();
+        let mut line_baselines = Vec::new();
+        let mut cap_top_trim: Option<f64> = None;
         let mut glyphs = Vec::new();
         let mut y = 0.;
         let mut previous_figma_line = None;
@@ -3687,12 +3540,18 @@ impl Fonts {
                 list_glyphs[index] = glyphs;
             }
             // Numbers of one level share a column, so "9." and "10." end alike.
+            // With `hanging_list`, level-0 markers hang outside the text box margin
+            // while body text aligns flush with the container edge.
             for (index, item) in list_items.iter_mut().enumerate() {
                 if let Some((level, _)) = &prepared[index] {
+                    let base_indent = LIST_LEVEL_INDENT * *level as f64 * size;
+                    let indent = if style.hanging_list {
+                        base_indent
+                    } else {
+                        base_indent + columns[*level] + LIST_MARKER_GAP * size
+                    };
                     *item = Some(ListItem {
-                        indent: LIST_LEVEL_INDENT * *level as f64 * size
-                            + columns[*level]
-                            + LIST_MARKER_GAP * size,
+                        indent,
                         gap: LIST_MARKER_GAP * size,
                         marker_width: widths[index],
                         text: texts[index].clone(),
@@ -3817,7 +3676,7 @@ impl Fonts {
                     &can_break,
                 );
                 if style.wrap_style == "pretty" && style.writing_mode != "vertical" {
-                    pretty_wrap::avoid_orphan(
+                    futureox_design_text::wrap::avoid_orphan(
                         text,
                         &entries,
                         &mut greedy,
@@ -3973,6 +3832,8 @@ impl Fonts {
                         width: column,
                         y: if wrapped { 0. } else { y },
                         height,
+                        inline_start: None,
+                        baseline_offset: None,
                     });
                     if wrapped {
                         widest = widest.max(column_x + column);
@@ -4289,6 +4150,34 @@ impl Fonts {
                     .sum();
                 let baseline_y = y + ascent;
                 first_baseline.get_or_insert(baseline_y);
+                line_baselines.push(baseline_y);
+                if style.leading_trim == "cap-height" && cap_top_trim.is_none() {
+                    let mut previous_cap: Option<&Glyph> = None;
+                    let cap_px = metrics
+                        .iter()
+                        .filter_map(|glyph| {
+                            let duplicate = previous_cap.replace(glyph).is_some_and(|prev| {
+                                prev.font_id == glyph.font_id
+                                    && prev.weight == glyph.weight
+                                    && prev.size == glyph.size
+                                    && prev.vars == glyph.vars
+                            });
+                            if duplicate {
+                                return None;
+                            }
+                            let face = self
+                                .face_with(&glyph.font_id, glyph.weight, &glyph.vars)
+                                .ok()?;
+                            Some(effective_cap_height_px(face.borrow_face(), glyph.size))
+                        })
+                        .reduce(f64::max)
+                        .or_else(|| {
+                            let face = self.face(&style.font_id, style.weight).ok()?;
+                            Some(effective_cap_height_px(face.borrow_face(), size))
+                        })
+                        .unwrap_or(size * 0.72);
+                    cap_top_trim = Some((baseline_y - cap_px).max(0.));
+                }
                 // Figma snaps the ink baseline in text-local points. Keep
                 // fractional layout, diacritic offsets and line advances.
                 let ink_y = if snap_figma_ink && attributes.is_none() {
@@ -4296,16 +4185,80 @@ impl Fonts {
                 } else {
                     0.
                 };
+                // Optical margin alignment for opening/closing hanging punctuation,
+                // respecting BiDi/RTL direction: in LTR visual-left is logical start
+                // and visual-right is logical end; in RTL those edges swap.
+                let (open_hang, close_hang, same_hang_cluster) = if style.hanging_punctuation {
+                    let vis_left = shaped.iter().find(|g| !is_hanging(g));
+                    let vis_right = shaped.iter().rev().find(|g| !is_hanging(g));
+                    let last_logical_byte = shaped
+                        .iter()
+                        .filter(|g| !is_hanging(g))
+                        .map(|g| g.byte)
+                        .max();
+                    let cluster_width = |edge: &Glyph| -> f64 {
+                        let sum: f64 = shaped
+                            .iter()
+                            .filter(|g| !is_hanging(g) && g.cluster == edge.cluster)
+                            .map(|g| g.advance)
+                            .sum();
+                        let has_trailing = last_logical_byte.is_some_and(|b| {
+                            shaped
+                                .iter()
+                                .any(|g| !is_hanging(g) && g.cluster == edge.cluster && g.byte == b)
+                        });
+                        if has_trailing {
+                            (sum - trailing).max(0.)
+                        } else {
+                            sum.max(0.)
+                        }
+                    };
+                    let char_of = |g: &Glyph| text.get(g.byte..).and_then(|s| s.chars().next());
+                    let (start_glyph, end_glyph) = if is_rtl {
+                        (vis_right, vis_left)
+                    } else {
+                        (vis_left, vis_right)
+                    };
+                    let hang_start = matches!(style.align.as_str(), "start" | "justify");
+                    let hang_end =
+                        style.align == "end" || (style.align == "justify" && wrapped_line);
+                    let open = if hang_start
+                        && let Some(edge) = start_glyph
+                        && char_of(edge).is_some_and(is_opening_hanging_punctuation)
+                    {
+                        cluster_width(edge)
+                    } else {
+                        0.
+                    };
+                    let close = if hang_end
+                        && let Some(edge) = end_glyph
+                        && char_of(edge).is_some_and(is_closing_hanging_punctuation)
+                    {
+                        cluster_width(edge)
+                    } else {
+                        0.
+                    };
+                    let same = match (start_glyph, end_glyph) {
+                        (Some(a), Some(b)) => a.cluster == b.cluster,
+                        _ => false,
+                    };
+                    (open, close, same)
+                } else {
+                    (0., 0., false)
+                };
                 if let (true, Some(item)) = (range.start == paragraph.start, list_item)
                     && !item.text.is_empty()
                 {
                     // LTR markers sit in the left gutter; RTL markers sit in the right gutter.
+                    // When `hanging_punctuation` outdents the line's opening glyph, keep the
+                    // list marker cleanly outside the hung punctuation.
                     let marker_x = if is_rtl {
                         width
                             .map(|w| (w - list_indent).max(0.) + item.gap)
                             .unwrap_or(line_width + item.gap)
+                            + open_hang
                     } else {
-                        list_indent - item.gap - item.marker_width
+                        list_indent - item.gap - item.marker_width - open_hang
                     };
                     let mut pen = marker_x;
                     for mut glyph in std::mem::take(&mut list_glyphs[paragraph_index]) {
@@ -4365,8 +4318,13 @@ impl Fonts {
                 };
                 let rtl = is_rtl;
                 let justify_target = (available - first_indent).max(0.);
+                let justify_hang = if same_hang_cluster {
+                    open_hang.max(close_hang)
+                } else {
+                    open_hang + close_hang
+                };
                 let justify_slack = if style.align == "justify" && wrapped_line {
-                    (justify_target - line_width).max(0.)
+                    (justify_target - (line_width - justify_hang).max(0.)).max(0.)
                 } else {
                     0.
                 };
@@ -4416,26 +4374,31 @@ impl Fonts {
                 let mut x = if !rtl {
                     let mut x = match style.align.as_str() {
                         "center" => (available - line_width) / 2.,
-                        "end" => available - line_width,
-                        _ => 0.,
+                        "end" => available - line_width + close_hang,
+                        _ => -open_hang,
                     };
                     // A list item keeps every line after its marker gutter.
                     x += list_indent;
                     x += first_indent;
                     x
                 } else if width.is_none() {
-                    0.
+                    match style.align.as_str() {
+                        "center" => 0.,
+                        "end" => -close_hang,
+                        _ => open_hang,
+                    }
                 } else {
                     // RTL start edge is the right edge of `[0..available]`; first-line
                     // indent pushes inward (leftward) rather than overflowing right.
                     match style.align.as_str() {
                         "center" => (available - first_indent - line_width) / 2.,
-                        "end" => 0.,
-                        "justify" if is_justified => 0.,
-                        _ => available - first_indent - line_width,
+                        "end" => -close_hang,
+                        "justify" if is_justified => -close_hang,
+                        _ => available - first_indent - line_width + open_hang,
                     }
                 };
                 x -= leading_hanging_width;
+                let inline_start = x;
                 let mut boundaries: Vec<_> = shaped.iter().map(|g| g.cluster).collect();
                 boundaries.push(utf16[range.end]);
                 boundaries.sort_unstable();
@@ -4463,6 +4426,8 @@ impl Fonts {
                     width: line_width,
                     y,
                     height,
+                    inline_start: Some(inline_start),
+                    baseline_offset: Some(height - ascent),
                 });
                 // Intrinsic width reserves the same positive first-line inset
                 // as wrapping. TextLine.width remains the shaped advance;
@@ -4520,6 +4485,8 @@ impl Fonts {
                 effective_max_height,
                 effective_max_lines,
                 &mut lines,
+                &mut line_baselines,
+                cap_top_trim,
                 &mut glyphs,
                 &mut list_marker_glyphs,
                 &mut list_markers,
@@ -4528,6 +4495,54 @@ impl Fonts {
                 &mut measurement,
                 sketch_display_fallback,
             )?;
+        }
+        if style.leading_trim == "cap-height"
+            && style.writing_mode == "horizontal"
+            && baseline.is_none()
+            && !lines.is_empty()
+            && line_baselines.len() == lines.len()
+        {
+            let top_trim = cap_top_trim.unwrap_or(0.);
+            let last_baseline = *line_baselines.last().unwrap_or(&y);
+            let bottom_trim = (y - last_baseline).max(0.);
+            if top_trim > 0. {
+                for glyph in &mut glyphs {
+                    glyph.y -= top_trim;
+                    if snap_figma_ink && glyph.ink_offset.y != 0. {
+                        glyph.ink_offset.y = glyph.y.round() - glyph.y;
+                    }
+                }
+                for glyph in &mut list_marker_glyphs {
+                    glyph.y -= top_trim;
+                    if snap_figma_ink && glyph.ink_offset.y != 0. {
+                        glyph.ink_offset.y = glyph.y.round() - glyph.y;
+                    }
+                }
+                for marker in &mut list_markers {
+                    marker.y -= top_trim;
+                }
+                if let Some(fb) = &mut first_baseline {
+                    *fb -= top_trim;
+                }
+                if let Some(m) = &mut measurement {
+                    m.cap_y = m.cap_y.map(|cy| cy - top_trim);
+                    m.baseline_y -= top_trim;
+                }
+            }
+            if lines.len() == 1 {
+                lines[0].y = 0.;
+                lines[0].height = (lines[0].height - top_trim - bottom_trim).max(0.);
+            } else {
+                lines[0].y = 0.;
+                lines[0].height = (lines[0].height - top_trim).max(0.);
+                let last_idx = lines.len() - 1;
+                for line in &mut lines[1..last_idx] {
+                    line.y -= top_trim;
+                }
+                lines[last_idx].y -= top_trim;
+                lines[last_idx].height = (lines[last_idx].height - bottom_trim).max(0.);
+            }
+            y = (y - top_trim - bottom_trim).max(0.);
         }
         let mut path = Path::default();
         let mut spans: Vec<TextSpan> = Vec::new();
@@ -4710,18 +4725,38 @@ impl Fonts {
                     (glyph.y - glyph.size * 0.3, legacy_h)
                 };
                 let x = glyph.x;
-                outline.commands.extend(
-                    Path::polygon(
-                        &[
-                            Point::new(x, y),
-                            Point::new(x + glyph.advance, y),
-                            Point::new(x + glyph.advance, y + h),
-                            Point::new(x, y + h),
-                        ],
-                        true,
-                    )
-                    .commands,
-                );
+                let run_index = runs
+                    .partition_point(|r| r.start <= glyph.cluster)
+                    .checked_sub(1)
+                    .filter(|&i| runs[i].start <= glyph.cluster && glyph.cluster < runs[i].end);
+                let is_double_underline = underline
+                    && underline_styles.is_some_and(|styles| {
+                        run_index
+                            .and_then(|idx| styles.get(&idx).copied())
+                            .or_else(|| styles.get(&0).copied())
+                            == Some(9)
+                    });
+                let mut push_bar = |bar_y: f64| {
+                    outline.commands.extend(
+                        Path::polygon(
+                            &[
+                                Point::new(x, bar_y),
+                                Point::new(x + glyph.advance, bar_y),
+                                Point::new(x + glyph.advance, bar_y + h),
+                                Point::new(x, bar_y + h),
+                            ],
+                            true,
+                        )
+                        .commands,
+                    );
+                };
+                if is_double_underline {
+                    let gap = (h * 1.4).max(1.0);
+                    push_bar(y);
+                    push_bar(y + h + gap);
+                } else {
+                    push_bar(y);
+                }
             }
             if let (Some(baseline), Some(binding)) = (&baseline, text_path) {
                 let (raw_along, normal_offset, cancel_x, cancel_y) =
@@ -5116,48 +5151,8 @@ fn upright_in_vertical(c: char) -> bool {
         | 0x2025 | 0x2026        // ellipses
     )
 }
-fn check_font(data: &[u8]) -> Result<(), String> {
-    if data.len() > 32 * 1024 * 1024 || ttf_parser::Face::parse(data, 0).is_err() {
-        Err("Unsupported or oversized font".into())
-    } else {
-        Ok(())
-    }
-}
-struct Builder<'a> {
-    path: &'a mut Path,
-    x: f64,
-    y: f64,
-    scale: f64,
-}
-impl Builder<'_> {
-    fn p(&self, x: f32, y: f32) -> Point {
-        Point::new(
-            self.x + x as f64 * self.scale,
-            self.y - y as f64 * self.scale,
-        )
-    }
-}
-impl ttf_parser::OutlineBuilder for Builder<'_> {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.path.commands.push(Command::Move(self.p(x, y)));
-    }
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.path.commands.push(Command::Line(self.p(x, y)));
-    }
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        self.path
-            .commands
-            .push(Command::Quad(self.p(x1, y1), self.p(x, y)));
-    }
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        self.path
-            .commands
-            .push(Command::Cubic(self.p(x1, y1), self.p(x2, y2), self.p(x, y)));
-    }
-    fn close(&mut self) {
-        self.path.commands.push(Command::Close);
-    }
-}
+mod outline_builder;
+use outline_builder::{Builder, check_font};
 
 impl TextMetrics for Fonts {
     fn measure_text(&self, node: &Node, width: Option<f64>) -> Result<TextSize, String> {
