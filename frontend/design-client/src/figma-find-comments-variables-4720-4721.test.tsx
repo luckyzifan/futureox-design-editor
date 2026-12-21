@@ -107,7 +107,7 @@ test('#4720 find toolbar separates mode, scope and filter groups from replace ac
   const groups = [...host.querySelectorAll<HTMLElement>('.layer-find-toolbar [role="group"]')]
   expect(groups.map(group => group.getAttribute('aria-label'))).toEqual(['Find mode', 'Search scope', 'Filters and settings'])
   const [modeGroup, scopeGroup, filterGroup] = groups
-  expect(groupButtons(modeGroup).map(button => button.textContent)).toEqual(['Find', 'Replace'])
+  expect(groupButtons(modeGroup).map(button => button.textContent)).toEqual(['Find', 'Find & replace'])
   expect(groupButtons(scopeGroup).map(button => button.textContent)).toEqual(['This page', 'All pages'])
   expect(groupButtons(filterGroup).map(button => button.textContent)).toEqual(['Type', 'Settings'])
   expect(groupButtons(scopeGroup).map(button => button.getAttribute('aria-pressed'))).toEqual(['true', 'false'])
@@ -127,7 +127,7 @@ test('#4720 find toolbar separates mode, scope and filter groups from replace ac
   const zh = await mount(<LayerFindPanel editor={owned} generation={1} refocus={0} />)
   const zhGroups = [...zh.querySelectorAll<HTMLElement>('.layer-find-toolbar [role="group"]')]
   expect(zhGroups.map(group => group.getAttribute('aria-label'))).toEqual(['查找模式', '查找范围', '筛选与设置'])
-  expect(groupButtons(zhGroups[0]).map(button => button.textContent)).toEqual(['查找', '替换'])
+  expect(groupButtons(zhGroups[0]).map(button => button.textContent)).toEqual(['查找', '查找替换'])
   expect(groupButtons(zhGroups[1]).map(button => button.textContent)).toEqual(['此页面', '全部页面'])
 })
 

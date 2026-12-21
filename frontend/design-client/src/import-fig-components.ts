@@ -1386,6 +1386,22 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
   }
 }
 
+const styleKeyIndexes = new WeakMap<Map<string, any>, Map<string, string>>()
+function styleKeyIndex(records: Map<string, any>): Map<string, string> {
+  let index = styleKeyIndexes.get(records)
+  if (!index) {
+    index = new Map()
+    for (const [recId, rec] of records) {
+      const recKey = rec?.key
+      if (typeof recKey === 'string' && !index.has(recKey)) index.set(recKey, recId)
+      const styleKey = rec?.sharedStyleMasterData?.styleKey
+      if (typeof styleKey === 'string' && !index.has(styleKey)) index.set(styleKey, recId)
+    }
+    styleKeyIndexes.set(records, index)
+  }
+  return index
+}
+
 function applyStyles(fields: Record<string, unknown>, override: any, target: { styleRefs?: Record<string, string> } | undefined, source: any, records: Map<string, any>, ids: Map<string, string>, warnings?: { add(message: string): unknown }) {
   const refs = { ...(target?.styleRefs ?? {}) }
   let touched = false
@@ -1394,12 +1410,7 @@ function applyStyles(fields: Record<string, unknown>, override: any, target: { s
     const raw = override[key]
     let id = guid(raw?.guid ?? raw)
     if(!id && typeof raw?.assetRef?.key === 'string' && raw.assetRef.key) {
-      for(const [recId, rec] of records) {
-        if(rec?.key === raw.assetRef.key || rec?.sharedStyleMasterData?.styleKey === raw.assetRef.key) {
-          id = recId
-          break
-        }
-      }
+      id = styleKeyIndex(records).get(raw.assetRef.key) ?? ''
     }
     if(NULL_STYLE.has(id)) { delete refs[spec.field]; touched = true; continue }
     const resolved = ids.get(id)
@@ -1586,11 +1597,14 @@ function applyUniformScaleOverrides(doc: DesignDocument, componentId: string, fa
     const item = doc.nodes[d]
     targets.push({ path: item?.componentKey || d, tid: d, isRoot: false })
   }
+  let overrideCount = Object.keys(overrides).length
   for (const { path, tid, isRoot } of targets) {
-    if (Object.keys(overrides).length >= 2048 && !overrides[path]) break
+    if (overrideCount >= 2048 && !overrides[path]) break
     const tpl = doc.nodes[tid]
     if (!tpl) continue
+    const absent = !Object.hasOwn(overrides, path)
     const entry = overrides[path] ?? (overrides[path] = {})
+    if (absent && path !== '__proto__' && Object.hasOwn(overrides, path)) overrideCount++
     if (!isRoot) {
       if (!Object.hasOwn(entry, 'width')) entry.width = clamp(tpl.width * factor, 0.01, 1e7)
       if (!Object.hasOwn(entry, 'height')) entry.height = clamp(tpl.height * factor, 0.01, 1e7)

@@ -689,9 +689,18 @@ test('Sketch session preload is frozen and maps named methods without accepting 
 })
 
 test('local window API stays frozen and uses only fixed IPC methods',async()=>{
- const {api,calls}=load();assert.equal(Object.isFrozen(api.live),true);assert.deepEqual(Object.keys(api.live).sort(),['claimWrite','initial','observe','openWindow'].sort());
+ const {api,calls,events}=load();assert.equal(Object.isFrozen(api.live),true);assert.deepEqual(Object.keys(api.live).sort(),['claimWrite','initial','mergeAllWindows','observe','onMergeRequest','openWindow','respondMerge'].sort());
  await api.live.initial();await api.live.observe({documentId:'d',viewHash:''});await api.live.openWindow({id:'d'});await api.live.claimWrite({id:'d'});
- assert.deepEqual(calls.map(c=>c[0]),['design-desktop:live-initial','design-desktop:live-observe','design-desktop:live-new-window','design-desktop:live-claim-write']);
+ await api.live.mergeAllWindows();await api.live.respondMerge({requestId:'req-1',ok:true,documents:[]});
+ assert.deepEqual(calls.map(c=>c[0]),['design-desktop:live-initial','design-desktop:live-observe','design-desktop:live-new-window','design-desktop:live-claim-write','design-desktop:merge-all-windows','design-desktop:merge-response']);
+ const requests=[];const stop=api.live.onMergeRequest(value=>requests.push(value));
+ events.emit('design-desktop:merge-request',{}, {requestId:'req-1',extra:true});
+ events.emit('design-desktop:merge-request',{}, {requestId:'../bad'});
+ events.emit('design-desktop:merge-request',{}, {requestId:'req-1'});
+ assert.deepEqual(requests,[{requestId:'req-1'}]);
+ stop();
+ events.emit('design-desktop:merge-request',{}, {requestId:'req-2'});
+ assert.equal(requests.length,1);
 })
 
 test('memory pressure listener only forwards validated bounded host payloads and unsubscribes cleanly', () => {

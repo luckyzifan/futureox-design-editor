@@ -9,6 +9,7 @@ use crate::{
     scene::{Document, Edge, Network, Node, Stroke, Vertex},
 };
 use flo_curves::{Coord2, bezier::path::*};
+use std::sync::Arc;
 
 pub fn curves(path: &Path, m: Transform) -> Result<Vec<SimpleBezierPath>, String> {
     curves_with_open(path, m, None)
@@ -437,6 +438,9 @@ pub fn resolve(doc: &mut Document) -> Result<(), String> {
 }
 pub fn resolve_with_fonts(doc: &mut Document, fonts: &Fonts) -> Result<(), String> {
     resolve_roots(doc, fonts, None)
+}
+pub(crate) fn has_boolean_operations(doc: &Document) -> bool {
+    doc.nodes.values().any(|n| n.boolean_operation.is_some())
 }
 pub(crate) fn resolve_roots(
     doc: &mut Document,
@@ -1098,9 +1102,9 @@ fn resolve_with_cache(
                 if doc.schema_version < 16 {
                     return Err("Compound paths require schema 16".into());
                 }
-                let key = crate::curve_boolean_cache::Cache::key(&inputs, op);
+                let key = memoize.then(|| crate::curve_boolean_cache::Cache::key(&inputs, op));
                 let geometry =
-                    if let Some(value) = memoize.then(|| cache.get_geometry(&key)).flatten() {
+                    if let Some(value) = key.as_ref().and_then(|key| cache.get_geometry(key)) {
                         value
                     } else {
                         let _span = crate::drag_profile::Span::boolean_solve();
@@ -1128,10 +1132,11 @@ fn resolve_with_cache(
                                 path.commands.push(Command::Close);
                             }
                         }
-                        let value =
-                            crate::vector_geometry::VectorGeometry::from_paths(&path, &path, rule)?;
-                        if memoize {
-                            cache.insert_geometry(key, &value);
+                        let value = Arc::new(crate::vector_geometry::VectorGeometry::from_paths(
+                            &path, &path, rule,
+                        )?);
+                        if let Some(key) = key {
+                            cache.insert_geometry(key, Arc::clone(&value));
                         }
                         value
                     };
@@ -1162,15 +1167,15 @@ fn resolve_with_cache(
                                 )
                             }));
                     }
-                    crate::vector_geometry::VectorGeometry::from_paths(
+                    Arc::new(crate::vector_geometry::VectorGeometry::from_paths(
                         &fill,
                         &stroke,
                         &geometry.fill_rule,
-                    )?
+                    )?)
                 };
                 let node = doc.nodes.get_mut(id).unwrap();
                 node.network = None;
-                node.vector_geometry = Some(geometry.into());
+                node.vector_geometry = Some(geometry);
                 return Ok(());
             }
             let segments = inputs
@@ -1183,16 +1188,18 @@ fn resolve_with_cache(
                 if doc.schema_version < 16 {
                     return Err("Dense Boolean render geometry requires schema 16".into());
                 }
-                let key = crate::curve_boolean_cache::Cache::key(&inputs, op);
+                let key = memoize.then(|| crate::curve_boolean_cache::Cache::key(&inputs, op));
                 let geometry =
-                    if let Some(value) = memoize.then(|| cache.get_geometry(&key)).flatten() {
+                    if let Some(value) = key.as_ref().and_then(|key| cache.get_geometry(key)) {
                         value
                     } else {
                         let _span = crate::drag_profile::Span::boolean_solve();
-                        let value = combine_dense(&inputs, op)
-                            .map_err(|e| format!("Boolean node {id}: {e}"))?;
-                        if memoize {
-                            cache.insert_geometry(key, &value);
+                        let value = Arc::new(
+                            combine_dense(&inputs, op)
+                                .map_err(|e| format!("Boolean node {id}: {e}"))?,
+                        );
+                        if let Some(key) = key {
+                            cache.insert_geometry(key, Arc::clone(&value));
                         }
                         value
                     };
@@ -1214,29 +1221,30 @@ fn resolve_with_cache(
                                 )
                             }));
                     }
-                    crate::vector_geometry::VectorGeometry::from_paths(
+                    Arc::new(crate::vector_geometry::VectorGeometry::from_paths(
                         &fill,
                         &stroke,
                         &geometry.fill_rule,
-                    )?
+                    )?)
                 };
                 let node = doc.nodes.get_mut(id).unwrap();
                 node.network = None;
-                node.vector_geometry = Some(geometry.into());
+                node.vector_geometry = Some(geometry);
                 return Ok(());
             }
             let mut g = if inputs.is_empty() {
-                network(vec![])
+                Arc::new(network(vec![]))
             } else {
-                let key = crate::curve_boolean_cache::Cache::key(&inputs, op);
-                if let Some(cached) = memoize.then(|| cache.get(&key)).flatten() {
+                let key = memoize.then(|| crate::curve_boolean_cache::Cache::key(&inputs, op));
+                if let Some(cached) = key.as_ref().and_then(|key| cache.get(key)) {
                     cached
                 } else {
                     let _span = crate::drag_profile::Span::boolean_solve();
-                    let result =
-                        combine(&inputs, op).map_err(|e| format!("Boolean node {id}: {e}"))?;
-                    if memoize {
-                        cache.insert(key, &result);
+                    let result = Arc::new(
+                        combine(&inputs, op).map_err(|e| format!("Boolean node {id}: {e}"))?,
+                    );
+                    if let Some(key) = key {
+                        cache.insert(key, Arc::clone(&result));
                     }
                     result
                 }
@@ -1246,18 +1254,22 @@ fn resolve_with_cache(
                     "Boolean node {id}: vector network vertex budget exceeded"
                 ));
             }
-            append_contours(&mut g, open_strokes, false);
-            preserve_zero_seams(&mut g, &zero_seams);
+            if !open_strokes.is_empty() {
+                append_contours(Arc::make_mut(&mut g), open_strokes, false);
+            }
+            if !zero_seams.is_empty() {
+                preserve_zero_seams(Arc::make_mut(&mut g), &zero_seams);
+            }
             let corner_r = doc.nodes[id].radii[0];
             if corner_r > 1e-6
                 && let Some(rounded) = crate::fig_geometry::round_network_to_network(&g, corner_r)
                     .map_err(|e| format!("Boolean node {id}: {e}"))?
             {
-                g = rounded;
+                g = Arc::new(rounded);
             }
             let node = doc.nodes.get_mut(id).unwrap();
             node.vector_geometry = None;
-            node.network = Some((g).into());
+            node.network = Some(g);
         }
         Ok(())
     }

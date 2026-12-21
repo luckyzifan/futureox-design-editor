@@ -10,7 +10,7 @@ vi.mock('./local-store', () => ({
     revision === 2 ? { document: blank('本地快照'), revision, updatedAt: 50 } : null),
   restoreRevision: vi.fn(async () => ({ document: blank('本地恢复'), revision: 3, updatedAt: 60 })),
 }))
-import { restoreRevision } from './local-store'
+import { listRevisions, restoreRevision } from './local-store'
 import { createDocumentHistory, selectHistoryRoute, type HistorySession } from './document-history'
 const asSession = (value: unknown) => value as HistorySession
 
@@ -44,6 +44,8 @@ describe('local route delegates to the IndexedDB revision store', () => {
     // Durable but not adopted: the caller must load it into the editor itself.
     expect(restored).toEqual({ restored: true, document: expect.objectContaining({ name: '本地恢复' }), revision: 3, adopted: false })
     expect(restoreRevision).toHaveBeenCalledWith('local-document', 2, 7)
+    await history.list('local-document', undefined, true)
+    expect(listRevisions).toHaveBeenLastCalledWith('local-document', true)
   })
 })
 
@@ -79,6 +81,8 @@ describe('desktop route delegates to the session sidecar bridge', () => {
       nextBeforeRevision: 3,
     })
     expect(desktop.listRevisions).toHaveBeenCalledWith('desktop-document', undefined)
+    await createDocumentHistory(asSession(desktop)).list('desktop-document', 3, true)
+    expect(desktop.listRevisions).toHaveBeenLastCalledWith('desktop-document', 3, true)
   })
   test('load returns the read-only snapshot and null when the revision is gone', async () => {
     const missing = session({ readWorkspaceRevision: vi.fn(async () => null) })

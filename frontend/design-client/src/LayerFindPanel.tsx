@@ -4,7 +4,7 @@ import { Search } from 'lucide-react'
 import type { Editor } from './engine'
 import { useInterfacePreferences, useInterfaceText } from './interface-preference'
 import {
-  adjacentLayerFindResult, canReplaceLayerFindTarget, createLayerFindIndex, layerFindExclusions, layerFindResultsFromIndex, layerFindTextExcerpt, layerFindTypes, locateLayerFindResult, replaceLayerFindTextDetailed,
+  adjacentLayerFindResult, canReplaceLayerFindTarget, createLayerFindIndex, layerFindExclusions, layerFindResultsFromIndex, layerFindTextExcerpt, layerFindTextSpans, layerFindTypes, locateLayerFindResult, replaceLayerFindTextDetailed,
   type LayerFindScope, type LayerFindType,
 } from './layer-find'
 import { closeLayerFind, layerFindMode } from './layer-find-session'
@@ -105,7 +105,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   useLayoutEffect(() => {
     if (previousSearch.current === search) return
     previousSearch.current = search
-    if (deferredQuery.trim() && results.length) locateLayerFindResult(editor, results[0])
+    if (deferredQuery && results.length) locateLayerFindResult(editor, results[0])
   }, [editor, search, results, deferredQuery])
   const exclusions = useMemo(() => layerFindExclusions(s.doc), [s.doc])
   const parents = useMemo(() => editor.parentMap(s.doc), [editor, s.doc])
@@ -138,7 +138,11 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       setReplaceNotice(en ? 'Locked or read-only text layers cannot be replaced.' : '锁定或只读文字图层无法替换。')
     } else {
       setReplaceNotice('')
-      if (which === 'one' && outcome.changed > 0 && next) locateLayerFindResult(editor, next)
+      if (which === 'one' && outcome.changed > 0) {
+        const target = selected ? editor.state.doc.nodes[selected.id] : null
+        const remaining = target?.kind === 'text' && layerFindTextSpans(target.text, query, matchCase, wholeWords).length > 0
+        if (!remaining && next) locateLayerFindResult(editor, next)
+      }
     }
   }
   function toggleType(type: LayerFindType) {
@@ -151,7 +155,6 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   }
   const start = Math.max(0, Math.floor(scroll / rowHeight) - 4)
   const end = Math.min(rows.length, start + Math.ceil(height / rowHeight) + 8)
-  const trimmed = deferredQuery.trim()
   return <div className="layer-find" data-layer-find="open" onKeyDown={event => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     if (event.key === 'Escape') {
@@ -215,12 +218,12 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       <label><input type="checkbox" checked={wholeWords} onChange={() => setWholeWords(value => !value)} />{text.findWholeWords}</label>
     </div>}
     {mode === 'replace' && <div className="layer-find-nav" data-find-actions>
-      <button type="button" data-find-action="replace" disabled={!trimmed || !selectedEditable || s.busy || editor.interactionActive}
+      <button type="button" data-find-action="replace" disabled={!query || !selectedEditable || s.busy || editor.interactionActive}
         onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('one')}>{text.findReplaceOne}</button>
-      <button type="button" data-find-action="replace-all" disabled={!trimmed || editableCount === 0 || s.busy || editor.interactionActive}
+      <button type="button" data-find-action="replace-all" disabled={!query || editableCount === 0 || s.busy || editor.interactionActive}
         onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('all')}>{text.findReplaceAll}</button>
     </div>}
-    {mode === 'replace' && (replaceNotice || (trimmed && selectedResult && !selectedEditable) || (trimmed && results.length > 0 && editableCount === 0)) && (
+    {mode === 'replace' && (replaceNotice || (query && selectedResult && !selectedEditable) || (query && results.length > 0 && editableCount === 0)) && (
       <p className="layer-find-locked-notice" role="status" style={{ margin: '2px 8px', fontSize: 11, color: 'var(--workspace-muted)' }}>
         {replaceNotice || (selectedResult && !selectedEditable
           ? (en ? 'Selected text layer is locked and cannot be replaced.' : '所选文字图层已锁定，无法替换。')
@@ -230,7 +233,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     <div className="layer-find-nav">
       <button type="button" aria-label={text.findPrevious} disabled={!results.length} onMouseDown={event => event.preventDefault()} onClick={() => move(-1)}>{text.findPrevious}</button>
       <button type="button" aria-label={text.findNext} disabled={!results.length} onMouseDown={event => event.preventDefault()} onClick={() => move(1)}>{text.findNext}</button>
-      <span role="status">{trimmed ? (results.length ? (selectedIndex >= 0 ? `${selectedIndex + 1} / ${results.length}` : `${results.length}`) : text.findEmpty) : text.findPrompt}</span>
+      <span role="status">{query ? (results.length ? (selectedIndex >= 0 ? `${selectedIndex + 1} / ${results.length}` : `${results.length}`) : text.findEmpty) : text.findPrompt}</span>
     </div>
     <div className="layer-list" role="listbox" aria-label={text.findResults} ref={list} onScroll={event => setScroll(event.currentTarget.scrollTop)}>
       <div style={{ height: rows.length * rowHeight, position: 'relative' }}>

@@ -475,7 +475,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       <section data-property-section="appearance">
         <h3>{tr('外观')}</h3>
         <fieldset className="sketch-locked-fieldset" disabled={sketch && (anyLocked || sketchLocked)}>
-        <LayerVariableModes editor={editor} ids={ids} />
+        {!sketch && <LayerVariableModes editor={editor} ids={ids} />}
         <div className={sketch ? undefined : 'multi-appearance-row'}>
           {metricField('opacity', '透明度 %')}
           {roundedLayers && <MixedNumberField label={tr('圆角')} caption="⌜" historyLabel="圆角" unit="length" diagnosticFamily={2}

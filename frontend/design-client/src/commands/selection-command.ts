@@ -9,6 +9,7 @@ import { applyChildListPlan, applyTransformPlan } from './apply-plan'
 import { CORE_SELECTION_PROFILE } from './profiles'
 import type { AlignCommand } from '../align-engine'
 import { isMultiFrameSelection, multiFrameAlignPatches } from '../multi-edit'
+import { absoluteSizing, clearNonLayoutSizing } from '../layout-sizing'
 
 /** Internal command facts, not caller-supplied authority or an API version.
  * A mutable batch draft is fresh only before its first operation. A later
@@ -311,7 +312,10 @@ function resetReparentedConstraints(doc: DesignDocument, ids: readonly string[])
 }
 export function applySelectionWrap(doc: DesignDocument, plan: SelectionWrap, wrapper: DesignNode) {
   if (Object.hasOwn(doc.nodes, wrapper.id) || doc.pages.some(page => page.id === wrapper.id)) reject('duplicate_id', 'Container identifier already exists')
-  const siblings = doc.nodes[plan.parent]?.children ?? doc.pages.find(page => page.id === plan.parent)!.children
+  const parentNode = doc.nodes[plan.parent]
+  const parentFlows = activeLayout(parentNode)
+  const singleAbsolute = parentFlows && plan.ids.length === 1 && !!doc.nodes[plan.ids[0]].sizing?.absolute
+  const siblings = parentNode?.children ?? doc.pages.find(page => page.id === plan.parent)!.children
   siblings.splice(plan.index, 0, wrapper.id); doc.nodes[wrapper.id] = wrapper
   const moving = plan.sources ?? plan.ids.map(id => ({ id, parent: plan.parent }))
   const affectedParents = new Set<string>([plan.parent, ...moving.map(entry => entry.parent)])
@@ -323,6 +327,15 @@ export function applySelectionWrap(doc: DesignDocument, plan: SelectionWrap, wra
   applyChildListPlan(doc, planChildReparent(CORE_SELECTION_PROFILE, moving, lists, wrapper.id))
   applyTransformPlan(doc, plan.transforms)
   resetReparentedConstraints(doc, plan.ids)
+  if (!activeLayout(wrapper)) {
+    for (const id of plan.ids) {
+      const child = doc.nodes[id]
+      if (!child.sizing) continue
+      const next = clearNonLayoutSizing(child.sizing)
+      if (next) child.sizing = next
+    }
+    if (singleAbsolute) wrapper.sizing = absoluteSizing(wrapper.sizing)
+  }
 }
 export interface SelectionUnwrap { ids: string[]; entries: { id: string; parent: string; children: string[]; transforms: TransformPatch[] }[] }
 export function prepareSelectionUnwrap(doc: DesignDocument, selected: readonly string[], state: SelectionGeometryState): SelectionUnwrap {
@@ -355,23 +368,8 @@ export function applySelectionUnwrap(doc: DesignDocument, plan: SelectionUnwrap)
     for (const id of entry.children) {
       const child = doc.nodes[id]
       if (!parentFlows && child.sizing) {
-        const sizing = { ...child.sizing }
-        let changed = false
-        if (sizing.width === 'fill' || sizing.width === 'relative') {
-          sizing.width = 'fixed'
-          delete sizing.widthRatio
-          changed = true
-        }
-        if (sizing.height === 'fill' || sizing.height === 'relative') {
-          sizing.height = 'fixed'
-          delete sizing.heightRatio
-          changed = true
-        }
-        if (sizing.absolute) {
-          sizing.absolute = false
-          changed = true
-        }
-        if (changed) child.sizing = sizing
+        const next = clearNonLayoutSizing(child.sizing)
+        if (next) child.sizing = next
       }
       if (child.mask) {
         child.mask = false

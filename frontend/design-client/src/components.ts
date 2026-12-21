@@ -1485,7 +1485,14 @@ export function family(d: DesignDocument, componentId: string, parents?: ParentM
 }
 export { variantMembers } from './sketch-variants'
 export function componentSources(document: DesignDocument) {
-  return Object.values(document.nodes).filter(node => node.component && !node.instanceOrigin)
+  const result: DesignNode[] = []
+  const nodes = document.nodes
+  for (const id in nodes) {
+    if (!Object.hasOwn(nodes, id)) continue
+    const node = nodes[id]
+    if (node.component && !node.instanceOrigin) result.push(node)
+  }
+  return result
 }
 export function cloneTree(d: DesignDocument, root: string): string {
   const ids = new Map<string, string>()

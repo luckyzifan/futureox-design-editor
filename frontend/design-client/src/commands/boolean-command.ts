@@ -1,8 +1,10 @@
 import { cloneValue } from '../draft'
+import { allParents } from '../geometry'
 import { interfacePreference, type InterfaceLocale } from '../interface-preference'
 import { localizedGeneratedName, node, type DesignDocument, type DesignNode } from '../model'
 import { indexSelection, assertUnlocked, assertStructuralParent, lowestCommonParent, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, SelectionCommandError, type SelectionGeometryState, type SelectionWrap } from './selection-command'
+import { bakePaintsForTarget, bakeStrokesForTarget } from './paint-bake'
 
 export type LiveBooleanOperation = 'union' | 'subtract' | 'intersect' | 'exclude'
 /** Internal admission policy, never an editor preference or authority grant.
@@ -95,13 +97,22 @@ export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[]
   configureSelectionWrapper(wrapper, wrap)
   const { locale, uiMode } = interfacePreference.getSnapshot()
   wrapper.name = options.name ?? booleanLayerName(options.operation, locale, uiMode)
-  wrapper.booleanOperation = options.operation; wrapper.blend = 'normal'
+  wrapper.booleanOperation = options.operation
   // Scene children are bottom-to-top. Figma semantics: only subtract takes the
   // bottom base style; union/intersect/exclude inherit the front-most operand.
   const styleSourceId = options.operation === 'subtract' ? wrap.ids[0] : wrap.ids[wrap.ids.length - 1]
   const source = doc.nodes[styleSourceId]
-  wrapper.fills = cloneValue(source.fills); wrapper.strokes = cloneValue(source.strokes)
+  const parents = allParents(doc)
+  wrapper.fills = bakePaintsForTarget(doc, wrap.parent, parents, source, source.fills, wrapper)
+  wrapper.strokes = bakeStrokesForTarget(doc, wrap.parent, parents, source, source.strokes, wrapper)
   wrapper.effects = cloneValue(source.effects)
+  wrapper.opacity = source.opacity
+  wrapper.blend = source.blend
+  if (source.sketchFade !== undefined) wrapper.sketchFade = cloneValue(source.sketchFade)
+  if (source.bindings && Object.keys(source.bindings).length) wrapper.bindings = cloneValue(source.bindings)
+  if (source.styleRefs && Object.keys(source.styleRefs).length) wrapper.styleRefs = cloneValue(source.styleRefs)
+  if (source.variableModes && Object.keys(source.variableModes).length) wrapper.variableModes = cloneValue(source.variableModes)
+  if (source.sketchLayerStyleOverridden) wrapper.sketchLayerStyleOverridden = true
   return { wrap, wrapper, policy, styleSourceId }
 }
 export function applyBooleanCreate(doc: DesignDocument, plan: BooleanCreatePlan): void {

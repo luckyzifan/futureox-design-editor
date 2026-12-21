@@ -15,6 +15,7 @@ import {
 import { pathNetwork } from '../path-network'
 import { activateDocumentFonts, kernelTextLayout } from '../kernel/picking'
 import { node, paint, type DesignDocument, type DesignNode, type Point } from '../model'
+import { bakePaintsForTarget, bakeStrokesForTarget } from './paint-bake'
 
 export type FlattenEditableResult =
   | { vector: DesignNode }
@@ -113,6 +114,44 @@ function networkBounds(net: {
   return bounds(pts)
 }
 
+export function copyFlattenStyleMetadata(target: DesignNode, source: DesignNode): void {
+  if (source.bindings) {
+    const bindings = Object.fromEntries(Object.entries(source.bindings).filter(([key]) => {
+      const field = key.split('.')[0]
+      return field !== 'text' && field !== 'fontSize' && field !== 'textStyle'
+    }))
+    if (Object.keys(bindings).length) target.bindings = cloneValue(bindings)
+  }
+  if (source.styleRefs) {
+    const styleRefs = Object.fromEntries(Object.entries(source.styleRefs).filter(([key]) => key !== 'textStyle'))
+    if (Object.keys(styleRefs).length) target.styleRefs = cloneValue(styleRefs)
+  }
+  if (source.variableModes && Object.keys(source.variableModes).length) {
+    target.variableModes = cloneValue(source.variableModes)
+  }
+  if (source.sketchFade !== undefined) target.sketchFade = cloneValue(source.sketchFade)
+  if (source.sketchLayerStyleOverridden) target.sketchLayerStyleOverridden = true
+}
+
+export function flattenOperandNode(
+  doc: DesignDocument,
+  id: string,
+  parents: ParentMap,
+  parent?: string,
+): DesignNode | null {
+  const source = doc.nodes[id]
+  if (!source) return null
+  const matrix = parent
+    ? multiply(inverse(worldMatrix(doc, parent, parents)), worldMatrix(doc, id, parents))
+    : worldMatrix(doc, id, parents)
+  if (source.kind === 'text') {
+    const network = textOutlineNetwork(doc, source)
+    if (!network) return null
+    return { ...source, kind: 'vector', network, children: [], transform: matrix }
+  }
+  return { ...source, children: [], transform: matrix }
+}
+
 export function flattenEditableNetworks(
   doc: DesignDocument,
   sources: readonly string[],
@@ -186,8 +225,10 @@ export function flattenEditableNetworks(
   const vector = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
   vector.name = named.name
   vector.network = network
-  vector.fills = cloneValue(front.fills.length ? front.fills : named.fills)
-  vector.strokes = cloneValue(front.strokes.length ? front.strokes : named.strokes)
+  const fillDonor = front.fills.length ? front : named
+  const strokeDonor = front.strokes.length ? front : named
+  vector.fills = bakePaintsForTarget(doc, parent, parents, fillDonor, fillDonor.fills, vector)
+  vector.strokes = bakeStrokesForTarget(doc, parent, parents, strokeDonor, strokeDonor.strokes, vector)
   // Bake ancestor group opacity above the flattened layer, anchored at top-most `front`.
   let effectiveOpacity = 1
   for (let at: string | undefined = front.id; at && at !== parent && doc.nodes[at]; at = parents.get(at))
@@ -195,6 +236,7 @@ export function flattenEditableNetworks(
   vector.opacity = effectiveOpacity
   vector.blend = named.blend
   vector.effects = cloneValue(named.effects)
+  copyFlattenStyleMetadata(vector, named)
   return { vector }
 }
 
@@ -215,16 +257,9 @@ export async function flattenMixedOperands(
   ordered: readonly string[],
   parents: ParentMap,
   runGeometry: (payload: { operation: NonNullable<DesignNode['booleanOperation']>; nodes: DesignNode[] }) => Promise<Point[][][]>,
+  parent?: string,
 ): Promise<DesignNode[]> {
-  const leaf = (id: string): DesignNode | null => {
-    const src = doc.nodes[id]
-    if (src.kind === 'text') {
-      const net = textOutlineNetwork(doc, src)
-      if (!net) return null
-      return { ...src, kind: 'vector', network: net, children: [], transform: worldMatrix(doc, id, parents) }
-    }
-    return { ...src, children: [], transform: worldMatrix(doc, id, parents) }
-  }
+  const leaf = (id: string): DesignNode | null => flattenOperandNode(doc, id, parents, parent)
   const operands = async (id: string): Promise<DesignNode[]> => {
     const n = doc.nodes[id]
     if (!n || !n.visible || n.kind === 'slice' || n.instance || n.component) return []

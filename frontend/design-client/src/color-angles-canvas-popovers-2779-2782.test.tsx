@@ -1218,10 +1218,10 @@ describe('#2782 Direct canvas popovers & live HUDs', () => {
     const pop = mount.querySelector('[data-testid="prototype-interaction-popover"]')!
     expect(pop).toBeTruthy()
 
-    const select = pop.querySelector<HTMLSelectElement>('select[aria-label="Transition"]')!
+    const transitionTrigger = pop.querySelector<HTMLButtonElement>('button[aria-label="Transition"]')!
+    await act(async () => { transitionTrigger.click() })
     await act(async () => {
-      select.value = 'dissolve'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="Transition"] [role="option"][data-value="dissolve"]')!.click()
     })
     expect(editor.state.doc.prototype!.interactions[f1.id][0].actions[0].transitionStyle).toBe('dissolve')
 

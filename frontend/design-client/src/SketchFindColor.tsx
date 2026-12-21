@@ -57,6 +57,11 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
   const percentValid=(percent:string)=>{const value=Number(percent);return /^\d+(\.\d+)?$/.test(percent)&&value>=0&&value<=100}
   const findPercentValid=percentValid(find.percent),replacePercentValid=percentValid(replace.percent)
   const percentInvalid=!findPercentValid||!replacePercentValid
+  const apply=()=>{
+    if(!changes.length) return
+    if(replaceDocumentColors(editor,doc,options)) close()
+    else setError(true)
+  }
   function fields(search:boolean) {
     const caption=search?label('查找','Find'):label('替换为','Replace with')
     const draft=search?find:replace, set=search?setFind:setReplace
@@ -123,7 +128,15 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
   }
   return createPortal(<div className="modal-backdrop sketch-library-backdrop" onPointerDown={e=>{if(e.target===e.currentTarget)close()}}>
     <section role="dialog" aria-label={title} aria-modal="true" tabIndex={-1} ref={dialog}
-      className="remote-modal sketch-library-preview sketch-find-color" onKeyDown={event=>modalKeyDown(event,close)}>
+      className="remote-modal sketch-library-preview sketch-find-color" onKeyDown={event=>{
+        modalKeyDown(event,close)
+        if(event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode===229 ||
+          event.key!=='Enter' || event.repeat) return
+        const target=event.target as HTMLElement | null
+        if(target?.closest?.('button,textarea,[role="listbox"]')) return
+        event.preventDefault()
+        apply()
+      }}>
       <h2>{title}</h2>
       <p>{label('在整个文档中替换匹配的颜色。','Replace matching colors throughout this document.')}</p>
       {fields(true)}{fields(false)}
@@ -135,10 +148,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
       {error && <p role="alert">{label('文档已变化或无法应用替换，请重试。','The document changed or could not be updated. Try again.')}</p>}
       <div className="remote-actions">
         <button type="button" onClick={close}>{label('取消','Cancel')}</button>
-        <button type="button" className="primary" disabled={!changes.length} onClick={()=>{
-          if(replaceDocumentColors(editor,doc,options))close()
-          else setError(true)
-        }}>{label('替换','Replace')}</button>
+        <button type="button" className="primary" disabled={!changes.length} onClick={apply}>{label('替换','Replace')}</button>
       </div>
     </section>
   </div>,document.body)

@@ -1,6 +1,6 @@
 import { createEditorPreviewChannel } from './editor-preview-channel'
 import type { Editor } from './engine'
-import { allParents, apply, around, boxPoints, cubicAt, edgeD, inverse, lerp, rotate, worldMatrix } from './geometry'
+import { allParents, apply, around, boxPoints, cloneNetwork, cubicAt, edgeD, inverse, lerp, rotate, worldMatrix } from './geometry'
 import { editableNetwork, editablePointNetwork, applyEditableNetwork } from './editable-network'
 import { vector_fill_region_json, vector_tool_json } from './generated/design-kernel/design_kernel'
 import { commitPendingEdits } from './pending-edits'
@@ -68,7 +68,7 @@ export function branchEdgeFromVertex(
   const from = network.vertices.find(vertex => vertex.id === fromId)
   if (!from) return null
   if (Math.hypot(target.x - from.x, target.y - from.y) <= 1e-4) return null
-  const next = structuredClone(network)
+  const next = cloneNetwork(network)
   const vertexId = options?.vertexId ?? uid()
   const edgeId = options?.edgeId ?? uid()
   next.vertices.push({ id: vertexId, x: target.x, y: target.y })

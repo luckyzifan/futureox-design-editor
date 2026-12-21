@@ -11,7 +11,9 @@ import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { selectionErrorNotice } from './selection-error-messages'
 import { prepareBooleanCreate, applyBooleanCreate, booleanOperationLabel } from './commands/boolean-command'
-import { flattenEditableNetworks, flattenMixedOperands } from './commands/flatten-command'
+import { copyFlattenStyleMetadata, flattenEditableNetworks, flattenMixedOperands, flattenOperandNode } from './commands/flatten-command'
+import { runOutlineCommand } from './commands/outline-command'
+import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
 import { pastePlacementOffset } from './paste-placement'
 import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
@@ -24,22 +26,13 @@ import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { SelectionCommandError, containerContentBounds, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { frameCropPatches } from './selection-properties'
-import { restoreCanvasDropSizing } from './layout-sizing'
+import { clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
 import { uprightTransformPatches } from './text-transform'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { layerExpanded } from './layer-tree'
 
-/** Authoritative check matching Rust `individual_stroke::stroke_has_ink`. */
-export function strokeHasInk(target: Pick<DesignNode, 'kind' | 'network' | 'strokeWeights'>, s: DesignNode['strokes'][number]): boolean {
-  if (!s.visible) return false
-  const supportsSides = (target.kind === 'rectangle' || target.kind === 'frame' || target.kind === 'section') && !target.network
-  if (supportsSides) {
-    const weights = s.sideWeights ?? target.strokeWeights
-    if (weights) return weights.some(w => w > 0)
-  }
-  return s.width > 0
-}
+export { strokeHasInk } from './stroke-ink'
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
@@ -71,7 +64,7 @@ import {
   blank, container, copyName, defaultLayout, defaultSizing, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
   hasAnimatedSpatialPose, hasImageAdjusts, hasLayerExports, hasLocalTools, hasLocalVariableModes, hasPatternTiles, hasRulerGuides, hasSchema12FrameProperties,
   hasSchema17Features, hasSchema18Features, hasSchema19Features, hasSchema20Features, hasSchema21Features, hasSchema22Features,
-  hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node, fillLayerName, outlineLayerName,
+  hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node,
   PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validateDocument,
   validateMovedStructure, validateStructure,
 } from './model'
@@ -125,9 +118,7 @@ import {
   contains,
   pointInContours,
 } from './geometry'
-import { pathNetwork } from './path-network'
 import {
-  kernelSvgPaths,
   kernelSpatialDocument,
   kernelBounds,
   kernelHitWorld,
@@ -3822,12 +3813,8 @@ export class Editor {
           if (moved.maskChain === 'start') delete moved.maskChain
         }
         if (!targetAutoLayout && moved.sizing) {
-          const sizing = { ...moved.sizing }
-          let changed = false
-          if (sizing.width === 'fill') { sizing.width = 'fixed'; changed = true }
-          if (sizing.height === 'fill') { sizing.height = 'fixed'; changed = true }
-          if (sizing.absolute) { sizing.absolute = false; changed = true }
-          if (changed) moved.sizing = sizing
+          const sizing = clearNonLayoutSizing(moved.sizing)
+          if (sizing) moved.sizing = sizing
         }
       }
       // Detach connector endpoints that become cross-page after moving layers
@@ -5030,7 +5017,7 @@ export class Editor {
         return
       }
       if (mixed || nestedSingle) {
-        const inputs = await flattenMixedOperands(doc, ordered, parents, payload => this.runGeometry(payload))
+        const inputs = await flattenMixedOperands(doc, ordered, parents, payload => this.runGeometry(payload), parent)
         if (!current()) return
         if (!inputs.length || inputs.length > 64) {
           this.notify(inputs.length > 64 ? '一次最多展平 64 个形状' : '没有可展平的形状')
@@ -5038,10 +5025,14 @@ export class Editor {
         }
         results = await this.runGeometry({ operation: 'union', nodes: inputs })
       } else {
-        results = await this.runGeometry({
-          operation,
-          nodes: sources.map(id => ({ ...doc.nodes[id], children: [], transform: worldMatrix(doc, id, parents) })),
-        })
+        const operands = sources
+          .map(id => flattenOperandNode(doc, id, parents, parent))
+          .filter((item): item is DesignNode => item !== null)
+        if (!operands.length) {
+          this.notify('没有可展平的形状')
+          return
+        }
+        results = await this.runGeometry({ operation, nodes: operands })
       }
       if (!current()) return
       if (this.state.doc !== before) throw new Error('文档已发生变化，请重新展平')
@@ -5062,14 +5053,14 @@ export class Editor {
       // base must stay red. For an ordinary mixed selection the front-most
       // operand keeps the historical style source.
       const styled = only?.booleanOperation && only.children.length ? only : undefined
-      const styledFills = styled?.fills.length ? styled.fills : undefined
-      const styledStrokes = styled?.strokes.length ? styled.strokes : undefined
-      vector.fills = cloneValue(styledFills ?? (front.fills.length ? front.fills : named.fills))
-      vector.strokes = cloneValue(styledStrokes ?? (front.strokes.length ? front.strokes : named.strokes))
+      const fillDonor = styled && styled.fills.length ? styled : (front.fills.length ? front : named)
+      const strokeDonor = styled && styled.strokes.length ? styled : (front.strokes.length ? front : named)
+      vector.fills = bakePaintsForTarget(doc, parent, parents, fillDonor, fillDonor.fills, vector)
+      vector.strokes = bakeStrokesForTarget(doc, parent, parents, strokeDonor, strokeDonor.strokes, vector)
       vector.opacity = named.opacity
       vector.blend = named.blend
       vector.effects = cloneValue(named.effects)
-      vector.transform = multiply(inverse(worldMatrix(doc, parent, parents)), vector.transform)
+      copyFlattenStyleMetadata(vector, named)
       const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
       this.change('展平', next => {
         const removeTree = (id: string) => {
@@ -5099,67 +5090,42 @@ export class Editor {
       this.group(false, operation)
       return
     }
+    if (this.state.busy) return
+    if (operation === 'outline') {
+      await runOutlineCommand({
+        doc: () => this.state.doc,
+        selection: () => this.topSelection(),
+        page: () => this.state.page,
+        disposed: () => this.disposed,
+        epoch: () => this.sessionEpoch,
+        busy: message => this.set({ busy: true, message }),
+        idle: () => this.set({ busy: false }),
+        notify: message => this.notify(message),
+        runGeometry: payload => this.runGeometry(payload),
+        commit: (label, mutate, selection) => {
+          this.change(label, draft => { mutate(draft) }, selection)
+        },
+      })
+      return
+    }
     const ids = this.topSelection(),
       d = this.state.doc
-    if ((operation !== 'outline' && ids.length < 2) || !ids.length) return
+    if (ids.length < 2) return
     if (ids.some((id) => container(d.nodes[id]) || d.nodes[id].kind === 'text')) {
       this.notify('请选择形状或矢量图层')
       return
     }
-    if (this.state.busy) return
     const parents = allParents(d),
       parent = parents.get(ids[0])!
     if (ids.some((id) => !parents.get(id))) return
-    if (operation !== 'outline' && ids.some((id) => parents.get(id) !== parent)) {
+    if (ids.some((id) => parents.get(id) !== parent)) {
       this.notify('几何运算需要选择同一容器内的图层')
       return
     }
-    let position = 0
-    if (operation === 'outline') {
-      const order = new Map<string, number>()
-      const page = d.pages.find((p) => p.id === this.state.page)
-      const stack = [...(page?.children ?? [])].reverse()
-      while (stack.length) {
-        const currentId = stack.pop()!
-        order.set(currentId, order.size)
-        const children = d.nodes[currentId]?.children ?? []
-        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
-      }
-      ids.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0))
-    } else {
-      const siblings = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
-      ids.sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
-      position = Math.min(...ids.map((id) => siblings.indexOf(id)))
-    }
+    const siblings = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
+    ids.sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
+    const position = Math.min(...ids.map((id) => siblings.indexOf(id)))
     const parentMatrix = worldMatrix(d, parent, parents)
-    // Figma Draw brush presets paint with the brush fill and hide the stroke.
-    // Outline still follows the brush's authored width, so synthesize the
-    // contour stroke the geometry kernel understands.
-    const brushOutline = new Map<string, DesignNode['strokes'][number]>()
-    const outlineStyles = ids.flatMap((id) => {
-      const node = d.nodes[id]
-      const strokes = node.strokes
-        .filter((s) => strokeHasInk(node, s))
-        .map((s) => ({ node, paint: s.paint }))
-      if (strokes.length || !node.vectorBrush) return strokes
-      const paint = node.fills.find((fill) => fill.visible)
-      if (!paint || node.vectorBrush.width <= 0) return []
-      brushOutline.set(id, {
-        id: 'outline-brush',
-        paint: cloneValue(paint),
-        width: node.vectorBrush.width,
-        align: 'center',
-        cap: 'round',
-        join: 'round',
-        dash: '',
-        visible: true,
-      })
-      return [{ node, paint }]
-    })
-    if (operation === 'outline' && !outlineStyles.length) {
-      this.notify('所选图层没有可轮廓化的描边')
-      return
-    }
     const before = d, epoch = this.sessionEpoch
     const current = () => !this.disposed && this.sessionEpoch === epoch
     this.set({ busy: true, message: '正在计算几何…' })
@@ -5167,153 +5133,21 @@ export class Editor {
       if (!current()) return
       const payload = {
         operation,
-        nodes: ids.map((id) => {
-          const node = d.nodes[id]
-          const brush = brushOutline.get(id)
-          return { ...node, ...(brush ? { strokes: [brush, ...node.strokes] } : {}), transform: worldMatrix(d, id) }
-        }),
+        nodes: ids.map((id) => ({ ...d.nodes[id], transform: worldMatrix(d, id) })),
       }
       const results = await this.runGeometry(payload)
       if (!current()) return
       if (this.state.doc !== before) throw new Error('文档已发生变化，请重新执行几何操作')
-      if (operation === 'outline') {
-        // Keep every source at its original sibling position. Its fill/strokes
-        // form one compositing layer, so opacity/effects must be applied once.
-        const parts = new Map(ids.map((id) => [id, [] as DesignNode[]]))
-        for (const id of ids) {
-          const source = d.nodes[id]
-          if (source.fills.some((p) => p.visible)) {
-            const fill = cloneValue(source)
-            fill.id = uid()
-            fill.name = fillLayerName(source.name, interfacePreference.getSnapshot().locale)
-            fill.strokes = []
-            // Outline is a baked geometry conversion, including effective paint.
-            delete fill.bindings; delete fill.styleRefs; delete fill.sketchLayerStyleOverridden
-            delete fill.booleanOperation; fill.children = []
-            parts.get(id)!.push(fill)
-          }
-        }
-        for (const [index, contours] of results.entries()) {
-          if (!contours.length) continue
-          const style = outlineStyles[index]
-          if (!style) continue
-          const { node: source, paint } = style
-          // Bake the contour in source-local space so its original transform
-          // still scales/rotates effects after conversion.
-          const toLocal = inverse(worldMatrix(d, source.id, parents))
-          const localContours = contours.map((ps) => ps.map((p) => ({
-            x: toLocal[0] * p.x + toLocal[2] * p.y + toLocal[4],
-            y: toLocal[1] * p.x + toLocal[3] * p.y + toLocal[5],
-          })))
-          const box = bounds(localContours.flat())
-          const outline = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
-          outline.name = outlineLayerName(source.name, interfacePreference.getSnapshot().locale)
-          outline.network = contoursToNetwork(localContours.map((ps) => ps.map((p) => ({ x: p.x - box.x, y: p.y - box.y }))))
-          outline.fills = [cloneValue(paint)]
-          outline.strokes = []
-          outline.transform = multiply(source.transform, outline.transform)
-          parts.get(source.id)!.push(outline)
-        }
-        const outlinedSourceIds = new Set(outlineStyles.map((s) => s.node.id))
-        const roots = new Map<string, DesignNode[]>()
-        const additions: DesignNode[] = []
-        for (const id of ids) {
-          const source = d.nodes[id], children = parts.get(id)!
-          if (!children.length && !outlinedSourceIds.has(id)) continue
-          if (children.length > 1 || (children.length && source.effects.some((e) => e.visible))) {
-            // Effects sample the original shape, not the union of outlined
-            // strokes. Keep its exact primitive/path on the paint-free wrapper.
-            const primitive = source.kind === 'rectangle' && !source.network
-            const group = node(primitive ? 'frame' : 'group', 0, 0, source.width, source.height)
-            group.clip = false
-            group.radii = cloneValue(source.radii); group.smoothing = source.smoothing
-            if (!primitive) {
-              const paths = kernelSvgPaths(source)
-              if (!paths) throw new Error('几何内核尚未就绪')
-              group.network = source.network ? cloneValue(source.network) : pathNetwork(paths.fill)
-            }
-            group.name = source.name
-            group.transform = cloneValue(source.transform)
-            group.opacity = source.opacity
-            group.blend = source.blend
-            group.effects = cloneValue(source.effects)
-            group.visible = source.visible
-            group.locked = source.locked
-            group.mask = source.mask; group.maskType = source.maskType
-            group.variableModes = cloneValue(source.variableModes)
-            group.sizing = cloneValue(source.sizing); group.constraints = cloneValue(source.constraints)
-            group.fills = []; group.strokes = []
-            group.children = children.map((child) => child.id)
-            for (const child of children) {
-              child.transform = multiply(inverse(source.transform), child.transform)
-              child.opacity = 1; child.blend = 'normal'; child.effects = []
-              child.mask = false; delete child.maskType
-              delete child.sizing; delete child.constraints
-            }
-            additions.push(group, ...children)
-            roots.set(id, [group])
-          } else {
-            for (const child of children) {
-              child.opacity = source.opacity; child.blend = source.blend
-              child.effects = cloneValue(source.effects)
-              child.visible = source.visible; child.locked = source.locked
-              child.mask = source.mask; child.maskType = source.maskType
-              child.sizing = cloneValue(source.sizing); child.constraints = cloneValue(source.constraints)
-            }
-            additions.push(...children)
-            roots.set(id, children)
-          }
-        }
-        if (!roots.size) {
-          this.notify('所选图层没有可轮廓化的描边')
-          return
-        }
-        this.change('矢量几何运算', (next) => {
-          const remove = (id: string) => {
-            for (const child of next.nodes[id]?.children || []) remove(child)
-            delete next.nodes[id]
-          }
-          for (const id of ids) {
-            const replacement = roots.get(id)
-            if (!replacement) continue
-            const nodeParent = parents.get(id)!
-            const list = next.nodes[nodeParent]?.children || next.pages.find((p) => p.id === nodeParent)!.children
-            const at = list.indexOf(id)
-            if (at >= 0) list.splice(at, 1, ...replacement.map((n) => n.id))
-            remove(id)
-          }
-          for (const n of additions) next.nodes[n.id] = n
-        }, ids.flatMap((id) => roots.get(id)!.map((n) => n.id)))
-        return
-      }
       const replacements: DesignNode[] = []
       for (const result of results) {
         if (!result.length) continue
         const box = bounds(result.flat())
-        const n = node(
-          'vector',
-          box.x,
-          box.y,
-          Math.max(0.01, box.width),
-          Math.max(0.01, box.height),
-        )
-        n.name =
-          operation === 'divide'
-            ? '构建区域'
-            : (
-                  {
-                    union: '联合',
-                    subtract: '减去顶层',
-                    intersect: '交集',
-                    exclude: '排除交集',
-                  } as const
-                )[operation]
-        n.network = contoursToNetwork(
-          result.map((ps) => ps.map((p) => ({ x: p.x - box.x, y: p.y - box.y }))),
-        )
-        n.fills = cloneValue(
-          d.nodes[ids[0]].fills,
-        )
+        const n = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
+        n.name = operation === 'divide'
+          ? '构建区域'
+          : ({ union: '联合', subtract: '减去顶层', intersect: '交集', exclude: '排除交集' } as const)[operation]
+        n.network = contoursToNetwork(result.map((ps) => ps.map((p) => ({ x: p.x - box.x, y: p.y - box.y }))))
+        n.fills = cloneValue(d.nodes[ids[0]].fills)
         n.strokes = cloneValue(d.nodes[ids[0]].strokes)
         n.opacity = d.nodes[ids[0]].opacity
         n.blend = d.nodes[ids[0]].blend
@@ -5324,19 +5158,15 @@ export class Editor {
       this.change(
         '矢量几何运算',
         (next) => {
-          const parents = allParents(next)
+          const nextParents = allParents(next)
           for (const id of ids) {
-            const parent = parents.get(id)!
-            const list =
-              next.nodes[parent]?.children || next.pages.find((p) => p.id === parent)!.children
+            const idParent = nextParents.get(id)!
+            const list = next.nodes[idParent]?.children || next.pages.find((p) => p.id === idParent)!.children
             list.splice(list.indexOf(id), 1)
             delete next.nodes[id]
           }
-          const list =
-            next.nodes[parent]?.children || next.pages.find((p) => p.id === parent)!.children
-          for (const n of replacements) {
-            next.nodes[n.id] = n
-          }
+          const list = next.nodes[parent]?.children || next.pages.find((p) => p.id === parent)!.children
+          for (const n of replacements) next.nodes[n.id] = n
           list.splice(position, 0, ...replacements.map((n) => n.id))
         },
         replacements.map((n) => n.id),

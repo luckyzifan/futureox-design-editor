@@ -127,6 +127,7 @@ export class FigmaFacade {
     this.autoAssetServer = null
     this.pluginRun = pluginRun === true
     this.nodeIndex = null
+    this.pageCache = null
     this.codeConnectStores = new Map()
     this.weaveRuntime = weaveRuntime instanceof LocalWeaveRuntime ? weaveRuntime : new LocalWeaveRuntime()
     this.localWeave = localWeave === undefined
@@ -137,6 +138,7 @@ export class FigmaFacade {
       this.weaveRuntime?.close?.()
       this.codeConnectStores.clear()
       this.nodeIndex = null
+      this.pageCache = null
       void this.close()
     }
     if (this.terminalSignal?.aborted) {
@@ -161,6 +163,7 @@ export class FigmaFacade {
 
   clearSessionState(sessionKey) {
     clearCodeConnectSession(this, sessionKey)
+    this.pageCache = null
   }
 
   async close() {
@@ -169,6 +172,7 @@ export class FigmaFacade {
     this.weaveRuntime?.close?.()
     this.codeConnectStores.clear()
     this.nodeIndex = null
+    this.pageCache = null
     if (this.autoAssetServer) {
       const server = this.autoAssetServer
       this.autoAssetServer = null
@@ -294,10 +298,18 @@ export class FigmaFacade {
   }
 
   async loadPages(context, identity) {
+    const cacheKey = identity && identity.ok !== false && typeof identity.documentId === 'string'
+      ? `${identity.documentId}:${identity.session}:${identity.revision}` : null
+    if (cacheKey && this.pageCache?.key === cacheKey) {
+      if (context?.signal?.aborted) throw context.signal.reason ?? new DOMException('Aborted', 'AbortError')
+      return this.pageCache.value
+    }
     const pages = await this.call('page.list', {}, context, identity)
     if (!pages.ok) return pages
     const pageList = Array.isArray(pages.result?.pages) ? pages.result.pages.filter(page => page && typeof page.id === 'string') : []
-    return { ok: true, pages: pageList, map: pageIdMap(pageList), identity: identity ?? identityOf(pages) }
+    const value = { ok: true, pages: pageList, map: pageIdMap(pageList), identity: identity ?? identityOf(pages) }
+    if (cacheKey) this.pageCache = { key: cacheKey, value }
+    return value
   }
 
   speak(localId, pages) {

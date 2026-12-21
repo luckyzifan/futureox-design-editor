@@ -119,7 +119,7 @@ test('#4446 selection and status changes keep DevInspector local state while pro
   expect(view.querySelector('[data-testid="dev-code-unit"]')?.textContent).toContain('rem')
   expect(view.querySelector('[data-testid="dev-code-scale"]')?.textContent).toContain('2x')
   expect(view.querySelector('iframe')).not.toBeNull()
-  expect(view.querySelector('[data-testid="dev-generated-code"]')?.textContent).toContain('width:240px')
+  expect(view.querySelector('[data-testid="dev-generated-code"]')?.textContent).toContain('w-[30rem]')
 
   await act(async () => view.querySelector<HTMLButtonElement>('[data-testid="dev-status-completed"]')!.click())
   expect(current.state.doc.nodes[second.id].devStatus).toBe('completed')
@@ -201,9 +201,7 @@ test('#4445 Generate CSS and SCSS keep star/vector paint and SCSS follows Dev Mo
   expect(generatedCss).toContain('border:1px solid #0000ff')
 
   await act(async () => { devUnitPreference.set('rem') })
-  const scssTab = [...view.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === 'SCSS')
-  expect(scssTab).toBeTruthy()
-  await act(async () => scssTab!.click())
+  await chooseOption('[data-testid="dev-code-lang"]', 'scss')
   const scss = view.querySelector('[data-testid="dev-generated-code"]')?.textContent ?? ''
   expect(scss).toContain('background-color:#ff0000')
   expect(scss).toContain('#0000ff')
@@ -225,9 +223,9 @@ test('#4445 CSS and Tailwind generation selected with dp stays valid CSS', async
   await act(async () => view.querySelector<HTMLButtonElement>('[data-testid="dev-generate-code"]')!.click())
   const generated = view.querySelector('[data-testid="dev-generated-code"]')?.textContent ?? ''
   expect(generated).not.toContain('.dp')
-  expect(generated).toContain('h-[40px]')
-  expect(generated).toContain('gap-[8px]')
-  expect(generated).toContain('p-[16px]')
+  expect(generated).toContain('h-10')
+  expect(generated).toContain('gap-2')
+  expect(generated).toContain('p-4')
 })
 
 test('#4446 desktop clipboard failure is reported instead of copied success', async () => {

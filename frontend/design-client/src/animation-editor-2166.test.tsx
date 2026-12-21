@@ -316,12 +316,23 @@ describe('AnimationPanel interactive UI (#2166)', () => {
       toJSON: () => ({}),
     })
     ;(p2 as any).setPointerCapture = () => {}
+    const beforeDrag = changes.length
     await act(async () => {
       p2!.dispatchEvent(new dom.window.MouseEvent('pointerdown', { clientX: 80, clientY: 50, bubbles: true }))
     })
     await act(async () => {
+      p2!.dispatchEvent(new dom.window.MouseEvent('pointermove', { clientX: 100, clientY: 45, bubbles: true }))
+    })
+    await act(async () => {
       svg!.dispatchEvent(new dom.window.MouseEvent('pointermove', { clientX: 120, clientY: 30, bubbles: true }))
     })
+    // During the drag the curve previews locally without committing an undo step.
+    expect(changes.length).toBe(beforeDrag)
+    expect(p2!.getAttribute('aria-valuetext')).not.toBe('0.25, 1')
+    await act(async () => {
+      p2!.dispatchEvent(new dom.window.MouseEvent('pointerup', { clientX: 120, clientY: 30, bubbles: true }))
+    })
+    expect(changes.length).toBe(beforeDrag + 1)
     const dragged = changes[changes.length - 1]
     expect(dragged.kind).toBe('cubic')
     if (dragged.kind === 'cubic') {
@@ -490,6 +501,59 @@ describe('AnimationPanel interactive UI (#2166)', () => {
     expect(persisted.kind).toBe('cubic')
     if (persisted.kind === 'cubic') expect(persisted.x2).not.toBe(0.58)
     expect(editor.state.doc.animations![0].tracks[0].keyframes.find(k => k.timeMs === 0)!.easing.kind).toBe('linear')
+  })
+
+  test('dragging the easing curve handle previews without history noise and commits one undo step on release', async () => {
+    editor.change('Seed cubic easing', (d) => {
+      const kf = d.animations![0].tracks[0].keyframes.find(k => k.timeMs === 500)!
+      kf.easing = { kind: 'cubic', x1: 0.42, y1: 0, x2: 0.58, y2: 1 }
+    })
+    const edits: string[] = []
+    const unsubscribe = editor.subscribeEdits((event) => {
+      if (event.kind === 'edit') edits.push(event.summary)
+    })
+    try {
+      await act(async () => {
+        root.render(<AnimationPanel editor={editor} onPreviewSample={() => {}} onClose={() => {}} />)
+      })
+      const rectName = editor.state.doc.nodes[rectId].name
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>(`button[aria-label="${rectName} 500ms"]`)!.click()
+      })
+      const svg = document.querySelector<SVGSVGElement>('[data-testid="easing-curve-svg"]')
+      const p2 = document.querySelector<SVGCircleElement>('[data-testid="easing-handle-p2"]')
+      expect(svg).toBeTruthy()
+      expect(p2).toBeTruthy()
+      vi.spyOn(svg!, 'getBoundingClientRect').mockReturnValue({
+        left: 0, top: 0, width: 176, height: 120, right: 176, bottom: 120, x: 0, y: 0, toJSON: () => ({}),
+      })
+      ;(p2 as any).setPointerCapture = () => {}
+      await act(async () => {
+        p2!.dispatchEvent(new dom.window.MouseEvent('pointerdown', { clientX: 110, clientY: 40, bubbles: true }))
+      })
+      for (let i = 1; i <= 12; i++) {
+        await act(async () => {
+          p2!.dispatchEvent(new dom.window.MouseEvent('pointermove', { clientX: 110 + i, clientY: 40 + i, bubbles: true }))
+        })
+      }
+      const during = editor.state.doc.animations![0].tracks[0].keyframes.find(k => k.timeMs === 500)!.easing
+      expect(during.kind).toBe('cubic')
+      if (during.kind === 'cubic') expect(during.x2).toBe(0.58)
+      expect(edits).toHaveLength(0)
+      expect(p2!.getAttribute('aria-valuetext')).not.toBe('0.58, 1')
+      await act(async () => {
+        p2!.dispatchEvent(new dom.window.MouseEvent('pointerup', { clientX: 122, clientY: 52, bubbles: true }))
+      })
+      expect(edits).toHaveLength(1)
+      const committed = editor.state.doc.animations![0].tracks[0].keyframes.find(k => k.timeMs === 500)!.easing
+      expect(committed.kind).toBe('cubic')
+      if (committed.kind === 'cubic') expect(committed.x2).not.toBe(0.58)
+      await act(async () => editor.undo())
+      const restored = editor.state.doc.animations![0].tracks[0].keyframes.find(k => k.timeMs === 500)!.easing
+      expect(restored).toEqual({ kind: 'cubic', x1: 0.42, y1: 0, x2: 0.58, y2: 1 })
+    } finally {
+      unsubscribe()
+    }
   })
 
   test('scrub preview stops on authoring edits, layer deletion, clip deletion/undo and page switches', async () => {

@@ -10,12 +10,30 @@ import { closeShortcutReference, shortcutReferenceOpen, shortcutUseKey, subscrib
 import { localizedToolCommands } from './tool-registry'
 import { useFigmaDrawMode } from './figma-toolbelt'
 
-const allTabs = ['tools', 'edit', 'view', 'layout'] as const
+const allTabs = ['tools', 'edit', 'view', 'file', 'layout'] as const
 type Tab = typeof allTabs[number]
 const copy = {
-  'zh-CN': { title: '键盘快捷键', close: '关闭快捷键一览', tools: '工具', edit: '编辑与选区', view: '视图', layout: '布局', keyboard: '键盘布局', profile: '快捷键方案', follow: '跟随布局', figmaProfile: 'Figma 风格', sketchProfile: 'Sketch 风格', used: '已使用', unsupported: '暂不支持', layoutNote: '仅标记为可用的布局会改变快捷键映射；其余布局按 Figma 文档列出，但尚未映射，暂不可选。' },
-  en: { title: 'Keyboard shortcuts', close: 'Close keyboard shortcuts', tools: 'Tools', edit: 'Edit and selection', view: 'View', layout: 'Layout', keyboard: 'Keyboard layout', profile: 'Shortcut profile', follow: 'Follow Layout', figmaProfile: 'Figma-like', sketchProfile: 'Sketch-like', used: 'Used', unsupported: 'not supported', layoutNote: 'Only the mapped layouts change shortcut chords. Other documented layouts are listed but not mapped yet, so they stay disabled.' },
+  'zh-CN': { title: '键盘快捷键', close: '关闭快捷键一览', tools: '工具', edit: '编辑与选区', view: '视图', file: '文件与窗口', layout: '布局', keyboard: '键盘布局', profile: '快捷键方案', follow: '跟随布局', figmaProfile: 'Figma 风格', sketchProfile: 'Sketch 风格', used: '已使用', unsupported: '暂不支持', search: '搜索快捷键', searchPlaceholder: '搜索名称或按键…', empty: '没有匹配的快捷键', layoutNote: '仅标记为可用的布局会改变快捷键映射；其余布局按 Figma 文档列出，但尚未映射，暂不可选。' },
+  en: { title: 'Keyboard shortcuts', close: 'Close keyboard shortcuts', tools: 'Tools', edit: 'Edit and selection', view: 'View', file: 'File and window', layout: 'Layout', keyboard: 'Keyboard layout', profile: 'Shortcut profile', follow: 'Follow Layout', figmaProfile: 'Figma-like', sketchProfile: 'Sketch-like', used: 'Used', unsupported: 'not supported', search: 'Search shortcuts', searchPlaceholder: 'Search names or keys…', empty: 'No matching shortcuts', layoutNote: 'Only the mapped layouts change shortcut chords. Other documented layouts are listed but not mapped yet, so they stay disabled.' },
 } as const
+
+type ExtraRow = { command: string; zh: string; en: string; combos: readonly string[] }
+const extraRows: Partial<Record<Exclude<Tab, 'layout'>, readonly ExtraRow[]>> = {
+  file: [
+    { command: 'new', zh: '新建', en: 'New', combos: ['Mod+N'] },
+    { command: 'open', zh: '打开…', en: 'Open…', combos: ['Mod+O'] },
+    { command: 'save', zh: '保存', en: 'Save', combos: ['Mod+S'] },
+    { command: 'close-tab', zh: '关闭标签页', en: 'Close tab', combos: ['Mod+W'] },
+    { command: 'print-document', zh: '打印…', en: 'Print…', combos: ['Mod+P'] },
+    { command: 'reopen-closed-tab', zh: '重新打开关闭的标签页', en: 'Reopen closed tab', combos: ['Mod+Shift+T'] },
+    { command: 'settings', zh: '设置…', en: 'Settings…', combos: ['Mod+,'] },
+  ],
+  edit: [
+    { command: 'nudge-small', zh: '微调（小步长）', en: 'Nudge (small step)', combos: ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'] },
+    { command: 'nudge-large', zh: '微调（大步长）', en: 'Nudge (large step)', combos: ['Shift+ArrowLeft', 'Shift+ArrowRight', 'Shift+ArrowUp', 'Shift+ArrowDown'] },
+    { command: 'collapse-layers', zh: '折叠所有图层', en: 'Collapse layers', combos: ['Alt+L'] },
+  ],
+}
 const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'open-shortcut-reference': ['键盘快捷键', 'Keyboard shortcuts'],
   'open-command-search': ['快速操作', 'Quick actions'],
@@ -23,6 +41,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'open-sketch-components': ['组件视图', 'Components view'],
   'open-layer-find': ['搜索图层', 'Find layers'],
   'open-agent-entry': ['打开智能助手', 'Open assistant'],
+  'figma-run-last-plugin': ['运行上一个插件', 'Run last plugin'],
   'toggle-layout-guides': ['布局参考线', 'Layout guides'],
   'toggle-pixel-grid': ['像素网格', 'Pixel grid'],
   'toggle-pixel-preview': ['像素预览', 'Pixel preview'],
@@ -171,6 +190,7 @@ const VIEW_COMMANDS = new Set<string>([
   'toggle-layout-guides',
   'toggle-outlines',
   'figma-show-comments',
+  'figma-run-last-plugin',
   'sketch-show-prototyping',
   'sketch-grid-settings',
   'sketch-layout-settings',
@@ -210,12 +230,14 @@ export function ShortcutReference() {
 
 function ShortcutDock() {
   const { locale, uiMode, figmaKeyboardLayout } = useInterfacePreferences()
+  const en = locale === 'en'
   const profileMode = useShortcutProfileMode()
   const profile = useShortcutProfile()
   const figmaDraw = useFigmaDrawMode()
   const used = useSyncExternalStore(subscribeUsedShortcuts, usedShortcutSnapshot)
-  const visibleTabs: readonly Tab[] = uiMode === 'sketch' ? ['tools', 'edit', 'view'] : allTabs
+  const visibleTabs: readonly Tab[] = uiMode === 'sketch' ? ['tools', 'edit', 'view', 'file'] : allTabs
   const [tab, setTab] = useState<Tab>('tools')
+  const [query, setQuery] = useState('')
   const activeTab: Tab = visibleTabs.includes(tab) ? tab : 'tools'
   const dock = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
@@ -250,10 +272,14 @@ function ShortcutDock() {
   const bindings = shortcutBindings({ profile, uiMode, platform,
     desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout, figmaDraw: uiMode === 'figma' && figmaDraw,
     profileExplicit: profileMode !== 'follow-layout' })
+  const extraTitle = new Map(visibleTabs.flatMap(value =>
+    value === 'layout' ? [] : (extraRows[value] ?? []).map(row => [row.command, en ? row.en : row.zh] as const)))
+  const needle = query.trim().toLocaleLowerCase(locale)
   const rows = useMemo(() => {
-    const result = new Map<ShortcutAction, { label: string; bindings: ShortcutBinding[] }[]>()
+    const tabs = needle ? visibleTabs.filter(value => value !== 'layout') : [activeTab]
+    const result = new Map<string, { label: string; bindings: ShortcutBinding[] }[]>()
     for (const binding of bindings) {
-      if (shortcutReferenceGroup(binding.command) !== activeTab) continue
+      if (!tabs.includes(shortcutReferenceGroup(binding.command))) continue
       const keys = result.get(binding.command) ?? []
       const formatted = formatShortcutCombo(binding.combo, platform)
       const existing = keys.find(item => item.label === formatted)
@@ -261,18 +287,35 @@ function ShortcutDock() {
       else keys.push({ label: formatted, bindings: [binding] })
       result.set(binding.command, keys)
     }
-    return [...result]
-  }, [bindings, activeTab, platform])
+    for (const tab of tabs) {
+      if (tab === 'layout') continue
+      for (const row of extraRows[tab] ?? []) {
+        const keys = row.combos.map(combo => ({ label: formatShortcutCombo(combo, platform), bindings: [] as ShortcutBinding[] }))
+        result.set(row.command, keys)
+      }
+    }
+    if (!needle) return [...result]
+    return [...result].filter(([command, keys]) => {
+      const title = extraTitle.get(command) ?? shortcutReferenceTitle(command as ShortcutAction, locale, tools, uiMode)
+      return title.toLocaleLowerCase(locale).includes(needle) ||
+        keys.some(item => item.label.toLocaleLowerCase(locale).includes(needle))
+    })
+  }, [bindings, activeTab, platform, extraTitle, needle, locale, tools, uiMode, visibleTabs])
   const layoutName = uiMode === 'sketch' ? 'Sketch' : 'Figma'
 
-  return <section ref={dock} className="shortcut-reference" data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
+  return <section ref={dock} role="dialog" className="shortcut-reference" data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
     event.stopPropagation()
     if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
     event.preventDefault()
-    if (!event.repeat) closeShortcutReference()
+    if (!event.repeat) {
+      if (query) setQuery('')
+      else closeShortcutReference()
+    }
   }}>
     <header>
       <strong>{text.title}</strong>
+      <input type="search" className="shortcut-reference-search" aria-label={text.search}
+        placeholder={text.searchPlaceholder} value={query} onChange={event => setQuery(event.currentTarget.value)} />
       <label className="shortcut-reference-profile">
         <span className="sr-only">{text.profile}</span>
         <AppSelect<ShortcutProfileMode>
@@ -323,15 +366,15 @@ function ShortcutDock() {
           }}
         /></label>
         <small className="shortcut-reference-layout-note" role="note">{text.layoutNote}</small>
-      </> : <dl>
+      </> : rows.length ? <dl>
         {rows.map(([command, keys]) => <div key={command} data-shortcut-command={command}>
-          <dt>{shortcutReferenceTitle(command, locale, tools, uiMode)}</dt>
+          <dt>{extraTitle.get(command) ?? shortcutReferenceTitle(command as ShortcutAction, locale, tools, uiMode)}</dt>
           <dd>{keys.map(({ label, bindings: groupBindings }) => {
             const seen = groupBindings.some(binding => used.has(shortcutUseKey(binding)))
             return <kbd key={label} data-used={seen} aria-label={seen ? `${label}, ${text.used}` : label}>{label}</kbd>
           })}</dd>
         </div>)}
-      </dl>}
+      </dl> : <p className="shortcut-reference-empty" role="status">{text.empty}</p>}
     </div>
   </section>
 }
