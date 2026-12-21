@@ -157,9 +157,9 @@ test('#3559 rendered Sketch and Figma stroke rows keep the full sRGB tag and all
     expect(badge?.textContent, uiMode).toBe('sRGB')
     expect(badge?.dataset.gamut, uiMode).toBe('srgb')
     const colorInput = row!.querySelector<HTMLInputElement>('input.paint-inline-color')
-    expect(colorInput?.getAttribute('aria-label'), uiMode).toBe('描边颜色')
+    expect(colorInput?.getAttribute('aria-label'), uiMode).toBe(uiMode === 'sketch' ? '边框颜色' : '描边颜色')
     expect(colorInput?.value, uiMode).toBe('0.592 0.592 0.592')
-    const alphaInput = row!.querySelector<HTMLInputElement>('input[aria-label="描边不透明度"]')
+    const alphaInput = row!.querySelector<HTMLInputElement>(`input[aria-label="${uiMode === 'sketch' ? '边框不透明度' : '描边不透明度'}"]`)
     expect(alphaInput?.value, uiMode).toBe('53.08')
     expect(row!.querySelector('.paint-inline-alpha > span')?.textContent, uiMode).toBe('%')
     expect([...row!.children].map(child => child.className), uiMode).toEqual([

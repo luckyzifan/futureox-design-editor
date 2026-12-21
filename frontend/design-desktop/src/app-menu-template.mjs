@@ -1,5 +1,5 @@
 // Top-level application menu template assembly (pure platform-parameterized builder).
-import { buildViewMenu, editorMenuCommands, buildFigmaSecondaryMenus, buildSketchMenus, buildSketchSelectSubmenu, buildTrailingMenus } from './application-menu.mjs'
+import { buildViewMenu, editorMenuCommands, buildFigmaSecondaryMenus, buildSketchMenus, buildSketchSelectSubmenu, buildTrailingMenus, editHistoryMenuLabels } from './application-menu.mjs'
 import { crossPlatformAccelerator, nativeSettingsAccelerator } from './keyboard-shortcuts.mjs'
 import { pendingNativeFileMenuLabel } from './linux-mime.mjs'
 import { localizeNativeMenu } from './native-locale.mjs'
@@ -59,6 +59,7 @@ export function buildApplicationMenuTemplate({
   onCloseTab,
   onCloseWindow,
 }) {
+  const historyLabels = editHistoryMenuLabels(interfaceLocale, editHistory)
   return localizeNativeMenu([
     ...(platform === 'darwin' ? [{
       role: 'appMenu',
@@ -164,11 +165,9 @@ export function buildApplicationMenuTemplate({
         settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand }),
         { type: 'separator' },
       ] : []),
-      { id: 'editor-undo', label: editHistory.undoLabel && !(interfaceLocale === 'en' && /[\u3400-\u9fff]/.test(editHistory.undoLabel))
-          ? `${interfaceLocale === 'en' ? 'Undo' : '撤销'} ${editHistory.undoLabel}` : 'Undo',
+      { id: 'editor-undo', label: historyLabels.undo,
         enabled: editHistory.canUndo, accelerator: 'CmdOrCtrl+Z', click: () => sendCommand('undo') },
-      { id: 'editor-redo', label: editHistory.redoLabel && !(interfaceLocale === 'en' && /[\u3400-\u9fff]/.test(editHistory.redoLabel))
-          ? `${interfaceLocale === 'en' ? 'Redo' : '重做'} ${editHistory.redoLabel}` : 'Redo',
+      { id: 'editor-redo', label: historyLabels.redo,
         enabled: editHistory.canRedo, accelerator: 'CmdOrCtrl+Shift+Z', click: () => sendCommand('redo') },
       { type: 'separator' },
       { id: 'editor-cut', label: 'Cut', accelerator: 'CmdOrCtrl+X', click: () => sendCommand('cut') },
@@ -189,7 +188,7 @@ export function buildApplicationMenuTemplate({
           { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
           { type: 'separator' },
           { label: 'Paste Style', accelerator: 'CmdOrCtrl+Alt+V', click: () => sendCommand('paste-properties') },
-          { label: 'Paste Style with Corners', ...(platform === 'darwin' ? { accelerator: 'Control+Alt+Command+V' } : {}), registerAccelerator: false, click: () => sendCommand('paste-properties-with-corners') },
+          { label: 'Paste Style without Corners', ...(platform === 'darwin' ? { accelerator: 'Control+Alt+Command+V' } : {}), registerAccelerator: false, click: () => sendCommand('paste-properties-no-corners') },
           { type: 'separator' },
           { label: 'Paste Fills', click: () => sendCommand('paste-fills') },
           { label: 'Paste and Replace Fills', click: () => sendCommand('paste-replace-fills') },
@@ -357,7 +356,7 @@ export function buildApplicationMenuTemplate({
       automationMenu,
       sendCommand,
     }),
-  ], interfaceLocale)
+  ], interfaceLocale, interfaceMode)
 }
 
 /**

@@ -303,7 +303,7 @@ const sketchContextOrder: EditorCommand[] = [
   'sketch-replace-layer-style','sketch-replace-with-component','sketch-copy-css',
   'select-all', 'select-children', 'select-parent', 'select-matching',
   'move-to-page', 'sketch-move-to-frame', 'bring-forward', 'send-backward', 'copy-properties', 'paste-properties',
-  'paste-properties-with-corners',
+  'paste-properties-no-corners',
   ...sketchSelectivePasteCommandIds,
   'swap-fills-and-strokes',
   'select-all-force', 'select-all-top-level', 'select-inverse',
@@ -332,7 +332,10 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'copy-as-png': ['拷贝为 PNG', 'Copy as PNG'],
   'sketch-copy-css': ['拷贝 CSS 代码', 'Copy CSS Code'],
   'paste-properties': ['粘贴样式', 'Paste Style'],
-  'paste-properties-with-corners': ['粘贴样式及圆角', 'Paste Style with Corners'],
+  'paste-properties-no-corners': ['粘贴样式而不保留角', 'Paste Style without Corners'],
+  'style-add-border': ['添加边框', 'Add Border'],
+  'toggle-sketch-borders': ['切换边框', 'Toggle Borders'],
+  'swap-fills-and-strokes': ['交换填充和边框', 'Swap Fills and Borders'],
   'paste-to-replace': ['粘贴并替换', 'Paste and Replace'],
   'paste-as-rich-text': ['粘贴为富文本', 'Paste as Rich Text'],
   'group': ['编组', 'Group'],
@@ -349,6 +352,7 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'auto-layout': ['添加层叠布局', 'Add Stack Layout'],
   'remove-auto-layout': ['移除层叠布局', 'Remove Stack Layout'],
   'create-component': ['创建组件', 'Create Component'],
+  'sketch-replace-with-component': ['替换组件…', 'Replace Component…'],
   'flatten': ['合并', 'Flatten'],
   'duplicate-behind': ['在后面复制', 'Duplicate Behind'],
   'duplicate-without-interactions': ['复制但不含交互', 'Duplicate Without Interactions'],
@@ -467,7 +471,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
       add('sketch-detach-all-contents', '分离全部内容', 'Detach All Contents', mutable, 'component')
     } else available.delete('detach-instance')
     add('sketch-replace-layer-style', '替换图层样式…', 'Replace Layer Style…', canReplaceSketchSelection(editor, 'paint'), 'style')
-    add('sketch-replace-with-component', '替换为组件…', 'Replace with Component…', canReplaceSketchSelection(editor, 'component'), 'component')
+    add('sketch-replace-with-component', '替换组件…', 'Replace Component…', canReplaceSketchSelection(editor, 'component'), 'component')
     add('sketch-copy-css', '拷贝 CSS 代码', 'Copy CSS Code', !!selection.length, 'copy-as')
     add('select-all', '选择全部', 'Select All', !!node, 'selection')
     add('select-children', '选择子级', 'Select Children', selection.some(id => !!editor.state.doc.nodes[id]?.children.length), 'selection')
@@ -494,10 +498,10 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     if (canConvertToHotspot(editor)) add('convert-to-hotspot', '转换为热区', 'Convert to Hotspot Layer', mutable, 'prototype')
     if (canRemovePrototypeLinks(editor)) add('remove-prototype-links', '移除链接', 'Remove Links', mutable, 'prototype')
     const pasteStyle = available.get('paste-properties')
-    if (pasteStyle) available.set('paste-properties-with-corners', {
-      ...pasteStyle, command: 'paste-properties-with-corners',
-      label: locale === 'en' ? 'Paste Style with Corners' : '粘贴样式及圆角',
-      shortcut: shortcutLabel('paste-properties-with-corners', { ...context, uiMode }),
+    if (pasteStyle) available.set('paste-properties-no-corners', {
+      ...pasteStyle, command: 'paste-properties-no-corners',
+      label: locale === 'en' ? 'Paste Style without Corners' : '粘贴样式而不保留角',
+      shortcut: shortcutLabel('paste-properties-no-corners', { ...context, uiMode }),
     })
     for (const cmd of sketchSelectivePasteCommandIds) {
       const spec = sketchSelectivePasteSpecs[cmd]
@@ -522,7 +526,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     }
     available.set('swap-fills-and-strokes', {
       command: 'swap-fills-and-strokes', group: 'style',
-      label: locale === 'en' ? 'Swap Fills and Borders' : '交换填充和描边',
+      label: locale === 'en' ? 'Swap Fills and Borders' : '交换填充和边框',
       disabled: disabled || !selectedPaintSwap(editor)?.length,
       shortcut: shortcutLabel('swap-fills-and-strokes', { ...context, uiMode }),
     })

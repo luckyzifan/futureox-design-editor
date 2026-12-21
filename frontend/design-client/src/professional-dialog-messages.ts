@@ -3,6 +3,7 @@ import { interfacePreference, useInterfacePreferences, type InterfaceLocale, typ
 import { getDateTimeFormat } from './intl-text'
 import { translateRuntimeError } from './runtime-error-i18n'
 import { surfaceEnglish } from './surface-dialog-catalog'
+import { translateAgentRuntimeText } from './design-ai/agent-runtime-i18n'
 /** Display-only allowlist. Never translate authored names, history labels or core identifiers. */
 const english: Readonly<Record<string, string>> = Object.freeze({
   "溢出滚动": "Overflow",
@@ -228,6 +229,8 @@ export function translateProfessional(source: string, locale: InterfaceLocale = 
   // before paying for all dynamic regex patterns.
   const phrase = presentChromePhrase(source)
   if (phrase !== undefined) return phrase
+  const runtime = translateAgentRuntimeText(source, locale)
+  if (runtime !== source) return runtime
   if (!hasHan(source)) return source
   for (const { pattern, format } of dynamicPatterns) {
     const match = pattern.exec(source)
@@ -586,6 +589,11 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '修改属性': 'Edit Properties',
   '修改约束': 'Edit Constraints',
   '修改钉扎': 'Edit Constraints',
+  '修改固定': 'Edit Constraints',
+  '重置固定': 'Reset Pins to Default',
+  '允许组件覆盖': 'Allow Overrides',
+  '禁用组件覆盖': 'Disable Overrides',
+  '设置可覆盖项': 'Set Overridable Properties',
   '修改尺寸模式': 'Edit Sizing Mode',
   '修改填充': 'Edit Fill',
   '修改描边': 'Edit Stroke',
@@ -651,6 +659,7 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '路径偏移距离': 'Offset Path',
   '粘贴属性': 'Paste Properties',
   '粘贴样式': 'Paste Style',
+  '粘贴样式而不保留角': 'Paste Style without Corners',
   '粘贴样式及圆角': 'Paste Style and Corners',
   '粘贴图层': 'Paste Layers',
   '放置粘贴图层': 'Paste Layers',
@@ -701,6 +710,11 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '添加淡化': 'Add Fade',
   '调整淡化': 'Adjust Fade',
   '添加淡化色标': 'Add Fade Stop',
+  '添加渐隐': 'Add Fade',
+  '移除渐隐': 'Remove Fade',
+  '修改渐隐': 'Edit Fade',
+  '调整渐隐': 'Adjust Fade',
+  '添加渐隐色标': 'Add Fade Stop',
   '添加玻璃效果': 'Add Glass Effect',
   '移除全部效果': 'Remove All Effects',
   '移除矢量笔刷': 'Remove Vector Brush',

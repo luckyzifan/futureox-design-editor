@@ -255,7 +255,7 @@ export function CanvasMaterialAndShapeHandlesSvg({
                 zoom={zoom}
                 selected={state.sketchFadeEdit.stop}
                 world={world}
-                begin={(event, handle, index) => beginMaterial(event, handle, index, '调整淡化')}
+                begin={(event, handle, index) => beginMaterial(event, handle, index, '调整渐隐')}
               />
             )
           const activeBlur = blurEffectIndex === undefined ? undefined : n.effects[blurEffectIndex]

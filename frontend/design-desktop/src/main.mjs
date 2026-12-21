@@ -1,7 +1,7 @@
 import { registerWorkspaceReads } from './workspace-reads.mjs'
 import { desktopText, detectSystemLocale, readInterfaceLocale, writeInterfaceLocale } from './native-locale.mjs'
 import { RecentDocumentsStore, recentMenuItemLabel } from './recent-documents.mjs'
-import { buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
+import { applyEditHistoryMenuLabels, buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
 import { buildApplicationMenuTemplate, linuxCommandMenu } from './app-menu-template.mjs'
 import { createDesktopPluginHost } from './ipc-plugin-handlers.mjs'
 import { runDesktopSmoke } from './smoke-runner.mjs'
@@ -96,6 +96,7 @@ import { formatForNativePath, pendingFileFormatForNativePath, sketchInspection }
 import { DirectoryGrants } from './directory-grants.mjs'
 import { fitWindowState, readWindowState, writeWindowState, writeWindowStateSync, constrainWindowToDisplays } from './window-state.mjs'
 import {
+  applyMacDockIcon,
   applyWindowProgress,
   cancelHostPrint,
   macWindowOptions,
@@ -354,7 +355,10 @@ if (!desktopProfile && peerWindowId === undefined && typeof app.setPath === 'fun
 if (process.platform === 'darwin') app.setName('Futureox Design')
 const localePreferencePath = () => path.join(app.getPath('userData'), 'interface-locale-v1.json')
 const recentDocuments = new RecentDocumentsStore({
-  filePath: path.join(app.getPath('userData'), 'recent-documents-v1.json'),
+  // macOS uses the native role-based Open Recent menu and app.addRecentDocument;
+  // the JSON mirror only feeds the Windows/Linux menus, so skip its startup read
+  // and per-open fsync on darwin while preserving the in-memory API.
+  filePath: process.platform === 'darwin' ? undefined : path.join(app.getPath('userData'), 'recent-documents-v1.json'),
   platform: process.platform,
   getSystemRecent: () => app.getRecentDocuments?.(),
 })
@@ -1091,7 +1095,10 @@ register('set-edit-history', value => {
   if (next.canUndo === editHistory.canUndo && next.canRedo === editHistory.canRedo &&
       next.undoLabel === editHistory.undoLabel && next.redoLabel === editHistory.redoLabel) return { status: 'ok' }
   editHistory = next
-  if (hostReady) rebuildApplicationMenu()
+  if (hostReady) {
+    if (applyEditHistoryMenuLabels(editorMenuItems, interfaceLocale, editHistory)) refreshEditorMenu()
+    else rebuildApplicationMenu()
+  }
   return { status: 'ok' }
 }, false)
 register('set-interface-mode', value => {
@@ -1349,7 +1356,7 @@ const pluginHost = createDesktopPluginHost({
   getWindow: () => window,
   getProfileRoot: () => sharedProfileRoot,
   getInterfaceLocale: () => interfaceLocale,
-  getInterfaceMode: () => interfaceMode,
+  getInterfaceMode: () => interfaceMode, shell,
   getTheme: () => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light'),
   isRendererReady: () => rendererReady,
   isClosingOrQuitting: () => closePending || quitRequested || shutdownComplete,
@@ -2946,7 +2953,7 @@ async function buildWindow() {
     sessionConfigured = true
   }
   const brandIcon = path.resolve(here, '../assets/branding', process.platform === 'win32' ? 'futureox-desgin.ico' : process.platform === 'darwin' ? 'futureox-desgin-macos.png' : 'futureox-desgin.png')
-  if (process.platform === 'darwin') app.dock?.setIcon(nativeImage.createFromPath(brandIcon).resize({ width: 512, height: 512 })) // Dock tiles draw at most 256 px; a 512 px source keeps this synchronous call near 40 ms instead of 100 ms.
+  applyMacDockIcon(brandIcon, { app, nativeImage, isPackaged: app.isPackaged })
   window = new BrowserWindow({
     icon: brandIcon,
     ...placement.bounds,

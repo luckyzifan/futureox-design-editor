@@ -1,4 +1,4 @@
-import type { InterfaceLocale } from './interface-preference'
+import type { InterfaceLocale, UiMode } from './interface-preference'
 /** Tool routes shared by command dispatch and the Rust-backed shortcut table.
  * A mapping proves dispatch only;
  * behavior, persistence and fidelity require the per-tool desktop tests. */
@@ -113,10 +113,25 @@ const englishToolLabels: Readonly<Record<string, string>> = {
   'set-tool-offset-path': 'Offset path', 'set-tool-bend': 'Bend', 'set-tool-text-path': 'Text on path',
   'set-tool-sites-responsive-set': 'Responsive set',
 }
-export function localizedToolCommands(locale: InterfaceLocale): ToolCommand[] {
-  return TOOL_COMMANDS.map(entry => ({ ...entry, label: locale === 'en'
-    ? (englishToolLabels[entry.id] ?? entry.id) + (entry.category === 'figjam' && ['set-tool-default', 'set-tool-annotate'].includes(entry.id) ? ' (FigJam)' : '')
-    : entry.label }))
+/** Official Sketch names that differ from the shared Figma tool catalog. */
+const sketchToolLabels: Readonly<Record<string, readonly [string, string]>> = Object.freeze({
+  'set-tool-frame': ['画框', 'Frame'],
+})
+
+function toolLabelForLocale(locale: InterfaceLocale, zh: string, en: string) {
+  if (locale === 'en') return en
+  return zh
+}
+
+export function localizedToolCommands(locale: InterfaceLocale, uiMode: UiMode = 'figma'): ToolCommand[] {
+  return TOOL_COMMANDS.map(entry => {
+    const sketchLabel = uiMode === 'sketch' ? sketchToolLabels[entry.id] : undefined
+    if (sketchLabel) return { ...entry, label: toolLabelForLocale(locale, sketchLabel[0], sketchLabel[1]) }
+    const english = englishToolLabels[entry.id] ?? entry.id
+    return { ...entry, label: locale === 'en'
+      ? english + (entry.category === 'figjam' && ['set-tool-default', 'set-tool-annotate'].includes(entry.id) ? ' (FigJam)' : '')
+      : entry.label }
+  })
 }
 export function localizedToolLabel(tool: string, locale: InterfaceLocale, fallback?: string): string {
   const entry = TOOL_COMMANDS.find(command => command.tool === tool)

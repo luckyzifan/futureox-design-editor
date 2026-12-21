@@ -31,6 +31,16 @@ import type { Editor } from '../engine'
 import type { DesktopBridge } from '../desktop'
 import { agentAvailability, AGENT_CONNECTION_CHANGED, type AgentAvailability } from './agent-availability'
 import { applyAgentOperations, explainApplyFailure, summarizeAgentOperations, type AgentFence } from './apply-operations'
+import {
+  mcpStatusCard,
+  permissionModeCopy,
+  permissionModeCurrentCard,
+  permissionModeSwitchedCard,
+  planModePreviewText,
+  queuedSelectionLabel,
+  selectionContextText,
+  translateAgentRuntimeText,
+} from './agent-runtime-i18n'
 import { assistantStatus, cancelTurn, requestTurn, snapshotContext, type AgentTurn } from './agent-client'
 import { selectionAiLocalBlockedMessage, selectionAiModelSettingsLabel } from './selection-ai-actions'
 import { compareUserFile, sketchRoundTripGaps, type DesignGap } from './format-gap'
@@ -238,12 +248,6 @@ function rowsFrom(turn: AgentTurn, previous: Row[]): Row[] {
     else if (type === 'McpToolCall') next.push({ id, role: 'tool', text: `${item.tool} · ${item.status}`, status: String(item.status || '') })
   }
   return next
-}
-
-const PERMISSION_LABELS: Record<PermissionMode, { zh: string; en: string; desc: string; descEn: string }> = {
-  plan: { zh: '规划', en: 'Plan', desc: '仅读取分析，不修改画布', descEn: 'Read and analyze only; no canvas edits' },
-  ask: { zh: '确认', en: 'Ask', desc: '读取自动执行，写入前弹窗确认', descEn: 'Auto-read; confirm before canvas writes' },
-  auto: { zh: '自动', en: 'Auto', desc: '自动读写画布（支持单步撤销）', descEn: 'Auto read/write canvas with single-step undo' },
 }
 
 export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, initial, onImport, active = true, focusSerial = 0, resumeSerial = 0, floating = false, onToggleFloating }: {
@@ -788,7 +792,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
     if (cmd.name === 'help') {
       pushSystemCard({
-        title: '斜杠命令（本地执行，不消耗模型用量）',
+        title: tr('斜杠命令（本地执行，不消耗模型用量）'),
         items: SLASH_COMMANDS.map(c => ({
           label: `/${c.name}${c.argHint ? ` ${c.argHint}` : ''}`,
           detail: locale === 'en' ? c.descriptionEn : c.description,
@@ -802,27 +806,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       const allTools = bridge.allTools()
       const ext = bridge.getExternalServers()
       setMcpToolStats({ active: activeTools.length, total: allTools.length, externalConnected: ext.filter(s => s.connected).length })
-      pushSystemCard({
-        title: 'MCP 工具与服务器状态',
-        metrics: [
-          { label: '已激活工具（按需门控）', value: `${activeTools.length} / ${allTools.length}` },
-          { label: '内置 Design API', value: `${bridge.getDesignApiCount()} 项` },
-          { label: '已解锁工具组', value: [...gateRef.current.unlockedGroups].join(', ') },
-          { label: '外部 MCP 服务器', value: `${ext.filter(s => s.connected).length} / ${ext.length} 已连接` },
-        ],
-        items: [
-          sketchMode
-            ? { label: 'futureox-sketch-mcp', badge: locale === 'en' ? 'Built-in Sketch 2026 MCP' : '内置 Sketch 2026 工具', detail: locale === 'en' ? 'Frame · Graphic · Section · Stack · Component · Color Variable · layer:<ID>' : '画框 · 图形 · 分区 · 层叠 · 组件 · 颜色变量 · layer:<ID>' }
-            : { label: 'futureox-figma-mcp', badge: '内置只读/截图/审计', detail: 'get_selection · get_metadata · get_screenshot · design_parallel_audit · design_task_plan' },
-          { label: 'futureox-design', badge: `${bridge.getDesignApiCount()} Ops`, detail: 'design_batch_apply · design_tool_search 按需解锁全部 Design API' },
-          { label: 'futureox-local-knowledge', badge: '记忆与知识库', detail: 'design_memory_save · design_memory_search · design_knowledge_search' },
-          ...ext.map(s => ({
-            label: s.name,
-            badge: s.connected ? `已连接 · ${s.tools.length} 工具` : '未连接',
-            detail: `信任级别：${s.trustLevel}`,
-          })),
-        ],
-      })
+      pushSystemCard(mcpStatusCard({
+        activeToolCount: activeTools.length,
+        totalToolCount: allTools.length,
+        designApiCount: bridge.getDesignApiCount(),
+        unlockedGroups: [...gateRef.current.unlockedGroups],
+        externalServers: ext,
+        sketchMode,
+      }, locale))
       return true
     }
 
@@ -1039,19 +1030,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       if (next === 'plan' || next === 'ask' || next === 'auto') {
         permissionTouchedRef.current = true
         setPermissionMode(next)
-        pushSystemCard({
-          title: `权限模式已切换为：${PERMISSION_LABELS[next].zh}`,
-          subtitle: PERMISSION_LABELS[next].desc,
-        })
+        pushSystemCard(permissionModeSwitchedCard(next, locale))
       } else {
-        pushSystemCard({
-          title: `当前权限模式：${PERMISSION_LABELS[permissionMode].zh}`,
-          items: (['plan', 'ask', 'auto'] as PermissionMode[]).map(m => ({
-            label: `/mode ${m}`,
-            badge: m === permissionMode ? '当前' : undefined,
-            detail: PERMISSION_LABELS[m].desc,
-          })),
-        })
+        pushSystemCard(permissionModeCurrentCard(permissionMode, locale))
       }
       return true
     }
@@ -1535,7 +1516,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         return
       }
       if (turn.operations.length) {
-        const plannedChanges = summarizeAgentOperations(editor, turn.operations)
+        const plannedChanges = summarizeAgentOperations(editor, turn.operations, 20, locale)
         if (permissionMode === 'plan') {
           // Plan mode is a read-only preview. Never submit the batch, so node
           // properties, the current page and the undo stack stay untouched.
@@ -1543,7 +1524,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           finishLocalRows(turn, [{
             id: `plan-${crypto.randomUUID()}`,
             role: 'plan',
-            text: `规划模式（只读，画布没有写入）：\n${plannedChanges.map(line => `· ${line}`).join('\n')}`,
+            text: planModePreviewText(plannedChanges, locale),
           }])
           return
         }
@@ -1556,7 +1537,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               const updated = rowsFrom(turn, baseRows ?? current)
               const cancelled: Row[] = [
                 ...updated,
-                { id: `cancelled-${crypto.randomUUID()}`, role: 'agent', text: '已取消写入，画布保持不变。' },
+                { id: `cancelled-${crypto.randomUUID()}`, role: 'agent', text: tr('已取消写入，画布保持不变。') },
               ]
               persistCurrentSession(cancelled, sessionUsage)
               return cancelled
@@ -1603,7 +1584,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     } finally {
       if (ticket === generation.current) setBusy(false)
     }
-  }, [activeModel, activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, desktop, editor, endpoint, executeSlashCommand, getBridge, page?.name, permissionMode, persistCurrentSession, requestLocalWriteConfirmation, sessionUsage, target, uiMode, useKnowledgeBase])
+  }, [activeModel, activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, desktop, editor, endpoint, executeSlashCommand, getBridge, locale, page?.name, permissionMode, persistCurrentSession, requestLocalWriteConfirmation, sessionUsage, target, uiMode, useKnowledgeBase])
 
   const contextSelection = useMemo(
     () => snapshot.selection.filter(id => !excludedSelection.includes(id)),
@@ -2149,13 +2130,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         )}
       </p>
       <p className="design-agent-context" data-selection-count={snapshot.selection.length}>
-        {snapshot.selection.length > 0
-          ? (locale === 'en'
-            ? `Selection: ${snapshot.selection.map(id => snapshot.doc.nodes[id]?.name || id).filter(Boolean).slice(0, 3).join('、')}${snapshot.selection.length > 3 ? ` +${snapshot.selection.length - 3}` : ''} — included as context when you send; × removes it from this prompt only.`
-            : `当前选区：${snapshot.selection.map(id => snapshot.doc.nodes[id]?.name || id).filter(Boolean).slice(0, 3).join('、')}${snapshot.selection.length > 3 ? ` 等 ${snapshot.selection.length} 个图层` : ''}；发送时会附带图层上下文，× 可仅从本次提示移除。`)
-          : (locale === 'en'
-            ? `No layer selected — questions use the current page${page ? ` “${page.name}”` : ''}.`
-            : `未选择图层，将使用当前页${page ? `「${page.name}」` : ''}作为上下文。`)}
+        {selectionContextText(
+          snapshot.selection.map(id => snapshot.doc.nodes[id]?.name || id).filter(Boolean),
+          snapshot.selection.length,
+          page?.name,
+          locale,
+        )}
       </p>
       {actor && <p className="design-agent-actor" role="status">{tr(actor)}</p>}
 
@@ -2232,7 +2212,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                     <div className="nomi-attach-row">
                       {row.images.map((img, idx) => (
                         <button key={idx} type="button" className="nomi-img-thumb-btn" onClick={() => setLightboxSrc(img.data)}>
-                          <img src={img.data} alt="附带图片" className="nomi-attach-thumb" style={{ height: 56 }} />
+                          <img src={img.data} alt={tr('附带图片')} className="nomi-attach-thumb" style={{ height: 56 }} />
                         </button>
                       ))}
                     </div>
@@ -2242,10 +2222,10 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   </div>
                   {!busy && (
                     <div className="nomi-row-actions">
-                      <button type="button" className="nomi-row-act-btn" title="编辑并重发" aria-label="编辑重发" onClick={() => editAndResendRow(rowIndex)}>
+                      <button type="button" className="nomi-row-act-btn" title={tr('编辑并重发')} aria-label={tr('编辑重发')} onClick={() => editAndResendRow(rowIndex)}>
                         <Pencil size={11} />
                       </button>
-                      <button type="button" className="nomi-row-act-btn" title="复制" aria-label="复制消息" onClick={() => copyRowText(row)}>
+                      <button type="button" className="nomi-row-act-btn" title={tr('复制')} aria-label={tr('复制消息')} onClick={() => copyRowText(row)}>
                         {copiedRowId === row.id ? <Check size={11} /> : <Copy size={11} />}
                       </button>
                     </div>
@@ -2254,11 +2234,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               )}
 
               {row.role === 'plan' && (
-                <div className="nomi-plan-box">{row.text}</div>
+                <div className="nomi-plan-box">{translateAgentRuntimeText(row.text, locale)}</div>
               )}
 
               {row.role === 'tool' && (
-                <div className="nomi-plan-box">{row.text}</div>
+                <div className="nomi-plan-box">{translateAgentRuntimeText(row.text, locale)}</div>
               )}
 
               {row.role === 'system' && row.systemCard && (
@@ -2309,7 +2289,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   )}
                   <AssistantMessageView
                     role="assistant"
-                    text={row.text}
+                    text={translateAgentRuntimeText(row.text, locale)}
                     reasoning={row.reasoning}
                     tools={row.tools}
                     streaming={row.streaming}
@@ -2321,13 +2301,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   />
                   {!row.streaming && !busy && row.text && (
                     <div className="nomi-row-actions is-left">
-                      <button type="button" className="nomi-row-act-btn" title="复制 Markdown" aria-label="复制回复" onClick={() => copyRowText(row)}>
+                      <button type="button" className="nomi-row-act-btn" title={tr('复制 Markdown')} aria-label={tr('复制回复')} onClick={() => copyRowText(row)}>
                         {copiedRowId === row.id ? <Check size={11} /> : <Copy size={11} />}
                       </button>
-                      <button type="button" className="nomi-row-act-btn" title="重新生成" aria-label="重新生成" onClick={() => regenerateFromRow(rowIndex)}>
+                      <button type="button" className="nomi-row-act-btn" title={tr('重新生成')} aria-label={tr('重新生成')} onClick={() => regenerateFromRow(rowIndex)}>
                         <RotateCcw size={11} />
                       </button>
-                      <button type="button" className="nomi-row-act-btn" title="从此回复分叉为新对话" aria-label="分叉对话" onClick={() => forkAtRow(rowIndex)}>
+                      <button type="button" className="nomi-row-act-btn" title={tr('从此回复分叉为新对话')} aria-label={tr('分叉对话')} onClick={() => forkAtRow(rowIndex)}>
                         <GitBranch size={11} />
                       </button>
                     </div>
@@ -2342,22 +2322,22 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               .map(id => snapshot.doc.nodes[id]?.name || id)
               .filter(Boolean)
             return (
-              <div key={item.id} className="nomi-pending" aria-label="已排队消息">
+              <div key={item.id} className="nomi-pending" aria-label={tr('已排队消息')}>
                 <div className="nomi-pending-bubble">
                   <span>{item.text}</span>
                   <span className="nomi-pending-meta">
                     {queuedLayerNames.length > 0 && (
                       <span className="nomi-pending-selection" data-queued-selection={item.selection.join(',')}>
-                        {queuedLayerNames.slice(0, 2).join('、')}{queuedLayerNames.length > 2 ? ` +${queuedLayerNames.length - 2}` : ''}
+                        {queuedSelectionLabel(queuedLayerNames, locale)}
                       </span>
                     )}
-                    已排队
+                    {tr('已排队')}
                     <button
                       type="button"
                       className="nomi-pending-cancel"
                       onClick={() => setPendingQueue(prev => prev.filter(q => q.id !== item.id))}
                     >
-                      取消
+                      {tr('取消')}
                     </button>
                   </span>
                 </div>
@@ -2789,12 +2769,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               <button
                 type="button"
                 className={`nomi-pill-btn${permissionMode !== 'auto' ? ' is-active' : ''}`}
-                title={locale === 'en' ? PERMISSION_LABELS[permissionMode].descEn : PERMISSION_LABELS[permissionMode].desc}
+                title={permissionModeCopy(permissionMode, locale).description}
                 onClick={cyclePermissionMode}
               >
                 <Shield size={12} />
-                <span>{locale === 'en' ? PERMISSION_LABELS[permissionMode].en : PERMISSION_LABELS[permissionMode].zh}</span>
+                <span>{permissionModeCopy(permissionMode, locale).label}</span>
               </button>
+            </div>
+
+            <div className="nomi-composer-right">
               {providers.length > 0 && (
                 <ModelPickerPopover
                   providers={providers}
@@ -2806,9 +2789,6 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   onOpenSettings={() => setSettingsOpen('models')}
                 />
               )}
-            </div>
-
-            <div className="nomi-composer-right">
               <ContextUsageRing
                 messages={llmMessages.current}
                 sessionUsage={sessionUsage}

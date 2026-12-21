@@ -1789,7 +1789,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (fade.ellipse !== 0 && !finite(fade.ellipse,1e-4,1e4)) ||
           !Array.isArray(fade.stops) || fade.stops.length < 2 || fade.stops.length > MAX_GRADIENT_STOPS ||
           fade.stops.some((stop,i) => !stop || !finite(stop.position, i ? fade.stops[i-1].position : 0, 1) || !finite(stop.alpha,0,1))) {
-        throw new Error('淡化位置或透明度色标无效')
+        throw new Error('渐隐位置或透明度色标无效')
       }
     }
     if (n?.exportSettings !== undefined) {

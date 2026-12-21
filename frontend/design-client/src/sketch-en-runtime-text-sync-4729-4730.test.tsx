@@ -97,8 +97,8 @@ test('#4730 the hotspot layer name and creation toast follow the interface local
   interfacePreference.set({ locale: 'zh-CN' })
   const zh = node('rectangle', 0, 0, 80, 40)
   authorSketchHotspot(doc, zh)
-  expect(zh.name).toBe('热点')
-  expect(presentChrome(`创建${zh.name}`, 'zh-CN')).toBe('创建热点')
+  expect(zh.name).toBe('热区')
+  expect(presentChrome(`创建${zh.name}`, 'zh-CN')).toBe('创建热区')
   expect(presentChrome(`创建${en.name}`, 'en')).toBe('Create Hotspot')
 })
 

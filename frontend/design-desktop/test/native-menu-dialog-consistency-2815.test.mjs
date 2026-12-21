@@ -12,7 +12,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES } from '../src/document-capacity.mjs'
 import { buildApplicationMenuTemplate } from '../src/app-menu-template.mjs'
-import { buildSketchMenus, buildViewMenu, editorMenuCommands, indexEditorMenuItems } from '../src/application-menu.mjs'
+import { applyEditHistoryMenuLabels, buildSketchMenus, buildViewMenu, editHistoryMenuLabels, editorMenuCommands, indexEditorMenuItems } from '../src/application-menu.mjs'
 import { WorkspaceRoots } from '../src/workspace-roots.mjs'
 
 function normalizeAccelerator(acc, platform) {
@@ -297,6 +297,74 @@ async function startDesktopHost(platform) {
   }
   return state
 }
+
+test('#macos-native: edit history labels format once and update indexed items in place', () => {
+  const cases = [
+    ['en', { canUndo: false, canRedo: false }, 'Undo', 'Redo'],
+    ['en', { canUndo: true, canRedo: true, undoLabel: 'Move layer', redoLabel: 'Resize' }, 'Undo Move layer', 'Redo Resize'],
+    ['en', { canUndo: true, undoLabel: '移动图层', redoLabel: '调整大小' }, 'Undo', 'Redo'],
+    ['zh-CN', { canUndo: false, canRedo: false }, '撤销', '重做'],
+    ['zh-CN', { canUndo: true, canRedo: true, undoLabel: '移动图层', redoLabel: 'Resize' }, '撤销 移动图层', '重做 Resize'],
+    ['zh-CN', { canUndo: true, undoLabel: 'Move layer' }, '撤销 Move layer', '重做'],
+  ]
+  for (const [locale, history, undo, redo] of cases) {
+    const labels = editHistoryMenuLabels(locale, history)
+    assert.deepEqual(labels, { undo, redo })
+    assert.equal(Object.isFrozen(labels), true)
+    const items = [
+      { command: 'undo', item: { label: 'stale', enabled: false } },
+      { command: 'redo', item: { label: 'stale', enabled: false } },
+      { command: 'copy', item: { label: 'Copy' } },
+    ]
+    assert.equal(applyEditHistoryMenuLabels(items, locale, history), true)
+    assert.equal(items[0].item.label, undo)
+    assert.equal(items[1].item.label, redo)
+    assert.equal(items[2].item.label, 'Copy')
+    assert.equal(items[0].item.enabled, false, 'label updates must not change enabled state')
+  }
+  // Missing indexed undo/redo items make the caller fall back to a full rebuild.
+  assert.equal(applyEditHistoryMenuLabels([], 'en', { canUndo: true }), false)
+  assert.equal(applyEditHistoryMenuLabels([{ command: 'undo', item: { label: 'Undo' } }], 'en', { canUndo: true }), false)
+})
+
+test('#macos-native: set-edit-history mutates undo/redo labels without replacing the native menu', async () => {
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    const state = await startDesktopHost(platform)
+    try {
+      let replacements = 0
+      const originalSet = state.electron.Menu.setApplicationMenu
+      state.electron.Menu.setApplicationMenu = menu => { replacements++; return originalSet(menu) }
+      await state.invoke('set-interface-locale', 'en')
+      const allEnabled = Object.fromEntries(editorMenuCommands.map(cmd => [cmd, true]))
+      await state.invoke('set-editor-menu-state', { mode: 'figma', enabled: allEnabled })
+      const initialMenu = state.menu
+
+      replacements = 0
+      assert.deepEqual(await state.invoke('set-edit-history', {
+        canUndo: true, canRedo: true, undoLabel: 'Move layer', redoLabel: 'Resize',
+      }), { status: 'ok' })
+      assert.equal(replacements, 0, `${platform}: edit history must not rebuild the native menu`)
+      assert.equal(state.menu, initialMenu)
+      assert.equal(indexEditorMenuItems(state.menu).find(entry => entry.command === 'undo').item.label, 'Undo Move layer')
+      assert.equal(indexEditorMenuItems(state.menu).find(entry => entry.command === 'redo').item.label, 'Redo Resize')
+
+      // A locale change still rebuilds with the current edit-history labels, and
+      // subsequent updates stay in place with the localized prefixes.
+      await state.invoke('set-interface-locale', 'zh-CN')
+      const localizedMenu = state.menu
+      replacements = 0
+      assert.deepEqual(await state.invoke('set-edit-history', {
+        canUndo: true, canRedo: false, undoLabel: '移动图层',
+      }), { status: 'ok' })
+      assert.equal(replacements, 0)
+      assert.equal(state.menu, localizedMenu)
+      assert.equal(indexEditorMenuItems(state.menu).find(entry => entry.command === 'undo').item.label, '撤销 移动图层')
+      assert.equal(indexEditorMenuItems(state.menu).find(entry => entry.command === 'redo').item.label, '重做')
+    } finally {
+      await state.dispose()
+    }
+  }
+})
 
 test('#2815.1: Windows & Linux update disabled state for all indexed selection menu items and Figma Copy as CSS is indexed on all platforms', async () => {
   for (const platform of ['darwin', 'win32', 'linux']) {
