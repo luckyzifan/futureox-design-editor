@@ -4098,7 +4098,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       kind: dragKind,
       moveFromAnywhere,
       cropFrame: explicitCrop ? croppable : undefined,
-      commandCropFrame: commandCrop ? croppable : undefined,
+      commandCropFrame: commandCrop ? (croppable ?? null) : undefined,
       creationTool: s.tool,
       start: p,
       screen,
