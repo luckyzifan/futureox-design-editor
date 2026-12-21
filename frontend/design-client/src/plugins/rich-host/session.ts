@@ -1809,7 +1809,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   return {
     notifications, logs,
     get ui() { return ui }, get uiShown() { return uiShown }, get listening() { return listeners.size > 0 || codegenListening }, get applying() { return applying > 0 },
-    watches: (type: PluginEditorEvent | 'drop') => listeners.has(type),
+    watches: (type: PluginEditorEvent | 'drop' | 'run') => type === 'run' ? runListening : listeners.has(type),
     get launchMode() { return mode }, listensToRun: () => runListening,
     get codegenOutputs() { return codegenOutputs },
     takeCodegenRefresh() { const wanted = codegenRefresh; codegenRefresh = false; return wanted },

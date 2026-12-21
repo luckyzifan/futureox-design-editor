@@ -256,7 +256,7 @@ export class PluginController {
     return true
   }
 
-  watches(type: PluginEditorEvent | 'drop') { return this.session.watches(type) }
+  watches(type: PluginEditorEvent | 'drop' | 'run') { return this.session.watches(type) }
 
   emit(type: PluginEditorEvent, change?: PluginDocumentChanges) {
     return this.dispatch(`globalThis.__deliverPluginEvent(${JSON.stringify(type)}, ${JSON.stringify(change ?? null)})`)
