@@ -208,10 +208,11 @@ import {
   type LocalEntry,
 } from './local-store'
 import { reclaimAllKernelMemory, RETAINED_DOCUMENT_RELEASE_MS } from './kernel/client'
+import { subscribeDesktopMemoryPressure } from './kernel/memory-pressure'
 import { ensureKernelLayoutEngine, initializePicking, releaseResidentComponentBase } from './kernel/picking'
 import { warmImportCanvas } from './kernel/import-canvas-warmup'
 import { releaseRetainedHomeMemory, scheduleRetainedRelease } from './retained-release'
-import { importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
+import { currentPreparedDocumentJson, importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
 import { MemoizedCanvas } from './Canvas'
 import { ErrorBoundary } from './ErrorBoundary'
 import { MemoizedLayers, type LayerDisclosures } from './Layers'
@@ -565,8 +566,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const next = {
         canUndo: editor.canUndo,
         canRedo: editor.canRedo,
-        undoLabel: localizeEditHistoryLabel(editor.undoLabel, locale),
-        redoLabel: localizeEditHistoryLabel(editor.redoLabel, locale),
+        undoLabel: localizeEditHistoryLabel(editor.undoLabel, locale, uiMode),
+        redoLabel: localizeEditHistoryLabel(editor.redoLabel, locale, uiMode),
       }
       const key = JSON.stringify(next)
       if (key === last) return
@@ -577,7 +578,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     publish()
     return editor.subscribe(publish)
-  }, [desktop, editor, locale])
+  }, [desktop, editor, locale, uiMode])
   useEffect(() => {
     if (!desktop?.setFigmaKeyboardLayout) return
     let active = true
@@ -2039,10 +2040,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const latest = await localOpen(document.id)
       if (!adoption.isCurrent()) return false
       let documentJsonCache = ''
-      const getDocumentJson = () => (documentJsonCache ||= serializeDocumentJson(document))
+      const getDocumentJson = () => (documentJsonCache ||= (currentPreparedDocumentJson(document) ?? serializeDocumentJson(document)))
       let latestJsonCache = ''
       const getLatestJson = () => (latestJsonCache ||= latest ? serializeDocumentJson(latest.document) : '')
-      const openingLocal = record && serializeDocumentJson(record.document) === getDocumentJson()
+      const openingLocal = record && (record.document === document || serializeDocumentJson(record.document) === getDocumentJson())
       if (openingLocal && latest) {
         document = latest.document
         documentJsonCache = latestJsonCache
@@ -2450,10 +2451,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useNativeEditorMenu(editor, desktop, uiMode, !source,
     nativeCommandsReady && !switching && !desktopStatus.busy && !desktopStatus.transitioning,
     nativeCommandsReady)
+  useEffect(() => subscribeDesktopMemoryPressure(desktop?.memory, () => {
+    desktopSession?.reclaimInactiveMemory()
+    reclaimAllKernelMemory()
+    releaseResidentComponentBase()
+  }), [desktop, desktopSession])
   useEffect(() => {
     const command = (name: DesktopCommand) => {
       if (name === 'reclaim-memory') {
-        desktopSession?.releaseRetainedDocumentMemory()
+        desktopSession?.reclaimInactiveMemory()
         reclaimAllKernelMemory()
         releaseResidentComponentBase()
         return

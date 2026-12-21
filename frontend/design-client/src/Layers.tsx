@@ -336,7 +336,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const [revealSerial, setRevealSerial] = useState(0)
   const expansion = useMemo(() => ({ rootFramesOpen: uiMode === 'sketch', overrides: disclosure[uiMode] }), [disclosure, uiMode])
   const rowHeight = uiMode === 'sketch' ? 25 : 32
-  const maskCrops = useMemo(() => uiMode === 'figma' ? maskCropBySibling(s.doc) : undefined, [uiMode, s.doc])
+  const maskCrops = useMemo(() => uiMode === 'figma' ? maskCropBySibling(s.doc, s.page) : undefined, [uiMode, s.doc, s.page])
   const setLayerExpanded = (id: string, expanded: boolean, includeDescendants = false) => {
     const ids = includeDescendants ? visibleLayerBranch(s.doc, id) : [id]
     updateDisclosure(old => {

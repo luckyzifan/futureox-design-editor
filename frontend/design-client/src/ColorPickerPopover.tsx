@@ -1091,7 +1091,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
         onPointerMove={event => { if (drag.current) pickArea(event) }}
         {...{ onPointerUp: rangeEvents.onPointerUp, onPointerCancel: rangeEvents.onPointerCancel, onLostPointerCapture: rangeEvents.onLostPointerCapture }}>
         {boundary && <svg className="property-color-contrast-line" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points={boundary} /></svg>}
-        {hsb && <i style={{ left: `${hsb.s * 100}%`, top: `${(1 - hsb.b) * 100}%`, background: pickerCss(parsed) }} />}
+        {hsb && <i style={{ left: `clamp(8px, ${hsb.s * 100}%, calc(100% - 8px))`, top: `clamp(8px, ${(1 - hsb.b) * 100}%, calc(100% - 8px))`, background: pickerCss(parsed) }} />}
       </div>}
       <div className="property-color-sliders">
         {!isMedia && <div className="property-color-droppers">

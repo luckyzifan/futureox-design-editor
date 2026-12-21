@@ -557,9 +557,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const insideBooleanParent = booleanParent?.booleanOperation ? booleanParent : undefined
   const positionFixedByStack = constraintFlow && !n.sizing?.absolute
   const frameEdgeFields = frameEdges ? <fieldset className="geometry-frame-edges" disabled={positionFixedByStack}>
-    <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label="距画框右边" caption="右"
+    <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label={tr("距画框右边")} caption={locale === 'en' ? 'R' : '右'}
       value={frameEdges.right * units.parentX} onChange={value => writeFrameEdge('right', value)} />
-    <NumberField historyLabel="距画框下边" diagnosticFamily={2} unit="length" label="距画框下边" caption="下"
+    <NumberField historyLabel="距画框下边" diagnosticFamily={2} unit="length" label={tr("距画框下边")} caption={locale === 'en' ? 'B' : '下'}
       value={frameEdges.bottom * units.parentY} onChange={value => writeFrameEdge('bottom', value)} />
   </fieldset> : null
   const angleField = <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={tr("旋转 °")}
@@ -1401,28 +1401,30 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     update(target => { target.booleanOperation = op }, '切换布尔运算')
                   }}
                 >
-                  {booleanOperationLabel(op, locale)}
+                  {booleanOperationLabel(op, locale, uiMode)}
                 </button>
               ))}
             </div>
-            <AppSelect<NonNullable<DesignNode['booleanOperation']>>
-              ariaLabel={tr("布尔运算")}
-              minMenuWidth={180}
-              value={n.booleanOperation}
-              options={[
-                { value: 'compoundNonzero', label: tr("复合路径（非零绕组）") },
-                { value: 'compoundEvenodd', label: tr("复合路径（奇偶规则）") },
-                ...(['union', 'subtract', 'intersect', 'exclude'] as const).map((op) => ({
-                  value: op,
-                  label: booleanOperationLabel(op, locale),
-                })),
-              ]}
-              onChange={(value) =>
-                update((target) => {
-                  target.booleanOperation = value
-                })
-              }
-            />
+            {(uiMode !== 'sketch' || n.booleanOperation === 'compoundNonzero' || n.booleanOperation === 'compoundEvenodd') && (
+              <AppSelect<NonNullable<DesignNode['booleanOperation']>>
+                ariaLabel={tr("布尔运算")}
+                minMenuWidth={180}
+                value={n.booleanOperation}
+                options={[
+                  { value: 'compoundNonzero', label: tr("复合路径（非零绕组）") },
+                  { value: 'compoundEvenodd', label: tr("复合路径（奇偶规则）") },
+                  ...(['union', 'subtract', 'intersect', 'exclude'] as const).map((op) => ({
+                    value: op,
+                    label: booleanOperationLabel(op, locale, uiMode),
+                  })),
+                ]}
+                onChange={(value) =>
+                  update((target) => {
+                    target.booleanOperation = value
+                  })
+                }
+              />
+            )}
             {n.children.length > 0 && (
               <div className="boolean-children-list" data-testid="boolean-children-list">
                 <span className="boolean-children-label">{locale === 'en' ? `Operands (${n.children.length})` : `可逆子层 (${n.children.length})`}</span>

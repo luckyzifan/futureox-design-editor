@@ -23,6 +23,7 @@ import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVe
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance } from './typography-advanced'
 
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
+import { nextUniqueSketchFrameName } from './sketch-container-commands'
 
 import { sketchLayoutShown } from './sketch-canvas-grids'
 import { COMPONENT_PURPLE, HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, SELECTION_BLUE, selectionStroke, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
@@ -63,6 +64,7 @@ import { canvasMarqueeSelection, marqueeReleasePlan, marqueeUsesMatchingSelectio
 import { deepSelectChord, doubleClickFollowUp, enterKeyEditsOutline, enterKeyEditsText } from './figma-basic-ops'
 import { selectionHasMatchingLayers, shiftMatchingClickTarget } from './selection-queries'
 import { CanvasSceneSnapshots, sourceScene } from './canvas-scene-snapshots'
+import { subscribeMemoryReclaim } from './kernel/memory-reclaim-bus'
 import { StartupPreview } from './StartupPreview'
 import type { StartupPreview as StartupPixels, PreviewPixels } from './startup-preview'
 import { CanvasEditPreview, type RetainedMoveControl } from './CanvasEditPreview'
@@ -1531,6 +1533,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const sceneSnapshots = useRef<CanvasSceneSnapshots | null>(null)
   sceneSnapshots.current ??= new CanvasSceneSnapshots()
   const snapshots = sceneSnapshots.current
+  useEffect(() => subscribeMemoryReclaim(() => { sceneSnapshots.current?.clearInactivePages() }), [])
   snapshots.begin(editor, editor.sessionGeneration, state.page, geometryReady)
   const shownPixelDocument = presentationScopeMatches ? (presented.interactionDocument ?? presented.document) : null
   const currentScene = snapshots.currentScene(state.doc, state.page, shownPixelDocument)
@@ -3495,7 +3498,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return result.node
     }
     if (uiMode === 'sketch' && d.creationTool === 'frame') {
-      result.node.name = locale === 'en' ? 'Frame' : '画框'
+      const baseName = locale === 'en' ? 'Frame' : '画框'
+      result.node.name = nextUniqueSketchFrameName(editor.state.doc, editor.state.page, baseName)
       if (result.click) result.node.clip = false
     }
     if (d.creationTool === 'hotspot') {
