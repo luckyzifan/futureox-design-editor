@@ -146,9 +146,14 @@ export function glassHandleWorld(
 }
 
 export function firstGlass(node: Pick<DesignNode, 'effects'>): { index: number; angle: number } | null {
-  const index = node.effects.findIndex((effect) => effect.visible && effect.kind === 'glass' && effect.glass)
-  if (index < 0) return null
-  return { index, angle: node.effects[index].glass!.lightAngle }
+  for (let index = 0; index < node.effects.length; index++) {
+    const effect = node.effects[index]
+    // Sketch material glass uses an isotropic rim highlight; lightAngle has no
+    // optical effect, so it must not expose a directional canvas handle.
+    if (effect.visible && effect.kind === 'glass' && effect.glass && effect.glass.material === undefined)
+      return { index, angle: effect.glass.lightAngle }
+  }
+  return null
 }
 
 const identityMatrix: Matrix = [1, 0, 0, 1, 0, 0]

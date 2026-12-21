@@ -714,6 +714,50 @@ fn sketch_glass_2676_refraction_matches_native_sketch_samples() {
 }
 
 #[test]
+fn sketch_clear_glass_uses_isotropic_optics_and_figma_glass_keeps_directional_light() {
+    let opts: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 200, "height": 140,
+        "view": {"x": 0, "y": 0, "zoom": 1}, "transparent": false, "rasterProfile": "analytic"
+    }))
+    .unwrap();
+    let render = |doc: &Value| {
+        let mut engine = Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        engine.render(&opts).unwrap()
+    };
+    let mut sketch = glass_2676_document();
+    sketch["schemaVersion"] = json!(25);
+    sketch["nodes"]["glass"]["effects"][0]["sketchBackdrop"] = json!(true);
+    sketch["nodes"]["glass"]["effects"][0]["glass"]["material"] = json!("clear");
+    let sketch_45 = render(&sketch);
+    let mut sketch_turned = sketch.clone();
+    sketch_turned["nodes"]["glass"]["effects"][0]["glass"]["lightAngle"] = json!(135.);
+    assert_eq!(
+        sketch_45,
+        render(&sketch_turned),
+        "Sketch clear glass highlights are isotropic"
+    );
+
+    let mut figma = sketch.clone();
+    figma["nodes"]["glass"]["effects"][0]["glass"]
+        .as_object_mut()
+        .unwrap()
+        .remove("material");
+    let figma_45 = render(&figma);
+    assert_ne!(
+        sketch_45, figma_45,
+        "clear material selects Sketch optics instead of Figma optics"
+    );
+    let mut figma_turned = figma.clone();
+    figma_turned["nodes"]["glass"]["effects"][0]["glass"]["lightAngle"] = json!(135.);
+    assert_ne!(
+        figma_45,
+        render(&figma_turned),
+        "Figma glass keeps directional lighting"
+    );
+}
+
+#[test]
 fn glass_material_and_tint_change_analytic_and_fallback_shapes() {
     let document = |kind: &str, material: Option<&str>, tint: Option<&str>| {
         let mut doc = fixture("#80a0c0", false);
