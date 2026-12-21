@@ -1,0 +1,373 @@
+import { cloneValue } from '../draft'
+import { allParents, bounds, contoursToNetwork, inverse, multiply, worldMatrix, type ParentMap } from '../geometry'
+import { kernelSvgPaths } from '../kernel/picking'
+import {
+  defaultSizing,
+  fillLayerName,
+  node,
+  outlineLayerName,
+  uid,
+  type DesignDocument,
+  type DesignNode,
+  type Point,
+  type Stroke,
+} from '../model'
+import { pathNetwork } from '../path-network'
+import { applyTextOutlines, planTextOutlines, type OutlinePlan as TextOutlinePlan } from '../sketch-flatten-bitmap'
+import { strokeHasInk } from '../stroke-ink'
+import { interfacePreference } from '../interface-preference'
+import { contourVector, flattenMixedOperands } from './flatten-command'
+
+type GeometryRunner = (payload: unknown) => Promise<Point[][][]>
+
+export interface OutlineHost {
+  doc(): DesignDocument
+  selection(): string[]
+  page(): string
+  disposed(): boolean
+  epoch(): number
+  busy(message: string): void
+  idle(): void
+  notify(message: string): void
+  runGeometry: GeometryRunner
+  commit(label: string, mutate: (draft: DesignDocument) => void, selection: string[]): void
+}
+
+interface ReplaceMutation { kind: 'replace'; sourceId: string; roots: DesignNode[] }
+interface SourceOutlineMutation { kind: 'outline-source'; sourceId: string; outlines: DesignNode[] }
+type OutlineMutation = ReplaceMutation | SourceOutlineMutation
+
+interface OutlineBuildPlan {
+  mutations: OutlineMutation[]
+  additions: DesignNode[]
+  textPlans: Map<string, TextOutlinePlan[]>
+  selection: string[]
+}
+
+interface OutlineStyle { source: DesignNode; paint: DesignNode['strokes'][number]['paint'] }
+
+function structuralSource(source: DesignNode): boolean {
+  return ['frame', 'section', 'group'].includes(source.kind) || (!!source.booleanOperation && source.children.length > 0)
+}
+
+async function resolvedBooleanPayload(
+  doc: DesignDocument,
+  source: DesignNode,
+  parents: ParentMap,
+  runGeometry: GeometryRunner,
+): Promise<DesignNode | null> {
+  const inputs = await flattenMixedOperands(doc, [source.id], parents, runGeometry, source.id)
+  if (!inputs.length) return null
+  const results = await runGeometry({ operation: 'union', nodes: inputs })
+  const rings = results[0] ?? []
+  if (!rings.length) return null
+  const contour = contourVector(rings)
+  const sourceWorld = worldMatrix(doc, source.id, parents)
+  const payload = cloneValue(source)
+  payload.kind = 'vector'
+  payload.width = contour.width
+  payload.height = contour.height
+  payload.network = contour.network
+  payload.transform = multiply(sourceWorld, contour.transform)
+  payload.radii = [0, 0, 0, 0]
+  payload.smoothing = 0
+  payload.children = []
+  delete payload.booleanOperation
+  delete payload.arc
+  delete payload.cornerRadius
+  delete payload.vectorGeometry
+  delete payload.vectorBrush
+  delete payload.pathOffset
+  delete payload.dynamicStroke
+  return payload
+}
+
+function buildGeometryOutlinePlan(
+  doc: DesignDocument,
+  idOrder: readonly string[],
+  parents: ParentMap,
+  results: Point[][][],
+  styles: readonly OutlineStyle[],
+  payloadIds: readonly string[],
+): OutlineBuildPlan | null {
+  const locale = interfacePreference.getSnapshot().locale
+  const parts = new Map<string, DesignNode[]>()
+  for (const id of payloadIds) parts.set(id, [])
+
+  for (const id of payloadIds) {
+    const source = doc.nodes[id]
+    if (!source || structuralSource(source)) continue
+    if (!source.fills.some(fill => fill.visible)) continue
+    const fill = cloneValue(source)
+    fill.id = uid()
+    fill.name = fillLayerName(source.name, locale)
+    fill.strokes = []
+    // Outline is a baked geometry conversion, including effective paint.
+    delete fill.bindings
+    delete fill.styleRefs
+    delete fill.sketchLayerStyleOverridden
+    delete fill.booleanOperation
+    fill.children = []
+    parts.get(id)?.push(fill)
+  }
+
+  for (const [index, contours] of results.entries()) {
+    if (!contours.length) continue
+    const style = styles[index]
+    if (!style) continue
+    const { source, paint } = style
+    const toLocal = inverse(worldMatrix(doc, source.id, parents))
+    const localContours = contours.map(points => points.map(point => ({
+      x: toLocal[0] * point.x + toLocal[2] * point.y + toLocal[4],
+      y: toLocal[1] * point.x + toLocal[3] * point.y + toLocal[5],
+    })))
+    const flat = localContours.flat()
+    if (!flat.length) continue
+    const box = bounds(flat)
+    const outline = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
+    outline.name = outlineLayerName(source.name, locale)
+    outline.network = contoursToNetwork(localContours.map(points => points.map(point => ({
+      x: point.x - box.x,
+      y: point.y - box.y,
+    }))))
+    outline.fills = [cloneValue(paint)]
+    outline.strokes = []
+    outline.transform = multiply(source.transform, outline.transform)
+    if (structuralSource(source)) {
+      const parent = doc.nodes[parents.get(source.id) ?? '']
+      if (parent?.layout && parent.layout.mode !== 'none') {
+        outline.sizing = { ...defaultSizing(), absolute: true }
+      }
+    }
+    parts.get(source.id)?.push(outline)
+  }
+
+  const mutations: OutlineMutation[] = []
+  const additions: DesignNode[] = []
+  const selection: string[] = []
+  const outlined = new Set(payloadIds)
+
+  for (const id of idOrder) {
+    if (!outlined.has(id)) continue
+    const source = doc.nodes[id]
+    if (!source) continue
+    const children = parts.get(id) ?? []
+    if (structuralSource(source)) {
+      const outlines = children.filter(child => child.kind === 'vector')
+      if (!outlines.length) continue
+      mutations.push({ kind: 'outline-source', sourceId: id, outlines })
+      additions.push(...outlines)
+      selection.push(...outlines.map(outline => outline.id))
+      continue
+    }
+    if (!children.length) {
+      // A stroked leaf whose kernel outline is empty still consumes its source
+      // layer as before; non-stroked siblings never enter this payload.
+      mutations.push({ kind: 'replace', sourceId: id, roots: [] })
+      continue
+    }
+    if (children.length > 1 || source.effects.some(effect => effect.visible)) {
+      const primitive = source.kind === 'rectangle' && !source.network
+      const group = node(primitive ? 'frame' : 'group', 0, 0, source.width, source.height)
+      group.clip = false
+      group.radii = cloneValue(source.radii)
+      group.smoothing = source.smoothing
+      if (!primitive) {
+        const paths = kernelSvgPaths(source)
+        if (!paths) throw new Error('几何内核尚未就绪')
+        group.network = source.network ? cloneValue(source.network) : pathNetwork(paths.fill)
+      }
+      group.name = source.name
+      group.transform = cloneValue(source.transform)
+      group.opacity = source.opacity
+      group.blend = source.blend
+      group.effects = cloneValue(source.effects)
+      group.visible = source.visible
+      group.locked = source.locked
+      group.mask = source.mask
+      group.maskType = source.maskType
+      group.variableModes = cloneValue(source.variableModes)
+      group.sizing = cloneValue(source.sizing)
+      group.constraints = cloneValue(source.constraints)
+      group.fills = []
+      group.strokes = []
+      group.children = children.map(child => child.id)
+      for (const child of children) {
+        child.transform = multiply(inverse(source.transform), child.transform)
+        child.opacity = 1
+        child.blend = 'normal'
+        child.effects = []
+        child.mask = false
+        delete child.maskType
+        delete child.sizing
+        delete child.constraints
+      }
+      additions.push(group, ...children)
+      mutations.push({ kind: 'replace', sourceId: id, roots: [group] })
+      selection.push(group.id)
+    } else {
+      for (const child of children) {
+        child.opacity = source.opacity
+        child.blend = source.blend
+        child.effects = cloneValue(source.effects)
+        child.visible = source.visible
+        child.locked = source.locked
+        child.mask = source.mask
+        child.maskType = source.maskType
+        child.sizing = cloneValue(source.sizing)
+        child.constraints = cloneValue(source.constraints)
+      }
+      additions.push(...children)
+      mutations.push({ kind: 'replace', sourceId: id, roots: children })
+      selection.push(...children.map(child => child.id))
+    }
+  }
+  if (!mutations.length) return null
+  return { mutations, additions, textPlans: new Map(), selection }
+}
+
+export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan): void {
+  applyTextOutlines(draft, plan.textPlans)
+  const nodeParents = allParents(draft)
+  const removeTree = (id: string) => {
+    for (const child of [...(draft.nodes[id]?.children ?? [])]) removeTree(child)
+    delete draft.nodes[id]
+  }
+  for (const mutation of plan.mutations) {
+    const source = draft.nodes[mutation.sourceId]
+    if (!source) continue
+    const nodeParent = nodeParents.get(mutation.sourceId)
+    if (!nodeParent) continue
+    const list = draft.nodes[nodeParent]?.children ?? draft.pages.find(page => page.id === nodeParent)?.children
+    if (!list) continue
+    if (mutation.kind === 'replace') {
+      const at = list.indexOf(mutation.sourceId)
+      if (at >= 0) list.splice(at, 1, ...mutation.roots.map(root => root.id))
+      removeTree(mutation.sourceId)
+    } else {
+      source.strokes = []
+      delete source.strokeWeights
+      const at = list.indexOf(mutation.sourceId)
+      list.splice(at < 0 ? list.length : at + 1, 0, ...mutation.outlines.map(outline => outline.id))
+    }
+  }
+  for (const addition of plan.additions) draft.nodes[addition.id] = addition
+}
+
+export async function runOutlineCommand(host: OutlineHost): Promise<void> {
+  if (host.disposed()) return
+  const doc = host.doc()
+  const allIds = host.selection()
+  if (!allIds.length) return
+  const parents = allParents(doc)
+  if (allIds.some(id => !doc.nodes[id] || !parents.get(id))) return
+  const order = new Map<string, number>()
+  const page = doc.pages.find(item => item.id === host.page())
+  const stack = [...(page?.children ?? [])].reverse()
+  while (stack.length) {
+    const current = stack.pop()
+    if (current === undefined) break
+    order.set(current, order.size)
+    const children = doc.nodes[current]?.children ?? []
+    for (let index = children.length - 1; index >= 0; index--) stack.push(children[index])
+  }
+  const ids = [...allIds].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0))
+  const textPlans = planTextOutlines(doc, ids.map(id => doc.nodes[id]))
+  const nonTextIds = ids.filter(id => doc.nodes[id].kind !== 'text')
+  const styles: OutlineStyle[] = []
+  const payloadIds: string[] = []
+  const brushOutlines = new Map<string, Stroke>()
+  for (const id of nonTextIds) {
+    const source = doc.nodes[id]
+    if (source.kind === 'slice' || source.kind === 'group' || source.kind === 'frame' || source.kind === 'section') {
+      if (source.component || source.componentSet || source.instance || source.instanceOrigin) continue
+    }
+    const inked = source.strokes.filter(stroke => strokeHasInk(source, stroke))
+    if (inked.length) {
+      for (const stroke of inked) styles.push({ source, paint: stroke.paint })
+      payloadIds.push(id)
+      continue
+    }
+    if (!source.vectorBrush) continue
+    const paint = source.fills.find(fill => fill.visible)
+    if (!paint || source.vectorBrush.width <= 0) continue
+    brushOutlines.set(id, {
+      id: 'outline-brush',
+      paint: cloneValue(paint),
+      width: source.vectorBrush.width,
+      align: 'center',
+      cap: 'round',
+      join: 'round',
+      dash: '',
+      visible: true,
+    })
+    styles.push({ source, paint })
+    payloadIds.push(id)
+  }
+  if (!styles.length && !textPlans.size) {
+    host.notify('所选图层没有可轮廓化的描边')
+    return
+  }
+  const before = doc
+  const epoch = host.epoch()
+  const current = () => !host.disposed() && host.epoch() === epoch
+  host.busy('正在计算几何…')
+  try {
+    if (!current()) return
+    let plan: OutlineBuildPlan | null = null
+    if (payloadIds.length) {
+      const payloadNodes: DesignNode[] = []
+      const activeIds: string[] = []
+      for (const id of payloadIds) {
+        const source = doc.nodes[id]
+        const brush = brushOutlines.get(id)
+        if (source.booleanOperation && source.children.length) {
+          const resolved = await resolvedBooleanPayload(doc, source, parents, host.runGeometry)
+          if (!resolved) continue
+          payloadNodes.push({ ...resolved, ...(brush ? { strokes: [brush, ...source.strokes] } : {}) })
+        } else {
+          const payload = cloneValue(source)
+          if (payload.kind === 'group') {
+            // Plain groups carry no drawable primitive path; outline their
+            // authored bounds rectangle as the historical container path did.
+            payload.kind = 'rectangle'
+            payload.radii = cloneValue(source.radii)
+            payload.smoothing = source.smoothing
+          }
+          payloadNodes.push({
+            ...payload,
+            children: [],
+            ...(brush ? { strokes: [brush, ...source.strokes] } : {}),
+            transform: worldMatrix(doc, id, parents),
+          })
+        }
+        activeIds.push(id)
+      }
+      if (!current()) return
+      if (host.doc() !== before) throw new Error('文档已发生变化，请重新执行几何操作')
+      const activeStyles = styles.filter(style => activeIds.includes(style.source.id))
+      if (!activeStyles.length && !textPlans.size) {
+        host.notify('所选图层没有可轮廓化的描边')
+        return
+      }
+      const results = payloadNodes.length
+        ? await host.runGeometry({ operation: 'outline', nodes: payloadNodes })
+        : []
+      if (!current()) return
+      if (host.doc() !== before) throw new Error('文档已发生变化，请重新执行几何操作')
+      plan = buildGeometryOutlinePlan(doc, ids, parents, results, activeStyles, activeIds)
+    }
+    if (plan) plan.textPlans = textPlans
+    else if (textPlans.size) plan = { mutations: [], additions: [], textPlans, selection: [] }
+    if (!plan || (!plan.mutations.length && !plan.textPlans.size)) {
+      host.notify('所选图层没有可轮廓化的描边')
+      return
+    }
+    const selection = [...(textPlans.size ? [...textPlans.keys()] : []), ...plan.selection]
+    host.commit('矢量几何运算', draft => applyOutlinePlan(draft, plan), selection)
+  } catch (error) {
+    if (current()) host.notify(error instanceof Error ? error.message : String(error))
+  } finally {
+    if (current()) host.idle()
+  }
+}

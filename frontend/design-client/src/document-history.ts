@@ -51,7 +51,7 @@ export type HistorySession = Pick<
   >
 export interface DocumentHistoryApi {
   readonly route: HistoryRoute
-  list(documentId: string, beforeRevision?: number): Promise<HistoryPage>
+  list(documentId: string, beforeRevision?: number, milestonesOnly?: boolean): Promise<HistoryPage>
   loadNodes?: DesktopSession['readWorkspaceNodes']
   load(documentId: string, revision: number): Promise<HistorySnapshot | null>
   restore(documentId: string, revision: number, expectedRevision?: number): Promise<HistoryRestore>
@@ -82,8 +82,10 @@ export function createDocumentHistory(session?: HistorySession | null): Document
       route: 'desktop',
       ...(desktop.supportsWorkspaceNodes && desktop.readWorkspaceNodes
         ? { loadNodes: desktop.readWorkspaceNodes.bind(desktop) } : {}),
-      async list(documentId, beforeRevision) {
-        const page = await desktop.listRevisions(documentId, beforeRevision)
+      async list(documentId, beforeRevision, milestonesOnly) {
+        const page = milestonesOnly
+          ? await desktop.listRevisions(documentId, beforeRevision, true)
+          : await desktop.listRevisions(documentId, beforeRevision)
         if (page.status !== 'ok')
           throw new Error(page.status === 'cancelled' ? '已取消' : page.message)
         return {
@@ -136,8 +138,10 @@ export function createDocumentHistory(session?: HistorySession | null): Document
   }
   return {
     route: 'local',
-    async list(documentId) {
-      const records: LocalRevisionEntry[] = await listRevisions(documentId)
+    async list(documentId, _beforeRevision, milestonesOnly) {
+      const records: LocalRevisionEntry[] = milestonesOnly
+        ? await listRevisions(documentId, true)
+        : await listRevisions(documentId)
       return {
         entries: records.map(({ revision, summary, milestoneTitle, milestoneNote, isMilestone, createdAt }) => ({
           revision,

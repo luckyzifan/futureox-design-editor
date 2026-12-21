@@ -119,6 +119,29 @@ test('#2984 the effect menu lists 透视 last and still applies an effect', asyn
   expect(document.querySelector('.figma-effects-menu')).toBeNull()
 })
 
+test('#4860 the effect menu focuses its first item and navigates with arrows, Home, End and Escape', async () => {
+  await mount()
+  const trigger = document.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger')!
+  await act(async () => { trigger.click() })
+  const menu = document.querySelector<HTMLElement>('.figma-effects-menu[role="menu"]')!
+  expect(menu.getAttribute('aria-orientation')).toBe('vertical')
+  expect(menu.id).toBeTruthy()
+  expect(trigger.getAttribute('aria-controls')).toBe(menu.id)
+  const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')]
+  expect(document.activeElement).toBe(items[0])
+  const press = async (key: string) => act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  })
+  await press('ArrowDown'); expect(document.activeElement).toBe(items[1])
+  await press('ArrowUp'); expect(document.activeElement).toBe(items[0])
+  await press('ArrowUp'); expect(document.activeElement).toBe(items.at(-1))
+  await press('Home'); expect(document.activeElement).toBe(items[0])
+  await press('End'); expect(document.activeElement).toBe(items.at(-1))
+  await press('Escape')
+  expect(document.querySelector('.figma-effects-menu')).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+})
+
 test('#2984 a short window ends the menu scroll on the bottom edge of a whole row', async () => {
   await mount()
   layout(600)

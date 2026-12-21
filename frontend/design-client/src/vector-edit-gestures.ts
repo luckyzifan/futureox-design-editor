@@ -65,7 +65,7 @@ export function previewVectorVertexDrag(
       editor.preview({ [node.id]: { ...node, network: originalNetwork } })
     return true
   }
-  const network = structuredClone(node.network)
+  let network = node.network
   const geometrySnap = drag.kind === 'vertex' && editor.state.snap && !modifiers.shiftKey && !modifiers.metaKey && !modifiers.ctrlKey && drag.vertex
     ? nearestGeometrySnap({
         doc: editor.state.doc, pageId: editor.state.page, parents: editor.parentMap(),
@@ -99,7 +99,7 @@ export function previewVectorVertexDrag(
     }
     if (delta.x === 0 && delta.y === 0) return true
     const ids = drag.vertices || (anchorId ? [anchorId] : [])
-    Object.assign(network, translateVertices(network, ids, delta))
+    network = translateVertices(network, ids, delta)
   } else {
     const sourceEdge = node.network.edges.find(edge => edge.id === drag.edge)
     const anchorId = drag.control === 'c1' ? sourceEdge?.from : sourceEdge?.to
@@ -112,7 +112,7 @@ export function previewVectorVertexDrag(
     const previous = node.network.edges.find(edge => edge.id === drag.edge)?.[drag.control]
     const current = edited.edges.find(edge => edge.id === drag.edge)?.[drag.control]
     if (previous && current && previous.x === current.x && previous.y === current.y && !independent && !modifiers.shiftKey) return true
-    Object.assign(network, edited)
+    network = edited
   }
   try {
     editor.preview({ [node.id]: pointNetworkPatch(node, network) })

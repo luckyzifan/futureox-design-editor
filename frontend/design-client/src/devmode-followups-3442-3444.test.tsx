@@ -142,8 +142,11 @@ describe('#3442 dev-mode slice rows and handoff code wrapping', () => {
       expect(left).toMatch(/[{};:,()]/)
     }
 
-    const htmlTab = [...host!.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(button => button.textContent === 'HTML')!
-    await act(async () => { htmlTab.click() })
+    const langTrigger = host!.querySelector<HTMLButtonElement>('[data-testid="dev-code-lang"]')!
+    await act(async () => langTrigger.click())
+    const htmlOption = document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="html"]')!
+    expect(htmlOption).toBeTruthy()
+    await act(async () => htmlOption.click())
     const htmlPre = host!.querySelector<HTMLPreElement>('[data-testid="dev-generated-code"]')!
     expect(htmlPre.textContent).toContain('<main class="design-scene">')
     const htmlBreaks = [...htmlPre.querySelectorAll('wbr')]

@@ -126,10 +126,10 @@
 .local-home-files.list .local-home-entry { align-items: center; gap: 10px; }
 .local-home-entry > .local-home-file { flex: 1; min-width: 0; }
 .local-home-entry > .local-home-file[aria-current="true"] { border-color: var(--workspace-accent); }
-.local-home-entry-menu { position: absolute; top: 6px; right: 6px; z-index: 2; display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-panel); color: var(--workspace-muted); }
+.local-home-entry-menu { position: absolute; top: 6px; right: 6px; z-index: 40; display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-panel); color: var(--workspace-muted); -webkit-app-region: no-drag; }
 .local-home-files.list .local-home-entry-menu { position: static; flex: none; }
 .local-home-entry-menu:not(:disabled):hover, .local-home-entry-menu[aria-expanded="true"] { color: var(--workspace-text); background: var(--workspace-hover); }
-.local-home-entry-actions { position: absolute; top: 34px; right: 6px; z-index: 20; display: grid; min-width: 148px; max-height: calc(100vh - 16px); overflow-y: auto; box-sizing: border-box; padding: 4px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); box-shadow: 0 12px 28px #1c191718; }
+.local-home-entry-actions { position: absolute; top: 34px; right: 6px; z-index: 40; display: grid; min-width: 148px; max-height: calc(100vh - 16px); overflow-y: auto; box-sizing: border-box; padding: 4px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); box-shadow: 0 12px 28px #1c191718; -webkit-app-region: no-drag; }
 .local-home-files.list .local-home-entry:last-child:not(:first-child) .local-home-entry-actions { top: auto; bottom: 36px; }
 .local-home-entry-actions button { display: block; width: 100%; min-height: 32px; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--workspace-text); text-align: left; }
 .local-home-entry-actions button:not(:disabled):hover { background: var(--workspace-hover); }
@@ -154,8 +154,12 @@
 .local-home-folder > button:not(:disabled):hover, .local-home-folder-path > button:not(:disabled):hover, .local-home-folder-create > button:not(:disabled):hover, .local-home-batch > button:not(:disabled):hover { background: var(--workspace-hover); }
 .local-home-libraries .local-home-folder { min-height: 40px; padding: 8px 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-panel); color: var(--workspace-text); }
 .local-home-folder-path > button, .local-home-folder-create > button, .local-home-batch > button { min-height: 32px; padding: 6px 10px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); color: inherit; }
-.local-home-batch select { min-height: 32px; padding: 0 8px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); color: var(--workspace-text); font: inherit; }
-.local-home-folder-create input { min-height: 32px; padding: 4px 10px; border: 1px solid var(--workspace-accent); border-radius: 8px; background: var(--workspace-panel); color: var(--workspace-text); font: inherit; }
+.local-home-batch .app-select > .app-select-trigger { min-height: 32px; padding: 0 8px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); color: var(--workspace-text); font: inherit; }
+.local-home-folder-create input, .local-home-folder > .local-home-folder-rename { min-height: 32px; padding: 4px 10px; border: 1px solid var(--workspace-accent); border-radius: 8px; background: var(--workspace-panel); color: var(--workspace-text); font: inherit; }
+.local-home-folder > .local-home-folder-rename { flex: 1; min-width: 0; box-sizing: border-box; }
+.local-home-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.local-home-undo { min-height: 28px; padding: 3px 10px; border: 1px solid var(--workspace-border); border-radius: 7px; background: var(--workspace-panel); color: var(--workspace-accent); font: inherit; }
+.local-home-undo:not(:disabled):hover { background: var(--workspace-hover); }
 
 /* macOS hiddenInset window controls (trafficLightPosition { x: 12, y: 12 }) sit
    in the top-left 0..38px band when LocalHome occupies the full viewport without

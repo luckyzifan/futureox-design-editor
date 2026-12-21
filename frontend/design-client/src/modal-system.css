@@ -109,8 +109,10 @@ body[data-ui-mode="figma"] :is(
 }
 
 :root[data-figma-appearance="dark"] body[data-ui-mode="figma"] :is(
-  .modal-backdrop, .settings-backdrop, .feature-backdrop
-) :is(.remote-modal, .design-tools, .settings-dialog, .plugin-panel, .frame-preset-panel, .batch-rename-dialog, .shape-builder-dialog) [role="alert"] {
+  .modal-backdrop, .settings-backdrop, .feature-backdrop, .plugin-panel-backdrop,
+  .frame-preset-backdrop, .batch-rename-backdrop, .shape-builder-backdrop,
+  .specification-backdrop, .check-designs-backdrop, .nomi-settings-backdrop
+) :is(.remote-modal, .design-tools, .settings-dialog, .plugin-panel, .frame-preset-panel, .batch-rename-dialog, .shape-builder-dialog, .specification-editor, .check-designs-panel, .nomi-settings-modal) [role="alert"] {
   background: #3b1619;
   border-color: #7f2a2f;
   color: #ffb4b4;
@@ -325,11 +327,24 @@ body:has(:is(
   .specification-backdrop,
   .check-designs-backdrop,
   .sketch-grid-backdrop,
-  .command-search-backdrop,
+  .command-search-backdrop
+)) .editor-shell [popover]:popover-open {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* Menus and font pickers still hide other top-layer editor popovers. */
+body:has(:is(
   .canvas-context-menu,
-  .property-color-popover,
   .figma-font-popover
 )) .editor-shell [popover]:popover-open {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* A nested color picker is the same popover chain as its owning settings
+   popover, so keep that host visible and interactive (#4855). */
+body:has(.property-color-popover) .editor-shell [popover]:popover-open:not(.glass-settings-popover):not([data-color-popover-host]) {
   visibility: hidden !important;
   pointer-events: none !important;
 }
@@ -606,6 +621,18 @@ body:has(:is(
   background: #ecfdf3;
   border-color: #abefc6;
   color: #067647;
+}
+
+:root[data-sketch-appearance="dark"] .dialog-badge.is-success {
+  background: #16351f;
+  border-color: #2b6b45;
+  color: #86efac;
+}
+
+:root[data-figma-appearance="dark"] .dialog-badge.is-success {
+  background: #16351f;
+  border-color: #2b6b45;
+  color: #86efac;
 }
 
 .dialog-badge-dot {

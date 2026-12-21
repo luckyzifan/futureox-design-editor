@@ -48,6 +48,10 @@ export type AssistantWindowSnapshot = {
   messages: AssistantWindowMessage[]
   draft: string
   busy: boolean
+  /** App-wide light/dark preference; the detached window honors it instead of only the OS scheme. */
+  appearance?: 'system' | 'light' | 'dark'
+  sketchAppearance?: 'system' | 'light' | 'dark'
+  theme?: 'system' | 'light' | 'dark'
   /** Same task plan the docked assistant shows above its composer. */
   plan?: AssistantWindowPlan | null
   /** Number of canvas changes the docked panel is tracking for this chat. */

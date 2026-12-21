@@ -71,3 +71,18 @@ test('permanent delete and empty-trash route only when the host advertises the c
  vi.mocked(purgeWorkspaceFile).mockResolvedValue({status:'error',code:'WORKSPACE_NOT_TRASHED',message:'请先移入回收站'} as never)
  await expect(source.ops!.purge!('local-a',3)).rejects.toThrow('请先移入回收站')
 })
+
+
+test('#4862 workspace Home exposes every open tab id through a stable snapshot',async()=>{
+ let tabs=[{id:'local-a'},{id:'local-b'}]
+ const listeners=new Set<()=>void>()
+ const subscribeTabs=(listener:()=>void)=>{listeners.add(listener);return()=>{listeners.delete(listener)}}
+ const native={...desktop(),tabsSnapshot:()=>tabs,subscribeTabs} as unknown as NonNullable<Parameters<typeof localHomeSource>[0]>
+ const source=localHomeSource(native,web())
+ expect(source.subscribeOpenIds).toBe(subscribeTabs)
+ const first=source.openIdsSnapshot!()
+ expect(first).toEqual(['local-a','local-b'])
+ expect(source.openIdsSnapshot!()).toBe(first)
+ tabs=[{id:'local-b'},{id:'local-c'}]
+ expect(source.openIdsSnapshot!()).toEqual(['local-b','local-c','local-a'])
+})

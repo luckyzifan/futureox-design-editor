@@ -822,8 +822,11 @@ test('Figma Frame tool hover exposes both adjacent controls outside the drawing 
   })
   const left = host().querySelector<HTMLButtonElement>('[data-frame-adjacent="left"]')!
   const right = host().querySelector<HTMLButtonElement>('[data-frame-adjacent="right"]')!
-  expect(left.style.left).toBe('100px')
-  expect(right.style.left).toBe('280px')
+  const placedX = (button: HTMLButtonElement) => Number(/translate3d\(([-0-9.e]+)px/.exec(button.style.transform)?.[1])
+  expect(left.style.left).toBe('0px')
+  expect(left.style.top).toBe('0px')
+  expect(placedX(left)).toBe(100)
+  expect(placedX(right)).toBe(280)
   await act(async () => right.click())
   const after = editor.authoredDocument, copy = after.nodes[editor.state.selection[0]]
   expect(copy.transform[4]).toBe(320)

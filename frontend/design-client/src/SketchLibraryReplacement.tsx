@@ -5,7 +5,10 @@ import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
-import { libraryRowKey, previewLibraryResources, replaceLibraryInstances, type LibraryKind } from './sketch-library-replacement'
+import { libraryRowKey, previewLibraryResources, replaceLibraryInstances, replaceSingleLibraryWithPackage, type LibraryKind } from './sketch-library-replacement'
+import { prepareSketchLibraryFile, libraryMessage } from './sketch-library-operations'
+import { registerLibrarySource } from './sketch-library-links'
+import { useProfessionalDialogText } from './professional-dialog-messages'
 import './sketch-variants.css'
 
 export type LibrarySession={base:DesignDocument;selection:string[];scope?:'all'|'selection'}
@@ -16,10 +19,45 @@ const messages={
   incompatible:['覆盖或插槽不兼容','Incompatible overrides or slots'],
 }
 
+export function SingleLibraryReplacement({editor,base,onDone}:{editor:Editor;base:DesignDocument;onDone?:()=>void}) {
+  const {locale,tr}=useProfessionalDialogText()
+  const picker=useRef<HTMLInputElement>(null)
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  const [notice,setNotice]=useState('')
+  const id=Object.keys(base.designSystem?.libraries??{})[0]
+  if(!id) return null
+  const replace=async(file:File)=>{
+    setBusy(true);setError('');setNotice('')
+    try{
+      const prepared=await prepareSketchLibraryFile(editor,file,locale)
+      if(editor.authoredDocument!==base) throw new Error(libraryMessage(locale,'文档已更改，请重新打开替换','The document changed. Reopen the replacement.'))
+      if(!replaceSingleLibraryWithPackage(editor,base,id,prepared.package))
+        throw new Error(libraryMessage(locale,'文档已更改或组件库资源无法替换','The document changed or library resources could not be replaced.'))
+      registerLibrarySource(editor,prepared.package.id,file,undefined,prepared.package)
+      setNotice(tr('组件库已替换'))
+      onDone?.()
+    }catch(reason){
+      setError(tr(reason instanceof Error?reason.message:String(reason)))
+    }finally{setBusy(false)}
+  }
+  return <span className="sketch-library-single-replace">
+    <button className="dialog-btn" type="button" disabled={busy} aria-haspopup="dialog" onClick={()=>picker.current?.click()}>
+      {tr('替换组件库文件…')}
+    </button>
+    <input ref={picker} hidden type="file" accept=".sketch,.fdlib,.fig,.fd" aria-label={tr('选择替换的组件库文件')}
+      onChange={event=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';if(file)void replace(file)}}/>
+    {notice&&<span role="status">{notice}</span>}
+    {error&&<span role="alert">{error}</span>}
+  </span>
+}
+
 export function SketchLibraryReplacement({editor}:{editor:Editor}) {
   const {uiMode,locale}=useInterfacePreferences()
   const [session,setSession]=useState<LibrarySession>()
-  if(uiMode!=='sketch' || Object.keys(editor.authoredDocument.designSystem?.libraries??{}).length<2) return null
+  const libraries=Object.keys(editor.authoredDocument.designSystem?.libraries??{})
+  if(uiMode!=='sketch' || libraries.length<1) return null
+  if(libraries.length<2) return <SingleLibraryReplacement editor={editor} base={editor.authoredDocument}/>
   return <>
     <button className="dialog-btn" type="button" aria-haspopup="dialog" onClick={()=>{
       if(commitPendingEdits(editor)) setSession({base:editor.authoredDocument,selection:[...editor.state.selection]})
@@ -28,7 +66,19 @@ export function SketchLibraryReplacement({editor}:{editor:Editor}) {
   </>
 }
 
-export function LibraryPreview({editor,base,selection,scope,close}:LibrarySession & {editor:Editor;close:()=>void}) {
+export function LibraryPreview(props:LibrarySession & {editor:Editor;close:()=>void}) {
+  const {locale}=useInterfacePreferences()
+  const text=(zh:string,english:string)=>{if(locale==='en')return english;return zh}
+  const libraryCount=Object.keys(props.base.designSystem?.libraries??{}).length
+  if(libraryCount<2) return createPortal(<div className="modal-backdrop sketch-library-backdrop"><section role="dialog" aria-modal="true" className="remote-modal sketch-library-preview">
+    <h2>{text('替换组件库','Replace Library')}</h2>
+    <SingleLibraryReplacement editor={props.editor} base={props.base} onDone={props.close}/>
+    <div className="remote-actions"><button type="button" onClick={props.close}>{text('取消','Cancel')}</button></div>
+  </section></div>,document.body)
+  return <MultiLibraryPreview {...props}/>
+}
+
+function MultiLibraryPreview({editor,base,selection,scope,close}:LibrarySession & {editor:Editor;close:()=>void}) {
   const en=useInterfacePreferences().locale==='en'
   const label=(zh:string,english:string)=>en?english:zh
   const [kind,setKind]=useState<LibraryKind>(scope ? 'all' : 'symbol')

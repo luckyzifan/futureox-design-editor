@@ -416,11 +416,11 @@ try {
             }
           }
           if (mode === 'figma') {
-            const zoom = page.getByTestId('figma-view-tools').getByTestId('zoom-readout')
+            const zoom = page.getByTestId('zoom-readout')
             await zoom.click({ timeout: 15_000 })
-            await expect(page.getByTestId('figma-view-tools').locator('details[open] input[role="spinbutton"]')).toBeVisible()
+            await expect(page.locator('.properties-zoom details[open] input[role="spinbutton"]')).toBeVisible()
             await page.keyboard.press('Escape')
-            await expect(page.getByTestId('figma-view-tools').locator('details[open]')).toHaveCount(0)
+            await expect(page.locator('.properties-zoom details[open]')).toHaveCount(0)
             clicks.zoom = 'menu'
           }
           entry.clicks = clicks

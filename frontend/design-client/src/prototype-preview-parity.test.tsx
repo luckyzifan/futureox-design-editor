@@ -94,12 +94,21 @@ describe('prototype preview layout & parity math', () => {
     })
     expect(fill.zoom).toBeCloseTo(1.2, 4)
 
-    // Vertical scroll frame fits width rather than shrinking to a tiny strip
+    // Fit zoom depends only on the frame box and stage, never on scroll overflow (#4856)
+    const scrollFrame = computeFigmaPreviewMetrics({
+      frameWidth: 393, frameHeight: 852, stageWidth: 1200, stageHeight: 760, scaleMode: 'fit', overflow: 'vertical',
+    })
+    const plainFrame = computeFigmaPreviewMetrics({
+      frameWidth: 393, frameHeight: 852, stageWidth: 1200, stageHeight: 760, scaleMode: 'fit',
+    })
+    expect(scrollFrame.zoom).toBeCloseTo(plainFrame.zoom, 6)
+    expect(scrollFrame.zoom).toBeCloseTo(760 / 852, 4)
+    expect(scrollFrame.width).toBe(plainFrame.width)
+    expect(scrollFrame.height).toBe(plainFrame.height)
     const tallScroll = computeFigmaPreviewMetrics({
       frameWidth: 390, frameHeight: 2200, stageWidth: 1200, stageHeight: 760, scaleMode: 'fit', overflow: 'vertical',
     })
-    expect(tallScroll.zoom).toBe(1)
-    expect(tallScroll.width).toBe(390)
+    expect(tallScroll.zoom).toBeCloseTo(760 / 2200, 4)
     expect(tallScroll.height).toBe(760)
 
     // Z cycle order matches Figma Present

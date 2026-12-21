@@ -21,6 +21,7 @@ let root: Root, mount: HTMLDivElement, canvas: HTMLDivElement, trigger: HTMLButt
 const cleanups: (() => void)[] = []
 beforeEach(() => {
   dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'Element', 'HTMLButtonElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent', 'StorageEvent', 'localStorage'])
+  Object.assign(dom.window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} })
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   ;(window as any).coreDesktop = { renderDiagnostics: true, renderDiagnosticsDetail: true }
   vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -257,6 +258,47 @@ test('#4388 Sketch guide color top-layer picker keeps focus and restores the dia
   expect(document.querySelector('.property-color-popover')).toBeNull()
   await act(async () => { trigger.focus() })
   expect(document.activeElement).toBe(document.querySelector('[aria-label="关闭设置"]'))
+})
+
+test('#4860 nudge Escape, invalid-field focus after tab switch, and AgentSettings search Escape', async () => {
+  nudgePreference.reset()
+  await act(async () => root.render(<Harness />))
+  const small = dialog().querySelector<HTMLInputElement>('.nudge-settings input')!
+  await act(async () => { small.focus(); key(small, 'Escape') })
+  expect(dialog()).toBeNull()
+  await act(async () => mount.querySelector('button')!.click())
+  const field = dialog().querySelector<HTMLInputElement>('.nudge-settings input')!
+  await act(async () => {
+    field.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, '0')
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await tab('画布辅助')
+  await act(async () => button('完成').click())
+  expect(dialog()).not.toBeNull()
+  expect(button('操作习惯').getAttribute('aria-selected')).toBe('true')
+  expect(document.activeElement).toBe(field)
+  await act(async () => { key(field, 'Escape') })
+  expect(dialog()).not.toBeNull(); expect(field.value).toBe('1')
+  await act(async () => { key(field, 'Escape') })
+  expect(dialog()).toBeNull()
+
+  await act(async () => mount.querySelector('button')!.click())
+  await tab('设计助手')
+  const search = dialog().querySelector<HTMLInputElement>('.nomi-preset-search')!
+  await act(async () => {
+    search.focus()
+    const tracker = (search as HTMLInputElement & { _valueTracker?: { setValue(value: string): void } })._valueTracker
+    tracker?.setValue('')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'glm')
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    search.dispatchEvent(new KeyboardEvent('keyup', { key: 'm', bubbles: true }))
+  })
+  expect(search.value).toBe('glm')
+  await act(async () => { key(search, 'Escape') })
+  expect(dialog()).not.toBeNull(); expect(search.value).toBe('')
+  await act(async () => { key(search, 'Escape') })
+  expect(dialog()).toBeNull()
 })
 
 test('page memory tier menu persists, resets and never edits the document or undo history', async () => {

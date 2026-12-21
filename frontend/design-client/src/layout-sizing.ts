@@ -102,8 +102,39 @@ function fixedSizing(sizing: DesignNode['sizing']): Sizing {
   return next
 }
 
-function absoluteSizing(sizing: DesignNode['sizing']): Sizing {
-  return { ...fixedSizing(sizing), absolute: true }
+/** Clear flow-only modes, absolute pinning and orphan ratios when a layer no
+ * longer lives in an active layout parent. Returns null when already clean. */
+export function clearNonLayoutSizing(sizing: DesignNode['sizing']): Sizing | null {
+  if (!sizing) return null
+  const next: Sizing = { ...sizing }
+  let changed = false
+  if (next.width === 'fill' || next.width === 'relative') {
+    next.width = 'fixed'
+    changed = true
+  }
+  if (next.height === 'fill' || next.height === 'relative') {
+    next.height = 'fixed'
+    changed = true
+  }
+  if (next.widthRatio !== undefined) {
+    delete next.widthRatio
+    changed = true
+  }
+  if (next.heightRatio !== undefined) {
+    delete next.heightRatio
+    changed = true
+  }
+  if (next.absolute) {
+    next.absolute = false
+    changed = true
+  }
+  return changed ? next : null
+}
+
+export function absoluteSizing(sizing: DesignNode['sizing']): Sizing {
+  const next = fixedSizing(sizing)
+  next.absolute = true
+  return next
 }
 
 /** Restore temporarily parked flow sizing only where the destination parent

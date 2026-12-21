@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { AssistantWindowEvent, AssistantWindowSnapshot } from './assistant-window-contract'
 import { assistantToolRecord, AssistantMessageView } from './design-ai/AssistantMessage'
@@ -19,12 +19,33 @@ const empty: AssistantWindowSnapshot = {
   locale: 'zh-CN', title: '设计助手', context: '', messages: [], draft: '', busy: false,
 }
 
+const prefersDark = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' &&
+  window.matchMedia('(prefers-color-scheme: dark)').matches
+
 export function AssistantWindow() {
   const [snapshot, setSnapshot] = useState<AssistantWindowSnapshot>(empty)
   const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
+  const [systemDark, setSystemDark] = useState(prefersDark)
   const composer = useRef<HTMLTextAreaElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = () => setSystemDark(media.matches)
+    onChange()
+    media.addEventListener?.('change', onChange)
+    return () => media.removeEventListener?.('change', onChange)
+  }, [])
+
+  const appearance = snapshot.appearance ?? snapshot.sketchAppearance ?? snapshot.theme ?? 'system'
+  const dark = appearance === 'dark' || (appearance === 'system' && systemDark)
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    root.dataset.theme = dark ? 'dark' : 'light'
+    return () => { delete root.dataset.theme }
+  }, [dark])
 
   useEffect(() => {
     const api = bridge()
@@ -53,7 +74,7 @@ export function AssistantWindow() {
   const send = async () => {
     const api = bridge()
     const text = draft.trim()
-    if (!api || !text || snapshot.busy) return
+    if (!api || !text) return
     setError('')
     try {
       await api.event({ kind: 'prompt', text })
@@ -85,7 +106,7 @@ export function AssistantWindow() {
     }
   }
 
-  return <main className="assistant-window" aria-label={snapshot.title}>
+  return <main className="assistant-window" data-theme={dark ? 'dark' : 'light'} aria-label={snapshot.title}>
     <header>
       <div>
         <strong>{snapshot.title}</strong>
@@ -127,7 +148,7 @@ export function AssistantWindow() {
         aria-label={en ? 'Message the design assistant' : '向设计助手发送消息'}
         placeholder={en ? 'Describe the change you want…' : '描述你想做的修改…'}
         onChange={event => setDraft(event.target.value)}
-        onBlur={() => { if (draft) void bridge()?.event({ kind: 'draft', text: draft }) }}
+        onBlur={() => { void bridge()?.event({ kind: 'draft', text: draft }) }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return
           if (event.key === 'Escape') { event.preventDefault(); void dock() }
@@ -135,7 +156,7 @@ export function AssistantWindow() {
         }}/>
       <div>
         <span>{snapshot.busy ? (en ? 'Queued while the current turn finishes' : '当前回合结束后排队发送') : (en ? 'Enter sends · Shift+Enter adds a line' : 'Enter 发送 · Shift+Enter 换行')}</span>
-        <button type="button" className="primary" disabled={snapshot.busy || !draft.trim()} onClick={() => void send()}>{en ? 'Send' : '发送'}</button>
+        <button type="button" className="primary" disabled={!draft.trim()} onClick={() => void send()}>{en ? 'Send' : '发送'}</button>
       </div>
       {error && <p role="alert">{error}</p>}
     </div>

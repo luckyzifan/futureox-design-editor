@@ -6,6 +6,7 @@ import {
   sampleEasingCurvePoints,
   sampleTrackPose,
   semanticTrackKeyframes,
+  syncTrackCompositeKeyframes,
   validateMotionPath,
   type AnimationClip,
   type AnimationTrack,
@@ -15,7 +16,8 @@ import {
   type Pose,
   type PropertyKeyframe,
 } from './animation'
-import type { CurveCommand, DesignDocument, Network, Paint, VectorGeometry } from './model'
+import { apply, multiply } from './commands/affine'
+import type { CurveCommand, DesignDocument, Matrix, Network, Paint, VectorGeometry } from './model'
 import { crc32 } from './shared/checksums'
 
 export type AnimationCssExport = {
@@ -197,6 +199,16 @@ function cssEasingString(easing: Easing, durationMs: number, warnings: Set<strin
   return `linear(${pts.map((p) => fmt(p.y, 4)).join(', ')})`
 }
 
+function cssRgbaColor(input: string, opacity = 1): string | null {
+  const parsed = parseHexColor(input)
+  if (!parsed) return null
+  const alpha = Math.min(1, Math.max(0, parsed[3] * (Number.isFinite(opacity) ? opacity : 1)))
+  const r = Math.round(parsed[0] * 255)
+  const g = Math.round(parsed[1] * 255)
+  const b = Math.round(parsed[2] * 255)
+  return alpha >= 0.999 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${fmt(alpha)})`
+}
+
 function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
   const decls: string[] = []
   const t = decomposeTransform2d(pose.transform)
@@ -227,16 +239,8 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
   if (visibleFills.length) {
     const first = visibleFills[0]
     if (first.kind === 'solid') {
-      const parsed = parseHexColor(first.color)
-      if (parsed) {
-        const a = parsed[3] * first.opacity
-        const r = Math.round(parsed[0] * 255)
-        const g = Math.round(parsed[1] * 255)
-        const b = Math.round(parsed[2] * 255)
-        decls.push(a >= 0.999 ? `background-color: rgb(${r}, ${g}, ${b})` : `background-color: rgba(${r}, ${g}, ${b}, ${fmt(a)})`)
-      } else {
-        decls.push(`background-color: ${first.color}`)
-      }
+      const color = cssRgbaColor(first.color, first.opacity)
+      decls.push(`background-color: ${color ?? first.color}`)
     } else {
       warnings.add(`Non-solid fill (${first.kind}) is omitted from CSS @keyframes background-color; export video or PNG for full fill fidelity.`)
     }
@@ -248,7 +252,8 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
   if (visibleStrokes.length) {
     const first = visibleStrokes[0]
     if (first.paint.kind === 'solid') {
-      decls.push(`border: ${fmt(first.width)}px solid ${first.paint.color}`)
+      const color = cssRgbaColor(first.paint.color, first.paint.opacity) ?? first.paint.color
+      decls.push(`border: ${fmt(first.width)}px solid ${color}`)
     } else {
       warnings.add('Non-solid strokes are omitted from CSS @keyframes border declarations.')
     }
@@ -257,7 +262,8 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
   const filters: string[] = []
   for (const fx of pose.effects.filter((e) => e.visible)) {
     if (fx.kind === 'shadow' || fx.kind === 'inner-shadow') {
-      shadows.push(`${fx.kind === 'inner-shadow' ? 'inset ' : ''}${fmt(fx.x)}px ${fmt(fx.y)}px ${fmt(fx.radius)}px ${fmt(fx.spread)}px ${fx.color}`)
+      const color = cssRgbaColor(fx.color, fx.opacity) ?? fx.color
+      shadows.push(`${fx.kind === 'inner-shadow' ? 'inset ' : ''}${fmt(fx.x)}px ${fmt(fx.y)}px ${fmt(fx.radius)}px ${fmt(fx.spread)}px ${color}`)
     } else if (fx.kind === 'blur' || fx.kind === 'gaussian-blur') {
       filters.push(`blur(${fmt(fx.radius)}px)`)
     } else {
@@ -293,7 +299,12 @@ export function exportAnimationCss(doc: DesignDocument, clip: AnimationClip): An
     if (track.rotationTurns !== 0) {
       warnings.add('Multi-turn rotationTurns is approximated by decomposed rotation angles in CSS @keyframes.')
     }
-    const keys = track.keyframes
+    let keys = track.keyframes
+    if (track.properties && ANIMATION_PROPERTY_CHANNELS.some((ch) => (track.properties?.[ch]?.length ?? 0) > 0)) {
+      const merged = structuredClone(track)
+      syncTrackCompositeKeyframes(merged, clip.durationMs)
+      if (merged.keyframes.length) keys = merged.keyframes
+    }
     if (!keys.length) return
     const frames: string[] = []
     for (let i = 0; i < keys.length; i++) {
@@ -547,6 +558,19 @@ function lottieShapesFromNetwork(network: Network, cx: number, cy: number): Lott
   const byId = new Map(network.vertices.map((vt) => [vt.id, vt]))
   const used = new Set<number>()
   const shapes: LottieBezierShape[] = []
+  // Sorted incident lists (from before to at equal index) replace the
+  // per-step full edge scan while preserving its exact chain-walk order.
+  const incident = new Map<string, Array<{ idx: number; reversed: boolean }>>()
+  for (let idx = 0; idx < network.edges.length; idx++) {
+    const edge = network.edges[idx]
+    const fromList = incident.get(edge.from)
+    if (fromList) fromList.push({ idx, reversed: false })
+    else incident.set(edge.from, [{ idx, reversed: false }])
+    const toList = incident.get(edge.to)
+    if (toList) toList.push({ idx, reversed: true })
+    else incident.set(edge.to, [{ idx, reversed: true }])
+  }
+  const cursors = new Map<string, number>()
 
   const buildChain = (startIdx: number) => {
     const startEdge = network.edges[startIdx]
@@ -581,23 +605,16 @@ function lottieShapesFromNetwork(network: Network, cx: number, cy: number): Lott
 
     let closed = Boolean(appendEdge(startEdge.from, startEdge.to, startEdge.c1, startEdge.c2))
     while (!closed) {
-      let foundIdx = -1
-      let reversed = false
-      for (let idx = 0; idx < network.edges.length; idx++) {
-        if (used.has(idx)) continue
-        const ed = network.edges[idx]
-        if (ed.from === curId) {
-          foundIdx = idx
-          reversed = false
-          break
-        }
-        if (ed.to === curId) {
-          foundIdx = idx
-          reversed = true
-          break
-        }
+      const list = incident.get(curId)
+      let pick: { idx: number; reversed: boolean } | undefined
+      if (list) {
+        let at = cursors.get(curId) ?? 0
+        while (at < list.length && used.has(list[at].idx)) at++
+        cursors.set(curId, at)
+        pick = list[at]
       }
-      if (foundIdx === -1) break
+      if (!pick) break
+      const { idx: foundIdx, reversed } = pick
       used.add(foundIdx)
       const ed = network.edges[foundIdx]
       const fromId = reversed ? ed.to : ed.from
@@ -701,25 +718,82 @@ export function exportAnimationLottieJson(
     warnings.add('Alternate (ping-pong) repeat mode must be configured on the Lottie player runtime.')
   }
 
+  const parents = new Map<string, string>()
+  for (const page of doc.pages) for (const child of page.children) parents.set(child, page.id)
+  for (const node of Object.values(doc.nodes)) for (const child of node.children) parents.set(child, node.id)
+  const trackByNode = new Map<string, AnimationTrack>()
+  for (const track of clip.tracks) if (!trackByNode.has(track.nodeId)) trackByNode.set(track.nodeId, track)
+  const localTransformAt = (nodeId: string, timeMs: number): Matrix => {
+    const track = trackByNode.get(nodeId)
+    if (track) return sampleTrackPose(track, timeMs).transform
+    return doc.nodes[nodeId]?.transform ?? [1, 0, 0, 1, 0, 0]
+  }
+  const worldCache = new Map<string, Matrix>()
+  const worldMatrixAt = (nodeId: string, timeMs: number, depth = 0): Matrix => {
+    const cacheKey = `${nodeId}:${timeMs}`
+    const cached = worldCache.get(cacheKey)
+    if (cached) return cached
+    const local = localTransformAt(nodeId, timeMs)
+    const parent = parents.get(nodeId)
+    const world =
+      depth < 64 && parent && doc.nodes[parent]
+        ? multiply(worldMatrixAt(parent, timeMs, depth + 1), local)
+        : local
+    worldCache.set(cacheKey, world)
+    return world
+  }
+
+  const durationMs = Math.max(0, clip.durationMs)
+  const clampTime = (timeMs: number) => Math.min(Math.max(Number.isFinite(timeMs) ? timeMs : 0, 0), durationMs)
+  const envelopeTimes = new Set<number>([0, durationMs])
+  for (const track of clip.tracks) {
+    for (const key of semanticTrackKeyframes(track)) envelopeTimes.add(clampTime(key.timeMs))
+    if (track.properties) {
+      for (const channel of ANIMATION_PROPERTY_CHANNELS) {
+        for (const key of track.properties[channel] ?? []) envelopeTimes.add(clampTime(key.timeMs))
+      }
+    }
+  }
+  const envelopeStride = Math.max(1, Math.ceil(totalFrames / 240))
+  for (let frame = 0; frame <= totalFrames; frame += envelopeStride) {
+    envelopeTimes.add(clampTime((frame / fps) * 1000))
+  }
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
   let maxY = -Infinity
-  for (const track of clip.tracks) {
-    const start = sampleTrackPose(track, 0)
-    minX = Math.min(minX, start.transform[4])
-    minY = Math.min(minY, start.transform[5])
-    maxX = Math.max(maxX, start.transform[4] + start.width)
-    maxY = Math.max(maxY, start.transform[5] + start.height)
+  const initialPoses = clip.tracks.map((track) => sampleTrackPose(track, 0))
+  for (const timeMs of envelopeTimes) {
+    for (let i = 0; i < clip.tracks.length; i++) {
+      const track = clip.tracks[i]
+      const pose = timeMs === 0 ? initialPoses[i] : sampleTrackPose(track, timeMs)
+      const world = worldMatrixAt(track.nodeId, timeMs)
+      const corners = [
+        { x: 0, y: 0 },
+        { x: pose.width, y: 0 },
+        { x: pose.width, y: pose.height },
+        { x: 0, y: pose.height },
+      ]
+      for (const corner of corners) {
+        const point = apply(world, corner)
+        minX = Math.min(minX, point.x)
+        minY = Math.min(minY, point.y)
+        maxX = Math.max(maxX, point.x)
+        maxY = Math.max(maxY, point.y)
+      }
+    }
   }
-  const width = Number.isFinite(minX) && maxX > minX ? Math.max(1, Math.ceil(maxX - Math.min(0, minX))) : 800
-  const height = Number.isFinite(minY) && maxY > minY ? Math.max(1, Math.ceil(maxY - Math.min(0, minY))) : 600
+  const hasEnvelope = clip.tracks.length > 0 && Number.isFinite(minX) && Number.isFinite(minY) && Number.isFinite(maxX) && Number.isFinite(maxY)
+  const offsetX = hasEnvelope && minX < 0 ? -minX : 0
+  const offsetY = hasEnvelope && minY < 0 ? -minY : 0
+  const width = hasEnvelope && maxX > minX ? Math.max(1, Math.ceil(maxX + offsetX)) : 800
+  const height = hasEnvelope && maxY > minY ? Math.max(1, Math.ceil(maxY + offsetY)) : 600
 
   const fontFamilies = new Map<string, { fName: string; fFamily: string; fStyle: string; ascent: number }>()
   const layers: LottieLayer[] = []
   clip.tracks.forEach((track, index) => {
     const node = doc.nodes[track.nodeId]
-    const initial = sampleTrackPose(track, 0)
+    const initial = initialPoses[index]
     const name = node?.name || `Layer ${index + 1}`
 
     if (initial.effects.some((e) => e.visible)) {
@@ -729,18 +803,24 @@ export function exportAnimationLottieJson(
       warnings.add(`Animated auto-layout spacing on "${name}" is omitted from Lottie JSON export.`)
     }
 
+    const sampledWorld = (timeMs: number) => {
+      const pose = sampleTrackPose(track, timeMs)
+      const world = worldMatrixAt(track.nodeId, timeMs)
+      return {
+        pose,
+        decomposed: decomposeTransform2d(world),
+        center: apply(world, { x: pose.width * 0.5, y: pose.height * 0.5 }),
+      }
+    }
     const posStops = trackChannelStops(
       track,
       'position',
       (p) => lottiePoseCenter(p),
       (v) => [v.x, v.y, 0],
-    )
-    if (track.properties?.position?.length) {
-      for (const stop of posStops) {
-        const center = lottiePoseCenter(sampleTrackPose(track, stop.timeMs))
-        stop.value = [center.x, center.y, 0]
-      }
-    }
+    ).map((stop) => {
+      const { center } = sampledWorld(stop.timeMs)
+      return { ...stop, value: [center.x + offsetX, center.y + offsetY, 0] }
+    })
 
     const scaleStops = trackChannelStops(
       track,
@@ -760,14 +840,24 @@ export function exportAnimationLottieJson(
               100,
             ]
           : [v.width, v.height, 100],
-    )
+    ).map((stop) => {
+      const { pose, decomposed } = sampledWorld(stop.timeMs)
+      return {
+        ...stop,
+        value: [
+          (pose.width / Math.max(0.01, initial.width)) * decomposed.sx * 100,
+          (pose.height / Math.max(0.01, initial.height)) * decomposed.sy * 100,
+          100,
+        ],
+      }
+    })
 
     const rotStops = trackChannelStops(
       track,
       'rotation',
       (p) => decomposeTransform2d(p.transform).rotationDeg,
       (v) => [v],
-    )
+    ).map((stop) => ({ ...stop, value: [sampledWorld(stop.timeMs).decomposed.rotationDeg] }))
     if (track.rotationTurns !== 0 && rotStops.length >= 2) {
       rotStops[rotStops.length - 1] = {
         ...rotStops[rotStops.length - 1],
@@ -780,7 +870,7 @@ export function exportAnimationLottieJson(
       'opacity',
       (p) => p.opacity,
       (v) => [v * 100],
-    )
+    ).map((stop) => ({ ...stop, value: [sampledWorld(stop.timeMs).pose.opacity * 100] }))
 
     const ks = {
       o: buildLottieProperty(opacityStops, fps, warnings),
@@ -1021,7 +1111,7 @@ export function exportAnimationLottieJson(
     ddd: 0,
     assets: [],
     ...(fontFamilies.size > 0 ? { fonts: { list: [...fontFamilies.values()] } } : {}),
-    layers,
+    layers: [...layers].reverse(),
   }
 
   return {

@@ -8,8 +8,11 @@ import { createDocumentHistory, type HistoryEntry } from './document-history'
 import { diffDocuments, diffSelectedNodes, changeLabels, type DocumentChange } from './document-diff'
 import { scene } from './geometry'
 import { userPages } from './fig-document'
+import { renderHistoryPixelDiff, type PixelDiffSummary } from './history-pixel-diff'
 import { KernelSurface } from './kernel/Surface'
 import { useInterfacePreferences } from './interface-preference'
+
+const DIFF_PAGE_SIZE = 200
 
 type DiffState = {
   from: number
@@ -61,8 +64,10 @@ export function DocumentHistoryDialog({
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const mountedRef = useRef(true)
+  const headRevisionRef = useRef<number | undefined>(undefined)
   const [diff, setDiff] = useState<DiffState | null>(null)
-  const [diffView, setDiffView] = useState<'list' | 'side-by-side' | 'overlay'>('list')
+  const [diffView, setDiffView] = useState<'list' | 'side-by-side' | 'overlay' | 'pixel'>('list')
+  const [diffPage, setDiffPage] = useState(0)
   const [overlaySplit, setOverlaySplit] = useState(50)
   const [compareFrom, setCompareFrom] = useState<number | ''>('')
   const [compareTo, setCompareTo] = useState<number | ''>('')
@@ -120,17 +125,24 @@ export function DocumentHistoryDialog({
     return () => window.removeEventListener('keydown', onWindowKeyDown)
   }, [preview])
   const desktop = history.route === 'desktop'
-  const headRevision = page?.entries[0]?.revision
   const visibleEntries = useMemo(
     () => (page?.entries ?? []).filter(entry => !milestonesOnly || Boolean(entry.isMilestone || entry.milestoneTitle)),
     [page, milestonesOnly],
   )
+  const visibleHeadRevision = visibleEntries[0]?.revision
+  const headRevision = milestonesOnly ? headRevisionRef.current ?? visibleHeadRevision : visibleHeadRevision
+  const previousByRevision = useMemo(() => {
+    const previous = new Map<number, HistoryEntry>()
+    for (let index = 0; index < visibleEntries.length - 1; index++)
+      previous.set(visibleEntries[index].revision, visibleEntries[index + 1])
+    return previous
+  }, [visibleEntries])
   const compareOptions = useMemo(
-    () => (page?.entries ?? []).map(entry => ({
+    () => visibleEntries.map(entry => ({
       value: String(entry.revision),
       label: `r${entry.revision}${entry.milestoneTitle ? ` · ${entry.milestoneTitle}` : ''}`,
     })),
-    [page],
+    [visibleEntries],
   )
 
   useEffect(() => {
@@ -154,31 +166,43 @@ export function DocumentHistoryDialog({
       if (mountedRef.current) setBusy(false)
     }
   }
-  async function reloadList() {
-    const result = await history.list(documentId)
-    setPage(result)
-    if (result.entries.length >= 2) {
-      setCompareTo(result.entries[0].revision)
-      setCompareFrom(result.entries[1].revision)
-    } else if (result.entries.length === 1) {
-      setCompareTo(result.entries[0].revision)
+  function selectedCompareEntries(result: { entries: HistoryEntry[] }) {
+    return result.entries.filter(entry => !milestonesOnly || Boolean(entry.isMilestone || entry.milestoneTitle))
+  }
+  function syncCompareDefaults(entries: HistoryEntry[]) {
+    if (entries.length >= 2) {
+      setCompareTo(entries[0].revision)
+      setCompareFrom(entries[1].revision)
+    } else if (entries.length === 1) {
+      setCompareTo(entries[0].revision)
+      setCompareFrom('')
+    } else {
+      setCompareTo('')
       setCompareFrom('')
     }
   }
+  function listHistory(beforeRevision?: number) {
+    return milestonesOnly
+      ? history.list(documentId, beforeRevision, true)
+      : beforeRevision === undefined
+        ? history.list(documentId)
+        : history.list(documentId, beforeRevision)
+  }
+  async function reloadList() {
+    const result = await listHistory()
+    if (!milestonesOnly && result.entries[0]) headRevisionRef.current = result.entries[0].revision
+    setPage(result)
+    syncCompareDefaults(selectedCompareEntries(result))
+  }
   useEffect(() => {
     let alive = true
-    history
-      .list(documentId)
+    listHistory()
       .then((result) => {
         if (!alive) return
+        if (!milestonesOnly && result.entries[0]) headRevisionRef.current = result.entries[0].revision
         setPage(result)
-        if (result.entries.length >= 2) {
-          setCompareTo(result.entries[0].revision)
-          setCompareFrom(result.entries[1].revision)
-        } else if (result.entries.length === 1) {
-          setCompareTo(result.entries[0].revision)
-          setCompareFrom('')
-        }
+        setDiffPage(0)
+        syncCompareDefaults(selectedCompareEntries(result))
       })
       .catch((e) => {
         if (alive) setError(String(e))
@@ -186,7 +210,7 @@ export function DocumentHistoryDialog({
     return () => {
       alive = false
     }
-  }, [documentId, history])
+  }, [documentId, history, milestonesOnly])
 
   async function compareSelection() {
     if (!history.loadNodes || !compareFrom || !compareTo || compareFrom === compareTo) return
@@ -196,6 +220,7 @@ export function DocumentHistoryDialog({
     const after = before && await history.loadNodes(documentId, compareTo, ids)
     if (!before || !after) throw Error(tx('所选图层未同时出现在两个版本中，请使用完整版本对比。', 'Some selected layers are missing from one revision. Compare both revisions in full.'))
     setDiffView('list')
+    setDiffPage(0)
     setDiff({ selected: true, from: compareFrom, to: compareTo, changes: diffSelectedNodes(before, after) })
   }
 
@@ -205,6 +230,8 @@ export function DocumentHistoryDialog({
     if (!before) throw new Error('版本已不存在，请刷新列表')
     const after = await history.load(documentId, toRev)
     if (!after) throw new Error('版本已不存在，请刷新列表')
+    setDiffView('list')
+    setDiffPage(0)
     setDiff({
       selected: false,
       from: before.revision,
@@ -252,6 +279,8 @@ export function DocumentHistoryDialog({
   const canCreateMilestone = Boolean(history.createMilestone && currentDocument)
   const canLabelRevision = Boolean(history.labelRevision)
   const canDuplicateRevision = Boolean(history.duplicateRevision)
+  const diffPageCount = diff ? Math.max(1, Math.ceil(diff.changes.length / DIFF_PAGE_SIZE)) : 1
+  const currentDiffPage = Math.min(diffPage, diffPageCount - 1)
 
   return (
     <div ref={backdrop} className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) dismiss() }} onKeyDown={event => modalKeyDown(event, dismiss)}>
@@ -399,7 +428,7 @@ export function DocumentHistoryDialog({
                   <input
                     type="checkbox"
                     checked={milestonesOnly}
-                    onChange={e => setMilestonesOnly(e.target.checked)}
+                    onChange={e => { setMilestonesOnly(e.target.checked); setDiff(null) }}
                   />
                   {tx('仅显示命名版本', 'Named versions only')}
                 </label>
@@ -433,8 +462,7 @@ export function DocumentHistoryDialog({
           )}
           <section className={visibleEntries.length ? 'dialog-list remote-list' : 'remote-list'} aria-label={tr('历史版本列表')} aria-hidden={pending !== null || undefined}>
             {visibleEntries.map((entry) => {
-              const allIndex = page ? page.entries.findIndex(item => item.revision === entry.revision) : -1
-              const previous = allIndex >= 0 && page ? page.entries[allIndex + 1] : undefined
+              const previous = previousByRevision.get(entry.revision)
               const isMilestone = Boolean(entry.isMilestone || entry.milestoneTitle)
               const editingThis = editingRevision === entry.revision
               const versionText = historyVersionLine(
@@ -587,7 +615,7 @@ export function DocumentHistoryDialog({
                 disabled={busy}
                 onClick={() =>
                   void guarded(async () => {
-                    const older = await history.list(documentId, page.nextBeforeRevision)
+                    const older = await listHistory(page.nextBeforeRevision)
                     setPage({
                       entries: [...page.entries, ...older.entries],
                       hasMore: older.hasMore,
@@ -630,20 +658,42 @@ export function DocumentHistoryDialog({
                   >
                     {tx('叠层对比', 'Overlay')}
                   </button>
+                  <button
+                    type="button"
+                    className={diffView === 'pixel' ? 'dialog-btn primary' : 'dialog-btn'}
+                    aria-pressed={diffView === 'pixel'}
+                    onClick={() => setDiffView('pixel')}
+                  >
+                    {tx('像素差异', 'Pixel diff')}
+                  </button>
                 </div>}
                 <button type="button" className="dialog-btn" onClick={() => setDiff(null)}>{tr('关闭差异')}</button>
               </div>
               {diffView === 'list' && (
                 <>
                   {!diff.changes.length ? <p className="dialog-status-note">{tr('没有内容变化')}</p> : (
-                    <ul style={{ margin: 0, padding: '6px 10px 6px 22px', maxHeight: 200, overflow: 'auto', background: 'var(--workspace-field)', borderRadius: 6, fontSize: 11 }}>
-                      {diff.changes.slice(0, 500).map((change, index) => <li key={index} style={{ paddingBlock: 2 }}>
-                        <strong>{translateChangeKind(changeLabels[change.kind], locale)}</strong> · {change.name} · {translateDiffField(change.field, locale)}
-                        {change.before !== undefined && <>{locale === 'en' ? ': ' : '：'}{translateGeneratedDiffValue(change.field, change.before, locale)} → {translateGeneratedDiffValue(change.field, change.after, locale)}</>}
-                      </li>)}
-                    </ul>
+                    <>
+                      <ul style={{ margin: 0, padding: '6px 10px 6px 22px', maxHeight: 200, overflow: 'auto', background: 'var(--workspace-field)', borderRadius: 6, fontSize: 11 }}>
+                        {diff.changes.slice(currentDiffPage * DIFF_PAGE_SIZE, (currentDiffPage + 1) * DIFF_PAGE_SIZE).map((change, index) => <li key={currentDiffPage * DIFF_PAGE_SIZE + index} style={{ paddingBlock: 2 }}>
+                          <strong>{translateChangeKind(changeLabels[change.kind], locale)}</strong> · {change.name} · {translateDiffField(change.field, locale)}
+                          {change.before !== undefined && <>{locale === 'en' ? ': ' : '：'}{translateGeneratedDiffValue(change.field, change.before, locale)} → {translateGeneratedDiffValue(change.field, change.after, locale)}</>}
+                        </li>)}
+                      </ul>
+                      {diff.changes.length > DIFF_PAGE_SIZE && (
+                        <div className="dialog-row" style={{ alignItems: 'center', gap: 8 }}>
+                          <button type="button" className="dialog-btn" disabled={currentDiffPage <= 0} onClick={() => setDiffPage(Math.max(0, currentDiffPage - 1))}>
+                            {tx('上一页', 'Previous')}
+                          </button>
+                          <span className="dialog-status-note">
+                            {tx(`第 ${currentDiffPage + 1} / ${diffPageCount} 页·共 ${diff.changes.length} 项`, `Page ${currentDiffPage + 1} of ${diffPageCount} · ${diff.changes.length} changes`)}
+                          </span>
+                          <button type="button" className="dialog-btn" disabled={(currentDiffPage + 1) * DIFF_PAGE_SIZE >= diff.changes.length} onClick={() => setDiffPage(Math.min(diffPageCount - 1, currentDiffPage + 1))}>
+                            {tx('下一页', 'Next')}
+                          </button>
+                        </div>
+                      )}
+                    </>
                   )}
-                  {diff.changes.length > 500 && <p className="dialog-status-note">{tr('仅显示前 500 项变化，请分版本查看。')}</p>}
                   <p className="dialog-status-note">{tr('按稳定图层 ID 比较已保存快照；资源内容不展开。恢复与撤销编辑独立，会建立新的保存版本。')}</p>
                 </>
               )}
@@ -699,7 +749,7 @@ function computePageFrame(document: DesignDocument, pageId: string) {
   }
 }
 
-/** Side-by-side or split-curtain overlay visual comparison between two historical snapshots. */
+/** Side-by-side, split-curtain overlay or pixel-diff visual comparison between two historical snapshots. */
 function VisualRevisionCompare({
   from,
   to,
@@ -714,49 +764,175 @@ function VisualRevisionCompare({
   to: number
   fromDoc: DesignDocument
   toDoc: DesignDocument
-  mode: 'side-by-side' | 'overlay'
+  mode: 'side-by-side' | 'overlay' | 'pixel'
   splitPercent: number
   onSplitChange: (value: number) => void
   locale: 'zh-CN' | 'en'
 }) {
   const en = locale === 'en'
-  const fromPage = fromDoc.pages[0]
-  const toPage = toDoc.pages.find(p => p.id === fromPage?.id) ?? toDoc.pages[0]
-  if (!fromPage || !toPage) return null
-  const frameA = computePageFrame(fromDoc, fromPage.id)
-  const frameB = computePageFrame(toDoc, toPage.id)
-  const unionX = Math.min(frameA.x, frameB.x)
-  const unionY = Math.min(frameA.y, frameB.y)
-  const unionW = Math.max(1, Math.max(frameA.x + frameA.width, frameB.x + frameB.width) - unionX)
-  const unionH = Math.max(1, Math.max(frameA.y + frameA.height, frameB.y + frameB.height) - unionY)
-  const maxW = mode === 'side-by-side' ? 320 : 560
-  const maxH = 260
-  const zoom = Math.min(1, maxW / unionW, maxH / unionH)
-  const width = Math.max(1, Math.ceil(unionW * zoom))
-  const height = Math.max(1, Math.ceil(unionH * zoom))
-  const view = { x: -unionX * zoom, y: -unionY * zoom, zoom }
+  const pages = useMemo(() => {
+    const visible: { id: string; name: string }[] = []
+    const seen = new Set<string>()
+    for (const page of userPages(fromDoc)) {
+      if (seen.has(page.id)) continue
+      seen.add(page.id)
+      visible.push({ id: page.id, name: page.name })
+    }
+    for (const page of userPages(toDoc)) {
+      if (seen.has(page.id)) continue
+      seen.add(page.id)
+      visible.push({ id: page.id, name: page.name })
+    }
+    return visible
+  }, [fromDoc, toDoc])
+  const [pageId, setPageId] = useState(() => pages[0]?.id ?? '')
+  const activePageId = pages.some(page => page.id === pageId) ? pageId : pages[0]?.id ?? ''
+  const fromPageId = activePageId && fromDoc.pages.some(page => page.id === activePageId) ? activePageId : undefined
+  const toPageId = activePageId && toDoc.pages.some(page => page.id === activePageId) ? activePageId : undefined
+  const fromFrame = useMemo(
+    () => (fromPageId ? computePageFrame(fromDoc, fromPageId) : null),
+    [fromDoc, fromPageId],
+  )
+  const toFrame = useMemo(
+    () => (toPageId ? computePageFrame(toDoc, toPageId) : null),
+    [toDoc, toPageId],
+  )
+  const geometry = useMemo(() => {
+    const frameA = fromFrame ?? { x: 0, y: 0, width: 800, height: 600 }
+    const frameB = toFrame ?? { x: 0, y: 0, width: 800, height: 600 }
+    const unionX = Math.min(frameA.x, frameB.x)
+    const unionY = Math.min(frameA.y, frameB.y)
+    const unionW = Math.max(1, Math.max(frameA.x + frameA.width, frameB.x + frameB.width) - unionX)
+    const unionH = Math.max(1, Math.max(frameA.y + frameA.height, frameB.y + frameB.height) - unionY)
+    const maxW = mode === 'side-by-side' ? 320 : 560
+    const maxH = 260
+    const zoom = Math.min(1, maxW / unionW, maxH / unionH)
+    return {
+      unionX,
+      unionY,
+      unionW,
+      unionH,
+      zoom,
+      width: Math.max(1, Math.ceil(unionW * zoom)),
+      height: Math.max(1, Math.ceil(unionH * zoom)),
+      view: { x: -unionX * zoom, y: -unionY * zoom, zoom },
+    }
+  }, [fromFrame, toFrame, mode])
+  const [pixelDiff, setPixelDiff] = useState<{
+    status: 'idle' | 'loading' | 'ready' | 'error'
+    result?: PixelDiffSummary
+    message?: string
+  }>({ status: 'idle' })
+  useEffect(() => {
+    if (mode !== 'pixel') return
+    if (!fromPageId || !toPageId) {
+      setPixelDiff({ status: 'error', message: '' })
+      return
+    }
+    const controller = new AbortController()
+    setPixelDiff({ status: 'loading' })
+    void renderHistoryPixelDiff({
+      before: fromDoc,
+      after: toDoc,
+      pageId: activePageId,
+      bounds: { x: geometry.unionX, y: geometry.unionY, width: geometry.unionW, height: geometry.unionH },
+      scale: geometry.zoom,
+      signal: controller.signal,
+    }).then((result) => {
+      if (!controller.signal.aborted) setPixelDiff({ status: 'ready', result })
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setPixelDiff({ status: 'error', message: error instanceof Error ? error.message : '' })
+    })
+    return () => controller.abort()
+  }, [mode, fromDoc, toDoc, activePageId, fromPageId, toPageId, geometry])
+
+  if (!pages.length) return null
+  const { width, height, view } = geometry
+  const surfaceFrame = {
+    position: 'relative' as const,
+    width,
+    height,
+    overflow: 'hidden' as const,
+    background: 'var(--workspace-canvas)',
+    borderRadius: 4,
+    border: '1px solid var(--workspace-border)',
+  }
+  const missingPage = (
+    <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', padding: 8, textAlign: 'center', fontSize: 11, color: 'var(--workspace-muted)' }}>
+      {en ? 'This page is not present in this version' : '此版本中不包含此页面'}
+    </div>
+  )
+  const pageSwitcher = pages.length > 1 && (
+    <div role="group" aria-label={en ? 'Compare page' : '对比页面'} style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+      {pages.map(page => (
+        <button
+          key={page.id}
+          type="button"
+          className={page.id === activePageId ? 'dialog-btn primary' : 'dialog-btn'}
+          aria-pressed={page.id === activePageId}
+          aria-label={en ? `Compare page ${page.name}` : `对比页面 ${page.name}`}
+          onClick={() => setPageId(page.id)}
+        >
+          {page.name}
+        </button>
+      ))}
+    </div>
+  )
 
   if (mode === 'side-by-side') {
     return (
-      <div data-testid="history-visual-side-by-side" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-        <div>
-          <p className="dialog-status-note" style={{ margin: '0 0 4px' }}>{en ? `Base r${from}` : `基线 r${from}`}</p>
-          <div style={{ width, height, overflow: 'hidden', background: '#fff', borderRadius: 4, border: '1px solid var(--workspace-border)' }}>
-            <KernelSurface document={fromDoc} pageId={fromPage.id} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+      <div data-testid="history-visual-side-by-side" style={{ display: 'flex', flexDirection: 'column', gap: 6, position: 'relative', minWidth: 0 }}>
+        {pageSwitcher}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, position: 'relative', minWidth: 0 }}>
+          <div style={{ minWidth: 0 }}>
+            <p className="dialog-status-note" style={{ margin: '0 0 4px' }}>{en ? `Base r${from}` : `基线 r${from}`}</p>
+            <div style={{ ...surfaceFrame, position: 'relative' }}>
+              {fromPageId
+                ? <KernelSurface document={fromDoc} pageId={fromPageId} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+                : missingPage}
+            </div>
           </div>
-        </div>
-        <div>
-          <p className="dialog-status-note" style={{ margin: '0 0 4px' }}>{en ? `Target r${to}` : `目标 r${to}`}</p>
-          <div style={{ width, height, overflow: 'hidden', background: '#fff', borderRadius: 4, border: '1px solid var(--workspace-border)' }}>
-            <KernelSurface document={toDoc} pageId={toPage.id} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+          <div style={{ minWidth: 0 }}>
+            <p className="dialog-status-note" style={{ margin: '0 0 4px' }}>{en ? `Target r${to}` : `目标 r${to}`}</p>
+            <div style={{ ...surfaceFrame, position: 'relative' }}>
+              {toPageId
+                ? <KernelSurface document={toDoc} pageId={toPageId} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+                : missingPage}
+            </div>
           </div>
         </div>
       </div>
     )
   }
 
+  if (mode === 'pixel') {
+    return (
+      <div data-testid="history-visual-pixel-diff" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {pageSwitcher}
+        <div style={surfaceFrame}>
+          {pixelDiff.status === 'ready' && pixelDiff.result
+            ? <img data-testid="history-pixel-diff-image" src={pixelDiff.result.dataUrl} width={pixelDiff.result.width} height={pixelDiff.result.height}
+                alt={en ? 'Pixel differences between revisions' : '两个版本之间的像素差异'} style={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain' }} />
+            : <div role={pixelDiff.status === 'error' ? 'alert' : 'status'} style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', padding: 8, textAlign: 'center', fontSize: 11, color: 'var(--workspace-muted)' }}>
+                {pixelDiff.status === 'error'
+                  ? (pixelDiff.message || (en ? 'Pixel comparison is unavailable for this page' : '此页面无法生成像素差异'))
+                  : (en ? 'Rendering pixel differences…' : '正在生成像素差异…')}
+              </div>}
+        </div>
+        {pixelDiff.status === 'ready' && pixelDiff.result && (
+          <p className="dialog-status-note" style={{ margin: 0 }}>
+            {en
+              ? `${pixelDiff.result.changedPixels} of ${pixelDiff.result.totalPixels} pixels differ`
+              : `共有 ${pixelDiff.result.changedPixels} / ${pixelDiff.result.totalPixels} 个像素不同`}
+          </p>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div data-testid="history-visual-overlay" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {pageSwitcher}
       <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 }}>
         <span>{en ? `Split r${from} / r${to}: ${splitPercent}%` : `滑块对比 r${from} / r${to}：${splitPercent}%`}</span>
         <input
@@ -769,13 +945,17 @@ function VisualRevisionCompare({
           style={{ flex: 1 }}
         />
       </label>
-      <div style={{ position: 'relative', width, height, overflow: 'hidden', background: '#fff', borderRadius: 4, border: '1px solid var(--workspace-border)' }}>
-        <div style={{ position: 'absolute', inset: 0 }}>
-          <KernelSurface document={toDoc} pageId={toPage.id} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
-        </div>
-        <div style={{ position: 'absolute', inset: 0, clipPath: `inset(0 ${100 - splitPercent}% 0 0)` }}>
-          <KernelSurface document={fromDoc} pageId={fromPage.id} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
-        </div>
+      <div style={surfaceFrame}>
+        {fromPageId && toPageId ? (
+          <>
+            <div style={{ position: 'absolute', inset: 0 }}>
+              <KernelSurface document={toDoc} pageId={toPageId} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+            </div>
+            <div style={{ position: 'absolute', inset: 0, clipPath: `inset(0 ${100 - splitPercent}% 0 0)` }}>
+              <KernelSurface document={fromDoc} pageId={fromPageId} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+            </div>
+          </>
+        ) : missingPage}
       </div>
     </div>
   )
@@ -843,7 +1023,7 @@ function RevisionPreview({
             {tr('退出预览')}
           </button>
         </header>
-        <div data-history-preview-frame style={{ overflow: 'auto', width, height, position: 'relative', background: '#fff', margin: '0 auto' }}>
+        <div data-history-preview-frame style={{ overflow: 'auto', width, height, position: 'relative', background: 'var(--workspace-canvas)', margin: '0 auto' }}>
           <KernelSurface
             document={document}
             pageId={active.id}

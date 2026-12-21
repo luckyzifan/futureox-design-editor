@@ -1,6 +1,7 @@
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { displayedLayerChildren } from './layer-order'
+import { loweredLayerName } from './layer-tree'
 import { isEffectivelyLocked } from './layer-lock'
 import { replaceTextRange, updateTextLayerTitle } from './text'
 import { graphemeBoundarySet, isPrintableAscii } from './intl-text'
@@ -51,8 +52,6 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-type Matcher = (value: string) => boolean
-
 /** One regex for both the list and the replace spans: Unicode `i`+`u` folding
  * (e.g. Σ/ς/σ and S/s/ſ), deterministic on the original string. */
 function findPattern(query: string, matchCase: boolean, wholeWords: boolean): RegExp | null {
@@ -86,18 +85,6 @@ function spansFromPattern(text: string, pattern: RegExp, firstOnly = false): Arr
     match = pattern.exec(text)
   } while (match)
   return spans
-}
-
-function matcher(query: string, matchCase: boolean, wholeWords: boolean): Matcher | null {
-  const pattern = findPattern(query, matchCase, wholeWords)
-  if (!pattern) return null
-  return value => spansFromPattern(value, pattern, true).length > 0
-}
-
-function nodeMatches(node: DesignNode, match: Matcher, textOnly = false) {
-  if (!textOnly && match(node.name)) return true
-  // Only text layers have searchable copy. Other kinds keep a placeholder string.
-  return node.kind === 'text' && !!node.text && match(node.text)
 }
 
 /** Spans of `query` in `text`. Case-insensitive search uses the Unicode `i` flag
@@ -259,16 +246,45 @@ function inheritedTextSource(doc: DesignDocument, node: DesignNode): string | un
  * Figma internal canvases and read-only library pages/nodes are excluded.
  * The document is not copied.
  */
-export function layerFindResults(doc: DesignDocument, options: LayerFindOptions): LayerFindResult[] {
-  const match = matcher(options.query, options.matchCase, options.wholeWords)
-  if (!match) return []
+type LoweredNodeText = { text: string; lower: string; ascii: boolean }
+const loweredTextCache = new WeakMap<DesignNode, LoweredNodeText>()
+function loweredNodeText(node: DesignNode): LoweredNodeText {
+  if (node.kind !== 'text' || !node.text) return { text: '', lower: '', ascii: true }
+  const cached = loweredTextCache.get(node)
+  if (cached && cached.text === node.text) return cached
+  const next = { text: node.text, lower: node.text.toLocaleLowerCase(), ascii: isPrintableAscii(node.text) }
+  loweredTextCache.set(node, next)
+  return next
+}
+
+/** Prebuilt, query-independent index of findable layers in panel order. Names
+ * and text are lowered once per node; a keystroke filters strings in O(n)
+ * without walking the document tree or running a Unicode regex per layer. */
+export type LayerFindIndexEntry = {
+  id: string
+  pageId: string
+  pageName: string
+  name: string
+  type: LayerFindType
+  kind: DesignNode['kind']
+  nameLower: string
+  nameAscii: boolean
+  text: LoweredNodeText
+}
+export type LayerFindIndex = {
+  readonly doc: DesignDocument
+  readonly hiddenPageIds: ReadonlySet<string>
+  readonly readOnlyLibraryNodes: ReadonlySet<string>
+  entries(scope: LayerFindScope, pageId: string): readonly LayerFindIndexEntry[]
+}
+
+export function createLayerFindIndex(doc: DesignDocument): LayerFindIndex {
   const hidden = hiddenPageIds(doc)
   const libraryNodes = readOnlyLibraryNodes(doc)
-  const pages = (options.scope === 'page'
-    ? doc.pages.filter(page => page.id === options.pageId)
-    : doc.pages).filter(page => !hidden.has(page.id))
-  const results: LayerFindResult[] = []
-  for (const page of pages) {
+  const pages = new Map<string, LayerFindIndexEntry[]>()
+  let all: LayerFindIndexEntry[] | undefined
+  const build = (page: DesignDocument['pages'][number]) => {
+    const entries: LayerFindIndexEntry[] = []
     const frames: { ids: readonly string[]; index: number }[] = [{ ids: displayedLayerChildren(undefined, page.children), index: 0 }]
     while (frames.length) {
       const frame = frames[frames.length - 1]
@@ -278,15 +294,69 @@ export function layerFindResults(doc: DesignDocument, options: LayerFindOptions)
       if (libraryNodes.has(id)) continue
       const node = doc.nodes[id]
       if (!node) continue
-      const type = layerFindType(node)
-      if (nodeMatches(node, match, options.textOnly) && (!options.textOnly || node.kind === 'text') &&
-          (options.types.size === 0 || options.types.has(type) || (options.textOnly && node.kind === 'text' && options.types.has('text')))) {
-        results.push({ id, pageId: page.id, pageName: page.name, name: node.name, type })
-      }
+      const name = node.name, lowered = loweredLayerName(node)
+      entries.push({
+        id, pageId: page.id, pageName: page.name, name, type: layerFindType(node), kind: node.kind,
+        nameLower: lowered, nameAscii: isPrintableAscii(name), text: loweredNodeText(node),
+      })
       if (node.children.length) frames.push({ ids: displayedLayerChildren(node, node.children, true), index: 0 })
     }
+    pages.set(page.id, entries)
+    return entries
+  }
+  return {
+    doc, hiddenPageIds: hidden, readOnlyLibraryNodes: libraryNodes,
+    entries(scope, pageId) {
+      if (scope === 'page') {
+        const page = doc.pages.find(item => item.id === pageId)
+        if (!page || hidden.has(pageId)) return []
+        return pages.get(pageId) ?? build(page)
+      }
+      if (!all) {
+        all = []
+        for (const page of doc.pages) {
+          if (hidden.has(page.id)) continue
+          const pageEntries = build(page)
+          for (const entry of pageEntries) all.push(entry)
+        }
+      }
+      return all
+    },
+  }
+}
+
+export function layerFindResultsFromIndex(index: LayerFindIndex, options: LayerFindOptions): LayerFindResult[] {
+  if (!options.query) return []
+  const asciiQuery = isPrintableAscii(options.query)
+  const fastInsensitive = asciiQuery && !options.matchCase && !options.wholeWords
+  const fastSensitive = asciiQuery && options.matchCase && !options.wholeWords
+  const lowerQuery = fastInsensitive ? options.query.toLocaleLowerCase() : ''
+  let pattern: RegExp | null | undefined
+  const fallback = (value: string) => {
+    // Compile the Unicode regex only when an entry cannot use the ASCII fast path.
+    if (pattern === undefined) pattern = findPattern(options.query, options.matchCase, options.wholeWords)
+    return pattern !== null && spansFromPattern(value, pattern, true).length > 0
+  }
+  const matches = (value: string, lower: string, ascii: boolean) => {
+    if (fastInsensitive) return ascii ? lower.includes(lowerQuery) : fallback(value)
+    if (fastSensitive) return ascii ? value.includes(options.query) : fallback(value)
+    return fallback(value)
+  }
+  const results: LayerFindResult[] = []
+  for (const entry of index.entries(options.scope, options.pageId)) {
+    if (options.types.size && !options.types.has(entry.type) &&
+        !(options.textOnly && entry.kind === 'text' && options.types.has('text'))) continue
+    if (options.textOnly && entry.kind !== 'text') continue
+    const matched = (!options.textOnly && matches(entry.name, entry.nameLower, entry.nameAscii)) ||
+      (entry.kind === 'text' && entry.text.text.length > 0 &&
+        matches(entry.text.text, entry.text.lower, entry.text.ascii))
+    if (matched) results.push({ id: entry.id, pageId: entry.pageId, pageName: entry.pageName, name: entry.name, type: entry.type })
   }
   return results
+}
+
+export function layerFindResults(doc: DesignDocument, options: LayerFindOptions): LayerFindResult[] {
+  return layerFindResultsFromIndex(createLayerFindIndex(doc), options)
 }
 
 function resultOnPage(doc: DesignDocument, result: LayerFindResult) {

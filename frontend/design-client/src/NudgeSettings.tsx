@@ -51,7 +51,7 @@ export function NudgeSettings({ onRegisterGuard }: { onRegisterGuard?: (guard: (
   guardRef.current = () => {
     const current = draftRef.current
     if (current.small === String(preference.small) && current.big === String(preference.big)) return true
-    return commit(true)
+    return commit(false)
   }
   useEffect(() => {
     if (!onRegisterGuard) return
@@ -82,6 +82,8 @@ export function NudgeSettings({ onRegisterGuard }: { onRegisterGuard?: (guard: (
           if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || composing.current) return
           if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat) commit(false) }
           if (event.key === 'Escape') {
+            const current = draftRef.current
+            if (current.small === String(preference.small) && current.big === String(preference.big)) return
             event.preventDefault(); event.stopPropagation()
             const reset = { small: String(preference.small), big: String(preference.big) }
             draftRef.current = reset
