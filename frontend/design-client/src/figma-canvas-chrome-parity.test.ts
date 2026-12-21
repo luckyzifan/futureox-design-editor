@@ -81,6 +81,14 @@ test('Alt spacing is red, meets a sibling gap, and reports four paddings inside 
     measurementTarget: { id: sibling.id, bounds: siblingEntry.bounds },
   })
   expect(gap.commands.labels?.filter(label => label.kind === 'measurement').map(label => label.text).sort()).toEqual(['50'])
+  const gapRem = canvasOverlayCommands({
+    document: doc, pageId: doc.pages[0].id, epoch: 1, tool: 'select', pixelGrid: false, canTransform: true,
+    selected: [childEntry], owners: [child.id], frameTitles: [frameEntry],
+    localSelection: local, selectionCorners: corners, selectionBox: bounds(corners),
+    measurementTarget: { id: sibling.id, bounds: siblingEntry.bounds }, devUnit: 'rem',
+  })
+  expect(gapRem.commands.labels?.filter(label => label.kind === 'measurement').map(label => label.text)).toEqual(['3.13rem'])
+  expect(gapRem.uiIdentity).not.toBe(gap.uiIdentity)
   expect(gap.commands.labels?.find(label => label.kind === 'measurement')).toMatchObject({ color: '#ffffff', frame: 'measure' })
   const one = measureBounds({ x: 0, y: 0, width: 10, height: 10 }, { x: 11, y: 0, width: 10, height: 10 })
   expect(one.map(item => item.distance)).toEqual([1])

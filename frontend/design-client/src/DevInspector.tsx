@@ -203,8 +203,9 @@ function summarizeDevEffect(
     const color = fx.color ? ` · ${fx.color}` : ''
     return [label, `X ${x}, Y ${y}, ${en ? 'Blur' : '模糊'} ${blur}${spread}${color}`]
   }
-  if (fx.kind === 'gaussian-blur' || fx.kind === 'background-blur' || fx.kind === 'motion-blur' || fx.kind === 'zoom-blur') {
+  if (fx.kind === 'blur' || fx.kind === 'gaussian-blur' || fx.kind === 'background-blur' || fx.kind === 'motion-blur' || fx.kind === 'zoom-blur') {
     const labels: Record<string, readonly [string, string]> = {
+      blur: ['图层模糊', 'Layer blur'],
       'gaussian-blur': ['图层模糊', 'Layer blur'],
       'background-blur': ['背景模糊', 'Background blur'],
       'motion-blur': ['动感模糊', 'Motion blur'],
@@ -258,8 +259,8 @@ function pinnedPropertySummary(document: DesignDocument, node: DesignNode | unde
     case 'fontSize': return node.kind === 'text' ? `fontSize: ${fmt(node.fontSize * units.style)}` : prop
     case 'opacity': return `opacity: ${Math.round(node.opacity * 100)}%`
     case 'cornerRadius': return `cornerRadius: ${fmt((node.radii?.[0] ?? 0) * units.style)}`
-    case 'gap': return node.layout && (node.layout.mode === 'horizontal' || node.layout.mode === 'vertical')
-      ? `gap: ${fmt(node.layout.gap * (node.layout.mode === 'horizontal' ? units.x : units.y))}` : prop
+    case 'gap': return node.layout && node.layout.mode !== 'none'
+      ? `gap: ${fmt(node.layout.gap * (node.layout.mode === 'vertical' ? units.y : units.x))}` : prop
     case 'fills': {
       const solid = node.fills.find(f => f.visible && f.opacity > 0 && f.kind === 'solid')
       return solid?.color ? `fills: ${solid.color}` : prop
@@ -418,7 +419,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
       {targetNodeId && (
         <div className="annotation-pin-selector" role="group" aria-label={en ? 'Pinned properties' : '钉选属性'}>
           {PINNABLE_ANNOTATION_PROPERTIES.map(prop => (
-            <label key={prop}>
+            <label key={prop} style={{ whiteSpace: 'nowrap' }}>
               <input type="checkbox" checked={pinnedProps.includes(prop)}
                 onChange={e => setPinnedProps(prev => e.target.checked ? [...prev, prop] : prev.filter(p => p !== prop))} />
               {annotationPropertyLabel(prop, en)}
@@ -496,13 +497,23 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       return
     }
     try {
+      if (nextTab === 'scss') {
+        const scss = generateDevCode(document, { pageId: page, nodeIds: selection, platform: 'scss', unit: devUnit, unitScale: 1 })
+        setCode(scss)
+        setPreviewDoc(prev => (prev
+          ? sandboxedCodePreview(exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes, keepBoxPaint: true }))
+          : null))
+        setMessage('')
+        return
+      }
       const result = exportDesignCode(document, {
         pageId: page,
         nodeIds: selection,
         maxNodes: EXPORT_LIMITS.nodes,
-        syntax: nextTab === 'scss' ? 'scss' : 'css',
+        syntax: 'css',
+        keepBoxPaint: true,
       })
-      setCode(nextTab === 'html' ? formatHtmlCssSnippet(result) : (result.scss ?? result.css))
+      setCode(formatHtmlCssSnippet(result))
       setPreviewDoc(prev => (prev ? sandboxedCodePreview(result) : null))
       setMessage('')
     } catch (error) {
@@ -522,6 +533,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     generateForTab(tab)
   }, [document, page, selection, syntax, devUnit, tab, generateForTab])
   useEffect(() => { generate() }, [generate])
+  useEffect(() => { setLanguage(syntax) }, [syntax])
   const exports = layers.flatMap(layer => devExportRows(layer).map((row, index) => ({
     ...row,
     key: layer.id + ':' + index,
@@ -588,7 +600,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   if (!layers.length) return <div className="dev-inspector" data-ui-mode={uiMode}>
     {unitSelector}
     <p>{en ? 'Select a layer to inspect its properties.' : '选择图层以检查属性。'}</p>
-    <DevAnnotationsSection editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} parents={parents} />
+    <DevAnnotationsSection key="dev-annotations" editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} parents={parents} />
   </div>
   return <div className="dev-inspector" data-ui-mode={uiMode}>
     {unitSelector}
@@ -647,8 +659,8 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           [en ? 'Height' : '高度', formatLength(layer.height * units.y)],
           [en ? 'Opacity' : '不透明度', `${formatNumber(layer.opacity * 100)}%`],
           ...(radiusText ? [[en ? 'Corner radius' : '圆角', radiusText]] : []),
-          ...(layer.layout && (layer.layout.mode === 'horizontal' || layer.layout.mode === 'vertical')
-            ? [[en ? 'Gap' : '间距', formatLength(layer.layout.gap * (layer.layout.mode === 'horizontal' ? units.x : units.y))]] : []),
+          ...(layer.layout && layer.layout.mode !== 'none'
+            ? [[en ? 'Gap' : '间距', formatLength(layer.layout.gap * (layer.layout.mode === 'vertical' ? units.y : units.x))]] : []),
           ...(layer.kind === 'text' ? [
             [en ? 'Font' : '字体', document.fonts?.[layer.textStyle?.fontId ?? 'default']?.family ?? 'Inter'],
             [en ? 'Font size' : '字号', formatLength(layer.fontSize * units.style)],
@@ -676,7 +688,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         })()}
       </dl>
     </section>)}
-    <DevAnnotationsSection editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} parents={parents} />
+    <DevAnnotationsSection key="dev-annotations" editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} parents={parents} />
     <section aria-label={en ? 'Code' : '代码'}>
       <h3>{en ? 'Code' : '代码'}</h3>
       <div className="dev-code-tabs" role="group" aria-label={en ? 'Code syntax' : '代码语法'}>
@@ -730,9 +742,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           try {
             const effectivePlatform: DevCodePlatform =
               language === 'tailwind' && reactComponentWrapper ? 'react-tailwind' : language
-            const generated = effectivePlatform === 'css' && codeUnit === 'px' && unitScale === 1
-              ? exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes }).css
-              : generateDevCode(document, { pageId: page, nodeIds: selection, platform: effectivePlatform, unit: codeUnit, unitScale })
+            const generated = generateDevCode(document, { pageId: page, nodeIds: selection, platform: effectivePlatform, unit: codeUnit, unitScale })
             setCode(generated)
             setCustomGeneratedLabel(LANG_LABELS[effectivePlatform])
             setMessage('')

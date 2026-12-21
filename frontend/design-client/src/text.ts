@@ -20,6 +20,17 @@ export function inlineTextPreviewSchema(
   return (node.textRuns?.some(run => run.italic) ? Math.max(27, version) : version) as DesignDocument['schemaVersion']
 }
 
+/** The layer tree title follows an auto-named text layer's first non-empty line. */
+export function textLayerTitle(text: string) {
+  return text.split(/\r?\n/, 1)[0].trim()
+}
+
+export function updateTextLayerTitle(node: DesignNode, value: string, previous = node.text) {
+  if (previous === value) return
+  const placeholder = node.name === '文字' && (!previous || previous === '双击编辑文字')
+  if (placeholder || node.name === textLayerTitle(previous)) node.name = textLayerTitle(value) || '文字'
+}
+
 /** Inspector formatting applies to the entire layer; range formatting stays in styleTextRange. */
 export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>) {
   if (node.kind !== 'text') return
@@ -38,6 +49,7 @@ export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>)
   }
   const editsList = Object.hasOwn(patch, 'list')
   for (const run of node.textRuns || []) {
+    if (Object.hasOwn(patch, 'features')) delete run.features
     if (patch.fontId !== undefined || patch.variations !== undefined) delete run.variations
     if (patch.fontId !== undefined) delete run.fontId
     if (patch.weight !== undefined) delete run.weight

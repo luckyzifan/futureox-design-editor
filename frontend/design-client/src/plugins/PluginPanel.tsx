@@ -738,6 +738,61 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           }
         : undefined
       const storageScope = source && 'sample' in source ? 'bundled:labeled-rectangles' : bundle.storageScope
+      let activePlugin: PluginController | null = null
+      let notified = false
+      type PendingUiDrop = { clientX: number; clientY: number; items: Array<{ type: string; data: string }>; dropMetadata?: unknown }
+      const earlyUiEvents: Array<{ kind: 'message'; pluginMessage: unknown } | { kind: 'drop'; pluginDrop: PendingUiDrop }> = []
+      const deliverMessage = (target: PluginController, pluginMessage: unknown) => {
+        if (token !== generation.current || target.closed) return
+        try {
+          const delivered = target.deliver(pluginMessage)
+          if (delivered) void delivered.catch(failed)
+        } catch (failure) { failed(failure) }
+      }
+      const deliverDrop = (target: PluginController, drop: PendingUiDrop) => {
+        if (token !== generation.current || target.closed || !target.watches('drop')) return
+        const { clientX, clientY, items, dropMetadata } = drop
+        void target.dispatchItemDrop(
+          items,
+          Number.isFinite(clientX) ? clientX : 0,
+          Number.isFinite(clientY) ? clientY : 0,
+          dropMetadata,
+          () => token === generation.current && controller.current === target && !target.closed,
+        ).catch(failed)
+      }
+      // Register UI bridge listeners before startup opens the Electron plugin
+      // window: UI handshake messages and an early close can arrive while the
+      // guest is still awaiting fonts or clientStorage.
+      if (desktop?.plugins) {
+        const plugins = desktop.plugins
+        const offMessage = plugins.onUiMessage(message => {
+          if (token !== generation.current) return
+          if (!activePlugin) {
+            if (earlyUiEvents.length >= PLUGIN_LIMITS.pendingTurns) {
+              failed(new PluginApiError('plugin_limit', 'Too many pending plugin UI messages'))
+              return
+            }
+            earlyUiEvents.push({ kind: 'message', pluginMessage: message.pluginMessage })
+            return
+          }
+          deliverMessage(activePlugin, message.pluginMessage)
+        })
+        const offDrop = plugins.onUiDrop?.(message => {
+          if (token !== generation.current) return
+          if (!activePlugin) {
+            if (earlyUiEvents.length >= PLUGIN_LIMITS.pendingTurns) {
+              failed(new PluginApiError('plugin_limit', 'Too many pending plugin UI messages'))
+              return
+            }
+            earlyUiEvents.push({ kind: 'drop', pluginDrop: message.pluginDrop })
+            return
+          }
+          deliverDrop(activePlugin, message.pluginDrop)
+        })
+        const offClosed = plugins.onUiClosed(() => { if (token === generation.current) stop() })
+        unlisten.current = () => { offMessage(); offDrop?.(); offClosed() }
+      }
+      setStatus(manifest.name)
       const next = await openPlugin(editor, bundle, {
         command,
         locale: typeof navigator === 'undefined' ? undefined : navigator.language,
@@ -769,7 +824,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           list: async () => { const fonts = desktop.fonts!; let listed = await fonts.list(); for (let pages = 0; listed.status === 'ok' && listed.complete === false && pages < 64; pages++) listed = await fonts.list(); return listed.status === 'ok' ? listed.fonts : null },
           read: async request => { const read = await desktop.fonts!.read(request); return read.status === 'ok' ? desktopSystemFontRead(read) : null },
         } : undefined,
-        onNotify: message => { if (token === generation.current) setStatus(message) },
+        onNotify: message => { if (token === generation.current) { notified = true; setStatus(message) } },
         onUi: ui => {
           if (token !== generation.current) return
           const previous = uiState.current
@@ -780,7 +835,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             return
           }
           uiState.current = { html: ui.html, width: ui.width, height: ui.height, visible: ui.visible }
-          if (!desktop?.plugins) { setStatus(text.webUi); return }
+          if (!desktop?.plugins) { if (!notified) setStatus(text.webUi); return }
           if (uiOpen.current && previous && previous.html === ui.html) {
             if (previous.visible !== ui.visible) {
               const toggled = desktop.plugins.setUiVisible?.({ visible: ui.visible })
@@ -804,7 +859,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           }).then(opened => {
             if (token !== generation.current) return
             if (opened.status === 'error') setError(opened.message)
-            else if (ui.visible) setStatus(text.desktopUi)
+            else if (ui.visible && !notified) setStatus(text.desktopUi)
           })
         },
         onPostMessage: message => {
@@ -823,33 +878,17 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       })
       if (token !== generation.current) { next.close(); return }
       controller.current = next
+      activePlugin = next
+      for (const event of earlyUiEvents.splice(0)) {
+        if (token !== generation.current || next.closed) break
+        if (event.kind === 'message') deliverMessage(next, event.pluginMessage)
+        else deliverDrop(next, event.pluginDrop)
+        if (next.closed) break
+      }
       if (next.mode === 'default' && !next.closed) unbindDrop.current = bindLocalPngDrop(editor, next, failed)
-      setStatus(manifest.name)
       if (next.mode === 'codegen') void next.requestCodegen().then(requested => {
         if (token === generation.current && !requested) setCodegen([{ sections: [] }])
       }).catch(failed)
-      if (desktop?.plugins) {
-        const offMessage = desktop.plugins.onUiMessage(message => {
-          if (token !== generation.current) return
-          try {
-            const delivered = next.deliver(message.pluginMessage)
-            if (delivered) void delivered.catch(failed)
-          } catch (failure) { failed(failure) }
-        })
-        const offDrop = desktop.plugins.onUiDrop?.(message => {
-          if (token !== generation.current || next.closed || !next.watches('drop')) return
-          const { clientX, clientY, items, dropMetadata } = message.pluginDrop
-          void next.dispatchItemDrop(
-            items,
-            Number.isFinite(clientX) ? clientX : 0,
-            Number.isFinite(clientY) ? clientY : 0,
-            dropMetadata,
-            () => token === generation.current && controller.current === next && !next.closed,
-          ).catch(failed)
-        })
-        const offClosed = desktop.plugins.onUiClosed(() => { if (token === generation.current) stop() })
-        unlisten.current = () => { offMessage(); offDrop?.(); offClosed() }
-      }
     } catch (cause) { failed(cause) }
   }
 
