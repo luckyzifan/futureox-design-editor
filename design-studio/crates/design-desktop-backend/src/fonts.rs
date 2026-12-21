@@ -14,7 +14,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Condvar, Mutex, Once,
+        Arc, Condvar, Mutex, Once,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -263,7 +263,7 @@ struct FontCacheFile {
 }
 #[derive(Default)]
 struct CacheState {
-    entries: HashMap<String, CachedFile>,
+    entries: HashMap<String, Arc<CachedFile>>,
 }
 struct FontCache {
     path: PathBuf,
@@ -302,7 +302,7 @@ impl FontCache {
             }
         });
     }
-    fn read_entries(&self) -> HashMap<String, CachedFile> {
+    fn read_entries(&self) -> HashMap<String, Arc<CachedFile>> {
         let Ok(bytes) = storage::read_bounded(&self.path, FONT_CACHE_MAX_BYTES) else {
             return HashMap::new();
         };
@@ -324,19 +324,19 @@ impl FontCache {
             {
                 return HashMap::new();
             }
-            entries.insert(key, entry);
+            entries.insert(key, Arc::new(entry));
         }
         entries
     }
-    fn lookup(&self, key: &str, stamp: &FileStamp, source: &str) -> Option<CachedFile> {
+    fn lookup(&self, key: &str, stamp: &FileStamp, source: &str) -> Option<Arc<CachedFile>> {
         self.ensure_loaded();
         let state = self.state.lock().ok()?;
         let entry = state.entries.get(key)?;
-        (&entry.stamp == stamp && entry.source == source).then(|| entry.clone())
+        (&entry.stamp == stamp && entry.source == source).then(|| Arc::clone(entry))
     }
     /// True when the persisted cache contains entries no longer observed on
     /// disk (e.g. deleted font files) so `finish` evicts them from disk too.
-    fn differs_from(&self, observed: &HashMap<String, CachedFile>) -> bool {
+    fn differs_from(&self, observed: &HashMap<String, Arc<CachedFile>>) -> bool {
         self.ensure_loaded();
         let Ok(state) = self.state.lock() else {
             return false;
@@ -347,7 +347,7 @@ impl FontCache {
     /// Replace the on-disk cache with exactly the files this complete scan
     /// observed. Best-effort and bounded: an oversized or unwritable cache is
     /// skipped, never partially written over the previous one.
-    fn store(&self, entries: HashMap<String, CachedFile>) {
+    fn store(&self, entries: HashMap<String, Arc<CachedFile>>) {
         if entries.len() > FONT_CACHE_MAX_ENTRIES
             || entries.keys().any(|key| key.is_empty() || key.len() > 4096)
         {
@@ -368,7 +368,7 @@ impl FontCache {
                 platform: std::env::consts::OS,
                 entries: entries
                     .iter()
-                    .map(|(key, entry)| (key.as_str(), entry))
+                    .map(|(key, entry)| (key.as_str(), entry.as_ref()))
                     .collect(),
             };
             serde_json::to_vec(&file)
@@ -414,7 +414,7 @@ struct ScanSession {
     touched: Instant,
     output: FontList,
     grants: HashMap<String, Grant>,
-    cache_entries: HashMap<String, CachedFile>,
+    cache_entries: HashMap<String, Arc<CachedFile>>,
     cache_dirty: bool,
     roots: Vec<PathBuf>,
     stack: Vec<(PathBuf, usize)>,
@@ -1006,6 +1006,12 @@ impl ScanSession {
                 }
                 self.entries += 1;
                 let path = item.path();
+                let extension = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let is_font_extension = FONT_EXTENSIONS.contains(&extension.as_str());
                 let metadata = match fs::symlink_metadata(&path) {
                     Ok(metadata) => metadata,
                     Err(_) => {
@@ -1013,6 +1019,10 @@ impl ScanSession {
                         continue;
                     }
                 };
+                if !metadata.file_type().is_symlink() && !metadata.is_dir() && !is_font_extension
+                {
+                    continue;
+                }
                 // File symlinks are readable only when they resolve to a regular
                 // file inside a configured root. Directory symlinks are not
                 // walked, so a link cannot escape the root.
@@ -1052,12 +1062,10 @@ impl ScanSession {
                 if !self.seen_files.insert(file_path.clone()) {
                     continue;
                 }
-                let extension = path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                if !FONT_EXTENSIONS.contains(&extension.as_str()) {
+                if !linked && !is_font_extension {
+                    continue;
+                }
+                if linked && !FONT_EXTENSIONS.contains(&extension.as_str()) {
                     continue;
                 }
                 let (stamp, file_len) = if linked {
@@ -1346,7 +1354,7 @@ impl ScanSession {
 
     fn record_cache(&mut self, catalog: &FontCatalog, key: String, entry: CachedFile) {
         if catalog.cache.is_some() {
-            self.cache_entries.insert(key, entry);
+            self.cache_entries.insert(key, Arc::new(entry));
             self.cache_dirty = true;
         }
     }
@@ -2069,7 +2077,7 @@ mod tests {
         let cache = FontCache::new(cache_path.clone());
         let entry = test_cached_file("/font.ttf");
         let mut entries = HashMap::new();
-        entries.insert("/font.ttf".into(), entry.clone());
+        entries.insert("/font.ttf".into(), Arc::new(entry.clone()));
         cache.store(entries);
         let hit = cache
             .lookup("/font.ttf", &entry.stamp, "/font.ttf")
@@ -2097,7 +2105,7 @@ mod tests {
         let entry = test_cached_file("/font.ttf");
         let observed = {
             let mut entries = HashMap::new();
-            entries.insert("/font.ttf".into(), entry.clone());
+            entries.insert("/font.ttf".into(), Arc::new(entry.clone()));
             entries
         };
         let writer = {

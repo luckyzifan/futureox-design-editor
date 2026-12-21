@@ -53,7 +53,7 @@ export function clampAnchoredMenu(
 }
 
 export function AnchoredMenu({
-  anchor, className, prefer = 'below', wholeRows = false, avoidTrigger = false, children, role, label, onKeyDown,
+  anchor, className, prefer = 'below', wholeRows = false, avoidTrigger = false, children, role, label, onKeyDown, id, ariaOrientation,
 }: {
   anchor: HTMLElement | null
   className?: string
@@ -66,6 +66,8 @@ export function AnchoredMenu({
   role?: string
   label?: string
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>
+  id?: string
+  ariaOrientation?: 'vertical' | 'horizontal'
 }) {
   const menu = useRef<HTMLDivElement>(null)
   /** Visual viewport pixels from the anchor clamp; `scale`/`zoom` record how the
@@ -161,7 +163,7 @@ export function AnchoredMenu({
   // scale to land on the menu's layout pixels (#4725).
   const left = position ? (position.zoom ? position.left / position.scale : position.left) : (hasAnchorBox ? box.left : 8)
   const top = position ? (position.zoom ? position.top / position.scale : position.top) : (hasAnchorBox ? box.bottom + 8 : 48)
-  return <div ref={menu} className={className} role={role} aria-label={label} onKeyDown={onKeyDown}
+  return <div ref={menu} id={id} className={className} role={role} aria-label={label} aria-orientation={ariaOrientation} onKeyDown={onKeyDown}
     style={{ position: 'fixed', zIndex: 810, left, top, visibility: position || hasAnchorBox ? 'visible' : 'hidden',
       maxHeight: rowBound ?? (position ? position.maxHeight / position.scale : prefer === 'below' && typeof window !== 'undefined' ? Math.max(0, window.innerHeight - top - 8) : undefined),
       overflowY: 'auto' }}>{children}</div>

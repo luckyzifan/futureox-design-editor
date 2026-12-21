@@ -104,11 +104,36 @@ export function createHomeFolder(organization: HomeOrganization, name: string, i
   return { ...organization, folders: [...organization.folders, { id: folderId, name: clean }] }
 }
 
+export function renameHomeFolder(organization: HomeOrganization, id: string, name: string): HomeOrganization {
+  const folderId = cleanId(id)
+  const clean = cleanName(name)
+  if (!folderId || !clean) return organization
+  const existing = organization.folders.find(folder => folder.id === folderId)
+  if (!existing || existing.name === clean) return organization
+  return { ...organization, folders: organization.folders.map(folder => folder.id === folderId ? { ...folder, name: clean } : folder) }
+}
+
 /** Deleting a folder returns its designs to Drafts. It does not delete designs. */
 export function deleteHomeFolder(organization: HomeOrganization, id: string): HomeOrganization {
   const membership: Record<string, string> = {}
   for (const [file, folder] of Object.entries(organization.membership)) if (folder !== id) membership[file] = folder
   return { ...organization, folders: organization.folders.filter(folder => folder.id !== id), membership }
+}
+
+/** Undo a folder deletion without clobbering newer folder moves or stars. */
+export function restoreHomeFolder(organization: HomeOrganization, folder: HomeFolder, removedMembership: Readonly<Record<string, string>>): HomeOrganization {
+  const clean = cleanId(folder.id)
+  const name = cleanName(folder.name)
+  if (!clean || !name || organization.folders.some(item => item.id === clean) || organization.folders.length >= MAX_FOLDERS) return organization
+  const membership = { ...organization.membership }
+  for (const [file, folderId] of Object.entries(removedMembership)) {
+    if (folderId !== clean) continue
+    const cleanFile = cleanId(file)
+    if (!cleanFile || membership[cleanFile]) continue
+    if (Object.keys(membership).length >= MAX_MEMBERSHIPS) break
+    membership[cleanFile] = clean
+  }
+  return { ...organization, folders: [...organization.folders, { id: clean, name }], membership }
 }
 
 export function moveHomeEntries(organization: HomeOrganization, ids: readonly string[], folderId: string | null): HomeOrganization {

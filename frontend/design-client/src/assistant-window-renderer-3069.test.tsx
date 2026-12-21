@@ -117,6 +117,45 @@ test('3069 the detached renderer follows the snapshot locale', async () => {
   expect(element.querySelector('.assistant-canvas-actions button')?.textContent).toContain('Undo the last canvas edit')
 })
 
+test('#4860 busy detached composer queues a prompt and blur syncs an emptied draft', async () => {
+  const events: AssistantWindowEvent[] = []
+  const element = await mount({ ...richSnapshot(), draft: 'queued follow-up', busy: true }, events)
+  const send = element.querySelector<HTMLButtonElement>('.assistant-composer button.primary')!
+  const textarea = element.querySelector<HTMLTextAreaElement>('.assistant-composer textarea')!
+  expect(send.disabled).toBe(false)
+  await act(async () => { send.click() })
+  expect(events).toContainEqual({ kind: 'prompt', text: 'queued follow-up' })
+  expect(textarea.value).toBe('')
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!
+    setter.call(textarea, '')
+    textarea.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await act(async () => { textarea.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true })) })
+  expect(events.at(-1)).toEqual({ kind: 'draft', text: '' })
+})
+
+test('#4860 detached window follows the app light/dark preference over system media', async () => {
+  const events: AssistantWindowEvent[] = []
+  const descriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+  Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) })
+  try {
+    const element = await mount({ ...richSnapshot(), appearance: 'light' }, events)
+    expect(element.querySelector<HTMLElement>('.assistant-window')?.dataset.theme).toBe('light')
+    expect(document.documentElement.dataset.theme).toBe('light')
+    await act(async () => root?.unmount())
+    root = undefined
+    host?.remove()
+    host = undefined
+    await mount({ ...richSnapshot(), appearance: 'dark' }, events)
+    expect(document.querySelector<HTMLElement>('.assistant-window')?.dataset.theme).toBe('dark')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+  } finally {
+    if (descriptor) Object.defineProperty(window, 'matchMedia', descriptor)
+    else Reflect.deleteProperty(window, 'matchMedia')
+  }
+})
+
 test('3069 the snapshot projection keeps tools and plans but drops unbounded payloads', () => {
   const tool: AgentToolRecord = {
     id: 'tool with spaces', name: 'design_batch_apply', server: 'futureox-design',

@@ -129,11 +129,85 @@ export function relatedLayerRows(
 type LayerRowsEntry = { doc: DesignDocument; page: string; expansion: LayerExpansion; query: string; figmaFlow: boolean; rows: ReturnType<typeof layerTreeRows> }
 const MAX_LAYER_ROW_CACHE_ENTRIES = 8
 
+/** Lightweight flat preorder for one page. Names are lowered once when the
+ * index is built (per immutable node via the WeakMap above) so typing only
+ * filters strings and never re-walks the document tree. */
+export type LayerTreeFlatEntry = { id: string; depth: number; parent: number; lower: string }
+export type LayerTreeSearchIndex = { doc: DesignDocument; page: string; figmaFlow: boolean; entries: readonly LayerTreeFlatEntry[] }
+
+export function createLayerTreeSearchIndex(
+  doc: DesignDocument,
+  pageId: string,
+  figmaFlow = usesFigmaLayerFlow(doc),
+): LayerTreeSearchIndex {
+  const entries: LayerTreeFlatEntry[] = []
+  const visit = (id: string, depth: number, parent: number) => {
+    const node = projectedNode(doc, id)
+    if (!node) return
+    const at = entries.length
+    entries.push({ id, depth, parent, lower: loweredLayerName(node) })
+    const children = node.children
+    if (layerFlowOrder(node, figmaFlow)) {
+      for (let i = 0; i < children.length; i++) visit(children[i], depth + 1, at)
+    } else {
+      for (let i = children.length - 1; i >= 0; i--) visit(children[i], depth + 1, at)
+    }
+  }
+  const roots = doc.pages.find(page => page.id === pageId)?.children || []
+  for (let i = roots.length - 1; i >= 0; i--) visit(roots[i], 0, -1)
+  return { doc, page: pageId, figmaFlow, entries }
+}
+
+/** Filter a prebuilt flat index with the exact inclusion semantics of
+ * layerTreeRows (own matches, ancestors, and direct siblings of a matching
+ * child). O(nodes) without per-node Sets or tree recursion. */
+function searchLayerTreeIndex(index: LayerTreeSearchIndex, search: string): LayerTreeRow[] {
+  const query = search.trim().toLocaleLowerCase()
+  if (!query) return []
+  const entries = index.entries, count = entries.length
+  const own = new Uint8Array(count), childOwn = new Uint8Array(count)
+  const included = new Uint8Array(count), matches = new Uint8Array(count)
+  for (let i = 0; i < count; i++) {
+    if (!entries[i].lower.includes(query)) continue
+    own[i] = 1
+    matches[i] = 1
+    const parent = entries[i].parent
+    if (parent >= 0) childOwn[parent] = 1
+  }
+  for (let i = 0; i < count; i++) {
+    const parent = entries[i].parent
+    if (own[i] || (parent >= 0 && childOwn[parent])) included[i] = 1
+  }
+  for (let i = count - 1; i >= 0; i--) {
+    if (!included[i]) continue
+    const parent = entries[i].parent
+    if (parent >= 0) included[parent] = 1
+  }
+  const rows: LayerTreeRow[] = []
+  for (let i = 0; i < count; i++) {
+    const entry = entries[i]
+    if (included[i]) rows.push({ id: entry.id, depth: entry.depth, context: !matches[i] })
+  }
+  return rows
+}
+
 export class LayerRowsCache {
   private previous?: LayerRowsEntry
   private recent: LayerRowsEntry[] = []
+  private searchIndex?: LayerTreeSearchIndex
   readonly stats = { builds: 0, nodeChecks: 0, certificateHits: 0, rowAllocations: 0 }
-  clear() { this.previous = undefined; this.recent = [] }
+  clear() { this.previous = undefined; this.recent = []; this.searchIndex = undefined }
+  private indexFor(doc: DesignDocument, page: string, figmaFlow: boolean) {
+    const current = this.searchIndex
+    if (current && current.doc === doc && current.page === page && current.figmaFlow === figmaFlow) return current
+    return createLayerTreeSearchIndex(doc, page, figmaFlow)
+  }
+  /** Warm the lowercase index while the unfiltered tree renders, so the first
+   * search keystroke never pays the cold traversal/locale-lowering cost. */
+  private prewarmIndex(doc: DesignDocument, page: string, figmaFlow: boolean) {
+    if (this.searchIndex && this.searchIndex.page === page && this.searchIndex.figmaFlow === figmaFlow) return
+    this.searchIndex = createLayerTreeSearchIndex(doc, page, figmaFlow)
+  }
   read(doc: DesignDocument, page: string, expansion: LayerExpansion, search: string, figmaFlow = usesFigmaLayerFlow(doc)) {
     const query = search.trim().toLocaleLowerCase(), old = this.previous
     if (old && old.doc === doc) {
@@ -189,7 +263,15 @@ export class LayerRowsCache {
         }
       }
     }
-    const rows = reusable && old ? old.rows : layerTreeRows(doc, page, expansion, query, figmaFlow)
+    let rows: ReturnType<typeof layerTreeRows>
+    if (reusable && old) rows = old.rows
+    else if (query) {
+      this.searchIndex = this.indexFor(doc, page, figmaFlow)
+      rows = searchLayerTreeIndex(this.searchIndex, query)
+    } else {
+      rows = layerTreeRows(doc, page, expansion, query, figmaFlow)
+      this.prewarmIndex(doc, page, figmaFlow)
+    }
     if (!reusable) { this.stats.builds++; this.stats.rowAllocations += rows.length }
     const entry: LayerRowsEntry = { doc, page, expansion, query, figmaFlow, rows }
     this.previous = entry

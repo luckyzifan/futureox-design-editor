@@ -272,3 +272,36 @@ test('negative spacing on an irregular row distributes overlapping layers in one
   expect(cardModel.y).toHaveLength(1)
   expect(cardModel.gapX).toBe(-15)
 })
+
+test('a 2D grid swap recomputes row heights so a tall cell never overlaps the next row', () => {
+  const doc = blank('grid swap')
+  const cells = [
+    node('rectangle', 0, 0, 40, 30),
+    node('rectangle', 50, 0, 40, 30),
+    node('rectangle', 0, 30, 40, 100),
+    node('rectangle', 50, 30, 40, 40),
+  ]
+  const ids = cells.map(cell => cell.id)
+  for (const cell of cells) doc.nodes[cell.id] = cell
+  doc.pages[0].children = ids
+  const model = smartSelection(doc, doc.pages[0].id, ids)!
+  expect([model.gapX, model.gapY]).toEqual([10, 0])
+  const patches = smartReorder(doc, model, [cells[0].id], cells[2].id, true)
+  const moved = cells.map(cell => {
+    const patch = patches[cell.id]
+    return { ...cell, transform: patch ? patch.transform : cell.transform }
+  })
+  const [a, b, c, d] = moved
+  // Swapped cells exchange columns; each new row band is at least as tall as
+  // its tallest cell and adjacent bands keep the row gap.
+  expect(a.transform[4]).toBe(0)
+  expect(c.transform[4]).toBe(0)
+  const row0Bottom = Math.max(c.transform[5] + c.height, b.transform[5] + b.height)
+  const row1Top = Math.min(a.transform[5], d.transform[5])
+  expect(row1Top).toBeGreaterThanOrEqual(row0Bottom - 0.001)
+  expect(c.transform[5]).toBeCloseTo(0, 5)
+  expect(b.transform[5]).toBeCloseTo(35, 5)
+  expect(a.transform[5]).toBeCloseTo(105, 5)
+  expect(d.transform[5]).toBeCloseTo(100, 5)
+  expect(d.transform[5] + d.height).toBeCloseTo(140, 5)
+})

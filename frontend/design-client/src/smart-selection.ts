@@ -209,24 +209,27 @@ export function smartReorder(doc:DesignDocument,model:SmartSelection,marked:stri
     if(from<0||to<0)return {}
     if(swap)[order[from],order[to]]=[order[to],order[from]]
     else {order.splice(from,1);order.splice(to,0,id)}
-    // Recompute column positions with shared column widths. Reusing the old
-    // top-left slots let wider cells overlap a narrower neighbour by 30px.
+    // Recompute column and row sizes from the reordered cells. Reusing old
+    // slot sizes let a tall cell moved into a short row overlap its neighbours.
     const count=Math.max(...rows.map(row=>row.length))
-    const gap=model.gapX
+    const gap=model.gapX,rowGap=model.gapY
     const left=model.x[0]?.bounds.x??0
+    const top=model.y[0]?.bounds.y??Math.min(...model.ids.map(cell=>model.boxes[cell].y))
     let offset=0
     const chunks=rows.map(row=>{const chunk=order.slice(offset,offset+row.length);offset+=row.length;return chunk})
     // Widths follow the reordered cells, so a wide layer moved into a narrow
     // column gets a column wide enough to contain it.
     const widths=Array.from({length:count},(_,column)=>Math.max(0,...chunks.map(row=>row[column]?model.boxes[row[column]].width:0)))
-    chunks.forEach((row,rowIndex)=>{
-      const rowHeight=model.y[rowIndex]?.bounds.height??Math.max(0,...row.map(cell=>model.boxes[cell].height))
+    let rowTop=top
+    chunks.forEach((row)=>{
+      const rowHeight=row.length?Math.max(0,...row.map(cell=>model.boxes[cell].height)):0
       let cursor=left
       row.forEach((cell,column)=>{
         const box=model.boxes[cell]
-        positions[cell]={x:cursor-box.x,y:(model.y[rowIndex]?.bounds.y??box.y)+(rowHeight-box.height)/2-box.y}
+        positions[cell]={x:cursor-box.x,y:rowTop+(rowHeight-box.height)/2-box.y}
         cursor+=widths[column]+gap
       })
+      rowTop+=rowHeight+rowGap
     })
   }
   return patchesFor(doc,positions)

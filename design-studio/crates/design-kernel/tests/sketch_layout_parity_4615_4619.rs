@@ -474,16 +474,17 @@ fn issue_4616_sketch_signed_overflow_and_auto_distribution_oracle() {
         .unwrap()
         .document;
     layout::resolve(&mut doc, &fonts).unwrap();
-    // Free = 200 - (20 + 20 + 12) = 148; SpaceAround adds 148/2 = 74 to cross gap (total gap 86) and 37 outer margin.
+    // SpaceAround ignores the fixed cross-axis gap and distributes the whole
+    // 160-unit free span evenly: 40 outer margin and an 80-unit line gap.
     assert_approx(
         rect_box(&doc, "a"),
-        [0., 37., 60., 20.],
+        [0., 40., 60., 20.],
         1e-6,
         "wrapped alignContent a",
     );
     assert_approx(
         rect_box(&doc, "b"),
-        [0., 143., 60., 20.],
+        [0., 140., 60., 20.],
         1e-6,
         "wrapped alignContent b",
     );

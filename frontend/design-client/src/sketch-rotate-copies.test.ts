@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, defaultLayout, node } from './model'
+import { blank, defaultLayout, defaultSizing, node } from './model'
 import { around, multiply, rotate, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { applySketchRotateCopies, canRotateCopies, MAX_ROTATE_COPIES, rotateCopiesTarget, validRotateCopies } from './sketch-rotate-copies'
@@ -112,4 +112,23 @@ test('command search, native command route, and Sketch context menu expose Rotat
   expect(bitmap).toMatchObject({ label: '拼合选中图像', disabled: false })
   editor.update([nodes[0].id], { locked: true })
   expect(canvasMenuItems(editor, sketch).find(command => command.command === 'rotate-copies')?.disabled).toBe(true)
+})
+
+test('an absolutely positioned child inside a stack can rotate copies', () => {
+  const absoluteDoc = blank('absolute child')
+  const frame = node('frame', 0, 0, 400, 300)
+  frame.layout = { ...defaultLayout(), mode: 'horizontal' }
+  const child = node('rectangle', 40, 30, 80, 60)
+  child.sizing = { ...defaultSizing(), absolute: true }
+  frame.children = [child.id]
+  absoluteDoc.nodes = { [frame.id]: frame, [child.id]: child }
+  absoluteDoc.pages[0].children = [frame.id]
+  const editor = new Editor(absoluteDoc); editors.push(editor)
+  interfacePreference.set({ uiMode: 'sketch' })
+  editor.select([child.id])
+  expect(canRotateCopies(editor)).toBe(true)
+  const target = rotateCopiesTarget(editor)
+  expect(target).not.toBeNull()
+  expect(applySketchRotateCopies(editor, target!, 2)?.status).toBe('committed')
+  expect(editor.state.selection).toHaveLength(3)
 })

@@ -2,10 +2,11 @@ import type { InterfaceLocale } from './interface-preference'
 import { localizedToolCommands, unavailableReason } from './tool-registry'
 /** Ephemeral UI metadata only. Never serialize into a document or history label. */
 export type OperationStatus =
-  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' | 'saveBlockedObserver' }
+  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' | 'saveBlockedObserver' | 'detachTabWindowUnavailable' | 'detachTabWindowSaveBlocked' | 'detachTabWindowClosePending' | 'mergeWindowsUnavailable' | 'mergeWindowsBusy' | 'mergeWindowsCancelled' | 'mergeWindowsTabsIncomplete' }
   | { key: 'importedGroupsAppended'; count: number }
+  | { key: 'mergeWindowsMerged'; count: number }
   | { key: 'layersMovedToPage'; pageName: string; layerName?: string; count: number }
-  | { key: 'imageImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed'; error: string }
+  | { key: 'imageImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed' | 'detachTabWindowOpenFailed' | 'detachTabWindowFailed' | 'mergeWindowsFailed'; error: string }
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
   | { key: 'emptyClipboard' }
   | { key: 'codeCopied'; format: 'tailwind' | 'swiftui' | 'compose' }
@@ -63,6 +64,17 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'recoveryFailedAutosavePaused': return `Local recovery failed; autosave is paused: ${status.error}`
     case 'closeFailedDocumentRetained': return `Close request failed; the design was retained: ${status.error}`
     case 'workspaceSwitchFailedDocumentRetained': return `Workspace switch failed; the current design was retained: ${status.error}`
+    case 'detachTabWindowUnavailable': return 'This tab cannot be moved to a new window right now'
+    case 'detachTabWindowSaveBlocked': return 'The design was not saved; the tab stayed in this window'
+    case 'detachTabWindowOpenFailed': return status.error || 'Could not move the tab to a new window'
+    case 'detachTabWindowClosePending': return 'The tab opened in a new window, but could not be closed here'
+    case 'detachTabWindowFailed': return status.error
+    case 'mergeWindowsUnavailable': return 'Merging windows is not available in this window'
+    case 'mergeWindowsBusy': return 'Finish the current operation before merging windows'
+    case 'mergeWindowsCancelled': return 'Window merge was cancelled'
+    case 'mergeWindowsFailed': return status.error || 'Could not merge all windows'
+    case 'mergeWindowsTabsIncomplete': return 'Some windows could not be merged into tabs'
+    case 'mergeWindowsMerged': return `Merged ${status.count} design${status.count === 1 ? '' : 's'} into tabs`
     case 'finishOrCancelDrag': return 'Finish dragging, or press Esc to cancel'
     case 'propertiesCopied': return 'Properties copied'
     case 'toolUnavailable': {

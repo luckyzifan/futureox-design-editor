@@ -1,8 +1,9 @@
-import { lstat, open, readdir, realpath } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readdir, realpath, rm } from 'node:fs/promises'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, watch } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { crc32 as nodeCrc32, inflateRawSync } from 'node:zlib'
+import { renameWithRetry } from './atomic-replace.mjs'
 import { compilePluginTypeScript, PLUGIN_SOURCE_BYTES } from './plugin-source.mjs'
 import {
   NATIVE_PLUGIN_EXECUTABLE_BYTES, isNativePluginManifestObject, nativePlatformKey, parseNativePluginManifestValue,
@@ -20,7 +21,12 @@ export const PLUGIN_SKETCH_RESOURCE_BYTES = 16 * 1024 * 1024
 export const PLUGIN_SKETCH_RESOURCE_FILE_BYTES = 8 * 1024 * 1024
 export const LOCAL_PLUGIN_SCAN_LIMIT = 64
 export const LOCAL_PLUGIN_ENABLE_LIMIT = 32
+export const LOCAL_PLUGIN_INSTALL_FILES = 4096
+export const LOCAL_PLUGIN_INSTALL_BYTES = 128 * 1024 * 1024
 const LOCAL_PLUGIN_WATCH_LIMIT = 128
+const LOCAL_PLUGIN_INSTALL_TEMP_PREFIX = '.plugin-install-'
+const LOCAL_PLUGIN_INSTALL_BACKUP_PREFIX = '.plugin-install-backup-'
+const LOCAL_PLUGIN_INSTALL_COPY_CHUNK = 64 * 1024
 // A folder whose watch failed is watched again by the first scan after this long.
 const LOCAL_PLUGIN_WATCH_RETRY_MS = 5_000
 const suffixes = new Set(['js', 'mjs', 'html', 'json', 'css', 'svg'])
@@ -464,6 +470,324 @@ export async function scanDeclaredPlugins(root, options = {}) {
     } catch { skipped += 1 }
   }
   return { plugins, skipped, truncated: names.length > scanLimit }
+}
+
+function pluginFolderInstallError(code, message) {
+  return Object.assign(new Error(message), { code })
+}
+
+const PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE = 'The selected folder is not a valid plugin. No plugin was installed and existing plugins were kept.'
+const PLUGIN_FOLDER_INSTALL_LIMIT_MESSAGE = 'The local plugin limit has been reached. Remove a plugin before loading another.'
+const PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE = 'Could not install the local plugin. Existing plugins were kept.'
+
+function isPluginFolderInstallError(error) {
+  return typeof error?.code === 'string' && error.code.startsWith('PLUGIN_INSTALL_')
+}
+
+function safePluginInstallBaseName(sourceRoot, identity) {
+  const rawBase = path.basename(sourceRoot)
+  let base = typeof rawBase === 'string'
+    ? rawBase.normalize('NFC').replace(/[\u0000-\u001f\u007f-\u009f]/g, '-').replace(/[<>:"/\\|?*]/g, '-').trim()
+    : ''
+  base = base.replace(/^[.\s]+|[.\s]+$/g, '')
+  if (base.length > 100) base = base.slice(0, 100).trim()
+  if (!base || !pluginFolderName(base) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(base)) {
+    const digest = createHash('sha256').update(identity.explicitId || `${sourceRoot}\0${identity.name}`).digest('hex').slice(0, 12)
+    base = `plugin-${digest}`
+  }
+  return base
+}
+
+function pluginInstallCandidateName(base, index) {
+  if (index === 1) return base
+  const suffix = `-${index}`
+  return `${base.slice(0, 128 - suffix.length)}${suffix}`
+}
+
+async function readPluginFolderManifestIdentity(root) {
+  const rootReal = await realpath(root)
+  const descriptor = await readLocalManifestDescriptor(rootReal)
+  const parsed = parseDeclaredPluginManifest(descriptor.manifestText, { manifestPath: descriptor.manifestPath })
+  const rawText = await readResolvedPackageFile(rootReal, descriptor.manifestPath, false, false)
+  const raw = JSON.parse(rawText)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+  }
+  let explicitId = null
+  if (parsed.native) {
+    if (typeof raw.id === 'string' && raw.id.trim()) explicitId = parsed.id
+  } else if (parsed.sketch) {
+    if (typeof raw.identifier === 'string' && raw.identifier.trim()) explicitId = parsed.id
+  } else if (Object.hasOwn(raw, 'id') && (typeof raw.id === 'string' || typeof raw.id === 'number') && String(raw.id).trim()) {
+    explicitId = parsed.id
+  }
+  return { manifestText: descriptor.manifestText, manifestPath: descriptor.manifestPath, parsed, explicitId, name: parsed.name }
+}
+
+async function inspectInstalledPluginFolder(folderPath) {
+  let stat
+  try {
+    stat = await lstat(folderPath)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return { usable: false }
+  try {
+    const folderReal = await realpath(folderPath)
+    return { usable: true, ...await readPluginFolderManifestIdentity(folderReal) }
+  } catch {
+    return { usable: false }
+  }
+}
+
+function existingPluginMatchesIdentity(info, identity) {
+  if (!info?.usable) return false
+  if (identity.explicitId) return info.explicitId === identity.explicitId
+  return info.explicitId === null && info.name === identity.name
+}
+
+async function collectPluginInstallFiles(sourceRoot) {
+  const files = []
+  let count = 0
+  let totalBytes = 0
+  async function walk(directory, prefix) {
+    const entries = await readdir(directory, { withFileTypes: true })
+    entries.sort((left, right) => left.name.localeCompare(right.name, 'en'))
+    for (const entry of entries) {
+      const name = entry.name
+      if (!name || name === '.' || name === '..' || name === '__proto__' || /[\\/\u0000-\u001f\u007f]/.test(name)) {
+        throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+      }
+      const relative = prefix ? `${prefix}/${name}` : name
+      if (relative.length > 512) throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+      const full = path.join(directory, name)
+      const stat = await lstat(full)
+      if (stat.isSymbolicLink()) throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+      if (stat.isDirectory()) {
+        if (await realpath(full) !== full) throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+        await walk(full, relative)
+        continue
+      }
+      if (!stat.isFile()) throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+      count += 1
+      totalBytes += stat.size
+      if (count > LOCAL_PLUGIN_INSTALL_FILES || totalBytes > LOCAL_PLUGIN_INSTALL_BYTES) {
+        throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+      }
+      files.push({ relative, full, size: stat.size, mode: stat.mode, dev: stat.dev, ino: stat.ino })
+    }
+  }
+  await walk(sourceRoot, '')
+  if (!files.length) throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+  return files
+}
+
+async function copyPluginInstallFile(source, destination) {
+  const sourceHandle = await open(source.full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  let destinationHandle = null
+  try {
+    const admitted = await sourceHandle.stat()
+    if (!admitted.isFile() || admitted.dev !== source.dev || admitted.ino !== source.ino || admitted.size !== source.size) {
+      throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+    }
+    const mode = (source.mode & 0o111) ? 0o700 : 0o600
+    destinationHandle = await open(
+      destination,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
+      mode,
+    )
+    const buffer = Buffer.allocUnsafe(LOCAL_PLUGIN_INSTALL_COPY_CHUNK)
+    let copied = 0
+    while (true) {
+      const read = await sourceHandle.read(buffer, 0, buffer.length, null)
+      if (!read.bytesRead) break
+      copied += read.bytesRead
+      if (copied > source.size || copied > LOCAL_PLUGIN_INSTALL_BYTES) {
+        throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+      }
+      let offset = 0
+      while (offset < read.bytesRead) {
+        const written = await destinationHandle.write(buffer, offset, read.bytesRead - offset, null)
+        if (!written.bytesWritten) {
+          throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
+        }
+        offset += written.bytesWritten
+      }
+    }
+    if (copied !== source.size) {
+      throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+    }
+    await destinationHandle.close()
+    destinationHandle = null
+  } finally {
+    await sourceHandle.close().catch(() => {})
+    if (destinationHandle) await destinationHandle.close().catch(() => {})
+  }
+}
+
+/**
+ * Copy one user-selected local plugin folder into the profile plugins directory
+ * atomically. The source is validated before commit; duplicate identities update
+ * their existing installed folder, while unrelated folders with the same name
+ * receive a new suffix. Paths never leave the host.
+ */
+export async function installLocalPluginFolder(sourcePath, { profileRoot } = {}) {
+  if (typeof sourcePath !== 'string' || !sourcePath || typeof profileRoot !== 'string' || !profileRoot.trim()) {
+    throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
+  }
+  const root = path.resolve(profileRoot)
+  const pluginsDir = path.join(root, 'plugins')
+  let stagingRoot = null
+  try {
+    let identity
+    let sourceRoot
+    try {
+      const selectedStat = await lstat(sourcePath)
+      if (selectedStat.isSymbolicLink() || !selectedStat.isDirectory()) {
+        throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+      }
+      const rootReal = await realpath(sourcePath)
+      const rootStat = await lstat(rootReal)
+      if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+        throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+      }
+      sourceRoot = rootReal
+      identity = await readPluginFolderManifestIdentity(rootReal)
+    } catch (error) {
+      if (isPluginFolderInstallError(error)) throw error
+      throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+    }
+    let pluginsDirStat = null
+    try { pluginsDirStat = await lstat(pluginsDir) } catch (error) {
+      if (error?.code !== 'ENOENT') throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
+    }
+    if (pluginsDirStat && (pluginsDirStat.isSymbolicLink() || !pluginsDirStat.isDirectory())) {
+      throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
+    }
+    let existing = { plugins: [], skipped: 0, truncated: false }
+    try {
+      existing = await scanDeclaredPlugins(pluginsDir)
+    } catch {
+      throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
+    }
+    let targetName = null
+    let updateExisting = false
+    if (identity.explicitId) {
+      const found = existing.plugins.find(plugin => plugin.id === identity.explicitId)
+      if (found) {
+        targetName = path.basename(found.root)
+        updateExisting = true
+      }
+    }
+    if (!targetName) {
+      const base = safePluginInstallBaseName(sourceRoot, identity)
+      for (let index = 1; index <= 1000; index++) {
+        const candidate = pluginInstallCandidateName(base, index)
+        const info = await inspectInstalledPluginFolder(path.join(pluginsDir, candidate))
+        if (!info) {
+          targetName = candidate
+          updateExisting = false
+          break
+        }
+        if (existingPluginMatchesIdentity(info, identity)) {
+          targetName = candidate
+          updateExisting = true
+          break
+        }
+      }
+      if (!targetName) throw pluginFolderInstallError('PLUGIN_INSTALL_LIMIT', PLUGIN_FOLDER_INSTALL_LIMIT_MESSAGE)
+    }
+    if (!updateExisting && existing.plugins.length >= LOCAL_PLUGIN_ENABLE_LIMIT) {
+      throw pluginFolderInstallError('PLUGIN_INSTALL_LIMIT', PLUGIN_FOLDER_INSTALL_LIMIT_MESSAGE)
+    }
+    if (!pluginFolderName(targetName) || path.basename(targetName) !== targetName) {
+      throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
+    }
+    let files
+    try {
+      files = await collectPluginInstallFiles(sourceRoot)
+    } catch (error) {
+      if (isPluginFolderInstallError(error)) throw error
+      throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+    }
+    try {
+      await mkdir(root, { recursive: true, mode: 0o700 })
+      stagingRoot = await mkdtemp(path.join(root, LOCAL_PLUGIN_INSTALL_TEMP_PREFIX))
+      const stagedFolder = path.join(stagingRoot, targetName)
+      await mkdir(stagedFolder, { recursive: true, mode: 0o700 })
+      for (const file of files) {
+        const destination = path.join(stagedFolder, ...file.relative.split('/'))
+        const relative = path.relative(stagedFolder, destination)
+        if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+          throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+        }
+        await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 })
+        await copyPluginInstallFile(file, destination)
+      }
+    } catch (error) {
+      if (isPluginFolderInstallError(error)) throw error
+      throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
+    }
+    let scanned
+    try {
+      scanned = await scanDeclaredPlugins(stagingRoot, { scanLimit: 1, enableLimit: 1 })
+    } catch {
+      throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+    }
+    if (!scanned || scanned.truncated || scanned.plugins.length !== 1 ||
+        path.basename(scanned.plugins[0].root) !== targetName ||
+        (identity.explicitId && scanned.plugins[0].id !== identity.explicitId)) {
+      throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+    }
+    const targetPath = path.join(pluginsDir, targetName)
+    let backupPath = null
+    let movedOld = false
+    try {
+      await mkdir(pluginsDir, { recursive: true, mode: 0o700 })
+      const currentTarget = await inspectInstalledPluginFolder(targetPath)
+      if (currentTarget) {
+        if (!existingPluginMatchesIdentity(currentTarget, identity)) {
+          throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
+        }
+        backupPath = path.join(pluginsDir, `${LOCAL_PLUGIN_INSTALL_BACKUP_PREFIX}${randomUUID()}`)
+        await renameWithRetry(targetPath, backupPath)
+        movedOld = true
+      }
+      try {
+        await renameWithRetry(path.join(stagingRoot, targetName), targetPath)
+      } catch (error) {
+        if (movedOld && backupPath) {
+          try {
+            await renameWithRetry(backupPath, targetPath)
+            movedOld = false
+          } catch { /* Keep the hidden backup for recovery if rollback fails. */ }
+        }
+        throw error
+      }
+      if (movedOld && backupPath) {
+        await rm(backupPath, { recursive: true, force: true }).catch(() => {})
+        movedOld = false
+      }
+    } catch (error) {
+      if (isPluginFolderInstallError(error)) throw error
+      throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
+    }
+    let installedManifest
+    try {
+      installedManifest = await readPluginFolderManifestIdentity(path.join(pluginsDir, targetName))
+    } catch {
+      throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
+    }
+    return {
+      folderName: targetName,
+      pluginId: installedManifest.parsed.id,
+      name: installedManifest.name,
+      replaced: updateExisting,
+    }
+  } finally {
+    if (stagingRoot) await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
+  }
 }
 
 async function watchSourceParent(folder, relative, folders, typeSource = false) {

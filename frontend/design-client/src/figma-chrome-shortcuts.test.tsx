@@ -15,6 +15,7 @@ import { resetFigmaDevMode } from './figma-dev-mode'
 import { resolveShortcut, shortcutBindings, shortcutLabel, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { setFigmaDrawMode } from './figma-toolbelt'
 import { replaceCodeToolFontCache } from './tool-activation'
+import { clearLastPlugin, rememberLastPlugin } from './plugins/last-plugin'
 import * as localStore from './local-store'
 import * as startupPreview from './startup-preview'
 
@@ -690,4 +691,24 @@ test('Sketch workspace with explicit Figma shortcut profile keeps Ctrl+Cmd+X pix
   expect(editor!.state.snapPixels).toBe(true)
   expect(editor!.authoredDocument).toBe(before)
   expect(editor!.canUndo).toBe(false)
+})
+
+test('Figma Alt+Ctrl+P opens the plugin host and runs the remembered last plugin on Windows/Linux (#4852)', async () => {
+  rememberLastPlugin({ pluginId: 'com.example.last', command: 'run' })
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
+  try {
+    await render()
+    const current = editor!
+    const before = current.authoredDocument
+    await act(async () => canvas().focus())
+    const event = await press(canvas(), 'p', { code: 'KeyP', ctrlKey: true, altKey: true })
+    expect(event.defaultPrevented).toBe(true)
+    await act(async () => { await vi.dynamicImportSettled() })
+    await vi.waitFor(() => expect(document.querySelector('.plugin-panel')).not.toBeNull())
+    await vi.waitFor(() => expect(document.querySelector('.plugin-panel [role="alert"]')?.textContent).toContain('com.example.last'))
+    expect(current.authoredDocument).toBe(before)
+  } finally {
+    clearLastPlugin()
+    localStorage.removeItem('futureox.last-plugin.v1')
+  }
 })

@@ -288,6 +288,35 @@ test('issue #4489: routing settings allow typing 16000 compaction tokens and app
   const cleared = configCalls.at(-1)!
   expect(cleared.privacy.customSecrets).toEqual([])
   expect(secretCount).toBe(0)
+
+  const clearAllowlist = document.querySelector<HTMLInputElement>('input[aria-label="清空已登记的脱敏白名单"]')!
+  expect(clearAllowlist).toBeTruthy()
+  await act(async () => { clearAllowlist.click() })
+  await act(async () => { save().click() })
+  await settle()
+  expect(configCalls.at(-1)!.privacy.allowlist).toEqual([])
+  expect(allowlistCount).toBe(0)
+})
+
+test('#4860 save ignores a second click while the first save is still pending', async () => {
+  const designAgent = (window as unknown as { coreDesktop: { designAgent: Record<string, any> } }).coreDesktop.designAgent
+  let release: () => void = () => {}
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let upserts = 0
+  designAgent.upsert = async (body: unknown) => {
+    upserts += 1
+    calls.push({ method: 'upsert', body })
+    await gate
+    return { status: 'ok' as const }
+  }
+  await act(async () => root.render(<AgentSettings />))
+  const save = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '保存并使用')!
+  await act(async () => { save().click(); save().click() })
+  expect(upserts).toBe(1)
+  expect(save().disabled).toBe(true)
+  await act(async () => { release(); await Promise.resolve() })
+  await settle()
+  expect(save().disabled).toBe(false)
 })
 
 test('issue #4489: two different Chinese custom provider names save distinct host-valid ids', async () => {

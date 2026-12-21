@@ -49,8 +49,7 @@ export function isTextEditorKeepAliveTarget(target: Element | null | undefined):
 }
 
 type RunSegment<T = unknown> = TextRun | undefined
-/** Distinct effective values across the selected grapheme span. */
-function selectionRunValues<T>(node: DesignNode, start: number, end: number, pick: (run: RunSegment) => T): T[] {
+function selectionRunSegments(node: DesignNode, start: number, end: number): RunSegment[] {
   if (start >= end) return []
   const cuts = new Set<number>([start, end])
   for (const run of node.textRuns ?? []) {
@@ -59,14 +58,17 @@ function selectionRunValues<T>(node: DesignNode, start: number, end: number, pic
     cuts.add(Math.min(end, run.end))
   }
   const points = [...cuts].sort((a, b) => a - b)
-  const values: T[] = []
+  const segments: RunSegment[] = []
   for (let index = 0; index + 1 < points.length; index++) {
     const from = points[index], to = points[index + 1]
     if (from >= to) continue
-    const run = node.textRuns?.find(candidate => candidate.start <= from && from < candidate.end)
-    values.push(pick(run))
+    segments.push(node.textRuns?.find(candidate => candidate.start <= from && from < candidate.end))
   }
-  return values
+  return segments
+}
+/** Distinct effective values across the selected grapheme span. */
+function selectionRunValues<T>(node: DesignNode, start: number, end: number, pick: (run: RunSegment) => T): T[] {
+  return selectionRunSegments(node, start, end).map(pick)
 }
 function mixedSelectionValues<T>(values: T[]): boolean {
   if (values.length < 2) return false
@@ -759,10 +761,12 @@ export function CanvasTextEditor({
     const pending = start === end && typingStyle.current?.offset === start ? typingStyle.current.patch : {}
     const weight = pending.weight ?? run?.weight ?? node.textStyle?.weight ?? 400
     const range = start < end
-    const weightMixed = range && mixedSelectionValues(selectionRunValues(node, start, end, candidate => candidate?.weight ?? node.textStyle?.weight ?? 400))
-    const italicMixed = range && mixedSelectionValues(selectionRunValues(node, start, end, candidate => !!(candidate?.italic ?? node.textStyle?.italic ?? false)))
-    const underlineMixed = range && mixedSelectionValues(selectionRunValues(node, start, end, candidate => !!candidate?.underline))
-    const strikeMixed = range && mixedSelectionValues(selectionRunValues(node, start, end, candidate => !!candidate?.strikethrough))
+    const segments = range ? selectionRunSegments(node, start, end) : []
+    const segmentValues = <T,>(pick: (run: RunSegment) => T) => segments.map(pick)
+    const weightMixed = range && mixedSelectionValues(segmentValues(candidate => candidate?.weight ?? node.textStyle?.weight ?? 400))
+    const italicMixed = range && mixedSelectionValues(segmentValues(candidate => !!(candidate?.italic ?? node.textStyle?.italic ?? false)))
+    const underlineMixed = range && mixedSelectionValues(segmentValues(candidate => !!candidate?.underline))
+    const strikeMixed = range && mixedSelectionValues(segmentValues(candidate => !!candidate?.strikethrough))
     const active = (field: 'italic' | 'underline' | 'strikethrough', base: boolean) =>
       Object.hasOwn(pending, field)
         ? !!pending[field]
@@ -1078,8 +1082,8 @@ export function CanvasTextEditor({
     runLink = pendingAtCaret?.link ?? activeRun?.link ?? '',
     runAlign = draft.textStyle?.align ?? 'start'
   const hasRange = selection[0] < selection[1]
-  const rangeValues = <T,>(pick: (run: TextRun | undefined) => T) =>
-    selectionRunValues(draft, selection[0], selection[1], pick)
+  const segments = hasRange ? selectionRunSegments(draft, selection[0], selection[1]) : []
+  const rangeValues = <T,>(pick: (run: TextRun | undefined) => T) => segments.map(pick)
   const fontSizeMixed = hasRange && mixedSelectionValues(rangeValues(run => run?.fontSize ?? draft.fontSize))
   const weightMixed = hasRange && mixedSelectionValues(rangeValues(run => run?.weight ?? draft.textStyle?.weight ?? 400))
   const fontIdMixed = hasRange && mixedSelectionValues(rangeValues(run => run?.fontId ?? draft.textStyle?.fontId ?? 'default'))

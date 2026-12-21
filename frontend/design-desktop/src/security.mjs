@@ -251,6 +251,9 @@ const englishMessages = {
   PLUGIN_CATALOG_UNUSABLE: 'The plugin package does not contain the files its manifest requires.',
   PLUGIN_CATALOG_CONFLICT: 'Another installed plugin already uses the same plugin id. Remove it before installing this catalog plugin.',
   PLUGIN_CATALOG_LIMIT: 'The local plugin limit has been reached. Remove a plugin before installing another.',
+  PLUGIN_INSTALL_INVALID: 'The selected folder is not a valid plugin. No plugin was installed and existing plugins were kept.',
+  PLUGIN_INSTALL_LIMIT: 'The local plugin limit has been reached. Remove a plugin before loading another.',
+  PLUGIN_INSTALL_FAILED: 'Could not install the local plugin. Existing plugins were kept.',
 }
 
 const HOST_PATH_OR_OS_ERROR_RE = /(?:^|[\s"'(:=])(?:\/[^\s"'`<>|:,;)]+\/[^\s"'`<>|:,;)]*|[A-Za-z]:[\\/][^\s"'`<>|:,;)]*|\\\\[^\\\s"'`<>|]+\\[^\s"'`<>|:,;)]*|file:\/\/[^\s"'`<>|]+)|\(os error \d+\)|\b(?:ENOENT|EACCES|EPERM|EROFS|ENOSPC|EIO|EISDIR|ENOTDIR|ELOOP)\b|permission denied|no such file or directory/i
@@ -347,6 +350,9 @@ const zhMessages = {
   PLUGIN_CATALOG_UNUSABLE: '插件包缺少清单所需的文件，无法加载。',
   PLUGIN_CATALOG_CONFLICT: '已安装的其他插件使用了相同的插件 ID，请先移除后再安装此目录插件。',
   PLUGIN_CATALOG_LIMIT: '已达到本机插件数量上限，请先移除插件后再安装。',
+  PLUGIN_INSTALL_INVALID: '所选文件夹不是有效的插件，未安装插件，已有插件保持不变。',
+  PLUGIN_INSTALL_LIMIT: '已达到本机插件数量上限，请先移除插件后再加载。',
+  PLUGIN_INSTALL_FAILED: '安装本机插件失败，已有插件保持不变。',
 }
 
 export function resultError(error, locale = 'zh-CN') {

@@ -7,7 +7,10 @@ export const PLUGIN_LIMITS = {
   uiBytes: 512 * 1024,
   uiFiles: 16,
   manifestBytes: 64 * 1024,
+  /** Max guest execution slice without successful host progress (#4847, #4851). */
   runtimeMs: 8_000,
+  /** Host-owned hard ceiling for one plugin turn even while it makes host progress. */
+  runtimeMaxMs: 30 * 60_000,
   timerDelayMs: 5_000,
   pendingTimers: 64,
   timerCallbacksPerTurn: 128,
@@ -60,6 +63,8 @@ export type PluginHostLimitOverrides = {
   exportBase64Chars?: number
   fetchResponseBytes?: number
   findNodes?: number
+  runtimeMs?: number
+  runtimeMaxMs?: number
 }
 
 export type ResolvedPluginHostLimits = {
@@ -70,6 +75,8 @@ export type ResolvedPluginHostLimits = {
   base64Chars: number
   fetchResponseBytes: number
   findNodes: number
+  runtimeMs: number
+  runtimeMaxMs: number
 }
 
 function narrowCap(requested: number | undefined, hardMax: number): number {
@@ -85,6 +92,8 @@ export function resolvePluginHostLimits(overrides?: PluginHostLimitOverrides): R
   const exportBase64Chars = narrowCap(overrides?.exportBase64Chars, PLUGIN_LIMITS.exportBase64Chars)
   const fetchResponseBytes = narrowCap(overrides?.fetchResponseBytes, PLUGIN_LIMITS.fetchResponseBytes)
   const findNodes = narrowCap(overrides?.findNodes, PLUGIN_LIMITS.findNodes)
+  const runtimeMaxMs = narrowCap(overrides?.runtimeMaxMs, PLUGIN_LIMITS.runtimeMaxMs)
+  const runtimeMs = Math.min(narrowCap(overrides?.runtimeMs, PLUGIN_LIMITS.runtimeMs), runtimeMaxMs)
   return {
     imageBytes,
     imageBase64Chars,
@@ -93,5 +102,7 @@ export function resolvePluginHostLimits(overrides?: PluginHostLimitOverrides): R
     base64Chars: PLUGIN_LIMITS.base64Chars,
     fetchResponseBytes,
     findNodes,
+    runtimeMs,
+    runtimeMaxMs,
   }
 }

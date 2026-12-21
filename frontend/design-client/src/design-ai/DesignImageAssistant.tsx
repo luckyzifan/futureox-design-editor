@@ -51,6 +51,24 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
   const [trace, setTrace] = useState<VectorizeResult | null>(null)
   const [expanded, setExpanded] = useState<{ width: number; height: number } | null>(null)
   const generation = useRef(0), request = useRef<string | null>(null)
+  const documentKey = `${editor.sessionGeneration}:${editor.state.doc.id}`
+  const shownDocument = useRef(documentKey)
+  useEffect(() => {
+    if (shownDocument.current === documentKey) return
+    shownDocument.current = documentKey
+    generation.current += 1
+    if (request.current) void bridge?.cancel({ requestId: request.current }).catch(() => undefined)
+    request.current = null
+    setResult(null)
+    setInserted(false)
+    setPickedIndices([])
+    setTrace(null)
+    setExpanded(null)
+    setBusy(false)
+    setStage('')
+    setError('')
+    setUnsupported(null)
+  }, [documentKey, bridge])
   const selectedImage = selectedImageNode(editor)
   const remoteImage = selectedDesignAiImage(editor)
   const expandPreview = selectedImage ? expandedSize(selectedImage.node.width, selectedImage.node.height, expandAspect) : null

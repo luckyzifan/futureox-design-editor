@@ -187,3 +187,209 @@ fn near_zero_capacity_still_places_every_child() {
         last_y = y;
     }
 }
+
+fn sketch_wrapped(
+    width: f64,
+    height: f64,
+    line_gap: f64,
+    alignment: Align,
+    child_sizing: &str,
+) -> Document {
+    serde_json::from_value(serde_json::json!({
+        "schemaVersion": 38,
+        "id": "d", "name": "d",
+        "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["f"]}],
+        "nodes": {
+            "f": {
+                "id": "f", "name": "Wrap", "kind": "frame",
+                "width": width, "height": height,
+                "bindings": {"sketchStack": "true"},
+                "layout": {
+                    "mode": "horizontal", "wrap": true, "gap": 0.0,
+                    "lineGap": line_gap, "padding": [0.0, 0.0, 0.0, 0.0],
+                    "sketchWrapAlignment": alignment
+                },
+                "children": ["a", "b"]
+            },
+            "a": {
+                "id": "a", "name": "A", "kind": "rectangle",
+                "width": 60.0, "height": 20.0,
+                "sizing": {"width": "fixed", "height": child_sizing}
+            },
+            "b": {
+                "id": "b", "name": "B", "kind": "rectangle",
+                "width": 60.0, "height": 20.0,
+                "sizing": {"width": "fixed", "height": child_sizing}
+            }
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn sketch_wrap_space_around_and_evenly_ignore_fixed_line_gap() {
+    let fonts = crate::font::Fonts::default();
+    let mut around = sketch_wrapped(100., 60., 80., Align::SpaceAround, "fixed");
+    // Force both children onto separate lines by making each wider than half.
+    around.nodes.get_mut("a").unwrap().width = 80.;
+    around.nodes.get_mut("b").unwrap().width = 80.;
+    resolve(&mut around, &fonts).unwrap();
+    let (_, a_y) = place_of(&around, "a");
+    let (_, b_y) = place_of(&around, "b");
+    assert!((a_y - 5.).abs() < 1e-6, "space-around line 1 y {a_y}");
+    assert!((b_y - 35.).abs() < 1e-6, "space-around line 2 y {b_y}");
+    assert!(b_y + 20. <= 60. + 1e-6, "lines stay inside the frame");
+
+    let mut evenly = sketch_wrapped(100., 60., 80., Align::SpaceEvenly, "fixed");
+    evenly.nodes.get_mut("a").unwrap().width = 80.;
+    evenly.nodes.get_mut("b").unwrap().width = 80.;
+    resolve(&mut evenly, &fonts).unwrap();
+    let (_, a_y) = place_of(&evenly, "a");
+    let (_, b_y) = place_of(&evenly, "b");
+    assert!((a_y - 20. / 3.).abs() < 1e-6, "space-evenly line 1 y {a_y}");
+    assert!(
+        (b_y - 100. / 3.).abs() < 1e-6,
+        "space-evenly line 2 y {b_y}"
+    );
+    assert!(
+        b_y + 20. <= 60. + 1e-6,
+        "evenly lines stay inside the frame"
+    );
+}
+
+#[test]
+fn sketch_wrapped_cross_fill_stretches_single_and_multi_line_children() {
+    let fonts = crate::font::Fonts::default();
+    // Single line with a Sketch wrap alignment (the state created by toggling
+    // Wrap in SketchStackControls).
+    let mut single = sketch_wrapped(200., 100., 0., Align::Start, "fill");
+    single.nodes.get_mut("a").unwrap().width = 120.;
+    single.nodes.get_mut("b").unwrap().visible = false;
+    resolve(&mut single, &fonts).unwrap();
+    assert!((single.nodes["a"].height - 100.).abs() < 1e-6);
+    assert!((single.nodes["f"].height - 100.).abs() < 1e-6);
+
+    // Two wrapped fill rows split the fixed cross axis instead of staying at
+    // their authored 20px height.
+    let mut multi = sketch_wrapped(100., 100., 0., Align::Start, "fill");
+    multi.nodes.get_mut("a").unwrap().width = 80.;
+    multi.nodes.get_mut("b").unwrap().width = 80.;
+    resolve(&mut multi, &fonts).unwrap();
+    assert!(
+        (multi.nodes["a"].height - 50.).abs() < 1e-6,
+        "a {}",
+        multi.nodes["a"].height
+    );
+    assert!(
+        (multi.nodes["b"].height - 50.).abs() < 1e-6,
+        "b {}",
+        multi.nodes["b"].height
+    );
+    let (_, a_y) = place_of(&multi, "a");
+    let (_, b_y) = place_of(&multi, "b");
+    assert!((a_y - 0.).abs() < 1e-6);
+    assert!((b_y - 50.).abs() < 1e-6);
+    let settled = multi.clone();
+    resolve(&mut multi, &fonts).unwrap();
+    assert_eq!(multi, settled, "wrapped cross fill stays idempotent");
+}
+
+#[test]
+fn negative_gap_hug_envelope_keeps_the_largest_child_floor() {
+    let mut doc = wrap_doc(0., -200., 0., false, Align::Start);
+    doc.nodes.get_mut("f").unwrap().sizing = Some(crate::layout::Sizing {
+        width: crate::layout::SizeMode::Hug,
+        height: crate::layout::SizeMode::Hug,
+        ..Default::default()
+    });
+    doc.nodes.get_mut("f").unwrap().height = 400.;
+    doc.nodes.get_mut("c2").unwrap().visible = false;
+    doc.nodes.get_mut("f").unwrap().width = 0.;
+    resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+    assert!(
+        (doc.nodes["f"].width - 100.).abs() < 1e-9,
+        "negative gap Hug floor got {}",
+        doc.nodes["f"].width
+    );
+    // Keeping the floor keeps a later wrapped pass from collapsing to 0.01px.
+    doc.nodes
+        .get_mut("f")
+        .unwrap()
+        .layout
+        .as_mut()
+        .unwrap()
+        .wrap = true;
+    doc.nodes.get_mut("c2").unwrap().visible = true;
+    let mut wrapped = doc.clone();
+    resolve(&mut wrapped, &crate::font::Fonts::default()).unwrap();
+    assert!(wrapped.nodes["f"].width >= 100. - 1e-9);
+}
+
+#[test]
+fn negative_line_gap_hug_cross_axis_does_not_collapse() {
+    let mut doc = sketch_wrapped(100., 0., -80., Align::Start, "fixed");
+    doc.nodes.get_mut("f").unwrap().width = 100.;
+    doc.nodes.get_mut("a").unwrap().width = 80.;
+    doc.nodes.get_mut("b").unwrap().width = 80.;
+    doc.nodes
+        .get_mut("f")
+        .unwrap()
+        .layout
+        .as_mut()
+        .unwrap()
+        .sketch_wrap_alignment = None;
+    doc.nodes.get_mut("f").unwrap().sizing = Some(crate::layout::Sizing {
+        width: crate::layout::SizeMode::Fixed,
+        height: crate::layout::SizeMode::Hug,
+        ..Default::default()
+    });
+    resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+    assert!(
+        (doc.nodes["f"].height - 20.).abs() < 1e-9,
+        "negative line gap Hug floor got {}",
+        doc.nodes["f"].height
+    );
+}
+
+#[test]
+fn quarter_turn_relative_children_keep_local_width_and_height_ratios() {
+    for transform in [
+        serde_json::json!([0., 1., -1., 0., 100., 50.]),
+        serde_json::json!([0., -1., 1., 0., 100., 50.]),
+    ] {
+        let mut doc: Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 38, "id": "d", "name": "RotRel",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["frame"]}],
+            "nodes": {
+                "frame": {
+                    "id": "frame", "kind": "frame", "width": 200., "height": 100.,
+                    "children": ["child"]
+                },
+                "child": {
+                    "id": "child", "kind": "rectangle", "width": 40., "height": 50.,
+                    "transform": transform,
+                    "sizing": {
+                        "width": "relative", "widthRatio": 0.2,
+                        "height": "relative", "heightRatio": 0.5
+                    },
+                    "constraints": {
+                        "horizontal": "start", "vertical": "start",
+                        "referenceWidth": 200., "referenceHeight": 100.
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+        assert!(
+            (doc.nodes["child"].width - 40.).abs() < 1e-6,
+            "{}",
+            doc.nodes["child"].width
+        );
+        assert!(
+            (doc.nodes["child"].height - 50.).abs() < 1e-6,
+            "{}",
+            doc.nodes["child"].height
+        );
+    }
+}

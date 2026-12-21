@@ -1226,7 +1226,10 @@ fn flex<F: TextMetrics>(
     };
     let capacity = (main - pad_start[axis] - pad_end[axis]).max(0.);
     let mut lines: Vec<Vec<String>> = vec![Vec::new()];
-    let mut used = 0.;
+    // Track both sum and widest child: a negative gap can shrink the sum below
+    // a single child, but the line envelope (and Hug floor) cannot be smaller.
+    let mut line_sum = 0.0_f64;
+    let mut line_max = 0.0_f64;
     for child in ids {
         let c = &doc.nodes[&child];
         let border = outset(&child);
@@ -1239,24 +1242,34 @@ fn flex<F: TextMetrics>(
             )
         };
         let row = lines.last_mut().unwrap();
-        if l.wrap && !row.is_empty() && used + effective_gap + natural > capacity + 1e-7 {
+        let next_sum = line_sum + effective_gap + natural;
+        let next_max = line_max.max(natural);
+        let next_extent = next_sum.max(next_max);
+        if l.wrap && !row.is_empty() && next_extent > capacity + 1e-7 {
             lines.push(vec![child]);
-            used = natural;
+            line_sum = natural;
+            line_max = natural;
         } else {
-            if !row.is_empty() {
-                used += effective_gap
+            if row.is_empty() {
+                line_sum = natural;
+                line_max = natural;
+            } else {
+                line_sum = next_sum;
+                line_max = next_max;
             }
-            used += natural;
             row.push(child);
         }
     }
     let intrinsic_main = lines
         .iter()
         .map(|line| {
-            line.iter()
+            let extents: Vec<f64> = line
+                .iter()
                 .map(|c| box_metrics(&doc.nodes[c], outset(c), sketch_stack)[axis + 2])
-                .sum::<f64>()
-                + effective_gap * line.len().saturating_sub(1) as f64
+                .collect();
+            let sum =
+                extents.iter().sum::<f64>() + effective_gap * line.len().saturating_sub(1) as f64;
+            sum.max(extents.iter().copied().fold(0., f64::max))
         })
         .fold(0., f64::max);
     // A percentage needs a definite reference. Keep the current container
@@ -1320,6 +1333,11 @@ fn flex<F: TextMetrics>(
     let sketch_lines = l
         .sketch_wrap_alignment
         .filter(|_| l.wrap && l.align_content.is_none());
+    // Sketch auto-distributed cross alignment ignores the fixed line gap, just
+    // like auto-distributed main alignment ignores the item gap (#4824).
+    let sketch_auto_lines = sketch_lines
+        .is_some_and(|alignment| matches!(alignment, Align::SpaceAround | Align::SpaceEvenly));
+    let line_gap = if sketch_auto_lines { 0. } else { l.line_gap };
     let fill_lines: Vec<bool> = lines
         .iter()
         .map(|line| {
@@ -1328,11 +1346,10 @@ fn flex<F: TextMetrics>(
         })
         .collect();
     let wrapped_cross_fill = lines.len() > 1
-        && sketch_lines.is_none()
-        && l.align_content.is_none()
         && mode(&doc.nodes[id].sizing_value(), cross) != SizeMode::Hug
         && !relative_axes[cross]
         && fill_lines.iter().any(|&has_fill| has_fill);
+    let single_line_fill = lines.len() == 1 && fill_lines.first().copied().unwrap_or(false);
     let sketch_hug_cross = sketch_stack && mode(&sizing, cross) == SizeMode::Hug;
     let mut line_cross: Vec<f64> = lines
         .iter()
@@ -1416,8 +1433,10 @@ fn flex<F: TextMetrics>(
             line_cross[index] = line_cross[index].max(row_baselines[index] + descent);
         }
     }
-    let intrinsic_cross =
-        line_cross.iter().sum::<f64>() + l.line_gap * lines.len().saturating_sub(1) as f64;
+    let max_line_cross = line_cross.iter().copied().fold(0., f64::max);
+    let intrinsic_cross = (line_cross.iter().sum::<f64>()
+        + line_gap * lines.len().saturating_sub(1) as f64)
+        .max(max_line_cross);
     if has_flow_children && mode(&sizing, cross) == SizeMode::Hug && !relative_axes[cross] {
         let extent = intrinsic_cross + pad_start[cross] + pad_end[cross];
         let p = doc.nodes.get_mut(id).unwrap();
@@ -1433,7 +1452,7 @@ fn flex<F: TextMetrics>(
         doc.nodes[id].height
     };
     let cross_capacity = (cross_extent - pad_start[cross] - pad_end[cross]).max(0.);
-    if lines.len() == 1 && sketch_lines.is_none() {
+    if lines.len() == 1 && (sketch_lines.is_none() || single_line_fill) {
         line_cross[0] = cross_capacity;
     } else if wrapped_cross_fill && cross_capacity > intrinsic_cross {
         // A fixed-cross wrapped stack distributes its remaining cross space
@@ -1447,23 +1466,26 @@ fn flex<F: TextMetrics>(
             }
         }
     }
-    let occupied_cross =
-        line_cross.iter().sum::<f64>() + l.line_gap * lines.len().saturating_sub(1) as f64;
-    let free = if sketch_lines.is_some() || l.align_content.is_some() {
+    let occupied_cross = (line_cross.iter().sum::<f64>()
+        + line_gap * lines.len().saturating_sub(1) as f64)
+        .max(line_cross.iter().copied().fold(0., f64::max));
+    let free = if (sketch_lines.is_some() || l.align_content.is_some())
+        && !(wrapped_cross_fill || single_line_fill)
+    {
         cross_capacity - intrinsic_cross
     } else {
         cross_capacity - occupied_cross
     };
-    let (line_offset, effective_line_gap) = if let Some(alignment) = sketch_lines {
+    let (line_offset, line_step_gap) = if let Some(alignment) = sketch_lines {
         // 238420 centers or trails the whole block even on overflow.
-        // Distribution adds positive slack to the authored cross-axis gap.
+        // Auto-distributed modes ignore the fixed line gap and clamp overflow.
         match alignment {
-            Align::Center => (free / 2., l.line_gap),
-            Align::End => (free, l.line_gap),
-            _ => distribution(alignment, free.max(0.), lines.len(), l.line_gap, 0.),
+            Align::Center => (free / 2., line_gap),
+            Align::End => (free, line_gap),
+            _ => distribution(alignment, free.max(0.), lines.len(), line_gap, 0.),
         }
     } else if lines.len() <= 1 {
-        (0., l.line_gap)
+        (0., line_gap)
     } else if l.align_content == Some(Align::SpaceBetween) {
         let sum: f64 = line_cross.iter().sum();
         (
@@ -1471,7 +1493,7 @@ fn flex<F: TextMetrics>(
             (cross_capacity - sum).max(0.) / (lines.len() - 1) as f64,
         )
     } else {
-        (l.align.offset(free), l.line_gap)
+        (l.align.offset(free), line_gap)
     };
     let mut cross_cursor = pad_start[cross] + line_offset;
     for (row, (line, span)) in lines.iter().zip(line_cross).enumerate() {
@@ -1524,7 +1546,7 @@ fn flex<F: TextMetrics>(
             box_place(c, p[0], p[1], border, sketch_stack);
             cursor += m[axis + 2] + gap;
         }
-        cross_cursor += span + effective_line_gap;
+        cross_cursor += span + line_step_gap;
     }
     enforce_stack_layout_invariants(doc, id, &children_before)
 }
@@ -2315,6 +2337,10 @@ fn constrain(
                     let min_y = ty + (b * n.width).min(0.);
                     let visual_w = c_m.abs() * n.height;
                     let visual_h = b.abs() * n.width;
+                    // Parent X maps to the visual width (local height), while
+                    // parent Y maps to the visual height (local width). Swap
+                    // the relative tuples so widthRatio still sizes local
+                    // width and heightRatio still sizes local height (#4824).
                     let (nx, new_visual_w) = constrained_axis(
                         min_x,
                         visual_w,
@@ -2322,7 +2348,7 @@ fn constrain(
                         w,
                         horizontal,
                         legacy_x,
-                        relative_width,
+                        relative_height,
                     );
                     let (ny, new_visual_h) = constrained_axis(
                         min_y,
@@ -2331,7 +2357,7 @@ fn constrain(
                         h,
                         vertical,
                         legacy_y,
-                        relative_height,
+                        relative_width,
                     );
                     let moved = (nx - min_x).abs() > 1e-6
                         || (ny - min_y).abs() > 1e-6
@@ -2364,21 +2390,21 @@ fn constrain(
                         }
                     }
                     if let Some(sizing) = n.sizing.as_mut() {
-                        if resized_x
+                        if (resized_x || resized_y)
                             && relative_width.is_some()
-                            && matches!(c.horizontal, Anchor::Start | Anchor::End | Anchor::Stretch)
+                            && matches!(c.vertical, Anchor::Start | Anchor::End | Anchor::Stretch)
                             && w > 0.
                         {
                             sizing.width_ratio =
-                                Some((new_visual_w / w).clamp(0., MAX_RELATIVE_RATIO));
+                                Some((new_visual_h / w).clamp(0., MAX_RELATIVE_RATIO));
                         }
-                        if resized_y
+                        if (resized_x || resized_y)
                             && relative_height.is_some()
-                            && matches!(c.vertical, Anchor::Start | Anchor::End | Anchor::Stretch)
+                            && matches!(c.horizontal, Anchor::Start | Anchor::End | Anchor::Stretch)
                             && h > 0.
                         {
                             sizing.height_ratio =
-                                Some((new_visual_h / h).clamp(0., MAX_RELATIVE_RATIO));
+                                Some((new_visual_w / h).clamp(0., MAX_RELATIVE_RATIO));
                         }
                     }
                 } else if let Some((frame, rotation, flip)) = rigid_frame {
@@ -2699,22 +2725,38 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     if roots.is_none() {
         crate::code_blocks::resolve(doc)?;
     }
-    fn order(doc: &Document, id: &str, out: &mut Vec<String>) {
-        for c in &doc.nodes[id].children {
-            order(doc, c, out)
-        }
-        out.push(id.to_owned());
-    }
-    let (ordered, smart_layout, needs_layout) = if roots.is_some() {
-        let mut ordered = Vec::new();
+    // Iterative post-order walk: deeply nested imported trees must not
+    // exhaust the native call stack while ordering layout nodes.
+    fn order_roots(
+        doc: &Document,
+        roots: Option<&std::collections::BTreeSet<String>>,
+        out: &mut Vec<String>,
+    ) {
+        let mut stack: Vec<(String, bool)> = Vec::new();
         for p in &doc.pages {
             for id in &p.children {
                 if roots.is_some_and(|roots| !roots.contains(id)) {
                     continue;
                 }
-                order(doc, id, &mut ordered)
+                stack.push((id.clone(), false));
+                while let Some((current, expanded)) = stack.pop() {
+                    if expanded {
+                        out.push(current);
+                        continue;
+                    }
+                    stack.push((current.clone(), true));
+                    if let Some(node) = doc.nodes.get(&current) {
+                        for child in node.children.iter().rev() {
+                            stack.push((child.clone(), false));
+                        }
+                    }
+                }
             }
         }
+    }
+    let (ordered, smart_layout, needs_layout) = if roots.is_some() {
+        let mut ordered = Vec::new();
+        order_roots(doc, roots, &mut ordered);
         let smart_layout = crate::sketch_smart_layout::SmartLayoutCache::build(doc, Some(&ordered));
         let needs_layout = ordered.iter().any(|id| {
             let n = &doc.nodes[id];
@@ -2737,11 +2779,7 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
         let mut ordered = Vec::new();
         if needs_layout {
             ordered.reserve(doc.nodes.len());
-            for p in &doc.pages {
-                for id in &p.children {
-                    order(doc, id, &mut ordered)
-                }
-            }
+            order_roots(doc, None, &mut ordered);
         }
         (ordered, smart_layout, needs_layout)
     };

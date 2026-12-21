@@ -7,6 +7,7 @@ import { Editor } from './engine'
 import { scene } from './geometry'
 import { blank, node } from './model'
 import { CanvasGuides } from './CanvasGuides'
+import { rulerTicks } from './canvas-ruler'
 import { PrintDialog } from './PrintDialog'
 import {
   buildPrintableHtmlDocument,
@@ -214,10 +215,14 @@ test('ruler origin drag & double-click reset work in both Figma and Sketch modes
     })
     expect(getRulerOrigin(editor)).toEqual({ x: 120, y: 80 })
     expect(corner.getAttribute('data-origin-custom')).toBe('true')
-    const zeroHTick = [...host.querySelectorAll<HTMLSpanElement>('[data-testid="horizontal-ruler"] span')].find(el => el.textContent === '0')
-    const zeroVTick = [...host.querySelectorAll<HTMLSpanElement>('[data-testid="vertical-ruler"] span')].find(el => el.textContent === '0')
-    expect(zeroHTick?.style.left).toBe('120px')
-    expect(zeroVTick?.style.top).toBe('80px')
+    const origin = getRulerOrigin(editor)
+    const zeroHTick = rulerTicks('x', view, size, origin, 1).find(tick => tick.label === 0)
+    const zeroVTick = rulerTicks('y', view, size, origin, 1).find(tick => tick.label === 0)
+    expect(zeroHTick?.at).toBe(120)
+    expect(zeroVTick?.at).toBe(80)
+    expect(host.querySelectorAll('[data-testid="horizontal-ruler"] span')).toHaveLength(0)
+    expect(host.querySelector('[data-testid="horizontal-ruler"] canvas')).not.toBeNull()
+    expect(host.querySelector('[data-testid="vertical-ruler"] canvas')).not.toBeNull()
 
     // Double-click corner resets origin back to (0, 0)
     await act(async () => {
@@ -257,13 +262,51 @@ test('Sketch vertical ruler ticks align with the canvas guide y coordinate (#473
   const guideLine = host.querySelector<SVGLineElement>('[data-testid="ruler-guide"] line')!
   const guideY = Number(guideLine.getAttribute('y1'))
   expect(guideY).toBe(100 * skewedView.zoom + skewedView.y)
-  const tick = [...host.querySelectorAll<HTMLSpanElement>('[data-testid="vertical-ruler"] span')]
-    .find(element => element.textContent === '100')!
+  const tick = rulerTicks('y', skewedView, size, getRulerOrigin(editor), 1).find(item => item.label === 100)
   expect(tick).toBeDefined()
   // The vertical ruler keeps the canvas y=0 origin (CSS clips the toolbar band),
-  // so its tick top matches the horizontal guide screen coordinate exactly.
-  expect(Number.parseFloat(tick.style.top)).toBe(guideY)
-  expect(tick.style.top).toBe(`${guideLine.getAttribute('y1')}px`)
+  // so its tick position matches the horizontal guide screen coordinate exactly.
+  expect(tick!.at).toBe(guideY)
+  expect(tick!.at).toBe(Number(guideLine.getAttribute('y1')))
+})
+
+test('panning repaints ruler ticks on Canvas 2D without DOM tick rebuilds or style geometry', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const editor = makeEditor(false)
+  editor.set({ rulers: true })
+  const lines: { x: number; y: number }[] = []
+  const labels: string[] = []
+  const ctx = {
+    clearRect() {}, setTransform() {}, beginPath() {}, stroke() {}, save() {}, restore() {}, translate() {}, rotate() {},
+    moveTo(x: number, y: number) { lines.push({ x, y }) },
+    lineTo() {},
+    fillText(text: string) { labels.push(text) },
+    strokeStyle: '', fillStyle: '', lineWidth: 1, font: '', textAlign: 'left', textBaseline: 'top',
+  }
+  const contextSpy = vi.spyOn(dom.window.HTMLCanvasElement.prototype, 'getContext')
+    .mockReturnValue(ctx as unknown as CanvasRenderingContext2D)
+  const render = (camera: { x: number; y: number; zoom: number }) => act(async () => {
+    root.render(<CanvasGuides editor={editor} view={camera} size={size} intercept={() => false} />)
+  })
+  await render({ x: 0, y: 0, zoom: 1 })
+  const canvases = [...host.querySelectorAll<HTMLCanvasElement>('.canvas-ruler canvas')]
+  expect(canvases).toHaveLength(2)
+  expect(host.querySelectorAll('.canvas-ruler span')).toHaveLength(0)
+  const dimensions = canvases.map(canvas => [canvas.width, canvas.height])
+  const origin = getRulerOrigin(editor)
+  lines.length = 0
+  labels.length = 0
+  const view2 = { x: 30, y: 40, zoom: 2 }
+  await render(view2)
+  expect(contextSpy).toHaveBeenCalled()
+  const expectedX = rulerTicks('x', view2, size, origin, 1).map(tick => tick.at)
+  const expectedY = rulerTicks('y', view2, size, origin, 1).map(tick => tick.at)
+  expect(lines.slice(0, expectedX.length).map(point => point.x)).toEqual(expectedX)
+  expect(lines.slice(expectedX.length, expectedX.length + expectedY.length).map(point => point.y)).toEqual(expectedY)
+  expect(labels.length).toBe(expectedX.length + expectedY.length)
+  expect(canvases.map(canvas => [canvas.width, canvas.height])).toEqual(dimensions)
+  expect(canvases.every(canvas => canvas.style.width === '' && canvas.style.height === '')).toBe(true)
+  contextSpy.mockRestore()
 })
 
 test('dragging from a ruler creates guides while a non-selection drawing tool is active', async () => {

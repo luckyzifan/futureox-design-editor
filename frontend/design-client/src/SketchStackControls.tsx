@@ -134,7 +134,7 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
         })}
       </div>
       <button type="button" title={wrap} aria-label={wrap} aria-pressed={layout.wrap} onClick={()=>update(layout.wrap
-          ? {wrap:false,alignContent:undefined}
+          ? {wrap:false,alignContent:undefined,sketchWrapAlignment:undefined}
           : {wrap:true,sketchWrapAlignment:block,align:layout.align==='stretch'?'start':layout.align})}>
         <CornerDownLeft size={15} style={vertical ? {transform:'rotate(-90deg)'} : undefined}/>
       </button>

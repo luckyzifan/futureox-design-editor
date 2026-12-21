@@ -3,6 +3,7 @@ import { effectiveVariableModesForNode } from './design-system'
 import { blendModeLabel, usePropertyText } from './property-interface-messages'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { Trash2 } from 'lucide-react'
 import { AngleDial } from './AngleDial'
 import { ColorEditSession, type ColorDraft } from './color-edit-session'
 import { PendingEditContext } from './pending-edit-context'
@@ -843,13 +844,16 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   // the close button/alpha field on the picker's right edge.
   useEffect(() => {
     const anchor = trigger.current
+    const host = anchor?.closest?.('[popover]') as HTMLElement | null | undefined
+    host?.setAttribute('data-color-popover-host', '')
     for (const element of document.querySelectorAll<HTMLElement>('[popover]:popover-open')) {
       // Keep the settings popover that anchors this picker open so its trigger
-      // keeps its layout rect for placement. CSS hides that panel behind the
-      // color picker while this top-layer popover is open.
+      // keeps its layout rect for placement; it belongs to the same popover
+      // chain and stays visible beneath the nested color picker (#4855).
       if (panel.current?.contains(element) || (anchor && element.contains(anchor))) continue
-      try { element.hidePopover() } catch { /* Browser without popover retains z-index. */ }
+      try { element.hidePopover() } catch (error) { void error }
     }
+    return () => { host?.removeAttribute('data-color-popover-host') }
   }, [trigger])
   const variableTrigger = useRef<HTMLButtonElement>(null)
   const styleNameField = useRef<HTMLInputElement>(null), styleTrigger = useRef<HTMLButtonElement>(null)
@@ -927,13 +931,17 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
       // while zoomed hosts scale every CSS length; rects stay visual either way,
       // so only layout sizes and the viewport cap are converted back (#4725).
       const { scale, zoom } = menuPlacementScale(panel.current, portalContainer ?? document.body)
-      const toolbar = document.querySelector<HTMLElement>('.canvas-workspace > .floating-toolbar')
-      const toolbarBox = toolbar?.getBoundingClientRect()
+      const chromeBoxes = [...document.querySelectorAll<HTMLElement>(
+        '.canvas-workspace > .floating-toolbar, .figma-view-tools',
+      )].map(element => element.getBoundingClientRect())
       const dockLeft = inspectorDockLeft(rect?.left ?? 8, window.innerWidth)
       const width = Math.min(252, Math.max(0, window.innerWidth / scale - 16)) * scale
       const predictedLeft = Math.max(8, Math.min((dockLeft === undefined ? (rect?.left ?? 8) - width - 8 : dockLeft - 8 - width), window.innerWidth - width - 8))
-      const overlapsToolbarHoriz = !!toolbarBox && toolbarBox.width > 0 && predictedLeft < toolbarBox.right + 8 && predictedLeft + width > toolbarBox.left - 8
-      const bottomClearance = overlapsToolbarHoriz ? Math.ceil(window.innerHeight - toolbarBox.top + 8) : 8
+      const bottomClearance = chromeBoxes.reduce((clearance, box) => {
+        if (!(box.width > 0 && box.height > 0 && Number.isFinite(box.top)) ||
+            predictedLeft >= box.right + 8 || predictedLeft + width <= box.left - 8) return clearance
+        return Math.max(clearance, Math.ceil(window.innerHeight - box.top + 8))
+      }, 8)
       const clearance = Math.max(8, bottomClearance)
       const maxHeightVisual = Math.max(120, window.innerHeight - 8 - clearance)
       const maxHeight = maxHeightVisual / scale
@@ -1101,6 +1109,11 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     data-picker-space={editable ? parsed?.space : undefined} data-channel-depth={editable ? String(depth) : undefined} style={{ left: position.left, top: position.top, ...(position.maxHeight !== undefined ? { maxHeight: position.maxHeight } : {}), outline: 'none' }}
     onKeyDown={event => {
       if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+      if (['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+        // The picker owns these keys over the canvas layer shortcuts. Text
+        // inputs keep native editing because default prevention is untouched.
+        event.stopPropagation()
+      }
       if (eyedropperChord(event, platform)) { event.preventDefault(); event.stopPropagation(); onSample(); return }
       if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z')) {
         if (event.key === 'Escape' && editor && hasCanvasColorPicker(editor)) {
@@ -1678,6 +1691,42 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       .sort((a, b) => a.offset - b.offset)
     updateStops(next, Math.max(0, next.indexOf(moved)))
   }
+  const nudgeStop = (index: number, delta: number) => {
+    const { ordered, index: at } = sortedStops(stopsRef.current, index)
+    if (!ordered[at]) return
+    const lower = ordered[at - 1]?.offset ?? 0
+    const upper = ordered[at + 1]?.offset ?? 1
+    const offset = Math.max(lower, Math.min(upper, Math.round((ordered[at].offset + delta) * 10000) / 10000))
+    if (offset === ordered[at].offset) return
+    const moved = { ...ordered[at], offset }
+    const next = ordered
+      .map((entry, i) => i === at ? moved : entry)
+      .sort((a, b) => a.offset - b.offset)
+    updateStops(next, Math.max(0, next.indexOf(moved)))
+  }
+  const setStopOffset = (index: number, percent: number) => {
+    const { ordered, index: at } = sortedStops(stopsRef.current, index)
+    if (!ordered[at] || !Number.isFinite(percent)) return
+    const lower = ordered[at - 1]?.offset ?? 0
+    const upper = ordered[at + 1]?.offset ?? 1
+    const offset = Math.max(lower, Math.min(upper, Math.max(0, Math.min(1, percent / 100))))
+    if (offset === ordered[at].offset) return
+    const moved = { ...ordered[at], offset }
+    const next = ordered
+      .map((entry, i) => i === at ? moved : entry)
+      .sort((a, b) => a.offset - b.offset)
+    setStopAt(Math.max(0, next.indexOf(moved)))
+    setDraft({})
+    write({ ...paintRef.current, stops: next, color: next[0]?.color ?? paintRef.current.color })
+  }
+  const setStopOpacity = (index: number, percent: number) => {
+    if (!Number.isFinite(percent)) return
+    const clamped = Math.max(0, Math.min(100, percent))
+    const stops = stopsRef.current.map((entry, at) => at === index
+      ? { ...entry, color: withPickerOpacity(entry.color, String(clamped), documentSpace) }
+      : entry)
+    updateStops(stops, index)
+  }
   const distribute = (index: number) => {
     const { ordered, index: at } = sortedStops(stopsRef.current, index)
     if (ordered.length < 3) return
@@ -1887,7 +1936,8 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       onKind(kindName, isEditableGradient(kindName) ? { keepOpen: true } : undefined)
     }}
     onVideo={onVideo ? () => { onClose(); onVideo() } : undefined}
-    leading={<div className="popover-gradient-tools">
+    leading={<>
+      <div className="popover-gradient-tools">
       <div ref={bar} className="gradient-preview gradient-stop-bar" data-testid="popover-gradient-stops" role="listbox" aria-label={tr('色标')}
         style={{ background: `linear-gradient(90deg,${[...source.stops].sort((a, b) => a.offset - b.offset).map(item => `${item.color} ${item.offset * 100}%`).join(',')})` }}
         onPointerDown={event => {
@@ -1908,6 +1958,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
             if (editor && gestureOwner.current === null) return
             stopDrag.current = { index, pointer: event.pointerId, origin: event.clientX, moved: false }
             setStopAt(index)
+            event.currentTarget.focus({ preventScroll: true })
             event.currentTarget.setPointerCapture?.(event.pointerId)
           }}
           onPointerMove={event => { if (event.isPrimary && stopDrag.current?.index === index && stopDrag.current.pointer === event.pointerId) {
@@ -1938,8 +1989,18 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           }}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-            if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
+            if (event.key === 'Backspace' || event.key === 'Delete') {
               event.preventDefault()
+              event.stopPropagation()
+              if (!event.repeat && stopsRef.current.length > 2) removeStop(index)
+            } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+              event.preventDefault()
+              event.stopPropagation()
+              const step = event.shiftKey ? 0.1 : 0.01
+              nudgeStop(index, event.key === 'ArrowLeft' ? -step : step)
+            } else if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
+              event.preventDefault()
+              event.stopPropagation()
               const anchor = event.currentTarget.getBoundingClientRect()
               openStopMenu(index, anchor.left, anchor.bottom)
             } else if (!event.altKey && !event.ctrlKey && !event.metaKey && /^[=0-9]$/.test(event.key)) {
@@ -2029,7 +2090,28 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
             if (stopsRef.current[stopMenu.index] === stopMenu.stop) action()
           }}>{label}</button>)}
       </div>}
-    </div>}
+    </div>
+    <div className="popover-gradient-stop-list" data-testid="gradient-stop-list" role="list" aria-label={tr('色标')}>
+      <div className="popover-gradient-stop-head" aria-hidden="true">
+        <span>{tr('偏移 %')}</span><span>{tr('颜色')}</span><span>{tr('不透明度 %')}</span><span>{tr('删除')}</span>
+      </div>
+      {source.stops.map((item, index) => <div key={index} className="popover-gradient-stop-row" data-testid="gradient-stop-row"
+        data-selected={index === selected ? 'true' : undefined} role="listitem" onPointerDown={() => setStopAt(index)}>
+        <input type="number" className="popover-gradient-stop-offset" aria-label={`${tr('偏移 %')} ${index + 1}`} title={tr('偏移 %')}
+          min={0} max={100} step={1} value={Math.round(item.offset * 1000) / 10}
+          onChange={event => setStopOffset(index, Number(event.target.value))}
+          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); event.currentTarget.blur() } }} />
+        <button type="button" className="popover-gradient-stop-color" aria-label={`${tr('色标')} ${index + 1}`} title={item.color}
+          aria-pressed={index === selected} style={{ background: item.color }} onClick={() => setStopAt(index)} />
+        <input type="number" className="popover-gradient-stop-opacity" aria-label={`${tr('不透明度 %')} ${index + 1}`} title={tr('不透明度 %')}
+          min={0} max={100} step={1} value={Math.round(Number(pickerOpacityPercent(item.color, documentSpace)) * 10) / 10}
+          onChange={event => setStopOpacity(index, Number(event.target.value))}
+          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); event.currentTarget.blur() } }} />
+        <button type="button" className="popover-gradient-stop-delete" aria-label={`${tr('删除色标')} ${index + 1}`} title={tr('删除色标')}
+          disabled={source.stops.length <= 2} onClick={() => removeStop(index)}><Trash2 size={12} /></button>
+      </div>)}
+    </div>
+  </>}
   />
 }
 

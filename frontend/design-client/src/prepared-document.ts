@@ -195,7 +195,7 @@ export function currentPreparedDocumentJson(document: DesignDocument): string | 
     currentEncodings.delete(document)
   }
   const projection = paperPageProjection(document)
-  if (!projection) return
+  if (!projection || projection.nodesProjected) return
   const source = currentEncodings.get(projection.source)
   if (!source) return
   if (!source.current()) {

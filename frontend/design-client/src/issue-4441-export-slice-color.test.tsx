@@ -111,11 +111,11 @@ test('#4441 rotated canvas slice keeps its transform in live preview and generat
 
   const radios = [...document.querySelectorAll<HTMLInputElement>('input[name="export-target"]')]
   await act(async () => { radios[2].click() })
-  const select = document.querySelector<HTMLSelectElement>('select[aria-label="选择画布切片"]')!
-  expect(select).not.toBeNull()
+  const sliceTrigger = document.querySelector<HTMLButtonElement>('button[aria-label="选择画布切片"]')!
+  expect(sliceTrigger).not.toBeNull()
+  await act(async () => { sliceTrigger.click() })
   await act(async () => {
-    select.value = slice.id
-    select.dispatchEvent(new Event('change', { bubbles: true }))
+    document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="选择画布切片"] [role="option"][data-value="${slice.id}"]`)!.click()
   })
   const sourceTarget = sliceExportTarget(editor.state.doc, slice.id)
   expect(sourceTarget).toEqual({
