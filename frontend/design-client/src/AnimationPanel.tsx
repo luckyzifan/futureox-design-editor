@@ -2274,27 +2274,14 @@ export function AnimationPanel({
   const selectedNode = s.selection[0]
 
   useEffect(() => {
-    const syncEasing = (source: Easing) => {
-      setEasing(prev => (sameEasing(prev, source) ? prev : structuredClone(source)))
-    }
+    const syncEasing = (source: Easing) => setEasing(prev => (sameEasing(prev, source) ? prev : structuredClone(source)))
     if (selectedKey && clip) {
       const track = clip.tracks.find((t) => t.nodeId === selectedKey.nodeId)
       if (track) {
-        if (selectedKey.channel) {
-          const pk = track.properties?.[selectedKey.channel]?.find(
-            (k) => k.timeMs === selectedKey.timeMs,
-          )
-          if (pk) {
-            syncEasing(pk.easing)
-            return
-          }
-        } else {
-          const kf = semanticTrackKeyframes(track).find((k) => k.timeMs === selectedKey.timeMs)
-          if (kf) {
-            syncEasing(kf.easing)
-            return
-          }
-        }
+        const hit = selectedKey.channel
+          ? track.properties?.[selectedKey.channel]?.find((k) => k.timeMs === selectedKey.timeMs)
+          : semanticTrackKeyframes(track).find((k) => k.timeMs === selectedKey.timeMs)
+        if (hit) { syncEasing(hit.easing); return }
       }
     }
     const track = clip?.tracks.find((t) => t.nodeId === selectedNode) || clip?.tracks[0]
