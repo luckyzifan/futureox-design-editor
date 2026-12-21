@@ -893,6 +893,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "超 sRGB": "Outside sRGB",
   "CSS 颜色": "CSS color",
   "相对页面背景": "Against the page background",
+  "相对背景图层": "Against background layer",
   "AA 大字": "AA large text",
   "不足": "Below AA",
   "AA": "AA",

@@ -48,7 +48,7 @@ export function TextSizingControls({ editor, nodes, sketch = false }: {
     { value: 'height', label: tr('自动高度') },
     { value: 'fixed', label: tr('固定尺寸') },
   ]
-  return <label className="labeled-select">{tr('文字尺寸')}
+  return <label className="labeled-select figma-text-sizing-field"><span>{tr('文字尺寸')}</span>
     <MenuSelect label={tr('文字尺寸模式')} value={mode ?? ''} options={options} onChange={next => {
       setSizing(current => next === 'width'
         ? { width: 'hug', height: 'hug' }

@@ -70,7 +70,7 @@ import { LayoutPanel } from './LayoutPanel'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { hasClosedVectorPath, readVectorFillRule, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
-import { dispatchEditorCommand } from './editor-commands'
+import { convertFigmaContainerType, dispatchEditorCommand } from './editor-commands'
 import { desktopBridge } from './desktop'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
@@ -899,7 +899,29 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     <aside className="inspector" data-node-id={n.id} data-node-name={n.name} data-geometry-mode={uiMode} data-sketch-locked={sketchPropertyLock || undefined} aria-label={propertyOwnerLabel(n.name, locale)}>
       <div className={uiMode === 'figma' ? 'panel-tabs property-selection-context' : 'panel-tabs'}>
         {uiMode === 'figma' ? <div className="property-selection-title">
-          <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
+          {(n.kind === 'frame' || n.kind === 'group' || n.kind === 'section') &&
+            !n.component && !n.componentSet && !n.instance && !n.instanceOrigin && !n.booleanOperation && !dormant && !n.graphic ? (
+            <AppSelect<'frame' | 'group' | 'section'>
+              className="figma-container-type"
+              ariaLabel={locale === 'en' ? 'Container type' : '容器类型'}
+              triggerTestId="figma-container-type-select"
+              menuTestId="figma-container-type-menu"
+              disabled={s.busy || editor.interactionActive || layerLocked}
+              value={n.kind}
+              options={([['frame', '画框', 'Frame'], ['group', '编组', 'Group'], ['section', '分区', 'Section']] as const)
+                .map(([target, zh, en]) => ({
+                  value: target,
+                  label: locale === 'en' ? en : zh,
+                  disabled: !canChangeSketchContainer(s.doc, n, constraintParent, target),
+                }))}
+              onChange={next => {
+                if (next === n.kind) return
+                convertFigmaContainerType(editor, next)
+              }}
+            />
+          ) : (
+            <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
+          )}
         </div> : (n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') &&
           !n.component && !n.componentSet && !n.instance && !n.booleanOperation && !dormant ? (
           <AppSelect<string>

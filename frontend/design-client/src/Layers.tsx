@@ -735,7 +735,32 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     }
   }, [findGeneration, uiMode, tab, editor, onSection])
   useEffect(() => {
-    if (uiMode !== 'sketch') return
+    const perform = (action: SketchLayerAction) => {
+      if (editor.state.busy || editor.interactionActive ||
+          (action === 'sketch-reveal-layer' && !editor.state.selection.length)) return
+      if (action === 'sketch-collapse-layers') {
+        collapseAllLayers()
+        return
+      }
+      if (uiMode !== 'sketch') return
+      flushSync(() => openSketchSidebar?.())
+      if (action === 'sketch-focus-layers') setRelatedOnly(value => !value)
+      else if (action === 'sketch-reveal-layer') {
+        setSearch('')
+        setTypeFilters(new Set())
+        setRevealSerial(value => value + 1)
+        if (document.activeElement === searchField.current) searchField.current?.blur()
+      } else {
+        searchField.current?.focus({ preventScroll: true })
+        searchField.current?.select()
+      }
+    }
+    if (sketchLayersAction) sketchLayersAction.current = perform
+    if (uiMode !== 'sketch') {
+      return () => {
+        if (sketchLayersAction) sketchLayersAction.current = undefined
+      }
+    }
     const shortcut = (event: KeyboardEvent) => {
       if (document.querySelector('.editor-shell[data-sketch-assets]')) return
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
@@ -749,23 +774,6 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       event.stopPropagation()
       perform(focusList ? 'sketch-focus-layers' : revealSelection ? 'sketch-reveal-layer' : 'sketch-find-layer')
     }
-    const perform = (action: SketchLayerAction) => {
-      if (editor.state.busy || editor.interactionActive ||
-          (action === 'sketch-reveal-layer' && !editor.state.selection.length)) return
-      flushSync(() => openSketchSidebar?.())
-      if (action === 'sketch-focus-layers') setRelatedOnly(value => !value)
-      else if (action === 'sketch-collapse-layers') collapseAllLayers()
-      else if (action === 'sketch-reveal-layer') {
-        setSearch('')
-        setTypeFilters(new Set())
-        setRevealSerial(value => value + 1)
-        if (document.activeElement === searchField.current) searchField.current?.blur()
-      } else {
-        searchField.current?.focus({ preventScroll: true })
-        searchField.current?.select()
-      }
-    }
-    if (sketchLayersAction) sketchLayersAction.current = perform
     window.addEventListener('keydown', shortcut, true)
     return () => {
       if (sketchLayersAction) sketchLayersAction.current = undefined

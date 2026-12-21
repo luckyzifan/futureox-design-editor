@@ -217,7 +217,27 @@ const catalog: readonly Spec[] = [
   { command: 'remove-prototype-links', layout: 'sketch', zh: '移除链接', en: 'Remove Links', group: 'prototype', aliases: ['remove links', '移除原型链接'] },
   { command: 'select-containing-symbol', layout: 'sketch', zh: '选择包含的组件', en: 'Select Containing Component', group: 'selection' },
   { command: 'fit-pixel-bounds', layout: 'sketch', zh: '使边界贴合像素', en: 'Fit to pixel bounds', group: 'transform' },
-  { command: 'round-to-pixel', layout: 'sketch', zh: '舍入到像素', en: 'Round to pixel', group: 'transform' },
+  { command: 'round-to-pixel', zh: '舍入到像素', en: 'Round to pixel', group: 'transform' },
+  { command: 'pack-horizontal', zh: '水平紧贴排列', en: 'Pack horizontal', group: 'layout', aliases: ['pack horizontal'] },
+  { command: 'pack-vertical', zh: '垂直紧贴排列', en: 'Pack vertical', group: 'layout', aliases: ['pack vertical'] },
+  { command: 'distribute-left', zh: '按左边缘分布', en: 'Distribute left', group: 'layout' },
+  { command: 'distribute-horizontal-centers', zh: '按水平中心分布', en: 'Distribute horizontal centers', group: 'layout' },
+  { command: 'distribute-right', zh: '按右边缘分布', en: 'Distribute right', group: 'layout' },
+  { command: 'distribute-top', zh: '按顶边缘分布', en: 'Distribute top', group: 'layout' },
+  { command: 'distribute-vertical-centers', zh: '按垂直中心分布', en: 'Distribute vertical centers', group: 'layout' },
+  { command: 'distribute-bottom', zh: '按底边缘分布', en: 'Distribute bottom', group: 'layout' },
+  { command: 'select-none', zh: '取消选择', en: 'Select none', group: 'selection' },
+  { command: 'select-variant', zh: '选择同一变体', en: 'Select all with same variant', group: 'selection', aliases: ['same variant'] },
+  { command: 'copy-as-text', zh: '复制为文本', en: 'Copy as text', group: 'clipboard' },
+  { command: 'set-default-properties', layout: 'figma', zh: '设为默认属性', en: 'Set default properties', group: 'style' },
+  { command: 'convert-frame', layout: 'figma', zh: '转换为画框', en: 'Convert to frame', group: 'structure' },
+  { command: 'convert-group', layout: 'figma', zh: '转换为编组', en: 'Convert to group', group: 'structure' },
+  { command: 'toggle-aspect-ratio-lock', layout: 'figma', zh: '锁定 / 解锁宽高比', en: 'Lock/unlock aspect ratio', group: 'layout' },
+  { command: 'hide-other-layers', layout: 'figma', zh: '隐藏其他图层', en: 'Hide other layers', group: 'view' },
+  { command: 'toggle-show-slices', layout: 'figma', zh: '显示切片', en: 'Show slices', group: 'view' },
+  { command: 'toggle-frame-outlines', layout: 'figma', zh: '画框轮廓', en: 'Frame outlines', group: 'view' },
+  { command: 'toggle-keep-tool-selected', layout: 'figma', zh: '使用后保持创建工具选中', en: 'Keep tool selected after use', group: 'view' },
+  { command: 'toggle-right-click-pan', layout: 'figma', zh: '右键拖拽平移画布', en: 'Right-click and drag to pan', group: 'view' },
   { command: 'swap-fills-and-strokes', zh: '交换填充和描边', en: 'Swap fill and stroke', group: 'style', aliases: ['Swap Fills and Borders', 'swap fills and borders', '交换填充和边框', '⇧X'] },
   { command: 'delete', zh: '删除', en: 'Delete', group: 'clipboard' },
   { command: 'copy-properties', zh: '复制属性', en: 'Copy properties', group: 'clipboard', aliases: ['copy style', '拷贝样式', '拷贝属性'] },
@@ -732,8 +752,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'flatten') {
     const owned = mutable()
     if (owned) return owned
-    if (nodes.some(node => node.kind === 'text' || node.kind === 'slice' || node.instance || node.component || node.componentSet))
-      return phrase(locale, '文字、切片和组件不能展平', 'Text, slices and components cannot be flattened')
+    if (nodes.some(node => (node.kind === 'text' && !node.text.trim().length) || node.kind === 'slice' || node.instance || node.component || node.componentSet))
+      return phrase(locale, '切片和组件不能展平', 'Slices and components cannot be flattened')
     return undefined
   }
   if (command === 'outline-stroke') {

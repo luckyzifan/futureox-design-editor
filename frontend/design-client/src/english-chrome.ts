@@ -746,6 +746,7 @@ const phrases: Record<string, string> = {
   "图片导入期间画布已变化，请重新导入": "The canvas changed during image import. Import again",
   "完成图层放置": "Finish placing layers",
   "文字、切片和组件不能展平": "Text, slices and components cannot be flattened",
+  "切片和组件不能展平": "Slices and components cannot be flattened",
   "文字输入尚未完成或存在冲突；当前输入已保留，请完成输入后重试": "Text input is unfinished or conflicts. The current input was kept. Finish it and try again",
   "橡皮擦除": "Erase",
   "新建页面": "New page",

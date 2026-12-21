@@ -15,7 +15,7 @@ import { clearBindingOverride } from './components'
 import { defaultMeshGradient, meshCssPreviewBackground } from './mesh-gradient'
 import { validColor } from './color'
 import {
-  aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, downgradeColorForDocument, formatCssColor, formatHex, formatPickerColor,
+  aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, downgradeColorForDocument, effectiveContrastBackgroundRgb, formatCssColor, formatHex, formatPickerColor,
   gamutMark, hsbToRgb, hueCss, inferChannelDepth, nearestStopIndex, notationReadout, pageBackgroundRgb, parseColorInput, parseCssColorEntry, parsePickerColor, pickerCss,
   pickerOpacityPercent, reencodeParsed, rgbToHsb, swatchPaint, withPickerOpacity, type ChannelDepth, type ColorNotation, type PickerSpace,
 } from './color-field'
@@ -525,6 +525,8 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   }
   return <MacColorDialog trigger={trigger} focusOpacity={focusOpacity} preview
     color={draft.color} opacity={draft.opacity} valid={session.canCommit} error={session.error} kind={kind}
+    targetNodeId={fillTarget?.nodeId}
+    targetFillIndex={fillTarget?.kind === 'solid-fill' ? fillTarget.fillIndex : undefined}
     bindingPath={bindingPath} bindingKind={bindingKind}
     boundVariableId={boundVariableId}
     onDetachVariable={boundVariableId ? detachVariable : undefined}
@@ -658,10 +660,12 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color: colorValue, opacity: opacityValue, opacityPlaceholder, valid, error, kind, bindingPath, bindingKind: bindingNodeKind, boundVariableId, onDetachVariable, onUpdateVariable, onRenameVariable, blend, onBlend, onBlendHover, onPreviewSwatch, onPreviewVariable, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onScreenSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
+function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color: colorValue, opacity: opacityValue, opacityPlaceholder, valid, error, kind, targetNodeId, targetFillIndex, bindingPath, bindingKind: bindingNodeKind, boundVariableId, onDetachVariable, onUpdateVariable, onRenameVariable, blend, onBlend, onBlendHover, onPreviewSwatch, onPreviewVariable, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onScreenSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
   portalContainer?: HTMLElement | null
   color: string; opacity: string; opacityPlaceholder?: string; valid: boolean; error: string; kind?: Paint['kind']
+  targetNodeId?: string
+  targetFillIndex?: number
   bindingPath?: string
   bindingKind?: import('./model').Kind
   boundVariableId?: string
@@ -924,9 +928,15 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     !['__proto__', 'constructor', 'prototype'].includes(savedName)
   const channelNotation = notation === 'RGB' || notation === 'HSL' || notation === 'HSB' || notation === 'OKLCH' ? notation : null
   const channels = editable && channelNotation ? notationReadout(draft.color, channelNotation, depth, heldHue, documentSpace) : null
+  const effectiveNodeId = targetNodeId ?? (editor?.state.selection.length === 1 ? editor.state.selection[0] : undefined)
   const pageBackground = editor?.state.doc.pages.find(page => page.id === editor.state.page)?.background ?? ''
-  const backgroundRgb = useMemo(() => pageBackgroundRgb(pageBackground, documentSpace),
-    [pageBackground, documentSpace])
+  const backdropInfo = useMemo(() => {
+    const resolved = effectiveContrastBackgroundRgb(editor?.state.doc, editor?.state.page, effectiveNodeId, targetFillIndex, documentSpace)
+    if (resolved) return resolved
+    const fallback = pageBackgroundRgb(pageBackground, documentSpace)
+    return fallback ? { rgb: fallback, againstLayer: false } : null
+  }, [editor?.state.doc, editor?.state.page, effectiveNodeId, targetFillIndex, pageBackground, documentSpace])
+  const backgroundRgb = backdropInfo?.rgb ?? null
   const contrast = editable && parsed && backgroundRgb ? contrastAgainst(parsed, backgroundRgb) : null
   const colorSpace = editable ? parsed?.space : undefined
   const boundary = useMemo(() => colorSpace && backgroundRgb ? aaBoundary(hue, colorSpace, backgroundRgb) : '',
@@ -1113,45 +1123,56 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
             {...rangeEvents} onChange={event => update({ opacity: event.target.value })} />
         </div>
       </div>
-      {!isMedia && editable && parsed && <div className="property-color-tools">
-        {parsed.space === 'display-p3' ? <GamutBadge color={draft.color} /> : <span className="color-gamut-badge" data-gamut="srgb">sRGB</span>}
-        {clipped && parsed.space === 'srgb' && <span className="color-gamut-badge" data-out-of-srgb="">{tr('超 sRGB')}</span>}
-        <label>{tr('色域')}<AppSelect<PickerSpace>
-          ariaLabel={tr('色域')}
-          value={parsed.space}
-          triggerTestId="color-picker-gamut"
-          menuTestId="color-picker-gamut-menu"
-          options={[
-            { value: 'srgb', label: 'sRGB' },
-            { value: 'display-p3', label: 'Display P3', disabled: !p3GamutAllowed },
-          ]}
-          ariaDescribedBy={!p3GamutAllowed ? 'property-color-gamut-note' : undefined}
-          onChange={space => {
-            if (space === 'display-p3' && !p3GamutAllowed) return
-            const next = space === 'display-p3' ? 'display-p3' : 'srgb'
-            const encoded = reencodeParsed(parsed, next, depth, documentSpace)
-            if (!encoded) return
-            setClipped(encoded.clipped)
-            update({ color: encoded.color })
-          }}
-        /></label>
-        {!p3GamutAllowed && <span id="property-color-gamut-note" className="property-color-gamut-note" data-testid="color-picker-gamut-note">{tr('当前文档为 sRGB 色彩空间，仅支持 sRGB 色域；请先在文档设置中启用 Display P3 色彩配置')}</span>}
-        <label>{tr('色深')}<AppSelect<'8' | '16'>
-          ariaLabel={tr('色深')}
-          value={depth === 16 ? '16' : '8'}
-          triggerTestId="color-picker-depth"
-          menuTestId="color-picker-depth-menu"
-          options={[
-            { value: '8', label: '8-bit (0–255)' },
-            { value: '16', label: '16-bit (0–1)' },
-          ]}
-          onChange={next => {
-            const nextDepth = next === '16' ? 16 : 8
-            setDepth(nextDepth)
-            update({ color: formatPickerColor(parsed.space, parsed.rgb, nextDepth, parsed.alpha, documentSpace) })
-          }}
-        /></label>
-      </div>}
+      {!isMedia && editable && parsed && (() => {
+        const showColorProfileTools = p3GamutAllowed || parsed.space !== 'srgb' || depth !== 8 || clipped
+        const tools = <div className="property-color-tools">
+          {parsed.space === 'display-p3' ? <GamutBadge color={draft.color} /> : <span className="color-gamut-badge" data-gamut="srgb">sRGB</span>}
+          {clipped && parsed.space === 'srgb' && <span className="color-gamut-badge" data-out-of-srgb="">{tr('超 sRGB')}</span>}
+          <label>{tr('色域')}<AppSelect<PickerSpace>
+            ariaLabel={tr('色域')}
+            value={parsed.space}
+            triggerTestId="color-picker-gamut"
+            menuTestId="color-picker-gamut-menu"
+            options={[
+              { value: 'srgb', label: 'sRGB' },
+              { value: 'display-p3', label: 'Display P3', disabled: !p3GamutAllowed },
+            ]}
+            ariaDescribedBy={!p3GamutAllowed ? 'property-color-gamut-note' : undefined}
+            onChange={space => {
+              if (space === 'display-p3' && !p3GamutAllowed) return
+              const next = space === 'display-p3' ? 'display-p3' : 'srgb'
+              const encoded = reencodeParsed(parsed, next, depth, documentSpace)
+              if (!encoded) return
+              setClipped(encoded.clipped)
+              update({ color: encoded.color })
+            }}
+          /></label>
+          {!p3GamutAllowed && <span id="property-color-gamut-note" className="property-color-gamut-note" data-testid="color-picker-gamut-note">{tr('当前文档为 sRGB 色彩空间，仅支持 sRGB 色域；请先在文档设置中启用 Display P3 色彩配置')}</span>}
+          <label>{tr('色深')}<AppSelect<'8' | '16'>
+            ariaLabel={tr('色深')}
+            value={depth === 16 ? '16' : '8'}
+            triggerTestId="color-picker-depth"
+            menuTestId="color-picker-depth-menu"
+            options={[
+              { value: '8', label: '8-bit (0–255)' },
+              { value: '16', label: '16-bit (0–1)' },
+            ]}
+            onChange={next => {
+              const nextDepth = next === '16' ? 16 : 8
+              setDepth(nextDepth)
+              update({ color: formatPickerColor(parsed.space, parsed.rgb, nextDepth, parsed.alpha, documentSpace) })
+            }}
+          /></label>
+        </div>
+        if (showColorProfileTools) return tools
+        return <details className="property-color-gamut-disclosure" data-testid="color-picker-gamut-disclosure">
+          <summary title={tr('当前文档为 sRGB 色彩空间，仅支持 sRGB 色域；请先在文档设置中启用 Display P3 色彩配置')}>
+            <span className="color-gamut-badge" data-gamut="srgb">sRGB</span>
+            <span className="property-color-gamut-summary-meta">8-bit</span>
+          </summary>
+          {tools}
+        </details>
+      })()}
       <div className="property-color-mode">
         {!isMedia && <>
         <button ref={notationTrigger} type="button" aria-label={tr('颜色模型')} aria-haspopup="listbox" aria-expanded={menu} onClick={() => setMenu(value => !value)}>{notationLabel[notation]}</button>
@@ -1233,7 +1254,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} /></label>
         <span aria-hidden="true">%</span>
       </div>
-      {!isMedia && contrast && <p className="property-color-contrast" data-grade={contrast.grade}>{tr('对比度')} {contrast.ratio.toFixed(2)} · {tr(contrast.grade)} · {tr('相对页面背景')}</p>}
+      {!isMedia && contrast && <p className="property-color-contrast" data-grade={contrast.gradeToken}>{tr('对比度')} {contrast.ratio.toFixed(2)} · {tr(contrast.grade)} · {tr(backdropInfo?.againstLayer ? '相对背景图层' : '相对页面背景')}</p>}
       {!isMedia && !editable && <label>{tr('显示方式')}<select aria-label={tr('颜色显示方式')} value={displayMode} onChange={event => setDisplayMode(event.target.value as 'native' | 'hex')}>
         <option value="native">{tr('原始颜色 / CSS')}</option><option value="hex">{tr('HEX 预览')}</option>
       </select></label>}
