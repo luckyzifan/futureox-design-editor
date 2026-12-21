@@ -242,7 +242,7 @@ export function setLayerExportOptions(
   doc: DesignDocument,
   node: DesignNode,
   index: number,
-  patch: Partial<Omit<LayerExportFormatOptions, 'svgSimplifyStroke'>>,
+  patch: Partial<LayerExportFormatOptions>,
 ) {
   const entries = parseSketchExportFormatEntries(doc, node)
   let entry = entries.find(item => item.index === index)
@@ -269,6 +269,10 @@ export function setLayerExportOptions(
   if (patch.svgOutlineText !== undefined) {
     if (patch.svgOutlineText) delete entry.fields.svgOutlineText
     else entry.fields.svgOutlineText = false
+  }
+  if (patch.svgSimplifyStroke !== undefined) {
+    if (patch.svgSimplifyStroke) delete entry.fields.svgSimplifyStroke
+    else entry.fields.svgSimplifyStroke = false
   }
   if (patch.jpegQuality !== undefined && Number.isFinite(patch.jpegQuality)) {
     const clamped = Math.max(1, Math.min(100, Math.round(patch.jpegQuality)))

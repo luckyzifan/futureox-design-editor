@@ -31,11 +31,8 @@ fn sketch_backdrop_flag_uses_the_gpu_wire_name_and_reads_older_documents() {
         value[field] = json!(true);
         let effect: Effect = serde_json::from_value(value).unwrap();
         assert!(effect.sketch_backdrop);
-        // Uniform backdrop sigma is radius * scale * sqrt(2). Radius 6 at 2×.
-        assert_eq!(
-            effect.sketch_backdrop_sigma(2.),
-            6. * 2. * std::f64::consts::SQRT_2
-        );
+        // Uniform backdrop sigma equals radius * scale (#4626). Radius 6 at 2×.
+        assert_eq!(effect.sketch_backdrop_sigma(2.), 6. * 2.);
         let wire = serde_json::to_value(effect).unwrap();
         assert_eq!(wire["sketchBackdrop"], true);
         assert!(wire.get("sketch_backdrop").is_none());
@@ -4128,7 +4125,7 @@ fn border_markers_map_both_directions_with_honest_approximations() {
             "borders": [{"isEnabled": true, "fillType": 0, "thickness": 2,
                          "color": {"red":0,"green":0,"blue":0,"alpha":1}}],
             "borderOptions": {"lineCapStyle": 0, "lineJoinStyle": 0,
-                              "startMarkerType": 7, "endMarkerType": 1}
+                              "startMarkerType": 1, "endMarkerType": 2}
         }}]),
         json!({}),
     );
@@ -4144,10 +4141,10 @@ fn border_markers_map_both_directions_with_honest_approximations() {
     let re_files = read_zip(&re).unwrap();
     let page = first_exported_page(&re_files);
     let options = &page["layers"][0]["style"]["borderOptions"];
-    assert_eq!(options["startMarkerType"], json!(7));
-    assert_eq!(options["endMarkerType"], json!(1));
+    assert_eq!(options["startMarkerType"], json!(1));
+    assert_eq!(options["endMarkerType"], json!(2));
 
-    // Open variants map to the nearest filled shape with a note.
+    // Open variants map to the nearest filled shape with a note and round-trip their native code.
     let encoded = gap_test_files(
         json!([{"_class": "shapePath", "do_objectID": "n1",
         "frame": {"x":0,"y":0,"width":30,"height":10},
@@ -4156,7 +4153,7 @@ fn border_markers_map_both_directions_with_honest_approximations() {
         "style": {
             "borders": [{"isEnabled": true, "fillType": 0, "thickness": 2,
                          "color": {"red":0,"green":0,"blue":0,"alpha":1}}],
-            "borderOptions": {"startMarkerType": 3, "endMarkerType": 0}
+            "borderOptions": {"startMarkerType": 4, "endMarkerType": 0}
         }}]),
         json!({}),
     );
@@ -4260,8 +4257,8 @@ fn sketch_2026_stack_item_alignment_and_size_bounds_round_trip() {
     .unwrap();
     let child = &exported["layers"][0]["layers"][0];
     assert_eq!(child["flexItem"]["alignSelf"], json!(1));
-    assert_eq!(child["minSize"]["width"], json!(80.));
-    assert_eq!(child["maxSize"]["width"], json!(240.));
+    assert_eq!(child["minSize"], json!("{80, 0}"));
+    assert_eq!(child["maxSize"], json!("{240, 0}"));
 
     let back = import_sketch(&bytes).unwrap();
     let sizing = back.nodes["child"]

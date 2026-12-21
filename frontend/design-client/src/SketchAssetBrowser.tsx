@@ -45,6 +45,7 @@ export function SketchAssetBrowser({
   insert,
   returnToCanvas,
   initialAssetId,
+  sourceFilter,
 }: {
   editor?: Editor
   doc: DesignDocument
@@ -61,6 +62,7 @@ export function SketchAssetBrowser({
   insert: (item: Asset) => void
   returnToCanvas: () => void
   initialAssetId?: string
+  sourceFilter?: ReactNode
 }) {
   const t = (zh: string, english: string) => (en ? english : zh)
   const list = useRef<HTMLDivElement>(null)
@@ -299,6 +301,7 @@ export function SketchAssetBrowser({
       )}
       <aside className="sketch-asset-folders">
         <h3>{title}</h3>
+        {sourceFilter}
         <nav aria-label={t('资源编组', 'Asset groups')}>
           {['', ...folders.filter(shown)].map(path => (
             <div

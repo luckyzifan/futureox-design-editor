@@ -41,6 +41,8 @@ import { hydrateNodePatches, parseDocumentJson, serializeDocumentJson } from '..
 import { serializeLayoutDocument } from '../../../design-desktop/src/document-compact-json.mjs'
 import { poseOrigin } from './interaction-document-source'
 import { repeatExpandedOrigin } from '../repeat-transforms'
+import { paperPageProjection } from '../paper-page-projection'
+import { documentCapacity, utf8Bytes } from '../document-capacity'
 
 export function kernelNoiseFillPreset(): import('../model').Paint {
   if(!ready)throw Error('编辑内核尚未就绪')
@@ -198,6 +200,18 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
   }
   const plainJson = !('toJSON' in Object.prototype || 'toJSON' in Array.prototype) &&
     Object.getPrototypeOf(Array.prototype) === Object.prototype
+  const paperOrigin = plainJson ? paperPageProjection(doc) : undefined
+  if (paperOrigin) {
+    const originView = kernelSpatialDocument(paperOrigin.source)
+    const originCached = spatialViews.get(paperOrigin.source)
+    if (originView === paperOrigin.source && originCached?.flatPoseBytes !== undefined) {
+      const remaining = originCached.flatPoseBytes - 32 * doc.pages.length
+      if (remaining >= 0) {
+        spatialViews.set(doc, { view: doc, flatPoseBytes: remaining, hasRepeats: originCached.hasRepeats })
+        return doc
+      }
+    }
+  }
   // Both Editor and displayed poses can descend from the same immutable
   // source. Never infer a transform-only change from IDs or a structural diff.
   const source = plainJson ? poseOrigin(doc) : undefined
@@ -322,15 +336,39 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
     }
   }
   const allowFlat = plainJson && immutableDocument(doc)
+  // An already-admitted, frozen document whose exact serialized bytes were
+  // validated by Rust/TS admission and which has zero 3D spatial nodes produces
+  // an identical flat spatial view without re-serializing or re-parsing 40MB+
+  // in WASM on cold open or paper projection.
+  const certifiedJson = allowFlat
+    ? (layoutWire.get(doc) ?? certifiedPreparedJson.get(doc)?.())
+    : undefined
+  if (certifiedJson !== undefined) {
+    let hasSpatial = false
+    let hasRepeats = false
+    for (const key in doc.nodes) {
+      const n = doc.nodes[key]
+      if (n.spatial !== undefined) { hasSpatial = true; break }
+      if (n.repeat !== undefined) hasRepeats = true
+    }
+    if (!hasSpatial) {
+      const remaining = documentCapacity().documentBytes - utf8Bytes(certifiedJson)
+      if (remaining >= 0) {
+        spatialViews.set(doc, { view: doc, flatPoseBytes: remaining, hasRepeats })
+        return doc
+      }
+    }
+  }
   const withFonts = !!layoutEngine && spatialDocumentHasText(doc)
+  const docJson = certifiedJson ?? serializeDocumentJson(doc)
   let patches: number | Record<string, SpatialPatch>
   if (withFonts) {
     ensureLayoutFonts(doc.fonts)
     const engine = layoutEngine as unknown as SpatialExportEngine
-    patches = JSON.parse(engine.spatial_projections_with_fonts_json!(serializeDocumentJson(doc), allowFlat)) as
+    patches = JSON.parse(engine.spatial_projections_with_fonts_json!(docJson, allowFlat)) as
       number | Record<string, SpatialPatch>
   } else {
-    patches = JSON.parse(spatial_projections_json(serializeDocumentJson(doc), allowFlat)) as
+    patches = JSON.parse(spatial_projections_json(docJson, allowFlat)) as
       number | Record<string, SpatialPatch>
   }
   if (typeof patches === 'number') {
@@ -399,6 +437,7 @@ const svgCache = new WeakMap<DesignNode, { fill: string; stroke: string; layers?
 /** JSON already handed to the layout kernel for this exact object. Admission
  * reuses it instead of stringifying the imported graph a second time. */
 const layoutWire = new WeakMap<DesignDocument, string>()
+const certifiedPreparedJson = new WeakMap<DesignDocument, () => string | undefined>()
 export function invalidateGeometry(n: DesignNode) {
   cache.delete(n)
   boundsCache.delete(n)
@@ -875,6 +914,7 @@ function documentHasComponents(document: DesignDocument): boolean {
   return false
 }
 export function warmPreparedComponents(input: DesignDocument, currentJson: () => string | undefined) {
+  if (immutableDocument(input)) certifiedPreparedJson.set(input, currentJson)
   if (!ready || !layoutEngine || loadedFonts !== input.fonts) return
   if (componentBase && componentBase.engine === layoutEngine &&
       (componentBase.document === input || componentBase.head === input)) return
@@ -1097,6 +1137,7 @@ const SKETCH_ISLAND_RECEIPT_KEYS = [
   'sketchSmartLayout',
   'sketchLegacyConstraints',
   'sketchFixedUnpinnedAxes',
+  'sketchStack',
   'sketchModernLayout',
   'sketchSourceTransform',
 ] as const

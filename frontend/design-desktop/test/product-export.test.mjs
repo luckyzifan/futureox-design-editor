@@ -297,3 +297,44 @@ test('HTML ZIP admits fixed local vector paths and rejects unknown SVG content (
     start + vector + '</svg>', start + path, vector + '</svg>',
   ]) assert.equal(reason(() => validateProductExport('html-zip', wrap(markup))), 'bundle')
 })
+
+test('#4681 motion export product kinds validate GIF, APNG, SVG SMIL, and PNG sequence ZIP containers', () => {
+  const gif = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;')
+  assert.deepEqual(validateProductExport('motion-gif', gif), gif)
+  assert.equal(reason(() => validateProductExport('motion-gif', Buffer.from('not-a-gif'))), 'container')
+
+  assert.deepEqual(validateProductExport('motion-apng', PNG), PNG)
+  assert.equal(reason(() => validateProductExport('motion-apng', Buffer.from('not-a-png'))), 'container')
+
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="10" height="10"/></svg>')
+  assert.deepEqual(validateProductExport('motion-svg', svg), svg)
+  assert.equal(reason(() => validateProductExport('motion-svg', Buffer.from('<svg><script>alert(1)</script></svg>'))), 'container')
+  assert.equal(reason(() => validateProductExport('motion-svg', Buffer.from('<!DOCTYPE svg><svg></svg>'))), 'container')
+
+  const manifest = Buffer.from(JSON.stringify({ name: 'Demo', fps: 24, frameCount: 2, durationMs: 83 }))
+  const validPngZip = makeZip([
+    ['frame_0001.png', PNG],
+    ['frame_0002.png', PNG],
+    ['manifest.json', manifest],
+  ])
+  assert.deepEqual(validateProductExport('motion-png-zip', validPngZip), validPngZip)
+
+  const badZipExtra = makeZip([
+    ['frame_0001.png', PNG],
+    ['payload.exe', Buffer.from('MZ')],
+    ['manifest.json', manifest],
+  ])
+  assert.equal(reason(() => validateProductExport('motion-png-zip', badZipExtra)), 'entries')
+
+  const badZipCount = makeZip([
+    ['frame_0001.png', PNG],
+    ['manifest.json', manifest],
+  ])
+  assert.equal(reason(() => validateProductExport('motion-png-zip', badZipCount)), 'entries')
+
+  for (const locale of ['en', 'zh-CN']) {
+    for (const kind of ['motion-gif', 'motion-apng', 'motion-svg', 'motion-png-zip']) {
+      assert.ok(desktopText[locale].productExportRejected(kind).length > 5)
+    }
+  }
+})

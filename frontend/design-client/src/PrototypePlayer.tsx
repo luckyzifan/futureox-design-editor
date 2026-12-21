@@ -2192,7 +2192,7 @@ export function PrototypePlayer({
             style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 1, overflow: 'hidden' }}>
             <div aria-hidden="true" style={{ position: 'absolute', inset: 0 }}>
               <StillFrame document={stickyView ?? stickySplit.sticky} pageId={page.id} width={width} height={height}
-                x={-frame.x * zoom} y={-frame.y * zoom} zoom={zoom} />
+                x={-frame.x * zoom} y={-frame.y * zoom} zoom={zoom} transparent />
             </div>
             {stickySplit.layers.flatMap(layer => {
               const dx = scrollX ? computeStickyScreenTop(layer.naturalX, layer.maxX, scrollPosition.left / zoom) - layer.naturalX : 0
@@ -2250,7 +2250,7 @@ export function PrototypePlayer({
           {fixedViews && <div data-testid="prototype-fixed-layer" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2 }}>
             <div aria-hidden="true" style={{ position: 'absolute', inset: 0 }}>
               <StillFrame document={fixedViews.fixed} pageId={page.id} width={width} height={height}
-                x={-frame.x * zoom} y={-frame.y * zoom} zoom={zoom} />
+                x={-frame.x * zoom} y={-frame.y * zoom} zoom={zoom} transparent />
             </div>
             {(fixedEntries ?? [])
               .filter((e) => {
@@ -2475,9 +2475,9 @@ export function PrototypePlayer({
               minMenuWidth={180}
               value={displayMode}
               options={[
-                { value: 'fit', label: `${locale === 'en' ? 'Fit' : '适应窗口'}　${formatShortcutCombo('Shift+0', shortcutPlatform())}` },
-                { value: 'width', label: `${locale === 'en' ? 'Fill Width' : '填满宽度'}　${formatShortcutCombo('Shift+1', shortcutPlatform())}` },
-                { value: 'actual', label: `${locale === 'en' ? 'Actual Size' : '实际大小'}　Z` },
+                { value: 'fit', label: locale === 'en' ? 'Fit' : '适应窗口', shortcut: formatShortcutCombo('Shift+0', shortcutPlatform()) },
+                { value: 'width', label: locale === 'en' ? 'Fill Width' : '填满宽度', shortcut: formatShortcutCombo('Shift+1', shortcutPlatform()) },
+                { value: 'actual', label: locale === 'en' ? 'Actual Size' : '实际大小', shortcut: 'Z' },
               ]}
               onChange={next => { setDisplayMode(next); closeButton.current?.focus() }}
             />}
@@ -2877,7 +2877,7 @@ export function PrototypePlayer({
   )
 }
 
-const StillFrame = memo(function StillFrame({ document, pageId, width, height, x, y, zoom, animation }: {
+const StillFrame = memo(function StillFrame({ document, pageId, width, height, x, y, zoom, animation, transparent }: {
   document: DesignDocument
   pageId: string
   width: number
@@ -2886,6 +2886,7 @@ const StillFrame = memo(function StillFrame({ document, pageId, width, height, x
   y: number
   zoom: number
   animation?: AnimationSample | null
+  transparent?: boolean
 }) {
-  return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} suppressLoadingPlaceholder animation={animation ?? undefined} />
+  return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} suppressLoadingPlaceholder animation={animation ?? undefined} transparent={transparent} />
 })

@@ -469,6 +469,14 @@
 .animation-motion-settings input[type="number"] {
   width: 56px;
 }
+.animation-ffmpeg-warning {
+  font-size: 11px;
+  color: var(--badge-warn-fg, #8a4b00);
+  background: var(--badge-warn-bg, #fff4e0);
+  padding: 2px 7px;
+  border-radius: 5px;
+  line-height: 1.4;
+}
 @media (max-width: 960px) {
   .animation-dock-body {
     grid-template-columns: minmax(0, 1fr);

@@ -220,6 +220,9 @@ contextBridge.exposeInMainWorld(
     // Sync the native window chrome (and Electron's nativeTheme) with the
     // renderer's Sketch appearance preference. The host validates the value.
     setAppearance: value => invoke('appearance-set', value),
+    getSystemAppearance: () => invoke('appearance-get'),
+    onSystemAppearanceChange: callback => subscribe('design-desktop:appearance-updated', callback,
+      value => typeof value?.shouldUseDarkColors === 'boolean' && ['system', 'light', 'dark'].includes(value.themeSource)),
     prototypePreview: Object.freeze({
       open: value => invoke('prototype-open', value),
       update: value => invoke('prototype-update', value),
@@ -343,6 +346,11 @@ contextBridge.exposeInMainWorld(
         value => !!value && typeof value === 'object' && !!value.pluginDrop && Array.isArray(value.pluginDrop.items)),
       onUiClosed: callback => subscribe('design-desktop:plugin-ui-closed', callback,
         value => !!value && value.closed === true),
+      onUiNotice: callback => subscribe('design-desktop:plugin-ui-notice', callback,
+        value => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          typeof value.kind === 'string' &&
+          ['network-blocked', 'download-saved', 'download-cancelled', 'download-rejected'].includes(value.kind) &&
+          (value.filename === undefined || (typeof value.filename === 'string' && value.filename.length <= 200))),
       onLaunch: callback => subscribe('design-desktop:plugin-launch', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) && typeof value.grant === 'string' &&
           /^[0-9a-f-]{36}$/.test(value.grant) && Object.keys(value).length === 1),
@@ -647,7 +655,7 @@ contextBridge.exposeInMainWorld(
       /^blob:design-app:\/\/app\/[0-9a-f-]{36}$/.test(value.url) && typeof value.completed === 'boolean'),
     onCommand: (callback) =>
       subscribe('design-desktop:command', callback, (value) =>
-        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'revert', 'export-all-assets', 'export-frames-pdf', 'export-png', 'export-fig', 'export-sketch', 'place-image', 'page-setup', 'print-document', 'sketch-reduce-file-size', 'recover', 'reopen-closed-tab', 'detach-tab-window', 'merge-all-windows', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties', 'paste-properties', 'paste-properties-with-corners', 'paste-as-rich-text',
+        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'revert', 'export-all-assets', 'export-frames-pdf', 'export-png', 'export-fig', 'export-sketch', 'place-image', 'page-setup', 'print-document', 'sketch-reduce-file-size', 'recover', 'reopen-closed-tab', 'detach-tab-window', 'merge-all-windows', 'appearance-system', 'appearance-light', 'appearance-dark', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties', 'paste-properties', 'paste-properties-with-corners', 'paste-as-rich-text',
           'paste-fills', 'paste-replace-fills', 'paste-image-as-fill', 'paste-borders', 'paste-replace-borders', 'paste-shadows', 'paste-replace-shadows', 'paste-inner-shadows', 'paste-replace-inner-shadows', 'paste-effects', 'paste-position', 'paste-size', 'paste-layout', 'paste-interactions',
           'select-matching', 'select-inverse', 'select-properties', 'select-fill', 'select-stroke', 'select-effect', 'select-text', 'select-font', 'select-instance', 'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-as-html', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'duplicate-without-interactions', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
           'align-left', 'align-horizontal-center', 'align-right', 'align-top', 'align-vertical-center', 'align-bottom', 'distribute-horizontal', 'distribute-vertical',
@@ -712,7 +720,14 @@ contextBridge.exposeInMainWorld(
           'sketch-viewport-frame', 'sketch-viewport-custom', 'sketch-scroll-fixed', 'sketch-visibility-show',
           'sketch-visibility-hide', 'sketch-visibility-toggle', 'sketch-visibility-hover', 'sketch-visibility-press',
           'sketch-visibility-both', 'sketch-remove-interaction',
-          'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype', 'reclaim-memory'].includes(value),
+          'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype', 'reclaim-memory',
+          'show-version-history', 'save-version-history', 'open-layer-find', 'find-and-replace', 'set-default-properties', 'select-none', 'select-variant', 'copy-as-text',
+          'figma-width-hug', 'figma-width-fill', 'figma-height-hug', 'figma-height-fill', 'toggle-aspect-ratio-lock', 'convert-section', 'convert-frame', 'convert-group',
+          'rotate-180', 'rotate-90-left', 'rotate-90-right', 'remove-fill', 'remove-stroke', 'hide-other-layers', 'collapse-layers',
+          'pack-horizontal', 'pack-vertical', 'distribute-left', 'distribute-horizontal-centers', 'distribute-right', 'distribute-top', 'distribute-vertical-centers', 'distribute-bottom',
+          'increase-font-weight', 'decrease-font-weight', 'increase-line-height', 'decrease-line-height', 'text-direction-ltr', 'text-direction-rtl', 'text-create-link',
+          'toggle-show-slices', 'toggle-frame-outlines', 'minimize-ui', 'toggle-dev-mode',
+          'toggle-keep-tool-selected', 'toggle-right-click-pan'].includes(value),
       ),
   }),
 )

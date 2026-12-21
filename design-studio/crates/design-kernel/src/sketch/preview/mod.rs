@@ -539,6 +539,7 @@ fn visit(
             size: [w, h],
             direct_partial_gradient: false,
             sharp_linear_layer: false,
+            separate_outer_shadows: false,
             sketch_zoom_sampling: false,
             sketch_motion_output: None,
             sketch_layer_gaussian: None,

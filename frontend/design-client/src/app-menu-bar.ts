@@ -181,6 +181,10 @@ const viewMenu = (sketch: boolean): AppMenu => ({
     cmd('interface-scale-in', '放大界面', 'Make Bigger', 'interface-scale-in'),
     cmd('interface-scale-out', '缩小界面', 'Make Smaller', 'interface-scale-out'),
     cmd('interface-scale-reset', '重置界面缩放', 'Reset to Default', 'interface-scale-reset'),
+    sep,
+    cmd('appearance-system', '外观：系统默认', 'Appearance: System Default', 'appearance-system'),
+    cmd('appearance-light', '外观：浅色', 'Appearance: Light', 'appearance-light'),
+    cmd('appearance-dark', '外观：深色', 'Appearance: Dark', 'appearance-dark'),
   ] : [
     cmd('toggle-pixel-grid', '像素网格', 'Pixel Grid', 'toggle-pixel-grid'),
     cmd('toggle-layout-grids', '布局网格', 'Layout Grids', 'toggle-layout-grids'),
@@ -214,6 +218,10 @@ const viewMenu = (sketch: boolean): AppMenu => ({
     cmd('interface-scale-in', '放大界面', 'Make Bigger', 'interface-scale-in'),
     cmd('interface-scale-out', '缩小界面', 'Make Smaller', 'interface-scale-out'),
     cmd('interface-scale-reset', '重置界面缩放', 'Reset to Default', 'interface-scale-reset'),
+    sep,
+    cmd('appearance-system', '外观：系统默认', 'Appearance: System Default', 'appearance-system'),
+    cmd('appearance-light', '外观：浅色', 'Appearance: Light', 'appearance-light'),
+    cmd('appearance-dark', '外观：深色', 'Appearance: Dark', 'appearance-dark'),
   ],
 })
 

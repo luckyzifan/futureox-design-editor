@@ -90,6 +90,45 @@ export async function saveSingleExport(
   return { status: 'ok', saved: true, displayName: safeName, usedNativeDialog: false }
 }
 
+/** Saves raw archive/file bytes without forcing an extra Blob copy on desktop.
+ * Routes through host-validated native Save IPC when available so user cancel
+ * or size/validation rejection is surfaced honestly to the caller. */
+export async function saveSingleExportBytes(
+  defaultName: string,
+  bytes: Uint8Array,
+  options?: (SaveExportOptions & { mimeType?: string }) | 'zh-CN' | 'en',
+): Promise<SingleExportDelivery> {
+  const locale = typeof options === 'string' ? options : (options?.locale ?? 'zh-CN')
+  const mimeType = typeof options === 'object' ? (options?.mimeType ?? 'application/zip') : 'application/zip'
+  const safeName = exportLeafName(defaultName) || defaultName
+  const desktop = desktopBridge()
+  if (desktop?.saveExportFile) {
+    try {
+      const result = await desktop.saveExportFile({
+        defaultName: safeName,
+        bytes,
+        filters: exportFiltersForFilename(safeName, locale),
+      })
+      if (result.status === 'cancelled') return { status: 'cancelled', saved: false, cancelled: true }
+      if (result.status !== 'ok') return { status: 'error', saved: false, message: result.message }
+      return {
+        status: 'ok',
+        saved: true,
+        displayName: result.displayName,
+        usedNativeDialog: true,
+        revealToken: result.revealToken,
+      }
+    } catch (error) {
+      return { status: 'error', saved: false, message: error instanceof Error ? error.message : String(error) }
+    }
+  }
+  const owned = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer
+    ? bytes.buffer
+    : new Uint8Array(bytes).buffer
+  download(safeName, new Blob([owned], { type: mimeType }))
+  return { status: 'ok', saved: true, displayName: safeName, usedNativeDialog: false }
+}
+
 /** Saves multiple exported files. On Electron desktop this opens one native folder
  * picker and writes every file atomically after host path validation. On the web it
  * downloads each file cleanly. */

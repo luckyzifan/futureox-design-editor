@@ -11,7 +11,11 @@ function channel(value: unknown, name: string): number {
 }
 
 function unitChannel(value: unknown, name: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)
+  if (typeof value !== 'number' || !Number.isFinite(value))
+    throw new PluginApiError('invalid_value', `${name} must be a number from 0 to 1`)
+  if (value < 0 && value >= -1e-9) return 0
+  if (value > 1 && value <= 1 + 1e-9) return 1
+  if (value < 0 || value > 1)
     throw new PluginApiError('invalid_value', `${name} must be a number from 0 to 1`)
   return value
 }
@@ -64,7 +68,7 @@ export function figmaColorToHex(color: unknown): { hex: string; alpha: number; r
   const red = channel(r, 'color.r')
   const green = channel(g, 'color.g')
   const blue = channel(b, 'color.b')
-  const alpha = record.a === undefined ? 1 : unitChannel(record.a, 'color.a')
+  const alpha = record.a == null ? 1 : unitChannel(record.a, 'color.a')
   const hex = `#${red.toString(16).padStart(2, '0')}${green.toString(16).padStart(2, '0')}${blue.toString(16).padStart(2, '0')}`
   return { hex, alpha, r, g, b }
 }

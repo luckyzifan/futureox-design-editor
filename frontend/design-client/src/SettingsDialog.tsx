@@ -4,7 +4,7 @@ import { shortcutPlatform } from './shortcut-profiles'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
 import { InterfaceSettings } from './AdaptivePanels'
-import { interfacePreference, useInterfacePreferences, validSketchGuideColor, type InterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences, validSketchGuideColor, type InterfacePreferences, type SketchAppearance } from './interface-preference'
 import { LocalDiagnosticsPanel } from './LocalDiagnosticsPanel'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -59,7 +59,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
 }) {
   const text = useInterfaceText()
   const platform = shortcutPlatform()
-  const { uiMode, locale, sketchFrameOrder, marqueeContainMode, figmaScreenReader, figmaSimplifyActionsFocus, figmaEnhancedContrast, figmaIgnoreTextShortcuts,
+  const { uiMode, locale, sketchAppearance, sketchFrameOrder, marqueeContainMode, figmaScreenReader, figmaSimplifyActionsFocus, figmaEnhancedContrast, figmaIgnoreTextShortcuts,
+    figmaKeepToolSelected, figmaRightClickDragToPan,
     sketchAnimateZoom, sketchZoomSelection, sketchZoomBack, sketchInvertScroll, sketchGuideColor } = useInterfacePreferences()
   const sections: typeof commonSections = uiMode === 'sketch'
     ? [...commonSections.slice(0, 2), { id: 'layers', label: 'layersTab' }, ...commonSections.slice(2)]
@@ -282,6 +283,26 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
             </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-input`} aria-labelledby={`${id}-tab-input`} hidden={section !== 'input'}>
+            <div className="settings-card" data-testid="settings-appearance-card">
+              <h3>{text.appearance}</h3>
+              <div className="settings-select-row">
+                <label htmlFor={`${id}-general-appearance`}>{text.appearance}</label>
+                <AppSelect<SketchAppearance>
+                  id={`${id}-general-appearance`}
+                  value={sketchAppearance}
+                  ariaLabel={text.appearance}
+                  triggerTestId="settings-general-appearance"
+                  menuTestId="settings-general-appearance-menu"
+                  options={[
+                    { value: 'system', label: text.appearanceSystem },
+                    { value: 'light', label: text.appearanceLight },
+                    { value: 'dark', label: text.appearanceDark },
+                  ]}
+                  onChange={value => { setMessage(''); interfacePreference.set({ sketchAppearance: value }) }}
+                />
+              </div>
+              <p className="settings-help">{text.appearanceHelp}</p>
+            </div>
             <div className="settings-card">
               <h3>{text.keyboard}</h3>
               <KeyboardProfileSettings key={keyboardReset} />
@@ -292,6 +313,36 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <label className="settings-toggle"><input type="checkbox" checked={state.scrollWheelZoom} aria-describedby={`${id}-wheel-help`}
                 onChange={event => { setMessage(''); setWheel(event.target.checked) }} /><span>{text.wheelZoom}</span></label>
               <p className="settings-help" id={`${id}-wheel-help`}>{platformModifierText(text.wheelHelp, platform)}</p>
+              {uiMode === 'figma' && <>
+                <label className="settings-toggle">
+                  <input
+                    type="checkbox"
+                    data-testid="figma-keep-tool-selected"
+                    checked={figmaKeepToolSelected}
+                    onChange={event => { setMessage(''); interfacePreference.set({ figmaKeepToolSelected: event.target.checked }) }}
+                  />
+                  <span>{locale === 'en' ? 'Keep tool selected after use' : '使用后保持创建工具选中'}</span>
+                </label>
+                <p className="settings-help">
+                  {locale === 'en'
+                    ? 'When off, drawing a shape, frame, or section automatically switches back to the Move tool.'
+                    : '关闭时，绘制矩形、画框或分区后将自动切回移动工具（V）。'}
+                </p>
+                <label className="settings-toggle">
+                  <input
+                    type="checkbox"
+                    data-testid="figma-right-click-pan"
+                    checked={figmaRightClickDragToPan}
+                    onChange={event => { setMessage(''); interfacePreference.set({ figmaRightClickDragToPan: event.target.checked }) }}
+                  />
+                  <span>{locale === 'en' ? 'Right-click and drag to pan' : '右键拖拽平移画布'}</span>
+                </label>
+                <p className="settings-help">
+                  {locale === 'en'
+                    ? 'Hold right-click and drag on the canvas to pan; a plain right-click still opens the context menu.'
+                    : '在画布上按住右键拖拽即可平移视图；单击右键仍正常打开右键菜单。'}
+                </p>
+              </>}
             </div>
           </section>
           {uiMode==='sketch' && <section role="tabpanel" id={`${id}-panel-layers`} aria-labelledby={`${id}-tab-layers`} hidden={section !== 'layers'}>

@@ -3579,8 +3579,10 @@ test('#3635 #3653 #3654 Linux File menu Open and exports dispatch renderer comma
       for (const [filename, extra, allowed] of [
         ['117.fig', 32, true],
         ['117.sketch', 32, true],
+        ['117.fig', 76 * 1024 * 1024, true],
         ['117.exe', 32, false],
-        ['117.fig', 65 * 1024 * 1024, false],
+        ['117.png', 65 * 1024 * 1024, false],
+        ['117.fig', 513 * 1024 * 1024, false],
       ]) {
         let options, blocked = 0
         const item = Object.assign(new EventEmitter(), {
@@ -3698,4 +3700,70 @@ test('generic folder late rename failure reports its partial filenames', async (
   assert(!JSON.stringify(result).includes(root))
 
  }finally{fsForLateFolderTest.rename=realRename;syncLateFolderImports();await state.dispose()}
+})
+
+test('#4679 nativeTheme updates push appearance-updated to renderer and View -> Appearance dispatches commands', async () => {
+  const state = await host()
+  try {
+    await state.invoke('renderer-ready')
+    await state.invoke('set-interface-locale', 'en')
+    const initial = await state.invoke('appearance-get')
+    assert.deepEqual(initial, { status: 'ok', shouldUseDarkColors: false, themeSource: 'system' })
+
+    state.sent = []
+    state.nativeTheme.shouldUseDarkColors = true
+    state.nativeTheme.emit('updated')
+    assert.deepEqual(state.sent, [['design-desktop:appearance-updated', { shouldUseDarkColors: true, themeSource: 'system' }]])
+
+    state.sent = []
+    const setDark = await state.invoke('appearance-set', 'dark')
+    assert.equal(setDark.status, 'ok')
+    assert.equal(setDark.themeSource, 'dark')
+    assert.equal(state.nativeTheme.themeSource, 'dark')
+
+    const view = state.menu.find(item => item.label === 'View')?.submenu
+    const appearance = view?.find(item => item.label === 'Appearance')?.submenu
+    assert.ok(appearance)
+    assert.deepEqual(appearance.map(item => item.label), ['System Default', 'Light', 'Dark'])
+    state.sent = []
+    appearance.find(item => item.id === 'appearance-dark')?.click()
+    appearance.find(item => item.id === 'appearance-system')?.click()
+    assert.deepEqual(state.sent, [
+      ['design-desktop:command', 'appearance-dark'],
+      ['design-desktop:command', 'appearance-system'],
+    ])
+  } finally {
+    await state.dispose()
+  }
+})
+
+test('#4681 GIF downloads are allowed while unvalidated ZIP downloads stay rejected and motion export-product-file writes validated assets', async () => {
+  const state = await host()
+  try {
+    const gifProbe = downloadProbe(state, 'clip.gif')
+    assert.equal(gifProbe.blocked, 0)
+    assert.equal(gifProbe.options.defaultPath, 'clip.gif')
+    assert.equal(downloadProbe(state, 'clip.zip').blocked, 1)
+
+    const gifBytes = Uint8Array.from(Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;'))
+    const gifPath = path.join(state.root, 'clip.gif')
+    state.save.push({ canceled: false, filePath: gifPath })
+    const savedGif = await state.invoke('export-product-file', { kind: 'motion-gif', filename: 'clip.gif', bytes: gifBytes })
+    assert.equal(savedGif.status, 'ok')
+    assert.equal(savedGif.displayName, 'clip.gif')
+    assert.deepEqual(await readFile(gifPath), Buffer.from(gifBytes))
+
+    const svgBytes = Uint8Array.from(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'))
+    const svgPath = path.join(state.root, 'clip.svg')
+    state.save.push({ canceled: false, filePath: svgPath })
+    const savedSvg = await state.invoke('export-product-file', { kind: 'motion-svg', filename: 'clip.svg', bytes: svgBytes })
+    assert.equal(savedSvg.status, 'ok')
+    assert.deepEqual(await readFile(svgPath), Buffer.from(svgBytes))
+
+    const badGif = await state.invoke('export-product-file', { kind: 'motion-gif', filename: 'clip.gif', bytes: Uint8Array.from([1, 2, 3, 4]) })
+    assert.equal(badGif.status, 'error')
+    assert.equal(badGif.code, 'PRODUCT_EXPORT_REJECTED')
+  } finally {
+    await state.dispose()
+  }
 })

@@ -1,6 +1,6 @@
-/* A plugin manager floats beside the canvas. A full-screen modal backdrop
- * would inert the editor and break live selection/codegen observation. */
-.plugin-panel-backdrop { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: flex-start; justify-content: flex-end; padding: 20px; pointer-events: none; }
+/* #4682: Center the Plugins dialog cleanly over its backdrop while keeping
+ * canvas pointer-events behavior intact for non-modal plugin observation. */
+.plugin-panel-backdrop { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 20px; pointer-events: none; }
 .plugin-panel-backdrop > .plugin-panel { pointer-events: auto; }
 /* The widget catalog is a real modal: only its shared backdrop needs to
    accept clicks so outside dismissal works. */

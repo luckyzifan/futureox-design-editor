@@ -3491,6 +3491,7 @@ impl Engine {
                             k.as_str(),
                             "sketchLegacyConstraints"
                                 | "sketchFixedUnpinnedAxes"
+                                | "sketchStack"
                                 | "sketchModernLayout"
                                 | "sketchSourceTransform"
                         )

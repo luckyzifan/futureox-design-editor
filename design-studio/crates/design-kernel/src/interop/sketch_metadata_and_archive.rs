@@ -930,9 +930,42 @@ pub(super) fn validate_sketch_shared_style_ids(document: &Value) -> Result<()> {
     Ok(())
 }
 
+fn describe_sketch_entry_bytes_limit(bytes: &[u8]) -> String {
+    let default_limit = crate::sketch::archive::max_entry_bytes();
+    let doc_limit = crate::sketch::archive::max_document_bytes();
+    if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+        let mut worst: Option<(u64, u64)> = None;
+        for i in 0..archive.len() {
+            if let Ok(entry) = archive.by_index_raw(i) {
+                let is_doc = entry.name().ok().as_deref() == Some("document.json");
+                let limit = if is_doc { doc_limit } else { default_limit };
+                let size = entry.size();
+                if size > limit && worst.is_none_or(|(prev, _)| size > prev) {
+                    worst = Some((size, limit));
+                }
+            }
+        }
+        if let Some((actual, limit)) = worst {
+            let actual_mib = (actual as f64) / (1024.0 * 1024.0);
+            let limit_mib = (limit as f64) / (1024.0 * 1024.0);
+            return format!(
+                "Sketch archive: Limit(\"entry bytes\") — an archive entry expands to {actual_mib:.1} MiB, exceeding the {limit_mib:.0} MiB per-entry limit; use File -> Open large JSON / Sketch... to open on demand"
+            );
+        }
+    }
+    let limit_mib = (default_limit as f64) / (1024.0 * 1024.0);
+    format!(
+        "Sketch archive: Limit(\"entry bytes\") — an archive entry exceeds the {limit_mib:.0} MiB per-entry limit; use File -> Open large JSON / Sketch... to open on demand"
+    )
+}
+
 pub fn import_sketch(bytes: &[u8]) -> Result<Document> {
-    let files =
-        crate::sketch::archive::read(bytes).map_err(|e| Error::Unsupported(e.to_string()))?;
+    let files = crate::sketch::archive::read(bytes).map_err(|e| match e {
+        crate::sketch::Error::Limit("entry bytes") => {
+            Error::Unsupported(describe_sketch_entry_bytes_limit(bytes))
+        }
+        other => Error::Unsupported(other.to_string()),
+    })?;
     import_sketch_files(&files)
 }
 
@@ -1084,6 +1117,7 @@ pub(super) fn import_sketch_parts(
         source_bitmaps,
         image_sources: Default::default(),
         unsupported_image_assets: Default::default(),
+        missing_image_assets: Default::default(),
         available_fonts: doc.fonts.keys().cloned().collect(),
         font_postscripts: doc
             .fonts
@@ -1591,6 +1625,9 @@ pub(super) fn import_sketch_parts(
     // local master node (instances reference its symbolID as usual).
     foreign_symbol_import(&mut importer, &document, &mut sketch_containers, false);
     foreign_symbol_import(&mut importer, &document, &mut sketch_containers, true);
+    if importer.missing_image_assets.get() {
+        sketch_containers.insert(SKETCH_MISSING_IMAGE_ASSETS.into(), Value::Bool(true));
+    }
     if !importer.ruler_data.is_empty() {
         sketch_containers.insert("rulerData".into(), Value::Object(importer.ruler_data));
     }
@@ -1965,16 +2002,12 @@ pub(super) fn import_sketch_parts(
     {
         version = version.max(8);
     }
-    if doc
-        .nodes
-        .values()
-        .any(|n| {
-            n.arc.is_some()
-                || n.corner_radius != 0.
-                || n.constrain_proportions
-                || n.target_aspect_ratio.is_some()
-        })
-    {
+    if doc.nodes.values().any(|n| {
+        n.arc.is_some()
+            || n.corner_radius != 0.
+            || n.constrain_proportions
+            || n.target_aspect_ratio.is_some()
+    }) {
         version = version.max(7);
     }
     if doc.nodes.values().any(|n| {
@@ -2143,5 +2176,6 @@ pub(super) fn import_sketch_parts(
     if library {
         foreign_sets::remember_library_sources(&mut doc, page_index, &importer.identities)?;
     }
+    doc.share_repeated_rasters();
     Ok(doc)
 }
