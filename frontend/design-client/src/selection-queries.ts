@@ -578,18 +578,17 @@ function visibleSelectionEntries(document:DesignDocument,pageId:string){
   const view=kernelSpatialDocument(document),page=view.pages.find(item=>item.id===pageId)
   const entries:{id:string;parent:string;locked:boolean}[]=[]
   if(!page)return entries
-  const visit=(id:string,parent:string,inherited:boolean)=>{
+  const visit=(id:string,parent:string)=>{
     const n=view.nodes[id]
-    if(!n||!n.visible)return
-    const locked=inherited||n.locked
-    entries.push({id,parent,locked})
-    for(let i=0;i<n.children.length;i++)visit(n.children[i],id,locked)
+    if(!n||!n.visible||n.locked)return
+    entries.push({id,parent,locked:false})
+    for(let i=0;i<n.children.length;i++)visit(n.children[i],id)
   }
-  for(let i=0;i<page.children.length;i++)visit(page.children[i],page.id,false)
+  for(let i=0;i<page.children.length;i++)visit(page.children[i],page.id)
   return entries
 }
 export function querySelection(d:DesignDocument,page:string,selected:string[],kind:SelectionQuery,mode?:UiMode):string[]{
-  const entries=visibleSelectionEntries(d,page).filter(e=>!e.locked),ids=new Set(selected),parents=allParents(d)
+  const entries=visibleSelectionEntries(d,page),ids=new Set(selected),parents=allParents(d)
   if(kind==='inverse'){
     // Invert inside the container the selection belongs to, not the page. A
     // locked or hidden selected child still scopes to its authored parent.
@@ -600,7 +599,7 @@ export function querySelection(d:DesignDocument,page:string,selected:string[],ki
   const key=(id:string, matchTextStyle = false):string|undefined=>{
     if(kind!=='matching')return fastSelectionKey(d.nodes[id],kind)
     const value=(mode==='sketch' ? variantMatchingKey(d,id,parents,cache,matchTextStyle) : undefined) ?? hierarchyKey(d,id,parents,cache,matchTextStyle)
-    return value===undefined?undefined:JSON.stringify(value)
+    return value
   }
   const keys = new Set<string>(), textKeys = new Set<string>()
   for (const id of selected) {

@@ -4140,7 +4140,9 @@ impl Engine {
                     .zip(sampled.nodes.get(id))
                     .is_some_and(|(a, b)| a.same_geometry(b))
             });
-            crate::curve_boolean::resolve_with_fonts(&mut sampled, &self.fonts)?;
+            if crate::curve_boolean::has_boolean_operations(&sampled) {
+                crate::curve_boolean::resolve_with_fonts(&mut sampled, &self.fonts)?;
+            }
             crate::repeat::resolve(&mut sampled)?;
             crate::vector_brush::resolve_layers(&mut sampled)?;
             crate::connectors::resolve_labels(&mut sampled, Some(&self.fonts))?;
