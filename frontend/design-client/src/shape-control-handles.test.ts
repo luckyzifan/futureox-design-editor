@@ -4,6 +4,7 @@ import {
   cornerRadiusAfterDrag,
   dragEllipseArc,
   ellipseArcClosed,
+  ellipseArcInnerRadius,
   ellipseHandleHit,
   ellipseHandlePoints,
   rectangleCornerIndices,
@@ -75,9 +76,9 @@ test('drag captions use the live count, ratio, radius, and arc values', () => {
   expect(shapeParameterCaption('gradientAngle', star, undefined, 'en')).toBeNull()
 })
 
-function onEllipse(width: number, height: number, degrees: number) {
+function onEllipse(width: number, height: number, degrees: number, radius = 1) {
   const angle = degrees * Math.PI / 180
-  return { x: width / 2 + Math.cos(angle) * width / 2, y: height / 2 + Math.sin(angle) * height / 2 }
+  return { x: width / 2 + Math.cos(angle) * width / 2 * radius, y: height / 2 + Math.sin(angle) * height / 2 * radius }
 }
 
 test('#2619 a downward polygon-corner drag grows the radius instead of sticking at zero', () => {
@@ -109,6 +110,35 @@ test('#2619 an open arc keeps its sweep while crossing the atan2 fold', () => {
   let state = beginArcDrag(initial, width, height, onEllipse(width, height, 170))
   state = dragEllipseArc(state, width, height, onEllipse(width, height, 190), 'arcSweep', false)
   expect(state.arc.sweepAngle).toBeCloseTo(Math.PI * 1.5 + 20 * Math.PI / 180, 6)
+})
+
+test('#4492 holding Shift accumulates small ellipse arc drag steps instead of freezing at zero', () => {
+  const width = 200, height = 100
+  const closed = { startAngle: 0, sweepAngle: Math.PI * 2, innerRadius: 0 }
+  let state = beginArcDrag(closed, width, height, onEllipse(width, height, 0))
+  for (let degrees = 3; degrees <= 30; degrees += 3)
+    state = dragEllipseArc(state, width, height, onEllipse(width, height, degrees), 'arcSweep', true)
+  expect(state.accumulated).toBeCloseTo(Math.PI / 6, 8)
+  expect(state.arc.sweepAngle).toBeCloseTo(-(Math.PI * 2 - Math.PI / 6), 8)
+  let start = beginArcDrag({ startAngle: 0, sweepAngle: Math.PI, innerRadius: 0 }, width, height, onEllipse(width, height, 0))
+  for (let degrees = 3; degrees <= 30; degrees += 3)
+    start = dragEllipseArc(start, width, height, onEllipse(width, height, degrees), 'arcStart', true)
+  expect(start.arc.startAngle).toBeCloseTo(Math.PI / 6, 8)
+  expect(start.arc.sweepAngle).toBe(Math.PI)
+})
+
+test('#4492 the inner arc handle reaches both edges and stays clamped through the center', () => {
+  const width = 200, height = 100
+  const arc = { startAngle: 0, sweepAngle: Math.PI * 2, innerRadius: 0 }
+  expect(ellipseArcInnerRadius(width, height, arc, onEllipse(width, height, 180, 1))).toBeCloseTo(1, 10)
+  expect(ellipseArcInnerRadius(width, height, arc, onEllipse(width, height, 180, 0.85))).toBeCloseTo(0.85, 10)
+  // The selected midpoint ray for a full ring is 180°.
+  expect(ellipseArcInnerRadius(width, height, arc, { x: width / 2, y: height / 2 })).toBe(0)
+  expect(ellipseArcInnerRadius(width, height, arc, onEllipse(width, height, 0, 0.7))).toBe(0)
+  const open = { startAngle: 0, sweepAngle: Math.PI / 2, innerRadius: 0.2 }
+  const midAngle = open.startAngle + open.sweepAngle / 2
+  const outer = { x: width / 2 + Math.cos(midAngle) * width / 2, y: height / 2 + Math.sin(midAngle) * height / 2 }
+  expect(ellipseArcInnerRadius(width, height, open, outer)).toBeCloseTo(1, 10)
 })
 
 test('#2619 dragging the start handle rotates the start angle without touching sweep', () => {

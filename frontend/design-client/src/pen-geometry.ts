@@ -191,23 +191,13 @@ export function pruneCurveModes(network: Network) {
   else delete network.curveModes
 }
 
-function oppositeControl(network: Network, anchorId: string, edgeId: string) {
-  // Tail-to-tail and head-to-head edges are valid vector networks. The other
-  // incident handle may be c1 or c2 regardless of the dragged edge's side.
-  for (const edge of network.edges) {
-    if (edge.id === edgeId) continue
-    if (edge.from === anchorId && edge.c1) return { edgeId: edge.id, control: 'c1' as const, point: edge.c1 }
-    if (edge.to === anchorId && edge.c2) return { edgeId: edge.id, control: 'c2' as const, point: edge.c2 }
-  }
-  return null
-}
-
 function explicitOppositeControl(network: Network, anchorId: string, edgeId: string, control: 'c1' | 'c2') {
   let opposite: { edgeId: string; control: 'c1' | 'c2'; point: Point } | undefined
   let incident = 0
   for (const edge of network.edges) {
     for (const side of ['c1', 'c2'] as const) {
       if ((side === 'c1' ? edge.from : edge.to) !== anchorId) continue
+      // A branch hub has no unique sister handle; never pick one branch.
       if (++incident > 2) return
       const point = edge[side]
       if (point && (edge.id !== edgeId || side !== control)) opposite = { edgeId: edge.id, control: side, point }
@@ -234,8 +224,7 @@ export function dragBezierHandle(original: Network, edgeId: string, control: 'c1
   if (alt && (intent === 'mirrored' || intent === 'asymmetric'))
     next.curveModes = { ...next.curveModes, [anchorId]: 'independent' }
   if (alt || !sourceHandle || intent === 'straight' || intent === 'independent') return next
-  const opposite = intent ? explicitOppositeControl(original, anchorId, edgeId, control)
-    : oppositeControl(original, anchorId, edgeId)
+  const opposite = explicitOppositeControl(original, anchorId, edgeId, control)
   if (!opposite) return next
   const mode = intent === 'mirrored' ? 'full' : intent === 'asymmetric' ? 'angle' : classifyMirror(sourceAnchor, sourceHandle, opposite.point)
   if (mode === 'none') return next
@@ -307,8 +296,21 @@ function handleAt(edge: Edge, id: string) {
 /** Option-click removes a point. Two neighbors are joined; other degrees drop
  * the incident edges. The point itself is removed either way. */
 export function deleteAndHealVertex(network: Network, vertexId: string): Network {
-  const next = structuredClone(network)
+  // Copy the graph field by field so a plain object draft from an editor
+  // transaction (an Immer Proxy) works just like an authored network.
+  const next: Network = {
+    vertices: network.vertices.map(vertex => ({ ...vertex })),
+    edges: network.edges.map(edge => ({
+      ...edge,
+      ...(edge.c1 ? { c1: { ...edge.c1 } } : {}),
+      ...(edge.c2 ? { c2: { ...edge.c2 } } : {}),
+    })),
+    fillRule: network.fillRule,
+    ...(network.curveModes ? { curveModes: { ...network.curveModes } } : {}),
+    ...(network.filledFaces ? { filledFaces: network.filledFaces.map(face => [...face]) } : {}),
+  }
   const incident = next.edges.filter(edge => edge.from === vertexId || edge.to === vertexId)
+  const replaced = new Map<string, string | null>()
   if (incident.length === 2) {
     const [first, second] = incident
     const a = first.from === vertexId ? first.to : first.from
@@ -317,16 +319,33 @@ export function deleteAndHealVertex(network: Network, vertexId: string): Network
     if (a !== c && a !== vertexId && c !== vertexId) {
       const c1 = handleAt(first, a) || handleAt(second, a)
       const c2 = handleAt(first, c) || handleAt(second, c)
-      next.edges.push({ id: uid(), from: a, to: c, ...(c1 ? { c1: { ...c1 } } : {}), ...(c2 ? { c2: { ...c2 } } : {}) })
+      const id = uid()
+      next.edges.push({ id, from: a, to: c, ...(c1 ? { c1: { ...c1 } } : {}), ...(c2 ? { c2: { ...c2 } } : {}) })
+      replaced.set(first.id, id)
+      replaced.set(second.id, id)
+    } else {
+      replaced.set(first.id, null)
+      replaced.set(second.id, null)
     }
   } else {
     next.edges = next.edges.filter(edge => edge.from !== vertexId && edge.to !== vertexId)
+    for (const edge of incident) replaced.set(edge.id, null)
   }
   next.vertices = next.vertices.filter(vertex => vertex.id !== vertexId)
   pruneCurveModes(next)
   if (next.filledFaces) {
-    const edges = new Set(next.edges.map(edge => edge.id))
-    next.filledFaces = next.filledFaces.filter(face => face.every(id => edges.has(id)))
+    const faces: string[][] = []
+    for (const face of next.filledFaces) {
+      const mapped: string[] = []
+      let valid = true
+      for (const id of face) {
+        const replacement = replaced.has(id) ? replaced.get(id) : id
+        if (replacement === null) { valid = false; break }
+        if (replacement && !mapped.includes(replacement)) mapped.push(replacement)
+      }
+      if (valid && mapped.length) faces.push(mapped)
+    }
+    next.filledFaces = faces
   }
   return next
 }
@@ -373,9 +392,10 @@ export function penPointerDown(draft: PenDraft, point: Point, alt: boolean, hit:
     if (near.id === draft.last && draft.outgoing) {
       // Figma/Sketch retract the outgoing handle when the last anchor is
       // clicked again: the path becomes a straight corner instead of keeping a
-      // stale bezier handle for the next segment.
-      const lastEdge = network.edges.find(edge => edge.to === near.id)
-      if (lastEdge) delete lastEdge.c2
+      // stale bezier handle for the next segment. Only the outgoing side is
+      // cleared; the already drawn incoming segment keeps its c2 curve.
+      const outgoingEdges = network.edges.filter(edge => edge.from === near.id)
+      if (outgoingEdges.length === 1) delete outgoingEdges[0].c1
       return {
         healed: false,
         dragVertex: near.id,
@@ -420,16 +440,18 @@ export function penHandleMove<T extends PenDraft>(draft: T, vertexId: string, st
   const handle = { x: vertex.x + point.x - start.x, y: vertex.y + point.y - start.y }
   const placed = shift ? constrainToAngles(vertex, handle) : handle
   next.outgoing = placed
-  // The dragged anchor's outgoing side lives on the edge that starts at it.
-  // Previously only the incoming edge was mirrored, so closing a smooth loop
-  // from its first anchor left the seam as a hard corner.
-  const outgoingEdge = next.network.edges.find(edge => edge.from === vertexId)
-  if (outgoingEdge) outgoingEdge.c1 = { ...placed }
-  const previous = next.network.edges.find(edge => edge.to === vertexId)
-  if (previous && !alt) previous.c2 = mirrorAcross(vertex, placed)
-  // Record the authored handle relationship so both inspectors report the
-  // smooth point as mirrored rather than inferring `independent`.
-  if (previous) next.network.curveModes = { ...next.network.curveModes, [vertexId]: alt ? 'independent' : 'mirrored' }
+  const incident = next.network.edges.filter(edge => edge.from === vertexId || edge.to === vertexId)
+  // On a 3+ branch hub no single sister edge owns the mirrored handle.
+  if (incident.length <= 2) {
+    const outgoingEdges = incident.filter(edge => edge.from === vertexId)
+    const incomingEdges = incident.filter(edge => edge.to === vertexId)
+    if (outgoingEdges.length === 1) outgoingEdges[0].c1 = { ...placed }
+    if (incomingEdges.length === 1 && !alt) incomingEdges[0].c2 = mirrorAcross(vertex, placed)
+    // Record the authored handle relationship so both inspectors report the
+    // smooth point as mirrored rather than inferring `independent`.
+    if (incomingEdges.length === 1)
+      next.network.curveModes = { ...next.network.curveModes, [vertexId]: alt ? 'independent' : 'mirrored' }
+  }
   return next
 }
 

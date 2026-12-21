@@ -2758,7 +2758,7 @@ export class Editor {
     }
     return this.change(label, doc => {
       const target = doc.nodes[id]
-      if (target.kind !== 'vector') Object.assign(target, pointNetworkPatch(target, network))
+      if (target.kind !== 'vector' || target.vectorGeometry) Object.assign(target, pointNetworkPatch(target, network))
       else target.network = network
       after?.(doc, target)
     },

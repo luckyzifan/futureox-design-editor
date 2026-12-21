@@ -143,6 +143,39 @@ test('a full ellipse shows 360 sweep and compact arc captions', () => {
   editor.dispose()
 })
 
+test('#4492 an open ellipse arc exposes a corner-radius field while a full ellipse does not', async () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const doc = blank('Open arc corner')
+  const ellipse = node('ellipse', 10, 10, 120, 80)
+  ellipse.arc = { startAngle: 0, sweepAngle: Math.PI, innerRadius: 0 }
+  doc.nodes[ellipse.id] = ellipse
+  doc.pages[0].children = [ellipse.id]
+  const editor = new Editor(doc)
+  try {
+    editor.select([ellipse.id])
+    const container = mount(editor)
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="圆角"]')
+    expect(input).not.toBeNull()
+    expect(input?.value).toBe('0')
+    await act(async () => {
+      input?.focus()
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set?.call(input, '12')
+      input?.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+    expect(editor.state.doc.nodes[ellipse.id].cornerRadius).toBe(12)
+    await act(async () => root?.unmount())
+    root = null
+    host?.remove()
+    host = null
+    editor.change('Close arc', draft => { draft.nodes[ellipse.id].arc = { startAngle: 0, sweepAngle: Math.PI * 2, innerRadius: 0 } })
+    const closed = mount(editor)
+    expect(closed.querySelector<HTMLInputElement>('input[aria-label="圆角"]')).toBeNull()
+  } finally {
+    editor.dispose()
+  }
+})
+
 test('multi-select fill stays one row and applies sampled colors to the selection in one undo', async () => {
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
   const doc = blank('Multi fill')

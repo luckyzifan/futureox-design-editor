@@ -1166,6 +1166,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 onChange={v => update(n => { n.arc = { startAngle: 0, innerRadius: 0, ...n.arc, sweepAngle: v * Math.PI / 180 } })} />
               <NumberField historyLabel="圆环内径 %" caption="◎" diagnosticFamily={2} unit="percent" label={tr("圆环内径 %")} value={(n.arc?.innerRadius ?? 0) * 100} min={0} max={100}
                 onChange={v => update(n => { n.arc = { startAngle: 0, sweepAngle: Math.PI * 2, ...n.arc, innerRadius: v / 100 } })} />
+              {n.arc && Math.abs(n.arc.sweepAngle) < Math.PI * 2 - 1e-6 && (
+                <NumberField historyLabel="圆角" caption="⌜" diagnosticFamily={2} unit="length" label={tr("圆角")} min={0} value={n.cornerRadius ?? 0}
+                  onChange={v => update(n => { n.cornerRadius = v })} />
+              )}
             </div>
           )}
           {n.kind!=='slice' && <LayoutPanel editor={editor} node={n} ids={ids} uiMode={uiMode} embedded geometry={uiMode === 'figma' ? <>
