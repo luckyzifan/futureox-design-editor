@@ -219,6 +219,17 @@ pub(super) fn has_locked_aspect_fields(fields: &std::collections::BTreeMap<Strin
         || fields.contains_key("targetAspectRatio")
 }
 
+fn is_cleared_fig_target_aspect_ratio(value: &Value) -> bool {
+    if value.is_null() {
+        return true;
+    }
+    match value.as_object() {
+        Some(obj) if obj.is_empty() => true,
+        Some(obj) if obj.len() == 1 => obj.get("value").is_some_and(Value::is_null),
+        _ => false,
+    }
+}
+
 pub(super) fn import_proportion_override(
     key: &str,
     value: &Value,
@@ -238,7 +249,7 @@ pub(super) fn import_proportion_override(
             Some(ratio) => {
                 fields.insert("targetAspectRatio".into(), serde_json::json!(ratio));
             }
-            None if value.is_null() => {
+            None if is_cleared_fig_target_aspect_ratio(value) => {
                 fields.insert("targetAspectRatio".into(), Value::Null);
             }
             None => {
@@ -261,6 +272,12 @@ pub(super) fn export_proportion_override(
             Ok(())
         }
         "targetAspectRatio" => {
+            if value.is_null() {
+                // Kiwi encodes a cleared OptionalVector field as an empty message `{}`
+                // (present on the override with its optional `value` vector omitted).
+                out.insert("targetAspectRatio".into(), serde_json::json!({}));
+                return Ok(());
+            }
             let ratio = fig_target_aspect_ratio(Some(value)).ok_or(())?;
             out.insert("targetAspectRatio".into(), fig_target_aspect_ratio_json(ratio));
             Ok(())

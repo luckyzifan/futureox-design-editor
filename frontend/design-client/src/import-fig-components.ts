@@ -606,6 +606,28 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
         }
         else if(key==='proportionsConstrained' && typeof value==='boolean') fields.constrainProportions=value
         else if(key==='proportionsConstrained') warnings?.add('FIG 实例覆盖 proportionsConstrained 暂不能执行，其余覆盖已保留')
+        else if(key==='targetAspectRatio') {
+          if (
+            value === null ||
+            (typeof value === 'object' && !Array.isArray(value) && (
+              Object.keys(value as Record<string, unknown>).length === 0 ||
+              (Object.keys(value as Record<string, unknown>).length === 1 && (value as Record<string, unknown>).value === null)
+            ))
+          ) {
+            fields.targetAspectRatio = null
+          } else {
+            const vec = Array.isArray(value)
+              ? value.length === 2 ? { x: value[0], y: value[1] } : null
+              : ((value as Record<string, unknown>)?.value ?? value)
+            const rx = (vec as Record<string, unknown> | null)?.x
+            const ry = (vec as Record<string, unknown> | null)?.y
+            if (typeof rx === 'number' && typeof ry === 'number' && Number.isFinite(rx) && Number.isFinite(ry) && rx > 0 && ry > 0) {
+              fields.targetAspectRatio = [rx, ry]
+            } else {
+              warnings?.add('FIG 实例覆盖 targetAspectRatio 暂不能执行，其余覆盖已保留')
+            }
+          }
+        }
         else if(key==='textData') fields.text=(value as any)?.characters??''
         else if(key==='fillPaints') {
           // An empty source address is an instance-root override. It has
