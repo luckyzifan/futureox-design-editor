@@ -1400,6 +1400,10 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   function wrapLayer(node) {
     if (!node) return null
     if (node.type === 'PAGE') return wrapPage(node)
+    const readLocalTextStyle = function () {
+      if (node.type !== 'TEXT') return undefined
+      return host('readSketchTextSharedStyle', { id: node.id }) || undefined
+    }
     const layer = {
       _figmaNode: node,
       get id() { return node.id },
@@ -1447,6 +1451,11 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       set frame(v) { applyFrame(node, v) },
       get style() { return makeStyleProxy(node) },
       set style(v) { applyStyleObject(node, v) },
+      get sharedStyleId() { return readLocalTextStyle()?.id },
+      get sharedStyle() {
+        const info = readLocalTextStyle()
+        return info ? Object.freeze(info) : undefined
+      },
       get sketchObject() { return makeLayerSketchObject(node) },
       get parent() { return node.parent ? wrapLayer(node.parent) : null },
       set parent(p) {
