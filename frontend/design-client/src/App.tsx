@@ -1596,10 +1596,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else { setFigmaDevMode(false); setPropertiesTab(tab) }
       return true
     }
+    const showLibrariesPanel = () => {
+      if (panelShortcutBlocked()) return false
+      setMenu(false)
+      openLibraries()
+      return true
+    }
     const panelCommands: Readonly<Record<string, () => boolean>> = {
       '1': () => showLeftPanel('layers'),
       '2': () => showLeftPanel('assets'),
-      '3': () => showLeftPanel('assets'),
+      '3': () => showLibrariesPanel(),
       '8': () => showRightPanel('design'),
       '9': () => showRightPanel('prototype'),
       '0': () => showRightPanel('inspect'),
@@ -1609,7 +1615,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       'minimize-ui': () => toggleUi(),
       'show-layers-panel': () => showLeftPanel('layers'),
       'show-assets-panel': () => showLeftPanel('assets'),
-      'show-libraries-panel': () => showLeftPanel('assets'),
+      'show-libraries-panel': () => showLibrariesPanel(),
       'show-design-panel': () => showRightPanel('design'),
       'show-prototype-panel': () => showRightPanel('prototype'),
       'show-inspect-panel': () => showRightPanel('inspect'),
@@ -1656,7 +1662,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       window.removeEventListener('keydown', onKey, true)
       registerChromeCommands(undefined)
     }
-  }, [uiMode, editor, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale])
+  }, [uiMode, editor, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale, openLibraries])
   useEffect(() => {
     // Shift+Space previews beside the canvas. Option-Command-Return presents.
     if (uiMode !== 'figma' || showHome || !ready || largeDocument) return
@@ -2659,8 +2665,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         e.preventDefault(); command('new')
       } else if (uiMode === 'figma' && desktopSession?.supportsWorkspace && key === 't' && !e.shiftKey) {
         e.preventDefault(); openFigmaNewTab()
-      } else if (uiMode !== 'sketch' && key === 'p' && !e.shiftKey && !showHome) {
-        e.preventDefault(); setMenu(false); setPrintDialogMode('print')
+      } else if (key === 'p' && !e.shiftKey && !showHome) {
+        e.preventDefault(); setMenu(false)
+        if (uiMode === 'sketch') {
+          if (canUseSketchSelectionCommand() && sketchPreviewStart(editor.state.doc, editor.state.page, editor.state.selection[0]) &&
+              commitPendingEdits(editor)) requestSketchPreview()
+        } else setPrintDialogMode('print')
       }
     }
     const allAssetsShortcut = (event: KeyboardEvent) => {
@@ -2762,7 +2772,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       })().catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
     })
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.() }
-  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale])
+  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale, requestSketchPreview])
   async function handlePendingImport(payload: Exclude<DesktopPendingFile, import('./desktop').DesktopFile>) {
     return handleDelegatedNativeOpen(payload)
   }
