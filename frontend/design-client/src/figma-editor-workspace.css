@@ -1965,6 +1965,9 @@
 .figma-effects-menu > button {
   display: flex;
   align-items: center;
+  /* Start-aligned like every other menu; flex items ignore text-align, so the
+     main axis alignment is pinned too (#4718). */
+  justify-content: flex-start;
   width: 100%;
   height: 28px;
   padding: 0 8px;
@@ -2519,4 +2522,30 @@
   border: 0;
   border-top: 1px solid var(--workspace-border, #e6e6e6);
   margin: 0;
+}
+
+/* #4718: the effect card title truncated long English names ("Background …").
+   Wrap the trigger caption so the whole effect name stays readable; the short
+   zh labels keep their single line. */
+.editor-shell[data-ui-mode="figma"] .inspector .blur-settings-trigger span {
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.25;
+}
+
+/* #4718 #4730: the full English paragraph labels are wider than their scrub
+   cell (162-176px vs 137px in Figma, 165-176px vs 159px in Sketch) and painted
+   over the input. Both layouts share this panel, so let them wrap in either. */
+.editor-shell .figma-type-advanced .number-field > .number-scrub {
+  white-space: normal;
+  line-height: 1.3;
+}
+
+/* #4718: the dashes and dash-offset inputs melted into the advanced body's
+   field background with no visible edge; give them the inspector input border. */
+.figma-stroke-advanced-body > input,
+.figma-stroke-advanced-body > .number-field {
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  background: var(--workspace-panel);
 }

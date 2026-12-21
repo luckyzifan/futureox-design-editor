@@ -1552,7 +1552,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             )
             const advancedStrokeBody = <>
               <div className="field-grid stroke-advanced-fields">
-                <AppSelect<Stroke['cap']>
+                {/* Visible captions: the two bare dropdowns read as duplicated
+                    "Round ▾" without their Cap/Join roles (#4718). */}
+                <label>{tr("端点")}<AppSelect<Stroke['cap']>
                   ariaLabel={tr("端点")}
                   value={st.cap}
                   options={[
@@ -1563,8 +1565,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   onChange={(cap) => update((n) => {
                     if (n.strokes[i]) n.strokes[i].cap = cap
                   })}
-                />
-                <AppSelect<Stroke['join']>
+                /></label>
+                <label>{tr("连接")}<AppSelect<Stroke['join']>
                   ariaLabel={tr("连接")}
                   value={st.join}
                   options={[
@@ -1575,7 +1577,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   onChange={(join) => update((n) => {
                     if (n.strokes[i]) n.strokes[i].join = join
                   })}
-                />
+                /></label>
                 {st.join === 'miter' && (
                   <label className="number-field">
                     <span className="number-scrub static" aria-hidden="true">{locale === 'en' ? 'Miter' : '尖角'}</span>
