@@ -847,7 +847,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     return () => observer.disconnect()
   }, [findOpen])
   const [requestPageName, pageNameDialog] = usePageNameDialog()
-  async function renameIntendedPage(pageId: string) {
+  const renameIntendedPage = useCallback(async (pageId: string) => {
     if (devMode) return
     const session = editor.sessionGeneration, documentId = editor.state.doc.id, currentPage = editor.state.page
     const target = editor.state.doc.pages.find((page) => page.id === pageId)
@@ -877,7 +877,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         intended.name = name.trim()
       })
     } finally { unsubscribe() }
-  }
+  }, [devMode, editor, renderSession, requestPageName, s.doc.id])
   const renameIntendedPageRef = useRef(renameIntendedPage)
   renameIntendedPageRef.current = renameIntendedPage
   const onRenamePage = useCallback((pageId: string) => renameIntendedPageRef.current(pageId), [])

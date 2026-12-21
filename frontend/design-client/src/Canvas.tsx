@@ -1,6 +1,7 @@
 import type { CanvasProps } from './canvas-props'
 import { prototypeCanvasInteractions, removePrototypeCanvasAction } from './prototype'
 import { useLazyRef } from './use-lazy-ref'
+import { isLiveAnimationActive } from './live-animation-preview'
 import { isEffectivelyLocked } from './layer-lock'
 import { blurStopOffset } from './blur-settings'
 import { documentNodeCount as countDocumentNodes } from './document-node-count'
@@ -3808,7 +3809,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // Sample stretch ink on the fitted guide while the pointer is down.
       // Tape's noise effect and managed pixels still need the kernel.
       const localPreview = !s.doc.colorManagement && !s.pixelPreview && !outlines && !animation &&
-        tool !== 'washi-tape'
+        !isLiveAnimationActive(editor) && tool !== 'washi-tape'
       pencil.current = {
         actionToken: actionTrace.begin(CanvasAction.create, ActionSource.pointer, { routeSupported: true, geometrySupported: false }),
         actionRevision: s.version, input, map, id: uid(), settings, tool, uiMode, localPreview,
@@ -6730,7 +6731,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         grid={state.grid && !hidePanChrome && uiMode !== 'sketch'}
         checkerboard={state.checkerboard}
         pixelPreview={state.pixelPreview}
-        animation={animation}
+        animation={animation} animationSource={editor}
       />)}
       {selectedMaterialBox && (openingSource||nativeSource) && <div aria-hidden="true" className="source-selected-material" style={{
         position:'absolute',pointerEvents:'none',boxSizing:'border-box',zIndex:3,outline:`1px solid ${selectionColor}`,
