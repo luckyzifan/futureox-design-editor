@@ -5447,15 +5447,11 @@ export class Editor {
     this.cameraListeners.clear()
     this.editListeners.clear()
     this.layerDisclosureListeners.clear()
-    this.liveRotation = null
-    this.liveRotationListeners.clear()
-    this.liveGeometry = null
-    this.liveGeometryListeners.clear()
-    this.liveArrangement = null
-    this.liveArrangementListeners.clear()
-    this.selectionPivot = null
-    this.selectionPivotListeners.clear()
-    this.revealRequest = null
-    this.revealListeners.clear()
+    this.liveRotation = null; this.liveRotationListeners.clear()
+    this.liveGeometry = null; this.liveGeometryListeners.clear()
+    this.liveArrangement = null; this.liveArrangementListeners.clear()
+    this.liveBlur = null; this.liveBlurListeners.clear()
+    this.selectionPivot = null; this.selectionPivotListeners.clear()
+    this.revealRequest = null; this.revealListeners.clear()
   }
 }
