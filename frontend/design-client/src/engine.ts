@@ -2657,7 +2657,7 @@ export class Editor {
       excludedMask.set(id, result)
       return result
     }
-    let hovered: SceneEntry | undefined, hoverOwner: string | undefined
+    let hovered: SceneEntry | undefined, hoverOwner: string | undefined, frameFallback: SceneEntry | undefined
     const owner = (entry: SceneEntry) => entry.ancestors.find(id => d.nodes[id].kind === 'frame') ||
       (d.nodes[entry.id].kind === 'frame' ? entry.id :
         entry.ancestors.find(id => d.nodes[id].kind === 'section') || entry.ancestors[0] || entry.id)
@@ -2687,22 +2687,19 @@ export class Editor {
         if (ancestor && rendered.nodes[ancestor]) continue
       }
       let onTarget = kernelHitWorld(n, p, e.matrix, viewZoom)
-      if (!onTarget && shallowMaskGroup && n.mask &&
-          (n.opacity <= 0 || isEmptyLeafAlphaMask(n))) {
-        // An unlocked empty-alpha mask has no visible fill/stroke to hit, yet
-        // its mask group must stay reselectable from the canvas after a
-        // deselection. Fall back to its oriented box, keeping locked fixtures
-        // and mask-chain layers on their existing contracts.
-        onTarget = pointInContours(p, [boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
-          .map(point => apply(e.matrix, point))])
+      const localBoxHit = () => pointInContours(p, [boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(e.matrix, point))])
+      if (!onTarget && n.kind === 'frame' && !n.fills.some(paint => paint.visible) && !n.strokes.some(stroke => stroke.visible) && !n.network && !n.vectorGeometry && n.radii.every(radius => radius === 0) && n.smoothing === 0 && localBoxHit()) {
+        frameFallback ??= e
+        continue
       }
+      if (!onTarget && shallowMaskGroup && n.mask && (n.opacity <= 0 || isEmptyLeafAlphaMask(n))) onTarget = localBoxHit()
       if (!onTarget) continue
       if (priority === 'smallest') { hovered = e; hoverOwner ??= owner(e); continue }
       if (deep) return repeatSourceId(d, e.id)
       const candidate = shallowSelectionHit(d, this.state.selection, e.id, [...e.ancestors, e.id], parents)
       return repeatSourceId(d, live(candidate) ? candidate : e.id)
     }
-    return hovered ? repeatSourceId(d, hovered.id) : null
+    return hovered ? repeatSourceId(d, hovered.id) : frameFallback ? repeatSourceId(d, frameFallback.id) : null
   }
   add(
     kind: Kind,

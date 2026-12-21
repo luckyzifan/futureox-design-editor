@@ -298,19 +298,33 @@ test('set-tool-type: FigJam alias actually draws a text node, cancels then commi
   const n = editor.state.doc.nodes[ids[0]]; expect(n.kind).toBe('text'); expect(n.transform.slice(4)).toEqual([100, 100]); expect(n.width).toBeCloseTo(80, 8); expect(n.height).toBeCloseTo(60, 8)
   await history(before)
 })
-async function lasso() {
-  await act(async () => pointer('pointerdown', 80, 80))
-  for (const [x,y] of [[170,80],[170,170],[80,170]]) await act(async () => pointer('pointermove', x, y))
-  await act(async () => pointer('pointerup', 80, 80))
+async function lasso(points: [number, number][] = [[80, 80], [170, 80], [170, 170], [80, 170]]) {
+  await act(async () => pointer('pointerdown', points[0][0], points[0][1]))
+  for (const [x, y] of points.slice(1)) await act(async () => pointer('pointermove', x, y))
+  await act(async () => pointer('pointerup', points[0][0], points[0][1]))
 }
-test('set-tool-vector-lasso: actual polygon selects eligible root centers without document/history', async () => {
+test('set-tool-vector-lasso: actual polygon selects eligible layers without document/history', async () => {
   const a = node('rectangle', 100, 100, 40, 40), outside = node('rectangle', 300, 100, 40, 40), locked = node('rectangle', 110, 110, 20, 20); locked.locked = true
   await render([a, outside, locked]); const before = editor.state.doc
   await activate('set-tool-vector-lasso'); await cancelDrag(80, 80, 170, 80); unchanged(before); expect(editor.state.selection).toEqual([])
   await lasso(); expect(editor.state.selection).toEqual([a.id]); unchanged(before)
 })
-test('set-tool-vector-lasso: selected path uses vertex selection instead of root selection and leaves history untouched', async () => {
-  const n = diagonal(); await render([n]); await act(async () => editor.select([n.id])); const before = editor.state.doc, network = editableNetwork(before.nodes[n.id])
+test('set-tool-vector-lasso: a selected shape does not hijack the lasso into vertex editing', async () => {
+  const n = diagonal(); await render([n]); await act(async () => editor.select([n.id])); const before = editor.state.doc
   await activate('set-tool-vector-lasso'); await lasso()
-  expect(editor.state.tool).toBe('vector'); expect(editor.state.selection).toEqual([n.id]); expect(editor.state.editingVertices).toEqual([network.vertices[0].id]); unchanged(before)
+  expect(editor.state.tool).toBe('vector-lasso'); expect(editor.state.selection).toEqual([n.id])
+  expect(editor.state.editingVertices ?? []).toEqual([]); unchanged(before)
+})
+test('set-tool-vector-lasso: nested and clipped layers follow visible geometry instead of root centers', async () => {
+  const frame = node('frame', 0, 0, 200, 200), nested = node('rectangle', 20, 120, 20, 20), hiddenOverflow = node('rectangle', 260, 20, 40, 40)
+  frame.clip = true; frame.children = [nested.id, hiddenOverflow.id]
+  await render([frame, nested, hiddenOverflow], [frame.id]); const before = editor.state.doc
+  await activate('set-tool-vector-lasso')
+  await lasso([[250, 10], [320, 10], [320, 80], [250, 80]])
+  expect(editor.state.selection).toEqual([])
+  await lasso([[10, 10], [80, 10], [80, 50], [10, 50]])
+  expect(editor.state.selection).toEqual([frame.id])
+  await lasso([[10, 110], [50, 110], [50, 150], [10, 150]])
+  expect(editor.state.selection).toEqual([nested.id])
+  unchanged(before)
 })

@@ -160,7 +160,7 @@ import { selectAllVectorAnchors } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
 import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, dragBezierHandle, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
 
-import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
+import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit, frameTitleTargetId } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { clampRotationHintPosition, formatRotationHint, mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
@@ -1839,8 +1839,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           const world = screenToWorld(displayedSnapshot.view, point)
           let hit = displayedHoverHit(world, measureKeys.deep || (devInspect && state.tool === 'select'))
           if (!hit && typeof document !== 'undefined') {
-            const titleEl = document.elementFromPoint?.(client.x, client.y)?.closest('[data-frame-title]')
-            hit = frameTitleHit(state.doc, state.page, titleEl?.getAttribute('data-frame-title')) ?? null
+            const titleEl = document.elementFromPoint?.(client.x, client.y) ?? null
+            hit = frameTitleHit(state.doc, state.page, frameTitleTargetId(titleEl)) ?? null
           }
           const handle = selectedHandleHover(world)
           if (handle) return handle
@@ -3915,7 +3915,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (s.tool === 'marquee') {
         const pick = getDisplayedIndex()
         if (!pick) return
-        const title = frameTitleHit(s.doc, s.page, target.closest('[data-frame-title]')?.getAttribute('data-frame-title'))
+        const title = frameTitleHit(s.doc, s.page, frameTitleTargetId(target))
         const hit = title ?? displayedHit(p, true)
         editor.select(sketchMarqueeClick(s.doc, s.page, s.selection, hit, pick, e.shiftKey, editor.parentMap(s.doc)))
         if (editor.state.doc !== s.doc || editor.state.page !== s.page) return
@@ -3933,7 +3933,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       setRubber({ ...p, width: 0, height: 0 })
     } else if (!kind && !moveFromAnywhere) {
       const titleId = ['select','multiselect','scale'].includes(s.tool)
-        ? target.closest('[data-frame-title]')?.getAttribute('data-frame-title') : null
+        ? frameTitleTargetId(target) : null
       const title = frameTitleHit(s.doc,s.page,titleId)
       if(titleId&&!title){host.current?.releasePointerCapture(e.pointerId);return}
       frameTitleHitId = title ?? undefined
@@ -4653,9 +4653,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const pointerScreen = screenPoint(e)
     // Frame titles are authored chrome, not node geometry; hit the owning
     // frame directly so the title lights up and the hover outline tracks it.
-    const titleEl = typeof Element !== 'undefined' && e.target instanceof Element ? e.target.closest('[data-frame-title]') : null
-    if (titleEl && !drag.current && !pencil.current && !pendingSourceDrag.current && !utility.active()) {
-      const title = frameTitleHit(state.doc, state.page, titleEl.getAttribute('data-frame-title'))
+    const titleId = typeof Element !== 'undefined' && e.target instanceof Element ? frameTitleTargetId(e.target) : null
+    if (titleId && !drag.current && !pencil.current && !pendingSourceDrag.current && !utility.active()) {
+      const title = frameTitleHit(state.doc, state.page, titleId)
       if (title) {
         hoverPoint.current = { x: e.clientX, y: e.clientY }
         editor.pointerScreen = pointerScreen
@@ -6328,7 +6328,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (!devInspect && e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
             ['select', 'multiselect', 'scale'].includes(editor.state.tool) && !space.current && !penRef.current &&
             !drag.current && !editor.interactionActive && !editor.state.busy && host.current?.contains(e.target as Node)) {
-          const directTitleId = typeof Element !== 'undefined' && e.target instanceof Element ? e.target.closest('[data-frame-title]')?.getAttribute('data-frame-title') : null
+          const directTitleId = typeof Element !== 'undefined' && e.target instanceof Element ? frameTitleTargetId(e.target) ?? e.target.closest('[data-frame-title]')?.getAttribute('data-frame-title') : null
           const pt = screenPoint(e)
           const tapTitleId = tTap?.paired && tTap.session === editor.sessionGeneration && tTap.page === editor.state.page &&
             tTap.revision === editor.state.version && Math.abs(tTap.screen.x - pt.x) < 4 && Math.abs(tTap.screen.y - pt.y) < 4
@@ -6590,7 +6590,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           editor={editor}
           matrix={multiply(
             [displayView.zoom, 0, 0, displayView.zoom, displayView.x, displayView.y],
-            worldMatrix(state.doc, textEdit),
+            worldMatrix(renderedDocument, textEdit),
           )}
           onClose={(restoreCanvasFocus = false) => {
             // Pending commits and external blur must not steal another field's
