@@ -1,5 +1,6 @@
 import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-data-contract'
 import { graphemeBoundaryChecker } from './intl-text'
+import { validOpenTypeFeature } from './opentype-features'
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { immutableDocument } from './immutable-document'
@@ -968,7 +969,7 @@ export const effect = (kind: Effect['kind']): Effect => ({
   spread: 0,
   color: '#172033',
   opacity: kind === 'noise' ? 0.2 : kind === 'glass' ? 0.5 : 0.25,
-  amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : 0.65,
+  amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : kind === 'noise' ? 0.5 : 0.65,
   ...(kind === 'zoom-blur' ? {zoomBlur:{amount:10,center:[0.5,0.5] as [number,number]},radius:0,amount:0,opacity:1} : {}),
   ...(kind === 'motion-blur' ? {motionAngle:0} : {}),
   ...(kind === 'color-controls' ? { colorControls: defaultColorControls(), radius: 0, amount: 0, opacity: 1 } : {}),
@@ -1612,7 +1613,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         !Array.isArray(style.fallbacks) ||
         style.fallbacks.length > 16 ||
         (style.variations !== undefined && !validRangeAxes(style.variations)) ||
-        (style.features !== undefined && (!Array.isArray(style.features) || style.features.length > 16 || style.features.some(f => typeof f !== 'string' || !/^-?[a-z0-9]{4}(?:=[01])?$/.test(f)))) ||
+        (style.features !== undefined && (!Array.isArray(style.features) || style.features.length > 16 || style.features.some(f => !validOpenTypeFeature(f)))) ||
         [style.fontId, ...style.fallbacks].some(
           (id) =>
             typeof id !== 'string' ||
@@ -1638,7 +1639,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (run.fontSize !== undefined && !finite(run.fontSize, 1, 4096)) ||
           (run.weight !== undefined && !finite(run.weight, 1, 1000)) ||
           (run.variations !== undefined && (d.schemaVersion < 38 || !validRangeAxes(run.variations))) ||
-          (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => typeof f !== 'string' || f.length > 32 || !/^[+-]?[A-Za-z0-9]{4}(?:\[\d*(?:[:;]\d*)?\])?(?:=(?:\d+|on|off))?$/.test(f)))) ||
+          (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => !validOpenTypeFeature(f)))) ||
           (run.color != null && !color.test(run.color)) ||
           (run.link != null && (typeof run.link !== 'string' || !wellFormed(run.link) || run.link.length > 4096 || /[\u0000-\u001f\u007f]/.test(run.link) || !/^(?:https?:\/\/|mailto:)/.test(run.link))) ||
           (run.letterSpacing !== undefined && !finite(run.letterSpacing, -1000, 1000)) ||
@@ -1872,6 +1873,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
               finite(e.glass.depth, 0, 1000) &&
               (e.glass.splay === undefined || finite(e.glass.splay, 0, 1)) &&
               (e.glass.bevelSize === undefined || finite(e.glass.bevelSize, 0.001, 1000)) &&
+              (e.glass.material === undefined || ['clear', 'tinted', 'custom'].includes(e.glass.material)) &&
+              (e.glass.tintColor === undefined || color.test(e.glass.tintColor)) &&
               finite(e.glass.lightAngle, -1e7, 1e7) &&
               [e.glass.refraction, e.glass.dispersion, e.glass.lightIntensity].every((v) =>
                 finite(v, 0, 1),
@@ -1984,7 +1987,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         !finite(z.maxHeight, z.minHeight) ||
         typeof z.absolute !== 'boolean' ||
         (z.alignSelf !== null && !['start', 'center', 'end', 'stretch'].includes(z.alignSelf)) ||
-        (z.justifySelf !== undefined && z.justifySelf !== null && !['start', 'center', 'end', 'stretch'].includes(z.justifySelf)) ||
+        (z.justifySelf !== undefined && z.justifySelf !== null &&
+          (d.schemaVersion < 38 || !['start', 'center', 'end', 'stretch'].includes(z.justifySelf))) ||
         ![z.rowSpan, z.columnSpan].every((v) => Number.isInteger(v) && finite(v, 1, 64)) ||
         (z.columnStart !== undefined && (d.schemaVersion < 38 || !Number.isInteger(z.columnStart) || !finite(z.columnStart, 1, 64))) ||
         (z.rowStart !== undefined && (d.schemaVersion < 38 || !Number.isInteger(z.rowStart) || !finite(z.rowStart, 1, 256)))

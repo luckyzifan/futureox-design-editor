@@ -193,9 +193,10 @@ function requiredText(value, max) {
   return text
 }
 
-function uiPath(value) {
+// A single Figma UI can be a compiled script supplied to __html__ as text.
+function uiPath(value, allowScript = false) {
   const file = pluginRelativeParts(value).join('/')
-  if (!file.endsWith('.html')) throw new Error('Invalid plugin UI file')
+  if (!file.endsWith('.html') && !(allowScript && file.endsWith('.js'))) throw new Error('Invalid plugin UI file')
   return file
 }
 
@@ -277,7 +278,7 @@ export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.jso
   if (value.api !== '1.0.0') throw new Error('Invalid plugin manifest')
   const main = pluginRelativeParts(value.main, true).join('/')
   const uiFiles = namedUiFiles(value.ui)
-  const ui = uiFiles ? uiFiles.main : value.ui === undefined ? undefined : uiPath(value.ui)
+  const ui = uiFiles ? uiFiles.main : value.ui === undefined ? undefined : uiPath(value.ui, true)
   const editorType = value.editorType === undefined ? ['figma'] : value.editorType
   // Figma accepts figma, figjam, dev, slides and buzz. A FigJam+Dev manifest is
   // invalid. Enabling a manifest is not the same as running it: the editor has no

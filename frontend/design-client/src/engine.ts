@@ -10,8 +10,10 @@ import { PreviewLayout } from './kernel/preview-layout'
 import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './kernel/translation-preview'
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { selectionErrorNotice } from './selection-error-messages'
-import { prepareBooleanCreate, applyBooleanCreate } from './commands/boolean-command'
-import { applyDuplication, prepareDuplication, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
+import { prepareBooleanCreate, applyBooleanCreate, booleanOperationLabel } from './commands/boolean-command'
+import { flattenEditableNetworks, flattenMixedOperands } from './commands/flatten-command'
+import { pastePlacementOffset } from './paste-placement'
+import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
 import { sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
@@ -22,6 +24,7 @@ import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { SelectionCommandError, containerContentBounds, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { frameCropPatches } from './selection-properties'
+import { restoreCanvasDropSizing } from './layout-sizing'
 import { uprightTransformPatches } from './text-transform'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
@@ -40,6 +43,7 @@ import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
 import { syncCodeBlockHeight } from './board-tools'
 import { applyIslandLayout, layoutFlowIsland, sameChildOrder } from './layout-reorder-island'
+import { gridDragPreview } from './layout-grid-drag'
 import { sameLiveRotation, type LiveRotation } from './rotation-field'
 import { sameLiveBlur, type LiveBlur } from './live-blur'
 import { sameSelectionPivot, type SelectionPivot } from './selection-pivot'
@@ -55,7 +59,7 @@ import {
   blank, container, copyName, defaultLayout, defaultSizing, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
   hasAnimatedSpatialPose, hasImageAdjusts, hasLayerExports, hasLocalTools, hasLocalVariableModes, hasPatternTiles, hasRulerGuides, hasSchema12FrameProperties,
   hasSchema17Features, hasSchema18Features, hasSchema19Features, hasSchema20Features, hasSchema21Features, hasSchema22Features,
-  hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node, paint,
+  hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node,
   PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validateDocument,
   validateMovedStructure, validateStructure,
 } from './model'
@@ -63,7 +67,7 @@ import { canActivatePage, canDeletePage, firstRealPageId, pageCountWithoutDivide
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
 import { prepareSelectionScaleBake } from './selection-scale'
-import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
+import { autoLayoutInsertionParent, canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { appendDocument } from './append-document'
@@ -106,7 +110,6 @@ import {
   type ParentMap,
   contains,
   pointInContours,
-  strokeWalks,
 } from './geometry'
 import { pathNetwork } from './path-network'
 import {
@@ -343,7 +346,7 @@ export type CommittedEditReceipt = Readonly<{
 type PointSelection = Pick<EditorState, 'editingVertex' | 'editingVertices'>
 type PointEditHistory = { layer: string; before: PointSelection; after: PointSelection; splitLayers?: string[] }
 type History = { doc: DesignDocument; page: string; selection: string[]; label: string
-  undoSelection?: string[]; pointEdit?: PointEditHistory; afterPage?: string; afterSelection?: string[] }
+  undoSelection?: string[]; pointEdit?: PointEditHistory; afterPage?: string; afterSelection?: string[]; created?: string[] }
 type HistoryEntry = Omit<History, 'doc'>
 type CanvasMoveIntent = {
   ids: string[]
@@ -1302,13 +1305,14 @@ export class Editor {
     if (!amend || result.undoDepth > this.undoStack.length) this.undoStack.push({
       page: previous ? previous.page : h.page, selection: previous ? [...previous.selection] : h.undoSelection ?? h.selection,
       label: previous ? previous.label : h.label, pointEdit: previous ? previous.pointEdit : h.pointEdit,
-      afterPage: this.state.page, afterSelection: [...this.state.selection] })
+      afterPage: this.state.page, afterSelection: [...this.state.selection],
+      created: previous ? previous.created : h.created })
     this.undoStack = result.undoDepth ? this.undoStack.slice(-result.undoDepth) : []
     this.redoStack = []
     const repeat = this.repeatedDuplicate
-    this.repeatedDuplicate = repeat && repeat.document === h.doc && repeat.session === this.sessionGeneration &&
-      repeat.revision === this.state.version && canContinueDuplication(h.doc, result.document, repeat)
-      ? { ...repeat, document: result.document, revision: this.state.version + 1 } : null
+    const continued = repeat && repeat.document === h.doc && repeat.session === this.sessionGeneration && repeat.revision === this.state.version
+      ? continueDuplication(h.doc, result.document, repeat) : null
+    this.repeatedDuplicate = repeat && continued ? { ...repeat, ...continued, document: result.document, revision: this.state.version + 1 } : null
     return result
   }
   /** Scene queries are synchronous. Reject an invalid spatial publication
@@ -1652,13 +1656,15 @@ export class Editor {
         this.set({ doc: resolved, selection: selection ?? this.state.selection.filter(id => !!resolved.nodes[id]), message: label })
         return { status: 'preview' as const, revision: this.state.version }
       }
+      const committedSelection = selection ?? this.state.selection.filter((id) => !!resolved.nodes[id])
+      const created = committedSelection.filter(id => !before.doc.nodes[id] && !!resolved.nodes[id])
+      if (created.length) before.created = created
       const committed = this.push(before, resolved, source, amendLast)
       if (!committed) { this.lastChangeOutcome = 'unchanged'; finish('unchanged'); return { status: 'unchanged' as const, revision: this.state.version } }
       this.lastChangeOutcome = 'committed'
       const editIdentity = { documentId: committed.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
       const committedPage = this.state.page
       const result = { status: 'committed' as const, revision: editIdentity.revision }
-      const committedSelection = selection ?? this.state.selection.filter((id) => !!committed.document.nodes[id])
       const entry = this.undoStack.at(-1)
       if (entry) { entry.afterPage = committedPage; entry.afterSelection = [...committedSelection] }
       const receipt = Object.freeze({ ...editIdentity, document: committed.document, pageId: committedPage,
@@ -2241,12 +2247,8 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
-  /** Roll back only the exact latest uncommitted turn entry issued by `receipt`. */
-  rollbackCommittedEdit(receipt: CommittedEditReceipt): boolean {
-    const latest = this.undoStack.at(-1)
-    if (!latest || !this.historyCore || this.amendableHistoryEntries.get(receipt) !== latest ||
-      receipt.document !== this.state.doc || receipt.session !== this.sessionGeneration ||
-      receipt.revision !== this.state.version) return false
+  private rollbackHistoryEntry(latest: HistoryEntry): boolean {
+    if (!this.historyCore) return false
     const rolled = this.historyCore.rollbackLast(this.historyCore.revision)
     if (!rolled) return false
     this.undoStack.pop(); this.redoStack = []; this.repeatedDuplicate = null
@@ -2260,6 +2262,21 @@ export class Editor {
     this.publishEdit('undo', latest.label, 'user', editIdentity)
     if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
     return true
+  }
+  /** Roll back only the exact latest uncommitted turn entry issued by `receipt`. */
+  rollbackCommittedEdit(receipt: CommittedEditReceipt): boolean {
+    const latest = this.undoStack.at(-1)
+    if (!latest || !this.historyCore || this.amendableHistoryEntries.get(receipt) !== latest ||
+      receipt.document !== this.state.doc || receipt.session !== this.sessionGeneration ||
+      receipt.revision !== this.state.version) return false
+    return this.rollbackHistoryEntry(latest)
+  }
+  /** Cancel an untouched newly created layer without recording a delete step. */
+  rollbackCreatedLayer(id: string): boolean {
+    const latest = this.undoStack.at(-1), node = this.state.doc.nodes[id]
+    if (!latest || !this.historyCore || !latest.created?.includes(id) || !node ||
+        node.kind !== 'text' || node.text.trim() !== '') return false
+    return this.rollbackHistoryEntry(latest)
   }
   redo(source: EditorEditEvent['source'] = 'user') {
     this.clearTransientPreview()
@@ -2401,9 +2418,9 @@ export class Editor {
       this.redoStack = cachedHistory.redo
       this.historyCore = cachedHistory.core
     } else {
+      if (!restoreHistory) { const stale = this.tabHistories.get(doc.id); if (stale) { this.tabHistories.delete(doc.id); if (stale.core !== this.historyCore) stale.core.free() } }
       if (this.historyCore && this.historyCore !== cachedCore) this.historyCore.free()
-      this.undoStack = []
-      this.redoStack = []
+      this.undoStack = []; this.redoStack = []
       this.historyCore = null
     }
     this.transaction = null
@@ -2640,7 +2657,7 @@ export class Editor {
       excludedMask.set(id, result)
       return result
     }
-    let hovered: SceneEntry | undefined, hoverOwner: string | undefined
+    let hovered: SceneEntry | undefined, hoverOwner: string | undefined, frameFallback: SceneEntry | undefined
     const owner = (entry: SceneEntry) => entry.ancestors.find(id => d.nodes[id].kind === 'frame') ||
       (d.nodes[entry.id].kind === 'frame' ? entry.id :
         entry.ancestors.find(id => d.nodes[id].kind === 'section') || entry.ancestors[0] || entry.id)
@@ -2670,22 +2687,19 @@ export class Editor {
         if (ancestor && rendered.nodes[ancestor]) continue
       }
       let onTarget = kernelHitWorld(n, p, e.matrix, viewZoom)
-      if (!onTarget && shallowMaskGroup && n.mask &&
-          (n.opacity <= 0 || isEmptyLeafAlphaMask(n))) {
-        // An unlocked empty-alpha mask has no visible fill/stroke to hit, yet
-        // its mask group must stay reselectable from the canvas after a
-        // deselection. Fall back to its oriented box, keeping locked fixtures
-        // and mask-chain layers on their existing contracts.
-        onTarget = pointInContours(p, [boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
-          .map(point => apply(e.matrix, point))])
+      const localBoxHit = () => pointInContours(p, [boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(e.matrix, point))])
+      if (!onTarget && n.kind === 'frame' && !n.fills.some(paint => paint.visible) && !n.strokes.some(stroke => stroke.visible) && !n.network && !n.vectorGeometry && n.radii.every(radius => radius === 0) && n.smoothing === 0 && localBoxHit()) {
+        frameFallback ??= e
+        continue
       }
+      if (!onTarget && shallowMaskGroup && n.mask && (n.opacity <= 0 || isEmptyLeafAlphaMask(n))) onTarget = localBoxHit()
       if (!onTarget) continue
       if (priority === 'smallest') { hovered = e; hoverOwner ??= owner(e); continue }
       if (deep) return repeatSourceId(d, e.id)
       const candidate = shallowSelectionHit(d, this.state.selection, e.id, [...e.ancestors, e.id], parents)
       return repeatSourceId(d, live(candidate) ? candidate : e.id)
     }
-    return hovered ? repeatSourceId(d, hovered.id) : null
+    return hovered ? repeatSourceId(d, hovered.id) : frameFallback ? repeatSourceId(d, frameFallback.id) : null
   }
   add(
     kind: Kind,
@@ -2744,7 +2758,7 @@ export class Editor {
     }
     return this.change(label, doc => {
       const target = doc.nodes[id]
-      if (target.kind !== 'vector') Object.assign(target, pointNetworkPatch(target, network))
+      if (target.kind !== 'vector' || target.vectorGeometry) Object.assign(target, pointNetworkPatch(target, network))
       else target.network = network
       after?.(doc, target)
     },
@@ -3052,25 +3066,24 @@ export class Editor {
   }
   previewLayoutOrder(id: string, point: Point): boolean {
     const base = this.transaction?.previewBase || this.transaction?.doc || this.state.doc,
-      // This is the published immutable gesture baseline, not the mutable
-      // candidate constructed below. Reuse its existing topology index.
-      parents = this.parentMap(base),
-      parent = parents.get(id),
-      // The children order must come from the live preview, not the gesture
-      // baseline: reading the baseline made "drag past, then drag back" compare
-      // equal to the starting order and stop updating the preview forever.
-      p = this.state.doc.nodes[parent || ''] ?? base.nodes[parent || ''],
-      n = base.nodes[id]
+      parents = this.parentMap(base), parent = parents.get(id),
+      // Flow order comes from the live preview so dragging back still updates.
+      p = this.state.doc.nodes[parent || ''] ?? base.nodes[parent || ''], n = base.nodes[id]
     if (!p?.layout || p.layout.mode === 'none' || n.sizing?.absolute) return false
     const cursor = apply(inverse(worldMatrix(base, p.id, parents)), point),
       axis = p.layout.mode === 'vertical' ? 1 : 0
-    const reverse = p.layout.mode !== 'grid' && stackOrder(p.layout) === 'first-on-top'
-    const flow = p.children.filter(
-      (child) => child !== id && base.nodes[child].visible && !base.nodes[child].sizing?.absolute,
-    )
+    if (p.layout.mode === 'grid') {
+      const preview = gridDragPreview(base, p.id, id, cursor)
+      if (!preview) return false
+      if (preview.doc) this.set({ doc: preview.doc })
+      else if (this.state.doc !== base) this.set({ doc: base })
+      return true
+    }
+    const reverse = stackOrder(p.layout) === 'first-on-top'
+    const flow = p.children.filter(child => child !== id && base.nodes[child].visible && !base.nodes[child].sizing?.absolute)
     if (reverse) flow.reverse()
     let before: string | undefined
-    if (p.layout.mode === 'grid' || p.layout.wrap)
+    if (p.layout.wrap)
       before = wrappedInsertion(this.state.doc.nodes, flow, cursor, axis)
     else
       before = flow.find((child) => {
@@ -3082,8 +3095,6 @@ export class Editor {
     const children = p.children.filter((child) => child !== id)
     const at = before ? children.indexOf(before) + Number(!!reverse) : reverse ? 0 : children.length
     children.splice(at, 0, id)
-    // Most pointer samples stay in the same slot. Publishing a new document
-    // there re-solves and invalidates the whole scene for an unchanged order.
     if (sameChildOrder(p.children, children)) return true
     try {
       const island = layoutFlowIsland(base, parents, p.id, children)
@@ -3156,7 +3167,7 @@ export class Editor {
     const v = this.state.view,
       p = position || { x: (160 - v.x) / v.zoom, y: (140 - v.y) / v.zoom }
     this.change('插入组件实例', (d) => {
-      id = Components.insertInstance(d, componentId, this.state.page, p, parent)
+      id = Components.insertInstance(d, componentId, this.state.page, p, parent ?? autoLayoutInsertionParent(d, this.state.page, p, position ? undefined : this.state.selection))
       if (interfacePreference.getSnapshot().uiMode === 'sketch') {
         const set = Components.family(d, componentId)
         if (set) d.nodes[id].name = set.name
@@ -3502,7 +3513,8 @@ export class Editor {
         const name = uiMode === 'sketch' && !mask ? (locale === 'en' ? 'Combined Shape' : '形状结合') : undefined
         const plan = prepareBooleanCreate(base, this.state.selection, { operation: booleanOperation, ...(name ? { name } : {}) }, { fresh: true }, 'existing-fill')
         if (mask && plan.wrap.ids.length < 2) throw new SelectionCommandError('invalid_params', 'Mask grouping requires at least two nodes')
-        return this.change(mask ? '创建蒙版' : kind === 'frame' ? '创建选区画板' : '编组', draft => {
+        const label = mask ? '创建蒙版' : booleanOperation ? booleanOperationLabel(booleanOperation) : kind === 'frame' ? '创建选区画板' : '编组'
+        return this.change(label, draft => {
           if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
             throw new SelectionCommandError('superseded', 'Selection owner changed before boolean grouping')
           if (mask) {
@@ -3516,12 +3528,9 @@ export class Editor {
         }, [plan.wrapper.id])
       }
       const section = kind === 'section'
-      if (section && uiMode !== 'sketch') return
       const plan = prepareSelectionWrap(base, this.state.selection, { fresh: true }, undefined, { stack: options.stack, section })
-      if (!section && uiMode === 'sketch' && plan.ids.some(id => base.nodes[id].kind === 'section'))
-        throw new SelectionCommandError('invalid_parent', 'Sections must be on a page or inside another section')
       if (section) {
-        const padding = SKETCH_SECTION_PADDING
+        const padding = uiMode === 'sketch' ? SKETCH_SECTION_PADDING : 0
         plan.transform = multiply(plan.transform, translate(-padding, -padding))
         plan.width += 2 * padding
         plan.height += 2 * padding
@@ -3599,9 +3608,11 @@ export class Editor {
         this.state.selection.length !== roots.length || this.state.selection.some((id, index) => id !== roots[index])) return false
     this.repeatedDuplicate = null
     this.set({ page, selection: roots, editingVertex: null, editingVertices: [] })
+    const entry = this.state.page === page ? this.undoStack.at(-1) : undefined
+    if (entry) { entry.afterPage = page; entry.afterSelection = [...roots] }
     return this.state.page === page
   }
-  reparentMany(ids: string[], parent: string, before?: string) {
+  reparentMany(ids: string[], parent: string, before?: string, selectionAfter?: string[]) {
     const action = beginEditorAction(this, CanvasAction.layer, ActionSource.unknown, 222)
     try {
     ids = [...new Set(ids)]
@@ -3708,7 +3719,7 @@ export class Editor {
           }
         }
       }
-    }, roots)
+    }, selectionAfter ?? roots)
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
@@ -3985,10 +3996,7 @@ export class Editor {
           const localBounds=unionBounds(roots.map(id=>measure(id,identity())))
           const targetBounds=replace?bounds(boxPoints({x:0,y:0,width:box.width,height:box.height}).map(p=>apply(box.transform,p))):null
           const outsideX=content.roots.some(id=>content.placements?.[id]?.outsideX),outsideY=content.roots.some(id=>content.placements?.[id]?.outsideY)
-          const dx=centerBox ? centerBox.x + (centerBox.width - localBounds.width) / 2 - localBounds.x
-            : replace?(targetBounds?targetBounds.x-localBounds.x:!outsideX&&(localBounds.x<0||localBounds.x+localBounds.width>box.width)?(box.width-localBounds.width)/2-localBounds.x:0):0
-          const dy=centerBox ? centerBox.y + (centerBox.height - localBounds.height) / 2 - localBounds.y
-            : replace?(targetBounds?targetBounds.y-localBounds.y:!outsideY&&(localBounds.y<0||localBounds.y+localBounds.height>box.height)?(box.height-localBounds.height)/2-localBounds.y:0):0
+          const { dx, dy } = pastePlacementOffset({ centerBox, replace, targetBounds, outsideX, outsideY, localBounds, box })
           for(const id of roots) {
             const n=d.nodes[id];n.transform[4]+=dx;n.transform[5]+=dy
             if(replace){n.constraints=cloneValue(box.constraints);n.sizing=cloneValue(box.sizing)}
@@ -4210,6 +4218,7 @@ export class Editor {
     }
     const ids = new Map(Object.keys(content.nodes).map((id) => [id, uid()]))
     const roots = content.roots.map((id) => ids.get(id)!)
+    const pastedSelection: string[] = []
     this.change(
       '粘贴图层',
       (d) => {
@@ -4243,8 +4252,9 @@ export class Editor {
         page.children.push(...roots)
         const basis = placeIn && d.nodes[placeIn] ? inverse(worldMatrix(d, placeIn)) : undefined
         const wrapAnimatedRoots = !!basis && basis.some((value, i) => value !== identity()[i])
-        applyClipboardSemantics(d, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem,
+        const pastedRoots = applyClipboardSemantics(d, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem,
           semantics, this.state.page, delta, { internal, wrapAnimatedRoots })
+        pastedSelection.push(...(content.selection ?? content.roots).map(id => pastedRoots.get(id) ?? ids.get(id) ?? id))
         const placed = page.children.filter(id => !existing.has(id))
         if (placeIn && basis && placed.length && !placed.includes(placeIn)) {
           page.children = page.children.filter(id => !placed.includes(id))
@@ -4258,7 +4268,7 @@ export class Editor {
         }
         if (nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, roots)
       },
-      content.selection?.map(id => ids.get(id)!) || roots,
+      pastedSelection,
     )
     if (!inPlace && !position) this.duplicateOffset += 10
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
@@ -4575,10 +4585,7 @@ export class Editor {
       transaction.copy.roots.some(id => doc.nodes[id]) ? transaction.copy : undefined
     if (copy || restore.size || (absolute && placed.length)) this.change('完成图层放置', draft=> {
       if (copy) numberFigmaSiblingCopies(draft, copy.originals, copy.roots)
-      for (const [id,sizing] of restore) if (draft.nodes[id]) {
-        if (sizing) draft.nodes[id].sizing=cloneValue(sizing);else delete draft.nodes[id].sizing
-      }
-      if (absolute) for (const id of placed) draft.nodes[id].sizing={...defaultSizing(),...draft.nodes[id].sizing,absolute:true}
+      restoreCanvasDropSizing(draft, restore, placed, absolute)
     })
     transaction.previewBase = this.state.doc
     transaction.flow = undefined
@@ -4592,12 +4599,7 @@ export class Editor {
   finishMoveDuplication(point: Point) {
     const transaction = this.transaction, copy = transaction?.copy
     if (!transaction || !copy?.flowSizing.size) return
-    const document = produceDraft(this.state.doc, draft => {
-      for (const [id, sizing] of copy.flowSizing) {
-        if (sizing) draft.nodes[id].sizing = cloneValue(sizing)
-        else delete draft.nodes[id].sizing
-      }
-    })
+    const document = produceDraft(this.state.doc, draft => restoreCanvasDropSizing(draft, copy.flowSizing, copy.roots, false))
     transaction.previewBase = kernelLayout(document)
     this.set({ doc: transaction.previewBase })
     for (const id of [...copy.flowSizing.keys()].reverse()) {
@@ -4773,43 +4775,6 @@ export class Editor {
       '转换为矢量',
     )
   }
-  /** World-space contour as a geometry operand. The kernel reads the network. */
-  private contourVector(rings: Point[][]): DesignNode {
-    const box = bounds(rings.flat())
-    const vector = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
-    vector.strokes = []
-    vector.fills = [paint()]
-    vector.network = contoursToNetwork(rings.map(ring => ring.map(point => ({ x: point.x - box.x, y: point.y - box.y }))))
-    return vector
-  }
-  /** Resolve each boolean with its own operation, including nested booleans,
-   * then return world-space operands for a final union. */
-  private async flattenMixedOperands(doc: DesignDocument, ordered: string[], parents: ParentMap): Promise<DesignNode[]> {
-    const leaf = (id: string): DesignNode => ({ ...doc.nodes[id], children: [], transform: worldMatrix(doc, id, parents) })
-    const operands = async (id: string): Promise<DesignNode[]> => {
-      const n = doc.nodes[id]
-      if (!n || !n.visible || n.kind === 'text' || n.kind === 'slice' || n.instance || n.component) return []
-      if (n.booleanOperation && n.children.length) {
-        const parts: DesignNode[] = []
-        for (const child of n.children) parts.push(...await operands(child))
-        if (parts.length > 64) throw new Error('一次最多展平 64 个形状')
-        if (parts.length <= 1) return parts
-        const results = await this.runGeometry({ operation: n.booleanOperation, nodes: parts })
-        const rings = results[0] || []
-        return rings.length ? [this.contourVector(rings)] : []
-      }
-      if ((n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') && n.children.length) {
-        const parts: DesignNode[] = []
-        if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) parts.push(leaf(id))
-        for (const child of n.children) parts.push(...await operands(child))
-        return parts
-      }
-      return [leaf(id)]
-    }
-    const inputs: DesignNode[] = []
-    for (const id of ordered) inputs.push(...await operands(id))
-    return inputs
-  }
   private containsBoolean(doc: DesignDocument, id: string): boolean {
     const n = doc.nodes[id]
     if (!n) return false
@@ -4877,82 +4842,11 @@ export class Editor {
     try {
       if (!current()) return
       const nestedSingle = !!only?.booleanOperation && only.children.some(child => this.containsBoolean(doc, child))
-      // Flattening one open stroked path outlines that stroke. A boolean fill
-      // has no closed contour to union, so the kernel's fill pass alone fails.
-      const openStroke = ordered.length === 1 && only && !only.booleanOperation &&
-        (only.kind === 'line' || (!!only.network && strokeWalks(only.network).some(walk => !walk.closed))) &&
-        !only.fills.some(fill => fill.visible)
-        ? only.strokes.find(item => item.visible && item.width > 0) : undefined
       let results: Point[][][]
       if (!mixed && !nestedSingle && !only?.booleanOperation) {
-        // Figma Flatten keeps every authored contour, bezier handle and open
-        // stroke. Running a fill union here destroyed curves and internal
-        // intersections, so merge the editable networks directly.
-        const parentWorld = worldMatrix(doc, parent, parents)
-        const parentInverse = inverse(parentWorld)
-        const networks = sources.map(id => {
-          const node = doc.nodes[id]
-          const net = (() => {
-            try { return editableNetwork(node) } catch {
-              return node.network ? structuredClone(node.network) : toNetwork(node)
-            }
-          })()
-          const matrix = multiply(parentInverse, worldMatrix(doc, id, parents))
-          const point = (p: Point) => apply(matrix, p)
-          const prefix = `${id}:`
-          return {
-            node: net,
-            vertices: net.vertices.map(vertex => ({ ...point(vertex), id: prefix + vertex.id })),
-            edges: net.edges.map(edge => ({
-              ...edge, id: prefix + edge.id, from: prefix + edge.from, to: prefix + edge.to,
-              ...(edge.c1 ? { c1: point(edge.c1) } : {}),
-              ...(edge.c2 ? { c2: point(edge.c2) } : {}),
-            })),
-            curveModes: Object.fromEntries(Object.entries(net.curveModes ?? {}).map(([id, mode]) => [prefix + id, mode])),
-            filledFaces: net.filledFaces?.map(face => face.map(edge => prefix + edge)),
-            fillRule: net.fillRule,
-          }
-        })
-        if (!networks.every(net => net.vertices.length && net.edges.length)) {
-          this.notify('没有可展平的形状')
-          return
-        }
-        const boxes = sources.map(id => {
-          const local = selectionLocalBounds(doc, id)
-          const matrix = multiply(parentInverse, worldMatrix(doc, id, parents))
-          return bounds(boxPoints(local).map(point => apply(matrix, point)))
-        })
-        const box = bounds(boxes.flatMap(item => boxPoints(item)))
-        if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0) {
-          this.notify('展平没有产生轮廓')
-          return
-        }
-        const network: NonNullable<DesignNode['network']> = {
-          vertices: networks.flatMap(net => net.vertices.map(vertex => ({ ...vertex, x: vertex.x - box.x, y: vertex.y - box.y }))),
-          edges: networks.flatMap(net => net.edges.map(edge => ({
-            ...edge,
-            ...(edge.c1 ? { c1: { x: edge.c1.x - box.x, y: edge.c1.y - box.y } } : {}),
-            ...(edge.c2 ? { c2: { x: edge.c2.x - box.x, y: edge.c2.y - box.y } } : {}),
-          }))),
-          fillRule: sources.length === 1 ? networks[0].fillRule : 'nonzero',
-          ...(networks.some(net => net.curveModes && Object.keys(net.curveModes).length)
-            ? { curveModes: Object.assign({}, ...networks.map(net => net.curveModes)) } : {}),
-          ...(networks.some(net => net.filledFaces)
-            ? { filledFaces: networks.flatMap(net => net.filledFaces ?? []) } : {}),
-        }
-        const vector = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
-        vector.name = named.name
-        vector.network = network
-        vector.fills = cloneValue(front.fills.length ? front.fills : named.fills)
-        vector.strokes = cloneValue(front.strokes.length ? front.strokes : named.strokes)
-        // Bake ancestor group opacity above the flattened layer.
-        let effectiveOpacity = 1
-        for (let at: string | undefined = sources[0]; at && at !== parent && doc.nodes[at]; at = parents.get(at))
-          effectiveOpacity *= doc.nodes[at].opacity
-        vector.opacity = effectiveOpacity
-        vector.blend = named.blend
-        vector.effects = cloneValue(named.effects)
-        vector.transform = multiply(parentInverse, vector.transform)
+        const flattened = flattenEditableNetworks(doc, sources, parent, parents, named, front)
+        if ('message' in flattened) { this.notify(flattened.message); return }
+        const vector = flattened.vector
         const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
         this.change('展平', next => {
           const removeTree = (id: string) => {
@@ -4970,13 +4864,8 @@ export class Editor {
         }, [vector.id])
         return
       }
-      if (openStroke) {
-        results = await this.runGeometry({
-          operation: 'outline',
-          nodes: [{ ...only!, children: [], transform: worldMatrix(doc, only!.id, parents) }],
-        })
-      } else if (mixed || nestedSingle) {
-        const inputs = await this.flattenMixedOperands(doc, ordered, parents)
+      if (mixed || nestedSingle) {
+        const inputs = await flattenMixedOperands(doc, ordered, parents, payload => this.runGeometry(payload))
         if (!current()) return
         if (!inputs.length || inputs.length > 64) {
           this.notify(inputs.length > 64 ? '一次最多展平 64 个形状' : '没有可展平的形状')
@@ -5010,8 +4899,8 @@ export class Editor {
       const styled = only?.booleanOperation && only.children.length ? only : undefined
       const styledFills = styled?.fills.length ? styled.fills : undefined
       const styledStrokes = styled?.strokes.length ? styled.strokes : undefined
-      vector.fills = cloneValue(openStroke ? [{ ...openStroke.paint, visible: true }] : styledFills ?? (front.fills.length ? front.fills : named.fills))
-      vector.strokes = cloneValue(openStroke ? [] : styledStrokes ?? (front.strokes.length ? front.strokes : named.strokes))
+      vector.fills = cloneValue(styledFills ?? (front.fills.length ? front.fills : named.fills))
+      vector.strokes = cloneValue(styledStrokes ?? (front.strokes.length ? front.strokes : named.strokes))
       vector.opacity = named.opacity
       vector.blend = named.blend
       vector.effects = cloneValue(named.effects)

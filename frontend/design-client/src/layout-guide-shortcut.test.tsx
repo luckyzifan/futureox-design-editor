@@ -10,6 +10,7 @@ import { Editor } from './engine'
 import { blank, defaultLayoutGrid, node } from './model'
 import { interfacePreference } from './interface-preference'
 import { shortcutPreference } from './shortcut-preference'
+import { dispatchEditorCommand } from './editor-commands'
 
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
@@ -155,4 +156,54 @@ test('Sketch keeps Ctrl+L, and Shift+G does not group or replace Cmd+G', async (
   await press('g', { metaKey: true })
   expect(Object.values(editor.state.doc.nodes).some(node => node.kind === 'group')).toBe(true)
   expect(editor.state.showAuthoredLayout).toBe(guides === false)
+})
+
+test('authored layout grids stay visible when the frame is deselected or a child is selected', async () => {
+  const { left } = await renderScene()
+  expect(bands().length).toBeGreaterThan(0)
+  await act(async () => editor.select([]))
+  expect(bands().length).toBeGreaterThan(0)
+  await act(async () => editor.select([left.id]))
+  expect(bands().length).toBeGreaterThan(0)
+})
+
+test('a standard 8px uniform frame grid renders bounded line bands on the canvas', async () => {
+  const { frame } = await renderScene()
+  await act(async () => {
+    editor.updateProperties([frame.id], (target) => {
+      target.width = 1440
+      target.height = 900
+      target.layoutGrid = { ...defaultLayoutGrid(), axis: 'uniform', alignment: 'start', sectionSize: 8, count: 0, gutter: 0, margin: 0 }
+      delete target.layoutGrids
+    }, '修改布局网格')
+  })
+  await act(async () => editor.select([]))
+  expect(bands().length).toBeGreaterThan(0)
+  expect(bands().length).toBeLessThan(400)
+  expect(mount.querySelectorAll('line[data-testid="authored-layout-grid-band"]').length).toBeGreaterThan(0)
+})
+
+test('Figma minimap toggle displays the canvas overview and unchecks cleanly', async () => {
+  await renderScene()
+  expect(mount.querySelector('[data-testid="canvas-overview"]')).toBeNull()
+  const toggle = mount.querySelector<HTMLInputElement>('[data-testid="view-toggle-minimap"]')!
+  await act(async () => toggle.click())
+  expect(editor.state.showOverview).toBe(true)
+  expect(mount.querySelector('[data-testid="canvas-overview"]')).not.toBeNull()
+  await act(async () => toggle.click())
+  expect(editor.state.showOverview).toBe(false)
+  expect(mount.querySelector('[data-testid="canvas-overview"]')).toBeNull()
+})
+
+test('Sketch outline mode toggles through the shared command and renders outlines', async () => {
+  await renderScene()
+  await act(async () => { shortcutPreference.set('sketch-like'); interfacePreference.set({ uiMode: 'sketch' }) })
+  expect(editor.state.outlines).toBe(false)
+  await act(async () => { await dispatchEditorCommand(editor, 'toggle-outlines') })
+  expect(editor.state.outlines).toBe(true)
+  expect(mount.querySelector('[data-testid="canvas-outlines"]')).not.toBeNull()
+  expect(mount.querySelector('[data-testid="canvas-outlines-banner"]')).not.toBeNull()
+  await act(async () => { await dispatchEditorCommand(editor, 'toggle-outlines') })
+  expect(editor.state.outlines).toBe(false)
+  expect(mount.querySelector('[data-testid="canvas-outlines-banner"]')).toBeNull()
 })

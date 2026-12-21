@@ -922,3 +922,37 @@ test('stored plugin entry is independent of the public caller’s archive buffer
   archive.fill(0)
   assert.deepEqual(entries.get('code.js'), data)
 })
+
+test('desktop catalog, folder picker and archive picker read a single bundled Figma UI script as text', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-ui-bundle-'))
+  const dir = path.join(root, 'Lucidi')
+  const archived = path.join(root, 'Lucidi.zip')
+  const manifestText = JSON.stringify({ name: 'Local bundled panel', id: 'local.bundled-panel', api: '1.0.0',
+    main: 'build/main.js', ui: 'build/ui.js', networkAccess: { allowedDomains: ['none'] } })
+  const source = 'void "panel text";\n'
+  const entries = [['manifest.json', manifestText], ['build/main.js', 'figma.closePlugin()'], ['build/ui.js', source]]
+  const host = createPluginDirectoryHost()
+  try {
+    await mkdir(path.join(dir, 'build'), { recursive: true })
+    for (const [name, data] of entries) await writeFile(path.join(dir, name), data)
+    await writeFile(archived, buildCraftedZip(entries.map(([name, text]) => {
+      const data = Buffer.from(text)
+      return { name: 'Lucidi/' + name, data, crc: crc32(data) }
+    })))
+    const { plugins } = await scanDeclaredPlugins(root)
+    assert.deepEqual(plugins.map(plugin => plugin.id), ['local.bundled-panel'])
+    const catalog = host.enableDeclared(plugins)[0]
+    assert.equal((await host.read(catalog.grant, ['build/ui.js'])).files['build/ui.js'], source)
+    for (const open of [() => host.take(dir), () => host.takeArchive(archived)]) {
+      const picked = await open()
+      assert.equal(picked.manifestText, manifestText)
+      assert.deepEqual(host.allowedDomains(picked.grant), [])
+      assert.equal((await host.read(picked.grant, ['build/ui.js'])).files['build/ui.js'], source)
+    }
+    assert.throws(() => parseDeclaredPluginManifest(manifestText.replace('build/ui.js', 'build/ui.css')), /Invalid plugin UI/)
+    assert.throws(() => parseDeclaredPluginManifest(manifestText.replace('"build/ui.js"', '{"main":"build/ui.js"}')), /Invalid plugin UI/)
+  } finally {
+    host.clear()
+    await rm(root, { recursive: true, force: true })
+  }
+})

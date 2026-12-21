@@ -163,16 +163,15 @@ export function roundSelectionToPixels(editor: Editor) {
     // fractional after Sketch's ⇧⌘P.
     if (layer && (layer.vectorGeometry || layer.network)) {
       const geometry = snapVectorLayer(layer)
-      if (!geometry) return
       const box = selectionParentBounds(doc, id, matrix)
       const targetX = nearestPixel(box.x), targetY = nearestPixel(box.y)
-      const min = geometryMin(geometry)
+      const min = geometryMin(geometry ? { ...layer, ...geometry } : layer)
       const placed = apply(matrix, min)
       const dx = targetX - placed.x, dy = targetY - placed.y
-      const transform = Math.abs(dx) > 1e-10 || Math.abs(dy) > 1e-10
-        ? multiply([1, 0, 0, 1, dx, dy], matrix)
-        : matrix
-      return { transform, patch: geometry }
+      const moved = Math.abs(dx) > 1e-10 || Math.abs(dy) > 1e-10
+      if (!geometry && !moved) return
+      const transform = moved ? multiply([1, 0, 0, 1, dx, dy], matrix) : matrix
+      return geometry ? { transform, patch: geometry } : { transform }
     }
     // A group/frame must never gain a fractional scale just to round its
     // bounds: that turns integer children into subpixels and makes Sketch
@@ -181,7 +180,9 @@ export function roundSelectionToPixels(editor: Editor) {
       const box = selectionParentBounds(doc, id, matrix)
       const targetX = nearestPixel(box.x), targetY = nearestPixel(box.y)
       if (targetX === stableEdge(box.x) && targetY === stableEdge(box.y)) return
-      return multiply(matrix, [1, 0, 0, 1, targetX - box.x, targetY - box.y])
+      // Translate in the parent's coordinate space; right-multiplying rotates
+      // the correction for a rotated container and moves it along the wrong axis.
+      return multiply([1, 0, 0, 1, targetX - box.x, targetY - box.y], matrix)
     }
     const local = selectionLocalBounds(doc, id)
     const { x, y } = selectionParentBounds(doc, id, matrix)

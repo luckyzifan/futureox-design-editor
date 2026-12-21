@@ -1612,7 +1612,7 @@ register('workspace-label-revision', async (value) => {
   workspaceIdentity(r.id); workspaceRevision(r.revision)
   if (typeof r.title !== 'string' || r.title.length > 200) throw new Error('Invalid milestone title')
   if (r.note !== undefined && (typeof r.note !== 'string' || r.note.length > 2000)) throw new Error('Invalid milestone note')
-  return { status: 'ok', ...await backend.request('workspace.labelRevision', r) }
+  return { status: 'ok', ...await backend.request('workspace.labelRevision', { ...r, sessionId: localSessionId }) }
 }, 'workspace')
 register('workspace-create-milestone', async (value) => {
   const r = record(value, ['documentJson', 'expectedRevision', 'mutationId', 'title', 'note'])
@@ -1620,7 +1620,7 @@ register('workspace-create-milestone', async (value) => {
   workspaceRevision(r.expectedRevision, true); mutationIdentity(r.mutationId)
   if (typeof r.title !== 'string' || !r.title.trim() || r.title.length > 200) throw new Error('Invalid milestone title')
   if (r.note !== undefined && (typeof r.note !== 'string' || r.note.length > 2000)) throw new Error('Invalid milestone note')
-  return workspacePublic(await backend.request('workspace.createMilestone', r))
+  return workspacePublic(await backend.request('workspace.createMilestone', { ...r, sessionId: localSessionId }))
 }, 'workspace')
 register('workspace-duplicate-revision', async (value) => {
   const r = record(value, ['sourceId', 'revision', 'newId', 'newName', 'mutationId'])

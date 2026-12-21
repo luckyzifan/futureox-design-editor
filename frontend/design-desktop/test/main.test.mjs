@@ -298,6 +298,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       if (method === 'workspace.open') return { id: params.id }
       if (method === 'workspace.nodes') return { id: params.id, revision: params.revision,
         nodes: Object.fromEntries(params.nodeIds.map(id => [id, { id }])) }
+      if (method === 'workspace.labelRevision') return { id: params.id, revision: params.revision, milestoneTitle: params.title, isMilestone: true }
+      if (method === 'workspace.createMilestone') return { id: JSON.parse(params.documentJson).id, name: 'Milestone', revision: 2, hash: 'milestone', updatedAt: 1, deleted: false }
       if (method === 'workspace.list') { if (state.workspaceFailure) throw Object.assign(new Error('Invalid workspace'), { code: state.workspaceFailure }); return { documents: [] } }
       if (method === 'catalog.list') return { projects: [], directories: [], files: [] }
       if (method === 'health') return { protocolVersion: 1, maxDocumentBytes: DOCUMENT_BYTE_LIMIT, documentTransferVersion: 1, documentCapacity: { memoryBytes: DOCUMENT_MEMORY_BYTES } }
@@ -1539,6 +1541,10 @@ test('workspace bridge rejects paths, invalid revisions and untrusted senders be
       ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:[]}],
       ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:[randomUUID()],path:'/file'}],
       ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['*']}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['..']}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['../layer']}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['layer/x']}],
+      ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:['a'.repeat(129)]}],
       ['workspace-nodes',{id:randomUUID(),revision:1,nodeIds:Array(129).fill(randomUUID())}],
       ['workspace-open',{id:'x'.repeat(40)}],
       ['workspace-commit',{documentJson:'{}',expectedRevision:0,mutationId:'m'}],
@@ -1560,6 +1566,23 @@ test('workspace bridge rejects paths, invalid revisions and untrusted senders be
     const projected = await state.invoke('workspace-nodes', { id:validId, revision:2, nodeIds })
     assert.equal(projected.status, 'ok')
     assert.deepEqual(Object.keys(projected.nodes), nodeIds)
+    const opaqueIds = ['fig-1-2', '1:3']
+    const opaque = await state.invoke('workspace-nodes', { id:validId, revision:2, nodeIds: opaqueIds })
+    assert.equal(opaque.status, 'ok')
+    assert.deepEqual(Object.keys(opaque.nodes), opaqueIds)
+    const labelled = await state.invoke('workspace-label-revision', { id:validId, revision:1, title:'v1' })
+    assert.equal(labelled.status, 'ok')
+    const labelRequest = state.requests.at(-1)
+    assert.equal(labelRequest.method, 'workspace.labelRevision')
+    assert.equal(typeof labelRequest.params.sessionId, 'string')
+    assert.match(labelRequest.params.sessionId, /^[0-9a-f-]{36}$/)
+    const milestone = await state.invoke('workspace-create-milestone', {
+      documentJson: JSON.stringify({ id: validId, name: 'Milestone' }), expectedRevision: null, mutationId: 'm1', title: 'v1',
+    })
+    assert.equal(milestone.status, 'ok')
+    const milestoneRequest = state.requests.at(-1)
+    assert.equal(milestoneRequest.method, 'workspace.createMilestone')
+    assert.equal(milestoneRequest.params.sessionId, labelRequest.params.sessionId)
     assert.equal((await state.invoke('workspace-open',{id:validId})).status,'ok')
     assert.equal(state.requests.findLast(request => request.method === 'workspace.open').params.id, validId)
     await assert.rejects(state.invoke('workspace-list', undefined, {sender:state.window.webContents,senderFrame:{url:'design-app://app/index.html'}}),/Untrusted/)
@@ -3341,6 +3364,20 @@ test('save-export-file, save-export-folder, and reveal-export validate inputs, w
     assert.ok(!('path' in savedFolder))
     assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'icon@1x.png'))), pngBytes)
     assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'icon@2x.jpg'))), jpgBytes)
+
+    // Nested relative paths preserve Android density folders and slash layer names.
+    state.open.push({ canceled: false, filePaths: [folderDir] })
+    const nestedFolder = await state.invoke('save-export-folder', {
+      files: [{ relativeName: 'mdpi/Icons/Home.png', bytes: pngBytes }],
+    })
+    assert.equal(nestedFolder.status, 'ok')
+    assert.deepEqual(nestedFolder.files, ['mdpi/Icons/Home.png'])
+    assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'mdpi', 'Icons', 'Home.png'))), pngBytes)
+    const nestedTraversal = await state.invoke('save-export-folder', {
+      files: [{ relativeName: 'icons/../../escape.png', bytes: pngBytes }],
+    })
+    assert.equal(nestedTraversal.status, 'error')
+    assert.equal(nestedTraversal.code, 'EXPORT_SAVE_REJECTED')
 
     // Second export to same folder prompts for overwrite; cancelling leaves files untouched.
     state.open.push({ canceled: false, filePaths: [folderDir] })

@@ -18,6 +18,7 @@ import { parentBounds } from './canvas-view'
 import { canvasActions, ActionOutcome, closeCanvasActions } from './canvas-action-diagnostics'
 import { InputFamily, InputPhase } from './input-diagnostics'
 import { hasPendingEdits } from './pending-edits'
+import { nudgePreference } from './nudge-preference'
 import { forma_decode_json, forma_encode_json } from './generated/design-kernel/design_kernel'
 const bootstrap = await vi.hoisted(async () => {
   // @ts-expect-error jsdom runtime dependency
@@ -136,6 +137,35 @@ test('arrow steps commit immediately, Escape releases focus, and hand-written dr
   expect(width.validity.customError).toBe(false)
   expect(editor.state.doc).toBe(beforeCancel)
   expect(hasPendingEdits(editor)).toBe(false)
+})
+
+test('#4490.1 non-spatial fields keep their own steps and blank mixed fields never step from 0', async () => {
+  nudgePreference.set({ small: 0.25, big: 8 })
+  try {
+    const percent = vi.fn(), count = vi.fn(), relative = vi.fn(), blankChange = vi.fn()
+    await act(async () => root.render(<>
+      <NumberField label="不透明度 %" unit="percent" value={50} min={0} max={100} onChange={percent} />
+      <NumberField label="顶点数量" unit="number" value={5} min={1} max={64} onChange={count} />
+      <MixedNumberField label="透明度 %" unit="percent" value={undefined} min={0} max={100} onExpression={relative} onChange={() => {}} />
+      <MixedNumberField label="字号" unit="length" value={undefined} min={1} max={4096} onChange={blankChange} />
+    </>))
+    const opacity = input('不透明度 %'), vertices = input('顶点数量'), relativeInput = input('透明度 %'), blank = input('字号')
+    await act(async () => opacity.focus())
+    await key(opacity, 'ArrowUp'); expect(percent).toHaveBeenLastCalledWith(51)
+    await key(opacity, 'ArrowUp', { shiftKey: true }); expect(percent).toHaveBeenLastCalledWith(60)
+    await act(async () => vertices.focus())
+    await key(vertices, 'ArrowUp'); expect(count).toHaveBeenLastCalledWith(6)
+    await key(vertices, 'ArrowUp', { shiftKey: true }); expect(count).toHaveBeenLastCalledWith(15)
+    await act(async () => relativeInput.focus())
+    await key(relativeInput, 'ArrowUp'); expect(relative).toHaveBeenLastCalledWith('+=1')
+    await key(relativeInput, 'ArrowUp', { shiftKey: true }); expect(relative).toHaveBeenLastCalledWith('+=10')
+    await act(async () => blank.focus())
+    await key(blank, 'ArrowUp')
+    expect(blankChange).not.toHaveBeenCalled()
+    expect(blank.value).toBe('')
+  } finally {
+    nudgePreference.reset()
+  }
 })
 
 test('min/max invalid draft and Escape do not author; ratio lock preserves ratio', async () => {

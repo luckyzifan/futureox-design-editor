@@ -2,6 +2,7 @@ import type { ComponentProperty, DesignDocument, DesignNode, Effect, Network, Pa
 import { container, defaultLayout, defaultSizing, defaultTextStyle, node, supportsIndividualStrokes, validNodeTransform } from './model'
 import type { FigReceipts } from './import-fig-nodes'
 import { figArcData, figBlendMode, figExportSettings, figLayoutGrids } from './import-fig-properties'
+import { parseFigDash, parseFigDashOffset, parseFigStrokeCap, parseFigStrokeJoin } from './import-fig-stroke'
 import { figBindingAccepts, figCollectionModes, figConsumptionFieldName, figIsPropertyRef, figReferenceGuid, figVariableKind, unwrapFigConsumptionData } from './import-fig-document'
 import { applyFigTextLayout, figInstanceTextFace, figTextCase, importFigTextLists, importFigTextRuns, parseFigFontStyle, type FigInstanceTextLayout } from './import-fig-text'
 import { isFigImagePlaceholder } from './import-fig-image'
@@ -56,11 +57,12 @@ function overrideProperties(doc: DesignDocument, records: Map<string, any>, ids:
 /** Resolve after assembly so property references name actual template layers. */
 const NULL_STYLE = new Set(['4294967295:4294967295', '0:0'])
 const STROKE_INPUTS = ['strokeWeight','strokeAlign','strokeCap','strokeJoin','miterLimit','dashPattern','dashOffset','strokeData','borderStrokeWeightsIndependent','borderTopWeight','borderRightWeight','borderBottomWeight','borderLeftWeight']
-const LAYOUT_KEYS = ['stackMode','stackSpacing','stackCounterSpacing','stackHorizontalPadding','stackVerticalPadding','stackPaddingRight','stackPaddingBottom','stackPadding','stackWrap','stackPrimaryAlignItems','stackCounterAlignItems','stackPrimarySizing','stackCounterSizing','stackPositioning','stackChildPrimaryGrow','stackChildAlignSelf','stackCounterAlign','minSize','maxSize','horizontalConstraint','verticalConstraint']
+const LAYOUT_KEYS = ['stackMode','stackSpacing','stackCounterSpacing','stackHorizontalPadding','stackVerticalPadding','stackPaddingRight','stackPaddingBottom','stackPadding','stackWrap','stackPrimaryAlignItems','stackCounterAlignItems','stackPrimarySizing','stackCounterSizing','stackPositioning','stackChildPrimaryGrow','stackChildAlignSelf','stackCounterAlign','gridChildHorizontalAlign','gridChildVerticalAlign','minSize','maxSize','horizontalConstraint','verticalConstraint']
 const FONT_KEYS = ['fontVariantCommonLigatures','fontVariantContextualLigatures','fontVariantDiscretionaryLigatures','fontVariantHistoricalLigatures','fontVariantOrdinal','fontVariantSlashedZero','fontVariantNumericFigure','fontVariantNumericSpacing','fontVariantNumericFraction','fontVariantCaps','fontVariantPosition','toggledOnOTFeatures','toggledOffOTFeatures','fontVariations']
 const BINDING_FIELDS: Record<string, string> = {
   WIDTH: 'width', HEIGHT: 'height', OPACITY: 'opacity', VISIBLE: 'visible', TEXT_DATA: 'text', CHARACTERS: 'text',
   FONT_SIZE: 'fontSize', FONT_WEIGHT: 'textStyle.weight', STACK_SPACING: 'layout.gap', ITEM_SPACING: 'layout.gap',
+  GRID_COLUMN_GAP: 'layout.gap', GRID_ROW_GAP: 'layout.lineGap',
   STACK_COUNTER_SPACING: 'layout.lineGap', LETTER_SPACING: 'textStyle.letterSpacing', LINE_HEIGHT: 'textStyle.lineHeight',
 }
 const STYLE_FIELDS: Record<string, { field: string; types: string[] }> = {
@@ -898,20 +900,55 @@ function applyStrokeAttrs(fields: Record<string, unknown>, override: any, target
   if(!strokes?.length) {
     return
   }
-  const align = override.strokeAlign === 'INSIDE' ? 'inside' : override.strokeAlign === 'OUTSIDE' ? 'outside' : override.strokeAlign === undefined || override.strokeAlign === 'CENTER' ? 'center' : undefined
+  const align = override.strokeAlign === 'INSIDE' ? 'inside' : override.strokeAlign === 'OUTSIDE' ? 'outside' : override.strokeAlign === 'CENTER' ? 'center' : undefined
   if(override.strokeAlign !== undefined && !align) warnings?.add('FIG 实例覆盖 strokeAlign 暂不能执行，其余覆盖已保留')
   const weight = finite(override.strokeWeight, 0, 10000) ? override.strokeWeight : undefined
   if(override.strokeWeight !== undefined && weight === undefined) warnings?.add('FIG 实例覆盖 strokeWeight 暂不能执行，其余覆盖已保留')
   const miterLimit = override.miterLimit === undefined ? undefined : (typeof override.miterLimit === 'number' && Number.isFinite(override.miterLimit) && override.miterLimit >= 1 && override.miterLimit <= 1000 ? override.miterLimit : null)
   if (miterLimit === null) warnings?.add(`FIG 实例覆盖 miterLimit=${JSON.stringify(override.miterLimit)} 暂不能执行，其余覆盖已保留`)
-  const changedStrokeScalar = weight !== undefined || override.strokeAlign !== undefined || miterLimit !== undefined
+  const cap = override.strokeCap === undefined ? undefined : parseFigStrokeCap(override.strokeCap)
+  if (override.strokeCap !== undefined && !cap) warnings?.add(`FIG 实例覆盖 strokeCap=${String(override.strokeCap)} 暂不能执行，其余覆盖已保留`)
+  const join = override.strokeJoin === undefined ? undefined : parseFigStrokeJoin(override.strokeJoin)
+  if (override.strokeJoin !== undefined && !join) warnings?.add(`FIG 实例覆盖 strokeJoin=${String(override.strokeJoin)} 暂不能执行，其余覆盖已保留`)
+  let dash: string | undefined
+  if (override.dashPattern !== undefined) {
+    try {
+      dash = parseFigDash(override.dashPattern, message => warnings?.add(`FIG 实例覆盖 dashPattern: ${message}`), warnings)
+    } catch {
+      warnings?.add('FIG 实例覆盖 dashPattern 暂不能执行，其余覆盖已保留')
+    }
+  }
+  let dashOffset: number | undefined
+  let dashOffsetChanged = false
+  if (override.dashOffset !== undefined) {
+    let invalid = false
+    const parsed = parseFigDashOffset(override.dashOffset, message => { invalid = true; warnings?.add(`FIG 实例覆盖 dashOffset=${message}`) })
+    if (invalid) warnings?.add('FIG 实例覆盖 dashOffset 暂不能执行，其余覆盖已保留')
+    else { dashOffsetChanged = true; dashOffset = parsed }
+  }
+  const changedStrokeScalar = weight !== undefined || align !== undefined || typeof miterLimit === 'number' || cap !== undefined || join !== undefined || dash !== undefined || dashOffsetChanged
   if (changedStrokeScalar || override.borderStrokeWeightsIndependent === true) {
-    fields.strokes = strokes.map(stroke => ({
-      ...stroke,
-      ...(weight !== undefined ? { width: weight } : {}),
-      ...(align ? { align } : {}),
-      ...(typeof miterLimit === 'number' ? miterLimit === 4 ? { miterLimit: undefined } : { miterLimit } : {}),
-    }))
+    fields.strokes = strokes.map(stroke => {
+      const next: Stroke = { ...stroke }
+      if (weight !== undefined) next.width = weight
+      if (align) next.align = align
+      if (typeof miterLimit === 'number') {
+        if (miterLimit === 4) delete next.miterLimit
+        else next.miterLimit = miterLimit
+      }
+      if (cap) {
+        next.cap = cap.cap
+        if (cap.endMarker) next.endMarker = cap.endMarker
+        else delete next.endMarker
+      }
+      if (join) next.join = join
+      if (dash !== undefined) next.dash = dash
+      if (dashOffsetChanged) {
+        if (dashOffset === undefined) delete next.dashOffset
+        else next.dashOffset = dashOffset
+      }
+      return next
+    })
   }
   applyBorderWeights(fields, override, target, warnings)
   if (fields.strokeWeights && !changedStrokeScalar) delete fields.strokes
@@ -1248,6 +1285,21 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
   const parentLayout = parentMode === 'HORIZONTAL' || parentMode === 'VERTICAL'
   const sizing = { ...((fields.sizing as object | undefined) ?? target.sizing ?? defaultSizing()) } as Record<string, unknown>
   let sized = fields.sizing !== undefined
+  if(parentMode === 'GRID' && sizing.absolute !== true) {
+    const gridAlign: Record<string, string | null | undefined> = { MIN: 'start', CENTER: 'center', MAX: 'end', STRETCH: 'stretch', AUTO: null }
+    for(const [field, key, fill] of [
+      ['gridChildHorizontalAlign', 'justifySelf', 'width'],
+      ['gridChildVerticalAlign', 'alignSelf', 'height'],
+    ] as const) {
+      if(override[field] === undefined) continue
+      const value = override[field]
+      if(value === 'STRETCH') sizing[fill] = 'fill'
+      else if(value === 'AUTO') sizing[key] = null
+      else if(gridAlign[value] === undefined) warnings?.add(`FIG 实例覆盖 ${field} 暂不能执行，其余覆盖已保留`)
+      else sizing[key] = gridAlign[value]
+      sized = true
+    }
+  }
   if(parentLayout && record.stackPositioning !== undefined) {
     if(record.stackPositioning === 'AUTO' || record.stackPositioning === 'ABSOLUTE') {
       sizing.absolute = record.stackPositioning === 'ABSOLUTE'

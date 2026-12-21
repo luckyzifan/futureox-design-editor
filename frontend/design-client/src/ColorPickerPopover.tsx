@@ -1,4 +1,5 @@
 import { rasterUri } from './raster-assets'
+import { effectiveVariableModesForNode } from './design-system'
 import { blendModeLabel, usePropertyText } from './property-interface-messages'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
@@ -229,10 +230,13 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       }}
       onUpdateVariable={() => {
         if (!boundValid) return
-        const system = editor.state.doc.designSystem
+        const doc = editor.state.doc
+        const system = doc.designSystem
         const variable = system?.variables[boundVariableId]
         const collection = variable ? system?.collections[variable.collection] : undefined
-        const mode = collection?.defaultMode ?? (variable ? Object.keys(variable.values)[0] : undefined)
+        const activeMode = variable
+          ? effectiveVariableModesForNode(doc, target.nodeId)[variable.collection] : undefined
+        const mode = activeMode ?? collection?.defaultMode ?? (variable ? Object.keys(variable.values)[0] : undefined)
         if (!mode) return
         const nextColor = boundDraft.color
         recentColorsStore.record(nextColor)
@@ -465,11 +469,13 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     if (!fillTarget || !boundVariableId || !session.active || !session.canCommit) return
     const editor = session.editor
     const nextColor = session.draft.color
-    const system = editor.state.doc.designSystem
+    const doc = editor.state.doc
+    const system = doc.designSystem
     const variable = system?.variables[boundVariableId]
     if (!variable) return
     const collection = system?.collections[variable.collection]
-    const mode = collection?.defaultMode ?? Object.keys(variable.values)[0]
+    const activeMode = effectiveVariableModesForNode(doc, fillTarget.nodeId)[variable.collection]
+    const mode = activeMode ?? collection?.defaultMode ?? Object.keys(variable.values)[0]
     if (!mode) return
     session.cancel()
     editor.change('更新颜色变量值', document => {
@@ -1365,11 +1371,12 @@ function opacityDraft(opacity: number) {
 }
 
 /** Live gradient editor. Kind changes among linear/radial/angular/diamond keep this dialog mounted. */
-export function GradientPaintDialog({ trigger, paint: source, focusOpacity = false, nodeSize, blend, onBlend, onCreateStyle, onBindVariable, onChange, onKind, onVideo, onClose }: {
+export function GradientPaintDialog({ trigger, paint: source, focusOpacity = false, nodeSize, blend, onBlend, onCreateStyle, onBindVariable, onChange, onKind, onVideo, onClose, channel = 'fill' }: {
   trigger: RefObject<HTMLElement | null>
   paint: Paint
   focusOpacity?: boolean
   nodeSize?: { width: number; height: number }
+  channel?: PaintChannel
   blend?: Blend
   onBlend?: (blend: Blend) => void
   onCreateStyle?: (name: string) => void
@@ -1423,11 +1430,19 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   }, [editor])
   const selected = Math.min(stopAt, Math.max(0, source.stops.length - 1))
   const stop = source.stops[selected] ?? { offset: 0, color: source.color }
+  const selectionScope = editor ? `${editor.sessionGeneration}:${editor.state.page}:${editor.state.selection.join(',')}` : ''
   useEffect(() => {
     setDraft({})
-    rememberGradientStop(editor, { channel: 'fill', stopIndex: selected })
-    return () => { rememberGradientStop(editor, null) }
-  }, [editor, selected, source.kind])
+    rememberGradientStop(editor, { channel, stopIndex: selected })
+    return () => {
+      const activeSample = sampling.current
+      if (activeSample) {
+        activeSample.abort()
+        editor?.clearTransientPreview()
+      }
+      rememberGradientStop(editor, null)
+    }
+  }, [editor, selected, source.id, source.kind, channel, selectionScope])
   const color = draft.color ?? stop.color
   const menuIndex = stopMenu ? [...source.stops].sort((a, b) => a.offset - b.offset).indexOf(stopMenu.stop) : -1
   // Gradient picker alpha edits the active stop's color alpha; the whole-paint
@@ -1598,31 +1613,53 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       if (!editor) return
       const index = selected
       const generation = editor.sessionGeneration
-      const beforeStops = paintRef.current.stops
+      const page = editor.state.page
+      const selection = editor.state.selection.join('\n')
       sampling.current?.abort()
+      const beforePaint = paintRef.current
+      const beforeStops = beforePaint.stops
+      const paintId = beforePaint.id
       const controller = new AbortController()
       sampling.current = controller
+      const scopeMatches = () => editor.sessionGeneration === generation && editor.state.page === page &&
+        editor.state.selection.join('\n') === selection
       void requestCanvasColor(editor, controller.signal, undefined, {
         onPreview: previewColor => {
-          if (controller.signal.aborted || editor.sessionGeneration !== generation) return
+          if (controller.signal.aborted || !scopeMatches()) return
           const current = paintRef.current
           const stops = current.stops.map((item, at) => at === index ? { ...item, color: previewColor } : item)
+          const next = { ...current, stops, color: stops[0]?.color ?? previewColor }
+          // Live sampling previews through the non-destructive transient plane so
+          // the document revision stays stable across drag samples; accepting
+          // commits once through onChange, cancelling clears without history.
+          paintRef.current = next
+          stopsRef.current = stops
           setDraft({ color: previewColor })
-          write({ ...current, stops, color: stops[0]?.color ?? previewColor })
+          editor.setTransientPreview(docDraft => {
+            const hit = paintByIdInDraft(docDraft, editor.state.selection, paintId)
+            if (!hit || hit.isFill !== (channel === 'fill')) return
+            const sampledStop = hit.paint.stops[index]
+            if (!sampledStop) return
+            sampledStop.color = previewColor
+            if (index === 0) hit.paint.color = previewColor
+          })
         },
         onCancelPreview: () => {
           if (editor.sessionGeneration !== generation) return
-          setDraft({})
-          write({ ...paintRef.current, stops: beforeStops, color: beforeStops[0]?.color ?? paintRef.current.color })
+          if (!controller.signal.aborted) setDraft({})
+          paintRef.current = beforePaint
+          stopsRef.current = beforeStops
+          editor.clearTransientPreview()
         },
       }).then(result => {
-        if (controller.signal.aborted || editor.sessionGeneration !== generation) return
+        if (controller.signal.aborted || !scopeMatches()) return
         const picked = sampledColorValue(result)
         const current = paintRef.current
         const stops = current.stops.map((item, at) => at === index ? { ...item, color: picked } : item)
         setDraft({})
+        editor.clearTransientPreview()
         write({ ...current, stops, color: stops[0]?.color ?? picked })
-      }).catch(() => {}).finally(() => {
+      }).catch(() => undefined).finally(() => {
         if (sampling.current === controller) sampling.current = null
       })
     }}

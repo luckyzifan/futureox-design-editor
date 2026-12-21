@@ -43,6 +43,25 @@ function containsTarget(element: HTMLElement | null, target: EventTarget | null)
   return typeof Node !== 'undefined' && target instanceof Node ? element.contains(target) : false
 }
 
+/** Coordinate space of the portaled menu. Body-portaled menus are scaled
+ * around their top-left corner by styles.css, while dialogs inside the zoomed
+ * editor shell inherit CSS zoom on every offset and size. Both report trigger
+ * rects in visual viewport pixels, so sizes must be converted back once. */
+function menuPlacementScale(menu: HTMLElement | null, portal: HTMLElement | null) {
+  if (typeof document === 'undefined') return { scale: 1, zoom: false }
+  const root = document.documentElement
+  const declared = root?.getAttribute('data-interface-scale')
+  if (declared == null) return { scale: 1, zoom: false }
+  const raw = root?.style.getPropertyValue('--workspace-ui-scale') || declared
+  const parsed = Number(raw)
+  const scale = Number.isFinite(parsed) && parsed > 0 ? parsed : 1
+  if (scale === 1) return { scale: 1, zoom: false }
+  const host = menu?.parentElement ?? portal
+  if (host === document.body) return { scale, zoom: false }
+  if (host && typeof host.closest === 'function' && host.closest('.editor-shell')) return { scale, zoom: true }
+  return { scale: 1, zoom: false }
+}
+
 /**
  * In-app rounded select menu. The native <select> popup is OS-drawn on Linux
  * (square, thin border, solid blue current row), so dialogs use this listbox
@@ -129,35 +148,44 @@ export function AppSelect<T extends string>({
     const viewW = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024
     const viewH = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768
     const margin = 8
+    const menuEl = menu.current
+    const { scale, zoom } = menuPlacementScale(menuEl, portal)
     // The menu is never narrower than its trigger, so labels longer than
     // minMenuWidth are not clipped (#3478, #3480); long options wrap inside
     // this width instead of scrolling horizontally.
-    const width = Math.min(
-      Math.max(rect.width, minMenuWidth),
+    const width = Math.round(Math.min(
+      Math.max(rect.width, minMenuWidth * scale),
       Math.max(120, viewW - margin * 2),
-    )
-    const menuEl = menu.current
-    if (menuEl) menuEl.style.width = `${Math.round(width)}px`
+    ))
+    const scaled = (value: number) => zoom ? value / scale : value
+    const layoutWidth = width / scale
+    if (menuEl) menuEl.style.width = `${layoutWidth}px`
     const bounds = scrollBounds(button)
     const boundTop = Math.max(margin, bounds ? bounds.top : 0)
     const boundBottom = Math.min(viewH - margin, bounds ? bounds.bottom : viewH)
-    const contentHeight = menuEl && menuEl.scrollHeight > 0 ? menuEl.scrollHeight + 2 : 0
-    const wanted = Math.max(options.length * 30 + 10, contentHeight)
+    const contentHeight = menuEl && menuEl.scrollHeight > 0 ? (menuEl.scrollHeight + 2) * scale : 0
+    const wanted = Math.max((options.length * 30 + 10) * scale, contentHeight)
     const belowRoom = boundBottom - rect.bottom - 4
     const aboveRoom = rect.top - boundTop - 4
-    const maxHeight = Math.max(60, Math.min(wanted, Math.max(belowRoom, aboveRoom), boundBottom - boundTop))
+    const maxHeight = Math.max(60 * scale, Math.min(wanted, Math.max(belowRoom, aboveRoom), boundBottom - boundTop))
     const opensBelow = belowRoom >= Math.min(wanted, maxHeight) || belowRoom >= aboveRoom
     const wantedTop = opensBelow ? rect.bottom + 4 : rect.top - maxHeight - 4
     const top = Math.round(Math.min(Math.max(wantedTop, boundTop), Math.max(boundTop, boundBottom - maxHeight)))
     const left = Math.round(Math.max(margin, Math.min(rect.left, viewW - width - margin)))
-    const next = { left, top, width: Math.round(width), maxHeight: Math.round(maxHeight) }
+    const clean = (value: number) => Number(value.toFixed(4))
+    const next = {
+      left: clean(scaled(left)),
+      top: clean(scaled(top)),
+      width: clean(layoutWidth),
+      maxHeight: clean(maxHeight / scale),
+    }
     setPlacement(previous => (
       previous.left === next.left && previous.top === next.top
       && previous.width === next.width && previous.maxHeight === next.maxHeight
         ? previous
         : next
     ))
-  }, [minMenuWidth, options.length])
+  }, [minMenuWidth, options.length, portal])
 
   const show = useCallback(() => {
     const button = trigger.current

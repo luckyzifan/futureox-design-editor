@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { act, useSyncExternalStore, type ReactElement } from 'react'
+import { act, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { LayoutPanel } from './LayoutPanel'
+import { SketchStackControls } from './SketchStackControls'
+import { emptySystem } from './design-system'
 import { Inspector } from './Inspector'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { PendingEditContext } from './pending-edit-context'
@@ -387,4 +389,107 @@ test('#4370 multi-selected Auto Layout containers expose bulk direction, gap, pa
   const restoredWrap = input('Wrap')!
   expect(restoredWrap.disabled).toBe(false)
   expect(restoredWrap.indeterminate).toBe(true)
+})
+
+test('#4454 editing Gap under Auto spacing changes layout visually and undoes once', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'en' })
+  const doc = blank('4454 gap')
+  doc.schemaVersion = 38
+  const frame = node('frame', 0, 0, 300, 120)
+  frame.layout = { ...defaultLayout(), mode: 'horizontal', gap: 10, justify: 'space-between', padding: [0, 0, 0, 0] }
+  const first = node('rectangle', 0, 0, 40, 20), second = node('rectangle', 0, 0, 40, 20)
+  frame.children = [first.id, second.id]
+  doc.nodes = Object.fromEntries([frame, first, second].map(item => [item.id, item]))
+  doc.pages[0].children = [frame.id]
+  editor = new Editor(doc)
+  editor.select([frame.id])
+  mount(<LayoutHarness source={editor} id={frame.id} />)
+  expect(input('Gap')?.value).toBe('Auto')
+  expect(editor.state.doc.nodes[second.id].transform[4]).toBeCloseTo(260, 5)
+  const before = editor.state.doc
+  await enterValue('Gap', '24')
+  expect(editor.state.doc.nodes[frame.id].layout).toMatchObject({ justify: 'start', gap: 24 })
+  expect(editor.state.doc.nodes[second.id].transform[4]).toBeCloseTo(64, 5)
+  await act(async () => editor!.undo())
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('#4454 Figma symmetric padding variable slots bind and unbind both paired sides', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'en' })
+  const doc = blank('4454 padding variables')
+  doc.schemaVersion = 38
+  const frame = node('frame', 0, 0, 300, 120)
+  frame.layout = { ...defaultLayout(), mode: 'horizontal', gap: 10, padding: [12, 16, 12, 16] }
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  const system = emptySystem()
+  system.collections.tokens = { name: 'Tokens', modes: ['Default'], defaultMode: 'Default' }
+  system.activeModes.tokens = 'Default'
+  system.variables['pad-token'] = { name: 'Pad', kind: 'number', collection: 'tokens', values: { Default: 20 } }
+  doc.designSystem = system
+  editor = new Editor(doc)
+  editor.select([frame.id])
+  mount(<LayoutHarness source={editor} id={frame.id} />)
+  const slot = (path: string) => document.querySelector<HTMLElement>(`.property-variable-slot[data-variable-path="${path}"]`)
+  const bind = async (path: string) => {
+    const host = slot(path)
+    expect(host, path).not.toBeNull()
+    const apply = host!.querySelector<HTMLButtonElement>('button')
+    expect(apply, `${path} apply`).not.toBeNull()
+    await act(async () => apply!.click())
+    const option = document.querySelector<HTMLButtonElement>('[role="option"][data-variable-id="pad-token"]')
+    expect(option).not.toBeNull()
+    await act(async () => option!.click())
+  }
+  await bind('layout.padding.1')
+  expect(editor.state.doc.nodes[frame.id].bindings).toMatchObject({
+    'layout.padding.1': 'pad-token', 'layout.padding.3': 'pad-token',
+  })
+  const horizontal = slot('layout.padding.1')!
+  expect(horizontal.querySelector('.variable-capsule')).not.toBeNull()
+  const unbind = [...horizontal.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '×')
+  expect(unbind).not.toBeNull()
+  await act(async () => unbind!.click())
+  expect(editor.state.doc.nodes[frame.id].bindings?.['layout.padding.1']).toBeUndefined()
+  expect(editor.state.doc.nodes[frame.id].bindings?.['layout.padding.3']).toBeUndefined()
+
+  await bind('layout.padding.0')
+  expect(editor.state.doc.nodes[frame.id].bindings).toMatchObject({
+    'layout.padding.0': 'pad-token', 'layout.padding.2': 'pad-token',
+  })
+})
+
+test('#4454 Sketch link padding disables individual mode and updates visible linked fields', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  let current: import('./model').AutoLayout | undefined
+  function StackHarness() {
+    const [layout, setLayout] = useState<import('./model').AutoLayout>(() => ({
+      ...defaultLayout(), mode: 'horizontal', gap: 8, lineGap: 8, padding: [10, 20, 10, 20],
+      align: 'start', justify: 'start', wrap: false, columns: 1, fillRows: false,
+    }))
+    current = layout
+    return <SketchStackControls layout={layout} units={{ x: 1, y: 1 }} suggestions={null}
+      update={patch => setLayout(previous => ({ ...previous, ...patch }))}
+      setOrder={() => {}} remove={() => {}} />
+  }
+  mount(<StackHarness />)
+  expect(input('Vertical padding')?.value).toBe('10')
+  expect(input('Horizontal padding')?.value).toBe('20')
+  const individual = document.querySelector<HTMLButtonElement>('button[aria-label="Toggle individual padding"]')!
+  const link = document.querySelector<HTMLButtonElement>('button[aria-label="Link padding values"]')!
+  act(() => individual.click())
+  expect(input('Top padding')).not.toBeNull()
+  expect(input('Left padding')).not.toBeNull()
+  act(() => link.click())
+  expect(link.getAttribute('aria-pressed')).toBe('true')
+  expect(individual.getAttribute('aria-pressed')).toBe('false')
+  expect(input('Top padding')).toBeNull()
+  expect(input('Vertical padding')?.value).toBe('10')
+  expect(input('Horizontal padding')?.value).toBe('10')
+  expect(current?.padding).toEqual([10, 10, 10, 10])
+  await enterValue('Horizontal padding', '24')
+  expect(current?.padding).toEqual([24, 24, 24, 24])
+  expect(input('Vertical padding')?.value).toBe('24')
+  expect(input('Horizontal padding')?.value).toBe('24')
 })

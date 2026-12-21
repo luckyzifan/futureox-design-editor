@@ -363,6 +363,8 @@ pub struct Node {
     pub corner_radius: f64,
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub constrain_proportions: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_aspect_ratio: Option<[f64; 2]>,
     /// Sketch Graphic: the frame owns proportional positioning of its contents.
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub graphic: bool,
@@ -1020,6 +1022,16 @@ impl GlassParameters {
     pub fn bevel_size(&self) -> f64 {
         self.bevel_size.unwrap_or(1.)
     }
+    /// Clear glass is intentionally untinted; tinted and custom glass render
+    /// their authored tint colour. Legacy documents without a material keep a
+    /// stored tint colour as tinted glass.
+    pub fn tint_color(&self) -> Option<&str> {
+        if self.material.as_deref() == Some("clear") {
+            None
+        } else {
+            self.tint_color.as_deref()
+        }
+    }
     pub fn chromatic_aberration(&self) -> f32 {
         // Native Sketch custom glass separates the channels by ~9% of the
         // displacement per unit dispersion (measured 1x, dispersion 0.21).
@@ -1097,6 +1109,20 @@ impl Effect {
         } else {
             &self.blend
         }
+    }
+    /// Resolve this effect's glass tint into a premultiplied working-space
+    /// pixel. Clear glass and effects without a stored tint are untinted.
+    pub fn glass_tint(
+        &self,
+        settings: Option<crate::color::ColorSettings>,
+    ) -> Result<Option<crate::blend::Pixel>, String> {
+        let Some(glass) = &self.glass else {
+            return Ok(None);
+        };
+        let Some(tint) = glass.tint_color() else {
+            return Ok(None);
+        };
+        crate::color::pixel(settings, tint, 1.).map(Some)
     }
     pub(crate) fn sketch_ramp(&self) -> Option<&GradientBlurParameters> {
         self.gradient_blur
@@ -1202,6 +1228,12 @@ impl Effect {
                 || !g.depth.is_finite()
                 || !(0. ..=1000.).contains(&g.depth)
                 || g.splay.is_some_and(|v| !(0. ..=1.).contains(&v))
+                || g.material
+                    .as_deref()
+                    .is_some_and(|m| !matches!(m, "clear" | "tinted" | "custom"))
+                || g.tint_color.as_deref().is_some_and(|tint| {
+                    crate::color::parse(tint, crate::color::ColorSpace::Srgb).is_err()
+                })
                 || !g.light_angle.is_finite()
                 || g.light_angle.abs() > 1e7
                 || [g.refraction, g.dispersion, g.light_intensity]
@@ -1808,18 +1840,18 @@ impl Node {
 }
 
 /// Background filters occupy one mutually exclusive slot. Select the first
-/// visible slot before testing its strength, so a disabled filter cannot
-/// accidentally activate a later entry. Modern glass retains its measured
-/// minimum capture filter; only fully neutral legacy glass skips capture.
+/// visible *active* slot, so an inert leading filter (for example a
+/// background blur with radius 0 and identity controls) cannot swallow a
+/// later active glass or blur. Modern glass retains its measured minimum
+/// capture filter; only fully neutral legacy glass skips capture.
 pub fn selected_backdrop(effects: &[Effect]) -> Option<&Effect> {
-    effects
-        .iter()
-        .find(|e| e.visible && matches!(e.kind.as_str(), "background-blur" | "glass"))
-        .filter(|e| {
-            e.backdrop_radius() > 0.
+    effects.iter().find(|e| {
+        e.visible
+            && matches!(e.kind.as_str(), "background-blur" | "glass")
+            && (e.backdrop_radius() > 0.
                 || e.color_controls.is_some_and(|c| !c.is_identity())
-                || (e.kind == "glass" && e.glass_active())
-        })
+                || (e.kind == "glass" && e.glass_active()))
+    })
 }
 impl Network {
     fn validate_curve_modes(&self, schema: u32) -> Result<(), String> {
@@ -3046,9 +3078,7 @@ impl Document {
             if malformed || bare_zero_scale {
                 return Err("Invalid layer export settings".into());
             }
-            if self.schema_version < 7
-                && (n.arc.is_some() || n.corner_radius != 0. || n.constrain_proportions)
-            {
+            if self.schema_version < 7 && crate::layout::axis::requires_native_shape_schema_7(n) {
                 return Err("Native shape authoring requires schema 7".into());
             }
             crate::authoring_shapes::validate(

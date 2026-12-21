@@ -175,6 +175,54 @@ fn nested_instances_use_qualified_override_paths() {
     assert_eq!(d, before);
 }
 #[test]
+fn component_set_defaults_sync_to_each_variant_target_layer() {
+    let mut icon_mark = shape("iconMark", "text");
+    icon_mark["text"] = json!("Icon");
+    let other_mark = shape("otherMark", "ellipse");
+    let mut icon = main_node("icon", &["iconMark"]);
+    icon["componentKey"] = json!("$root");
+    let mut other = main_node("other", &["otherMark"]);
+    other["componentKey"] = json!("$root");
+    let mut title1 = shape("title1", "text");
+    title1["text"] = json!("Primary");
+    title1["componentKey"] = json!("title");
+    let mut slot = instance("slot", "icon");
+    slot["componentKey"] = json!("iconSlot");
+    let mut v1 = main_node("v1", &["title1", "slot"]);
+    v1["component"]["variants"] = json!({"State":"Primary"});
+    let mut title2 = shape("title2", "text");
+    title2["text"] = json!("Secondary");
+    title2["componentKey"] = json!("title");
+    let mut v2 = main_node("v2", &["title2"]);
+    v2["component"]["variants"] = json!({"State":"Secondary"});
+    let mut set = shape("set", "section");
+    set["componentSet"] = json!(true);
+    set["children"] = json!(["v1", "v2"]);
+    set["componentSetProperties"] = json!({
+        "caption": {
+            "name": "Caption", "kind": "text", "targetKey": "title",
+            "variantTargets": {"v1": ["title"], "v2": ["title"]},
+            "defaultValue": "Set default"
+        },
+        "swapIcon": {
+            "name": "Swap", "kind": "instance-swap", "targetKey": "iconSlot",
+            "variantTargets": {"v1": ["iconSlot"]}, "defaultValue": "other"
+        }
+    });
+    let mut d = doc(
+        vec![icon, icon_mark, other, other_mark, set, v1, title1, slot, v2, title2],
+        &["set", "icon", "other"],
+    );
+    resolve(&mut d);
+    assert_eq!(d.nodes["title1"].text, "Set default");
+    assert_eq!(d.nodes["title2"].text, "Set default");
+    assert_eq!(
+        d.nodes["slot"].instance.as_ref().unwrap().component_id,
+        "other"
+    );
+}
+
+#[test]
 fn nested_swap_property_updates_the_referenced_component() {
     let mut d = nested();
     d.nodes.get_mut("button").unwrap().component.as_mut().unwrap().properties=serde_json::from_value(json!({"icon":{"name":"Icon","kind":"instance-swap","targetKey":"iconSlot","defaultValue":"icon"}})).unwrap();
@@ -849,4 +897,198 @@ fn spatial_overrides_survive_resolution_inheritance_and_clearing() {
         d.nodes[&generated(&d, "i", "label")].spatial.as_ref().unwrap().pose.as_ref().unwrap().rotate_y,
         15.
     );
+}
+
+#[test]
+fn compound_override_keeps_unrelated_variable_binding_live() {
+    let mut d = reference_document();
+    let color = serde_json::from_value(json!({
+        "name": "Paint", "collection": "c", "kind": "color",
+        "values": {"m": "#00aa00", "alternate": "#0000ff"}
+    }))
+    .unwrap();
+    d.design_system.as_mut().unwrap().variables.insert("paint".into(), color);
+    let box_node = d.nodes.get_mut("box").unwrap();
+    box_node.fills = serde_json::from_value(json!([{"kind": "solid", "color": "#ff0000"}])).unwrap();
+    box_node.bindings.insert("fills.0.color".into(), "paint".into());
+    // Editing fill opacity on the instance captures the whole fills array with
+    // the same color and a changed opacity; the bound color must still resolve.
+    reference_override(
+        &mut d,
+        "i",
+        "box",
+        json!({"fills": [{"kind": "solid", "color": "#00aa00", "opacity": 0.5}]}),
+    );
+    let resolved = resolved_changes(&d);
+    let child = &resolved.nodes[&generated(&resolved, "i", "box")];
+    assert_eq!(child.fills[0].color, "#00aa00");
+    assert_eq!(child.fills[0].opacity, 0.5);
+    assert_eq!(resolved_changes(&resolved), resolved);
+
+    // Switching the active mode still updates the bound color.
+    d.design_system
+        .as_mut()
+        .unwrap()
+        .active_modes
+        .insert("c".into(), "alternate".into());
+    let resolved = resolved_changes(&d);
+    assert_eq!(
+        resolved.nodes[&generated(&resolved, "i", "box")].fills[0].color,
+        "#0000ff"
+    );
+}
+
+#[test]
+fn component_override_binding_projects_property_values_and_root_bindings_survive() {
+    let mut d = reference_document();
+    d.nodes.get_mut("main").unwrap().component.as_mut().unwrap().properties =
+        serde_json::from_value(json!({
+            "show": {"name": "Show", "kind": "boolean", "targetKey": "box", "defaultValue": true}
+        }))
+        .unwrap();
+    let flag = serde_json::from_value(json!({
+        "name": "Flag", "collection": "c", "kind": "boolean",
+        "values": {"m": false, "alternate": true}
+    }))
+    .unwrap();
+    d.design_system.as_mut().unwrap().variables.insert("flag".into(), flag);
+    d.nodes
+        .get_mut("i")
+        .unwrap()
+        .bindings
+        .insert("componentOverrides.show".into(), "flag".into());
+    d.nodes
+        .get_mut("i")
+        .unwrap()
+        .bindings
+        .insert("width".into(), "b".into());
+    let resolved = resolved_changes(&d);
+    let child = &resolved.nodes[&generated(&resolved, "i", "box")];
+    assert!(!child.visible);
+    assert_eq!(
+        resolved.nodes["i"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .property_values["show"],
+        json!(false)
+    );
+    assert_eq!(resolved.nodes["i"].width, 80.);
+    assert_eq!(resolved.nodes["i"].bindings["width"], "b");
+    assert_eq!(
+        resolved.nodes["i"].bindings["componentOverrides.show"],
+        "flag"
+    );
+    assert_eq!(resolved_changes(&resolved), resolved);
+}
+
+
+#[test]
+fn shrinking_a_paint_palette_truncates_derived_strokes() {
+    let mut d = reference_document();
+    d.design_system.as_mut().unwrap().styles.insert(
+        "multi".into(),
+        serde_json::from_value(json!({
+            "name": "Multi", "kind": "paint",
+            "value": [
+                {"kind": "solid", "color": "#112233"},
+                {"kind": "solid", "color": "#445566"}
+            ]
+        }))
+        .unwrap(),
+    );
+    let mut shape_node = serde_json::from_value::<futureox_design_kernel::scene::Node>(shape("s", "rectangle")).unwrap();
+    shape_node.style_refs.insert("strokes".into(), "multi".into());
+    shape_node.strokes = serde_json::from_value(json!([
+        {"width": 1.0, "paint": {"kind": "solid", "color": "#000000"}}
+    ]))
+    .unwrap();
+    d.nodes.insert("s".into(), shape_node);
+    d.pages[0].children.push("s".into());
+    let mut resolved = resolved_changes(&d);
+    assert_eq!(resolved.nodes["s"].strokes.len(), 2);
+    resolved.design_system.as_mut().unwrap().styles.get_mut("multi").unwrap().value =
+        json!([{"kind": "solid", "color": "#112233"}]);
+    let next = resolved_changes(&resolved);
+    assert_eq!(next.nodes["s"].strokes.len(), 1);
+    assert_eq!(next.nodes["s"].strokes[0].paint.color, "#112233");
+}
+
+
+#[test]
+fn extended_collection_alias_second_hop_and_document_mode_resolve() {
+    let system: futureox_design_kernel::design_system::DesignSystem = serde_json::from_value(json!({
+        "collections": {
+            "base_a": {"name": "Base A", "modes": ["Light", "Dark"], "defaultMode": "Light"},
+            "child_a": {"name": "Child A", "modes": ["Light", "Dark"], "defaultMode": "Light", "extendsCollectionId": "base_a"},
+            "base_b": {"name": "Base B", "modes": ["Light", "Dark"], "defaultMode": "Light"},
+            "child_b": {
+                "name": "Child B", "modes": ["Light", "Dark"], "defaultMode": "Light", "extendsCollectionId": "base_b",
+                "overrides": {"semantic_b": {"Dark": "#00ff00"}}
+            }
+        },
+        "activeModes": {"base_a": "Light", "child_a": "Dark", "base_b": "Light", "child_b": "Dark"},
+        "variables": {
+            "semantic_a": {"name": "A", "collection": "base_a", "kind": "color", "values": {"Light": {"alias": "semantic_b"}, "Dark": {"alias": "semantic_b"}}},
+            "semantic_b": {"name": "B", "collection": "base_b", "kind": "color", "values": {"Light": "#0000ff", "Dark": "#0000ff"}}
+        },
+        "styles": {}
+    }))
+    .unwrap();
+    let modes = system.active_modes.clone();
+    assert_eq!(
+        futureox_design_kernel::design_system::value(&system, "semantic_a", &modes).unwrap(),
+        json!("#00ff00")
+    );
+    let mut plain: futureox_design_kernel::design_system::DesignSystem = serde_json::from_value(json!({
+        "collections": {
+            "base": {"name": "Base", "modes": ["Light", "Dark"], "defaultMode": "Light"},
+            "brand": {
+                "name": "Brand", "modes": ["Light", "Dark"], "defaultMode": "Light", "extendsCollectionId": "base",
+                "overrides": {"blue": {"Dark": "#ff3300"}}
+            }
+        },
+        "activeModes": {"base": "Light", "brand": "Light"},
+        "variables": {"blue": {"name": "Blue", "collection": "base", "kind": "color", "values": {"Light": "#0055ff", "Dark": "#4488ff"}}},
+        "styles": {}
+    }))
+    .unwrap();
+    assert_eq!(
+        futureox_design_kernel::design_system::value(&plain, "blue", &plain.active_modes.clone()).unwrap(),
+        json!("#0055ff")
+    );
+    plain.active_modes.insert("brand".into(), "Dark".into());
+    let selected = plain.active_modes.clone();
+    assert_eq!(
+        futureox_design_kernel::design_system::value(&plain, "blue", &selected).unwrap(),
+        json!("#ff3300")
+    );
+}
+
+#[test]
+fn corner_radius_binding_resolves_radii_and_polygon_scalar() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 42, "id": "d", "name": "CornerBinding",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["rect", "poly"]}],
+        "nodes": {
+            "rect": {"id": "rect", "kind": "rectangle", "name": "Rect", "width": 80.0, "height": 40.0, "transform": [1,0,0,1,0,0], "bindings": {"cornerRadius": "r"}},
+            "poly": {"id": "poly", "kind": "polygon", "name": "Poly", "width": 80.0, "height": 40.0, "transform": [1,0,0,1,100,0], "points": 5, "bindings": {"cornerRadius": "r"}}
+        },
+        "designSystem": {
+            "collections": {"c": {"name": "Tokens", "modes": ["Default"], "defaultMode": "Default"}},
+            "activeModes": {"c": "Default"},
+            "variables": {"r": {"name": "Radius", "collection": "c", "kind": "number", "values": {"Default": 12.0}}},
+            "styles": {}
+        }
+    })).unwrap();
+    let resolved: Value = serde_json::from_str(
+        &components::changes(&serde_json::to_string(&doc).unwrap(), &Fonts::new()).unwrap().clone(),
+    ).unwrap();
+    let mut result = doc.clone();
+    for (id, changed) in resolved["nodes"].as_object().unwrap() {
+        result.nodes.insert(id.clone(), serde_json::from_value(changed.clone()).unwrap());
+    }
+    result.validate().unwrap();
+    assert_eq!(result.nodes["rect"].radii, [12.0; 4]);
+    assert_eq!(result.nodes["poly"].corner_radius, 12.0);
 }

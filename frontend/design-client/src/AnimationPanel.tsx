@@ -23,15 +23,16 @@ import {
   duplicateKeyframeAt,
   easeInOut,
   motionBlurSubframeTimes,
-  moveKeyframeTime,
   movePropertyKeyframeTime,
+  moveTrackKeyframeTime,
   PlaybackClock,
   recordKeyframe,
   recordPropertyKeyframe,
-  removeKeyframeAt,
   removePropertyKeyframeAt,
+  removeTrackKeyframeAt,
   sampleEasingCurvePoints,
   sampleTrackNumericGraph,
+  semanticTrackKeyframes,
   scaleClipDuration,
   setKeyframeEasing,
   setTrackEasing,
@@ -48,6 +49,7 @@ import {
   type NamedEasing,
   type NumericGraphChannel,
 } from './animation'
+import { animationPreviewOwner, animationSampleIsValid, type AnimationPreviewOwner } from './animation-preview'
 import {
   decodePngRgba,
   encodeAnimatedGif,
@@ -967,9 +969,8 @@ export function Timeline({
           </div>
           {clip.tracks.map((track) => {
             const nodeName = editor.snapshot().doc.nodes[track.nodeId]?.name || tr('图层')
-            const visibleKeyframes = track.keyframes
-              .map((keyframe, index) => ({ keyframe, index }))
-              .filter(({ keyframe }) => !keyframe.baked)
+            const semanticKeyframes = semanticTrackKeyframes(track)
+            const visibleKeyframes = semanticKeyframes.map((keyframe, index) => ({ keyframe, index }))
             const active =
               visibleKeyframes.filter(({ keyframe }) => keyframe.timeMs <= time).at(-1)?.keyframe ||
               visibleKeyframes[0]?.keyframe
@@ -1112,10 +1113,10 @@ export function Timeline({
                             editor.change('删除关键帧', (d) => {
                               const c = d.animations?.find((x) => x.id === clip.id),
                                 target = c?.tracks.find((t) => t.nodeId === track.nodeId)
-                              if (!c || !target || !target.keyframes[index]) return
-                              target.keyframes = removeKeyframeAt(target.keyframes, index)
+                              if (!c || !target) return
+                              if (!removeTrackKeyframeAt(target, index, c.durationMs)) return
                               // Dropping the last keyframe drops the row as well.
-                              if (!target.keyframes.length)
+                              if (!semanticTrackKeyframes(target).length)
                                 c.tracks = c.tracks.filter((t) => t !== target)
                             })
                             if (selectedKey?.nodeId === track.nodeId && !selectedKey.channel) {
@@ -1147,7 +1148,7 @@ export function Timeline({
                             )
                               return
                             const ms = clampKeyframeTime(
-                              track.keyframes,
+                              semanticKeyframes,
                               index,
                               timelineTimeAt(
                                 e.clientX - drag.laneLeft,
@@ -1177,8 +1178,7 @@ export function Timeline({
                               const target = d.animations
                                 ?.find((c) => c.id === clip.id)
                                 ?.tracks.find((t) => t.nodeId === track.nodeId)
-                              if (target)
-                                target.keyframes = moveKeyframeTime(target.keyframes, index, ms)
+                              if (target) moveTrackKeyframeTime(target, index, ms, clip.durationMs)
                             })
                           }}
                           onPointerCancel={() => {
@@ -1454,8 +1454,8 @@ export function Timeline({
                     if (ctx.channel) {
                       removePropertyKeyframeAt(target, ctx.channel, ctx.index, c.durationMs)
                     } else {
-                      target.keyframes = removeKeyframeAt(target.keyframes, ctx.index)
-                      if (!target.keyframes.length) c.tracks = c.tracks.filter((t) => t !== target)
+                      removeTrackKeyframeAt(target, ctx.index, c.durationMs)
+                      if (!semanticTrackKeyframes(target).length) c.tracks = c.tracks.filter((t) => t !== target)
                     }
                   })
                   setSelectedKey(null)
@@ -2165,7 +2165,7 @@ export function AnimationPanel({
   const { uiMode } = useInterfacePreferences()
   const s = useEditorPanelSlice(
     editor,
-    panel => ({ doc: panel.doc, page: panel.page, selection: panel.selection }),
+    panel => ({ doc: panel.doc, page: panel.page, selection: panel.selection, version: panel.version }),
   ),
     clips = useMemo(() => s.doc.animations?.filter((c) => c.pageId === s.page) || [], [s.doc.animations, s.page])
   const [selected, setSelected] = useState(''),
@@ -2175,6 +2175,7 @@ export function AnimationPanel({
     [selectedKey, setSelectedKey] = useState<SelectedKeyframe | null>(null),
     [preview, setPreview] = useState(false),
     [previewTime, setPreviewTime] = useState<number | null>(null),
+    [previewDetached, setPreviewDetached] = useState(false),
     [inlinePlaying, setInlinePlaying] = useState(false),
     [sideOpen, setSideOpen] = useState(true),
     [panelExporting, setPanelExporting] = useState(false),
@@ -2191,6 +2192,26 @@ export function AnimationPanel({
     [copied, setCopied] = useState(false)
   const [initialClock] = useState(() => new PlaybackClock())
   const inlineClock = useRef(initialClock)
+  const previewOwner = useRef<AnimationPreviewOwner | null>(null)
+  const onPreviewSampleRef = useRef(onPreviewSample)
+  onPreviewSampleRef.current = onPreviewSample
+  const stampPreviewOwner = (clipId: string) => {
+    previewOwner.current = animationPreviewOwner(s.doc, s.page, editor.sessionGeneration, s.version, clipId)
+  }
+  const stopPreview = () => {
+    inlineClock.current.pause(performance.now())
+    previewOwner.current = null
+    setInlinePlaying(false)
+    setPreviewTime(null)
+    setPreviewDetached(false)
+    onPreviewSampleRef.current?.(null)
+  }
+  const emitPreview = (clipId: string, timeMs: number) => {
+    stampPreviewOwner(clipId)
+    setPreviewDetached(false)
+    setPreviewTime(timeMs)
+    onPreviewSampleRef.current?.({ clipId, timeMs })
+  }
   const panelExportClient = useRef<KernelClient | null>(null)
   const videoReady = useVideoEncodeAvailable()
   const clip = clips.find((c) => c.id === selected) || clips[0]
@@ -2198,12 +2219,38 @@ export function AnimationPanel({
   useEffect(() => () => {
     panelExportClient.current?.dispose()
     panelExportClient.current = null
-    onPreviewSample?.(null)
-  }, [onPreviewSample])
+    previewOwner.current = null
+    onPreviewSampleRef.current?.(null)
+  }, [])
+
+  // Stop preview when the clip, page or authored document revision changes.
+  useEffect(() => {
+    if (previewTime === null && !inlinePlaying) return
+    const owner = previewOwner.current
+    const valid = !!owner && clip?.id === owner.clipId &&
+      owner.document === s.doc && owner.page === s.page && owner.revision === s.version &&
+      owner.session === editor.sessionGeneration &&
+      animationSampleIsValid(s.doc, s.page, { clipId: owner.clipId, timeMs: previewTime ?? 0 })
+    if (valid) return
+    const active = previewTime !== null || inlinePlaying
+    const stillAvailable = !!clip && owner?.clipId === clip.id &&
+      animationSampleIsValid(s.doc, s.page, { clipId: clip.id, timeMs: previewTime ?? 0 })
+    stopPreview()
+    setPreviewDetached(active && !stillAvailable)
+  }, [s.doc, s.page, s.version, editor.sessionGeneration, clip?.id, previewTime, inlinePlaying])
+  useEffect(() => {
+    if (clip && previewDetached && previewTime === null && !inlinePlaying) setPreviewDetached(false)
+  }, [clip, previewDetached, previewTime, inlinePlaying])
 
   // Inline main-canvas playback loop driven by PlaybackClock.
   useEffect(() => {
     if (!inlinePlaying || !clip) return
+    const owner = previewOwner.current
+    if (!owner || owner.clipId !== clip.id || owner.document !== s.doc || owner.page !== s.page ||
+        owner.revision !== s.version || owner.session !== editor.sessionGeneration) {
+      setInlinePlaying(false)
+      return
+    }
     let raf = 0
     const total = clip.delayMs + clip.durationMs
     const step = (now: number) => {
@@ -2217,7 +2264,7 @@ export function AnimationPanel({
             : elapsed % clip.durationMs
       const sampleTime = t < clip.delayMs ? t : clip.delayMs + phase
       setPreviewTime(sampleTime)
-      onPreviewSample?.({ clipId: clip.id, timeMs: sampleTime })
+      onPreviewSampleRef.current?.({ clipId: clip.id, timeMs: sampleTime })
       if (clip.repeat === 'once' && t >= total) {
         inlineClock.current.pause(now)
         setInlinePlaying(false)
@@ -2227,7 +2274,7 @@ export function AnimationPanel({
     }
     raf = requestAnimationFrame(step)
     return () => cancelAnimationFrame(raf)
-  }, [inlinePlaying, clip, onPreviewSample])
+  }, [inlinePlaying, clip, s.doc, s.page, s.version, editor.sessionGeneration])
 
   const update = (label: string, fn: (clip: AnimationClip) => void) => {
     if (clip)
@@ -2252,7 +2299,7 @@ export function AnimationPanel({
             return
           }
         } else {
-          const kf = track.keyframes.find((k) => k.timeMs === selectedKey.timeMs)
+          const kf = semanticTrackKeyframes(track).find((k) => k.timeMs === selectedKey.timeMs)
           if (kf) {
             setEasing(structuredClone(kf.easing))
             return
@@ -2261,7 +2308,7 @@ export function AnimationPanel({
       }
     }
     const track = clip?.tracks.find((t) => t.nodeId === selectedNode) || clip?.tracks[0]
-    const key = track?.keyframes.filter((k) => !k.baked && k.timeMs <= time).at(-1) || track?.keyframes[0]
+    const key = track && (semanticTrackKeyframes(track).filter((k) => k.timeMs <= time).at(-1) || semanticTrackKeyframes(track)[0])
     if (key) setEasing(structuredClone(key.easing))
   }, [clip?.id, selectedKey, selectedNode, time])
 
@@ -2270,7 +2317,7 @@ export function AnimationPanel({
     if (selectedKey) return selectedKey
     const track = clip.tracks.find((t) => t.nodeId === selectedNode) || clip.tracks[0]
     if (!track) return null
-    const match = track.keyframes.find((k) => !k.baked && k.timeMs === time)
+    const match = semanticTrackKeyframes(track).find((k) => k.timeMs === time)
     return match ? { nodeId: track.nodeId, timeMs: match.timeMs } : null
   }, [clip, selectedKey, selectedNode, time])
 
@@ -2428,8 +2475,7 @@ export function AnimationPanel({
           <button
             type="button"
             onClick={() => {
-              setInlinePlaying(false)
-              onPreviewSample?.(null)
+              stopPreview()
               onClose()
             }}
           >
@@ -2522,26 +2568,13 @@ export function AnimationPanel({
                       : currentMs
                   inlineClock.current.seek(startMs, now)
                   inlineClock.current.play(now)
+                  stampPreviewOwner(clip.id)
                   setInlinePlaying(true)
                 }
               }}
             >
               {tr(inlinePlaying ? '暂停' : '主画布播放')}
             </button>
-            {previewTime !== null && (
-              <button
-                type="button"
-                data-testid="timeline-inline-stop"
-                onClick={() => {
-                  inlineClock.current.pause(performance.now())
-                  setInlinePlaying(false)
-                  setPreviewTime(null)
-                  onPreviewSample?.(null)
-                }}
-              >
-                {tr('停止画布预览')}
-              </button>
-            )}
             <button type="button" onClick={() => setPreview(true)}>
               {tr('预览动画')}
             </button>
@@ -2662,9 +2695,7 @@ export function AnimationPanel({
             <button
               type="button"
               onClick={() => {
-                setInlinePlaying(false)
-                setPreviewTime(null)
-                onPreviewSample?.(null)
+                stopPreview()
                 editor.change('删除动画', (d) => {
                   d.animations = d.animations?.filter((c) => c.id !== clip.id)
                 })
@@ -2673,6 +2704,15 @@ export function AnimationPanel({
               {tr('删除动画')}
             </button>
           </div>
+        )}
+        {(previewTime !== null || inlinePlaying || (previewDetached && !clip)) && (
+          <button
+            type="button"
+            data-testid="timeline-inline-stop"
+            onClick={stopPreview}
+          >
+            {tr('停止画布预览')}
+          </button>
         )}
       </div>
       {!clip ? (
@@ -2762,8 +2802,7 @@ export function AnimationPanel({
                 setInlinePlaying(false)
                 inlineClock.current.pause(performance.now())
                 inlineClock.current.seek(sampleTime, performance.now())
-                setPreviewTime(sampleTime)
-                onPreviewSample?.({ clipId: clip.id, timeMs: sampleTime })
+                emitPreview(clip.id, sampleTime)
               }}
             />
             {exported && (
@@ -2938,10 +2977,7 @@ export function AnimationPanel({
           document={s.doc}
           clip={clip}
           onClose={() => setPreview(false)}
-          onTime={(ms) => {
-            setPreviewTime(ms)
-            onPreviewSample?.({ clipId: clip.id, timeMs: ms })
-          }}
+          onTime={(ms) => emitPreview(clip.id, ms)}
         />
       )}
     </section>

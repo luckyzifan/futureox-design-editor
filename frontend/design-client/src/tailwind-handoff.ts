@@ -2,6 +2,7 @@ import { strToU8, zipSync } from 'fflate'
 import { desktopBridge } from './desktop'
 import { saveSingleExport } from './export-delivery'
 import { writeClipboardPlainText } from './html-handoff'
+import { resolveCodeExportRegionScope, type CodeExportRegion } from './automation/export'
 import type { DesignDocument, DesignNode, Paint } from './model'
 
 export type TailwindExportOptions = Readonly<{
@@ -9,6 +10,8 @@ export type TailwindExportOptions = Readonly<{
   nodeIds?: readonly string[]
   maxNodes?: number
   remBase?: number
+  /** Explicit canvas region or selected slice scope so Tailwind captures only the layers the region owns. */
+  region?: CodeExportRegion
 }>
 
 export type TailwindExportResult = Readonly<{
@@ -80,12 +83,36 @@ function twRadius(radii: readonly number[], width: number, height: number): stri
   return `rounded-[${round(tl)}px_${round(tr)}px_${round(br)}px_${round(bl)}px]`
 }
 
-function twColorValue(color: string, opacity: number): string {
+function twColorUtility(prefix: string, color: string, opacity = 1): string {
   const clean = color.trim().replace(/\s+/g, '_')
-  if (opacity < 1 && /^#[0-9a-f]{6}$/i.test(clean)) {
-    return `${clean}/${Math.round(Math.max(0, Math.min(1, opacity)) * 100)}`
+  const alpha = Math.max(0, Math.min(1, opacity))
+  // Tailwind v4 opacity modifiers live outside the arbitrary value brackets.
+  if (alpha < 1 && /^#[0-9a-f]{6}$/i.test(clean)) return `${prefix}-[${clean}]/${Math.round(alpha * 100)}`
+  return `${prefix}-[${clean}]`
+}
+
+function twTransformClasses(transform: readonly number[]): string[] {
+  const a = transform[0] ?? 1
+  const b = transform[1] ?? 0
+  const c = transform[2] ?? 0
+  const d = transform[3] ?? 1
+  const eps = 1e-4
+  const near = (value: number, target: number) => Math.abs(value - target) <= eps
+  if (Math.abs(b) <= eps && Math.abs(c) <= eps) {
+    if (near(a, -1) && near(d, -1)) return ['rotate-180']
+    const classes: string[] = []
+    if (near(a, -1)) classes.push('-scale-x-100')
+    else if (!near(a, 1)) classes.push(`scale-x-[${round(a)}]`)
+    if (near(d, -1)) classes.push('-scale-y-100')
+    else if (!near(d, 1)) classes.push(`scale-y-[${round(d)}]`)
+    return classes
   }
-  return clean
+  const classes: string[] = []
+  const deg = (Math.atan2(b, a) * 180) / Math.PI
+  if (Math.abs(Math.abs(deg) - 180) < 0.05) classes.push('rotate-180')
+  else if (Math.abs(deg) > 0.05) classes.push(`rotate-[${round(deg)}deg]`)
+  if (a * d - b * c < -eps) classes.push('-scale-y-100')
+  return classes
 }
 
 function primarySolidPaint(paints: readonly Paint[]): Paint | undefined {
@@ -150,9 +177,12 @@ function semanticTag(node: DesignNode, isRoot: boolean): string {
   return 'div'
 }
 
+type TailwindParentMode = 'none' | 'horizontal' | 'vertical' | 'grid' | null
+
 export function tailwindClassesForNode(
   node: DesignNode,
   positioned: boolean,
+  parentMode: TailwindParentMode = null,
 ): string {
   const classes: string[] = []
   const layout = node.layout
@@ -167,14 +197,19 @@ export function tailwindClassesForNode(
     classes.push('relative')
   }
 
-  // Sizing
+  // Sizing: flex-1 follows the parent's main axis only, so a width Fill child
+  // in a vertical flex-col stays w-full instead of fighting height layout.
   const sizing = node.sizing
-  if (sizing?.width === 'fill') classes.push('w-full', 'flex-1')
-  else if (sizing?.width === 'hug') classes.push('w-fit')
+  if (sizing?.width === 'fill') {
+    classes.push('w-full')
+    if (!positioned && parentMode === 'horizontal') classes.push('flex-1')
+  } else if (sizing?.width === 'hug') classes.push('w-fit')
   else if (node.width > 0) classes.push(`w-[${round(node.width)}px]`)
 
-  if (sizing?.height === 'fill') classes.push('h-full')
-  else if (sizing?.height === 'hug') classes.push('h-fit')
+  if (sizing?.height === 'fill') {
+    classes.push('h-full')
+    if (!positioned && parentMode === 'vertical') classes.push('flex-1')
+  } else if (sizing?.height === 'hug') classes.push('h-fit')
   else if (node.height > 0 && node.kind !== 'text') classes.push(`h-[${round(node.height)}px]`)
 
   // Auto-layout Flex / Grid
@@ -209,7 +244,7 @@ export function tailwindClassesForNode(
   // Paints
   if (node.kind === 'text') {
     const solid = primarySolidPaint(node.fills)
-    if (solid) classes.push(`text-[${twColorValue(solid.color, solid.opacity)}]`)
+    if (solid) classes.push(twColorUtility('text', solid.color, solid.opacity))
     const ts = node.textStyle
     classes.push(`text-[${round(node.fontSize)}px]`, twFontWeight(ts?.weight ?? 400))
     if (ts?.italic) classes.push('italic')
@@ -222,10 +257,10 @@ export function tailwindClassesForNode(
     const grad = primaryLinearGradient(node.fills)
     const solid = primarySolidPaint(node.fills)
     if (grad) {
-      const stops = grad.stops.map(s => `${s.color}_${Math.round(s.offset * 100)}%`).join(',')
+      const stops = grad.stops.map(s => `${s.color.trim().replace(/\s+/g, '_')}_${Math.round(s.offset * 100)}%`).join(',')
       classes.push(`bg-[linear-gradient(${round(grad.angle)}deg,${stops})]`)
     } else if (solid) {
-      classes.push(`bg-[${twColorValue(solid.color, solid.opacity)}]`)
+      classes.push(twColorUtility('bg', solid.color, solid.opacity))
     }
   }
 
@@ -233,7 +268,8 @@ export function tailwindClassesForNode(
   const visibleStroke = node.strokes.find(s => s.visible && s.paint.visible && s.width > 0)
   if (visibleStroke) {
     classes.push(visibleStroke.width === 1 ? 'border' : `border-[${round(visibleStroke.width)}px]`)
-    classes.push(`border-[${twColorValue(visibleStroke.paint.color, visibleStroke.paint.opacity)}]`)
+    classes.push(twColorUtility('border', visibleStroke.paint.color, visibleStroke.paint.opacity))
+    if (visibleStroke.dash.trim()) classes.push('border-dashed')
   }
 
   // Corner radii
@@ -263,13 +299,8 @@ export function tailwindClassesForNode(
     }
   }
 
-  // Rotation (from 2D affine matrix)
-  const a = node.transform[0] ?? 1
-  const b = node.transform[1] ?? 0
-  if (Math.abs(b) > 1e-4) {
-    const deg = (Math.atan2(b, a) * 180) / Math.PI
-    if (Math.abs(deg) > 0.05) classes.push(`rotate-[${round(deg)}deg]`)
-  }
+  // Rotation / flip from the 2D affine matrix (including 180deg and mirrors).
+  classes.push(...twTransformClasses(node.transform))
 
   return classes.join(' ')
 }
@@ -284,27 +315,36 @@ export function exportDesignTailwindHtml(
   options: TailwindExportOptions = {},
 ): TailwindExportResult {
   const maxNodes = options.maxNodes ?? 500
-  const page = options.pageId
-    ? doc.pages.find(p => p.id === options.pageId) ?? doc.pages[0]
-    : doc.pages[0]
-  const roots = options.nodeIds?.length
-    ? options.nodeIds.filter(id => Boolean(doc.nodes[id]))
-    : (page?.children ?? [])
+  const needsScope = Boolean(options.region) || Boolean(options.nodeIds?.some(id => doc.nodes[id]?.kind === 'slice'))
+  const regionScope = needsScope
+    ? resolveCodeExportRegionScope(doc, {
+      pageId: options.pageId,
+      nodeIds: options.nodeIds ? [...options.nodeIds] : undefined,
+      region: options.region,
+    })
+    : undefined
+  const page = doc.pages.find(p => p.id === (regionScope?.pageId ?? options.pageId)) ?? doc.pages[0]
+  const roots = regionScope
+    ? regionScope.roots
+    : options.nodeIds?.length
+      ? options.nodeIds.filter(id => Boolean(doc.nodes[id]))
+      : (page?.children ?? [])
+  const included = regionScope?.includedIds
 
   const classesByNode: Record<string, string> = {}
   let count = 0
   let truncated = false
 
-  const renderNode = (id: string, depth: number, parentHasFlow: boolean, isRoot: boolean): string => {
+  const renderNode = (id: string, depth: number, parentHasFlow: boolean, isRoot: boolean, parentMode: TailwindParentMode): string => {
     const node = doc.nodes[id]
-    if (!node || !node.visible) return ''
+    if (!node || !node.visible || node.mask || (included && !included.has(id))) return ''
     if (count >= maxNodes) {
       truncated = true
       return ''
     }
     count += 1
     const positioned = !isRoot && (!parentHasFlow || Boolean(node.sizing?.absolute))
-    const cls = tailwindClassesForNode(node, positioned)
+    const cls = tailwindClassesForNode(node, positioned, positioned ? null : parentMode)
     classesByNode[node.id] = cls
     const tag = semanticTag(node, isRoot)
     const indent = '  '.repeat(depth)
@@ -315,9 +355,14 @@ export function exportDesignTailwindHtml(
       return `${indent}<${tag}${labelAttr}${classAttr}>${escapeHtml(node.text)}</${tag}>`
     }
 
-    const hasFlow = Boolean(node.layout && node.layout.mode !== 'none')
-    const renderedChildren = node.children
-      .map(childId => renderNode(childId, depth + 1, hasFlow, false))
+    const layoutMode = node.layout && node.layout.mode !== 'none' ? node.layout.mode : null
+    const hasFlow = layoutMode !== null
+    const renderedChildren = node.booleanOperation ? [] : node.children
+      .filter(childId => {
+        const child = doc.nodes[childId]
+        return Boolean(child) && !child.mask && (!included || included.has(childId))
+      })
+      .map(childId => renderNode(childId, depth + 1, hasFlow, false, layoutMode))
       .filter(Boolean)
 
     if (renderedChildren.length === 0) {
@@ -326,12 +371,21 @@ export function exportDesignTailwindHtml(
     return `${indent}<${tag}${labelAttr}${classAttr}>\n${renderedChildren.join('\n')}\n${indent}</${tag}>`
   }
 
-  const bodyLines = roots.map(id => renderNode(id, 1, false, true)).filter(Boolean)
-  const bgClass = page?.background ? ` bg-[${page.background}]` : ''
+  const bodyLines = roots.map(id => renderNode(id, 1, false, true, null)).filter(Boolean)
+  const backgroundColor = regionScope
+    ? regionScope.backgroundColor ?? (regionScope.includesPageBackground ? regionScope.pageBackground : undefined)
+    : page?.background
+  const bgClass = backgroundColor ? ` ${twColorUtility('bg', backgroundColor, 1)}` : ''
+  const mainClass = regionScope
+    ? `relative overflow-hidden w-[${round(regionScope.bounds.width)}px] h-[${round(regionScope.bounds.height)}px]${bgClass}`
+    : `relative min-h-screen${bgClass}`
+  const contentLines = regionScope && (regionScope.bounds.x !== 0 || regionScope.bounds.y !== 0)
+    ? [`<div class="absolute left-[${round(-regionScope.bounds.x)}px] top-[${round(-regionScope.bounds.y)}px]">`, ...bodyLines, '</div>']
+    : bodyLines
   const snippet = [
     '<!-- Futureox Design approximate handoff Tailwind CSS HTML (Flex/Grid semantic layout) -->',
-    `<main class="relative min-h-screen${bgClass}">`,
-    ...bodyLines,
+    `<main class="${mainClass}">`,
+    ...contentLines,
     '</main>',
   ].join('\n')
 
@@ -398,7 +452,7 @@ export async function exportDesignTailwindZip(
   const bytes = tailwindExportZip(result)
   const desktop = desktopBridge()
   if (desktop?.exportProductFile) {
-    const saved = await desktop.exportProductFile({ kind: 'html-zip', filename, bytes })
+    const saved = await desktop.exportProductFile({ kind: 'tailwind-zip', filename, bytes })
     if (saved.status === 'cancelled') return { status: 'cancelled', result }
     if (saved.status !== 'ok') throw new Error(saved.message)
     return { status: 'ok', result, displayName: filename }

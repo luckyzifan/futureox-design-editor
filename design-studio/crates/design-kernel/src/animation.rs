@@ -1556,6 +1556,7 @@ mod ae_motion_tests {
             origin: [0.2, 0.8],
             backface_visible: false,
             visible: true,
+            extrusion: None,
         });
         doc.animations = vec![Clip {
             id: "c1".into(),
@@ -1593,7 +1594,7 @@ mod ae_motion_tests {
             },
         )
         .unwrap();
-        let sp = mid.nodes["n1"].spatial.as_ref().unwrap().pose.unwrap();
+        let sp = mid.nodes["n1"].spatial.as_ref().unwrap().pose.as_ref().unwrap();
         assert!((sp.rotate_x - 20.0).abs() < 1e-6);
         assert!((sp.rotate_y - -30.0).abs() < 1e-6);
         assert!((sp.rotate_z - 45.0).abs() < 1e-6);

@@ -85,7 +85,7 @@ const appearance = [
 ] as const
 const cornerFields = new Set(['radii', 'cornerStyle', 'cornerStyles', 'autoCorners', 'smoothing', 'cornerRadius'])
 const typography = ['fontSize', 'textStyle'] as const
-const NODE_TARGETED_ACTIONS = new Set(['navigate', 'overlay', 'swap-overlay', 'scroll-to', 'change-to', 'set-visibility'])
+const NODE_TARGETED_ACTIONS = new Set(['navigate', 'swap-with', 'overlay', 'swap-overlay', 'scroll-to', 'change-to', 'set-visibility'])
 
 function fields(kind: PropertyKind, text: boolean): string[] {
   return kind === 'all'
@@ -392,6 +392,9 @@ export function pasteProperties(
     const keys = allowed.filter(
       key =>
         (!typography.includes(key as any) || n.kind === 'text') &&
+        // Auto layout is container-scoped. A non-container source must never
+        // install layout on a shape or delete a container target's layout.
+        (key !== 'layout' || (container(n) && container(source))) &&
         // Slices own no paint stack. Copying one into a slice always failed
         // document validation after the UI had already promised a paste.
         (n.kind !== 'slice' || !['fills', 'strokes', 'strokeWeights', 'effects', 'sketchFade', 'spatial',

@@ -491,4 +491,91 @@ describe('AnimationPanel interactive UI (#2166)', () => {
     if (persisted.kind === 'cubic') expect(persisted.x2).not.toBe(0.58)
     expect(editor.state.doc.animations![0].tracks[0].keyframes.find(k => k.timeMs === 0)!.easing.kind).toBe('linear')
   })
+
+  test('scrub preview stops on authoring edits, layer deletion, clip deletion/undo and page switches', async () => {
+    const samples: Array<AnimationSample | null> = []
+    await act(async () => {
+      root.render(<AnimationPanel editor={editor} onPreviewSample={sample => samples.push(sample)} onClose={() => {}} />)
+    })
+    const scrub = async () => {
+      const ruler = document.querySelector<HTMLElement>('[data-testid="timeline-ruler-lane"]')
+      expect(ruler).toBeTruthy()
+      vi.spyOn(ruler!, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        width: 200,
+        height: 24,
+        right: 200,
+        bottom: 24,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      })
+      ;(ruler as any).setPointerCapture = () => {}
+      await act(async () => {
+        ruler!.dispatchEvent(new dom.window.MouseEvent('pointerdown', { clientX: 100, clientY: 12, bubbles: true }))
+      })
+      expect(samples.filter(Boolean).at(-1)?.timeMs).toBe(500)
+      expect(document.querySelector('[data-testid="timeline-inline-stop"]')).not.toBeNull()
+    }
+
+    await scrub()
+    await act(async () => {
+      editor.change('移动图层', (d) => {
+        d.nodes[rectId].transform[4] = 50
+        d.nodes[rectId].opacity = 0.9
+      })
+    })
+    expect(samples.at(-1)).toBeNull()
+    expect(editor.state.doc.nodes[rectId].transform[4]).toBe(50)
+    expect(document.querySelector('[data-testid="timeline-inline-stop"]')).toBeNull()
+
+    await scrub()
+    await act(async () => {
+      editor.change('删除图层', (d) => {
+        delete d.nodes[rectId]
+        d.pages[0].children = []
+      })
+    })
+    expect(editor.state.doc.animations?.length ?? 0).toBe(0)
+    expect(samples.at(-1)).toBeNull()
+    const stopAfterDelete = document.querySelector<HTMLButtonElement>('[data-testid="timeline-inline-stop"]')
+    expect(stopAfterDelete).not.toBeNull()
+    await act(async () => stopAfterDelete!.click())
+    expect(samples.at(-1)).toBeNull()
+    expect(document.querySelector('[data-testid="timeline-inline-stop"]')).toBeNull()
+
+    await act(async () => editor.undo())
+    await act(async () => root.render(<AnimationPanel editor={editor} onPreviewSample={sample => samples.push(sample)} onClose={() => {}} />))
+    expect(editor.state.doc.animations?.length ?? 0).toBeGreaterThan(0)
+    await scrub()
+    await act(async () => {
+      editor.change('删除动画', (d) => {
+        d.animations = []
+      })
+    })
+    expect(samples.at(-1)).toBeNull()
+    const stopAfterClipDelete = document.querySelector<HTMLButtonElement>('[data-testid="timeline-inline-stop"]')
+    expect(stopAfterClipDelete).not.toBeNull()
+    await act(async () => editor.undo())
+    expect(editor.state.doc.animations?.length ?? 0).toBeGreaterThan(0)
+    expect(samples.at(-1)).toBeNull()
+    await act(async () => root.render(<AnimationPanel editor={editor} onPreviewSample={sample => samples.push(sample)} onClose={() => {}} />))
+
+    await act(async () => {
+      editor.change('添加页面', (d) => {
+        d.pages.push({ ...d.pages[0], id: 'page-2', name: 'Page 2', children: [] })
+      })
+    })
+    await scrub()
+    await act(async () => {
+      editor.set({ page: 'page-2' })
+    })
+    expect(samples.at(-1)).toBeNull()
+    const stopAfterPageSwitch = document.querySelector<HTMLButtonElement>('[data-testid="timeline-inline-stop"]')
+    if (stopAfterPageSwitch) {
+      await act(async () => stopAfterPageSwitch.click())
+      expect(document.querySelector('[data-testid="timeline-inline-stop"]')).toBeNull()
+    }
+  })
 })
