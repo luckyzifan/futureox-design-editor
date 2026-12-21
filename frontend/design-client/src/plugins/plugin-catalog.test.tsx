@@ -265,6 +265,41 @@ test('install success shows progress and name, refreshes plugins.list, and keeps
   })
 })
 
+test('#4860 installed catalog state survives closing and reopening the panel', async () => {
+  const manifestText = JSON.stringify({
+    name: 'Reopen Tool', id: 'com.example.reopen', api: '1.0.0', main: 'code.js', editorType: ['figma'],
+  })
+  const grant = '00000000-0000-4000-8000-000000000098'
+  let installed = false
+  const desktop = fakeDesktop({
+    list: async () => ({ status: 'ok' as const, plugins: installed ? [{ grant, manifestText }] : [] }),
+    catalog: async ({ source }: { source: PluginCatalogSource }) => okCatalog(source, [
+      catalogItem({ id: 'figma-reopen', source: 'figma', title: 'Reopen Tool', description: 'x' }),
+    ]),
+    installCatalog: async () => {
+      installed = true
+      return { status: 'ok' as const, source: 'figma' as const, id: 'figma-reopen', pluginId: 'com.example.reopen', name: 'Reopen Tool' }
+    },
+  })
+  await renderPanel(desktop)
+  await act(async () => { buttonByText('Discover').click() })
+  await waitForUi(() => expect(document.body.textContent).toContain('Reopen Tool'))
+  await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="plugin-catalog-install-figma-reopen"]')!.click() })
+  await waitForUi(() => expect(document.querySelector('[data-testid="plugin-catalog-install-status"]')?.textContent).toContain('Reopen Tool'))
+  await act(async () => root.unmount())
+  mount.remove()
+  mount = document.createElement('div')
+  document.body.append(mount)
+  root = createRoot(mount)
+  await renderPanel(desktop)
+  await act(async () => { buttonByText('Discover').click() })
+  await waitForUi(() => {
+    const button = document.querySelector<HTMLButtonElement>('[data-testid="plugin-catalog-install-figma-reopen"]')
+    expect(button?.textContent).toBe('Installed')
+    expect(button?.disabled).toBe(true)
+  })
+})
+
 test('catalog install errors are localized and non-downloadable items stay disabled', async () => {
   const available = catalogItem({ id: 'figma-1', title: 'Available Tool' })
   const unavailable = catalogItem({ id: 'figma-2', title: 'Local Only Tool', downloadable: false })

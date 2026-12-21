@@ -79,16 +79,23 @@ function messageSnapshot(input) {
 }
 
 function snapshot(input) {
-  record(input, ['locale', 'title', 'context', 'messages', 'draft', 'busy', 'plan', 'changeCount', 'canUndo', 'undoToken'])
+  record(input, ['locale', 'title', 'context', 'messages', 'draft', 'busy', 'appearance', 'sketchAppearance', 'theme', 'plan', 'changeCount', 'canUndo', 'undoToken'])
   if (!['zh-CN', 'en'].includes(input.locale)) throw new Error('Invalid assistant locale')
   if (typeof input.title !== 'string' || input.title.length > 200) throw new Error('Invalid assistant title')
   if (typeof input.context !== 'string' || input.context.length > MAX_CONTEXT) throw new Error('Invalid assistant context')
   if (typeof input.draft !== 'string' || input.draft.length > MAX_DRAFT) throw new Error('Invalid assistant draft')
   if (typeof input.busy !== 'boolean') throw new Error('Invalid assistant busy state')
+  for (const key of ['appearance', 'sketchAppearance', 'theme']) {
+    if (input[key] !== undefined && !['system', 'light', 'dark'].includes(input[key]))
+      throw new Error(`Invalid assistant ${key}`)
+  }
   if (!Array.isArray(input.messages) || input.messages.length > MAX_MESSAGES) throw new Error('Invalid assistant transcript')
   const messages = input.messages.map(messageSnapshot)
   const next = { locale: input.locale, title: input.title, context: input.context, messages,
     draft: input.draft, busy: input.busy }
+  for (const key of ['appearance', 'sketchAppearance', 'theme']) {
+    if (input[key] !== undefined) next[key] = input[key]
+  }
   if (input.plan !== undefined) next.plan = planSnapshot(input.plan)
   if (input.changeCount !== undefined) {
     if (!Number.isInteger(input.changeCount) || input.changeCount < 0 || input.changeCount > 10_000)

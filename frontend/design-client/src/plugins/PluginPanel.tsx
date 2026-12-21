@@ -278,7 +278,25 @@ function safeCatalogExternalUrl(value: string | undefined): string | null {
 
 const CATALOG_SOURCES: readonly PluginCatalogSource[] = ['figma', 'sketch']
 const CATALOG_PAGE_SIZE = 60
+const INSTALLED_CATALOG_KEY = 'futureox.plugin-catalog.installed.v1'
 const NO_CATALOG_ITEMS: PluginCatalogItem[] = []
+
+function readInstalledCatalogMap(): Record<string, string> {
+  try {
+    const raw = typeof window === 'undefined' ? null : window.localStorage?.getItem(INSTALLED_CATALOG_KEY)
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return Object.fromEntries(Object.entries(parsed).filter(([key, value]) =>
+      typeof key === 'string' && key.length <= 200 && typeof value === 'string' && value.length <= 200))
+  } catch { return {} }
+}
+
+function writeInstalledCatalogMap(map: Record<string, string>) {
+  try {
+    if (typeof window !== 'undefined') window.localStorage?.setItem(INSTALLED_CATALOG_KEY, JSON.stringify(map))
+  } catch { return }
+}
 type CatalogLoadState =
   | { state: 'loading' }
   | { state: 'ready'; items: PluginCatalogItem[]; truncated: boolean; fetchedAt: number }
@@ -391,6 +409,17 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     resolve: (result: PluginPromptResult) => void
   } | null>(null)
   const promptResolveRef = useRef<((result: PluginPromptResult) => void) | null>(null)
+  const cancelPrompt = () => {
+    if (!promptState) return
+    const resolve = promptState.resolve
+    promptResolveRef.current = null
+    setPromptState(null)
+    resolve({ cancelled: true })
+  }
+  const closePanel = () => {
+    if (promptState) cancelPrompt()
+    onClose()
+  }
   const [codegen, setCodegen] = useState<PluginCodegenOutput[]>([])
   const [enabled, setEnabled] = useState<DeclaredPlugin[] | null>(null)
   const [rescan, setRescan] = useState(0)
@@ -402,7 +431,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [installing, setInstalling] = useState<{ source: PluginCatalogSource; id: string; key: string; title: string } | null>(null)
   const [installError, setInstallError] = useState<{ code?: string; message: string } | null>(null)
   const [installSuccessName, setInstallSuccessName] = useState<string | null>(null)
-  const [installedKeys, setInstalledKeys] = useState<Set<string>>(() => new Set())
+  const installedCatalogRef = useRef<Record<string, string>>(readInstalledCatalogMap())
+  const [installedKeys, setInstalledKeys] = useState<Set<string>>(() => new Set(Object.keys(installedCatalogRef.current)))
   const catalogRequests = useRef<Record<PluginCatalogSource, number>>({ figma: 0, sketch: 0 })
   const catalogAlive = useRef(true)
   const catalogAvailable = Boolean(desktop?.plugins?.catalog)
@@ -626,7 +656,17 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     let live = true
     const refresh = () => void list().then(result => {
       if (!live) return
-      if (result.status === 'ok') setEnabled(acceptedDeclaredPlugins(result.plugins, PLUGIN_HOST_EDITOR_TYPES))
+      if (result.status === 'ok') {
+        const accepted = acceptedDeclaredPlugins(result.plugins, PLUGIN_HOST_EDITOR_TYPES)
+        setEnabled(accepted)
+        const ids = new Set(accepted.map(plugin => plugin.id))
+        const stored = installedCatalogRef.current
+        const storedKeys = Object.keys(stored).filter(key => ids.has(stored[key]))
+        setInstalledKeys(previous => new Set([
+          ...[...previous].filter(key => !Object.hasOwn(stored, key) || storedKeys.includes(key)),
+          ...storedKeys,
+        ]))
+      }
       else if (result.status === 'error' || result.status === 'conflict') { setEnabled([]); setError(result.message) }
       else setEnabled([])
     }).catch(cause => {
@@ -703,6 +743,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       if (!catalogAlive.current) return
       if (result.status === 'ok') {
         const name = result.name || item.title || item.id
+        installedCatalogRef.current = { ...installedCatalogRef.current, [key]: result.pluginId || name }
+        writeInstalledCatalogMap(installedCatalogRef.current)
         setInstalledKeys(prev => new Set(prev).add(key))
         setInstallSuccessName(name)
         setRescan(value => value + 1)
@@ -1423,13 +1465,21 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   if (!open) return null
   return (
     <div ref={backdrop} className="plugin-panel-backdrop">
-      <section className="plugin-panel" role="dialog" aria-modal="true" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => modalKeyDown(event, onClose)}>
+      <section className="plugin-panel" role="dialog" aria-modal="true" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => {
+        if (event.key === 'Escape' && promptState && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          event.stopPropagation()
+          if (!event.repeat) cancelPrompt()
+          return
+        }
+        modalKeyDown(event, closePanel)
+      }}>
         <header>
           <div className="dialog-header-title">
             <h2 id="plugin-panel-title">{text.title}</h2>
             {mode === 'inspect' && <span className="dialog-badge is-active">Dev</span>}
           </div>
-          <button ref={closeButton} type="button" className="dialog-close-btn" onClick={onClose}>{text.close}</button>
+          <button ref={closeButton} type="button" className="dialog-close-btn" onClick={closePanel}>{text.close}</button>
         </header>
         <section>
           <div className="plugin-panel-tabs" role="tablist" aria-label={text.tabsLabel}>
@@ -1543,9 +1593,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 </ul>}
               </div>
             )}
-            <button type="submit" className="plugin-panel-primary" data-testid="plugin-parameters-submit" disabled={running}>
-              {text.runWithParams}
-            </button>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="submit" className="plugin-panel-primary" data-testid="plugin-parameters-submit" disabled={running}>
+                {text.runWithParams}
+              </button>
+              <button type="button" data-testid="plugin-parameters-cancel" disabled={running} onClick={() => setPending(null)}>
+                {text.cancel}
+              </button>
+            </div>
           </form>}
           {promptState && <form
             className="dialog-card plugin-input-prompt"
@@ -1585,12 +1640,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             )}
             <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
               <button type="submit" className="plugin-panel-primary" data-testid="plugin-prompt-confirm">{text.confirm}</button>
-              <button type="button" data-testid="plugin-prompt-cancel" onClick={() => {
-                const resolve = promptState.resolve
-                promptResolveRef.current = null
-                setPromptState(null)
-                resolve({ cancelled: true })
-              }}>{text.cancel}</button>
+              <button type="button" data-testid="plugin-prompt-cancel" onClick={cancelPrompt}>{text.cancel}</button>
             </div>
           </form>}
           {visible && visible.length > 0 ? (
