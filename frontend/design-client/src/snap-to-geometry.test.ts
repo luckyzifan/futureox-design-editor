@@ -197,6 +197,17 @@ test('excluded and hidden subtrees never contribute snap candidates', () => {
   expect(hidden.visible).toBe(false)
 })
 
+test('cached snap geometry invalidates when a node dimension changes in place', () => {
+  const doc = blank()
+  const rect = node('rectangle', 0, 0, 20, 20)
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [rect.id]
+  const probe = options(doc, { point: { x: 40, y: 0 }, radius: 2 })
+  expect(nearestGeometrySnap(probe)).toBeNull()
+  rect.width = 40
+  expect(nearestGeometrySnap(probe)?.kind).toBe('corner')
+})
+
 test('nonfinite points and widths are skipped like the legacy candidate path', () => {
   const doc = blank()
   const odd = node('rectangle', 0, 0, Number.NaN, 10)

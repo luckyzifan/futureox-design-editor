@@ -922,7 +922,7 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSear
   const push = (entry: Omit<CommandSearchEntry, 'order' | 'disabled' | 'reason'> & { disabled?: boolean; reason?: string }) => {
     rows.push({ ...entry, order: order++, disabled: !!entry.disabled || busy, reason: entry.reason })
   }
-  const locked = () => lockedSelectionIds(editor).length > 0
+  const selectionLocked = selection.length > 0 && lockedSelectionIds(editor).length > 0
   for (const [id, style] of Object.entries(doc.designSystem?.styles ?? {})) {
     const fields = style.kind === 'text' ? ['textStyle'] as const
       : style.kind === 'effect' ? ['effects'] as const
@@ -935,7 +935,7 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSear
         : style.kind === 'effect' ? true
           : fields.some(field => field === 'fills' || field === 'strokes')))
     const reason = !selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
-      : locked() ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
+      : selectionLocked ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
         : !fields.length ? phrase(locale, '样式没有可应用的填充或描边', 'This style has no paints to apply')
           : !targets.length ? phrase(locale, '所选图层不能应用此样式', 'The selection cannot use this style')
             : editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined
@@ -954,8 +954,8 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSear
           : variable.kind === 'boolean' ? 'visible' : undefined
     const targets = nodes.filter(node => node.kind !== 'slice' && !!pathOf(node))
     const reason = !selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
-      : locked() ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
-        : !variable.kind || !['color', 'number', 'string', 'boolean'].includes(variable.kind)
+      : selectionLocked ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
+        : !variable.kind || (variable.kind !== 'color' && variable.kind !== 'number' && variable.kind !== 'string' && variable.kind !== 'boolean')
           ? phrase(locale, '此变量类型不能直接应用', 'This variable type cannot be applied directly')
           : !targets.length ? phrase(locale, '所选图层没有兼容的可绑定属性', 'The selection has no compatible binding')
             : editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined

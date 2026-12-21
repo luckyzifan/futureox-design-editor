@@ -547,6 +547,19 @@ function lottieShapesFromNetwork(network: Network, cx: number, cy: number): Lott
   const byId = new Map(network.vertices.map((vt) => [vt.id, vt]))
   const used = new Set<number>()
   const shapes: LottieBezierShape[] = []
+  // Sorted incident lists (from before to at equal index) replace the
+  // per-step full edge scan while preserving its exact chain-walk order.
+  const incident = new Map<string, Array<{ idx: number; reversed: boolean }>>()
+  for (let idx = 0; idx < network.edges.length; idx++) {
+    const edge = network.edges[idx]
+    const fromList = incident.get(edge.from)
+    if (fromList) fromList.push({ idx, reversed: false })
+    else incident.set(edge.from, [{ idx, reversed: false }])
+    const toList = incident.get(edge.to)
+    if (toList) toList.push({ idx, reversed: true })
+    else incident.set(edge.to, [{ idx, reversed: true }])
+  }
+  const cursors = new Map<string, number>()
 
   const buildChain = (startIdx: number) => {
     const startEdge = network.edges[startIdx]
@@ -581,23 +594,16 @@ function lottieShapesFromNetwork(network: Network, cx: number, cy: number): Lott
 
     let closed = Boolean(appendEdge(startEdge.from, startEdge.to, startEdge.c1, startEdge.c2))
     while (!closed) {
-      let foundIdx = -1
-      let reversed = false
-      for (let idx = 0; idx < network.edges.length; idx++) {
-        if (used.has(idx)) continue
-        const ed = network.edges[idx]
-        if (ed.from === curId) {
-          foundIdx = idx
-          reversed = false
-          break
-        }
-        if (ed.to === curId) {
-          foundIdx = idx
-          reversed = true
-          break
-        }
+      const list = incident.get(curId)
+      let pick: { idx: number; reversed: boolean } | undefined
+      if (list) {
+        let at = cursors.get(curId) ?? 0
+        while (at < list.length && used.has(list[at].idx)) at++
+        cursors.set(curId, at)
+        pick = list[at]
       }
-      if (foundIdx === -1) break
+      if (!pick) break
+      const { idx: foundIdx, reversed } = pick
       used.add(foundIdx)
       const ed = network.edges[foundIdx]
       const fromId = reversed ? ed.to : ed.from
@@ -705,8 +711,8 @@ export function exportAnimationLottieJson(
   let minY = Infinity
   let maxX = -Infinity
   let maxY = -Infinity
-  for (const track of clip.tracks) {
-    const start = sampleTrackPose(track, 0)
+  const initialPoses = clip.tracks.map((track) => sampleTrackPose(track, 0))
+  for (const start of initialPoses) {
     minX = Math.min(minX, start.transform[4])
     minY = Math.min(minY, start.transform[5])
     maxX = Math.max(maxX, start.transform[4] + start.width)
@@ -719,7 +725,7 @@ export function exportAnimationLottieJson(
   const layers: LottieLayer[] = []
   clip.tracks.forEach((track, index) => {
     const node = doc.nodes[track.nodeId]
-    const initial = sampleTrackPose(track, 0)
+    const initial = initialPoses[index]
     const name = node?.name || `Layer ${index + 1}`
 
     if (initial.effects.some((e) => e.visible)) {
