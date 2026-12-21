@@ -95,7 +95,12 @@ export function buildApplicationMenuTemplate({
             click: () => sendCommand('sketch-document-settings') },
           { id: 'sketch-convert-groups-to-frames', label: 'Convert Groups to Frames…', click: () => sendCommand('convert-groups-to-frames') },
         ] : []),
-        { label: 'Open…', accelerator: sketchMenu ? crossPlatformAccelerator('Shift+Command+O', 'CmdOrCtrl+Shift+O', platform) : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
+        // In Sketch mode the renderer owns both open chords; keeping this row
+        // display-only prevents the native accelerator from swallowing an
+        // editor chord before the renderer can route it (#4802).
+        { label: 'Open…', accelerator: sketchMenu ? crossPlatformAccelerator('Shift+Command+O', 'CmdOrCtrl+Shift+O', platform) : 'CmdOrCtrl+O',
+          ...(sketchMenu ? { registerAccelerator: false } : {}),
+          click: () => { void openFromFileMenu().catch(reportWindowError) } },
         { label: 'Reopen Closed Tab', accelerator: 'CmdOrCtrl+Shift+T', registerAccelerator: false, click: () => sendCommand('reopen-closed-tab') },
         ...(pendingFiles.length > 0 ? [{ label: pendingNativeFileMenuLabel(platform), click: () => sendCommand('openPending') }] : []),
         ...(platform === 'darwin' ? [{ role: 'recentDocuments', submenu: [

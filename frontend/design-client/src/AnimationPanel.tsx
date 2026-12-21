@@ -244,23 +244,23 @@ export function TrackGraphView({
         role="img"
         aria-label={mode === 'speed' ? tr('速度曲线图') : tr('数值曲线图')}
       >
-        <line x1={padL} y1={padT} x2={padL} y2={H - padB} stroke="#cbd5e1" strokeWidth="1" />
-        <line x1={padL} y1={H - padB} x2={W - padR} y2={H - padB} stroke="#cbd5e1" strokeWidth="1" />
-        <line x1={padL} y1={padT + plotH * 0.5} x2={W - padR} y2={padT + plotH * 0.5} stroke="#e2e8f0" strokeDasharray="3 3" strokeWidth="1" />
-        <text x={padL - 4} y={padT + 4} textAnchor="end" fontSize="9" fill="#64748b">
+        <line x1={padL} y1={padT} x2={padL} y2={H - padB} className="animation-graph-axis" strokeWidth="1" />
+        <line x1={padL} y1={H - padB} x2={W - padR} y2={H - padB} className="animation-graph-axis" strokeWidth="1" />
+        <line x1={padL} y1={padT + plotH * 0.5} x2={W - padR} y2={padT + plotH * 0.5} className="animation-graph-grid" strokeDasharray="3 3" strokeWidth="1" />
+        <text x={padL - 4} y={padT + 4} textAnchor="end" fontSize="9" className="animation-graph-label">
           {yMax.toFixed(0)}
         </text>
-        <text x={padL - 4} y={H - padB} textAnchor="end" fontSize="9" fill="#64748b">
+        <text x={padL - 4} y={H - padB} textAnchor="end" fontSize="9" className="animation-graph-label">
           {yMin.toFixed(0)}
         </text>
-        <text x={padL} y={H - 6} fontSize="9" fill="#64748b">0s</text>
-        <text x={W - padR} y={H - 6} textAnchor="end" fontSize="9" fill="#64748b">
+        <text x={padL} y={H - 6} fontSize="9" className="animation-graph-label">0s</text>
+        <text x={W - padR} y={H - 6} textAnchor="end" fontSize="9" className="animation-graph-label">
           {(spanMs / 1000).toFixed(2).replace(/\.?0+$/, '')}s
         </text>
         <path
           d={pathD}
-          fill="none"
-          stroke={mode === 'speed' ? '#0f766e' : '#2563eb'}
+          className="animation-graph-path"
+          data-mode={mode}
           strokeWidth="2"
           data-testid="animation-graph-path"
         />
@@ -278,8 +278,7 @@ export function TrackGraphView({
               cx={cx}
               cy={cy}
               r={isSelected ? 5 : 4}
-              fill={isSelected ? '#f97316' : '#ffffff'}
-              stroke={mode === 'speed' ? '#0f766e' : '#2563eb'}
+              className={`animation-graph-keyframe${isSelected ? ' is-selected' : ''}`}
               strokeWidth="2"
               data-testid={`graph-kf-${Math.round(kf.timeMs)}`}
               style={{ cursor: 'pointer' }}

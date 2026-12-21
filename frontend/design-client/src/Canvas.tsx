@@ -3023,8 +3023,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       if (e.key === 'Enter') {
         e.preventDefault()
-        if (shortcut?.command === 'edit-selection') {
-          if (!e.repeat) void dispatchEditorCommand(editor, 'edit-selection')
+        if (shortcut?.command === 'edit-selection' || shortcut?.command === 'edit-parent-component') {
+          if (!e.repeat) void dispatchEditorCommand(editor, shortcut.command)
           return
         }
         if (e.shiftKey) {
