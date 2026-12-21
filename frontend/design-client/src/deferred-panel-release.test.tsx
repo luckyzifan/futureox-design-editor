@@ -17,10 +17,12 @@ import { EXPERIMENTAL_OPT_IN_FLAGS, isOptInFlagEnabled } from './kernel/render-f
 
 type PanelSnapshot = Omit<Editor['state'], 'view'>
 type Hook = (editor: Editor) => PanelSnapshot
+type SliceHook = typeof import('./deferred-panel-release').usePanelSnapshotSlice
 
-let dom: any, root: Root, mount: HTMLDivElement, editor: Editor, id: string, rendered: boolean
+let dom: any, root: Root, mount: HTMLDivElement, editor: Editor, id: string, rendered: boolean, sliceRenders: number
 // Set before each render; one test never mixes the two variants of the hook.
 let usePanelSnapshot: Hook
+let usePanelSnapshotSlice: SliceHook
 let frameCallbacks: Map<number, FrameRequestCallback>
 beforeEach(() => {
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
@@ -41,6 +43,7 @@ beforeEach(() => {
   doc.nodes[rect.id] = rect; doc.pages[0].children = [rect.id]
   editor = new Editor(doc); editor.select([rect.id]); editor.set({ snap: false, snapPixels: false }); id = rect.id
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount); rendered = false
+  sliceRenders = 0
 })
 afterEach(async () => {
   if (rendered) root.unmount()
@@ -73,10 +76,29 @@ function shown(snapshot: PanelSnapshot) {
 function Probe({ editor }: { editor: Editor }) {
   return <div data-testid="probe">{shown(usePanelSnapshot(editor))}</div>
 }
+function SliceProbe({ editor }: { editor: Editor }) {
+  const slice = usePanelSnapshotSlice(
+    editor,
+    panel => ({
+      version: panel.version,
+      x: panel.doc.nodes[id]?.transform?.[4] ?? 0,
+      message: panel.message ?? '',
+    }),
+    (prev, next) => prev.version === next.version && prev.x === next.x && prev.message === next.message,
+  )
+  sliceRenders++
+  return <div data-testid="probe">{`${slice.version}|${slice.x}|${slice.message}`}</div>
+}
 async function mountProbe(value: string | undefined) {
   vi.stubEnv('VITE_DESIGN_DEFERRED_PANEL_RELEASE', value); vi.resetModules()
   usePanelSnapshot = (await import('./deferred-panel-release')).usePanelSnapshot
   root.render(<Probe editor={editor} />); rendered = true
+  await until(shown(editor.panelSnapshot()))
+}
+async function mountSliceProbe(value: string | undefined) {
+  vi.stubEnv('VITE_DESIGN_DEFERRED_PANEL_RELEASE', value); vi.resetModules()
+  usePanelSnapshotSlice = (await import('./deferred-panel-release')).usePanelSnapshotSlice
+  root.render(<SliceProbe editor={editor} />); rendered = true
   await until(shown(editor.panelSnapshot()))
 }
 
@@ -156,13 +178,41 @@ test('undo before the release frame prevents the old snapshot from landing', asy
   expect(editor.state.doc.nodes[id].transform![4]).toBe(0)
 })
 
-test('Layers and PageList read through usePanelSnapshot; the Inspector stays synchronous', () => {
+test('deferred panel slices ignore unrelated hover paint and still defer canvas release adoption', async () => {
+  await mountSliceProbe('1')
+  const before = shown(editor.panelSnapshot())
+  const settledRenders = sliceRenders
+  for (let i = 0; i < 10; i++) editor.set({ hover: id, hoverSource: 'canvas' })
+  for (let i = 0; i < 3; i++) await nextTask()
+  expect(text()).toBe(before)
+  expect(sliceRenders).toBe(settledRenders)
+
+  editor.begin('移动图层'); editor.preview({ [id]: { transform: [1, 0, 0, 1, 30, 40] } }); editor.commit()
+  await nextTask()
+  expect(text()).toBe(before)
+  for (let turn = 0; turn < 4 && !frameCallbacks.size; turn++) await nextTask()
+  drawFrame()
+  await until(shown(editor.panelSnapshot()))
+  expect(text()).not.toBe(before)
+  expect(sliceRenders).toBeGreaterThan(settledRenders)
+
+  const afterRelease = sliceRenders
+  editor.set({ hover: null, hoverSource: null })
+  editor.set({ message: 'typed in a panel' })
+  await nextTask()
+  expect(text()).toBe(shown(editor.panelSnapshot()))
+  expect(sliceRenders).toBe(afterRelease + 1)
+})
+
+test('Layers and PageList read through deferred panel snapshots; the Inspector stays synchronous', () => {
   const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8')
+  expect(read('./Layers.tsx')).toContain('usePanelSnapshot(editor)')
+  expect(read('./PageList.tsx')).toContain('usePanelSnapshotSlice(')
   for (const name of ['./Layers.tsx', './PageList.tsx']) {
-    expect(read(name)).toContain('usePanelSnapshot(editor)')
     expect(read(name)).not.toContain('useSyncExternalStore(editor.subscribe, editor.panelSnapshot)')
   }
   // The inspector switches from a live readout to the committed value on
   // release; a pre-release snapshot for one transition would flash old values.
-  expect(read('./Inspector.tsx')).toContain('useSyncExternalStore(editor.subscribe, editor.panelSnapshot)')
+  expect(read('./Inspector.tsx')).toContain('useEditorPanelSlice(editor, panel =>')
+  expect(read('./Inspector.tsx')).not.toContain('usePanelSnapshot(editor)')
 })

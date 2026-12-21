@@ -217,8 +217,8 @@ fn prefix_try_linear_factor(pixel:PrefixInt,sums:PrefixInt,distances:PrefixInt,
  return PrefixLinearFactor(prefix_shl(scaled,shift),1u);
 }
 fn prefixRational(base:u32,x:u32,length:u32,interior:u32,quantum:i32)->vec2<u32>{
- let center=prefixCoefficient(0u);let slope=prefix_sub(prefixCoefficient(1u),prefixCoefficient(2u));
- let intercept=prefix_add(prefixCoefficient(1u),slope);
+ let center=prefixCoefficient(0u);let first=prefixCoefficient(1u);
+ let slope=prefix_sub(first,prefixCoefficient(2u));let intercept=prefix_add(first,slope);
  let lo=u32(max(0,i32(x)-i32(interior)));let hi=min(length,x+interior+1u);
  let before=prefixPairAt(base,lo);let middle=prefixPairAt(base,x);let afterCenter=prefixPairAt(base,x+1u);let after=prefixPairAt(base,hi);
  let leftSum=prefix_sub(middle.sum,before.sum);let rightSum=prefix_sub(after.sum,afterCenter.sum);

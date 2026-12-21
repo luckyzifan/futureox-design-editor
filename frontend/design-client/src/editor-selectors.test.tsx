@@ -209,21 +209,33 @@ describe('editor-selectors', () => {
     expect(smartCommits).toBe(s0)
   })
 
-  test('PageList updates when pages change and stays responsive across hover/node edits', () => {
+  test('PageList updates when pages change and skips hover/node-edit re-renders', () => {
     const { editor, a } = sampleEditor()
-    const { host } = mount(<PageList editor={editor} onRename={() => {}} defaultExpanded />)
+    let commits = 0
+    const { host } = mount(
+      <Profiler id="page-list" onRender={() => { commits++ }}>
+        <PageList editor={editor} onRename={() => {}} defaultExpanded />
+      </Profiler>,
+    )
     expect(host.querySelectorAll('.page-row').length).toBe(1)
+    const afterMount = commits
 
     act(() => {
-      editor.set({ hover: a.id, hoverSource: 'canvas' })
+      for (let i = 0; i < 30; i++) {
+        editor.set({ hover: i % 2 ? a.id : null, hoverSource: 'canvas' })
+      }
+      editor.notify('提示')
+      editor.set({ view: { x: 100, y: 200, zoom: 2 } })
       editor.update([a.id], { opacity: 0.4 }, '修改透明度')
     })
     expect(host.querySelectorAll('.page-row').length).toBe(1)
+    expect(commits).toBe(afterMount)
 
     act(() => {
       editor.addPage()
     })
     expect(host.querySelectorAll('.page-row').length).toBe(2)
+    expect(commits).toBeGreaterThan(afterMount)
   })
 
   test('Inspector ignores hover and toast writes while following selection and document updates', () => {

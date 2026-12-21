@@ -73,9 +73,11 @@ test('both layouts expose the selected-frame preset entry and applying it does n
   await act(async () => presetButton()!.click())
   const dialog = document.querySelector('.frame-preset-panel')
   expect(dialog?.querySelector('strong')?.textContent).toBe('选择模板')
-  expect(dialog?.textContent).toContain('不会新建画板')
+  expect(dialog?.textContent).toContain('不会新建画框')
+  expect(dialog?.textContent).toContain('层叠')
+  expect(dialog?.textContent).not.toContain('自动布局')
   expect(dialog?.querySelector('form')).toBeNull()
-  const search = document.querySelector<HTMLInputElement>('[aria-label="搜索画板预设"]')!
+  const search = document.querySelector<HTMLInputElement>('[aria-label="搜索画框预设"]')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'iPhone 13 / 13 Pro')
     search.dispatchEvent(new Event('input', { bubbles: true }))

@@ -408,9 +408,10 @@ test('#3407 Figma color popover fill-kind row fits all eleven icons including �
   expect(sketchSwatch).not.toBeNull()
   click(sketchSwatch)
   const sketchButtons = [...document.querySelectorAll<HTMLButtonElement>('.property-color-popover .property-color-kinds button')]
-  expect(sketchButtons).toHaveLength(10)
+  expect(sketchButtons).toHaveLength(11)
   expect(sketchButtons.at(-1)?.getAttribute('aria-label')).toBe('去掉填充')
-  expect(sketchButtons.some(button => button.getAttribute('aria-label') === '视频')).toBe(false)
+  // #4804: Sketch supports video fills like Figma; keep the entry reachable.
+  expect(sketchButtons.some(button => button.getAttribute('aria-label') === '视频')).toBe(true)
 })
 
 test('#3408 closing the fill color picker without edits does not announce a fill/opacity change', async () => {
@@ -472,8 +473,7 @@ test('#3411 fill type uses the app listbox instead of a native select in both la
     const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
     expect(options.map(option => option.dataset.value)).toEqual([
       'solid', 'linear', 'radial', 'angular', 'diamond', 'mesh', 'image', 'pattern',
-      ...(uiMode === 'figma' ? ['video'] : []),
-      'noise-image',
+      'video', 'noise-image',
     ])
     expect(options.every(option => option.tagName === 'BUTTON')).toBe(true)
     click(options.find(option => option.dataset.value === 'linear')!)

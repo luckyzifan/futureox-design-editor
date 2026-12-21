@@ -714,6 +714,50 @@ fn sketch_glass_2676_refraction_matches_native_sketch_samples() {
 }
 
 #[test]
+fn sketch_clear_glass_uses_isotropic_optics_and_figma_glass_keeps_directional_light() {
+    let opts: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 200, "height": 140,
+        "view": {"x": 0, "y": 0, "zoom": 1}, "transparent": false, "rasterProfile": "analytic"
+    }))
+    .unwrap();
+    let render = |doc: &Value| {
+        let mut engine = Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        engine.render(&opts).unwrap()
+    };
+    let mut sketch = glass_2676_document();
+    sketch["schemaVersion"] = json!(25);
+    sketch["nodes"]["glass"]["effects"][0]["sketchBackdrop"] = json!(true);
+    sketch["nodes"]["glass"]["effects"][0]["glass"]["material"] = json!("clear");
+    let sketch_45 = render(&sketch);
+    let mut sketch_turned = sketch.clone();
+    sketch_turned["nodes"]["glass"]["effects"][0]["glass"]["lightAngle"] = json!(135.);
+    assert_eq!(
+        sketch_45,
+        render(&sketch_turned),
+        "Sketch clear glass highlights are isotropic"
+    );
+
+    let mut figma = sketch.clone();
+    figma["nodes"]["glass"]["effects"][0]["glass"]
+        .as_object_mut()
+        .unwrap()
+        .remove("material");
+    let figma_45 = render(&figma);
+    assert_ne!(
+        sketch_45, figma_45,
+        "clear material selects Sketch optics instead of Figma optics"
+    );
+    let mut figma_turned = figma.clone();
+    figma_turned["nodes"]["glass"]["effects"][0]["glass"]["lightAngle"] = json!(135.);
+    assert_ne!(
+        figma_45,
+        render(&figma_turned),
+        "Figma glass keeps directional lighting"
+    );
+}
+
+#[test]
 fn glass_material_and_tint_change_analytic_and_fallback_shapes() {
     let document = |kind: &str, material: Option<&str>, tint: Option<&str>| {
         let mut doc = fixture("#80a0c0", false);
@@ -762,4 +806,73 @@ fn glass_material_and_tint_change_analytic_and_fallback_shapes() {
             assert_ne!(blue, tinted, "{kind} {profile}: tint colour matters");
         }
     }
+}
+
+#[test]
+fn translucent_glass_tint_preserves_backdrop_refraction_and_scene_alpha() {
+    let tint = "color(srgb 0.090196 0.12549 0.2 / 0.35)";
+    let glass_params: futureox_design_kernel::scene::GlassParameters =
+        serde_json::from_value(json!({
+            "depth": 8., "refraction": 0.6, "dispersion": 0.2,
+            "lightAngle": 45., "lightIntensity": 0.3,
+            "material": "tinted", "tintColor": tint
+        }))
+        .unwrap();
+    let pixel = futureox_design_kernel::optics::glass_tint(&glass_params, None)
+        .unwrap()
+        .expect("authored tint");
+    assert!((pixel.0[3] - 0.35).abs() < 1e-6);
+    assert!((pixel.0[0] - 0.090196 * 0.35).abs() < 1e-5);
+    assert!((pixel.0[1] - 0.12549 * 0.35).abs() < 1e-5);
+    assert!((pixel.0[2] - 0.2 * 0.35).abs() < 1e-5);
+
+    let document = |backdrop: &str, tint: &str| {
+        json!({
+            "schemaVersion": 5, "id": "glass-tint", "name": "Glass tint",
+            "pages": [{"id": "p", "name": "Page", "children": ["bg", "glass"], "background": "#ffffff"}],
+            "nodes": {
+                "bg": {"id": "bg", "kind": "rectangle", "width": 48, "height": 48,
+                    "fills": [{"kind": "solid", "color": backdrop}]},
+                "glass": {"id": "glass", "kind": "rectangle", "width": 32, "height": 32,
+                    "transform": [1, 0, 0, 1, 8, 8], "radii": [4, 4, 4, 4],
+                    "effects": [{"kind": "glass", "radius": 0, "amount": 0, "opacity": 0,
+                        "color": "#000000", "glass": {
+                            "depth": 8., "refraction": 0.6, "dispersion": 0.2,
+                            "lightAngle": 45., "lightIntensity": 0.3,
+                            "material": "tinted", "tintColor": tint
+                        }}]}
+            }
+        })
+    };
+    let render = |doc: &Value, profile: &str| {
+        engine(doc)
+            .render(&options(profile, 1))
+            .unwrap_or_else(|error| panic!("{error}"))
+    };
+    let interior = (24 * 48 + 24) * 4;
+    for profile in ["analytic", "figma", "figmaSubpixel", "figmaSoftware"] {
+        let red = render(&document("#ff0000", tint), profile);
+        let blue = render(&document("#0000ff", tint), profile);
+        assert_ne!(
+            &red[interior..interior + 4],
+            &blue[interior..interior + 4],
+            "{profile}: translucent tint keeps the refracted backdrop visible"
+        );
+        let opaque_red = render(&document("#ff0000", "#172033"), profile);
+        let opaque_blue = render(&document("#0000ff", "#172033"), profile);
+        assert_eq!(
+            &opaque_red[interior..interior + 4],
+            &opaque_blue[interior..interior + 4],
+            "{profile}: opaque tint still replaces the backdrop"
+        );
+        assert_ne!(
+            &red[interior..interior + 4],
+            &opaque_red[interior..interior + 4],
+            "{profile}: translucent tint differs from opaque"
+        );
+    }
+    let scene = engine(&document("#ff0000", tint))
+        .compile_gpu(&options("analytic", 1))
+        .unwrap();
+    assert_eq!(scene.colors.get(tint).map(|c| c[3]).unwrap_or(0.), 0.35);
 }

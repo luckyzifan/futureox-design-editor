@@ -18,13 +18,16 @@ const bootstrap = await vi.hoisted(async () => {
 })
 bootstrap.window.close()
 let dom: any, root: Root, editor: Editor
+const frames: FrameRequestCallback[] = []
+const flushFrames = () => { for (const frame of frames.splice(0)) frame(0) }
 beforeEach(async () => {
   dom = new JSDOM('<div id="root"></div>', { url: 'https://design.invalid' })
   for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Element', 'Node', 'Event', 'localStorage'])
     vi.stubGlobal(key, key === 'window' ? dom.window : dom.window[key])
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
-  vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {})
+  frames.length = 0
+  vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => { frames.push(frame); return frames.length }); vi.stubGlobal('cancelAnimationFrame', () => {})
   interfacePreference.set({ uiMode: 'sketch' })
   const doc = blank(), a = node('rectangle'), b = node('rectangle')
   a.name = '入库'; b.name = '控件'
@@ -136,7 +139,7 @@ test('large virtual lists keep one tabbable row after the focused row scrolls aw
   await act(async () => rows()[0].click())
   expect(tabbable().map(row => row.dataset.layerId)).toEqual([firstVisible])
   list.scrollTop = 25 * 100
-  await act(async () => list.dispatchEvent(new Event('scroll')))
+  await act(async () => { list.dispatchEvent(new Event('scroll')); flushFrames() })
   expect(tabbable()).toHaveLength(1)
   expect(tabbable()[0].dataset.layerId).not.toBe(firstVisible)
 })

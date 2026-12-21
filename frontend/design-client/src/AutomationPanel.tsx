@@ -10,7 +10,7 @@ import { captureDesignPreview, exportDesignCode, exportNativeDocument, exportDes
 import type { AutomationBridgeStatus, AutomationConfig, AutomationAuditRecord } from './automation/bridge'
 import { base64ToBytes, bytesToBase64 } from './shared/encoding'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
-import { codeExportZip, sandboxedCodePreview } from './html-handoff'
+import { codeExportZip, sandboxedCodePreview } from './html-handoff-utils'
 
 export { codeExportZip, sandboxedCodePreview }
 

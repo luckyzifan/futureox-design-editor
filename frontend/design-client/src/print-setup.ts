@@ -1,6 +1,7 @@
 import type { DesktopPrintPageSize, DesktopPrintRequest } from './desktop'
 import type { ExportTarget } from './export-metadata'
 import { collectExportablePdfFrames } from './export-frames-pdf'
+import { escapeHtml } from './shared/format-helpers'
 import type { DesignDocument } from './model'
 
 export type PrintPaperPreset = 'A4' | 'A3' | 'Letter' | 'Legal' | 'Tabloid' | 'custom'
@@ -197,15 +198,6 @@ export type RenderedPrintSheet = {
   dataUrl: string
   width: number
   height: number
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
 }
 
 /** Build a static, script-free HTML document framing exact rendered artboard/page

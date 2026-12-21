@@ -1,6 +1,7 @@
 import {defaultColorSettings,validColor} from './color'
 import {CSS_NAMED_COLORS} from './css-color-names'
 import {emptySystem} from './design-system'
+import { clamp } from './shared/format-helpers'
 import type { DesignDocument } from './model'
 
 /** SVG #RGB literals always describe sRGB, even beside a P3 shape.
@@ -55,10 +56,6 @@ export type ParsedSvgColor = Readonly<{ color: string; alpha: number }>
 const NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i
 const PERCENT_RE = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)%$/i
 const ANGLE_RE = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)?$/i
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value))
-}
 
 function byteHex(value: number): string {
   return clamp(Math.round(value), 0, 255).toString(16).padStart(2, '0')

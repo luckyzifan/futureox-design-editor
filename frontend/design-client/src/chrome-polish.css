@@ -1439,6 +1439,16 @@ body[data-window-controls="inset"] .feature-backdrop.prototype-present-stage {
 }
 .prototype-device-island { top: 10px; width: 84px; height: 22px; border-radius: 999px; background: #090a0d; }
 .prototype-device-camera { top: 6px; width: 8px; height: 8px; border-radius: 50%; background: #1f2937; }
+.prototype-device-shell[data-device-orientation="landscape"] .prototype-device-island {
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%) rotate(90deg);
+}
+.prototype-device-shell[data-device-orientation="landscape"] .prototype-device-camera {
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%) rotate(90deg);
+}
 .prototype-device-browser-bar { display: flex; gap: 6px; padding: 0 8px 8px; }
 .prototype-device-browser-bar span { width: 9px; height: 9px; border-radius: 50%; background: #9ca3af; }
 .prototype-device-browser-bar span:nth-child(1) { background: #ef4444; }
@@ -1628,6 +1638,12 @@ select option {
   margin: 0;
   flex: none;
 }
+
+/* Page-list AI entry styles shared with the page list even when the assistant
+   panel stylesheet has not been loaded yet. */
+.page-ai { margin-left: auto; border: 1px solid var(--workspace-accent); color: var(--workspace-accent); background: var(--workspace-panel); border-radius: 999px; padding: 0 8px; height: 22px; }
+.page-ai-pop { position: fixed; z-index: 50; width: min(280px, calc(100vw - 16px)); padding: 12px; background: var(--workspace-panel); border: 1px solid var(--workspace-border); border-radius: 12px; box-shadow: var(--workspace-shadow); }
+.page-ai-pop textarea { width: 100%; box-sizing: border-box; margin: 8px 0; font: inherit; }
 
 /* Inline component rename form in Figma AssetsPanel. */
 .component-asset-renaming {

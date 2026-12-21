@@ -580,7 +580,10 @@ describe('Issue #2246: Sketch Fade inspector header, ⌘K & shared style Fade/Mo
     editor.undo()
     expect(editor.state.doc.nodes[rect.id].effects.some(fx => fx.kind === 'motion-blur')).toBe(false)
     await dispatchEditorCommand(editor, 'sketch-add-glass')
-    expect(editor.state.doc.nodes[rect.id].effects.some(fx => fx.kind === 'glass')).toBe(true)
+    const addedGlass = editor.state.doc.nodes[rect.id].effects.find(fx => fx.kind === 'glass')
+    expect(addedGlass).toBeTruthy()
+    expect(addedGlass?.sketchBackdrop).toBe(true)
+    expect(addedGlass?.glass?.material).toBe('clear')
 
     editor.undo()
     expect(editor.state.doc.nodes[rect.id].effects.some(fx => fx.kind === 'glass')).toBe(false)

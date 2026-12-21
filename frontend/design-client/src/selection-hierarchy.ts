@@ -66,6 +66,8 @@ function clickBarrier(node: DesignNode, depth: number): boolean {
 export function shallowSelectionHit(document: DesignDocument, selection: readonly string[],
   hit: string, path: readonly string[], parents: ParentMap = allParents(document)): string {
   const entered = new Set<string>()
+  // A marquee selection makes includes() quadratic in the selection size.
+  const selected = new Set(selection)
   for (const id of selection) {
     const node = projectedNode(document, id)
     // A selected nested frame/section is entered: its children take the next
@@ -75,7 +77,7 @@ export function shallowSelectionHit(document: DesignDocument, selection: readonl
     const ancestors: string[] = []
     let at = parents.get(id)
     while (at && projectedNode(document, at)) { ancestors.push(at); at = parents.get(at) }
-    if (!ancestors.some(parent => selection.includes(parent))) ancestors.forEach(parent => entered.add(parent))
+    if (!ancestors.some(parent => selected.has(parent))) ancestors.forEach(parent => entered.add(parent))
   }
   return path.find((id, depth) => clickBarrier(projectedNode(document, id), depth) && !entered.has(id)) || hit
 }

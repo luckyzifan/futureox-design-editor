@@ -25,6 +25,36 @@ function dedupeKernelWasmAsset() {
   }
 }
 
+/**
+ * Keep the Home first screen's synchronous preload list focused on the large
+ * entry chunks. Tiny shared helper chunks are still statically imported by the
+ * entry and resolve from the local `design-app://` protocol, but flooding the
+ * HTML head with dozens of sub-96 KiB preload links delays HTML parsing and
+ * bloats the cold-start shell.
+ */
+function pruneSmallModulePreloads(maxSmallBytes = 96 * 1024) {
+  return {
+    name: 'futureox-prune-small-modulepreloads',
+    apply: 'build' as const,
+    enforce: 'post' as const,
+    generateBundle(_options: unknown, bundle: Record<string, { type: string; fileName?: string; code?: string; source?: unknown }>) {
+      const small = new Set<string>()
+      for (const item of Object.values(bundle)) {
+        if (item?.type === 'chunk' && typeof item.code === 'string' && typeof item.fileName === 'string' && item.code.length < maxSmallBytes)
+          small.add(item.fileName)
+      }
+      if (!small.size) return
+      for (const item of Object.values(bundle)) {
+        if (item?.type !== 'asset' || typeof item.fileName !== 'string' || !item.fileName.endsWith('.html') || typeof item.source !== 'string') continue
+        item.source = item.source.replace(
+          /[ \t]*<link rel="modulepreload"[^>]*href="\.?\/?(?:assets\/)?([^"]+\.js)"[^>]*>\r?\n?/g,
+          (tag: string, file: string) => small.has(file) || small.has(`assets/${file}`) ? '' : tag,
+        )
+      }
+    },
+  }
+}
+
 export default defineConfig(async ({ command }) => {
   const identity = parseRenderDiagnosticBuildIdentity(process.env.FUTUREOX_RENDER_DIAGNOSTIC_BUILD_IDENTITY) ??
     await renderDiagnosticBuildIdentity(fileURLToPath(new URL('../../', import.meta.url)), command)
@@ -39,6 +69,7 @@ export default defineConfig(async ({ command }) => {
         expectedWasmSha256: identity.producerWasmInputSha256,
         requireWasm: command === 'build',
       }),
+      pruneSmallModulePreloads(),
     ],
     worker: {
       plugins: () => [dedupeKernelWasmAsset()],

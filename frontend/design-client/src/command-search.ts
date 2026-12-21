@@ -70,33 +70,8 @@ import {
 } from './design-ai/selection-ai-actions'
 import type { DeclaredPlugin } from './plugins/catalog'
 
-export const OPEN_PANEL_EVENT = 'futureox-open-panel'
-export type CommandPanelTarget = 'variables' | 'history' | 'export' | 'dev-mode' | 'toggle-ui'
-export function requestOpenPanel(panel: CommandPanelTarget) {
-  if (typeof window === 'undefined') return
-  window.dispatchEvent(new window.CustomEvent(OPEN_PANEL_EVENT, { detail: { panel } }))
-}
-
-/** Presentation only. Running a row always goes through the existing command routes. */
-export const commandSearchText = {
-  'zh-CN': {
-    title: '运行…', label: '运行命令', search: '搜索命令', placeholder: '搜索命令…',
-    empty: '没有匹配的命令', close: '关闭命令搜索', unavailable: '当前不能运行',
-    filter: '筛选', allCommands: '全部命令', resultGroup: '命令分组',
-  },
-  en: {
-    title: 'Run…', label: 'Run commands', search: 'Search for commands', placeholder: 'Search for commands…',
-    empty: 'No matching commands', close: 'Close command search', unavailable: 'This command cannot run',
-    filter: 'Filter', allCommands: 'All commands', resultGroup: 'Command groups',
-  },
-} as const
-
-export function commandSearchCopy(mode: UiMode, locale: InterfaceLocale) {
-  const base = commandSearchText[locale]
-  if (mode === 'sketch') return base
-  const title = locale === 'en' ? 'Quick actions' : '快速操作'
-  return { ...base, title, label: title }
-}
+export { OPEN_PANEL_EVENT, requestOpenPanel, commandSearchText, commandSearchCopy, type CommandPanelTarget } from './command-search-copy'
+import { commandSearchText, requestOpenPanel, type CommandPanelTarget } from './command-search-copy'
 
 export type CommandSearchAction =
   | { kind: 'find-color' }
@@ -909,8 +884,6 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     }
     return undefined
   }
-  if ((command as string) === 'toggle-outlines' && (context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch')
-    return phrase(locale, 'Sketch 模式没有轮廓视图', 'Outline view is not available in Sketch mode')
   if (['toggle-rotation-origin', 'style-add-tint', 'sketch-remove-unused-styles', 'convert-groups-to-frames'].includes(command) && !nodes.length)
     return none
   if (command === 'sketch-transform') {

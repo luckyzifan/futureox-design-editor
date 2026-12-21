@@ -5,7 +5,6 @@ import { canvasDropFrame } from './canvas-drop'
 import { VECTOR_DROP_EXTENSION } from './editor-drop'
 import type { Editor } from './engine'
 import { inverse, multiply, worldMatrix } from './geometry'
-import { importDesignBytes } from './import-design-bytes'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { assertImportInputBytes } from './import-input-policy'
 import { GIF_FIRST_FRAME_RULE, WEBP_FIRST_FRAME_RULE, isGifImportFile } from './image-import'
@@ -97,6 +96,7 @@ export async function appendDroppedFiles(
       // The same shared admission readDesignFile uses for SVG: the large-SVG
       // MIME rule, the bounded artifact import, SVGZ decoding and document
       // validation stay owned by importDesignBytes, not a direct importSvg call.
+      const { importDesignBytes } = await import('./import-design-bytes')
       const imported = await importDesignBytes(bytes, /\.svgz$/i.test(file.name) ? 'svgz' : 'svg', droppedLayerName(file.name), file.type)
       assertCurrent()
       diagnostic?.stage(ImportStage.validate)
