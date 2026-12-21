@@ -891,19 +891,6 @@ impl FigImporter<'_> {
         }
     }
 
-    fn has_positive_aspect_ratio(value: Option<&Value>) -> bool {
-        let Some(vec) = value.and_then(|v| v.get("value").or(Some(v))) else {
-            return false;
-        };
-        matches!(
-            (
-                vec.get("x").and_then(Value::as_f64),
-                vec.get("y").and_then(Value::as_f64),
-            ),
-            (Some(x), Some(y)) if x.is_finite() && y.is_finite() && x > 0. && y > 0.
-        )
-    }
-
     fn parse_dash_pattern(value: Option<&Value>) -> String {
         value
             .and_then(Value::as_array)
@@ -1042,10 +1029,10 @@ impl FigImporter<'_> {
         node.name = str_of(change, "name").unwrap_or_default().into();
         node.visible = bool_of(change, "visible").unwrap_or(true);
         node.locked = bool_of(change, "locked").unwrap_or(false);
-        node.constrain_proportions = match bool_of(change, "proportionsConstrained") {
-            Some(value) => value,
-            None => Self::has_positive_aspect_ratio(change.get("targetAspectRatio")),
-        };
+        node.target_aspect_ratio =
+            properties::fig_target_aspect_ratio(change.get("targetAspectRatio"));
+        node.constrain_proportions = bool_of(change, "proportionsConstrained")
+            .unwrap_or(node.target_aspect_ratio.is_some());
         node.opacity = change.get("opacity").and_then(Value::as_f64).unwrap_or(1.);
         node.blend = change
             .get("blendMode")
@@ -3527,10 +3514,7 @@ impl FigImporter<'_> {
                 if let Some(parsed) = parse_fig_grid_tracks(record)? {
                     grid_fixed_height = parsed.has_flex_row
                         || (!parsed.grid_rows.is_empty()
-                            && parsed
-                                .grid_rows
-                                .iter()
-                                .all(|t| matches!(t, GridTrack::Fixed { .. })));
+                            && parsed.grid_rows.iter().all(|t| t.is_fixed()));
                     node.layout = Some(Box::new(Layout {
                         mode: Flow::Grid,
                         gap,
@@ -3574,16 +3558,9 @@ impl FigImporter<'_> {
                 let align_content = (wrap
                     && str_of(record, "stackCounterAlignContent") == Some("SPACE_BETWEEN"))
                 .then_some(Align::SpaceBetween);
-                // A wrapping FIG stack has a single cross-axis alignment and it
-                // places the wrapped line group. Sketch keeps line-group and
-                // per-item alignment apart, so the source value must also
-                // reach `sketch_wrap_alignment`; otherwise every exported line
-                // silently collapses to the top edge.
-                let sketch_wrap_alignment = match (wrap, align_content, align) {
-                    (true, None, Align::Center | Align::UnsafeCenter) => Some(Align::Center),
-                    (true, None, Align::End | Align::UnsafeEnd) => Some(Align::End),
-                    _ => None,
-                };
+                // A wrapping FIG stack has one cross alignment. It places the
+                // wrapped line group directly, so no separate Sketch-only
+                // `sketch_wrap_alignment` carrier is synthesized here.
                 let gap = spacing(record, "stackSpacing")?;
                 node.layout = Some(Box::new(Layout {
                     mode,
@@ -3598,7 +3575,6 @@ impl FigImporter<'_> {
                     justify,
                     align,
                     align_content,
-                    sketch_wrap_alignment,
                     borders_affect_layout: bool_of(record, "bordersTakeSpace")
                         .or_else(|| bool_of(record, "strokesIncludedInLayout"))
                         .unwrap_or(false),
@@ -3783,42 +3759,7 @@ impl FigImporter<'_> {
                     has_sizing = true;
                 }
             }
-            let grid_align = |field: &str| -> Result<Align, Error> {
-                match enum_str(record, field) {
-                    None | Some("AUTO") | Some("MIN") => Ok(Align::Start),
-                    Some("CENTER") => Ok(Align::Center),
-                    Some("MAX") => Ok(Align::End),
-                    Some("STRETCH") => Ok(Align::Stretch),
-                    Some(other) => Err(layout_unsupported(field, other)),
-                }
-            };
-            let h_align = grid_align("gridChildHorizontalAlign")?;
-            let v_align = grid_align("gridChildVerticalAlign")?;
-            if h_align == Align::Stretch {
-                sizing.width = SizeMode::Fill;
-                has_sizing = true;
-            }
-            if v_align == Align::Stretch {
-                sizing.height = SizeMode::Fill;
-                has_sizing = true;
-            }
-            let non_stretch_h = (h_align != Align::Stretch).then_some(h_align);
-            let non_stretch_v = (v_align != Align::Stretch).then_some(v_align);
-            if let (Some(h), Some(v)) = (non_stretch_h, non_stretch_v)
-                && h != v
-            {
-                untranslated.push(format!(
-                    "gridChildAlign={},{}(degraded to horizontal)",
-                    str_of(record, "gridChildHorizontalAlign").unwrap_or("MIN"),
-                    str_of(record, "gridChildVerticalAlign").unwrap_or("MIN")
-                ));
-            }
-            if let Some(cell_align) = non_stretch_h.or(non_stretch_v)
-                && cell_align != Align::Start
-            {
-                sizing.align_self = Some(cell_align);
-                has_sizing = true;
-            }
+            has_sizing |= apply_fig_grid_child_alignment(record, &mut sizing)?;
         }
         for (field, prefix) in [("minSize", "min"), ("maxSize", "max")] {
             let Some(value) = record.get(field).and_then(|m| m.get("value")) else {

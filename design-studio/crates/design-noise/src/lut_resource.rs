@@ -52,17 +52,21 @@ struct Verified {
 }
 
 static RESOURCE: OnceLock<Result<Option<Verified>, &'static str>> = OnceLock::new();
+static SLICES: [OnceLock<Option<&'static [u8]>>; ASSET_COUNT] =
+    [const { OnceLock::new() }; ASSET_COUNT];
 
 /// A standalone executable can use its identical embedded tables when none
 /// of the resource locations exist. A present invalid resource fails closed.
 pub fn asset(index: usize) -> Option<&'static [u8]> {
-    let verified = RESOURCE
-        .get_or_init(load)
-        .as_ref()
-        .unwrap_or_else(|reason| panic!("texture noise LUT resource unavailable: {reason}"))
-        .as_ref()?;
-    let (offset, len) = verified.records[index];
-    Some(&verified.mapping.bytes()[offset..offset + len])
+    *SLICES[index].get_or_init(|| {
+        let verified = RESOURCE
+            .get_or_init(load)
+            .as_ref()
+            .unwrap_or_else(|reason| panic!("texture noise LUT resource unavailable: {reason}"))
+            .as_ref()?;
+        let (offset, len) = verified.records[index];
+        Some(&verified.mapping.bytes()[offset..offset + len])
+    })
 }
 
 fn candidate_paths() -> Vec<PathBuf> {

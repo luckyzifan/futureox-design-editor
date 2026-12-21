@@ -18,6 +18,14 @@ use futureox_design_formats::fig::{OPEN_TYPE_FEATURES, encode_snapshot};
 use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+mod bindings;
+mod gradients;
+mod grid;
+use bindings::{
+    attach_color_binding, attach_effect_bindings, attach_paint_bindings,
+    has_unrepresentable_paint_binding,
+};
+use grid::*;
 
 mod compat;
 mod easing;
@@ -533,15 +541,6 @@ fn stack_self_enum(align: Option<Align>) -> &'static str {
     }
 }
 
-fn grid_child_align_enum(align: Option<Align>) -> &'static str {
-    match align {
-        Some(Align::Start) => "MIN",
-        Some(Align::Center | Align::UnsafeCenter) => "CENTER",
-        Some(Align::End | Align::UnsafeEnd) => "MAX",
-        _ => "AUTO",
-    }
-}
-
 fn size_mode_enum(mode: SizeMode) -> &'static str {
     match mode {
         SizeMode::Hug => "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE",
@@ -572,8 +571,9 @@ fn marker_style_enum(marker: crate::stroke::Marker, cap: &str) -> &'static str {
         Marker::Triangle => "ARROW_EQUILATERAL",
         Marker::Diamond => "DIAMOND_FILLED",
         Marker::Circle => "CIRCLE_FILLED",
-        Marker::Square => "SQUARE_FILLED",
-        Marker::Bar => "BAR",
+        // Square/Bar markers are archived in futureoxStrokeCap because the
+        // Figma StrokeCap enum has no values for them.
+        Marker::Square | Marker::Bar => "NONE",
         Marker::None => match cap {
             "round" => "ROUND",
             "square" => "SQUARE",
@@ -589,6 +589,7 @@ fn marker_style_enum(marker: crate::stroke::Marker, cap: &str) -> &'static str {
 fn endpoint_cap_styles(
     net: &Network,
     stroke: &crate::scene::Stroke,
+    archive_custom_markers: bool,
 ) -> Result<Option<(Vec<u32>, Vec<Value>)>, Error> {
     use crate::stroke::Marker;
     if stroke.start_marker == Marker::None && stroke.end_marker == Marker::None {
@@ -605,20 +606,32 @@ fn endpoint_cap_styles(
             "FIG export cannot preserve two markers with a round or square line cap".into(),
         ));
     }
-    let start_cap = marker_style_enum(stroke.start_marker, &stroke.cap);
-    let end_cap = marker_style_enum(stroke.end_marker, &stroke.cap);
+    let endpoint_style = |marker: Marker| match marker {
+        Marker::Square if archive_custom_markers => ("NONE", Some("SQUARE_FILLED")),
+        Marker::Bar if archive_custom_markers => ("NONE", Some("BAR")),
+        Marker::Square | Marker::Bar => ("NONE", None),
+        other => (marker_style_enum(other, &stroke.cap), None),
+    };
+    let style_json = |id: u32, (cap, marker): (&'static str, Option<&'static str>)| {
+        let mut entry = Map::new();
+        entry.insert("styleID".into(), json!(id));
+        entry.insert("strokeCap".into(), json!(cap));
+        if let Some(marker) = marker {
+            entry.insert("futureoxStrokeCap".into(), json!(marker));
+        }
+        Value::Object(entry)
+    };
+    let start_style = endpoint_style(stroke.start_marker);
+    let end_style = endpoint_style(stroke.end_marker);
     let mut styles = vec![0_u32; net.vertices.len()];
-    let table = if start_cap == end_cap {
+    let table = if start_style == end_style {
         styles[start] = 1;
         styles[end] = 1;
-        vec![json!({ "styleID": 1, "strokeCap": start_cap })]
+        vec![style_json(1, start_style)]
     } else {
         styles[start] = 1;
         styles[end] = 2;
-        vec![
-            json!({ "styleID": 1, "strokeCap": start_cap }),
-            json!({ "styleID": 2, "strokeCap": end_cap }),
-        ]
+        vec![style_json(1, start_style), style_json(2, end_style)]
     };
     Ok(Some((styles, table)))
 }
@@ -1496,29 +1509,19 @@ impl<'a> FigExporter<'a> {
                     }));
                 }
                 m.insert("stops".into(), Value::Array(stops));
-                let angle_transform = |angle: f64| {
-                    let rad = angle.to_radians();
-                    let (sin, cos) = rad.sin_cos();
-                    Transform([
-                        cos,
-                        sin,
-                        -sin,
-                        cos,
-                        0.5 - 0.5 * cos + 0.5 * sin,
-                        0.5 - 0.5 * sin - 0.5 * cos,
-                    ])
-                };
                 let transform = if let Some(t) = p.transform {
                     let uv = if matches!(p.kind.as_str(), "angular" | "diamond") && p.angle != 0. {
-                        t.concat(angle_transform(p.angle))
+                        t.concat(gradients::angle_transform(p.angle))
                     } else {
                         t
                     };
                     uv.inverse().unwrap_or_default()
-                } else if matches!(p.kind.as_str(), "linear" | "angular" | "diamond")
-                    && p.angle != 0.
-                {
-                    angle_transform(p.angle).inverse().unwrap_or_default()
+                } else if p.kind == "linear" && p.angle != 0. {
+                    gradients::linear_angle_transform(p.angle)
+                } else if matches!(p.kind.as_str(), "angular" | "diamond") && p.angle != 0. {
+                    gradients::angle_transform(p.angle)
+                        .inverse()
+                        .unwrap_or_default()
                 } else {
                     Transform::default()
                 };
@@ -1992,51 +1995,14 @@ impl<'a> FigExporter<'a> {
                         .get(&format!("fills.{i}.color"))
                         .map(String::as_str);
                     let mut encoded = self.encode_paint(fill, bound)?;
-                    if let Some(obj) = encoded.as_object_mut() {
-                        if let Some(op_var) = style.bindings.get(&format!("fills.{i}.opacity"))
-                            && let Some(&vgid) = self.var_guids.get(op_var)
-                        {
-                            obj.insert(
-                                "opacityVar".into(),
-                                json!({
-                                    "dataType": "ALIAS",
-                                    "resolvedDataType": "FLOAT",
-                                    "value": { "alias": { "guid": guid_json(vgid) } }
-                                }),
-                            );
-                        }
-                        if !fill.stops.is_empty() {
-                            let has_stop_var = (0..fill.stops.len()).any(|j| {
-                                style
-                                    .bindings
-                                    .contains_key(&format!("fills.{i}.stops.{j}.color"))
-                            });
-                            if has_stop_var {
-                                let mut stops_var = Vec::with_capacity(fill.stops.len());
-                                for (j, stop) in fill.stops.iter().enumerate() {
-                                    let mut entry = json!({
-                                        "position": stop.offset.clamp(0., 1.),
-                                        "color": color_json(parse_color_rgba(self.doc, &stop.color)?),
-                                    });
-                                    if let Some(sv) =
-                                        style.bindings.get(&format!("fills.{i}.stops.{j}.color"))
-                                        && let Some(&vgid) = self.var_guids.get(sv)
-                                    {
-                                        entry.as_object_mut().unwrap().insert(
-                                            "colorVar".into(),
-                                            json!({
-                                                "dataType": "ALIAS",
-                                                "resolvedDataType": "COLOR",
-                                                "value": { "alias": { "guid": guid_json(vgid) } }
-                                            }),
-                                        );
-                                    }
-                                    stops_var.push(entry);
-                                }
-                                obj.insert("stopsVar".into(), Value::Array(stops_var));
-                            }
-                        }
-                    }
+                    attach_paint_bindings(
+                        self.doc,
+                        &style.bindings,
+                        &format!("fills.{i}"),
+                        fill,
+                        &self.var_guids,
+                        &mut encoded,
+                    )?;
                     paints.push(encoded);
                 }
                 node.insert("fillPaints".into(), Value::Array(paints));
@@ -2059,35 +2025,23 @@ impl<'a> FigExporter<'a> {
                 );
                 self.write_style_strokes(&style.strokes, &style.name, &mut node)?;
                 if let Some(paints) = node.get_mut("strokePaints").and_then(Value::as_array_mut) {
-                    for (i, encoded) in paints.iter_mut().enumerate() {
-                        if let Some(obj) = encoded.as_object_mut() {
-                            if let Some(cv) =
-                                style.bindings.get(&format!("strokes.{i}.paint.color"))
-                                && let Some(&vgid) = self.var_guids.get(cv)
-                            {
-                                obj.insert(
-                                    "colorVar".into(),
-                                    json!({
-                                        "dataType": "ALIAS",
-                                        "resolvedDataType": "COLOR",
-                                        "value": { "alias": { "guid": guid_json(vgid) } }
-                                    }),
-                                );
-                            }
-                            if let Some(ov) =
-                                style.bindings.get(&format!("strokes.{i}.paint.opacity"))
-                                && let Some(&vgid) = self.var_guids.get(ov)
-                            {
-                                obj.insert(
-                                    "opacityVar".into(),
-                                    json!({
-                                        "dataType": "ALIAS",
-                                        "resolvedDataType": "FLOAT",
-                                        "value": { "alias": { "guid": guid_json(vgid) } }
-                                    }),
-                                );
-                            }
-                        }
+                    for (i, (encoded, stroke)) in
+                        paints.iter_mut().zip(style.strokes.iter()).enumerate()
+                    {
+                        attach_color_binding(
+                            &style.bindings,
+                            &format!("strokes.{i}.paint.color"),
+                            &self.var_guids,
+                            encoded,
+                        );
+                        attach_paint_bindings(
+                            self.doc,
+                            &style.bindings,
+                            &format!("strokes.{i}.paint"),
+                            &stroke.paint,
+                            &self.var_guids,
+                            encoded,
+                        )?;
                     }
                 }
                 out.push(Value::Object(node));
@@ -2116,39 +2070,7 @@ impl<'a> FigExporter<'a> {
                 let mut encoded = Vec::with_capacity(effects.len());
                 for (i, effect) in effects.iter().enumerate() {
                     let mut eff_val = self.encode_effect(effect, None)?;
-                    if let Some(obj) = eff_val.as_object_mut() {
-                        if let Some(cv) = style.bindings.get(&format!("effects.{i}.color"))
-                            && let Some(&vgid) = self.var_guids.get(cv)
-                        {
-                            obj.insert(
-                                "colorVar".into(),
-                                json!({
-                                    "dataType": "ALIAS",
-                                    "resolvedDataType": "COLOR",
-                                    "value": { "alias": { "guid": guid_json(vgid) } }
-                                }),
-                            );
-                        }
-                        for (field, fig_key) in [
-                            ("radius", "radiusVar"),
-                            ("spread", "spreadVar"),
-                            ("x", "xVar"),
-                            ("y", "yVar"),
-                        ] {
-                            if let Some(v) = style.bindings.get(&format!("effects.{i}.{field}"))
-                                && let Some(&vgid) = self.var_guids.get(v)
-                            {
-                                obj.insert(
-                                    fig_key.into(),
-                                    json!({
-                                        "dataType": "ALIAS",
-                                        "resolvedDataType": "FLOAT",
-                                        "value": { "alias": { "guid": guid_json(vgid) } }
-                                    }),
-                                );
-                            }
-                        }
-                    }
+                    attach_effect_bindings(&style.bindings, i, &self.var_guids, &mut eff_val);
                     encoded.push(eff_val);
                 }
                 node.insert("effects".into(), Value::Array(encoded));
@@ -2187,7 +2109,7 @@ impl<'a> FigExporter<'a> {
                     node.insert("fontSize".into(), json!(size));
                 }
                 if !style.bindings.is_empty() {
-                    self.encode_binding_map(&style.bindings, &mut node);
+                    self.encode_binding_map(&style.bindings, &mut node, false);
                 }
                 out.push(Value::Object(node));
             }
@@ -2463,7 +2385,16 @@ impl<'a> FigExporter<'a> {
                 .get(&bound_key)
                 .or_else(|| (fi == 0).then(|| n.bindings.get("fill")).flatten())
                 .map(String::as_str);
-            fill_paints.push(self.encode_paint(fill, bound)?);
+            let mut encoded = self.encode_paint(fill, bound)?;
+            attach_paint_bindings(
+                self.doc,
+                &n.bindings,
+                &format!("fills.{fi}"),
+                fill,
+                &self.var_guids,
+                &mut encoded,
+            )?;
+            fill_paints.push(encoded);
         }
         m.insert("fillPaints".into(), Value::Array(fill_paints));
         self.write_style_links(n, m)
@@ -2491,7 +2422,16 @@ impl<'a> FigExporter<'a> {
                     .map(String::as_str);
                 let mut sp = st.paint.clone();
                 sp.visible = st.visible && sp.visible;
-                stroke_paints.push(self.encode_paint(&sp, bound)?);
+                let mut encoded = self.encode_paint(&sp, bound)?;
+                attach_paint_bindings(
+                    self.doc,
+                    &n.bindings,
+                    &format!("strokes.{si}.paint"),
+                    &sp,
+                    &self.var_guids,
+                    &mut encoded,
+                )?;
+                stroke_paints.push(encoded);
             }
             let first = &n.strokes[0];
             let weights = crate::individual_stroke::weights_for(n, first);
@@ -2631,9 +2571,9 @@ impl<'a> FigExporter<'a> {
             m.insert("overrideKey".into(), guid_json(gid));
         }
 
-        // A start marker is represented by endpoint vertex styles, which a
-        // compact LINE record cannot carry. Promote marker-bearing lines (both
-        // horizontal and diagonal) to an exact VECTOR path.
+        // A start marker or Square/Bar end marker is represented by endpoint
+        // vertex styles, which a compact LINE record cannot carry. Promote
+        // marker-bearing lines (both horizontal and diagonal) to an exact VECTOR path.
         let line_needs_vector = !self.legacy_sketch_lines
             && n.kind == "line"
             && ((n.network.as_ref().is_some_and(|net| {
@@ -2641,9 +2581,13 @@ impl<'a> FigExporter<'a> {
                     && !net.edges.is_empty()
                     && net.vertices.iter().any(|vertex| vertex.y.abs() > 1e-6)
             }) || n.height > 0.01)
-                || n.strokes
-                    .iter()
-                    .any(|stroke| !stroke.start_marker.is_none()));
+                || n.strokes.iter().any(|stroke| {
+                    !stroke.start_marker.is_none()
+                        || matches!(
+                            stroke.end_marker,
+                            crate::stroke::Marker::Bar | crate::stroke::Marker::Square
+                        )
+                }));
         let cut_styles = crate::individual_stroke::node_corner_styles(n);
         let has_cut_corners = cut_styles.iter().any(Option::is_some);
         let cut_corner_vector = has_cut_corners
@@ -2723,9 +2667,7 @@ impl<'a> FigExporter<'a> {
             }),
         );
         m.insert("transform".into(), matrix_json(n.transform));
-        if n.constrain_proportions {
-            m.insert("proportionsConstrained".into(), json!(true));
-        }
+        super::properties::write_proportion_fields(n, &mut m);
         if matches!(fig_type, "FRAME" | "SYMBOL" | "INSTANCE" | "SECTION") {
             m.insert("frameMaskDisabled".into(), json!(!n.clip));
         } else if fig_type == "GROUP"
@@ -2875,9 +2817,13 @@ impl<'a> FigExporter<'a> {
             let synthetic_line = (n.kind == "line"
                 && n.network.is_none()
                 && (n.height > 0.01
-                    || n.strokes
-                        .iter()
-                        .any(|stroke| !stroke.start_marker.is_none())))
+                    || n.strokes.iter().any(|stroke| {
+                        !stroke.start_marker.is_none()
+                            || matches!(
+                                stroke.end_marker,
+                                crate::stroke::Marker::Bar | crate::stroke::Marker::Square
+                            )
+                    })))
             .then(|| Network {
                 filled_faces: None,
                 curve_modes: None,
@@ -2960,7 +2906,7 @@ impl<'a> FigExporter<'a> {
                             crate::stroke::Marker::Bar | crate::stroke::Marker::Square
                         ))
                 {
-                    endpoint_styles = endpoint_cap_styles(net, first)?;
+                    endpoint_styles = endpoint_cap_styles(net, first, !self.legacy_sketch_lines)?;
                 }
                 let vertex_styles = merged_vertex_styles(
                     endpoint_styles.as_ref().cloned(),
@@ -3026,11 +2972,12 @@ impl<'a> FigExporter<'a> {
 
         // Effects
         if !n.effects.is_empty() {
-            let effects: Vec<Value> = n
-                .effects
-                .iter()
-                .map(|e| self.encode_effect(e, Some([n.width, n.height])))
-                .collect::<Result<_, _>>()?;
+            let mut effects = Vec::with_capacity(n.effects.len());
+            for (i, effect) in n.effects.iter().enumerate() {
+                let mut encoded = self.encode_effect(effect, Some([n.width, n.height]))?;
+                attach_effect_bindings(&n.bindings, i, &self.var_guids, &mut encoded);
+                effects.push(encoded);
+            }
             if !effects.is_empty() {
                 m.insert("effects".into(), Value::Array(effects));
             }
@@ -3481,6 +3428,9 @@ impl<'a> FigExporter<'a> {
         // Variable Consumption Map (`bindings`) and explicit collection modes
         self.encode_variable_bindings(n, &mut m);
         self.encode_variable_modes(n, &mut m);
+        if has_unrepresentable_paint_binding(n) {
+            self.note_fidelity("paint-variable-binding-not-expressible-in-fig");
+        }
 
         if let Some(settings) = crate::interop::sketch_binding(
             self.doc,
@@ -4062,17 +4012,12 @@ impl<'a> FigExporter<'a> {
                     // A wrapping FIG stack keeps one cross alignment, which
                     // places the line group, and `stackCounterAlignContent` is
                     // AUTO or SPACE_BETWEEN. An independent line-group
-                    // alignment cannot survive; name it instead of letting the
-                    // reopened stack move every line.
-                    if let Some(alignment) = l.align_content.or(l.sketch_wrap_alignment) {
-                        let representable = match alignment {
-                            Align::Start => true,
-                            Align::SpaceBetween => l.wrap,
-                            _ => false,
-                        };
-                        if !representable {
-                            self.note_fidelity("stack-line-group-alignment-not-expressible-in-fig");
-                        }
+                    // alignment cannot survive; name it unless
+                    // `stackCounterAlignItems` already writes the same value.
+                    if let Some(alignment) = l.align_content.or(l.sketch_wrap_alignment)
+                        && !super::properties::wrap_line_alignment_representable(l, alignment)
+                    {
+                        self.note_fidelity("stack-line-group-alignment-not-expressible-in-fig");
                     }
                     let (primary, counter) = if l.mode == Flow::Horizontal {
                         (s.width, s.height)
@@ -4213,18 +4158,20 @@ impl<'a> FigExporter<'a> {
                         {
                             m.insert("gridRowAnchor".into(), guid_json(rgid));
                         }
-                        let h_align =
-                            if s.width == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
-                                "STRETCH"
-                            } else {
-                                grid_child_align_enum(s.align_self)
-                            };
-                        let v_align =
-                            if s.height == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
-                                "STRETCH"
-                            } else {
-                                grid_child_align_enum(s.align_self)
-                            };
+                        let h_align = if s.width == SizeMode::Fill
+                            || s.justify_self == Some(Align::Stretch)
+                        {
+                            "STRETCH"
+                        } else {
+                            grid_child_align_enum(s.justify_self)
+                        };
+                        let v_align = if s.height == SizeMode::Fill
+                            || s.align_self == Some(Align::Stretch)
+                        {
+                            "STRETCH"
+                        } else {
+                            grid_child_align_enum(s.align_self)
+                        };
                         m.insert("gridChildHorizontalAlign".into(), json!(h_align));
                         m.insert("gridChildVerticalAlign".into(), json!(v_align));
                     }
@@ -4280,10 +4227,16 @@ impl<'a> FigExporter<'a> {
     }
 
     fn encode_variable_bindings(&self, n: &Node, m: &mut Map<String, Value>) {
-        self.encode_binding_map(&n.bindings, m);
+        let grid = n.layout.as_ref().is_some_and(|l| l.mode == Flow::Grid);
+        self.encode_binding_map(&n.bindings, m, grid);
     }
 
-    fn encode_binding_map(&self, bindings: &BTreeMap<String, String>, m: &mut Map<String, Value>) {
+    fn encode_binding_map(
+        &self,
+        bindings: &BTreeMap<String, String>,
+        m: &mut Map<String, Value>,
+        grid: bool,
+    ) {
         if bindings.is_empty() {
             return;
         }
@@ -4308,7 +4261,9 @@ impl<'a> FigExporter<'a> {
                 "sizing.maxWidth" => "MAX_WIDTH",
                 "sizing.minHeight" => "MIN_HEIGHT",
                 "sizing.maxHeight" => "MAX_HEIGHT",
+                "layout.gap" if grid => "GRID_COLUMN_GAP",
                 "layout.gap" => "STACK_SPACING",
+                "layout.lineGap" if grid => "GRID_ROW_GAP",
                 "layout.lineGap" => "STACK_COUNTER_SPACING",
                 "layout.padding.0" => "STACK_PADDING_TOP",
                 "layout.padding.1" => "STACK_PADDING_RIGHT",
@@ -4523,9 +4478,9 @@ impl<'a> FigExporter<'a> {
                         let flag = value.as_bool().ok_or_else(|| unsupported(key))?;
                         ov.insert(key.clone(), json!(flag));
                     }
-                    "constrainProportions" => {
-                        let flag = value.as_bool().ok_or_else(|| unsupported(key))?;
-                        ov.insert("proportionsConstrained".into(), json!(flag));
+                    "constrainProportions" | "targetAspectRatio" => {
+                        super::properties::export_proportion_override(key, value, &mut ov)
+                            .map_err(|_| unsupported(key))?;
                     }
                     "opacity" => {
                         let opacity = value
@@ -4593,7 +4548,16 @@ impl<'a> FigExporter<'a> {
                                     (index == 0).then(|| scratch.bindings.get("fill")).flatten()
                                 })
                                 .map(String::as_str);
-                            paints.push(self.encode_paint(fill, bound)?);
+                            let mut encoded = self.encode_paint(fill, bound)?;
+                            attach_paint_bindings(
+                                self.doc,
+                                &scratch.bindings,
+                                &format!("fills.{index}"),
+                                fill,
+                                &self.var_guids,
+                                &mut encoded,
+                            )?;
+                            paints.push(encoded);
                         }
                         ov.insert("fillPaints".into(), Value::Array(paints));
                     }
@@ -4601,13 +4565,18 @@ impl<'a> FigExporter<'a> {
                         self.encode_stroke_fields(&scratch, path, false, &mut ov)?;
                     }
                     "effects" => {
-                        let effects = scratch
-                            .effects
-                            .iter()
-                            .map(|effect| {
-                                self.encode_effect(effect, Some([scratch.width, scratch.height]))
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
+                        let mut effects = Vec::with_capacity(scratch.effects.len());
+                        for (i, effect) in scratch.effects.iter().enumerate() {
+                            let mut encoded =
+                                self.encode_effect(effect, Some([scratch.width, scratch.height]))?;
+                            attach_effect_bindings(
+                                &scratch.bindings,
+                                i,
+                                &self.var_guids,
+                                &mut encoded,
+                            );
+                            effects.push(encoded);
+                        }
                         ov.insert("effects".into(), Value::Array(effects));
                     }
                     "fontSize" | "text" | "textStyle" | "textRuns" if has_text => {}
@@ -5389,45 +5358,6 @@ impl<'a> FigExporter<'a> {
             m.insert("transitionShouldSmartAnimate".into(), json!(flag));
         }
         true
-    }
-}
-
-fn track_size_json(track: GridTrack) -> Value {
-    match track {
-        GridTrack::Fixed { value } => json!({
-            "minSizing": { "type": "FIXED", "value": value },
-            "maxSizing": { "type": "FIXED", "value": value },
-        }),
-        GridTrack::Flex { value } => json!({
-            "minSizing": { "type": "FLEX", "value": value },
-            "maxSizing": { "type": "FLEX", "value": value },
-        }),
-        GridTrack::Hug => json!({
-            "minSizing": { "type": "HUG", "value": 0.0 },
-            "maxSizing": { "type": "HUG", "value": 0.0 },
-        }),
-        GridTrack::MinMax { base, min, max } => {
-            let min_sizing = match min {
-                Some(v) => json!({ "type": "FIXED", "value": v }),
-                None => match base {
-                    crate::layout::GridTrackBase::Fixed(v) => json!({ "type": "FIXED", "value": v }),
-                    crate::layout::GridTrackBase::Flex(v) => json!({ "type": "FLEX", "value": v }),
-                    crate::layout::GridTrackBase::Hug => json!({ "type": "HUG", "value": 0.0 }),
-                },
-            };
-            let max_sizing = match max {
-                Some(v) => json!({ "type": "FIXED", "value": v }),
-                None => match base {
-                    crate::layout::GridTrackBase::Fixed(v) => json!({ "type": "FIXED", "value": v }),
-                    crate::layout::GridTrackBase::Flex(v) => json!({ "type": "FLEX", "value": v }),
-                    crate::layout::GridTrackBase::Hug => json!({ "type": "HUG", "value": 0.0 }),
-                },
-            };
-            json!({
-                "minSizing": min_sizing,
-                "maxSizing": max_sizing,
-            })
-        }
     }
 }
 

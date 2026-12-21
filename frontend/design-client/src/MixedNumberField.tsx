@@ -1,9 +1,8 @@
 import { usePropertyText } from './property-interface-messages'
 import { InputFamily } from './input-diagnostics'
 import { isRelativeNumericExpression, propertyExpression, propertyUnit, type NumericUnit } from './numeric-expression'
-import { nudgePreference } from './nudge-preference'
 import { DraftInput } from './DraftInput'
-import { NumberField } from './fields'
+import { fieldStepDelta, NumberField } from './fields'
 
 /** Mixed values are intentionally blank. A new value is an explicit batch edit. */
 export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6, step = 1, clampRelative = false, bases, onExpression, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption }: {
@@ -32,13 +31,7 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
     const clamp = clampRelative && isRelativeNumericExpression(text)
     return (bases || [0]).every(base => { const value = parsed(text, base); return Number.isFinite(value) && (clamp || (value >= min && value <= max)) })
   }
-  const stepDelta = (shiftKey: boolean, altKey: boolean) => {
-    if (unit === 'angle') return step * (shiftKey ? 15 : altKey ? 0.1 : 1)
-    if (altKey) return step * 0.1
-    const nudge = nudgePreference.getSnapshot()
-    if (shiftKey) return step === 1 ? nudge.big : step * nudge.big
-    return step === 1 ? nudge.small : step
-  }
+  const stepDelta = (shiftKey: boolean, altKey: boolean) => fieldStepDelta(unit, step, shiftKey, altKey)
   const shownCaption = caption === undefined ? label : tr(caption)
   const resolvedSuffix = unitSuffix ?? (unit === 'percent' ? '%' : unit === 'angle' ? '°' : undefined)
   return <label className="number-field mixed-field"><span title={label}>{shownCaption}{unitDescription && <small title={unitDescription}>＊</small>}</span><DraftInput key={bases?.join(',') ?? 'mixed'} diagnosticFamily={InputFamily.mixed}
@@ -55,7 +48,10 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
         if (valid(expr)) onExpression(expr)
         return
       }
-      const base = current ? parsed(current, 0) : 0
+      // Mixed values have no shared base to step from without a relative
+      // expression; inventing 0 would collapse e.g. 24px/36px text to 1px.
+      if (!current) return
+      const base = parsed(current, 0)
       if (!Number.isFinite(base)) return
       const next = Math.max(min, Math.min(max, base + (event.key === 'ArrowUp' ? delta : -delta)))
       onChange(next)
