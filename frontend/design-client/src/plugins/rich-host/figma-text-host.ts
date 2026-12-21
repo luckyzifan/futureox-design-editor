@@ -2,6 +2,7 @@ import { defaultTextStyle, type DesignDocument, type DesignNode, type Paint, typ
 import { figmaTextRunColor } from './colors'
 import { figmaDocumentColorSpace } from './document-color-profile'
 import { PluginApiError } from './errors'
+import { replaceTextStyleFont } from './figma-text-fonts'
 import {
   applyPluginTextEdit,
   applyPluginTextRangeStyle,
@@ -93,6 +94,11 @@ export function handleFigmaTextHostOp(op: string, body: Record<string, unknown>,
       patch.fontId = resolved.fontId
       patch.weight = resolved.weight
       patch.italic = resolved.italic || undefined
+      const [start, end] = validateRangeOffsets(docNode.text.length, body.start, body.end)
+      if (start === 0 && end === docNode.text.length) {
+        docNode.textStyle = replaceTextStyleFont(docNode.textStyle, resolved)
+        styleChanged = true
+      }
     } else if (field === 'fills') {
       const mapped = ctx.mapRangeFills(value)
       if (mapped.some(p => p.kind !== 'solid'))
