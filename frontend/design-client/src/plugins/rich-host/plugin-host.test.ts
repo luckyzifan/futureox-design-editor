@@ -2793,3 +2793,35 @@ it('fires figma.once listeners only once, preserves on, and cancels via the orig
     expect(e.canUndo).toBe(false)
   } finally { run.close() }
 })
+
+it.each(['default', 'inspect'] as const)('loads local off-page data without changing active page in %s', async mode => {
+  const d = blank('Local pages')
+  const target = node('rectangle', 8, 9, 28, 35)
+  target.name = 'Other page item'
+  const otherId = 'qa-other-page'
+  d.nodes[target.id] = target
+  d.pages.push({ ...d.pages[0], id: otherId, name: 'Other page', children: [target.id] })
+  const e = new Editor(d)
+  editors.push(e)
+  const before = encodeDocumentBinary(e.authoredDocument)
+  const messages: unknown[] = []
+  const plugin = bundle('Page loader', `
+    (async () => {
+      const active = figma.currentPage;
+      const other = figma.root.children.find(page => page.id === '${otherId}');
+      const result = await other.loadAsync();
+      if (result !== undefined || figma.currentPage !== active) throw Error('changed current page');
+      figma.ui.postMessage(other.children[0].name);
+    })()
+  `)
+  if (mode === 'inspect') {
+    plugin.manifest.editorType = ['figma', 'dev']
+    plugin.manifest.capabilities = ['inspect']
+  }
+  const run = await openPlugin(e, plugin, { mode, onPostMessage: value => messages.push(value) })
+  try {
+    expect(messages).toEqual(['Other page item'])
+    expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before)
+    expect(e.canUndo).toBe(false)
+  } finally { run.close() }
+})
