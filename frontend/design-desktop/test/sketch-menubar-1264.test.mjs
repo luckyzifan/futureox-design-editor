@@ -463,7 +463,7 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     assert.ok(top('File').submenu.some(item => item.label === 'Reduce File Size…'))
     const editCopy = top('Edit').submenu.find(item => item.label === 'Copy').submenu
     assert.deepEqual(editCopy.filter(item => item.label).map(item => item.label), [
-      'Copy', 'Copy Properties', 'Copy CSS Code', 'Copy SVG Code', 'Copy as PNG',
+      'Copy', 'Copy Properties', 'Copy CSS Code', 'Copy as HTML', 'Copy Tailwind CSS', 'Copy SwiftUI Code', 'Copy Compose Code', 'Copy SVG Code', 'Copy as PNG',
     ])
     const editPaste = top('Edit').submenu.find(item => item.label === 'Paste').submenu
     assert.equal(editPaste.find(item => item.label === 'Paste and Replace').accelerator, 'CmdOrCtrl+Shift+R')
@@ -708,7 +708,7 @@ test('#4742 Sketch 2026.4.2 native menu shortcuts, missing subitems and official
     const zh = label => state.menu.find(item => item.label === label)
     const edit = zh('编辑').submenu
     const copy = edit.find(item => item.label === '拷贝').submenu
-    assert.deepEqual(copy.filter(item => item.label).map(item => item.label), ['拷贝', '拷贝属性', '拷贝 CSS 代码', '拷贝 SVG 代码', '拷贝为 PNG'])
+    assert.deepEqual(copy.filter(item => item.label).map(item => item.label), ['拷贝', '拷贝属性', '拷贝 CSS 代码', '拷贝为 HTML', '拷贝 Tailwind CSS', '拷贝 SwiftUI 代码', '拷贝 Compose 代码', '拷贝 SVG 代码', '拷贝为 PNG'])
     const duplicate = edit.find(item => item.label === '复制').submenu
     assert.deepEqual(duplicate.map(item => item.label), ['复制', '在后面复制', '复制但不含交互'])
     const paste = edit.find(item => item.label === '粘贴').submenu.map(item => item.label)

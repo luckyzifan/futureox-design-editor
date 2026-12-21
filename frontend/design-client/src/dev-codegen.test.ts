@@ -235,8 +235,8 @@ describe('deep multi-platform recursive Dev Mode codegen', () => {
     expect(jsx).toContain('flex-wrap')
     expect(jsx).toContain('justify-between')
     expect(jsx).toContain('items-center')
-    expect(jsx).toContain('min-w-[280px]')
-    expect(jsx).toContain('max-w-[480px]')
+    expect(jsx).toContain('min-w-70')
+    expect(jsx).toContain('max-w-120')
 
     // CSS Grid tracks + spans
     expect(jsx).toContain('grid')
@@ -249,7 +249,7 @@ describe('deep multi-platform recursive Dev Mode codegen', () => {
     expect(jsx).toContain('bg-[radial-gradient(circle,#38bdf8_0%,#0ea5e9_100%)]')
 
     // Individual radii, drop + inner shadow, blur, glass backdrop-blur + comment, blend, opacity
-    expect(jsx).toContain('rounded-tl-[20px] rounded-tr-[20px] rounded-br-[8px] rounded-bl-[8px]')
+    expect(jsx).toContain('rounded-tl-[20px] rounded-tr-[20px] rounded-br-lg rounded-bl-lg')
     expect(jsx).toContain('shadow-[0px_8px_16px_-2px_rgba(0,0,0,0.25),inset_0px_1px_4px_0px_rgba(255,255,255,0.15)]')
     expect(jsx).toContain('backdrop-blur-[20px]')
     expect(jsx).toContain('Glass material:')
@@ -259,14 +259,14 @@ describe('deep multi-platform recursive Dev Mode codegen', () => {
 
     // Text styling + escaped JSX
     expect(jsx).toContain('Pro Plan &lt;2026&gt;')
-    expect(jsx).toContain('font-[700]')
+    expect(jsx).toContain('font-bold')
     expect(jsx).toContain('italic')
     expect(jsx).toContain('line-clamp-2')
 
     // Bound variable tokens & comments
-    expect(jsx).toContain('bg-[var(--surface-card)]')
+    expect(jsx).toContain('bg-[color:var(--surface-card)]')
     expect(jsx).toContain('Surface/Card (var(--surface-card))')
-    expect(jsx).toContain('border-[var(--brand-accent)]')
+    expect(jsx).toContain('border-[color:var(--brand-accent)]')
   })
 
   test('generates recursive SwiftUI with VStack/HStack/Grid, LinearGradient/RadialGradient, UnevenRoundedRectangle, shadow, blur, ultraThinMaterial, and iOS tokens', () => {
@@ -375,9 +375,9 @@ describe('deep multi-platform recursive Dev Mode codegen', () => {
     expect(formatUnitValue(100, 'pt')).toBe('75pt')
     const tailwindDp = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'tailwind', unit: 'dp' })
     expect(tailwindDp).not.toContain('.dp')
-    expect(tailwindDp).toContain('w-[100px]')
-    expect(tailwindDp).toContain('gap-[8px]')
-    expect(tailwindDp).toContain('p-[4px]')
+    expect(tailwindDp).toContain('w-25')
+    expect(tailwindDp).toContain('gap-2')
+    expect(tailwindDp).toContain('p-1')
 
     const cssDp = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'css', unit: 'dp' })
     expect(cssDp).not.toContain('.dp')

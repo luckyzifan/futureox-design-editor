@@ -1,5 +1,6 @@
 use crate::{animation::Easing, font::TextLine};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -84,36 +85,62 @@ impl Sample {
     }
 
     pub(crate) fn group_placements(&self, text: &str, lines: &[TextLine]) -> Vec<GroupEffect<'_>> {
-        self.effects.iter().map(|effect| {
-            let starts = groups(text, lines, effect.unit);
-            let count = starts.len().saturating_sub(1);
-            let (duration, step) = if count == 0 {
-                (effect.duration_ms.min(self.clip_ms), 0.)
-            } else {
-                let total = effect.duration_ms + effect.stagger_ms * count as f64;
-                if total > self.clip_ms && total > 0. {
-                    let scale = self.clip_ms / total;
-                    (effect.duration_ms * scale, effect.stagger_ms * scale)
+        // Multiple effects commonly share a unit (for example character
+        // opacity + offset). Segment the text once per unit and share the
+        // immutable boundary table across those effects.
+        let mut starts_by_unit: [Option<Arc<[usize]>>; 4] = std::array::from_fn(|_| None);
+        self.effects
+            .iter()
+            .map(|effect| {
+                let unit = match effect.unit {
+                    TextUnit::Character => 0,
+                    TextUnit::Word => 1,
+                    TextUnit::Line => 2,
+                    TextUnit::Paragraph => 3,
+                };
+                let starts = Arc::clone(
+                    starts_by_unit[unit]
+                        .get_or_insert_with(|| groups(text, lines, effect.unit).into()),
+                );
+                let count = starts.len().saturating_sub(1);
+                let (duration, step) = if count == 0 {
+                    (effect.duration_ms.min(self.clip_ms), 0.)
                 } else {
-                    (effect.duration_ms, effect.stagger_ms)
+                    let total = effect.duration_ms + effect.stagger_ms * count as f64;
+                    if total > self.clip_ms && total > 0. {
+                        let scale = self.clip_ms / total;
+                        (effect.duration_ms * scale, effect.stagger_ms * scale)
+                    } else {
+                        (effect.duration_ms, effect.stagger_ms)
+                    }
+                };
+                let values = (0..starts.len())
+                    .map(|index| {
+                        let index = if effect.reverse { count - index } else { index };
+                        let progress = effect
+                            .easing
+                            .sample((self.time_ms - step * index as f64) / duration, duration);
+                        let distance = if effect.exit { progress } else { 1. - progress };
+                        match effect.property {
+                            TextProperty::Opacity => {
+                                (1. + (effect.amount - 1.) * distance).clamp(0., 1.)
+                            }
+                            _ => effect.amount * distance,
+                        }
+                    })
+                    .collect();
+                GroupEffect {
+                    starts,
+                    values,
+                    property: &effect.property,
                 }
-            };
-            let values = (0..starts.len()).map(|index| {
-                let index = if effect.reverse { count - index } else { index };
-                let progress = effect.easing.sample((self.time_ms - step * index as f64) / duration, duration);
-                let distance = if effect.exit { progress } else { 1. - progress };
-                match effect.property {
-                    TextProperty::Opacity => (1. + (effect.amount - 1.) * distance).clamp(0., 1.),
-                    _ => effect.amount * distance,
-                }
-            }).collect();
-            GroupEffect { starts, values, property: &effect.property }
-        }).collect()
+            })
+            .collect()
     }
 }
 
 pub(crate) struct GroupEffect<'a> {
-    starts: Vec<usize>,
+    starts: Arc<[usize]>,
     values: Vec<f64>,
     property: &'a TextProperty,
 }
@@ -121,7 +148,10 @@ pub(crate) struct GroupEffect<'a> {
 pub(crate) fn placement(effects: &[GroupEffect<'_>], cluster: usize) -> [f64; 3] {
     let mut pose = [1., 0., 0.];
     for effect in effects {
-        let index = effect.starts.partition_point(|start| *start <= cluster).saturating_sub(1);
+        let index = effect
+            .starts
+            .partition_point(|start| *start <= cluster)
+            .saturating_sub(1);
         let value = effect.values[index];
         match effect.property {
             TextProperty::Opacity => pose[0] *= value,
@@ -138,7 +168,9 @@ fn groups(text: &str, lines: &[TextLine], unit: TextUnit) -> Vec<usize> {
     match unit {
         TextUnit::Character => {
             for cluster in text.graphemes(true) {
-                if utf16 != 0 { starts.push(utf16); }
+                if utf16 != 0 {
+                    starts.push(utf16);
+                }
                 utf16 += cluster.encode_utf16().count();
             }
         }
@@ -146,7 +178,9 @@ fn groups(text: &str, lines: &[TextLine], unit: TextUnit) -> Vec<usize> {
             let mut first = true;
             for part in text.split_word_bounds() {
                 if part.chars().any(|c| !c.is_whitespace()) {
-                    if !first { starts.push(utf16); }
+                    if !first {
+                        starts.push(utf16);
+                    }
                     first = false;
                 }
                 utf16 += part.encode_utf16().count();
@@ -154,7 +188,9 @@ fn groups(text: &str, lines: &[TextLine], unit: TextUnit) -> Vec<usize> {
         }
         TextUnit::Line => {
             for line in lines {
-                if line.start > *starts.last().unwrap() { starts.push(line.start); }
+                if line.start > *starts.last().unwrap() {
+                    starts.push(line.start);
+                }
             }
         }
         TextUnit::Paragraph => {
@@ -183,9 +219,16 @@ mod tests {
     #[test]
     fn issue_2680_stagger_word_emoji_and_paragraph_separators() {
         let words = groups("Hi 👋 world!", &[], TextUnit::Word);
-        assert!(words.len() >= 3, "Emoji and punctuation must not be dropped: {words:?}");
+        assert!(
+            words.len() >= 3,
+            "Emoji and punctuation must not be dropped: {words:?}"
+        );
         let paragraphs = groups("A\r\nB\rC\u{2028}D\u{2029}E", &[], TextUnit::Paragraph);
-        assert_eq!(paragraphs.len(), 5, "All paragraph separators must split: {paragraphs:?}");
+        assert_eq!(
+            paragraphs.len(),
+            5,
+            "All paragraph separators must split: {paragraphs:?}"
+        );
 
         let anim = TextAnimation {
             node_id: "t1".into(),

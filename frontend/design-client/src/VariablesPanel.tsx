@@ -36,6 +36,7 @@ import {
 import { downloadVariableModeTokens, exportVariableModeTokens, importVariableModeTokens } from './variable-tokens'
 import { clearBindingOverride } from './components'
 import { AppSelect, type AppSelectOption } from './AppSelect'
+import { syncSketchSwatchTables } from './sketch-swatch'
 import './VariablesPanel.css'
 
 type Change = (label: string, edit: (doc: DesignDocument) => void) => boolean
@@ -347,7 +348,10 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   for (const entry of visible) { const group = variableGroup(entry[1].name); const entries = groups.get(group) || []; entries.push(entry); groups.set(group, entries) }
   const change: Change = useCallback((label, edit) => {
     const before = editor.state.doc
-    editor.change(label, edit)
+    editor.change(label, draft => {
+      edit(draft)
+      syncSketchSwatchTables(draft)
+    })
     const failed = editor.state.doc === before && editor.state.message !== label
     setError(failed ? editor.state.message : '')
     return !failed
@@ -668,7 +672,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               onChange={event => create(event.currentTarget.value as VariableKind)}>
               <option value="" disabled>{locale === 'en' ? '+ Create variable' : '+ 创建变量'}</option>
               {variableKinds.map(kind => <option key={kind} value={kind}>{kindName(kind, locale)}</option>)}
-            </select> : variableKinds.map(kind => <button type="button" key={kind} onClick={() => create(kind)}>+ {kind}</button>)}
+            </select> : variableKinds.map(kind => <button type="button" key={kind} onClick={() => create(kind)}>+ {kindName(kind, locale)}</button>)}
             <button type="button" disabled={!selectedRows.size} aria-keyshortcuts="Shift+Enter"
               onClick={duplicate}>{locale === 'en' ? 'Duplicate selected' : '复制所选变量'}</button>
           </div>

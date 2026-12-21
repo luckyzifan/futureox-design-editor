@@ -12,7 +12,8 @@ function sendIfEnabled(sendCommand, command) {
 
 export const editorMenuCommands = Object.freeze([
   'undo', 'redo', 'cut', 'copy', 'delete', 'group', 'ungroup', 'detach-instance', 'sketch-detach-all-contents',
-  'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-properties', 'sketch-copy-css', 'split-vector',
+  'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose',
+  'copy-properties', 'sketch-copy-css', 'split-vector',
 ])
 const editorMenuIds = new Map(editorMenuCommands.map(command =>
   [command === 'sketch-copy-css' ? command : `editor-${command}`, command]))
