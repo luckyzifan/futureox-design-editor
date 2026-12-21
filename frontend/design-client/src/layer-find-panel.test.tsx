@@ -278,6 +278,53 @@ test('replace mode counts only editable results and disables replacing a locked 
   expect(document.querySelector('.layer-find-locked-notice')?.textContent).toContain('所有匹配文字图层均已锁定')
 })
 
+test('single replace replaces the selected match, jumps to the next match, and keeps Replace enabled', async () => {
+  await renderLayers()
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click())
+  await typeQuery('Top Performance')
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!.click())
+  await act(async () => button('全部页面').click())
+  expect(hits()).toHaveLength(2)
+  expect(editor.state.selection).toEqual([ids().pageText.id])
+  const field = document.querySelector<HTMLInputElement>('[aria-label="替换为"]')!
+  await act(async () => {
+    field.focus()
+    const tracker = (field as HTMLInputElement & { _valueTracker?: { setValue(value: string): void } })._valueTracker
+    tracker?.setValue('')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Best')
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new KeyboardEvent('keyup', { key: 'p', bubbles: true }))
+  })
+  const replaceOne = () => document.querySelector<HTMLButtonElement>('[data-find-action="replace"]')!
+  await act(async () => replaceOne().click())
+  expect(editor.state.doc.nodes[ids().pageText.id].text).toBe('Best')
+  expect(editor.state.doc.nodes[ids().pageText.id].name).toBe('Best')
+  expect(editor.state.doc.nodes[ids().other.id].text).toBe('Top Performance')
+  expect(editor.state.selection).toEqual([ids().other.id])
+  expect(replaceOne().disabled).toBe(false)
+  expect(document.querySelector('.layer-find-locked-notice')).toBeNull()
+
+})
+
+test('case-insensitive same-text replacement is a no-op, not a locked notice', async () => {
+  await renderLayers()
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click())
+  await typeQuery('Top Performance')
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!.click())
+  const field = document.querySelector<HTMLInputElement>('[aria-label="替换为"]')!
+  await act(async () => {
+    field.focus()
+    const tracker = (field as HTMLInputElement & { _valueTracker?: { setValue(value: string): void } })._valueTracker
+    tracker?.setValue('')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Top Performance')
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new KeyboardEvent('keyup', { key: 'p', bubbles: true }))
+  })
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-find-action="replace"]')!.click())
+  expect(document.querySelector('.layer-find-locked-notice')).toBeNull()
+  expect(editor.state.doc.nodes[ids().pageText.id].text).toBe('Top Performance')
+})
+
 test('a rejected grapheme batch reports its reason instead of a false "locked" notice', async () => {
   await renderLayers()
   await act(async () => { editor.update([ids().pageText.id], { text: '🇯X🇵' }) })

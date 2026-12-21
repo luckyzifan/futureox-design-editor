@@ -143,10 +143,21 @@ test('#3454 画布辅助 界面语言 / 外观 / 界面缩放 use in-app listbox
   await act(async () => { scale.click() })
   const scaleMenu = dialog.querySelector<HTMLElement>('[data-testid="interface-scale-menu"]')!
   expect([...scaleMenu.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.textContent))
-    .toEqual(['75%', '90%', '100%', '110%', '125%', '150%'])
+    .toEqual(['75%', '80%', '90%', '100%', '110%', '120%', '125%', '130%', '140%', '150%'])
   await act(async () => { scaleMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="1.25"]')!.click() })
   expect(interfacePreference.getSnapshot().interfaceScale).toBe(1.25)
   expect(scale.textContent).toContain('125%')
+
+  // A saved non-preset scale still shows its value instead of a blank trigger.
+  await act(async () => { interfacePreference.set({ interfaceScale: 0.85 }) })
+  expect(scale.textContent).toContain('85%')
+  await act(async () => { scale.click() })
+  const customScaleMenu = dialog.querySelector<HTMLElement>('[data-testid="interface-scale-menu"]')!
+  expect([...customScaleMenu.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.textContent))
+    .toContain('85%')
+  await act(async () => { customScaleMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="0.85"]')!.click() })
+  expect(interfacePreference.getSnapshot().interfaceScale).toBe(0.85)
+  await act(async () => { interfacePreference.set({ interfaceScale: 1 }) })
 
   await act(async () => { language.click() })
   const languageMenu = dialog.querySelector<HTMLElement>('[data-testid="interface-language-menu"]')!

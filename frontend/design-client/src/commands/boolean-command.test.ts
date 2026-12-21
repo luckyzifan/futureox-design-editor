@@ -6,7 +6,7 @@ import { kernelLayout } from '../kernel/picking'
 import { dispatchEditorCommand } from '../editor-commands'
 import { interfacePreference } from '../interface-preference'
 import { sketchBooleanCommandIds, sketchBooleanCommands } from '../sketch-boolean-commands'
-import { prepareBooleanCreate, applyBooleanCreate, type LiveBooleanOperation } from './boolean-command'
+import { prepareBooleanCreate, applyBooleanCreate, booleanOperationLabel, type LiveBooleanOperation } from './boolean-command'
 function fixture() {
   const doc = blank(), parent = node('frame', 30, 60, 500, 500), a = node('ellipse', 0, 0, 100, 100), b = node('ellipse', 40, 0, 100, 100)
   parent.transform = [1.3, .2, -.4, .8, 30, 60]
@@ -29,19 +29,26 @@ for (const operation of ['union', 'subtract', 'intersect', 'exclude'] as LiveBoo
     expect(f.doc.nodes[id].fills).toEqual(before.nodes[id].fills)
   }
 })
-test('UI legacy fill-only acceptance and bottom paint remain unchanged', () => {
-  const f = fixture(); f.a.strokes = [stroke('#ff0000', 4)]
+test('UI booleans inherit front style for union/intersect/exclude, bottom for subtract, preserve effects and undo labels', () => {
+  const f = fixture()
+  f.a.strokes = [stroke('#ff0000', 4)]; f.a.effects = [effect('shadow')]
+  f.b.strokes = [stroke('#0000ff', 2)]; f.b.effects = [effect('inner-shadow'), effect('blur')]
   const e = new Editor(f.doc)
   try {
-    const original = e.state.doc.nodes[f.a.id]
-    e.select([f.b.id, f.a.id]); e.group(false, 'union')
-    const result = e.state.doc.nodes[e.state.selection[0]]
-    const withImage = (paint: typeof original.fills[number]) => ({ ...paint, image: paint.image ?? null })
-    const withStrokeImage = (stroke: typeof original.strokes[number]) => ({ ...stroke, paint: withImage(stroke.paint) })
-    expect(result.booleanOperation).toBe('union')
-    expect(result.fills.map(withImage)).toEqual(original.fills.map(withImage))
-    expect(result.strokes.map(withStrokeImage)).toEqual(original.strokes.map(withStrokeImage))
-    expect(result.effects).toEqual([])
+    for (const [operation, source] of [['union', f.b], ['intersect', f.b], ['exclude', f.b], ['subtract', f.a]] as const) {
+      e.select([f.b.id, f.a.id])
+      const before = e.state.doc
+      e.group(false, operation)
+      const result = e.state.doc.nodes[e.state.selection[0]], styled = e.state.doc.nodes[source.id]
+      expect(result.booleanOperation).toBe(operation)
+      expect(result.fills.map(fill => fill.color)).toEqual(styled.fills.map(fill => fill.color))
+      expect(result.strokes).toEqual(styled.strokes)
+      expect(result.effects).toEqual(styled.effects)
+      expect(e.undoLabel).toBe(booleanOperationLabel(operation))
+      e.undo()
+      expect(e.state.doc).toEqual(before)
+      expect(e.canUndo).toBe(false)
+    }
   } finally { e.dispose() }
   expect(() => prepareBooleanCreate(f.doc, [f.a.id, f.b.id], { operation: 'union' }, { fresh: true }, 'verified-fill')).toThrow(/outline visible strokes/)
 })
