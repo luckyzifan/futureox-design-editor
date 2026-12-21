@@ -635,7 +635,7 @@ export function useUtilityTools(
           },
           [result.root],
         )
-        if (!creationToolStaysArmed(g.tool)) editor.set({ tool: 'select' })
+        if (!creationToolStaysArmed(g.tool, interfacePreference.getSnapshot().uiMode)) editor.set({ tool: 'select' })
         setPreview(null)
         if (committed.status === 'committed' && g.tool in boardToolNames)
           onBoardPlaced?.({ tool: g.tool as BoardTool, created: result })

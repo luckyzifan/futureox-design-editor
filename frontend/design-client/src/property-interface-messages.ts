@@ -893,6 +893,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "超 sRGB": "Outside sRGB",
   "CSS 颜色": "CSS color",
   "相对页面背景": "Against the page background",
+  "相对背景图层": "Against background layer",
   "AA 大字": "AA large text",
   "不足": "Below AA",
   "AA": "AA",
@@ -1001,13 +1002,20 @@ const booleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: 
   exclude: ['排除', 'Exclude'],
 })
 
+const sketchBooleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: string]>> = Object.freeze({
+  union: ['合并', 'Union'],
+  subtract: ['减去', 'Subtract'],
+  intersect: ['交集', 'Intersect'],
+  exclude: ['差集', 'Exclude'],
+})
+
 export function blendModeLabel(mode: string, locale: InterfaceLocale) {
   const pair = blendModeLabels[mode]
   return pair ? pair[locale === 'en' ? 1 : 0] : mode
 }
 
-export function booleanOperationLabel(op: string, locale: InterfaceLocale) {
-  const pair = booleanOperationLabels[op]
+export function booleanOperationLabel(op: string, locale: InterfaceLocale, uiMode?: UiMode) {
+  const pair = (uiMode === 'sketch' ? sketchBooleanOperationLabels[op] : undefined) ?? booleanOperationLabels[op]
   return pair ? pair[locale === 'en' ? 1 : 0] : op
 }
 export function propertyOwnerLabel(name: string, locale: InterfaceLocale) { return locale === 'en' ? `Properties for ${name}` : `${name} 属性` }

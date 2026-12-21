@@ -24,19 +24,21 @@ function textReviewUnavailable() {
   throw new Error(${JSON.stringify('unsupported_api: ' + TEXT_REVIEW_UNAVAILABLE)})
 }
 function host(op, payload) {
+  globalThis.__lastMissingFigmaApi = ''
   const reading = {
     readNode: 1, readVectorNetwork: 1, readVectorPaths: 1, isVectorNode: 1, readDocument: 1, children: 1, fonts: 1, log: 1, logClear: 1, notify: 1, postMessage: 1,
-    timerSchedule: 1, timerCancel: 1, textSegments: 1, textRangeRead: 1,
+    timerSchedule: 1, timerCancel: 1, textSegments: 1, textRangeRead: 1, getSelectionColors: 1,
     showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
     viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
     pluginDataGet: 1, pluginDataKeys: 1, sharedPluginDataGet: 1, sharedPluginDataKeys: 1, relaunchDataGet: 1,
-    gridStyleList: 1, gridStyleRead: 1, variableResolve: 1, readSketchMask: 1, sketchSessionVariableGet: 1, sketchFormatDate: 1,
+    gridStyleList: 1, gridStyleRead: 1, variableResolve: 1, readSketchMask: 1, listSketchSourceOverrides: 1, sketchSessionVariableGet: 1, sketchFormatDate: 1,
   }
   if (!reading[op]) { cache.clear(); documentCache = null }
   const raw = __bridge(op, JSON.stringify(payload === undefined ? null : payload))
   const parsed = JSON.parse(raw)
   if (!parsed.ok) {
     if (parsed.code === 'plugin_closed') throw new Error('__futureox_plugin_closed__:' + (parsed.message || ''))
+    if (parsed.code === 'prompt_suspend') throw new Error('__futureox_prompt_suspend__')
     throw new Error((parsed.code || 'plugin_failed') + ': ' + (parsed.message || 'Plugin failed'))
   }
   return parsed.result
@@ -349,7 +351,11 @@ function wrap(id) {
         if (!snap.parentId) return null
         return snap.parentIsPage ? pageProxy(snap.parentId) : wrap(snap.parentId)
       }
-      if (prop === 'children') return read(nodeId).childIds.map(wrap)
+      if (prop === 'children') {
+        const snap = read(nodeId)
+        if (!__pluginMeta.sketchCompatibility && !CONTAINER_TYPES[snap.type]) return undefined
+        return snap.childIds.map(wrap)
+      }
       if (prop === 'defaultVariant') {
         const set = read(nodeId)
         if (set.type !== 'COMPONENT_SET') return undefined
@@ -939,8 +945,21 @@ function teamLibraryDenied() {
   return Promise.reject(new Error('permission_denied: figma.teamLibrary requires the teamlibrary permission, which this host does not grant'))
 }
 const payments = Object.freeze({ status: Object.freeze({ type: 'NOT_SUPPORTED' }) })
+globalThis.__lastMissingFigmaApi = ''
+function trackMissingApi(target, prefix) {
+  return new Proxy(target, {
+    get: function (obj, prop) {
+      if (typeof prop === 'string' && prop !== 'then' && !(prop in obj)) {
+        globalThis.__lastMissingFigmaApi = prefix + '.' + prop
+        return undefined
+      }
+      globalThis.__lastMissingFigmaApi = ''
+      return Reflect.get(obj, prop, obj)
+    },
+  })
+}
 let rootProxy
-const figma = {
+const rawFigma = {
   get payments() { return payments },
   mixed: Symbol('figma.mixed'),
   createRectangle: function () { return create('rectangle') },
@@ -1092,6 +1111,7 @@ const figma = {
       height: options && options.height,
       visible: options && options.visible,
       title: options && options.title,
+      themeColors: options && options.themeColors === true,
     })
   },
   on: function (type, callback) {
@@ -1288,6 +1308,14 @@ const figma = {
     },
   },
   createNodeFromSvg: function (svg) { return wrap(host('svg', { svg: String(svg) }).id) },
+  getSelectionColors: function () {
+    const res = host('getSelectionColors', null)
+    if (!res) return null
+    return {
+      paints: res.paints,
+      styles: res.styleIds.map(function (id) { return styleProxy(id, true) }),
+    }
+  },
   getLocalPaintStyles: function () { return host('styleList', { kind: 'paint' }).map(function (item) { return styleProxy(item.id, true) }) },
   getLocalTextStyles: function () { return host('styleList', { kind: 'text' }).map(function (item) { return styleProxy(item.id) }) },
   getLocalEffectStyles: function () { return host('styleList', { kind: 'effect' }).map(function (item) { return styleProxy(item.id) }) },
@@ -1359,6 +1387,12 @@ const figma = {
     },
   },
 }
+rawFigma.ui = trackMissingApi(rawFigma.ui, 'figma.ui')
+rawFigma.viewport = trackMissingApi(rawFigma.viewport, 'figma.viewport')
+rawFigma.variables = trackMissingApi(rawFigma.variables, 'figma.variables')
+rawFigma.util = trackMissingApi(rawFigma.util, 'figma.util')
+rawFigma.clientStorage = trackMissingApi(rawFigma.clientStorage, 'figma.clientStorage')
+const figma = trackMissingApi(rawFigma, 'figma')
 globalThis.__deliverPluginMessage = function (rawMessage) {
   const message = unpackBinaryMessage(rawMessage)
   const props = { origin: '' }

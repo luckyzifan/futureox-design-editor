@@ -926,16 +926,19 @@ export function ProgressiveSurfaceImpl(
     if (trimmedDoc || trimmedPage) setTiles(new Map(tileRef.current))
   }, [pageResidency, documentResidency, memoryPolicy])
   useEffect(() => subscribeMemoryReclaim(() => {
-    if (!documentResidency.size) return
+    const hadCached = documentResidency.size > 0 || pageResidency.size > 0 ||
+      !!editHistoryFrame.current || lodSnapshots.bytes > 0
+    if (!hadCached) return
     documentResidency.clear()
+    pageResidency.clear()
+    editHistoryFrame.current = null
+    lodSnapshots.clear()
     const retired = presentationOwnership.current.retireExcept([
       ...tileRef.current.values(),
-      ...pageResidency.values(),
       ...(heldDisplay.current?.residents.values() || []),
-      ...(editHistoryFrame.current?.frame.residents.values() || []),
     ].map(tile => tile.gpuTile))
     if (retired.length) client.current?.releasePresented(retired)
-  }), [documentResidency, pageResidency])
+  }), [documentResidency, pageResidency, lodSnapshots])
   // Both density and coverage are measured in world units. A high zoom alone
   // does not increase the number of device pixels needed to cover the screen.
   const maxTiles = budgetTileLimit(displayBudget, hdrCompositing && !!doc.colorManagement)
@@ -1336,6 +1339,10 @@ export function ProgressiveSurfaceImpl(
         if (retain.length) {
           documentResidency.store(old.document.id, old.pageId, old.document, docScope, activeDeviceKey, retain, availableInactive)
         }
+      }
+      if (old.document.id !== doc.id) {
+        editHistoryFrame.current = null
+        lodSnapshots.clear()
       }
       restoredDocumentTiles.current = restoredFromDocument ? doc : null
       const retained = new Set([...pageResidency.values(), ...documentResidency.values()])

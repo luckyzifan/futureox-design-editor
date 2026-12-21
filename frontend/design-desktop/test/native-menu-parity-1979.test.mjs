@@ -244,7 +244,7 @@ test('macOS native menus match Figma 126 and Sketch 2025 without duplicate or le
     // Figma Edit > Select all with… maps every signature query to its command.
     const selectWith = top('Edit').submenu.find(item => item.label === 'Select All with')
     assert.deepEqual(selectWith.submenu.map(item => item.label),
-      ['Same Properties', 'Same Fill', 'Same Stroke', 'Same Effect', 'Same Text Properties', 'Same Font', 'Same Instance'])
+      ['Same Properties', 'Same Fill', 'Same Stroke', 'Same Effect', 'Same Text Properties', 'Same Font', 'Same Instance', 'Same Variant'])
     for (const [label, command] of [['Same Fill', 'select-fill'], ['Same Stroke', 'select-stroke'], ['Same Font', 'select-font']]) {
       state.sent = []
       selectWith.submenu.find(item => item.label === label).click()

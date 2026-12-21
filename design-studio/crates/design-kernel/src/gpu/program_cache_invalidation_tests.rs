@@ -157,35 +157,3 @@ fn fifo_serial_rollover_preserves_entries_order_and_accounting() {
     assert_eq!(cache.order.len(), 1);
     assert_eq!(cache.bytes, words * 4 + "third".len() * 2 + 512);
 }
-
-#[test]
-#[ignore = "isolated native CPU benchmark; run with --ignored --nocapture"]
-fn benchmark_single_node_cache_invalidation() {
-    use std::{hint::black_box, time::Instant};
-    for count in [3000, 10000] {
-        let mut cache = ProgramCache::default();
-        let shared = program(1., 8);
-        for i in 0..count {
-            cache.insert(&format!("node-{i:05}"), shape(0), shared.clone());
-        }
-        let dirty = dirty("node-00000");
-        let mut samples = Vec::new();
-        for sample in 0..36 {
-            let start = Instant::now();
-            for _ in 0..32 {
-                cache.retain_nodes(black_box(&dirty));
-                cache.insert("node-00000", shape(0), shared.clone());
-            }
-            if sample >= 5 {
-                samples.push(start.elapsed().as_secs_f64() * 1000. / 32.);
-            }
-        }
-        samples.sort_by(f64::total_cmp);
-        println!(
-            "{}",
-            serde_json::json!({"nodes":count,"p50Ms":samples[15],"p95Ms":samples[29],"samplesMs":samples})
-        );
-        assert_eq!(cache.len(), count);
-        assert_eq!(cache.order.len(), count);
-    }
-}

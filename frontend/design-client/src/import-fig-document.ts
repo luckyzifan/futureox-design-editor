@@ -294,20 +294,32 @@ export function applyFigDocumentSemantics(
       if (!map) { promoted = false; break }
       parsed.push([child, map])
     }
-    const axes = parsed[0] ? Object.keys(parsed[0][1]).sort().join('\0') : ''
+    const allAxesSet = new Set<string>()
+    for (const [, map] of parsed) {
+      for (const axis of Object.keys(map)) allAxesSet.add(axis)
+    }
+    const allAxes = [...allAxesSet].sort()
+    const normalizedParsed = promoted && allAxes.length > 0 && allAxes.length <= 16
+      ? parsed.map(([child, map]): [string, Record<string, string>] => {
+        const filled = { ...map }
+        for (const axis of allAxes) {
+          if (!Object.hasOwn(filled, axis)) filled[axis] = 'Default'
+        }
+        return [child, filled]
+      })
+      : []
     const seen = new Set<string>()
-    const unique = promoted && parsed.every(([, map]) => {
-      const signature = JSON.stringify(Object.keys(map).sort().map(name => [name, map[name]]))
-      const sameAxes = Object.keys(map).sort().join('\0') === axes
+    const unique = promoted && normalizedParsed.length === parsed.length && normalizedParsed.every(([, map]) => {
+      const signature = JSON.stringify(allAxes.map(name => [name, map[name]]))
       const fresh = !seen.has(signature)
       seen.add(signature)
-      return sameAxes && fresh
+      return fresh
     })
     if (!unique) {
       remember(notes, `component set ${node.name} was kept as a frame; variant names must be unique Key=Value pairs on main components`)
       continue
     }
-    for (const [child, map] of parsed) doc.nodes[child].component!.variants = map
+    for (const [child, map] of normalizedParsed) doc.nodes[child].component!.variants = map
     delete node.component
     node.componentSet = true
   }
@@ -616,10 +628,18 @@ function pushFigNote(doc: DesignDocument, note: string) {
   const systemDoc = system(doc)
   const receipt = (systemDoc.sketchContainers?.figDocument ?? { source: 'figma' }) as FigRecord
   const stored = Array.isArray(receipt.notes) ? receipt.notes : []
-  stored.push(note)
+  if (stored.length < 32 && !stored.includes(note)) stored.push(note)
   receipt.notes = stored
   systemDoc.sketchContainers ??= {}
   systemDoc.sketchContainers.figDocument = receipt
+}
+
+function parseFigVersionTuple(record: FigRecord): readonly [number, number] {
+  if (typeof record?.version !== 'string') return [0, 0]
+  const [a, b] = record.version.split(':')
+  const major = Number.parseInt(a ?? '', 10)
+  const minor = Number.parseInt(b ?? '', 10)
+  return [Number.isFinite(major) ? major : 0, Number.isFinite(minor) ? minor : 0]
 }
 
 export type FigPaintSlots = Map<string, { fills?: Array<number | undefined>; strokes?: Array<number | undefined> }>
@@ -628,19 +648,65 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
   const modeNames = new Map<string, string>()
   const collectionBySet = new Map<string, string>()
   const systemDoc = system(doc)
+  const groupedSets = new Map<string, Array<{ id: string; record: FigRecord; index: number }>>()
+  let setIndex = 0
   for (const [id, record] of records) {
     if (record.type !== 'VARIABLE_SET') continue
-    const parsed = figCollectionModes(record)
     const collectionId = typeof record.key === 'string' && record.key ? record.key : id
-    const collectionName = record.name || 'Variables'
-    if (parsed.truncated) pushFigNote(doc, `variable collection ${collectionName} has more than 32 modes; modes after the first 32 were not imported`)
-    if (parsed.duplicateNames) pushFigNote(doc, `variable collection ${collectionName} repeats a mode name; values for that name share one mode`)
-    if (systemDoc.collections[collectionId]) pushFigNote(doc, `variable collection ${collectionId} was defined more than once; the later mode list was kept`)
-    for (const [modeId, name] of parsed.modeNames) modeNames.set(modeId, name)
-    collectionBySet.set(id, collectionId)
-    if (typeof record.key === 'string' && record.key) collectionBySet.set(record.key, collectionId)
-    systemDoc.collections[collectionId] = { name: collectionName, modes: parsed.modes, defaultMode: parsed.defaultMode }
-    systemDoc.activeModes[collectionId] = parsed.defaultMode
+    let bucket = groupedSets.get(collectionId)
+    if (!bucket) { bucket = []; groupedSets.set(collectionId, bucket) }
+    bucket.push({ id, record, index: setIndex++ })
+  }
+  const usedNames = new Map<string, number>()
+  for (const [collectionId, group] of groupedSets) {
+    let allExternal = true
+    const parsedEntries = group.map(entry => {
+      const parsed = figCollectionModes(entry.record)
+      const isExternal = typeof entry.record.sourceLibraryKey === 'string' && entry.record.sourceLibraryKey.length > 0
+      allExternal = allExternal && isExternal
+      for (const [modeId, name] of parsed.modeNames) modeNames.set(modeId, name)
+      collectionBySet.set(entry.id, collectionId)
+      if (typeof entry.record.key === 'string' && entry.record.key) collectionBySet.set(entry.record.key, collectionId)
+      return { ...entry, parsed, version: parseFigVersionTuple(entry.record) }
+    })
+    let best = parsedEntries[0]
+    for (let i = 1; i < parsedEntries.length; i++) {
+      const cur = parsedEntries[i]
+      if (
+        cur.parsed.modes.length > best.parsed.modes.length ||
+        (cur.parsed.modes.length === best.parsed.modes.length && (
+          cur.version[0] > best.version[0] ||
+          (cur.version[0] === best.version[0] && cur.version[1] > best.version[1]) ||
+          (cur.version[0] === best.version[0] && cur.version[1] === best.version[1] && cur.index > best.index)
+        ))
+      ) {
+        best = cur
+      }
+    }
+    const baseName = best.record.name || 'Variables'
+    const mergedModes = [...best.parsed.modes]
+    let truncated = best.parsed.truncated
+    let duplicateNames = best.parsed.duplicateNames
+    for (const entry of parsedEntries) {
+      truncated = truncated || entry.parsed.truncated
+      duplicateNames = duplicateNames || entry.parsed.duplicateNames
+      for (const mode of entry.parsed.modes) {
+        if (!mergedModes.includes(mode)) {
+          if (mergedModes.length < 32) mergedModes.push(mode)
+          else truncated = true
+        }
+      }
+    }
+    if (truncated) pushFigNote(doc, `variable collection ${baseName} has more than 32 modes; modes after the first 32 were not imported`)
+    if (duplicateNames) pushFigNote(doc, `variable collection ${baseName} repeats a mode name; values for that name share one mode`)
+    if (parsedEntries.length > 1 && !allExternal) {
+      pushFigNote(doc, `variable collection ${collectionId} was defined more than once; the later mode list was kept`)
+    }
+    const nameCount = (usedNames.get(baseName) ?? 0) + 1
+    usedNames.set(baseName, nameCount)
+    const displayName = nameCount > 1 && allExternal ? `${baseName} (${nameCount})` : baseName
+    systemDoc.collections[collectionId] = { name: displayName, modes: mergedModes, defaultMode: best.parsed.defaultMode }
+    systemDoc.activeModes[collectionId] = best.parsed.defaultMode
   }
   const keyToId = new Map<string, string>()
   const drafts: Array<[string, FigRecord]> = []

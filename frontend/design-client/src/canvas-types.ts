@@ -58,8 +58,9 @@ export type Drag = {
   actionSelection?: number
 
   pointerId: number
-  /** Mouse button that owns a pan: 0 left, 1 middle. Release waits for this button. */
-  pointerButton?: 0 | 1
+  /** Mouse button that owns a pan: 0 left, 1 middle, 2 right. Release waits for this button. */
+  pointerButton?: 0 | 1 | 2
+  rightClickPan?: boolean
   session: number
   page: string
   cropFrame?: string

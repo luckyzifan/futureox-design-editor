@@ -38,6 +38,10 @@ pub(crate) enum DrawChange<'a> {
     Alpha {
         id: &'a str,
     },
+    StrokeOverlay {
+        id: &'a str,
+        source: &'a str,
+    },
     Children {
         id: &'a str,
         children: &'a [String],
@@ -521,9 +525,42 @@ fn siblings(
         let scope_start = out.len();
         let progressive = sketch_fade::active(&d.nodes[id]);
         let faded = shape && d.nodes[id].visible && progressive;
+        let lift_mask_strokes = shape
+            && at != begin
+            && d.nodes[id].visible
+            && d.nodes[id]
+                .strokes
+                .iter()
+                .any(|s| crate::individual_stroke::stroke_has_ink(&d.nodes[id], s));
+        let stroke_overlay_id = if lift_mask_strokes {
+            let overlay_id = crate::repeat::derived_id(&format!("sketch-mask-stroke/{id}"));
+            let mut overlay = d.nodes[id].clone();
+            overlay.id = overlay_id.clone();
+            overlay.fills.clear();
+            overlay.children.clear();
+            overlay.effects.clear();
+            overlay.mask = false;
+            overlay.mask_type = None;
+            overlay.mask_chain = None;
+            overlay.sketch_fade = None;
+            overlay.component = None;
+            overlay.component_set = false;
+            overlay.component_key = None;
+            overlay.instance = None;
+            overlay.instance_origin = None;
+            overlay.boolean_operation = None;
+            Some(insert(d, overlay, limit)?)
+        } else {
+            None
+        };
         if shape {
             // The visible paint sits below the clipped interval. Its own
-            // opacity, blend, strokes and effects apply only to this draw.
+            // opacity, blend, and effects apply only to this draw; when the
+            // outline mask carries visible strokes and masks siblings, Sketch
+            // paints the mask's strokes above the clipped siblings (#4655).
+            if stroke_overlay_id.is_some() {
+                d.nodes.get_mut(id).unwrap().strokes.clear();
+            }
             out.push(id.clone());
         }
         if !shape || at != begin {
@@ -541,6 +578,13 @@ fn siblings(
                 children: &group.children,
             });
             out.push(insert(d, group, limit)?);
+        }
+        if let Some(overlay_id) = stroke_overlay_id {
+            emit(DrawChange::StrokeOverlay {
+                id: &overlay_id,
+                source: id,
+            });
+            out.push(overlay_id);
         }
         let source = d.nodes.get_mut(id).unwrap();
         source.mask_chain = None;
@@ -802,7 +846,15 @@ mod r5_mask_interval_tests {
             let i = (y * 260 + x) * 4;
             [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
         };
-        assert_eq!(px(40, 40), [255, 0, 0, 255], "first masked rect must render red");
-        assert_eq!(px(200, 40), [0, 0, 255, 255], "second sibling masked rect must render blue");
+        assert_eq!(
+            px(40, 40),
+            [255, 0, 0, 255],
+            "first masked rect must render red"
+        );
+        assert_eq!(
+            px(200, 40),
+            [0, 0, 255, 255],
+            "second sibling masked rect must render blue"
+        );
     }
 }

@@ -44,7 +44,10 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>, colorSpace: 
     if (!Array.isArray(stops) || stops.length < 2) throw new PluginApiError('invalid_value', `${String(type)} needs at least two gradientStops`)
     const mapped = stops.map(stop => {
       const item = record(stop, 'gradientStop')
-      return { offset: finite(item.position, 'gradientStop.position', 0, 1), color: figmaColorToDocumentColor(item.color, colorSpace) }
+      const rawPos = typeof item.position === 'number' && Number.isFinite(item.position)
+        ? (item.position < 0 && item.position >= -1e-9 ? 0 : item.position > 1 && item.position <= 1 + 1e-9 ? 1 : item.position)
+        : item.position
+      return { offset: finite(rawPos, 'gradientStop.position', 0, 1), color: figmaColorToDocumentColor(item.color, colorSpace) }
     })
     const made = paint(mapped[0].color, gradientKind)
     made.opacity = opacity

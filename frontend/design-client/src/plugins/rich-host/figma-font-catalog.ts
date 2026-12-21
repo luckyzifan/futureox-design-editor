@@ -55,20 +55,29 @@ export function normalizeSystemFontFaces(
 
 /** Build the bounded, deduplicated Figma listAvailableFontsAsync catalog:
  * built-in Noto Sans SC styles, embedded document families, then host-supplied
- * installed desktop faces. No font bytes or host paths are included. */
+ * installed desktop faces, grouped contiguously by family so plugins scanning
+ * adjacent entries (#4635, #4652) never split one family across groups. */
 export function availableFontEntries(
   families: Record<string, { family: string }>,
   systemFaces: readonly PluginSystemFontFace[] | null | undefined,
   limit = PLUGIN_LIMITS.fontCatalogEntries,
 ): FigmaFontListEntry[] {
-  const out: FigmaFontListEntry[] = []
+  const byFamily = new Map<string, FigmaFontListEntry[]>()
   const seen = new Set<string>()
+  let count = 0
   const add = (family: string, style: string) => {
-    if (out.length >= limit) return
-    const nameKey = `${family.toLowerCase()}\0${style.toLowerCase()}`
+    if (count >= limit) return
+    const familyKey = family.toLowerCase()
+    const nameKey = `${familyKey}\0${style.toLowerCase()}`
     if (seen.has(nameKey)) return
     seen.add(nameKey)
-    out.push({ fontName: { family, style } })
+    let bucket = byFamily.get(familyKey)
+    if (!bucket) {
+      bucket = []
+      byFamily.set(familyKey, bucket)
+    }
+    bucket.push({ fontName: { family, style } })
+    count += 1
   }
   for (const [weight] of WEIGHT_NAMES) {
     add('Noto Sans SC', formatFontStyle(weight, false))
@@ -81,5 +90,7 @@ export function availableFontEntries(
     add(family, 'Italic')
   }
   for (const face of normalizeSystemFontFaces(systemFaces, limit)) add(face.family, face.style)
+  const out: FigmaFontListEntry[] = []
+  for (const entries of byFamily.values()) out.push(...entries)
   return out
 }
