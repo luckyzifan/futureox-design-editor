@@ -124,6 +124,12 @@ export function canFitFrameContents(doc: DesignDocument, frame: DesignNode, sket
   })
 }
 
+function isTransparentConstraintGroup(node: DesignNode | undefined): boolean {
+  if (!node || node.kind !== 'group' || node.graphic || node.instance || node.booleanOperation) return false
+  const [a, b, c, d] = node.transform
+  return Math.abs(a - 1) < 1e-6 && Math.abs(b) < 1e-6 && Math.abs(c) < 1e-6 && Math.abs(d - 1) < 1e-6
+}
+
 /** Resize the frame in its own axes. Rebase direct children so their world
  * transforms and the pin modes used by the next ordinary resize stay intact. */
 export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial<DesignNode>): Record<string, Partial<DesignNode>> {
@@ -132,14 +138,36 @@ export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial
   const transform = patch.transform ?? frame.transform
   const offset = transform.every((value, index) => value === frame.transform[index])
     ? undefined : multiply(inverse(transform), frame.transform)
+  const resized = width !== frame.width || height !== frame.height
   const patches: Record<string, Partial<DesignNode>> = { [id]: patch }
-  for (const id of frame.children) {
-    const child = doc.nodes[id]
-    if (offset || child.constraints && (width !== frame.width || height !== frame.height)) {
-      patches[id] = {
+  const rebaseGroupMembers = (groupId: string) => {
+    const group = doc.nodes[groupId]
+    if (!group) return
+    for (const memberId of group.children) {
+      const member = doc.nodes[memberId]
+      if (!member) continue
+      if (isTransparentConstraintGroup(member)) {
+        rebaseGroupMembers(memberId)
+        continue
+      }
+      if (member.constraints?.frameScoped && resized) {
+        patches[memberId] = {
+          constraints: { ...member.constraints, referenceWidth: width, referenceHeight: height },
+        }
+      }
+    }
+  }
+  for (const childId of frame.children) {
+    const child = doc.nodes[childId]
+    if (!child) continue
+    if (offset || (child.constraints && resized)) {
+      patches[childId] = {
         ...(offset && { transform: multiply(offset, child.transform) }),
         ...(child.constraints && { constraints: { ...child.constraints, referenceWidth: width, referenceHeight: height } }),
       }
+    }
+    if (resized && isTransparentConstraintGroup(child)) {
+      rebaseGroupMembers(childId)
     }
   }
   return patches

@@ -18,6 +18,7 @@ import {
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { ColorSwatchPicker } from './ColorInput'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { DesignNode } from './model'
 
 export type BitmapEditTool = 'marquee' | 'magic-wand'
@@ -57,6 +58,9 @@ export function BitmapEditOverlay({
   const dragStart = useRef<{ x: number; y: number } | null>(null)
   const stageCanvas = useRef<HTMLCanvasElement>(null)
   const overlayCanvas = useRef<HTMLCanvasElement>(null)
+  const overlayRef = useRef<HTMLDivElement>(null)
+  const doneRef = useRef<HTMLButtonElement>(null)
+  useModalOwnership(overlayRef, doneRef)
 
   const dismiss = () => {
     closeBitmapEdit()
@@ -275,11 +279,17 @@ export function BitmapEditOverlay({
 
   return (
     <div
+      ref={overlayRef}
       className="bitmap-edit-overlay"
       data-testid="bitmap-edit-overlay"
       role="dialog"
       aria-modal="true"
       aria-label={tx('位图编辑模式', 'Bitmap Edit Mode')}
+      tabIndex={-1}
+      onKeyDown={event => {
+        const field = (event.target as Element | null)?.closest?.('input,select,textarea')
+        modalKeyDown(event, () => { if (!field) dismiss() })
+      }}
       onPointerDown={e => e.stopPropagation()}
       onDoubleClick={e => e.stopPropagation()}
     >
@@ -350,7 +360,7 @@ export function BitmapEditOverlay({
           <button type="button" onClick={dismiss}>
             {tx('取消', 'Cancel')}
           </button>
-          <button type="button" className="primary" onClick={handleDone}>
+          <button ref={doneRef} type="button" className="primary" onClick={handleDone}>
             {tx('完成', 'Done')}
           </button>
         </div>

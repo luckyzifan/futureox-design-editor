@@ -9,7 +9,7 @@ import { importFailureText } from './import-failure-text'
 import { documentCapacity } from './document-capacity'
 import { bindImportWarnings } from './import-warnings-bus'
 import { beginImportDiagnostic, ImportStage, ImportFailure, type ImportDiagnostic } from './import-diagnostics'
-import { translateProfessional } from './professional-dialog-messages'
+import { localizeEditHistoryLabel, translateProfessional } from './professional-dialog-messages'
 import { FramePresetPanel } from './FramePresetPanel'
 import { SketchInsertionDialog, type SketchInsertionAnchor } from './SketchInsertionDialog'
 import { SketchDetachDialog } from './SketchDetachDialog'
@@ -552,10 +552,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return () => { active = false }
   }, [desktop, editor, uiMode])
   useEffect(() => {
+    if (figmaEnhancedContrast) document.documentElement.setAttribute('data-enhanced-contrast', 'true')
+    else document.documentElement.removeAttribute('data-enhanced-contrast')
+    return () => { document.documentElement.removeAttribute('data-enhanced-contrast') }
+  }, [figmaEnhancedContrast])
+  useEffect(() => {
     if (!desktop?.setEditHistory) return
     let last = ''
     const publish = () => {
-      const next = { canUndo: editor.canUndo, canRedo: editor.canRedo, undoLabel: editor.undoLabel, redoLabel: editor.redoLabel }
+      const next = {
+        canUndo: editor.canUndo,
+        canRedo: editor.canRedo,
+        undoLabel: localizeEditHistoryLabel(editor.undoLabel, locale),
+        redoLabel: localizeEditHistoryLabel(editor.redoLabel, locale),
+      }
       const key = JSON.stringify(next)
       if (key === last) return
       last = key
@@ -565,7 +575,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     publish()
     return editor.subscribe(publish)
-  }, [desktop, editor])
+  }, [desktop, editor, locale])
   useEffect(() => {
     if (!desktop?.setFigmaKeyboardLayout) return
     let active = true

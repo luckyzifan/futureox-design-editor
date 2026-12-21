@@ -466,18 +466,37 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const positionOffset = uiMode === 'figma'
     ? figmaPositionOffset(s.doc, n.id, parents)
     : frameDistance ? { x: frameDistance.offsetX, y: frameDistance.offsetY } : { x: 0, y: 0 }
-  const constraintFlow = !!constraintParent?.layout && constraintParent.layout.mode !== 'none'
-  const figmaConstraintFrame = uiMode === 'figma' && constraintParent?.kind === 'frame' && !constraintParent.graphic && (!constraintFlow || !!n.sizing?.absolute)
-    ? constraintParent
+  let figmaConstraintAnchor: DesignNode = n
+  let enclosingParent = constraintParent
+  let insideTransparentGroup = false
+  while (
+    enclosingParent?.kind === 'group' &&
+    !enclosingParent.graphic &&
+    !enclosingParent.instance &&
+    !enclosingParent.booleanOperation &&
+    Math.abs(enclosingParent.transform[0] - 1) < 1e-6 &&
+    Math.abs(enclosingParent.transform[1]) < 1e-6 &&
+    Math.abs(enclosingParent.transform[2]) < 1e-6 &&
+    Math.abs(enclosingParent.transform[3] - 1) < 1e-6
+  ) {
+    insideTransparentGroup = true
+    figmaConstraintAnchor = enclosingParent
+    enclosingParent = s.doc.nodes[parents.get(enclosingParent.id) || '']
+  }
+  const constraintFlow = !!enclosingParent?.layout && enclosingParent.layout.mode !== 'none'
+  const figmaConstraintFrame = uiMode === 'figma' && enclosingParent?.kind === 'frame' && !enclosingParent.graphic && (!constraintFlow || !!figmaConstraintAnchor.sizing?.absolute)
+    ? enclosingParent
     : undefined
   const figmaGroupMembers = uiMode === 'figma' && n.kind === 'group' && !n.graphic && !n.instance && !n.booleanOperation
     ? figmaGroupConstraintMembers(s.doc, n)
     : null
   // #3167: Section children have no constraints (kernel constrain() early-returns on section).
-  // #3169: Figma groups directly inside a frame propagate constraints to their member layers.
-  const directFrameConstraints = !!constraintParent && !constraintParent.graphic
-    && constraintParent.kind === 'frame'
-    && (!constraintFlow || !!n.sizing?.absolute)
+  // #3169: Figma groups inside a frame propagate constraints to their member layers, and
+  // individual members inside transparent groups expose frame-scoped constraints directly.
+  const directFrameConstraints = !!enclosingParent && !enclosingParent.graphic
+    && enclosingParent.kind === 'frame'
+    && (!constraintFlow || !!figmaConstraintAnchor.sizing?.absolute)
+    && (uiMode === 'figma' || !insideTransparentGroup)
     && (uiMode !== 'figma' || n.kind !== 'group' || !figmaGroupMembers || figmaGroupMembers.length > 0)
   const showConstraints = directFrameConstraints || (uiMode === 'sketch' && (sketchNestedFramePins(s.doc, n.id, parents) ||
     (constraintParent?.kind === 'group' && canAutoPinChild(constraintParent, n))))
@@ -488,7 +507,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       edit(node)
       const { transform, width, height, sizing } = node
       const patches = frameCropPatches(source, node.id, { transform, width, height, sizing })
-      for (const id of node.children) if (patches[id]) Object.assign(draft.nodes[id], patches[id])
+      for (const [patchId, patch] of Object.entries(patches)) {
+        if (patchId !== node.id && draft.nodes[patchId]) Object.assign(draft.nodes[patchId], patch)
+      }
     }, '裁切画框')
   }
   const resolvePositionInput = (axis: 'x' | 'y') => (text: string, original: number) => {
@@ -1050,6 +1071,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   if (refFrame && node.constraints) {
                     node.constraints.referenceWidth = refFrame.width
                     node.constraints.referenceHeight = refFrame.height
+                    if (insideTransparentGroup) node.constraints.frameScoped = true
                   }
                 }, '修改约束')
               }

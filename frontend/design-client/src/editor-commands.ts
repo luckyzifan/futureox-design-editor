@@ -71,7 +71,7 @@ import { readPngDensityScaleFromDataUrl } from './image-import'
 import { reportImportWarnings } from './import-warnings-bus'
 import { convertSelectionToHotspot, removePrototypeLinks, setSketchNavigation, sketchWireSources, setPrototypeStart } from './sketch-prototype-actions'
 import { fitSelectionToPixelBounds, roundSelectionToPixels } from './sketch-pixel-alignment'
-import type { Editor } from './engine'
+import { strokeHasInk, type Editor } from './engine'
 import { requestImageAssistant } from './design-ai/image-assistant-session'
 import { desktopBridge } from './desktop'
 import { assertClipboardSize as assertSize, CLIPBOARD_TEXT_PREFIX as TEXT_PREFIX, readEditorClipboard as readClipboard, writeWebGraphClipboard } from './clipboard-adapter'
@@ -201,10 +201,7 @@ async function outlineFigmaStrokedContainers(editor: Editor, containerIds: reado
   for (const id of containerIds) {
     const source = before.nodes[id]
     if (!source) continue
-    const hasSideWeight = !source.strokeWeights || source.strokeWeights.some(w => w > 0)
-    const visibleStrokes = hasSideWeight
-      ? source.strokes.filter(s => s.visible && (source.strokeWeights ? source.strokeWeights.some(w => w > 0) : s.width > 0))
-      : []
+    const visibleStrokes = source.strokes.filter(s => strokeHasInk(source, s))
     if (!visibleStrokes.length) continue
     for (const s of visibleStrokes) styles.push({ sourceId: id, paint: s.paint })
     const proxy = node('rectangle', 0, 0, source.width, source.height)
@@ -236,6 +233,10 @@ async function outlineFigmaStrokedContainers(editor: Editor, containerIds: reado
     outline.network = contoursToOutlineNetwork(parentContours.map(ring => ring.map(p => ({ x: p.x - box.x, y: p.y - box.y }))))
     outline.fills = [cloneValue(strokePaint)]
     outline.strokes = []
+    const parentNode = before.nodes[sourceParent]
+    if (parentNode?.layout && parentNode.layout.mode !== 'none') {
+      outline.sizing = { ...defaultSizing(), absolute: true }
+    }
     const list = createdBySource.get(sourceId) ?? []
     list.push(outline)
     createdBySource.set(sourceId, list)
@@ -1879,10 +1880,31 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         } else {
           const ids = editor.topSelection()
           const layers = ids.map(id => before.nodes[id]).filter(Boolean)
-          if (layers.length > 0 && layers.every(n => n.kind === 'text' && n.text.trim().length > 0)) {
+          const textIds = layers.filter(n => n.kind === 'text' && n.text.trim().length > 0).map(n => n.id)
+          const nonTextLayers = layers.filter(n => n.kind !== 'text')
+          const isOutlineContainer = (n: DesignNode) =>
+            container(n) && !n.component && !n.instance && !n.componentSet && !n.instanceOrigin
+          const outlineNonText = async (targetLayers: DesignNode[]) => {
+            if (!targetLayers.length) return
+            const targetIds = targetLayers.map(n => n.id)
+            if (targetLayers.every(isOutlineContainer) &&
+                targetLayers.some(n => n.strokes.some(s => strokeHasInk(n, s))) && !lockedSelectionIds(editor).length) {
+              await outlineFigmaStrokedContainers(editor, targetIds)
+            } else {
+              editor.select(targetIds)
+              await editor.geometry('outline')
+            }
+          }
+          if (layers.length > 0 && textIds.length === layers.length) {
             await sketchConvertToOutlines(editor)
-          } else if (layers.length > 0 && layers.every(n => container(n) && !n.component && !n.instance && !n.componentSet && !n.instanceOrigin) &&
-                     layers.some(n => n.strokes.some(s => s.visible && s.width > 0)) && !lockedSelectionIds(editor).length) {
+          } else if (textIds.length > 0 && nonTextLayers.length > 0 && !lockedSelectionIds(editor).length) {
+            editor.select(textIds)
+            await sketchConvertToOutlines(editor)
+            await outlineNonText(nonTextLayers)
+            const outlinedNonText = editor.state.selection
+            editor.select([...textIds, ...outlinedNonText].filter(id => !!editor.state.doc.nodes[id]))
+          } else if (layers.length > 0 && layers.every(isOutlineContainer) &&
+                     layers.some(n => n.strokes.some(s => strokeHasInk(n, s))) && !lockedSelectionIds(editor).length) {
             await outlineFigmaStrokedContainers(editor, ids)
           } else {
             await editor.geometry('outline')

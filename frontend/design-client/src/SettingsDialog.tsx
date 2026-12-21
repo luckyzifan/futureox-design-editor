@@ -159,13 +159,14 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   }
   const restoreDefaults = () => {
     canvasActions(editor).event(CanvasAction.settings, ActionSource.properties, ActionOutcome.observed, undefined, { commandCode: 349 })
-    const activeUiMode = interfacePreference.getSnapshot().uiMode
+    const { uiMode: activeUiMode, locale: activeLocale } = interfacePreference.getSnapshot()
     const memorySaved = pageMemoryPreference.reset()
     const petSaved = desktopPet.configure('off')
     const interfaceResetSaved = interfacePreference.reset()
-    const interfaceSaved = activeUiMode === interfacePreference.getSnapshot().uiMode
+    const afterReset = interfacePreference.getSnapshot()
+    const interfaceSaved = activeUiMode === afterReset.uiMode && activeLocale === afterReset.locale
       ? interfaceResetSaved
-      : interfacePreference.set({ uiMode: activeUiMode }) && interfaceResetSaved
+      : interfacePreference.set({ uiMode: activeUiMode, locale: activeLocale }) && interfaceResetSaved
     const sketchLayerSaved = sketchLayerPreference.reset()
     const canvasSaved = settingsPreference.reset()
     const keyboardSaved = shortcutPreference.reset()
