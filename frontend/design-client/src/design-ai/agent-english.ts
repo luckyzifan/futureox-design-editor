@@ -1,5 +1,6 @@
 import { presentChrome } from '../english-chrome'
 import { useInterfacePreferences, type InterfaceLocale } from '../interface-preference'
+import { translateAgentRuntimeText } from './agent-runtime-i18n'
 
 /** Display copy for the local design assistant. History labels and stored user text stay as authored. */
 export const agentEnglish: Readonly<Record<string, string>> = Object.freeze({
@@ -253,6 +254,8 @@ export function translateAgent(source: string, locale: InterfaceLocale = 'zh-CN'
     const translated = agentEnglishLookup.get(source)
     if (translated !== undefined) return translated
   }
+  const runtime = translateAgentRuntimeText(source, locale)
+  if (runtime !== source) return runtime
   return presentChrome(source, locale)
 }
 
