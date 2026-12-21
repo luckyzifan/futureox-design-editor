@@ -51,6 +51,7 @@ export class OperationBackend {
     this.scope = scope
     this.target = target
     this.methods = new Map()
+    this.acceptsEmpty = new Set()
     this.tools = []
     for (let i = 0; i < capabilities.methods.length; i++) {
       if (!Object.hasOwn(capabilities.methods, i)) throw new TypeError('Invalid shared design method descriptor')
@@ -65,6 +66,8 @@ export class OperationBackend {
       const name = `design_${method.name.replaceAll('.', '_').replaceAll('-', '_')}`
       if (this.methods.has(name)) throw new TypeError('Design method names collide after MCP normalization')
       this.methods.set(name, method)
+      const acceptsEmpty = schemaAcceptsEmptyObject(method.inputSchema)
+      if (acceptsEmpty) this.acceptsEmpty.add(name)
       this.tools.push({
         name,
         description: `${method.description}${requiresFence(method) ? ' Requires current documentId, session and expectedRevision. Read state first.' : ''}${method.mutates ? ' Cancellation cannot undo a committed operation.' : ''}`,
@@ -72,7 +75,7 @@ export class OperationBackend {
           type: 'object',
           properties: { params: method.inputSchema, ...GUARDS },
           required: [...(requiresFence(method) ? ['documentId', 'session', 'expectedRevision'] : []),
-            ...(schemaAcceptsEmptyObject(method.inputSchema) ? [] : ['params'])],
+            ...(acceptsEmpty ? [] : ['params'])],
           additionalProperties: false,
         },
         annotations: { readOnlyHint: !method.mutates, destructiveHint: method.mutates, idempotentHint: !method.mutates, openWorldHint: false },
@@ -100,7 +103,7 @@ export class OperationBackend {
     }
     const invalid = message => ({ ok: false, method: method.name, error: { code: 'invalid_params', message } })
     if (!isRecord(args) || Object.keys(args).some(key => !['params', 'documentId', 'session', 'expectedRevision'].includes(key))) return invalid('Use params and optional documentId/session/expectedRevision guards only')
-    if (args.params === undefined && !schemaAcceptsEmptyObject(method.inputSchema)) return invalid('This tool requires params')
+    if (args.params === undefined && !this.acceptsEmpty.has(name)) return invalid('This tool requires params')
     if (args.params !== undefined && !isRecord(args.params)) return invalid('params must be an object')
     if (args.documentId !== undefined && (typeof args.documentId !== 'string' || !args.documentId)) return invalid('documentId must be a nonempty string')
     for (const key of ['session', 'expectedRevision']) {
