@@ -4,7 +4,14 @@ import { scene, worldMatrix, apply, bounds, boxPoints, intersectBounds, type Sce
 import { stablePixelEdge } from './commands/affine'
 import { kernelSpatialDocument, kernelTextLayout } from './kernel/picking'
 import { defaultLayerExportSetting, maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
-import { filename, MAX_EXPORT_STEM_LENGTH } from './export-names'
+import {
+  assetPathSegments,
+  filename,
+  MAX_ASSET_PATH_LENGTH,
+  MAX_EXPORT_FILENAME_LENGTH,
+  MAX_EXPORT_STEM_LENGTH,
+  truncateExportStem,
+} from './export-names'
 import type { ColorOutput } from './color'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { rectangularGradientBorder } from './stroke-profile'
@@ -274,10 +281,17 @@ export function removeSketchExportFormatIndex(doc: DesignDocument, node: DesignN
   commitSketchExportFormatEntries(doc, node, entries)
 }
 
-export function clearSketchExportFormats(doc: DesignDocument, node: DesignNode) {
-  if (!node.exportSettings?.length) return
-  node.exportSettings = []
+export function clearSketchExportFormatFields(doc: DesignDocument, node: DesignNode) {
   commitSketchExportFormatEntries(doc, node, [])
+}
+
+export function clearSketchExportFormats(doc: DesignDocument, node: DesignNode) {
+  if (!node.exportSettings?.length) {
+    clearSketchExportFormatFields(doc, node)
+    return
+  }
+  node.exportSettings = []
+  clearSketchExportFormatFields(doc, node)
 }
 
 export function applySketchExportPreset(doc: DesignDocument, node: DesignNode, presetId: SketchExportPresetId) {
@@ -312,6 +326,40 @@ export function formatLayerExportStem(
     mode === 'prefix' ? `${setting.scale}x_` : `@${setting.scale}x`)
   const name = nodeName.slice(0, MAX_EXPORT_STEM_LENGTH - affix.length).replace(/[\ud800-\udbff]$/, '')
   return mode === 'prefix' ? `${affix}${name}` : `${name}${affix}`
+}
+
+/** Structured relative export path preserving authored sketch prefix folders
+ * and slash-separated layer names. Each leaf stays within the host basename
+ * limit and every path stays within the host relative path limit. */
+export function formatLayerExportPath(
+  nodeName: string,
+  setting: Pick<ExportSetting, 'format' | 'scale' | 'suffix'>,
+  mode: ExportAffixMode = 'suffix',
+): string {
+  const extension = setting.format === 'jpeg' || setting.format === 'jpg'
+    ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
+  const segments = assetPathSegments(nodeName)
+  const leaf = segments.pop() ?? 'design'
+  let directories = segments
+  let rawLeafStem: string
+  if (mode === 'prefix' && setting.suffix.includes('/')) {
+    const lastSlash = setting.suffix.lastIndexOf('/')
+    const leafPrefix = setting.suffix.slice(lastSlash + 1)
+    directories = [...assetPathSegments(setting.suffix.slice(0, lastSlash)), ...segments]
+    rawLeafStem = leafPrefix
+      ? formatLayerExportStem(leaf, { scale: setting.scale, suffix: leafPrefix }, 'prefix')
+      : leaf
+  } else {
+    rawLeafStem = formatLayerExportStem(leaf, setting, mode)
+  }
+  const directoryPrefix = directories.length ? `${directories.join('/')}/` : ''
+  const leafBudget = Math.max(1, Math.min(
+    MAX_EXPORT_FILENAME_LENGTH,
+    MAX_ASSET_PATH_LENGTH - directoryPrefix.length,
+  ))
+  const stemBudget = Math.max(1, leafBudget - extension.length - 1)
+  const leafName = `${truncateExportStem(rawLeafStem, stemBudget)}.${extension}`
+  return `${directoryPrefix}${leafName}`
 }
 
 export function nextLayerExportSetting(doc: DesignDocument, node: DesignNode): ExportSetting {

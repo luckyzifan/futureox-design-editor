@@ -38,6 +38,7 @@ import { reportDesktopProgress } from './desktop-progress'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { AppSelect } from './AppSelect'
 import { applyExportPresetToNode, useExportPresets, type ExportPreset } from './export-presets'
+import { uniqueExportPath } from './export-names'
 import { commitPendingEdits } from './pending-edits'
 import { ColorSwatchPicker } from './ColorInput'
 import { revealSavedExport, saveMultipleExports, saveSingleExport } from './export-delivery'
@@ -301,7 +302,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [showPresetManager, setShowPresetManager] = useState(false)
   const exportPresets = useExportPresets()
   const applyPresetInDialog = (preset: ExportPreset) => {
-    if (s.selection.length && commitPendingEdits(editor)) {
+    if (kind === 'selection' && s.selection.length && commitPendingEdits(editor)) {
       editor.updateProperties(s.selection, (target, doc) => {
         applyExportPresetToNode(doc, target, preset)
       }, '应用导出预设')
@@ -309,7 +310,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     const nextScales = [...new Set(preset.items.map(item => item.scale).filter(v => Number.isFinite(v) && v >= 0.001 && v <= 128))]
     if (nextScales.length) setScales(nextScales)
     const firstFmt = preset.items[0]?.format
-    if (firstFmt && ['png', 'jpeg', 'webp', 'tiff', 'heic', 'pdf', 'pdf-vector', 'svg'].includes(firstFmt)) {
+    if (firstFmt && ['png', 'jpeg', 'webp', 'avif', 'tiff', 'heic', 'pdf', 'pdf-vector', 'svg'].includes(firstFmt)) {
       setFormat(firstFmt)
     }
     setStatus(tx(`已应用导出预设「${preset.name}」`, `Applied export preset "${preset.name}".`))
@@ -756,10 +757,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           artboardResults.push(...part)
         }
+        const usedArtboardNames = new Set<string>()
         const next: Asset[] = artboardResults.map(asset => {
           const url = URL.createObjectURL(asset.blob)
           urls.current.push(url)
-          return { name: asset.name, url, blob: asset.blob, width: asset.width, height: asset.height, scale: asset.scale, pdf: false, pdfVector: false }
+          return {
+            name: uniqueExportPath(asset.name, usedArtboardNames),
+            url, blob: asset.blob, width: asset.width, height: asset.height, scale: asset.scale, pdf: false, pdfVector: false,
+          }
         })
         trace.result(ActionOutcome.observed)
         desktopPet.event('export')
@@ -1581,7 +1586,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   )}
                 </div>
               )}
-              {(format === 'png' || format === 'webp' || format === 'svg' || format === 'tiff' || format === 'heic' || format === 'pdf' || format === 'pdf-vector') && (
+              {(format === 'png' || format === 'webp' || format === 'avif' || format === 'svg' || format === 'tiff' || format === 'heic' || format === 'pdf' || format === 'pdf-vector') && (
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12 }}>
                   <input
                     type="checkbox"

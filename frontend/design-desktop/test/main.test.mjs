@@ -3342,6 +3342,20 @@ test('save-export-file, save-export-folder, and reveal-export validate inputs, w
     assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'icon@1x.png'))), pngBytes)
     assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'icon@2x.jpg'))), jpgBytes)
 
+    // Nested relative paths preserve Android density folders and slash layer names.
+    state.open.push({ canceled: false, filePaths: [folderDir] })
+    const nestedFolder = await state.invoke('save-export-folder', {
+      files: [{ relativeName: 'mdpi/Icons/Home.png', bytes: pngBytes }],
+    })
+    assert.equal(nestedFolder.status, 'ok')
+    assert.deepEqual(nestedFolder.files, ['mdpi/Icons/Home.png'])
+    assert.deepEqual(new Uint8Array(await readFile(path.join(folderDir, 'mdpi', 'Icons', 'Home.png'))), pngBytes)
+    const nestedTraversal = await state.invoke('save-export-folder', {
+      files: [{ relativeName: 'icons/../../escape.png', bytes: pngBytes }],
+    })
+    assert.equal(nestedTraversal.status, 'error')
+    assert.equal(nestedTraversal.code, 'EXPORT_SAVE_REJECTED')
+
     // Second export to same folder prompts for overwrite; cancelling leaves files untouched.
     state.open.push({ canceled: false, filePaths: [folderDir] })
     state.messages.push({ response: 0 })
