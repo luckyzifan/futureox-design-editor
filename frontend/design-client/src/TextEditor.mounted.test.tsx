@@ -322,6 +322,41 @@ test.each(['figma', 'sketch'] as const)('%s leaves Escape with the active compos
   }
 })
 
+test('#4416 cancelling an empty new text layer rolls back creation so one undo restores the prior shape state', async () => {
+  editor.load(blank('empty text creation'))
+  const before = editor.state.doc
+  const rect = node('rectangle', 40, 50, 60, 40)
+  const createdRect = editor.change('创建矩形', draft => {
+    draft.nodes[rect.id] = rect
+    draft.pages[0].children.push(rect.id)
+  }, [rect.id])
+  expect(createdRect.status).toBe('committed')
+  const empty = node('text', 120, 90, 1, 20)
+  empty.text = ''
+  const createdText = editor.change('创建文字', draft => {
+    draft.nodes[empty.id] = empty
+    draft.pages[0].children.push(empty.id)
+  }, [empty.id])
+  expect(createdText.status).toBe('committed')
+  expect(editor.undoLabel).toBe('创建文字')
+  expect(editor.state.doc.nodes[empty.id]).toBeDefined()
+  await act(async () => root.render(<CanvasTextEditor
+    node={editor.state.doc.nodes[empty.id]} document={editor.state.doc} editor={editor}
+    matrix={[1, 0, 0, 1, 0, 0]} viewport={{ width: 1000, height: 700 }} onClose={close} onPreview={preview}
+    discardIfEmpty newLayer />))
+  const area = input()
+  await act(async () => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(editor.state.doc.nodes[empty.id]).toBeUndefined()
+  expect(editor.state.doc.nodes[rect.id]).toBeDefined()
+  expect(editor.undoLabel).toBe('创建矩形')
+  expect(editor.canUndo).toBe(true)
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.state.doc.nodes[empty.id]).toBeUndefined()
+  expect(editor.canUndo).toBe(false)
+})
+
 test('sketch CanvasTextEditor commits on Escape and syncs default text layer name', async () => {
   const previousMode = interfacePreference.getSnapshot().uiMode
   interfacePreference.set({ uiMode: 'sketch' })
@@ -407,7 +442,6 @@ test('active IME composition preserves draft text and typingStyle until composit
     area.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', ctrlKey: true, bubbles: true, cancelable: true }))
   })
   const previewCountBeforeIme = preview.mock.calls.length
-  const preImeText = preview.mock.calls.at(-1)?.[0]?.text ?? 'Hello text'
 
   await act(async () => {
     area.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
@@ -419,9 +453,12 @@ test('active IME composition preserves draft text and typingStyle until composit
       area.dispatchEvent(new Event('input', { bubbles: true }))
     })
   }
-  // Pre-edit must NOT mutate committed draft.text or consume typingStyle!
-  expect(preview.mock.calls.length).toBe(previewCountBeforeIme)
-  expect(preview.mock.calls.at(-1)?.[0]?.text ?? 'Hello text').toBe(preImeText)
+  // Pre-edit is visible on the canvas preview without mutating the committed
+  // document or consuming typingStyle.
+  const previewCountBeforeCommit = preview.mock.calls.length
+  expect(previewCountBeforeCommit).toBeGreaterThan(previewCountBeforeIme)
+  expect(preview.mock.calls.at(-1)![0].text).toBe('Hello nihao text')
+  expect(editor.state.doc.nodes[text.id].text).toBe('Hello text')
 
   // Now commit IME result ('你好') once on compositionend.
   await act(async () => {
@@ -431,12 +468,113 @@ test('active IME composition preserves draft text and typingStyle until composit
     // Browser may also fire a trailing input event with the identical value right after compositionend.
     area.dispatchEvent(new Event('input', { bubbles: true }))
   })
-  expect(preview.mock.calls.length).toBe(previewCountBeforeIme + 1)
+  expect(preview.mock.calls.length).toBe(previewCountBeforeCommit + 1)
   const committedDraft = preview.mock.calls.at(-1)![0]
   expect(committedDraft.text).toBe('Hello你好 text')
   expect(committedDraft.textRuns).toEqual(
     expect.arrayContaining([expect.objectContaining({ start: 5, end: 7, weight: 700 })]),
   )
+})
+
+test('right inspector focus keeps rich text editing alive and preserves range formatting', async () => {
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(0, 5)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const bold = toolbar().querySelector<HTMLButtonElement>('button[aria-label="粗体"]')!
+  await act(async () => bold.click())
+  const inspector = document.createElement('div')
+  inspector.className = 'properties-content'
+  const inspectorInput = document.createElement('input')
+  inspector.append(inspectorInput)
+  document.body.append(inspector)
+  try {
+    await act(async () => {
+      inspectorInput.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
+      inspectorInput.focus()
+    })
+    expect(close).not.toHaveBeenCalled()
+    expect(mount.querySelector('.rich-text-editor')).not.toBeNull()
+    expect(editor.state.doc.nodes[text.id].textRuns).toEqual(
+      expect.arrayContaining([expect.objectContaining({ start: 0, end: 5, weight: 700 })]),
+    )
+    // A whole-layer inspector edit lands without clearing the range run.
+    await act(async () => {
+      editor.updateProperties([text.id], n => { n.fontSize = 24 }, '修改文字排版')
+    })
+    await render([1, 0, 0, 1, 0, 0])
+    expect(preview.mock.calls.at(-1)![0].fontSize).toBe(24)
+    expect(preview.mock.calls.at(-1)![0].textRuns).toEqual(
+      expect.arrayContaining([expect.objectContaining({ start: 0, end: 5, weight: 700 })]),
+    )
+    const complete = Array.from(toolbar().querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent === '完成')!
+    await act(async () => complete.click())
+    expect(editor.state.doc.nodes[text.id].fontSize).toBe(24)
+    expect(editor.state.doc.nodes[text.id].textRuns).toEqual(
+      expect.arrayContaining([expect.objectContaining({ start: 0, end: 5, weight: 700 })]),
+    )
+  } finally {
+    inspector.remove()
+  }
+})
+
+test('floating rich text toolbar reports Mixed states and font size commits on Enter/blur only', async () => {
+  editor.update([text.id], n => {
+    n.text = 'Hello text'
+    n.fontSize = 12
+    n.textRuns = [
+      { start: 0, end: 5, weight: 700, fontSize: 20 },
+      { start: 5, end: 10, weight: 400, fontSize: 12 },
+    ]
+  }, 'mixed fixture')
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  try {
+    await render([1, 0, 0, 1, 0, 0])
+    const area = input()
+    await act(async () => {
+      area.focus()
+      area.setSelectionRange(0, 10)
+      document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+    })
+    expect(toolbar().querySelector('button[aria-label="粗体"]')!.getAttribute('aria-pressed')).toBe('mixed')
+    const sizeInput = toolbar().querySelector<HTMLInputElement>('input[aria-label="选中文字字号"]')!
+    const weightInput = toolbar().querySelector<HTMLInputElement>('input[aria-label="选中文字字重"]')!
+    expect(sizeInput.value).toBe('')
+    expect(sizeInput.placeholder).toBe('混合')
+    expect(weightInput.value).toBe('')
+    expect(weightInput.placeholder).toBe('混合')
+    const styleSelect = toolbar().querySelector<HTMLElement>('[data-testid="rich-text-font-style-select"]')!
+    const styleLabel = styleSelect.tagName === 'SELECT'
+      ? styleSelect.querySelector('option')?.textContent
+      : styleSelect.querySelector('.figma-font-style-label')?.textContent
+    expect(styleLabel).toBe('混合')
+
+    const beforeInput = preview.mock.calls.length
+    const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      sizeInput.focus()
+      setValue.call(sizeInput, '2')
+      sizeInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      setValue.call(sizeInput, '24')
+      sizeInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(preview.mock.calls.length).toBe(beforeInput)
+    await act(async () => {
+      sizeInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    expect(preview.mock.calls.length).toBeGreaterThan(beforeInput)
+    const sizedRuns = preview.mock.calls.at(-1)![0].textRuns
+    expect(sizedRuns.length).toBe(2)
+    expect(sizedRuns.every((run: any) => run.start >= 0 && run.end <= 10 && run.fontSize === 24)).toBe(true)
+  } finally {
+    interfacePreference.set({ locale: previous.locale, uiMode: previous.uiMode })
+  }
 })
 
 test('double click selects a word and triple click selects the paragraph', async () => {

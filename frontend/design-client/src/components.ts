@@ -971,7 +971,7 @@ export function swapInstance(d: DesignDocument, id: string, target: string, sket
       // Keep the parent instance's instance-swap property value in sync with a
       // direct nested replacement. Otherwise the controlled property select
       // still shows the old component and choosing it again is a no-op (#2623).
-      const properties = d.nodes[i.componentId]?.component?.properties || {}
+      const properties = effectiveComponentProperties(d, i.componentId)
       for (const [propId, p] of Object.entries(properties))
         if (p.kind === 'instance-swap' &&
             (p.targetKey === o.key || p.alsoTargets?.includes(o.key)))
@@ -1067,7 +1067,7 @@ export function resetInstance(d: DesignDocument, id: string) {
     editInstance(d, owner, (i) => {
       for (const k of Object.keys(i.overrides))
         if (k === prefix || k.startsWith(prefix + '/')) delete i.overrides[k]
-      const props = d.nodes[i.componentId].component!.properties
+      const props = effectiveComponentProperties(d, i.componentId)
       for (const [key, p] of Object.entries(props))
         if (p.targetKey === prefix || p.targetKey.startsWith(prefix + '/') ||
             p.alsoTargets?.some(target => target === prefix || target.startsWith(prefix + '/')))
@@ -1095,11 +1095,14 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
     patches.set(targetId, patch)
   }
   const component = cloneValue(main.component)
+  const effectiveProps = effectiveComponentProperties(d, main.id)
+  const owningSet = family(d, main.id)
+  let setProps: Record<string, ComponentProperty> | undefined
   const fieldForProperty = (prop: ComponentProperty) =>
     prop.kind === 'text' ? 'text' : prop.kind === 'boolean' ? 'visible' : 'swapComponent'
   const sharedFields = new Map<string, boolean>()
   const promotedFields = new Map<string, string | boolean>()
-  for (const prop of Object.values(component.properties)) {
+  for (const prop of Object.values(effectiveProps)) {
     if (prop.unbound) continue
     const field = fieldForProperty(prop)
     const keys = [prop.targetKey, ...(prop.alsoTargets ?? [])]
@@ -1110,7 +1113,7 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
   }
   let properties = false
   for (const [propId, value] of Object.entries(instance.propertyValues)) {
-    const prop = component.properties[propId]
+    const prop = effectiveProps[propId]
     if (!prop || prop.unbound) continue
     const keys = [prop.targetKey, ...(prop.alsoTargets ?? [])]
     const targetIds = keys.map(key => targets.get(key))
@@ -1123,10 +1126,15 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
       if (typeof value !== (field === 'text' ? 'string' : 'boolean')) continue
       for (const targetId of targetIds) addPatch(targetId, field, value)
     }
-    prop.defaultValue = value
+    if (owningSet?.componentSetProperties?.[propId]) {
+      const next = setProps ??= cloneValue(owningSet.componentSetProperties!)
+      next[propId].defaultValue = value
+    } else if (component.properties[propId]) {
+      component.properties[propId].defaultValue = value
+      properties = true
+    }
     for (const key of keys) promotedFields.set(`${key}:${field}`, value)
     delete remaining.propertyValues[propId]
-    properties = true
   }
   for (const [key, values] of Object.entries(instance.overrides)) {
     const targetId = targets.get(key)
@@ -1171,6 +1179,7 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
     if (d.nodes[targetId].instance?.componentId !== replacement) swapInstance(d, targetId, replacement)
   }
   if (properties) d.nodes[main.id] = { ...d.nodes[main.id], component }
+  if (setProps && owningSet) d.nodes[owningSet.id] = { ...d.nodes[owningSet.id], componentSetProperties: setProps }
   d.nodes[ownerId] = { ...d.nodes[ownerId], instance: remaining }
   return true
 }
@@ -1419,7 +1428,7 @@ function overrideComponent(
     }
     const target = source.nodes[templateMap(source, componentId).get(key) || '']
     if (!target?.instance) return undefined
-    const properties = source.nodes[componentId]?.component?.properties || {}
+    const properties = effectiveComponentProperties(source, componentId)
     componentId = target.instance.componentId
     for (const [id, property] of Object.entries(properties)) {
       const value = values[id] ?? property.defaultValue
@@ -1445,8 +1454,14 @@ export function remapReferences(n: DesignNode, ids: Map<string, string>, source:
   const mapped = (id: string) => ids.get(id) || id
   // Property values can be literal strings, including strings equal to a UUID.
   // Only instance-swap properties represent component references.
+  const propertyCache = new Map<string, Record<string, ComponentProperty>>()
   const remapValues = (values: Record<string, unknown>, componentId: string | undefined) => {
-    const properties = source.nodes[componentId || '']?.component?.properties || {}
+    const keyId = componentId || ''
+    let properties = propertyCache.get(keyId)
+    if (!properties) {
+      properties = effectiveComponentProperties(source, keyId)
+      propertyCache.set(keyId, properties)
+    }
     for (const [key, value] of Object.entries(values))
       if (properties[key]?.kind === 'instance-swap' && typeof value === 'string')
         values[key] = mapped(value)
@@ -1504,15 +1519,22 @@ export function remapReferences(n: DesignNode, ids: Map<string, string>, source:
     }
   }
 }
-export function variantSet(d: DesignDocument, ids: string[], page: string, locale?: 'en' | 'zh-CN'): string {
+export function variantSet(d: DesignDocument, ids: string[], page: string, locale?: 'en' | 'zh-CN', destination?: { parentId?: string; index?: number }): string {
   const sketch = !!locale
-  if (!ids.length || ids.some((id) => !d.nodes[id].component)) throw new Error('请选择主组件')
-  const parents = allParents(d),
-    parent = parents.get(ids[0]) || page
-  if (ids.some((id) => (parents.get(id) || page) !== parent))
+  if (!ids.length || ids.some((id) => !d.nodes[id]?.component)) throw new Error('请选择主组件')
+  const parents = allParents(d)
+  const parent = destination?.parentId ?? parents.get(ids[0]) ?? page
+  if (!destination?.parentId && ids.some((id) => (parents.get(id) || page) !== parent))
     throw new Error('组件必须位于同一容器')
-  const list = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
-  if (d.nodes[parent]?.componentSet) return parent
+  const parentNode = d.nodes[parent]
+  const targetPage = d.pages.find((p) => p.id === parent)
+  if (!parentNode && !targetPage) throw new Error('组件集父容器不存在')
+  if (parentNode?.componentSet && !destination?.parentId) return parent
+  for (let at: string | undefined = parent; at && d.nodes[at]; at = parents.get(at)) {
+    if (ids.includes(at)) throw new Error('组件集不能放入所选组件内部')
+  }
+  const list = parentNode?.children ?? targetPage?.children
+  if (!list) throw new Error('组件集父容器不存在')
   const pm = worldMatrix(d, parent, parents),
     b = bounds(
       ids.flatMap((id) =>
@@ -1528,11 +1550,20 @@ export function variantSet(d: DesignDocument, ids: string[], page: string, local
   set.fills = []
   set.componentSet = true
   set.transform = multiply(inverse(pm), translate(b.x - left, b.y - top))
-  const wm = multiply(pm, set.transform),
-    at = Math.min(...ids.map((id) => list.indexOf(id)))
+  const existingInTarget = ids.map((id) => list.indexOf(id)).filter((index) => index >= 0)
+  const defaultAt = existingInTarget.length ? Math.min(...existingInTarget) : list.length
+  const requestedAt = destination?.index === undefined ? defaultAt : Math.max(0, Math.floor(destination.index))
+  for (const id of ids) {
+    const oldParent = parents.get(id) ?? page
+    const oldList = d.nodes[oldParent]?.children ?? d.pages.find((p) => p.id === oldParent)?.children
+    const position = oldList?.indexOf(id) ?? -1
+    if (oldList && position >= 0) oldList.splice(position, 1)
+  }
+  const wm = multiply(pm, set.transform)
+  const at = Math.max(0, Math.min(list.length, requestedAt))
   const firstVariant = d.nodes[list[at]]
   const brokeSiblingChain = !!firstVariant && !firstVariant.mask && firstVariant.maskChain === 'break'
-  if ((!d.nodes[parent] && hasOpenSiblingMaskChain(d, list, at)) || brokeSiblingChain) {
+  if ((!parentNode && hasOpenSiblingMaskChain(d, list, at)) || brokeSiblingChain) {
     set.maskChain = 'break'
     ensureSchema4(d)
   }
@@ -1542,7 +1573,6 @@ export function variantSet(d: DesignDocument, ids: string[], page: string, local
     if (naming) d.nodes[id].name = Object.values(naming.properties[i]).join('/')
     d.nodes[id].component!.variants = naming?.properties[i] ?? { 状态: i === 0 ? '默认' : `变体 ${i + 1}` }
     if (!d.nodes[id].mask) delete d.nodes[id].maskChain
-    list.splice(list.indexOf(id), 1)
   })
   set.children = [...ids]
   d.nodes[set.id] = set
@@ -1643,6 +1673,43 @@ export function addVariant(d: DesignDocument, id: string, page: string, locale?:
   set.width = Math.max(set.width, n.transform[4] + n.width + 24)
   set.children.push(copy)
   return copy
+}
+/** A copied variant member stays a main component inside its owning set. Give it
+ * a unique variant combination/name and carry set-property target bindings so
+ * the document remains valid and the copy resolves set-level properties. */
+export function adoptDuplicatedVariant(d: DesignDocument, setId: string, sourceId: string, copyId: string) {
+  const set = d.nodes[setId], source = d.nodes[sourceId], copy = d.nodes[copyId]
+  if (!set?.componentSet || !source?.component || !copy?.component) return
+  const variants = copy.component.variants
+  const axes = Object.keys(variants)
+  if (axes.length) {
+    const axis = axes[0]
+    const members = variantMembers(d, set).filter(id => id !== copyId)
+    const taken = new Set<string>()
+    for (const id of members) {
+      const value = d.nodes[id]?.component?.variants[axis]
+      if (typeof value === 'string') taken.add(value)
+    }
+    let index = 2
+    while (taken.has(`变体 ${index}`)) index++
+    const value = `变体 ${index}`
+    variants[axis] = value
+    copy.name = `${source.name.slice(0, 200 - value.length - 3)} / ${value}`
+  }
+  if (set.componentSetProperties) {
+    const targets = templateMap(d, copyId)
+    const setProps = cloneValue(set.componentSetProperties)
+    let changed = false
+    for (const prop of Object.values(setProps)) {
+      const srcKeys = prop.variantTargets?.[sourceId]
+      if (!srcKeys?.length) continue
+      const matching = srcKeys.filter(key => targets.has(key))
+      if (!matching.length) continue
+      prop.variantTargets = { ...prop.variantTargets, [copyId]: matching }
+      changed = true
+    }
+    if (changed) d.nodes[setId] = { ...set, componentSetProperties: setProps }
+  }
 }
 export function switchVariant(d: DesignDocument, instanceId: string, axis: string, value: string,
   sketch?: 'en' | 'zh-CN', keepSize?: boolean) {

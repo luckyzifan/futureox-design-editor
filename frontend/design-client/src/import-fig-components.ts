@@ -56,11 +56,12 @@ function overrideProperties(doc: DesignDocument, records: Map<string, any>, ids:
 /** Resolve after assembly so property references name actual template layers. */
 const NULL_STYLE = new Set(['4294967295:4294967295', '0:0'])
 const STROKE_INPUTS = ['strokeWeight','strokeAlign','strokeCap','strokeJoin','miterLimit','dashPattern','dashOffset','strokeData','borderStrokeWeightsIndependent','borderTopWeight','borderRightWeight','borderBottomWeight','borderLeftWeight']
-const LAYOUT_KEYS = ['stackMode','stackSpacing','stackCounterSpacing','stackHorizontalPadding','stackVerticalPadding','stackPaddingRight','stackPaddingBottom','stackPadding','stackWrap','stackPrimaryAlignItems','stackCounterAlignItems','stackPrimarySizing','stackCounterSizing','stackPositioning','stackChildPrimaryGrow','stackChildAlignSelf','stackCounterAlign','minSize','maxSize','horizontalConstraint','verticalConstraint']
+const LAYOUT_KEYS = ['stackMode','stackSpacing','stackCounterSpacing','stackHorizontalPadding','stackVerticalPadding','stackPaddingRight','stackPaddingBottom','stackPadding','stackWrap','stackPrimaryAlignItems','stackCounterAlignItems','stackPrimarySizing','stackCounterSizing','stackPositioning','stackChildPrimaryGrow','stackChildAlignSelf','stackCounterAlign','gridChildHorizontalAlign','gridChildVerticalAlign','minSize','maxSize','horizontalConstraint','verticalConstraint']
 const FONT_KEYS = ['fontVariantCommonLigatures','fontVariantContextualLigatures','fontVariantDiscretionaryLigatures','fontVariantHistoricalLigatures','fontVariantOrdinal','fontVariantSlashedZero','fontVariantNumericFigure','fontVariantNumericSpacing','fontVariantNumericFraction','fontVariantCaps','fontVariantPosition','toggledOnOTFeatures','toggledOffOTFeatures','fontVariations']
 const BINDING_FIELDS: Record<string, string> = {
   WIDTH: 'width', HEIGHT: 'height', OPACITY: 'opacity', VISIBLE: 'visible', TEXT_DATA: 'text', CHARACTERS: 'text',
   FONT_SIZE: 'fontSize', FONT_WEIGHT: 'textStyle.weight', STACK_SPACING: 'layout.gap', ITEM_SPACING: 'layout.gap',
+  GRID_COLUMN_GAP: 'layout.gap', GRID_ROW_GAP: 'layout.lineGap',
   STACK_COUNTER_SPACING: 'layout.lineGap', LETTER_SPACING: 'textStyle.letterSpacing', LINE_HEIGHT: 'textStyle.lineHeight',
 }
 const STYLE_FIELDS: Record<string, { field: string; types: string[] }> = {
@@ -1248,6 +1249,21 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
   const parentLayout = parentMode === 'HORIZONTAL' || parentMode === 'VERTICAL'
   const sizing = { ...((fields.sizing as object | undefined) ?? target.sizing ?? defaultSizing()) } as Record<string, unknown>
   let sized = fields.sizing !== undefined
+  if(parentMode === 'GRID' && sizing.absolute !== true) {
+    const gridAlign: Record<string, string | null | undefined> = { MIN: 'start', CENTER: 'center', MAX: 'end', STRETCH: 'stretch', AUTO: null }
+    for(const [field, key, fill] of [
+      ['gridChildHorizontalAlign', 'justifySelf', 'width'],
+      ['gridChildVerticalAlign', 'alignSelf', 'height'],
+    ] as const) {
+      if(override[field] === undefined) continue
+      const value = override[field]
+      if(value === 'STRETCH') sizing[fill] = 'fill'
+      else if(value === 'AUTO') sizing[key] = null
+      else if(gridAlign[value] === undefined) warnings?.add(`FIG 实例覆盖 ${field} 暂不能执行，其余覆盖已保留`)
+      else sizing[key] = gridAlign[value]
+      sized = true
+    }
+  }
   if(parentLayout && record.stackPositioning !== undefined) {
     if(record.stackPositioning === 'AUTO' || record.stackPositioning === 'ABSOLUTE') {
       sizing.absolute = record.stackPositioning === 'ABSOLUTE'

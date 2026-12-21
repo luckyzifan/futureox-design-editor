@@ -36,6 +36,7 @@ import { applyWholeTextStyle, styleTextRange, wholeTextCase } from './text'
 import { sourceFonts, sourceNameResolved, storeRemappedSourceFonts, unmatchedSourceFontRequests } from './font-matching'
 import { beginSharedStyleEdit, beginTextRunsEdit, detachEditedTextRuns, detachEditedTextStyle } from './inspector-style-edit'
 import { parseEmbeddedFontVariations } from './font-fvar'
+import { validOpenTypeFeature } from './opentype-features'
 
 /** Comma-separated draft -> string[]; empty items drop at save time only. */
 export function parseCommaList(text: string) {
@@ -47,7 +48,9 @@ export { unmatchedSourceFonts as unmatchedSketchFonts } from './font-matching'
 export function featuresIssue(items: string[], locale: 'zh-CN' | 'en' = 'zh-CN') {
   if (items.length > 16) return translateProperty('特性最多 16 项', locale)
   const long = items.find((item) => item.length > 32)
-  return long ? (locale === 'en' ? `Feature ${long} exceeds 32 characters` : `特性 ${long} 超过 32 字符`) : ''
+  if (long) return locale === 'en' ? `Feature ${long} exceeds 32 characters` : `特性 ${long} 超过 32 字符`
+  const invalid = items.find((item) => !validOpenTypeFeature(item))
+  return invalid ? `${translateProperty('OpenType 特性格式无效', locale)}: ${invalid}` : ''
 }
 /** Fallback ids must resolve like fontId: "default" or a document font. */
 export function fallbacksIssue(items: string[], fonts: Record<string, unknown> | undefined, locale: 'zh-CN' | 'en' = 'zh-CN') {
@@ -129,7 +132,10 @@ export function TextStylePanel({
   ids: string[]
   fontSizeField?: ReactNode
 }) {
-  const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
+  const { uiMode, figmaPropertyLabels, letterSpacingUnits } = useInterfacePreferences()
+  const letterSpacingUnit = letterSpacingUnits[uiMode]
+  const setLetterSpacingUnit = (unit: 'px' | 'percent') =>
+    interfacePreference.set({ letterSpacingUnits: { ...letterSpacingUnits, [uiMode]: unit } })
   const showPropertyLabels = uiMode === 'figma' && figmaPropertyLabels
   const [paragraphIndex, setParagraphIndex] = useState(0)
   const paragraphs = useMemo(() => textParagraphRanges(node.text), [node.text])
@@ -230,6 +236,16 @@ export function TextStylePanel({
         const patchKeys = Object.keys(patch)
         const alignmentOnly = patchKeys.length > 0 && patchKeys.every(k => k === 'align' || k === 'verticalAlign')
         if (styleEdit && !alignmentOnly) detachEditedTextStyle(n, styleEdit, true)
+      },
+      '修改文字排版',
+    )
+  const updateLetterSpacingPercent = (pct: number) =>
+    editor.updateProperties(
+      ids,
+      (n) => {
+        const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
+        applyWholeTextStyle(n, { letterSpacing: Math.round(((pct / 100) * n.fontSize) * 1000) / 1000 })
+        if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
       },
       '修改文字排版',
     )
@@ -443,7 +459,6 @@ export function TextStylePanel({
         }}
       />
   </>
-  const [letterSpacingUnit, setLetterSpacingUnit] = useState<'px' | 'percent'>('px')
   const fvarTable = parseEmbeddedFontVariations(doc.fonts?.[style.fontId])
   const rawWeightField = (
     <NumberField historyLabel="字重" diagnosticFamily={2} unit="number"
@@ -477,7 +492,7 @@ export function TextStylePanel({
           value={letterSpacingDisplay}
           min={-500}
           max={500}
-          onChange={(pct) => update({ letterSpacing: Math.round(((pct / 100) * node.fontSize) * 1000) / 1000 })}
+          onChange={(pct) => updateLetterSpacingPercent(pct)}
         />
       ) : (
         <UnitNumberField unitDescription={styleDescription} historyLabel="字间距" diagnosticFamily={2} unit="length" unitSuffix="px" unitScale={units.style}
@@ -608,14 +623,15 @@ export function TextStylePanel({
                 onChange={mode => {
                   if (commitPendingEdits(editor)) updateLineHeight(mode)
                 }} />
-              {lineHeightMode !== 'auto' && <NumberField key={lineHeightMode} historyLabel="行高" diagnosticFamily={2}
+              <NumberField key={lineHeightMode === 'pixels' ? 'pixels' : 'percent'} historyLabel="行高" diagnosticFamily={2}
                 unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
                 hideUnitSuffix
                 label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
                 caption="↕"
+                displayText={lineHeightMode === 'auto' ? tr('自动') : undefined}
                 value={lineHeightMode === 'pixels' ? style.lineHeightPixels ?? style.lineHeight * node.fontSize : style.lineHeight * 100}
                 min={lineHeightMode === 'pixels' ? .1 : 10} max={lineHeightMode === 'pixels' ? 40960 : 1000}
-                onChange={value => updateLineHeight(lineHeightMode, value)} />}
+                onChange={value => updateLineHeight(lineHeightMode === 'pixels' ? 'pixels' : 'percent', value)} />
             </div>
           )
           return uiMode === 'figma' ? (
@@ -683,7 +699,6 @@ export function TextStylePanel({
                       ...defaultSizing(),
                       ...n.sizing,
                       width: n.sizing?.width === 'fill' ? 'fill' : 'fixed',
-                      height: n.sizing?.height === 'fill' ? 'fill' : 'fixed',
                     }
                   }
                   if (styleEdit) detachEditedTextStyle(n, styleEdit, false)

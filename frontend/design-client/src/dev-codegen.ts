@@ -1,5 +1,7 @@
 import { exportDesignCode } from './automation/export'
 import type { AutoLayout, DesignDocument, DesignNode, Effect, GridTrack, Paint, Stroke } from './model'
+import { convertDevLength } from './ruler-units'
+import { decomposeLayerMatrix } from './rotation-field'
 
 export type DevCodePlatform = 'css' | 'scss' | 'tailwind' | 'react-tailwind' | 'swiftui' | 'compose'
 export type DevCodeUnit = 'px' | 'rem' | 'pt' | 'dp'
@@ -39,10 +41,15 @@ function round(value: number, places = 2): number {
   return Math.round(value * factor) / factor
 }
 
+function webUnit(unit: DevCodeUnit): DevCodeUnit {
+  return unit === 'dp' ? 'px' : unit
+}
+
 export function formatUnitValue(pxValue: number, unit: DevCodeUnit, scale = 1, remBase = 16): string {
   const scaled = pxValue * scale
-  if (unit === 'rem') return `${round(scaled / Math.max(1, remBase), 4)}rem`
-  if (unit === 'pt') return `${round(scaled, 2)}pt`
+  if (!Number.isFinite(scaled)) return unit === 'rem' ? '0rem' : unit === 'pt' ? '0pt' : unit === 'dp' ? '0.dp' : '0px'
+  if (unit === 'rem') return `${round(convertDevLength(scaled, 'rem', Math.max(1, remBase)), 4)}rem`
+  if (unit === 'pt') return `${round(convertDevLength(scaled, 'pt'), 2)}pt`
   if (unit === 'dp') return `${round(scaled, 2)}.dp`
   return `${round(scaled, 2)}px`
 }
@@ -234,13 +241,15 @@ function tailwindGradientClass(paint: Paint): string | undefined {
     .map(stop => `${formatCssColor(stop.color, paint.opacity)}_${round(stop.offset * 100, 1)}%`)
     .join(',')
   if (paint.kind === 'linear') {
-    return `bg-[linear-gradient(${round(paint.angle ?? 180, 1)}deg,${stops})]`
+    const cssAngle = round((((paint.angle ?? 180) + 90) % 360 + 360) % 360, 1)
+    return `bg-[linear-gradient(${cssAngle}deg,${stops})]`
   }
   if (paint.kind === 'radial') {
     return `bg-[radial-gradient(circle,${stops})]`
   }
   if (paint.kind === 'angular') {
-    return `bg-[conic-gradient(from_${round(paint.angle ?? 0, 1)}deg,${stops})]`
+    const cssAngle = round((((paint.angle ?? 0) + 90) % 360 + 360) % 360, 1)
+    return `bg-[conic-gradient(from_${cssAngle}deg,${stops})]`
   }
   return undefined
 }
@@ -281,6 +290,34 @@ function tailwindAlignItems(align: AutoLayout['align']): string | undefined {
   }
 }
 
+function tailwindImageClasses(paint: Paint): string[] {
+  if (paint.kind !== 'image' || !paint.image) return []
+  if (!/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(paint.image)) return []
+  const fit = paint.fit === 'contain' ? 'bg-contain' : paint.fit === 'stretch' ? 'bg-[length:100%_100%]' : 'bg-cover'
+  return [`bg-[url('${paint.image}')]`, fit, 'bg-center', 'bg-no-repeat']
+}
+
+function tailwindTransformClasses(node: DesignNode): string[] {
+  const { rotation, flipH, flipV } = decomposeLayerMatrix(node.transform)
+  const classes: string[] = []
+  if (Number.isFinite(rotation) && Math.abs(rotation) > 1e-4) classes.push(`rotate-[${round(rotation, 2)}deg]`)
+  if (flipH) classes.push('-scale-x-100')
+  if (flipV) classes.push('-scale-y-100')
+  return classes
+}
+
+function splitLeadingJsxComments(lines: string[]): { comments: string[]; body: string[] } {
+  const comments: string[] = []
+  let index = 0
+  while (index < lines.length) {
+    const match = /^\s*\{\/\*(.*?)\*\/\}\s*$/.exec(lines[index])
+    if (!match) break
+    comments.push(`// ${match[1].trim()}`)
+    index += 1
+  }
+  return { comments, body: lines.slice(index) }
+}
+
 function renderTailwindNode(
   ctx: TraversalContext,
   node: DesignNode,
@@ -306,6 +343,7 @@ function renderTailwindNode(
   const parentHasAutoLayout = !!parent?.layout && parent.layout.mode !== 'none'
 
   // Positioning relative to parent
+  classes.push(...tailwindTransformClasses(node))
   if (children.length > 0 && !hasAutoLayout) {
     classes.push('relative')
   }
@@ -431,6 +469,7 @@ function renderTailwindNode(
     } else if (node.kind !== 'text') {
       const grad = tailwindGradientClass(topFill)
       if (grad) classes.push(grad)
+      else classes.push(...tailwindImageClasses(topFill))
     }
   }
 
@@ -545,20 +584,27 @@ function renderTailwindNode(
 
 function generateReactTailwind(ctx: TraversalContext, nodes: DesignNode[], wrapComponent: boolean): string {
   if (!wrapComponent) {
-    return nodes.map(n => renderTailwindNode(ctx, n, 0, undefined).join('\n')).join('\n\n')
+    return nodes
+      .map(n => {
+        const { comments, body } = splitLeadingJsxComments(renderTailwindNode(ctx, n, 0, undefined))
+        return [...comments, ...body].join('\n')
+      })
+      .join('\n\n')
   }
   return nodes
     .map(n => {
       const compName = toComponentName(n.name)
-      const body = renderTailwindNode(ctx, n, 0, undefined, 'className')
+      const { comments, body } = splitLeadingJsxComments(renderTailwindNode(ctx, n, 0, undefined, 'className'))
+      const bodyLines = body.length ? body : ['<></>']
       return [
         `export interface ${compName}Props {`,
         `  className?: string`,
         `}`,
         ``,
         `export function ${compName}({ className = '' }: ${compName}Props) {`,
+        ...comments.map(comment => `  ${comment}`),
         `  return (`,
-        ...indentLines(body, 2),
+        ...indentLines(bodyLines, 2),
         `  )`,
         `}`,
       ].join('\n')
@@ -579,7 +625,7 @@ function swiftFontWeight(weight: number): string {
 }
 
 function swiftUnitPointsForAngle(angleDeg: number): [string, string] {
-  const rad = ((angleDeg - 90) * Math.PI) / 180
+  const rad = (angleDeg * Math.PI) / 180
   const dx = Math.cos(rad)
   const dy = Math.sin(rad)
   const sx = round(0.5 - dx * 0.5, 2)
@@ -642,6 +688,54 @@ function swiftBlendMode(blend: DesignNode['blend']): string | undefined {
     'plus-darker': '.plusDarker',
   }
   return map[blend]
+}
+
+function swiftFrameModifier(node: DesignNode, scale: number): string | undefined {
+  const w = round(node.width * scale, 2)
+  const h = round(node.height * scale, 2)
+  const sizing = node.sizing
+  const widthMode = sizing?.width
+  const heightMode = sizing?.height
+  const minW = sizing && sizing.minWidth > 0.01 ? round(sizing.minWidth * scale, 2) : undefined
+  const maxW = sizing && sizing.maxWidth > 0 && sizing.maxWidth < 1e6 ? round(sizing.maxWidth * scale, 2) : undefined
+  const minH = sizing && sizing.minHeight > 0.01 ? round(sizing.minHeight * scale, 2) : undefined
+  const maxH = sizing && sizing.maxHeight > 0 && sizing.maxHeight < 1e6 ? round(sizing.maxHeight * scale, 2) : undefined
+  const flexible = widthMode === 'fill' || heightMode === 'fill'
+    || minW !== undefined || maxW !== undefined || minH !== undefined || maxH !== undefined
+  if (!flexible) {
+    const fixed: string[] = []
+    if (widthMode !== 'hug') fixed.push(`width: ${w}`)
+    if (heightMode !== 'hug') fixed.push(`height: ${h}`)
+    return fixed.length ? `.frame(${fixed.join(', ')})` : undefined
+  }
+  const args: string[] = []
+  if (widthMode === 'fill') {
+    if (minW !== undefined) args.push(`minWidth: ${minW}`)
+    args.push('maxWidth: .infinity')
+  } else if (widthMode === 'hug') {
+    if (minW !== undefined) args.push(`minWidth: ${minW}`)
+    if (maxW !== undefined) args.push(`maxWidth: ${maxW}`)
+  } else if (minW !== undefined || maxW !== undefined) {
+    if (minW !== undefined) args.push(`minWidth: ${minW}`)
+    args.push(`idealWidth: ${w}`)
+    if (maxW !== undefined) args.push(`maxWidth: ${maxW}`)
+  } else {
+    args.push(`minWidth: ${w}`, `maxWidth: ${w}`)
+  }
+  if (heightMode === 'fill') {
+    if (minH !== undefined) args.push(`minHeight: ${minH}`)
+    args.push('maxHeight: .infinity')
+  } else if (heightMode === 'hug') {
+    if (minH !== undefined) args.push(`minHeight: ${minH}`)
+    if (maxH !== undefined) args.push(`maxHeight: ${maxH}`)
+  } else if (minH !== undefined || maxH !== undefined) {
+    if (minH !== undefined) args.push(`minHeight: ${minH}`)
+    args.push(`idealHeight: ${h}`)
+    if (maxH !== undefined) args.push(`maxHeight: ${maxH}`)
+  } else {
+    args.push(`minHeight: ${h}`, `maxHeight: ${h}`)
+  }
+  return args.length ? `.frame(${args.join(', ')})` : undefined
 }
 
 function renderSwiftUINode(
@@ -775,23 +869,9 @@ function renderSwiftUINode(
     }
   }
 
-  // Frame sizing (supports fill, minWidth/maxWidth, fixed width/height)
-  const frameArgs: string[] = []
-  const w = round(node.width * scale, 2)
-  const h = round(node.height * scale, 2)
-  if (node.sizing?.width === 'fill') frameArgs.push('maxWidth: .infinity')
-  else if (node.sizing?.width !== 'hug') frameArgs.push(`width: ${w}`)
-  if (node.sizing?.height === 'fill') frameArgs.push('maxHeight: .infinity')
-  else if (node.sizing?.height !== 'hug') frameArgs.push(`height: ${h}`)
-  if (node.sizing && node.sizing.minWidth > 0.01) frameArgs.push(`minWidth: ${round(node.sizing.minWidth * scale, 2)}`)
-  if (node.sizing && node.sizing.maxWidth > 0 && node.sizing.maxWidth < 1e6 && node.sizing.width !== 'fill') {
-    frameArgs.push(`maxWidth: ${round(node.sizing.maxWidth * scale, 2)}`)
-  }
-  if (node.sizing && node.sizing.minHeight > 0.01) frameArgs.push(`minHeight: ${round(node.sizing.minHeight * scale, 2)}`)
-  if (node.sizing && node.sizing.maxHeight > 0 && node.sizing.maxHeight < 1e6 && node.sizing.height !== 'fill') {
-    frameArgs.push(`maxHeight: ${round(node.sizing.maxHeight * scale, 2)}`)
-  }
-  if (frameArgs.length) lines.push(`  .frame(${frameArgs.join(', ')})`)
+  // Frame sizing (swiftui overloads cannot mix fixed width/height with min/max/fill)
+  const frameModifier = swiftFrameModifier(node, scale)
+  if (frameModifier) lines.push(`  ${frameModifier}`)
 
   // Container background & materials
   const effects = visibleEffects(node)
@@ -837,6 +917,13 @@ function renderSwiftUINode(
   if (node.opacity < 1) lines.push(`  .opacity(${round(node.opacity, 3)})`)
   const blend = swiftBlendMode(node.blend)
   if (blend) lines.push(`  .blendMode(${blend})`)
+  const transform = decomposeLayerMatrix(node.transform)
+  if (Number.isFinite(transform.rotation) && Math.abs(transform.rotation) > 1e-4) {
+    lines.push(`  .rotationEffect(.degrees(${round(transform.rotation, 2)}))`)
+  }
+  if (transform.flipH || transform.flipV) {
+    lines.push(`  .scaleEffect(x: ${transform.flipH ? -1 : 1}, y: ${transform.flipV ? -1 : 1})`)
+  }
 
   if (parent && parent.layout && parent.layout.mode !== 'none' && node.sizing?.absolute) {
     lines.push(`  .offset(x: ${round((node.transform?.[4] ?? 0) * scale, 2)}, y: ${round((node.transform?.[5] ?? 0) * scale, 2)})`)
@@ -1010,6 +1097,13 @@ function renderComposeNode(
   }
 
   if (node.opacity < 1) mods.push(`.alpha(${round(node.opacity, 3)}f)`)
+  const transform = decomposeLayerMatrix(node.transform)
+  if (Number.isFinite(transform.rotation) && Math.abs(transform.rotation) > 1e-4) {
+    mods.push(`.rotate(${round(transform.rotation, 2)}f)`)
+  }
+  if (transform.flipH || transform.flipV) {
+    mods.push(`.scale(scaleX = ${transform.flipH ? -1 : 1}f, scaleY = ${transform.flipV ? -1 : 1}f)`)
+  }
   const modChain = `Modifier\n    ${mods.join('\n    ')}`
 
   if (node.kind === 'text') {
@@ -1125,7 +1219,7 @@ export function generateDevCode(document: DesignDocument, options: DevCodeOption
       keepBoxPaint: true,
     })
     const raw = options.platform === 'scss' ? exported.scss ?? exported.css : exported.css
-    return convertCssUnits(raw, options.unit, scale, remBase)
+    return convertCssUnits(raw, webUnit(options.unit), scale, remBase)
   }
   const nodes = options.nodeIds.map(id => document.nodes[id]).filter(Boolean)
   if (!nodes.length) return ''
@@ -1133,7 +1227,7 @@ export function generateDevCode(document: DesignDocument, options: DevCodeOption
   const maxNodes = Math.max(1, Math.min(1000, Math.floor(options.maxNodes ?? DEV_CODEGEN_LIMITS.maxNodes)))
   const ctx: TraversalContext = {
     document,
-    unit: options.unit,
+    unit: webUnit(options.unit),
     scale,
     remBase,
     maxDepth,

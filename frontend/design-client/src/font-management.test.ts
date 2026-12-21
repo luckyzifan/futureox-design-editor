@@ -240,7 +240,7 @@ test('metadata search is tokenized across real family, style and PostScript fiel
   expect(fontTargets(fixture().doc, { kind: 'selection', ids: ['missing'] }).targets).toEqual([])
 })
 
-test('source matching keeps locked/shared text unchanged and inherited components follow the master without new overrides', async () => {
+test('source matching keeps locked text unchanged, updates shared styles, and inherited components follow the master without new overrides', async () => {
   const { matchSourceFontsInDocument } = await import('./font-management')
   const { doc, ids } = componentFixture(); doc.fonts = { latin, cjk }; doc.designSystem = emptySystem(); doc.schemaVersion = 4
   doc.designSystem.fontSources = { [ids.label]: { style: 'NotoSource' } }
@@ -254,7 +254,9 @@ test('source matching keeps locked/shared text unchanged and inherited component
   expect(e.state.doc.nodes[ids.label].textStyle?.fontId).toBe('latin')
   expect(originNode(e.state.doc, ids.b, key).textStyle?.fontId).toBe('latin')
   expect(e.state.doc.nodes[ids.b].instance?.overrides[key]).toBeUndefined()
-  expect(e.state.doc.nodes[locked.id]).toEqual(before.nodes[locked.id]); expect(e.state.doc.nodes[linked.id]).toEqual(before.nodes[linked.id])
+  expect(e.state.doc.nodes[locked.id]).toEqual(before.nodes[locked.id])
+  expect(e.state.doc.nodes[linked.id].textStyle?.fontId).toBe('latin')
+  expect(e.state.doc.designSystem?.styles.body.value).toMatchObject({ fontId: 'latin' })
   applySelectionFont(e, [ids.label], 'cjk')
   expect(originNode(e.state.doc, ids.b, key).textStyle?.fontId).toBe('cjk')
   e.undo(); e.undo(); expect(e.state.doc).toEqual(before)
@@ -292,7 +294,7 @@ test('resolved roman face clears explicit run italics instead of leaving synthet
   expect(e.state.doc).toEqual(before)
 })
 
-test('source discovery filters ancestor locks, linked styles and inherited fields before native reads', async () => {
+test('source discovery filters ancestor locks and inherited fields before native reads while including shared styles', async () => {
   const { unmatchedEditableSourceFonts } = await import('./font-management')
   const { doc, ids } = componentFixture(); doc.schemaVersion = 4; doc.designSystem = emptySystem()
   const e = editor(doc), key = e.state.doc.nodes[ids.label].componentKey!, a = originNode(e.state.doc, ids.a, key), b = originNode(e.state.doc, ids.b, key)
@@ -313,5 +315,5 @@ test('source discovery filters ancestor locks, linked styles and inherited field
       [linked.id]: { style: 'SharedStyleSkip' },
     }
   })
-  expect(unmatchedEditableSourceFonts(e.state.doc).sort()).toEqual(['MasterAllowed', 'OverrideRunAllowed'])
+  expect(unmatchedEditableSourceFonts(e.state.doc).sort()).toEqual(['MasterAllowed', 'OverrideRunAllowed', 'SharedStyleSkip'])
 })
