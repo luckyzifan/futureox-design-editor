@@ -2994,11 +2994,17 @@ pub fn import_sketch_with_libraries_json(
 }
 
 /// Compatibility export uses the same document admission and codec on both hosts.
-#[wasm_bindgen]
-pub fn export_sketch_json(json: &str) -> Result<Vec<u8>, JsValue> {
-    crate::validate_document_json(json).map_err(|e| JsValue::from_str(&e))?;
+fn validated_document_json(json: &str) -> Result<scene::Document, JsValue> {
+    capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
     let document: scene::Document =
         serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    document.validate().map_err(|e| JsValue::from_str(&e))?;
+    Ok(document)
+}
+
+#[wasm_bindgen]
+pub fn export_sketch_json(json: &str) -> Result<Vec<u8>, JsValue> {
+    let document = validated_document_json(json)?;
     interop::export_sketch(&document).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -3006,9 +3012,7 @@ pub fn export_sketch_json(json: &str) -> Result<Vec<u8>, JsValue> {
 /// (`Sketch: <note>`) the encoder recorded, matching re-import warnings.
 #[wasm_bindgen]
 pub fn export_sketch_report_json(json: &str) -> Result<js_sys::Array, JsValue> {
-    crate::validate_document_json(json).map_err(|e| JsValue::from_str(&e))?;
-    let document: scene::Document =
-        serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let document = validated_document_json(json)?;
     let (bytes, notes) =
         interop::export_sketch_report(&document).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let bytes = js_sys::Uint8Array::from(bytes.as_slice());
@@ -3021,9 +3025,7 @@ pub fn export_sketch_report_json(json: &str) -> Result<js_sys::Array, JsValue> {
 /// The default export keeps refusing; the caller chooses this path.
 #[wasm_bindgen]
 pub fn export_sketch_baked_json(json: &str) -> Result<js_sys::Array, JsValue> {
-    crate::validate_document_json(json).map_err(|e| JsValue::from_str(&e))?;
-    let document: scene::Document =
-        serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let document = validated_document_json(json)?;
     let (bytes, baked) =
         interop::export_sketch_baked(&document).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let bytes = js_sys::Uint8Array::from(bytes.as_slice());
@@ -3034,9 +3036,7 @@ pub fn export_sketch_baked_json(json: &str) -> Result<js_sys::Array, JsValue> {
 /// Explicit appearance-preserving export with per-layer rasterization diagnostics.
 #[wasm_bindgen]
 pub fn export_sketch_image_appearance_json(json: &str) -> Result<js_sys::Array, JsValue> {
-    crate::validate_document_json(json).map_err(|e| JsValue::from_str(&e))?;
-    let document: scene::Document =
-        serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let document = validated_document_json(json)?;
     let (bytes, diagnostics) = interop::export_sketch_preserve_image_appearance(&document)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
     let diagnostics =

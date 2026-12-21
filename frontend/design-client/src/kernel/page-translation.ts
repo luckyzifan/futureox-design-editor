@@ -26,6 +26,17 @@ function selectionIds(plan: InteractionPlan): ReadonlySet<string> {
   if (!ids) { ids = new Set(plan.ids); pageTranslationIds.set(plan, ids) }
   return ids
 }
+function transformPatchOnly(patch: object | undefined) {
+  if (!patch) return true
+  for (const key in patch) if (Object.hasOwn(patch, key) && key !== 'transform') return false
+  return true
+}
+function validTranslationTransform(after: readonly number[], before: readonly number[]) {
+  if (after.length !== 6) return false
+  for (let i = 0; i < 6; i++) if (i in after && !Number.isFinite(after[i])) return false
+  for (let i = 0; i < 4; i++) if (i in after && after[i] !== before[i]) return false
+  return true
+}
 
 /** Positive-area intersection. Touching edges are not coverage. */
 export function intersectBounds(a: Bounds, b: Bounds): Bounds | undefined {
@@ -299,7 +310,8 @@ if (this.clippedInputClosed) return null
       ids.every((id) => selectionIds(this.plan!).has(id)) &&
       !!this.delta(document),
     apply: (document, patches, _trace, guides) => {
-      if (this.clippedInputClosed || !this.plan || Object.keys(patches).some((id) => !selectionIds(this.plan!).has(id))) return null
+      if (this.clippedInputClosed || !this.plan) return null
+      for (const id in patches) if (Object.hasOwn(patches, id) && !selectionIds(this.plan).has(id)) return null
       if (!this.delta(document)) return null
       // The editor document is immutable during a retained move. Validate it
       // once by identity; pointer samples only need the selected transforms.
@@ -307,9 +319,9 @@ if (this.clippedInputClosed) return null
       let offset: { x: number; y: number } | undefined
       for (const id of this.plan.ids) {
         const patch = patches[id], before = this.plan.document.nodes[id].transform
-        if (patch && Object.keys(patch).some(key => key !== 'transform')) return null
+        if (!transformPatchOnly(patch)) return null
         const after = patch?.transform || document.nodes[id].transform
-        if (after.length !== 6 || !after.every(Number.isFinite) || after.slice(0, 4).some((v, i) => v !== before[i])) return null
+        if (!validTranslationTransform(after, before)) return null
         const next = { x: after[4] - before[4], y: after[5] - before[5] }
         if (offset && (Math.abs(next.x - offset.x) > 1e-7 || Math.abs(next.y - offset.y) > 1e-7)) return null
         offset = next
@@ -422,7 +434,8 @@ if (this.clippedInputClosed) return null
     const document = this.active && this.plan ? this.plan.document : props?.document
     const page = document?.pages.find((page) => page.id === pageId)
     const roots = page?.children.filter((id) => document?.nodes[id]?.visible) || []
-    const all = roots.length === props?.selection.length && roots.every(id => props?.selection.includes(id))
+    const selected = new Set(props?.selection)
+    const all = roots.length === props?.selection.length && roots.every(id => selected.has(id))
     const allowSrgb = !!camera && props?.figmaBoardPreview === true && !document?.colorManagement
     const proof = document && props?.selection.length === 1
       ? opaqueBoardProof(document, roots, props.selection[0], allowSrgb) : undefined
@@ -501,13 +514,14 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
     notify = true,
   ) {
     if (!this.phaseRevoked || this.clippedInputClosed || !this.canShowHandoff || !this.plan) return false
-    if (Object.keys(patches).some(id => !selectionIds(this.plan!).has(id)) || !this.delta(document)) return false
+    for (const id in patches) if (Object.hasOwn(patches, id) && !selectionIds(this.plan).has(id)) return false
+    if (!this.delta(document)) return false
     let offset: { x: number; y: number } | undefined
     for (const id of this.plan.ids) {
       const patch = patches[id], before = this.plan.document.nodes[id].transform
-      if (patch && Object.keys(patch).some(key => key !== 'transform')) return false
+      if (!transformPatchOnly(patch)) return false
       const after = patch?.transform || document.nodes[id].transform
-      if (after.length !== 6 || !after.every(Number.isFinite) || after.slice(0, 4).some((v, i) => v !== before[i])) return false
+      if (!validTranslationTransform(after, before)) return false
       const next = { x: after[4] - before[4], y: after[5] - before[5] }
       if (offset && (Math.abs(next.x - offset.x) > 1e-7 || Math.abs(next.y - offset.y) > 1e-7)) return false
       offset = next
@@ -533,8 +547,9 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
   }
   acceptPresentedInput(sequence:number,at:number,ownerMatches:boolean,slots:readonly number[]){
     const document=this.pendingPose?.document
-    if((!this.active && !(this.phaseRevoked && this.handoffSnap))||!ownerMatches||!document||!this.props||
-      this.residents.some(tile=>!tile.gpuTile||!slots.includes(tile.gpuTile)))return
+    if((!this.active && !(this.phaseRevoked && this.handoffSnap))||!ownerMatches||!document||!this.props)return
+    const slotSet = slots.length > 8 ? new Set(slots) : undefined
+    if(this.residents.some(tile=>!tile.gpuTile||!(slotSet ? slotSet.has(tile.gpuTile) : slots.includes(tile.gpuTile))))return
     const offset=this.feedback.present(sequence,document)
     if (offset && this.srgbBoard && !this.phaseRevoked) {
       const base = this.delta(document)

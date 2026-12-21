@@ -884,8 +884,11 @@ function prepareAdmittedDocument(original: DesignDocument, captureValidatedJson?
   documentStage(DocumentStage.derivedValidation, () => {
     for(const n of Object.values(prepared.nodes))if(n.pathOffset||n.vectorBrush)kernelBounds(n)
     validateDocument(prepared)
-    const json = layoutWire.get(prepared) ?? serializeDocumentJson(prepared)
-    validateKernelDocument(json)
+    const layoutJson = layoutWire.get(prepared)
+    const json = layoutJson ?? serializeDocumentJson(prepared)
+    // `layout::changes` already capacity-checks, parses and validates this exact
+    // wire before returning an empty patch set; re-parsing it here adds no proof.
+    if (layoutJson === undefined) validateKernelDocument(json)
     captureValidatedJson?.(json)
   })
   return prepared

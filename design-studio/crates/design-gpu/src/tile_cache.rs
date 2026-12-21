@@ -877,14 +877,14 @@ fn tile_key(global: &Key, influence: &InfluenceIndex<'_>, node_keys: &[Key], til
 /// Split a presented full-frame buffer into per-tile cache entries.
 fn split_frame(
     tiles: &[Tile],
-    keys: &HashMap<(i32, i32), Key>,
+    mut key_for: impl FnMut(usize, Tile) -> Key,
     width: u32,
     rgba: &[u8],
     linear: Option<&[f32]>,
 ) -> rustc_hash::FxHashMap<(i32, i32), CachedTile> {
     let mut entries =
         rustc_hash::FxHashMap::with_capacity_and_hasher(tiles.len(), Default::default());
-    for tile in tiles {
+    for (index, tile) in tiles.iter().enumerate() {
         let mut tile_rgba = Vec::with_capacity(tile.rect.pixels() * 4);
         let mut tile_linear = linear.map(|_| Vec::with_capacity(tile.rect.pixels() * 4));
         for row in 0..tile.rect.h as usize {
@@ -897,9 +897,7 @@ fn split_frame(
         entries.insert(
             (tile.col, tile.row),
             CachedTile {
-                key: *keys
-                    .get(&(tile.col, tile.row))
-                    .expect("key computed for every tile"),
+                key: key_for(index, *tile),
                 rgba: tile_rgba,
                 linear: tile_linear,
             },
@@ -1536,13 +1534,9 @@ impl TileCache {
         let Ok(options_key) = serde_json::to_string(options) else {
             return;
         };
-        let keys = tiles
-            .iter()
-            .map(|tile| ((tile.col, tile.row), [0u8; 32]))
-            .collect();
         self.entries = split_frame(
             &tiles,
-            &keys,
+            |_, _| [0u8; 32],
             frame.width,
             &frame.rgba,
             frame.linear.as_deref(),
@@ -2082,11 +2076,14 @@ impl TileCache {
         };
 
         if full_frame {
-            let keys: HashMap<(i32, i32), Key> = dirty
-                .iter()
-                .map(|(tile, key)| ((tile.col, tile.row), *key))
-                .collect();
-            self.entries = split_frame(&tiles, &keys, options.width, &rgba, linear.as_deref());
+            debug_assert_eq!(dirty.len(), tiles.len());
+            self.entries = split_frame(
+                &tiles,
+                |index, _| dirty[index].1,
+                options.width,
+                &rgba,
+                linear.as_deref(),
+            );
         }
         self.stats.cache_bytes = self
             .entries

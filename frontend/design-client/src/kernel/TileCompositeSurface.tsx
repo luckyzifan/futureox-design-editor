@@ -105,26 +105,28 @@ export function TileCompositeSurface({ items, view, width, height, dpr, onReady,
           })
         }
       }
-      if (canvas.current) {
-        canvas.current.dataset.interactionReady = String(!!moving?.ready)
-        canvas.current.dataset.interactionActive = String(!!moving?.items(view))
-        canvas.current.dataset.interactionWarming = String(!!moving?.warming)
-        canvas.current.dataset.interactionError = moving?.error || ''
-        canvas.current.dataset.interactionMoves = String(moving?.moves || 0)
+      const el = canvas.current
+      if (el) {
+        const write = (key: string, value: string) => { if (el.dataset[key] !== value) el.dataset[key] = value }
+        write('interactionReady', String(!!moving?.ready))
+        write('interactionActive', String(!!moved || !!moving?.items(view)))
+        write('interactionWarming', String(!!moving?.warming))
+        write('interactionError', moving?.error || '')
+        write('interactionMoves', String(moving?.moves || 0))
         // The bitmap route also acknowledges the input whose pixels were
         // actually drawn; requested pointer positions are not completion.
-        if (submitted) canvas.current.dataset.contentSequence = String(moving?.presentedInput.sequence || 0)
-        canvas.current.dataset.interactionEnd = moving?.lastEnd || ''
-        canvas.current.dataset.interactionMode = moving?.mode || ''
-        canvas.current.dataset.interactionSamples = String(moving?.samples || 0)
-        canvas.current.dataset.interactionSampleMs = (moving?.lastSampleMs || 0).toFixed(2)
-        canvas.current.dataset.interactionCompileMs = (moving?.lastSampleCompileMs || 0).toFixed(2)
-        canvas.current.dataset.interactionGraphMs = (moving?.lastSampleGraphMs || 0).toFixed(2)
-        canvas.current.dataset.interactionGeometryReused = String(!!moving?.lastSampleReused)
-        canvas.current.dataset.interactionLoadMs = (moving?.lastSampleLoadMs || 0).toFixed(2)
-        canvas.current.dataset.interactionPrepareMs = (moving?.lastSamplePrepareMs || 0).toFixed(2)
-        canvas.current.dataset.interactionGroupHits = String(moving?.lastSampleGroupHits || 0)
-        if (import.meta.env.DEV) canvas.current.dataset.interactionTrace = JSON.stringify(moving?.sampleTrace || [])
+        if (submitted) write('contentSequence', String(moving?.presentedInput.sequence || 0))
+        write('interactionEnd', moving?.lastEnd || '')
+        write('interactionMode', moving?.mode || '')
+        write('interactionSamples', String(moving?.samples || 0))
+        write('interactionSampleMs', (moving?.lastSampleMs || 0).toFixed(2))
+        write('interactionCompileMs', (moving?.lastSampleCompileMs || 0).toFixed(2))
+        write('interactionGraphMs', (moving?.lastSampleGraphMs || 0).toFixed(2))
+        write('interactionGeometryReused', String(!!moving?.lastSampleReused))
+        write('interactionLoadMs', (moving?.lastSampleLoadMs || 0).toFixed(2))
+        write('interactionPrepareMs', (moving?.lastSamplePrepareMs || 0).toFixed(2))
+        write('interactionGroupHits', String(moving?.lastSampleGroupHits || 0))
+        if (import.meta.env.DEV) write('interactionTrace', JSON.stringify(moving?.sampleTrace || []))
       }
     }
     catch (error) { callbacks.current.onFailure(String(error)) }

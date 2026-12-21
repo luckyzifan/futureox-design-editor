@@ -660,6 +660,24 @@ pub(super) fn import_variables(
     notes: &mut Vec<String>,
 ) {
     use crate::design_system::{Collection, Variable};
+    let has_variable_data = records.values().any(|record| {
+        matches!(
+            str_of(record, "type"),
+            Some("VARIABLE_SET") | Some("VARIABLE")
+        ) || record
+            .get("variableModeBySetMap")
+            .and_then(|map| map.get("entries"))
+            .and_then(Value::as_array)
+            .is_some_and(|entries| !entries.is_empty())
+            || record
+                .get("variableConsumptionMap")
+                .and_then(|map| map.get("entries"))
+                .and_then(Value::as_array)
+                .is_some_and(|entries| !entries.is_empty())
+    });
+    if !has_variable_data {
+        return;
+    }
     let mut mode_names: BTreeMap<String, String> = BTreeMap::new();
     let mut set_to_collection: BTreeMap<String, String> = BTreeMap::new();
     let mut collections: BTreeMap<String, Collection> = BTreeMap::new();
@@ -947,9 +965,6 @@ fn apply_node_modes(
 ) {
     let mut unresolved = false;
     for (id, record) in records {
-        if !doc.nodes.contains_key(id) && !doc.pages.iter().any(|page| page.id == *id) {
-            continue;
-        }
         let Some(entries) = record
             .get("variableModeBySetMap")
             .and_then(|map| map.get("entries"))
@@ -958,6 +973,9 @@ fn apply_node_modes(
         else {
             continue;
         };
+        if !doc.nodes.contains_key(id) && !doc.pages.iter().any(|page| page.id == *id) {
+            continue;
+        }
         let mut modes = BTreeMap::new();
         for entry in entries {
             let set = entry.get("variableSetID").unwrap_or(&Value::Null);

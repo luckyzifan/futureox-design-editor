@@ -113,7 +113,7 @@ pub struct NodeDelta {
     locked: Option<bool>,
 }
 impl WorkspaceDelta {
-    fn apply(&self, document: &mut Value) -> Result<()> {
+    fn apply(&mut self, document: &mut Value) -> Result<()> {
         let upserted_len = self.upserted_nodes.as_ref().map_or(0, BTreeMap::len);
         let deleted_len = self.deleted_nodes.as_ref().map_or(0, Vec::len);
         let total_node_ops = self
@@ -134,8 +134,8 @@ impl WorkspaceDelta {
         if let Some(schema_version) = self.schema_version {
             document["schemaVersion"] = json!(schema_version);
         }
-        if let Some(pages) = &self.pages {
-            document["pages"] = Value::Array(pages.clone());
+        if let Some(pages) = &mut self.pages {
+            document["pages"] = Value::Array(std::mem::take(pages));
         }
         let nodes = document
             .get_mut("nodes")
@@ -148,14 +148,14 @@ impl WorkspaceDelta {
                 }
             }
         }
-        if let Some(upserted) = &self.upserted_nodes {
-            for (id, next_node) in upserted {
+        if let Some(upserted) = &mut self.upserted_nodes {
+            for (id, next_node) in upserted.iter_mut() {
                 if !next_node.is_object()
                     || next_node.get("id").and_then(Value::as_str) != Some(id.as_str())
                 {
                     return Err(invalid("Invalid workspace delta upserted node"));
                 }
-                nodes.insert(id.clone(), next_node.clone());
+                nodes.insert(id.clone(), std::mem::take(next_node));
             }
         }
         for (id, delta) in &self.nodes {
@@ -2050,6 +2050,7 @@ impl WorkspaceStore {
             encoding,
         ) = tokio::task::spawn_blocking(move || {
             let mut base = base;
+            let mut delta = delta;
             if let Some(cache) = &mut encoding {
                 cache.resume(&mut base.document)?;
             }

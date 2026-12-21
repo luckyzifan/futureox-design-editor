@@ -35,6 +35,7 @@ export class TileCompositor {
   private readonly uvBox: WebGLUniformLocation
   private readonly viewport: WebGLUniformLocation
   private readonly previewUniform: WebGLUniformLocation
+  private readonly maxTextureSize: number
   private textures = new Map<number, { texture: WebGLTexture; bytes: number }>()
   private disposed = false
   bytes = 0
@@ -69,8 +70,13 @@ export class TileCompositor {
     this.uvBox = gl.getUniformLocation(program, 'uvBox')!
     this.viewport = gl.getUniformLocation(program, 'viewport')!
     this.previewUniform = gl.getUniformLocation(program, 'preview')!
+    this.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number
     gl.useProgram(program); gl.uniform1i(gl.getUniformLocation(program, 'pixels'), 0)
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND)
+  }
+
+  private writeDataset(key: string, value: string) {
+    if (this.canvas.dataset[key] !== value) this.canvas.dataset[key] = value
   }
 
   has(tile: CompositeTile) { return this.textures.has(tile.serial) }
@@ -107,7 +113,7 @@ export class TileCompositor {
     const gl = this.gl
     if (this.disposed || gl.isContextLost()) throw new Error('画布合成设备已丢失')
     const w = Math.max(1, Math.ceil(width * dpr)), h = Math.max(1, Math.ceil(height * dpr))
-    if (w > gl.getParameter(gl.MAX_TEXTURE_SIZE) || h > gl.getParameter(gl.MAX_TEXTURE_SIZE))
+    if (w > this.maxTextureSize || h > this.maxTextureSize)
       throw new Error('画布合成尺寸超限')
     const available = items.filter(item => this.textures.has(item.tile.serial))
     const rows = compositeDrawPlan(available, view, width, height).flatMap(planned => {
@@ -120,13 +126,13 @@ export class TileCompositor {
     const complete = physicalPixelCoverage(coverage, w, h)
     const preview = !allowEmpty && !complete && cameraPreview && rows.every(row => !row.item.blend)
     if (!allowEmpty && !complete && !preview) {
-      this.canvas.dataset.coverageDeferred = 'true'
+      this.writeDataset('coverageDeferred', 'true')
       return false
     }
-    this.canvas.dataset.coverageDeferred = 'false'
+    this.writeDataset('coverageDeferred', 'false')
     this.preview = preview
-    this.canvas.dataset.cameraPreview = String(preview)
-    this.canvas.dataset.previewPendingPixels = String(preview ? physicalCoverageGaps(coverage, w, h).reduce((sum, gap) => sum + gap.width * gap.height, 0) : 0)
+    this.writeDataset('cameraPreview', String(preview))
+    this.writeDataset('previewPendingPixels', String(preview ? physicalCoverageGaps(coverage, w, h).reduce((sum, gap) => sum + gap.width * gap.height, 0) : 0))
     // Admission precedes any backing-store change, including resize clears.
     if (this.canvas.width !== w) this.canvas.width = w
     if (this.canvas.height !== h) this.canvas.height = h
@@ -157,16 +163,16 @@ export class TileCompositor {
     }
     gl.disable(gl.SCISSOR_TEST)
     gl.flush(); this.frames++
-    this.canvas.dataset.compositorFrames = String(this.frames)
-    this.canvas.dataset.compositorUploads = String(this.uploads)
-    this.canvas.dataset.compositorBytes = String(this.bytes)
-    this.canvas.dataset.compositorTiles = String(this.textures.size)
+    this.writeDataset('compositorFrames', String(this.frames))
+    this.writeDataset('compositorUploads', String(this.uploads))
+    this.writeDataset('compositorBytes', String(this.bytes))
+    this.writeDataset('compositorTiles', String(this.textures.size))
     if (import.meta.env.DEV) {
       const quality = presentationQuality(available, view, width, height, dpr)
-      this.canvas.dataset.coverage = String(quality.coverage)
-      this.canvas.dataset.sharpCoverage = String(quality.sharpCoverage)
-      this.canvas.dataset.nativePhaseCoverage = String(quality.nativePhaseCoverage)
-      this.canvas.dataset.maxUpscale = quality.maxUpscale.toFixed(3)
+      this.writeDataset('coverage', String(quality.coverage))
+      this.writeDataset('sharpCoverage', String(quality.sharpCoverage))
+      this.writeDataset('nativePhaseCoverage', String(quality.nativePhaseCoverage))
+      this.writeDataset('maxUpscale', quality.maxUpscale.toFixed(3))
     }
     return true
   }
