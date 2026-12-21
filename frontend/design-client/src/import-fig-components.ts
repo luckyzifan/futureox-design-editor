@@ -646,6 +646,10 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
           if(swapped && doc.nodes[swapped]?.component) fields.swapComponent = swapped
           else warnings?.add(`FIG 实例覆盖 ${key} 暂不能执行，其余覆盖已保留`)
         }
+        else if(key==='prototypeInteractions') {
+          if(Array.isArray(value)) fields.prototypeInteractions = structuredClone(value)
+          else warnings?.add('FIG 实例覆盖 prototypeInteractions 格式无效，已跳过')
+        }
         else warnings?.add(`FIG 实例覆盖 ${key} 暂不能执行，其余覆盖已保留`)
       }
       if(override.pluginData !== undefined) warnings?.add('FIG 实例覆盖 pluginData 暂不能执行，其余覆盖已保留')

@@ -1201,6 +1201,7 @@ struct FigExporter<'a> {
     /// Sketch re-export keeps the historical LINE records byte-for-byte; the
     /// legacy 117 fixture is a wire-compatibility oracle for that path.
     legacy_sketch_lines: bool,
+    prototype_starting_points: BTreeMap<String, Value>,
 }
 
 const FIDELITY_NOTE_CAP: usize = 256;
@@ -1261,6 +1262,7 @@ impl<'a> FigExporter<'a> {
                     .keys()
                     .any(|key| key.starts_with("sketch") || key == "currentPageIndex")
             }),
+            prototype_starting_points: crate::fig_prototype::prototype_starting_points(doc),
         };
         if doc
             .nodes
@@ -3452,6 +3454,9 @@ impl<'a> FigExporter<'a> {
                 m.insert("prototypeInteractions".into(), Value::Array(encoded_events));
             }
         }
+        if let Some(point) = self.prototype_starting_points.get(node_id) {
+            m.insert("prototypeStartingPoint".into(), point.clone());
+        }
 
         let annotations = self.annotations.as_deref().map_or_else(
             || encode_fig_annotations(self.doc, None, Some(node_id)),
@@ -4611,6 +4616,16 @@ impl<'a> FigExporter<'a> {
                             self.encode_override_property_values(target, value, path)?;
                         ov.insert("componentPropAssignments".into(), Value::Array(assignments));
                     }
+                    "prototypeInteractions" => {
+                        let items: Vec<Interaction> =
+                            serde_json::from_value(value.clone()).map_err(|_| unsupported(key))?;
+                        let mut encoded = self.encode_prototype_interactions(&items)?;
+                        if encoded.is_empty() {
+                            let gid = self.alloc_guid(2);
+                            encoded.push(json!({"id": guid_json(gid), "event": {"interactionType": "ON_CLICK"}, "actions": [], "isDeleted": true}));
+                        }
+                        ov.insert("prototypeInteractions".into(), Value::Array(encoded));
+                    }
                     "transform" => {
                         let m = scratch.transform.0;
                         if m.iter().any(|v| !v.is_finite() || v.abs() > 1e7) {
@@ -5321,24 +5336,26 @@ impl<'a> FigExporter<'a> {
     /// authored easing has no wire representation, so the caller can report
     /// `Unsupported` instead of degrading it to linear.
     fn apply_transition_fields(&self, a: &Action, m: &mut Map<String, Value>) -> bool {
-        let ttype = match a.transition_style.as_deref() {
-            Some("none") => "INSTANT_TRANSITION",
-            Some("dissolve") => "DISSOLVE",
-            Some("slide-left") => "SLIDE_FROM_LEFT",
-            Some("slide-right") => "SLIDE_FROM_RIGHT",
-            Some("slide-top") => "SLIDE_FROM_TOP",
-            Some("slide-bottom") => "SLIDE_FROM_BOTTOM",
-            _ if a.duration_ms == 0 && a.transition_should_smart_animate != Some(true) => {
-                "INSTANT_TRANSITION"
-            }
-            _ => "SMART_ANIMATE",
+        let Some(ttype) = crate::fig_prototype::fig_transition_type(
+            a.transition_style.as_deref(),
+            a.duration_ms,
+            a.transition_should_smart_animate,
+        ) else {
+            return false;
         };
         m.insert("transitionType".into(), json!(ttype));
         m.insert(
             "transitionDuration".into(),
             json!(a.duration_ms as f64 / 1000.0),
         );
-        let Some((easing, bezier)) = easing::transition_wire(a.easing_curve.as_deref()) else {
+        let Some((easing, bezier)) = (if a.easing_curve.is_some() {
+            crate::fig_prototype::fig_easing_type(a.easing_curve.as_deref(), None)
+                .map(|easing| (easing, None))
+                .or_else(|| easing::transition_wire(a.easing_curve.as_deref()))
+        } else {
+            crate::fig_prototype::fig_easing_type(None, a.spring_preset.as_deref())
+                .map(|easing| (easing, None))
+        }) else {
             return false;
         };
         m.insert("easingType".into(), json!(easing));
@@ -5827,7 +5844,7 @@ fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
         .iter()
         .find(|page| page.id == page_id)
         .ok_or_else(|| Error::Unsupported("FIG export page missing".into()))?;
-    let nodes = page_frame_set(&doc, page);
+    let nodes = crate::fig_prototype::page_frame_set(&doc, page);
     let dependencies = scope_dependencies(&doc, &nodes)?;
     let mut retained = nodes.clone();
     retained.extend(dependencies.nodes);
@@ -6258,27 +6275,8 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
                 .collect();
             canvas.insert("guides".into(), Value::Array(guides));
         }
-        if let Some(proto) = &doc.prototype {
-            let page_descendants = page_frame_set(doc, page);
-            let mut flows = Vec::new();
-            if let Some(authored_flows) = &proto.flows {
-                for fl in authored_flows {
-                    if page_descendants.contains(&fl.start_node)
-                        && let Some(&fgid) = exporter.node_guids.get(&fl.start_node)
-                    {
-                        flows.push(json!({ "nodeID": guid_json(fgid), "name": fl.name }));
-                    }
-                }
-            } else if let Some(start) = &proto.start_node
-                && page_descendants.contains(start)
-                && let Some(&sgid) = exporter.node_guids.get(start)
-            {
-                flows.push(json!({ "nodeID": guid_json(sgid), "name": "Flow 1" }));
-                canvas.insert("prototypeStartNodeID".into(), guid_json(sgid));
-            }
-            if !flows.is_empty() {
-                canvas.insert("flowStartingPoints".into(), Value::Array(flows));
-            }
+        if let Some(device) = crate::fig_prototype::canvas_prototype_device(doc, page) {
+            canvas.insert("prototypeDevice".into(), device);
         }
         exporter.encode_variable_modes_map(&page.variable_modes, &mut canvas);
         let page_annotations = exporter.annotations.as_deref().map_or_else(
@@ -6366,16 +6364,3 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
 
 mod archive;
 use archive::{archive_fig, page_thumbnail};
-
-fn page_frame_set(doc: &Document, page: &crate::scene::Page) -> HashSet<String> {
-    let mut set = HashSet::new();
-    let mut stack = page.children.clone();
-    while let Some(id) = stack.pop() {
-        if set.insert(id.clone())
-            && let Some(n) = doc.nodes.get(&id)
-        {
-            stack.extend(n.children.clone());
-        }
-    }
-    set
-}

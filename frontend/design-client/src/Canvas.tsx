@@ -171,6 +171,7 @@ import { interactivePath, navigateSelection, selectionFamilyIds } from './select
 import { presentedPenVertex, remapPointerAnchor } from './canvas-published-input'
 
 import { hitPrototypeHead, hitPrototypeLink, jumpToNode, prototypeLinks } from './canvas-navigation'
+import { CanvasPrototypeInteractionPopover } from './CanvasPrototypeInteractionPopover'
 import { PrototypeFlowBadges, PrototypeWire } from './PrototypeWire'
 import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
@@ -1219,15 +1220,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const cropFill = activeCropNode?.fills.find(fill => fill.id === cropTarget?.paintId && fill.kind === 'image' && fill.visible && !!fill.image)
   const [cropNatural, setCropNatural] = useState<{ width: number; height: number } | null>(null)
   const cropDragging = useRef(false)
+  const prototypeTab = usePrototypeTab()
+  const figmaPrototype = uiMode === 'figma' && prototypeTab === 'prototype'
   const [selectedLinkId, setSelectedLinkId] = useState<string | null>(null)
   const [hoveredLinkId, setHoveredLinkId] = useState<string | null>(null)
   useEffect(() => {
     setSelectedLinkId(null)
     setHoveredLinkId(null)
-  }, [editor.sessionGeneration, state.page, state.tool, uiMode])
+  }, [editor.sessionGeneration, state.page, state.tool, uiMode, figmaPrototype])
   useEffect(() => {
-    if (!selectedLinkId) return
+    if (!selectedLinkId || !figmaPrototype) return
     const onKey = (event: KeyboardEvent) => {
+      if (!figmaPrototype) return
       if ((event.target as Element | null)?.closest?.('input,select,textarea,[contenteditable="true"]')) return
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation()
@@ -1260,7 +1264,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('pointerdown', onPointerDown, true)
     }
-  }, [editor, selectedLinkId])
+  }, [editor, selectedLinkId, figmaPrototype])
   useEffect(() => {
     if (cropSessionOpen) return
     cropDragging.current = false
@@ -1442,8 +1446,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   useEffect(() => setContextMenu(null), [state.page, editor.sessionGeneration])
   const [pen, setPen] = useState<Pen | null>(null)
   const [, setPenShift] = useState(false)
-  const prototypeTab = usePrototypeTab()
-  const figmaPrototype = uiMode === 'figma' && prototypeTab === 'prototype'
   const sketchInteraction = uiMode === 'sketch' && (sketchPrototype || state.sketchWire || state.tool === 'hotspot' ||
     state.selection.length === 1 && isSketchHotspot(state.doc, state.doc.nodes[state.selection[0]]))
   const penRef = useRef(pen)
@@ -7132,71 +7134,22 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const interaction = state.doc.prototype?.interactions[sourceId]?.[eventIdx]
         const action = interaction?.actions[actionIdx]
         if (!interaction || !action) return null
-        const midWorld = { x: (link.from.x + link.to.x) / 2, y: (link.from.y + link.to.y) / 2 }
-        const midScreen = worldToScreen(displayView, midWorld)
-        const popW = 228, popH = 172
-        // Keep the popover clear of the Sketch header, rulers and the Figma
-        // floating toolbar instead of overlapping their hit areas.
-        const minTop = (uiMode === 'sketch' ? 52 : 8) + (state.rulers ? 20 : 0)
-        const safeBottom = uiMode === 'figma' ? 64 : 16
-        const left = Math.max(8, Math.min(midScreen.x - popW / 2, Math.max(8, size.width - popW - 8)))
-        const top = Math.max(minTop, Math.min(midScreen.y + 12, Math.max(minTop, size.height - popH - safeBottom)))
-        const en = locale === 'en'
-        const targetName = action.target ? (state.doc.nodes[action.target]?.name ?? action.target) : ''
-        const triggerLabel = ({ click: en ? 'On click' : '单击', drag: en ? 'On drag' : '拖拽', hover: en ? 'On hover' : '悬停', key: en ? 'On key' : '按键', after: en ? 'After delay' : '延迟后' } as Record<string, string>)[interaction.trigger] ?? interaction.trigger
-        const actionLabel = ({ navigate: en ? 'Navigate' : '跳转', overlay: en ? 'Open overlay' : '打开浮层', 'swap-overlay': en ? 'Swap overlay' : '切换浮层', 'change-to': en ? 'Change to' : '切换至', 'open-link': en ? 'Open link' : '打开链接', media: en ? 'Media' : '媒体', 'set-visibility': en ? 'Set visibility' : '设置可见性', back: en ? 'Back' : '返回', 'close-overlay': en ? 'Close overlay' : '关闭浮层', 'scroll-to': en ? 'Scroll to' : '滚动至', 'set-variable': en ? 'Set variable' : '设置变量' } as Record<string, string>)[action.kind] ?? action.kind
-        return <div
-          className="prototype-interaction-popover"
-          data-testid="prototype-interaction-popover"
-          role="group"
-          aria-label={en ? 'Interaction details' : '交互详情'}
-          style={{ left, top }}
-          onPointerDown={event => event.stopPropagation()}
-          onDoubleClick={event => event.stopPropagation()}
-          onKeyDown={event => {
-            event.stopPropagation()
-            if (event.key === 'Escape') { event.preventDefault(); setSelectedLinkId(null) }
-          }}
-        >
-          <header>
-            <strong>{en ? 'Interaction Details' : '交互详情'}</strong>
-            <button type="button" aria-label={en ? 'Close' : '关闭'} onClick={() => setSelectedLinkId(null)}>×</button>
-          </header>
-          <div className="prototype-interaction-fields">
-            <label><span>{en ? 'Trigger' : '触发'}</span><span>{triggerLabel}</span></label>
-            <label><span>{en ? 'Action' : '动作'}</span><span>{actionLabel}{targetName ? ` → ${targetName}` : ''}</span></label>
-            <label>
-              <span>{en ? 'Animation' : '过渡动画'}</span>
-              <select aria-label={en ? 'Transition' : '过渡动画'} value={action.transitionStyle ?? 'none'} onChange={event => {
-                const nextStyle = event.currentTarget.value as NonNullable<typeof action.transitionStyle>
-                editor.change(en ? 'Change prototype transition' : '修改原型过渡动画', draft => {
-                  const targetAction = draft.prototype?.interactions[sourceId]?.[eventIdx]?.actions[actionIdx]
-                  if (targetAction) targetAction.transitionStyle = nextStyle
-                })
-              }}>
-                <option value="none">{en ? 'Instant' : '即时'}</option>
-                <option value="dissolve">{en ? 'Dissolve' : '溶解'}</option>
-                <option value="slide-left">{en ? 'Slide left' : '向左滑动'}</option>
-                <option value="slide-right">{en ? 'Slide right' : '向右滑动'}</option>
-                <option value="slide-top">{en ? 'Slide up' : '向上滑动'}</option>
-                <option value="slide-bottom">{en ? 'Slide down' : '向下滑动'}</option>
-              </select>
-            </label>
-          </div>
-          <div className="prototype-interaction-actions">
-            <button type="button" data-testid="prototype-interaction-delete" onClick={() => {
-              editor.change(en ? 'Remove prototype link' : '删除原型连线', draft => {
-                const list = draft.prototype?.interactions[sourceId]
-                const ev = list?.[eventIdx]
-                if (!ev) return
-                ev.actions.splice(actionIdx, 1)
-                if (!ev.actions.length) list!.splice(eventIdx, 1)
-                if (!list!.length) delete draft.prototype!.interactions[sourceId]
-              })
-              setSelectedLinkId(null)
-            }}>{en ? 'Remove interaction' : '删除交互'}</button>
-          </div>
-        </div>
+        return <CanvasPrototypeInteractionPopover
+          editor={editor}
+          link={link}
+          interaction={interaction}
+          action={action}
+          sourceId={sourceId}
+          eventIdx={eventIdx}
+          actionIdx={actionIdx}
+          document={state.doc}
+          displayView={displayView}
+          size={size}
+          uiMode={uiMode}
+          rulers={state.rulers === true}
+          locale={locale}
+          onClose={() => setSelectedLinkId(null)}
+        />
       })()}
       {(figmaPrototype || sketchInteraction) && state.tool === 'select' && !drag.current && !textEdit && !devInspect &&
         displayedSnapshot?.document === state.doc && <>
