@@ -776,6 +776,7 @@ function unpackBinaryMessage(value) {
 }
 const __pluginMeta = host('meta', null)
 const listeners = { selectionchange: [], currentpagechange: [], documentchange: [], drop: [], close: [], run: [] }
+const onceOriginals = new WeakMap()
 const uiMessageListeners = []
 const parameterListeners = []
 const codegenListeners = { generate: [], preferenceschange: [] }
@@ -1045,11 +1046,25 @@ const figma = {
     listeners[type].push(callback)
     if (type !== 'close' && listeners[type].length === 1) host('listen', { type: type, active: true })
   },
+  once: function (type, callback) {
+    if (type === 'textreview') textReviewUnavailable()
+    if (!Object.prototype.hasOwnProperty.call(listeners, type) || typeof callback !== 'function') unsupported('figma.once(' + type + ')')
+    let fired = false
+    const wrapper = function (event) {
+      if (fired) return
+      fired = true
+      figma.off(type, wrapper)
+      return callback(event)
+    }
+    onceOriginals.set(wrapper, callback)
+    figma.on(type, wrapper)
+  },
   off: function (type, callback) {
     if (type === 'textreview') textReviewUnavailable()
     if (!Object.prototype.hasOwnProperty.call(listeners, type)) unsupported('figma.off(' + type + ')')
+    if (typeof callback !== 'function') return
     const list = listeners[type]
-    const index = list.indexOf(callback)
+    const index = list.findIndex(function (entry) { return entry === callback || onceOriginals.get(entry) === callback })
     if (index >= 0) {
       list.splice(index, 1)
       if (type !== 'close' && !list.length) host('listen', { type: type, active: false })
