@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::{
-    archive_limit, archive_limits, import_sketch_report, Error, Result, SketchImportReport,
+    Error, Result, SketchImportReport, archive_limit, archive_limits, import_sketch_report,
 };
 // The helper path constant only exists on macOS (see DEFAULT_FIG2SKETCH); importing
 // it unconditionally broke every other native build (#4759).
