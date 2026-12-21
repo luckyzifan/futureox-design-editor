@@ -5,6 +5,8 @@ const app = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
 const appStatus = readFileSync(new URL('./app-status-chrome.tsx', import.meta.url), 'utf8')
 const commands = readFileSync(new URL('./editor-commands.ts', import.meta.url), 'utf8')
 const fonts = readFileSync(new URL('./font-management.ts', import.meta.url), 'utf8')
+const libraryOperations = readFileSync(new URL('./sketch-library-operations.ts', import.meta.url), 'utf8')
+const libraryWorkspace = readFileSync(new URL('./SketchLibraryWorkspace.tsx', import.meta.url), 'utf8')
 // Explicit producer allowlist. These checks are wiring contracts, not twenty
 // independently mounted workflows or twenty claimed Electron GUI operations.
 const sources: Record<OperationStatus['key'], string> = {
@@ -23,6 +25,9 @@ const sources: Record<OperationStatus['key'], string> = {
  devModeReadOnly: app, devModeCannotImportImages: app,
  saveBlockedObserver: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
  instanceDetachHint: readFileSync(new URL('./Canvas.tsx', import.meta.url), 'utf8'),
+ sketchLibrarySourceUnavailable: libraryWorkspace, sketchLibraryWorkspaceUnavailable: libraryWorkspace,
+ sketchLibraryImported: libraryOperations, sketchLibraryUpdated: libraryOperations,
+ sketchLibraryImportFailed: libraryOperations, sketchLibraryUninstallFailed: libraryOperations,
  sizingSetToFixed: readFileSync(new URL('./layout-sizing.ts', import.meta.url), 'utf8'),
  pdfFramesExported: readFileSync(new URL('./ExportFramesPdfDialog.tsx', import.meta.url), 'utf8'),
 }

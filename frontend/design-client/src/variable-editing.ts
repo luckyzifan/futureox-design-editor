@@ -1,6 +1,7 @@
 import { allActions, expressionVariables } from './prototype-logic'
 /** Authored variable edits. Call inside Editor.change for validation, undo and persistence. */
 import { validColor } from './color'
+import { syncSketchSwatchTables } from './sketch-swatch'
 import { cloneValue } from './draft'
 import { emptySystem, isMotionVariable, MOTION_VARIABLE_SCHEMA, variableValue, type DesignSystem, type VariableValue } from './design-system'
 import { uid, type DesignDocument, type DesignNode } from './model'
@@ -231,8 +232,14 @@ export function createVariableCollection(doc: DesignDocument, value: string, fig
   s.activeModes[id] = defaultMode
   return id
 }
-export function renameVariableCollection(doc: DesignDocument, id: string, value: string) { collection(doc, id).name = name(value) }
-export function renameVariable(doc: DesignDocument, id: string, value: string) { variable(doc, id).name = name(value) }
+export function renameVariableCollection(doc: DesignDocument, id: string, value: string) {
+  collection(doc, id).name = name(value)
+  syncSketchSwatchTables(doc)
+}
+export function renameVariable(doc: DesignDocument, id: string, value: string) {
+  variable(doc, id).name = name(value)
+  syncSketchSwatchTables(doc)
+}
 /** `undefined` shows the variable for every field of its kind. An empty list hides it from pickers. */
 export function setVariableScopes(doc: DesignDocument, id: string, scopes: string[] | undefined) {
   const current = variable(doc, id)
@@ -258,6 +265,7 @@ export function createVariable(doc: DesignDocument, collectionId: string, kind: 
   while (names.has(candidate)) candidate = `${base} ${suffix++}`
   s.variables[id] = { name: candidate, collection: collectionId, kind, values: Object.fromEntries(c.modes.map(mode => [mode, initial[kind]])) }
   if (isMotionVariable(kind) && doc.schemaVersion < MOTION_VARIABLE_SCHEMA) doc.schemaVersion = MOTION_VARIABLE_SCHEMA
+  syncSketchSwatchTables(doc)
   return id
 }
 export function duplicateVariables(doc: DesignDocument, collectionId: string, ids: readonly string[], figma = false): string[] {
@@ -277,7 +285,7 @@ export function duplicateVariables(doc: DesignDocument, collectionId: string, id
     }
     return prefix + suffix
   }
-  return source.map(value => {
+  const copies = source.map(value => {
     const base = figma ? value.name.replace(/\s+\d+$/, '') : value.name
     let sequence = figma ? 2 : 1
     let candidate = copyName(base, figma ? ' 2' : ' copy')
@@ -287,6 +295,8 @@ export function duplicateVariables(doc: DesignDocument, collectionId: string, id
     variables[id] = { ...cloneValue(value), name: candidate }
     return id
   })
+  syncSketchSwatchTables(doc)
+  return copies
 }
 export function addVariableMode(doc: DesignDocument, id: string, value: string, copyFrom?: string) {
   const c = collection(doc, id), mode = name(value), from = copyFrom ?? c.defaultMode
@@ -296,6 +306,7 @@ export function addVariableMode(doc: DesignDocument, id: string, value: string, 
   c.modes.push(mode)
   for (const v of Object.values(doc.designSystem!.variables)) if (v.collection === id)
     v.values[mode] = typeof v.values[from] === 'object' ? { ...v.values[from] as { alias: string } } : v.values[from]
+  syncSketchSwatchTables(doc)
 }
 export function renameVariableMode(doc: DesignDocument, id: string, mode: string, value: string) {
   const c = collection(doc, id), next = name(value), s = doc.designSystem!
@@ -307,6 +318,7 @@ export function renameVariableMode(doc: DesignDocument, id: string, mode: string
   if (s.activeModes[id] === mode) s.activeModes[id] = next
   for (const v of Object.values(s.variables)) if (v.collection === id) { v.values[next] = v.values[mode]; delete v.values[mode] }
   remapVariableModeReferences(doc, id, mode, next)
+  syncSketchSwatchTables(doc)
 }
 /** Shared by UI edits and the atomic automation API; never evaluates or renders. */
 export function remapVariableModeReferences(doc: DesignDocument, id: string, mode: string, next: string) {
@@ -340,10 +352,18 @@ export function setVariableDefaultMode(doc: DesignDocument, id: string, mode: st
   if (!c.modes.includes(mode)) throw new Error('变量模式不存在')
   c.defaultMode = mode
 }
-export function deleteVariable(doc: DesignDocument, id: string) { variable(doc, id); unreferenced(variableReferences(doc, id)); delete doc.designSystem!.variables[id] }
+export function deleteVariable(doc: DesignDocument, id: string) {
+  variable(doc, id)
+  unreferenced(variableReferences(doc, id))
+  delete doc.designSystem!.variables[id]
+  syncSketchSwatchTables(doc)
+}
 export function deleteVariableCollection(doc: DesignDocument, id: string) {
   collection(doc, id); unreferenced(collectionReferences(doc, id))
   delete doc.designSystem!.collections[id]; delete doc.designSystem!.activeModes[id]
+  for (const [variableId, variable] of Object.entries(doc.designSystem!.variables))
+    if (variable.collection === id) delete doc.designSystem!.variables[variableId]
+  syncSketchSwatchTables(doc)
 }
 export function deleteVariableMode(doc: DesignDocument, id: string, mode: string) {
   const c = collection(doc, id)
@@ -352,6 +372,7 @@ export function deleteVariableMode(doc: DesignDocument, id: string, mode: string
   unreferenced(modeReferences(doc, id, mode))
   c.modes = c.modes.filter(m => m !== mode)
   for (const v of Object.values(doc.designSystem!.variables)) if (v.collection === id) delete v.values[mode]
+  syncSketchSwatchTables(doc)
 }
 export function parseVariableLiteral(kind: VariableKind, value: string, managed = false): string | number | boolean {
   if (kind === 'number' || kind === 'timing') {
@@ -376,6 +397,7 @@ export function setVariableCell(doc: DesignDocument, id: string, mode: string, v
     if (target.kind !== v.kind || value.alias === id) throw new Error('别名必须引用其他同类型变量')
     v.values[mode] = { alias: value.alias }
   } else v.values[mode] = parseVariableLiteral(v.kind, String(value), !!doc.colorManagement)
+  syncSketchSwatchTables(doc)
 }
 /** Resolve the edited column, not the document's active mode. Other collections
  * retain their own active/default modes, matching the kernel's context semantics. */
@@ -417,6 +439,7 @@ export function setVariableDescription(doc: DesignDocument, id: string, value: s
   if (!validVariableDescription(next)) throw new Error('描述不能包含控制字符或超过 4096 字节')
   if (next) v.description = next
   else delete v.description
+  syncSketchSwatchTables(doc)
 }
 export function setVariableCodeSyntax(doc: DesignDocument, id: string, platform: 'WEB' | 'ANDROID' | 'iOS', value: string) {
   const v = variable(doc, id), next = value.trim()
