@@ -717,6 +717,12 @@ function parseStopColor(value: string, encodedP3: boolean): { channels: string; 
   }
 }
 
+const pdfSupportedBlends = new Set([
+  'normal', 'pass-through', 'darken', 'multiply', 'color-burn', 'lighten', 'screen',
+  'color-dodge', 'overlay', 'soft-light', 'hard-light', 'difference', 'exclusion',
+  'hue', 'saturation', 'color', 'luminosity',
+])
+
 export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: ExportTarget = { kind: 'page' }, scopePageRoots = false) {
   if (target.kind === 'selection' && target.nodeIds.length === 0) return []
   doc = withSketchMaskCoverage(doc)
@@ -738,6 +744,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       maskOrFade = opacityGroup = true
     if (n.opacity <= 0 && !n.sketchFade?.enabled) return
     if (n.effects.some(e => e.visible)) issues.add('滤镜效果')
+    if (!pdfSupportedBlends.has(n.blend)) issues.add('混合模式')
     // Tints composite a whole subtree; the flat PDF writer cannot encode it.
     if ((n.kind === 'group' && n.fills.some(p => p.visible && p.opacity > 0)) ||
         n.fills.some(p => p.id === 'sketch-instance-tint' && p.visible))
@@ -760,6 +767,8 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       issues.add('线性光广色域/HDR 合成')
     const strokes = n.strokes.filter(s => s.visible)
     const paints = [...n.fills, ...strokes.map(s => s.paint)]
+    if (paints.some(p => p.visible && p.opacity > 0 && !pdfSupportedBlends.has(p.blend))) issues.add('混合模式')
+    if (paints.some(p => p.visible && p.opacity > 0 && p.kind === 'pattern')) issues.add('图案填充')
     for (const [i,p] of paints.entries()) {
       if (!p.visible || (p.kind !== 'linear' && p.kind !== 'radial')) continue
       if (p.spreadMethod && p.spreadMethod !== 'pad') issues.add('渐变扩展模式')

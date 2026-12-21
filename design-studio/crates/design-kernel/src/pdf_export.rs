@@ -883,6 +883,17 @@ fn visit_node(
             );
         }
     }
+    // An isolated `normal` container with any non-normal blended descendant
+    // needs a PDF transparency group (/I true) so child blends cannot leak
+    // onto the backdrop behind the container.
+    if !pdf.in_mask
+        && node.blend == "normal"
+        && layer_opacity == 1.
+        && !node.children.is_empty()
+        && subtree_has_non_normal_blend(doc, node, 0)
+    {
+        return fade::write_isolated(pdf, settings, fonts, doc, node, 1.);
+    }
     // A plain layer's opacity applies once to its completed composite. Fading
     // each child or paint separately darkens overlapping regions inside the
     // node; keep the group's source-over composition in a transparency group
@@ -891,7 +902,11 @@ fn visit_node(
         && layer_opacity < 1.
         && (!node.children.is_empty() || node.fills.len() + node.strokes.len() > 1)
     {
-        if !pdf.in_mask && settings.is_none() && write_rect_group(pdf, doc, node, layer_opacity)? {
+        if !pdf.in_mask
+            && settings.is_none()
+            && node.blend != "pass-through"
+            && write_rect_group(pdf, doc, node, layer_opacity)?
+        {
             return Ok(());
         }
         return fade::write_isolated(pdf, settings, fonts, doc, node, layer_opacity);
@@ -901,6 +916,38 @@ fn visit_node(
     visit_body(pdf, settings, fonts, doc, node, layer_opacity, node_blend)?;
     pdf.content.push_str("Q\n");
     Ok(())
+}
+
+fn subtree_has_non_normal_blend(doc: &Document, node: &Node, depth: usize) -> bool {
+    if depth >= 64 {
+        return false;
+    }
+    for child_id in node.render_children() {
+        let Some(child) = doc.nodes.get(child_id) else {
+            continue;
+        };
+        if !child.visible || child.opacity <= 0. {
+            continue;
+        }
+        if !matches!(child.blend.as_str(), "normal" | "pass-through") {
+            return true;
+        }
+        if child
+            .fills
+            .iter()
+            .any(|p| p.visible && p.opacity > 0. && p.blend != "normal")
+            || child
+                .strokes
+                .iter()
+                .any(|s| crate::individual_stroke::stroke_has_ink(child, s) && s.paint.blend != "normal")
+        {
+            return true;
+        }
+        if child.blend == "pass-through" && subtree_has_non_normal_blend(doc, child, depth + 1) {
+            return true;
+        }
+    }
+    false
 }
 
 fn visit_body(
@@ -951,10 +998,12 @@ fn visit_body(
             return Err("Use a raster PDF to preserve Sketch gradient interpolation".into());
         }
     }
-    let mut border = None;
-    for stroke in node.strokes.iter().filter(|s| s.visible && s.paint.visible) {
+    let mut gradient_borders: Vec<Option<Path>> = Vec::with_capacity(node.strokes.len());
+    for stroke in &node.strokes {
         let p = &stroke.paint;
-        if matches!(p.kind.as_str(), "linear" | "radial" | "angular" | "diamond")
+        if stroke.visible
+            && p.visible
+            && matches!(p.kind.as_str(), "linear" | "radial" | "angular" | "diamond")
             && (p.color_interpolation.is_some() || pdf.in_mask || pdf.encoded_p3)
         {
             if pdf.in_mask || layer_opacity != 1. {
@@ -962,7 +1011,9 @@ fn visit_body(
             }
             let path = gradient::border_path(node, stroke)
                 .ok_or("Use a raster PDF for this gradient stroke")?;
-            border = Some((stroke, path));
+            gradient_borders.push(Some(path));
+        } else {
+            gradient_borders.push(None);
         }
     }
     // Plain horizontal text paints through native text operators with an
@@ -979,13 +1030,16 @@ fn visit_body(
     } else {
         node_geometry(fonts, node)?
     };
-    // The CPU sampler treats plain shapes as even-odd and text outlines as
-    // nonzero; vector networks opt into nonzero explicitly.
+    // The CPU sampler treats plain shapes as even-odd and text/brush outlines as
+    // nonzero; vector_geometry and vector networks declare their fill_rule explicitly.
     let evenodd = node.kind != "text"
+        && node.vector_brush.is_none()
         && node
-            .network
+            .vector_geometry
             .as_ref()
-            .is_none_or(|g| g.fill_rule == "evenodd");
+            .map(|g| g.fill_rule.as_str())
+            .or_else(|| node.network.as_ref().map(|g| g.fill_rule.as_str()))
+            .is_none_or(|rule| rule == "evenodd");
     if !fill.commands.is_empty() {
         for paint in node.fills.iter().filter(|p| p.visible && p.opacity > 0.) {
             if matches!(paint.kind.as_str(), "linear" | "radial")
@@ -1035,23 +1089,19 @@ fn visit_body(
     if clipped {
         pdf.content.push_str("Q\n");
     }
-    if let Some((s, band)) = border {
-        fade::write_gradient(
-            pdf,
-            doc,
-            fonts,
-            node,
-            &s.paint,
-            layer_opacity,
-            s.paint.effective_blend(node_blend),
-            fade::GradientClip::Border(&band, s.width),
-        )?;
-    } else if !stroke.commands.is_empty() {
-        for s in node
-            .strokes
-            .iter()
-            .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
-        {
+    for (s, border_band) in node.strokes.iter().zip(gradient_borders.iter()) {
+        if let Some(band) = border_band {
+            fade::write_gradient(
+                pdf,
+                doc,
+                fonts,
+                node,
+                &s.paint,
+                layer_opacity,
+                s.paint.effective_blend(node_blend),
+                fade::GradientClip::Border(band, s.width),
+            )?;
+        } else if !stroke.commands.is_empty() && crate::individual_stroke::stroke_has_ink(node, s) {
             write_stroke(
                 pdf,
                 settings,
@@ -1115,8 +1165,20 @@ fn write_text_operators(
     node_blend: &str,
 ) -> Result<bool, String> {
     // Text operators embed whole font files. Host faces are runtime substitutes
-    // and must not become embedded commercial fonts. Outline fallback still
-    // uses the caller's resolved faces.
+    // and must not become embedded commercial fonts. Check the caller's resolved
+    // layout first so text styled with a resolved host system font falls back to
+    // outlines using that real face instead of silently substituting Noto Sans SC.
+    if fonts.local_source_fonts_enabled() {
+        let resolved = fonts.node_layout(node, crate::font::node_wrap_limit(node))?;
+        if resolved
+            .glyphs
+            .iter()
+            .chain(resolved.list_marker_glyphs.iter())
+            .any(|g| fonts.is_host_face(&g.font_id))
+        {
+            return Ok(false);
+        }
+    }
     let portable = fonts.portable_text();
     let fonts = &portable;
     let layout = fonts.node_layout(node, crate::font::node_wrap_limit(node))?;
@@ -2763,7 +2825,7 @@ fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
             return Ok((pdf.add_object(body), width, height));
         }
     }
-    let rgba = decode_image_srgb(&bytes)?;
+    let (rgba, is_display_p3) = decode_image_for_pdf(&bytes)?;
     let (width, height) = rgba.dimensions();
     if width == 0 || height == 0 {
         return Err("Image has no pixels".into());
@@ -2791,7 +2853,11 @@ fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
             compressed_alpha,
         ))
     });
-    let space = pdf.srgb_color_space()?;
+    let space = if is_display_p3 {
+        pdf.icc_color_space(&crate::export::display_p3_icc_profile()?)?
+    } else {
+        pdf.srgb_color_space()?
+    };
     let mut dictionary = format!(
         "/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} /BitsPerComponent 8 /Filter /FlateDecode"
     );
@@ -2807,16 +2873,18 @@ fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
 mod jpeg_profile;
 use jpeg_profile::jpeg_icc;
 
-/// Untagged samples stay byte-for-byte and are declared sRGB. A cICP space
-/// other than sRGB, or an ICC profile, is converted before that declaration.
-fn decode_image_srgb(bytes: &[u8]) -> Result<image::RgbaImage, String> {
+/// Untagged samples stay byte-for-byte and are declared sRGB. Explicit Display
+/// P3 PNGs preserve their P3 primaries & code values with a Display P3 ICCBased
+/// color space instead of being squashed to sRGB; other cICP/ICC inputs convert
+/// to sRGB before tagging.
+fn decode_image_for_pdf(bytes: &[u8]) -> Result<(image::RgbaImage, bool), String> {
     let container = crate::raster_import::inspect_container(bytes)?;
     if container.heic {
         let heic = crate::heic_decode::decode_ipcm(bytes)?;
         let rgba_img = image::RgbaImage::from_raw(heic.width, heic.height, heic.rgba)
             .ok_or("HEIC decoded dimensions mismatch")?;
         if heic.icc.is_none() {
-            return Ok(rgba_img);
+            return Ok((rgba_img, false));
         }
         let mut image = image::DynamicImage::ImageRgba8(rgba_img).into_rgba32f();
         crate::image_color::to_sdr(&mut image, None, heic.icc.as_deref())?;
@@ -2831,7 +2899,7 @@ fn decode_image_srgb(bytes: &[u8]) -> Result<image::RgbaImage, String> {
                 dst[channel] = (value * 255. + 0.5).clamp(0., 255.) as u8;
             }
         }
-        return Ok(out);
+        return Ok((out, false));
     }
     let space = crate::image_color::png_space(bytes)?;
     if space.is_none()
@@ -2854,7 +2922,7 @@ fn decode_image_srgb(bytes: &[u8]) -> Result<image::RgbaImage, String> {
             }
             dst[3] = (f64::from(src[3]).clamp(0., 1.) * 255.).round_ties_even() as u8;
         }
-        return Ok(out);
+        return Ok((out, false));
     }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -2880,13 +2948,16 @@ fn decode_image_srgb(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     let mut decoded = image::DynamicImage::from_decoder(decoder)
         .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
     decoded.apply_orientation(orientation);
+    if space == Some(crate::color::ColorSpace::DisplayP3) {
+        return Ok((decoded.into_rgba8(), true));
+    }
     let convert = match space {
         Some(crate::color::ColorSpace::Srgb) | None if profile.is_none() => false,
         None => true,
         Some(_) => true,
     };
     if !convert {
-        return Ok(decoded.into_rgba8());
+        return Ok((decoded.into_rgba8(), false));
     }
     let mut image = decoded.into_rgba32f();
     crate::image_color::to_sdr(&mut image, space, profile.as_deref())?;
@@ -2901,7 +2972,12 @@ fn decode_image_srgb(bytes: &[u8]) -> Result<image::RgbaImage, String> {
             dst[channel] = (value * 255.).round_ties_even() as u8;
         }
     }
-    Ok(out)
+    Ok((out, false))
+}
+
+#[cfg(test)]
+fn decode_image_srgb(bytes: &[u8]) -> Result<image::RgbaImage, String> {
+    Ok(decode_image_for_pdf(bytes)?.0)
 }
 
 struct JpegHeaderInfo {

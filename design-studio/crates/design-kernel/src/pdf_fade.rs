@@ -98,10 +98,18 @@ pub(super) fn segmented_domain<T: Copy>(
     ))
 }
 
-fn form(pdf: &mut Pdf, bounds: &str, space: &str, resources: &str, content: &str) -> usize {
+fn form(
+    pdf: &mut Pdf,
+    bounds: &str,
+    space: &str,
+    resources: &str,
+    content: &str,
+    isolated: bool,
+) -> usize {
+    let i_flag = if isolated { "true" } else { "false" };
     let object = format!(
         "<< /Type /XObject /Subtype /Form /BBox [{bounds}] /Resources << {resources} >> \
-         /Group << /S /Transparency /CS {space} /I true /K false >> /Length {} >>\nstream\n{content}\nendstream",
+         /Group << /S /Transparency /CS {space} /I {i_flag} /K false >> /Length {} >>\nstream\n{content}\nendstream",
         content.len()
     );
     pdf.add_object(object.into_bytes())
@@ -195,6 +203,7 @@ fn shaded_form(
         space,
         &format!("/Shading << /Fade {shading} 0 R >>"),
         &body,
+        true,
     ))
 }
 
@@ -563,8 +572,10 @@ pub(super) fn local_box(
     crate::dirty_region::local_render_bounds(doc, node, metrics)
 }
 
-// A half-transparent composite must be faded once, even if it contains
-// multiple overlapping opaque paints or children.
+// A half-transparent composite (or an isolated `normal` group with blended
+// descendants) must composite in a transparency group Form XObject so opacity
+// applies once and `normal` (/I true) vs `pass-through` (/I false) isolation
+// matches ISO 32000-1 §11.4.3.
 pub(super) fn write_isolated(
     pdf: &mut Pdf,
     settings: Option<ColorSettings>,
@@ -575,7 +586,8 @@ pub(super) fn write_isolated(
 ) -> Result<(), String> {
     let bounds = transformed_box(Transform::default(), local_box(doc, node, fonts)?)?;
     let in_mask = pdf.in_mask;
-    let source = capture_form(pdf, &bounds, in_mask, |pdf| {
+    let isolated = node.blend != "pass-through";
+    let source = capture_form(pdf, &bounds, in_mask, isolated, |pdf| {
         visit_body(pdf, settings, fonts, doc, node, 1., "normal")
     })?;
     let state = pdf.gstate(opacity, "normal")?;
@@ -595,7 +607,7 @@ pub(super) fn write_isolated_blend(
     blend: &str,
 ) -> Result<(), String> {
     let bounds = transformed_box(Transform::default(), local_box(doc, node, fonts)?)?;
-    let source = capture_form(pdf, &bounds, false, |pdf| {
+    let source = capture_form(pdf, &bounds, false, true, |pdf| {
         visit_body(pdf, settings, fonts, doc, node, 1., "normal")
     })?;
     let state = pdf.gstate(opacity, blend)?;
@@ -607,13 +619,14 @@ pub(super) fn capture(
     bounds: &str,
     paint: impl FnOnce(&mut Pdf) -> Result<(), String>,
 ) -> Result<usize, String> {
-    capture_form(pdf, bounds, true, paint)
+    capture_form(pdf, bounds, true, true, paint)
 }
 
 fn capture_form(
     pdf: &mut Pdf,
     bounds: &str,
     in_mask: bool,
+    isolated: bool,
     paint: impl FnOnce(&mut Pdf) -> Result<(), String>,
 ) -> Result<usize, String> {
     let outer = std::mem::take(&mut pdf.content);
@@ -627,7 +640,7 @@ fn capture_form(
         .filter(|t| t.starts_with('/'))
         .collect();
     let resources = pdf.resource_dictionary(&space, Some(&used));
-    Ok(form(pdf, bounds, &space, &resources, &body))
+    Ok(form(pdf, bounds, &space, &resources, &body, isolated))
 }
 
 #[allow(clippy::too_many_arguments)]

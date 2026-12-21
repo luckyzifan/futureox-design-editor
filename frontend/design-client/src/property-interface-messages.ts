@@ -833,6 +833,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "渐变描边": "gradient strokes",
   "透明渐变": "transparent gradients",
   "蒙版混合效果": "mask blend effects",
+  "图案填充": "pattern fills",
   "替换图片": "Replace image",
   "图片预览": "Image preview",
   "无图片": "No image",
