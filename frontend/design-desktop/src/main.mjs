@@ -1057,7 +1057,7 @@ register('set-interface-locale', async value => {
   return { status: 'ok' }
 }, false)
 const prototypeWindow = createPrototypeWindow({
-  session, BrowserWindow, ipcMain, shell, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
+  session, BrowserWindow, ipcMain, shell, nativeTheme, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
   root: rendererRoot, preload: path.join(here, 'prototype-preload.cjs'), mime: MIME,
 })
 const assistantWindow = createAssistantWindow({

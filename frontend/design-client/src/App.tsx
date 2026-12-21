@@ -3658,7 +3658,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             setVariableWorkspace(current => current ? null : 'floating')
           }}
           onShapeBuilder={() => setShowShapeBuilder(true)} />}
-          {uiMode === 'sketch' && <div ref={setSketchZoomHost} className="sketch-window-zoom" />}
+          {uiMode === 'sketch' && !sketchComponentsVisible && <div ref={setSketchZoomHost} className="sketch-window-zoom" />}
         <div className="header-right">
           {uiMode === 'sketch' && !sketchComponentsVisible && <div className="sketch-prototype-actions">
             <button type="button" className="sketch-preview-tool" aria-label={locale === 'en' ? 'Preview' : '预览'}

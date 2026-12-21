@@ -3,17 +3,28 @@ import { readFile } from 'node:fs/promises'
 import { APP_URL, CSP, isAppResource, normalizeSafeExternalUrl, record, resourcePath, MAX_DOCUMENT_BYTES } from './security.mjs'
 
 const previewUrl = new URL('prototype.html', APP_URL).href
+const LIGHT_PREVIEW_BACKGROUND = '#eeeeef'
+const DARK_PREVIEW_BACKGROUND = '#191919'
 const identifier = value => typeof value === 'string' && value.length > 0 && value.length <= 512
 const revision = value => Number.isSafeInteger(value) && value >= 0
 const validOwner = value => typeof value === 'string' && /^[\da-f-]{36}$/.test(value)
+const validAppearance = value => value === 'system' || value === 'light' || value === 'dark'
 const snapshotLimit = Math.min(MAX_DOCUMENT_BYTES, 64 * 1024 * 1024)
 
+function previewBackgroundColor(appearance, nativeTheme) {
+  if (appearance === 'dark') return DARK_PREVIEW_BACKGROUND
+  if (appearance === 'light') return LIGHT_PREVIEW_BACKGROUND
+  return nativeTheme?.shouldUseDarkColors === true ? DARK_PREVIEW_BACKGROUND : LIGHT_PREVIEW_BACKGROUND
+}
+
 function checkSnapshot(input, opening) {
-  record(input, ['owner', 'locale', 'frameOrder', 'revision', 'start', 'page', 'selection', 'snapshot', 'follow', 'floating',
+  record(input, ['owner', 'locale', 'frameOrder', 'sketchAppearance', 'revision', 'start', 'page', 'selection', 'snapshot', 'follow', 'floating',
     ...(opening ? ['restart'] : [])])
   if (input.restart !== undefined && typeof input.restart !== 'boolean') throw new Error('Invalid prototype playback request')
   if (input.frameOrder !== undefined && !['ltr','rtl'].includes(input.frameOrder))
     throw new Error('Unsupported Sketch frame order')
+  if (input.sketchAppearance !== undefined && !validAppearance(input.sketchAppearance))
+    throw new Error('Unsupported Sketch appearance')
   if (!validOwner(input.owner) || !revision(input.revision) || !['zh-CN', 'en'].includes(input.locale) ||
       !identifier(input.start) || !identifier(input.page) || input.selection !== null && !identifier(input.selection))
     throw new Error('Invalid prototype snapshot owner or frame')
@@ -37,7 +48,7 @@ function bundled(url) {
     /^\/assets\/[A-Za-z0-9_.-]+\.(js|css|wasm|woff2?|ttf|png|svg)$/.test(pathname)
 }
 
-export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, getWindow, isSketch, root, preload, mime, platform = process.platform }) {
+export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, nativeTheme, getWindow, isSketch, root, preload, mime, platform = process.platform }) {
   let active, partition
   function configureSession() {
     if (partition) return partition
@@ -95,7 +106,8 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
     if (last !== null && !revision(last)) throw new Error('Invalid prototype revision')
     state.ready = true
     const { locale, start, page, selection, follow, floating, revision: current } = state
-    return { locale, frameOrder:state.frameOrder ?? 'ltr', revision: current, start, page, selection, follow, floating,
+    return { locale, frameOrder:state.frameOrder ?? 'ltr', sketchAppearance: state.sketchAppearance ?? 'system',
+      revision: current, start, page, selection, follow, floating,
       playbackRequest: state.playbackRequest, ...(last !== current ? { snapshot: state.snapshot } : {}) }
   })
   ipcMain.handle('design-prototype:action', async (event, value) => {
@@ -131,8 +143,12 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
     if (input.revision < state.revision) return { status: 'cancelled' }
     if (input.revision > state.revision && !input.snapshot) throw new Error('Missing new prototype document')
     if (input.revision > state.revision) state.snapshot = input.snapshot
+    const nextAppearance = input.sketchAppearance ?? state.sketchAppearance
     Object.assign(state, { locale: input.locale, frameOrder:input.frameOrder ?? state.frameOrder,
+      sketchAppearance: nextAppearance,
       start: input.start, page: input.page, selection: input.selection, revision: input.revision })
+    if (!state.child.isDestroyed())
+      state.child.setBackgroundColor?.(previewBackgroundColor(nextAppearance, nativeTheme))
     // Inspector Play deliberately restarts a pinned preview. Ordinary
     // activation and selection updates never reset playback history.
     if (opening && input.restart) state.playbackRequest++
@@ -156,7 +172,7 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
       // stacking a system native titlebar and OS window buttons on Linux.
       ...(platform === 'linux' ? { frame: false } : {}),
       title: input.locale === 'en' ? 'Preview' : '预览', alwaysOnTop: input.floating,
-      backgroundColor: '#eeeeef', webPreferences: {
+      backgroundColor: previewBackgroundColor(input.sketchAppearance, nativeTheme), webPreferences: {
         session: configureSession(), preload, sandbox: true, contextIsolation: true, webSecurity: true,
         nodeIntegration: false, webviewTag: false, navigateOnDragDrop: false, devTools: false,
         v8CacheOptions: 'bypassHeatCheck',
