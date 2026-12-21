@@ -1,7 +1,7 @@
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
-import { captureImmutableTransforms, immutableDocument, projectedNode, hasProjectedNode, hasSharedRoster, tableIdentity, projectedChanges } from './immutable-document'
+import { captureImmutableTransforms, immutableDocument, projectedNode, projectedIds, hasProjectedNode, hasSharedRoster, tableIdentity, projectedChanges, publishImmutableRows, pagedDocument } from './immutable-document'
 import { documentNodeCount, rememberDocumentNodeCount } from './document-node-count'
-import { produceDraftWithPatches } from './draft'
+import { createRecordDraft, finishRecordDraft, isRecordDraft, isRecordDraftable, produceDraftWithPatches, recordValue } from './draft'
 import { certifyLayerTransition } from './layer-row-transition'
 import { validNodeTransform, type DesignDocument, type DesignNode, type Matrix } from './model'
 export type DocumentPatch = {
@@ -281,10 +281,294 @@ export function inheritDocumentTransition(from: DesignDocument, to: DesignDocume
   const existing = documentTransitions.get(from)
   if (existing) documentTransitions.set(to, existing)
 }
-/** The producer itself computes the complete changed-node witness. Whole
- * root/node-map replacement falls back to the ordinary full diff. The witness
- * is process-local acceleration only; documentPatch remains serializable. */
-export function produceDocumentDraft(before: DesignDocument, recipe: (draft: DesignDocument) => void): DesignDocument {
+const foreignValue = Symbol('a draft from elsewhere')
+const isObject = (value: unknown) => value !== null && typeof value === 'object'
+
+/** The values inside a container that Immer enters: an array's items, a map's
+ * or set's values, an object's enumerable values. */
+function members(value: object): unknown[] {
+  if (value instanceof Map || value instanceof Set) return [...value.values()]
+  return Array.isArray(value) ? value : Object.values(value)
+}
+
+/** A descriptor for `key` on the chain above `row`, as a draft reads it. */
+function inheritedDescriptor(row: object, key: PropertyKey): PropertyDescriptor | undefined {
+  for (let proto = Object.getPrototypeOf(row); proto; proto = Object.getPrototypeOf(proto)) {
+    const desc = Object.getOwnPropertyDescriptor(proto, key)
+    if (desc) return desc
+  }
+  return undefined
+}
+
+/** Whether the finished `value` of a record holds a draft where its row `base`
+ * held none. Only what differs from the row is entered: everything else is
+ * the row's own data. Immer finalizes a draft only inside its own draft, so a
+ * draft taken from another record stays a proxy in the finished value. Frozen
+ * and non-draftable containers are not entered, as Immer leaves what they hold. */
+function holdsDraft(value: unknown, base: unknown, seen?: Set<object>): boolean {
+  if (value === base) return false
+  if (!isObject(value)) return false
+  try { if (isRecordDraft(value)) return true } catch { return true }
+  if (Object.isFrozen(value) || !isRecordDraftable(value)) return false
+  const previous = isObject(base) ? base as Record<string, unknown> : undefined
+  if (value instanceof Map || value instanceof Set) return members(value).some(member => holdsDraft(member, undefined, seen))
+  seen ??= new Set<object>()
+  if (seen.has(value)) return false
+  seen.add(value)
+  for (const key in value) {
+    const had = previous?.[key], member = (value as Record<string, unknown>)[key]
+    if (member !== had && holdsDraft(member, had, seen)) return true
+  }
+  return false
+}
+
+/** Whether a draft Immer has revoked can be reached from `value`. */
+function holdsRevoked(value: unknown): boolean {
+  if (!isObject(value)) return false
+  try {
+    for (const member of members(value)) {
+      if (!isObject(member)) continue
+      if (isRecordDraft(member)) { if (holdsRevoked(member)) return true; continue }
+      if (!Object.isFrozen(member) && isRecordDraftable(member) && holdsRevoked(member)) return true
+    }
+  } catch { return true }
+  return false
+}
+
+/** `value` with every draft in it replaced by what that draft holds now. A
+ * recipe builds such a value out of drafts, as with a record spread into a new
+ * one. The drafts come from records drafted here and are read while those are
+ * alive; one revoked, or from elsewhere in the document, cannot be read. */
+function resolveDrafts(value: unknown): unknown {
+  if (!isObject(value)) return value
+  try {
+    if (isRecordDraft(value)) {
+      const held = recordValue(value)
+      // What a draft holds can be another draft it was drafted over.
+      return isRecordDraft(held) ? resolveDrafts(held) : held
+    }
+  } catch { return foreignValue }
+  if (Object.isFrozen(value) || !isRecordDraftable(value)) return value
+  if (value instanceof Map || value instanceof Set) {
+    const map = value instanceof Map
+    const copy: Map<unknown, unknown> | Set<unknown> = map ? new Map(value as Map<unknown, unknown>) : new Set(value as Set<unknown>)
+    const entries = map ? [...(value as Map<unknown, unknown>)] : [...(value as Set<unknown>)].map(member => [member, member] as const)
+    for (const [key, member] of entries) {
+      const resolved = resolveDrafts(member)
+      if (resolved === foreignValue) return foreignValue
+      if (resolved === member) continue
+      if (map) (copy as Map<unknown, unknown>).set(key, resolved)
+      else { (copy as Set<unknown>).delete(key); (copy as Set<unknown>).add(resolved) }
+    }
+    return copy
+  }
+  const keys = Array.isArray(value) ? undefined : Object.keys(value)
+  const length = keys ? keys.length : (value as unknown[]).length
+  let copy = value
+  for (let i = 0; i < length; i++) {
+    const key = keys ? keys[i] : i
+    const member = (value as Record<number | string, unknown>)[key], resolved = resolveDrafts(member)
+    if (resolved === foreignValue) return foreignValue
+    if (resolved === member) continue
+    if (copy === value) copy = keys ? { ...(value as object) } : [...(value as unknown[])]
+    ;(copy as Record<number | string, unknown>)[key] = resolved
+  }
+  return copy
+}
+
+/** One record as the recipe sees it: a view of its row that becomes an Immer
+ * draft of its own the first time that is needed. */
+type RecordView = { id: string; row: object; proxy: object; entry?: { view: RecordView; base: object; draft: object; value?: unknown } }
+// A view names itself through this key, so a record handed around by the recipe is recognised without a lookup table.
+const viewKey = Symbol('record view')
+
+/** One node table, drafted record by record. Immer copies a drafted object as
+ * soon as any of its children changes, so drafting the whole table made every
+ * edit copy every node. This table is not draftable to Immer: reading a
+ * record yields a view of that record alone, and writes to the table are only
+ * recorded. A prototype of its own is what keeps Immer from wrapping it in a draft. */
+function draftNodeTable(before: DesignDocument) {
+  // The methods of a plain table, such as hasOwnProperty, still resolve.
+  const prototype = Object.create(Object.prototype) as Record<string, unknown>
+  const records = new Map<string, RecordView>()
+  // The drafts made for rows that are arrays, which cannot be a view.
+  const views = new Map<object, RecordView>()
+  // Every Immer draft made here, in the order the recipe first needed them.
+  const entries: NonNullable<RecordView['entry']>[] = []
+  // `assigned` holds what the recipe put in place of a record, `added` what it
+  // put under a key the table does not hold any more, `deleted` the records it
+  // removed from their place: a record deleted and put back is both.
+  const assigned = new Map<string, unknown>(), added = new Map<string, unknown>(), deleted = new Set<string>()
+  // Writes to the table itself, in order.
+  const writes: { remove: boolean; id: string }[] = []
+  let order: string[] | undefined
+  // The keys of the table as a plain one would hold them by now: a record put
+  // back keeps its place unless it was deleted first, and a new one follows
+  // the last. Listed only once the shape of the table changed.
+  const keys = () => {
+    if (!order && (added.size || deleted.size)) {
+      order = deleted.size ? projectedIds(before).filter(id => !deleted.has(id)) : projectedIds(before).slice()
+      for (const id of added.keys()) order.push(id)
+    }
+    return order ?? projectedIds(before)
+  }
+  const exists = (id: string) => added.has(id) || (!deleted.has(id) && hasProjectedNode(before, id))
+  const start = (view: RecordView) => {
+    if (!view.entry) { view.entry = { view, base: view.row, draft: createRecordDraft(view.row) }; entries.push(view.entry) }
+    return view.entry
+  }
+  // The view a value is, when it is one of this table's records.
+  const viewOfValue = (value: unknown): RecordView | undefined => {
+    if (!isObject(value)) return undefined
+    try { return ((value as Record<PropertyKey, unknown>)[viewKey] as RecordView | undefined) ?? views.get(value) } catch { return undefined }
+  }
+  // A record is a view of its row. A plain field is read straight from the row,
+  // as a draft would hand it back; the first other use makes the record a draft
+  // of its own, and everything goes through that draft from then on.
+  const recordHandler: ProxyHandler<RecordView> = {
+    get(view, key) {
+      if (key === viewKey) return view
+      if (view.entry) return Reflect.get(view.entry.draft, key)
+      if (typeof key === 'string') {
+        const desc = Object.getOwnPropertyDescriptor(view.row, key) ?? inheritedDescriptor(view.row, key)
+        if (desc && 'value' in desc && !isObject(desc.value)) return desc.value
+      }
+      return Reflect.get(start(view).draft, key)
+    },
+    set(view, key, value) { Reflect.set(start(view).draft, key, value); return true },
+    deleteProperty(view, key) { return Reflect.deleteProperty(start(view).draft, key) },
+    has(view, key) { return view.entry ? Reflect.has(view.entry.draft, key) : Reflect.has(view.row, key) },
+    ownKeys(view) { return view.entry ? Reflect.ownKeys(view.entry.draft) : Reflect.ownKeys(view.row) },
+    getOwnPropertyDescriptor(view, key) {
+      if (view.entry) return Object.getOwnPropertyDescriptor(view.entry.draft, key)
+      const desc = Object.getOwnPropertyDescriptor(view.row, key)
+      return desc && { writable: true, enumerable: desc.enumerable, configurable: true, value: Reflect.get(view.row, key) }
+    },
+    getPrototypeOf: view => Object.getPrototypeOf(view.row),
+    setPrototypeOf: (view, proto) => Reflect.setPrototypeOf(start(view).draft, proto),
+    defineProperty: (view, key, desc) => Reflect.defineProperty(start(view).draft, key, desc),
+    isExtensible: view => Object.isExtensible(start(view).draft),
+    preventExtensions(view) { Reflect.preventExtensions(start(view).draft); return true },
+  }
+  const viewOf = (key: string, row: object) => {
+    const view: RecordView = { id: key, row, proxy: row }
+    records.set(key, view)
+    view.proxy = Array.isArray(row) ? start(view).draft : new Proxy(view, recordHandler)
+    if (Array.isArray(row)) views.set(view.proxy, view)
+    return view.proxy
+  }
+  const store = (id: string, value: unknown) => {
+    // Putting back what the table already holds changes nothing, as with a plain table.
+    const held = records.get(id)?.proxy ?? added.get(id) ?? assigned.get(id) ?? (hasProjectedNode(before, id) ? projectedNode(before, id) : undefined)
+    if (value === held && exists(id)) return
+    records.delete(id); writes.push({ remove: false, id })
+    if (hasProjectedNode(before, id) && !deleted.has(id)) assigned.set(id, value)
+    else { added.delete(id); added.set(id, value) }
+    order = undefined
+  }
+  const proxy = new Proxy({}, {
+    getPrototypeOf: () => prototype,
+    get: (_, key) => {
+      if (typeof key !== 'string') return undefined
+      const view = records.get(key)
+      if (view) return view.proxy
+      if (!exists(key)) return prototype[key]
+      const put = assigned.get(key) ?? added.get(key)
+      if (put !== undefined || added.has(key)) {
+        // A value the recipe put in is handed back as it is, and edited in place;
+        // the record itself put back is drafted as before.
+        if (put !== projectedNode(before, key)) return put
+      }
+      const row = projectedNode(before, key)
+      return isRecordDraftable(row) ? viewOf(key, row) : row
+    },
+    set: (_, key, value) => { if (typeof key !== 'string') return false; store(key, value); return true },
+    deleteProperty: (_, key) => {
+      // Deleting a missing record changes nothing, as with a plain table.
+      if (typeof key !== 'string' || !exists(key)) return true
+      records.delete(key); assigned.delete(key); added.delete(key); writes.push({ remove: true, id: key })
+      if (hasProjectedNode(before, key)) deleted.add(key)
+      order = undefined
+      return true
+    },
+    has: (_, key) => typeof key === 'string' && exists(key),
+    ownKeys: () => keys(),
+    getOwnPropertyDescriptor: (_, key) => {
+      if (typeof key !== 'string' || !exists(key)) return undefined
+      const value = records.get(key)?.proxy ?? assigned.get(key) ?? added.get(key) ?? projectedNode(before, key)
+      return { value, writable: true, enumerable: true, configurable: true }
+    },
+    defineProperty: (_, key, descriptor) => {
+      if (typeof key !== 'string' || !('value' in descriptor)) return false
+      store(key, descriptor.value)
+      return true
+    },
+    setPrototypeOf: () => false,
+    preventExtensions: () => false,
+  })
+  /** Give up on this table: its drafts are finished for the revocation alone. */
+  const abandon = () => {
+    // A draft finished already, or holding one revoked with its record, refuses; anything else is not expected here.
+    for (const { draft } of entries) { try { finishRecordDraft(draft) } catch (error) { if (!(error instanceof TypeError)) throw error } }
+  }
+  /** Every record whose final value differs from `before`, in first-touch order
+   * (`undefined` is a removal), with the writes to the table. `undefined` hands
+   * the recipe to the whole draft: a draft from elsewhere in the document
+   * cannot be finished here. */
+  const finish = () => {
+    const giveUp = () => { abandon(); return undefined }
+    const changes: { id: string; node: unknown }[] = []
+    // A value put into the table can hold drafts handed out of records, and is
+    // read while those are still alive.
+    const resolved = new Map<string, unknown>()
+    for (const [id, value] of [...assigned, ...added]) {
+      if (viewOfValue(value)) continue
+      const fixed = resolveDrafts(value)
+      if (fixed === foreignValue) return giveUp()
+      resolved.set(id, fixed)
+    }
+    // Latest first. A record that took part of an earlier one still finds it
+    // alive and reads it; the other way round cannot be finished here.
+    for (let entry = entries.pop(); entry; entry = entries.pop()) {
+      let value
+      try { value = finishRecordDraft(entry.draft) }
+      catch (error) {
+        if (!(error instanceof TypeError) || !holdsRevoked(entry.draft)) throw error
+        entries.push(entry)
+        return giveUp()
+      }
+      // A draft of the root's own is revoked already, and is left where it was put.
+      if (holdsDraft(value, entry.base)) {
+        const fixed = resolveDrafts(value)
+        if (fixed === foreignValue) return giveUp()
+        value = fixed
+      }
+      entry.value = value
+      // A record that never became a draft is its row still; only these can differ.
+      // Only while the record still answers to that id: it may have been deleted or replaced since.
+      const { id } = entry.view
+      if (records.get(id)?.entry === entry && value !== projectedNode(before, id)) changes.push({ id, node: value })
+    }
+    // A record read out and put back, moved to another id, or built from drafts.
+    for (const [id, value] of [...assigned, ...added]) {
+      if (records.has(id)) continue
+      const view = viewOfValue(value)
+      const node = view ? (view.entry ? view.entry.value : view.row) : resolved.get(id)
+      if (node !== projectedNode(before, id)) changes.push({ id, node })
+    }
+    for (const id of deleted) {
+      if (!added.has(id) && projectedNode(before, id) !== undefined) changes.push({ id, node: undefined })
+    }
+    return { changes, writes }
+  }
+  return { proxy, abandon, finish }
+}
+
+/** The whole document drafted by Immer, as every producer edit was before
+ * records were drafted one at a time. Still the route for every document
+ * without a paged table, and for a recipe that replaces the table or moves a
+ * draft somewhere the record producer cannot finish. */
+function produceWholeDraft(before: DesignDocument, recipe: (draft: DesignDocument) => void): DesignDocument {
   const [after, patches] = produceDraftWithPatches(before, recipe)
   const ids = new Set<string>()
   let complete = true
@@ -295,6 +579,84 @@ export function produceDocumentDraft(before: DesignDocument, recipe: (draft: Des
   if (complete) rememberTransition(before, after, [...ids])
   return after
 }
+
+/** The producer itself computes the complete changed-node witness. Only a
+ * document with a paged table is drafted record by record: everywhere else
+ * the whole draft is the cheaper route, and the one every edit always took. */
+export function produceDocumentDraft(before: DesignDocument, recipe: (draft: DesignDocument) => void): DesignDocument {
+  return pagedDocument(before) ? produceRecordDraft(before, recipe) : produceWholeDraft(before, recipe)
+}
+
+/** A paged document drafted record by record: the root by Immer and the node
+ * table through views, so an edit that only replaces records copies a page,
+ * not the table. The producer computes the complete changed-node witness;
+ * whole root/node-map replacement falls back to the ordinary full diff. The
+ * witness is process-local acceleration only; documentPatch remains serializable. */
+export function produceRecordDraft(before: DesignDocument, recipe: (draft: DesignDocument) => void): DesignDocument {
+  const table = draftNodeTable(before)
+  const view: Record<string, unknown> = {}
+  for (const key of Object.keys(before)) view[key] = key === 'nodes' ? table.proxy : (before as unknown as Record<string, unknown>)[key]
+  const [after, patches] = produceDraftWithPatches(view as DesignDocument, recipe)
+  // The table, or a record of it, stored anywhere else in the document would
+  // stay a proxy in the result: Immer finalizes a draft only inside its own draft.
+  const leaks = (value: unknown, seen = new Set<object>()): boolean => {
+    if (!isObject(value)) return false
+    if (value === table.proxy) return true
+    // A draft of the root's own is revoked and was finalized into the result by Immer.
+    try { if (isRecordDraft(value)) return true } catch { return false }
+    if (Object.isFrozen(value) || !isRecordDraftable(value) || seen.has(value)) return false
+    seen.add(value)
+    for (const member of members(value)) if (leaks(member, seen)) return true
+    return false
+  }
+  // A state the recipe returns in place of the draft keeps the table where it is.
+  const leaksState = (state: unknown): boolean => {
+    if (!isObject(state)) return false
+    const seen = new Set<object>([state])
+    const { nodes, ...rest } = state as DesignDocument
+    return (nodes !== table.proxy && leaks(nodes, seen)) || leaks(rest, seen)
+  }
+  const kept = (after as { nodes?: unknown } | null)?.nodes === table.proxy
+  const returned = patches.some(patch => !patch.path.length)
+  if (kept ? patches.some(patch => patch.path.length ? leaks(patch.value) : leaksState(patch.value)) : leaks(after)) {
+    table.abandon()
+    return produceWholeDraft(before, recipe)
+  }
+  if (!kept) { table.abandon(); return after }
+  const outcome = table.finish()
+  if (!outcome) return produceWholeDraft(before, recipe)
+  const { changes, writes } = outcome
+  // Immer refuses a recipe that returns a state in place of a draft it also
+  // edited. An edit of the records is not visible to the root draft, so it is refused here.
+  if (returned && (changes.length || writes.length)) return produceWholeDraft(before, recipe)
+  if (after === view && !changes.length && !writes.length) return before
+  let result: DesignDocument | undefined
+  // Records put back keep their key; only records that are replaced in place
+  // leave the page layout of the table untouched.
+  if (writes.every(write => !write.remove) &&
+      changes.every(change => change.node !== undefined && projectedNode(before, change.id) !== undefined))
+    result = publishImmutableRows(before, after, changes.map(change => [change.id, change.node] as [string, DesignNode]))
+  if (!result) {
+    const nodes = { ...before.nodes }
+    const final = new Map(changes.map(change => [change.id, change.node]))
+    const replayed = new Set<string>()
+    for (const { remove, id } of writes) {
+      replayed.add(id)
+      if (remove) delete nodes[id]
+      // A record put back as it was, or added as nothing, has no change of its own.
+      else nodes[id] = (final.get(id) ?? (hasProjectedNode(before, id) ? projectedNode(before, id) : undefined)) as DesignNode
+    }
+    for (const { id, node } of changes) {
+      if (replayed.has(id)) continue
+      if (node === undefined) delete nodes[id]
+      else nodes[id] = node as DesignNode
+    }
+    result = { ...after, nodes }
+  }
+  rememberTransition(before, result, changes.map(change => change.id))
+  return result
+}
+
 /** Copy-on-write batch node transform mutator that bypasses Immer Proxy
  * wrapping and patch allocation across 20k-node documents while recording the
  * exact changed-node witness. */
