@@ -25,7 +25,7 @@ function allowsSdrClipboard(doc: DesignDocument, selected: readonly string[]) {
   return true
 }
 
-export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'css'|'html') {
+export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'css'|'html'|'tailwind'|'swiftui'|'compose') {
   if (!commitExportEdits(editor)) return
   if (!editor.state.selection.length) throw new Error('请选择要复制的图层')
   const { locale, uiMode } = interfacePreference.getSnapshot()
@@ -77,6 +77,47 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
         await navigator.clipboard.writeText(text)
       }
       if (current()) editor.notify(cssCopyNotice(warnings.map(w=>w.code),en))
+      return
+    }
+    if (format === 'tailwind' || format === 'swiftui' || format === 'compose') {
+      const current = () => request.isCurrent()
+      if (!current()) return
+      let text: string
+      if (format === 'tailwind') {
+        const { exportDesignTailwindHtml } = await import('./tailwind-handoff')
+        if (!current()) return
+        text = exportDesignTailwindHtml(request.document, {
+          pageId: request.page,
+          nodeIds: [...request.selection],
+        }).snippet
+      } else {
+        const { generateDevCode } = await import('./dev-codegen')
+        if (!current()) return
+        text = generateDevCode(request.document, {
+          pageId: request.page,
+          nodeIds: [...request.selection],
+          platform: format,
+          unit: format === 'swiftui' ? 'pt' : 'dp',
+        })
+      }
+      assertClipboardSize(text)
+      if (!current()) return
+      const native = desktopBridge()?.clipboard
+      if (native) {
+        const result = await native.write({ text })
+        if (result.status !== 'ok') throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
+      } else {
+        if (!navigator.clipboard?.writeText) throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
+        await navigator.clipboard.writeText(text)
+      }
+      if (current()) {
+        const notices = {
+          tailwind: { 'zh-CN': '已复制 Tailwind CSS HTML。', en: 'Copied Tailwind CSS HTML.' },
+          swiftui: { 'zh-CN': '已复制 SwiftUI 代码。', en: 'Copied SwiftUI code.' },
+          compose: { 'zh-CN': '已复制 Jetpack Compose 代码。', en: 'Copied Jetpack Compose code.' },
+        } as const
+        editor.notify(notices[format][locale], { key: 'codeCopied', format })
+      }
       return
     }
     const { exportImage, exportRasterBatch } = await import('./export')

@@ -8,6 +8,7 @@ export type OperationStatus =
   | { key: 'imageImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed'; error: string }
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
   | { key: 'emptyClipboard' }
+  | { key: 'codeCopied'; format: 'tailwind' | 'swiftui' | 'compose' }
   | { key: 'sizingSetToFixed'; axis: 'width' | 'height'; layerName: string }
   | { key: 'pdfFramesExported'; delivered: string; output: 'book' | 'separate'; count: number; rasterCount: number; rasterScale: number }
 export type MessagePresentation = Readonly<{ raw: string; status: OperationStatus }>
@@ -17,6 +18,7 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
   const status = presentation.status
   switch (status?.key) {
     case 'emptyClipboard': return 'The clipboard has no layers, images, or text to paste'
+    case 'codeCopied': return `Copied ${status.format === 'tailwind' ? 'Tailwind CSS HTML' : status.format === 'swiftui' ? 'SwiftUI code' : 'Jetpack Compose code'}.`
     case 'sizingSetToFixed': return `${status.axis === 'width' ? 'Width' : 'Height'} set to Fixed for ${status.layerName}`
     case 'pdfFramesExported': {
       const countText = status.output === 'book'

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { EXPORT_LIMITS, exportDesignCode } from './automation/export'
-import { generateDevCode, type DevCodePlatform, type DevCodeUnit } from './dev-codegen'
+import { DEV_CODEGEN_LIMITS, generateDevCode, type DevCodePlatform, type DevCodeUnit } from './dev-codegen'
 import { devBoxModel, devExportRows, devHandoffCode, devTokenRows, type DevSyntax } from './dev-handoff'
 import { dispatchEditorCommand } from './editor-commands'
 import { selectionParentBounds } from './canvas-view'
@@ -34,7 +34,7 @@ import { defaultReviewAuthor } from './review-export'
 
 const DEV_INSPECTOR_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ maximumFractionDigits: 3 })
 
-type CodeTab = 'css' | 'scss' | 'html'
+type CodeLanguage = DevCodePlatform | 'html'
 
 const CODE_BREAK_AFTER = /([{};:,()])/
 
@@ -50,13 +50,35 @@ function breakableCode(code: string): ReactNode[] {
   return nodes
 }
 
-const LANG_LABELS: Record<DevCodePlatform, string> = {
+const LANG_LABELS: Record<CodeLanguage, string> = {
   css: 'CSS',
   scss: 'SCSS',
   tailwind: 'Tailwind CSS',
   'react-tailwind': 'React JSX + Tailwind',
+  html: 'HTML',
   swiftui: 'iOS (SwiftUI)',
   compose: 'Android (Compose)',
+}
+
+const CODE_LANGUAGES: readonly CodeLanguage[] = ['css', 'scss', 'tailwind', 'react-tailwind', 'html', 'swiftui', 'compose']
+
+const DEV_LIVE_NODE_LIMIT = Math.min(DEV_CODEGEN_LIMITS.maxNodes, 200)
+
+function selectedSubtreeCount(document: DesignDocument, selection: readonly string[]): number {
+  let count = 0
+  const stack = [...selection]
+  const visited = new Set<string>()
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id || visited.has(id)) continue
+    visited.add(id)
+    const node = document.nodes[id]
+    if (!node || !node.visible) continue
+    count += 1
+    if (count > DEV_LIVE_NODE_LIMIT) return count
+    for (const child of node.children) stack.push(child)
+  }
+  return count
 }
 
 export { DEFAULT_ANNOTATION_CATEGORIES, PINNABLE_ANNOTATION_PROPERTIES }
@@ -445,9 +467,8 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   syntax?: DevSyntax; onSyntaxChange?: (syntax: DevSyntax) => void
 }) {
   const { uiMode } = useInterfacePreferences()
-  const [tab, setTab] = useState<CodeTab>('css')
   const [code, setCode] = useState('')
-  const [language, setLanguage] = useState<DevCodePlatform>(syntax)
+  const [language, setLanguage] = useState<CodeLanguage>(syntax)
   const [reactComponentWrapper, setReactComponentWrapper] = useState(false)
   const [codeUnit, setCodeUnit] = useState<DevCodeUnit>('px')
   const [unitScale, setUnitScale] = useState<number>(1)
@@ -457,15 +478,15 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const [exportingKey, setExportingKey] = useState<string | null>(null)
   const [exportStatus, setExportStatus] = useState<{ kind: 'status' | 'alert'; text: string } | null>(null)
   const mounted = useRef(true)
+  const lastEmittedSyntax = useRef<DevSyntax>(syntax)
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
   const devUnit = useDevUnit()
-  const syntaxLabel = { css: 'CSS', swiftui: 'SwiftUI', compose: 'Compose' }[syntax]
   const en = locale === 'en'
   const parents = useMemo(() => allParents(document), [document])
-  const codeDisplay = useMemo(() => (syntax === 'css' ? breakableCode(code) : code), [code, syntax])
+  const codeDisplay = useMemo(() => (language === 'css' || language === 'scss' || language === 'html' ? breakableCode(code) : code), [code, language])
   const numberFormatter = getNumberFormat(locale, DEV_INSPECTOR_NUMBER_OPTIONS)
   const formatNumber = (value: number) => numberFormatter.format(value)
   const formatLength = (px: number) => {
@@ -479,26 +500,52 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const mixed = markedCount > 0 && markedCount < handoff.length
   const allCompleted = handoff.length > 0 && handoff.every(layer => layer.devStatus === 'completed')
   const locked = handoff.some(layer => devStatusLocked(document, layer.id, parents))
-  const generateForTab = useCallback((nextTab: CodeTab) => {
+  const subtreeCount = useMemo(() => selectedSubtreeCount(document, selection), [document, selection])
+  const largeSelection = subtreeCount > DEV_LIVE_NODE_LIMIT
+  const effectivePlatform: CodeLanguage = language === 'tailwind' && reactComponentWrapper ? 'react-tailwind' : language
+  const generateCode = useCallback((force = false, manual = false) => {
     setCustomGeneratedLabel(null)
-    setTab(nextTab)
-    if (nextTab === 'css') {
-      const result = devHandoffCode(document, page, selection, 'css', devUnit)
-      setCode(result.text)
-      setMessage(result.error ?? '')
-      if (result.error) setPreviewDoc(null)
-      else setPreviewDoc(prev => {
-        if (!prev) return null
-        try {
-          return sandboxedCodePreview(exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes }))
-        } catch {
-          return null
-        }
-      })
+    if (!selection.length) {
+      setCode('')
+      setMessage('')
+      return
+    }
+    if (!force && largeSelection) {
+      setCode('')
+      setMessage(en
+        ? `This selection contains more than ${DEV_LIVE_NODE_LIMIT} layers. Choose Generate to build code on demand.`
+        : `所选子树超过 ${DEV_LIVE_NODE_LIMIT} 个图层，请点击“生成”按需构建代码。`)
       return
     }
     try {
-      if (nextTab === 'scss') {
+      if (language === 'css' && manual) {
+        const generated = generateDevCode(document, {
+          pageId: page,
+          nodeIds: selection,
+          platform: 'css',
+          unit: codeUnit,
+          unitScale,
+        })
+        setCode(generated)
+        setMessage('')
+        return
+      }
+      if (language === 'css') {
+        const result = devHandoffCode(document, page, selection, 'css', devUnit)
+        setCode(result.text)
+        setMessage(result.error ?? '')
+        if (result.error) setPreviewDoc(null)
+        else setPreviewDoc(prev => {
+          if (!prev) return null
+          try {
+            return sandboxedCodePreview(exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes }))
+          } catch {
+            return null
+          }
+        })
+        return
+      }
+      if (language === 'scss') {
         const scss = generateDevCode(document, { pageId: page, nodeIds: selection, platform: 'scss', unit: devUnit, unitScale: 1 })
         setCode(scss)
         setPreviewDoc(prev => (prev
@@ -507,34 +554,51 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         setMessage('')
         return
       }
-      const result = exportDesignCode(document, {
+      if (language === 'html') {
+        const result = exportDesignCode(document, {
+          pageId: page,
+          nodeIds: selection,
+          maxNodes: EXPORT_LIMITS.nodes,
+          syntax: 'css',
+          keepBoxPaint: true,
+        })
+        setCode(formatHtmlCssSnippet(result))
+        setPreviewDoc(prev => (prev ? sandboxedCodePreview(result) : null))
+        setMessage('')
+        return
+      }
+      const generated = generateDevCode(document, {
         pageId: page,
         nodeIds: selection,
-        maxNodes: EXPORT_LIMITS.nodes,
-        syntax: 'css',
-        keepBoxPaint: true,
+        platform: effectivePlatform as DevCodePlatform,
+        unit: codeUnit,
+        unitScale,
       })
-      setCode(formatHtmlCssSnippet(result))
-      setPreviewDoc(prev => (prev ? sandboxedCodePreview(result) : null))
+      setCode(generated)
       setMessage('')
     } catch (error) {
       setCode('')
       setPreviewDoc(null)
       setMessage(error instanceof Error ? error.message : String(error))
     }
-  }, [document, page, selection, devUnit])
-  const generate = useCallback(() => {
-    setCustomGeneratedLabel(null)
-    if (syntax !== 'css') {
-      const result = devHandoffCode(document, page, selection, syntax, devUnit)
-      setCode(result.text)
-      setMessage(result.error ?? '')
-      return
-    }
-    generateForTab(tab)
-  }, [document, page, selection, syntax, devUnit, tab, generateForTab])
-  useEffect(() => { generate() }, [generate])
-  useEffect(() => { setLanguage(syntax) }, [syntax])
+  }, [document, page, selection, devUnit, language, effectivePlatform, codeUnit, unitScale, largeSelection, en])
+  useEffect(() => { generateCode() }, [generateCode])
+  useEffect(() => {
+    if (syntax === lastEmittedSyntax.current) return
+    lastEmittedSyntax.current = syntax
+    setLanguage(syntax)
+  }, [syntax])
+  const chooseLanguage = (next: CodeLanguage) => {
+    setMessage('')
+    setLanguage(next)
+    setReactComponentWrapper(next === 'react-tailwind')
+    if (next === 'swiftui') setCodeUnit('pt')
+    else if (next === 'compose') setCodeUnit('dp')
+    else if (codeUnit === 'pt' || codeUnit === 'dp') setCodeUnit('px')
+    const mapped: DevSyntax = next === 'swiftui' ? 'swiftui' : next === 'compose' ? 'compose' : 'css'
+    lastEmittedSyntax.current = mapped
+    onSyntaxChange?.(mapped)
+  }
   const exports = layers.flatMap(layer => devExportRows(layer).map((row, index) => ({
     ...row,
     key: layer.id + ':' + index,
@@ -596,8 +660,8 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       </label>
     </div>
   )
-  const activeCodeLabel = customGeneratedLabel ?? (syntax === 'css' ? tab.toUpperCase() : syntaxLabel)
-  const langTitle = LANG_LABELS[language]
+  const activeCodeLabel = customGeneratedLabel ?? LANG_LABELS[effectivePlatform]
+  const langTitle = LANG_LABELS[effectivePlatform]
   if (!layers.length) return <div className="dev-inspector" data-ui-mode={uiMode}>
     {unitSelector}
     <p>{en ? 'Select a layer to inspect its properties.' : '选择图层以检查属性。'}</p>
@@ -692,29 +756,13 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     <DevAnnotationsSection key="dev-annotations" editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} parents={parents} />
     <section aria-label={en ? 'Code' : '代码'}>
       <h3>{en ? 'Code' : '代码'}</h3>
-      <div className="dev-code-tabs" role="group" aria-label={en ? 'Code syntax' : '代码语法'}>
-        {([['css', 'CSS'], ['swiftui', 'SwiftUI'], ['compose', 'Compose']] as const).map(([id, label]) =>
-          <button type="button" key={id} aria-pressed={syntax === id}
-            onClick={() => { setMessage(''); setLanguage(id); onSyntaxChange?.(id) }}>{label}</button>)}
-      </div>
       <div className="dev-codegen-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-        <AppSelect<DevCodePlatform>
+        <AppSelect<CodeLanguage>
           ariaLabel={en ? 'Code language' : '代码语言'}
           triggerTestId="dev-code-lang"
           value={language}
-          options={[
-            { value: 'css', label: 'CSS' },
-            { value: 'scss', label: 'SCSS' },
-            { value: 'tailwind', label: 'Tailwind CSS' },
-            { value: 'swiftui', label: 'iOS (SwiftUI)' },
-            { value: 'compose', label: 'Android (Compose)' },
-          ]}
-          onChange={(nextLang) => {
-            setLanguage(nextLang)
-            if (nextLang === 'swiftui') setCodeUnit('pt')
-            else if (nextLang === 'compose') setCodeUnit('dp')
-            else if (codeUnit === 'pt' || codeUnit === 'dp') setCodeUnit('px')
-          }}
+          options={CODE_LANGUAGES.map(item => ({ value: item, label: LANG_LABELS[item] }))}
+          onChange={chooseLanguage}
         />
         <AppSelect<DevCodeUnit>
           ariaLabel={en ? 'Unit' : '代码单位'}
@@ -739,119 +787,99 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           ]}
           onChange={scale => setUnitScale(Number(scale))}
         />
-        <button type="button" data-testid="dev-generate-code" onClick={() => {
-          try {
-            const effectivePlatform: DevCodePlatform =
-              language === 'tailwind' && reactComponentWrapper ? 'react-tailwind' : language
-            const generated = generateDevCode(document, { pageId: page, nodeIds: selection, platform: effectivePlatform, unit: codeUnit, unitScale })
-            setCode(generated)
-            setCustomGeneratedLabel(LANG_LABELS[effectivePlatform])
-            setMessage('')
-          } catch (error) {
-            setCode('')
-            setMessage(error instanceof Error ? error.message : String(error))
-          }
-        }}>{en ? `Generate ${langTitle}` : `生成 ${langTitle}`}</button>
-        {language === 'tailwind' && (
+        <button type="button" data-testid="dev-generate-code" onClick={() => generateCode(true, true)}>
+          {en ? `Generate ${langTitle}` : `生成 ${langTitle}`}
+        </button>
+        {(language === 'tailwind' || language === 'react-tailwind') && (
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
             <input
               type="checkbox"
               data-testid="dev-react-component-toggle"
-              checked={reactComponentWrapper}
-              onChange={e => setReactComponentWrapper(e.target.checked)}
+              checked={language === 'react-tailwind' || reactComponentWrapper}
+              onChange={e => {
+                setReactComponentWrapper(e.target.checked)
+                if (e.target.checked) setLanguage('react-tailwind')
+                else setLanguage(prev => prev === 'react-tailwind' ? 'tailwind' : prev)
+              }}
             />
             {en ? 'React JSX component' : 'React JSX 组件'}
           </label>
         )}
       </div>
-      {syntax === 'css' && <>
-        <div role="tablist" aria-label={en ? 'Code format' : '代码格式'} style={{ display: 'flex', gap: 4, marginBottom: 6 }}>
-          {(['css', 'scss', 'html'] as const).map(item => (
-            <button
-              key={item}
-              type="button"
-              role="tab"
-              aria-selected={tab === item}
-              onClick={() => generateForTab(item)}
-            >
-              {item.toUpperCase()}
-            </button>
-          ))}
-        </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-          <button type="button" onClick={() => generateForTab('css')}>{en ? 'Generate CSS' : '生成 CSS'}</button>
-          <button type="button" onClick={() => generateForTab('html')}>{en ? 'Generate HTML' : '生成 HTML'}</button>
-          <button
-            type="button"
-            onClick={() => void (async () => {
-              try {
-                const { snippet } = await copyDesignHtml(document, { pageId: page, nodeIds: selection })
-                setTab('html')
-                setCustomGeneratedLabel(null)
-                setCode(snippet)
-                setMessage(en ? 'HTML + CSS copied' : '已复制 HTML + CSS')
-              } catch (error) {
-                setMessage(error instanceof Error ? error.message : String(error))
-              }
-            })()}
-          >
-            {en ? 'Copy as HTML' : '复制为 HTML'}
-          </button>
-          <button
-            type="button"
-            onClick={() => void (async () => {
-              try {
-                const base = layers.length === 1 ? layers[0].name : document.name
-                const out = await exportDesignHtmlZip(document, base, { pageId: page, nodeIds: selection })
-                setMessage(
-                  out.status === 'cancelled'
-                    ? (en ? 'Export cancelled' : '已取消导出')
-                    : (en ? `Exported ${out.displayName ?? 'design-html.zip'}` : `已导出 ${out.displayName ?? 'design-html.zip'}`),
-                )
-              } catch (error) {
-                setMessage(error instanceof Error ? error.message : String(error))
-              }
-            })()}
-          >
-            {en ? 'Export HTML ZIP' : '导出 HTML 包'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (previewDoc) {
-                setPreviewDoc(null)
-                return
-              }
-              try {
-                const result = exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes })
-                setPreviewDoc(sandboxedCodePreview(result))
-                setMessage('')
-              } catch (error) {
-                setMessage(error instanceof Error ? error.message : String(error))
-              }
-            }}
-          >
-            {previewDoc ? (en ? 'Hide preview' : '收起预览') : (en ? 'Preview HTML' : '预览 HTML')}
-          </button>
-        </div>
-        <p className="muted" style={{ fontSize: 11, margin: '4px 0' }}>
-          {en ? APPROXIMATE_HTML_NOTICE_EN : APPROXIMATE_HTML_NOTICE_ZH}
-        </p>
-        {previewDoc && (
-          <iframe
-            title={en ? 'Sandboxed HTML preview' : '沙箱 HTML 预览'}
-            sandbox=""
-            srcDoc={previewDoc}
-            style={{ width: '100%', height: 200, border: '1px solid var(--workspace-border)', borderRadius: 6, background: '#fff', marginBottom: 6 }}
-          />
-        )}
-      </>}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+        <button
+          type="button"
+          onClick={() => chooseLanguage('html')}
+        >
+          {en ? 'Generate HTML' : '生成 HTML'}
+        </button>
+        <button
+          type="button"
+          onClick={() => void (async () => {
+            try {
+              const { snippet } = await copyDesignHtml(document, { pageId: page, nodeIds: selection })
+              setLanguage('html')
+              setCode(snippet)
+              setMessage(en ? 'HTML + CSS copied' : '已复制 HTML + CSS')
+            } catch (error) {
+              setMessage(error instanceof Error ? error.message : String(error))
+            }
+          })()}
+        >
+          {en ? 'Copy as HTML' : '复制为 HTML'}
+        </button>
+        <button
+          type="button"
+          onClick={() => void (async () => {
+            try {
+              const base = layers.length === 1 ? layers[0].name : document.name
+              const out = await exportDesignHtmlZip(document, base, { pageId: page, nodeIds: selection })
+              setMessage(
+                out.status === 'cancelled'
+                  ? (en ? 'Export cancelled' : '已取消导出')
+                  : (en ? `Exported ${out.displayName ?? 'design-html.zip'}` : `已导出 ${out.displayName ?? 'design-html.zip'}`),
+              )
+            } catch (error) {
+              setMessage(error instanceof Error ? error.message : String(error))
+            }
+          })()}
+        >
+          {en ? 'Export HTML ZIP' : '导出 HTML 包'}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (previewDoc) {
+              setPreviewDoc(null)
+              return
+            }
+            try {
+              const result = exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes })
+              setPreviewDoc(sandboxedCodePreview(result))
+              setMessage('')
+            } catch (error) {
+              setMessage(error instanceof Error ? error.message : String(error))
+            }
+          }}
+        >
+          {previewDoc ? (en ? 'Hide preview' : '收起预览') : (en ? 'Preview HTML' : '预览 HTML')}
+        </button>
+      </div>
+      <p className="muted" style={{ fontSize: 11, margin: '4px 0' }}>
+        {en ? APPROXIMATE_HTML_NOTICE_EN : APPROXIMATE_HTML_NOTICE_ZH}
+      </p>
+      {previewDoc && (
+        <iframe
+          title={en ? 'Sandboxed HTML preview' : '沙箱 HTML 预览'}
+          sandbox=""
+          srcDoc={previewDoc}
+          style={{ width: '100%', height: 200, border: '1px solid var(--workspace-border)', borderRadius: 6, background: '#fff', marginBottom: 6 }}
+        />
+      )}
       {code && <>
         <pre data-testid="dev-generated-code" aria-label={customGeneratedLabel
           ? (en ? `Generated ${customGeneratedLabel}` : `生成的 ${customGeneratedLabel}`)
-          : syntax === 'css'
-            ? (tab === 'html' ? (en ? 'Generated HTML' : '生成的 HTML') : tab === 'scss' ? (en ? 'Generated SCSS' : '生成的 SCSS') : (en ? 'Generated CSS' : '生成的 CSS'))
-            : syntax === 'swiftui' ? 'SwiftUI' : 'Compose'}>{codeDisplay}</pre>
+          : en ? `Generated ${activeCodeLabel}` : `生成的 ${activeCodeLabel}`}>{codeDisplay}</pre>
         <button type="button" onClick={async () => {
           const clipboard = desktopBridge()?.clipboard
           if (clipboard) {

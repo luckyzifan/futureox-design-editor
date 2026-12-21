@@ -298,8 +298,11 @@ const catalog: readonly Spec[] = [
   { command: 'copy-effects', layout: 'figma', zh: '复制效果', en: 'Copy effects', group: 'clipboard' },
   { command: 'copy-as-png', zh: '复制为 PNG', en: 'Copy as PNG', group: 'clipboard' },
   { command: 'copy-as-svg', zh: '复制为 SVG', en: 'Copy as SVG', group: 'clipboard' },
-  { command: 'copy-as-css', layout: 'figma', zh: '复制为 CSS', en: 'Copy as CSS', group: 'clipboard' },
+  { command: 'copy-as-css', zh: '复制为 CSS', en: 'Copy as CSS', group: 'clipboard', aliases: ['css', '复制 CSS', 'Copy CSS', '导出 CSS'] },
   { command: 'copy-as-html', zh: '复制为 HTML', en: 'Copy as HTML', group: 'clipboard', aliases: ['html', 'css', '复制 HTML', 'Copy HTML', '导出 HTML'] },
+  { command: 'copy-as-tailwind', zh: '复制 Tailwind CSS', en: 'Copy Tailwind CSS', group: 'clipboard', aliases: ['tailwind', 'tailwind css', 'tailwindcss', '复制 Tailwind', 'Copy Tailwind', '导出 Tailwind', 'Copy Tailwind HTML'] },
+  { command: 'copy-as-swiftui', zh: '复制 SwiftUI 代码', en: 'Copy SwiftUI Code', group: 'clipboard', aliases: ['swiftui', 'swift', 'ios', '复制 SwiftUI', 'Copy SwiftUI'] },
+  { command: 'copy-as-compose', zh: '复制 Jetpack Compose 代码', en: 'Copy Jetpack Compose Code', group: 'clipboard', aliases: ['compose', 'jetpack compose', 'android', '复制 Compose', 'Copy Compose'] },
   { command: 'bring-to-front', zh: '置于顶层', en: 'Bring to front', group: 'order' },
   { command: 'bring-forward', zh: '向上一层', en: 'Bring forward', group: 'order' },
   { command: 'send-backward', zh: '向下一层', en: 'Send backward', group: 'order' },
@@ -682,7 +685,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (command === 'previous-page' && index <= 0) return phrase(locale, '已经是第一页', 'Already on the first page')
     return undefined
   }
-  if (command === 'copy' || command === 'copy-as-png' || command === 'copy-as-svg' || command === 'copy-as-css' || command === 'copy-as-html')
+  if (command === 'copy' || command === 'copy-as-png' || command === 'copy-as-svg' || command === 'copy-as-css' ||
+      command === 'copy-as-html' || command === 'copy-as-tailwind' || command === 'copy-as-swiftui' || command === 'copy-as-compose')
     return nodes.length ? undefined : none
   if (command === 'copy-properties' || command === 'copy-fills' || command === 'copy-strokes' || command === 'copy-effects')
     return nodes.length === 1 ? undefined : phrase(locale, '请选择一个来源图层', 'Select one source layer')
