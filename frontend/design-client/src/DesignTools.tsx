@@ -1,4 +1,5 @@
 import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
+import { PrototypeOpenLinkEditor } from './PrototypeOpenLinkEditor'
 import { MenuSelect } from './MenuSelect'
 import { interactionsHeading, libraryPublishedLine, saveStyleButton, useProfessionalDialogText } from './professional-dialog-messages'
 import { hasLogic } from './prototype-logic'
@@ -12,7 +13,7 @@ import { commitPendingEdits } from './pending-edits'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import type { Editor } from './engine'
-import { uid, type DesignDocument } from './model'
+import { hasExtendedPrototypeTriggers, uid, type DesignDocument } from './model'
 import { sharedStyleValue } from './shared-style-value'
 import {
   captureNodeStyleBindings,
@@ -30,7 +31,8 @@ import {
 import { importFileInWorker } from './import-file-worker'
 import { download } from './persistence'
 import type { Interaction, PrototypeAction, PrototypeEasing, PrototypeOverflow, PrototypeScrollBehavior, SpringPreset } from './prototype'
-import { assignPrototypeScrollBehavior, hasSchemaExtras, parseBezierEasing, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
+import { assignPrototypeScrollBehavior, parseBezierEasing, prototypeNeedsSchema12, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
+import { prototypeNeedsSchema38 } from './schema-features'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 import {
@@ -49,6 +51,22 @@ import { registerLibrarySource, librarySource, editLibrary } from './sketch-libr
 
 import { interfacePreference as sketchPreferences } from './interface-preference'
 
+const PROTOTYPE_ACTION_SELECT_VALUES = new Set([
+  'navigate','swap-with','overlay','swap-overlay','change-to','open-link','back','close-overlay',
+  'scroll-to','set-variable','set-variable-mode','set-visibility','media',
+  'play-animation','pause-animation','stop-animation',
+])
+
+function includeTargetNode(
+  doc: DesignDocument,
+  nodes: DesignDocument['nodes'][string][],
+  target: string | undefined,
+) {
+  if (!target || nodes.some(node => node.id === target)) return nodes
+  const current = doc.nodes[target]
+  return current ? [...nodes, current] : nodes
+}
+
 export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true, onPresent }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean; onPresent?: (startNode?: string) => void }) {
   const { locale, tr } = useProfessionalDialogText()
   const { doc, selection, page } = useEditorPanelSlice(
@@ -58,10 +76,20 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
     system = doc.designSystem || emptySystem(),
     n = doc.nodes[selection[0]]
   const { frameNodes, componentNodes, nonInstanceNodes } = useMemo(() => {
+    const pageNodeIds = new Set<string>()
+    const walk = (id: string) => {
+      if (pageNodeIds.has(id)) return
+      const node = doc.nodes[id]
+      if (!node) return
+      pageNodeIds.add(id)
+      for (const child of node.children) walk(child)
+    }
+    for (const id of doc.pages.find(pageItem => pageItem.id === page)?.children ?? []) walk(id)
     const frames: DesignDocument['nodes'][string][] = []
     const components: DesignDocument['nodes'][string][] = []
     const nonInstance: DesignDocument['nodes'][string][] = []
     for (const node of Object.values(doc.nodes)) {
+      if (!pageNodeIds.has(node.id)) continue
       if (node.kind === 'frame') frames.push(node)
       if (!node.instanceOrigin) {
         nonInstance.push(node)
@@ -69,7 +97,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
       }
     }
     return { frameNodes: frames, componentNodes: components, nonInstanceNodes: nonInstance }
-  }, [doc])
+  }, [doc, page])
   const [requestedTab, setTab] = useState<DesignToolsTab>(initialTab),
     [name, setName] = useState(''),
     [version, setVersion] = useState(1),
@@ -107,20 +135,22 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
   }
   const parse = (kind: string, value: string) =>
     kind === 'number' || kind === 'timing' ? Number(value) : kind === 'boolean' ? value === 'true' : value
-  const interaction = (index: number, fn: (e: Interaction) => void) =>
-    editor.change('修改交互', (d) => {
-      fn(d.prototype!.interactions[n.id][index])
-      validatePrototype(d, d.prototype)
-      if (Object.values(d.prototype!.interactions).some(events => events.some(e => hasLogic(e.actions)))) d.schemaVersion = Math.max(d.schemaVersion, 15) as DesignDocument['schemaVersion']
-      if (
-        Object.values(d.prototype?.interactions || {}).some((events) =>
-          events.some((e) =>
-            e.actions.some((a) => a.easingCurve || a.overlayPosition || hasSchemaExtras(a)),
-          ),
-        )
-      )
-        d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
+  const interaction = (index: number, fn: (e: Interaction) => void, reportError = true) => {
+    const result = editor.change('修改交互', (d) => {
+      const prototype = d.prototype
+      const event = prototype?.interactions[n.id]?.[index]
+      if (!prototype || !event) throw new Error('Interaction not found')
+      fn(event)
+      validatePrototype(d, prototype)
+      if (prototypeNeedsSchema38(d)) d.schemaVersion = Math.max(d.schemaVersion, 38) as DesignDocument['schemaVersion']
+      if (hasExtendedPrototypeTriggers(d)) d.schemaVersion = Math.max(d.schemaVersion, 37) as DesignDocument['schemaVersion']
+      if (Object.values(prototype.interactions).some(events => events.some(e => hasLogic(e.actions) || (e.endActions ? hasLogic(e.endActions) : false))))
+        d.schemaVersion = Math.max(d.schemaVersion, 15) as DesignDocument['schemaVersion']
+      if (prototypeNeedsSchema12(d)) d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
     })
+    if (reportError) setError(result.status === 'rejected' ? result.message : '')
+    return result
+  }
   const action = (index: number, at: number, fn: (a: PrototypeAction) => void) =>
     interaction(index, (e) => fn(e.actions[at]))
   const setExtra = (a: PrototypeAction, key: keyof PrototypeAction, value: unknown) => {
@@ -493,14 +523,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           const start = outerPrototypeFrame(d, n.id)
                           if (start && !d.nodes[start].locked && prototypeFlowsOnPage(d, page).length === 0)
                             addPrototypeFlow(d, page, start)
+                        const pageChildren = d.pages.find((p) => p.id === page)?.children ?? []
+                        const defaultTarget = pageChildren.find((id) => id !== n.id && d.nodes[id]) ?? n.id
                         ;(d.prototype.interactions[n.id] ??= []).push({
                           trigger: 'click',
                           actions: [
                             {
                               kind: 'navigate',
-                              target:
-                                doc.pages.flatMap((p) => p.children).find((id) => id !== n.id) ||
-                                n.id,
+                              target: defaultTarget,
                               /* Empty transition style is smart animate. 300ms ease-out matches a restrained Figma default. */
                               durationMs: 300,
                               easingCurve: 'ease-out',
@@ -605,7 +635,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   value={endAction.target || ''}
                                   onChange={(ev) => interaction(i, (event) => { event.endActions![endIndex].target = ev.target.value })}
                                 >
-                                  {frameNodes.map(node => (
+                                  {includeTargetNode(doc, frameNodes, endAction.target).map(node => (
                                     <option key={node.id} value={node.id}>{node.name}</option>
                                   ))}
                                 </select>
@@ -698,6 +728,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             onChange={(ev) =>
                               interaction(i, (e) => {
                                 const selected = ev.target.value
+                                if (!PROTOTYPE_ACTION_SELECT_VALUES.has(selected)) throw new Error('Unsupported prototype action')
                                 if (selected === 'set-variable-mode') {
                                   const firstEntry = Object.entries(system.collections)[0]
                                   e.actions[j] = {
@@ -716,7 +747,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   return
                                 }
                                 if (selected === 'change-to') {
-                                  const firstComp = Object.values(doc.nodes).find((x) => !!x.component && x.id !== n.id) ?? Object.values(doc.nodes).find((x) => !!x.component)
+                                  const firstComp = componentNodes.find((x) => x.id !== n.id) ?? componentNodes[0]
                                   e.actions[j] = {
                                     kind: 'change-to',
                                     target: firstComp?.id,
@@ -728,7 +759,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   selected === 'pause-animation' ||
                                   selected === 'stop-animation'
                                 ) {
-                                  const firstClip = doc.animations?.[0]
+                                  const firstClip = (doc.animations ?? []).find((clip) => clip.pageId === page) ?? doc.animations?.[0]
                                   e.actions[j] = {
                                     kind: selected,
                                     clipId: firstClip?.id,
@@ -778,33 +809,24 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             ))}
                           </select>
                           {a.kind === 'open-link' && (
-                            <div className="prototype-open-link-editor">
-                              <input
-                                type="url"
-                                data-testid="prototype-open-link-url"
-                                aria-label={locale === 'en' ? 'External URL' : '外部链接地址'}
-                                placeholder="https://example.com"
-                                value={a.url || ''}
-                                onChange={(ev) =>
-                                  interaction(i, (e) => {
-                                    e.actions[j].url = ev.target.value
-                                  })
-                                }
-                              />
-                              <label className="check-row">
-                                <input
-                                  type="checkbox"
-                                  data-testid="prototype-open-link-new-tab"
-                                  checked={a.openInNewTab !== false}
-                                  onChange={(ev) =>
-                                    interaction(i, (e) => {
-                                      e.actions[j].openInNewTab = ev.target.checked
-                                    })
-                                  }
-                                />
-                                {locale === 'en' ? 'Open in new tab' : '新标签页打开'}
-                              </label>
-                            </div>
+                            <PrototypeOpenLinkEditor
+                              url={a.url}
+                              openInNewTab={a.openInNewTab}
+                              urlLabel={locale === 'en' ? 'External URL' : '外部链接地址'}
+                              newTabLabel={locale === 'en' ? 'Open in new tab' : '新标签页打开'}
+                              tr={tr}
+                              onCommit={(nextUrl) => {
+                                const result = interaction(i, (event) => { event.actions[j].url = nextUrl }, false)
+                                if (result.status === 'rejected') return result.message
+                                setError('')
+                                return undefined
+                              }}
+                              onOpenInNewTabChange={(checked) =>
+                                action(i, j, (x) => {
+                                  x.openInNewTab = checked
+                                })
+                              }
+                            />
                           )}
                           {a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId && (
                             <div className="prototype-var-mode-editor">
@@ -879,24 +901,26 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                     </option>
                                   ))
                                 : a.kind === 'change-to'
-                                  ? componentNodes.map((x) => (
+                                  ? includeTargetNode(doc, componentNodes, a.target).map((x) => (
                                       <option key={x.id} value={x.id}>
                                         {x.name}
                                       </option>
                                     ))
-                                  : nonInstanceNodes
-                                      .filter(
+                                  : includeTargetNode(
+                                      doc,
+                                      nonInstanceNodes.filter(
                                         (x) =>
                                           x.kind === 'frame' ||
                                           ((a.kind === 'navigate' || a.kind === 'swap-with') && x.kind === 'section') ||
                                           x.id === n.id ||
                                           ['scroll-to', 'set-visibility', 'media'].includes(a.kind),
-                                      )
-                                      .map((x) => (
-                                        <option key={x.id} value={x.id}>
-                                          {x.kind === 'section' ? `[Section] ${x.name}` : x.name}
-                                        </option>
-                                      ))}
+                                      ),
+                                      a.target,
+                                    ).map((x) => (
+                                      <option key={x.id} value={x.id}>
+                                        {x.kind === 'section' ? `[Section] ${x.name}` : x.name}
+                                      </option>
+                                    ))}
                             </select>
                           )}
                           {['navigate', 'swap-with', 'overlay', 'swap-overlay', 'scroll-to'].includes(a.kind) && a.target && doc.nodes[a.target] && (
@@ -934,30 +958,36 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               }
                             />
                           )}
-                          {['navigate', 'swap-with', 'back', 'swap-overlay'].includes(a.kind) && <select aria-label={tr('过渡方式')} value={a.transitionStyle ?? ''} onChange={ev=>action(i,j,x=>{x.transitionStyle=(ev.target.value || undefined) as PrototypeAction['transitionStyle']})}>
+                          {['navigate', 'swap-with', 'back', 'overlay', 'swap-overlay', 'change-to'].includes(a.kind) && <select aria-label={tr('过渡方式')} value={a.transitionStyle ?? ''} onChange={ev=>action(i,j,x=>{
+                            const next = (ev.target.value || undefined) as PrototypeAction['transitionStyle']
+                            if (next === undefined) delete x.transitionStyle
+                            else x.transitionStyle = next
+                          })}>
                             <option value="">{tr('智能动画')}</option>
                             <option value="dissolve">{tr('溶解（透明度）')}</option>
                             <option value="none">{locale === 'en' ? 'Instant' : '即时'}</option>
-                            <option value="move-in-left">{locale === 'en' ? 'Move in left' : '向左移入'}</option>
-                            <option value="move-in-right">{locale === 'en' ? 'Move in right' : '向右移入'}</option>
-                            <option value="move-in-top">{locale === 'en' ? 'Move in top' : '向上移入'}</option>
-                            <option value="move-in-bottom">{locale === 'en' ? 'Move in bottom' : '向下移入'}</option>
-                            <option value="move-out-left">{locale === 'en' ? 'Move out left' : '向左移出'}</option>
-                            <option value="move-out-right">{locale === 'en' ? 'Move out right' : '向右移出'}</option>
-                            <option value="move-out-top">{locale === 'en' ? 'Move out top' : '向上移出'}</option>
-                            <option value="move-out-bottom">{locale === 'en' ? 'Move out bottom' : '向下移出'}</option>
-                            <option value="push-left">{locale === 'en' ? 'Push left' : '向左推入'}</option>
-                            <option value="push-right">{locale === 'en' ? 'Push right' : '向右推入'}</option>
-                            <option value="push-top">{locale === 'en' ? 'Push top' : '向上推入'}</option>
-                            <option value="push-bottom">{locale === 'en' ? 'Push bottom' : '向下推入'}</option>
-                            <option value="slide-left">{tr('从左滑入')}</option>
-                            <option value="slide-right">{tr('从右滑入')}</option>
-                            <option value="slide-top">{tr('从上滑入')}</option>
-                            <option value="slide-bottom">{tr('从下滑入')}</option>
-                            <option value="slide-out-left">{locale === 'en' ? 'Slide out left' : '向左滑出'}</option>
-                            <option value="slide-out-right">{locale === 'en' ? 'Slide out right' : '向右滑出'}</option>
-                            <option value="slide-out-top">{locale === 'en' ? 'Slide out top' : '向上滑出'}</option>
-                            <option value="slide-out-bottom">{locale === 'en' ? 'Slide out bottom' : '向下滑出'}</option>
+                            {a.kind !== 'change-to' && <>
+                              <option value="move-in-left">{locale === 'en' ? 'Move in left' : '向左移入'}</option>
+                              <option value="move-in-right">{locale === 'en' ? 'Move in right' : '向右移入'}</option>
+                              <option value="move-in-top">{locale === 'en' ? 'Move in top' : '向上移入'}</option>
+                              <option value="move-in-bottom">{locale === 'en' ? 'Move in bottom' : '向下移入'}</option>
+                              <option value="move-out-left">{locale === 'en' ? 'Move out left' : '向左移出'}</option>
+                              <option value="move-out-right">{locale === 'en' ? 'Move out right' : '向右移出'}</option>
+                              <option value="move-out-top">{locale === 'en' ? 'Move out top' : '向上移出'}</option>
+                              <option value="move-out-bottom">{locale === 'en' ? 'Move out bottom' : '向下移出'}</option>
+                              <option value="push-left">{locale === 'en' ? 'Push left' : '向左推入'}</option>
+                              <option value="push-right">{locale === 'en' ? 'Push right' : '向右推入'}</option>
+                              <option value="push-top">{locale === 'en' ? 'Push top' : '向上推入'}</option>
+                              <option value="push-bottom">{locale === 'en' ? 'Push bottom' : '向下推入'}</option>
+                              <option value="slide-left">{tr('从左滑入')}</option>
+                              <option value="slide-right">{tr('从右滑入')}</option>
+                              <option value="slide-top">{tr('从上滑入')}</option>
+                              <option value="slide-bottom">{tr('从下滑入')}</option>
+                              <option value="slide-out-left">{locale === 'en' ? 'Slide out left' : '向左滑出'}</option>
+                              <option value="slide-out-right">{locale === 'en' ? 'Slide out right' : '向右滑出'}</option>
+                              <option value="slide-out-top">{locale === 'en' ? 'Slide out top' : '向上滑出'}</option>
+                              <option value="slide-out-bottom">{locale === 'en' ? 'Slide out bottom' : '向下滑出'}</option>
+                            </>}
                           </select>}
                           {(a.kind === 'navigate' || a.kind === 'swap-with') && !a.transitionStyle && a.target && (() => {
                             const { matchedNames } = smartAnimateMatchedLayers(doc, outerPrototypeFrame(doc, n.id), a.target)
@@ -1432,6 +1462,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               ))}
                             </div>
                           </details>
+                          <button
+                            type="button"
+                            aria-label={tr('删除动作')}
+                            data-testid="prototype-action-delete"
+                            onClick={() => interaction(i, (e) => { e.actions.splice(j, 1) })}
+                          >
+                            {tr('删除')}
+                          </button>
                         </div>
                       ))}
                       <button

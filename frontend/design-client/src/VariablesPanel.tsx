@@ -753,7 +753,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                         const next = event.target.checked
                           ? [...(v.scopes === undefined ? [] : v.scopes), scope]
                           : (v.scopes || []).filter(item => item !== scope)
-                        run('设置变量范围', d => setVariableScopes(d, id, next.length ? next : undefined))
+                        run('设置变量范围', d => setVariableScopes(d, id, next))
                       }} />{scopeName(scope, locale)}</label>)}
                 </details>}
               </div>
@@ -813,8 +813,13 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
         onChange={next => {
           if (!commitPendingEdits(editor)) return
           const before = editor.state.doc
-          editor.updateProperties(selection, n => { n.bindings = { ...n.bindings }; if (next) n.bindings[property] = next; else delete n.bindings[property] }, '绑定变量')
-          if (next) editor.change('绑定变量', draft => { for (const id of selection) clearBindingOverride(draft, id, property) })
+          editor.updateProperties(selection, (n, draft) => {
+            n.bindings = { ...n.bindings }
+            if (next) {
+              n.bindings[property] = next
+              clearBindingOverride(draft, n.id, property)
+            } else delete n.bindings[property]
+          }, '绑定变量')
           setError(editor.state.doc === before && editor.state.message !== '绑定变量' ? editor.state.message : '')
         }} />{bindingMatches.length > 100 && <small>{tr('显示前 100 项，请搜索缩小范围')}</small>}</div>
     </section>}

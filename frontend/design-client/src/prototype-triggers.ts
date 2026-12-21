@@ -67,7 +67,7 @@ export function applyPrototypePointer(
     case 'down':
       return {
         gesture: { id: event.id, x: event.x, y: event.y, dragged: false },
-        suppressClick,
+        suppressClick: false,
         cues: [run('mouse-down'), run('while-pressing')],
       }
     case 'move': {

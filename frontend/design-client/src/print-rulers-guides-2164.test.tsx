@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
+import { scene } from './geometry'
 import { blank, node } from './model'
 import { CanvasGuides } from './CanvasGuides'
 import { PrintDialog } from './PrintDialog'
@@ -21,6 +22,7 @@ import {
   GUIDES_LOCKED_KEY,
   guidesLockedPreference,
   resetRulerOrigin,
+  setRulerOrigin,
 } from './guides-preferences'
 import { interfacePreference } from './interface-preference'
 import { dispatchEditorCommand } from './editor-commands'
@@ -70,6 +72,9 @@ beforeEach(() => {
   dom.window.Element.prototype.setPointerCapture = () => {}
   dom.window.Element.prototype.hasPointerCapture = () => false
   dom.window.Element.prototype.releasePointerCapture = () => {}
+  for (const name of ['attachEvent', 'detachEvent'] as const) {
+    Object.defineProperty(dom.window.HTMLElement.prototype, name, { configurable: true, value: () => {} })
+  }
   localStorage.clear()
   interfacePreference.reset()
   guidesLockedPreference.reset()
@@ -236,6 +241,60 @@ test('ruler origin drag & double-click reset work in both Figma and Sketch modes
       resetRulerOrigin(editor)
     })
   }
+})
+
+test('dragging from a ruler creates guides while a non-selection drawing tool is active', async () => {
+  const editor = makeEditor(false)
+  editor.set({ rulers: true, tool: 'rectangle' })
+  await act(async () => {
+    root.render(<CanvasGuides editor={editor} view={view} size={size} intercept={() => false} />)
+  })
+  const layer = host.querySelector('.canvas-guide-layer')!
+  vi.spyOn(layer, 'getBoundingClientRect').mockReturnValue({
+    left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, x: 0, y: 0, toJSON() {},
+  })
+  await act(async () => {
+    firePointer(host.querySelector('[data-testid="horizontal-ruler"]')!, 'pointerdown', 40, 5)
+    firePointer(layer, 'pointermove', 40, 80.4)
+    firePointer(layer, 'pointerup', 40, 80.4)
+  })
+  expect(editor.state.tool).toBe('rectangle')
+  expect(editor.state.doc.pages[0].guides).toHaveLength(1)
+  expect(editor.state.doc.pages[0].guides![0].position).toBe(80)
+})
+
+test('custom ruler origin applies to page guides but not frame-local guide coordinates', async () => {
+  const editor = makeEditor(false)
+  const frame = node('frame', 100, 100, 220, 140)
+  editor.change('frame fixture', doc => {
+    doc.schemaVersion = 11
+    doc.nodes[frame.id] = frame
+    doc.pages[0].children.push(frame.id)
+  })
+  editor.select([frame.id])
+  editor.set({ rulers: true, tool: 'select' })
+  setRulerOrigin(editor, { x: 120, y: 60 })
+  await act(async () => {
+    root.render(<CanvasGuides editor={editor} entries={scene(editor.state.doc, editor.state.page)} view={view} size={size} intercept={() => false} />)
+  })
+  const layer = host.querySelector('.canvas-guide-layer')!
+  vi.spyOn(layer, 'getBoundingClientRect').mockReturnValue({
+    left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, x: 0, y: 0, toJSON() {},
+  })
+  await act(async () => {
+    firePointer(host.querySelector('[data-testid="horizontal-ruler"]')!, 'pointerdown', 40, 5)
+    firePointer(layer, 'pointermove', 150, 140)
+    firePointer(layer, 'pointerup', 150, 140)
+  })
+  expect(editor.state.doc.nodes[frame.id].guides).toHaveLength(1)
+  expect(editor.state.doc.nodes[frame.id].guides![0].position).toBe(40)
+  expect(editor.state.doc.pages[0].guides ?? []).toHaveLength(0)
+  const input = host.querySelector<HTMLInputElement>('.guide-properties input')!
+  expect(input.value).toBe('40')
+  // Page guides still follow the custom origin; the same origin must not be
+  // added to frame-local guide positions.
+  const pageGuideInput = () => host.querySelector<HTMLInputElement>('.guide-properties input')!
+  expect(pageGuideInput().getAttribute('aria-label')).toBe('参考线位置')
 })
 
 test('Figma ruler menu adds guides, Lock Guides persists & blocks drag/delete/edit, and English locale translates Guide position', async () => {

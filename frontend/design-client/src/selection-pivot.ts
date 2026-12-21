@@ -1,5 +1,5 @@
 import type { Bounds, DesignDocument, Matrix, Point } from './model'
-import { apply, worldMatrix, type ParentMap } from './geometry'
+import { apply, inverse, worldMatrix, type ParentMap } from './geometry'
 import { selectionMemberCorners, sharedRotationFrame } from './selection-outline'
 import { selectionScaleFrame } from './selection-scale'
 import type { Editor } from './engine'
@@ -34,6 +34,15 @@ export function selectionRotationFrame(
     if (shared) return { basis: shared.basis, box: shared.box }
   }
   return selectionScaleFrame(doc, page, [...ids], parents)
+}
+
+/** Normalize a world pivot against the supplied selection rotation frame. */
+export function normalizedPivotPoint(frame: { basis: Matrix; box: Bounds }, world: Point): Point {
+  const local = apply(inverse(frame.basis), world)
+  return {
+    x: (local.x - frame.box.x) / Math.max(frame.box.width, 1e-10),
+    y: (local.y - frame.box.y) / Math.max(frame.box.height, 1e-10),
+  }
 }
 
 /** World point of the active custom pivot, or null when it is hidden or the

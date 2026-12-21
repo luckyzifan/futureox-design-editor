@@ -7,11 +7,13 @@ import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import App from './App'
 import './VariablesWorkspace'
 import { Inspector } from './Inspector'
 import { Editor } from './engine'
 import { blank, node } from './model'
+import { defaultColorSettings } from './color'
 import { emptySystem } from './design-system'
 import { PendingEditContext } from './pending-edit-context'
 import { interfacePreference } from './interface-preference'
@@ -100,14 +102,19 @@ type InspectorOptions = {
   mode: 'figma' | 'sketch'
   collections?: boolean
   selected?: boolean
+  background?: string
   /** Pass null to simulate a host that never wires the variables entry point. */
   open?: (() => void) | null
 }
 
-async function mountInspector({ mode, collections = false, selected = false, open }: InspectorOptions) {
+async function mountInspector({ mode, collections = false, selected = false, background, open }: InspectorOptions) {
   interfacePreference.set({ uiMode: mode, locale: 'zh-CN' })
   const doc = blank('Page inspector variables')
   doc.schemaVersion = 4
+  if (background) {
+    doc.pages[0].background = background
+    doc.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3' }
+  }
   if (collections) {
     doc.designSystem = emptySystem()
     doc.designSystem.collections.primitives = { name: 'Primitives', modes: ['Mode 1', 'Mode 2'], defaultMode: 'Mode 1' }
@@ -195,6 +202,21 @@ describe('Figma empty-selection page inspector (#3107)', () => {
       // so read-only/source Figma pages lose nothing.
       expect(content.querySelector('[data-property-section="page-variable-modes"]')).not.toBeNull()
       expect(content.querySelector('[data-property-section="styles"]')).not.toBeNull()
+    } finally {
+      await unmount()
+    }
+  })
+
+  test('Display P3 page background readout keeps the full three-channel value', async () => {
+    const background = 'color(display-p3 0.961 0.9 0.8)'
+    const { content, unmount } = await mountInspector({ mode: 'figma', background })
+    try {
+      const input = content.querySelector<HTMLInputElement>('[data-property-section="page"] input.color-readout')
+      expect(input).not.toBeNull()
+      expect(input!.value).toBe('0.961 0.9 0.8')
+      expect(Number(input!.getAttribute('size'))).toBeGreaterThanOrEqual('0.961 0.9 0.8'.length)
+      const css = readFileSync(new URL('./figma-editor-workspace.css', import.meta.url), 'utf8')
+      expect(css).toMatch(/\.page-inspector \[data-property-section="page"\] \.paint-row input\.color-readout\s*\{[^}]*min-width:\s*max-content/)
     } finally {
       await unmount()
     }

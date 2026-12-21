@@ -115,4 +115,48 @@ describe('Plugin startup release', () => {
     expect(releaseRuntime).toHaveBeenCalledTimes(1)
     expect(releaseContext).toHaveBeenCalledTimes(1)
   })
+
+  it('completes a one-shot plugin without closePlugin, releases its runtime and fires onClose once', async () => {
+    const current = editor()
+    const notifications: string[] = []
+    const closes: string[] = []
+    const releaseRuntime = vi.spyOn(QuickJSRuntime.prototype, 'dispose')
+    const releaseContext = vi.spyOn(QuickJSContext.prototype, 'dispose')
+    const run = await openPlugin(current, {
+      manifest: parsePluginManifest({
+        name: 'OneShotNoClose', id: 'oneshot.noclose', api: '1.0.0', main: 'code.js',
+        editorType: ['figma'], networkAccess: { allowedDomains: ['none'] },
+      }),
+      main: `
+        const rect = figma.createRectangle();
+        rect.name = 'FromPlugin';
+        figma.notify('QA_NOTIFY_DONE');
+      `,
+      ui: null,
+    }, {
+      onNotify: message => notifications.push(message),
+      onClose: message => closes.push(message),
+    })
+    expect(run.closed).toBe(true)
+    expect(closes).toEqual([''])
+    expect(notifications).toEqual(['QA_NOTIFY_DONE'])
+    expect(Object.values(current.state.doc.nodes).some(node => node.name === 'FromPlugin')).toBe(true)
+    expect(releaseRuntime).toHaveBeenCalledTimes(1)
+    expect(releaseContext).toHaveBeenCalledTimes(1)
+    run.close()
+    expect(closes).toEqual([''])
+    expect(releaseRuntime).toHaveBeenCalledTimes(1)
+    expect(releaseContext).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a plugin with an open UI alive and does not fire onClose for a host stop', async () => {
+    const current = editor()
+    const closes: string[] = []
+    const run = await openPlugin(current, keptPlugin(), { onClose: message => closes.push(message) })
+    expect(run.closed).toBe(false)
+    expect(closes).toEqual([])
+    run.close()
+    expect(closes).toEqual([])
+    expect(run.closed).toBe(false)
+  })
 })

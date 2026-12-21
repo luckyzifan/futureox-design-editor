@@ -7,6 +7,7 @@ import { commitPendingEdits } from './pending-edits'
 import { isEffectivelyLocked } from './layer-lock'
 import { ExportOwner, commitExportEdits } from './export-ownership'
 import { saveMultipleExports, saveSingleExport } from './export-delivery'
+import { exportLeafName } from './export-names'
 import { desktopPet } from './desktop-pet'
 import { applyExportPresetToNode, useExportPresets } from './export-presets'
 import { buildMultiSelectionExportFiles } from './multi-selection-export'
@@ -126,7 +127,7 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
       if (!request.isCurrent()) throw new Error('导出已取消：图层或文档已变化')
       let message = ''
       if (files.length === 1) {
-        const saved = await saveSingleExport(files[0].name, files[0].blob, {
+        const saved = await saveSingleExport(exportLeafName(files[0].name), files[0].blob, {
           title: en ? 'Export layer' : '导出图层', locale,
         })
         if (saved.status === 'cancelled') {

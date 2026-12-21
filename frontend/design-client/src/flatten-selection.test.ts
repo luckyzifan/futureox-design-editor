@@ -2,7 +2,8 @@ import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { geometry_json } from './generated/design-kernel/design_kernel'
 import { blank, node, paint, stroke } from './model'
-import { contours, inverse, pointInContours, worldMatrix } from './geometry'
+import { apply, bounds, boxPoints, contours, inverse, pointInContours, worldMatrix } from './geometry'
+import { createShapeSeed, resolveShapeCreation } from './shape-creation'
 
 const editors: Editor[] = []
 afterEach(() => editors.splice(0).forEach(editor => editor.dispose()))
@@ -185,6 +186,105 @@ test('#2618 flattening a subtract boolean keeps the group fill instead of the su
   expect(vector.kind).toBe('vector')
   expect(vector.fills.map(fill => fill.color)).toEqual(['#ef4444'])
   expect(vector.strokes).toEqual([])
+})
+
+test('#4414 flattening a frame child keeps parent-local coordinates and world placement', async () => {
+  const frame = node('frame', 180, 182, 400, 320), child = node('rectangle', 40, 40, 80, 60)
+  frame.children = [child.id]
+  const editor = editorWithGeometry([frame, child], [frame.id])
+  editor.select([child.id])
+  const before = editor.state.doc, worldBefore = worldMatrix(before, child.id)
+  await editor.flattenSelection()
+  const id = editor.state.selection[0], vector = editor.state.doc.nodes[id]
+  expect(editor.state.message).not.toContain('展平没有产生轮廓')
+  expect(vector.kind).toBe('vector')
+  expect(vector.transform).toEqual([1, 0, 0, 1, 40, 40])
+  expect(editor.state.doc.nodes[frame.id].children).toEqual([id])
+  worldMatrix(editor.state.doc, id).forEach((value, index) => expect(value).toBeCloseTo(worldBefore[index], 8))
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+})
+
+test('#4414 flattening a group child keeps parent-local coordinates and world placement', async () => {
+  const group = node('group', 120, 80, 200, 160), child = node('ellipse', 25, 30, 50, 40)
+  group.children = [child.id]
+  const editor = editorWithGeometry([group, child], [group.id])
+  editor.select([child.id])
+  const before = editor.state.doc, worldBefore = worldMatrix(before, child.id)
+  await editor.flattenSelection()
+  const id = editor.state.selection[0], vector = editor.state.doc.nodes[id]
+  expect(editor.state.message).not.toContain('展平没有产生轮廓')
+  expect(vector.kind).toBe('vector')
+  expect(vector.transform[4]).toBeCloseTo(25, 8)
+  expect(vector.transform[5]).toBeCloseTo(30, 8)
+  expect(editor.state.doc.nodes[group.id].children).toEqual([id])
+  worldMatrix(editor.state.doc, id).forEach((value, index) => expect(value).toBeCloseTo(worldBefore[index], 8))
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+})
+
+test('#4414 flattening a child inside a rotated and scaled frame keeps parent-local geometry', async () => {
+  const frame = node('frame', 140, 60, 400, 320)
+  frame.transform = [1.4, 0.8, -0.3, 1.1, 140, 60]
+  const child = node('rectangle', 30, 25, 50, 40)
+  child.transform = [0.9, 0.2, -0.2, 0.9, 30, 25]
+  frame.children = [child.id]
+  const editor = editorWithGeometry([frame, child], [frame.id])
+  editor.select([child.id])
+  const before = editor.state.doc, worldBefore = worldMatrix(before, child.id)
+  const expectedCorners = boxPoints({ x: 0, y: 0, width: child.width, height: child.height }).map(point => apply(child.transform, point))
+  const expected = bounds(expectedCorners)
+  await editor.flattenSelection()
+  const id = editor.state.selection[0], vector = editor.state.doc.nodes[id]
+  expect(editor.state.message).not.toContain('展平没有产生轮廓')
+  expect(vector.kind).toBe('vector')
+  expect(vector.transform[0]).toBe(1); expect(vector.transform[1]).toBe(0)
+  expect(vector.transform[2]).toBe(0); expect(vector.transform[3]).toBe(1)
+  expect(vector.transform[4]).toBeCloseTo(expected.x, 8)
+  expect(vector.transform[5]).toBeCloseTo(expected.y, 8)
+  expect(vector.transform[4]).not.toBeCloseTo(-140, 3)
+  const worldAfter = worldMatrix(editor.state.doc, id)
+  const worldCorners = (vector.network?.vertices ?? []).map(vertex => apply(worldAfter, vertex))
+  const actual = bounds(worldCorners)
+  const expectedWorld = bounds(boxPoints({ x: 0, y: 0, width: child.width, height: child.height }).map(point => apply(worldBefore, point)))
+  expect(actual.x).toBeCloseTo(expectedWorld.x, 6)
+  expect(actual.y).toBeCloseTo(expectedWorld.y, 6)
+  expect(actual.width).toBeCloseTo(expectedWorld.width, 6)
+  expect(actual.height).toBeCloseTo(expectedWorld.height, 6)
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+})
+
+const lineCases = [
+  { name: 'horizontal', start: { x: 10, y: 20 }, pointer: { x: 110, y: 20 } },
+  { name: 'vertical', start: { x: 30, y: 10 }, pointer: { x: 30, y: 110 } },
+  { name: 'diagonal', start: { x: 10, y: 10 }, pointer: { x: 110, y: 60 } },
+] as const
+test.each(lineCases)('#4414 flattening a $name open line keeps its endpoint vector without error', async ({ start, pointer }) => {
+  const resolved = resolveShapeCreation(createShapeSeed('line'), { anchor: start, pointer, screenDistance: 20 })
+  const line = resolved.node
+  const editor = editorWithGeometry([line])
+  editor.select([line.id])
+  const before = editor.state.doc
+  const worldBefore = worldMatrix(before, line.id)
+  const endpointsBefore = (line.network?.vertices ?? []).map(vertex => apply(worldBefore, vertex))
+  await editor.flattenSelection()
+  expect(editor.state.message).not.toContain('展平没有产生轮廓')
+  const id = editor.state.selection[0], vector = editor.state.doc.nodes[id]
+  expect(vector.kind).toBe('vector')
+  expect(vector.network?.vertices).toHaveLength(2)
+  expect(vector.network?.edges).toHaveLength(1)
+  expect(vector.fills).toEqual([])
+  expect(vector.strokes.map(item => item.paint.color)).toEqual(line.strokes.map(item => item.paint.color))
+  const worldAfter = worldMatrix(editor.state.doc, id)
+  const endpointsAfter = (vector.network?.vertices ?? []).map(vertex => apply(worldAfter, vertex))
+  expect(endpointsAfter).toHaveLength(endpointsBefore.length)
+  for (const endpoint of endpointsBefore) {
+    expect(endpointsAfter.some(other => Math.hypot(other.x - endpoint.x, other.y - endpoint.y) < 1e-6)).toBe(true)
+  }
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
 })
 
 test('#2618 flattening one open stroked vector keeps the editable open stroke', async () => {
