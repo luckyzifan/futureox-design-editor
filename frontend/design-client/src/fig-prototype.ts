@@ -1080,8 +1080,8 @@ function easingCurve(kind: string | undefined): PrototypeAction['easingCurve'] |
     case 'INOUT_CUBIC':
     case 'EASE_IN_AND_OUT':
     case 'EASE_IN_OUT': return 'ease-in-out'
-    case 'SPRING':
-    case 'CUSTOM_SPRING': return 'spring'
+    case 'SPRING': return 'spring'
+    case 'CUSTOM_SPRING': return 'custom-spring'
     case 'GENTLE':
     case 'GENTLE_SPRING': return 'gentle-spring'
     case 'QUICK':
@@ -1106,7 +1106,11 @@ function easingCurveForSource(kind: string | undefined, source: Record<string, u
       const pts = fn.map(Number)
       if (pts.every(Number.isFinite) && pts[0] >= 0 && pts[0] <= 1 && pts[2] >= 0 && pts[2] <= 1 &&
           Math.abs(pts[1]) <= 10 && Math.abs(pts[3]) <= 10) {
-        return `cubic-bezier(${pts[0]}, ${pts[1]}, ${pts[2]}, ${pts[3]})`
+        const formatted = pts.map(value => {
+          const rounded = Number(value.toPrecision(7))
+          return String(Object.is(rounded, -0) ? 0 : rounded)
+        })
+        return `cubic-bezier(${formatted.join(', ')})`
       }
     }
     return 'ease-in-out'

@@ -82,6 +82,20 @@ fn neutral_texture_and_backdrop_effects_preserve_leaf_sample_planes() {
             "Managed rotated texture zero-amount",
             "Managed rotated texture zero-opacity",
             "Managed rotated backdrop neutral-glass",
+        ] {
+            let case = cases
+                .iter()
+                .find(|v| v["document"]["name"] == name)
+                .unwrap();
+            engine.load_document(&case["document"].to_string()).unwrap();
+            assert_eq!(
+                engine.render_linear(&options).unwrap(),
+                expected,
+                "{profile}: {name}"
+            );
+        }
+        // An inert leading filter no longer hides a later active glass lens.
+        for name in [
             "Managed rotated backdrop neutral-glass-before-active-glass",
             "Managed rotated backdrop zero-blur-before-active-glass",
         ] {
@@ -90,7 +104,7 @@ fn neutral_texture_and_backdrop_effects_preserve_leaf_sample_planes() {
                 .find(|v| v["document"]["name"] == name)
                 .unwrap();
             engine.load_document(&case["document"].to_string()).unwrap();
-            assert_eq!(
+            assert_ne!(
                 engine.render_linear(&options).unwrap(),
                 expected,
                 "{profile}: {name}"

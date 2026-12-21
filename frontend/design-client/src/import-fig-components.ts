@@ -2,6 +2,7 @@ import type { ComponentProperty, DesignDocument, DesignNode, Effect, Network, Pa
 import { container, defaultLayout, defaultSizing, defaultTextStyle, node, supportsIndividualStrokes, validNodeTransform } from './model'
 import type { FigReceipts } from './import-fig-nodes'
 import { figArcData, figBlendMode, figExportSettings, figLayoutGrids } from './import-fig-properties'
+import { parseFigDash, parseFigDashOffset, parseFigStrokeCap, parseFigStrokeJoin } from './import-fig-stroke'
 import { figBindingAccepts, figCollectionModes, figConsumptionFieldName, figIsPropertyRef, figReferenceGuid, figVariableKind, unwrapFigConsumptionData } from './import-fig-document'
 import { applyFigTextLayout, figInstanceTextFace, figTextCase, importFigTextLists, importFigTextRuns, parseFigFontStyle, type FigInstanceTextLayout } from './import-fig-text'
 import { isFigImagePlaceholder } from './import-fig-image'
@@ -903,20 +904,55 @@ function applyStrokeAttrs(fields: Record<string, unknown>, override: any, target
   if(!strokes?.length) {
     return
   }
-  const align = override.strokeAlign === 'INSIDE' ? 'inside' : override.strokeAlign === 'OUTSIDE' ? 'outside' : override.strokeAlign === undefined || override.strokeAlign === 'CENTER' ? 'center' : undefined
+  const align = override.strokeAlign === 'INSIDE' ? 'inside' : override.strokeAlign === 'OUTSIDE' ? 'outside' : override.strokeAlign === 'CENTER' ? 'center' : undefined
   if(override.strokeAlign !== undefined && !align) warnings?.add('FIG 实例覆盖 strokeAlign 暂不能执行，其余覆盖已保留')
   const weight = finite(override.strokeWeight, 0, 10000) ? override.strokeWeight : undefined
   if(override.strokeWeight !== undefined && weight === undefined) warnings?.add('FIG 实例覆盖 strokeWeight 暂不能执行，其余覆盖已保留')
   const miterLimit = override.miterLimit === undefined ? undefined : (typeof override.miterLimit === 'number' && Number.isFinite(override.miterLimit) && override.miterLimit >= 1 && override.miterLimit <= 1000 ? override.miterLimit : null)
   if (miterLimit === null) warnings?.add(`FIG 实例覆盖 miterLimit=${JSON.stringify(override.miterLimit)} 暂不能执行，其余覆盖已保留`)
-  const changedStrokeScalar = weight !== undefined || override.strokeAlign !== undefined || miterLimit !== undefined
+  const cap = override.strokeCap === undefined ? undefined : parseFigStrokeCap(override.strokeCap)
+  if (override.strokeCap !== undefined && !cap) warnings?.add(`FIG 实例覆盖 strokeCap=${String(override.strokeCap)} 暂不能执行，其余覆盖已保留`)
+  const join = override.strokeJoin === undefined ? undefined : parseFigStrokeJoin(override.strokeJoin)
+  if (override.strokeJoin !== undefined && !join) warnings?.add(`FIG 实例覆盖 strokeJoin=${String(override.strokeJoin)} 暂不能执行，其余覆盖已保留`)
+  let dash: string | undefined
+  if (override.dashPattern !== undefined) {
+    try {
+      dash = parseFigDash(override.dashPattern, message => warnings?.add(`FIG 实例覆盖 dashPattern: ${message}`), warnings)
+    } catch {
+      warnings?.add('FIG 实例覆盖 dashPattern 暂不能执行，其余覆盖已保留')
+    }
+  }
+  let dashOffset: number | undefined
+  let dashOffsetChanged = false
+  if (override.dashOffset !== undefined) {
+    let invalid = false
+    const parsed = parseFigDashOffset(override.dashOffset, message => { invalid = true; warnings?.add(`FIG 实例覆盖 dashOffset=${message}`) })
+    if (invalid) warnings?.add('FIG 实例覆盖 dashOffset 暂不能执行，其余覆盖已保留')
+    else { dashOffsetChanged = true; dashOffset = parsed }
+  }
+  const changedStrokeScalar = weight !== undefined || align !== undefined || typeof miterLimit === 'number' || cap !== undefined || join !== undefined || dash !== undefined || dashOffsetChanged
   if (changedStrokeScalar || override.borderStrokeWeightsIndependent === true) {
-    fields.strokes = strokes.map(stroke => ({
-      ...stroke,
-      ...(weight !== undefined ? { width: weight } : {}),
-      ...(align ? { align } : {}),
-      ...(typeof miterLimit === 'number' ? miterLimit === 4 ? { miterLimit: undefined } : { miterLimit } : {}),
-    }))
+    fields.strokes = strokes.map(stroke => {
+      const next: Stroke = { ...stroke }
+      if (weight !== undefined) next.width = weight
+      if (align) next.align = align
+      if (typeof miterLimit === 'number') {
+        if (miterLimit === 4) delete next.miterLimit
+        else next.miterLimit = miterLimit
+      }
+      if (cap) {
+        next.cap = cap.cap
+        if (cap.endMarker) next.endMarker = cap.endMarker
+        else delete next.endMarker
+      }
+      if (join) next.join = join
+      if (dash !== undefined) next.dash = dash
+      if (dashOffsetChanged) {
+        if (dashOffset === undefined) delete next.dashOffset
+        else next.dashOffset = dashOffset
+      }
+      return next
+    })
   }
   applyBorderWeights(fields, override, target, warnings)
   if (fields.strokeWeights && !changedStrokeScalar) delete fields.strokes

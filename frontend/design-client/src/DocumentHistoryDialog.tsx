@@ -172,11 +172,10 @@ export function DocumentHistoryDialog({
 
   async function compareRevisions(fromRev: number, toRev: number) {
     if (fromRev === toRev) throw new Error(tx('请选择两个不同的版本进行比较', 'Choose two different revisions to compare'))
-    const [before, after] = await Promise.all([
-      history.load(documentId, fromRev),
-      history.load(documentId, toRev),
-    ])
-    if (!before || !after) throw new Error('版本已不存在，请刷新列表')
+    const before = await history.load(documentId, fromRev)
+    if (!before) throw new Error('版本已不存在，请刷新列表')
+    const after = await history.load(documentId, toRev)
+    if (!after) throw new Error('版本已不存在，请刷新列表')
     setDiff({
       selected: false,
       from: before.revision,

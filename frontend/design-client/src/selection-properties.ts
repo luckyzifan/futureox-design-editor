@@ -62,7 +62,7 @@ export function resizeNodeDimension(node: DesignNode, axis: 'width' | 'height', 
       if (node.sizing || node.kind === 'text') {
         node.sizing = { ...defaultSizing(), ...node.sizing, [axis]: 'fixed' }
       }
-      if (node.kind === 'text') node.textStyle = { ...defaultTextStyle(), ...node.textStyle, wrap: true }
+      if (node.kind === 'text') node.textStyle = { ...defaultTextStyle(), ...node.textStyle, wrap: node.sizing?.width !== 'hug' }
     }
     return
   }
@@ -181,7 +181,7 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
           ...(e.c2 ? { c2: { x: e.c2.x * sx, y: e.c2.y * sy } } : {}) })),
       } } : {}),
       ...((source.sizing || source.kind === 'text') && !unchangedSizing ? { sizing } : {}),
-      ...(source.kind === 'text' ? { textStyle: { ...defaultTextStyle(), ...source.textStyle, wrap: true } } : {}),
+      ...(source.kind === 'text' ? { textStyle: { ...defaultTextStyle(), ...source.textStyle, wrap: sizing.width !== 'hug' } } : {}),
     }
   }
   const lengthSquared = (x: number, y: number) => x * x + y * y
@@ -245,6 +245,6 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
       edges: source.network.edges.map(e => ({ ...e, ...(e.c1 ? { c1: point(e.c1) } : {}), ...(e.c2 ? { c2: point(e.c2) } : {}) })),
     } } : {}),
     ...((source.sizing || source.kind === 'text') && !unchangedSizing ? { sizing } : {}),
-    ...(source.kind === 'text' ? { textStyle: { ...defaultTextStyle(), ...source.textStyle, wrap: true } } : {}),
+    ...(source.kind === 'text' ? { textStyle: { ...defaultTextStyle(), ...source.textStyle, wrap: sizing.width !== 'hug' } } : {}),
   }
 }

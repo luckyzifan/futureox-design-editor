@@ -153,11 +153,56 @@ export function selectionHasComponentOrInstance(doc: DesignDocument, ids: readon
   })
 }
 
+function ensureGroupChildren(
+  doc: DesignDocument,
+  groupRemaining: Map<string, Set<string>>,
+  groupId: string,
+) {
+  let set = groupRemaining.get(groupId)
+  if (!set) {
+    set = new Set(doc.nodes[groupId]?.children ?? [])
+    groupRemaining.set(groupId, set)
+  }
+  return set
+}
+
+/**
+ * Delete a `group` whose last child just left and cascade to ancestor groups
+ * that become empty as a result. Figma removes empty GroupNodes automatically;
+ * locked groups stay in the atomic batch so `node.delete` fails closed.
+ */
+function appendEmptyGroupDeletes(
+  ops: AutomationOp[],
+  doc: DesignDocument,
+  parentById: Map<string, string>,
+  groupRemaining: Map<string, Set<string>>,
+  groupId: string,
+  kindOf: (id: string) => Kind | undefined,
+): string | undefined {
+  let removed: string | undefined
+  let current: string | undefined = groupId
+  while (current && kindOf(current) === 'group') {
+    const remaining = ensureGroupChildren(doc, groupRemaining, current)
+    if (remaining.size > 0) break
+    removed ??= current
+    const owner = parentById.get(current)
+    ops.push({ method: 'node.delete', params: { ids: [current] } })
+    parentById.delete(current)
+    groupRemaining.delete(current)
+    if (!owner || kindOf(owner) !== 'group') break
+    ensureGroupChildren(doc, groupRemaining, owner).delete(current)
+    current = owner
+  }
+  return removed
+}
+
 /**
  * Emit `node.move` ops for a plugin `move` command.
  * Moving a child out of a `group` preserves its group-parent-relative coordinates
- * (`preserveWorld: true`) and deletes the `group` once its last child leaves,
- * matching Figma's `GroupNode` contract without affecting frame reparenting.
+ * (`preserveWorld: true`) and deletes the `group` (and any emptied ancestor
+ * groups) once its last child leaves, matching Figma's `GroupNode` contract
+ * without affecting frame reparenting. Returns the emptied direct parent group
+ * when one was removed.
  */
 export function appendPluginMoveOps(
   ops: AutomationOp[],
@@ -166,15 +211,8 @@ export function appendPluginMoveOps(
   groupRemaining: Map<string, Set<string>>,
   command: { id: string; parentId: string; index?: number },
   kindOf: (id: string) => Kind | undefined,
-) {
-  const ensureGroupSet = (groupId: string) => {
-    let set = groupRemaining.get(groupId)
-    if (!set) {
-      set = new Set(doc.nodes[groupId]?.children ?? [])
-      groupRemaining.set(groupId, set)
-    }
-    return set
-  }
+  preserveWorldOverride?: boolean,
+): string | undefined {
   const oldParentId = parentById.get(command.id)
   const leavingGroup = Boolean(oldParentId && oldParentId !== command.parentId && kindOf(oldParentId) === 'group')
   const enteringGroup = Boolean(command.parentId !== oldParentId && kindOf(command.parentId) === 'group')
@@ -185,21 +223,43 @@ export function appendPluginMoveOps(
       ids: [command.id],
       parentId: command.parentId,
       ...(command.index === undefined ? {} : { index: command.index }),
-      preserveWorld: leavingGroup,
+      preserveWorld: preserveWorldOverride ?? leavingGroup,
     },
   })
   if (enteringGroup) {
-    ensureGroupSet(command.parentId).add(command.id)
+    ensureGroupChildren(doc, groupRemaining, command.parentId).add(command.id)
   }
   if (leavingGroup && oldParentId) {
-    const remaining = ensureGroupSet(oldParentId)
+    const remaining = ensureGroupChildren(doc, groupRemaining, oldParentId)
     remaining.delete(command.id)
     if (remaining.size === 0) {
-      ops.push({ method: 'node.delete', params: { ids: [oldParentId] } })
-      parentById.delete(oldParentId)
-      groupRemaining.delete(oldParentId)
+      appendEmptyGroupDeletes(ops, doc, parentById, groupRemaining, oldParentId, kindOf)
+      return oldParentId
     }
   }
+  return undefined
+}
+
+/**
+ * Emit `node.delete` for a plugin `remove` command and auto-delete any group
+ * that loses its last child, cascading through emptied ancestor groups.
+ */
+export function appendPluginRemoveOps(
+  ops: AutomationOp[],
+  doc: DesignDocument,
+  parentById: Map<string, string>,
+  groupRemaining: Map<string, Set<string>>,
+  id: string,
+  kindOf: (id: string) => Kind | undefined,
+): void {
+  const parentId = parentById.get(id)
+  ops.push({ method: 'node.delete', params: { ids: [id] } })
+  parentById.delete(id)
+  groupRemaining.delete(id)
+  if (!parentId || kindOf(parentId) !== 'group') return
+  const remaining = ensureGroupChildren(doc, groupRemaining, parentId)
+  remaining.delete(id)
+  if (remaining.size === 0) appendEmptyGroupDeletes(ops, doc, parentById, groupRemaining, parentId, kindOf)
 }
 
 export function runFigmaPluginGroupOp(
@@ -217,33 +277,63 @@ export function runFigmaPluginGroupOp(
   const index = body.index
   if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || index < 0))
     throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
+  const doc = ctx.doc()
+  const kindOf = (id: string) => doc.nodes[id]?.kind
   const parents = selected.map(ctx.parentOf)
   const allSameParent = parents.length > 0 && parents.every(p => p === parents[0])
   if (!allSameParent) {
     const prepMoves: AutomationOp[] = []
+    const parentById = new Map(allParents(doc))
+    const groupRemaining = new Map<string, Set<string>>()
     for (let i = 0; i < selected.length; i++) {
-      if (parents[i] !== parentId) prepMoves.push({ method: 'node.move', params: { ids: [selected[i]], parentId, preserveWorld: false } })
+      if (parents[i] !== parentId) {
+        appendPluginMoveOps(prepMoves, doc, parentById, groupRemaining, { id: selected[i], parentId }, kindOf, false)
+      }
     }
     if (prepMoves.length) ctx.batch(prepMoves)
   }
   const groupId = crypto.randomUUID()
-  if (selectionHasComponentOrInstance(ctx.doc(), selected)) {
-    return { id: ctx.resultId(ctx.batch([{ method: 'plugin.figma.group', params: { ids: selected, parentId, id: groupId, ...(index === undefined ? {} : { index }) } }])) }
+  // Moving the only children out of a source group (with no prep move) leaves
+  // that GroupNode empty, so remove it and any emptied ancestor groups.
+  const emptiedSourceOps = (): AutomationOp[] => {
+    const source = allSameParent && parents[0] !== parentId ? parents[0] : undefined
+    if (!source || kindOf(source) !== 'group') return []
+    const selectedSet = new Set(selected)
+    if (!(doc.nodes[source]?.children ?? []).every(id => selectedSet.has(id))) return []
+    const ops: AutomationOp[] = []
+    const parentById = new Map(allParents(doc))
+    const groupRemaining = new Map<string, Set<string>>()
+    groupRemaining.set(source, new Set())
+    // The new wrapper group is added to the target parent in the same batch;
+    // keep an ancestor target group from looking empty after the source leaves.
+    if (kindOf(parentId) === 'group') {
+      groupRemaining.set(parentId, new Set([...(doc.nodes[parentId]?.children ?? []), groupId]))
+    }
+    appendEmptyGroupDeletes(ops, doc, parentById, groupRemaining, source, kindOf)
+    return ops
   }
+  if (selectionHasComponentOrInstance(ctx.doc(), selected)) {
+    return { id: ctx.resultId(ctx.batch([
+      { method: 'plugin.figma.group', params: { ids: selected, parentId, id: groupId, ...(index === undefined ? {} : { index }) } },
+      ...emptiedSourceOps(),
+    ])) }
+  }
+  const needsTargetMove = allSameParent && parents[0] !== parentId
   let insertionIndex = index
   if (typeof index === 'number' && allSameParent && parents[0] === parentId) {
-    const doc = ctx.doc()
     const siblings = doc.nodes[parentId]?.children ?? doc.pages.find(page => page.id === parentId)?.children ?? []
     if (index > siblings.length) throw new PluginApiError('invalid_value', 'group index exceeds the current sibling count')
     const grouped = new Set(selected)
     // The Figma argument is a slot among the current children; node.move
     // receives a slot after both grouping and removal of the group itself.
-    insertionIndex = siblings.slice(0, index).filter(id => !grouped.has(id)).length
+    const slot = siblings.slice(0, index).filter(id => !grouped.has(id)).length
+    const earliestSlot = Math.min(...selected.map(id => siblings.indexOf(id)))
+    insertionIndex = slot === earliestSlot ? undefined : slot
   }
-  const needsMove = (allSameParent && parents[0] !== parentId) || index !== undefined
   const groupOps: AutomationOp[] = [{ method: 'node.group', params: { ids: selected, id: groupId } }]
-  if (needsMove) {
+  if (needsTargetMove || insertionIndex !== undefined) {
     groupOps.push({ method: 'node.move', params: { ids: [groupId], parentId, ...(insertionIndex === undefined ? {} : { index: insertionIndex }), preserveWorld: false } })
   }
+  groupOps.push(...emptiedSourceOps())
   return { id: ctx.resultId(ctx.batch(groupOps)) }
 }

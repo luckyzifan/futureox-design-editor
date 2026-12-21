@@ -9,7 +9,7 @@ import {
 import { Editor } from './engine'
 import { cornerPoint } from './cubic-corner-reference'
 import { apply, SpatialIndex } from './geometry'
-import { blank, defaultTextStyle, node, stroke, type Matrix } from './model'
+import { blank, defaultTextStyle, node, paint, stroke, type Matrix } from './model'
 
 function smooth() {
   const n = node('rectangle', 0, 0, 4000, 4000)
@@ -65,14 +65,18 @@ test('nested smooth clips and shape masks keep their fill constraint after point
   }
 })
 
-test('smooth ancestor geometry remains independent of frame selection box and five-pixel halo', () => {
+test('unfilled frames pass clicks through while rounded fill and clip geometry stay distinct', () => {
   const frame = smooth()
   frame.kind = 'frame'
   frame.fills = []
   const json = JSON.stringify(frame),
     matrix = JSON.stringify([32, 0, 0, 32, 0, 0])
-  expect(hit_test_device_json(json, matrix, 1, 1, 5)).toBe(true)
+  expect(hit_test_device_json(json, matrix, 1, 1, 5)).toBe(false)
   expect(hit_test_fill_device_json(json, matrix, 1, 1)).toBe(false)
+  const filled = { ...frame, fills: [paint('#ffffff')] }
+  const filledJson = JSON.stringify(filled)
+  expect(hit_test_device_json(filledJson, matrix, 1, 1, 5)).toBe(false)
+  expect(hit_test_device_json(filledJson, matrix, 64000, 64000, 5)).toBe(true)
   const smoothJson = JSON.stringify(smooth())
   expect(hit_test_device_json(smoothJson, matrix, 64000, -0.001, 5)).toBe(false)
   expect(hit_test_fill_device_json(smoothJson, matrix, 64000, -0.001)).toBe(false)

@@ -94,12 +94,17 @@ for (const locked of ['root', 'ancestor', 'child'] as const) test(`locked ${lock
 test('mixed valid and invalid unwrap never removes the valid container first', () => {
   const f = childrenFixture(); rejectedParity(f.doc, [f.wrapper.id, f.outside.id], ui => ui.ungroup(), 'node.ungroup', { ids: [f.wrapper.id, f.outside.id] }, 'invalid_kind')
 })
-for (const operation of ['align', 'wrap', 'unwrap'] as const) test(`auto-layout ${operation} refusal has UI/MCP parity`, () => {
+test('auto-layout align refusal has UI/MCP parity', () => {
   const f = childrenFixture('frame'); f.wrapper.layout = { ...defaultLayout(), mode: 'horizontal' }
-  const ids = operation === 'unwrap' ? [f.wrapper.id] : [f.a.id]
-  const method = operation === 'align' ? 'node.align' : operation === 'wrap' ? 'node.group' : 'node.ungroup'
-  const params = operation === 'align' ? { ids, axis: 'x', mode: 'start' } : { ids }
-  rejectedParity(f.doc, ids, ui => operation === 'align' ? ui.align('x', 'start') : operation === 'wrap' ? ui.group() : ui.ungroup(), method, params, operation === 'align' ? 'auto_layout_position' : 'unsupported_layout_topology')
+  rejectedParity(f.doc, [f.a.id], ui => ui.align('x', 'start'), 'node.align', { ids: [f.a.id], axis: 'x', mode: 'start' }, 'auto_layout_position')
+})
+test('auto-layout grouping has UI/MCP parity', () => {
+  const f = childrenFixture('frame'); f.wrapper.layout = { ...defaultLayout(), mode: 'horizontal' }
+  completeParity(f.doc, [f.a.id], ui => ui.group(), 'node.group', ui => ({ ids: [f.a.id], id: ui.state.selection[0] }))
+})
+test('auto-layout ungroup has UI/MCP parity', () => {
+  const f = childrenFixture('frame'); f.wrapper.layout = { ...defaultLayout(), mode: 'horizontal' }
+  completeParity(f.doc, [f.wrapper.id], ui => ui.ungroup(), 'node.ungroup', () => ({ ids: [f.wrapper.id] }))
 })
 test('a group supplies the bounds of its moved contents when aligning one child', () => {
   const { doc, wrapper, a, b } = childrenFixture()

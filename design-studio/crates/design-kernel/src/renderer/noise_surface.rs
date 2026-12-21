@@ -17,7 +17,10 @@ pub(super) fn apply_noise_surface(
         let seed = np.seed.unwrap_or(7);
         let sx = np.noise_size[0].max(0.001);
         let sy = np.noise_size[1].max(0.001);
-        let density = np.density.clamp(0., 1.) as f32;
+        // `amount` is the authored/UI density field. Older importers kept it in
+        // sync with noise.density; honour amount so editing either control or
+        // an authored document changes the rendered grain.
+        let density = fx.amount.clamp(0., 1.) as f32;
         let blend_mode = crate::blend::BlendMode::from_name(fx.effective_blend());
         for y in surface.rect.y..surface.rect.bottom() {
             for x in surface.rect.x..surface.rect.right() {

@@ -105,6 +105,22 @@ test('desktop restore waits for completion before closing and keeps conflict err
   await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
 })
 
+test('#4450 version comparison reads revisions sequentially to avoid concurrent host transfer conflicts', async () => {
+  const f = fixture(); await f.ready()
+  let resolveFirst: (value: any) => void = () => {}
+  let resolveSecond: (value: any) => void = () => {}
+  const first = new Promise<any>(resolve => { resolveFirst = resolve })
+  const second = new Promise<any>(resolve => { resolveSecond = resolve })
+  let calls = 0
+  Object.assign(f.api, { load: () => (++calls === 1 ? first : second) })
+  f.button('对比所选版本').props.onClick()
+  expect(calls).toBe(1)
+  resolveFirst({ document: f.doc, revision: 1 })
+  await vi.waitFor(() => expect(calls).toBe(2))
+  resolveSecond({ document: { ...f.doc, name: 'Updated' }, revision: 2 })
+  await vi.waitFor(() => expect(text(f.render())).toContain('版本 1 → 2'))
+})
+
 test('RevisionPreview defaults to first user-visible page instead of hidden Internal Only Canvas (#2635)', async () => {
   const base = blank('Imported Fig')
   const internalPage = { id: 'page-internal-0', name: 'Internal Only Canvas', children: [] }

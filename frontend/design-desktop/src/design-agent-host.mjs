@@ -645,24 +645,26 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
         try {
           const cfile = cfgFile()
           const prev = cfile ? await readConfigSaved(cfile) : null
-          const merged = prev ? {
-            ...prev,
-            ...value,
-            privacy: {
-              ...(prev.privacy || {}),
-              ...(value?.privacy || {}),
-              ...(Array.isArray(value?.privacy?.customSecrets)
-                ? { customSecrets: value.privacy.customSecrets }
-                : prev.privacy?.customSecrets
-                  ? { customSecrets: prev.privacy.customSecrets }
-                  : {}),
-              ...(Array.isArray(value?.privacy?.allowlist)
-                ? { allowlist: value.privacy.allowlist }
-                : prev.privacy?.allowlist
-                  ? { allowlist: prev.privacy.allowlist }
-                  : {}),
-            },
-          } : null
+          const prevPrivacy = prev?.privacy || {}
+          let nextSecrets = Array.isArray(value?.privacy?.customSecrets)
+            ? value.privacy.customSecrets
+            : (Array.isArray(prevPrivacy.customSecrets) ? prevPrivacy.customSecrets : undefined)
+          if (Array.isArray(value?.privacy?.appendCustomSecrets)) {
+            const appended = [...(nextSecrets || [])]
+            for (const raw of value.privacy.appendCustomSecrets) {
+              const secret = typeof raw === 'string' ? raw.trim() : ''
+              if (secret && !appended.includes(secret)) appended.push(secret)
+            }
+            nextSecrets = appended
+          }
+          const nextAllowlist = Array.isArray(value?.privacy?.allowlist)
+            ? value.privacy.allowlist
+            : (Array.isArray(prevPrivacy.allowlist) ? prevPrivacy.allowlist : undefined)
+          const mergedPrivacy = { ...prevPrivacy, ...(value?.privacy || {}) }
+          delete mergedPrivacy.appendCustomSecrets
+          if (nextSecrets !== undefined) mergedPrivacy.customSecrets = nextSecrets
+          if (nextAllowlist !== undefined) mergedPrivacy.allowlist = nextAllowlist
+          const merged = prev ? { ...prev, ...value, privacy: mergedPrivacy } : null
           const view = await request('POST', '/v1/config', value)
           if (cfile && merged) {
             try {

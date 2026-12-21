@@ -71,6 +71,9 @@ fn softwareSpatialTaps(''')
         'analyticGlass': {'field':'vec4<f32>', 'q':'vec2<i32>'},
         'sourceTableWord': {'bits':'vec4<u32>'},
         'linearImageTexel': {'v':'vec4<f32>', 'b':'vec4<i32>', 'row':'i32', 'a':'f32'},
+        'textureBlendPixel': {'mode':'i32'},
+        'applyGlassTint': {'tint':'vec4<f32>', 'inverse':'f32'},
+        'materialTexture': {'original':'vec4<f32>'},
     }
     def annotate(m):
         block = m[0]

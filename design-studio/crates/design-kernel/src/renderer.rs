@@ -1748,6 +1748,9 @@ impl Engine {
         patch: &crate::editing::DocumentPatch,
         display_damage: Option<(f64, &mut Option<crate::dirty_region::AnalyticDisplayDamage>)>,
     ) -> Result<crate::dirty_region::PatchDamage, String> {
+        if self.animation_base.is_some() || self.animation_sample.is_some() {
+            self.prepare_animation(None)?;
+        }
         if self.inert_boolean_pose(patch) {
             let transforms: std::collections::BTreeMap<_, _> = patch
                 .nodes
@@ -5716,8 +5719,7 @@ impl Engine {
         self.resolve_layout_for_page(&options.page_id)?;
         if options.pixel_preview.is_some() {
             let plan = crate::preview::plan(options)?;
-            let source = self.render_unretained(&plan.source)?;
-            return Ok(crate::preview::resample(&source, &plan));
+            return crate::preview::render_unretained(self, options, &plan);
         }
         if options.raster_profile != crate::fidelity::RasterProfile::Analytic {
             if options.width == 0
@@ -6660,8 +6662,7 @@ impl Engine {
         }
         if options.pixel_preview.is_some() {
             let plan = crate::preview::plan(options)?;
-            let source = self.render_linear(&plan.source)?;
-            return Ok(crate::preview::resample_linear(&source, &plan));
+            return crate::preview::render_linear(self, options, &plan);
         }
         if options.width == 0
             || options.height == 0
