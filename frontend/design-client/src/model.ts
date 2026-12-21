@@ -706,6 +706,8 @@ export type DesignNode = {
   arc?: EllipseArc
   cornerRadius?: number
   constrainProportions?: boolean
+  /** Target width/height pair retained by the design kernel. */
+  targetAspectRatio?: [number, number]
   booleanOperation?: 'union' | 'subtract' | 'intersect' | 'exclude' | 'compoundNonzero' | 'compoundEvenodd'
   bindings?: Record<string, string>
   styleRefs?: Record<string, string>
