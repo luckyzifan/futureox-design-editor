@@ -2,7 +2,8 @@
 //! A span is still geometric coverage. No paint or per-pixel bitmap is stored.
 use super::{GpuPath, GpuScene, source_filter::SourceFilter};
 use crate::fidelity::SAMPLE_OFFSETS;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use rustc_hash::{FxHashMap, FxHasher};
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 
 fn address(f: f32) -> Option<usize> {
@@ -158,7 +159,7 @@ pub(super) fn pack(scene: &mut GpuScene) -> Result<(), String> {
     }
     let mut packed: Vec<f32> = Vec::new();
     let mut locations = Locations::new();
-    let mut buckets: HashMap<u64, Vec<Location>> = HashMap::new();
+    let mut buckets: FxHashMap<u64, Vec<Location>> = FxHashMap::default();
     let mut any = false;
     for (first, count) in ranges {
         crate::render_cancellation::checkpoint()?;
@@ -170,7 +171,7 @@ pub(super) fn pack(scene: &mut GpuScene) -> Result<(), String> {
         any |= replacement.is_some();
         let words = replacement.as_deref().unwrap_or(original);
         let hash = replacement.as_ref().map(|_| {
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            let mut hash = FxHasher::default();
             words.len().hash(&mut hash);
             for word in words {
                 word.to_bits().hash(&mut hash);

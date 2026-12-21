@@ -701,6 +701,7 @@ private queuedNativeInteractionPresentation = false
   private exactMotionModule?: GPUShaderModule
   private requiresExactBoxFilters = false
   private modePipelines = new Map<number, GPURenderPipeline>()
+  private basePipelineLayout?: GPUPipelineLayout
   // Constant variants of the same fragment program. Byte compositing on
   // filtered canvases repeatedly shades large textures with these modes.
   private static readonly byteDisplayModes = new Set([0, 2, 3, 12, 25, 28, 29, 35])
@@ -1949,7 +1950,6 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       ? this.modePipelines.get(mode) ?? this.paintPipeline : this.paintPipeline
   }
   private async prepareModes(modes:Set<number>){
-    const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
     const pending: string[] = []
     for (const mode of modes) {
       if (this.modePipelines.has(mode)) continue
@@ -1965,7 +1965,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const device = this.device
       const pipelineLayout = useHardwareLinearResample
         ? device.createPipelineLayout({ bindGroupLayouts: [this.interactiveShaders.ensureHardwareLinearBinding(device, this.dynamicUniformBindings).layout] })
-        : layout
+        : (this.basePipelineLayout ??= device.createPipelineLayout({ bindGroupLayouts: [this.layout] }))
       const pipeline = await device.createRenderPipelineAsync({ layout: pipelineLayout,
         vertex: { module, entryPoint: 'quad' },
         fragment: { ...(module === this.compositorModule
@@ -1978,6 +1978,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       this.modePipelines.set(mode, pipeline)
       })
     }
+    if (!pending.length) return
     await this.pipelines.prepare(pending)
   }
   private async prepareCanvasSpatialBlur(modes: Set<number>) {

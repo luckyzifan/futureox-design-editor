@@ -9,7 +9,7 @@ function stableConstraints(scene: GpuScene, document: DesignDocument, id: string
   const constraints = document.nodes[id]?.constraints
   if (!constraints) return true
   const parentId = parents.get(id)
-  if (!parentId) return scene.roots.includes(id)
+  if (!parentId) return sceneIndex(scene).roots.has(id)
   const parent = document.nodes[parentId], compiled = scene.nodes[parentId]
   return !!parent && !!compiled && (constraints.referenceWidth ?? parent.width) === parent.width &&
     (constraints.referenceHeight ?? parent.height) === parent.height &&
@@ -17,7 +17,7 @@ function stableConstraints(scene: GpuScene, document: DesignDocument, id: string
 }
 
 export function preparePreviewSelection(scene: GpuScene, ids: readonly string[]): GpuScene {
-  const parents = sceneIndex(scene).parents, changed = new Set<string>()
+  const index = sceneIndex(scene), parents = index.parents, changed = new Set<string>()
   for (const id of ids) {
     let parent = parents.get(id)
     while (parent) { changed.add(parent); parent = parents.get(parent) }
@@ -40,8 +40,8 @@ export function stableAncestorEffects(node: DesignDocument['nodes'][string]) {
 export function previewTranslationDelta(scene: GpuScene, id: string, transform: Matrix): [number, number] | null {
   const node = scene.nodes[id]
   if (!node) return null
-  const parentId = sceneIndex(scene).parents.get(id), parent = parentId ? scene.nodes[parentId] : undefined
-  if (!parent && !scene.roots.includes(id)) return null
+  const index = sceneIndex(scene), parentId = index.parents.get(id), parent = parentId ? scene.nodes[parentId] : undefined
+  if (!parent && !index.roots.has(id)) return null
   const m = parent?.matrix || [scene.view.zoom, 0, 0, scene.view.zoom, scene.view.x, scene.view.y]
   const delta: [number, number] = [m[0] * transform[4] + m[2] * transform[5] + m[4] - node.matrix[4],
     m[1] * transform[4] + m[3] * transform[5] + m[5] - node.matrix[5]]
@@ -61,7 +61,7 @@ export function translatePreviewScene(scene: GpuScene, before: DesignDocument, a
       Object.keys(after).some(k => k !== 'nodes' && !equalValue(after[k as keyof DesignDocument], before[k as keyof DesignDocument])) ||
       Object.values(scene.nodes).some(n => n.captureReplay || n.textureReplay || n.backdropOutputBox || n.shadowOutputBox || n.childrenInputBox || n.postCompositeBox)) return null
   const offsets = new Map<string, [number, number]>()
-  const parents = sceneIndex(scene).parents
+  const index = sceneIndex(scene), parents = index.parents
   const changed = new Set<string>(), affectedParents = new Set<string>(), nested = new Set<string>()
   for (const [id, n] of Object.entries(after.nodes)) {
     const previous = before.nodes[id]
@@ -76,7 +76,7 @@ export function translatePreviewScene(scene: GpuScene, before: DesignDocument, a
     const offset = previewTranslationDelta(scene, id, n.transform)
     if (!offset) return null
     changed.add(id)
-    if (!scene.roots.includes(id)) {
+    if (!index.roots.has(id)) {
       // Nested motion must rebuild ancestor compositions, not move a cached
       // ancestor image. Keep layout, mask and ancestor filter dependencies on
       // the full compiler path until their derived bounds can be certified.
@@ -97,7 +97,7 @@ export function translatePreviewScene(scene: GpuScene, before: DesignDocument, a
       const child = pending.pop()!, node = scene.nodes[child]
       if (!node) continue
       offsets.set(child, offset); pending.push(...node.children)
-      if (!scene.roots.includes(id)) nested.add(child)
+      if (!index.roots.has(id)) nested.add(child)
     }
   }
   if (!offsets.size) return scene

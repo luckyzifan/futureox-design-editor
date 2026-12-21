@@ -1227,7 +1227,7 @@ pub(crate) fn displaced_child_permutation_ids(a: &[String], b: &[String]) -> Opt
     if a.len() != b.len() || a.len() < 2 {
         return None;
     }
-    let mut pos_in_b = std::collections::HashMap::with_capacity(b.len());
+    let mut pos_in_b = rustc_hash::FxHashMap::with_capacity_and_hasher(b.len(), Default::default());
     for (i, id) in b.iter().enumerate() {
         pos_in_b.insert(id.as_str(), i);
     }

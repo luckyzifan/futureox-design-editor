@@ -104,7 +104,7 @@ pub struct Writer<'a> {
     out: Vec<u8>,
     strings: Vec<&'a str>,
     string_table_bytes: usize,
-    index: std::collections::HashMap<&'a str, u32>,
+    index: std::collections::HashMap<&'a str, u32, foldhash::quality::RandomState>,
 }
 
 impl Default for Writer<'_> {
@@ -119,7 +119,7 @@ impl<'a> Writer<'a> {
             out: Vec::new(),
             strings: Vec::new(),
             string_table_bytes: 0,
-            index: std::collections::HashMap::new(),
+            index: std::collections::HashMap::with_hasher(foldhash::quality::RandomState::default()),
         }
     }
 
@@ -128,7 +128,7 @@ impl<'a> Writer<'a> {
             out: Vec::with_capacity(body_bytes),
             strings: Vec::with_capacity(unique_strings),
             string_table_bytes: 0,
-            index: std::collections::HashMap::with_capacity(unique_strings),
+            index: std::collections::HashMap::with_capacity_and_hasher(unique_strings, foldhash::quality::RandomState::default()),
         }
     }
 

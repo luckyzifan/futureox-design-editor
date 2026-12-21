@@ -213,7 +213,7 @@ pub fn f32_straight_rgba8(values: &[f32]) -> Option<Vec<u8>> {
     if values.is_empty() {
         return Some(Vec::new());
     }
-    #[cfg(all(not(target_arch = "wasm32"), target_arch = "aarch64"))]
+    #[cfg(not(target_arch = "wasm32"))]
     {
         let mut out: Vec<u8> = Vec::with_capacity(values.len());
         // SAFETY: `values` has `values.len()` readable floats and `out` has
@@ -231,7 +231,7 @@ pub fn f32_straight_rgba8(values: &[f32]) -> Option<Vec<u8>> {
         }
         Some(out)
     }
-    #[cfg(not(all(not(target_arch = "wasm32"), target_arch = "aarch64")))]
+    #[cfg(target_arch = "wasm32")]
     {
         scalar_f32_straight_rgba8(values)
     }

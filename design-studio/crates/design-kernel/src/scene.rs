@@ -3121,7 +3121,7 @@ impl Document {
     ) -> Result<(), String> {
         let declared_encoded_srgb = self.declared_encoded_srgb();
         let assets = self.design_system.as_ref().map(|s| &s.raster_assets);
-        let mut seen_valid_uris: HashSet<&str> = HashSet::new();
+        let mut seen_valid_uris: HashSet<&str, foldhash::quality::RandomState> = HashSet::with_hasher(Default::default());
         if validate_assets && let Some(assets) = assets {
             for (id, value) in assets {
                 let Some(key) = id.strip_prefix("fd-raster:") else {

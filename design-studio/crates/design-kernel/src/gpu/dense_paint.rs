@@ -8,8 +8,9 @@ use crate::{
     paint::GradientCoordinates,
     render_cancellation,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 const MAX_TEXELS: usize = 768 * 1024;
 const MAX_LAYERS: usize = 192;
@@ -106,7 +107,8 @@ fn brush(
         if !matches!(
             paint.kind.as_str(),
             "linear" | "radial" | "angular" | "diamond"
-        ) || paint.color_interpolation.is_some() || paint.stops.is_empty()
+        ) || paint.color_interpolation.is_some()
+            || paint.stops.is_empty()
             || paint.stops.len() > 32
         {
             return None;
@@ -221,7 +223,7 @@ fn count(
     n: &GpuNode,
     depth: usize,
     root_effect: bool,
-    memo: &mut HashMap<String, Option<usize>>,
+    memo: &mut FxHashMap<String, Option<usize>>,
 ) -> Option<usize> {
     if depth >= MAX_DEPTH {
         return None;
@@ -317,13 +319,13 @@ pub(super) fn compile(scene: &mut GpuScene) -> Result<(), String> {
     };
     let mut nodes = BTreeMap::new();
     let mut sources = BTreeMap::new();
-    let mut memo = HashMap::new();
+    let mut memo = FxHashMap::default();
     let mut pending = scene.roots.clone();
     pending.reverse();
-    let mut seen = HashMap::new();
+    let mut seen = FxHashSet::default();
     while let Some(id) = pending.pop() {
         render_cancellation::checkpoint()?;
-        if seen.insert(id.clone(), ()).is_some() {
+        if !seen.insert(id.clone()) {
             continue;
         }
         let Some(n) = scene.nodes.get(&id) else {

@@ -96,6 +96,7 @@ import { frameEdgeDisplayLocal, sketchFrameDistance, sketchFrameEdges, sketchNes
 import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, Palette, Crosshair } from 'lucide-react'
 import type { Editor } from './engine'
+import { useEditorPanelSlice } from './editor-selectors'
 import { VectorBrushPanel } from './VectorBrushPanel'
 import {
   MAX_SHAPE_POINTS,
@@ -171,8 +172,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const [presetFrameId, setPresetFrameId] = useState<string | null>(null)
   const [blurToOpen, setBlurToOpen] = useState<string | null>(null)
   const [spatialOpen, setSpatialOpen] = useState<SpatialKind | null>(null)
-  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot),
-    ids = s.selection,
+  const s = useEditorPanelSlice(editor, panel => ({
+    doc: panel.doc, page: panel.page, selection: panel.selection, tool: panel.tool, busy: panel.busy,
+    snap: panel.snap, pencil: panel.pencil, grid: panel.grid, frameCrop: panel.frameCrop,
+  }))
+  const ids = s.selection,
     n = s.doc.nodes[ids[0]]
   const activeNodeId = ids.length === 1 ? ids[0] : undefined
   const liveText = useSyncExternalStore(editor.subscribeLiveRotation, () => {

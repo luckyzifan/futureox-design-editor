@@ -11,6 +11,7 @@ import { CanvasGuides } from './CanvasGuides'
 import { CanvasLayoutHandles } from './CanvasLayoutHandles'
 import { CanvasSmartSelection } from './CanvasSmartSelection'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
+import { Inspector } from './Inspector'
 import { interfacePreference } from './interface-preference'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -223,6 +224,27 @@ describe('editor-selectors', () => {
       editor.addPage()
     })
     expect(host.querySelectorAll('.page-row').length).toBe(2)
+  })
+
+  test('Inspector ignores hover and toast writes while following selection and document updates', () => {
+    const { editor, a } = sampleEditor()
+    let commits = 0
+    const { host } = mount(
+      <Profiler id="inspector" onRender={() => { commits++ }}>
+        <Inspector editor={editor} />
+      </Profiler>,
+    )
+    const afterMount = commits
+    act(() => {
+      for (let i = 0; i < 8; i++) editor.set({ hover: i % 2 === 0 ? a.id : null, hoverSource: 'canvas' })
+      editor.notify('已保存')
+    })
+    expect(commits).toBe(afterMount)
+
+    act(() => { editor.select([a.id]) })
+    expect(host.textContent).toContain('矩形')
+    act(() => { editor.update([a.id], { opacity: 0.5 }, '修改透明度') })
+    expect(commits).toBeGreaterThan(afterMount)
   })
 
   test('SelectionColorsPanel updates when selection or colors change while skipping hover/toast re-renders', () => {
