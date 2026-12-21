@@ -109,6 +109,8 @@ function pageProxy(id) {
     get documentColorProfile() { return readDocumentColorProfile() },
     set documentColorProfile(value) { rejectDocumentColorProfileWrite() },
     get children() { return pageRecord(id).childIds.map(wrap) },
+    // Local pages already reside in the document; validate the page without switching it.
+    loadAsync: async function () { pageRecord(id) },
     get selection() {
       const doc = readDocument()
       return doc.currentPageId === id ? doc.selection.map(wrap) : []

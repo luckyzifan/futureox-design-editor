@@ -193,7 +193,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.children` | supported | Direct children in paint order. |
 | `FrameNode.numberOfFixedChildren` | partial | Reads the topmost consecutive direct children with an explicit fixed-scroll marker retained by FIG import on a scrolling frame. Defaults to zero. Setting the property is unavailable. |
 | `SceneNode.appendChild` | supported | Preserves world position. |
-| `SceneNode.insertChild` | supported | Index is the final sibling index. |
+| `SceneNode.insertChild` | supported | Index addresses the current sibling list; the end position appends and only out-of-range indexes throw. |
 | `SceneNode.remove` | supported | Deletes the subtree. |
 | `SceneNode.clone` | partial | Clones the node graph in the same parent at the exact source coordinates and name, leaving the selection unchanged. A ComponentNode clone stays an independent COMPONENT definition instead of becoming a linked instance; an InstanceNode clone stays linked to its main component. The Sketch adapter keeps editor duplicate semantics for Layer.duplicate(). |
 | `SceneNode.findAll` | partial | Walks at most 10,000 nodes by default (host-narrowable via `limits.findNodes`) and throws a structured `plugin_limit` error on overflow. |

@@ -68,7 +68,8 @@ import {
   pluginDataExtension, type PluginDataScope, type PluginDataStore, type StoredFigmaLayoutGrid,
 } from './plugin-data'
 import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
-import { appendPluginMoveOps, appendPluginRemoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
+import { appendPluginRemoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
+import { appendInsertChildMove, createFigmaChildOrder, validateQueuedInsertChild } from './figma-insert-child'
 import { figmaPluginCloneExtension, runPluginCloneOp } from './figma-clone'
 import { availableFontEntries } from './figma-font-catalog'
 import { replaceTextStyleFont, stripRunFontOverrides, textNodeFontName } from './figma-text-fonts'
@@ -93,7 +94,7 @@ type Command =
   | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textStyleChanged?: boolean; textRuns: TextRun[] }
   | ({ type: 'vectorNetwork'; id: string } & FittedVectorNetwork)
   | { type: 'remove'; id: string }
-  | { type: 'move'; id: string; parentId: string; index?: number }
+  | { type: 'move'; id: string; parentId: string; index?: number; indexMode?: 'final' }
   | { type: 'selection'; ids: string[]; pageId?: string }
   | { type: 'setPage'; id: string }
   | { type: 'createPage'; id: string; name?: string; makeCurrent: boolean }
@@ -1086,6 +1087,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const ops: AutomationOp[] = []
     const synthetic = new Map<string, Working>()
     const parentById = collectParents(editor.authoredDocument)
+    const childOrder = createFigmaChildOrder(editor.authoredDocument, id => synthetic.has(id))
     const groupRemaining = new Map<string, Set<string>>()
     const kindOf = (nodeId: string): Kind | undefined => synthetic.get(nodeId)?.kind ?? editor.authoredDocument.nodes[nodeId]?.kind
     const parentLayoutModeOf = (nodeId: string): AutoLayout['mode'] | null => {
@@ -1105,7 +1107,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         parentById.set(command.id, page)
         const patch = compileAssignments(working, listAssignments, command.id, parentLayoutModeOf(command.id))
         if (command.kind === 'vector') patch.network = { vertices: [], edges: [], fillRule: 'nonzero' }
-        synthetic.set(command.id, working)
+        synthetic.set(command.id, working); childOrder.create(command.id, page)
         ops.push({
           method: 'node.create',
           params: { id: command.id, kind: command.kind, parentId: page, x: working.transform[4], y: working.transform[5], width: working.width, height: working.height, ...(Object.keys(patch).length ? { patch } : {}) },
@@ -1118,12 +1120,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         section.transform = translate(box.x, box.y)
         section.width = box.width
         section.height = box.height
-        synthetic.set(id, section)
+        synthetic.set(id, section); childOrder.create(id, parentId)
         ops.push({ method: 'node.create', params: { id, kind: 'section', parentId, ...box, patch: { name } } })
         if (childTransforms.size) {
           ops.push({ method: 'node.move', params: { ids: [...childTransforms.keys()], parentId: id, preserveWorld: true } })
           for (const [childId, transform] of childTransforms) {
-            parentById.set(childId, id)
+            childOrder.move(childId, parentById.get(childId), id, undefined); parentById.set(childId, id)
             const working = synthetic.get(childId) ?? fromDocument(childId)
             working.transform = [...transform] as Matrix
             synthetic.set(childId, working)
@@ -1178,8 +1180,19 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           Object.assign(patch, { transform: working.transform, width: working.width, height: working.height })
         }
         ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
-      } else if (command.type === 'remove') appendPluginRemoveOps(ops, editor.authoredDocument, parentById, groupRemaining, command.id, kindOf)
-      else if (command.type === 'move') appendPluginMoveOps(ops, editor.authoredDocument, parentById, groupRemaining, command, kindOf)
+      } else if (command.type === 'remove') {
+        const owners = new Map<string, string>()
+        for (let cur: string | undefined = command.id; cur; cur = parentById.get(cur)) {
+          const owner = parentById.get(cur)
+          if (owner) owners.set(cur, owner)
+        }
+        const deleteStart = ops.length
+        appendPluginRemoveOps(ops, editor.authoredDocument, parentById, groupRemaining, command.id, kindOf)
+        for (let i = deleteStart; i < ops.length; i++) {
+          const ids = ops[i].method === 'node.delete' ? (ops[i].params?.ids as string[] | undefined) : undefined
+          if (ids) for (const deletedId of ids) childOrder.remove(deletedId, owners.get(deletedId))
+        }
+      } else if (command.type === 'move') appendInsertChildMove(ops, editor.authoredDocument, parentById, groupRemaining, command, kindOf, childOrder)
       else if (command.type === 'selection') {
         if (command.pageId && command.pageId !== page) selections.set(command.pageId, [...command.ids])
         else ops.push({ method: 'selection.set', params: { ids: command.ids } })
@@ -1195,7 +1208,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       else if (command.type === 'createPage') {
         ops.push({ method: 'page.create', params: { id: command.id, ...(command.name ? { name: command.name } : {}), makeCurrent: command.makeCurrent } })
-        if (command.makeCurrent) page = command.id
+        childOrder.createEmpty(command.id); if (command.makeCurrent) page = command.id
       } else if (command.type === 'renamePage') ops.push({ method: 'page.update', params: { id: command.id, patch: { name: command.name } } })
       else if (command.type === 'reorderPage') ops.push({ method: 'page.reorder', params: { id: command.id, index: command.index } })
       else if (command.type === 'styleCreate') ops.push({ method: 'style.create', params: { id: command.id, name: command.name, kind: command.kind, value: command.value, ...(command.strokes ? { strokes: command.strokes } : {}) } })
@@ -2503,7 +2516,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         let index = targetIndex(position)
         if (index === position.current) return null
-        const command: Command = { type: 'move', id, parentId: position.parentId, index }
+        const command: Command = { type: 'move', id, parentId: position.parentId, index, indexMode: 'final' }
         const validateMove = () => {
           // Only the layer’s existing parent is used. The native insertion
           // index is the final slot and preserveWorld:false keeps local geometry.
@@ -2707,10 +2720,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'move') {
         ensureRoom()
-        const index = body.index
-        if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || index < 0))
-          throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
-        commands.push({ type: 'move', id: shortText(body.id, 'id', 80), parentId: shortText(body.parentId, 'parentId', 80), ...(index === undefined ? {} : { index }) })
+        const id = shortText(body.id, 'id', 80), parentId = shortText(body.parentId, 'parentId', 80)
+        const index = validateQueuedInsertChild(editor.authoredDocument, commands, editor.state.page, id, parentId, body.index)
+        commands.push({ type: 'move', id, parentId, ...(index === undefined ? {} : { index }) })
         markCommandsDirty()
         return null
       }
