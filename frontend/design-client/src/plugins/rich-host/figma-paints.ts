@@ -19,8 +19,10 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>, colorSpace: 
   const visible = fill.visible === undefined ? true : boolean(fill.visible, 'fill.visible')
   const opacity = fill.opacity === undefined ? 1 : finite(fill.opacity, 'fill.opacity', 0, 1)
   const rawBlend = fill.blendMode === undefined ? 'NORMAL' : fill.blendMode
-  const blend = typeof rawBlend === 'string' && Object.hasOwn(FIGMA_TO_BLEND, rawBlend)
+  const mappedBlend = typeof rawBlend === 'string' && Object.hasOwn(FIGMA_TO_BLEND, rawBlend)
     ? FIGMA_TO_BLEND[rawBlend] : undefined
+  // Figma allows PASS_THROUGH on paints (e.g. backgrounds/fills), which composites like normal paint.
+  const blend = mappedBlend === 'pass-through' ? 'normal' : mappedBlend
   if (!blendModes.includes(blend as Paint['blend']))
     throw new PluginApiError('invalid_value', 'fill.blendMode must name a supported paint blend mode')
   if (type === 'SOLID') {

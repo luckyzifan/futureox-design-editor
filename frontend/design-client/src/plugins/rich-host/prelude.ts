@@ -323,6 +323,12 @@ function wrap(id) {
         const snap = read(id)
         return Object.prototype.hasOwnProperty.call(snap, key)
       }
+      if (key === 'expanded') {
+        return Boolean(CONTAINER_TYPES[read(id).type])
+      }
+      if (key === 'horizontalPadding' || key === 'verticalPadding') {
+        return Boolean(CLIPS_TYPES[read(id).type])
+      }
       if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
         return Boolean(CONTAINER_TYPES[read(id).type])
       }
@@ -531,6 +537,8 @@ function wrap(id) {
       if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
       if (prop === 'backgrounds' && Array.isArray(snap.backgrounds)) return exposeNodePaints(snap.backgrounds)
       if (prop === 'exportSettings' && Array.isArray(snap.exportSettings)) return cloneExportSettings(snap.exportSettings)
+      if (prop === 'expanded') return CONTAINER_TYPES[snap.type] ? Boolean(snap.expanded) : undefined
+      if (prop === 'horizontalPadding' || prop === 'verticalPadding') return CLIPS_TYPES[snap.type] ? snap[prop] : undefined
       if (prop === 'layoutGrids' && Array.isArray(snap.layoutGrids)) return gridAutoCount(snap.layoutGrids, 0, Infinity)
       if (Object.prototype.hasOwnProperty.call(snap, prop)) return (prop === 'isMask' || prop === 'maskType') && !BLEND_TYPES[snap.type] ? undefined : snap[prop]
       return undefined
@@ -543,6 +551,14 @@ function wrap(id) {
       }
       if (prop === 'vectorPaths') {
         host('writeVectorPaths', { id: target.id, paths: value })
+        return true
+      }
+      if (prop === 'exportSettings') {
+        host('setExportSettings', { id: target.id, exportSettings: value })
+        return true
+      }
+      if (prop === 'expanded') {
+        host('setExpanded', { id: target.id, expanded: value })
         return true
       }
       if (prop === 'backgrounds') {

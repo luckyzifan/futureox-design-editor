@@ -282,10 +282,17 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     let byLayout: LayerDisclosures['byLayout'] | undefined
     if (saved && saved.document === s.doc.id && saved.session === renderSession) byLayout = saved.byLayout
     else if (restoreDocument && saved?.document !== s.doc.id) byLayout = saved?.documents?.get(s.doc.id)
+    const base = byLayout ? pruneDisclosures(s.doc, byLayout) : emptyDisclosures()
+    const figmaEditor = editor.layerDisclosureOverrides('figma')
+    const sketchEditor = editor.layerDisclosureOverrides('sketch')
+    const merged: LayerDisclosures['byLayout'] = {
+      figma: figmaEditor.size ? new Map([...base.figma, ...figmaEditor]) : base.figma,
+      sketch: sketchEditor.size ? new Map([...base.sketch, ...sketchEditor]) : base.sketch,
+    }
     return {
       session: renderSession,
       document: s.doc.id,
-      byLayout: byLayout ? pruneDisclosures(s.doc, byLayout) : emptyDisclosures(),
+      byLayout: merged,
     }
   }
   const [disclosureState, setDisclosureState] = useState<DisclosureState>(() => readDisclosure())
@@ -299,6 +306,22 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       return next === owner.byLayout ? owner : { ...owner, byLayout: next }
     })
   }
+  useEffect(() => editor.subscribeLayerDisclosures(() => {
+    const figmaOverrides = editor.layerDisclosureOverrides('figma')
+    const sketchOverrides = editor.layerDisclosureOverrides('sketch')
+    setDisclosureState(current => {
+      const owner = current.document === s.doc.id && current.session === renderSession
+        ? current
+        : readDisclosure(current.document !== s.doc.id)
+      const sameMap = (a: ReadonlyMap<string, boolean>, b: ReadonlyMap<string, boolean>) => {
+        if (a.size !== b.size) return false
+        for (const [k, v] of a) if (b.get(k) !== v) return false
+        return true
+      }
+      if (sameMap(owner.byLayout.figma, figmaOverrides) && sameMap(owner.byLayout.sketch, sketchOverrides)) return owner
+      return { ...owner, byLayout: { figma: figmaOverrides, sketch: sketchOverrides } }
+    })
+  }), [editor, renderSession, s.doc.id])
   const [search, setSearch] = useState(''),
     [typeFilters, setTypeFilters] = useState<ReadonlySet<SketchLayerFilter>>(() => new Set()),
     [scroll, setScroll] = useState(0),
@@ -674,6 +697,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     setDisclosureState(current => current.document === s.doc.id && current.session === renderSession
       ? current : readDisclosure(current.document !== s.doc.id))
   }, [editor, renderSession, s.doc.id])
+  useEffect(() => {
+    if (disclosureState.document !== s.doc.id || disclosureState.session !== renderSession) return
+    editor.syncLayerDisclosures(disclosureState.byLayout)
+  }, [editor, disclosureState, renderSession, s.doc.id])
   useEffect(() => {
     if (!rememberDisclosures) return
     if (disclosureState.document !== s.doc.id || disclosureState.session !== renderSession) return

@@ -426,7 +426,7 @@ describe('Figma plugin compatibility regressions (#4349, #4348, #4345, #4341, #4
     }
   })
 
-  it('#4328 exposes read-only representable layer exportSettings and omits unsupported local formats', async () => {
+  it('#4328 exposes representable layer exportSettings, clones reads defensively, omits local-only formats, and rejects unsupported formats on write', async () => {
     const doc = blank('Export presets')
     doc.schemaVersion = 10
     const marked = node('rectangle', 0, 0, 40, 40)
@@ -456,7 +456,7 @@ describe('Figma plugin compatibility regressions (#4349, #4348, #4345, #4341, #4
       firstRead.push({ format: 'PNG' })
       const secondRead = m.exportSettings
       let writeRejected = null
-      try { m.exportSettings = [] } catch (e) { writeRejected = e.message }
+      try { m.exportSettings = [{ format: 'JSON_REST_V1' }] } catch (e) { writeRejected = e.message }
       figma.ui.postMessage({
         hasMarked: 'exportSettings' in m,
         hasPlain: 'exportSettings' in p,
