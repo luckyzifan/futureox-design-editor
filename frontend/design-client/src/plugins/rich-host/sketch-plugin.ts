@@ -1970,6 +1970,21 @@ function __createSketchRuntime(figma) {
         if (!p || p.type === 'DOCUMENT') return null
         return legacyLayer(p)
       },
+      // Legacy Sketch children() visits all descendants; layers() stays shallow.
+      children: function () {
+        const pending = obj.layers().reverse()
+        const seen = new Set([obj])
+        const descendants = []
+        while (pending.length) {
+          const layer = pending.pop()
+          if (seen.has(layer)) continue
+          seen.add(layer)
+          descendants.push(layer)
+          const nested = layer.layers()
+          for (let i = nested.length - 1; i >= 0; i--) pending.push(nested[i])
+        }
+        return legacyList(descendants)
+      },
       layers: function () {
         if (!virtualChildOrder.has(node.id)) {
           return legacyList((Array.isArray(node.children) ? node.children : []).map(legacyLayer))
