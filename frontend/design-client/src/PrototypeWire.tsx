@@ -12,6 +12,7 @@ import type { DesignDocument, Point } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { prototypeArrowPoints } from './canvas-navigation'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
+import { editablePrototypeWireInteractions } from './prototype'
 
 export function PrototypeFlowBadges({ document, page, entries, view, size, locale, onPreview }: {
   document: DesignDocument; page: string; entries: readonly SceneEntry[]; view: CanvasCamera
@@ -184,8 +185,7 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
       return
     }
     editor.change('连接原型画框', draft => {
-      const prototype = draft.prototype ??= { interactions: {} }
-      const existingList = prototype.interactions[linkSourceId] ??= []
+      const existingList = editablePrototypeWireInteractions(draft, linkSourceId)
       const click = existingList.find(event => event.trigger === 'click' && !event.condition &&
         event.actions.some(act => act.kind === 'navigate'))
       const navigate = click?.actions.find(act => act.kind === 'navigate')
