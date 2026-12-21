@@ -8,6 +8,7 @@ import {
   clampMeshCoordinate,
   createMeshPreset,
   defaultMeshGradient,
+  MAX_MESH_AXIS,
   meshCssPreviewBackground,
   resizeMeshGradient,
   type MeshGradient,
@@ -339,7 +340,7 @@ export function MeshGradientEditor({
           label={tr('网格行数')}
           value={mesh.rows}
           min={2}
-          max={8}
+          max={MAX_MESH_AXIS}
           step={1}
           onChange={rows => {
             selectMeshIndex(0)
@@ -351,7 +352,7 @@ export function MeshGradientEditor({
           label={tr('网格列数')}
           value={mesh.columns}
           min={2}
-          max={8}
+          max={MAX_MESH_AXIS}
           step={1}
           onChange={columns => {
             selectMeshIndex(0)

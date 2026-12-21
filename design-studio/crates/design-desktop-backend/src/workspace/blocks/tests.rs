@@ -519,7 +519,7 @@ async fn exercise_backing(bytes: usize, force_limit: Option<usize>) {
                 .unwrap()["nodes"][node],
             doc["nodes"][node]
         );
-        let limit = force_limit.unwrap_or(crate::workspace::MAX_DELTA_HEAD_CACHE_BYTES);
+        let limit = force_limit.unwrap_or_else(crate::workspace::delta_head_cache_limit_bytes);
         if force_limit.is_some() {
             let slot = store.delta_head.lock().await.take(ID).unwrap();
             let (size, slot) = slot.fit(limit).await.unwrap();

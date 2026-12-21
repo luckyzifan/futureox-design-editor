@@ -519,32 +519,34 @@ fn rejected_document_faces_preserve_the_installed_face_set() {
     fonts.load(&abeezee).unwrap();
     // Platform fallbacks have their own face budget; document faces never
     // consume it and vice versa.
-    let mut original: Vec<_> = (0..MAX_PLATFORM_FONTS - 1)
+    let platform_limit = crate::capacity::platform_font_count_limit();
+    let host_limit = crate::capacity::host_font_count_limit();
+    let mut original: Vec<_> = (0..platform_limit - 1)
         .map(|variant| entry(variant, true))
         .collect();
-    original.push(entry(MAX_PLATFORM_FONTS - 1, false));
+    original.push(entry(platform_limit - 1, false));
     assert_eq!(
         fonts
             .install_local_fonts_json(&serde_json::Value::Array(original).to_string())
             .unwrap(),
-        MAX_PLATFORM_FONTS,
+        platform_limit,
     );
     // A full document payload rides on top of the retained platform set
     // without consuming its face slots.
-    let document: Vec<_> = (0..MAX_HOST_FONTS)
-        .map(|variant| entry(MAX_PLATFORM_FONTS + variant, false))
+    let document: Vec<_> = (0..host_limit)
+        .map(|variant| entry(platform_limit + variant, false))
         .collect();
     assert_eq!(
         fonts
             .install_local_fonts_json(&serde_json::Value::Array(document).to_string())
             .unwrap(),
-        MAX_PLATFORM_FONTS - 1 + MAX_HOST_FONTS,
+        platform_limit - 1 + host_limit,
     );
     let before = fonts.resources_stamp;
     // One document face beyond the document allowance rejects the whole
     // payload and restores the previous face set.
-    let oversized: Vec<_> = (0..=MAX_HOST_FONTS)
-        .map(|variant| entry(MAX_PLATFORM_FONTS + MAX_HOST_FONTS + variant, false))
+    let oversized: Vec<_> = (0..=host_limit)
+        .map(|variant| entry(platform_limit + host_limit + variant, false))
         .collect();
 
     assert!(
@@ -555,9 +557,9 @@ fn rejected_document_faces_preserve_the_installed_face_set() {
     assert_eq!(fonts.resources_stamp, before);
     assert_eq!(
         fonts.local.faces.len(),
-        MAX_PLATFORM_FONTS - 1 + MAX_HOST_FONTS
+        platform_limit - 1 + host_limit
     );
-    assert_eq!(fonts.local.platform_fallbacks.len(), MAX_PLATFORM_FONTS - 1);
+    assert_eq!(fonts.local.platform_fallbacks.len(), platform_limit - 1);
 }
 
 fn weighted_text_document(weight: f64) -> String {

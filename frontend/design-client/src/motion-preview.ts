@@ -1,7 +1,9 @@
+import { resourceLimits } from './resource-budget'
+
 export const MOTION_PREVIEW_FPS = 12
 export const MOTION_EXPORT_DEFAULT_FPS = 24
 export const MOTION_VIDEO_FPS_OPTIONS = [12, 24, 30, 60] as const
-export const MOTION_PREVIEW_MAX_FRAMES = 1800
+export const MOTION_PREVIEW_MAX_FRAMES = Math.max(1800, resourceLimits().maxFfmpegFrames * 6)
 export const MOTION_PREVIEW_MAX_MS = Math.floor((MOTION_PREVIEW_MAX_FRAMES / MOTION_PREVIEW_FPS) * 1000)
 export const MOTION_PREVIEW_WIDTH = 960
 export const MOTION_PREVIEW_HEIGHT = 540

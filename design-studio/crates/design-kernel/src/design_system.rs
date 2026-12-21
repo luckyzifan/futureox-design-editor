@@ -947,7 +947,7 @@ fn fill_stop_color_path(path: &str) -> bool {
     fill_idx.parse::<usize>().is_ok_and(|i| i < 16)
         && stop_idx
             .parse::<usize>()
-            .is_ok_and(|i| i < crate::scene::MAX_GRADIENT_STOPS)
+            .is_ok_and(|i| i < crate::capacity::gradient_stops_limit())
 }
 
 fn stroke_stop_color_path(path: &str) -> bool {
@@ -968,7 +968,7 @@ fn stroke_stop_color_path(path: &str) -> bool {
     stroke_idx.parse::<usize>().is_ok_and(|i| i < 16)
         && stop_idx
             .parse::<usize>()
-            .is_ok_and(|i| i < crate::scene::MAX_GRADIENT_STOPS)
+            .is_ok_and(|i| i < crate::capacity::gradient_stops_limit())
 }
 
 fn component_override_path(path: &str) -> bool {
@@ -1293,7 +1293,7 @@ fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), Strin
                 t.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) || t.inverse().is_err()
             })
             || !matches!(paint.fit.as_str(), "cover" | "contain" | "stretch")
-            || paint.stops.len() > crate::scene::MAX_GRADIENT_STOPS
+            || paint.stops.len() > crate::capacity::gradient_stops_limit()
             || !crate::blend::valid_mode(&paint.blend)
         {
             return Err("Invalid shared style stroke paint".into());
@@ -1557,7 +1557,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             "grid" => {
                 let grids: Vec<crate::scene::LayoutGrid> =
                     Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?;
-                if grids.len() > crate::scene::MAX_LAYOUT_GRIDS {
+                if grids.len() > crate::capacity::layout_grids_limit() {
                     return Err("Invalid shared style layout grid budget".into());
                 }
                 for grid in &grids {

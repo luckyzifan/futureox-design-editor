@@ -237,7 +237,7 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
         pruneArtifacts()
         const artifact=artifacts.get(params.artifactId)
         if (!artifact || artifact.owner!==payload.sessionId || artifact.kind!=='vector' || artifact.blob.type!=='image/svg+xml' || !artifact.format) throw bridgeError('ARTIFACT_NOT_FOUND','SVG artifact is unavailable or belongs to another session')
-        if (artifact.blob.size>48*1024*1024) throw bridgeError('ARTIFACT_LIMIT','SVG import exceeds 48 MiB')
+        if (artifact.blob.size>SVG_ARTIFACT_LIMITS.bytes) throw bridgeError('ARTIFACT_LIMIT',`SVG import exceeds ${Math.round(SVG_ARTIFACT_LIMITS.bytes/1024/1024)} MiB`)
         const bytes=await runAsync(async()=>new Uint8Array(await artifact.blob.arrayBuffer()))
         check()
         if(artifact.expires<=Date.now()||artifacts.get(params.artifactId)!==artifact)throw bridgeError('ARTIFACT_NOT_FOUND','SVG artifact expired during import')

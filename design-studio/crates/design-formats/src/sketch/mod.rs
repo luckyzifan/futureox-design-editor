@@ -47,8 +47,8 @@ pub use model::{
 pub use resize::{Frame, Size};
 pub use resize::{axis as resize_legacy_axis, pin_axis, pin_flexible_edge};
 pub use session::{
-    Applied, CommandEnvelope, HistoryStatus, MAX_HISTORY_BYTES, MAX_HISTORY_ENTRIES, Owner,
-    Session, SketchCommand,
+    Applied, CommandEnvelope, HistoryStatus, MAX_HISTORY_BYTES, MAX_HISTORY_ENTRIES,
+    max_history_bytes, max_history_entries, Owner, Session, SketchCommand,
 };
 
 use serde_json::Value;

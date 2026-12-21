@@ -5,6 +5,7 @@ import {
   appendCopiedPaintRow, copyPaintRow, duplicatePaintRow, hasCopiedPaintRow, movePaintRow,
   readCopiedPaintRow, removePaintRowById, resetPaintRowClipboard,
 } from './paint-row-clipboard'
+import { resourceLimits } from './resource-budget'
 
 beforeEach(() => resetPaintRowClipboard())
 function layer() {
@@ -59,16 +60,16 @@ test('duplicate inserts after the focused row and move reorders a single row', (
   expect(n.strokes).toHaveLength(2)
 })
 
-test('paste/duplicate respect the 16-row ceiling and the field clipboard', () => {
-  const n = layer()
-  n.fills = Array.from({ length: 16 }, (_, index) => paint(`#00000${index % 10}`))
+test('paste/duplicate respect the memory-derived row ceiling and the field clipboard', () => {
+  const n = layer(), fillLimit = resourceLimits().maxFillsPerLayer
+  n.fills = Array.from({ length: fillLimit }, (_, index) => paint(`#00000${index % 10}`))
   copyPaintRow('fills', n.fills[0])
   expect(appendCopiedPaintRow(n, 'fills')).toBeNull()
   expect(duplicatePaintRow(n, 'fills', 0)).toBeNull()
   copyPaintRow('strokes', n.strokes[0])
   expect(hasCopiedPaintRow('fills')).toBe(false)
   expect(appendCopiedPaintRow(n, 'fills')).toBeNull()
-  expect(n.fills).toHaveLength(16)
+  expect(n.fills).toHaveLength(fillLimit)
 })
 
 test('clipboard is app-local and never requires a document', () => {

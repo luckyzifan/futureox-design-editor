@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { DOCUMENT_BYTE_LIMIT } from './document-capacity.mjs'
+import { hostResourceLimits } from './resource-budget.mjs'
 import { realpath, stat } from 'node:fs/promises'
 
 export const APP_URL = 'design-app://app/index.html'
@@ -203,7 +204,7 @@ const englishMessages = {
   EACCES: 'The selected file could not be read due to file permissions. The current canvas has been preserved.',
   UNSUPPORTED_FORMAT: 'Unsupported file format. Choose a .fd, .sketch, .fig, .svg, .pdf, .json, or image file.',
   IMAGE_TOO_LARGE: 'The selected image exceeds the 8 MB import limit. The current canvas has been preserved.',
-  FONT_TOO_LARGE: 'The selected font file exceeds the 20 MB import limit. The document was not changed.',
+  FONT_TOO_LARGE: `The selected font file exceeds the ${Math.round(hostResourceLimits().maxDocumentFontBytes / 1024 / 1024)} MiB import limit. The document was not changed.`,
   IMPORT_COUNT_LIMIT: 'Too many files were selected. Choose fewer files and try again.',
   DOCUMENT_RESOURCE_LIMIT: 'This document needs more working memory than this session can safely admit. Stored bytes and the current canvas are preserved.',
   DOCUMENT_TOO_LARGE: 'This document exceeds the current working-memory allowance. Stored bytes and the current canvas are preserved.',
@@ -302,7 +303,7 @@ const zhMessages = {
   EACCES: '没有读取所选文件的权限，当前画布已保留。',
   UNSUPPORTED_FORMAT: '不支持此文件格式。请选择 .fd、.sketch、.fig、.svg、.pdf、.json 或图片文件。',
   IMAGE_TOO_LARGE: '所选图片超过 8 MB 导入限制，当前画布已保留。',
-  FONT_TOO_LARGE: '所选字体文件超过 20 MB 导入限制，未修改文档。',
+  FONT_TOO_LARGE: `所选字体文件超过 ${Math.round(hostResourceLimits().maxDocumentFontBytes / 1024 / 1024)} MiB 导入限制，未修改文档。`,
   IMPORT_COUNT_LIMIT: '一次选择的文件过多，请减少数量后重试。',
   DOCUMENT_RESOURCE_LIMIT: '此文档所需的工作内存超出当前会话可安全承载的范围。已保存内容与当前画布均已保留。',
   DOCUMENT_TOO_LARGE: '此文档超出当前工作内存上限。已保存内容与当前画布均已保留。',

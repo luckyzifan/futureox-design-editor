@@ -23,7 +23,7 @@ import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBu
 import { splitFamilyAndStyle } from './font-family-groups'
 import { FigmaFontPicker, FigmaFontStyleSelect, useHostLocalFonts, type ResolvedFontSelection } from './FigmaFontPicker'
 import { resolveListedFace } from './font-catalog'
-import { FONT_IMPORT_ACCEPT, installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
+import { FONT_IMPORT_ACCEPT, MAX_DOCUMENT_FONT_RESOURCES, installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
 import { pickedFilesToFiles } from './host-picked-files'
 import { desktopBridge } from './desktop'
 import { FontFaceOptions } from './FontFaceOptions'
@@ -411,7 +411,7 @@ export function TextStylePanel({
               ? `Imported ${batch.installedCount} font faces (${names}); skipped ${batch.skippedCap} over the 32-resource limit`
               : `Imported ${batch.installedCount} font faces (${names})`
             : batch.skippedCap > 0
-              ? `已批量导入 ${batch.installedCount} 款字体切面（${names}）；超出 32 项上限已跳过 ${batch.skippedCap} 款`
+              ? `已批量导入 ${batch.installedCount} 款字体切面（${names}）；超出 ${MAX_DOCUMENT_FONT_RESOURCES} 项上限已跳过 ${batch.skippedCap} 款`
               : `已批量导入 ${batch.installedCount} 款字体切面（${names}）`,
         )
       }

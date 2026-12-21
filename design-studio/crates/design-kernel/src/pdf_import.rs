@@ -25,16 +25,13 @@ use crate::color::ColorSettings;
 use crate::export::encode_rgba;
 use crate::font::{FontResource, Fonts, TextStyle};
 use crate::math::{Point, Transform};
-use crate::scene::{
-    Document, Edge, MAX_GRADIENT_STOPS, Network, Node, Page, Paint, Stop, Stroke, Vertex,
-};
+use crate::scene::{Document, Edge, Network, Node, Page, Paint, Stop, Stroke, Vertex};
 pub use futureox_design_formats::pdf::is_pdf_file;
 use futureox_design_formats::pdf::{Obj, PageSpec, Parser, PdfFile, PdfObject, SCENE_LIMIT};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 const MAX_PATH_COMMANDS: usize = 2_000_000;
-const MAX_NODES: u64 = 40_000;
 const MAX_GSTATE_DEPTH: usize = 256;
 const MAX_OPERANDS: usize = 65_536;
 const MAX_FORM_DEPTH: usize = 16;
@@ -44,10 +41,6 @@ const MAX_PAGE_ANNOTS: usize = 4096;
 const MAX_CLIP_STACK: usize = 64;
 const MAX_CMAP_ENTRIES: usize = 65_536;
 const MAX_CMAP_TOKENS: usize = 500_000;
-const MAX_EMBEDDED_FONT_BYTES: usize = 20 * 1024 * 1024;
-const MAX_TOTAL_EMBEDDED_FONT_BYTES: usize = 22 * 1024 * 1024;
-const MAX_EMBEDDED_FONTS: usize = 31;
-const MAX_DCT_BYTES: usize = 9 * 1024 * 1024;
 /// Scene networks admit 10,000 vertices / 20,000 edges; chunk with headroom.
 const MAX_NETWORK_VERTICES: usize = 8000;
 
@@ -1224,7 +1217,7 @@ struct Builder {
 
 impl Builder {
     fn fresh_id(&mut self) -> Result<String, String> {
-        if self.next_id >= MAX_NODES {
+        if self.next_id >= crate::capacity::pdf_import_node_limit() {
             return Err("pdf node budget exceeded".into());
         }
         self.next_id += 1;
@@ -1289,10 +1282,10 @@ impl Builder {
                 }
             }
             let mut font_id = None;
-            if raw.len() <= MAX_EMBEDDED_FONT_BYTES
+            if raw.len() <= crate::capacity::pdf_import_font_bytes_limit()
                 && self.embedded_font_bytes.saturating_add(raw.len())
-                    <= MAX_TOTAL_EMBEDDED_FONT_BYTES
-                && self.font_resources.len() < MAX_EMBEDDED_FONTS
+                    <= crate::capacity::pdf_import_total_font_bytes_limit()
+                && self.font_resources.len() < crate::capacity::pdf_import_font_limit()
             {
                 use base64::Engine;
                 self.next_font_id += 1;
@@ -3935,7 +3928,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 let Obj::Array(funcs) = self.file.resolve(&funcs_obj).ok()? else {
                     return None;
                 };
-                if funcs.is_empty() || funcs.len() > MAX_GRADIENT_STOPS {
+                if funcs.is_empty() || funcs.len() > crate::capacity::gradient_stops_limit() {
                     return None;
                 }
                 let bounds = dict
@@ -3989,7 +3982,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                         });
                     }
                 }
-                if stops.len() < 2 || stops.len() > MAX_GRADIENT_STOPS {
+                if stops.len() < 2 || stops.len() > crate::capacity::gradient_stops_limit() {
                     return None;
                 }
                 Some(stops)
@@ -4139,8 +4132,9 @@ impl<'a, 'f> Runner<'a, 'f> {
             stop.offset = ((stop.offset - sh_domain[0]) / dom_span).clamp(0., 1.);
         }
         stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-        if stops.len() > MAX_GRADIENT_STOPS {
-            stops.truncate(MAX_GRADIENT_STOPS);
+        let stop_limit = crate::capacity::gradient_stops_limit();
+        if stops.len() > stop_limit {
+            stops.truncate(stop_limit);
         }
         let prev_ctm = self.state.ctm;
         let subpaths = clip.subpaths;
@@ -4629,7 +4623,7 @@ impl<'a, 'f> Runner<'a, 'f> {
     /// `Ok(None)` when the validated raw JPEG can pass through untouched.
     fn validate_dct_jpeg(data: &[u8], need_rgba: bool) -> Result<Option<image::RgbaImage>, String> {
         use image::ImageDecoder;
-        if data.len() > MAX_DCT_BYTES || !data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        if data.len() > crate::capacity::pdf_import_dct_limit() || !data.starts_with(&[0xFF, 0xD8, 0xFF]) {
             return Err("Invalid DCTDecode JPEG payload".into());
         }
         if let Some(linear) = crate::image_color::decode_cmyk_icc_jpeg(

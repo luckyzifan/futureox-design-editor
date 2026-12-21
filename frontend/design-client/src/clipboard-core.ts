@@ -13,12 +13,14 @@ import {remapPrototypeClipIds} from './prototype-clip-remap'
 import {copyProperties,readProperties,pasteProperties,PROPERTY_PREFIX,type PropertyKind} from './property-clipboard'
 import {sanitizeDocumentColorsForUnmanaged} from './unmanaged-colors'
 import { utf8ByteLength } from './shared/encoding'
+import { resourceLimits } from './resource-budget'
 
-export const MAX_PACKET_BYTES=32*1024*1024
-export const MAX_PROPERTY_TARGETS=64
-export const MAX_NODE_ROOTS=64
+const clipboardLimits=resourceLimits()
+export const MAX_PACKET_BYTES=clipboardLimits.maxClipboardPacketBytes
+export const MAX_PROPERTY_TARGETS=clipboardLimits.maxPropertyTargets
+export const MAX_NODE_ROOTS=clipboardLimits.maxBatchPasteRoots
 const encodedBytes=(s:string)=>utf8ByteLength(s)
-function bounded(s:string){if(typeof s!=='string'||s.length>MAX_PACKET_BYTES||encodedBytes(s)>MAX_PACKET_BYTES)throw Error('Clipboard packet exceeds 32 MiB');return s}
+function bounded(s:string){if(typeof s!=='string'||s.length>MAX_PACKET_BYTES||encodedBytes(s)>MAX_PACKET_BYTES)throw Error(`Clipboard packet exceeds ${Math.round(MAX_PACKET_BYTES/1024/1024)} MiB`);return s}
 function keys(value:unknown,allowed:string[]){if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!allowed.includes(k)))throw Error('Unsupported clipboard fields')}
 function ids(value:unknown):asserts value is string[]{if(!Array.isArray(value)||!value.length||value.length>20000||value.some(v=>typeof v!=='string'||!v))throw Error('Explicit nonempty node IDs required')}
 /** Bound arbitrary JSON nesting before schema recursion, including unknown fields. */
@@ -175,7 +177,7 @@ export function serializeNodePacket(source:DesignDocument,nodeIds:string[]):stri
 export function parsePortablePacket(source:string){
   const packet=json(source);keys(packet,['format','version','document','roots','selection','placements'])
   if(packet.format!=='forma-nodes'||packet.version!==1)throw Error('Unsupported node packet')
-  ids(packet.roots);if(packet.roots.length>MAX_NODE_ROOTS)throw Error('Clipboard supports at most 64 roots')
+  ids(packet.roots);if(packet.roots.length>MAX_NODE_ROOTS)throw Error(`Clipboard supports at most ${MAX_NODE_ROOTS} roots`)
   if(new Set(packet.roots).size!==packet.roots.length)throw Error('Duplicate packet roots')
   const document=validateDocument(packet.document),roots=packet.roots as string[]
   for(const key of ['sourceSession','grant','owner'])if(Object.hasOwn(document,key))throw Error('Portable packet cannot carry capabilities')

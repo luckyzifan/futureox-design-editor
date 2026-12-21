@@ -6,7 +6,7 @@ import { blank, node } from '../model'
 import { initializePicking } from '../kernel/picking'
 import type { KernelOptions } from '../kernel/client'
 import { VectorEngine } from '../generated/design-kernel/design_kernel'
-import { captureRaster } from './raster'
+import { captureRaster, RASTER_LIMITS } from './raster'
 import { Editor } from '../engine'
 import { attachDesktopAutomation, type DesktopAutomationRequest, type DesktopAutomationTransport } from './bridge'
 import { OperationBackend } from '../../../design-mcp/src/operation-backend.mjs'
@@ -147,10 +147,16 @@ test('page and authored slice share exact bounds; oversized and foreign targets 
   expect(await dimensions((await captureRaster(doc, { pageId: page, sliceId: slice.id, scales: [3] }, new AbortController().signal)).assets[0].blob)).toEqual([37,29])
   expect(await dimensions((await captureRaster(doc, { pageId: page, padding: 0 }, new AbortController().signal)).assets[0].blob)).toEqual([24,24])
   const count = workers.length
-  frame.width = 2200; frame.height = 2200
-  await expect(captureRaster(doc, { pageId: page, nodeIds: [frame.id], scales: [1,2,3] }, new AbortController().signal)).rejects.toThrow('64 MP')
-  frame.width = 20000
-  await expect(captureRaster(doc, { pageId: page, nodeIds: [frame.id] }, new AbortController().signal)).rejects.toThrow('16384')
+  const pixelSide = Math.floor(Math.sqrt(RASTER_LIMITS.pixels)) + 1
+  frame.width = pixelSide; frame.height = pixelSide
+  await expect(captureRaster(doc, { pageId: page, nodeIds: [frame.id], scales: [1] }, new AbortController().signal)).rejects.toThrow(`${RASTER_LIMITS.pixels}`)
+  const batchScales = Array.from({ length: Math.min(8, RASTER_LIMITS.scales) }, (_, index) => 1 + index * 0.001)
+  const scaleSquares = batchScales.reduce((sum, scale) => sum + scale * scale, 0)
+  const batchSide = Math.ceil(Math.sqrt(RASTER_LIMITS.pixels / scaleSquares)) + 1
+  frame.width = batchSide; frame.height = batchSide
+  await expect(captureRaster(doc, { pageId: page, nodeIds: [frame.id], scales: batchScales }, new AbortController().signal)).rejects.toThrow(`${RASTER_LIMITS.pixels}`)
+  frame.width = RASTER_LIMITS.maxSide + 1
+  await expect(captureRaster(doc, { pageId: page, nodeIds: [frame.id] }, new AbortController().signal)).rejects.toThrow(`${RASTER_LIMITS.maxSide}`)
   await expect(captureRaster(doc, { pageId: 'foreign', sliceId: slice.id }, new AbortController().signal)).rejects.toThrow()
   expect(workers).toHaveLength(count)
 })

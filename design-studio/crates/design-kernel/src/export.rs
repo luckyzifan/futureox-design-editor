@@ -10,8 +10,8 @@ pub(crate) enum ExportPadding {
     Required(Rect),
 }
 
-pub const MAX_SIDE: u32 = 16384;
-pub const MAX_PIXELS: u64 = 64_000_000;
+pub fn max_side() -> u32 { crate::capacity::export_max_side() }
+pub fn max_pixels() -> u64 { crate::capacity::export_max_pixels() }
 
 pub(crate) fn analytic_png_tile_shape(output_width: u32) -> (u32, u32) {
     // One full-width row band shares the filter input and vector preparation
@@ -81,8 +81,8 @@ pub fn region_plan(bounds: ExportBounds, scale: f64) -> Result<RegionPlan, Strin
         }
     };
     let (width, height) = (pixels(bounds.width), pixels(bounds.height));
-    if width > f64::from(MAX_SIDE) || height > f64::from(MAX_SIDE) {
-        return Err("PNG export exceeds 16384 pixels per side or 64 million pixels".into());
+    if width > f64::from(max_side()) || height > f64::from(max_side()) {
+        return Err(format!("PNG export exceeds {} pixels per side or {} pixels", max_side(), max_pixels()));
     }
     let (width, height) = (width as u32, height as u32);
     validate_size(width, height)?;
@@ -1388,11 +1388,11 @@ pub(crate) fn checked_backdrop_padding(total: f64, density: f64) -> Result<i32, 
 pub fn validate_size(width: u32, height: u32) -> Result<(), String> {
     if width == 0
         || height == 0
-        || width > MAX_SIDE
-        || height > MAX_SIDE
-        || u64::from(width) * u64::from(height) > MAX_PIXELS
+        || width > max_side()
+        || height > max_side()
+        || u64::from(width) * u64::from(height) > max_pixels()
     {
-        return Err("PNG export exceeds 16384 pixels per side or 64 million pixels".into());
+        return Err(format!("PNG export exceeds {} pixels per side or {} pixels", max_side(), max_pixels()));
     }
     Ok(())
 }

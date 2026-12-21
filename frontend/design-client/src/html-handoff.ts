@@ -15,6 +15,7 @@ import {
   sanitizeHtmlZipName,
   type DesignCodeResult,
 } from './html-handoff-utils'
+import { resourceLimits } from './resource-budget'
 
 export {
   APPROXIMATE_HTML_NOTICE_EN,
@@ -34,7 +35,7 @@ export async function copyDesignHtml(
   doc: DesignDocument,
   options: CodeExportOptions = {},
 ): Promise<{ snippet: string; result: DesignCodeResult }> {
-  const result = exportDesignCode(doc, { maxNodes: 500, ...options })
+  const result = exportDesignCode(doc, { maxNodes: resourceLimits().maxHtmlExportNodes, ...options })
   const snippet = formatHtmlCssSnippet(result)
   await writeClipboardPlainText(snippet)
   return { snippet, result }
@@ -50,7 +51,7 @@ export async function exportDesignHtmlZip(
   displayName?: string
   revealToken?: string
 }> {
-  const result = exportDesignCode(doc, { maxNodes: 500, ...options })
+  const result = exportDesignCode(doc, { maxNodes: resourceLimits().maxHtmlExportNodes, ...options })
   const filename = sanitizeHtmlZipName(filenameBase)
   const bytes = codeExportZip(result)
   const desktop = desktopBridge()

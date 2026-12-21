@@ -4,6 +4,7 @@ import { validateDocument } from '../model'
 import type { DesignDocument, DesignNode, Paint } from '../model'
 import { AutomationError, type AutomationExtension } from './types'
 import { utf8ByteLength } from '../shared/encoding'
+import { resourceLimits } from '../resource-budget'
 
 export type DesignAutomationWarning = { code: string; message: string; nodeId?: string }
 export type ContextOptions = {
@@ -24,7 +25,7 @@ export type AssetReference = {
   paintIds: string[]
 }
 export type ContextEntry = { node: DesignNode; parentId: string | null; depth: number }
-export const CONTEXT_LIMITS = Object.freeze({ nodes: 500, depth: 64, text: 2048, items: 64, warnings: 128, graph: 100000 })
+export const CONTEXT_LIMITS = Object.freeze({ nodes: resourceLimits().maxHtmlExportNodes, depth: 64, text: 2048, items: 64, warnings: 128, graph: 100000 })
 
 export function boundedInteger(value: unknown, fallback: number, min: number, max: number, name: string): number {
   if (value === undefined) return fallback
@@ -37,7 +38,7 @@ export function contextOptions(params: Record<string, unknown>, pageId?: string)
   if (p !== undefined && (typeof p !== 'string' || p.length > 512)) throw new AutomationError('invalid_params', 'pageId must be a string')
   if (params.cursor !== undefined && (typeof params.cursor !== 'string' || params.cursor.length > 512)) throw new AutomationError('invalid_params', 'cursor must be a string')
   if (params.nodeIds !== undefined && (!Array.isArray(params.nodeIds) || params.nodeIds.length > CONTEXT_LIMITS.nodes ||
-    params.nodeIds.some(id => typeof id !== 'string' || id.length > 512))) throw new AutomationError('invalid_params', 'nodeIds must contain at most 500 string IDs')
+    params.nodeIds.some(id => typeof id !== 'string' || id.length > 512))) throw new AutomationError('invalid_params', `nodeIds must contain at most ${CONTEXT_LIMITS.nodes} string IDs`)
   return {
     pageId: p as string | undefined, nodeIds: params.nodeIds as string[] | undefined,
     cursor: params.cursor as string | undefined,
@@ -320,10 +321,10 @@ export function checkDesign(document: DesignDocument, options: ContextOptions = 
 }
 export const contextExtensions: AutomationExtension[] = [{
   name: 'design.check', description: 'Read-only self-inspection after edits. Reports structural validation plus native measured text ink and transformed child overflow as explicitly heuristic warnings. Page with context cursors; use preview.capture before fine edits.', mutates: false,
-  inputSchema: { type: 'object', properties: { pageId: { type: 'string' }, nodeIds: { type: 'array', items: { type: 'string' }, maxItems: 500 }, cursor: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 500 }, maxDepth: { type: 'integer', minimum: 0, maximum: 64 } }, additionalProperties: false },
+  inputSchema: { type: 'object', properties: { pageId: { type: 'string' }, nodeIds: { type: 'array', items: { type: 'string' }, maxItems: CONTEXT_LIMITS.nodes }, cursor: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: CONTEXT_LIMITS.nodes }, maxDepth: { type: 'integer', minimum: 0, maximum: 64 } }, additionalProperties: false },
   execute: (document, params, context) => checkDesign(document, contextOptions(params, context.pageId), context),
 }, {
   name: 'context.get', description: 'Bounded semantic node/layout/component/token/material context in stable child order. Cursors are bound to the editor revision, session and graph scope; changed documents require restarting pagination.', mutates: false,
-  inputSchema: { type: 'object', properties: { pageId: { type: 'string' }, nodeIds: { type: 'array', items: { type: 'string' }, maxItems: 500 }, cursor: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 500 }, maxDepth: { type: 'integer', minimum: 0, maximum: 64 } }, additionalProperties: false },
+  inputSchema: { type: 'object', properties: { pageId: { type: 'string' }, nodeIds: { type: 'array', items: { type: 'string' }, maxItems: CONTEXT_LIMITS.nodes }, cursor: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: CONTEXT_LIMITS.nodes }, maxDepth: { type: 'integer', minimum: 0, maximum: 64 } }, additionalProperties: false },
   execute: (document, params, context) => getDesignContext(document, contextOptions(params, context.pageId), context),
 }]

@@ -927,7 +927,7 @@ pub(crate) fn sketch_progressive_blur(
     size: Option<[f64; 2]>,
 ) -> std::result::Result<SketchProgressiveBlur, &'static str> {
     use crate::scene::{
-        BlurRampShape, BlurStop, GradientBlurParameters, MAX_BLUR_STOPS, SketchBlurRamp,
+        BlurRampShape, BlurStop, GradientBlurParameters, SketchBlurRamp,
     };
     if !sketch_progressive_enabled(blur) {
         return Ok(SketchProgressiveBlur::NotProgressive);
@@ -973,7 +973,7 @@ pub(crate) fn sketch_progressive_blur(
         .get("stops")
         .and_then(Value::as_array)
         .ok_or("progressive-blur-stops-missing")?;
-    if !(2..=MAX_BLUR_STOPS).contains(&stops.len()) {
+    if !(2..=crate::capacity::gradient_stops_limit()).contains(&stops.len()) {
         return Err("progressive-blur-stop-count-outside-model");
     }
     let mut indexed = Vec::with_capacity(stops.len());

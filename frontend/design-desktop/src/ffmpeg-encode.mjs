@@ -9,14 +9,16 @@ import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { hostResourceLimits } from './resource-budget.mjs'
 
+const hostLimits = hostResourceLimits()
 export const VIDEO_LIMITS = {
-  maxFrames: 1800,
-  sidecarMaxFrames: 300,
-  maxFrameBytes: 8 * 1024 * 1024,
-  maxTotalBytes: 256 * 1024 * 1024,
-  maxOutputBytes: 128 * 1024 * 1024,
-  maxAudioBytes: 16 * 1024 * 1024,
+  maxFrames: Math.max(1800, hostLimits.maxFfmpegFrames * 6),
+  sidecarMaxFrames: hostLimits.maxFfmpegFrames,
+  maxFrameBytes: Math.max(hostLimits.maxFfmpegFrameBytes, Math.floor(hostLimits.maxFfmpegOutputBytes / 8)),
+  maxTotalBytes: hostLimits.maxFfmpegOutputBytes,
+  maxOutputBytes: hostLimits.maxFfmpegOutputBytes,
+  maxAudioBytes: hostLimits.maxMotionAudioBytes,
   minFps: 1,
   maxFps: 60,
 }
@@ -30,8 +32,8 @@ const TRUSTED_STANDARD_FFMPEG_PATHS = {
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const run = promisify(execFile)
 const audioDemuxers = new Map([['aac', 'aac'], ['mpa', 'mp3'], ['mp3', 'mp3'], ['wav', 'wav']])
-const maxAudioSourceBytes = 6 * 1024 * 1024
-const maxDecodedWaveBytes = 600 * 48000 * 4 + 1024
+const maxAudioSourceBytes = hostLimits.maxMotionAudioBytes
+const maxDecodedWaveBytes = Math.min(hostLimits.maxDecodedAudioBytes, 600 * 48000 * 4 + 1024)
 
 function isAdtsSync(bytes, offset) {
   return offset + 1 < bytes.length && bytes[offset] === 0xff && (bytes[offset + 1] & 0xf6) === 0xf0

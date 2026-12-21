@@ -9,6 +9,7 @@ import { emptySystem } from './design-system'
 import type { FigInstanceTextLayout } from './import-fig-text'
 import { bytesToBase64 as encodeBase64, digestToHex as sha256Hex } from './shared/encoding'
 import { finalizeFigWarnings } from './import-warnings'
+import { resourceLimits } from './resource-budget'
 
 type ImportFace = {
   family: string
@@ -168,7 +169,7 @@ const MAX_ASSET_BYTES=2*1024*1024
 /** The kernel rejects a document font file above 20 MiB. Bundled regional
  * Noto Sans CJK faces are 9.6–11.9 MiB, so they use this bounded transfer
  * instead of the 2 MiB Latin-face budget. */
-const MAX_CJK_ASSET_BYTES=20*1024*1024
+const MAX_CJK_ASSET_BYTES=resourceLimits().maxDocumentFontBytes
 export const fontDownloads = [
   { family: 'Noto Sans SC', url: 'https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf', license: 'OFL-1.1', note: '本仓库已带 public/fonts/NotoSansSC.ttf，供画布渲染；不把 17MB 写进每份文档。' },
   { family: 'Roboto', url: 'https://github.com/googlefonts/roboto/releases', license: 'Apache-2.0' },

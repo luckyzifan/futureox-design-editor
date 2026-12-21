@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest'
 import { compileSchema, decodeBinarySchema } from 'kiwi-schema'
 import { deflateSync, inflateSync, strToU8 } from 'fflate'
 import { decodeFig, figArchive, importFig } from './import-fig'
+import { MAX_FIG_IMAGE_URI_BYTES } from './import-fig-image'
 import { decompressFigZstd } from './import-fig-zstd'
 import { preparedImportFormat } from './import-file-worker'
 import { validateDocument, type DesignDocument } from './model'
@@ -289,11 +290,11 @@ describe('Issue #2817: containers, Zstd/zlib, ZIP64/prefix/paths, fail-closed im
   })
 
   test('rejects unsafe image budgets and isolates unreadable assets without admitting their bytes (#3783)', () => {
-    const hugeRaw = new Uint8Array(9_500_000) // >9 MiB raw -> >12.6 MiB base64 URI
+    const hugeRaw = new Uint8Array(Math.ceil(MAX_FIG_IMAGE_URI_BYTES * 3 / 4) + 1024)
     hugeRaw.set(PNG_1X1_RED, 0)
     const cases: Array<[string, Uint8Array]> = [
       ['16-bit sRGB PNG', makePng16Bit1x1()],
-      ['>12 MiB encoded PNG', hugeRaw],
+      ['oversized encoded PNG', hugeRaw],
       ['fake RIFF AVI', strToU8('RIFF\x20\x00\x00\x00AVI LIST000000000000000000')],
       ['SVG bytes', strToU8('<svg xmlns="http://www.w3.org/2000/svg"></svg>')],
       ['corrupt PNG header', Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0)],

@@ -1,5 +1,6 @@
 import { cloneValue } from './draft'
 import { uid, type DesignNode, type Paint, type Stroke } from './model'
+import { resourceLimits } from './resource-budget'
 import { clearWholeTextRunColor } from './text'
 import { sanitizePaintValueForUnmanaged, sanitizeStrokeValueForUnmanaged } from './unmanaged-colors'
 
@@ -7,7 +8,9 @@ import { sanitizePaintValueForUnmanaged, sanitizeStrokeValueForUnmanaged } from 
  * is app-local and only ever carries one authored paint (including gradients
  * and image/video payloads), so pasting cannot replace a whole layer stack. */
 export type PaintRowField = 'fills' | 'strokes'
-const MAX_PAINT_ROWS = 16
+const styleLimits = resourceLimits()
+const MAX_PAINT_ROWS = styleLimits.maxFillsPerLayer
+const MAX_EFFECT_ROWS = styleLimits.maxEffectsPerLayer
 type CopiedRow = { field: PaintRowField; value: Paint | Stroke }
 
 let copied: CopiedRow | null = null
@@ -261,7 +264,7 @@ export function removePaintRowById(node: DesignNode, field: PaintRowField, id: s
 
 export function duplicateEffectRow(node: DesignNode, index: number): number | null {
   const source = node.effects[index]
-  if (!source || node.effects.length >= MAX_PAINT_ROWS) return null
+  if (!source || node.effects.length >= MAX_EFFECT_ROWS) return null
   node.effects.splice(index + 1, 0, { ...cloneValue(source), id: uid() })
   duplicateIndexedBindings(node, 'effects', index)
   return index + 1

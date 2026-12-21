@@ -20,12 +20,15 @@ use std::{
 
 const UNIFORM_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_READBACK_STAGING_BYTES: u64 = 32 * 1024 * 1024;
-pub(crate) const MAX_COMMANDS: usize = 262_144;
-pub(crate) const MAX_SCENE_NODES: usize = 20_000;
 pub(crate) const MAX_SCENE_CURVE_WORDS: usize = 2_000_000;
 pub(crate) const SCENE_WORK_BUDGET_ERROR: &str = "GPU scene work budget exceeded";
-const DEFAULT_MAX_SURFACES: u64 = 256 * 1024 * 1024;
-const MAX_NATIVE_SURFACES_CEILING: u64 = 512 * 1024 * 1024;
+const MIB: u64 = 1024 * 1024;
+fn native_surface_ceiling_bytes() -> u64 {
+    (futureox_design_kernel::capacity::memory_budget_bytes() / 2).clamp(512 * MIB, 4 * 1024 * MIB)
+}
+fn default_native_surface_bytes() -> u64 {
+    (futureox_design_kernel::capacity::memory_budget_bytes() / 2).clamp(256 * MIB, 2 * 1024 * MIB)
+}
 const MAX_PIPELINE_JOURNAL_BYTES: usize = 64 * 1024;
 const MAX_INSTANCES: usize = 20_000 * 20;
 /// Live staging budget for one batched readback. A group of dirty tiles
@@ -682,31 +685,34 @@ fn native_required_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
     required
 }
 
-/// Host-owned native surface budget derived from `CORE_GPU_WORKING_BUDGET_MIB`.
-/// Defaults to 256 MiB and never widens past the 512 MiB native surface ceiling.
+/// Host-owned native surface budget derived from `CORE_GPU_WORKING_BUDGET_MIB`
+/// and the pinned host memory allowance. Defaults scale with trusted memory and
+/// explicit values clamp to the memory-derived native surface ceiling.
 fn native_surface_budget_bytes(raw: Option<&str>) -> Result<u64, String> {
+    let ceiling = native_surface_ceiling_bytes();
     match raw {
-        None | Some("auto") => Ok(DEFAULT_MAX_SURFACES),
+        None | Some("auto") => Ok(default_native_surface_bytes().min(ceiling)),
         Some(value) => {
+            let ceiling_mib = (ceiling / MIB).max(4096);
             if value.is_empty()
                 || value.starts_with('0')
                 || !value.bytes().all(|b| b.is_ascii_digit())
             {
-                return Err(
-                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096"
-                        .into(),
-                );
+                return Err(format!(
+                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to {ceiling_mib}"
+                ));
             }
             let mib: u64 = value.parse().map_err(
-                |_| "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096",
+                |_| format!(
+                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to {ceiling_mib}"
+                ),
             )?;
-            if !(256..=4096).contains(&mib) {
-                return Err(
-                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096"
-                        .into(),
-                );
+            if !(256..=ceiling_mib).contains(&mib) {
+                return Err(format!(
+                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to {ceiling_mib}"
+                ));
             }
-            Ok((mib * 1024 * 1024).min(MAX_NATIVE_SURFACES_CEILING))
+            Ok((mib * MIB).min(ceiling))
         }
     }
 }
@@ -1918,7 +1924,7 @@ impl NativeGpu {
         &'a mut self,
         scene: &GpuScene,
     ) -> Result<(Frame<'a>, Surface, u32, u32), String> {
-        self.compose_with_command_limit(scene, MAX_COMMANDS)
+        self.compose_with_command_limit(scene, futureox_design_kernel::capacity::gpu_commands_limit())
     }
 
     pub(crate) fn compose_with_command_limit<'a>(
@@ -1930,7 +1936,9 @@ impl NativeGpu {
         if scene.version != 7 && scene.version != 8 {
             return Err("Unsupported GPU command version".into());
         }
-        if scene.nodes.len() > MAX_SCENE_NODES || scene.curves.len() > MAX_SCENE_CURVE_WORDS {
+        if scene.nodes.len() > futureox_design_kernel::capacity::gpu_scene_nodes_limit()
+            || scene.curves.len() > MAX_SCENE_CURVE_WORDS
+        {
             return Err(SCENE_WORK_BUDGET_ERROR.into());
         }
         let domain = ImageDomain {
@@ -1952,7 +1960,8 @@ impl NativeGpu {
             scene.float_compositing,
             scene.software_raster,
         );
-        frame.command_limit = command_limit.min(MAX_COMMANDS);
+        frame.command_limit =
+            command_limit.min(futureox_design_kernel::capacity::gpu_commands_limit());
         let (output, width, height) =
             crate::compositor::render(&mut frame, scene, &mut decoder, mips, atlas)?;
         frame.flush_pending_draws();
@@ -2435,7 +2444,7 @@ impl<'a> Frame<'a> {
             pending_target: None,
             pending_draws: Vec::with_capacity(gpu.commands_per_submission),
             commands: 0,
-            command_limit: MAX_COMMANDS,
+            command_limit: futureox_design_kernel::capacity::gpu_commands_limit(),
             draw_calls: 0,
             submissions: 0,
             passes: 0,

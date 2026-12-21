@@ -15,7 +15,7 @@ use futureox_design_formats::{
     png_crc32,
 };
 
-const MAX_PIXELS: u64 = 16_777_216;
+fn max_pixels() -> u64 { crate::capacity::export_max_pixels() }
 const COLOR_TAG_ERROR: &str =
     "JPEG/WebP/PDF/TIFF/HEIC can tag sRGB or Display P3. Export PNG for other color spaces.";
 
@@ -144,10 +144,11 @@ pub fn transcode_with_full_options(
     let reader =
         image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
     let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
-    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return Err(
-            "JPEG/WebP/PDF export exceeds 16 million pixels; choose a smaller export scale".into(),
-        );
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > max_pixels() {
+        return Err(format!(
+            "JPEG/WebP/PDF export exceeds {} pixels; choose a smaller export scale",
+            max_pixels()
+        ));
     }
     let rgba = image::load_from_memory_with_format(png, image::ImageFormat::Png)
         .map_err(|e| e.to_string())?
@@ -221,7 +222,7 @@ fn reencode_png(png: &[u8], save_for_web: bool, interlace: bool) -> Result<Vec<u
     let info = reader.info().clone();
     let w = info.width as usize;
     let h = info.height as usize;
-    if w == 0 || h == 0 || (w as u64) * (h as u64) > crate::export::MAX_PIXELS {
+    if w == 0 || h == 0 || (w as u64) * (h as u64) > crate::export::max_pixels() {
         return Err("PNG dimensions exceed export bounds".into());
     }
     let Some(buf_size) = reader.output_buffer_size() else {
@@ -481,7 +482,8 @@ fn tag_webp_srgb(
     if webp.len() < 12 || &webp[..4] != b"RIFF" || &webp[8..12] != b"WEBP" {
         return Err("Expected WebP".into());
     }
-    if !(1..=16_777_216).contains(&width) || !(1..=16_777_216).contains(&height) {
+    let side = crate::capacity::export_max_side().min(16_777_216);
+    if !(1..=side).contains(&width) || !(1..=side).contains(&height) {
         return Err("WebP canvas is outside the 24-bit size".into());
     }
     let mut chunks = Vec::new();
@@ -562,9 +564,10 @@ fn png_straight_rgba8(png: &[u8], label: &str) -> Result<(u32, u32, Vec<u8>), St
     if interlaced {
         return Err(format!("{label} export expects a non-interlaced PNG"));
     }
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS {
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > max_pixels() {
         return Err(format!(
-            "{label} export exceeds 16 million pixels; choose a smaller export scale"
+            "{label} export exceeds {} pixels; choose a smaller export scale",
+            max_pixels()
         ));
     }
     let size = reader
@@ -639,7 +642,7 @@ fn encode_baseline_tiff(
     let pixel_count = u64::from(width)
         .checked_mul(u64::from(height))
         .ok_or("TIFF dimensions overflow")?;
-    if pixel_count == 0 || pixel_count > MAX_PIXELS || pixel_count * 4 != rgba.len() as u64 {
+    if pixel_count == 0 || pixel_count > max_pixels() || pixel_count * 4 != rgba.len() as u64 {
         return Err("TIFF RGBA buffer does not match dimensions".into());
     }
     let mut bits_per_sample = Vec::with_capacity(8);
@@ -1348,7 +1351,8 @@ mod webp_tag_parity_tests {
         if webp.len() < 12 || &webp[..4] != b"RIFF" || &webp[8..12] != b"WEBP" {
             return Err("Expected WebP".into());
         }
-        if !(1..=16_777_216).contains(&width) || !(1..=16_777_216).contains(&height) {
+        let side = crate::capacity::export_max_side().min(16_777_216);
+    if !(1..=side).contains(&width) || !(1..=side).contains(&height) {
             return Err("WebP canvas is outside the 24-bit size".into());
         }
         let mut chunks = Vec::new();

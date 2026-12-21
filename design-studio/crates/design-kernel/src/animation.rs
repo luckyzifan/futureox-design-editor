@@ -441,7 +441,7 @@ impl Pose {
                         | "mesh"
                         | "pattern"
                 )
-                || p.stops.len() > crate::scene::MAX_GRADIENT_STOPS
+                || p.stops.len() > crate::capacity::gradient_stops_limit()
                 || !matches!(p.fit.as_str(), "cover" | "contain" | "stretch")
             {
                 return Err("Invalid animated paint".into());

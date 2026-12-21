@@ -1,4 +1,5 @@
 import { parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
+import { resourceLimits } from '../resource-budget'
 import { assertDocumentJson } from '../document-capacity'
 import { immutableDocument } from '../immutable-document'
 import { EMBEDDED_FONT_WARNING } from '../svg-font-embedding'
@@ -51,7 +52,8 @@ export type CodeExportRegion = {
   includesPageBackground?: boolean
 }
 export type CodeAsset = AssetReference & { path: string; emitted: boolean; dataUrl?: string }
-export const EXPORT_LIMITS = Object.freeze({ nodes: 500, bytes: 8 * 1024 * 1024, nativeBytes: 32 * 1024 * 1024 - 64 * 1024, embeddedAsset: 256 * 1024, embeddedTotal: 2 * 1024 * 1024, previewPixels: 16 * 1024 * 1024 })
+const automationLimits = resourceLimits()
+export const EXPORT_LIMITS = Object.freeze({ nodes: automationLimits.maxHtmlExportNodes, bytes: automationLimits.maxPreviewResponseBytes, nativeBytes: automationLimits.maxAutomationNativeBytes, embeddedAsset: automationLimits.maxFigImageBytes, embeddedTotal: automationLimits.maxClipboardPacketBytes, previewPixels: automationLimits.maxPreviewPixels })
 const HTML_ESCAPE: Readonly<Record<string, string>> = Object.freeze({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })
@@ -164,7 +166,7 @@ export function importNativeDocument(document: DesignDocument, params: Record<st
 function codeOptions(params: Record<string, unknown>, pageId?: string): CodeExportOptions {
   const options = contextOptions({ pageId: params.pageId, nodeIds: params.nodeIds }, pageId)
   if (params.syntax !== undefined && params.syntax !== 'css' && params.syntax !== 'scss') throw new AutomationError('invalid_params', 'syntax must be css or scss')
-  return { pageId: options.pageId, nodeIds: options.nodeIds, maxNodes: boundedInteger(params.maxNodes, 200, 1, EXPORT_LIMITS.nodes, 'maxNodes'), ...(params.syntax === 'scss' ? { syntax: 'scss' as const } : {}) }
+  return { pageId: options.pageId, nodeIds: options.nodeIds, maxNodes: boundedInteger(params.maxNodes, Math.min(resourceLimits().maxCodegenNodes, EXPORT_LIMITS.nodes), 1, EXPORT_LIMITS.nodes, 'maxNodes'), ...(params.syntax === 'scss' ? { syntax: 'scss' as const } : {}) }
 }
 /** Semantic, editable HTML, not a screenshot renderer. Resolved kernel layout,
  * component materialization and token values remain the source of truth. Every
@@ -373,7 +375,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   // region only owns a handful of nodes.
   let sourceContext: ReturnType<typeof contextEntries> | undefined
   if (!input.region) {
-    sourceContext = contextEntries(document, { ...options, maxDepth, limit: 500 })
+    sourceContext = contextEntries(document, { ...options, maxDepth, limit: EXPORT_LIMITS.nodes })
     if (!declarationOnly && sourceContext.omittedByDepth) throw new AutomationError('invalid_params', 'Code export exceeds 64 levels; select a smaller subtree')
     if (sourceContext.entries.length > options.maxNodes!) throw new AutomationError('invalid_params', `Code export exceeds maxNodes (${options.maxNodes}); select a smaller subtree`)
   }
@@ -393,7 +395,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     : contextEntries(resolved, {
       ...options,
       ...(scopedIds?.length ? { nodeIds: scopedIds } : sliceScope ? { nodeIds: sliceScope.ids } : {}),
-      maxDepth, limit: 500,
+      maxDepth, limit: EXPORT_LIMITS.nodes,
     })
   const page = resolvedContext?.page ?? scopePage!
   const omittedByDepth = resolvedContext?.omittedByDepth ?? 0
@@ -1493,6 +1495,7 @@ export function exportDesignSvg(document: DesignDocument, input: CodeExportOptio
   const options = codeOptions(input as Record<string, unknown>)
   const selected = contextEntries(resolved, { ...options, maxDepth: 64 })
   if (selected.entries.length > options.maxNodes! || selected.omittedByDepth) throw new AutomationError('response_limit', 'SVG export scope exceeds node/depth limits')
+
   for (const { node } of selected.entries) for (const paint of [...node.fills, ...node.strokes.map(s => s.paint)]) {
     if (!paint.image) continue
     const source = assetReference(paint.image, node.id, paint.id)
@@ -1509,7 +1512,7 @@ export function exportDesignSvg(document: DesignDocument, input: CodeExportOptio
   return output
 }
 
-export const PREVIEW_LIMITS = Object.freeze({ pixels: EXPORT_LIMITS.previewPixels, maxSide: 16384, responseBytes: EXPORT_LIMITS.bytes, envelopeBytes: 64 * 1024, nodeIds: 256, minScale: 0.01, maxScale: 4 })
+export const PREVIEW_LIMITS = Object.freeze({ pixels: EXPORT_LIMITS.previewPixels, maxSide: automationLimits.maxExportSide, responseBytes: EXPORT_LIMITS.bytes, envelopeBytes: 64 * 1024, nodeIds: automationLimits.maxSmartSelectionLayers, minScale: 0.01, maxScale: 4 })
 export const PREVIEW_FORMATS = ['png', 'jpeg', 'webp', 'pdf'] as const
 type ProductRegionFormat = typeof PREVIEW_FORMATS[number]
 export type PreviewOptions = Pick<ContextOptions, 'pageId' | 'nodeIds'> & {
@@ -1678,13 +1681,13 @@ export const exportExtensions: AutomationExtension[] = [
     inputSchema: { type: 'object', properties: { format: { type: 'string', enum: ['svg', 'svgz'] }, content: { type: 'string' }, base64: { type: 'string' }, name: { type: 'string', maxLength: 200 }, pageId: { type: 'string' } }, additionalProperties: false }, execute: importDesignSvg },
 
   { name: 'vector.export', description: 'Export real editable SVG using existing native geometry and font outlines. Rejects unsupported effects or unsafe resources; never substitutes a fake screenshot.', mutates: false,
-    inputSchema: { type: 'object', properties: { ...SVG_OPTION_SCHEMA, pageId: { type: 'string' }, nodeIds: { type: 'array', items: { type: 'string' }, maxItems: 500 }, maxNodes: { type: 'integer', minimum: 1, maximum: 500 } }, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { ...SVG_OPTION_SCHEMA, pageId: { type: 'string' }, nodeIds: { type: 'array', items: { type: 'string' }, maxItems: EXPORT_LIMITS.nodes }, maxNodes: { type: 'integer', minimum: 1, maximum: EXPORT_LIMITS.nodes } }, additionalProperties: false },
     execute: (document, params, context) => exportDesignSvg(document, { ...codeOptions(params, context.pageId), scale: params.scale as number | undefined, precision: params.precision as number | undefined, compression: params.compression as SvgExportOptions['compression'], textMode: params.textMode as SvgExportOptions['textMode'], fontMode: params.fontMode as SvgExportOptions['fontMode'], fontEmbeddingAllowed: params.fontEmbeddingAllowed as boolean | undefined }) },
   { name: 'document.import', description: 'Atomically append a validated fd binary or native-json document through the existing importer. Preserves destination identity and remaps nodes, components, tokens, fonts and interactions; returns nodeIdMap. HTML import is unsupported.', mutates: true,
     inputSchema: { type: 'object', required: ['format'], properties: { format: { type: 'string', enum: ['fd', 'native-json'] }, base64: { type: 'string' }, content: { type: 'string' }, document: { type: 'object' }, pageId: { type: 'string' } }, additionalProperties: false },
     execute: importNativeDocument },
   { name: 'code.export', description: 'Deterministic editable HTML/CSS plus stable node-ID map, portable image manifest and explicit fidelity gaps. No scripts are generated. syntax scss also returns selection-scoped Sass for bound values, unused variable modes, solid fill styles, text and effect mixins, and @at-root nesting. The css field stays the flat stylesheet.', mutates: false,
-    inputSchema: { type: 'object', properties: { pageId: { type: 'string' }, nodeIds: { type: 'array', items: { type: 'string' }, maxItems: 500 }, maxNodes: { type: 'integer', minimum: 1, maximum: 500 }, syntax: { type: 'string', enum: ['css', 'scss'] } }, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { pageId: { type: 'string' }, nodeIds: { type: 'array', items: { type: 'string' }, maxItems: EXPORT_LIMITS.nodes }, maxNodes: { type: 'integer', minimum: 1, maximum: EXPORT_LIMITS.nodes }, syntax: { type: 'string', enum: ['css', 'scss'] } }, additionalProperties: false },
     execute: (document, params, context) => exportDesignCode(document, codeOptions(params, context.pageId)) },
   { name: 'document.export', description: 'Lossless native carrier: format fd uses the existing checksum-protected kernel binfmt codec and returns base64. Default native-json preserves compatibility. Includes nodes, tokens, fonts, components, assets and materials; native transfers capped at 32 MiB including a 64 KiB envelope reserve.', mutates: false,
     inputSchema: { type: 'object', properties: { format: { type: 'string', enum: ['fd', 'native-json'] } }, additionalProperties: false }, execute: (document, params) => params.format === 'fd' ? exportBinaryDocument(document) : exportNativeDocument(document) },
