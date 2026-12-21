@@ -16,16 +16,21 @@ export function pluginEditorType(mode: PluginLaunchMode): PluginEditorType {
 const LOCAL_FOLDER_ID_PREFIX = 'futureox.local.folder:'
 
 export type PluginCodegenLanguage = { label: string; value: string }
-/** One manifest codegenPreferences entry. Only `action` entries get a host entry point. */
-export type PluginCodegenPreference = {
-  itemType: 'action' | 'select'
-  propertyName: string
-  label: string
-  /** Languages (codegenLanguages values) this entry applies to; omitted means all. */
-  includedLanguages?: string[]
-  /** select entries carry fixed choices; the host renders no select editor. */
-  options?: { label: string; value: string; isDefault?: boolean }[]
+type PluginCodegenNamedPreference = { propertyName: string; label: string }
+export type PluginCodegenUnitPreference = {
+  itemType: 'unit'
+  scaledUnit: string
+  defaultScaleFactor: number
+  default?: boolean
 }
+export type PluginCodegenPreference = (
+  | PluginCodegenUnitPreference
+  | (PluginCodegenNamedPreference & { itemType: 'action' })
+  | (PluginCodegenNamedPreference & {
+      itemType: 'select'
+      options: { label: string; value: string; isDefault?: boolean }[]
+    })
+) & { includedLanguages?: string[] }
 /** One quick-action parameter declared by the manifest. The host has no prompt; values may come from a launcher. */
 export type PluginParameter = { name: string; key: string; description?: string; type: 'string' | 'boolean' }
 export type PluginManifest = {
@@ -230,12 +235,8 @@ function codegenPreferenceList(value: unknown, codegenLanguages: PluginCodegenLa
       throw new PluginApiError('invalid_manifest', 'codegenPreferences entries must be objects')
     const entry = item as Record<string, unknown>
     const itemType = entry.itemType
-    if (itemType !== 'action' && itemType !== 'select')
-      throw new PluginApiError('invalid_manifest', 'codegenPreferences itemType must be action or select')
-    const propertyName = text(entry.propertyName, 'codegenPreferences propertyName', 80)
-    if (seen.has(propertyName)) throw new PluginApiError('invalid_manifest', 'codegenPreferences must not repeat a propertyName')
-    seen.add(propertyName)
-    const label = text(entry.label, 'codegenPreferences label', 80)
+    if (itemType !== 'unit' && itemType !== 'action' && itemType !== 'select')
+      throw new PluginApiError('invalid_manifest', 'codegenPreferences itemType must be unit, action, or select')
     let includedLanguages: string[] | undefined
     if (entry.includedLanguages !== undefined) {
       if (!Array.isArray(entry.includedLanguages) || entry.includedLanguages.some(item => typeof item !== 'string'))
@@ -244,6 +245,25 @@ function codegenPreferenceList(value: unknown, codegenLanguages: PluginCodegenLa
       if (includedLanguages.some(language => !languages.has(language)))
         throw new PluginApiError('invalid_manifest', 'codegenPreferences includedLanguages must match declared codegenLanguages')
     }
+    if (itemType === 'unit') {
+      if (seen.has('unit')) throw new PluginApiError('invalid_manifest', 'codegenPreferences may declare only one unit')
+      seen.add('unit')
+      const factor = entry.defaultScaleFactor
+      if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0)
+        throw new PluginApiError('invalid_manifest', 'codegenPreferences defaultScaleFactor must be positive and finite')
+      const scaledUnit = text(entry.scaledUnit, 'codegenPreferences scaledUnit', 80)
+      const scaledByDefault = entry.default
+      return { itemType, scaledUnit, defaultScaleFactor: factor,
+        ...(includedLanguages ? { includedLanguages } : {}),
+        ...(scaledByDefault === undefined ? {} : { default: boolean(scaledByDefault, 'codegenPreferences unit default') }),
+      }
+    }
+    const propertyName = text(entry.propertyName, 'codegenPreferences propertyName', 80)
+    const key = itemType + ':' + propertyName
+    // A select and the action that operates on it may use the same name.
+    if (seen.has(key)) throw new PluginApiError('invalid_manifest', 'codegenPreferences must not repeat a propertyName within an item type')
+    seen.add(key)
+    const label = text(entry.label, 'codegenPreferences label', 80)
     if (itemType === 'action') return { itemType, propertyName, label, ...(includedLanguages ? { includedLanguages } : {}) }
     const options = entry.options
     if (!Array.isArray(options) || options.length === 0 || options.length > 32)

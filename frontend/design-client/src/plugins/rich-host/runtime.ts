@@ -13,6 +13,7 @@ import { resolvePluginSystemFontRead } from './system-font-source'
 import {
   createPluginSession, type PluginCodegenOutput, type PluginFontJob, type PluginPromptOutcome, type PluginPromptRequest, type PluginPromptResult, type PluginSystemFonts, type PluginUiState,
 } from './session'
+import type { PluginCodegenUnit } from './session-jobs'
 import type { PluginDocumentChanges } from './document-changes'
 import type { PluginEditorEvent } from './ui-document'
 import type { SketchProcessRunner } from './sketch-process'
@@ -203,6 +204,7 @@ export class PluginController {
           locale: hooks?.locale,
           mode: launch.mode,
           codegenLanguages: bundle.manifest.codegenLanguages.map(language => language.value),
+          codegenPreferences: bundle.manifest.codegenPreferences,
           isModeCurrent: hooks?.isModeCurrent,
           uiHtml: bundle.ui,
           storage: hooks?.storage,
@@ -348,16 +350,26 @@ export class PluginController {
   get codegen(): readonly PluginCodegenOutput[] { return this.session.codegenOutputs }
   /** Manifest-declared codegenPreferences entries; only actions get host entry points. */
   get codegenPreferences(): readonly PluginCodegenPreference[] { return this.declaredCodegenPreferences }
+  get codegenUnitOption() { return this.session.codegenUnitOption }
+  get codegenUnit() { return this.session.codegenUnit }
   /** Ask the plugin's generate handler for code sections for the current selection.
    * Resolves false when nothing is selected or the plugin has no runnable context. */
-  async requestCodegen(): Promise<boolean> {
+  async requestCodegen(unit?: PluginCodegenUnit): Promise<boolean> {
     if (this.session.launchMode !== 'codegen')
       throw new PluginApiError('unsupported_codegen', 'Codegen events only run in codegen mode')
     for (let round = 0; round < PLUGIN_LIMITS.codegenRefreshRounds; round++) {
       if (!this.context || this.session.closed) return false
-      if (!this.session.codegenTarget()) return false
-      const pending = this.dispatch('globalThis.__deliverPluginCodegen()')
+      let generated = false
+      const pending = this.dispatch(() => {
+        if (!this.context || this.session.closed) return
+        // Change the chosen unit inside the serialized plugin turn so an async
+        // generate callback cannot read a newer preference than its event.
+        if (round === 0 && unit !== undefined) this.session.chooseCodegenUnit(unit)
+        generated = this.session.codegenTarget() !== null
+        return generated ? 'globalThis.__deliverPluginCodegen()' : undefined
+      })
       if (pending) await pending
+      if (!generated) return false
       if (!this.session.takeCodegenRefresh()) return true
     }
     return true

@@ -836,3 +836,64 @@ test('a collapsed local plugin panel is not shown at a clamped native size (#454
     ])
   } finally { current.dispose() }
 })
+
+// Use the real rich-host codegen controller behind a fake desktop package list.
+test('the codegen units control switches actual generated output without editing the document', async () => {
+  interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+  setFigmaDevMode(true)
+  const manifestText = JSON.stringify({
+    name: 'Scaled sample', id: '4912', api: '1.0.0', main: 'code.js',
+    editorType: ['dev'], capabilities: ['codegen'],
+    codegenLanguages: [{ label: 'CSS', value: 'css' }],
+    codegenPreferences: [{ itemType: 'unit', scaledUnit: 'Example unit', defaultScaleFactor: .7 }],
+  })
+  const desktop = { plugins: {
+    list: async () => ({ status: 'ok' as const, plugins: [{ grant, manifestText }] }),
+    read: async () => ({ status: 'ok' as const, files: {
+      'code.js': `figma.codegen.on('generate', ({ codegenPreferences: p }) => [{
+        language: 'PLAINTEXT', code: p.unit + (p.scaleFactor ? '/' + p.scaleFactor : ''),
+      }])`,
+    } }),
+    closeUi: async () => ({ status: 'ok' as const }),
+    onUiMessage: () => () => {},
+    onUiClosed: () => () => {},
+  } } as unknown as DesktopBridge
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank,node } = await import('../model')
+  const doc=blank('Dev codegen units')
+  const shape=node('rectangle',1,2,40,50)
+  doc.nodes[shape.id]=shape
+  doc.pages[0].children=[shape.id]
+  const current=new EditorClass(doc)
+  current.select([shape.id])
+  const before=current.authoredDocument
+  try {
+    await act(async () => { root.render(<PluginPanel editor={current} desktop={desktop} onClose={() => {}} />) })
+    const launch=[...document.querySelectorAll('button')].find(button => button.textContent === 'Generate code')
+    expect(launch).toBeDefined()
+    await act(async () => { launch!.click() })
+    const observeCode=async (code: string) => vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve() })
+      expect(document.querySelector('.plugin-codegen code')?.textContent,
+        document.querySelector('[role="alert"]')?.textContent ?? undefined).toBe(code)
+    }, { timeout: 6000 })
+    await observeCode('PIXEL')
+    const units=document.querySelector<HTMLSelectElement>('.plugin-codegen select')
+    expect(units).not.toBeNull()
+    expect(units?.parentElement?.textContent).toContain('Code generation units')
+    expect(units?.value).toBe('PIXEL')
+    for(const [unit,code] of [['SCALED','SCALED/0.7'],['PIXEL','PIXEL']]){
+      await act(async () => {
+        units!.value=unit
+        units!.dispatchEvent(new Event('change',{bubbles:true}))
+      })
+      await observeCode(code)
+      expect(units?.value).toBe(unit)
+    }
+    expect(current.authoredDocument).toBe(before)
+    expect(current.canUndo).toBe(false)
+  } finally {
+    await act(async () => root.render(null))
+    current.dispose()
+  }
+})
