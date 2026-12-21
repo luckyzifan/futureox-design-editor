@@ -200,6 +200,23 @@ export type LayerExportFormatOptions = {
   progressiveJpeg: boolean
 }
 
+function layerExportRegionFlags(fields: Record<string, unknown> | undefined, legacyBounds = false) {
+  return {
+    contentsOnly: fields?.contentsOnly !== false,
+    useAbsoluteBounds: typeof fields?.useAbsoluteBounds === 'boolean' ? fields.useAbsoluteBounds : legacyBounds,
+  }
+}
+
+/** Snapshot all preset region flags without reparsing the same metadata per row. */
+export function readLayerExportRegionFlags(doc: DesignDocument, node: DesignNode) {
+  const fieldsByIndex = new Map<number, Record<string, unknown>>()
+  for (const entry of parseSketchExportFormatEntries(doc, node)) {
+    if (!fieldsByIndex.has(entry.index)) fieldsByIndex.set(entry.index, entry.fields)
+  }
+  return (node.exportSettings ?? []).map((row, index) =>
+    layerExportRegionFlags(fieldsByIndex.get(index), row?.includeBoundingBox === true))
+}
+
 export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, index: number): LayerExportFormatOptions {
   const fields = parseSketchExportFormatEntries(doc, node).find(entry => entry.index === index)?.fields
   const profile = fields?.colorProfile === 'SRGB' || fields?.colorProfile === 'DISPLAY_P3' ? fields.colorProfile : 'DOCUMENT'
@@ -209,8 +226,7 @@ export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, in
     ? Math.max(1, Math.min(100, Math.round(rawCompression <= 1 ? rawCompression * 100 : rawCompression)))
     : 100
   return {
-    contentsOnly: fields?.contentsOnly !== false,
-    useAbsoluteBounds: fields?.useAbsoluteBounds === true,
+    ...layerExportRegionFlags(fields),
     colorProfile: profile,
     svgIncludeId: fields?.svgIncludeId === true,
     svgOutlineText: fields?.svgOutlineText !== false,
