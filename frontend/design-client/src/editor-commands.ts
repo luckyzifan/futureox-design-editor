@@ -286,6 +286,7 @@ type FigmaDesktopMenuCommand = 'figma-show-comments' | 'toggle-mask-outlines' | 
   | 'toggle-show-slices' | 'toggle-frame-outlines'
   | 'toggle-keep-tool-selected' | 'toggle-right-click-pan'
 const sketchMenuCommands = [
+  'edit-parent-component',
   'decrease-font-size',
   'decrease-font-weight',
   'decrease-letter-spacing',
@@ -1621,6 +1622,34 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (node && !container(node) && node.kind !== 'text' && node.kind !== 'slice')
           editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
         else editor.selectChildren()
+        break
+      }
+      case 'edit-parent-component': {
+        if (editor.state.selection.length !== 1) break
+        const id = editor.state.selection[0]
+        if (!before.nodes[id]) break
+        const parents = editor.parentMap()
+        const source = componentSourceId(before, id, parents)
+        let target = source
+        if (!target) {
+          // A layer inside a component master, or a nested component master,
+          // belongs to the nearest enclosing component. Never fall through to
+          // Edit's vector-anchor editing for an ordinary shape (#4802).
+          let at = parents.get(id)
+          while (at && before.nodes[at]) {
+            if (before.nodes[at].component) { target = at; break }
+            at = parents.get(at)
+          }
+        }
+        if (!target) {
+          // A selected component master has no enclosing parent; entering its
+          // contents is the only parent-component edit context it owns.
+          if (before.nodes[id]?.component) editor.selectChildren()
+          break
+        }
+        const host = typeof document === 'undefined' ? null : document.querySelector('[data-testid=canvas]')
+        if (source && visitSketchSource(editor, source, id)) break
+        jumpToNode(editor, target, { width: host?.clientWidth || 800, height: host?.clientHeight || 600 })
         break
       }
       case 'select-containing-symbol': {

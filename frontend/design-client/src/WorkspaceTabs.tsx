@@ -197,10 +197,9 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     }
   }, [sidebar, activeId, newDocumentTab?.selected, shown.length])
   useEffect(() => {
-    if (!editor) return
     const switchDocument = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
-          busy || editor.state.busy || editor.interactionActive) return
+          busy || editor?.state.busy || editor?.interactionActive) return
       if (shortcutTargetOwnsKeyboard(event.target) &&
           (!editableOwnsKeyboard(event.target) || modalOwnsKeyboard(event.target) || paintRowOwnsKeyboard(event.target))) return
       const available = shown.filter(tab => tab.id === activeId || tab.persisted)
@@ -212,7 +211,6 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
         void activateDocument(available[(index + step + available.length) % available.length].id)
         return
       }
-      if (sidebar) return
       const mac = shortcutPlatform() === 'mac'
       if (mac ? (!event.metaKey || event.ctrlKey) : (!event.ctrlKey || event.metaKey)) return
       if (event.shiftKey && !event.altKey && (event.code === 'KeyT' || event.key.toLowerCase() === 't')) {
@@ -222,6 +220,9 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
         }
         return
       }
+      // The document sidebar has no horizontal tab strip, so bracket-digit and
+      // number chords stay disabled; reopening a closed document still works.
+      if (sidebar) return
       if (event.shiftKey && !event.altKey &&
           (event.code === 'BracketLeft' || event.code === 'BracketRight' || event.key === '{' || event.key === '}')) {
         const index = available.findIndex(tab => tab.id === activeId)

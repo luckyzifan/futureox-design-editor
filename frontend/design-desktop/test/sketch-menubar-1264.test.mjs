@@ -362,7 +362,7 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     layer.find(item => item.label === 'Round to Pixel').click()
     layer.find(item => item.label === 'Edit Parent Component').click()
     assert.deepEqual(state.sent.map(([, id]) => id), ['auto-pin-selection', 'auto-pin-contents', 'pin-left', 'pin-right',
-      'pin-top', 'pin-bottom', 'pin-all', 'pin-none', 'reset-pins', 'round-to-pixel', 'edit-selection'])
+      'pin-top', 'pin-bottom', 'pin-all', 'pin-none', 'reset-pins', 'round-to-pixel', 'edit-parent-component'])
     state.sent = []
     layer.find(item => item.label === 'Path').submenu.find(item => item.label === 'Offset…').click()
     assert.deepEqual(state.sent.map(([, id]) => id), ['set-tool-offset-path'])

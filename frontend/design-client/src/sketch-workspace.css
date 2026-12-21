@@ -917,8 +917,30 @@
   .prototype-native .prototype-player > header {
     background: var(--sketch-panel); color: var(--sketch-ink); border-color: var(--sketch-line);
   }
-  :is(.animation-panel, .animation-player) :is(input,select,textarea,.animation-curve-card,.animation-curve-svg,.animation-export-code) {
+  :is(.animation-panel, .animation-player) :is(input,select,textarea,.app-select-trigger,.animation-curve-card,.animation-export-box,.animation-graph-container) {
     background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line);
+  }
+  :is(.animation-panel, .animation-player) :is(.animation-curve-svg,.animation-graph-svg,.animation-export-code) {
+    background: var(--sketch-panel); color: var(--sketch-ink); border-color: var(--sketch-line);
+  }
+  .animation-panel .app-select-trigger,
+  .animation-panel .animation-graph-container,
+  .animation-panel .animation-export-box {
+    background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line);
+  }
+  .animation-panel .animation-curve-svg,
+  .animation-panel .animation-graph-svg,
+  .animation-panel .animation-export-code {
+    background: var(--sketch-panel); color: var(--sketch-ink); border-color: var(--sketch-line);
+  }
+  .animation-panel .animation-keyframe-badge {
+    background: color-mix(in srgb, var(--workspace-accent) 16%, var(--sketch-panel)); color: var(--sketch-ink);
+  }
+  .animation-panel .animation-export-warnings { color: var(--sketch-ink); }
+  .animation-panel button[aria-pressed="true"],
+  .animation-panel button.is-active {
+    background: color-mix(in srgb, var(--workspace-accent) 16%, var(--sketch-panel));
+    color: var(--sketch-ink); border-color: var(--workspace-accent);
   }
   .animation-player { background: var(--sketch-panel); color: var(--sketch-ink); }
   :is(.animation-panel, .image-fill-mode-bar, .opentype-visual-panel, .rich-text-toolbar,

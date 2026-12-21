@@ -2752,7 +2752,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         else saveCurrentDesign()
       } else if (uiMode === 'sketch' && settingsMod && e.code === 'Comma' && e.shiftKey) {
         e.preventDefault(); command('sketch-document-settings')
-      } else if (sketchWorkspace && shortcutPlatform() === 'mac' && key === 'o') {
+      } else if (sketchWorkspace && key === 'o' && (shortcutPlatform() === 'mac' || e.shiftKey)) {
         e.preventDefault(); command(e.shiftKey ? 'open' : 'sketch-open-workspace')
       } else if (desktopSession && key === 'o' && !e.shiftKey) {
         e.preventDefault(); command('open')

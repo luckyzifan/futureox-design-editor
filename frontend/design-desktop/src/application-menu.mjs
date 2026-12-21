@@ -399,7 +399,7 @@ export function buildSketchMenus({
         { label: 'Data Source…', click: () => sendCommand('sketch-data-populate') },
       ] },
       { type: 'separator' },
-      { label: 'Edit Parent Component', accelerator: crossPlatformAccelerator('Shift+Command+Return', 'CmdOrCtrl+Shift+Enter', platform), registerAccelerator: false, click: () => sendCommand('edit-selection') },
+      { label: 'Edit Parent Component', accelerator: crossPlatformAccelerator('Shift+Command+Return', 'CmdOrCtrl+Shift+Enter', platform), registerAccelerator: false, click: () => sendCommand('edit-parent-component') },
       { label: 'Round to Pixel', accelerator: crossPlatformAccelerator('Shift+Command+P', 'CmdOrCtrl+Shift+P', platform), registerAccelerator: false, click: () => sendCommand('round-to-pixel') },
       { label: 'Pin', submenu: [
         { label: 'Auto Pin', accelerator: 'Shift+A', registerAccelerator: false, click: () => sendCommand('auto-pin-selection') },

@@ -328,6 +328,15 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       // Convert to Outlines key.
       { command: 'outline-stroke', combo: 'Mod+Alt+O' },
     )
+    if (uiMode === 'sketch') {
+      bindings.push({ command: 'edit-parent-component', combo: 'Mod+Shift+Enter' })
+      const resetStyle: ShortcutBinding = { command: 'sketch-style-reset', combo: 'Ctrl+Alt+S', physicalCode: 'KeyS' }
+      // On macOS Control+Alt+S is distinct from Subtract (Option+Command+S).
+      // On Windows/Linux both display Ctrl+Alt+S; prefer Reset Overrides for the
+      // menu-it-emitted chord instead of letting the earlier boolean binding win.
+      if (platform === 'mac') bindings.push(resetStyle)
+      else bindings.unshift(resetStyle)
+    }
     // Sketch 2026.4 Show Pixels on Zoom is Control+P, separate from Control+X.
     bindings.push({ command: 'toggle-pixel-preview', combo: 'Ctrl+P', physicalCode: 'KeyP' })
     // Control+X is Cut on Windows and Linux, so the pixel grid takes the Alt
@@ -347,12 +356,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'text-align-left', combo: 'Mod+{', physicalCode: 'BracketLeft' },
       { command: 'text-align-center', combo: 'Mod+|', physicalCode: 'Backslash' },
       { command: 'text-align-right', combo: 'Mod+}', physicalCode: 'BracketRight' },
-      { command: 'text-change-typeface', combo: 'Mod+T', physicalCode: 'KeyT' },
       { command: 'increase-font-size', combo: 'Mod+Alt+=', physicalCode: 'Equal', repeat: true },
       { command: 'increase-font-size', combo: 'Mod+Alt++', physicalCode: 'Equal', repeat: true },
       { command: 'decrease-font-size', combo: 'Mod+Alt+-', physicalCode: 'Minus', repeat: true },
-      { command: 'text-bullet-list', combo: 'Mod+Shift+8', physicalCode: 'Digit8' },
-      { command: 'text-numbered-list', combo: 'Mod+Shift+7', physicalCode: 'Digit7' },
     )
     if (platform === 'mac') bindings.push(
       { command: 'toggle-rotation-origin', combo: 'Ctrl+Mod+R', physicalCode: 'KeyR' },
@@ -552,6 +558,16 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     bindings.push(
       step('increase-font-size', 'Alt+Mod+=', 'Equal'), step('decrease-font-size', 'Alt+Mod+-', 'Minus'),
       step('decrease-letter-spacing', 'Ctrl+Alt+T', 'KeyT'), step('increase-letter-spacing', 'Ctrl+Alt+L', 'KeyL'),
+    )
+    if (platform === 'mac' || uiMode === 'sketch') bindings.push(
+      { command: 'text-change-typeface', combo: 'Mod+T', physicalCode: 'KeyT' },
+      { command: 'text-bullet-list', combo: 'Mod+Shift+8', physicalCode: 'Digit8' },
+      { command: 'text-numbered-list', combo: 'Mod+Shift+7', physicalCode: 'Digit7' },
+    )
+    if (platform !== 'mac' && uiMode === 'sketch') bindings.push(
+      { command: 'text-align-left', combo: 'Mod+Shift+[', physicalCode: 'BracketLeft' },
+      { command: 'text-align-center', combo: 'Mod+Shift+\\', physicalCode: 'Backslash' },
+      { command: 'text-align-right', combo: 'Mod+Shift+]', physicalCode: 'BracketRight' },
     )
   }
   const overrides = preferences.shortcutOverrides

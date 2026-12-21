@@ -227,8 +227,7 @@ export function EasingControls({
             y={toSvgY(1)}
             width={PLOT_W}
             height={toSvgY(0) - toSvgY(1)}
-            fill="none"
-            stroke="#e5e7eb"
+            className="animation-curve-frame"
             strokeWidth="1"
           />
           <line
@@ -236,7 +235,7 @@ export function EasingControls({
             y1={toSvgY(0)}
             x2={toSvgX(1)}
             y2={toSvgY(1)}
-            stroke="#d1d5db"
+            className="animation-curve-diagonal"
             strokeDasharray="3 3"
             strokeWidth="1"
           />
@@ -245,7 +244,7 @@ export function EasingControls({
             y1={toSvgY(1)}
             x2={toSvgX(1)}
             y2={toSvgY(1)}
-            stroke="#cbd5e1"
+            className="animation-curve-baseline"
             strokeDasharray="2 2"
             strokeWidth="1"
           />
@@ -256,7 +255,7 @@ export function EasingControls({
                 y1={toSvgY(0)}
                 x2={toSvgX(value.x1)}
                 y2={toSvgY(value.y1)}
-                stroke="#94a3b8"
+                className="animation-curve-handle-line"
                 strokeWidth="1.25"
               />
               <line
@@ -264,30 +263,27 @@ export function EasingControls({
                 y1={toSvgY(1)}
                 x2={toSvgX(value.x2)}
                 y2={toSvgY(value.y2)}
-                stroke="#94a3b8"
+                className="animation-curve-handle-line"
                 strokeWidth="1.25"
               />
             </>
           )}
           <path
             d={pathD}
-            fill="none"
-            stroke="#2563eb"
+            className="animation-curve-path"
             strokeWidth="2"
             data-testid="easing-curve-path"
           />
-          <circle cx={toSvgX(0)} cy={toSvgY(0)} r="3" fill="#475569" />
-          <circle cx={toSvgX(1)} cy={toSvgY(1)} r="3" fill="#475569" />
+          <circle cx={toSvgX(0)} cy={toSvgY(0)} r="3" className="animation-curve-anchor" />
+          <circle cx={toSvgX(1)} cy={toSvgY(1)} r="3" className="animation-curve-anchor" />
           {value.kind === 'cubic' && (
             <>
               <circle
                 cx={toSvgX(value.x1)}
                 cy={toSvgY(value.y1)}
                 r="5.5"
-                fill="#ffffff"
-                stroke="#2563eb"
                 strokeWidth="2"
-                className="animation-curve-handle"
+                className="animation-curve-handle animation-curve-knob"
                 data-testid="easing-handle-p1"
                 role="slider"
                 tabIndex={0}
@@ -317,10 +313,8 @@ export function EasingControls({
                 cx={toSvgX(value.x2)}
                 cy={toSvgY(value.y2)}
                 r="5.5"
-                fill="#ffffff"
-                stroke="#0f766e"
                 strokeWidth="2"
-                className="animation-curve-handle"
+                className="animation-curve-handle animation-curve-knob-secondary"
                 data-testid="easing-handle-p2"
                 role="slider"
                 tabIndex={0}
@@ -600,23 +594,23 @@ export function TrackGraphView({
         role="img"
         aria-label={mode === 'speed' ? tr('速度曲线图') : tr('数值曲线图')}
       >
-        <line x1={padL} y1={padT} x2={padL} y2={H - padB} stroke="#cbd5e1" strokeWidth="1" />
-        <line x1={padL} y1={H - padB} x2={W - padR} y2={H - padB} stroke="#cbd5e1" strokeWidth="1" />
-        <line x1={padL} y1={padT + plotH * 0.5} x2={W - padR} y2={padT + plotH * 0.5} stroke="#e2e8f0" strokeDasharray="3 3" strokeWidth="1" />
-        <text x={padL - 4} y={padT + 4} textAnchor="end" fontSize="9" fill="#64748b">
+        <line x1={padL} y1={padT} x2={padL} y2={H - padB} className="animation-graph-axis" strokeWidth="1" />
+        <line x1={padL} y1={H - padB} x2={W - padR} y2={H - padB} className="animation-graph-axis" strokeWidth="1" />
+        <line x1={padL} y1={padT + plotH * 0.5} x2={W - padR} y2={padT + plotH * 0.5} className="animation-graph-grid" strokeDasharray="3 3" strokeWidth="1" />
+        <text x={padL - 4} y={padT + 4} textAnchor="end" fontSize="9" className="animation-graph-label">
           {yMax.toFixed(0)}
         </text>
-        <text x={padL - 4} y={H - padB} textAnchor="end" fontSize="9" fill="#64748b">
+        <text x={padL - 4} y={H - padB} textAnchor="end" fontSize="9" className="animation-graph-label">
           {yMin.toFixed(0)}
         </text>
-        <text x={padL} y={H - 6} fontSize="9" fill="#64748b">0s</text>
-        <text x={W - padR} y={H - 6} textAnchor="end" fontSize="9" fill="#64748b">
+        <text x={padL} y={H - 6} fontSize="9" className="animation-graph-label">0s</text>
+        <text x={W - padR} y={H - 6} textAnchor="end" fontSize="9" className="animation-graph-label">
           {(spanMs / 1000).toFixed(2).replace(/\.?0+$/, '')}s
         </text>
         <path
           d={pathD}
-          fill="none"
-          stroke={mode === 'speed' ? '#0f766e' : '#2563eb'}
+          className="animation-graph-path"
+          data-mode={mode}
           strokeWidth="2"
           data-testid="animation-graph-path"
         />
@@ -634,8 +628,7 @@ export function TrackGraphView({
               cx={cx}
               cy={cy}
               r={isSelected ? 5 : 4}
-              fill={isSelected ? '#f97316' : '#ffffff'}
-              stroke={mode === 'speed' ? '#0f766e' : '#2563eb'}
+              className={`animation-graph-keyframe${isSelected ? ' is-selected' : ''}`}
               strokeWidth="2"
               data-testid={`graph-kf-${Math.round(kf.timeMs)}`}
               style={{ cursor: 'pointer' }}
