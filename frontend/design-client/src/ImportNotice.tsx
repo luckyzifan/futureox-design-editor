@@ -130,6 +130,33 @@ function translateFigWarningToEnglish(message: string): string {
   return message
 }
 
+type UnsupportedFeatureNotice = { feature: string; count?: number; detail?: string }
+
+const UNSUPPORTED_FEATURE = /^(?:FIG [^:]+:\s*)?unsupported_feature:\s*([A-Za-z0-9_.:-]+)(?:\s*\(([\s\S]*)\))?$/
+
+function parseUnsupportedFeature(message: string): UnsupportedFeatureNotice | undefined {
+  const match = UNSUPPORTED_FEATURE.exec(message.trim())
+  if (!match) return undefined
+  const detail = match[2]?.trim()
+  const countMatch = detail ? /(?:^|\D)(\d+)(?:\s|$)/.exec(detail) : null
+  const count = countMatch ? Number(countMatch[1]) : undefined
+  return { feature: match[1], ...(count !== undefined && Number.isSafeInteger(count) ? { count } : {}), ...(detail ? { detail } : {}) }
+}
+
+function unsupportedFeatureText(notice: UnsupportedFeatureNotice, locale: InterfaceLocale): string {
+  const count = notice.count ?? 1
+  if (notice.feature === 'figma_code_layer') {
+    if (locale === 'en') return `Figma Code Layers (${count}) were imported as non-executable placeholders; their code is not executed.`
+    return `Figma 代码图层（共 ${count} 个）已作为不可执行的占位图层导入；代码不会执行。`
+  }
+  if (notice.feature === 'figma_shader_fill') {
+    if (locale === 'en') return `Figma Shader Fills (${count} omitted) are not executed or flattened to solid colors.`
+    return `Figma 着色器填充（已省略 ${count} 处）不会执行，也不会被扁平化为纯色。`
+  }
+  if (locale === 'en') return 'This file contains a feature that is not supported by this version; compatible content was preserved.'
+  return '此文件包含当前版本暂不支持的功能，相关兼容内容已保留。'
+}
+
 function translateEnglishWarningToChinese(message: string): string {
   if (message === 'Editable SVG imports its validated text model; unavailable font IDs use the built-in font. Visual equivalence is not guaranteed.') {
     return '可编辑 SVG 已导入经校验的文字模型；不可用的字体 ID 将使用内置字体，视觉效果不保证完全一致。'
@@ -155,11 +182,16 @@ function translateEnglishWarningToChinese(message: string): string {
   return message
 }
 
-export function importWarningText(message: string, locale: InterfaceLocale = 'zh-CN'): string {
+export function importWarningText(message: string, locale: InterfaceLocale = 'zh-CN', droppedOccurrences?: number): string {
+  const unsupported = parseUnsupportedFeature(message)
+  if (unsupported) return unsupportedFeatureText(unsupported, locale)
   if (message === 'FIG compatibility warnings truncated; see droppedOccurrences.') {
-    return locale === 'en'
-      ? 'Additional FIG compatibility notes were omitted after reaching the summary limit.'
-      : '兼容提示条数达到摘要上限，其余重复项已省略。'
+    const count = Number.isSafeInteger(droppedOccurrences) && (droppedOccurrences ?? 0) > 0 ? droppedOccurrences : undefined
+    if (locale === 'en') {
+      if (count === undefined) return 'Additional FIG compatibility notes were omitted after reaching the summary limit.'
+      return `Additional ${count} FIG compatibility ${count === 1 ? 'note was' : 'notes were'} omitted after reaching the summary limit.`
+    }
+    return count === undefined ? '兼容提示条数达到摘要上限，其余重复项已省略。' : `兼容提示条数达到摘要上限，其余 ${count} 条重复项已省略。`
   }
   if (message.startsWith('Sketch: Some OpenType settings could not be applied.')) return locale==='en' ? message
     : '部分 OpenType 特性无法应用。文字、区段和字体保持不变时，导出 .sketch 可保留原始开关。'
@@ -228,7 +260,7 @@ export function importWarningText(message: string, locale: InterfaceLocale = 'zh
 }
 
 /** Compatibility information never captures the rest of the editor's input. */
-export function ImportNotice({ warnings, onClose }: { warnings: string[]; onClose(): void }) {
+export function ImportNotice({ warnings, droppedOccurrences, onClose }: { warnings: string[]; droppedOccurrences?: number; onClose(): void }) {
   const { tr, locale } = useProfessionalDialogText()
   const hasStaleOverrides = warnings.some(isStaleOverrideWarning)
   return <aside className="import-notice" aria-label={tr('导入兼容提示')} data-has-stale-overrides={hasStaleOverrides || undefined}>
@@ -238,7 +270,7 @@ export function ImportNotice({ warnings, onClose }: { warnings: string[]; onClos
     </div>
     <details open={hasStaleOverrides || warnings.some(w=>w.startsWith('Sketch extended RGB fills')) || undefined}>
       <summary>{tr('查看兼容说明')}</summary>
-      <ul>{warnings.map(message => <li key={message}>{isStaleOverrideWarning(message) ? importWarningText(message, locale) : tr(importWarningText(message, locale))}</li>)}</ul>
+      <ul>{warnings.map(message => { const text = tr(importWarningText(message, locale, droppedOccurrences)); return <li key={message}>{isStaleOverrideWarning(message) ? importWarningText(message, locale, droppedOccurrences) : text}</li> })}</ul>
     </details>
   </aside>
 }

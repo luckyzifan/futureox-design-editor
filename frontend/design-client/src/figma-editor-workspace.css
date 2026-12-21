@@ -1185,9 +1185,12 @@
   overflow: hidden;
 }
 .component-asset-meta {
+  width: 100%;
+  max-width: 100%;
   min-width: 0;
   flex: 1;
   overflow: hidden;
+  text-align: left;
 }
 .component-asset-meta strong,
 .component-asset-meta small {

@@ -202,11 +202,39 @@ function spacingSnapAxis(
     .filter((s) => near(s, m))
     .sort((a, b) => a.start - b.start)
   // Spacing values come from adjacent sibling pairs (Sketch SpacingSnapTargetProvider).
-  const gaps: number[] = []
+  // Keep the first-seen order for deterministic tie breaks while deduplicating and
+  // sorting once, so the pointer-move hot path stays O(N log N).
+  const rawGaps: number[] = []
+  const firstGapOrder = new Map<number, number>()
   for (let i = 1; i < list.length; i++) {
     if (!near(list[i - 1], list[i])) continue
     const g = list[i].start - list[i - 1].end
-    if (g >= 0 && !gaps.some((v) => Math.abs(v - g) < 1e-6)) gaps.push(g)
+    if (g < 0) continue
+    if (!firstGapOrder.has(g)) firstGapOrder.set(g, rawGaps.length)
+    rawGaps.push(g)
+  }
+  const gaps = [...firstGapOrder.keys()].sort((a, b) => a - b).filter((g, index, sorted) =>
+    index === 0 || g - sorted[index - 1] >= 1e-6)
+  const lowerBound = (values: readonly number[], target: number) => {
+    let lo = 0, hi = values.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (values[mid] < target) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+  const nearbyGaps = (target: number) => {
+    if (!gaps.length) return [] as number[]
+    const pos = lowerBound(gaps, target)
+    const chosen = new Map<number, number>()
+    for (let offset = -2; offset <= 2; offset++) {
+      const index = pos + offset
+      if (index < 0 || index >= gaps.length) continue
+      const value = gaps[index]
+      chosen.set(firstGapOrder.get(value) ?? index, value)
+    }
+    return [...chosen.entries()].sort((a, b) => a[0] - b[0]).map((entry) => entry[1])
   }
   // The holder keeps callback assignments visible to TypeScript's control-flow
   // analysis; a captured nullable local is otherwise narrowed to `never` here.
@@ -221,20 +249,40 @@ function spacingSnapAxis(
       end: Math.max(m.crossEnd, ...others.map((o) => o.crossEnd)),
     }
   }
-  for (const s of list)
-    for (const g of gaps) {
+  for (const s of list) {
+    for (const g of nearbyGaps(m.start - s.end)) {
       consider(s.end + g - m.start, s.end, [s])
+    }
+    for (const g of nearbyGaps(s.start - size - m.start)) {
       consider(s.start - g - size - m.start, s.start, [s])
     }
-  // Bracketed pair: equalize the gap on both sides of the moving rect.
-  for (let i = 0; i < list.length; i++)
-    for (let j = i + 1; j < list.length; j++) {
-      const a = list[i],
-        b = list[j],
-        span = b.start - a.end
+  }
+  // Bracketed pair: equalize the gap on both sides of the moving rect. Only
+  // intervals ending before the moving rect and starting after it can bracket
+  // it; for each left interval binary-search the right interval whose start is
+  // nearest the equal-gap midpoint instead of checking every pair.
+  const left = list.filter((a) => a.end <= m.start + EPS)
+  const right = list.filter((b) => b.start >= m.end - EPS)
+  const rightStarts = right.map((b) => b.start)
+  for (const a of left) {
+    const minStart = Math.max(m.end - EPS, a.end + size - EPS)
+    const minIndex = lowerBound(rightStarts, minStart)
+    if (minIndex >= right.length) continue
+    const target = 2 * m.start + size - a.end
+    const pos = Math.max(minIndex, lowerBound(rightStarts, target))
+    const indices: number[] = []
+    for (let offset = -2; offset <= 2; offset++) {
+      const index = pos + offset
+      if (index >= minIndex && index < right.length && !indices.includes(index)) indices.push(index)
+    }
+    indices.sort((x, y) => x - y)
+    for (const index of indices) {
+      const b = right[index]
+      const span = b.start - a.end
       if (span < size - EPS || m.start < a.end - EPS || m.end > b.start + EPS) continue
       consider(a.end + (span - size) / 2 - m.start, a.end, [a, b])
     }
+  }
   const best = candidate.best
   return best ? { delta: best.delta, guide: { axis, position: best.position, start: best.start, end: best.end } } : null
 }

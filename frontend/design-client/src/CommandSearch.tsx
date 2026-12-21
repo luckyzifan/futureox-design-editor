@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { commandSearchEntries, commandSearchCopy, commandSearchGroupLabel, filterCommandSearch, quickInsertEntries, quickInsertSwapTarget, runCommandSearch, type CommandSearchEntry } from './command-search'
 import { closeCommandSearch, commandSearchReturnTarget, commandSearchScope, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch, type CommandSearchScope } from './command-search-session'
@@ -40,6 +40,8 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const filterTrigger = useRef<HTMLButtonElement>(null)
   const filterMenu = useRef<HTMLDivElement>(null)
   const running = useRef(false)
+  const lastPointer = useRef<{ x: number; y: number } | null>(null)
+  const keyboardNavigation = useRef(false)
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const [group, setGroup] = useState<string | null>(null)
@@ -67,17 +69,38 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const filtered = useMemo(() => {
     const list = filterCommandSearch(scoped, query)
     // Figma Actions prioritize runnable rows: an empty query never pours out
-    // the catalog's disabled noise (Paste here, Ungroup, …).
+    // the catalog's disabled noise (Paste here, Ungroup, …). Sketch keeps its
+    // scoped rows visible but runnable matches lead via filterCommandSearch
+    // and keyboard focus skips disabled rows below.
     if (uiMode === 'figma' && !inserting && !query.trim()) return list.filter(entry => !entry.disabled)
     return list
   }, [scoped, query, uiMode, inserting])
-  const index = filtered.length ? Math.min(active, filtered.length - 1) : 0
+  const enabledIndices = useMemo(() => filtered.flatMap((entry, entryIndex) => entry.disabled ? [] : [entryIndex]), [filtered])
+  const index = useMemo(() => {
+    if (!filtered.length) return 0
+    const clamped = Math.min(active, filtered.length - 1)
+    if (!enabledIndices.length) return clamped
+    if (enabledIndices.includes(clamped)) return clamped
+    return enabledIndices.find(entryIndex => entryIndex >= clamped) ?? enabledIndices[0]
+  }, [active, enabledIndices, filtered.length])
   const selected = filtered[index]
+  const moveActive = (direction: 1 | -1 | 'home' | 'end') => {
+    keyboardNavigation.current = true
+    if (!filtered.length) return
+    if (!enabledIndices.length) {
+      setActive(direction === 'home' ? 0 : direction === 'end' ? filtered.length - 1 : current => {
+        const start = Math.min(current, filtered.length - 1)
+        return direction === 1 ? (start + 1) % filtered.length : (start - 1 + filtered.length) % filtered.length
+      })
+      return
+    }
+    if (direction === 'home') { setActive(enabledIndices[0]); return }
+    if (direction === 'end') { setActive(enabledIndices.at(-1)!); return }
+    const position = enabledIndices.indexOf(index)
+    const next = position < 0 ? 0 : (position + direction + enabledIndices.length) % enabledIndices.length
+    setActive(enabledIndices[next])
+  }
   useModalOwnership(dialog, input, commandSearchReturnTarget())
-  useEffect(() => {
-    const option = selected ? document.getElementById(`${listId}-${selected.id}`) : null
-    option?.scrollIntoView?.({ block: 'nearest' })
-  }, [selected, listId])
   useEffect(() => {
     if (!filterOpen) return
     filterMenu.current?.querySelector<HTMLButtonElement>('button')?.focus()
@@ -144,12 +167,14 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
         if (!inserting && primary && event.altKey && event.key === 'ArrowUp') {
           event.preventDefault()
           if (event.repeat) return
+          keyboardNavigation.current = true
           setGroup(null); setActive(0); closeFilter()
           return
         }
         if (!inserting && primary && !event.altKey && event.key === 'ArrowUp') {
           event.preventDefault()
           if (event.repeat) return
+          keyboardNavigation.current = true
           setGroup(current => current ? null : selected?.group ?? current)
           setActive(0)
           closeFilter()
@@ -171,16 +196,12 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
         }
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault()
-          if (!filtered.length) return
-          setActive(current => {
-            const start = Math.min(current, filtered.length - 1)
-            return event.key === 'ArrowDown' ? (start + 1) % filtered.length : (start - 1 + filtered.length) % filtered.length
-          })
+          moveActive(event.key === 'ArrowDown' ? 1 : -1)
           return
         }
         if (event.key === 'Home' || event.key === 'End') {
           event.preventDefault()
-          if (filtered.length) setActive(event.key === 'Home' ? 0 : filtered.length - 1)
+          moveActive(event.key === 'Home' ? 'home' : 'end')
           return
         }
         if (event.key === 'Enter' && event.target === input.current) {
@@ -216,16 +237,105 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
         aria-activedescendant={selected ? `${listId}-${selected.id}` : undefined} aria-label={text.search}
         placeholder={text.placeholder} value={query} onFocus={() => setFilterOpen(false)}
         onChange={event => { setQuery(event.target.value); setActive(0) }} />
-      {filtered.length ? <div id={listId} className="command-search-list" role="listbox" aria-label={text.search}>
-        {filtered.map((entry, entryIndex) => <button type="button" key={entry.id} id={`${listId}-${entry.id}`} role="option" tabIndex={-1}
-          className="command-search-option" data-command={entry.id} aria-selected={entryIndex === index}
-          aria-disabled={entry.disabled || undefined} onMouseMove={() => setActive(entryIndex)}
-          onClick={event => void activate(entry, swapModifier(event))}>
-          <b>{entry.label}</b>
-          {entry.shortcut ? <kbd>{entry.shortcut}</kbd> : <span />}
-          {entry.reason || entry.detail ? <span className="command-search-reason">{entry.reason || entry.detail}</span> : null}
-        </button>)}
-      </div> : <p className="command-search-empty" role="status">{text.empty}</p>}
+      {filtered.length ? <CommandSearchOptions
+        listId={listId}
+        label={text.search}
+        entries={filtered}
+        activeIndex={index}
+        onActivate={(entry, event) => void activate(entry, swapModifier(event))}
+        onHover={(event, entryIndex) => {
+          const previous = lastPointer.current
+          lastPointer.current = { x: event.clientX, y: event.clientY }
+          if (keyboardNavigation.current) {
+            const moved = !!(event.movementX || event.movementY) ||
+              !!(previous && (previous.x !== event.clientX || previous.y !== event.clientY))
+            if (!moved) return
+            keyboardNavigation.current = false
+          }
+          setActive(entryIndex)
+        }} /> : <p className="command-search-empty" role="status">{text.empty}</p>}
     </section>
+  </div>
+}
+
+const COMMAND_ROW_HEIGHT = 36
+const COMMAND_ROW_HEIGHT_DETAIL = 56
+const COMMAND_VIRTUALIZE_AFTER = 70
+const COMMAND_OVERSCAN = 8
+
+function CommandSearchOptions({ listId, label, entries, activeIndex, onActivate, onHover }: {
+  listId: string
+  label: string
+  entries: readonly CommandSearchEntry[]
+  activeIndex: number
+  onActivate(entry: CommandSearchEntry, event: ReactMouseEvent<HTMLButtonElement>): void
+  onHover(event: ReactMouseEvent<HTMLButtonElement>, entryIndex: number): void
+}) {
+  const listRef = useRef<HTMLDivElement>(null)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [viewport, setViewport] = useState(360)
+  const virtualized = entries.length > COMMAND_VIRTUALIZE_AFTER
+  const offsets = useMemo(() => {
+    const next = [0]
+    for (const entry of entries) next.push(next.at(-1)! + (entry.reason || entry.detail ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT))
+    return next
+  }, [entries])
+  const rowHeightAt = (entryIndex: number) => entries[entryIndex]?.reason || entries[entryIndex]?.detail
+    ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT
+  useEffect(() => {
+    setScrollTop(0)
+    if (listRef.current) listRef.current.scrollTop = 0
+  }, [entries])
+  useEffect(() => {
+    const element = listRef.current
+    if (!element || !virtualized) return
+    const measure = () => setViewport(element.clientHeight || 360)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [virtualized])
+  const findIndex = (offset: number) => {
+    let lo = 0, hi = entries.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (offsets[mid + 1] <= offset) lo = mid + 1
+      else hi = mid
+    }
+    return Math.min(lo, entries.length - 1)
+  }
+  useLayoutEffect(() => {
+    if (!virtualized || !entries.length) return
+    const top = offsets[activeIndex] ?? 0
+    const height = rowHeightAt(activeIndex)
+    const visible = listRef.current?.clientHeight || viewport
+    setScrollTop(previous => {
+      let next = previous
+      if (top < previous) next = top
+      else if (top + height > previous + visible) next = top + height - visible + 12
+      if (next !== previous && listRef.current) listRef.current.scrollTop = next
+      return next
+    })
+  }, [activeIndex, entries, offsets, viewport, virtualized])
+  const start = virtualized ? Math.max(0, findIndex(Math.max(0, scrollTop)) - COMMAND_OVERSCAN) : 0
+  const end = virtualized ? Math.min(entries.length, findIndex(scrollTop + viewport) + COMMAND_OVERSCAN + 1) : entries.length
+  return <div ref={listRef} id={listId} className="command-search-list" role="listbox" aria-label={label}
+    onScroll={event => { if (virtualized) setScrollTop(event.currentTarget.scrollTop) }}>
+    {virtualized && start > 0 && <div className="command-search-list-spacer" style={{ height: offsets[start] }} aria-hidden="true" />}
+    {entries.slice(start, end).map((entry, localIndex) => {
+      const entryIndex = start + localIndex
+      const detail = !!(entry.reason || entry.detail)
+      return <button type="button" key={entry.id} id={`${listId}-${entry.id}`} role="option" tabIndex={-1}
+        className="command-search-option" data-command={entry.id} aria-selected={entryIndex === activeIndex}
+        aria-disabled={entry.disabled || undefined} onMouseMove={event => onHover(event, entryIndex)}
+        onClick={event => onActivate(entry, event)}
+        style={virtualized ? { height: detail ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT } : undefined}>
+        <b>{entry.label}</b>
+        {entry.shortcut ? <kbd>{entry.shortcut}</kbd> : <span />}
+        {detail ? <span className="command-search-reason">{entry.reason || entry.detail}</span> : null}
+      </button>
+    })}
+    {virtualized && end < entries.length && <div className="command-search-list-spacer" style={{ height: offsets[entries.length] - offsets[end] }} aria-hidden="true" />}
   </div>
 }

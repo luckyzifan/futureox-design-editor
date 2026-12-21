@@ -103,6 +103,37 @@ describe('explicit save writes the source disk file', () => {
     expect(f.session.sourceDirty).toBe(true)
   })
 
+  it('keeps dirty and sourceDirty when an edit arrives during an async source save', async () => {
+    const f = fixture()
+    await f.session.start()
+    await f.session.open()
+    let release!: (result: Awaited<ReturnType<typeof f.source.save>>) => void
+    f.source.save.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    f.rename('Saved snapshot')
+    const saving = f.session.save()
+    await vi.waitFor(() => expect(release).toBeDefined())
+    f.rename('Edit during save')
+    release({ ...ok, displayName: 'Disk.fd' })
+    expect(await saving).toBe(true)
+    expect(f.editor.state.doc.name).toBe('Edit during save')
+    // The in-flight save acked only the older snapshot: the newer edit remains
+    // dirty for its bound disk source even if the working-copy recovery layer
+    // has already autosaved it.
+    expect(f.session.sourceDirty).toBe(true)
+    expect(f.session.status.sourceDirty).toBe(true)
+    expect(f.session.status.dirty || f.session.sourceDirty).toBe(true)
+    expect(f.rows.get(f.editor.state.doc.id)?.name).toBe('Edit during save')
+  })
+
+  it('reports why observer-mode save is blocked instead of failing silently', async () => {
+    const f = fixture()
+    await f.session.start()
+    f.session.noteWorkspaceLease(false)
+    expect(await f.session.save()).toBe(false)
+    expect(f.editor.state.message).toContain('只读')
+    expect(f.editor.state.messagePresentation?.status).toMatchObject({ key: 'saveBlockedObserver' })
+  })
+
   it('a library-only document still saves to the working copy only', async () => {
     const f = fixture()
     await f.session.start()
