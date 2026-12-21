@@ -2184,6 +2184,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'meta') return {
         pluginId, command: options.command ?? null, editorType: pluginEditorType(mode), mode, fileKey: options.fileKey ?? null,
         currentUser: LOCAL_USER, permissions, parameters, locale: options.locale ?? 'en-US',
+        ...(options.sketchCompatibility ? { sketchCompatibility: true } : {}),
         ...(options.sketchActionContext ? { actionContext: options.sketchActionContext } : {}),
         limits: {
           imageBytes: hostLimits.imageBytes,

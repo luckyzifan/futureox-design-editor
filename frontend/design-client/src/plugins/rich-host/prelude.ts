@@ -351,7 +351,11 @@ function wrap(id) {
         if (!snap.parentId) return null
         return snap.parentIsPage ? pageProxy(snap.parentId) : wrap(snap.parentId)
       }
-      if (prop === 'children') return read(nodeId).childIds.map(wrap)
+      if (prop === 'children') {
+        const snap = read(nodeId)
+        if (!__pluginMeta.sketchCompatibility && !CONTAINER_TYPES[snap.type]) return undefined
+        return snap.childIds.map(wrap)
+      }
       if (prop === 'defaultVariant') {
         const set = read(nodeId)
         if (set.type !== 'COMPONENT_SET') return undefined
