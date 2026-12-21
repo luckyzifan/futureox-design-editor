@@ -95,7 +95,7 @@ test('#2736 docked Sketch prototyping, glass slider layout, dark tab and Figma r
 
 test('#2737 canvas HUD inset, toolbar tiers, floating agent and capped panel persistence', () => {
   expect(css.sketch).toContain('top: calc(var(--sketch-ruler-inset) + 28px);')
-  expect(css.sketch).toContain('.canvas-ruler.vertical { top: var(--sketch-ruler-inset); }')
+  expect(css.sketch).toContain('.canvas-ruler.vertical { top: 0; clip-path: inset(var(--sketch-ruler-inset) 0 0 0); }')
   expect(css.sketch).not.toContain('@container sketch-tools (max-width: 770px)')
   expect(css.sketch).toContain('.tool-popover:has(> button.sketch-tier-3)')
   expect(css.sketch).toContain('.editor-header .header-right { grid-column: 4; gap: 2px; min-width: 0; }')
@@ -210,8 +210,8 @@ test('#2747/#2748 dark canvas tokens, alert contrast, glass/transparency, toasts
   expect(css.sketch).toContain('.variables-panel aside,')
   expect(css.sketch).toContain('.rich-text-toolbar, .pen-hint, .pencil-controls, .comment-popover, .canvas-text-error,')
   expect(css.styles).toContain('@media (prefers-reduced-transparency: reduce)')
-  expect(css.sketch).toContain('backdrop-filter: saturate(180%) blur(18px);')
-  expect(css.sketch).toContain('background: #1a1a1ac4;')
+  expect(css.sketch).toContain('backdrop-filter: none;')
+  expect(css.sketch).toContain('background: #1a1a1ae6;')
   expect(source.app).toContain('`sketch-status-${s.messageSerial}-${s.message}`')
   expect(source.engine).toContain('messageSerial: number')
   expect(source.engine).toContain('next.messageSerial = (this.state.messageSerial ?? 0) + 1')

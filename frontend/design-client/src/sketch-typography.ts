@@ -11,6 +11,8 @@ export const sketchTypographyCommands = [
   'text-case-none', 'text-case-upper', 'text-case-lower',
   'text-align-top', 'text-align-middle', 'text-align-bottom', 'toggle-text-direction',
   'text-feature-liga', 'text-feature-dlig', 'text-feature-tnum',
+  'text-baseline-default', 'text-baseline-superscript', 'text-baseline-subscript',
+  'text-baseline-raise', 'text-baseline-lower',
 ] as const
 export type SketchTypographyCommand = typeof sketchTypographyCommands[number]
 const textAlignments = {
@@ -129,6 +131,13 @@ export function editSketchTypography(node: DesignNode, doc: DesignDocument,
     const enabled = rangeFeatureEnabled(node, range, tag, defaultOn)
     const nextValue = enabled ? (defaultOn ? ['-' + tag] : (isWholeRange(node, range) ? [] : ['-' + tag])) : [tag]
     setFeatures(doc, node, range, [tag], nextValue)
+  } else if (command.startsWith('text-baseline-')) {
+    // Sketch Baseline positions map onto the available OpenType vertical
+    // position features; Use Default clears both.
+    const tags = ['sups', 'subs']
+    if (command === 'text-baseline-superscript' || command === 'text-baseline-raise') setFeatures(doc, node, range, tags, ['sups'])
+    else if (command === 'text-baseline-subscript' || command === 'text-baseline-lower') setFeatures(doc, node, range, tags, ['subs'])
+    else setFeatures(doc, node, range, tags, [])
   }
 }
 

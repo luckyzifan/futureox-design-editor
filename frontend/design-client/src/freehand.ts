@@ -29,6 +29,15 @@ export type PencilSettings = {
   style?: DrawBrushStyle
   direction?: BrushDirection
 }
+/** Stable operation summary for committed freehand edits and canvas status. */
+export function freehandToolActionLabel(tool?: FreehandTool): string {
+  switch (tool) {
+    case 'brush': return '绘制画笔路径'
+    case 'marker': return '绘制马克笔路径'
+    case 'washi-tape': return '绘制和纸胶带'
+    default: return '绘制铅笔路径'
+  }
+}
 export const defaultPencil = (): PencilSettings => ({
   width: 1,
   color: '#000000',

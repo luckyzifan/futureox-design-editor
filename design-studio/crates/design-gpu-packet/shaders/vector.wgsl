@@ -1339,9 +1339,10 @@ fn bytePreview(point:vec2<f32>)->vec4<f32>{
   let lo:vec2<f32>=vec2<f32>(divideRN(addRN(addRN(point.x,-0.5),-u(9).x),scale),divideRN(addRN(addRN(point.y,-0.5),-u(9).y),scale));
   let hi:vec2<f32>=vec2<f32>(divideRN(addRN(addRN(point.x,0.5),-u(9).x),scale),divideRN(addRN(addRN(point.y,0.5),-u(9).y),scale));
   var total:vec4<u32>=vec4<u32>(0);
-  for(var y:i32=i32(floor(lo.y));y<i32(ceil(hi.y));y=y+1){for(var x:i32=i32(floor(lo.x));x<i32(ceil(hi.x));x=x+1){
-   let wx:u32=previewCDF(f32(x+1),lo.x,scale)-previewCDF(f32(x),lo.x,scale);
+  for(var y:i32=i32(floor(lo.y));y<i32(ceil(hi.y));y=y+1){
    let wy:u32=previewCDF(f32(y+1),lo.y,scale)-previewCDF(f32(y),lo.y,scale);
+   for(var x:i32=i32(floor(lo.x));x<i32(ceil(hi.x));x=x+1){
+   let wx:u32=previewCDF(f32(x+1),lo.x,scale)-previewCDF(f32(x),lo.x,scale);
    let pixel:vec4<u32>=previewStraightBytes(at(sourceA,vec2<f32>(f32(x)+0.5,f32(y)+0.5),u(1)));
    for(var c:u32=0u;c<3u;c=c+1u){total[c]=total[c]+((pixel[c]*pixel.w+127u)/255u)*wx*wy;}
    total.w=total.w+pixel.w*wx*wy;

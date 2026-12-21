@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { AngleDial } from './AngleDial'
 import { ColorEditSession, type ColorDraft } from './color-edit-session'
 import { PendingEditContext } from './pending-edit-context'
+import { subscribePendingEdits } from './pending-edits'
 import { cancelCanvasColorPicker, hasCanvasColorPicker, requestCanvasColor, requestScreenColor, sampledColorValue, supportsScreenEyeDropper } from './canvas-color-picker'
 import { recentColorsStore, useRecentColors } from './recent-colors'
 import type { PaintColorTarget } from './property-preview'
@@ -27,8 +28,10 @@ import { VariablePicker } from './VariablePicker'
 import { AppSelect } from './AppSelect'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
+import { applyGradientStops, flipGradientStops } from './gradient-paint-editing'
 import { gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { desktopBridge } from './desktop'
+import { bodyPortalScale, menuPlacementScale } from './menu-placement-scale'
 
 type KindChoice = Paint['kind'] | 'none'
 type KindPatch = { color?: string; opacity?: number; keepOpen?: boolean }
@@ -59,7 +62,9 @@ export function gradientPreview(source: { kind?: string; angle?: number; transfo
   return `linear-gradient(${cssAngle}deg,${list})`
 }
 
-/** Right edge sits one gap left of the inspector. Without a real right-hand inspector, keep the trigger anchor. */
+/** Right edge sits one gap left of the inspector. Without a real right-hand inspector, keep the trigger anchor.
+ * All coordinates and the optional `width` are visual viewport pixels; callers under the body-portal scale
+ * pass the scaled panel width so the dock and clamp reserve its rendered size (#4725). */
 export function placeColorPopover(input: {
   triggerLeft: number
   triggerTop: number
@@ -68,9 +73,10 @@ export function placeColorPopover(input: {
   viewportHeight: number
   inspectorLeft?: number
   bottomClearance?: number
+  width?: number
 }) {
   const gap = 8
-  const width = Math.min(252, Math.max(0, input.viewportWidth - 16))
+  const width = input.width ?? Math.min(252, Math.max(0, input.viewportWidth - 16))
   const docked = input.inspectorLeft === undefined ? input.triggerLeft - width - gap : input.inspectorLeft - gap - width
   const bottomLimit = Math.max(gap, input.viewportHeight - input.panelHeight - Math.max(gap, input.bottomClearance ?? gap))
   return {
@@ -129,8 +135,61 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const { tr } = usePropertyText(), { uiMode } = useInterfacePreferences()
   const editor = useContext(PendingEditContext), trigger = useRef<HTMLButtonElement>(null)
   const [session, setSession] = useState<ColorEditSession | null>(null), [error, setError] = useState('')
+  const [errorAnchor, setErrorAnchor] = useState<{ left: number; top: number; maxWidth: number } | null>(null)
   const [boundDraft, setBoundDraft] = useState<ColorDraft | null>(null)
   useEffect(() => () => { session?.dispose() }, [session])
+  const clearError = () => { setError(''); setErrorAnchor(null) }
+  const showError = (message: string) => {
+    if (!message) { clearError(); return }
+    setError(message)
+    const rect = trigger.current?.getBoundingClientRect()
+    if (!rect) { setErrorAnchor(null); return }
+    const viewportWidth = typeof window === 'undefined' ? 1024 : window.innerWidth
+    const viewportHeight = typeof window === 'undefined' ? 768 : window.innerHeight
+    const maxWidth = Math.min(232, Math.max(120, viewportWidth - 16))
+    setErrorAnchor({
+      left: Math.max(8, Math.min(rect.left, viewportWidth - maxWidth - 8)),
+      top: Math.max(8, Math.min(rect.bottom + 4, viewportHeight - 64)),
+      maxWidth,
+    })
+  }
+  // A blocked color edit (for example an uncommitted invalid opacity draft)
+  // clears as soon as the pending edit ends, the editor changes, focus leaves,
+  // or Escape is pressed. The alert floats above the row with wrapping text so
+  // it never clips inside the narrow Fill/Stroke color slot (#4745).
+  useEffect(() => {
+    if (!error) return
+    const clear = () => { setError(''); setErrorAnchor(null) }
+    const unsubscribePending = editor ? subscribePendingEdits(editor, clear) : undefined
+    const initial = editor ? {
+      doc: editor.state.doc, version: editor.state.version, page: editor.state.page,
+      selection: JSON.stringify(editor.state.selection), busy: editor.state.busy,
+      active: editor.interactionActive, session: editor.sessionGeneration,
+    } : undefined
+    const unsubscribeEditor = editor ? editor.subscribe(() => {
+      const state = editor.state
+      if (!initial || state.doc !== initial.doc || state.version !== initial.version || state.page !== initial.page ||
+          state.busy !== initial.busy || editor.interactionActive !== initial.active ||
+          editor.sessionGeneration !== initial.session || JSON.stringify(state.selection) !== initial.selection) clear()
+    }) : undefined
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') clear() }
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !trigger.current?.contains(event.target)) clear()
+    }
+    const onViewportChange = () => clear()
+    window.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('scroll', onViewportChange, true)
+    window.addEventListener('resize', onViewportChange)
+    return () => {
+      unsubscribePending?.()
+      unsubscribeEditor?.()
+      window.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('scroll', onViewportChange, true)
+      window.removeEventListener('resize', onViewportChange)
+    }
+  }, [editor, error])
   // A Figma shared paint style owns the color while it stays linked. Keep the
   // swatch readable but state the route instead of reporting a broken action.
   const styleBound = uiMode === 'figma' && !!editor?.state.doc.nodes[target.nodeId]?.styleRefs?.[
@@ -143,33 +202,36 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const boundVariable = boundVariableId ? editor?.state.doc.designSystem?.variables[boundVariableId] : undefined
   const open = () => {
     rememberPaintChannel(editor, channel)
-    if (!editor) { setError('颜色编辑需要有效文档'); return }
+    if (!editor) { showError('颜色编辑需要有效文档'); return }
     if (session?.active) { setSession(null); return }
     if (boundDraft) { setBoundDraft(null); return }
-    if (styleBound) { setError(boundCopy); return }
+    if (styleBound) { showError(boundCopy); return }
     const next = ColorEditSession.open(editor, target)
-    if (next) { setError(''); setSession(next); return }
+    if (next) { clearError(); setSession(next); return }
     if (boundVariableId && boundVariable && !editor.state.busy && !editor.interactionActive) {
       const sourceNode = editor.authoredDocument.nodes[target.nodeId] ?? editor.state.doc.nodes[target.nodeId]
       const sourcePaint = target.kind === 'solid-fill' ? sourceNode?.fills[target.fillIndex] : sourceNode?.strokes[target.strokeIndex]?.paint
-      setError('')
+      clearError()
       setBoundDraft({ color: sourcePaint?.color ?? value, opacity: String((sourcePaint?.opacity ?? 1) * 100) })
       return
     }
-    setError('请先结束当前操作；引用填充需先转为本地填充')
+    showError('请先结束当前操作；引用填充需先转为本地填充')
   }
   const managed = !!editor?.state.doc.colorManagement
   const boundValid = !!boundDraft && validColor(boundDraft.color, managed) && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(boundDraft.opacity.trim()) && Number(boundDraft.opacity) >= 0 && Number(boundDraft.opacity) <= 100
-  return <span className="color-input" data-property-preview-trigger>
+  return <>
+  <span className="color-input" data-property-preview-trigger>
     <button ref={trigger} type="button" className={opacity ? 'paint-opacity-trigger' : 'color-swatch-trigger'}
       aria-label={label} aria-haspopup="dialog" aria-expanded={!!session?.active || !!boundDraft}
-      aria-description={styleBound ? tr(boundCopy) : undefined} title={styleBound ? tr(boundCopy) : undefined}
+      aria-description={error ? tr(error) : styleBound ? tr(boundCopy) : undefined}
+      title={error ? tr(error) : styleBound ? tr(boundCopy) : undefined}
       data-style-bound={styleBound ? 'true' : undefined}
-      style={opacity ? undefined : { background: swatchPaint(value, editor?.state.doc.colorManagement?.documentSpace) ?? value }} onClick={open}>
+      style={opacity ? undefined : { background: swatchPaint(value, editor?.state.doc.colorManagement?.documentSpace) ?? value }}
+      onBlur={() => { if (error) clearError() }}
+      onClick={open}>
       {buttonText ?? (opacity ? `${value}%` : <span className="sr-only">{label}</span>)}
     </button>
     {!opacity && <GamutBadge color={value} />}
-    {error && <span role="alert">{tr(error)}</span>}
     {session && <ColorPickerPopover session={session} trigger={trigger} focusOpacity={opacity} kind={kind} onKind={onKind}
       onVideo={onVideo} fillTarget={target} blend={blend} onBlend={onBlend} onClose={() => setSession(null)} />}
     {!session && boundDraft && editor && boundVariableId && <MacColorDialog
@@ -256,6 +318,12 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       }}
     />}
   </span>
+  {error && typeof document !== 'undefined' && createPortal(
+    <span className="color-input-alert" role="alert" title={tr(error)}
+      style={errorAnchor ? { left: `${errorAnchor.left}px`, top: `${errorAnchor.top}px`, maxWidth: `${errorAnchor.maxWidth}px` } : undefined}>
+      {tr(error)}
+    </span>, document.body)}
+  </>
 }
 
 export function paintSummarySwatch(paintValue: Paint | undefined, color: string, documentSpace?: string): string {
@@ -787,19 +855,24 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   useLayoutEffect(() => {
     const place = () => {
       const rect = trigger.current?.getBoundingClientRect(), box = panel.current?.getBoundingClientRect()
+      // The body portal scales the popover visually around its top-left anchor
+      // while zoomed hosts scale every CSS length; rects stay visual either way,
+      // so only layout sizes and the viewport cap are converted back (#4725).
+      const { scale, zoom } = menuPlacementScale(panel.current, portalContainer ?? document.body)
       const toolbar = document.querySelector<HTMLElement>('.canvas-workspace > .floating-toolbar')
       const toolbarBox = toolbar?.getBoundingClientRect()
       const dockLeft = inspectorDockLeft(rect?.left ?? 8, window.innerWidth)
-      const width = Math.min(252, Math.max(0, window.innerWidth - 16))
+      const width = Math.min(252, Math.max(0, window.innerWidth / scale - 16)) * scale
       const predictedLeft = Math.max(8, Math.min((dockLeft === undefined ? (rect?.left ?? 8) - width - 8 : dockLeft - 8 - width), window.innerWidth - width - 8))
       const overlapsToolbarHoriz = !!toolbarBox && toolbarBox.width > 0 && predictedLeft < toolbarBox.right + 8 && predictedLeft + width > toolbarBox.left - 8
       const bottomClearance = overlapsToolbarHoriz ? Math.ceil(window.innerHeight - toolbarBox.top + 8) : 8
       const clearance = Math.max(8, bottomClearance)
-      const maxHeight = Math.max(120, window.innerHeight - 8 - clearance)
+      const maxHeightVisual = Math.max(120, window.innerHeight - 8 - clearance)
+      const maxHeight = maxHeightVisual / scale
       const contentHeight = panel.current
-        ? Math.max(box?.height ?? 0, panel.current.scrollHeight ? panel.current.scrollHeight + 2 : 0)
+        ? Math.max(box?.height ?? 0, panel.current.scrollHeight ? (panel.current.scrollHeight + 2) * scale : 0)
         : 0
-      const panelHeight = contentHeight > 0 ? Math.min(maxHeight, contentHeight) : Math.min(maxHeight, 520)
+      const panelHeight = contentHeight > 0 ? Math.min(maxHeightVisual, contentHeight) : Math.min(maxHeightVisual, 520 * scale)
       const placed = placeColorPopover({
         triggerLeft: rect?.left ?? 8,
         triggerTop: rect?.top ?? 8,
@@ -808,11 +881,14 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
         viewportHeight: window.innerHeight,
         inspectorLeft: dockLeft,
         bottomClearance: clearance,
+        width,
       })
+      const left = zoom ? placed.left / scale : placed.left
+      const top = zoom ? placed.top / scale : placed.top
       setPosition(previous => (
-        previous.left === placed.left && previous.top === placed.top && previous.maxHeight === maxHeight
+        previous.left === left && previous.top === top && previous.maxHeight === maxHeight
           ? previous
-          : { ...placed, maxHeight }
+          : { left, top, maxHeight }
       ))
     }
     const onScroll = (event: Event) => {
@@ -929,13 +1005,16 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   const channelNotation = notation === 'RGB' || notation === 'HSL' || notation === 'HSB' || notation === 'OKLCH' ? notation : null
   const channels = editable && channelNotation ? notationReadout(draft.color, channelNotation, depth, heldHue, documentSpace) : null
   const effectiveNodeId = targetNodeId ?? (editor?.state.selection.length === 1 ? editor.state.selection[0] : undefined)
-  const pageBackground = editor?.state.doc.pages.find(page => page.id === editor.state.page)?.background ?? ''
+  // The backdrop behind the target does not change while a live property
+  // preview repaints the target itself. Reading the authored tree keeps the
+  // full-page scene()/WCAG boundary out of 60Hz drag updates.
+  const pageBackground = authoredDocument?.pages.find(page => page.id === editor?.state.page)?.background ?? ''
   const backdropInfo = useMemo(() => {
-    const resolved = effectiveContrastBackgroundRgb(editor?.state.doc, editor?.state.page, effectiveNodeId, targetFillIndex, documentSpace)
+    const resolved = effectiveContrastBackgroundRgb(authoredDocument, editor?.state.page, effectiveNodeId, targetFillIndex, documentSpace)
     if (resolved) return resolved
     const fallback = pageBackgroundRgb(pageBackground, documentSpace)
     return fallback ? { rgb: fallback, againstLayer: false } : null
-  }, [editor?.state.doc, editor?.state.page, effectiveNodeId, targetFillIndex, pageBackground, documentSpace])
+  }, [authoredDocument, editor?.state.page, effectiveNodeId, targetFillIndex, pageBackground, documentSpace])
   const backgroundRgb = backdropInfo?.rgb ?? null
   const contrast = editable && parsed && backgroundRgb ? contrastAgainst(parsed, backgroundRgb) : null
   const colorSpace = editable ? parsed?.space : undefined
@@ -1050,8 +1129,8 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     </div> : <>
       {onKind && <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
         {(['solid', 'linear', 'radial', 'angular', 'diamond', 'mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
-        {uiMode === 'figma' && <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
-          disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>}
+        <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
+          disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>
         <button ref={variableTrigger} type="button" aria-label={tr('变量')} aria-expanded={canBindVariable ? variablesOpen : undefined}
           disabled={!canBindVariable} title={tr(canBindVariable ? '本地颜色变量' : '变量填色尚未提供')}
           onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>
@@ -1472,9 +1551,11 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   }, [editor, selected, source.id, source.kind, channel, selectionScope])
   const color = draft.color ?? stop.color
   const menuIndex = stopMenu ? [...source.stops].sort((a, b) => a.offset - b.offset).indexOf(stopMenu.stop) : -1
-  // Gradient picker alpha edits the active stop's color alpha; the whole-paint
-  // opacity stays owned by the fill row and is never changed here.
-  const opacity = draft.opacity ?? pickerOpacityPercent(stop.color, documentSpace)
+  // Opening from the swatch edits the active stop's color alpha; opening from
+  // the row's whole-paint opacity button edits paint.opacity instead.
+  const opacity = draft.opacity ?? (focusOpacity
+    ? opacityDraft(source.opacity)
+    : pickerOpacityPercent(stop.color, documentSpace))
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
   const bar = useRef<HTMLDivElement>(null)
   const hideStopMenu = (focus = false) => {
@@ -1507,7 +1588,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     if (stops.length === current.stops.length && stops.every((entry, i) => entry === current.stops[i])) return
     setStopAt(index)
     setDraft({})
-    write({ ...current, stops, color: stops[0]?.color ?? current.color })
+    write(applyGradientStops(current, stops, sketch))
   }
   const placeStop = (index: number, key: string) => {
     const { ordered, index: at } = sortedStops(stopsRef.current, index)
@@ -1537,8 +1618,16 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     const stop = stopsRef.current[index]
     if (!stop) return
     setStopAt(index)
-    setStopMenu({ index, stop, x: Math.max(8, Math.min(x, window.innerWidth - 202)),
-      y: Math.max(8, Math.min(y, window.innerHeight - 140)) })
+    // The stop menu is fixed inside the scaled popover, so that transformed
+    // ancestor owns its coordinates: clamp on the visual viewport with the
+    // scaled menu size, then convert into the popover's unscaled space (#4725).
+    const scale = bodyPortalScale()
+    const clampedX = Math.max(8, Math.min(x, window.innerWidth - 202 * scale))
+    const clampedY = Math.max(8, Math.min(y, window.innerHeight - 140 * scale))
+    const hostBox = scale === 1 ? null : bar.current?.closest('.property-color-popover')?.getBoundingClientRect()
+    setStopMenu({ index, stop,
+      x: hostBox ? (clampedX - hostBox.left) / scale : clampedX,
+      y: hostBox ? (clampedY - hostBox.top) / scale : clampedY })
   }
   const copyStopColor = async (text: string) => {
     try {
@@ -1572,7 +1661,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       at === index && clientX !== undefined ? { ...entry, offset: offsetAt(clientX) } : entry)
     const placed = sortedStops(stops, index)
     setStopAt(placed.index)
-    write({ ...paintRef.current, stops: placed.ordered, color: placed.ordered[0]?.color ?? paintRef.current.color })
+    write(applyGradientStops(paintRef.current, placed.ordered, sketch))
     // Release can dispatch lostpointercapture before the dialog's bubbling
     // pointerup. Close this history transaction while the thumb still owns it.
     finishGesture('commit')
@@ -1608,6 +1697,31 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     }}
     onGestureEnd={finishGesture}
     onUpdate={patch => {
+      if (focusOpacity) {
+        let next = paintRef.current
+        const draftPatch: { color?: string; opacity?: string } = {}
+        if (patch.opacity !== undefined) {
+          draftPatch.opacity = patch.opacity
+          if (opacityOk(patch.opacity)) next = { ...next, opacity: Math.max(0, Math.min(1, Number(patch.opacity) / 100)) }
+        }
+        if (patch.color !== undefined) {
+          draftPatch.color = patch.color
+          if (validColor(patch.color, managed)) {
+            const keepOpacity = pickerOpacityPercent(color, documentSpace)
+            const parsedNext = parsePickerColor(patch.color)
+            const inputNext = parseColorInput(patch.color)
+            const explicitAlpha = parsedNext?.alpha !== undefined || inputNext?.opacity !== undefined
+            const appliedColor = explicitAlpha ? patch.color : withPickerOpacity(patch.color, keepOpacity, documentSpace)
+            if (validColor(appliedColor, managed)) {
+              const stops = next.stops.map((item, index) => index === selected ? { ...item, color: appliedColor } : item)
+              next = applyGradientStops(next, stops, sketch)
+            }
+          }
+        }
+        setDraft(value => ({ ...value, ...draftPatch }))
+        if (next !== paintRef.current) write(next)
+        return
+      }
       const nextColor = patch.color ?? color
       const nextOpacity = patch.opacity ?? opacity
       setDraft(value => ({ ...value, ...patch }))
@@ -1628,8 +1742,8 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
         appliedColor = withPickerOpacity(color, nextOpacity, documentSpace)
       }
       if (appliedColor !== null && validColor(appliedColor, managed)) {
-        const stops = next.stops.map((item, index) => index === selected ? { ...item, color: appliedColor! } : item)
-        write({ ...next, stops, color: stops[0]?.color ?? appliedColor })
+        const stops = next.stops.map((item, index) => index === selected ? { ...item, color: appliedColor } : item)
+        write(applyGradientStops(next, stops, sketch))
       }
     }}
     onComposition={() => {}}
@@ -1685,7 +1799,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
         const stops = current.stops.map((item, at) => at === index ? { ...item, color: picked } : item)
         setDraft({})
         editor.clearTransientPreview()
-        write({ ...current, stops, color: stops[0]?.color ?? picked })
+        write(applyGradientStops(current, stops, sketch))
       }).catch(() => undefined).finally(() => {
         if (sampling.current === controller) sampling.current = null
       })
@@ -1707,7 +1821,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           const placed = sortedStops(stops, stops.length - 1)
           setStopAt(placed.index)
           setDraft({})
-          write({ ...source, stops: placed.ordered, color: placed.ordered[0]?.color ?? source.color })
+          write(applyGradientStops(source, placed.ordered, sketch))
         }}>
         {source.stops.map((item, index) => <button type="button" key={index} className="gradient-stop-thumb" aria-pressed={index === selected}
           aria-label={`${tr('选择色标')} ${index + 1}`} style={{ left: `${item.offset * 100}%`, background: item.color }}
@@ -1723,7 +1837,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
             if (!stopDrag.current.moved && Math.abs(event.clientX - stopDrag.current.origin) < 1) return
             stopDrag.current.moved = true
             const stops = stopsRef.current.map((entry, at) => at === index ? { ...entry, offset: offsetAt(event.clientX) } : entry)
-            write({ ...paintRef.current, stops })
+            write(applyGradientStops(paintRef.current, stops, sketch))
           } }}
           onPointerUp={event => {
             if (!event.isPrimary) return
@@ -1761,13 +1875,10 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
         title={spread ? (en ? 'Distribute Stops' : '均匀分布色标') : tr('翻转渐变')}
         disabled={spread && source.stops.length < 3} onClick={() => {
         if (spread) { distribute(selected); return }
-        const ordered = [...source.stops].sort((a, b) => a.offset - b.offset)
-        const stops = ordered
-          .map(item => ({ ...item, offset: Math.max(0, Math.min(1, Number((1 - item.offset).toFixed(6)))) }))
-          .reverse()
-        setStopAt(Math.max(0, stops.length - 1 - selected))
+        const flipped = flipGradientStops(source.stops, selected)
+        setStopAt(flipped.selectedIndex ?? selected)
         setDraft({})
-        write({ ...source, stops, color: stops[0]?.color ?? source.color })
+        write(applyGradientStops(source, flipped.stops, sketch))
       }}>{spread ? '↔' : '⇄'}</button>
       <button type="button" aria-label={tr('旋转渐变 90°')} title={tr('旋转渐变 90°')}
         onClick={() => write(rotateGradientPaint(paintRef.current, 90, nodeSize))}>↻</button>

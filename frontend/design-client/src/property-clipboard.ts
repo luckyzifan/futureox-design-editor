@@ -105,10 +105,12 @@ function keepReferences(n: DesignNode, allowed: string[]) {
 }
 
 function sourceStyleIncludesCorners(doc: DesignDocument, n: DesignNode): boolean {
+  // Sketch's Paste Style includes a plain shape's own corners. Only a linked
+  // layer style with Include Corners turned off omits them (#4738).
   const fillStyleId = n.styleRefs?.fills
-  if (!fillStyleId) return false
+  if (!fillStyleId) return true
   const style = doc.designSystem?.styles[fillStyleId]
-  return style?.kind === 'paint' && style.sketchCorners?.enabled === true
+  return style?.kind === 'paint' ? style.sketchCorners?.enabled === true : true
 }
 
 function captureSelectiveMeta(source: DesignDocument, original: DesignNode): SelectiveClipboardMeta {
@@ -445,6 +447,16 @@ export function pasteProperties(
         if (target.schemaVersion < 26) target.schemaVersion = 26
       } else delete n.sketchLayerStyleOverridden
     }
+    // Paste Style without Corners must keep the destination corners even when
+    // the incoming linked paint style includes its own corners. Without the
+    // layer-level override the kernel would re-apply the style's radii.
+    if (options.includeCorners === false && targetIsBox && n.styleRefs?.fills) {
+      const linked = target.designSystem?.styles[n.styleRefs.fills]
+      if (linked?.kind === 'paint' && linked.sketchCorners?.enabled) {
+        n.sketchLayerStyleOverridden = true
+        if (target.schemaVersion < 26) target.schemaVersion = 26
+      }
+    }
     if (keys.includes('spatial')) {
       if (source.spatial === undefined) delete n.spatial
       else {
@@ -709,7 +721,7 @@ export function pasteSelectiveProperties(
     const incoming = source.effects.filter(fx => fx.kind !== 'shadow' && fx.kind !== 'inner-shadow')
     const hasFade = source.sketchFade !== undefined
     const hasSpatial = source.spatial !== undefined
-    if (!incoming.length && !hasFade && !hasSpatial) throw Error('剪贴板中没有效果（淡化/模糊/玻璃/3D）')
+    if (!incoming.length && !hasFade && !hasSpatial) throw Error('剪贴板中没有效果（渐隐/模糊/玻璃/3D）')
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')

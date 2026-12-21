@@ -11,15 +11,18 @@ const MAX_MESSAGE_DEPTH = 32
 const MAX_PENDING_POSTS = 64
 const MAX_PLUGIN_DOWNLOAD_BYTES = 64 * 1024 * 1024
 const DEFERRED_CLOSE_MS = 5000
+export const PLUGIN_UI_LOAD_TIMEOUT_MS = 10_000
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const SAFE_PLUGIN_DOWNLOAD_EXTENSIONS = new Set([
   '.zip', '.json', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.pdf',
   '.css', '.scss', '.less', '.txt', '.csv', '.xml', '.md', '.yaml', '.yml', '.tokens',
 ])
 
-// Isolated plugin UI sandbox only (#4665): allow runtime template compilers
-// (e.g. Vue 2 `new Function`) and local blob assets while keeping all remote
-// scripts, frames, objects, forms, and raw network connections blocked.
+// Isolated plugin UI sandbox only (#4665, #4780): allow runtime template
+// compilers (e.g. Vue 2 `new Function`) and local blob assets such as images
+// created with URL.createObjectURL while keeping all remote scripts, frames,
+// objects, forms, and raw network connections blocked. The response header and
+// meta tag both use this host-owned policy; document content cannot widen it.
 export const PLUGIN_UI_CSP = [
   "default-src 'none'",
   'img-src data: blob:',
@@ -365,11 +368,16 @@ export function createPluginUiHost({
   send,
   network = createPluginUiNetwork,
   platform = process.platform,
+  reportError = null,
   dialog = null,
   getParent = null,
   getLocale = () => 'zh-CN',
   recoveryDir = null,
+  loadTimeoutMs = PLUGIN_UI_LOAD_TIMEOUT_MS,
 }) {
+  const openLoadTimeout = Number.isFinite(loadTimeoutMs) && loadTimeoutMs > 0
+    ? Math.min(60_000, Math.max(1, Math.floor(loadTimeoutMs)))
+    : PLUGIN_UI_LOAD_TIMEOUT_MS
   let child = null
   let pluginSession = null
   let listening = false
@@ -380,6 +388,7 @@ export function createPluginUiHost({
   const navigatedAway = new WeakSet()
   const ready = new WeakSet()
   const pendingPosts = new WeakMap()
+  const loadCancels = new WeakMap()
   const networkNoticeSent = new WeakSet()
   const activeDownloads = new WeakMap()
   const closingDownloads = new Set()
@@ -598,7 +607,13 @@ export function createPluginUiHost({
     })
     ipcMain.on('design-desktop:plugin-ui-message', (event, value) => {
       if (!isTrustedSender(event, child, true)) return
-      try { send('design-desktop:plugin-ui-message', { pluginMessage: jsonPluginMessage(value?.pluginMessage) }) } catch { /* Drop malformed UI messages. */ }
+      try {
+        send('design-desktop:plugin-ui-message', { pluginMessage: jsonPluginMessage(value?.pluginMessage) })
+      } catch {
+        // Fail closed, but never silently: report the bounded, content-free reason (#4717).
+        // The host error reporter guards its own writes, so no extra catch here.
+        reportError?.('plugin-ui-message')
+      }
     })
     ipcMain.on('design-desktop:plugin-ui-drop', (event, value) => {
       if (!isTrustedSender(event, child, true)) return
@@ -691,6 +706,9 @@ export function createPluginUiHost({
       })
       opened.webContents.on('did-finish-load', () => flushPending(opened))
       opened.on('closed', () => {
+        const cancelLoad = loadCancels.get(opened)
+        loadCancels.delete(opened)
+        cancelLoad?.(new Error('Plugin UI closed before loading finished'))
         scope.close()
         pendingPosts.delete(opened)
         closingDownloads.delete(opened)
@@ -705,8 +723,40 @@ export function createPluginUiHost({
         }
         if (!silent.has(opened)) send('design-desktop:plugin-ui-closed', { closed: true })
       })
-      return Promise.resolve(opened.loadURL(url)).then(() => {
-        flushPending(opened)
+      return new Promise((resolve, reject) => {
+        let settled = false
+        let timer = null
+        const finish = error => {
+          if (settled) return
+          settled = true
+          if (timer) {
+            clearTimeout(timer)
+            timer = null
+          }
+          loadCancels.delete(opened)
+          if (error) reject(error)
+          else resolve()
+        }
+        loadCancels.set(opened, error => finish(error))
+        timer = setTimeout(() => {
+          finish(new Error('Plugin UI failed to load within the host timeout'))
+          if (!opened.isDestroyed()) forceCloseWindow(opened)
+        }, openLoadTimeout)
+        timer.unref?.()
+        let loading
+        try {
+          loading = opened.loadURL(url)
+        } catch (error) {
+          loading = Promise.reject(error)
+        }
+        Promise.resolve(loading)
+          .then(() => {
+            flushPending(opened)
+            finish(null)
+          }, error => {
+            finish(error instanceof Error ? error : new Error('Plugin UI failed to load'))
+            if (!opened.isDestroyed()) forceCloseWindow(opened)
+          })
       })
     },
     post(pluginMessage) {

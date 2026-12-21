@@ -1,6 +1,5 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { Eye, EyeOff, Minus, Trash2 } from 'lucide-react'
-import { useInterfacePreferences } from './interface-preference'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { usePropertyText, stylePropertyLabel, blendModeLabel } from './property-interface-messages'
 import type { Editor } from './engine'
@@ -11,6 +10,7 @@ import { MixedNumberField } from './MixedNumberField'
 import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { gradientPreview, isEditableGradient } from './ColorPickerPopover'
+import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { setGradientAngle } from './canvas-material-handles'
 import { propertyExpression, type NumericUnit } from './numeric-expression'
 import { validColor } from './color'
@@ -32,6 +32,7 @@ import {
 
 const effectNames: Record<Effect['kind'], string> = { shadow: '投影', 'inner-shadow': '内阴影', blur: '图层模糊', 'background-blur': '背景模糊', glass: '玻璃', noise: '噪声', texture: '纹理', 'color-controls': '颜色调整', 'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊' }
 const names = { fills: '填充', strokes: '描边', effects: '效果' }
+const sketchNames = { fills: '填充', strokes: '边框', effects: '效果' }
 function supportsStyleField(node: DesignNode, field: StyleField): boolean {
   if (node.kind === 'slice') return false
   if (node.kind === 'group') return field === 'effects'
@@ -43,8 +44,9 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
 }) {
   const doc = useSyncExternalStore(editor.subscribe, () => editor.state.doc)
   const nodes = useMemo(() => inputNodes.map(node => doc.nodes[node.id] ?? node), [doc, inputNodes])
-  const { locale, tr } = usePropertyText()
-  const sketch = useInterfacePreferences().uiMode === 'sketch'
+  const { locale, uiMode, tr } = usePropertyText()
+  const sketch = uiMode === 'sketch'
+  const fieldNames = sketch ? sketchNames : names
   const editTargets = (targets: string[], edit: (node: DesignNode, document: DesignDocument) => void, label: string) =>
     editor.updateProperties(targets, (node, document) => {
       const styleEdit = sketch ? undefined : beginSharedStyleEdit(node)
@@ -59,23 +61,30 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     if (!eligible.length) return
     const open = eligible.filter(n => n[field].length < 16)
     if (!open.length) { editor.notify(tr('每层最多支持 16 项样式')); return }
-    editTargets(open.map(n => n.id), n => {
+    editTargets(open.map(n => n.id), (n, document) => {
       if (n[field].length >= 16) return
       if (field === 'fills') { n.fills.push(paint()); clearWholeTextRunColor(n) }
       else if (field === 'strokes') n.strokes.push(stroke())
-      else n.effects.push(effect(kind))
-    }, `批量添加${names[field]}`)
+      else {
+        const added = kind === 'glass' && sketch ? createGlassEffect('sketch') : effect(kind)
+        if (added.glass && sketch) {
+          prepareGlassFill(n, 'sketch')
+          if (document.schemaVersion < 5) document.schemaVersion = 5
+        }
+        n.effects.push(added)
+      }
+    }, `批量添加${fieldNames[field]}`)
   }
   const styleTargets = nodes.filter(node => supportsStyleField(node, field))
-  return <section aria-label={locale === 'en' ? `Multi-selection ${tr(names[field]).toLowerCase()}` : `多选${names[field]}`}><h3>{tr(names[field])}
+  return <section aria-label={locale === 'en' ? `Multi-selection ${tr(fieldNames[field]).toLowerCase()}` : `多选${fieldNames[field]}`}><h3>{tr(fieldNames[field])}
     {styleTargets.length > 0 && <FigmaMultiSharedStylePicker editor={editor} nodes={styleTargets} field={field} />}
-    {sketch && removeStacks ? <button type="button" aria-label={tr(`移除全部${names[field]}`)}
+    {sketch && removeStacks ? <button type="button" aria-label={tr(`移除全部${fieldNames[field]}`)}
       disabled={!nodes.some(node => node[field].length || node.styleRefs?.[field])}
       onClick={() => {
         if (commitPendingEdits(editor))
           editTargets(nodes.map(node => node.id), node => {
             if (node[field].length || node.styleRefs?.[field]) clearStyleStack(node, field)
-          }, `移除全部${names[field]}`)
+          }, `移除全部${fieldNames[field]}`)
       }}>−</button> : field === 'effects' ? <AppSelect
       ariaLabel={tr("添加效果")}
       value=""
@@ -86,11 +95,11 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         ...Object.entries(effectNames).map(([kind, label]) => ({ value: kind, label: tr(label) })),
       ]}
       onChange={next => { if (next) add(next as Effect['kind']) }}
-    /> : <button type="button" aria-label={locale === 'en' ? `Add ${tr(names[field]).toLowerCase()} to selection` : `批量添加${names[field]}`} onClick={() => add()}>{tr("＋ 添加")}</button>}
+    /> : <button type="button" aria-label={locale === 'en' ? `Add ${tr(fieldNames[field]).toLowerCase()} to selection` : `批量添加${fieldNames[field]}`} onClick={() => add()}>{tr("＋ 添加")}</button>}
   </h3>{styleSlots(nodes, field).map(slot => {
     const slotIds = new Set(slot.ids), selected = nodes.filter(n => slotIds.has(n.id)), items = selected.map(n => n[field][slot.index])
-    const title = `${names[field]} ${slot.index + 1}`, displayTitle = `${tr(names[field])} ${slot.index + 1}`, prefix = field === 'strokes' ? 'paint.' : ''
-    const displayLabel = (label: string) => stylePropertyLabel(field, slot.index, label.slice(title.length), locale)
+    const title = `${fieldNames[field]} ${slot.index + 1}`, displayTitle = `${tr(fieldNames[field])} ${slot.index + 1}`, prefix = field === 'strokes' ? 'paint.' : ''
+    const displayLabel = (label: string) => stylePropertyLabel(field, slot.index, label.slice(title.length), locale, uiMode)
     const update = (path: string, value: unknown, scaled = false) => {
       const units = propertyUnitReader(editor.state.doc)
       editTargets(slot.ids, n =>
@@ -359,7 +368,8 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         {number('zoomBlur.amount', `${title}缩放模糊强度`, 0, 1000)}
         {number('zoomBlur.center.0', `${title}焦点 X %`, -1e8, 1e8, false, true)}
         {number('zoomBlur.center.1', `${title}焦点 Y %`, -1e8, 1e8, false, true)}
-        {(['refraction', 'depth', 'dispersion', 'lightAngle', 'lightIntensity', 'bevelSize', 'splay'] as const).map(key => {
+        {(['refraction', 'depth', 'dispersion', 'lightAngle', 'lightIntensity', 'bevelSize', 'splay'] as const)
+          .filter(key => !sketch || key !== 'lightAngle').map(key => {
           const percent = ['refraction', 'dispersion', 'lightIntensity', 'splay'].includes(key)
           const label = {depth:'深度',bevelSize:'倒角宽度',refraction:'折射',dispersion:'色散',lightAngle:'光线角度',lightIntensity:'照明',splay:'光线扩散'}[key]
           return number(`glass.${key}`, `${title}${label}${percent ? ' %' : ''}`, key === 'lightAngle' ? -360 : key === 'depth' ? 1 : key === 'bevelSize' ? .001 : 0, percent ? 100 : key === 'lightAngle' ? 360 : 1000, ['depth', 'bevelSize'].includes(key), percent)

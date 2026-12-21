@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { usePanelSnapshot } from './deferred-panel-release'
+import { usePanelSnapshotSlice } from './deferred-panel-release'
 import type { Page } from './model'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { createPortal } from 'react-dom'
@@ -12,11 +12,11 @@ import { canDeletePage, realPages, userPages, pageDivider } from './fig-document
 import { requestAgentTarget } from './design-ai/target-event'
 import { clampAnchoredMenu } from './anchored-menu'
 import { clampContextMenu, wholeRowsHeight } from './canvas-menu-model'
+import { bodyPortalScale } from './menu-placement-scale'
 import { desktopBridge } from './desktop'
 import { dispatchEditorCommand } from './editor-commands'
 import { requestExportSelected } from './export-request'
 import { pageMenuActions, type PageMenuAction } from './page-menu'
-import './design-ai/design-agent.css'
 
 export type PageLinkResolver = (page: { id: string; name: string; children: string[] }) => string | undefined
 
@@ -50,7 +50,17 @@ export const PageList = memo(function PageList({ editor, onRename, layerDropPage
   pageLink?: PageLinkResolver
   onCopyPageLink?: (id: string) => void | Promise<void>
 }) {
-  const state = usePanelSnapshot(editor)
+  const state = usePanelSnapshotSlice(
+    editor,
+    panel => ({ doc: panel.doc, page: panel.page }),
+    (prev, next) =>
+      prev.page === next.page &&
+      prev.doc.id === next.doc.id &&
+      prev.doc.pages === next.doc.pages &&
+      prev.doc.designSystem?.libraries === next.doc.designSystem?.libraries &&
+      prev.doc.designSystem?.sketchContainers?.figDocument === next.doc.designSystem?.sketchContainers?.figDocument &&
+      prev.doc.designSystem?.sketchContainers?.sketchAuxiliaryPages === next.doc.designSystem?.sketchContainers?.sketchAuxiliaryPages,
+  )
   const doc = state.doc
   const figDocument = doc.designSystem?.sketchContainers?.figDocument
   const auxiliaryPages = doc.designSystem?.sketchContainers?.sketchAuxiliaryPages
@@ -136,7 +146,10 @@ const PageListView = memo(function PageListView({
   const [menu, setMenu] = useState<{ id: string; session: number; document: string; x: number; y: number } | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const menuReturnFocus = useRef<HTMLElement | null>(null)
-  const pageMenuRoom = menu && typeof window !== 'undefined' ? Math.max(0, window.innerHeight - menu.y - 8) : undefined
+  // The body portal scales the menu visually, so the room below the fixed top
+  // converts into the menu's unscaled layout pixels before row fitting (#4725).
+  const pageMenuScale = bodyPortalScale()
+  const pageMenuRoom = menu && typeof window !== 'undefined' ? Math.max(0, (window.innerHeight - menu.y - 8) / pageMenuScale) : undefined
   const pageMenuMaxHeight = useWholeRowMenuHeight(menuRef, pageMenuRoom, menu ? `${menu.id}:${uiMode}:${visiblePages.length}` : undefined)
   const closeMenu = (restoreFocus = false) => {
     setMenu(null)
@@ -162,7 +175,9 @@ const PageListView = memo(function PageListView({
     // Synthetic keyboard contextmenu events (Shift+F10 / ContextMenu key) arrive
     // at (0, 0); anchor them to the focused row instead of the top-left corner (#3098).
     const origin = point && (point.x !== 0 || point.y !== 0) ? point : { x: box.left, y: box.bottom }
-    const next = clampContextMenu(origin, { width: 180, height: 220 }, { width: window.innerWidth, height: window.innerHeight })
+    // Estimated menu sizes are layout pixels; the clamp reserves their scaled visual size (#4725).
+    const scale = bodyPortalScale()
+    const next = clampContextMenu(origin, { width: 180 * scale, height: 220 * scale }, { width: window.innerWidth, height: window.innerHeight })
     openMenu(row.querySelector<HTMLButtonElement>(focusSelector) ?? row, { id: pageId, ...next })
   }
   const dragging = useRef<{ id: string; session: number; document: string } | null>(null)
@@ -393,7 +408,8 @@ const PageListView = memo(function PageListView({
             if (!commitPendingEdits(editor)) return
             selectForMenu(page.id)
             const box = event.currentTarget.getBoundingClientRect()
-            const next = clampAnchoredMenu(box, { width: 180, height: 180 }, { prefer: 'below' })
+            const scale = bodyPortalScale()
+            const next = clampAnchoredMenu(box, { width: 180 * scale, height: 180 * scale }, { prefer: 'below' })
             openMenu(event.currentTarget, { id: page.id, x: next.left, y: next.top })
           }}><MoreHorizontal size={14} /></button>
         </div>
@@ -423,7 +439,7 @@ const PageListView = memo(function PageListView({
         resize(event.key === 'Home' ? minimum : event.key === 'End' ? maximum() : height + (event.key === 'ArrowUp' ? -16 : 16))
       }} />}
     {menu && createPortal(<div ref={menuRef} id={pageMenuId} className="page-menu" data-ui-mode={uiMode} role="menu" aria-label={text.pageActions} tabIndex={-1}
-      style={{ position: 'fixed', left: Math.max(8, Math.min(menu.x, (typeof window === 'undefined' ? menu.x : window.innerWidth) - 180)), top: Math.max(8, Math.min(menu.y, (typeof window === 'undefined' ? menu.y : window.innerHeight) - 44)), maxHeight: pageMenuMaxHeight, overflowY: 'auto' }} onKeyDown={event => {
+      style={{ position: 'fixed', left: Math.max(8, Math.min(menu.x, (typeof window === 'undefined' ? menu.x : window.innerWidth) - 180 * pageMenuScale)), top: Math.max(8, Math.min(menu.y, (typeof window === 'undefined' ? menu.y : window.innerHeight) - 44 * pageMenuScale)), maxHeight: pageMenuMaxHeight, overflowY: 'auto' }} onKeyDown={event => {
         if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
           const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
           if (items.length) {

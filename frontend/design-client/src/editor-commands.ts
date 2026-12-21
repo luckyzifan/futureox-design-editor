@@ -1,4 +1,4 @@
-import { requestSettingsSection } from './SettingsDialog'
+import { requestSettingsSection } from './settings-section'
 import { editableNetwork } from './editable-network'
 import { deleteSketchSelection, detachSketchSymbols } from './sketch-detach'
 import { autoLinkLabel } from './sketch-auto-link'
@@ -54,7 +54,6 @@ import { toggleSketchThumbnail } from './sketch-thumbnail'
 import { applyLastBatchRename, requestBatchRename } from './batch-rename-session'
 import {activateTool} from './tool-activation'
 import { armSketchShapePreset, clearSketchShapePreset, isSketchShapeToolPreset } from './sketch-shape-tool-presets'
-import { copySelectionAsset } from './clipboard-export'
 import { modalOwnsKeyboard, editableOwnsKeyboard } from './modal-keyboard'
 import { requestSketchSelectionReplacement, sketchReplaceCommands } from './sketch-replace-selection'
 import { requestSketchSymbolDialog } from './sketch-symbol'
@@ -81,7 +80,7 @@ import { refreshSketchData } from './sketch-data'
 import { requestQuadTransform } from './quad-transform-session'
 import { canvasText } from './canvas-interface-messages'
 import { removePaintRow } from './paint-row-clipboard'
-import { blank, defaultSizing, defaultTextStyle, effect, node, paint, stroke, container, uid, type Bounds, type Constraints, type DesignNode, type DesignDocument, type Edge, type Network, type Point } from './model'
+import { blank, defaultSizing, defaultTextStyle, effect, node, paint, stroke, container, uid, outlineLayerName, type Bounds, type Constraints, type DesignNode, type DesignDocument, type Edge, type Network, type Point } from './model'
 import { canAddSketchEffect } from './blur-settings'
 import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
@@ -232,7 +231,7 @@ async function outlineFigmaStrokedContainers(editor: Editor, containerIds: reado
     if (!flat.length) continue
     const box = bounds(flat)
     const outline = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
-    outline.name = `${source.name} / 描边轮廓`
+    outline.name = outlineLayerName(source.name, interfacePreference.getSnapshot().locale)
     outline.network = contoursToOutlineNetwork(parentContours.map(ring => ring.map(p => ({ x: p.x - box.x, y: p.y - box.y }))))
     outline.fills = [cloneValue(strokePaint)]
     outline.strokes = []
@@ -330,7 +329,6 @@ export type EditorCommand =
   | SketchLayerMenuCommand
   | 'toggle-ui'
   | 'minimize-ui'
-  | 'paste-properties-with-corners'
   | 'paste-properties-no-corners'
   | 'paste-as-rich-text'
   | 'duplicate-without-interactions'
@@ -341,7 +339,7 @@ export const editorCommands: readonly EditorCommand[] = [...sketchStyleCommandId
   'toggle-mask-outlines', 'accessibility-settings', 'sketch-text-on-path', 'detach-text-on-path',
   'sketch-width-fixed', 'sketch-width-fit', 'sketch-width-fill', 'sketch-width-relative',
   'sketch-height-fixed', 'sketch-height-fit', 'sketch-height-fill', 'sketch-height-relative',
-  'toggle-ui', 'minimize-ui', 'convert-groups-to-frames', 'sketch-detach-all-contents',...dimensionNudgeCommands,'bake-repeat','fit-pixel-bounds','round-to-pixel','sketch-add-fade','sketch-add-glass','sketch-add-layer-blur','sketch-add-background-blur','sketch-add-motion-zoom-blur','fill-rule-evenodd','fill-rule-nonzero','copy-properties','paste-properties','paste-properties-with-corners','paste-properties-no-corners','paste-as-rich-text',...sketchSelectivePasteCommandIds,'duplicate-without-interactions',...sketchImageCommandIds,...sketchSharedStyleCommandIds,...sketchCornerCommandIds,...sketchSizingCommandIds,'sketch-set-thumbnail','copy-fills','copy-strokes','copy-effects',...(['fill','stroke','effect','text','font','instance','variant','properties','matching','inverse'] as const).map(q=>`select-${q}` as const), ...TOOL_COMMANDS.map((c) => `set-tool-${c.id.slice(9)}` as const).filter((v, i, a) => a.indexOf(v) === i), 'rename','frame-selection','auto-layout','remove-auto-layout','create-component','go-to-main-component','suggest-auto-layout','copy-link','reset-instance','push-instance-changes','combine-variants','export-selected','detach-instance','mask-selection','convert-section','move-to-page','copy-as-png','copy-as-svg','copy-as-html','undo','redo','copy','cut','paste','paste-to-replace','paste-in-place','paste-over-selection','paste-here','delete','duplicate','group','ungroup','select-all','zoom-in','zoom-out','zoom-100','zoom-fit','zoom-selection','center-selection','flip-horizontal','flip-vertical','rotate-180','rotate-90-left','rotate-90-right','bring-to-front','send-to-back','bring-forward','send-backward','lock-selection','unlock-selection','hide-selection','show-selection','outline-stroke','flatten','flatten-to-bitmap','convert-vector','new-page','zoom-next-frame','zoom-previous-frame','next-page','previous-page','eraser-or-prototype','jump-to-node','fit-frame-content','graphic-selection','edit-frame-bounds','edit-selection','close-path','open-path','join-paths','smooth-join','delete-and-heal','split-vector','simplify-vector','offset-vector','reverse-order','select-containing-symbol','toggle-outlines','toggle-pixel-grid','toggle-pixel-preview','toggle-pixel-snapping','toggle-grid','toggle-layout-grids','toggle-rulers','toggle-lock-guides','reset-ruler-origin','page-setup','print-document','resize-to-original-size','edit-bitmap','toggle-visibility','toggle-lock','tidy-up','text-bold','text-italic','text-underline','text-strikethrough','text-align-left','text-align-center','text-align-right','text-align-justify','ignore-underlying-mask','tidy-selection','toggle-text-bold','toggle-text-italic','toggle-text-strikethrough','toggle-left-sidebar','toggle-right-inspector','sketch-design-tab','sketch-prototype-tab','remove-stroke','remove-fill', ...alignmentCommandIds, ...sketchBooleanCommandIds, 'zoom-top-level-frame', 'auto-pin-contents', 'auto-pin-selection', 'swap-fills-and-strokes', 'toggle-sketch-borders', 'toggle-sketch-fills', 'duplicate-behind', 'select-all-force', 'select-all-top-level', 'make-grid', 'rotate-copies', 'place-image', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', ...sketchFrameAlignmentIds, 'sketch-mask-outline', 'sketch-mask-alpha', ...sketchStackCommandIds, 'sketch-move-up', 'sketch-move-to-top', 'select-children', 'select-parent', ...smartLayoutCommandIds, 'sketch-choose-smart-layout', 'sketch-toggle-template', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-toggle-smart-layout-pause', 'sketch-container-section', 'section-selection', 'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'sketch-move-to-frame', ...sketchReplaceCommands, 'sketch-copy-css', 'copy-as-css', ...sketchPrototypeEditIds, ...sendCommands, ...sketchMenuCommands, ...figmaTextCommands, ...sketchTypographyCommands, 'toggle-rotation-origin', 'check-designs', 'figma-show-comments', 'image-expand', 'image-vectorize',
+  'toggle-ui', 'minimize-ui', 'convert-groups-to-frames', 'sketch-detach-all-contents',...dimensionNudgeCommands,'bake-repeat','fit-pixel-bounds','round-to-pixel','sketch-add-fade','sketch-add-glass','sketch-add-layer-blur','sketch-add-background-blur','sketch-add-motion-zoom-blur','fill-rule-evenodd','fill-rule-nonzero','copy-properties','paste-properties','paste-properties-no-corners','paste-as-rich-text',...sketchSelectivePasteCommandIds,'duplicate-without-interactions',...sketchImageCommandIds,...sketchSharedStyleCommandIds,...sketchCornerCommandIds,...sketchSizingCommandIds,'sketch-set-thumbnail','copy-fills','copy-strokes','copy-effects',...(['fill','stroke','effect','text','font','instance','variant','properties','matching','inverse'] as const).map(q=>`select-${q}` as const), ...TOOL_COMMANDS.map((c) => `set-tool-${c.id.slice(9)}` as const).filter((v, i, a) => a.indexOf(v) === i), 'rename','frame-selection','auto-layout','remove-auto-layout','create-component','go-to-main-component','suggest-auto-layout','copy-link','reset-instance','push-instance-changes','combine-variants','export-selected','detach-instance','mask-selection','convert-section','move-to-page','copy-as-png','copy-as-svg','copy-as-html','undo','redo','copy','cut','paste','paste-to-replace','paste-in-place','paste-over-selection','paste-here','delete','duplicate','group','ungroup','select-all','zoom-in','zoom-out','zoom-100','zoom-fit','zoom-selection','center-selection','flip-horizontal','flip-vertical','rotate-180','rotate-90-left','rotate-90-right','bring-to-front','send-to-back','bring-forward','send-backward','lock-selection','unlock-selection','hide-selection','show-selection','outline-stroke','flatten','flatten-to-bitmap','convert-vector','new-page','zoom-next-frame','zoom-previous-frame','next-page','previous-page','eraser-or-prototype','jump-to-node','fit-frame-content','graphic-selection','edit-frame-bounds','edit-selection','close-path','open-path','join-paths','smooth-join','delete-and-heal','split-vector','simplify-vector','offset-vector','reverse-order','select-containing-symbol','toggle-outlines','toggle-pixel-grid','toggle-pixel-preview','toggle-pixel-snapping','toggle-grid','toggle-layout-grids','toggle-rulers','toggle-lock-guides','reset-ruler-origin','page-setup','print-document','resize-to-original-size','edit-bitmap','toggle-visibility','toggle-lock','tidy-up','text-bold','text-italic','text-underline','text-strikethrough','text-align-left','text-align-center','text-align-right','text-align-justify','ignore-underlying-mask','tidy-selection','toggle-text-bold','toggle-text-italic','toggle-text-strikethrough','toggle-left-sidebar','toggle-right-inspector','sketch-design-tab','sketch-prototype-tab','remove-stroke','remove-fill', ...alignmentCommandIds, ...sketchBooleanCommandIds, 'zoom-top-level-frame', 'auto-pin-contents', 'auto-pin-selection', 'swap-fills-and-strokes', 'toggle-sketch-borders', 'toggle-sketch-fills', 'duplicate-behind', 'select-all-force', 'select-all-top-level', 'make-grid', 'rotate-copies', 'place-image', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', ...sketchFrameAlignmentIds, 'sketch-mask-outline', 'sketch-mask-alpha', ...sketchStackCommandIds, 'sketch-move-up', 'sketch-move-to-top', 'select-children', 'select-parent', ...smartLayoutCommandIds, 'sketch-choose-smart-layout', 'sketch-toggle-template', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-toggle-smart-layout-pause', 'sketch-container-section', 'section-selection', 'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'sketch-move-to-frame', ...sketchReplaceCommands, 'sketch-copy-css', 'copy-as-css', ...sketchPrototypeEditIds, ...sendCommands, ...sketchMenuCommands, ...figmaTextCommands, ...sketchTypographyCommands, 'toggle-rotation-origin', 'check-designs', 'figma-show-comments', 'image-expand', 'image-vectorize',
   'pack-horizontal', 'pack-vertical',
   'distribute-left', 'distribute-horizontal-centers', 'distribute-right',
   'distribute-top', 'distribute-vertical-centers', 'distribute-bottom',
@@ -1017,21 +1015,23 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       editor.notify(interfacePreference.getSnapshot().locale === 'en' ? 'Copied as text' : '已复制为文本')
       return
     }
-    const resolveIncludeCorners = (packet: PropertyClipboardPacket, forceWithCorners: boolean): boolean => {
-      if (forceWithCorners) return true
+    const resolveIncludeCorners = (packet: PropertyClipboardPacket, forceWithoutCorners: boolean): boolean => {
+      if (forceWithoutCorners) return false
       if (interfacePreference.getSnapshot().uiMode === 'sketch') {
         return packet.styleIncludesCorners === true
       }
       return true
     }
-    const applyProperties = (text: string, forceWithCorners = false) => {
+    const applyProperties = (text: string, forceWithoutCorners = false) => {
       assertSize(text)
       const ids = editor.topSelection()
       if (!ids.length || lockedSelectionIds(editor).length) throw Error('请选择未锁定的粘贴目标')
       const value = readProperties(text)
-      const includeCorners = resolveIncludeCorners(value, forceWithCorners)
+      const includeCorners = resolveIncludeCorners(value, forceWithoutCorners)
       const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
-      const undoLabel = sketch ? (includeCorners ? '粘贴样式及圆角' : '粘贴样式') : '粘贴属性'
+      const undoLabel = sketch
+        ? (forceWithoutCorners ? '粘贴样式而不保留角' : '粘贴样式')
+        : '粘贴属性'
       editor.change(undoLabel, d => pasteProperties(d, ids, value, { includeCorners }))
     }
     const readAfterCopy = () => {
@@ -1081,21 +1081,23 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       else throw Error('系统剪贴板不可用')
       action.result(ActionOutcome.observed);editor.notify('已复制属性', { key: 'propertiesCopied' });return
     }
-    if (command === 'paste-properties' || command === 'paste-properties-with-corners') {
+    if (command === 'paste-properties' || command === 'paste-properties-no-corners') {
       const content = await readAfterCopy()
       if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
-      const forceWithCorners = command === 'paste-properties-with-corners'
+      const forceWithoutCorners = command === 'paste-properties-no-corners'
       if (content?.text?.startsWith(PROPERTY_PREFIX)) {
-        applyProperties(content.text, forceWithCorners)
+        applyProperties(content.text, forceWithoutCorners)
         return
       }
       const fallbackPacket = readClipboardPropertyPacket(content)
       if (!fallbackPacket) throw Error('剪贴板中没有属性')
       const ids = editor.topSelection()
       if (!ids.length || lockedSelectionIds(editor).length) throw Error('请选择未锁定的粘贴目标')
-      const includeCorners = resolveIncludeCorners(fallbackPacket, forceWithCorners)
+      const includeCorners = resolveIncludeCorners(fallbackPacket, forceWithoutCorners)
       const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
-      editor.change(sketch ? (includeCorners ? '粘贴样式及圆角' : '粘贴样式') : '粘贴属性', d =>
+      editor.change(sketch
+        ? (forceWithoutCorners ? '粘贴样式而不保留角' : '粘贴样式')
+        : '粘贴属性', d =>
         pasteProperties(d, ids, fallbackPacket, { includeCorners }),
       )
       return
@@ -1143,12 +1145,18 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     if (command === 'sketch-copy-css' || command === 'copy-as-css') {
       const mode = command === 'sketch-copy-css' ? 'sketch' : 'figma'
       if (interfacePreference.getSnapshot().uiMode === mode && editor.state.selection.length) {
+        const { copySelectionAsset } = await import('./clipboard-export')
         await copySelectionAsset(editor, 'css')
         action.result(ActionOutcome.observed)
       }
       return
     }
-    if (command === 'copy-as-png' || command === 'copy-as-svg' || command === 'copy-as-html') { await copySelectionAsset(editor, command === 'copy-as-png' ? 'png' : command === 'copy-as-svg' ? 'svg' : 'html'); action.result(ActionOutcome.observed); return }
+    if (command === 'copy-as-png' || command === 'copy-as-svg' || command === 'copy-as-html') {
+      const { copySelectionAsset } = await import('./clipboard-export')
+      await copySelectionAsset(editor, command === 'copy-as-png' ? 'png' : command === 'copy-as-svg' ? 'svg' : 'html')
+      action.result(ActionOutcome.observed)
+      return
+    }
     if (command === 'copy' || command === 'cut') {
       const forma = editor.exportClipboard(command === 'cut')
       if (!forma) return
@@ -2314,7 +2322,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           else if (command === 'pin-none') { constraints.horizontal = 'scale'; constraints.vertical = 'scale' }
           target.constraints = constraints
           syncSketchUnpinnedAxes(target)
-        }, command === 'reset-pins' ? '重置钉扎' : '修改钉扎')
+        }, command === 'reset-pins' ? '重置固定' : '修改固定')
         break
       }
       case 'sketch-width-fixed':
@@ -2443,7 +2451,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           if (!canUseSketchFade(target) || target.sketchFade) return
           target.sketchFade = defaultSketchFade()
           if (draft.schemaVersion < 38) draft.schemaVersion = 38
-        }, '添加淡化')
+        }, interfacePreference.getSnapshot().uiMode === 'sketch' ? '添加渐隐' : '添加淡化')
         if (ids.length === 1 && editor.state.doc.nodes[ids[0]]?.sketchFade) {
           editor.set({ sketchFadeEdit: { id: ids[0], stop: 0 } })
         }

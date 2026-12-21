@@ -12,12 +12,10 @@ import { allParents, type ParentMap } from './geometry'
 import {
   APPROXIMATE_HTML_NOTICE_EN,
   APPROXIMATE_HTML_NOTICE_ZH,
-  copyDesignHtml,
-  exportDesignHtmlZip,
   formatHtmlCssSnippet,
   sandboxedCodePreview,
-  writeClipboardPlainText,
-} from './html-handoff'
+} from './html-handoff-utils'
+import { writeClipboardPlainText } from './clipboard-plain-text'
 import { uid, type DesignDocument, type DesignNode, type Effect, type ExportSetting, type LocalReview, type Paint, type Stroke } from './model'
 import { AppSelect } from './AppSelect'
 import {
@@ -30,6 +28,7 @@ import { propertyUnits } from './property-units'
 import { convertDevLength, DEV_UNITS, devUnitPreference, useDevUnit, type DevUnit } from './ruler-units'
 import { getNumberFormat } from './intl-text'
 import { useInterfacePreferences } from './interface-preference'
+import { defaultReviewAuthor } from './review-export'
 
 const DEV_INSPECTOR_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ maximumFractionDigits: 3 })
 
@@ -312,7 +311,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
         position: { x: 0, y: 0 },
         kind: 'annotation',
         resolved: false,
-        messages: [{ id: uid(), author: '本机用户', text: trimmed, createdAt: Date.now() }],
+        messages: [{ id: uid(), author: defaultReviewAuthor(en ? 'en' : 'zh-CN'), text: trimmed, createdAt: Date.now() }],
         ...(category ? { category } : {}),
         ...(properties.length ? { properties } : {}),
       })
@@ -328,7 +327,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
     if (!trimmed || trimmed.length > 10000) return
     const result = editor.change('回复标注', doc => {
       doc.reviews?.find(r => r.id === reviewId)?.messages.push({
-        id: uid(), author: '本机用户', text: trimmed, createdAt: Date.now(),
+        id: uid(), author: defaultReviewAuthor(en ? 'en' : 'zh-CN'), text: trimmed, createdAt: Date.now(),
       })
     })
     if (result.status !== 'rejected') {
@@ -784,6 +783,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
             type="button"
             onClick={() => void (async () => {
               try {
+                const { copyDesignHtml } = await import('./html-handoff')
                 const { snippet } = await copyDesignHtml(document, { pageId: page, nodeIds: selection })
                 setTab('html')
                 setCustomGeneratedLabel(null)
@@ -800,6 +800,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
             type="button"
             onClick={() => void (async () => {
               try {
+                const { exportDesignHtmlZip } = await import('./html-handoff')
                 const base = layers.length === 1 ? layers[0].name : document.name
                 const out = await exportDesignHtmlZip(document, base, { pageId: page, nodeIds: selection })
                 setMessage(

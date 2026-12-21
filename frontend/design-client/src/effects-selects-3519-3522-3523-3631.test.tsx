@@ -125,7 +125,7 @@ test('#3519 Sketch blur add menu is an app listbox and adds the selected effect'
   const menu = await openSelect(first)
   expect(optionPairs(menu)).toEqual([
     ['', '＋ 添加'],
-    ['fade', '淡化'],
+    ['fade', '渐隐'],
     ['gaussian-blur', '图层模糊'],
     ['motion-blur', '运动和缩放模糊'],
     ['background-blur', '背景模糊'],

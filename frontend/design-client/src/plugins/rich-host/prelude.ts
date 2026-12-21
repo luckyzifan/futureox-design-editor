@@ -285,6 +285,7 @@ function wrap(id) {
       if (TEXT_MEMBERS[key]) return read(id).type === 'TEXT'
       if (VECTOR_MEMBERS[key]) return read(id).type === 'VECTOR'
       if (key === 'mainComponent' || key === 'masterComponent' || key === 'getMainComponentAsync') return read(id).type === 'INSTANCE'
+      if (key === 'remote') { const kind = read(id).type; return kind === 'COMPONENT' || kind === 'COMPONENT_SET' }
       if (key === 'locked') return typeof read(id).locked === 'boolean'
       if (key === 'type' || key === 'name') return typeof read(id)[key] === 'string'
       if (key === 'visible') return typeof read(id).visible === 'boolean'
@@ -396,6 +397,11 @@ function wrap(id) {
           const main = snap.mainComponentId
           return main ? wrap(main) : null
         }
+      }
+      // Every component in this host is local; published library components do not exist.
+      if (prop === 'remote') {
+        const kind = read(nodeId).type
+        return kind === 'COMPONENT' || kind === 'COMPONENT_SET' ? false : undefined
       }
       if (prop === 'cornerRadius') { const radius = read(nodeId).cornerRadius; return radius === null ? figma.mixed : radius }
       if (prop === 'resize') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: true }) }
@@ -1359,6 +1365,58 @@ const rawFigma = {
       const collectionId = typeof collection === 'string' ? collection : (collection && collection.id)
       return variableProxy(host('variableCreate', { name: String(name), collectionId: collectionId, resolvedType: String(resolvedType) }).id)
     },
+    setBoundVariableForPaint: function (paint, field, variable) {
+      if (!paint || typeof paint !== 'object' || Array.isArray(paint) || paint.type !== 'SOLID')
+        throw new Error('unsupported_api: setBoundVariableForPaint requires a SOLID paint')
+      if (field !== 'color' && field !== 'opacity')
+        throw new Error('unsupported_api: setBoundVariableForPaint field must be color or opacity')
+      const next = Object.assign({}, paint)
+      const bound = Object.assign({}, paint.boundVariables || {})
+      if (variable == null) {
+        // Unbinding keeps the authored paint value and only drops the alias.
+        delete bound[field]
+        if (Object.keys(bound).length) next.boundVariables = bound
+        else delete next.boundVariables
+        return next
+      }
+      const id = variable && typeof variable === 'object' && typeof variable.id === 'string' ? variable.id : ''
+      const info = id ? host('variableRead', { id: id }) : null
+      if (!info) throw new Error('not_found: Variable alias target does not exist')
+      let currentInfo = info
+      let currentId = info.id
+      let resolved
+      let found = false
+      for (let depth = 0; depth < 16; depth++) {
+        const withValues = host('variableRead', { id: currentId, includeValues: true })
+        const values = withValues && withValues.valuesByMode ? withValues.valuesByMode : {}
+        const mode = host('collectionRead', { id: currentInfo.collectionId })
+        const value = values[mode ? mode.defaultModeId : Object.keys(values)[0]]
+        if (value && typeof value === 'object' && value.type === 'VARIABLE_ALIAS' && typeof value.id === 'string') {
+          currentId = value.id
+          currentInfo = host('variableRead', { id: currentId })
+          if (!currentInfo) throw new Error('not_found: Variable alias target does not exist')
+          continue
+        }
+        resolved = value
+        found = true
+        break
+      }
+      if (!found) throw new Error('invalid_value: Variable alias chain is too deep or cyclic')
+      if (field === 'color') {
+        if (!resolved || typeof resolved !== 'object' || [resolved.r, resolved.g, resolved.b].some(channel => typeof channel !== 'number'))
+          throw new Error('invalid_value: setBoundVariableForPaint color requires a color variable')
+        next.color = { r: resolved.r, g: resolved.g, b: resolved.b }
+        // The variable defines the whole colour: its alpha replaces the paint
+        // opacity, so a variable made from this paint binds with no visible change.
+        if (typeof resolved.a === 'number') next.opacity = Math.min(1, Math.max(0, resolved.a))
+      } else {
+        if (typeof resolved !== 'number') throw new Error('invalid_value: setBoundVariableForPaint opacity requires a number variable')
+        next.opacity = resolved
+      }
+      bound[field] = { type: 'VARIABLE_ALIAS', id: info.id }
+      next.boundVariables = bound
+      return next
+    },
     importVariableByKeyAsync: function () {
       return Promise.reject(new Error('library_unavailable: Team library variable import is not available in this local offline host'))
     },
@@ -1494,14 +1552,23 @@ globalThis.__deliverPluginParameterInput = function (key, query, parameters) {
     setLoadingMessage: function (message) { out.loadingMessage = String(message ?? '') },
   }
   const event = { key: String(key), query: String(query ?? ''), parameters: parameters || {}, result: result }
+  const pending = []
   for (let i = 0; i < entries.length; i++) {
-    entries[i].callback(event)
-    if (entries[i].once) {
-      const at = parameterListeners.indexOf(entries[i])
+    const entry = entries[i]
+    if (entry.once) {
+      const at = parameterListeners.indexOf(entry)
       if (at >= 0) parameterListeners.splice(at, 1)
     }
+    const ret = entry.callback(event)
+    if (ret && typeof ret.then === 'function') pending.push(ret)
   }
-  return JSON.stringify(out)
+  if (!pending.length) return JSON.stringify(out)
+  return Promise.all(pending).then(function () {
+    return JSON.stringify(out)
+  }, function (error) {
+    out.suggestions = []
+    throw error
+  })
 }
 const promptWaiters = {}
 globalThis.__sketchPromptInput = function (message, options) {
@@ -1578,6 +1645,20 @@ globalThis.__deliverPluginCodegen = function () {
   }
   finish()
   if (!done) return new Promise(function (resolve) { resolveWait = resolve })
+}
+// A manifest-declared codegenPreferences action runs only in this plugin's own
+// sandbox; the host never dispatches it to another plugin or editor context.
+globalThis.__deliverPluginPreferencesChange = function (propertyName) {
+  const entries = codegenListeners.preferenceschange.slice()
+  if (!entries.length) return
+  const promises = []
+  const event = { propertyName: String(propertyName) }
+  for (let i = 0; i < entries.length; i++) {
+    const ret = entries[i].callback(event)
+    if (ret && typeof ret.then === 'function') promises.push(ret)
+  }
+  if (promises.length === 1) return promises[0]
+  if (promises.length > 1) return Promise.all(promises)
 }
 // The desktop host supplies only the PNG from this canvas gesture.
 globalThis.__deliverPluginPngDrop = function (name, base64, x, y) {

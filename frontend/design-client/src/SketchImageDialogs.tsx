@@ -7,7 +7,6 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import {
   analyzeImageSizeReduction,
   applyImageSizeReduction,
-  formatBytes,
   replaceImageLayerSource,
   runHostBackgroundRemoval,
   subscribeReduceSizeDialog,
@@ -16,6 +15,7 @@ import {
   type BackgroundRemovalMode,
   type ImageReductionPlan,
 } from './sketch-image-commands'
+import { formatBytesDecimal } from './shared/format-helpers'
 
 export function SketchImageDialogs({ editor }: { editor: Editor }) {
   const { locale } = useInterfacePreferences()
@@ -185,15 +185,15 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
               <>
                 <p>
                   {en
-                    ? `File size will be reduced by about ${formatBytes(reduceState.plan.totalSavedBytes, 'en')} across ${reduceState.plan.items.length} image(s).`
-                    : `文件大小将减少约 ${formatBytes(reduceState.plan.totalSavedBytes, 'zh-CN')}（共 ${reduceState.plan.items.length} 张图像）。`}
+                    ? `File size will be reduced by about ${formatBytesDecimal(reduceState.plan.totalSavedBytes)} across ${reduceState.plan.items.length} image(s).`
+                    : `文件大小将减少约 ${formatBytesDecimal(reduceState.plan.totalSavedBytes)}（共 ${reduceState.plan.items.length} 张图像）。`}
                 </p>
                 <ul className="sketch-reduce-size-list">
                   {reduceState.plan.items.slice(0, 8).map((item, idx) => (
                     <li key={idx}>
                       <span>{item.layerNames[0] || (en ? 'Image' : '图像')}</span>
                       <span>{item.naturalWidth}×{item.naturalHeight} → {item.targetWidth}×{item.targetHeight}</span>
-                      <span>−{formatBytes(item.savedBytes, locale)}</span>
+                      <span>−{formatBytesDecimal(item.savedBytes)}</span>
                     </li>
                   ))}
                 </ul>
@@ -223,8 +223,8 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
                     if (ok) {
                       editor.notify(
                         en
-                          ? `Reduced image size by ${formatBytes(saved, 'en')}.`
-                          : `已缩减图像体积约 ${formatBytes(saved, 'zh-CN')}。`,
+                          ? `Reduced image size by ${formatBytesDecimal(saved)}.`
+                          : `已缩减图像体积约 ${formatBytesDecimal(saved)}。`,
                       )
                     } else {
                       editor.notify(

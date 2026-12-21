@@ -16,3 +16,20 @@ export function wholeRowsHeight(rows: readonly { top: number; height: number }[]
   }
   return room < minimum || cut === 0 ? minimum : cut
 }
+
+/**
+ * Border-box maxHeight for a menu that fits the available room. An overflowing
+ * menu stops on the bottom edge of its last whole direct child row instead of
+ * clipping that row at the viewport edge (#4751).
+ */
+export function wholeRowsMaxHeight(element: HTMLElement, available: number) {
+  const style = typeof getComputedStyle === 'function' ? getComputedStyle(element) : null
+  const borderTop = parseFloat(style?.borderTopWidth ?? '') || 0
+  const borderBottom = parseFloat(style?.borderBottomWidth ?? '') || 0
+  if (element.scrollHeight + borderTop + borderBottom <= available) return available
+  const rows = Array.from(element.children, row => typeof HTMLElement !== 'undefined' && row instanceof HTMLElement
+    ? { top: row.offsetTop, height: row.offsetHeight }
+    : { top: 0, height: 0 })
+  const bounded = wholeRowsHeight(rows, available - borderTop - borderBottom, 0)
+  return bounded > 0 ? Math.min(available, bounded + borderTop + borderBottom) : available
+}

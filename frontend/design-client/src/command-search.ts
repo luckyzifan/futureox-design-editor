@@ -70,33 +70,8 @@ import {
 } from './design-ai/selection-ai-actions'
 import type { DeclaredPlugin } from './plugins/catalog'
 
-export const OPEN_PANEL_EVENT = 'futureox-open-panel'
-export type CommandPanelTarget = 'variables' | 'history' | 'export' | 'dev-mode' | 'toggle-ui'
-export function requestOpenPanel(panel: CommandPanelTarget) {
-  if (typeof window === 'undefined') return
-  window.dispatchEvent(new window.CustomEvent(OPEN_PANEL_EVENT, { detail: { panel } }))
-}
-
-/** Presentation only. Running a row always goes through the existing command routes. */
-export const commandSearchText = {
-  'zh-CN': {
-    title: '运行…', label: '运行命令', search: '搜索命令', placeholder: '搜索命令…',
-    empty: '没有匹配的命令', close: '关闭命令搜索', unavailable: '当前不能运行',
-    filter: '筛选', allCommands: '全部命令', resultGroup: '命令分组',
-  },
-  en: {
-    title: 'Run…', label: 'Run commands', search: 'Search for commands', placeholder: 'Search for commands…',
-    empty: 'No matching commands', close: 'Close command search', unavailable: 'This command cannot run',
-    filter: 'Filter', allCommands: 'All commands', resultGroup: 'Command groups',
-  },
-} as const
-
-export function commandSearchCopy(mode: UiMode, locale: InterfaceLocale) {
-  const base = commandSearchText[locale]
-  if (mode === 'sketch') return base
-  const title = locale === 'en' ? 'Quick actions' : '快速操作'
-  return { ...base, title, label: title }
-}
+export { OPEN_PANEL_EVENT, requestOpenPanel, commandSearchText, commandSearchCopy, type CommandPanelTarget } from './command-search-copy'
+import { commandSearchText, requestOpenPanel, type CommandPanelTarget } from './command-search-copy'
 
 export type CommandSearchAction =
   | { kind: 'find-color' }
@@ -189,17 +164,17 @@ const catalog: readonly Spec[] = [
   { command: 'style-set-default-style', layout: 'sketch', zh: '设为默认样式', en: 'Set as Default Style', group: 'style', aliases: ['default style', '默认样式'] },
   { command: 'sketch-remove-unused-styles', layout: 'sketch', zh: '移除未使用的样式', en: 'Remove Unused Styles', group: 'style', aliases: ['未使用的样式', 'unused styles', '清理样式'] },
   { command: 'sketch-clip-content', layout: 'sketch', zh: '裁剪内容', en: 'Clip Content', group: 'layout', aliases: ['clip content', '裁剪'] },
-  { command: 'pin-left', layout: 'sketch', zh: '钉扎到左', en: 'Pin to Left', group: 'layout', aliases: ['pin left', '钉扎'] },
-  { command: 'pin-right', layout: 'sketch', zh: '钉扎到右', en: 'Pin to Right', group: 'layout', aliases: ['pin right', '钉扎'] },
-  { command: 'pin-top', layout: 'sketch', zh: '钉扎到顶', en: 'Pin to Top', group: 'layout', aliases: ['pin top', '钉扎'] },
-  { command: 'pin-bottom', layout: 'sketch', zh: '钉扎到底', en: 'Pin to Bottom', group: 'layout', aliases: ['pin bottom', '钉扎'] },
-  { command: 'pin-all', layout: 'sketch', zh: '钉扎到全部', en: 'Pin to All', group: 'layout', aliases: ['pin all', '钉扎'] },
-  { command: 'pin-none', layout: 'sketch', zh: '不钉扎', en: 'Pin to None', group: 'layout', aliases: ['pin none', '钉扎'] },
+  { command: 'pin-left', layout: 'sketch', zh: '固定到左侧', en: 'Pin to Left', group: 'layout', aliases: ['pin left', '固定', '钉扎'] },
+  { command: 'pin-right', layout: 'sketch', zh: '固定到右侧', en: 'Pin to Right', group: 'layout', aliases: ['pin right', '固定', '钉扎'] },
+  { command: 'pin-top', layout: 'sketch', zh: '固定到顶部', en: 'Pin to Top', group: 'layout', aliases: ['pin top', '固定', '钉扎'] },
+  { command: 'pin-bottom', layout: 'sketch', zh: '固定到底部', en: 'Pin to Bottom', group: 'layout', aliases: ['pin bottom', '固定', '钉扎'] },
+  { command: 'pin-all', layout: 'sketch', zh: '固定到全部', en: 'Pin to All', group: 'layout', aliases: ['pin all', '固定', '钉扎'] },
+  { command: 'pin-none', layout: 'sketch', zh: '不固定', en: 'Pin to None', group: 'layout', aliases: ['pin none', '固定', '钉扎'] },
   { command: 'toggle-mask-outlines', layout: 'figma', zh: '蒙版轮廓', en: 'Mask outlines', group: 'view', aliases: ['mask outlines', 'show mask outlines', '显示蒙版轮廓'] },
   { command: 'accessibility-settings', zh: '无障碍设置', en: 'Accessibility settings', group: 'view', aliases: ['accessibility', 'screen reader', 'enhanced contrast', 'a11y', '屏幕阅读器', '增强对比', '辅助功能', '忽略文本快捷键'] },
   { command: 'sketch-text-on-path', layout: 'sketch', zh: '路径上的文本', en: 'Text on Path', group: 'text', aliases: ['text on path', '路径文字', '附加到路径'] },
   { command: 'detach-text-on-path', zh: '从路径移除文本', en: 'Remove Text from Path', group: 'text', aliases: ['remove text from path', 'detach text path', '解除路径文本'] },
-  { command: 'reset-pins', layout: 'sketch', zh: '重置钉扎', en: 'Reset Pins to Default', group: 'layout', aliases: ['reset pins', '钉扎'] },
+  { command: 'reset-pins', layout: 'sketch', zh: '重置固定', en: 'Reset Pins to Default', group: 'layout', aliases: ['reset pins', '固定', '钉扎'] },
   { command: 'sketch-width-fixed', layout: 'sketch', zh: '宽度：固定', en: 'Width: Fixed', group: 'layout', aliases: ['width fixed'] },
   { command: 'sketch-width-fit', layout: 'sketch', zh: '宽度：适应', en: 'Width: Fit', group: 'layout', aliases: ['width fit'] },
   { command: 'sketch-width-fill', layout: 'sketch', zh: '宽度：填充', en: 'Width: Fill', group: 'layout', aliases: ['width fill'] },
@@ -242,7 +217,7 @@ const catalog: readonly Spec[] = [
   { command: 'delete', zh: '删除', en: 'Delete', group: 'clipboard' },
   { command: 'copy-properties', zh: '复制属性', en: 'Copy properties', group: 'clipboard', aliases: ['copy style', '拷贝样式', '拷贝属性'] },
   { command: 'paste-properties', zh: '粘贴属性', en: 'Paste properties', group: 'clipboard', aliases: ['paste style', '粘贴样式'] },
-  { command: 'paste-properties-with-corners', layout: 'sketch', zh: '粘贴样式及圆角', en: 'Paste Style with Corners', group: 'clipboard', aliases: ['paste style with corners', '粘贴样式包含圆角'] },
+  { command: 'paste-properties-no-corners', layout: 'sketch', zh: '粘贴样式而不保留角', en: 'Paste Style without Corners', group: 'clipboard', aliases: ['paste style without corners', '粘贴样式不含圆角', '粘贴样式不保留角'] },
   ...sketchSelectivePasteCommandIds.map((command): Spec => ({
     command,
     layout: 'sketch',
@@ -452,9 +427,9 @@ function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: S
     (!['select-all-force', 'select-all-top-level'].includes(command) || profile === 'sketch-like')
 }
 
-export function commandTitleForShortcuts(command: string, locale: InterfaceLocale) {
+export function commandTitleForShortcuts(command: string, locale: InterfaceLocale, uiMode: UiMode = 'figma') {
   const spec = catalogByCommand.get(command)
-  return spec ? forms(spec, locale, 'figma', false, false).label : undefined
+  return spec ? forms(spec, locale, uiMode, false, false).label : undefined
 }
 
 const arrangeSpec = [
@@ -833,7 +808,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return nodes.some(node => node.kind === 'text') ? undefined
       : phrase(locale, '请选择文本图层', 'Select text layers')
   }
-  if (isSketchSelectivePasteCommand(command) || command === 'paste-properties-with-corners' || command === 'duplicate-without-interactions') {
+  if (isSketchSelectivePasteCommand(command) || command === 'paste-properties-no-corners' || command === 'duplicate-without-interactions') {
     return mutable()
   }
   if (isSketchImageCommand(command)) {
@@ -909,8 +884,6 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     }
     return undefined
   }
-  if ((command as string) === 'toggle-outlines' && (context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch')
-    return phrase(locale, 'Sketch 模式没有轮廓视图', 'Outline view is not available in Sketch mode')
   if (['toggle-rotation-origin', 'style-add-tint', 'sketch-remove-unused-styles', 'convert-groups-to-frames'].includes(command) && !nodes.length)
     return none
   if (command === 'sketch-transform') {
@@ -1047,9 +1020,10 @@ export function commandSearchEntries(
     })
   }
   const seen = new Set<string>()
-  const tools = localizedToolCommands(locale)
+  const tools = localizedToolCommands(locale, mode)
   const otherTools = new Map<string, (typeof tools)[number]>()
-  for (const item of localizedToolCommands(locale === 'en' ? 'zh-CN' : 'en')) if (!otherTools.has(item.id)) otherTools.set(item.id, item)
+  const otherLocale: InterfaceLocale = locale === 'en' ? 'zh-CN' : 'en'
+  for (const item of localizedToolCommands(otherLocale, mode)) if (!otherTools.has(item.id)) otherTools.set(item.id, item)
   for (const tool of tools) {
     if (seen.has(tool.id) || !supportsCatalogCommand(tool.id as EditorCommand, mode, layoutContext.profile, layoutContext.figmaDraw === true)) continue
     seen.add(tool.id)
@@ -1387,7 +1361,8 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
       : folded.aliases.some(alias => alias.startsWith(normalized)) ? 2 : compactHit ? 3 : 4
     ranked.push({ entry, rank: fuzzyHit && !compactHit && !exactHit ? Math.max(rank, 5) : rank })
   }
-  ranked.sort((a, b) => a.rank - b.rank || commandRecentRank(a.entry.id) - commandRecentRank(b.entry.id) || a.entry.order - b.entry.order)
+  ranked.sort((a, b) => Number(a.entry.disabled) - Number(b.entry.disabled) ||
+    a.rank - b.rank || commandRecentRank(a.entry.id) - commandRecentRank(b.entry.id) || a.entry.order - b.entry.order)
   return ranked.map(item => item.entry)
 }
 
@@ -1465,7 +1440,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         if (!canUseSketchFade(node) || node.sketchFade) return
         node.sketchFade = defaultSketchFade()
         if (draft.schemaVersion < 38) draft.schemaVersion = 38
-      }, '添加淡化')
+      }, uiMode === 'sketch' ? '添加渐隐' : '添加淡化')
       if (ids.length === 1 && editor.state.doc.nodes[ids[0]]?.sketchFade) {
         editor.set({ sketchFadeEdit: { id: ids[0], stop: 0 } })
       }

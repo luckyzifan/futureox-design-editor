@@ -722,7 +722,9 @@ impl Geometry {
             // authored depth and the deflection peaks at the edge, then decays
             // smoothly. Coefficients are calibrated against Sketch 2026.4.1
             // 1x exports (104x62 rounded lens, depth 4/8/12, refraction
-            // 0.25/0.55/1.0). The rim highlight is a one-pixel uniform lift.
+            // 0.25/0.55/1.0). Official Sketch 2026.4 gives a one-pixel
+            // isotropic rim lift, so light_angle is intentionally unused on
+            // this branch and the editor hides its direction controls.
             let inside = (-distance - 0.5).max(0.);
             let width = depth * 1.5 + 1.;
             let u = inside / width;

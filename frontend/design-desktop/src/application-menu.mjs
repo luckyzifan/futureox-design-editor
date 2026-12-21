@@ -17,6 +17,37 @@ export const editorMenuCommands = Object.freeze([
 const editorMenuIds = new Map(editorMenuCommands.map(command =>
   [command === 'sketch-copy-css' ? command : `editor-${command}`, command]))
 
+const CJK_DETAIL_RE = /[\u3400-\u9fff]/
+
+/** Edit-menu history labels shared by the full template builder and the
+ * in-place `set-edit-history` update. Keeping one formatter guarantees the
+ * native macOS menu never diverges between a full rebuild and field mutation. */
+export function editHistoryMenuLabels(interfaceLocale, editHistory) {
+  const english = interfaceLocale === 'en'
+  const label = (baseEn, baseZh, detail) => {
+    if (detail && !(english && CJK_DETAIL_RE.test(detail))) return `${english ? baseEn : baseZh} ${detail}`
+    return english ? baseEn : baseZh
+  }
+  return Object.freeze({
+    undo: label('Undo', '撤销', editHistory?.undoLabel),
+    redo: label('Redo', '重做', editHistory?.redoLabel),
+  })
+}
+
+/** Update the already-indexed undo/redo native MenuItem labels without
+ * rebuilding the application menu. Returns false when the indexed items are
+ * absent (for example before the first window builds the menu), so the host
+ * can fall back to a full rebuild. */
+export function applyEditHistoryMenuLabels(editorMenuItems, interfaceLocale, editHistory) {
+  const undo = editorMenuItems.find(entry => entry.command === 'undo')?.item
+  const redo = editorMenuItems.find(entry => entry.command === 'redo')?.item
+  if (!undo || !redo) return false
+  const labels = editHistoryMenuLabels(interfaceLocale, editHistory)
+  if (undo.label !== labels.undo) undo.label = labels.undo
+  if (redo.label !== labels.redo) redo.label = labels.redo
+  return true
+}
+
 export function indexEditorMenuItems(menu) {
   const found = []
   const visit = items => {
@@ -41,15 +72,16 @@ function sketchAlignments(platform = 'darwin') {
   ]
 }
 
-export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', sendCommand }) {
+export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', pixelPreview, sendCommand }) {
+  const showPixels = pixelPreview ?? sketchView?.pixelPreview ?? false
   // The Assets View tabs own their contextual keyboard shortcuts.
   const assetViewItems = sketchMenu ? [
     { label: 'Components', click: () => sendCommand('sketch-assets-symbols') },
     { label: 'Text Styles', click: () => sendCommand('sketch-assets-text') },
     { label: 'Layer Styles', click: () => sendCommand('sketch-assets-layer') },
     { label: 'Colors', click: () => sendCommand('sketch-assets-color') },
-    { label: 'Frame Templates', click: () => sendCommand('sketch-assets-frames') },
-    { label: 'Graphic Templates', click: () => sendCommand('sketch-assets-graphics') },
+    { label: 'Frame Templates', accelerator: crossPlatformAccelerator('Command+5', 'CmdOrCtrl+5', platform), registerAccelerator: false, click: () => sendCommand('sketch-assets-frames') },
+    { label: 'Graphic Templates', accelerator: crossPlatformAccelerator('Command+6', 'CmdOrCtrl+6', platform), registerAccelerator: false, click: () => sendCommand('sketch-assets-graphics') },
     { label: 'Show as Grid', click: () => sendCommand('sketch-assets-view-grid') },
     { label: 'Show as List', click: () => sendCommand('sketch-assets-view-list') },
   ] : []
@@ -81,13 +113,13 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Show/Hide Sidebar', accelerator: crossPlatformAccelerator('Alt+Command+1', 'CmdOrCtrl+Alt+1', platform), registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
         { label: 'Show/Hide Inspector', accelerator: crossPlatformAccelerator('Alt+Command+2', 'CmdOrCtrl+Alt+2', platform), registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
         { label: 'Show Minimap', click: () => sendCommand('toggle-overview') },
-        { label: 'Show Pixels on Zoom', click: () => sendCommand('toggle-pixel-preview') },
+        { label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { label: 'Minimize UI', accelerator: 'Shift+\\', registerAccelerator: false, click: () => sendCommand('minimize-ui') },
         { label: 'Switch to Dev Mode', accelerator: 'Shift+D', registerAccelerator: false, click: () => sendCommand('toggle-dev-mode') },
         { type: 'separator' },
       ] : []),
-      { label: 'Center Selection', click: () => sendCommand('center-selection') },
+      { label: 'Center Selection', ...(sketchMenu ? { accelerator: crossPlatformAccelerator('Command+3', 'CmdOrCtrl+3', platform), registerAccelerator: false } : {}), click: () => sendCommand('center-selection') },
       ...(sketchMenu ? [
         { label: 'Canvas', accelerator: 'Control+1', registerAccelerator: false, click: () => sendCommand('sketch-show-canvas') },
         { label: 'Assets', accelerator: 'Control+2', registerAccelerator: false, click: () => sendCommand('sketch-show-assets') },
@@ -137,20 +169,20 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         // literal punctuation beside the label instead (#3324).
         { label: 'Show/Hide UI', accelerator: crossPlatformAccelerator('Command+.', 'CmdOrCtrl+.', platform), registerAccelerator: false,
           ...(platform === 'linux' ? { inlineAccelerator: 'Ctrl+.' } : {}), click: () => sendCommand('toggle-ui') },
-        { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
-        { label: 'Next Frame', click: () => sendCommand('zoom-next-frame') },
+        { label: 'Previous Frame', accelerator: 'Home', registerAccelerator: false, click: () => sendCommand('zoom-previous-frame') },
+        { label: 'Next Frame', accelerator: 'End', registerAccelerator: false, click: () => sendCommand('zoom-next-frame') },
         // Native Sketch switches pages with Fn↑/Fn↓; the renderer owns that
-        // chord so the menu carries no accelerator that would double-handle it.
-        { label: 'Previous Page', click: () => sendCommand('previous-page') },
-        { label: 'Next Page', click: () => sendCommand('next-page') },
+        // chord so the menu shows the key without a second native handler.
+        { label: 'Previous Page', accelerator: 'PageUp', registerAccelerator: false, click: () => sendCommand('previous-page') },
+        { label: 'Next Page', accelerator: 'PageDown', registerAccelerator: false, click: () => sendCommand('next-page') },
         { type: 'separator' },
         { label: 'Fit Canvas', accelerator: crossPlatformAccelerator('CmdOrCtrl+1', 'Shift+1', platform), registerAccelerator: false, click: () => sendCommand('zoom-fit') },
         { label: 'Zoom to Selection', accelerator: crossPlatformAccelerator('CmdOrCtrl+2', 'Shift+2', platform), registerAccelerator: false, click: () => sendCommand('zoom-selection') },
-        { label: 'Show Pixels on Zoom', accelerator: 'Control+P', registerAccelerator: false, click: () => sendCommand('toggle-pixel-preview') },
+        { label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, accelerator: 'Control+P', registerAccelerator: false, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
         // Sketch 2026.4 Control+X is Cut on Linux and Windows, so the pixel grid
         // takes the Alt form there, which the renderer also binds.
         { label: 'Toggle Pixel Grid', accelerator: crossPlatformAccelerator('Control+X', 'Alt+X', platform), registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
-        { label: 'Outlines', click: () => sendCommand('toggle-outlines') },
+        { label: 'Outlines', accelerator: 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
         { type: 'separator' },
       ] : figmaMenu ? [
         { label: 'Zoom to Fit', accelerator: 'Shift+1', registerAccelerator: false, click: () => sendCommand('zoom-fit') },
@@ -201,6 +233,7 @@ export function buildSketchSelectSubmenu(sendCommand, renameFormat = false, plat
       { label: 'Select Parent', accelerator: 'Escape', registerAccelerator: false, click: () => sendCommand('select-parent') },
       { label: 'Select Containing Component', accelerator: 'Shift+Escape', registerAccelerator: false, click: () => sendCommand('select-containing-symbol') },
       { label: 'Deselect', accelerator: 'Control+Escape', registerAccelerator: false, click: () => sendCommand('sketch-deselect') },
+      { label: 'Marquee', accelerator: 'X', registerAccelerator: false, click: () => sendCommand('set-tool-marquee') },
       { label: 'Find Layer', accelerator: crossPlatformAccelerator('Alt+Command+F', 'CmdOrCtrl+Alt+F', platform), registerAccelerator: false, click: () => sendCommand('sketch-find-layer') },
     ] },
     { type: 'separator' },
@@ -234,23 +267,23 @@ export function buildSketchMenus({
     submenu: [
       { label: 'Frame', accelerator: 'F', registerAccelerator: false, click: () => sendCommand('set-tool-frame') },
       { label: 'Section', accelerator: 'S', registerAccelerator: false, click: () => sendCommand('set-tool-section') },
-      { label: 'Graphic', click: () => sendCommand('set-tool-graphic') },
+      { label: 'Graphic', accelerator: 'G', registerAccelerator: false, click: () => sendCommand('set-tool-graphic') },
       { type: 'separator' },
-      { label: 'Rectangle', click: () => sendCommand('set-tool-rectangle') },
+      { label: 'Rectangle', accelerator: 'R', registerAccelerator: false, click: () => sendCommand('set-tool-rectangle') },
       { label: 'Rounded Rectangle', accelerator: 'U', registerAccelerator: false, click: () => sendCommand('insert-rounded-rectangle') },
-      { label: 'Ellipse', click: () => sendCommand('set-tool-ellipse') },
+      { label: 'Ellipse', accelerator: 'O', registerAccelerator: false, click: () => sendCommand('set-tool-ellipse') },
       { label: 'Triangle', click: () => sendCommand('insert-triangle') },
       { label: 'Polygon', click: () => sendCommand('set-tool-regular-polygon') },
       { label: 'Star', click: () => sendCommand('set-tool-star') },
-      { label: 'Line', click: () => sendCommand('set-tool-line') },
+      { label: 'Line', accelerator: 'L', registerAccelerator: false, click: () => sendCommand('set-tool-line') },
       { label: 'Arrow', click: () => sendCommand('set-tool-arrow') },
       { type: 'separator' },
-      { label: 'Pen', click: () => sendCommand('set-tool-pen') },
-      { label: 'Pencil', click: () => sendCommand('set-tool-pencil') },
-      { label: 'Text', click: () => sendCommand('set-tool-text') },
+      { label: 'Pen', accelerator: 'V', registerAccelerator: false, click: () => sendCommand('set-tool-pen') },
+      { label: 'Pencil', accelerator: 'P', registerAccelerator: false, click: () => sendCommand('set-tool-pencil') },
+      { label: 'Text', accelerator: 'T', registerAccelerator: false, click: () => sendCommand('set-tool-text') },
       { type: 'separator' },
       { label: 'Hotspot', click: () => sendCommand('set-tool-hotspot') },
-      { label: 'Slice', click: () => sendCommand('set-tool-slice') },
+      { label: 'Slice', accelerator: 'E', registerAccelerator: false, click: () => sendCommand('set-tool-slice') },
       { label: 'Image…', click: () => sendCommand('place-image') },
       { type: 'separator' },
       { label: 'Frame Template…', click: () => sendCommand('sketch-insert-frame-template') },
@@ -284,6 +317,7 @@ export function buildSketchMenus({
         { label: 'Size to Fill', click: () => sendCommand('size-to-fill-height') },
       ] },
       { label: 'Create Component', accelerator: crossPlatformAccelerator('CmdOrCtrl+Y', 'CmdOrCtrl+Alt+K', platform), registerAccelerator: false, click: () => sendCommand('create-component') },
+      { label: 'Replace Component…', accelerator: crossPlatformAccelerator('Alt+Command+R', 'CmdOrCtrl+Alt+R', platform), registerAccelerator: false, click: () => sendCommand('sketch-replace-with-component') },
       { label: 'Component', submenu: [
         { id: 'sketch-send-components', label: 'Send to “Components” Page', click: () => sendCommand('sketch-send-components') },
         { id: 'sketch-show-in-assets', label: 'Show in Assets View', click: () => sendCommand('sketch-show-in-assets') },
@@ -382,16 +416,20 @@ export function buildSketchMenus({
       { label: 'Transform', submenu: [
         { label: 'Transform', accelerator: crossPlatformAccelerator('Control+Command+T', 'CmdOrCtrl+Alt+T', platform), registerAccelerator: false, click: () => sendCommand('sketch-transform') },
         { label: 'Rotate', ...(platform === 'darwin' ? { accelerator: 'Control+Command+R' } : {}), registerAccelerator: false, click: () => sendCommand('toggle-rotation-origin') },
-        { label: 'Scale…', click: () => sendCommand('set-tool-scale') },
-        { label: 'Flip Horizontal', click: () => sendCommand('flip-horizontal') },
-        { label: 'Flip Vertical', click: () => sendCommand('flip-vertical') },
+        { label: 'Rotate 90° Left', click: () => sendCommand('rotate-90-left') },
+        { label: 'Rotate 90° Right', click: () => sendCommand('rotate-90-right') },
+        { label: 'Scale…', accelerator: 'K', registerAccelerator: false, click: () => sendCommand('set-tool-scale') },
+        { label: 'Flip Horizontal', accelerator: 'Shift+H', registerAccelerator: false, click: () => sendCommand('flip-horizontal') },
+        { label: 'Flip Vertical', accelerator: 'Shift+V', registerAccelerator: false, click: () => sendCommand('flip-vertical') },
       ] },
       { label: 'Path', submenu: [
         { label: 'Join', click: () => sendCommand('join-paths') },
         { type: 'separator' },
+        // Sketch 2026.4 gives Close Path no keyboard chord; Alt+Cmd+O belongs
+        // to Convert to Outlines below.
         { label: sketchPathAction === 'open' ? 'Open Path' : 'Close Path',
           enabled: sketchPathAction !== 'none',
-          accelerator: sketchPathAction === 'close' ? crossPlatformAccelerator('Alt+Command+O', 'CmdOrCtrl+Alt+O', platform) : undefined, registerAccelerator: false,
+          registerAccelerator: false,
           click: sendIfEnabled(sendCommand, sketchPathAction === 'open' ? 'open-path' : 'close-path') },
         { label: 'Scissors', click: () => sendCommand('set-tool-cut') },
         { label: 'Offset…', click: () => sendCommand('set-tool-offset-path') },
@@ -400,11 +438,11 @@ export function buildSketchMenus({
         { label: 'Rotate Copies…', click: () => sendCommand('rotate-copies') },
       ] },
       { label: 'Combine', submenu: [
-        { label: 'Combine Shapes', click: () => sendCommand('boolean-add') },
-        { label: 'Union', click: () => sendCommand('boolean-union') },
-        { label: 'Subtract', click: () => sendCommand('boolean-subtract') },
-        { label: 'Intersect', click: () => sendCommand('boolean-intersect') },
-        { label: 'Exclude', click: () => sendCommand('boolean-exclude') },
+        { label: 'Add', accelerator: crossPlatformAccelerator('Alt+Command+A', 'CmdOrCtrl+Alt+A', platform), registerAccelerator: false, click: () => sendCommand('boolean-add') },
+        { label: 'Union', accelerator: crossPlatformAccelerator('Alt+Command+U', 'CmdOrCtrl+Alt+U', platform), registerAccelerator: false, click: () => sendCommand('boolean-union') },
+        { label: 'Subtract', accelerator: crossPlatformAccelerator('Alt+Command+S', 'CmdOrCtrl+Alt+S', platform), registerAccelerator: false, click: () => sendCommand('boolean-subtract') },
+        { label: 'Intersect', accelerator: crossPlatformAccelerator('Alt+Command+I', 'CmdOrCtrl+Alt+I', platform), registerAccelerator: false, click: () => sendCommand('boolean-intersect') },
+        { label: 'Exclude', accelerator: crossPlatformAccelerator('Alt+Command+X', 'CmdOrCtrl+Alt+X', platform), registerAccelerator: false, click: () => sendCommand('boolean-exclude') },
         { type: 'separator' },
         { label: 'Flatten', click: () => sendCommand('flatten') },
       ] },
@@ -428,7 +466,8 @@ export function buildSketchMenus({
           { label: 'Resize to Original Size', click: () => sendCommand('resize-to-original-size') },
           { label: 'Edit Bitmap', click: () => sendCommand('edit-bitmap') },
           { type: 'separator' },
-          { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Shift+O',
+          // Sketch 2026.4 Layer > Convert to Outlines is Alt+Cmd+O on macOS.
+          { label: 'Convert to Outlines', accelerator: crossPlatformAccelerator('Alt+Command+O', 'CmdOrCtrl+Alt+O', platform),
             registerAccelerator: false, click: () => sendCommand('outline-stroke') },
           { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
         ],
@@ -436,7 +475,7 @@ export function buildSketchMenus({
         { label: 'Flatten Selection to Bitmap', click: () => sendCommand('flatten-to-bitmap') },
         { label: 'Resize to Original Size', click: () => sendCommand('resize-to-original-size') },
         { label: 'Edit Bitmap', click: () => sendCommand('edit-bitmap') },
-        { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Shift+O',
+        { label: 'Convert to Outlines', accelerator: crossPlatformAccelerator('Alt+Command+O', 'CmdOrCtrl+Alt+O', platform),
           registerAccelerator: false, click: () => sendCommand('outline-stroke') },
         { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
       ]),
@@ -476,6 +515,13 @@ export function buildSketchMenus({
         { label: 'Numbered', accelerator: crossPlatformAccelerator('Shift+Command+7', 'CmdOrCtrl+Shift+7', platform), registerAccelerator: false, click: () => sendCommand('text-numbered-list') },
         { label: 'Bullet', accelerator: crossPlatformAccelerator('Shift+Command+8', 'CmdOrCtrl+Shift+8', platform), registerAccelerator: false, click: () => sendCommand('text-bullet-list') },
         { label: 'List Options…', click: () => sendCommand('text-list-options') },
+      ] },
+      { label: 'Baseline', submenu: [
+        { label: 'Use Default', click: () => sendCommand('text-baseline-default') },
+        { label: 'Superscript', click: () => sendCommand('text-baseline-superscript') },
+        { label: 'Subscript', click: () => sendCommand('text-baseline-subscript') },
+        { label: 'Raise', click: () => sendCommand('text-baseline-raise') },
+        { label: 'Lower', click: () => sendCommand('text-baseline-lower') },
       ] },
       { label: 'Align', submenu: [
         { label: 'Align Left', accelerator: crossPlatformAccelerator('Shift+Command+[', 'CmdOrCtrl+Shift+[', platform), registerAccelerator: false, click: () => sendCommand('text-align-left') },
@@ -734,20 +780,45 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
 }
 
 export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins, launchDeclaredPlugin, automationMenu, sendCommand }) {
-  return [
-    { label: 'Plugins', submenu: [
+  const localPluginItems = localPlugins.length ? [
+    { type: 'separator' },
+    ...localPlugins.map(plugin => ({
+      label: plugin.name,
+      preserveLabel: true,
+      click: () => launchDeclaredPlugin(plugin.grant),
+    })),
+  ] : []
+  const pluginsMenu = sketchMenu ? {
+    label: 'Plugins',
+    submenu: [
+      { label: 'Run Script…', accelerator: 'Control+Shift+K', click: () => sendCommand('sketch-run-script') },
+      { label: 'Run Last Plugin', accelerator: 'Control+Shift+R', click: () => sendCommand('sketch-run-last-plugin') },
+      { type: 'separator' },
+      { label: 'Manage Plugins…', click: () => sendCommand('plugins') },
+      { label: 'Show Plugins Folder', click: () => sendCommand('sketch-show-plugins-folder') },
+      ...localPluginItems,
+      { type: 'separator' },
+      { label: 'MCP', submenu: [
+        { label: 'Start MCP Server', click: () => sendCommand('sketch-start-mcp-server') },
+        ...(automationMenu && Array.isArray(automationMenu.submenu) && automationMenu.submenu.length
+          ? [{ type: 'separator' }, ...automationMenu.submenu]
+          : []),
+      ] },
+      { label: 'Developer', submenu: [
+        { label: 'Copy Layer ID', click: () => sendCommand('sketch-copy-layer-id') },
+      ] },
+    ],
+  } : {
+    label: 'Plugins',
+    submenu: [
       { label: 'Open plugin host…', click: () => sendCommand('plugins') },
-      ...(localPlugins.length ? [
-        { type: 'separator' },
-        ...localPlugins.map(plugin => ({
-          label: plugin.name,
-          preserveLabel: true,
-          click: () => launchDeclaredPlugin(plugin.grant),
-        })),
-      ] : []),
-    ] },
+      ...localPluginItems,
+    ],
+  }
+  return [
+    pluginsMenu,
     ...(!figmaMenu ? [viewMenu] : []),
-    automationMenu,
+    ...(sketchMenu ? [] : [automationMenu]),
     ...(platform === 'darwin' ? [{
       role: 'windowMenu',
       submenu: [

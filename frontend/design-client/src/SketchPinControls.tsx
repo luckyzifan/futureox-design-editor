@@ -16,9 +16,9 @@ const edges = [
 ] as const
 
 const presets = [
-  ['all', '钉扎全部边'],
-  ['none', '取消全部钉扎'],
-  ['default', '恢复默认钉扎'],
+  ['all', '固定全部边'],
+  ['none', '取消全部固定'],
+  ['default', '恢复默认固定'],
 ] as const
 
 export function SketchPinControls({ editor, node, disabled }: { editor: Editor; node: DesignNode; disabled: boolean }) {
@@ -52,7 +52,7 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
     {edges.map(([edge, axis, anchor, label]) => {
       const current = node.constraints?.[axis]
       return <button type="button" key={edge} className={`constraint-edge edge-${edge}`} aria-label={tr(label)}
-        title={tr('按住 Option 修改此轴的钉扎')} aria-pressed={current === anchor || current === 'stretch'} disabled={disabled}
+        title={tr('按住 Option 修改此轴的固定')} aria-pressed={current === anchor || current === 'stretch'} disabled={disabled}
         onClick={event => {
           const alternate = event.altKey
           editor.updateProperties([node.id], target => editSketchPin(target, axis, anchor, alternate), '修改约束')
@@ -83,7 +83,7 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
           }
         }, '修改尺寸模式')}>{axis === 'width' ? 'W' : 'H'}</button>
     })}
-    {activeMenu && <ActionContextMenu point={activeMenu.point} label={tr('钉扎操作')}
+    {activeMenu && <ActionContextMenu point={activeMenu.point} label={tr('固定操作')}
       returnFocus={activeMenu.trigger} onClose={() => setMenu(null)}>
       <button type="button" role="menuitem" onClick={() => menuAction(autoPin)}>{tr('自动固定选区')}</button>
       {presets.map(([value, label]) => <button type="button" role="menuitem" key={value}

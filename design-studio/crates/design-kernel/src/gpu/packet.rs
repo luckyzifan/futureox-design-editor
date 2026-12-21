@@ -374,15 +374,15 @@ fn curve_u16_requested(request: Option<&serde_json::Value>) -> bool {
 /// Exact integers in `0..=65535` become little-endian `u16`s. Any other word,
 /// including signed zero, keeps the original `f32` bits by declining the pack.
 fn try_u16_payload(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
-    if bytes.len() < 32 || bytes.len() % 4 != 0 {
+    if bytes.len() < 32 || !bytes.len().is_multiple_of(4) {
         return Ok(None);
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for (index, chunk) in bytes.chunks_exact(4).enumerate() {
-        if index % 4096 == 0 {
+    for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        if index.is_multiple_of(4096) {
             crate::render_cancellation::checkpoint()?;
         }
-        let word = f32::from_le_bytes(chunk.try_into().unwrap());
+        let word = f32::from_le_bytes(*chunk);
         if !word.is_finite() || !(0. ..=65535.).contains(&word) {
             return Ok(None);
         }
@@ -528,15 +528,15 @@ fn sample_lane_shrinks(body: &[u8]) -> bool {
 /// returned ranges are the only words that changed. `Ok(None)` keeps every
 /// byte: the buffer is not a complete program sequence.
 fn plan_span_lanes(bytes: &mut [u8]) -> Result<Option<Vec<(u32, u32)>>, String> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Ok(None);
     }
     let mut words = Vec::with_capacity(bytes.len() / 2);
-    for (index, chunk) in bytes.chunks_exact(2).enumerate() {
-        if index % 8192 == 0 {
+    for (index, chunk) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        if index.is_multiple_of(8192) {
             crate::render_cancellation::checkpoint()?;
         }
-        words.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+        words.push(u16::from_le_bytes(*chunk));
     }
     let mut cursor = 0usize;
     let mut bodies = Vec::new();

@@ -2326,4 +2326,31 @@ mod tests {
             assert_eq!(backing[1 + 9 * 4].to_bits(), suffix.to_bits());
         }
     }
+
+    #[test]
+    fn cpp_simd_unorm255_conversion_matches_division_for_every_byte() {
+        // Every byte 0..=255 appears in every RGB channel and representative
+        // alpha lanes, covering the compensated-multiply NEON path exactly.
+        let mut bytes = Vec::new();
+        for value in 0..=255u8 {
+            for alpha in [0u8, 1, 127, 254, 255] {
+                bytes.extend_from_slice(&[value, 255 - value, value.wrapping_mul(37), alpha]);
+            }
+        }
+        let count = bytes.len() / 4;
+        let mut simd = vec![[0.0_f32; 4]; count];
+        let mut scalar = vec![[0.0_f32; 4]; count];
+        rgba8_to_premul_f32(&bytes, &mut simd);
+        scalar_rgba8_to_premul_f32(&bytes, &mut scalar);
+        for (index, (actual, expected)) in simd.iter().zip(&scalar).enumerate() {
+            for channel in 0..4 {
+                assert_eq!(
+                    actual[channel].to_bits(),
+                    expected[channel].to_bits(),
+                    "pixel {index} channel {channel} byte={}",
+                    bytes[index * 4 + channel]
+                );
+            }
+        }
+    }
 }

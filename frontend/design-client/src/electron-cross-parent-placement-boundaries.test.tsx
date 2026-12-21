@@ -148,14 +148,19 @@ for(const scenario of [{side:'left',dx:9.742355346679688,dy:4.7423553466796875},
   delta(before,a.id,scenario.dx,scenario.dy);delta(before,b.id,scenario.dx,scenario.dy);retained(before,p,q,a,b);await oneHistory(before)
  })
 }
-test('Figma observed separate rotated parents: ten Right then five Down keys retain parents and every committed step undoes/redoes',async()=>{
+test('Figma observed separate rotated parents: ten Right then five Down keys retain parents and undo walks back through tap-aligned states',async()=>{
  const {p,q,a,b}=await observedFixture(),before=editor.state.doc,states=[before]
  for(let i=0;i<15;i++){
   const k=i<10?'ArrowRight':'ArrowDown';await act(async()=>{key(k);key(k,{},'keyup')})
   delta(before,a.id,Math.min(i+1,10),Math.max(i-9,0));delta(before,b.id,Math.min(i+1,10),Math.max(i-9,0));retained(before,p,q,a,b);states.push(editor.state.doc)
  }
- for(let i=14;i>=0;i--){await act(async()=>editor.undo());expect(editor.state.doc).toEqual(states[i])}expect(editor.canUndo).toBe(false)
- for(let i=1;i<states.length;i++){await act(async()=>editor.redo());expect(editor.state.doc).toEqual(states[i])}expect(editor.canRedo).toBe(false)
+ // #4722: taps inside one 400 ms coalescing window share an undo step, so undo walks back through
+ // tap-aligned states in order instead of exactly one per tap, and redo replays the same states.
+ const tap=(doc:unknown)=>states.findIndex(state=>JSON.stringify(state)===JSON.stringify(doc)),walked=[states.length-1]
+ while(editor.canUndo){await act(async()=>editor.undo());walked.push(tap(editor.state.doc))}
+ expect(walked[walked.length-1]).toBe(0)
+ expect(walked.every((step,i)=>step>=0&&(i===0||step<walked[i-1]))).toBe(true)
+ for(let i=walked.length-2;i>=0;i--){await act(async()=>editor.redo());expect(tap(editor.state.doc)).toBe(walked[i])}expect(editor.canRedo).toBe(false)
 })
 
 // Negative partitions retain existing local behavior, NOT additional Figma observations.

@@ -136,6 +136,7 @@ test('#2811.1 Layers virtual scroll commits rename draft & clears renamingLayer 
   await act(async () => {
     listEl.scrollTop = 4000
     listEl.dispatchEvent(new Event('scroll', { bubbles: true }))
+    await new Promise(resolve => requestAnimationFrame(resolve))
   })
   // Draft must be saved, renamingLayer cleared (not blocking drag-and-drop), and scrolling back must not resurrect input.
   expect(editor.state.doc.nodes[firstId].name).toBe('Unsaved Dirty Draft')
@@ -143,6 +144,7 @@ test('#2811.1 Layers virtual scroll commits rename draft & clears renamingLayer 
   await act(async () => {
     listEl.scrollTop = 0
     listEl.dispatchEvent(new Event('scroll', { bubbles: true }))
+    await new Promise(resolve => requestAnimationFrame(resolve))
   })
   expect(mount.querySelector('.layer-rename input')).toBeNull()
   expect(mount.querySelector(`[data-testid="layer-${firstId}"]`)?.textContent).toContain('Unsaved Dirty Draft')

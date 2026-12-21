@@ -30,6 +30,7 @@ export function glass(this: GpuRendererHost,
     const glassTint = glassTintUniforms(this, fx)
     if (n.glassShape && resolvedGlass) {
       const region = n.rect
+      const regionJson = JSON.stringify(region), shapeJson = JSON.stringify(n.glassShape), fxJson = JSON.stringify(fx)
       const upload = this.driver.uploadParameters
       if (!upload) throw new Error('后端不支持玻璃几何参数')
       let fieldRegion=import.meta.env.VITE_DESIGN_EFFECT_REGIONS!=='0'&&!this.interactionCapturing
@@ -38,13 +39,14 @@ export function glass(this: GpuRendererHost,
         const consumed=intersect(fieldRegion,mask.rect)
         if(consumed.w && consumed.h)fieldRegion=consumed
       }
+      const fieldRegionJson = JSON.stringify(fieldRegion)
       let field:Surface|undefined, axes:Uint32Array|undefined
       if(!this.scene.disableSparseGlass && this.driver.name==='webgpu' && this.driver.managed && !this.driver.hdr &&
           !this.driver.displayMath && !this.scene.softwareRaster && !n.captureReplay && exactBlendLattice([region,fieldRegion]) &&
           fieldRegion.w*fieldRegion.h>=4096 && n.matrix[1]===0 && n.matrix[2]===0 && import.meta.env.VITE_DESIGN_GLASS_FIELD_AXES!=='0'){
         const started=performance.now()
-        const program=glass_field_program(JSON.stringify(region),JSON.stringify(fieldRegion),new Float64Array(n.matrix),
-          JSON.stringify(n.glassShape),JSON.stringify(fx),sample)
+        const program=glass_field_program(regionJson,fieldRegionJson,new Float64Array(n.matrix),
+          shapeJson,fxJson,sample)
         this.fieldBuildMs+=performance.now()-started
         if(program)try{
           axes=program.layout()
@@ -58,20 +60,20 @@ export function glass(this: GpuRendererHost,
           import.meta.env.VITE_DESIGN_COHERENT_SPARSE_GLASS==='1')&&!this.scene.softwareRaster&&
           !n.captureReplay&&import.meta.env.VITE_DESIGN_SPARSE_GLASS!=='0') {
         const started=performance.now()
-        const plan=JSON.parse(this.prepareWithFailureOrigin(6, () => glass_geometry_interior(JSON.stringify(region),JSON.stringify(fieldRegion),new Float64Array(n.matrix),
-          JSON.stringify(n.glassShape),JSON.stringify(fx),sample), 9)) as {interior:Rect;value:number[]}|null
+        const plan=JSON.parse(this.prepareWithFailureOrigin(6, () => glass_geometry_interior(regionJson,fieldRegionJson,new Float64Array(n.matrix),
+          shapeJson,fxJson,sample), 9)) as {interior:Rect;value:number[]}|null
         this.fieldBuildMs+=performance.now()-started
         if(plan&&plan.interior.w*plan.interior.h>fieldRegion.w*fieldRegion.h*.5)
-          return this.sparseGlass(backdrop,mask,n,fx,fieldRegion,plan,unmasked,sample)
+          return this.sparseGlass(backdrop,mask,n,fx,fieldRegion,plan,unmasked,sample,{fx:fxJson,shape:shapeJson,region:regionJson})
       }
       field ??= this.materialField(['glass', region, fieldRegion, n.matrix, n.glassShape, fx.glass, sample,
         !!this.scene.softwareRaster], fieldRegion, () => glass_geometry_field(
-          JSON.stringify(fieldRegion), new Float64Array(n.matrix), JSON.stringify(n.glassShape),
-          JSON.stringify(fx), sample, !!this.scene.softwareRaster, JSON.stringify(region),
+          fieldRegionJson, new Float64Array(n.matrix), shapeJson,
+          fxJson, sample, !!this.scene.softwareRaster, regionJson,
         ), upload)
       const texture = field.texture
       if (!this.driver.managed && n.captureReplay && sample >= 0) {
-        const captured = this.capturedGlass(field, mask, n, fx, unmasked, sample)
+        const captured = this.capturedGlass(field, mask, n, fx, unmasked, sample, fxJson)
         this.retireUpload(texture)
         return captured
       }
@@ -95,7 +97,7 @@ export function glass(this: GpuRendererHost,
           [r.x, r.y, r.w, r.h].every(Number.isInteger) &&
           Math.max(Math.abs(r.x), Math.abs(r.y), Math.abs(r.x + r.w), Math.abs(r.y + r.h)) < 2 ** 22)
         u[41] = this.driver.managed && unmasked && sample >= 0 && samePixel ? 1 : 0
-        u[40] = glass_material_uniforms(JSON.stringify(fx), scale(n.matrix))[4]
+        u[40] = glass_material_uniforms(fxJson, scale(n.matrix))[4]
         u.set(offset, 44)
         u[46] = 3
         u[47] = 8
@@ -112,6 +114,7 @@ export function glass(this: GpuRendererHost,
       return out
     }
     const s = scale(n.matrix)
+    let fxJson: string | undefined
     let field = this.run(9, n.rect, [mask])
     let step = 2 ** Math.ceil(Math.log2(Math.max(n.rect.w, n.rect.h))) / 2
     while (step >= 1) {
@@ -125,7 +128,7 @@ export function glass(this: GpuRendererHost,
     const out = this.run(11, n.rect, [backdrop, field, mask], (u) => {
       u.set([Math.max(4, fx.radius * s * 2), fx.amount * s, fx.opacity, unmasked ? 1 : 0], 36)
       if (resolvedGlass) {
-        const values = glass_material_uniforms(JSON.stringify(fx), s)
+        const values = glass_material_uniforms(fxJson ??= JSON.stringify(fx), s)
         u.set(values.subarray(0, 3), 36)
         u.set(values.subarray(4, Math.min(values.length, 10)), 40)
       }
@@ -135,8 +138,11 @@ export function glass(this: GpuRendererHost,
     return out
   }
 export function sparseGlass(this: GpuRendererHost, backdrop:Surface,mask:Surface,n:GpuNode,fx:Effect,fieldRegion:Rect,
-    plan:{interior:Rect;value:number[]},unmasked:boolean,sample:number):Surface  {
+    plan:{interior:Rect;value:number[]},unmasked:boolean,sample:number,
+    encoded?:{fx:string;shape:string;region:string}):Surface  {
     const region=n.rect,out=this.acquire(region, false, false, SurfaceAllocationSite.textureReplayOutput),scissor=this.drawRegion(region)
+    const fxJson=encoded?.fx??JSON.stringify(fx),shapeJson=encoded?.shape??JSON.stringify(n.glassShape),regionJson=encoded?.region??JSON.stringify(region)
+    const dispersion=glass_material_uniforms(fxJson,scale(n.matrix))[4]
     this.driver.clear(out.texture)
     const draw=scissor?{x:region.x+scissor.x,y:region.y+scissor.y,w:scissor.w,h:scissor.h}:region
     const interior=intersect(draw,plan.interior)
@@ -147,9 +153,9 @@ export function sparseGlass(this: GpuRendererHost, backdrop:Surface,mask:Surface
       const constant=piece===interior,fieldBounds=intersect(piece,fieldRegion)
       let field:Surface|undefined
       if(!constant&&fieldBounds.w&&fieldBounds.h)field=this.materialField(['glass-border',region,fieldBounds,n.matrix,n.glassShape,fx.glass,sample],fieldBounds,
-        ()=>glass_geometry_field(JSON.stringify(fieldBounds),new Float64Array(n.matrix),JSON.stringify(n.glassShape),JSON.stringify(fx),sample,false,JSON.stringify(region)),this.driver.uploadParameters!)
+        ()=>glass_geometry_field(JSON.stringify(fieldBounds),new Float64Array(n.matrix),shapeJson,fxJson,sample,false,regionJson),this.driver.uploadParameters!)
       const u=parameters(region,backdrop.rect,field?.rect||fieldRegion,mask.rect)
-      u[16]=34;u[39]=unmasked?1:0;u[40]=glass_material_uniforms(JSON.stringify(fx),scale(n.matrix))[4]
+      u[16]=34;u[39]=unmasked?1:0;u[40]=dispersion
       u.set(offset,44);u[46]=3;u[47]=8;u.set(glassTint,60)
       if(!field){u[48]=2;u.set(constant?plan.value:[0,0,0,0],52)}
       this.driver.pass(out.texture,u,[backdrop.texture,field?.texture||mask.texture,mask.texture],
@@ -189,6 +195,7 @@ export function replayField(this: GpuRendererHost,
     sample: number,
     kind: number,
     r: Rect,
+    encoded?: { replay?: string; viewport?: string },
   ): Surface  {
     this.textureFieldRect(r)
     const reusable = this.driver.uploadReplayParameters
@@ -196,8 +203,8 @@ export function replayField(this: GpuRendererHost,
     const bytes = reusable ? (this.replayParameters ? 0 : 1024 * 1024 * 16) : r.w * r.h * 16
     if (this.overBudget(bytes)) throw this.budgetError('GPU 表面内存预算超限', 10)
     const values = texture_replay_field(
-      JSON.stringify(n.textureReplay),
-      JSON.stringify(viewport),
+      encoded?.replay ?? JSON.stringify(n.textureReplay),
+      encoded?.viewport ?? JSON.stringify(viewport),
       new Int32Array(origin),
       sample,
       kind,
@@ -238,6 +245,7 @@ export function replaySource(this: GpuRendererHost,
     origin: [number, number],
     sample: number,
     kind: number,
+    encoded?: { replay?: string; viewport?: string },
   ): Surface  {
     if (plan.side !== (kind === 0 ? 1024 : 512)) throw new Error('纹理源尺寸不一致')
     this.textureFieldRect(plan.coverage, plan.side)
@@ -263,7 +271,7 @@ export function replaySource(this: GpuRendererHost,
         )
         this.textureLookups.set(key, lookup)
       } else this.touch(lookup.texture)
-      const field = this.replayField(n, viewport, origin, sample, kind, plan.coverage)
+      const field = this.replayField(n, viewport, origin, sample, kind, plan.coverage, encoded)
       const u = parameters(sourceRect, lookup.rect, field.rect)
       u[16] = 45
       u[32] = plan.paint.opacity
@@ -290,14 +298,16 @@ export function replayTextureTile(this: GpuRendererHost,
       (plan.original ? capture.originalPixels !== 512 : capture.originalPixels !== null)
     )
       throw new Error('无效的纹理捕获计划')
-    const expanded = this.replaySource(n, plan.expanded, target.rect, plan.origin, sample, 0)
+    const replayJson = JSON.stringify(n.textureReplay), viewportJson = JSON.stringify(target.rect)
+    const encoded = { replay: replayJson, viewport: viewportJson }
+    const expanded = this.replaySource(n, plan.expanded, target.rect, plan.origin, sample, 0, encoded)
     const original = plan.original
-      ? this.replaySource(n, plan.original, target.rect, plan.origin, sample, 1)
+      ? this.replaySource(n, plan.original, target.rect, plan.origin, sample, 1, encoded)
       : undefined
     const effectRect = rect(0, 0, capture.capturePixels, capture.capturePixels)
     const r = capture.effectRect
     const fieldRect = this.textureFieldRect(intersect(rect(r[0], r[1], r[2], r[3]), effectRect))
-    const field = this.replayField(n, target.rect, plan.origin, sample, 2, fieldRect)
+    const field = this.replayField(n, target.rect, plan.origin, sample, 2, fieldRect, encoded)
     // The shader returns before sampling the clip atlas when unclipped. Leave
     // its input unset so the driver binds the transparent placeholder and the
     // frame never prepares or uploads the 4 MiB table.
@@ -318,6 +328,7 @@ export function replayTextureTile(this: GpuRendererHost,
       sample,
       3,
       plan.copybackRegion,
+      encoded,
     )
     let region = intersect(plan.copybackRegion, target.rect)
     if (parentClip) region = intersect(region, parentClip.rect)
@@ -411,12 +422,13 @@ export function capturedGlass(this: GpuRendererHost,
     fx: Effect,
     unmasked: boolean,
     sample: number,
+    fxJson = JSON.stringify(fx),
   ) {
     const tiles: GlassCaptureTile[] = JSON.parse(
       glass_capture_tiles(JSON.stringify(n.captureReplay), JSON.stringify(n.rect), sample),
     )
     const out = this.empty(n.rect)
-    const dispersion = glass_material_uniforms(JSON.stringify(fx), scale(n.matrix))[4]
+    const dispersion = glass_material_uniforms(fxJson, scale(n.matrix))[4]
     const glassTint = glassTintUniforms(this, fx)
     for (const { region, plan, filter } of tiles) {
       const captureRect = rect(0, 0, plan.side, plan.side)

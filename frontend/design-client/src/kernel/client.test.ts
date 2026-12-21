@@ -97,6 +97,36 @@ test('cancelled queued GPU permits are removed and never block later waiters', a
   } finally { clients.forEach(client => client.dispose()) }
 })
 
+test('auxiliary preview clients fail fast to exact CPU when the GPU holder budget is full', async () => {
+  const holders = Array.from({ length: 2 }, () => new KernelClient())
+  const auxiliary = new KernelClient({ gpuContention: 'fallback' })
+  const doc = blank(), options = { pageId: doc.pages[0].id, width: 20, height: 20,
+    view: { x: 0, y: 0, zoom: 1 }, transparent: false, grid: false }
+  try {
+    for (const holder of holders) {
+      (holder as unknown as { presentationAttached: boolean }).presentationAttached = true
+      expect((holder as unknown as { acquireGpuPermit(): unknown }).acquireGpuPermit()).toBeUndefined()
+    }
+    await expect(auxiliary.render(doc, options, false, 'webgpu')).rejects.toThrow('GPU 显示队列繁忙')
+    expect(WorkerStub.instances).toHaveLength(2)
+    // The fail-fast path never consumes a slot; disposing a stale holder hands
+    // the slot to the next client and then back to the auxiliary renderer.
+    holders[0].dispose()
+    const primary = new KernelClient()
+    const first = primary.render(doc, options, false, 'webgpu')
+    expect(WorkerStub.instances).toHaveLength(3)
+    expect(WorkerStub.instances[2].messages).toHaveLength(1)
+    WorkerStub.instances[2].reply(0); await first
+    primary.dispose()
+    const resumed = auxiliary.render(doc, options, false, 'webgpu')
+    expect(WorkerStub.instances).toHaveLength(4)
+    expect(WorkerStub.instances[3].messages).toHaveLength(1)
+    WorkerStub.instances[3].reply(0); await resumed
+  } finally {
+    auxiliary.dispose(); holders.forEach(holder => holder.dispose())
+  }
+})
+
 test('a queued GPU permit wait is bounded by a structured timeout', async () => {
   vi.useFakeTimers()
   const clients = Array.from({ length: 3 }, () => new KernelClient())

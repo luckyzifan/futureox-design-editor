@@ -16,7 +16,8 @@ import { AlignLeft, AlignCenter, AlignRight, AlignJustify } from 'lucide-react'
 import { FontManagementPanel } from './FontManagementPanel'
 import { applySelectionFont } from './font-management'
 import { commitPendingEdits, pendingEditsChanged, registerPendingEdit } from './pending-edits'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { ImportOwner, importStep } from './import-ownership'
 import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { splitFamilyAndStyle } from './font-family-groups'
@@ -28,11 +29,12 @@ import { desktopBridge } from './desktop'
 import { FontFaceOptions } from './FontFaceOptions'
 import { defaultTextStyle, defaultSizing, type DesignNode, type TextStyle, type TextParagraph } from './model'
 import type { Editor } from './engine'
+import { MixedNumberField } from './MixedNumberField'
 import { NumberField } from './fields'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { MenuSelect } from './MenuSelect'
 import type { ReactNode } from 'react'
-import { applyWholeTextStyle, styleTextRange, wholeTextCase } from './text'
+import { applyWholeTextStyle, styleTextRange, wholeTextCase, wholeTextRunValues } from './text'
 import { sourceFonts, sourceNameResolved, storeRemappedSourceFonts, unmatchedSourceFontRequests } from './font-matching'
 import { beginSharedStyleEdit, beginTextRunsEdit, detachEditedTextRuns, detachEditedTextStyle } from './inspector-style-edit'
 import { parseEmbeddedFontVariations } from './font-fvar'
@@ -162,7 +164,7 @@ export function TextStylePanel({
   const { locale, tr } = usePropertyText()
   // Match the Inspector's camera-independent, bounded preview cadence. A
   // direct full-state subscription would rebuild these controls on every pan.
-  const { doc } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const doc = useEditorPanelSlice(editor, panel => panel.doc, Object.is)
   const parents = editor.parentMap(doc)
   const units = propertyUnits(doc, node.id, parents)
   const styleDescription = styleUnitDescription(doc, [node.id], parents)
@@ -460,11 +462,17 @@ export function TextStylePanel({
       />
   </>
   const fvarTable = parseEmbeddedFontVariations(doc.fonts?.[style.fontId])
+  // The weight field reads the effective value across the runs (#4729): a
+  // uniform override shows that value, mixed runs fall back to the Mixed
+  // presentation instead of the untouched layer weight.
+  const runWeights = wholeTextRunValues(node, run => run?.weight ?? style.weight)
+  const effectiveWeight = runWeights.length === 1 ? runWeights[0] : style.weight
   const rawWeightField = (
-    <NumberField historyLabel="字重" diagnosticFamily={2} unit="number"
+    <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number"
       label={tr("字重")}
       caption={uiMode === 'figma' ? (locale === 'en' ? 'Wt' : '字重') : undefined}
-      value={style.weight}
+      value={runWeights.length === 1 ? runWeights[0] : undefined}
+      bases={runWeights.length === 1 ? undefined : runWeights}
       min={1}
       max={1000}
       onChange={(weight) => update({ weight })}
@@ -559,7 +567,7 @@ export function TextStylePanel({
           editor={editor}
           docFonts={doc.fonts}
           activeFontId={style.fontId}
-          activeWeight={style.weight}
+          activeWeight={effectiveWeight}
           activeItalic={activeItalic}
           hostFont={resolvedHostFont}
           onSelectResolved={applyResolvedFont}
@@ -589,7 +597,7 @@ export function TextStylePanel({
             editor={editor}
             docFonts={doc.fonts}
             activeFontId={style.fontId}
-            activeWeight={style.weight}
+            activeWeight={effectiveWeight}
             activeItalic={activeItalic}
             hostFont={resolvedHostFont}
             onSelectResolved={applyResolvedFont}
@@ -602,7 +610,7 @@ export function TextStylePanel({
             editor={editor}
             docFonts={doc.fonts}
             activeFontId={style.fontId}
-            activeWeight={style.weight}
+            activeWeight={effectiveWeight}
             activeItalic={activeItalic}
             hostFont={resolvedHostFont}
             onSelectResolved={applyResolvedFont}

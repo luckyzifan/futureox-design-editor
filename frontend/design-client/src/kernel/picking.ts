@@ -1842,6 +1842,11 @@ export function kernelStrokeContours(n: DesignNode): Point[][][] {
   if (!ready) throw new Error('矢量内核尚未就绪')
   return JSON.parse(stroke_geometry_json(JSON.stringify(n))) as Point[][][]
 }
+
+/** Generic kernel geometry entry for local plugin compatibility; callers own validation. */
+export function kernelGeometryJson(json: string): string {
+  return designKernel.geometry_json(json)
+}
 export function kernelStrokePaths(n: DesignNode): string[] {
   const paths = kernelStrokeContours(n)
   return paths.map((cs) =>

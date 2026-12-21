@@ -261,6 +261,7 @@ describe('#4627 English history labels, narrow 1040px Sketch zoom button, and co
       ['修改切片组内容导出', 'sketch', 'Edit Slice Group Export'],
       ['修改切片背景色', 'sketch', 'Edit Slice Background Color'],
       ['粘贴样式', 'sketch', 'Paste Style'],
+      ['粘贴样式而不保留角', 'sketch', 'Paste Style without Corners'],
       ['粘贴样式及圆角', 'sketch', 'Paste Style and Corners'],
       ['移动图层层级', 'sketch', 'Reorder Layer'],
       ['调整 旋转 °', 'sketch', 'Adjust Rotation °'],

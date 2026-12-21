@@ -66,6 +66,7 @@ import {
   textStyleMetaDelete, textStyleMetaGet, textStyleMetaSet,
   counterAxisSpacingLinked, setCounterAxisSpacingLinked,
   pluginDataExtension, type PluginDataScope, type PluginDataStore, type StoredFigmaLayoutGrid,
+  recordVariableModeAlias, resolveVariableModeAlias,
 } from './plugin-data'
 import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
 import { appendPluginRemoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
@@ -84,8 +85,11 @@ import { resolvePageInsert } from './figma-page-order'
 import { listSketchSourceOverrides, sketchSourceOverrideExtension, sketchSourceOverrideParams } from './sketch-source-override-plugin'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { SKETCH_FILL_ENABLED_KEY, applySketchFillEnabledAssignment, handleSketchFillHostOp } from './sketch-fills'
+import { handleSketchPathHostOp } from './sketch-path-compat'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { applyFigmaMaskAssignment, figmaMaskType } from './figma-masks'
+import { transformWriteMirrorsStaged } from './figma-plugin-staged-transform'
+import { fillBindingWrites, variableBindPath, attachFillBindings, colorVariableAlphas } from './figma-variable-bind'
 type Assignment = { key: string; value: unknown }
 type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
 type Command =
@@ -120,8 +124,6 @@ type Command =
   | { type: 'variableUpdateMeta'; id: string; description?: string; scopes?: string[]; codeSyntax?: Record<string, string | null> }
   | { type: 'variableSet'; id: string; mode: string; value: unknown }
   | { type: 'variableBind'; nodeId: string; path: string; variableId: string | null }
-
-
 type Working = {
   kind: Kind
   transform: Matrix
@@ -147,7 +149,6 @@ type Working = {
   mask: boolean; maskType?: DesignNode['maskType']
   textRuns?: TextRun[]
 }
-
 type AutomationOp = { method: string; params?: Record<string, unknown> }
 type Hooks = {
   onNotify?: (message: string) => void
@@ -360,23 +361,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     cachedStaged = null
   }
   function resolveModeName(collectionId: string, rawMode: string): string {
-    const map = modeAliases.get(collectionId)
-    if (!map) return rawMode
-    let cur = rawMode
-    for (let i = 0; i < 64; i++) {
-      const next = map.get(cur)
-      if (!next || next === cur) break
-      cur = next
-    }
-    return cur
+    return resolveVariableModeAlias(modeAliases, collectionId, rawMode)
   }
   function recordModeRename(collectionId: string, oldMode: string, newMode: string) {
-    let map = modeAliases.get(collectionId)
-    if (!map) { map = new Map(); modeAliases.set(collectionId, map) }
-    for (const [k, v] of map) {
-      if (v === oldMode) map.set(k, newMode)
-    }
-    map.set(oldMode, newMode)
+    recordVariableModeAlias(modeAliases, collectionId, oldMode, newMode)
   }
   function pendingFontImportOps(): { method: string; params: Record<string, unknown> }[] {
     return [...pendingFonts.values()].map(font => ({ method: 'font.import', params: font.params }))
@@ -529,7 +517,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     // invalid write throws immediately and never poisons commands[].
     const current = workingForValidation(id)
     const candidate = cloneWorking(current)
-    applyAssignment(candidate, { key, value }, {}, id, true)
+    applyAssignment(candidate, { key, value }, {}, id, true, null, commands)
+    // A fills write carries paint-level variable bindings on the paints (#4723).
+    // They are validated before anything is queued, like the setter above, so an
+    // invalid alias throws immediately and never poisons commands[].
+    const bindings = key === 'fills' && Array.isArray(value)
+      ? fillBindingWrites(value, editor.authoredDocument.nodes[id]?.bindings) : undefined
     workingPreview.set(id, candidate)
     if (!options.sketchCompatibility && key === 'locked' && value === true) {
       const authored = editor.authoredDocument.nodes[id]
@@ -544,7 +537,32 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       setCounterAxisSpacingLinked(pluginStore, id, candidate.counterAxisLinked)
       pluginStoreDirty = true
     }
+    // Bulk position loops (e.g. Randomiser moving a frame's children, #4710)
+    // must not pay one full staged recompute per write. A transform-only write
+    // under plain fixed frames mirrors into the cached staged view; writes the
+    // kernel re-derives (groups, sections, instances, auto-layout) still
+    // invalidate the cache and re-stage exactly as before.
+    if ((key === 'x' || key === 'y' || key === 'rotation') && mirrorStagedTransform(id, candidate.transform)) return
+    // Queued binds and unbinds land in the document bindings, so they survive
+    // flush, undo/redo and a cold re-read of the saved file (#4723).
+    for (const binding of bindings ?? []) {
+      ensureRoom()
+      commands.push({ type: 'variableBind', nodeId: id, path: binding.path, variableId: binding.variableId })
+    }
     markCommandsDirty()
+  }
+  /** Mirrors one transform-only write into the cached staged document. Returns
+   * false when the cache is absent (the next staged view compiles this write
+   * anyway) or the placement is kernel-derived and needs a full re-stage. */
+  function mirrorStagedTransform(id: string, transform: Matrix): boolean {
+    if (!cachedStaged) return true
+    const staged = cachedStaged.document
+    const node = staged.nodes[id]
+    if (!node || !transformWriteMirrorsStaged(staged, id, findParentInDoc(staged, id).parents)) return false
+    // Replace only this node's record; children arrays and every other staged
+    // node stay identical, so the shared parent topology index stays valid.
+    staged.nodes[id] = { ...node, transform: [...transform] as Matrix }
+    return true
   }
   function queueTextResult(id: string, docNode: DesignNode, styleChanged: boolean) {
     let latestQueued: Extract<Command, { type: 'textRange' }> | undefined
@@ -859,7 +877,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     patch: Record<string, unknown>,
     nodeId?: string,
     _dryRun = false,
-    parentLayoutMode: AutoLayout['mode'] | null = null,
+    parentLayoutMode: AutoLayout['mode'] | null = null, variableCommands?: Command[],
   ) {
     const { key, value } = assignment
     if (key === 'name') patch.name = shortText(value, 'name', 200)
@@ -884,7 +902,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (!blend) throw new PluginApiError('unsupported_api', `Blend mode ${String(value)} is not available`)
       patch.blend = blend
     } else if (key === 'fills') {
-      working.fills = mapNodeFills(value, images, nodeId, working.fills, figmaDocumentColorSpace(editor.authoredDocument))
+      working.fills = mapNodeFills(value, images, nodeId, working.fills, figmaDocumentColorSpace(editor.authoredDocument), variableId => colorVariableAlphas(editor.authoredDocument, variableCommands ?? commands, variableId, nodeId, figmaDocumentColorSpace(editor.authoredDocument)), nodeId ? editor.authoredDocument.nodes[nodeId]?.bindings : undefined)
       patch.fills = working.fills
     } else if (key === SKETCH_FILL_ENABLED_KEY) {
       applySketchFillEnabledAssignment(working, value, patch)
@@ -1224,9 +1242,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (key === 'width') patch.width = working.width
     if (key === 'height') patch.height = working.height
   }
-  function compileAssignments(working: Working, assignments: Assignment[], nodeId?: string, parentLayoutMode: AutoLayout['mode'] | null = null) {
+  function compileAssignments(working: Working, assignments: Assignment[], nodeId?: string, parentLayoutMode: AutoLayout['mode'] | null = null, variableCommands?: Command[]) {
     const patch: Record<string, unknown> = {}
-    for (const assignment of assignments) applyAssignment(working, assignment, patch, nodeId, false, parentLayoutMode)
+    for (const assignment of assignments) applyAssignment(working, assignment, patch, nodeId, false, parentLayoutMode, variableCommands)
     return patch
   }
   function compile(
@@ -1260,7 +1278,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             ]
           : command.assignments
         parentById.set(command.id, page)
-        const patch = compileAssignments(working, listAssignments, command.id, parentLayoutModeOf(command.id))
+        const patch = compileAssignments(working, listAssignments, command.id, parentLayoutModeOf(command.id), list)
         if (command.kind === 'vector') patch.network = { vertices: [], edges: [], fillRule: 'nonzero' }
         synthetic.set(command.id, working); childOrder.create(command.id, page)
         ops.push({
@@ -1288,7 +1306,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
       } else if (command.type === 'update') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
-        const patch = compileAssignments(working, command.assignments, command.id, parentLayoutModeOf(command.id))
+        const patch = compileAssignments(working, command.assignments, command.id, parentLayoutModeOf(command.id), list)
         synthetic.set(command.id, working)
         const currentParent = parentById.get(command.id)
         if (
@@ -1644,7 +1662,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       absoluteTransform: toTransform(absolute),
       absoluteBoundingBox: absoluteBox(id, node, doc, absolute),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL', isMask: node.mask, maskType: figmaMaskType(node),
-      fills: toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)), ...(supportsBackgrounds(type) ? { backgrounds: toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)) } : {}),
+      fills: attachFillBindings(toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings), ...(supportsBackgrounds(type) ? { backgrounds: attachFillBindings(toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings) } : {}),
       strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls, undefined, figmaDocumentColorSpace(doc))[0], strokeWeight: item.width })),
       strokeWeight: firstStroke?.width ?? prefs?.weight ?? 1,
       strokeAlign: (firstStroke?.align ?? prefs?.align ?? 'center').toUpperCase(),
@@ -2979,6 +2997,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!id || style?.kind !== 'text') return null
         return { id, name: style.name, styleType: 'Text' }
       }
+      const sketchPath = handleSketchPathHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })
+      if (sketchPath.handled) return sketchPath.value
       if (op === 'readSketchTextFragments') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)
@@ -3651,34 +3671,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return null
       }
       if (op === 'variableBind') {
-        const field = String(body.field || '')
-        const aliasMap: Record<string, string> = {
-          characters: 'text',
-          itemSpacing: 'layout.gap',
-          counterAxisSpacing: 'layout.lineGap',
-          paddingTop: 'layout.padding.0',
-          paddingRight: 'layout.padding.1',
-          paddingBottom: 'layout.padding.2',
-          paddingLeft: 'layout.padding.3',
-          topLeftRadius: 'radii.0',
-          topRightRadius: 'radii.1',
-          bottomRightRadius: 'radii.2',
-          bottomLeftRadius: 'radii.3',
-          fills: 'fills.0.color',
-          strokes: 'strokes.0.paint.color',
-        }
-        const path = aliasMap[field] ?? field
-        const validScalar = [
-          'width', 'height', 'opacity', 'fontSize', 'text', 'visible',
-          'layout.gap', 'layout.lineGap',
-          'layout.padding.0', 'layout.padding.1', 'layout.padding.2', 'layout.padding.3',
-          'radii.0', 'radii.1', 'radii.2', 'radii.3', 'cornerRadius',
-        ].includes(path)
-        const validIndexed =
-          /^fills\.(?:[0-9]|1[0-5])\.(?:color|opacity)$/.test(path) ||
-          /^strokes\.(?:[0-9]|1[0-5])\.(?:paint\.color|width)$/.test(path)
-        if (!validScalar && !validIndexed)
-          throw new PluginApiError('unsupported_api', `setBoundVariable(${field}) is not available`)
+        const path = variableBindPath(String(body.field || ''))
         ensureRoom()
         commands.push({ type: 'variableBind', nodeId: shortText(body.id, 'id', 80), path, variableId: body.variableId == null ? null : shortText(body.variableId, 'variableId', 128) })
         markCommandsDirty()

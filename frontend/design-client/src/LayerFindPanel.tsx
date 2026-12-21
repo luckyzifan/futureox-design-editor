@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { Search } from 'lucide-react'
 import type { Editor } from './engine'
 import { useInterfacePreferences, useInterfaceText } from './interface-preference'
 import {
-  adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindExclusions, layerFindResults, layerFindTypes, locateLayerFindResult, replaceLayerFindTextDetailed,
+  adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindExclusions, layerFindResults, layerFindTextExcerpt, layerFindTypes, locateLayerFindResult, replaceLayerFindTextDetailed,
   type LayerFindScope, type LayerFindType,
 } from './layer-find'
 import { closeLayerFind, layerFindMode } from './layer-find-session'
@@ -20,7 +21,12 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const text = useInterfaceText()
   const { locale } = useInterfacePreferences()
   const en = locale === 'en'
-  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const s = useEditorPanelSlice(editor, panel => ({
+    doc: panel.doc,
+    page: panel.page,
+    selection: panel.selection,
+    busy: panel.busy,
+  }))
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
@@ -177,12 +183,18 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
         onChange={event => setReplacement(event.target.value)} />
     </label>}
     <div className="layer-find-toolbar">
-      <button type="button" data-find-mode="find" aria-pressed={mode === 'find'} onClick={() => setMode('find')}>{text.findMode}</button>
-      <button type="button" data-find-mode="replace" aria-pressed={mode === 'replace'} onClick={() => { setMode('replace'); setFilterOpen(false) }}>{text.findReplace}</button>
-      <button type="button" aria-pressed={scope === 'page'} onClick={() => setScope('page')}>{text.findThisPage}</button>
-      <button type="button" aria-pressed={scope === 'file'} onClick={() => setScope('file')}>{text.findAllPages}</button>
-      <button type="button" disabled={mode === 'replace'} aria-expanded={mode !== 'replace' && filterOpen} aria-controls="layer-find-types" onClick={() => { setFilterOpen(open => !open); setSettingsOpen(false) }}>{text.findFilterTypes}</button>
-      <button type="button" aria-expanded={settingsOpen} aria-controls="layer-find-settings" onClick={() => { setSettingsOpen(open => !open); setFilterOpen(false) }}>{text.findSettings}</button>
+      <div role="group" aria-label={text.findModeGroup} className="layer-find-group layer-find-mode-group">
+        <button type="button" data-find-mode="find" aria-pressed={mode === 'find'} onClick={() => setMode('find')}>{text.findMode}</button>
+        <button type="button" data-find-mode="replace" aria-pressed={mode === 'replace'} onClick={() => { setMode('replace'); setFilterOpen(false) }}>{text.findReplace}</button>
+      </div>
+      <div role="group" aria-label={text.findScopeGroup} className="layer-find-group layer-find-scope-group">
+        <button type="button" aria-pressed={scope === 'page'} onClick={() => setScope('page')}>{text.findThisPage}</button>
+        <button type="button" aria-pressed={scope === 'file'} onClick={() => setScope('file')}>{text.findAllPages}</button>
+      </div>
+      <div role="group" aria-label={text.findFilterGroup} className="layer-find-group layer-find-filter-group">
+        <button type="button" disabled={mode === 'replace'} aria-expanded={mode !== 'replace' && filterOpen} aria-controls="layer-find-types" onClick={() => { setFilterOpen(open => !open); setSettingsOpen(false) }}>{text.findFilterTypes}</button>
+        <button type="button" aria-expanded={settingsOpen} aria-controls="layer-find-settings" onClick={() => { setSettingsOpen(open => !open); setFilterOpen(false) }}>{text.findSettings}</button>
+      </div>
     </div>
     {filterOpen && mode !== 'replace' && <div id="layer-find-types" className="layer-find-options">
       {layerFindTypes.map(type => <label key={type}>
@@ -194,10 +206,10 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       <label><input type="checkbox" checked={matchCase} onChange={() => setMatchCase(value => !value)} />{text.findMatchCase}</label>
       <label><input type="checkbox" checked={wholeWords} onChange={() => setWholeWords(value => !value)} />{text.findWholeWords}</label>
     </div>}
-    {mode === 'replace' && <div className="layer-find-nav">
-      <button type="button" data-find-action="replace" disabled={!trimmed || !selectedEditable || editor.state.busy || editor.interactionActive}
+    {mode === 'replace' && <div className="layer-find-nav" data-find-actions>
+      <button type="button" data-find-action="replace" disabled={!trimmed || !selectedEditable || s.busy || editor.interactionActive}
         onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('one')}>{text.findReplaceOne}</button>
-      <button type="button" data-find-action="replace-all" disabled={!trimmed || editableCount === 0 || editor.state.busy || editor.interactionActive}
+      <button type="button" data-find-action="replace-all" disabled={!trimmed || editableCount === 0 || s.busy || editor.interactionActive}
         onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('all')}>{text.findReplaceAll}</button>
     </div>}
     {mode === 'replace' && (replaceNotice || (trimmed && selectedResult && !selectedEditable) || (trimmed && results.length > 0 && editableCount === 0)) && (
@@ -219,11 +231,23 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
           const top = index * rowHeight
           if (row.kind === 'heading') return <div key={row.key} className="layer-find-page" style={{ position: 'absolute', top, left: 0, right: 0, height: rowHeight }}>{row.label}</div>
           const result = results[row.resultIndex]
+          const node = s.doc.nodes[result.id]
+          // Text layers show a one-line excerpt with the keyword highlighted,
+          // so same-named hits stay distinguishable at a glance.
+          const excerpt = result.type === 'text'
+            ? layerFindTextExcerpt(node?.kind === 'text' ? node.text : '', query, matchCase, wholeWords)
+            : undefined
+          const excerptText = excerpt?.map(segment => segment.text).join('')
           return <button key={row.key} type="button" role="option" className="layer-row" data-find-type={result.type} data-find-id={result.id}
             aria-selected={row.resultIndex === selectedIndex} style={{ position: 'absolute', top, left: 0, right: 0, height: rowHeight }}
             onMouseDown={event => event.preventDefault()} onClick={() => locateLayerFindResult(editor, result)}>
             <span className="layer-find-kind">{text[typeTextKey[result.type]]}</span>
             <span className="layer-name">{result.name}</span>
+            {excerpt && excerptText !== result.name && <span className="layer-find-excerpt">
+              {excerpt.map((segment, index) => segment.hit
+                ? <mark key={index}>{segment.text}</mark>
+                : <span key={index}>{segment.text}</span>)}
+            </span>}
           </button>
         })}
       </div>

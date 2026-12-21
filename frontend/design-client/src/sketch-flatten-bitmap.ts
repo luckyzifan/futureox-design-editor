@@ -38,7 +38,7 @@ export function canFlattenSelectionToBitmap(editor: Editor): boolean {
     const layer = doc.nodes[id]
     return !!layer && layer.visible && layer.kind !== 'slice' &&
       !layer.component && !layer.componentSet && !layer.instanceOrigin &&
-      pageOfNode(doc, id) === page
+      pageOfNode(doc, id, parents) === page
   })
 }
 

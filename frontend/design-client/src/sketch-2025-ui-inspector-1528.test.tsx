@@ -169,14 +169,15 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     // The Ghent insert popover includes Section and retains both shape presets.
     await act(async () => mount.querySelector<HTMLButtonElement>('button[aria-label="置入"]')!.click())
     const insertMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="置入"]')!
-    const items = [...insertMenu.querySelectorAll('button')].map(btn => btn.textContent)
+    const itemLabel = (btn: Element) => btn.querySelector('span')?.textContent ?? btn.textContent
+    const items = [...insertMenu.querySelectorAll('button')].map(itemLabel)
     expect(items).toContain('分区')
     expect(items).toContain('圆角矩形')
     expect(items).toContain('三角形')
 
     // Click Triangle in + Insert menu -> arms the polygon drag tool with a
     // three-point preset instead of placing a default-size layer.
-    const triBtn = [...insertMenu.querySelectorAll('button')].find(btn => btn.textContent === '三角形')!
+    const triBtn = [...insertMenu.querySelectorAll('button')].find(btn => itemLabel(btn) === '三角形')!
     await act(async () => triBtn.click())
     expect(editor.state.doc.pages[0].children).toHaveLength(1)
     expect(editor.state.tool).toBe('polygon')
@@ -635,6 +636,26 @@ test('Sketch 2026 gradient interpolation edits survive undo and FD and Sketch sa
   expect(editor.state.doc.nodes[rect.id].fills[0].colorInterpolation).toBeUndefined()
 })
 
+test('#4742 Sketch inspector uses 画框 and 边框 instead of 画板 and 描边', async () => {
+  const doc = blank('Sketch frame/border terms')
+  const frame = node('frame', 0, 0, 200, 120)
+  frame.strokes = [stroke('#112233', 2)]
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  const editor = makeEditor(doc)
+  editor.select([frame.id])
+  await act(async () => {
+    interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+    root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor}/></PendingEditContext.Provider>)
+  })
+  expect(document.querySelector('.inspector .sketch-container-type')?.textContent).toContain('画框')
+  const strokeSection = document.querySelector('[data-property-section="stroke"]')
+  expect(strokeSection?.querySelector('h3')?.textContent).toContain('边框')
+  expect(strokeSection?.textContent).toContain('边框1')
+  expect(strokeSection?.textContent).not.toContain('描边1')
+  expect(document.querySelector('button[aria-label="添加边框"]')).not.toBeNull()
+})
+
 test('Sketch Fade is an undoable layer effect that never adds authored mask layers', async () => {
   const doc = blank('Ghent Fade')
   const rect = node('rectangle', 0, 0, 48, 48)
@@ -656,9 +677,9 @@ test('Sketch Fade is an undoable layer effect that never adds authored mask laye
   expect(addEffectTrigger).not.toBeNull()
   await chooseMenu(addEffectTrigger, 'fade')
   expect(layer().sketchFade?.enabled).toBe(true)
-  await click('反转淡化')
+  await click('反转渐隐')
   expect(layer().sketchFade?.stops[0].alpha).toBe(0)
-  await click('添加淡化色标')
+  await click('添加渐隐色标')
   await commitInput(document.querySelector<HTMLInputElement>('input[aria-label="色标不透明度"]')!, '75')
   expect(layer().sketchFade?.stops[1].alpha).toBe(.75)
   await act(async () => document.querySelector<HTMLButtonElement>('.sketch-fade-mode button:last-child')!.click())
@@ -671,7 +692,7 @@ test('Sketch Fade is an undoable layer effect that never adds authored mask laye
   // Figma mode shows the shared fade section instead of an unreachable effect.
   expect(document.querySelector('[data-property-section="fade"]')).not.toBeNull()
   await render()
-  await click('移除淡化')
+  await click('移除渐隐')
   expect(layer().sketchFade).toBeUndefined()
   await act(async () => editor.undo())
   expect(layer().sketchFade?.enabled).toBe(true)

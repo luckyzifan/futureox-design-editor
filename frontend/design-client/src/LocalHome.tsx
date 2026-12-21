@@ -315,25 +315,30 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   // that work while kernel/editor startup is still on the first-frame path.
   if(!ready||!latest.current.preview||section==='templates'||section==='libraries')return
   let cancelled=false
+  let pumping=false
   const entries=ordered.slice(0,PREVIEW_LIMIT)
   const settled=()=>entries.every(entry=>{
    const key=`${entry.id}:${entry.revision}`
    return previewSeen.current.has(key)||(previewAttempts.current.get(key)||0)>=8
   })
   const pump=async()=>{
-   const preview=latest.current.preview
-   if(!preview||cancelled)return
-   for(const entry of entries){
-    if(cancelled)return
-    const key=`${entry.id}:${entry.revision}`
-    if(previewSeen.current.has(key)||(previewAttempts.current.get(key)||0)>=8)continue
-    previewAttempts.current.set(key,(previewAttempts.current.get(key)||0)+1)
-    const url=await preview(entry).catch(()=>undefined)
-    if(cancelled||!url)continue
-    previewSeen.current.add(key)
-    if(alive.current)setPreviews(current=>({...current,[key]:url}))
-   }
-   if(!cancelled&&settled())clearInterval(interval)
+   if(pumping)return
+   pumping=true
+   try{
+    const preview=latest.current.preview
+    if(!preview||cancelled)return
+    for(const entry of entries){
+     if(cancelled)return
+     const key=`${entry.id}:${entry.revision}`
+     if(previewSeen.current.has(key)||(previewAttempts.current.get(key)||0)>=8)continue
+     previewAttempts.current.set(key,(previewAttempts.current.get(key)||0)+1)
+     const url=await preview(entry).catch(()=>undefined)
+     if(cancelled||!url)continue
+     previewSeen.current.add(key)
+     if(alive.current)setPreviews(current=>({...current,[key]:url}))
+    }
+    if(!cancelled&&settled())clearInterval(interval)
+   }finally{pumping=false}
   }
   const timer=setTimeout(()=>{void pump()},300)
   const interval=setInterval(()=>{void pump()},2000)
@@ -367,8 +372,9 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const showFiles=fileSections.includes(section)||(section==='projects'&&!!folderId)
  const showSearch=showFiles||section==='templates'||section==='libraries'
  const activeFolder=organization.folders.find(folder=>folder.id===folderId)
- const filteredTemplates=homeTemplates.filter(template=>template.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())||text[templateLabel(template.id)].toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
- const filteredLibraries=libraries.filter(library=>library.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+ const searchNeedle=query.trim().toLocaleLowerCase()
+ const filteredTemplates=homeTemplates.filter(template=>template.name.toLocaleLowerCase().includes(searchNeedle)||text[templateLabel(template.id)].toLocaleLowerCase().includes(searchNeedle))
+ const filteredLibraries=libraries.filter(library=>library.name.toLocaleLowerCase().includes(searchNeedle))
  async function trashIds(ids:string[],restore:boolean):Promise<boolean|'handled'>{
   const op=restore?latest.current.ops?.restore:latest.current.ops?.trash
   const targets=ids.filter(id=>orderedIds.includes(id))

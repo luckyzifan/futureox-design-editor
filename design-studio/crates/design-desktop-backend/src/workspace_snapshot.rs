@@ -1,7 +1,7 @@
 //! Private SQLite encoding. References live in a versioned envelope and are
 //! interpreted only at schema-known asset leaves, never in arbitrary user text.
 use crate::digest_hex;
-use crate::{BackendError, Result, bounded_json, count_bounded_json, document_byte_limit};
+use crate::{BackendError, Result, bounded_json, document_byte_limit, exact_json_value_len};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Row, SqliteConnection};
@@ -590,16 +590,19 @@ async fn decode_inner(
     if envelope.format != "forma-workspace-snapshot" || envelope.version != 2 {
         return Err(corrupt("Workspace snapshot envelope version is invalid"));
     }
-    let allowed = resource_paths(&envelope.document);
+    let allowed = (!envelope.resources.is_empty()).then(|| resource_paths(&envelope.document));
     let mut pointers = BTreeSet::new();
     let mut expected_assets: BTreeMap<String, (Kind, usize)> = BTreeMap::new();
-    let mut expanded = count_bounded_json(
+    let mut expanded = exact_json_value_len(
         &envelope.document,
         document_byte_limit(),
         "WORKSPACE_CORRUPT",
     )?;
     for reference in &envelope.resources {
-        if allowed.get(&reference.pointer) != Some(&reference.kind)
+        if allowed
+            .as_ref()
+            .and_then(|allowed| allowed.get(&reference.pointer))
+            != Some(&reference.kind)
             || !pointers.insert(&reference.pointer)
             || envelope.document.pointer(&reference.pointer) != Some(&Value::Null)
             || reference.hash.len() != 64

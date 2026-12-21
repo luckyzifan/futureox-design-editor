@@ -15,11 +15,12 @@ import { canvasMenuItems, lockedSelectionIds, sketchSelectionCommands } from './
 import { activateTool } from './tool-activation'
 import { canvasPhrase, canvasText } from './canvas-interface-messages'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
-import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
-import { commandSearchText } from './command-search'
+import { formatShortcutCombo, shortcutLabel, shortcutPlatform, toolAriaShortcut, toolShortcutLabel } from './shortcut-profiles'
+import { commandSearchText } from './command-search-copy'
 import { requestCommandSearch } from './command-search-session'
 import { desktopBridge } from './desktop'
 import { useInterfacePreferences } from './interface-preference'
+import { useShortcutProfile } from './shortcut-preference'
 import { localizedToolLabel } from './tool-registry'
 import { RASTER_FILE_ACCEPT, rasterMimeFromName } from './image-import'
 import { pickedFilesToFiles } from './host-picked-files'
@@ -90,6 +91,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   onStartAgentSession?: () => void
 }) {
   const { locale } = useInterfacePreferences(), text = canvasText[locale]
+  const shortcutProfile = useShortcutProfile()
+  const menuShortcutContext = { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: 'sketch' as const }
   const agentDockOpen = useSyncExternalStore(subscribeAgentDock, () => getAgentDock().open, () => getAgentDock().open)
   const [open, setOpen] = useState<Menu | null>(null)
   const [toolbarMenu, setToolbarMenu] = useState<{ x: number; y: number } | null>(null)
@@ -247,13 +250,24 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       className={tier ? `sketch-secondary-tool sketch-tier-${tier}` : undefined} onClick={() => invoke(id)}>{icon}</button>
   const menuAction = (id: EditorCommand, name: string) =>
     <button type="button" role="menuitem" tabIndex={-1} disabled={!allowed(id)} onClick={() => invoke(id)}>{name}</button>
-  const menuTool = (id: Tool) =>
-    <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-checked={s.tool === id}
-      onClick={() => tool(id)}>{id === 'frame' ? label('画框','Frame') : localizedToolLabel(id, locale)}</button>
+  const menuTool = (id: Tool) => {
+    const name = id === 'frame' ? label('画框', 'Frame') : localizedToolLabel(id, locale)
+    const key = toolShortcutLabel(id, menuShortcutContext)
+    return <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-checked={s.tool === id}
+      aria-label={name} aria-keyshortcuts={toolAriaShortcut(id, menuShortcutContext) || undefined}
+      onClick={() => tool(id)}><span>{name}</span>{key ? <kbd>{key}</kbd> : null}</button>
+  }
+  const roundedRectKey = shortcutLabel('set-tool-rounded-rectangle', menuShortcutContext)
   const roundedRectItem = <button key="rounded-rectangle" type="button" role="menuitem" tabIndex={-1}
-    aria-keyshortcuts="U" onClick={() => armSketchShape('rounded-rectangle')}>{label('圆角矩形', 'Rounded Rectangle')}</button>
+    aria-label={label('圆角矩形', 'Rounded Rectangle')} aria-keyshortcuts="U"
+    onClick={() => armSketchShape('rounded-rectangle')}>
+    <span>{label('圆角矩形', 'Rounded Rectangle')}</span>{roundedRectKey ? <kbd>{roundedRectKey}</kbd> : null}
+  </button>
   const triangleItem = <button key="triangle" type="button" role="menuitem" tabIndex={-1}
-    onClick={() => armSketchShape('triangle')}>{label('三角形', 'Triangle')}</button>
+    aria-label={label('三角形', 'Triangle')} onClick={() => armSketchShape('triangle')}>
+    <span>{label('三角形', 'Triangle')}</span>
+  </button>
+  const placeImageKey = shortcutLabel('place-image', menuShortcutContext)
   const insertMenuItems = sketchInsertTools
     .flatMap(id => id === 'rectangle' ? [menuTool(id), roundedRectItem]
       : id === 'ellipse' ? [menuTool(id), triangleItem]
@@ -282,8 +296,9 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {onInsertGraphicTemplate && <button type="button" role="menuitem" tabIndex={-1}
           onClick={() => { setOpen(null); onInsertGraphicTemplate() }}>{label('图形模板…', 'Graphic Template…')}</button>}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); void pickImageFiles() }}>{label('图片…', 'Image…')}</button>
-        <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); finishImageCropEdit(editor); requestPlaceImagePicker() }}>
-          {label('批量置入图片…', 'Place images…')} ({shortcutLabel('place-image', { profile: 'sketch-like', platform: shortcutPlatform() })})
+        <button type="button" role="menuitem" tabIndex={-1} aria-label={label('批量置入图片…', 'Place images…')}
+          onClick={() => { setOpen(null); finishImageCropEdit(editor); requestPlaceImagePicker() }}>
+          <span>{label('批量置入图片…', 'Place images…')}</span>{placeImageKey ? <kbd>{placeImageKey}</kbd> : null}
         </button>
         {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1}
           onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data…')}</button>}

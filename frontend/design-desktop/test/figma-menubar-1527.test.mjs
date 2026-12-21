@@ -223,9 +223,10 @@ test('native Sketch Path menu updates its command, accelerator and label for the
     assert.equal(pathItem('Close Path').enabled, false)
     assert.deepEqual(await state.invoke('set-editor-menu-state', { mode: 'sketch', enabled, sketchPathAction: 'close' }), { status: 'ok' })
     assert.equal(pathItem('Close Path').enabled, true)
-    assert.equal(pathItem('Close Path').accelerator, 'Alt+Command+O')
+    // Sketch 2026.4: Close Path has no chord and Convert to Outlines owns Alt+Cmd+O.
+    assert.equal(pathItem('Close Path').accelerator, undefined)
     assert.equal(pathItem('Close Path').registerAccelerator, false)
-    assert.equal(outline().accelerator, 'CmdOrCtrl+Shift+O')
+    assert.equal(outline().accelerator, 'Alt+Command+O')
     pathItem('Close Path').click()
     assert.equal(state.sent.at(-1)[1], 'close-path')
 
@@ -233,7 +234,7 @@ test('native Sketch Path menu updates its command, accelerator and label for the
     assert.equal(pathItem('Close Path'), undefined)
     assert.equal(pathItem('Open Path').enabled, true)
     assert.equal(pathItem('Open Path').accelerator, undefined)
-    assert.equal(outline().accelerator, 'CmdOrCtrl+Shift+O')
+    assert.equal(outline().accelerator, 'Alt+Command+O')
     assert.equal(outline().registerAccelerator, false)
     pathItem('Open Path').click()
     assert.equal(state.sent.at(-1)[1], 'open-path')
@@ -358,6 +359,15 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
     assert.equal(additionalLabels.checked, false)
     await state.invoke('set-figma-property-labels', true)
     assert.equal(top('View').submenu.find(item => item.label === 'Additional labels').checked, true)
+
+    // #4779 Show Pixels on Zoom is a native checkbox synced from editor state.
+    const showPixels = () => top('View').submenu.find(item => item.label === 'Show Pixels on Zoom')
+    assert.equal(showPixels().type, 'checkbox')
+    assert.equal(showPixels().checked, false)
+    assert.deepEqual(await state.invoke('set-pixel-preview', true), { status: 'ok' })
+    assert.equal(showPixels().checked, true)
+    assert.deepEqual(await state.invoke('set-pixel-preview', false), { status: 'ok' })
+    assert.equal(showPixels().checked, false)
 
     const helpLabels = top('Help').submenu.filter(item => item.label && !item.role).map(item => item.label)
     assert.deepEqual(helpLabels, ['Keyboard Shortcuts', 'Run Command…'])

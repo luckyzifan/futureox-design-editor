@@ -531,21 +531,21 @@ describe('Issue #2246: Sketch Fade inspector header, ⌘K & shared style Fade/Mo
     const fadeSection = () => document.querySelector<HTMLElement>('[data-property-section="fade"]')
     expect(fadeSection()).not.toBeNull()
     expect(editor.state.doc.nodes[rect.id].sketchFade).toBeUndefined()
-    const addFadeBtn = fadeSection()!.querySelector<HTMLButtonElement>('button[aria-label="添加淡化"]')!
+    const addFadeBtn = fadeSection()!.querySelector<HTMLButtonElement>('button[aria-label="添加渐隐"]')!
     expect(addFadeBtn).not.toBeNull()
     await act(async () => { addFadeBtn.click() })
     await renderInspector()
     expect(editor.state.doc.nodes[rect.id].sketchFade?.enabled).toBe(true)
 
     // Toggle Fade enabled checkbox
-    const toggleCheck = fadeSection()!.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="启用淡化"]')!
+    const toggleCheck = fadeSection()!.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="启用渐隐"]')!
     expect(toggleCheck.checked).toBe(true)
     await act(async () => { toggleCheck.click() })
     await renderInspector()
     expect(editor.state.doc.nodes[rect.id].sketchFade?.enabled).toBe(false)
 
     // Remove Fade via '-' button
-    const removeBtn = fadeSection()!.querySelector<HTMLButtonElement>('button[aria-label="移除淡化"]')!
+    const removeBtn = fadeSection()!.querySelector<HTMLButtonElement>('button[aria-label="移除渐隐"]')!
     await act(async () => { removeBtn.click() })
     await renderInspector()
     expect(editor.state.doc.nodes[rect.id].sketchFade).toBeUndefined()
@@ -580,7 +580,10 @@ describe('Issue #2246: Sketch Fade inspector header, ⌘K & shared style Fade/Mo
     editor.undo()
     expect(editor.state.doc.nodes[rect.id].effects.some(fx => fx.kind === 'motion-blur')).toBe(false)
     await dispatchEditorCommand(editor, 'sketch-add-glass')
-    expect(editor.state.doc.nodes[rect.id].effects.some(fx => fx.kind === 'glass')).toBe(true)
+    const addedGlass = editor.state.doc.nodes[rect.id].effects.find(fx => fx.kind === 'glass')
+    expect(addedGlass).toBeTruthy()
+    expect(addedGlass?.sketchBackdrop).toBe(true)
+    expect(addedGlass?.glass?.material).toBe('clear')
 
     editor.undo()
     expect(editor.state.doc.nodes[rect.id].effects.some(fx => fx.kind === 'glass')).toBe(false)

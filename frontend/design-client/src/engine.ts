@@ -71,7 +71,7 @@ import {
   blank, container, copyName, defaultLayout, defaultSizing, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
   hasAnimatedSpatialPose, hasImageAdjusts, hasLayerExports, hasLocalTools, hasLocalVariableModes, hasPatternTiles, hasRulerGuides, hasSchema12FrameProperties,
   hasSchema17Features, hasSchema18Features, hasSchema19Features, hasSchema20Features, hasSchema21Features, hasSchema22Features,
-  hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node,
+  hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node, fillLayerName, outlineLayerName,
   PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validateDocument,
   validateMovedStructure, validateStructure,
 } from './model'
@@ -96,7 +96,8 @@ import { invalidatedFlowStarts } from './prototype-flows'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { remapCopiedConnector } from './clipboard-core'
 import { editableNetwork } from './editable-network'
-import { defaultPencil, defaultBrush, defaultMarker, defaultTape, SKETCH_PENCIL_COLOR, type PencilSettings } from './freehand'
+import { nextVectorEditLatch } from './figma-vector-edit'
+import { defaultPencil, defaultBrush, defaultMarker, defaultTape, freehandToolActionLabel, SKETCH_PENCIL_COLOR, type FreehandTool, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
 import { wrappedInsertion } from './layout-order'
 import { sketchMaskScene } from './render-outline-mask'
@@ -155,7 +156,6 @@ import { rigidSelectionTranslation, rigidSiblingInterval } from './kernel/rigid-
 /** Text/image/visibility/instance fields whose native Sketch override can be
  * disabled on a symbol. Geometry and paint colour are not part of this list. */
 import { overrideFieldSnapshot, changedOverrideFields } from './override-field-snapshot'
-
 function disabledOverrideFields(doc: DesignDocument, id: string): Set<string> | null {
   const node = doc.nodes[id]
   if (!node) return null
@@ -348,7 +348,7 @@ export type EditorState = {
   'washi-tape': PencilSettings
   renamingLayer: string | null
   editingVertices?: string[]
-  editingVertex: string | null
+  editingVertex: string | null; vectorEditLatched?: boolean
   version: number
 }
 /** Internal audit receipt, not replay authorization. The normalized document is
@@ -776,7 +776,7 @@ export class Editor {
       pencil: defaultPencil(),
       brush: defaultBrush(),marker:defaultMarker(),'washi-tape':defaultTape(),
       bucket: { color: '#000000' },
-      editingVertex: null, editingVertices: [],
+      editingVertex: null, editingVertices: [], vectorEditLatched: false,
       renamingLayer: null,
       version: 0,
     }
@@ -973,9 +973,8 @@ export class Editor {
   panelSnapshot = () => {
     const state = this.state
     if (this.panelState && this.panelStateSource === state && this.panelReleaseState === undefined) return this.panelState
-    // A canvas preview transaction keeps the last authored Layers/Inspector
-    // tree until release, undo, or a selection/page/tool change. Property
-    // preview still publishes because the inspector owns that draft.
+    // A canvas preview transaction or live property draft keeps the authored
+    // Layers/Inspector tree; the color picker owns its draft, so panels do not re-render per sample.
     // Angle, blur endpoints, and zoom focus use their live readouts, not this snapshot.
     // Keep panel controls on the authored document while a transient hover preview
     // is active so inspector pickers never flicker or reset on pointer move.
@@ -984,7 +983,7 @@ export class Editor {
       state.selection === this.panelState.selection && state.tool === this.panelState.tool &&
       state.renamingLayer === this.panelState.renamingLayer &&
       state.doc.id === this.panelState.doc.id) return this.panelState
-    if (this.transaction && !this.propertyPreview && this.panelState &&
+    if (this.transaction && this.panelState &&
       state.page === this.panelState.page &&
       state.selection === this.panelState.selection && state.tool === this.panelState.tool &&
       state.renamingLayer === this.panelState.renamingLayer &&
@@ -1149,7 +1148,7 @@ export class Editor {
         transferNavigationInput(this, patch.view, accepted)
       patch = { ...patch, view: accepted ?? this.state.view }
     }
-    const next = { ...this.state, ...patch }
+    const next = { ...this.state, ...patch }; if (patch.tool !== undefined) next.vectorEditLatched = nextVectorEditLatch(patch.tool, this.state.vectorEditLatched)
     if (next.alignmentReference && (navigationChanged || next.selection.length < 2 ||
         !next.selection.includes(next.alignmentReference) ||
         !next.doc.nodes[next.alignmentReference]?.visible || next.doc.nodes[next.alignmentReference].locked ||
@@ -1356,6 +1355,7 @@ export class Editor {
     this.tabHistories.delete(id)
     if (this.state.doc.id !== id) cached.core.free()
   }
+  reclaimInactiveTabHistories() { for (const cached of this.tabHistories.values()) if (cached.core !== this.historyCore) cached.core.free(); this.tabHistories.clear() }
   private history(label: string): History {
     return {
       doc: this.state.doc,
@@ -1736,7 +1736,7 @@ export class Editor {
         this.transaction.previewBase = resolved
         renewComponentResolution(resolved)
         this.lastChangeOutcome = 'committed'
-        this.set({ doc: resolved, selection: selection ?? this.state.selection.filter(id => !!resolved.nodes[id]), message: label })
+        this.set({ doc: resolved, selection: selection ?? (this.state.selection.every(id => !!resolved.nodes[id]) ? this.state.selection : this.state.selection.filter(id => !!resolved.nodes[id])), message: label })
         return { status: 'preview' as const, revision: this.state.version }
       }
       const committedSelection = selection ?? this.state.selection.filter((id) => !!resolved.nodes[id])
@@ -1778,7 +1778,7 @@ export class Editor {
     this.clearTransientPreview()
     if (this.disposed || this.state.busy || this.transaction || !commitPendingEdits(this)) return null
     if (this.transaction || !targets.length || targets.length > 1000) return null
-    const seen = new Set<string>(), parents = allParents(this.state.doc)
+    const seen = new Set<string>(), parents = this.parentMap()
     for (const target of targets) {
       const index = target.kind === 'solid-fill' ? target.fillIndex : target.kind === 'solid-stroke' ? target.strokeIndex : -1
       if (!Number.isSafeInteger(index) || index < 0 || !this.state.selection.includes(target.nodeId)) return null
@@ -2202,12 +2202,12 @@ export class Editor {
       return false
     }
   }
-  commit() {
+  commit(amendLast: boolean | CommittedEditReceipt = false) {
     this.previewLayout = undefined
     this.posePreview=undefined
-    return canvasActions(this).cpu.run(CpuStage.commit, () => this.commitCore())
+    return canvasActions(this).cpu.run(CpuStage.commit, () => this.commitCore(amendLast))
   }
-  private commitCore() {
+  private commitCore(amendLast: boolean | CommittedEditReceipt = false) {
     if (this.propertyPreview && !this.propertyPreviewWrite) return
     if (!this.transaction) return
     const before = this.transaction
@@ -2227,7 +2227,7 @@ export class Editor {
     try {
       this.admitSpatial(checked)
       const doc = measureCpuStage(CpuStage.commitShare, () => shareDocument(before.doc, checked))
-      const committed = doc !== before.doc ? measureCpuStage(CpuStage.commitHistory, () => this.push(before, doc)) : undefined
+      const committed = doc !== before.doc ? measureCpuStage(CpuStage.commitHistory, () => this.push(before, doc, 'user', amendLast)) : undefined
       if (committed) {
         const editIdentity = { documentId: committed.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
         const committedPage = this.state.page
@@ -2863,13 +2863,13 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
-  addFreehand(n: DesignNode) {
+  addFreehand(n: DesignNode, tool?: FreehandTool) {
     const action = beginEditorAction(this, CanvasAction.create, ActionSource.unknown, 203)
     try {
       // A pending property edit can settle a different snapshot inside change().
       const source = this.propertyPreview || this.propertyPreviewWrite ? undefined : this.state.doc
       const recipe = freehandRecipe(n, this.state.page, source)
-      this.change('绘制铅笔路径', recipe, [n.id])
+      this.change(freehandToolActionLabel(tool), recipe, [n.id])
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
@@ -2948,7 +2948,7 @@ export class Editor {
               const blocked = [...changedOverrideFields(n, overrideBefore)].filter(field => disabledOverrides.has(field))
               if (blocked.length) throw new Error(interfacePreference.getSnapshot().locale === 'en'
                 ? 'This component property is disabled for overrides'
-                : '此组件属性已禁用覆写')
+                : '此组件属性已禁用覆盖')
             }
             if (drawBrush) reconcileDrawBrush(n, drawBrush)
             if (sketchProperties) keepSketchLayerStyleEdit(d, n, this.state.doc.nodes[id])
@@ -2966,7 +2966,7 @@ export class Editor {
     )
     if (result?.status === 'rejected') {
       action?.result(ActionOutcome.rejected, ActionReason.validation)
-      if (result.message.includes('禁用覆写') || result.message.includes('disabled for overrides')) this.notify(result.message)
+      if (result.message.includes('禁用覆盖') || result.message.includes('disabled for overrides')) this.notify(result.message)
     }
     } finally { action?.finish() }
   }
@@ -3328,7 +3328,7 @@ export class Editor {
         const source = owner?.instance ? d.nodes[owner.instance.componentId] : undefined
         const sourceChild = node?.instanceOrigin ? Components.instanceDescendantSource(d, id) : undefined
         if (source && sourceChild && sketchSourceDisabledFields(d, source, sourceChild.id).has('symbolID')) {
-          throw new Error(locale === 'en' ? 'This symbol override is disabled' : '此嵌套组件已禁用覆写')
+          throw new Error(locale === 'en' ? 'This symbol override is disabled' : '此嵌套组件已禁用覆盖')
         }
       }
       Components.swapInstance(d, id, target,
@@ -3353,7 +3353,7 @@ export class Editor {
           !sketchSourcePropertyFilter(d, source)(property)) {
         throw new Error(interfacePreference.getSnapshot().locale === 'en'
           ? 'This component property is disabled for overrides'
-          : '此组件属性已禁用覆写')
+          : '此组件属性已禁用覆盖')
       }
       Components.setProperty(d, id, key, value)
     })
@@ -3374,7 +3374,7 @@ export class Editor {
   setSketchTextOverride(childId: string, value: string, options?: { explicitBlank?: boolean }) {
     const { uiMode, locale } = interfacePreference.getSnapshot()
     this.change(
-      !options?.explicitBlank && value === '' ? '重置实例文字覆写' : '覆盖实例文字',
+      !options?.explicitBlank && value === '' ? '重置实例文字覆盖' : '覆盖实例文字',
       (d) => {
         if (uiMode === 'sketch') {
           const child = d.nodes[childId]
@@ -3382,7 +3382,7 @@ export class Editor {
           const source = owner?.instance ? d.nodes[owner.instance.componentId] : undefined
           const sourceChild = child?.instanceOrigin ? Components.instanceDescendantSource(d, childId) : undefined
           if (source && sourceChild && sketchSourceDisabledFields(d, source, sourceChild.id).has('stringValue')) {
-            throw new Error(locale === 'en' ? 'This text override is disabled' : '此文本已禁用覆写')
+            throw new Error(locale === 'en' ? 'This text override is disabled' : '此文本已禁用覆盖')
           }
         }
         Components.applySketchTextOverride(d, childId, value, options)
@@ -3447,7 +3447,7 @@ export class Editor {
         : this.state.doc.nodes[Components.instanceOwner(this.state.doc, id) || '']
     const target = owner?.instance?.componentId
     if (!target || !this.state.doc.nodes[target]) return
-    const parents = allParents(this.state.doc)
+    const parents = this.parentMap()
     let page = target
     while (parents.has(page)) page = parents.get(page)!
     this.switchPage(page)
@@ -3674,7 +3674,7 @@ export class Editor {
         const name = uiMode === 'sketch' && !mask ? (locale === 'en' ? 'Combined Shape' : '形状结合') : undefined
         const plan = prepareBooleanCreate(base, this.state.selection, { operation: booleanOperation, ...(name ? { name } : {}) }, { fresh: true }, 'existing-fill')
         if (mask && plan.wrap.ids.length < 2) throw new SelectionCommandError('invalid_params', 'Mask grouping requires at least two nodes')
-        const label = mask ? '创建蒙版' : booleanOperation ? booleanOperationLabel(booleanOperation) : kind === 'frame' ? '创建选区画板' : '编组'
+        const label = mask ? '创建蒙版' : booleanOperation ? booleanOperationLabel(booleanOperation, locale) : kind === 'frame' ? (uiMode === 'sketch' ? '编组画框' : '创建选区画板') : '编组'
         return this.change(label, draft => {
           if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
             throw new SelectionCommandError('superseded', 'Selection owner changed before boolean grouping')
@@ -3712,9 +3712,9 @@ export class Editor {
           : kind === 'graphic'
             ? (locale === 'en' ? 'Graphic' : '图形')
             : kind === 'frame'
-              ? (locale === 'en' ? 'Frame' : '画板')
+              ? (locale === 'en' ? 'Frame' : uiMode === 'sketch' ? '画框' : '画板')
               : (locale === 'en' ? 'Group' : '编组')
-      return this.change(section ? '编组为分区' : mask ? '创建蒙版' : kind === 'graphic' ? '编组图形' : kind === 'frame' ? '创建选区画板' : '编组', draft => {
+      return this.change(section ? '编组为分区' : mask ? '创建蒙版' : kind === 'graphic' ? '编组图形' : kind === 'frame' ? (uiMode === 'sketch' ? '编组画框' : '创建选区画板') : '编组', draft => {
         if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
           throw new SelectionCommandError('superseded', 'Selection owner changed before grouping')
         if (mask) {
@@ -3777,7 +3777,7 @@ export class Editor {
     const action = beginEditorAction(this, CanvasAction.layer, ActionSource.unknown, 222)
     try {
     ids = [...new Set(ids)]
-    const d = this.state.doc, parents = allParents(d), selected = new Set(ids)
+    const d = this.state.doc, parents = this.parentMap(), selected = new Set(ids)
     const roots = ids.filter(id => {
       if (!d.nodes[id] || d.nodes[id].locked) return false
       let p = parents.get(id)
@@ -4078,7 +4078,7 @@ export class Editor {
       if (replace) this.notifyEmptyClipboard()
       return
     }
-    const content=this.clipboard, before=this.state.doc, parents=allParents(before), selected=this.topSelection()
+    const content=this.clipboard, before=this.state.doc, parents=this.parentMap(), selected=this.topSelection()
     if(this.topSelection(true).length!==selected.length) {this.notify('粘贴目标包含锁定图层，请先解锁');return}
     const shared = selected.length && selected.every(id => parents.get(id) === parents.get(selected[0])) ? parents.get(selected[0]) : undefined
     const selectedContainers = !!selected.length && selected.every(id => {
@@ -4167,7 +4167,7 @@ export class Editor {
           if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
           if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)
         },roots)
-        if(!roots.every(id=>allParents(this.state.doc).get(id)===destination))throw new Error(this.state.message)
+        if(!roots.every(id=>this.parentMap().get(id)===destination))throw new Error(this.state.message)
         selection.push(...roots)
       }
       if(!replace && !inPlace) this.duplicateOffset += 10
@@ -4251,7 +4251,7 @@ export class Editor {
       }, created)
       const committed = this.commit()
       if (!committed) throw new Error(this.state.message || '未能粘贴图层')
-      if (created.some((id, i) => allParents(this.state.doc).get(id) !== plan[i].parent)) {
+      if (created.some((id, i) => this.parentMap().get(id) !== plan[i].parent)) {
         this.undo()
         throw new Error('粘贴父级无效')
       }
@@ -4274,7 +4274,7 @@ export class Editor {
     return ids[0]
   }
   private activePasteContainer(copiedRoots: readonly string[], copiedNodes: Record<string, DesignNode>): string | undefined {
-    const doc = this.state.doc, parents = allParents(doc), selected = this.topSelection()
+    const doc = this.state.doc, parents = this.parentMap(), selected = this.topSelection()
     const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
     const valid = (target: string | undefined): string | undefined => {
       if (!target || copiedRoots.includes(target)) return undefined
@@ -4856,7 +4856,7 @@ export class Editor {
   }
   transformSelection(m: Matrix, label = '变换图层') {
     if (this.selectionSplitsLocked()) return
-    const doc = this.state.doc, ids = this.topSelection(), parents = allParents(doc)
+    const doc = this.state.doc, ids = this.topSelection(), parents = this.parentMap()
     const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worldMatrix(doc, id, parents)) })), parents)
     const targetIds = Object.keys(patches)
     if (!targetIds.length) return
@@ -5185,7 +5185,7 @@ export class Editor {
           if (source.fills.some((p) => p.visible)) {
             const fill = cloneValue(source)
             fill.id = uid()
-            fill.name += ' / 填充'
+            fill.name = fillLayerName(source.name, interfacePreference.getSnapshot().locale)
             fill.strokes = []
             // Outline is a baked geometry conversion, including effective paint.
             delete fill.bindings; delete fill.styleRefs; delete fill.sketchLayerStyleOverridden
@@ -5207,7 +5207,7 @@ export class Editor {
           })))
           const box = bounds(localContours.flat())
           const outline = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
-          outline.name = source.name + ' / 描边轮廓'
+          outline.name = outlineLayerName(source.name, interfacePreference.getSnapshot().locale)
           outline.network = contoursToNetwork(localContours.map((ps) => ps.map((p) => ({ x: p.x - box.x, y: p.y - box.y }))))
           outline.fills = [cloneValue(paint)]
           outline.strokes = []
@@ -5433,7 +5433,7 @@ export class Editor {
     this.clearTransientPreview()
     if (this.propertyPreview) this.cancelProperty(this.propertyPreview.lease)
     this.disposed = true
-    this.historyCore?.free()
+    this.reclaimInactiveTabHistories(); this.historyCore?.free()
     this.historyCore = null
     this.clearDeferredPanelCommit()
     closeCanvasActions(this)
@@ -5447,15 +5447,11 @@ export class Editor {
     this.cameraListeners.clear()
     this.editListeners.clear()
     this.layerDisclosureListeners.clear()
-    this.liveRotation = null
-    this.liveRotationListeners.clear()
-    this.liveGeometry = null
-    this.liveGeometryListeners.clear()
-    this.liveArrangement = null
-    this.liveArrangementListeners.clear()
-    this.selectionPivot = null
-    this.selectionPivotListeners.clear()
-    this.revealRequest = null
-    this.revealListeners.clear()
+    this.liveRotation = null; this.liveRotationListeners.clear()
+    this.liveGeometry = null; this.liveGeometryListeners.clear()
+    this.liveArrangement = null; this.liveArrangementListeners.clear()
+    this.liveBlur = null; this.liveBlurListeners.clear()
+    this.selectionPivot = null; this.selectionPivotListeners.clear()
+    this.revealRequest = null; this.revealListeners.clear()
   }
 }

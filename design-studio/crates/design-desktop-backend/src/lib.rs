@@ -71,11 +71,7 @@ impl BackendError {
     pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
         let mut message = message.into();
         if message.len() > 4096 {
-            let mut end = 4096;
-            while !message.is_char_boundary(end) {
-                end -= 1;
-            }
-            message.truncate(end);
+            message.truncate(message.floor_char_boundary(4096));
             message.push('…');
         }
         Self { code, message }

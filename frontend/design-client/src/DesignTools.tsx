@@ -34,7 +34,7 @@ import type { Interaction, PrototypeAction, PrototypeEasing, PrototypeOverflow, 
 import { assignPrototypeScrollBehavior, parseBezierEasing, prototypeNeedsSchema12, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
 import { prototypeNeedsSchema38 } from './schema-features'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
-import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
+import { addPrototypeFlow, defaultPrototypeNavigateTarget, outerPrototypeFrame, prototypeFlowsOnPage, topLevelPrototypeTargets } from './prototype-flows'
 import {
   DEVICE_FRAME_PRESETS,
   readPrototypeDevicePreset,
@@ -75,7 +75,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
   ),
     system = doc.designSystem || emptySystem(),
     n = doc.nodes[selection[0]]
-  const { frameNodes, componentNodes, nonInstanceNodes } = useMemo(() => {
+  const { frameNodes, componentNodes, nonInstanceNodes, topLevelTargets } = useMemo(() => {
     const pageNodeIds = new Set<string>()
     const walk = (id: string) => {
       if (pageNodeIds.has(id)) return
@@ -96,7 +96,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
         if (node.component) components.push(node)
       }
     }
-    return { frameNodes: frames, componentNodes: components, nonInstanceNodes: nonInstance }
+    return { frameNodes: frames, componentNodes: components, nonInstanceNodes: nonInstance, topLevelTargets: topLevelPrototypeTargets(doc, page) }
   }, [doc, page])
   const [requestedTab, setTab] = useState<DesignToolsTab>(initialTab),
     [name, setName] = useState(''),
@@ -523,19 +523,19 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           const start = outerPrototypeFrame(d, n.id)
                           if (start && !d.nodes[start].locked && prototypeFlowsOnPage(d, page).length === 0)
                             addPrototypeFlow(d, page, start)
-                        const pageChildren = d.pages.find((p) => p.id === page)?.children ?? []
-                        const defaultTarget = pageChildren.find((id) => id !== n.id && d.nodes[id]) ?? n.id
-                        ;(d.prototype.interactions[n.id] ??= []).push({
-                          trigger: 'click',
-                          actions: [
-                            {
+                        const defaultTarget = defaultPrototypeNavigateTarget(d, page, n.id)
+                        const actions: PrototypeAction[] = defaultTarget
+                          ? [{
                               kind: 'navigate',
                               target: defaultTarget,
                               /* Empty transition style is smart animate. 300ms ease-out matches a restrained Figma default. */
                               durationMs: 300,
                               easingCurve: 'ease-out',
-                            },
-                          ],
+                            }]
+                          : []
+                        ;(d.prototype.interactions[n.id] ??= []).push({
+                          trigger: 'click',
+                          actions,
                         })
                         d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
                       })
@@ -746,6 +746,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   }
                                   return
                                 }
+                                if (selected === 'navigate') {
+                                  const target = defaultPrototypeNavigateTarget(doc, page, n.id)
+                                  e.actions[j] = {
+                                    kind: 'navigate',
+                                    ...(target ? { target } : {}),
+                                  }
+                                  return
+                                }
                                 if (selected === 'change-to') {
                                   const firstComp = componentNodes.find((x) => x.id !== n.id) ?? componentNodes[0]
                                   e.actions[j] = {
@@ -908,13 +916,15 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                     ))
                                   : includeTargetNode(
                                       doc,
-                                      nonInstanceNodes.filter(
-                                        (x) =>
-                                          x.kind === 'frame' ||
-                                          ((a.kind === 'navigate' || a.kind === 'swap-with') && x.kind === 'section') ||
-                                          x.id === n.id ||
-                                          ['scroll-to', 'set-visibility', 'media'].includes(a.kind),
-                                      ),
+                                      a.kind === 'navigate'
+                                        ? topLevelTargets
+                                        : nonInstanceNodes.filter(
+                                            (x) =>
+                                              x.kind === 'frame' ||
+                                              (a.kind === 'swap-with' && x.kind === 'section') ||
+                                              x.id === n.id ||
+                                              ['scroll-to', 'set-visibility', 'media'].includes(a.kind),
+                                          ),
                                       a.target,
                                     ).map((x) => (
                                       <option key={x.id} value={x.id}>

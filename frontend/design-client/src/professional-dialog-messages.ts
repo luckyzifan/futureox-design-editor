@@ -3,6 +3,7 @@ import { interfacePreference, useInterfacePreferences, type InterfaceLocale, typ
 import { getDateTimeFormat } from './intl-text'
 import { translateRuntimeError } from './runtime-error-i18n'
 import { surfaceEnglish } from './surface-dialog-catalog'
+import { translateAgentRuntimeText } from './design-ai/agent-runtime-i18n'
 /** Display-only allowlist. Never translate authored names, history labels or core identifiers. */
 const english: Readonly<Record<string, string>> = Object.freeze({
   "溢出滚动": "Overflow",
@@ -11,6 +12,20 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "垂直滚动": "Vertical",
   "双向滚动": "Both directions",
   "形状构建器": "Shape builder",
+  "形状生成器": "Shape builder",
+  "界面渲染出现异常": "Interface rendering error",
+  "当前视图未能完成渲染，未保存的更改仍可尝试恢复。请点击重试或重新加载界面。": "The current view could not finish rendering. Unsaved changes may still be recoverable. Retry or reload the interface.",
+  "动画面板": "Animation panel",
+  "大文档工作区": "Large document workspace",
+  "设计助手": "Design assistant",
+  "原型预览": "Prototype preview",
+  "文档历史": "Document history",
+  "检查设计": "Check designs",
+  "组件目录": "Component catalog",
+  "插件面板": "Plugin panel",
+  "GPU 内存面板": "GPU memory panel",
+  "渲染性能面板": "Rendering performance panel",
+  "帧节奏": "Frame pacing",
   "关闭形状构建器": "Close shape builder",
   "拖过要合并的区域，或按住 Alt / Option 拖选要删除的区域。应用时可一次撤销。": "Drag across regions to merge, or hold Alt / Option to select regions to delete. Applying creates one undo step.",
   "可选择的形状区域": "Selectable shape regions",
@@ -106,6 +121,28 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "父级自动布局会改写该画板尺寸，预设未应用": "The parent auto layout would overwrite this frame size. The preset was not applied.",
   "预设尺寸未能按原样应用到当前画板": "The preset size was not applied to the current frame as requested.",
   "画板尺寸未应用": "The frame size was not applied.",
+  "设备与尺寸画框": "Device and size frames",
+  "搜索画框预设": "Search frame presets",
+  "自定义画框": "Custom frame",
+  "自定义画框名称": "Custom frame name",
+  "自定义画框宽": "Custom frame width",
+  "自定义画框高": "Custom frame height",
+  "创建自定义画框": "Create custom frame",
+  "自定义画板": "Custom frame",
+  "画框未创建": "The frame was not created.",
+  "页面层级无效，无法安全放置画框": "The page hierarchy is invalid. The frame cannot be placed safely.",
+  "画框未创建，请结束当前编辑后重试": "The frame was not created. Finish the current edit and try again.",
+  "将所选画框改为该逻辑尺寸。名称、位置和裁剪不变；直接子图层按已有约束调整，层叠布局按现有规则重排。不会新建画框，也不模拟设备硬件。": "Applies this logical size to the selected frame. Its name, position and clipping stay unchanged; direct children follow their existing constraints, and stack layout uses its current rules. This does not create a frame or simulate device hardware.",
+  "逻辑设计尺寸，不模拟设备硬件。新画框放在当前页面最右侧，不嵌入选中图层。": "Logical design sizes, not device hardware simulations. New frames are placed at the far right of the current page, outside the selected layer.",
+  "请先选中一个画框": "Select a frame first.",
+  "画框已锁定": "The frame is locked.",
+  "组件实例不能直接套用画框尺寸预设": "A component instance cannot take a frame size preset directly.",
+  "图形容器不使用画框尺寸预设": "Graphic containers do not use frame size presets.",
+  "所选画框已变化，请关闭后重新打开": "The selected frame changed. Close and reopen this dialog.",
+  "预设尺寸超出该画框的最小或最大尺寸": "The preset is outside this frame's minimum or maximum size.",
+  "父级层叠布局会改写该画框尺寸，预设未应用": "The parent stack layout would overwrite this frame size. The preset was not applied.",
+  "预设尺寸未能按原样应用到当前画框": "The preset size was not applied to the current frame as requested.",
+  "画框尺寸未应用": "The frame size was not applied.",
   "移除全部横向参考线": "Remove all horizontal guides",
   "移除全部纵向参考线": "Remove all vertical guides",
   "移除全部参考线": "Remove all guides",
@@ -228,6 +265,8 @@ export function translateProfessional(source: string, locale: InterfaceLocale = 
   // before paying for all dynamic regex patterns.
   const phrase = presentChromePhrase(source)
   if (phrase !== undefined) return phrase
+  const runtime = translateAgentRuntimeText(source, locale)
+  if (runtime !== source) return runtime
   if (!hasHan(source)) return source
   for (const { pattern, format } of dynamicPatterns) {
     const match = pattern.exec(source)
@@ -586,6 +625,11 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '修改属性': 'Edit Properties',
   '修改约束': 'Edit Constraints',
   '修改钉扎': 'Edit Constraints',
+  '修改固定': 'Edit Constraints',
+  '重置固定': 'Reset Pins to Default',
+  '允许组件覆盖': 'Allow Overrides',
+  '禁用组件覆盖': 'Disable Overrides',
+  '设置可覆盖项': 'Set Overridable Properties',
   '修改尺寸模式': 'Edit Sizing Mode',
   '修改填充': 'Edit Fill',
   '修改描边': 'Edit Stroke',
@@ -651,6 +695,7 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '路径偏移距离': 'Offset Path',
   '粘贴属性': 'Paste Properties',
   '粘贴样式': 'Paste Style',
+  '粘贴样式而不保留角': 'Paste Style without Corners',
   '粘贴样式及圆角': 'Paste Style and Corners',
   '粘贴图层': 'Paste Layers',
   '放置粘贴图层': 'Paste Layers',
@@ -701,6 +746,11 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '添加淡化': 'Add Fade',
   '调整淡化': 'Adjust Fade',
   '添加淡化色标': 'Add Fade Stop',
+  '添加渐隐': 'Add Fade',
+  '移除渐隐': 'Remove Fade',
+  '修改渐隐': 'Edit Fade',
+  '调整渐隐': 'Adjust Fade',
+  '添加渐隐色标': 'Add Fade Stop',
   '添加玻璃效果': 'Add Glass Effect',
   '移除全部效果': 'Remove All Effects',
   '移除矢量笔刷': 'Remove Vector Brush',

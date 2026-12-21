@@ -17,6 +17,7 @@ import { renderFailureFields } from './render-failure-telemetry'
 import { isRecoverablePreviewBudget } from './preview-budget-recovery'
 import { allowsResidentSdr, usesDesktopDisplay, usesProgressiveNativeRepair } from './render-policy'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useLiveAnimationSample } from '../live-animation-preview'
 import type { SurfaceProps, PresentedFrame } from './Surface'
 import { KernelClient, RETAINED_DOCUMENT_RELEASE_MS, currentTileSchedulePolicy, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
 import { takeWarmImportCanvas } from './import-canvas-warmup'
@@ -368,6 +369,8 @@ export function ProgressiveSurfaceImpl(
     releaseRetainedSource?: boolean
   },
 ) {
+  const sourceAnimation = useLiveAnimationSample(props.animationSource)
+  if (sourceAnimation && sourceAnimation !== props.animation) props = { ...props, animation: sourceAnimation }
   const { document: doc, pageId, view, width, height, backend } = props
   const locale = props.locale ?? interfacePreference.getSnapshot().locale
   const english = locale === 'en'
@@ -1191,7 +1194,8 @@ export function ProgressiveSurfaceImpl(
     }
   }).current
   useEffect(() => {
-    client.current = takeWarmImportCanvas(props.navigationInputOwner, doc.id) ?? new KernelClient()
+    client.current = takeWarmImportCanvas(props.navigationInputOwner, doc.id) ??
+      new KernelClient({ gpuContention: props.gpuFallbackOnBusy ? 'fallback' : 'queue' })
     previewDevice.current = { client: client.current }
     navigationIntentOwner.reset(client.current)
     setRasterClient(client.current)
@@ -1216,7 +1220,7 @@ export function ProgressiveSurfaceImpl(
       pageResidency.clear()
       documentResidency.clear()
     }
-  }, [owner, lodSnapshots, damageHandler, navigationIntentOwner, nativeNavigationHandoff])
+  }, [owner, lodSnapshots, damageHandler, navigationIntentOwner, nativeNavigationHandoff, props.gpuFallbackOnBusy])
   useEffect(() => {
     if (!props.releaseRetainedSource) return
     const timer = window.setTimeout(() => client.current?.releaseRetainedDocument(), RETAINED_DOCUMENT_RELEASE_MS)
@@ -4879,6 +4883,7 @@ export const ProgressiveSurface = memo(ProgressiveSurfaceImpl, (prev, next) =>
   prev.progressiveBlurWarm === next.progressiveBlurWarm &&
   prev.progressiveBlurDragActive === next.progressiveBlurDragActive &&
   prev.animation === next.animation &&
+  prev.animationSource === next.animationSource &&
   prev.interaction === next.interaction &&
   prev.overlay === next.overlay &&
   prev.presentationEpoch === next.presentationEpoch &&
@@ -4892,6 +4897,7 @@ export const ProgressiveSurface = memo(ProgressiveSurfaceImpl, (prev, next) =>
   prev.onFallback === next.onFallback &&
   prev.onRenderFailure === next.onRenderFailure &&
   prev.navigationInputOwner === next.navigationInputOwner &&
+  prev.gpuFallbackOnBusy === next.gpuFallbackOnBusy &&
   prev.commandCamera === next.commandCamera &&
   prev.panGestureActive === next.panGestureActive &&
   prev.livePanCamera === next.livePanCamera &&

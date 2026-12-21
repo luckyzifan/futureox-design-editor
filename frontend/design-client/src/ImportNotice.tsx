@@ -1,30 +1,13 @@
 import type { InterfaceLocale } from './interface-preference'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { translateSketchKernelDiagnostic } from './sketch-import-warning-catalog'
+import { actionableImportWarnings, isActionableImportWarning, isStaleOverrideWarning } from './import-warning-policy'
 
 const STALE_OVERRIDE_DETAIL = /^Sketch stale override ignored \(retained for export\): instance "(.*)" \(([^()]+)\) -> `([^`]+)` \(target layer `([^`]+)` not in symbol tree\)\.$/s
 const MISSING_SWAP = /^Sketch nested replacement ([A-Fa-f0-9-]{36}) is missing\. The original symbol is used and the override retained for export\.$/
 const STALE_OVERRIDE_SUMMARY = /^Sketch stale overrides: (\d+) additional historical override records across (\d+) instances did not take effect and remain preserved on their parent instances\.$/
 
-export function isStaleOverrideWarning(message: string): boolean {
-  return MISSING_SWAP.test(message) || STALE_OVERRIDE_DETAIL.test(message) || STALE_OVERRIDE_SUMMARY.test(message)
-}
-
-const ROUTINE_COMPATIBILITY_WARNINGS = [
-  'Sketch: operand boolean flags remain source metadata',
-  'Sketch: zero-sized layers use a minimum selection box',
-]
-
-/** Keep notices about visual changes, editing limits and export settings visible. */
-export function isActionableImportWarning(message: string): boolean {
-  const trimmed = message.trim()
-  if (!trimmed) return false
-  return !ROUTINE_COMPATIBILITY_WARNINGS.some(prefix => trimmed.startsWith(prefix))
-}
-
-export function actionableImportWarnings(warnings: readonly string[]): string[] {
-  return warnings.filter(isActionableImportWarning)
-}
+export { actionableImportWarnings, isActionableImportWarning, isStaleOverrideWarning }
 
 const FIG_STATIC_EN: Readonly<Record<string, string>> = {
   'FIG 隐藏图片填充缺少图片资源，已跳过该隐藏填充': 'A hidden FIG image fill was missing its image asset and was skipped.',
@@ -171,7 +154,7 @@ export function importWarningText(message: string, locale: InterfaceLocale = 'zh
   if (replacement) return locale === 'en' ? message :
     `找不到用于替换的嵌套组件 ${replacement[1]}。画布显示原组件，导出 .sketch 时会保留这条替换记录。`
   if (message.startsWith('Sketch Fade is preserved in .sketch files')) return locale === 'en' ? message :
-    '此图层暂时不能预览、编辑或导出淡化效果。导回 .sketch 时会保留原始设置。'
+    '此图层暂时不能预览、编辑或导出渐隐效果。导回 .sketch 时会保留原始设置。'
   const detail = STALE_OVERRIDE_DETAIL.exec(message)
   if (detail) {
     const [, name, id, overrideName, missing] = detail

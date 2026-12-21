@@ -6,14 +6,28 @@ import { commitPendingEdits } from '../pending-edits'
 import { lockedSelectionIds } from '../canvas-menu-model'
 import type { InterfaceLocale } from '../interface-preference'
 import { openAgentDock } from './design-agent-dock'
-import { requestAgentTarget } from './target-event'
+import { requestAgentTarget, type SelectionAiAction } from './target-event'
 
-export type SelectionAiAction =
-  | 'rename-layers'
-  | 'rewrite-text'
-  | 'shorten-text'
-  | 'translate-text'
-  | 'make-prototype'
+export type { SelectionAiAction } from './target-event'
+
+const LOCAL_MODE_BLOCKED: Readonly<Record<InterfaceLocale, (label: string) => string>> = {
+  'zh-CN': label => `「${label}」需先在设计助手设置中配置模型连接。本机规则模式不会发送外部请求，本次没有修改画布。`,
+  en: label => `“${label}” needs a configured model connection. Configure one in Design Assistant settings first. Local rules mode sends no external requests and changed nothing.`,
+}
+
+const MODEL_SETTINGS_ACTION: Readonly<Record<InterfaceLocale, string>> = {
+  'zh-CN': '配置模型连接',
+  en: 'Configure model connection',
+}
+
+/** Truthful local-mode refusal for selection AI actions that require semantic reasoning. */
+export function selectionAiLocalBlockedMessage(action: SelectionAiAction, locale: InterfaceLocale): string {
+  return LOCAL_MODE_BLOCKED[locale](selectionAiLabel(action, locale))
+}
+
+export function selectionAiModelSettingsLabel(locale: InterfaceLocale): string {
+  return MODEL_SETTINGS_ACTION[locale]
+}
 
 const LABELS: Readonly<Record<SelectionAiAction, readonly [string, string]>> = {
   'rename-layers': ['AI 重命名选中图层', 'AI rename selected layers'],
@@ -68,7 +82,12 @@ export function selectionAiPrompt(editor: Editor, action: SelectionAiAction): st
 export function requestSelectionAi(editor: Editor, action: SelectionAiAction): boolean {
   if (editor.state.busy || editor.interactionActive) return false
   if (!commitPendingEdits(editor)) return false
-  requestAgentTarget({ pageId: editor.state.page, prompt: selectionAiPrompt(editor, action), send: true })
+  requestAgentTarget({
+    pageId: editor.state.page,
+    prompt: selectionAiPrompt(editor, action),
+    send: true,
+    selectionAction: action,
+  })
   return true
 }
 

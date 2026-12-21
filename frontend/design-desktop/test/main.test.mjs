@@ -2381,7 +2381,7 @@ test('Sketch menu bar follows the native 2025.1.3 groups and each available leaf
     const top = label => state.menu.find(item => item.label === label)
     // Native order; Object is a Figma-layout menu and Path is nested in Layer.
     assert.deepEqual(state.menu.map(item => item.label).filter(Boolean),
-      ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Automation', 'Window', 'Help'])
+      ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Window', 'Help'])
     assert.equal(top('Object'), undefined)
     const leaves = menu => (menu.submenu ?? []).filter(item => item.type !== 'separator')
       .flatMap(item => item.submenu ? leaves(item) : item.role ? [] : [item])
@@ -2426,10 +2426,11 @@ test('Sketch menu bar follows the native 2025.1.3 groups and each available leaf
     const flatten = top('Layer').submenu.find(item => item.label === 'Flatten Selection to Bitmap')
     assert.equal(typeof flatten.click, 'function')
     const outline = () => top('Layer').submenu.find(item => item.label === 'Convert to Outlines')
-    assert.equal(layer.find(item => item.label === 'Close Path').accelerator, 'Alt+Command+O')
-    assert.equal(outline().accelerator, 'CmdOrCtrl+Shift+O')
+    // Sketch 2026.4: Close Path has no chord and Convert to Outlines owns Alt+Cmd+O.
+    assert.equal(layer.find(item => item.label === 'Close Path').accelerator, undefined)
+    assert.equal(outline().accelerator, 'Alt+Command+O')
     assert.deepEqual(await state.invoke('set-editor-menu-state', { mode: 'sketch', enabled }), { status: 'ok' })
-    assert.equal(outline().accelerator, 'CmdOrCtrl+Shift+O')
+    assert.equal(outline().accelerator, 'Alt+Command+O')
     assert.equal(prototype.find(item => item.label === 'Preview Prototype…').accelerator, 'CmdOrCtrl+P')
     const edit = top('Edit').submenu
     const deleteItem = edit.find(item => item.label === 'Delete')
@@ -2445,7 +2446,9 @@ test('Sketch menu bar follows the native 2025.1.3 groups and each available leaf
     assert.equal(arrange.find(item => item.label === 'Group as Frame').accelerator, 'CmdOrCtrl+F')
     assert.equal(arrange.find(item => item.label === 'Ungroup').accelerator, 'CmdOrCtrl+Shift+G')
     const view = leaves(top('View'))
-    assert.equal(view.find(item => item.label === 'Previous Page').accelerator, undefined)
+    const previousPage = view.find(item => item.label === 'Previous Page')
+    assert.equal(previousPage.accelerator, 'PageUp')
+    assert.equal(previousPage.registerAccelerator, false)
     state.sent = []
     view.find(item => item.label === 'Previous Page').click()
     view.find(item => item.label === 'Next Page').click()

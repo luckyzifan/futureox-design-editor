@@ -13,7 +13,7 @@ const messages={
   missing:['无对应组件或变体','No matching component or variant'],
   ambiguous:['存在多个匹配项','Ambiguous match'],
   unavailable:['图层或来源不可用','Layer or source unavailable'],
-  incompatible:['覆写或插槽不兼容','Incompatible overrides or slots'],
+  incompatible:['覆盖或插槽不兼容','Incompatible overrides or slots'],
 }
 
 export function SketchLibraryReplacement({editor}:{editor:Editor}) {

@@ -255,7 +255,7 @@ export function CanvasMaterialAndShapeHandlesSvg({
                 zoom={zoom}
                 selected={state.sketchFadeEdit.stop}
                 world={world}
-                begin={(event, handle, index) => beginMaterial(event, handle, index, '调整淡化')}
+                begin={(event, handle, index) => beginMaterial(event, handle, index, '调整渐隐')}
               />
             )
           const activeBlur = blurEffectIndex === undefined ? undefined : n.effects[blurEffectIndex]
@@ -421,7 +421,7 @@ export function CanvasMaterialAndShapeHandlesSvg({
               )
             })
           }
-          const glass = firstGlass(n)
+          const glass = uiMode === 'sketch' ? null : firstGlass(n)
           if (glass) {
             const { origin, handle: p } = glassHandleWorld(chromeSelected[0].matrix, n.width, n.height, glass.angle, 22 / zoom)
             marks.push(

@@ -100,7 +100,6 @@ inline v4 v_load(const float* p) noexcept { return vld1q_f32(p); }
 inline void v_store(float* p, v4 value) noexcept { vst1q_f32(p, value); }
 inline v4 v_add(v4 a, v4 b) noexcept { return vaddq_f32(a, b); }
 inline v4 v_mul(v4 a, v4 b) noexcept { return vmulq_f32(a, b); }
-inline v4 v_div(v4 a, v4 b) noexcept { return vdivq_f32(a, b); }
 inline v4 v_splat(float value) noexcept { return vdupq_n_f32(value); }
 inline bool v_all_finite(v4 value) noexcept {
     const uint32x4_t exponent = vandq_u32(
@@ -115,6 +114,17 @@ inline v4 v_clamp_unit(v4 value) noexcept {
     return vbslq_f32(vcgtq_f32(ge0, one), one, ge0);
 }
 inline v4 v_round_even(v4 value) noexcept { return vrndnq_f32(value); }
+// Exact for integer lanes 0..=255: compensated multiply is bit-identical to
+// IEEE f32(x)/255.0f for every byte value while avoiding a vector fdiv.
+// Exact for integer lanes 0..=255: compensated multiply is bit-identical to
+// IEEE f32(x)/255.0f for every byte value while avoiding a vector fdiv.
+inline v4 v_unorm255(v4 x) noexcept {
+    const v4 r_hi = v_splat(1.0f / 255.0f);
+    const v4 r_lo = v_splat(-2.319175824e-10f);
+    const v4 fast = vfmaq_f32(v_mul(x, r_lo), x, r_hi);
+    // Preserve signed zero: -0.0 / 255.0 == -0.0.
+    return vbslq_f32(vceqq_f32(x, v_splat(0.0f)), x, fast);
+}
 
 inline bool mipmap_byte_pixel(const float* const points[4], int count, float* out) noexcept {
     v4 sum = v_splat(0.0f);
@@ -124,7 +134,7 @@ inline bool mipmap_byte_pixel(const float* const points[4], int count, float* ou
         sum = v_add(sum, v_round_even(v_mul(v_clamp_unit(value), v_splat(255.0f))));
     }
     const v4 average = v_mul(sum, v_splat(1.0f / static_cast<float>(count)));
-    v_store(out, v_div(v_round_even(average), v_splat(255.0f)));
+    v_store(out, v_unorm255(v_round_even(average)));
     return true;
 }
 

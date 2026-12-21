@@ -182,3 +182,44 @@ test('Cmd and Option arrow chords move the caret on the authored lines', async (
   await press(input, 'ArrowDown', 'ArrowDown', { altKey: true })
   expect(input.selectionStart).toBe(layer.text.length)
 })
+
+test('Cmd+K focuses the hyperlink field and keeps the selected range for the link', async () => {
+  const layer = open('Visit Figma Docs Now')
+  const input = await render()
+  input.setSelectionRange(6, 16)
+  const chord = new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', metaKey: true, bubbles: true, cancelable: true })
+  await act(async () => { input.dispatchEvent(chord) })
+  expect(chord.defaultPrevented).toBe(true)
+  const link = mount.querySelector<HTMLInputElement>('input[type="url"]')!
+  expect(link).not.toBeNull()
+  expect(document.activeElement).toBe(link)
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(link, 'https://figma.com/docs')
+    link.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }))
+  })
+  expect(mount.querySelector('textarea')).toBe(input)
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
+  })
+  const committed = editor.state.doc.nodes[layer.id]
+  expect(committed.text).toBe('Visit Figma Docs Now')
+  expect(committed.textRuns).toEqual([expect.objectContaining({ start: 6, end: 16, link: 'https://figma.com/docs' })])
+})
+
+test('Tab in plain canvas text inserts a tab at the caret and syncs the caret', async () => {
+  const layer = open('Hello')
+  const input = await render()
+  input.setSelectionRange(2, 2)
+  const tab = new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true })
+  await act(async () => { input.dispatchEvent(tab) })
+  expect(tab.defaultPrevented).toBe(true)
+  expect(input.value).toBe('He\tllo')
+  expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3])
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
+  })
+  expect(editor.state.doc.nodes[layer.id].text).toBe('He\tllo')
+})

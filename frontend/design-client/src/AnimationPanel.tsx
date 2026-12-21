@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import { modalKeyDown } from './modal-keyboard'
 import type { Editor } from './engine'
@@ -22,6 +22,7 @@ import {
   createClip,
   duplicateKeyframeAt,
   easeInOut,
+  lastKeyframeAtOrBefore,
   motionBlurSubframeTimes,
   movePropertyKeyframeTime,
   moveTrackKeyframeTime,
@@ -32,6 +33,7 @@ import {
   removeTrackKeyframeAt,
   sampleEasingCurvePoints,
   sampleTrackNumericGraph,
+  sameEasing,
   semanticTrackKeyframes,
   scaleClipDuration,
   setKeyframeEasing,
@@ -767,6 +769,7 @@ export function Timeline({
 
   const activeGraphTrack =
     clip.tracks.find((t) => t.nodeId === selectedKey?.nodeId) ?? clip.tracks[0]
+  const docNodes = editor.snapshot().doc.nodes
 
   return (
     <div className="animation-timeline">
@@ -925,12 +928,10 @@ export function Timeline({
             </div>
           </div>
           {clip.tracks.map((track) => {
-            const nodeName = editor.snapshot().doc.nodes[track.nodeId]?.name || tr('图层')
+            const nodeName = docNodes[track.nodeId]?.name || tr('图层')
             const semanticKeyframes = semanticTrackKeyframes(track)
             const visibleKeyframes = semanticKeyframes.map((keyframe, index) => ({ keyframe, index }))
-            const active =
-              visibleKeyframes.filter(({ keyframe }) => keyframe.timeMs <= time).at(-1)?.keyframe ||
-              visibleKeyframes[0]?.keyframe
+            const active = lastKeyframeAtOrBefore(semanticKeyframes, time) || semanticKeyframes[0]
             const kind = active?.easing.kind || 'linear'
             const hasPropertyChannels = Boolean(
               track.properties &&
@@ -1704,9 +1705,13 @@ export function AnimationPreview({
     clip.delayMs + clip.durationMs,
     time < clip.delayMs ? time : clip.delayMs + phase,
   )
+  const onTimeRef = useRef(onTime), lastReportedTime = useRef<number | null>(null)
+  onTimeRef.current = onTime
   useEffect(() => {
-    onTime?.(display)
-  }, [display, onTime])
+    if (lastReportedTime.current === display) return
+    lastReportedTime.current = display
+    onTimeRef.current?.(display)
+  }, [display])
   const seek = (t: number) => {
     setEpoch((v) => v + 1)
     clock.current.seek(t, performance.now())
@@ -1834,6 +1839,7 @@ export function AnimationPreview({
       const blob = new Blob([payload], { type: mime })
       const name = motionFileName(clip.name, format)
       await saveMotionExportBlob(blob, name, mime, ext, payload)
+      if (exportClient.current !== client) return
       setAsset({ url: URL.createObjectURL(blob), name })
       setError('')
     } catch (e) {
@@ -2171,6 +2177,7 @@ export function AnimationPanel({
   const previewOwner = useRef<AnimationPreviewOwner | null>(null)
   const onPreviewSampleRef = useRef(onPreviewSample)
   onPreviewSampleRef.current = onPreviewSample
+  const emitPreviewRef = useRef<(clipId: string, timeMs: number) => void>(() => {})
   const stampPreviewOwner = (clipId: string) => {
     previewOwner.current = animationPreviewOwner(s.doc, s.page, editor.sessionGeneration, s.version, clipId)
   }
@@ -2188,10 +2195,14 @@ export function AnimationPanel({
     setPreviewTime(timeMs)
     onPreviewSampleRef.current?.({ clipId, timeMs })
   }
+  emitPreviewRef.current = emitPreview
   const panelExportClient = useRef<KernelClient | null>(null)
   const videoStatus = useVideoEncodeStatus()
   const videoReady = videoStatus === 'available'
   const clip = clips.find((c) => c.id === selected) || clips[0]
+  const handlePreviewTime = useCallback((ms: number) => {
+    if (clip) emitPreviewRef.current(clip.id, ms)
+  }, [clip])
 
   useEffect(() => () => {
     panelExportClient.current?.dispose()
@@ -2264,29 +2275,20 @@ export function AnimationPanel({
   const selectedNode = s.selection[0]
 
   useEffect(() => {
+    const syncEasing = (source: Easing) => setEasing(prev => (sameEasing(prev, source) ? prev : structuredClone(source)))
     if (selectedKey && clip) {
       const track = clip.tracks.find((t) => t.nodeId === selectedKey.nodeId)
       if (track) {
-        if (selectedKey.channel) {
-          const pk = track.properties?.[selectedKey.channel]?.find(
-            (k) => k.timeMs === selectedKey.timeMs,
-          )
-          if (pk) {
-            setEasing(structuredClone(pk.easing))
-            return
-          }
-        } else {
-          const kf = semanticTrackKeyframes(track).find((k) => k.timeMs === selectedKey.timeMs)
-          if (kf) {
-            setEasing(structuredClone(kf.easing))
-            return
-          }
-        }
+        const hit = selectedKey.channel
+          ? track.properties?.[selectedKey.channel]?.find((k) => k.timeMs === selectedKey.timeMs)
+          : semanticTrackKeyframes(track).find((k) => k.timeMs === selectedKey.timeMs)
+        if (hit) { syncEasing(hit.easing); return }
       }
     }
     const track = clip?.tracks.find((t) => t.nodeId === selectedNode) || clip?.tracks[0]
-    const key = track && (semanticTrackKeyframes(track).filter((k) => k.timeMs <= time).at(-1) || semanticTrackKeyframes(track)[0])
-    if (key) setEasing(structuredClone(key.easing))
+    const keys = track ? semanticTrackKeyframes(track) : []
+    const key = lastKeyframeAtOrBefore(keys, time) || keys[0]
+    if (key) syncEasing(key.easing)
   }, [clip?.id, selectedKey, selectedNode, time])
 
   const activeKeyframeTarget = useMemo<SelectedKeyframe | null>(() => {
@@ -2982,7 +2984,7 @@ export function AnimationPanel({
           document={s.doc}
           clip={clip}
           onClose={() => setPreview(false)}
-          onTime={(ms) => emitPreview(clip.id, ms)}
+          onTime={handlePreviewTime}
         />
       )}
     </section>

@@ -65,7 +65,7 @@ pub use pixel_simd::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform_shm::MappedFrameBuffer;
-pub use platform_shm::{host_perf_core_count, os_page_size};
+pub use platform_shm::{host_available_memory_bytes, host_perf_core_count, os_page_size};
 pub use png_filter_simd::{
     f32_unit_exponent_bounds, png_unfilter_rows, scalar_f32_unit_exponent_bounds,
     scalar_png_unfilter_rows,

@@ -9,7 +9,7 @@ import { dispatchEditorShortcut } from './editor-shortcuts'
 import { interfacePreference } from './interface-preference'
 import { canvasMenuItems } from './canvas-menu-model'
 import { createShortcutPreference, SHORTCUT_PROFILE_KEY } from './shortcut-preference'
-import { formatShortcutCombo, resolveShortcut, shortcutBindings, shortcutLabel, shortcutLabels, shortcutPlatform, toolShortcutLabel, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
+import { formatShortcutCombo, recordSketchCommandBar, resolveShortcut, shortcutBindings, shortcutLabel, shortcutLabels, shortcutPlatform, toolShortcutLabel, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { replaceCodeToolFontCache } from './tool-activation'
 const editors: Editor[] = []
 afterEach(() => { replaceCodeToolFontCache(); closeCommandSearch(); closeLayerFind(); editors.splice(0).forEach(editor => editor.dispose()); vi.unstubAllGlobals() })
@@ -212,6 +212,27 @@ describe('bounded keyboard presets', () => {
     const drawEntries = commandSearchEntries(editor, draw, 'en')
     expect(drawEntries.find(item => item.id === 'set-tool-brush')?.shortcut).toBe('B')
     expect(drawEntries.find(item => item.id === 'set-tool-code-block')?.shortcut).toBeUndefined()
+  })
+  test('#4732 Figma vector edit keeps the latched shortcut context through Pen so B selects Paint bucket', async () => {
+    const design: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma' }
+    const { editor } = fixture()
+    const before = editor.state.doc
+    editor.set({ tool: 'vector' })
+    expect(editor.state.vectorEditLatched).toBe(true)
+    expect(await dispatchEditorShortcut(editor, key('p'), design)).toBe(true)
+    expect(editor.state.tool).toBe('pen')
+    expect(editor.state.vectorEditLatched).toBe(true)
+    expect(await dispatchEditorShortcut(editor, key('b'), design)).toBe(true)
+    expect(editor.state.tool).toBe('paint-bucket')
+    expect(editor.state.vectorEditLatched).toBe(true)
+    expect(editor.state.doc).toBe(before)
+    expect(editor.canUndo).toBe(false)
+    // Outside a latched vector session Pen stays a normal drawing tool.
+    editor.set({ tool: 'select' })
+    expect(editor.state.vectorEditLatched).toBe(false)
+    editor.set({ tool: 'pen' })
+    expect(editor.state.vectorEditLatched).toBe(false)
+    expect(resolveShortcut(key('b'), design)?.command).toBe('set-tool-code-block')
   })
   test('#4491 Figma vector edit maps B to the paint bucket', async () => {
     const design: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma' }
@@ -711,8 +732,9 @@ test('Sketch residual chords reach pages, matching, pixel grid, outlines and com
   expect(resolveShortcut(key('\u0010', { code: 'KeyP', ctrlKey: true }), mac)?.command).toBe('toggle-pixel-preview')
   expect(resolveShortcut(key('p', { code: 'KeyP', metaKey: true }), mac)?.command).not.toBe('toggle-pixel-preview')
   expect(resolveShortcut(key('c', { code: 'KeyC', ctrlKey: true, metaKey: true }), mac)).toBeNull()
-  expect(resolveShortcut(key('O', { code: 'KeyO', metaKey: true, shiftKey: true }), mac)?.command).toBe('outline-stroke')
-  expect(resolveShortcut(key('o', { code: 'KeyO', metaKey: true, altKey: true }), mac)?.command).toBe('close-path')
+  // Sketch 2026.4: Convert to Outlines owns Alt+Cmd+O; Close Path has no chord.
+  expect(resolveShortcut(key('o', { code: 'KeyO', metaKey: true, altKey: true }), mac)?.command).toBe('outline-stroke')
+  expect(resolveShortcut(key('O', { code: 'KeyO', metaKey: true, shiftKey: true }), mac)?.command).toBeUndefined()
   expect(resolveShortcut(key('Enter', { code: 'Enter', metaKey: true }), mac)?.command).toBe('edit-selection')
   const figma = { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true } as const
   expect(resolveShortcut(key('PageDown', { code: 'PageDown' }), figma)?.command).toBe('next-page')
@@ -809,6 +831,18 @@ test('Figma ⌘J maps to Join Selection without changing Sketch agent shortcuts'
   expect(resolveShortcut(chord, figma)?.command).toBe('join-paths')
   expect(shortcutLabel('join-paths', figma)).toBe('⌘J')
   expect(resolveShortcut(chord, sketch)?.command).toBe('sketch-start-agent-session')
+})
+
+test('#4752 Sketch drops Figma-only common chords and command-bar recording accepts them', () => {
+  const mac = { profile: 'sketch-like', platform: 'mac', uiMode: 'sketch', desktop: true } as const
+  const bindings = shortcutBindings(mac)
+  expect(bindings.some(binding => binding.combo === 'Mod+Alt+G' || binding.combo === 'Mod+Alt+K')).toBe(false)
+  expect(bindings.find(binding => binding.command === 'create-component')?.combo).toBe('Mod+Y')
+  expect(bindings.find(binding => binding.command === 'frame-selection')?.combo).toBe('Mod+F')
+  expect(bindings.find(binding => binding.command === 'sketch-replace-with-component')?.combo).toBe('Alt+Mod+R')
+  expect(recordSketchCommandBar(key('k', { code: 'KeyK', metaKey: true, altKey: true }))).toBe('Mod+Alt+K')
+  expect(recordSketchCommandBar(key('g', { code: 'KeyG', metaKey: true, altKey: true }))).toBe('Mod+Alt+G')
+  expect(recordSketchCommandBar(key('r', { code: 'KeyR', metaKey: true, altKey: true }))).toBeUndefined()
 })
 
 test('#3052 FigJam context remaps S to Sticky note while Figma Design and Sketch keep their S', async () => {

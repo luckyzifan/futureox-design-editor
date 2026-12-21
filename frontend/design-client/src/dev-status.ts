@@ -10,9 +10,13 @@ export function devStatusApplies(node: DesignNode | undefined): node is DesignNo
 }
 
 export function devStatusLocked(document: DesignDocument, id: string, parents: ParentMap = allParents(document)): boolean {
+  // Malformed documents can cycle the parent map; revisiting a node is treated
+  // as locked, matching lockedInHierarchy, so the walk always terminates.
+  const visited = new Set<string>()
   let current: string | undefined = id
   while (current && document.nodes[current]) {
-    if (document.nodes[current].locked) return true
+    if (document.nodes[current].locked || visited.has(current)) return true
+    visited.add(current)
     current = parents.get(current)
   }
   return false
@@ -46,8 +50,14 @@ export function readyForDevelopment(document: DesignDocument): DesignNode[] {
 }
 
 export function pageOfNode(document: DesignDocument, id: string, parents: ParentMap = allParents(document)): string | undefined {
+  // Same cycle guard as devStatusLocked: a cyclic parent map stops the walk
+  // at the last unvisited node, which is not a page, so the result is undefined.
+  const visited = new Set<string>()
   let current = id
-  while (parents.has(current)) current = parents.get(current)!
+  while (parents.has(current) && !visited.has(current)) {
+    visited.add(current)
+    current = parents.get(current)!
+  }
   return document.pages.some(page => page.id === current) ? current : undefined
 }
 

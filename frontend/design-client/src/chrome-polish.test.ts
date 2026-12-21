@@ -64,6 +64,14 @@ test('desk density is the Electron restored band and the shell reflows there', (
   const tools = readFileSync(new URL('./DesignTools.tsx', import.meta.url), 'utf8')
   expect(tools).toContain('durationMs: 300')
   expect(tools).toContain("easingCurve: 'ease-out'")
+  // #4743: narrow inline preview headers keep every control (including close)
+  // inside the 300px minimum card; title ellipsizes instead of forcing overflow.
+  expect(polish).toMatch(/\.prototype-inline-header strong\s*\{[^}]*min-width:\s*0;/)
+  expect(polish).toMatch(/\.prototype-inline-header \.prototype-header-group\s*\{[^}]*flex:\s*none;/)
+  expect(polish).toMatch(/\.prototype-player\.prototype-inline-card \.prototype-inline-header \.prototype-icon-btn\s*\{[^}]*width:\s*22px;/)
+  expect(polish).toMatch(/\.prototype-player\.prototype-inline-card \.prototype-inline-pager \.prototype-icon-btn\s*\{[^}]*width:\s*20px;/)
+  const minInlineWidth = polish.match(/\.prototype-inline-header\s*\{([^}]*)\}/)?.[1] ?? ''
+  expect(minInlineWidth).not.toContain('width: 311')
   const player = readFileSync(new URL('./PrototypePlayer.tsx', import.meta.url), 'utf8')
   expect(player).toContain("data-transition-kind={transition ? 'smart'")
 })

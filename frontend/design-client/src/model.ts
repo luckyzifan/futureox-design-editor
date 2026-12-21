@@ -962,6 +962,10 @@ export const stroke = (color = '#303344', width = 2): Stroke => ({
   dash: '',
   visible: true,
 })
+/** Default translucent glass tint (sRGB #172033 at 35%). Glass tint alpha
+ * lives in the authored color so CPU, native GPU and WebGPU keep one value. */
+export const GLASS_DEFAULT_TINT_COLOR = 'color(srgb 0.090196 0.12549 0.2 / 0.35)'
+export const GLASS_DEFAULT_TINT_OPACITY = 0.35
 export const effect = (kind: Effect['kind']): Effect => ({
   id: uid(),
   kind,
@@ -970,7 +974,7 @@ export const effect = (kind: Effect['kind']): Effect => ({
   x: 0,
   y: kind === 'shadow' ? 8 : 0,
   spread: 0,
-  color: '#172033',
+  color: kind === 'glass' ? GLASS_DEFAULT_TINT_COLOR : '#172033',
   opacity: kind === 'noise' ? 0.2 : kind === 'glass' ? 0.5 : 0.25,
   amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : kind === 'noise' ? 0.5 : 0.65,
   ...(kind === 'zoom-blur' ? {zoomBlur:{amount:10,center:[0.5,0.5] as [number,number]},radius:0,amount:0,opacity:1} : {}),
@@ -1015,6 +1019,18 @@ const defaultNodeNamesEn: Readonly<Record<Kind, string>> = {
 /** New-layer default name in the current interface language. */
 export function defaultNodeName(kind: Kind, locale: 'zh-CN' | 'en') {
   return locale === 'en' ? defaultNodeNamesEn[kind] : defaultNodeNames[kind]
+}
+/** Localized name for a generated layer whose source name must stay intact. */
+export function localizedGeneratedName(locale: 'zh-CN' | 'en', zh: string, en: string) {
+  const names: Record<'zh-CN' | 'en', string> = { 'zh-CN': zh, en }
+  return names[locale]
+}
+/** Derived fill/outline layer names follow the interface language, never the document. */
+export function fillLayerName(sourceName: string, locale: 'zh-CN' | 'en') {
+  return `${sourceName} / ${localizedGeneratedName(locale, '填充', 'Fill')}`
+}
+export function outlineLayerName(sourceName: string, locale: 'zh-CN' | 'en') {
+  return `${sourceName} / ${localizedGeneratedName(locale, '描边轮廓', 'Outline')}`
 }
 /** True while a layer still carries a generated name in either interface
  * language. Preset creation tools that name their layer (Triangle, Rounded
@@ -1777,7 +1793,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (fade.ellipse !== 0 && !finite(fade.ellipse,1e-4,1e4)) ||
           !Array.isArray(fade.stops) || fade.stops.length < 2 || fade.stops.length > MAX_GRADIENT_STOPS ||
           fade.stops.some((stop,i) => !stop || !finite(stop.position, i ? fade.stops[i-1].position : 0, 1) || !finite(stop.alpha,0,1))) {
-        throw new Error('淡化位置或透明度色标无效')
+        throw new Error('渐隐位置或透明度色标无效')
       }
     }
     if (n?.exportSettings !== undefined) {

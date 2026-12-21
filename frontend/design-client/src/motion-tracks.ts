@@ -137,15 +137,17 @@ export function samplePathTrim(track: PathTrimTrack | undefined, timeMs: number)
     if (timeMs <= keys[0].timeMs) return keys[0].value
     const last = keys[keys.length - 1]
     if (timeMs >= last.timeMs) return last.value
-    for (let i = 1; i < keys.length; i++) {
-      if (keys[i].timeMs >= timeMs) {
-        const a = keys[i - 1], b = keys[i]
-        const span = b.timeMs - a.timeMs
-        const t = span > 0 ? sampleEasingValue(a.easing, (timeMs - a.timeMs) / span, span) : 1
-        return Math.max(0, Math.min(1, a.value + (b.value - a.value) * t))
-      }
+    let lo = 1
+    let hi = keys.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (keys[mid].timeMs >= timeMs) hi = mid
+      else lo = mid + 1
     }
-    return last.value
+    const a = keys[lo - 1], b = keys[lo]
+    const span = b.timeMs - a.timeMs
+    const t = span > 0 ? sampleEasingValue(a.easing, (timeMs - a.timeMs) / span, span) : 1
+    return Math.max(0, Math.min(1, a.value + (b.value - a.value) * t))
   }
   return [sampleAxis(track?.start, 0), sampleAxis(track?.end, 1)]
 }

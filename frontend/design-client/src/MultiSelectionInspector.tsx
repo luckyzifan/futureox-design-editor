@@ -24,10 +24,11 @@ import type { Editor } from './engine'
 import { type DesignNode, type NodeBlend, type TextStyle, blendModes } from './model'
 import { applyWholeTextStyle, setWholeTextFontSize } from './text'
 import { commonValue, resizeNodeDimension, selectionMetric, setNodePosition, type SelectionMetric } from './selection-properties'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import { clampAnchoredMenu } from './anchored-menu'
+import { bodyPortalScale } from './menu-placement-scale'
 import { selectionLocalBounds, rotateNode, rotateNodeAroundWorld } from './canvas-view'
 import { selectionPivotWorld } from './selection-pivot'
 import { formatAngleDegrees } from './selection-handles'
@@ -105,7 +106,7 @@ function SharedTextFontControl({ editor, nodes }: { editor: Editor; nodes: Desig
  * scan below does not rebuild the list once per selected layer per render. */
 const ROUNDED_RADIUS_KINDS: ReadonlySet<string> = new Set(['rectangle', 'frame', 'section'])
 
-export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
+export const MultiSelectionInspector = memo(function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
   const { locale, tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
@@ -173,7 +174,14 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     const overlayNodes = Object.create(baseDoc.nodes) as typeof baseDoc.nodes
     for (let i = 0; i < liveNodes.length; i++) {
       const liveNode = liveNodes[i]
-      if (liveGeometry.patches[liveNode.id]) overlayNodes[liveNode.id] = liveNode
+      if (liveGeometry.patches[liveNode.id]) {
+        Object.defineProperty(overlayNodes, liveNode.id, {
+          value: liveNode,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        })
+      }
     }
     return { ...baseDoc, nodes: overlayNodes }
   }, [baseDoc, liveGeometry, liveNodes, nodes])
@@ -340,7 +348,10 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         onClick={event => {
           if (booleanOpen) { setBooleanMenu(null); return }
           const box = event.currentTarget.getBoundingClientRect()
-          const pos = clampAnchoredMenu(box, { width: 148, height: 148 }, { prefer: 'below' })
+          // The body portal scales the menu visually; reserve the scaled size
+          // and convert the maxHeight cap into layout pixels (#4725).
+          const scale = bodyPortalScale()
+          const pos = clampAnchoredMenu(box, { width: 148 * scale, height: 148 * scale }, { prefer: 'below', uiScale: scale })
           setBooleanMenu({ left: pos.left, top: pos.top, maxHeight: pos.maxHeight })
         }}
       >
@@ -621,4 +632,4 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </fieldset>
     </div>
   </aside>
-}
+})
